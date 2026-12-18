@@ -1,0 +1,145 @@
+import {reachability} from './gatewayReachability'
+import {execFile} from 'node:child_process'
+import {record,string} from '../src/shared/identity'
+import {gatewayBinding,localCommand,validProfile} from './connection'
+import type {Hermes} from './gateway'
+import type {AuthenticatedFetch} from './remoteTransport'
+
+export type Purpose='native-http'|'native-profile-create'|'native-profile-registry'
+export type BoundGateway={origin:string;profile_id:string;instance_id:string}
+export type HttpRequest={profile:string;method?:'GET'|'POST'|'PATCH'|'PUT'|'DELETE';path:string;body?:unknown;query?:Record<string,string>;purpose?:Purpose;timeout?:number;includeDefaultProfile?:boolean;largeToolOutput?:boolean}
+export type GatewayHttp=(request:HttpRequest)=>Promise<Record<string,unknown>>
+
+export class GatewayHttpError extends Error{
+ constructor(readonly status:number,detail?:string){
+  super(detail||({
+   401:'Sign in to the gateway again.',
+   403:'This account cannot access this service.',
+   404:'This service is unavailable for the selected Bot.',
+   409:'The gateway is busy or the item has changed. Refresh before continuing.',
+   422:'Check the requested settings and try again.',
+  } as Record<number,string>)[status]||'Gateway service unavailable. Try again shortly.')
+ }
+}
+
+// The ticket channel is the official gateway CLI. The same profile, owner
+// instance and loopback origin must still own the visible chat. A ticket
+// cannot be replayed on another request or sent to a redirect.
+export function ticketResponse(stdout:string,expected:BoundGateway){
+ try{
+   const lines=stdout.trim().split('\n')
+   if(lines.length!==2)throw Error()
+   const [hello,answer]=lines.map(s=>record(JSON.parse(s)))
+   const endpoint=record(hello.endpoint)
+   const origin=new URL(string(endpoint.api_origin))
+   if(hello.type!=='hello'||hello.protocol!==1||endpoint.profile_id!==expected.profile_id||
+     endpoint.instance_id!==expected.instance_id||origin.origin!==expected.origin||
+     !['http:','https:'].includes(origin.protocol)||!['localhost','127.0.0.1','[::1]'].includes(origin.hostname)||
+     !origin.port||origin.username||origin.password||origin.search||origin.hash||origin.pathname!=='/'||
+     answer.id!==1||answer.ok!==true||!/^[\x21-\x7e]{1,8192}$/.test(string(answer.ticket)))throw Error()
+   return string(answer.ticket)
+ }catch{throw new GatewayHttpError(0,'The gateway changed or cannot issue a local service ticket. Reconnect and check its version.')}
+}
+export async function localTicket(profile:string,owner:BoundGateway,purpose:Purpose|'interactive'){
+ const {bin,cwd,env}=localCommand()
+ return new Promise<string>((resolve,reject)=>{
+   const failure=()=>reject(new GatewayHttpError(0,'Update Hermes to a version with gateway tickets, then reconnect.'))
+   const child=execFile(bin,['--profile',profile,'gateway','tickets','--serve'],{env,cwd,timeout:16000,maxBuffer:65536,windowsHide:true},(err,out)=>{
+     if(err)return failure()
+     try{resolve(ticketResponse(out,owner))}catch(e){reject(e)}
+   })
+   child.stdin?.once('error',failure)
+   child.stdin?.end(JSON.stringify({id:1,purpose})+'\n')
+ })
+}
+export async function responseBytes(response:Response,limit:number){
+ if(!response.ok||response.redirected || Number(response.headers.get('content-length'))>limit){
+  await response.body?.cancel().catch(()=>{})
+  throw new GatewayHttpError(response.ok?0:response.status)
+ }
+ if(response.status===204)return Buffer.alloc(0)
+ const reader=response.body?.getReader()
+ if(!reader)throw new GatewayHttpError(0)
+ const chunks:Uint8Array[]=[]
+ let count=0
+ for(;;){
+   const {value,done}=await reader.read()
+   if(done)break
+   count+=value.byteLength
+   if(count>limit){
+     await reader.cancel().catch(()=>{})
+     throw new GatewayHttpError(0,'The service returned too much data.')
+   }
+   chunks.push(value)
+ }
+ return Buffer.concat(chunks)
+}
+export async function responseJSON(response:Response,limit=2*1024*1024){
+ const data=await responseBytes(response,limit)
+ if(response.status===204)return {}
+ try{
+   const result=JSON.parse(data.toString('utf8'))
+   if(!result||typeof result!=='object')throw Error()
+   return Array.isArray(result)?{items:result}:record(result)
+ }catch{throw new GatewayHttpError(0,'The gateway returned an unreadable response.')}
+}
+// Internal client only. Each IPC exposes a typed operation, never a URL,
+// header, ticket, HTTP verb or unfiltered service response from the renderer.
+export function gatewayHttp(hermes:Hermes,remote?:AuthenticatedFetch):GatewayHttp{
+  return q=>gatewayRequest(hermes,remote,q,
+    r=>responseJSON(r,q.largeToolOutput?8*1024*1024+65536:undefined))
+}
+export function captureDownload(hermes:Hermes,remote?:AuthenticatedFetch){
+  return (profile:string,sid:string,path:string)=>gatewayRequest(hermes,remote,{
+    profile,path:'/api/fs/download',includeDefaultProfile:true,query:{session_id:sid,path}
+  },r=>responseBytes(r,8*1024*1024))
+}
+// Only the isolated dashboard host can request a manifest asset. No caller
+// headers, tickets, cookies, redirects or raw gateway errors cross this bridge.
+export function dashboardTransport(hermes:Hermes,remote?:AuthenticatedFetch){
+  return (route:import('./dashboard').PageRoute)=>gatewayRequest(hermes,remote,route.request,
+    async response=>({
+      status:response.status,
+      type:response.headers.get('content-type')?.split(';')[0]||'',
+      data:await responseBytes(response,route.kind==='asset'?12*1024*1024:8*1024*1024),
+    }),route.kind==='asset')
+}
+async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefined,
+    {profile,method='GET',path,query,body,purpose='native-http',timeout=25000,includeDefaultProfile}:HttpRequest,
+    read:(response:Response)=>Promise<T>,asset=false):Promise<T>{
+   if(!validProfile(profile)||!path.startsWith(asset?'/dashboard-plugins/':'/api/')||/[?#\\\x00-\x20]/.test(path)||new URL(path,'https://app.invalid').pathname!==path ||
+      query && 'profile' in query)throw Error('Invalid gateway operation.')
+   const client=hermes.client(profile)
+   const note=method==='GET'?reachability(client).admit():undefined
+   if(note==='offline')throw new GatewayHttpError(0,'The gateway is offline. Reconnect or try again shortly.')
+   if(note==='stall')throw new GatewayHttpError(0,'The gateway is taking too long to respond. Try again shortly.')
+   const params=new URLSearchParams(query)
+   if(!asset&&(includeDefaultProfile||profile!=='default'))params.set('profile',profile)
+   const route=path+(params.size?'?'+params.toString():'')
+   const headers:Record<string,string>={accept:asset?'*/*':'application/json'}
+   if(body!==undefined)headers['content-type']='application/json'
+   const init:RequestInit={method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',signal:AbortSignal.timeout(timeout)}
+   const receive=async(response:Response)=>{
+     const result=await read(response)
+     note?.(response.status)
+     return result
+   }
+   let sent=!!remote
+   try{
+    if(remote)return await receive(await remote(route,init))
+    if(!gatewayBinding.has(client))await client.request('plugins.list',{},20000)
+    const owner=gatewayBinding.get(client)
+    if(!owner)throw new GatewayHttpError(0,'Connect to this Bot first.')
+    headers['x-hermes-gateway-ticket']=await localTicket(profile,owner,purpose)
+    if(owner!==gatewayBinding.get(client)||hermes.client(profile)!==client)throw new GatewayHttpError(0,'The connection changed. Reopen this page.')
+    sent=true
+    return await receive(await fetch(owner.origin+route,init))
+   }catch(e){
+     if(e instanceof GatewayHttpError){
+       if(e.status)note?.(e.status)
+       throw e
+     }
+     if(sent)note?.(init.signal?.aborted||e instanceof Error&&e.name==='TimeoutError'?'timeout':'unreachable')
+     throw new GatewayHttpError(0,'The gateway could not confirm the request. Refresh to check the result.')
+   }
+}

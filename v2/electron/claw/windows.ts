@@ -1,0 +1,213 @@
+import { BrowserWindow, session } from 'electron'
+import { randomUUID, X509Certificate } from 'node:crypto'
+import { widgetWindow } from './widgetWindow'
+import type { WidgetView } from './widget'
+import { authorizationPage } from '../authorizationPage'
+import { resolveFrame } from './frames'
+import { safe, type Data } from './fields'
+import { record } from '../../src/shared/identity'
+import { responseBytes } from '../gatewayHttp'
+import type { CodeWindow } from './page'
+
+function verify(site: Electron.Session, url: URL, pin?: string) {
+  if (pin)
+    site.setCertificateVerifyProc((request, reply) => {
+      let verified = false
+      try {
+        verified =
+          request.hostname === url.hostname &&
+          new X509Certificate(request.certificate.data).fingerprint256 === pin
+      } catch {}
+      reply(verified ? 0 : -2)
+    })
+}
+// A separate memory-only session per gateway surface. No preload, Node API,
+// saved cookies, automatic downloads or reuse of the WebSocket device token.
+export class ClawWindows {
+  private windows = new Set<BrowserWindow>()
+  constructor(private account: () => { base: string; device: { tlsFingerprint?: string } }) {}
+  clear() {
+    for (const win of this.windows) if (!win.isDestroyed()) win.destroy()
+    this.windows.clear()
+  }
+  async widget(view: WidgetView) {
+    const { base, device } = this.account()
+    const url = resolveFrame(base, view.url)
+    if (!url || !view.valid()) throw Error('Refresh the dashboard before opening a widget.')
+    const site = session.fromPartition('hq-claw-view-' + randomUUID(), { cache: false })
+    verify(site, url, device.tlsFingerprint)
+    try {
+      const result = await site.fetch(url.href, {
+        signal: AbortSignal.any([view.signal, AbortSignal.timeout(20000)]),
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+      })
+      const data = await responseBytes(result, 4 * 1024 * 1024)
+      if (!data.length || !view.valid() || view.signal.aborted) throw Error()
+      await widgetWindow(
+        view,
+        data.toString('utf8'),
+        result.headers.get('Content-Security-Policy') ?? '',
+        this.windows,
+      )
+    } catch {
+      throw Error('The widget is unavailable or its ticket expired. Refresh the dashboard to try again.')
+    } finally {
+      void site.clearData().catch(() => {})
+      void site.closeAllConnections().catch(() => {})
+    }
+  }
+  async download(raw: string, signal: AbortSignal) {
+    const { base, device } = this.account()
+    const same = resolveFrame(base, raw)
+    const url = same || new URL(authorizationPage(raw).url)
+    const site = session.fromPartition('hq-claw-file-' + randomUUID(), { cache: false })
+    if (same) verify(site, url, device.tlsFingerprint)
+    try {
+      const result = await site.fetch(url.href, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+        credentials: 'omit',
+        redirect: 'error',
+      })
+      return await responseBytes(result, 32 * 1024 * 1024)
+    } catch {
+      throw Error('The file could not be downloaded. Check its size and access on the gateway.')
+    } finally {
+      void site.clearData().catch(() => {})
+      void site.closeAllConnections().catch(() => {})
+    }
+  }
+  async nostr(accountId: string, fields: Data | undefined, signal: AbortSignal) {
+    if (!accountId || /^[.]+$|[\\/\x00-\x1f]/.test(accountId)) throw Error('Choose a valid Nostr account.')
+    const { base, device } = this.account()
+    const url = resolveFrame(
+      base,
+      '/api/channels/nostr/' + encodeURIComponent(accountId) + '/profile' + (fields ? '' : '/import'),
+    )
+    if (!url) throw Error('Check the gateway address.')
+    const site = session.fromPartition('hq-claw-nostr-' + randomUUID(), { cache: false })
+    verify(site, url, device.tlsFingerprint)
+    try {
+      const result = await site.fetch(url.href, {
+        method: fields ? 'PUT' : 'POST',
+        body: JSON.stringify(fields ?? { autoMerge: true }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+        credentials: 'omit',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json' },
+      })
+      const data = await responseBytes(result, 2 * 1024 * 1024)
+      const response = data.length ? record(JSON.parse(data.toString('utf8'))) : {}
+      if (response.ok === false) throw Error()
+      return response
+    } catch {
+      throw Error('The gateway did not confirm this Nostr profile request. Check access and try again.')
+    } finally {
+      void site.clearData().catch(() => {})
+      void site.closeAllConnections().catch(() => {})
+    }
+  }
+  async qr(title: string, source: string): Promise<CodeWindow> {
+    if (!/^data:image\/png;base64,[a-z0-9+/=]+$/i.test(source) || source.length > 1000000)
+      throw Error('The gateway returned an invalid QR image.')
+    const html =
+      '<!doctype html><html lang="en"><meta charset="utf-8"><style>body{display:grid;place-items:center;height:100vh;margin:0;background:white}img{image-rendering:pixelated;width:min(80vmin,540px)}</style><img alt="Pairing QR code" src="' +
+      source +
+      '"></html>'
+    const win = await this.open('', title, html, true)
+    return {
+      closed: new Promise((resolve) => win.once('closed', () => resolve())),
+      dismiss: () => {
+        if (!win.isDestroyed()) win.destroy()
+      },
+    }
+  }
+  async open(raw: string, label: string, inline?: string, privateCode = false) {
+    const { base, device } = this.account()
+    if (inline !== undefined && (!inline.trim() || Buffer.byteLength(inline) > 4 * 1024 * 1024))
+      throw Error('The app did not return a supported page.')
+    const url = inline ? new URL('hq-plugin://inline/') : resolveFrame(base, raw)
+    if (!url) throw Error('Choose a page on this gateway.')
+    const site = session.fromPartition('hq-claw-' + randomUUID(), { cache: false })
+    site.setPermissionCheckHandler(() => false)
+    site.setPermissionRequestHandler((_web, _perm, done) => done(false))
+    site.setDevicePermissionHandler(() => false)
+    site.setDisplayMediaRequestHandler((_req, done) => done(null))
+    site.on('will-download', (e) => e.preventDefault())
+    if (inline)
+      site.protocol.handle('hq-plugin', (request) => {
+        if (request.method !== 'GET' || request.url !== url.href) return new Response(null, { status: 403 })
+        return new Response(inline, {
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Security-Policy':
+              "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
+          },
+        })
+      })
+    const pin = !inline && device.tlsFingerprint
+    if (pin) verify(site, url, pin)
+    const same = (raw: string, socket = false) => {
+      if (inline) return raw === url.href
+      const u = URL.parse(socket ? raw.replace(/^ws(s?):/, 'http$1:') : raw)
+      return !!u && !u.username && !u.password && u.protocol === url.protocol && u.origin === url.origin
+    }
+    site.webRequest.onBeforeRequest((req, done) => {
+      const embedded = ['image', 'font', 'media'].includes(req.resourceType) && /^(data:|blob:)/.test(req.url)
+      done({ cancel: !embedded && !same(req.url, req.resourceType === 'webSocket') })
+    })
+    const win = new BrowserWindow({
+      title: safe(label, 90) + ' · ' + (inline ? 'OpenClaw' : url.host),
+      width: privateCode ? 500 : 1130,
+      height: privateCode ? 520 : 800,
+      minWidth: 440,
+      minHeight: 420,
+      show: false,
+      webPreferences: {
+        session: site,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webviewTag: false,
+        disableDialogs: true,
+        devTools: false,
+      },
+    })
+    if (privateCode) win.setContentProtection(true)
+    this.windows.add(win)
+    win.on('page-title-updated', (event) => event.preventDefault())
+    const web = win.webContents
+    web.setWindowOpenHandler(() => ({ action: 'deny' }))
+    web.on('will-attach-webview', (e) => e.preventDefault())
+    web.on('will-navigate', (event) => {
+      if (!same(event.url)) event.preventDefault()
+    })
+    web.on('will-redirect', (event) => {
+      if (!same(event.url)) event.preventDefault()
+    })
+    win.once('closed', () => {
+      this.windows.delete(win)
+      if (inline) site.protocol.unhandle('hq-plugin')
+      site.webRequest.onBeforeRequest(null)
+      void site.clearData().catch(() => {})
+      void site.closeAllConnections().catch(() => {})
+    })
+    const timer = setTimeout(() => {
+      if (!win.isDestroyed()) win.destroy()
+    }, 30000)
+    try {
+      await win.loadURL(url.href)
+      if (win.isDestroyed()) throw Error()
+      win.show()
+      return win
+    } catch {
+      if (!win.isDestroyed()) win.destroy()
+      throw Error('Could not open the page on this gateway. Check the connection and certificate.')
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}

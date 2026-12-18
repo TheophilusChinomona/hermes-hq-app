@@ -1,0 +1,30 @@
+export type DesktopMenu={
+  ready:boolean
+  editing?:boolean
+  recordingShortcut?:boolean
+  places:{id:string;label:string}[]
+  tasks?:boolean
+  canUseTasks?:boolean
+  canUseFavorites?:boolean
+  canMemo?:boolean
+  botChat?:boolean
+  terminal?:boolean
+  recent?: {id:string;label:string;room?:boolean}[]
+  talk?:'live'|'muted'
+}
+// HQ reserves the ninth shortcut for the last visible place on a long rail.
+export function placeNumber(index:number,count:number){
+ if(index<0||index>=count)return
+ if(index<8)return index+1
+ if(index===count-1)return 9
+}
+
+export const textSizes = [
+  ['small', 'Small'], ['standard', 'Standard'], ['large', 'Large'], ['larger', 'Extra large'], ['largest', 'Largest'],
+] as const
+
+export function stepTextSize(scale: string | undefined, step: number) {
+  const index = textSizes.findIndex(([id]) => id === scale)
+  if (!step) return 'standard'
+  return textSizes[Math.min(textSizes.length - 1, Math.max(0, (index < 0 ? 1 : index) + step))][0]
+}

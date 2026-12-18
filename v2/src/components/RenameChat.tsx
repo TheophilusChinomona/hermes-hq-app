@@ -1,0 +1,84 @@
+import { useState } from 'react'
+import type { ReviewStamp } from '../shared/sessionReview'
+import { errorText } from '../shared/identity'
+import type { Thread } from '../shared/types'
+import { get, modal, nameDraft, newDraftKey, update } from '../store'
+import { rememberChatTitle } from '../sessionActions'
+import { useSessionChanges } from '../sessionChanges'
+import { Dialog } from './ui'
+
+export async function saveChatTitle(profile:string,sid:string,name:string,listed?:ReviewStamp) {
+  const title = await window.hq.call('rename', { profile, sid, title: name.trim(), listed })
+  rememberChatTitle(profile, sid, title)
+  for (const [key, thread] of Object.entries(get().threads)) {
+    if (thread.profile === profile && thread.sid === sid) update(key, { title })
+  }
+  useSessionChanges.setState((s) => ({ version: s.version + 1 }))
+}
+
+export function RenameChat({
+  t,
+  close = () => modal(),
+  listed,
+}: {
+  t: Pick<Thread, 'profile' | 'sid' | 'title' | 'requested' | 'draftProject' | 'draftTitle'>
+  close?: () => void
+  listed?: ReviewStamp
+}) {
+  const draft = !t.requested && !t.sid
+  const [name, type] = useState((draft ? t.draftTitle : t.title) ?? '')
+  const [busy, wait] = useState(false)
+  const [error, fail] = useState('')
+  const canSave = !busy && (!!name.trim() || (draft && !!t.draftTitle))
+  async function save() {
+    if (!canSave) return
+    wait(true)
+    fail('')
+    try {
+      if (draft) nameDraft(newDraftKey(t.profile, t.draftProject?.id), name)
+      else if (t.sid && t.requested) await saveChatTitle(t.profile, t.sid, name, listed)
+      else throw Error('Reopen the chat before renaming it.')
+      close()
+    } catch (e) {
+      fail(errorText(e))
+    } finally {
+      wait(false)
+    }
+  }
+  return (
+    <Dialog
+      onClose={close}
+      header
+      label={draft && !t.draftTitle ? 'Name chat' : 'Rename chat'}
+      footer={
+        <>
+          <button className="secondary" disabled={busy} onClick={close}>
+            Cancel
+          </button>
+          <button className="primary" disabled={!canSave} onClick={() => void save()}>
+            Save
+          </button>
+        </>
+      }
+    >
+      <div className="dialog-body">
+        <input
+          data-focus
+          aria-label="Chat title"
+          className="field"
+          value={name}
+          maxLength={120}
+          onChange={(e) => type(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) void save()
+          }}
+        />
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+      </div>
+    </Dialog>
+  )
+}

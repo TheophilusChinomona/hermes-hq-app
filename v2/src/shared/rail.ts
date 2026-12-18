@@ -1,0 +1,100 @@
+import {clawPlaces} from './clawSections'
+import {isGatewayTool} from './gatewayTools'
+import {workPages,defaultPins,type Destination} from '../workspace'
+import {nativeGroups} from './native'
+import {workRoute} from './gatewayActions'
+import {canOpenAgent,isOpenClaw} from './availability'
+import type {AdvancedPreferences} from './sync'
+import type {HostInfo} from './types'
+export type RailLayout={order:string[];hidden:string[]}
+type Pins={workspacePins:Destination[];nativePins:string[];railLayout?:RailLayout}
+type RailPrefs=Pins&{appearance?:AdvancedPreferences}
+export const kanbanKey='pages.kanbanTab.override.{account}'
+export function kanbanMode(p:RailPrefs){
+ const mode=p.appearance?.[kanbanKey]
+ return mode==='off'||mode==='on'?mode:'auto'
+}
+// The shared tab preference is an overlay. Switching it back to Automatic
+// restores this window's original pins, including a dormant or hidden one.
+export function sidebarLayout(p:RailPrefs){
+ const saved=railLayout(p)
+ const mode=kanbanMode(p)
+ if(mode==='auto')return saved
+ const order=mode==='on'&&!saved.order.includes('board')?[...saved.order,'board']:saved.order
+ const hidden=saved.hidden.filter(id=>id!=='board')
+ if(mode==='off'&&order.includes('board'))hidden.push('board')
+ return {order,hidden}
+}
+export function commitLayout(p:RailPrefs,draft:RailLayout,reset=false):RailPrefs{
+ const mode=kanbanMode(p)
+ if(mode==='auto')return saveRail(draft)
+ const visible=draft.order.includes('board')&&!draft.hidden.includes('board')
+ if(reset||visible!==(mode==='on'))return {...saveRail(draft),appearance:{...p.appearance,[kanbanKey]:'auto'}}
+ const original=railLayout(p)
+ // Editing other destinations must not materialize a forced pin or change
+ // its saved hidden state.
+ if(!original.order.includes('board'))return saveRail({order:draft.order.filter(id=>id!=='board'),hidden:draft.hidden.filter(id=>id!=='board')})
+ if(draft.order.includes('board')){
+  const hidden=draft.hidden.filter(id=>id!=='board')
+  if(original.hidden.includes('board'))hidden.push('board')
+  return saveRail({...draft,hidden})
+ }
+ return saveRail(draft)
+}
+export const builtIn=['sessions','gateway']
+// Connect Apps belongs to this window. Keep its pin out of the companion's URL registry.
+export const workspaceEntries=[...nativeGroups.flatMap(group=>group.entries), { id: 'connect-apps', title: 'Connect Apps' }]
+export const nativeIds=workspaceEntries.map(x=>x.id).filter(id=>!workPages.includes(id as Destination))
+export const isDivider=(id:string)=>/^separator-\d{1,3}$/.test(id)
+export const isWork=(id:string):id is Destination=>workPages.includes(id as Destination)
+export const resetRail: Pins={workspacePins:[...defaultPins],nativePins:[],railLayout:undefined}
+
+export function defaultRail(host?:HostInfo):Pins {
+ if (!isOpenClaw(host)) return resetRail
+ // The first host reply can precede the gateway handshake. Keep Jobs dormant
+ // until railAvailable sees cron.list, just like a restored pin.
+ return saveRail({ order: ['bots', 'sessions', 'jobs', 'gateway'], hidden: [] })
+}
+
+export function railAvailable(id:string,host?:HostInfo){
+ if(id==='device-access')return host?.platform==='darwin'&&!isOpenClaw(host)
+ if(isGatewayTool(id))return !isOpenClaw(host)
+ if(isOpenClaw(host)&&Object.hasOwn(clawPlaces,id))return canOpenAgent(host,'system',clawPlaces[id])
+ return isWork(id)?!!workRoute(host,id):id==='bots'||isDivider(id)||builtIn.includes(id)||!!host?.nativeWorkspace&&nativeIds.includes(id)&&(!isOpenClaw(host)||id.startsWith('openclaw:')||id==='workspace-gateways')
+}
+export function railLayout(prefs:Pins):RailLayout{
+ const {workspacePins,nativePins,railLayout:saved}=prefs
+ const selected=new Set(['bots',...workspacePins.filter(isWork),...nativePins.filter(id=>nativeIds.includes(id))])
+ const order:string[]=[]
+ if(Array.isArray(saved?.order))for(const id of saved.order.slice(0,100)){
+    if(typeof id==='string'&&!order.includes(id)&&(selected.has(id)||isDivider(id)))order.push(id)
+ }
+ if(!order.includes('bots'))order.unshift('bots')
+ for(const id of selected)if(!order.includes(id))order.push(id)
+ const hidden=order.filter(id=>!isDivider(id)&&Array.isArray(saved?.hidden)&&saved.hidden.includes(id))
+ if(hidden.includes('bots')&&(!order.includes('sessions')||hidden.includes('sessions')))hidden.splice(hidden.indexOf('bots'),1)
+ return {order,hidden}
+}
+export function visibleRail(prefs:RailPrefs,host?:HostInfo){
+ const {order,hidden}=sidebarLayout(prefs)
+ const pins=order.filter(id=>!hidden.includes(id)&&railAvailable(id,host))
+ return pins.filter((id,i)=>!isDivider(id)||i>0&&!isDivider(pins[i-1])&&pins.slice(i+1).some(id=>!isDivider(id)))
+}
+export function saveRail(next:RailLayout): Pins {
+ const workspacePins=next.order.filter(isWork)
+ const nativePins=next.order.filter(id=>nativeIds.includes(id))
+ const layout=railLayout({workspacePins,nativePins,railLayout:next})
+ return {workspacePins,nativePins,railLayout:layout}
+}
+export function pinChange(prefs:RailPrefs,id:string):RailPrefs{
+ const {order,hidden}=id==='board'?sidebarLayout(prefs):railLayout(prefs)
+ const visible=order.includes(id)&&!hidden.includes(id)
+ const shuffled=visible&&id!=='bots'?order.filter(k=>k!==id):[...new Set([...order,id])]
+ const next={order:shuffled,hidden:visible&&id==='bots'?[...hidden,id]:hidden.filter(k=>k!==id)}
+ return id==='board'?commitLayout(prefs,next):saveRail(next)
+}
+export function moveRail(layout:RailLayout,from:number,to:number){
+ const order=[...layout.order]
+ if(from>=0&&to>=0&&to<order.length&&from<order.length)order.splice(to,0,...order.splice(from,1))
+ return {...layout,order}
+}

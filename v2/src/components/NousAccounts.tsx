@@ -1,0 +1,374 @@
+import { useState } from 'react'
+import { openAgent, useHQ } from '../store'
+import type { Ops } from '../shared/types'
+import { Dialog, Feedback, Row, Section, Toggle, useResource } from './ui'
+import { Refresh, useAction } from './agent/Workspace'
+import { AgentSearch } from './agent/Config'
+import '../agent.css'
+type Props = { profile: string; slug: string; name: string; changed: () => void }
+type Result = Ops['nous'][1]
+type Account = NonNullable<Result['view']>['accounts'][number]
+type Scoped<Q> = Q extends unknown ? Omit<Q, 'profile' | 'slug'> : never
+type Command = Scoped<Ops['nous'][0]>
+export function NousAccounts(props: Props) {
+  const [open, show] = useState(false)
+  return (
+    <>
+      <Row
+        action={() => show(true)}
+        detail="Add another login, rename or remove an account and review shared permissions"
+      >
+        Nous accounts & tool access
+      </Row>
+      {open && <Editor {...props} close={() => show(false)} />}
+    </>
+  )
+}
+function Editor({ profile, slug, name, changed, close }: Props & { close: () => void }) {
+  const locked = useHQ((s) => s.host?.readOnly)
+  const call = (q: Command) => window.hq.call('nous', { profile, slug, ...q })
+  const [tick, update] = useState(0)
+  const data = useResource(
+    async () => (await call({ action: 'list', refresh: tick > 0 })).view,
+    [slug, profile, tick],
+  )
+  const action = useAction(),
+    view = data.value,
+    policy = view?.policy,
+    revision = view?.revision ?? ''
+  const [mode, edit] = useState<'add' | 'rename' | 'remove' | 'tools' | 'toggle' | 'review'>()
+  const [selected, choose] = useState<Account>()
+  const [flow, track] = useState<Result['flow']>()
+  const [impact, show] = useState<Result['impact']>()
+  const [alias, type] = useState('')
+  const [draft, change] = useState<Record<string, boolean>>({})
+  const [query, find] = useState('')
+  const [notice, inform] = useState('')
+  const [discard, ask] = useState(false)
+  const changes =
+    policy?.tools.filter((t) => Object.hasOwn(draft, t.slug) && draft[t.slug] !== t.enabled) ?? []
+  function reset() {
+    edit(undefined)
+    choose(undefined)
+    type('')
+    show(undefined)
+    change({})
+    find('')
+    ask(false)
+    action.reset()
+  }
+  function run(request: Command) {
+    inform('')
+    void action.run(async () => {
+      const result = await call(request)
+      if (result.impact) {
+        show(result.impact)
+        return
+      }
+      track(result.flow)
+      inform(result.message ?? '')
+      if (!result.flow) {
+        reset()
+        update((n) => n + 1)
+        changed()
+      }
+    })
+  }
+  function start(next: typeof mode, row?: Account) {
+    reset()
+    inform('')
+    edit(next)
+    choose(row)
+    type(next === 'rename' ? (row?.alias ?? '') : '')
+    if (next === 'remove' && row) run({ action: 'impact', revision, id: row.id })
+  }
+  const back = (
+    <button className="secondary" onClick={reset}>
+      Cancel
+    </button>
+  )
+  const dirty = changes.length || (alias && alias !== selected?.alias)
+  const leave = () => {
+    if (!action.busy) {
+      if (dirty && !flow) ask(true)
+      else close()
+    }
+  }
+  const who = (account: Account) => account.alias || account.label || 'Unnamed account'
+  return (
+    <Dialog header label={name + ' · Nous accounts'} onClose={leave}>
+      <div className="dialog-body">
+        <Feedback {...data} />
+        {data.error && (
+          <Row action={() => openAgent('model', 'provider-accounts', profile)}>Provider accounts</Row>
+        )}
+        {action.feedback}
+        {notice && <p role="status">{notice}</p>}
+        {view && (
+          <fieldset className="agent-form" disabled={action.busy}>
+            {discard ? (
+              <>
+                <p>Discard these account changes?</p>
+                <button className="secondary" onClick={() => ask(false)}>
+                  Keep editing
+                </button>
+                <button className="primary" onClick={close}>
+                  Discard
+                </button>
+              </>
+            ) : flow ? (
+              <>
+                <p>
+                  Finish signing in to {name} for @{profile} in your browser.
+                </p>
+                <button className="primary" onClick={() => run({ action: 'open', ...flow })}>
+                  Open {flow.host}
+                </button>
+                <button className="secondary" onClick={() => run({ action: 'check', ticket: flow.ticket })}>
+                  Check sign-in
+                </button>
+                <button className="secondary" onClick={() => run({ action: 'stop', ticket: flow.ticket })}>
+                  Stop waiting
+                </button>
+              </>
+            ) : mode === 'rename' || mode === 'add' ? (
+              <>
+                <label>
+                  {mode === 'add' ? 'Add another account' : 'Rename ' + who(selected!)}
+                  <input
+                    aria-label="Account name"
+                    className="field"
+                    value={alias}
+                    maxLength={32}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="work"
+                    onChange={(e) => type(e.target.value.toLowerCase())}
+                  />
+                </label>
+                <p>
+                  Use lowercase letters, numbers and dashes. Names are shared by Bots using this Nous account.
+                </p>
+                <button
+                  className="primary"
+                  disabled={!!locked || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(alias) || alias === selected?.alias}
+                  onClick={() =>
+                    run(
+                      mode === 'rename'
+                        ? { action: 'rename', id: selected!.id, alias, revision }
+                        : { action: 'connect', alias, revision },
+                    )
+                  }
+                >
+                  {mode === 'add' ? 'Start sign-in' : 'Save account name'}
+                </button>
+                {back}
+              </>
+            ) : mode === 'remove' ? (
+              <>
+                {impact && (
+                  <>
+                    <strong>
+                      Disconnect {who(selected!)} from {name}?
+                    </strong>
+                    <p>
+                      This affects {impact.bots.map((p) => '@' + p).join(', ')} on this gateway.
+                    </p>
+                    {!!impact.unavailable.length && (
+                      <p role="alert">Couldn’t check {impact.unavailable.map((p) => '@' + p).join(', ')}.</p>
+                    )}
+                    <p>This also disconnects clients on other gateways using the same Nous account.</p>
+                    <button
+                      className="secondary danger"
+                      disabled={locked}
+                      onClick={() =>
+                        run({ action: 'remove', revision, id: selected!.id, impact: impact.revision })
+                      }
+                    >
+                      Disconnect shared account
+                    </button>
+                  </>
+                )}
+                {back}
+              </>
+            ) : mode === 'toggle' && policy ? (
+              <>
+                <p>
+                  {policy.enabled ? 'Disable' : 'Enable'} {name} for every Bot and connection on this Nous
+                  account?
+                </p>
+                <button
+                  className="primary"
+                  disabled={locked}
+                  onClick={() => run({ action: 'enable', revision, enabled: !policy.enabled })}
+                >
+                  Confirm shared access
+                </button>
+                {back}
+              </>
+            ) : (mode === 'tools' || mode === 'review') && policy ? (
+              <>
+                <p>
+                  Tool changes apply to every {name} connection on this Nous account. Organization rules still
+                  apply.
+                </p>
+                {mode === 'tools' && <AgentSearch value={query} change={find} label="Filter Nous tools" />}
+                {(mode === 'review'
+                  ? changes
+                  : policy.tools.filter((t) =>
+                      (t.name + ' ' + t.facet + ' ' + t.description)
+                        .toLowerCase()
+                        .includes(query.toLowerCase()),
+                    )
+                ).map((t) => (
+                  <Row
+                    key={t.slug}
+                    detail={
+                      mode === 'review'
+                        ? draft[t.slug]
+                          ? 'Enable'
+                          : 'Disable'
+                        : [t.locked && 'Managed by policy', t.facet, t.description]
+                            .filter(Boolean)
+                            .join(' · ')
+                    }
+                    right={
+                      mode === 'tools' ? (
+                        <Toggle
+                          label={'Allow ' + t.name}
+                          on={draft[t.slug] ?? t.enabled}
+                          disabled={!!locked || t.locked || policy.stale || !policy.enabled}
+                          change={(on) => change({ ...draft, [t.slug]: on })}
+                        />
+                      ) : undefined
+                    }
+                  >
+                    {t.name}
+                  </Row>
+                ))}
+                {policy.stale && <p>Refresh the tool list before changing access.</p>}
+                {mode === 'review' ? (
+                  <>
+                    <button
+                      className="primary"
+                      disabled={locked}
+                      onClick={() =>
+                        run({
+                          action: 'tools',
+                          revision,
+                          changes: Object.fromEntries(changes.map((t) => [t.slug, draft[t.slug]])),
+                        })
+                      }
+                    >
+                      Save shared permissions
+                    </button>
+                    <button className="secondary" onClick={() => edit('tools')}>
+                      Keep editing
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="primary"
+                    disabled={!!locked || !changes.length}
+                    onClick={() => edit('review')}
+                  >
+                    Review changes ({changes.length})
+                  </button>
+                )}
+                {back}
+              </>
+            ) : (
+              <>
+                <Section
+                  title={'Connected through @' + profile}
+                  action={<Refresh label="Nous accounts" refresh={() => update((n) => n + 1)} />}
+                >
+                  {view.accounts.map((a) => (
+                    <div key={a.id}>
+                      <Row
+                        detail={[
+                          a.alias && a.label,
+                          a.retired ? 'Retired' : a.status,
+                          a.active && !a.retired && 'Current',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      >
+                        {who(a)}
+                      </Row>
+                      {!locked && !a.retired && (
+                        <div className="agent-actions left">
+                          {view.named && (
+                            <button className="secondary" onClick={() => start('rename', a)}>
+                              Rename {who(a)}
+                            </button>
+                          )}
+                          <button
+                            className="secondary"
+                            onClick={() => run({ action: 'connect', revision, id: a.id })}
+                          >
+                            Reconnect {who(a)}
+                          </button>
+                          <button className="secondary" onClick={() => start('remove', a)}>
+                            Disconnect {who(a)}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {!view.accounts.length && <Row>No accounts connected.</Row>}
+                  {view.named && !locked && <Row action={() => start('add')}>Add named account</Row>}
+                  {!view.named && <p>Update Hermes to name accounts or connect another one.</p>}
+                </Section>
+                <Section title="Shared Nous access">
+                  <p>These permissions apply to all {name} logins and Bots on the same Nous account.</p>
+                  {!policy ? (
+                    <Row action={() => openAgent('model', 'provider-accounts', profile)}>
+                      Check Nous sign-in
+                    </Row>
+                  ) : (
+                    <>
+                      <Row
+                        action={locked || policy.locked ? undefined : () => start('toggle')}
+                        detail={policy.locked ? 'Managed by policy' : policy.enabled ? 'Enabled' : 'Disabled'}
+                      >
+                        {policy.enabled ? 'Disable' : 'Enable'} {name}
+                      </Row>
+                      {policy.available ? (
+                        <Row
+                          action={() => start('tools')}
+                          detail={
+                            policy.tools.filter((t) => t.enabled).length +
+                            ' of ' +
+                            policy.tools.length +
+                            ' tools allowed'
+                          }
+                        >
+                          Manage tool permissions
+                        </Row>
+                      ) : (
+                        <p>Tool details unavailable. Refresh to try again.</p>
+                      )}
+                    </>
+                  )}
+                </Section>
+              </>
+            )}
+            {action.error && (
+              <button
+                className="secondary"
+                onClick={() => {
+                  reset()
+                  track(undefined)
+                  update((n) => n + 1)
+                }}
+              >
+                Reload accounts
+              </button>
+            )}
+          </fieldset>
+        )}
+      </div>
+    </Dialog>
+  )
+}

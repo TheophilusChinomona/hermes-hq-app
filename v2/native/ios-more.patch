@@ -1,0 +1,1466 @@
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -3,7 +3,7 @@
+ // in More › Workspace), the More root, cold-launch tab restore (0–4, per account), the gateway events the pages use
+ // (`cron.changed`, `gateway.ready`) and the app's foreground/background for them. [taborder] "Tab n" is the tab's tag
+ // (`HQTab`): Settings › Tabs can put it anywhere in the bar. [customtabs] It can also hide Jobs or Kanban/Artifacts
+-// (their page is then a More row) and make a More page a tab of its own (the row then leaves More).
++// and pin More pages. The iOS launcher includes pinned work alongside unpinned work.
+ 
+ import UIKit
+ 
+@@ -452,14 +452,14 @@
+         }
+         if let tab3Nav { out.append(tab3Nav) }
+         out += pageTabs()
+-        if let moreNav, !visibleMoreSections().flatMap({ $0.rows() }).isEmpty { out.append(moreNav) }
++        if let moreNav, !DeviceWord.isMac || !visibleMoreSections().flatMap({ $0.rows() }).isEmpty { out.append(moreNav) }
+         return out
+     }
+ 
++    /// Shared by the iPhone gear and Mac Settings window.
++    static let settingsRowID = "settings"
++
+     #if targetEnvironment(macCatalyst)
+-    /// [mac] Settings' More row: on the Mac a window of its own, never a sidebar place (Mac polish #6: chosen as one, it
+-    /// added no row and opened the window each time the places were made again).
+-    static let settingsRowID = "settings"
+     /// [mac-layout] More's sections whose pages are the Mac sidebar's Tools.
+     static let toolSections: Set<String> = ["workspace", "files", "insights"]
+     /// The Marketplace and plugin pages follow the working pages in Tools.
+@@ -625,8 +625,8 @@
+         "kanban", "artifacts", "pinned", QuickTileStore.rowID,
+     ]
+ 
+-    /// Every More row, the ones that are tabs now too (More search, Settings › Tabs).
+-    func moreSections() -> [MoreSection] {
++    /// Registered pages for search and Edit Tabs. The launcher also includes visible main tabs.
++    func moreSections(includingPinned: Bool = false) -> [MoreSection] {
+         var sections = Self.registered
+         if account?.isOpenClaw == true {
+             sections.removeValue(forKey: PluginPagesMore.section)
+@@ -638,8 +638,8 @@
+             }
+         }
+         var workspace: [MoreRow] = []
+-        let shown = TabOrder.tabs(for: account?.id)
+-        // [customtabs] A hidden Jobs tab, and a hidden Kanban or Artifacts tab, are pages in More.
++        // Browsing More includes pinned work. Search and the tab editor already list main tabs separately.
++        let shown = includingPinned ? [] : TabOrder.displayed(TabOrder.tabs(for: account?.id), openClaw: account?.isOpenClaw == true)
+         if !shown.contains(.main(.jobs)), jobsStore != nil {
+             workspace.append(MoreRow(id: "jobs", title: "Jobs", symbol: "calendar.badge.clock", image: nil,
+                                      tile: UIColor(red: 1, green: 0x45 / 255, blue: 0x3A / 255, alpha: 1)) { [weak self] in self?.makeJobs() })
+@@ -681,6 +681,15 @@
+                                tile: UIColor(red: 0x32 / 255, green: 0xAD / 255, blue: 0xE6 / 255, alpha: 1)) { [weak self] in self?.makeBots() }
+             all["channels"] = MoreSection(id: "channels", header: rest?.header ?? "Bots & Channels") { [bots] + (rest?.rows() ?? []) }
+         }
++        if includingPinned, let main = host as? MainTabController {
++            let tab = main.controller(for: .sessions)
++            if tab != nil || BotsViewController.drawerApp(appServices) != nil {
++                let rest = all["channels"]
++                let chats = MoreRow(id: "sessions", title: tab?.tabBarItem.title ?? "All Chats",
++                                    symbol: "bubble.left.and.bubble.right.fill", image: nil, tile: .systemBlue) { nil }
++                all["channels"] = MoreSection(id: "channels", header: "Chats") { (rest?.rows() ?? []) + [chats] }
++            }
++        }
+         // An unknown section would otherwise silently land at the bottom of More.
+         assert(Set(all.keys).isSubset(of: Self.sectionOrder),
+                "Choose a place in PagesTabs.sectionOrder for \(Set(all.keys).subtracting(Self.sectionOrder))")
+@@ -703,7 +712,7 @@
+     private func moreChanged() {
+         guard built, let host, let current = hostTabs, current.count >= 2 else { more?.reload(); return }
+         let next = buildTabs()
+-        more?.reload()   // after: a page that just became (or stopped being) a tab leaves (or joins) the list
++        more?.reload()   // refresh available destinations and pin actions
+         guard !next.elementsEqual(tabs, by: ===) else { return }
+         let selected = host.selectedViewController?.tabBarItem.tag
+         tabs = next
+--- a/App/Pages/More/MoreLauncher.swift
++++ b/App/Pages/More/MoreLauncher.swift
+@@ -1,242 +1,37 @@
+-// The iPhone grid is a presentation of the same sections as the list. A pinned or unavailable
+-// tool disappears before layout, so even and odd groups change without placeholder cells.
+-import SwiftUI
+ import UIKit
+ 
++/// Phone More uses a single list. Leave the registry intact for search, tab editing and direct routes.
+ @MainActor enum MoreLauncher {
+-    static let listKey = "hqn.more.compactList"
+     static var phone: Bool { !DeviceWord.isMac && UIDevice.current.userInterfaceIdiom == .phone }
++    static var iconSide: CGFloat { HQFont.scaled(24) }
++    static var gap: CGFloat { HQFont.scaled(14) }
+ 
+-    enum Section: Equatable {
+-        case list, account, tools(Int)
++    static func ordered(_ rows: [MoreRow]) -> [MoreRow] {
++        let first = ["tasks", "kanban", "jobs", "terminal", "files", "artifacts", "pinned", QuickTileStore.rowID, "review"]
++        return rows.sorted { (first.firstIndex(of: $0.id) ?? first.count) < (first.firstIndex(of: $1.id) ?? first.count) }
++    }
+ 
+-        func wideRow(_ index: Int) -> Bool {
+-            if case .tools(let n) = self { return !n.isMultiple(of: 2) && index == n - 1 }
+-            return false
++    static func symbol(_ row: MoreRow) -> UIImage? {
++        let size = HQFont.scaled(18)
++        switch row.id {
++        case "kanban": return TabIcons.kanban(pointSize: size)
++        case PagesTabs.botsRowID: return TabIcons.bot(pointSize: size)
++        default:
++            return MoreViewController.glyph(row, configuration: UIImage.SymbolConfiguration(pointSize: size, weight: .regular))
+         }
+     }
+ 
+-    static func presentation(id: String, rows: [MoreRow], grid: Bool, compactAccount: Bool) -> Section {
+-        if id == "account", compactAccount, rows.map(\.id) == ["gateway", "settings"],
+-           rows[1].badge?() == nil { return .account }
+-        guard grid, id == "workspace" || id == "files", !rows.isEmpty,
+-              rows.allSatisfy({ $0.card == nil && !$0.dimmed && $0.badge == nil }) else { return .list }
+-        return .tools(rows.count)
+-    }
+-
+-    static let gap: CGFloat = 12
+-    static let side: CGFloat = 18
+-    static var titleFont: UIFont { HQFont.preferred(.body).pagesWeight(.semibold) }
+-    static var tileHeight: CGFloat { max(108, ceil(titleFont.lineHeight) * 2 + 66) }
+-
+-    static func layout(_ style: Section, width: CGFloat) -> NSCollectionLayoutSection? {
+-        func size(_ height: CGFloat, width: NSCollectionLayoutDimension = .fractionalWidth(1)) -> NSCollectionLayoutSize {
+-            NSCollectionLayoutSize(widthDimension: width, heightDimension: .absolute(height))
+-        }
+-        switch style {
+-        case .list: return nil
+-        case .account:
+-            let group = NSCollectionLayoutGroup.horizontal(layoutSize: size(68), subitems: [
+-                NSCollectionLayoutItem(layoutSize: size(68, width: .fractionalWidth(0.65))),
+-                NSCollectionLayoutItem(layoutSize: size(68, width: .fractionalWidth(0.35)))
+-            ])
+-            let section = NSCollectionLayoutSection(group: group)
+-            section.contentInsets = .init(top: 10, leading: side, bottom: 0, trailing: side)
+-            return section
+-        case .tools(let count):
+-            let height = tileHeight
+-            var rows: [NSCollectionLayoutItem] = []
+-            let column = max(1, (width - side * 2 - gap) / 2)
+-            for _ in 0..<(count / 2) {
+-                let tile = NSCollectionLayoutItem(layoutSize: size(height, width: .absolute(column)))
+-                let pair = NSCollectionLayoutGroup.horizontal(layoutSize: size(height), subitems: [tile, tile])
+-                pair.interItemSpacing = .fixed(gap)
+-                rows.append(pair)
+-            }
+-            let tail: CGFloat = count.isMultiple(of: 2) ? 0 : 58
+-            if tail > 0 { rows.append(NSCollectionLayoutItem(layoutSize: size(tail))) }
+-            let total = CGFloat(count / 2) * height + tail + CGFloat(rows.count - 1) * gap
+-            let group = NSCollectionLayoutGroup.vertical(layoutSize: size(total), subitems: rows)
+-            group.interItemSpacing = .fixed(gap)
+-            let section = NSCollectionLayoutSection(group: group)
+-            section.contentInsets = .init(top: 0, leading: side, bottom: 0, trailing: side)
+-            section.boundarySupplementaryItems = [NSCollectionLayoutBoundarySupplementaryItem(
+-                layoutSize: size(ceil(HQSectionHeaderStyle.uiFont.lineHeight) + 30),
+-                elementKind: MoreToolsHeader.kind, alignment: .top)]
+-            return section
+-        }
+-    }
+-
+-    static func symbol(_ row: MoreRow) -> UIImage? {
+-        let name: String?
+-        switch row.id {
+-        case QuickTileStore.rowID: name = "star.fill"
+-        case "files": name = "folder.fill"
+-        case "review": name = "plus.forwardslash.minus"
+-        default: name = row.symbol
+-        }
+-        let style = UIImage.SymbolConfiguration(pointSize: HQFont.scaled(23, like: .body, cap: 27).pointSize, weight: .medium)
+-        return (name.flatMap { UIImage(systemName: $0, withConfiguration: style) } ?? row.image)?.withRenderingMode(.alwaysTemplate)
++    static func style(_ content: inout UIListContentConfiguration, for row: MoreRow) {
++        let slot = CGSize(width: iconSide, height: iconSide)
++        content.image = symbol(row)
++        content.imageProperties.maximumSize = slot
++        content.imageProperties.reservedLayoutSize = slot
++        content.imageToTextPadding = gap
++        content.textProperties.font = HQFont.preferred(.body)
++        content.textProperties.color = HQPalette.label
++        content.textProperties.numberOfLines = 0
++        content.secondaryTextProperties.font = HQFont.preferred(.subheadline)
++        let pad = max(12, ceil((52 - iconSide) / 2))
++        content.directionalLayoutMargins = .init(top: pad, leading: ListGutter.side, bottom: pad, trailing: ListGutter.side)
+     }
+ }
+-
+-final class MoreToolsHeader: UICollectionReusableView {
+-    static let kind = "more.tools.header"
+-    private let name = UILabel()
+-    private let hint = UILabel()
+-
+-    override init(frame: CGRect) {
+-        super.init(frame: frame)
+-        for label in [name, hint] {
+-            label.textColor = HQPalette.label2
+-            label.translatesAutoresizingMaskIntoConstraints = false
+-            addSubview(label)
+-        }
+-        name.accessibilityTraits = .header
+-        hint.isAccessibilityElement = false
+-        hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+-        NSLayoutConstraint.activate([
+-            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+-            name.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+-            hint.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: 8),
+-            hint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+-            hint.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor)
+-        ])
+-    }
+-
+-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+-
+-    func configure(_ title: String?, pinHint: Bool) {
+-        name.text = title
+-        name.font = HQSectionHeaderStyle.uiFont
+-        hint.font = HQFont.preferred(.footnote)
+-        hint.text = pinHint ? "Hold to pin" : nil
+-    }
+-}
+-
+-final class MoreToolCell: UICollectionViewCell {
+-    private let name = UILabel()
+-    private let icon = UIImageView()
+-    private let value = UILabel()
+-    private let options = UIButton(type: .system)
+-    private var wide = false
+-
+-    override init(frame: CGRect) {
+-        super.init(frame: frame)
+-        contentView.layer.cornerRadius = 20
+-        contentView.layer.cornerCurve = .continuous
+-        contentView.backgroundColor = HQPalette.lifted
+-        name.textColor = HQPalette.label
+-        name.numberOfLines = 2
+-        icon.contentMode = .scaleAspectFit
+-        value.numberOfLines = 2
+-        options.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)), for: .normal)
+-        options.tintColor = HQPalette.label2
+-        options.showsMenuAsPrimaryAction = true
+-        for child in [name, icon, value, options] { contentView.addSubview(child) }
+-        isAccessibilityElement = true
+-        accessibilityTraits = .button
+-    }
+-
+-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+-
+-    func configure(_ row: MoreRow, wide: Bool, status: MoreRowStatus?, menu: UIMenu?) {
+-        self.wide = wide
+-        name.font = MoreLauncher.titleFont
+-        name.text = row.title
+-        icon.image = MoreLauncher.symbol(row)
+-        // Terminal's charcoal list tile is a backdrop for a white glyph. Here the glyph
+-        // stands alone, so use the theme's foreground ink on both light and dark cards.
+-        let tint = row.id == "terminal" ? HQPalette.label.withAlphaComponent(0.68) : row.tile
+-        icon.tintColor = Theme.inkIcons == nil ? tint : HQPalette.label
+-        value.font = HQFont.preferred(.footnote)
+-        value.text = status?.text
+-        value.textColor = status?.isIssue == true ? HQPalette.red : HQPalette.label2
+-        options.isHidden = menu == nil
+-        options.menu = menu
+-        options.accessibilityLabel = "\(row.title) options"
+-        options.accessibilityIdentifier = "more.options.\(row.id)"
+-        accessibilityIdentifier = "more-row-\(row.id)"
+-        accessibilityLabel = row.title
+-        accessibilityValue = status?.spoken
+-        setNeedsLayout()
+-    }
+-
+-    override var isHighlighted: Bool {
+-        didSet { contentView.backgroundColor = isHighlighted ? HQPalette.cellPressed : HQPalette.lifted }
+-    }
+-
+-    override func layoutSubviews() {
+-        super.layoutSubviews()
+-        let w = contentView.bounds.width, h = contentView.bounds.height
+-        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+-        func frame(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+-            CGRect(x: rtl ? w - x - width : x, y: y, width: max(0, width), height: height)
+-        }
+-        let trailing: CGFloat = options.isHidden ? 15 : 46
+-        value.textAlignment = rtl ? .left : .right
+-        options.frame = frame(w - 47, wide ? (h - 44) / 2 : 3, 44, 44)
+-        if wide {
+-            icon.frame = frame(16, (h - 27) / 2, 27, 27)
+-            let room = w - 56 - trailing
+-            let used = min(room, ceil(name.intrinsicContentSize.width))
+-            name.frame = frame(56, 0, used, h)
+-            value.frame = frame(64 + used, 0, room - used - 8, h)
+-        } else {
+-            let room = w - 15 - trailing
+-            let lines = name.sizeThatFits(CGSize(width: room, height: .greatestFiniteMagnitude))
+-            name.frame = frame(15, 13, room, ceil(lines.height))
+-            icon.frame = frame(15, h - 43, 30, 30)
+-            value.frame = frame(50, h - 49, w - 65, 42)
+-        }
+-    }
+-}
+-
+-// The two original rows stay separate, so tapping Settings still pushes its own page and both
+-// controls retain their accessibility identifiers. A long gateway name keeps its full spoken value.
+-final class MoreAccountCell: UICollectionViewCell {
+-    func configure(_ row: MoreRow, services: any AppServices) {
+-        let gateway = row.id == "gateway"
+-        let leading = effectiveUserInterfaceLayoutDirection == .leftToRight ? gateway : !gateway
+-        layer.cornerRadius = 24
+-        layer.cornerCurve = .continuous
+-        layer.maskedCorners = leading ? [.layerMinXMinYCorner, .layerMinXMaxYCorner] : [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+-        backgroundColor = HQPalette.lifted
+-        accessibilityIdentifier = "more-row-\(row.id)"
+-        if gateway {
+-            let model = SettingsRootModel(services: services)
+-            contentConfiguration = UIHostingConfiguration {
+-                HStack(spacing: 10) {
+-                    if model.isOpenClaw { OpenClawMark().frame(width: 44, height: 44) }
+-                    else { WornAppIcon(side: 44) }
+-                    VStack(alignment: .leading, spacing: 4) {
+-                        Text(model.gatewayName).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
+-                            .lineLimit(1).truncationMode(.middle)
+-                        HStack(spacing: 6) {
+-                            Circle().fill(model.dotColor).frame(width: 8, height: 8)
+-                            Text(model.rosterCount > 0 ? model.statusPieces.prefix(2).joined(separator: " · ") : model.stateWords)
+-                                .lineLimit(1).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+-                        }
+-                    }
+-                    Spacer(minLength: 0)
+-                }
+-                .accessibilityElement(children: .ignore)
+-                .accessibilityLabel(SettingsWords.gatewayCardLabel(name: model.gatewayName, status: model.statusLine, host: model.host))
+-                .accessibilityHint(SettingsWords.gatewayCardHint)
+-                .accessibilityAddTraits(.isButton)
+-            }.margins(.leading, 12).margins(.trailing, 2).margins(.vertical, 0)
+-        } else {
+-            contentConfiguration = UIHostingConfiguration {
+-                Label(row.title, systemImage: "gearshape").font(Font.hq(.subheadline, weight: .medium))
+-                    .lineLimit(1).minimumScaleFactor(0.88)
+-                    .foregroundStyle(Color.hqLabel).padding(.horizontal, 8).frame(height: 42)
+-                    .background(Color(uiColor: HQPalette.fill3), in: Capsule())
+-                    .accessibilityAddTraits(.isButton)
+-            }.margins(.leading, 0).margins(.trailing, 12).margins(.vertical, 0)
+-        }
+-    }
+-
+-    override var isHighlighted: Bool {
+-        didSet { backgroundColor = isHighlighted ? HQPalette.cellPressed : HQPalette.lifted }
+-    }
+-}
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -1,16 +1,12 @@
+-// The More tab's root (docs/spec/1x-pages.md §1.2). Rows and iPhone tiles share one snapshot and
+-// push their pages on More's own stack (the tab bar stays). Only rows that work are listed; other
+-// streams add theirs with `PagesTabs.registerMoreSection`.
+-
++// Work opens in its own tab or on this stack. Settings covers both the list and the dock.
+ import UIKit
+ 
+ final class MoreViewController: UIViewController, UICollectionViewDelegate {
+     private let sections: () -> [MoreSection]
+     private var current: [(section: MoreSection, rows: [MoreRow])] = []
+     private var collectionView: UICollectionView!
+-    private var presentations: [MoreLauncher.Section] = []
+     private var details: [String: String] = [:]
+-    private var layoutButton: UIBarButtonItem?
++    private var settingsButton: UIBarButtonItem?
+     private var dataSource: UICollectionViewDiffableDataSource<String, String>!
+     private var searchUI: MoreSearchUI?
+     private var notificationTokens: [NSObjectProtocol] = []
+@@ -36,19 +32,35 @@
+ 
+     override func viewDidLoad() {
+         super.viewDidLoad()
+-        view.backgroundColor = HQPalette.paneGroupedPage
+-        var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
++        let phone = MoreLauncher.phone
++        let canvas = phone ? HQPalette.panePage : HQPalette.paneGroupedPage
++        view.backgroundColor = canvas
++        var config = UICollectionLayoutListConfiguration(appearance: phone ? .plain : .insetGrouped)
+         config.headerMode = .supplementary
+         // [backdrop-cards] Clear: the page under it is the grouped colour (it follows the skin). The list's own colour
+         // was put back on every layout pass, over the clear `PageBackdrop` sets, so App Background never showed on More.
+         config.backgroundColor = .clear
+-        // [compact] iOS's own list, with the section gaps closer (as the SwiftUI pages' compact section spacing).
++        if phone {
++            config.headerTopPadding = 0
++            config.separatorConfiguration.color = HQPalette.separator
++            config.itemSeparatorHandler = { [weak self] path, separator in
++                var rule = separator
++                rule.topSeparatorVisibility = .hidden
++                if let self, current.indices.contains(path.section), path.item + 1 < current[path.section].rows.count {
++                    rule.bottomSeparatorVisibility = .visible
++                } else {
++                    rule.bottomSeparatorVisibility = .hidden
++                }
++                rule.bottomSeparatorInsets = .init(top: 0, leading: ListGutter.side + MoreLauncher.iconSide + MoreLauncher.gap,
++                                                    bottom: 0, trailing: ListGutter.side)
++                return rule
++            }
++            config.trailingSwipeActionsConfigurationProvider = { [weak self] path in
++                guard let self, let id = self.dataSource.itemIdentifier(for: path), let row = self.row(id) else { return nil }
++                return MorePinning.swipe(for: row, in: self)
++            }
++        }
+         let layout = UICollectionViewCompositionalLayout { [weak self] index, environment in
+-            if let self, self.presentations.indices.contains(index),
+-               let section = MoreLauncher.layout(self.presentations[index], width: environment.container.effectiveContentSize.width) {
+-                self.addLinksIfLast(to: section, index: index)
+-                return ScrollBarLane.keep(section)
+-            }
+             // [soft-cards] Owner 2026-11-13: "Stuff is just not consistent." On Soft Cards the groups stood 22, 5 and 5 pt
+             // apart: a group's name is set over its top inset, so a named group's card began right under the one
+             // above, and an unnamed group kept an empty header's room. On cards every group is one `sectionSpacing`
+@@ -59,9 +71,13 @@
+                 return current[at].section.header != nil
+             }
+             var config = config
+-            if onCards, !named(index) { config.headerMode = .none }
++            if phone || onCards, !named(index) { config.headerMode = .none }
+             let section = NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
+-            if onCards {
++            if phone {
++                section.boundarySupplementaryItems.forEach { $0.pinToVisibleBounds = false }
++                section.contentInsets.top = index == 0 ? 6 : 0
++                BackdropCards.card(section, on: onCards, header: named(index))
++            } else if onCards {
+                 let space = BackdropPlates.sectionSpacing
+                 // The first card starts where Bots' first does under the title.
+                 if named(index) { section.contentInsets.top = 0 } else { section.contentInsets.top = index > 0 ? space / 2 : Self.firstTop }
+@@ -82,16 +98,21 @@
+             self?.addLinksIfLast(to: section, index: index)
+             return ScrollBarLane.keep(section)
+         }
++        if phone { BackdropCards.register(in: layout) }
+         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+         collectionView.delegate = self
+         collectionView.accessibilityIdentifier = "more.list"
+-        collectionView.backgroundColor = HQPalette.paneGroupedPage   // [desktoplook] the page follows the skin
++        collectionView.backgroundColor = canvas   // [desktoplook] the page follows the skin
+         view.addSubview(collectionView)
+-        ListBarAppearance.pinTitle(in: self, grouped: true, softEdgeAround: collectionView)   // owner 2026-11-01: every tab's top
+-        PageBackdrop.install(in: self, clearing: [collectionView])   // [backdrop] Theme › App Background
+-        BackdropPlates.attach(to: collectionView, loose: [MoreLinksFooter.kind], ink: { [weak self] in PageBackdrop.inkStyle(on: self) }) { [weak self] in   // [backdrop-cards]
+-            PageBackdrop.showsPicture(on: self)
++        ListBarAppearance.pinTitle(in: self, grouped: !phone, softEdgeAround: collectionView)   // owner 2026-11-01: every tab's top
++        let backdrop = PageBackdrop.install(in: self, clearing: [collectionView])
++        if phone {
++            backdrop.onCardsChange = { [weak self] in BackdropCards.redraw(self?.dataSource) }
++        } else {
++            BackdropPlates.attach(to: collectionView, loose: [MoreLinksFooter.kind], ink: { [weak self] in PageBackdrop.inkStyle(on: self) }) { [weak self] in
++                PageBackdrop.showsPicture(on: self)
++            }
+         }
+         #if targetEnvironment(macCatalyst)
+         typealias RowCell = MacCardCell   // [mac] Stress test 2026-10-28 round 8: keeps the Desktop Look's card corners
+@@ -106,6 +127,13 @@
+             // [desktoplook2] filled panes inside an outlined box, the press as the desktop's inset box
+             if Theme.isDesktop {
+                 cell.configurationUpdateHandler = { cell, state in cell.backgroundConfiguration = DesktopLayout.rowBackground(state, filled: true) }
++            } else if phone {
++                // Plain list cells otherwise cover the themed page with the system background.
++                cell.configurationUpdateHandler = { cell, state in
++                    var background = UIBackgroundConfiguration.clear()
++                    background.backgroundColor = state.isHighlighted || state.isSelected ? HQPalette.cellPressed : .clear
++                    cell.backgroundConfiguration = background
++                }
+             } else if cell.configurationUpdateHandler != nil {
+                 cell.configurationUpdateHandler = nil
+                 cell.backgroundConfiguration = cell.defaultBackgroundConfiguration()
+@@ -126,66 +154,26 @@
+             cell.contentConfiguration = Self.rowContent(row, status: status)
+             // [mac] Stress test 2026-10-28 #51: More is a source list on the Mac, its rows have no › chevron.
+             cell.accessories = DeviceWord.isMac ? [] : [.disclosureIndicator()]
+-            if MorePinning.canPin(row, in: self) {
+-                let pin = UIButton(type: .system)
+-                pin.setImage(UIImage(systemName: "pin"), for: .normal)
+-                pin.tintColor = HQPalette.label2
+-                pin.frame.size = CGSize(width: 44, height: 44)
+-                pin.accessibilityIdentifier = "more.pin.\(row.id)"
+-                pin.accessibilityLabel = "Pin \(row.title)"
+-                pin.addAction(UIAction { [weak self] _ in
+-                    guard let self, let latest = self.row(id) else { return }
+-                    MorePinning.pin(latest, in: self)
+-                }, for: .touchUpInside)
+-                cell.accessories = [.customView(configuration: .init(customView: pin, placement: .trailing(), reservedLayoutWidth: .actual))]
+-            }
+             let badge = row.badge?().flatMap { $0.count > 0 ? $0 : nil }
+             if let badge {   // [addon-reminder] the red count, before the chevron
+                 cell.accessories.insert(.customView(configuration: .init(customView: CountBadge.view(badge.count), placement: .trailing(),
+                                                                          reservedLayoutWidth: .actual)), at: 0)
+             }
+             cell.accessibilityIdentifier = "more-row-\(row.id)"
+-            cell.accessibilityLabel = status.map { "\(row.title), \($0.spoken)" } ?? badge.map { "\(row.title), \($0.spoken)" }
+-            cell.accessibilityValue = status?.text
++            cell.accessibilityLabel = row.title
++            cell.accessibilityValue = status?.spoken ?? badge?.spoken
+         }
+         let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
+             elementKind: UICollectionView.elementKindSectionHeader) { [weak self] header, _, path in
+             header.contentConfiguration = Self.headerContent(self.flatMap { path.section < $0.current.count ? $0.current[path.section].section.header : nil })
+         }
+-        let tool = UICollectionView.CellRegistration<MoreToolCell, String> { [weak self] cell, path, id in
+-            guard let self, let row = self.row(id), self.presentations.indices.contains(path.section) else { return }
+-            let wide = self.presentations[path.section].wideRow(path.item)
+-            cell.configure(row, wide: wide, status: self.status(row), menu: MorePinning.menu(for: row, in: self))
+-            cell.accessibilityCustomActions = self.pinActions(row)
+-        }
+-        let account = UICollectionView.CellRegistration<MoreAccountCell, String> { [weak self] cell, _, id in
+-            guard let self, let row = self.row(id), let services = (self.tabBarController as? MainTabController)?.services else { return }
+-            cell.configure(row, services: services)
+-            cell.accessibilityCustomActions = self.pinActions(row)
+-        }
+-        let toolsHeader = UICollectionView.SupplementaryRegistration<MoreToolsHeader>(elementKind: MoreToolsHeader.kind) {
+-            [weak self] header, _, path in
+-            guard let self, self.current.indices.contains(path.section) else { return }
+-            let group = self.current[path.section]
+-            let pinHint = group.section.id == "workspace" && InAppTips.isOn &&
+-                group.rows.contains { MorePinning.canPin($0, in: self) }
+-            header.configure(group.section.header, pinHint: pinHint)
+-        }
+-        dataSource = UICollectionViewDiffableDataSource<String, String>(collectionView: collectionView) { [weak self] cv, path, id in
+-            if let self, self.presentations.indices.contains(path.section) {
+-                switch self.presentations[path.section] {
+-                case .tools: return cv.dequeueConfiguredReusableCell(using: tool, for: path, item: id)
+-                case .account: return cv.dequeueConfiguredReusableCell(using: account, for: path, item: id)
+-                case .list: break
+-                }
+-            }
+-            return cv.dequeueConfiguredReusableCell(using: cell, for: path, item: id)
++        dataSource = UICollectionViewDiffableDataSource<String, String>(collectionView: collectionView) { cv, path, id in
++            cv.dequeueConfiguredReusableCell(using: cell, for: path, item: id)
+         }
+         let links = UICollectionView.SupplementaryRegistration<MoreLinksFooter>(elementKind: MoreLinksFooter.kind) { footer, _, _ in
+             footer.update()
+         }
+         dataSource.supplementaryViewProvider = { cv, kind, path in
+-            if kind == MoreToolsHeader.kind { return cv.dequeueConfiguredReusableSupplementary(using: toolsHeader, for: path) }
+             return kind == MoreLinksFooter.kind ? cv.dequeueConfiguredReusableSupplementary(using: links, for: path)
+                 : cv.dequeueConfiguredReusableSupplementary(using: header, for: path)
+         }
+@@ -193,7 +174,7 @@
+     }
+ 
+     private func addLinksIfLast(to section: NSCollectionLayoutSection, index: Int) {
+-        guard index == current.count - 1 else { return }
++        guard DeviceWord.isMac, index == current.count - 1 else { return }
+         let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(60))
+         section.boundarySupplementaryItems.append(NSCollectionLayoutBoundarySupplementaryItem(
+             layoutSize: size, elementKind: MoreLinksFooter.kind, alignment: .bottom))
+@@ -216,7 +197,12 @@
+ 
+     /// A group's name as More draws it.
+     static func headerContent(_ text: String?) -> UIContentConfiguration {
+-        HQSectionHeaderStyle.content(text)   // [design-study step 2] the one section header
++        var header = HQSectionHeaderStyle.content(text)
++        if MoreLauncher.phone {
++            header.directionalLayoutMargins = .init(top: HQSectionHeaderStyle.top, leading: ListGutter.side,
++                                                    bottom: HQSectionHeaderStyle.bottom, trailing: ListGutter.side)
++        }
++        return header
+     }
+ 
+     /// A row's tile (or glyph), title and status as More draws them in the current skin.
+@@ -227,35 +213,42 @@
+         let isAX = UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+         content.text = row.title
+         content.textProperties.numberOfLines = isAX ? 0 : 1
+-        // [ui-sizing 2026-11-09] × UI Scale on the iPhone too, as the Mac's: the rows grew and the tiles stayed 29 pt.
+-        let side = HQFont.scaled(29)
+-        content.image = Self.tile(row, side: side)
+-        content.imageProperties.maximumSize = CGSize(width: side, height: side)
+-        content.imageToTextPadding = dp(14)
+-        content.directionalLayoutMargins.top = MoreMetrics.rowPad      // [compact] as tall as a Settings row
+-        content.directionalLayoutMargins.bottom = MoreMetrics.rowPad
+-        if Theme.inkIcons == .plain {   // [paper-icons] the glyph alone in the theme's text, in the tile's column
+-            content.image = Self.glyph(row, configuration: UIImage.SymbolConfiguration(pointSize: 18 * side / 29, weight: .regular))
+-            content.imageProperties.reservedLayoutSize = CGSize(width: side, height: side)
+-            content.imageProperties.tintColor = HQPalette.label
+-        }
+-        if !DeviceWord.isMac || Theme.isDesktop {   // [desktoplook2] the desktop's small monochrome glyph, no coloured tile (css:157-162)
+-            content.image = Self.glyph(row)
+-            content.imageProperties.maximumSize = CGSize(width: dp(20), height: dp(20))
+-            content.imageProperties.reservedLayoutSize = CGSize(width: dp(20), height: dp(20))
+-            content.imageProperties.tintColor = HQPalette.label2
+-            content.imageToTextPadding = dp(12)
+-            content.textProperties.font = HQFont.preferred(.callout)
+-        }
+-        if DeviceWord.isMac {
+-            // [mac] Stress test 2026-10-28 #58: one glyph size and weight (`MacIcon.row`, the row text's size) in a
+-            // fixed column, so Changes and Spawn Tree aren't shrunk thin and Kanban and Bot Profiles aren't bigger;
+-            // the iOS look's tiles grow with the text as the rows do (except Paper & Ink `.plain`, which keeps its glyph).
+-            let column = Theme.isDesktop ? MacIcon.rowColumn : HQFont.scaled(29)
+-            if Theme.isDesktop { content.image = Self.macGlyph(row) }
+-            else if Theme.inkIcons != .plain { content.image = Self.tile(row, side: column) }
+-            content.imageProperties.maximumSize = CGSize(width: column, height: column)
+-            content.imageProperties.reservedLayoutSize = CGSize(width: column, height: column)
++        if MoreLauncher.phone {
++            MoreLauncher.style(&content, for: row)
++        } else {
++            // [ui-sizing 2026-11-09] × UI Scale on the iPhone too, as the Mac's: the rows grew and the tiles stayed 29 pt.
++            let side = HQFont.scaled(29)
++            content.image = Self.tile(row, side: side)
++            content.imageProperties.maximumSize = CGSize(width: side, height: side)
++            content.imageToTextPadding = dp(14)
++            content.directionalLayoutMargins.top = MoreMetrics.rowPad      // [compact] as tall as a Settings row
++            content.directionalLayoutMargins.bottom = MoreMetrics.rowPad
++            if Theme.inkIcons == .plain {   // [paper-icons] the glyph alone in the theme's text, in the tile's column
++                content.image = Self.glyph(row, configuration: UIImage.SymbolConfiguration(pointSize: 18 * side / 29, weight: .regular))
++                content.imageProperties.reservedLayoutSize = CGSize(width: side, height: side)
++                content.imageProperties.tintColor = HQPalette.label
++            }
++            if !DeviceWord.isMac || Theme.isDesktop {
++                content.image = Self.glyph(row)
++                content.imageProperties.maximumSize = CGSize(width: dp(20), height: dp(20))
++                content.imageProperties.reservedLayoutSize = CGSize(width: dp(20), height: dp(20))
++                content.imageProperties.tintColor = HQPalette.label2
++                content.imageToTextPadding = dp(12)
++                content.textProperties.font = HQFont.preferred(.callout)
++            }
++            if DeviceWord.isMac {
++                // [mac] Stress test 2026-10-28 #58: one glyph size and weight (`MacIcon.row`, the row text's size) in a
++                // fixed column, so Changes and Spawn Tree aren't shrunk thin and Kanban and Bot Profiles aren't bigger;
++                // the iOS look's tiles grow with the text as the rows do (except Paper & Ink `.plain`, which keeps its glyph).
++                let column = Theme.isDesktop ? MacIcon.rowColumn : HQFont.scaled(29)
++                if Theme.isDesktop { content.image = Self.macGlyph(row) }
++                else if Theme.inkIcons != .plain { content.image = Self.tile(row, side: column) }
++                content.imageProperties.maximumSize = CGSize(width: column, height: column)
++                content.imageProperties.reservedLayoutSize = CGSize(width: column, height: column)
++            }
+         }
++        if !DeviceWord.isMac {
++            content.imageProperties.tintColor = (HQNavigation.page(row.id) ?? .more).moreTint
++        }
+         if let status {
+             content.secondaryText = status.text
+@@ -302,20 +292,15 @@
+         })
+         searchUI = MoreSearchUI(host: self, menu: collectionView, sections: sections)   // [morepages] §18
+         #if !targetEnvironment(macCatalyst)
+-        // Open the same editor as Settings › Appearance › Tabs, with Back leading directly to More.
+-        let editTabs = UIBarButtonItem(title: "Edit Tabs", primaryAction: UIAction { [weak self] _ in
+-            guard let self, let services = (self.tabBarController as? MainTabController)?.services ?? MorePages.context?.services else { return }
+-            SettingsNavigator.openRoot("tab-order", router: SettingsRouter(services: services, navigation: self.navigationController))
++        let gear = UIBarButtonItem(image: UIImage(systemName: "gearshape"), primaryAction: UIAction { [weak self] _ in
++            (self?.tabBarController as? MainTabController)?.showSettings()
+         })
+-        editTabs.accessibilityIdentifier = "more.edit-tabs"
++        gear.tintColor = HQPalette.label
++        gear.accessibilityIdentifier = "more.settings"
++        gear.accessibilityLabel = "Settings"
++        settingsButton = gear
++        navigationItem.rightBarButtonItem = gear
+         if MoreLauncher.phone {
+-            let picker = UIBarButtonItem(image: nil, primaryAction: UIAction { [weak self] _ in
+-                UserDefaults.standard.set(UserDefaults.standard.object(forKey: MoreLauncher.listKey) as? Bool == false, forKey: MoreLauncher.listKey)
+-                Haptics.play(.selection)
+-                self?.reload()
+-            })
+-            picker.accessibilityIdentifier = "more.layout"
+-            layoutButton = picker
+             registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (host: MoreViewController, _) in
+                 host.reload()
+             }
+@@ -329,8 +313,6 @@
+                 })
+             }
+         }
+-        // UIKit places the first item at the trailing edge. Keep the magnifier in its usual spot.
+-        navigationItem.rightBarButtonItems = (navigationItem.rightBarButtonItems ?? []) + [layoutButton, editTabs].compactMap { $0 }
+         #endif
+         reload()
+         #if targetEnvironment(macCatalyst)
+@@ -407,9 +389,11 @@
+ 
+     func reload() {
+         guard isViewLoaded else { return }
+-        current = sections().map { ($0, $0.rows()) }.filter { !$0.rows.isEmpty }
++        let main = tabBarController as? MainTabController
++        let source = DeviceWord.isMac ? sections() : main?.pages?.moreSections(includingPinned: true) ?? sections()
++        current = source.map { ($0, $0.rows()) }.filter { !$0.rows.isEmpty }
+         // Give work the first rows, preserving account ordering within the other groups.
+-        if !DeviceWord.isMac, let index = current.firstIndex(where: { $0.section.id == "workspace" }) {
++        if !DeviceWord.isMac, !MoreLauncher.phone, let index = current.firstIndex(where: { $0.section.id == "workspace" }) {
+             var workspace = current.remove(at: index)
+             let priority = ["tasks", "kanban", "jobs", "artifacts", "pinned"]
+             workspace.rows.sort { (priority.firstIndex(of: $0.id) ?? priority.count) < (priority.firstIndex(of: $1.id) ?? priority.count) }
+@@ -421,33 +405,39 @@
+         // (`MacSidebar.showSettingsDot`). Search and ⌘K still find Settings: they read the sections, not this list.
+         current = current.map { ($0.section, $0.rows.filter { $0.id != PagesTabs.settingsRowID }) }.filter { !$0.rows.isEmpty }
+         #endif
+-        let main = tabBarController as? MainTabController
+         let phone = MoreLauncher.phone
++        if !DeviceWord.isMac {
++            // Filter the launcher only. Search, shortcuts and saved pins still use the original factories.
++            let account = current.first { $0.section.id == "account" }
++            let settings = account?.rows.first { $0.id == PagesTabs.settingsRowID }
++            let badge = settings?.badge?()
++            settingsButton?.badge = badge.map { .count($0.count) }
++            settingsButton?.accessibilityValue = badge?.spoken
++            current = current.compactMap { section, rows in
++                guard section.id != HQCommunity.sectionID else { return nil }
++                let work = rows.filter { !SettingsDirectory.isMobileSetup($0.id) }
++                return work.isEmpty ? nil : (section, work)
++            }
++        }
+         details = phone ? MoreTileDetails.snapshot(pages: main?.pages) : [:]
+-        let canUseTiles = phone && !Theme.isDesktop && !BackdropCards.on(self) &&
+-            !traitCollection.preferredContentSizeCategory.isAccessibilityCategory && MoreLauncher.titleFont.pointSize <= 20
+-        let grid = canUseTiles && (UserDefaults.standard.object(forKey: MoreLauncher.listKey) as? Bool == false)
+-        layoutButton?.isHidden = !canUseTiles
+-        layoutButton?.image = UIImage(systemName: grid ? "list.bullet" : "square.grid.2x2")
+-        layoutButton?.accessibilityLabel = grid ? "Show List" : "Show Grid"
+-        let compactAccount = canUseTiles && main != nil && MoreLauncher.titleFont.pointSize <= 18 && view.bounds.width >= 370
+-        let next = current.map { MoreLauncher.presentation(id: $0.section.id, rows: $0.rows, grid: grid, compactAccount: compactAccount) }
+-        let layoutChanged = phone && next != presentations
+-        presentations = next
++        if phone {
++            // Only combine work tools for display. Search and Edit Tabs use the original registry.
++            let toolGroups = ["workspace", "files"]
++            let groups = current.filter { toolGroups.contains($0.section.id) }
++            let rows = MoreLauncher.ordered(groups.flatMap(\.rows))
++            if !rows.isEmpty {
++                current.removeAll { toolGroups.contains($0.section.id) }
++                current.insert((MoreSection(id: "launcher", header: nil, rows: { rows }), rows), at: 0)
++            }
++        }
+         var snapshot = NSDiffableDataSourceSnapshot<String, String>()
+         for (section, rows) in current {
+             snapshot.appendSections([section.id])
+             snapshot.appendItems(rows.map { section.id + "/" + $0.id }, toSection: section.id)
+         }
+-        if layoutChanged {
+-            // Reconfigure cannot change a cell's class. A size change or a newly pinned tool can
+-            // also change which item spans the last line, even when its identifier stays the same.
+-            dataSource.applySnapshotUsingReloadData(snapshot)
+-            collectionView.collectionViewLayout.invalidateLayout()
+-        } else {
+-            snapshot.reconfigureItems(snapshot.itemIdentifiers)
+-            dataSource.apply(snapshot, animatingDifferences: false)
+-        }
++        snapshot.reconfigureItems(snapshot.itemIdentifiers)
++        dataSource.apply(snapshot, animatingDifferences: false)
++        if !phone { GlassCardOutliner.attach(to: collectionView, grouped: true) }
+         searchUI?.refreshIfNeeded()
+         if paneKeepsSelection { markOnShow(onShow, keepsSelection: true) }   // [m9/ipad]
+     }
+@@ -549,6 +538,17 @@
+ 
+     /// Opens a row by its id (launch hooks, tests). Returns the page it opened (nil: no such row yet).
+     @discardableResult func open(rowId: String) -> UIViewController? {
++        if !DeviceWord.isMac, let main = tabBarController as? MainTabController {
++            if SettingsDirectory.isMobileSetup(rowId) {
++                guard main.pages?.moreSections().contains(where: { $0.rows().contains { $0.id == rowId } }) == true else { return nil }
++                main.showSettings(target: SettingsDirectory.setupTarget(rowId))
++                return main.presentedViewController
++            }
++            if let tab = main.workTab(for: rowId) as? UINavigationController {
++                main.show(tab)
++                return tab.viewControllers.first
++            }
++        }
+         guard let section = current.first(where: { $0.rows.contains { $0.id == rowId } }),
+               let page = section.rows.first(where: { $0.id == rowId })?.make() else { return nil }
+         opened = (section.section.id + "/" + rowId, Weak(page: page))
+@@ -575,7 +575,23 @@
+     #endif
+ 
+     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+-        guard let id = dataSource.itemIdentifier(for: indexPath), let row = row(id), let page = row.make() else {
++        guard let id = dataSource.itemIdentifier(for: indexPath), let row = row(id) else { return }
++        #if !targetEnvironment(macCatalyst)
++        // Use the actual tab's stack, so opening a pin here never creates a second copy of its store or draft.
++        if let main = tabBarController as? MainTabController {
++            if let tab = main.workTab(for: row.id) {
++                collectionView.deselectItem(at: indexPath, animated: false)
++                main.pick(tab)
++                return
++            }
++            if row.id == "sessions", let app = BotsViewController.drawerApp(main.services) {
++                collectionView.deselectItem(at: indexPath, animated: false)
++                PhoneBotChats.present(from: self, app: app, profile: nil)
++                return
++            }
++        }
++        #endif
++        guard let page = row.make() else {
+             collectionView.deselectItem(at: indexPath, animated: true)
+             return
+         }
+--- a/App/Settings/SettingsDirectory.swift
++++ b/App/Settings/SettingsDirectory.swift
+@@ -32,16 +32,43 @@
+ 
+     static func isSetupPage(_ id: String) -> Bool { setupPageIDs.contains(id) }
+ 
++    // Keep the factories in the live registry for custom tabs and direct search.
++    static let phoneChannels = ["profiles", "messaging", "import-sessions"]
++    static let phoneConnections = ["connectors", ComposioRow.id, "webhooks", "openclaw-mcp"]
++    static let phoneSetupIDs = Set(phoneChannels + phoneConnections + [
++        PagesTabs.settingsRowID, "gateway", "capabilities", "passwords", "shopping"
++    ])
++
++    static func isMobileSetup(_ id: String) -> Bool {
++        phoneSetupIDs.contains(id) || isSetupPage(id)
++    }
++
++    static func setupTarget(_ id: String) -> SettingsSearchEntry.Target? {
++        switch id {
++        case PagesTabs.settingsRowID: return nil
++        case "passwords": return .root("vault")
++        case "gateway", "shopping", "capabilities": return .root(id)
++        default:
++            if isSetupPage(id) { return .root("openclaw:" + id.dropFirst("openclaw-".count)) }
++            return .root("more:" + id)
++        }
++    }
++
+     init(services: any AppServices, moreRows: [MoreRow] = []) {
+         self.init(openClaw: services.account?.isOpenClaw == true, connected: (services as? AppModel)?.gateway != nil,
+-                  hasConfig: (services as? GatewaySettingsServices)?.configStore != nil, moreIDs: moreRows.map(\.id))
+-    }
+-
+-    init(openClaw: Bool, connected: Bool, hasConfig: Bool, moreIDs: [String] = []) {
++                  hasConfig: (services as? GatewaySettingsServices)?.configStore != nil, hasAccount: services.account != nil,
++                  moreIDs: moreRows.map(\.id))
++    }
++
++    init(openClaw: Bool, connected: Bool, hasConfig: Bool, hasAccount: Bool = false, moreIDs: [String] = []) {
+         var groups = [Group("App preferences", openClaw ? [.appearance, .chat, .sounds]
+                                            : [.appearance, .chat, .notifications, .sounds, .deviceAccess])]
+-        // The Mac has no More tab. These setup pages are supplied by its live registry.
+-        if !moreIDs.isEmpty {
++        if !DeviceWord.isMac {
++            for (title, ids) in [("Bots & Channels", Self.phoneChannels), ("Connections", Self.phoneConnections)] {
++                let items = ids.filter(moreIDs.contains).map(SettingsDestination.more)
++                if !items.isEmpty { groups.append(Group(title, items)) }
++            }
++        } else if !moreIDs.isEmpty {
+             groups.append(Group("Bots & Channels", moreIDs.map(SettingsDestination.more)))
+         }
+         if openClaw {
+@@ -56,7 +83,8 @@
+                 Group("Backup & About", [.backup, .about]),
+             ]
+         } else {
+-            groups.append(Group("Voice & Tools", DeviceWord.isMac ? [.config("voice"), .capabilities] : [.config("voice")]))
++            groups.append(Group("Voice & Tools", [.config("voice"), .capabilities]))
++            if !DeviceWord.isMac && hasAccount { groups.append(Group("Vault & Payments", [.passwords, .shopping])) }
+             groups.append(Group("About", [.about]))
+         }
+         self.groups = groups
+@@ -87,7 +115,7 @@
+     case providers
+     case keys
+     case billing
+-    // Bots & Channels (Mac-only setup pages dissolved from More)
++    // Setup pages supplied by the live registry
+     case more(String)
+     // Backup & About
+     case backup
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -235,7 +235,7 @@
+     var searchResults: [SettingsSearchEntry] {
+         let terms = SettingsSearch.normalize(query).split(separator: " ").map(String.init)
+         guard !terms.isEmpty else { return [] }
+-        let entries = Self.searchEntries(services: services, kanbanTabShown: kanbanTabShown)
++        let entries = Self.searchEntries(services: services, kanbanTabShown: kanbanTabShown, includePhoneSetup: true)
+         if entries != indexedEntries {
+             indexedEntries = entries
+             searchIndex = SettingsSearch.Index(entries)
+@@ -244,7 +244,7 @@
+     }
+ 
+     /// More, Settings and Open Quickly use the same gateway, schema, labels and availability checks.
+-    static func searchEntries(services: any AppServices, kanbanTabShown: Bool) -> [SettingsSearchEntry] {
++    static func searchEntries(services: any AppServices, kanbanTabShown: Bool, includePhoneSetup: Bool = false) -> [SettingsSearchEntry] {
+         let app = services as? AppModel
+         let openClaw = services.account?.isOpenClaw == true
+         let store = (services as? GatewaySettingsServices)?.configStore
+@@ -252,8 +252,19 @@
+         let canUpdatePlugins = CapabilitiesHubView.canUpdatePlugins(app)
+         let hasProjects = DeviceWord.isMac && (NewChatKeyBot.project != nil ||
+             app?.sessionStore?.projectEntries().contains { $0.key != SessionProjects.homeKey } == true)
++        // Use the visible Settings destination for setup pages such as Channels
++        // and MCP. More and the dock already supply their own direct entries.
++        let setupRows: [MoreRow]
++        if DeviceWord.isMac || includePhoneSetup,
++           let account = services.account, MainTabController.current?.pages?.account?.id == account.id,
++           !openClaw || app?.gateway != nil {
++            setupRows = SettingsRootView.movedFromMore()
++        } else {
++            setupRows = []
++        }
+         let source = openClaw
+-            ? SettingsSearch.openClawIndex(connected: app?.gateway != nil, openClawLook: BackdropLines.offered)
++            ? SettingsSearch.openClawIndex(connected: app?.gateway != nil, excludingMoreIDs: Set(setupRows.map(\.id)),
++                                           openClawLook: BackdropLines.offered)
+             : SettingsSearch.index(schema: store?.schema ?? [:], side: .current,
+                                    tasks: MorePages.context != nil, calls: app?.client != nil)
+         var entries = source.filter { entry in
+@@ -291,17 +302,13 @@
+                 entries[index].context = "OpenClaw"
+             }
+         }
+-        #if targetEnvironment(macCatalyst)
+-        if let account = services.account, MainTabController.current?.pages?.account?.id == account.id,
+-           !openClaw || app?.gateway != nil {
+-            entries += SettingsRootView.movedFromMore().map { row in
+-                let native = openClaw ? SettingsSearch.openClawMoreKeywords[row.id] ?? [] : []
+-                let keywords = MorePages.keywords(for: row.id) + (MoreSearch.pageKeywords[row.id] ?? []) + native
+-                return SettingsSearchEntry(id: "more:\(row.id)", label: row.title, context: "Bots & Channels",
+-                                           keywords: keywords, target: .root("more:\(row.id)"), isPage: true)
+-            }
+-        }
+-        #endif
++        entries += setupRows.map { row in
++            let native = openClaw ? SettingsSearch.openClawMoreKeywords[row.id] ?? [] : []
++            let keywords = MorePages.keywords(for: row.id) + (MoreSearch.pageKeywords[row.id] ?? []) + native
++            let group = !DeviceWord.isMac && SettingsDirectory.phoneConnections.contains(row.id) ? "Connections" : "Bots & Channels"
++            return SettingsSearchEntry(id: "more:\(row.id)", label: row.title, context: group,
++                                       keywords: keywords, target: .root("more:\(row.id)"), isPage: true)
++        }
+         return entries
+     }
+ 
+@@ -967,15 +974,14 @@
+         }
+     }
+ 
+-    #if targetEnvironment(macCatalyst)
+     /// More's setup pages, as this gateway has them (a page its Hermes lacks shows dimmed in More; here it's left out).
+     static func movedFromMore() -> [MoreRow] {
+         guard let pages = MainTabController.current?.pages else { return [] }
+-        let ids = pages.account?.isOpenClaw == true ? ["profiles", "import-sessions"] : ["profiles", "messaging", "webhooks", "import-sessions"]
++        let ids = !DeviceWord.isMac ? SettingsDirectory.phoneChannels + SettingsDirectory.phoneConnections
++            : (pages.account?.isOpenClaw == true ? ["profiles", "import-sessions"] : ["profiles", "messaging", "webhooks", "import-sessions"])
+         let rows = pages.moreSections().flatMap { $0.rows() }
+         return ids.compactMap { id in rows.first { $0.id == id && !$0.dimmed } }
+     }
+-    #endif
+ 
+     @ViewBuilder
+     private var searchSection: some View {
+@@ -1102,6 +1108,12 @@
+                     GatewayCardView(model: model, padV: 2)
+                 }
+                 .accessibilityIdentifier("settings.gateway-card")
++                if !DeviceWord.isMac {
++                    NavRow(title: "Edit Tabs", systemImage: "rectangle.bottomthird.inset.filled") {
++                        SettingsNavigator.openRoot("tab-order", router: router)
++                    }
++                    .accessibilityIdentifier("settings.edit-tabs")
++                }
+             }
+         }
+ 
+@@ -1235,11 +1247,7 @@
+ 
+     @ViewBuilder private var directorySections: some View {
+         let _ = Theme.touch()
+-        #if targetEnvironment(macCatalyst)
+         let more = Self.movedFromMore()
+-        #else
+-        let more: [MoreRow] = []
+-        #endif
+         let directory = SettingsDirectory(services: model.services, moreRows: more)
+         ForEach(directory.groups) { group in
+             // The legacy Mac category pane already renders App controls inline above.
+@@ -1272,10 +1280,15 @@
+     }
+ 
+     private func directoryRow(_ item: SettingsDestination, more: [MoreRow]) -> some View {
+-        let issue = item == .capabilities ? CapabilitiesIssues.moreStatus() : nil
++        let issue: MoreRowStatus?
++        if case .more(let id) = item {
++            issue = more.first { $0.id == id }?.status?()
++        } else {
++            issue = item == .capabilities ? CapabilitiesIssues.moreStatus() : nil
++        }
+         let title = item.title(services: model.services, moreRows: more)
+-        let value = summary(item)
+-        return NavRow(title: title, systemImage: item.symbol(moreRows: more), value: value, valueIsIssue: issue != nil) {
++        let value = issue?.text ?? summary(item)
++        return NavRow(title: title, systemImage: item.symbol(moreRows: more), value: value, valueIsIssue: issue?.isIssue == true) {
+             model.openResult?(.root(item.storageKey))
+         }
+         .accessibilityValue(issue?.spoken ?? value ?? "")
+--- a/App/Settings/AboutView.swift
++++ b/App/Settings/AboutView.swift
+@@ -43,13 +43,25 @@
+             let gatewayVersion = (services as? SettingsServices)?.gatewayVersion ?? "Unavailable"
++            let isOpenClaw = services.account?.isOpenClaw == true
++            let engine = isOpenClaw ? "OpenClaw" : "Hermes"
+             Section {
+                 InfoRow("Version", value: Self.appVersion)
+-                InfoRow("Hermes on Your Gateway", value: gatewayVersion)
++                InfoRow("\(engine) on Your Gateway", value: gatewayVersion)
++                Button {
++                    UIPasteboard.general.string = [
++                        "\(AppIdentity.current.displayName) \(Self.appVersion)",
++                        "\(engine) \(gatewayVersion)",
++                        "\(DeviceWord.system) \(UIDevice.current.systemVersion)"
++                    ].joined(separator: " · ")
++                    Haptics.play(.success)
++                    HQToast.copied()
++                } label: { Label("Copy Version Details", systemImage: "doc.on.doc") }
++                .accessibilityIdentifier("about.copy-version")
+             } header: { HQSectionLabel {
+                 Text(AppIdentity.current.displayName)
+             } } footer: { HQSectionFooter {
+                 Text("Your personal agent, based on Hermes Agent by Nous Research (MIT).")
+             } }
+-            .hqFormGroup([("Version", Self.appVersion), ("Hermes on Your Gateway", gatewayVersion)])
++            .hqFormGroup([("Version", Self.appVersion), ("\(engine) on Your Gateway", gatewayVersion)])
+             Section {
+                 NavRow(title: "What’s New") {
+                     WhatsNewCoordinator.shared.showWhatsNew(from: router.presenter)
+@@ -64,13 +76,18 @@
+                     .revealRow("about.rate", revealed)
+                 }
+                 LinkRow(title: "Support", url: URL(string: "https://gethermeshq.com/support")!)
++                if !DeviceWord.isMac {
++                    NavRow(title: "Join the HQ Discord") { HQCommunity.openInvite(from: "About") }
++                        .accessibilityIdentifier("about.discord")
++                    LinkRow(title: "Website", url: MoreLinksFooter.website)
++                    LinkRow(title: "GitHub", url: MoreLinksFooter.github)
++                }
+                 LinkRow(title: "Privacy Policy", url: URL(string: "https://gethermeshq.com/privacy")!)
+                 NavRow(title: "Open-Source Licenses") {
+                     router.push("Open-Source Licenses", LicensesView(router: router))
+                 }
+                 .accessibilityIdentifier("about.licenses")
+             }
+-            let isOpenClaw = services.account?.isOpenClaw == true
+             Section {
+                 NavRow(title: "Diagnostics") {
+                     router.push("Diagnostics", DiagnosticsView(services: services, router: router))
+--- a/App/Root/MainTabController.swift
++++ b/App/Root/MainTabController.swift
+@@ -346,6 +346,7 @@
+ 
+     /// Shows `controller`, one of `placedTabs` (set even when already shown, as `selectedIndex = n` was).
+     func show(_ controller: UIViewController) {
++        if case .page(let id) = TabChoice(tag: controller.tabBarItem.tag), showSetupPage(id) { return }
+         guard let index = slotIndex(for: controller) else { return }
+         selectedIndex = index
+     }
+@@ -367,15 +368,32 @@
+         delegate?.tabBarController?(self, didSelect: target)
+     }
+ 
+-    /// Settings on show (⌘, and the Mac sidebar's Sidebar Settings…): its own tab when Settings › Tabs gave it one (More
+-    /// then has no Settings row to open), otherwise More's Settings row.
+-    func showSettings() {
++    func workTab(for id: String) -> UIViewController? {
++        if let tab = HQTab(key: id), tab != .more { return controller(for: tab) }
++        if id == pages?.workspaceRowID { return controller(for: .workspace) }
++        guard TabChoice.pageIDs.contains(id) else { return nil }
++        return placedTab(tagged: TabChoice.page(id).tag)
++    }
++
++    /// Saved setup pins and direct links open the same sheet as the gear, without switching tabs.
++    func showSetupPage(_ id: String) -> Bool {
++        guard !DeviceWord.isMac, SettingsDirectory.isMobileSetup(id) else { return false }
++        showSettings(target: SettingsDirectory.setupTarget(id))
++        return true
++    }
++
++    func showSettings(target: SettingsSearchEntry.Target? = nil) {
++        #if !targetEnvironment(macCatalyst)
++        guard presentedViewController == nil else { return }
++        if shownTab == .more { pages?.more?.quickSearch?.endPhoneEditing() }
++        view.endEditing(true)
++        SettingsScreens.presentSettings(from: self, services: services) { navigation in
++            guard let target, let root = navigation.viewControllers.first as? SettingsRootController else { return }
++            root.open(target: target)
++        }
++        #else
+         if let tab = placedTab(tagged: TabChoice.page("settings").tag) {
+-            #if targetEnvironment(macCatalyst)
+-            if let split { split.switchPlace(to: tab) { show(tab) } } else { show(tab) }   // as a click on its sidebar row
+-            #else
+-            show(tab)
+-            #endif
++            if let split { split.switchPlace(to: tab) { show(tab) } } else { show(tab) }
+             _ = (tab as? UINavigationController)?.popToRootViewController(animated: false)
+             return
+         }
+@@ -384,6 +402,7 @@
+         stack.popToRootViewController(animated: false)
+         more.loadViewIfNeeded()
+         more.open(rowId: "settings")
++        #endif
+     }
+ 
+     /// The place tagged `tag` (a tab's `tabBarItem.tag`), if listed.
+@@ -464,6 +483,7 @@
+     /// [tabretap] The system bar's second tap of the tab on show: at its root page, the page scrolls to the top (a
+     /// pushed page still goes back to the root first, which the system does).
+     func tabBarController(_ tabBarController: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
++        if case .page(let id) = TabChoice(tag: viewController.tabBarItem.tag), showSetupPage(id) { return false }
+         // [tab-haptic] Owner 2026-11-11: "I want taptic feedback when you tap on a menu button in the nav bar in the
+         // bottom of the screen." A tick on every tap of the system bar, a second tap of the tab on show too. The app's
+         // own bars (the Desktop Look's, the Mac's sidebar) ask here with the system bar hidden and play their own.
+--- a/App/Root/KeyCommands.swift
++++ b/App/Root/KeyCommands.swift
+@@ -1982,7 +1982,7 @@
+             guard root.pages?.more != nil else { return }
+             AppLog.note("keys", "settings")
+             if root.split?.isDouble == true, root.split?.detail.viewControllers.first is SettingsRootController { return }
+-            root.showSettings()   // its own tab when it has one: More then has no Settings row
++            root.showSettings()
+         }
+     }
+ 
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -491,7 +491,9 @@
+         case .goTo:
+             if let root = MainTabController.current, let tab = root.placedTabs.first(where: { Self.tabID($0) == item.id }) {
+                 root.show(tab)
+-            } else if let page = rows[item.id]?.make() {
++            } else if let row = rows[item.id] {
++                if (host.tabBarController as? MainTabController)?.showSetupPage(row.id) == true { return }
++                guard let page = row.make() else { return }
+                 navigation.pushViewController(page, animated: true)
+             }
+         case .bots:
+@@ -528,8 +530,12 @@
+         root.show(root.placedTabs[index])
+     }
+ 
+-    /// Settings' root goes on More's stack first, so Back from the setting reads "Settings" as it does from More.
++    /// Direct results use the same sheet as the gear. Back leads to the Settings directory.
+     private func openSettings(on navigation: UINavigationController, services: any AppServices, target: SettingsSearchEntry.Target) {
++        if !DeviceWord.isMac, let main = host?.tabBarController as? MainTabController {
++            main.showSettings(target: target)
++            return
++        }
+         let root = SettingsRootController(services: services)
+         root.router.navigation = navigation
+         let before = navigation.viewControllers.count
+--- a/App/QuickActions/QuickActionsRouter.swift
++++ b/App/QuickActions/QuickActionsRouter.swift
+@@ -633,6 +633,10 @@
+     }
+ 
+     @discardableResult static func openPage(_ id: String, root: MainTabController) -> Bool {
++        if !DeviceWord.isMac, SettingsDirectory.isMobileSetup(id) {
++            guard row(id, root: root) != nil else { return false }
++            return root.showSetupPage(id)
++        }
+         if TabChoice.pageIDs.contains(id), let tab = root.placedTab(tagged: TabChoice.page(id).tag) {
+             root.show(tab)
+             _ = (tab as? UINavigationController)?.popToRootViewController(animated: false)
+--- a/App/Settings/SettingsScreens.swift
++++ b/App/Settings/SettingsScreens.swift
+@@ -1,6 +1,4 @@
+-// Where Settings opens (spec 1x-settings §3.1): the Bots bar's Settings button presents it as a page sheet holding a
+-// navigation stack; a More tab (pages stream) pushes the same pages through `SettingsScreens`. Other streams plug rows
+-// in through `SettingsHooks`.
++// Settings uses its own navigation stack. Feature owners contribute rows through `SettingsHooks`.
+ 
+ import SwiftUI
+ import UIKit
+@@ -125,8 +123,14 @@
+         let navigation = UINavigationController(rootViewController: root)
+         root.router.navigation = navigation
+         root.isSheetRoot = true
++        navigation.delegate = SheetPages.shared
+         root.navigationItem.largeTitleDisplayMode = .never
+-        SheetStyle.apply(navigation, from: presenter)   // [m9/ipad] a centred form sheet in two panes (§4.8)
++        if UIDevice.current.userInterfaceIdiom == .pad {
++            // Cover both panes, including the tab bar and the underlying search composer.
++            navigation.modalPresentationStyle = .fullScreen
++        } else {
++            SheetStyle.apply(navigation, from: presenter)
++        }
+         navigation.sheetPresentationController?.prefersGrabberVisible = false
+         presenter.present(navigation, animated: true) {
+             then?(navigation)
+@@ -136,8 +140,21 @@
+         }
+     }
+ 
++    // SwiftUI can replace bar items during a push. Install Close once the page has settled,
++    // leaving editors with their own Save or Cancel actions in control.
++    private final class SheetPages: NSObject, UINavigationControllerDelegate {
++        static let shared = SheetPages()
++
++        func navigationController(_ navigation: UINavigationController, didShow page: UIViewController, animated: Bool) {
++            guard page !== navigation.viewControllers.first, page.navigationItem.rightBarButtonItems?.isEmpty != false,
++                  !navigation.isModalInPresentation, !(page is EditingPage) else { return }
++            SettingsScreens.addClose(to: page, closing: navigation)
++        }
++    }
++
+     private static func addClose(to page: UIViewController, closing navigation: UINavigationController) {
+         page.loadViewIfNeeded()   // a page that sets its own bar items does so first; the ✕ goes after them
++        guard page.navigationItem.rightBarButtonItems?.contains(where: { $0.accessibilityIdentifier == "settings.close" }) != true else { return }
+         let close = UIBarButtonItem.hqClose(action: UIAction { [weak navigation] _ in
+             navigation?.dismiss(animated: true)
+         })
+--- a/Tests/Pages/More/MoreLauncherTests.swift
++++ b/Tests/Pages/More/MoreLauncherTests.swift
+@@ -7,63 +7,27 @@
+         MoreRow(id: id, title: id, symbol: "folder.fill", image: nil, tile: .systemBlue) { nil }
+     }
+ 
+-    @Test func layoutUsesOnlyTheAvailableWorkAndFileRows() {
+-        let tools = [row("files"), row("review"), row("terminal")]
+-        func style(_ group: String, _ rows: [MoreRow], grid: Bool = true) -> MoreLauncher.Section {
+-            MoreLauncher.presentation(id: group, rows: rows, grid: grid, compactAccount: false)
+-        }
+-        #expect(style("files", tools) == .tools(3))
+-        #expect(style("files", tools, grid: false) == .list)
+-        #expect(style("workspace", [row("tasks")]) == .tools(1))
+-        #expect(style("bots", tools) == .list)
+-        var disabled = row("terminal")
+-        disabled.dimmed = true
+-        #expect(style("files", [disabled]) == .list)
+-        #expect(MoreLauncher.Section.tools(3).wideRow(2))
+-        #expect(!MoreLauncher.Section.tools(3).wideRow(0))
+-        #expect(!MoreLauncher.Section.tools(2).wideRow(1))
++    @Test func workToolsLeadAndAvailableExtrasKeepTheirOrder() {
++        let ids = ["openclaw-live", "review", "files", "terminal", "openclaw-systems", "jobs", "tasks", "kanban"]
++        let ordered = MoreLauncher.ordered(ids.map { row($0) })
++        #expect(ordered.map(\.id) == ["tasks", "kanban", "jobs", "terminal", "files", "review", "openclaw-live", "openclaw-systems"])
++        #expect(MoreLauncher.ordered([row("files")]).map(\.id) == ["files"])
++        #expect(MoreLauncher.ordered([]).isEmpty)
+     }
+ 
+-    @Test func preserveAccountWarningsAndAdditionalRows() {
+-        let gateway = row("gateway")
+-        var settings = row("settings")
+-        func layout(_ rows: [MoreRow]) -> MoreLauncher.Section {
+-            MoreLauncher.presentation(id: "account", rows: rows, grid: true, compactAccount: true)
+-        }
+-        #expect(layout([gateway, settings]) == .account)
+-        #expect(layout([gateway, settings, row("announcement")]) == .list)
+-        settings.badge = { (2, "2 warnings") }
+-        #expect(layout([gateway, settings]) == .list)
+-    }
+-
+-    @Test(arguments: [320, 375, 402, 440])
+-    func pairsFitOnScreenAndAnOddLastToolSpansBothColumns(width: Int) throws {
+-        let layout = UICollectionViewCompositionalLayout { _, environment in
+-            MoreLauncher.layout(.tools(3), width: environment.container.effectiveContentSize.width)
+-        }
+-        let view = UICollectionView(frame: CGRect(x: 0, y: 0, width: width, height: 600), collectionViewLayout: layout)
+-        let cell = UICollectionView.CellRegistration<MoreToolCell, Int> { _, _, _ in }
+-        let header = UICollectionView.SupplementaryRegistration<MoreToolsHeader>(elementKind: MoreToolsHeader.kind) { _, _, _ in }
+-        let source = UICollectionViewDiffableDataSource<Int, Int>(collectionView: view) { collection, path, id in
+-            collection.dequeueConfiguredReusableCell(using: cell, for: path, item: id)
+-        }
+-        source.supplementaryViewProvider = { collection, _, path in
+-            collection.dequeueConfiguredReusableSupplementary(using: header, for: path)
+-        }
+-        var snapshot = NSDiffableDataSourceSnapshot<Int, Int>()
+-        snapshot.appendSections([0])
+-        snapshot.appendItems([0, 1, 2])
+-        source.applySnapshotUsingReloadData(snapshot)
+-        view.layoutIfNeeded()
+-        let frames = try (0...2).map { index in
+-            try #require(view.layoutAttributesForItem(at: IndexPath(item: index, section: 0))).frame
+-        }
+-        let pair = frames[0].union(frames[1])
+-        #expect(pair.maxX <= view.bounds.width - MoreLauncher.side + 0.5)
+-        #expect(pair.minX == MoreLauncher.side)
+-        #expect(!frames[0].intersects(frames[1]))
+-        #expect(frames[0].minY == frames[1].minY)
+-        #expect(frames[2].minY > pair.maxY)
+-        #expect(abs(frames[2].width - pair.width) < 1)
++    @Test func phoneRowsAlignIconsAndKeepStatusAndLongNamesReadable() {
++        guard MoreLauncher.phone else { return }
++        let name = "An extension with a long descriptive title"
++        let entry = row(name)
++        let status = MoreRowStatus(text: "2 issues", isIssue: true, spoken: "2 issues")
++        let plain = MoreViewController.rowContent(row("kanban"), status: nil)
++        let value = MoreViewController.rowContent(entry, status: status)
++        #expect(plain.image != nil && value.image != nil)
++        #expect(plain.imageProperties.reservedLayoutSize == value.imageProperties.reservedLayoutSize)
++        #expect(plain.imageToTextPadding == value.imageToTextPadding)
++        #expect(value.textProperties.numberOfLines == 0)
++        #expect(value.text == name)
++        #expect(value.secondaryText == status.text)
++        #expect(value.secondaryTextProperties.color == .systemRed)
+     }
+ }
+--- a/Tests/Settings/GatewayCardWrapTests.swift
++++ b/Tests/Settings/GatewayCardWrapTests.swift
+@@ -47,16 +47,19 @@
+             MoreRow(id: id, title: title, symbol: "folder.fill", image: nil, tile: .systemBlue) { nil }
+         }
+ 
++        // Keep the actual gateway card and list layout under test. Live setup IDs
++        // now move into Settings on iPhone, and More puts the Workspace group first.
++        // Fixture IDs keep the measured card first on both devices.
+         let sections: [MoreSection] = [
+             MoreSection(id: "account", header: nil) {
+                 [
+-                    MoreRow(id: "gateway", title: "Gateway", symbol: nil, image: nil, tile: .clear, make: { nil }, card: {
++                    MoreRow(id: "measurement.gateway", title: "Gateway", symbol: nil, image: nil, tile: .clear, make: { nil }, card: {
+                         UIHostingConfiguration { GatewayCardView(model: makeCardModel()) }.margins(.vertical, 0)
+                     }),
+-                    plainRow("settings", "Settings"),
++                    plainRow("measurement.settings", "Settings"),
+                 ]
+             },
+-            MoreSection(id: "workspace", header: "Workspace") {
++            MoreSection(id: "measurement.workspace", header: "Workspace") {
+                 ["Quick Actions", "Files", "Changes", "Terminal", "Kanban", "Artifacts"].map { plainRow($0.lowercased(), $0) }
+             },
+             MoreSection(id: "apps", header: "Apps & Extensions") {
+--- a/App/Pages/More/MorePinning.swift
++++ b/App/Pages/More/MorePinning.swift
+@@ -67,6 +67,20 @@
+         }
+         action.accessibilityIdentifier = "more.pin.\(row.id)"
+         return UIMenu(children: [action])
++    }
++
++    static func swipe(for row: MoreRow, in host: MoreViewController) -> UISwipeActionsConfiguration? {
++        guard let request = plan(row, in: host) else { return nil }
++        let action = UIContextualAction(style: .normal, title: "Pin") { [weak host] _, _, finish in
++            guard let host, current(request, in: host) != nil else { finish(false); return }
++            finish(true)
++            pin(request, in: host)
++        }
++        action.backgroundColor = Theme.inkSwipe(.systemBlue)
++        action.image = UIImage(systemName: "pin.fill")
++        let swipe = UISwipeActionsConfiguration(actions: [action])
++        swipe.performsFirstActionWithFullSwipe = false
++        return swipe
+     }
+ 
+     static func pin(_ row: MoreRow, in host: MoreViewController) {
+--- a/App/Pages/More/MoreTileDetails.swift
++++ b/App/Pages/More/MoreTileDetails.swift
+@@ -1,4 +1,4 @@
+-// More reads the same local state as the destination. No page is opened or refreshed to fill a tile.
++// More reads the same local state as the destination. Keep empty counts and untouched starter actions out of the list.
+ import UIKit
+ 
+ @MainActor enum MoreTileDetails {
+@@ -31,7 +31,7 @@
+             let pins = ArtifactPins.of(accountId: account.id)
+             details["pinned"] = pinned(artifacts.hidden.visible(pins.pins), scope: scope)
+             // The index is intentionally loaded by Artifacts only. A new scope may not have drawn yet.
+-            if artifacts.scope == scope, artifacts.loaded != nil {
++            if artifacts.scope == scope, artifacts.loaded != nil, !artifacts.artifacts.isEmpty {
+                 let count = artifacts.artifacts.count
+                 details["artifacts"] = count == 1 ? "1 item" : "\(count) items"
+             }
+@@ -50,12 +50,11 @@
+ 
+     static func favorites(_ list: QuickTileList, world: QuickTileWorld) -> String? {
+         let count = list.tiles.count { $0.known != .section && !QuickTileRules.isOtherGateway($0, world: world) }
+-        guard count > 0 else { return nil }
+-        if QuickTileStore.isUneditedStarter(list) { return count == 1 ? "1 action" : "\(count) actions" }
++        guard count > 0, !QuickTileStore.isUneditedStarter(list) else { return nil }
+         return "\(count) saved"
+     }
+ 
+-    static func tasks(_ tasks: [TodoTask], now: Date = Date(), calendar: Calendar = .current) -> String {
++    static func tasks(_ tasks: [TodoTask], now: Date = Date(), calendar: Calendar = .current) -> String? {
+         var open = 0, due = 0
+         for task in tasks where !task.isDone {
+             open += 1
+@@ -63,11 +62,12 @@
+                 due += 1
+             }
+         }
++        guard open > 0 else { return nil }
+         return due > 0 ? "\(due) due today" : "\(open) open"
+     }
+ 
+-    static func pinned(_ pins: [ArtifactPin], scope: String) -> String {
++    static func pinned(_ pins: [ArtifactPin], scope: String) -> String? {
+         let count = pins.count { scope == PagesScope.all || $0.profile == scope }
+-        return "\(count) pinned"
++        return count > 0 ? "\(count) pinned" : nil
+     }
+ }
+--- a/Tests/Pages/More/MoreTileDetailsTests.swift
++++ b/Tests/Pages/More/MoreTileDetailsTests.swift
+@@ -18,7 +18,7 @@
+         list.tiles.append(QuickTile(kind: .search))
+         #expect(MoreTileDetails.favorites(list, world: world) == "1 saved")
+         let starter = QuickTileStore.listToShow(QuickTileList(), firstBot: ("otto", "Otto")).list
+-        #expect(MoreTileDetails.favorites(starter, world: world) == "\(starter.tiles.count) actions")
++        #expect(MoreTileDetails.favorites(starter, world: world) == nil)
+     }
+ 
+     @Test func dueTodayUsesTheLocalDayAndSkipsDoneTasks() {
+@@ -32,7 +32,7 @@
+         #expect(MoreTileDetails.tasks(list, now: now, calendar: Chicago.calendar) == "2 due today")
+         let tomorrow = Chicago.date(2026, 10, 5)
+         #expect(MoreTileDetails.tasks(list, now: tomorrow, calendar: Chicago.calendar) == "3 open")
+-        #expect(MoreTileDetails.tasks([], now: tomorrow, calendar: Chicago.calendar) == "0 open")
++        #expect(MoreTileDetails.tasks([], now: tomorrow, calendar: Chicago.calendar) == nil)
+     }
+ 
+     @Test func tileCountIncludesOnlyTheSelectedScope() {
+@@ -41,6 +41,6 @@
+         }
+         #expect(MoreTileDetails.pinned(pins, scope: PagesScope.all) == "2 pinned")
+         #expect(MoreTileDetails.pinned(pins, scope: "otto") == "1 pinned")
+-        #expect(MoreTileDetails.pinned(pins, scope: "wren") == "0 pinned")
++        #expect(MoreTileDetails.pinned(pins, scope: "wren") == nil)
+     }
+ }
+--- a/App/Settings/SettingsNavigator.swift
++++ b/App/Settings/SettingsNavigator.swift
+@@ -59,13 +59,11 @@
+         // another page) marks its own section in the column and opens over that section's page, so the mark and Back
+         // say where it is; it stayed on General with Back naming whatever page showed before.
+         if router.selectRoot == nil, let category = category(of: id) { router.jump?(category) }
+-        #if targetEnvironment(macCatalyst)
+-        // [macpass-settings2] A Bots & Tools row More holds on the iPhone (SettingsRootModel.movedFromMoreEntries).
++        // Recheck the active gateway before opening a setup page from its live registry.
+         if id.hasPrefix("more:") {
+             if let row = SettingsRootView.movedFromMore().first(where: { "more:\($0.id)" == id }), let page = row.make() { router.push(page) }
+             return
+         }
+-        #endif
+         if id.hasPrefix("openclaw:"), openOpenClawRoot(id, router: router) { return }
+         if id.hasPrefix("config:"), let section = ConfigCatalog.section(String(id.dropFirst("config:".count))) {
+             ConfigScreens.open(section: section, router: router)
+--- a/Tests/Settings/SettingsOrganizationTests.swift
++++ b/Tests/Settings/SettingsOrganizationTests.swift
+@@ -35,7 +35,8 @@
+             [.appearance, .chat, .notifications, .sounds, .deviceAccess],
+             [.config("model"), .providers, .keys, .billing],
+             [.config("chat"), .config("voice"), .config("memory"), .proactivity],
+-            [.capabilities, .config("workspace"), .config("browser"), .config("safety"), .config("advanced")],
++            [.capabilities, .config("workspace"), .config("browser")],
++            [.config("safety"), .config("advanced")],
+             [.passwords, .shopping], [.backup, .about],
+         ])
+         let items = directory.groups.flatMap(\.items)
+@@ -52,6 +53,22 @@
+         #expect(!offline.contains(.config("model")))
+         #expect(!offline.contains(.shopping))
+         #expect(!offline.contains(.backup))
++    }
++
++    @Test func phoneSetupUsesOnlyAvailableRoutesAndKeepsWorkInMore() {
++        guard MoreLauncher.phone else { return }
++        let offered = ["profiles", "messaging", "connectors", "webhooks"]
++        let directory = SettingsDirectory(openClaw: false, connected: true, hasConfig: false,
++                                          hasAccount: true, moreIDs: offered)
++        for id in offered {
++            #expect(SettingsDirectory.phoneSetupIDs.contains(id))
++            #expect(directory.contains(.more(id)))
++        }
++        #expect(!directory.contains(.more("import-sessions")))
++        #expect(directory.contains(.shopping))
++        #expect(directory.contains(.passwords))
++        #expect(directory.contains(.capabilities))
++        #expect(SettingsDirectory.phoneSetupIDs.isDisjoint(with: ["tasks", "files", "kanban", "jobs", "pinned"]))
+     }
+ 
+     @Test func everyNativeOpenClawPageHasAnExplicitHome() {

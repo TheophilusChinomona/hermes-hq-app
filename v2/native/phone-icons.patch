@@ -1,0 +1,147 @@
+diff --git a/App/Settings/AppIcon/AppIconChoice.swift b/App/Settings/AppIcon/AppIconChoice.swift
+index 8240382..1e6fe92 100644
+--- a/App/Settings/AppIcon/AppIconChoice.swift
++++ b/App/Settings/AppIcon/AppIconChoice.swift
+@@ -37,10 +37,13 @@ nonisolated struct AppIconChoice: Identifiable, Hashable, Sendable {
+ 
+     /// Every icon, in the picker's order. Add or remove one here and in the asset catalog, nowhere else.
+     static let all: [AppIconChoice] = [
+-        // Halo, the flat feather inside an outline of itself (artifacts/hq-icons-finalists pick 48, owner 2026-11-23:
+-        // "I want to change the default icon to the feather with the outline around it"). It was the "AppIcon-Halo"
+-        // alternate; a phone that had picked that falls back to the app's own icon, the same picture.
+-        AppIconChoice(id: primary, title: "Halo", art: .picture),
++        AppIconChoice(id: primary, title: "HQ Bot", art: .picture),
++        AppIconChoice(id: "AppIcon-Lagoon", title: "Lagoon", art: .picture),
++        AppIconChoice(id: "AppIcon-Mint", title: "Mint", art: .picture),
++        AppIconChoice(id: "AppIcon-Ember", title: "Ember", art: .picture),
++        AppIconChoice(id: "AppIcon-Rose", title: "Rose", art: .picture),
++        AppIconChoice(id: "AppIcon-Slate", title: "Slate", art: .picture),
++        AppIconChoice(id: "AppIcon-Halo", title: "Halo", art: .picture),
+         // Hermes in profile, winged cap, black-and-white ink (the owner's own picture, 2026-11-01), the app's own icon
+         // until Halo took its place.
+         AppIconChoice(id: "AppIcon-Hermes", title: "Hermes", art: .picture),
+@@ -62,7 +65,7 @@ nonisolated struct AppIconChoice: Identifiable, Hashable, Sendable {
+         AppIconChoice(id: "AppIcon-Swoop", title: "Swoop", art: .picture),
+         // Two flat feathers from the owner's 50-icon flat round (artifacts/hq-icons-finalists, picks 02 and 48,
+         // 2026-11-21: "Add 02 and 48 to the app as additional icon options"): a solid feather, and the same feather
+-        // inside an outline of itself (Halo, now the app's own icon, first above).
++        // inside an outline of itself (Halo, above).
+         AppIconChoice(id: "AppIcon-Silhouette", title: "Silhouette", art: .picture),
+     ]
+ 
+diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/SettingsSearch.swift
+index 1a43015..98fc15d 100644
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -233,7 +233,7 @@ nonisolated enum SettingsSearch {
+         .init(id: "app:kanban", label: DeviceWord.isMac ? "Kanban" : "Kanban Tab", context: SettingsWords.tabsPageTitle(), keywords: ["kanban", "board", "tab", "tasks", "artifacts", "kanban or artifacts"], target: .root(kanbanTabTarget)),
+         // [settings]
+         // [app-icons] App Icon: the Home Screen's on the iPhone and iPad, the Dock's on the Mac (`MacDockIcon`).
+-        .init(id: "app:app-icon", label: "App Icon", context: "Appearance", keywords: ["icon", "home screen", "dock", "alternate icon", "feather", "original", "pearl", "black and white", "hermes", "winged", "god", "shapes", "matrix", "robot", "change icon"], target: .root("app-icon")),
++        .init(id: "app:app-icon", label: "App Icon", context: "Appearance", keywords: ["icon", "home screen", "dock", "alternate icon", "hq bot", "lagoon", "mint", "ember", "rose", "slate", "halo", "feather", "original", "pearl", "black and white", "hermes", "winged", "god", "shapes", "matrix", "robot", "change icon"], target: .root("app-icon")),
+         .init(id: "app:haptics", label: "Haptics", context: soundsSection, keywords: ["vibration", "taptic", "taps", "buzz", "feedback"], target: .root("row:haptics")),
+         .init(id: "app:attachment-limit", label: "Largest Attachment", context: "Replies & Attachments", keywords: ["chat behavior", "megabytes", "size", "file size", "limit", "mb", "upload"], target: .root("attachment-limit")),
+         .init(id: "app:file-browser", label: fileBrowserLabel, context: "Chat", keywords: ["file browser", "files", "folder", "project folder", "workspace"], target: .root("row:file-browser")),
+diff --git a/Tests/AppIconTests.swift b/Tests/AppIconTests.swift
+index 4ea7caa..59f5cd4 100644
+--- a/Tests/AppIconTests.swift
++++ b/Tests/AppIconTests.swift
+@@ -123,13 +123,11 @@ struct AppIconTests {
+         #expect(primary?["CFBundleIconName"] as? String == AppIconChoice.primary)
+     }
+ 
+-    /// [icon-lock] The app's own icon is Halo and stays Halo (owner 2026-11-24: build 1262 went out wearing Hermes from a
+-    /// base cut before Halo reached main; "make sure that does not happen again"). scripts/default-app-icon.lock holds
+-    /// every default-icon file's SHA-256; changing the icon on purpose rewrites it (scripts/check-default-icon.py --write).
++    /// Lock the HQ Bot artwork, including pinned looks, previews and launch images.
+     @Test func defaultIconIsLocked() throws {
+         let lock = try #require(try JSONSerialization.jsonObject(
+             with: Data(contentsOf: Self.repo.appending(path: "scripts/default-app-icon.lock"))) as? [String: Any])
+-        #expect(lock["icon"] as? String == "Halo")
++        #expect(lock["icon"] as? String == "HQ Bot")
+         #expect(AppIconChoice.all.first?.title == lock["icon"] as? String)
+         let files = try #require(lock["files"] as? [String: String])
+         let folders = ["AppIcon.appiconset", "AppIcon-Light.appiconset", "AppIcon-Dark.appiconset", "AppIcon-Preview.imageset",
+@@ -212,8 +210,10 @@ struct AppIconTests {
+         #expect(AppIconChoice.choice(named: nil).id == "AppIcon")
+         #expect(AppIconChoice.choice(named: "AppIcon-Matrix").title == "Matrix")
+         #expect(AppIconChoice.choice(named: "AppIcon-Gone").id == "AppIcon")   // a name an older build had
+-        // Halo became the app's own icon (owner 2026-11-23): a phone wearing the old alternate gets the same picture.
+-        #expect(AppIconChoice.choice(named: "AppIcon-Halo-Dark").id == "AppIcon")
++        #expect(AppIconChoice.choice(named: nil).title == "HQ Bot")
++        for name in ["Lagoon", "Mint", "Ember", "Rose", "Slate", "Halo"] {
++            #expect(AppIconChoice.choice(named: "AppIcon-\(name)-Dark").title == name)
++        }
+         #expect(AppIconChoice.choice(named: "AppIcon-Hermes").title == "Hermes")
+     }
+ 
+diff --git a/scripts/check-default-icon.py b/scripts/check-default-icon.py
+index 2c1633f..52f8c20 100644
+--- a/scripts/check-default-icon.py
++++ b/scripts/check-default-icon.py
+@@ -1,7 +1,5 @@
+ #!/usr/bin/env python3
+-"""[icon-lock] The app's own icon is locked to Halo (owner 2026-11-24: "Somehow, it got changed back to the Hermes face
+-on the last build. Make sure that does not happen again."). Internal build 1262 was reserved on a base cut before Halo
+-reached main, so it went out wearing Hermes. scripts/default-app-icon.lock holds the SHA-256 of every file that draws
++"""[icon-lock] scripts/default-app-icon.lock holds the SHA-256 of every file that draws
+ the default icon (the AppIcon set and its pinned -Light/-Dark sets, the picker's AppIcon-Preview, LaunchIcon); this
+ checks a tree against it.
+ 
+@@ -69,7 +67,7 @@ def compare(found, lock, where):
+ if __name__ == '__main__':
+     args = sys.argv[1:]
+     if args[:1] == ['--write']:
+-        (ROOT / LOCK).write_text(json.dumps({'icon': 'Halo', 'files': tree_files()}, indent=2, sort_keys=True) + '\n')
++        (ROOT / LOCK).write_text(json.dumps({'icon': 'HQ Bot', 'files': tree_files()}, indent=2, sort_keys=True) + '\n')
+         print(f'Wrote {LOCK}'); sys.exit(0)
+     from_main = main_lock()
+     if args[:1] == ['--rev']:
+@@ -79,5 +77,5 @@ if __name__ == '__main__':
+         found = tree_files()
+         ok = compare(found, json.loads((ROOT / LOCK).read_text()), 'working tree against its lock')
+         if from_main is not None: ok = compare(found, from_main, "working tree against main's lock") and ok
+-    if ok: print(f'Default app icon: {(from_main or {}).get("icon", "Halo")} (locked).')
++    if ok: print(f'Default app icon: {(from_main or {}).get("icon", "HQ Bot")} (locked).')
+     sys.exit(0 if ok else 1)
+diff --git a/scripts/default-app-icon.lock b/scripts/default-app-icon.lock
+index 57dc569..ab13787 100644
+--- a/scripts/default-app-icon.lock
++++ b/scripts/default-app-icon.lock
+@@ -1,20 +1,20 @@
+ {
+   "files": {
+-    "App/Resources/Assets.xcassets/AppIcon-Dark.appiconset/AppIcon-Dark-Tinted.png": "9d6b9ee326e36f24cd08b114fdf14ab0ffbc22859bff721d2681818e1f87015e",
+-    "App/Resources/Assets.xcassets/AppIcon-Dark.appiconset/AppIcon-Dark.png": "57ca34e1ed12af7557b7c39bf4d4113552696bfc631be3c2aeada4f5b9c74b48",
+-    "App/Resources/Assets.xcassets/AppIcon-Light.appiconset/AppIcon-Light-Tinted.png": "9d6b9ee326e36f24cd08b114fdf14ab0ffbc22859bff721d2681818e1f87015e",
+-    "App/Resources/Assets.xcassets/AppIcon-Light.appiconset/AppIcon-Light.png": "7c6e945714785c14f2295f0f1e96d66212dedd5addc4d33c6c811b4a94f95547",
+-    "App/Resources/Assets.xcassets/AppIcon-Preview.imageset/AppIcon-Preview-Dark.png": "57ca34e1ed12af7557b7c39bf4d4113552696bfc631be3c2aeada4f5b9c74b48",
+-    "App/Resources/Assets.xcassets/AppIcon-Preview.imageset/AppIcon-Preview.png": "7c6e945714785c14f2295f0f1e96d66212dedd5addc4d33c6c811b4a94f95547",
+-    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png": "7c6e945714785c14f2295f0f1e96d66212dedd5addc4d33c6c811b4a94f95547",
+-    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Dark-512@2x.png": "57ca34e1ed12af7557b7c39bf4d4113552696bfc631be3c2aeada4f5b9c74b48",
+-    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Tinted-512@2x.png": "9d6b9ee326e36f24cd08b114fdf14ab0ffbc22859bff721d2681818e1f87015e",
+-    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@1x.png": "e180f11e7d3739f9de26fc8bab0f650a82d6947877d03a109e12c5b97f5c742e",
+-    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@2x.png": "568c0543fea1e28e537230eeea9b589b503d92d8d29a6dd8e182015357864de2",
+-    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@3x.png": "e10ee966b7423aa6ee82beec4f6cf8d34b15fc1a07d9572404b6f4a6e8e90083",
+-    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@1x.png": "f429a303de354255f41ac423b5f6db04e35ba6d10f3ab938a9fd70be1f988844",
+-    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@2x.png": "31e38b9f93f30f04660f7e2a95615ddfc15238bbdcda8f77c64325b3f9a88bdf",
+-    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@3x.png": "f7b7ceb7c9f1a5600e0a954eafb3d1eeda44867b42dde47671077ce6f5f28456"
++    "App/Resources/Assets.xcassets/AppIcon-Dark.appiconset/AppIcon-Dark-Tinted.png": "beab3ada69e1dfa511ffad10d917d2f3c50fb6acd51cc55a240ced9af0dd2ec2",
++    "App/Resources/Assets.xcassets/AppIcon-Dark.appiconset/AppIcon-Dark.png": "d50f4713fef811b0db454f7a1d85c0e164b7e8162d08d2b61eb327b792a6706a",
++    "App/Resources/Assets.xcassets/AppIcon-Light.appiconset/AppIcon-Light-Tinted.png": "beab3ada69e1dfa511ffad10d917d2f3c50fb6acd51cc55a240ced9af0dd2ec2",
++    "App/Resources/Assets.xcassets/AppIcon-Light.appiconset/AppIcon-Light.png": "0f6059c8ccecf3595f4b6668ad9d4c9e4c44d5020fc40266c4236b730ec30062",
++    "App/Resources/Assets.xcassets/AppIcon-Preview.imageset/AppIcon-Preview-Dark.png": "d50f4713fef811b0db454f7a1d85c0e164b7e8162d08d2b61eb327b792a6706a",
++    "App/Resources/Assets.xcassets/AppIcon-Preview.imageset/AppIcon-Preview.png": "0f6059c8ccecf3595f4b6668ad9d4c9e4c44d5020fc40266c4236b730ec30062",
++    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png": "0f6059c8ccecf3595f4b6668ad9d4c9e4c44d5020fc40266c4236b730ec30062",
++    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Dark-512@2x.png": "d50f4713fef811b0db454f7a1d85c0e164b7e8162d08d2b61eb327b792a6706a",
++    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Tinted-512@2x.png": "beab3ada69e1dfa511ffad10d917d2f3c50fb6acd51cc55a240ced9af0dd2ec2",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@1x.png": "aca8ac73833fbf06a06fc435927c7d3d3b0755771ab546d3d997df39a38c09da",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@2x.png": "7bbb2cc59c74cc0fb4526349dfe108a3356b164a9e6233f95fb678d0ffed9eb3",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@3x.png": "7ce77555fe7414b498e438080b1cdb5196e3e933c58406856f32e468a392be60",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@1x.png": "3e7da05fd4342ac3c6c340417a58a34822155363a99472cec9748b2b9a10abd0",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@2x.png": "897ccb92fead70e6399c4634cd3f689d0c86f2e0e98ce7cafd127565572f2303",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@3x.png": "f630842fffafee3a99570a06364fdd10c2ba06e279bd4f3a300cbbafd8ca904f"
+   },
+-  "icon": "Halo"
++  "icon": "HQ Bot"
+ }

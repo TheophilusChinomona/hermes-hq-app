@@ -1,0 +1,144 @@
+--- a/App/Browser/AppModel+Browser.swift
++++ b/App/Browser/AppModel+Browser.swift
+@@ -47,6 +47,7 @@
+         guard account?.isOpenClaw != true else { return }
+         if let previewTabs {
+             previewTabs.register(screen)
++            screen.canPreviewLoopback = { [weak previewTabs] in previewTabs?.canPreviewLoopback == true }
+             screen.onOpenPreviewSuggestion = { [weak previewTabs, weak screen] target in
+                 guard let screen else { return }
+                 previewTabs?.openSuggestion(target, on: screen)
+--- a/App/Browser/PreviewTab.swift
++++ b/App/Browser/PreviewTab.swift
+@@ -24,7 +24,7 @@
+     private let accountId: String
+     private let workspace: PreviewWorkspace
+     var sshPort: Int?
+-    private var canPreviewLoopback: Bool { DeviceWord.isMac && (isLocalGateway || sshPort != nil) }
++    var canPreviewLoopback: Bool { DeviceWord.isMac && (isLocalGateway || sshPort != nil) }
+     /// [preview-vault] Memory-only pinned document bindings & RPC helper for 1Password / Hermes Vault autofill.
+     let vaultBindings = PreviewVaultBindings()
+     private let vaultService: PreviewVaultService
+@@ -174,7 +174,8 @@
+                 AppLog.trace("preview", "open for \(AppLog.tag(event.sessionId)): chat not on screen, left")
+                 return
+             }
+-            open(PreviewTarget(target, allowLoopback: canPreviewLoopback), label: label, on: screen)
++            guard let destination = PreviewTarget.automatic(target, allowLoopback: canPreviewLoopback) else { return }
++            open(destination, label: label, on: screen)
+         case "preview.close":
+             let url = event.payload["url"]?.string ?? ""
+             for screen in screens.compactMap(\.screen) where Self.covers(screen, event.sessionId) {
+@@ -466,6 +467,15 @@
+         if LinkTargets.isLoopback(host: text) { return true }
+         guard let host = URLComponents(string: "http://" + text)?.host else { return false }
+         return LinkTargets.isLoopback(host: host)
++    }
++
++    // Only explicit user actions should explain why a destination is unavailable.
++    static func automatic(_ raw: String, allowLoopback: Bool) -> Self? {
++        let target = Self(raw, allowLoopback: allowLoopback)
++        if case .unreachable = target { return nil }
++        if case .page(let url) = target, let host = url.host, LinkTargets.isLoopback(host: host),
++           PreviewSuggestion.modelEndpoint.test(url.path(percentEncoded: false)) { return nil }
++        return target
+     }
+ 
+     static func unreachableNotice(_ address: String, bot: String) -> String {
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -102,6 +102,7 @@
+     /// [preview-tab] Whether this chat's collaborative In-App Browser is currently visible (for toolbar active tint).
+     var isInAppBrowserOpen: (() -> Bool)?
+     /// [preview-links] Installed only for chats that have a viewer. A link is opened exclusively by the user.
++    var canPreviewLoopback: () -> Bool = { false }
+     var onOpenPreviewSuggestion: ((String) -> Void)? {
+         didSet { if isViewLoaded { updatePreviewSuggestions() } }
+     }
+@@ -6579,7 +6580,8 @@
+         }
+         let owner = details?.layoutScope ?? scope
+         previewFolder = (session as? ChatSessionMoreActions)?.workingDirectory
+-        let items = PreviewSuggestion.recent(in: session.messages, folder: previewFolder, detail: source.toolDetail)
++        let items = PreviewSuggestion.recent(in: session.messages, folder: previewFolder,
++                                             allowLoopback: canPreviewLoopback(), detail: source.toolDetail)
+         guard items != previewCandidates || previewScope != owner else { return }
+         previewCandidates = items
+         previewScope = owner
+--- a/HermesKit/Chat/PreviewSuggestion.swift
++++ b/HermesKit/Chat/PreviewSuggestion.swift
+@@ -21,6 +21,10 @@
+         }
+     }
+ 
++    // Model servers print their API addresses alongside web UIs. Match the decoded
++    // path only so a page can still mention an endpoint in its query or fragment.
++    static let modelEndpoint = TRx(#"(?i)/v[0-9]+(?:/(?:models|chat/completions|completions|responses|embeddings))?/?$"#)
++
+     /// Keep ports, percent escapes, the whole query and the fragment. A dev server's variants often differ only there.
+     private static func parse(_ raw: String) -> Self? {
+         guard raw.utf8.count <= 4096 else { return nil }
+@@ -34,6 +38,7 @@
+             case "http", "https":
+                 guard let host = url.host?.lowercased(), !host.contains("%"), LinkTargets.isLoopback(host: host),
+                       (1...65535).contains(url.port ?? 80), !text.contains(where: \.isWhitespace) else { return nil }
++                guard !modelEndpoint.test(url.path) else { return nil }
+                 url.host = host
+                 url.scheme = url.scheme?.lowercased()
+                 if url.path.isEmpty { url.path = "/" }
+@@ -105,13 +110,15 @@
+     }
+ 
+     /// Most recent first. A short recent window keeps both a cache replacement and a long live turn bounded.
+-    static func recent(in messages: [ChatMessage], folder: String?,
++    static func recent(in messages: [ChatMessage], folder: String?, allowLoopback: Bool = true,
+                        detail: (String, String) -> ToolDetail?) -> [Self] {
+         var items = [Self]()
+         for message in messages.suffix(64).reversed() where message.role == .assistant {
+             for case .tool(let call) in message.parts.reversed() where call.state == .done && call.outputRisk == nil {
+                 guard let output = detail(message.id, call.id), !output.failed else { continue }
+                 for hint in output.previewSuggestions.reversed() {
++                    // Web suggestions are always loopback. Check reachability again for restored tool details.
++                    if case .web = hint, !allowLoopback { continue }
+                     guard let item = hint.resolved(in: folder), !items.contains(item) else { continue }
+                     items.append(item)
+                     if items.count == limit { return items }
+--- a/Tests/Browser/PreviewSuggestionTests.swift
++++ b/Tests/Browser/PreviewSuggestionTests.swift
+@@ -41,6 +41,36 @@
+         #expect(detail(result: ["stdout": .string(output)]).previewSuggestions == [
+             .web("http://localhost:5173/index.html?x=a%23b#first"), .html("/tmp/my report.htm"), .html("/tmp/results.HTML"),
+         ])
++    }
++
++    @Test func modelAPIsStayOutOfComposerPreviews() {
++        let base = "http://127.0.0.1:8094/v1"
++        let api = base + "/models"
++        #expect(detail(result: ["stdout": .string(base)]).previewSuggestions.isEmpty)
++        #expect(detail("desktop_preview", args: ["action": "open", "url": .string(base + "/?x=1")],
++                       result: ["success": true]).previewSuggestions.isEmpty)
++        for allowed in [false, true] {
++            #expect(PreviewTarget.automatic(base, allowLoopback: allowed) == nil)
++            #expect(PreviewTarget.automatic(api, allowLoopback: allowed) == nil)
++        }
++        let page = "http://127.0.0.1:8094/ui?source=/v1/models"
++        let output = "Checking \(api)\nLocal: \(page)\nhttp://localhost:8094/v1/chat/completions"
++        #expect(detail(result: ["stdout": .string(output), "exit_code": 0]).previewSuggestions == [.web(page)])
++        #expect(detail("process", result: ["output": .string(api)]).previewSuggestions.isEmpty)
++        #expect(detail("server", result: ["url": "https://[::1]:8094/v1/models/?list=1#top"]).previewSuggestions.isEmpty)
++        #expect(detail(result: ["url": "http://localhost:8094/v1/models.html"]).previewSuggestions ==
++                [.web("http://localhost:8094/v1/models.html")])
++    }
++
++    @Test func unreachablePagesDoNotOfferChipsOrNotices() {
++        let page = "http://localhost:5173/ui"
++        let result = detail(result: ["stdout": .string("Saved /tmp/report.html\nLocal: " + page)])
++        #expect(PreviewSuggestion.recent(in: [row(["1"])], folder: nil, allowLoopback: false) { _, _ in result }
++                == [.html("/tmp/report.html")])
++        #expect(PreviewTarget.automatic(page, allowLoopback: false) == nil)
++        #expect(PreviewTarget.automatic(page, allowLoopback: true) == .page(URL(string: page)!))
++        #expect(PreviewTarget.automatic("https://example.com/v1", allowLoopback: false) != nil)
++        #expect(PreviewTarget.automatic("/tmp/report.html", allowLoopback: false) == .file("/tmp/report.html"))
+     }
+ 
+     @Test func excludeIncompleteFailedUnrelatedOrUnsafeLinks() {

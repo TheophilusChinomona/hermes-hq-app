@@ -1,0 +1,105 @@
+.claw-board {
+  margin-top: 16px;
+}
+.claw-board .claw-actions {
+  justify-content: flex-start;
+}
+.claw-board .claw-lanes {
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  gap: var(--gap-standard);
+  padding: 3px 3px 12px;
+  scroll-snap-type: x proximity;
+}
+.claw-board .claw-lane {
+  flex: 0 0 min(265px, 83%);
+  min-width: 0;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-group);
+  background: var(--soft);
+  padding: var(--gap-standard);
+  scroll-snap-align: start;
+  min-height: 120px;
+}
+.claw-lane.drop-here {
+  background: var(--accent-faint);
+  border-color: var(--accent-ink);
+}
+.claw-lane h4 {
+  margin: 3px 4px;
+  font-size: var(--type-control);
+  font-weight: 600;
+}
+.claw-lane p {
+  margin: 5px 4px;
+  font-size: var(--type-caption);
+  color: var(--muted);
+}
+.claw-lane.folded {
+  flex-basis: 38px;
+}
+.claw-lane.folded h4 {
+  writing-mode: vertical-rl;
+  white-space: nowrap;
+  margin: 3px auto;
+}
+.claw-board.list-mode .claw-lanes {
+  flex-direction: column;
+  overflow: visible;
+}
+.claw-board.list-mode .claw-lane {
+  flex-basis: auto;
+  min-height: 0;
+}
+.claw-card {
+  margin-top: var(--gap-standard);
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-field);
+  background: var(--surface);
+  display: flex;
+  align-items: flex-start;
+  padding: var(--gap-compact);
+}
+.claw-card-info {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
+  min-width: 0;
+  text-align: left;
+  flex: 1;
+  gap: 4px;
+  padding: 5px;
+  line-height: 1.4;
+  white-space: normal;
+  color: var(--text);
+  font-size: var(--type-control);
+  border-radius: var(--radius-small);
+}
+.claw-card-info span {
+  color: var(--muted);
+  font-size: var(--type-caption);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.claw-card-info strong {
+  font-weight: 550;
+}
+.claw-card-info:enabled:hover {
+  background: var(--soft);
+}
+.claw-card[draggable='true'] .claw-card-info {
+  cursor: grab;
+}
+.claw-card .secondary {
+  font-size: var(--type-caption);
+}
+.claw-board.compact-mode .claw-card {
+  margin-top: 3px;
+  padding: 3px;
+}
+.claw-board.compact-mode .claw-card-info span {
+  -webkit-line-clamp: 1;
+}

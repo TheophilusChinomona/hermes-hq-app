@@ -1,0 +1,508 @@
+diff --git a/App/Heads/HeadGeometry.swift b/App/Heads/HeadGeometry.swift
+index de7eb67..8850916 100644
+--- a/App/Heads/HeadGeometry.swift
++++ b/App/Heads/HeadGeometry.swift
+@@ -223,9 +223,9 @@ nonisolated enum HeadGeometry {
+         case .heart:
+             return (sampled(48) { t in
+                 let s = sin(t)
+-                return CGPoint(x: s * s * s * 1.02,
++                return CGPoint(x: s * s * s * 1.19,
+                                y: -(13 * cos(t) - 5 * cos(2 * t) - 2 * cos(3 * t) - cos(4 * t)) / 16 - 0.12)
+-            }, (-0.04, 0.08, 0.9))
++            }, (0, 0.15, 1))
+         }
+     }
+ 
+@@ -293,6 +293,7 @@ nonisolated enum HeadGeometry {
+     static func invertsOnDarkPage(_ head: Head) -> Bool {
+         // A black dot-matrix head drawn for a light page is black LEDs with gaps for eyes: inverted, white ones.
+         if head.theme == .matrix { return head.color == .ink && !head.blush }
++        if head.theme == .hq { return head.color == .ink && head.themed?.accentDot == false }
+         return head.themed == nil && head.color == .ink && head.tile == .none && !head.blush
+             && head.look != .hearts && head.look != .googly && (head.specs == .none || head.specs == .round)
+     }
+diff --git a/App/Heads/HeadView.swift b/App/Heads/HeadView.swift
+index 733a42e..505981f 100644
+--- a/App/Heads/HeadView.swift
++++ b/App/Heads/HeadView.swift
+@@ -497,13 +497,11 @@ final class HeadView: UIView {
+ 
+     private var isMatrix: Bool { head.theme == .matrix }
+ 
+-    /// Whether a themed head draws eyes (`dh-face`): robots and pixel creatures always, an orb or a ring/bloom pattern
+-    /// with Eyes on, a dots face; never an emoji.
++    /// Whether a themed head draws a separately animated face.
+     static func hasFace(_ record: HeadRecord) -> Bool {
+         switch record.theme {
+-        case "robot", "pixel": true
++        case "hq", "dots", "robot", "pixel": true
+         case "orb": record.eyes
+-        case "dots": record.pattern == "face" || (record.eyes && (record.pattern == "ring" || record.pattern == "bloom"))
+         default: false
+         }
+     }
+@@ -531,15 +529,27 @@ final class HeadView: UIView {
+         let themed = head.themed != nil
+         let working = playsRoutines ? shownMood != nil : busy
+         // Keep layered split stable whenever motion is allowed so starting/ending an act on eyeless themes (Glyph,
+-        // eyeless Orb/Dots) never rebuilds `drawnKey` mid-settle and cuts off `act.end`.
++        // eyeless Orb) never rebuilds `drawnKey` mid-settle and cuts off `act.end`.
+         let layered = !still
+-        let state: HeadState = working && !playsRoutines ? .thinking : .idle
+-        let key = "\(head.cacheKey)|\(side)|\(scale)|\(themed ? false : dark)|\(state.rawValue)|\(layered)"
++        let state: HeadState
++        if head.theme == .hq {
++            state = switch shownMood {
++            case .replying: .speaking
++            case .done: .done
++            case .failed: .offline
++            case nil: .idle
++            default: .thinking
++            }
++        } else {
++            state = working && !playsRoutines ? .thinking : .idle
++        }
++        let key = "\(head.pictureCacheKey)|\(side)|\(scale)|\(head.tracksAppearance && dark)|\(state.rawValue)|\(layered)"
+         if key != drawnKey {
+             drawnKey = key
+             let cache = HeadImageCache.shared
+             let face = themed ? moves.blinks : true
+-            let parts: [HeadRenderer.Parts] = !layered ? [.all] : themed ? [.ground, .moving] + (face ? [.face] : []) : [.body, .face]
++            let grounded = themed && head.theme != .hq && head.theme != .dots
++            let parts: [HeadRenderer.Parts] = !layered ? [.all] : grounded ? [.ground, .moving] + (face ? [.face] : []) : [.body, .face]
+             let cached = parts.map { cache.cachedImage(for: head, side: side, scale: scale, dark: dark, state: state, parts: $0) }
+             if themed, cached.contains(where: { $0 == nil }) {
+                 // Drawn off the main thread; the picture before it stays until this lands.
+@@ -1845,7 +1855,7 @@ final class HeadView: UIView {
+ 
+     /// Framed/tiled themes whose `groundLayer` (tile frame, robot shoulders) stays anchored while `mover` acts inside it.
+     private var usesGroundedMover: Bool {
+-        if let theme = head.themed?.theme { return theme != "dots" }
++        if let theme = head.themed?.theme { return theme != "dots" && theme != "hq" }
+         return head.tile != .none
+     }
+ 
+@@ -1909,11 +1919,14 @@ final class HeadView: UIView {
+         let look = CAKeyframeAnimation(keyPath: "transform")   // motion-ok: still under Reduce Motion (syncFace)
+         if lamps {
+             // A lamp at a time, and only across on a small head (a lamp is a big step there).
+-            let compact = side < 64, pitch = side * (compact ? 158 : 86) / 1024
++            let compact = side < 64, pitch = side * (compact ? 158 : 90) / 1024
++            // Wide smiles and cheeks can already occupy the outermost lamps.
++            let room = min(eyeBox.minX, 1 - eyeBox.maxX) - 0.08
+             var steps: [CGPoint] = [], times: [Double] = []
+             for sample in samples {
+                 let x = sample.eyes.x + sample.body.turn / 22, y = sample.eyes.y + sample.body.tip / 30
+-                let step = CGPoint(x: x >= 0.35 ? 1 : x <= -0.35 ? -1 : 0, y: compact ? 0 : y >= 0.35 ? 1 : y <= -0.35 ? -1 : 0)
++                let step = CGPoint(x: room * side < pitch ? 0 : x >= 0.35 ? 1 : x <= -0.35 ? -1 : 0,
++                                   y: compact ? 0 : y >= 0.35 ? 1 : y <= -0.35 ? -1 : 0)
+                 if steps.last != step {
+                     steps.append(step)
+                     times.append(sample.at)
+@@ -1928,6 +1941,7 @@ final class HeadView: UIView {
+             tracks.gaze = nil
+         } else {
+             let reachFactor: Double = switch theme {
++            case "hq": 0.05
+             case "robot": 0.048
+             case "pixel": 0.04
+             case "orb": 0.06
+@@ -1960,7 +1974,7 @@ final class HeadView: UIView {
+                                             rx: rx, ry: ry, restX: restLookOffset(), bridge: activeGazeBridge, settle: nil)
+         }
+         // Narrowing, widening and blinking, about the eyes' own middle.
+-        let stepped = (lamps && head.themed?.pattern == "face") || isPixel
++        let stepped = lamps || isPixel
+         let dx = (eyeCentre.x - 0.5) * bounds.width, dy = (eyeCentre.y - 0.5) * bounds.height
+         let lidsLocalBegin = localTime(begin, on: eyesLayer)
+         let lidsLocalNow = localTime(wallNow, on: eyesLayer)
+@@ -2662,7 +2676,7 @@ private struct SmallHeadPicture: View {
+     var body: some View {
+         let dark = colorScheme == .dark
+         // A themed head looks the same on a dark page (HeadImageCache's key ignores `dark` for it too).
+-        let key = "\(head.cacheKey)|\(size)|\(displayScale)|\(head.themed == nil && dark)"
++        let key = "\(head.pictureCacheKey)|\(size)|\(displayScale)|\(head.tracksAppearance && dark)"
+         let cache = HeadImageCache.shared
+         let picture = cache.cachedImage(for: head, side: size, scale: displayScale, dark: dark)
+             ?? (drawn?.key == key ? drawn?.image : nil)
+diff --git a/App/Heads/HeadRenderer.swift b/App/Heads/HeadRenderer.swift
+index 6b33bee..866e30c 100644
+--- a/App/Heads/HeadRenderer.swift
++++ b/App/Heads/HeadRenderer.swift
+@@ -3,6 +3,16 @@
+ import CoreGraphics
+ import UIKit
+ 
++nonisolated extension Head {
++    var tracksAppearance: Bool { themed == nil || theme == .hq }
++    var pictureCacheKey: String {
++        #if canImport(UIKit) && !HQ_FACE_CONTRACT
++        if theme == .hq { return "\(cacheKey)|\(ThemeTable.generation)" }
++        #endif
++        return cacheKey
++    }
++}
++
+ nonisolated enum HeadRenderer {
+     /// Which layers of the picture to draw: everything, everything but the eyes, or the eyes alone (motion moves
+     /// the eye layer over the body without redrawing either, as the web's `eyeLayers`).
+@@ -179,7 +189,7 @@ nonisolated extension HeadRenderer {
+     static func picture(_ head: Head, side: CGFloat, scale: CGFloat, dark: Bool, state: HeadState = .idle,
+                         parts: Parts = .all) -> CGImage? {
+         let head = head.plain
+-        if let record = head.themed { return makeImage(record, side: side, scale: scale, state: state, parts: parts) }
++        if let record = head.themed { return makeImage(record, side: side, scale: scale, state: state, parts: parts, dark: dark) }
+         if head.theme == .matrix {
+             // Always the whole head: it blinks and glances by whole pictures (`HeadImageCache.matrixFrame`), not layers.
+             let design = MatrixDesign(head)
+@@ -190,10 +200,11 @@ nonisolated extension HeadRenderer {
+         return makeImage(layout, side: side, scale: scale, parts: parts)
+     }
+ 
+-    /// A Robot, Dots, Orb, Pixel or Emoji head as a bitmap: ThemeHeadSVG's markup drawn by SVGMini. A small picture
++    /// An HQ, Robot, Dots, Orb, Pixel or Emoji head as a bitmap: ThemeHeadSVG's markup drawn by SVGMini. A small picture
+     /// (< 64 pt) is the compact drawing, as the web's list rows.
+-    static func makeImage(_ record: HeadRecord, side: CGFloat, scale: CGFloat, state: HeadState, parts: Parts = .all) -> CGImage? {
+-        let svg = ThemeHeadSVG.svg(record, state: state == .idle ? nil : state, compact: side < 64, plain: true)
++    static func makeImage(_ record: HeadRecord, side: CGFloat, scale: CGFloat, state: HeadState, parts: Parts = .all,
++                          dark: Bool = false) -> CGImage? {
++        let svg = ThemeHeadSVG.svg(record, state: state == .idle ? nil : state, compact: side < 64, plain: true, dark: dark, tiny: side < 32)
+         guard let root = SVGMini.parse(svg) else { return nil }
+         let pixels = max(1, Int((side * scale).rounded(.up)))
+         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+@@ -247,9 +258,8 @@ final class HeadImageCache {
+     }
+ 
+     private func key(_ head: Head, _ side: CGFloat, _ scale: CGFloat, _ dark: Bool, _ state: HeadState, _ parts: HeadRenderer.Parts) -> NSString {
+-        // A themed head looks the same on a dark page (only a black Shapes head follows the page).
+-        let dark = head.themed == nil && dark
+-        return "\(head.cacheKey)|\(Int((side * 100).rounded()))|\(scale)|\(dark ? "d" : "l")|\(state.rawValue)|\(parts.rawValue)" as NSString
++        let dark = head.tracksAppearance && dark
++        return "\(head.pictureCacheKey)|\(Int((side * 100).rounded()))|\(scale)|\(dark ? "d" : "l")|\(state.rawValue)|\(parts.rawValue)" as NSString
+     }
+ 
+     /// A small picture (a list row, a header, < 64 pt) draws bolder eyes (`compact`, spec 02 §10.4 item 5).
+@@ -257,7 +267,7 @@ final class HeadImageCache {
+                parts: HeadRenderer.Parts = .all) -> UIImage {
+         let key = key(head, side, scale, dark, state, parts)
+         if let hit = cache.object(forKey: key) { return hit }
+-        let dark = head.themed == nil && dark
++        let dark = head.tracksAppearance && dark
+         guard let cg = HeadRenderer.picture(head, side: side, scale: scale, dark: dark, state: state, parts: parts) else { return UIImage() }
+         return store(cg, scale: scale, key: key)
+     }
+@@ -320,7 +330,7 @@ final class HeadImageCache {
+     /// a Shapes one, so a list of them would stutter if drawn in place).
+     func images(for head: Head, side: CGFloat, scale: CGFloat, dark: Bool, state: HeadState,
+                 parts: [HeadRenderer.Parts]) async -> [UIImage] {
+-        let dark = head.themed == nil && dark
++        let dark = head.tracksAppearance && dark
+         let drawn = await Task.detached(priority: .userInitiated) { () -> [RenderedPicture] in
+             parts.map { RenderedPicture(image: HeadRenderer.picture(head, side: side, scale: scale, dark: dark, state: state, parts: $0)) }
+         }.value
+diff --git a/App/Heads/ThemeHeadSVG.swift b/App/Heads/ThemeHeadSVG.swift
+index 144eb10..90854ba 100644
+--- a/App/Heads/ThemeHeadSVG.swift
++++ b/App/Heads/ThemeHeadSVG.swift
+@@ -3,6 +3,9 @@
+ // them), so the port can be checked against the web's own output; SVGMini draws it. Pure value code.
+ 
+ import Foundation
++#if canImport(UIKit) && !HQ_FACE_CONTRACT
++import UIKit
++#endif
+ 
+ nonisolated enum ThemeHeadSVG {
+     typealias Point = (Double, Double)
+@@ -464,152 +467,136 @@ nonisolated enum ThemeHeadSVG {
+                       defs: "<radialGradient id=\"\(id)k\" cx=\".5\" cy=\".12\" r=\"1\"><stop offset=\"0\" stop-color=\"#2B2B33\"/><stop offset=\".6\" stop-color=\"#121216\"/><stop offset=\"1\" stop-color=\"#08080A\"/></radialGradient>")
+     }
+ 
+-    // MARK: Dots (`render.ts:39-135`)
+-
+-    static let lampEyes: [String: (String, String)] = [
+-        "visor": (".........|.1111111.|.1111111.|.........|.........", ".....|11111|....."),
+-        "pill": (".........|..11.11..|..11.11..|..11.11..|.........", ".....|.1.1.|.1.1."),
+-        "dots": (".........|.........|..1...1..|.........|.........", ".....|.1.1.|....."),
+-        "surprised": (".........|.111.111.|.111.111.|.111.111.|.........", "11.11|11.11|....."),
+-        "happy": (".........|..1...1..|.1.1.1.1.|.........|.........", ".1.1.|1.1.1|....."),
+-        "content": (".........|.........|.1.1.1.1.|..1...1..|.........", ".....|1.1.1|.1.1."),
+-        "wink": (".........|..11.....|..11.111.|..11.....|.........", ".....|.1...|.1.11"),
+-        "sleepy": (".........|.........|.........|.111.111.|.........", ".....|.....|11.11"),
+-        "bars": (".........|.........|.111.111.|.111.111.|.........", ".....|11.11|....."),
+-        "side": (".........|.111.111.|...1...1.|...1...1.|.........", "11.11|.1..1|....."),
+-        "angry": (".........|.1.....1.|.11...11.|.111.111.|.........", "1...1|11.11|....."),
+-        "worried": (".........|...1.1...|..11.11..|.111.111.|.........", ".1.1.|11.11|....."),
+-        "heart": (".........|.4.4.4.4.|.444.444.|..4...4..|.........", "4.4.4|44444|.4.4."),
+-        "sparkle": (".........|..1...1..|.111.111.|..1...1..|.........", ".1.1.|11111|.1.1."),
+-        "dizzy": (".........|.1.1.1.1.|..1...1..|.1.1.1.1.|.........", "1.1.1|.1.1.|1.1.1"),
+-        "scanner": (".........|.........|.2212222.|.........|.........", ".....|22122|....."),
+-    ]
+-    static let lampMouths: [String: (String, String)] = [
+-        "none": (".........|.........", ".....|....."),
+-        "smile": ("..2...2..|...222...", "2...2|.222."),
+-        "open": ("...222...|...222...", ".222.|.222."),
+-        "cat": (".2.2.2.2.|..2.2.2..", "2.2.2|.2.2."),
+-        "grille": ("...222...|.........", ".222.|....."),
+-    ]
++    // MARK: Dots
+ 
+-    private struct Lamp { var v = 0.0; var hot = false; var hole = false; var pink = false }
+-
+-    static func dots(_ head: HeadRecord, _ tone: Tone, _ id: String, compact: Bool, state: HeadState?) -> Made {
+-        let small = compact, grid = small ? 5 : 9, pitch = small ? 158.0 : 86.0, mid = Double(grid - 1) / 2, step = small ? 2.0 : 1.0
++    static func dots(_ head: HeadRecord, _ tone: Tone, _ id: String, compact: Bool) -> Made {
+         let g = ground(head, tone, id)
+-        var random = SeededRandom(seed: UInt32(truncatingIfNeeded: head.seed))
+-        let phase = random.next() * tau, twist = random.next()
++        let pattern = HQFaceArt.dots[head.pattern] ?? HQFaceArt.dots["face"]!
++        let rows = compact ? pattern.small : pattern.large
++        let pitch = compact ? 158.0 : 90.0, radius = compact ? 63.0 : 36.5
++        let center = rows.count / 2
+         let plain = head.color == "ink" || head.color == "paper"
+-        let accent = plain ? g.mark : g.dark ? tone.accent : tone.deep
+-        var lamp = Array(repeating: Array(repeating: Lamp(), count: grid), count: grid)
+-        func each(_ set: (Double, Double, Double, Double) -> (Double, Bool)) {
+-            for row in 0..<grid {
+-                for col in 0..<grid {
+-                    let x = (Double(col) - mid) * step, y = (Double(row) - mid) * step
+-                    let (v, hot) = set(x, y, (x * x + y * y).squareRoot(), atan2(y, x))
+-                    lamp[row][col].v = max(0, min(1, v)); lamp[row][col].hot = hot
++        let accent = plain ? g.mark : (g.dark ? tone.accent : tone.deep)
++        var dim = "", lit = "", hot = ""
++        for (row, line) in rows.enumerated() {
++            for (col, mark) in line.enumerated() {
++                let x = 512 + Double(col - center) * pitch, y = 512 + Double(row - center) * pitch
++                let r = mark == "." ? n1(pitch * 0.08) : radius
++                let lamp = "<circle cx=\"\(js(x))\" cy=\"\(js(y))\" r=\"\(js(r))\"/>"
++                switch mark {
++                case ".": dim += lamp
++                case "o": hot += lamp
++                default: lit += lamp
+                 }
+             }
+         }
+-        let face = head.eyes && (head.pattern == "ring" || head.pattern == "bloom")
+-        switch head.pattern {
+-        case "grid":
+-            let ox = (random.next() - 0.5) * 5, oy = (random.next() - 0.5) * 5, reach = 1.5 + twist * 1.6
+-            each { x, y, _, _ in
+-                let dx = x - ox, dy = y - oy
+-                let v = 0.5 + 0.5 * cos((dx * dx + dy * dy).squareRoot() / reach * Double.pi + phase)
+-                return (0.12 + 0.88 * v, v > 0.86)
+-            }
+-        case "bloom":
+-            let band = 1 + (twist * 3).rounded(.down)
+-            each { x, y, d, _ in
+-                (d > 4.4 || (face && abs(x) < 2.5 && abs(y) < 1.5) ? 0 : pow(1 - d / 4.8, 0.7), !face && round(d) == band)
+-            }
+-        case "ring":
+-            each { _, _, d, a in
+-                let sweep = ((a - phase).truncatingRemainder(dividingBy: tau) + tau).truncatingRemainder(dividingBy: tau) / tau
+-                let on = exp(-pow((d - (small ? 4 : 3.4)) / (small ? 1.1 : 0.62), 2))
+-                return (on * (0.22 + 0.78 * sweep), on > 0.5 && sweep > 0.86)
+-            }
+-        case "spark":
+-            // A four-pointed star: the lamps shrink along its arms.
+-            let sharp = 0.72 + twist * 0.14
+-            each { x, y, d, _ in
+-                let v = 1 - (pow(abs(x), sharp) + pow(abs(y), sharp)) / pow(4.4, sharp)
+-                return (v <= 0 ? 0 : 0.2 + 0.8 * pow(v, 0.8), d < 1.2)
+-            }
+-        case "wave":
+-            each { x, y, _, _ in
+-                let tall = 0.4 + 3.6 * abs(sin(x * (0.6 + twist * 0.5) + phase)) * (1 - abs(x) * 0.1)
+-                return (abs(y) <= tall ? 1 - abs(y) * 0.13 : 0, x == 0)
+-            }
+-        default:
+-            // A face: the head's eyes over its mouth, with pink cheeks when it blushes.
+-            func part(_ table: [String: (String, String)], _ key: String) -> [String] {
+-                let entry = table[key] ?? table.values.first!
+-                return (small ? entry.1 : entry.0).split(separator: "|").map(String.init)
+-            }
+-            var rows = small ? part(lampEyes, head.face) + part(lampMouths, head.mouth)
+-                : ["........."] + part(lampEyes, head.face) + part(lampMouths, head.mouth) + ["........."]
+-            if head.blush {
+-                for col in small ? [0, 4] : [1, 7] {
+-                    let row = small ? 2 : 5
+-                    var chars = Array(rows[row])
+-                    if chars[col] == "." { chars[col] = "3"; rows[row] = String(chars) }
+-                }
+-            }
+-            for row in 0..<grid {
+-                let chars = Array(rows[row])
+-                for col in 0..<grid {
+-                    let mark = chars[col]
+-                    lamp[row][col].v = mark == "." ? 0 : mark == "2" ? 0.62 : mark == "3" ? 0.5 : 1
+-                    lamp[row][col].hot = mark == "1" || mark == "4"
+-                    lamp[row][col].pink = mark > "2"
+-                }
+-            }
+-        }
+-        let eyeRows = small ? [2] : [3, 4]
+-        if face { for col in small ? [1, 3] : [3, 5] { for row in eyeRows { lamp[row][col].hole = true } } }
+-        let moving = state == .thinking || state == .speaking
+-        var dim = "", lit = "", hot = "", cheek = "", love = ""
+-        for row in 0..<grid {
+-            for col in 0..<grid {
+-                let cell = lamp[row][col]
+-                let x = 512 + (Double(col) - mid) * pitch, y = 512 + (Double(row) - mid) * pitch
+-                if cell.hole {
+-                    if row == eyeRows[0] {
+-                        hot += "<rect x=\"\(js(x - pitch * 0.32))\" y=\"\(js(y - pitch * 0.32))\" width=\"\(js(n1(pitch * 0.64)))\" height=\"\(js(n1(pitch * Double(eyeRows.count - 1) + pitch * 0.64)))\" rx=\"\(js(n1(pitch * 0.32)))\"/>"
+-                    }
+-                    continue
+-                }
+-                if cell.v < 0.06 { dim += "<circle cx=\"\(js(x))\" cy=\"\(js(y))\" r=\"\(js(n1(pitch * 0.08)))\"/>"; continue }
+-                // A thinking matrix ripples outward and a speaking one rises by column: each lamp knows its place.
+-                let place: String
+-                if !moving { place = "" } else if state == .thinking {
+-                    let dc = Double(col) - mid, dr = Double(row) - mid
+-                    place = " style=\"--i:\(js(round((dc * dc + dr * dr).squareRoot() * step)))\""
+-                } else { place = " style=\"--i:\(col)\"" }
+-                let dot = "<circle cx=\"\(js(x))\" cy=\"\(js(y))\" r=\"\(js(n1(pitch * (0.15 + 0.26 * cell.v))))\"\(place)/>"
+-                if cell.pink { if cell.hot { love += dot } else { cheek += dot } } else if cell.hot { hot += dot } else { lit += dot }
+-            }
+-        }
+         let glow = g.dark && !plain ? "<g fill=\"\(accent)\" filter=\"url(#\(id)g)\" opacity=\".75\">\(hot)</g>" : ""
+-        var body = "<g fill=\"\(g.mark)\" opacity=\"\(g.dark ? "0.16" : "0.13")\">\(dim)</g><g class=\"dh-lamps\" fill=\"\(g.mark)\">\(lit)</g>\(glow)<g class=\"dh-lamps\(face || head.pattern == "face" ? " dh-face" : "")\" fill=\"\(accent)\">\(hot)</g>"
+-        if !cheek.isEmpty { body += "<g class=\"dh-lamps\" fill=\"#FF7FA8\">\(cheek)</g>" }
+-        if !love.isEmpty { body += "<g class=\"dh-lamps dh-face\" fill=\"#FF4D8D\">\(love)</g>" }
++        let body = "<g fill=\"\(g.mark)\" opacity=\"\(g.dark ? ".16" : ".13")\">\(dim)</g>"
++            + "<g class=\"dh-face\">\(glow)<g fill=\"\(g.mark)\">\(lit)</g><g fill=\"\(accent)\">\(hot)</g></g>"
+         return Made(frame: g.frame, panel: g.panel,
+-                    defs: g.defs + "<filter id=\"\(id)g\" x=\"-20%\" y=\"-20%\" width=\"140%\" height=\"140%\"><feGaussianBlur stdDeviation=\"20\"/></filter>",
+-                    body: body)
++                    defs: g.defs + "<filter id=\"\(id)g\"><feGaussianBlur stdDeviation=\"20\"/></filter>", body: body)
++    }
++
++    // MARK: HQ
++
++    /// Use the device's actual More icon tint for the six HQ colors. Other colors and the standalone
++    /// render contract use the shared stops, including each form's accent colors.
++    static func hqPalette(_ name: String, dark: Bool) -> [String] {
++        let palettes = dark ? HQFaceArt.darkPalettes : HQFaceArt.palettes
++        let shared = palettes[name] ?? palettes["lilac"]!
++        #if canImport(UIKit) && !HQ_FACE_CONTRACT
++        let tone: UIColor
++        switch name {
++        case "lilac": tone = .systemIndigo
++        case "sky": tone = .systemBlue
++        case "teal": tone = .systemTeal
++        case "grass": tone = .systemGreen
++        case "peach": tone = .systemOrange
++        case "pink": tone = .systemPink
++        default: return shared
++        }
++        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
++        let tint = HQNavigation.moreInk(tone, traits: traits)
++        // A custom skin can be much lighter or darker than its system appearance. Protect the eyes even
++        // at the lightest edge of the gradient, preserving the More color wherever contrast allows.
++        let eyes = dark ? RGBA(hex: 0x171520) : .white
++        func stop(_ color: RGBA) -> String {
++            ThemeMath.readable(color, text: dark ? .white : .black, on: eyes, ratio: 3.05).hexString
++        }
++        let middle = stop(tint)
++        return [stop(tint.mix(68, .white)), middle, middle, stop(tint.mix(76, .black)), shared[4], shared[5]]
++        #else
++        return shared
++        #endif
++    }
++
++    static func hqExpression(_ state: HeadState?, eyes: String) -> String {
++        switch state {
++        case .done, .offline:
++            let d = state == .done
++                ? "M-11 -2l4 -4 4 4 M3 -2l4 -4 4 4 M-7 4Q0 11 7 4"
++                : "M-10 -7l6 6m0 -6l-6 6 M4 -7l6 6m0 -6l-6 6 M-7 8Q0 1 7 8"
++            return "<path transform=\"scale(10)\" fill=\"none\" stroke=\"\(eyes)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"4\" d=\"\(d)\"/>"
++        case .speaking:
++            return #"<rect x="-95" y="-37" width="45" height="74" rx="22"/><rect x="-22" y="-73" width="45" height="146" rx="22"/><rect x="51" y="-37" width="45" height="74" rx="22"/>"#
++        default:
++            return #"<rect x="-97.5" y="-68" width="60" height="136" rx="30"/><rect x="37.5" y="-68" width="60" height="136" rx="30"/>"#
++        }
++    }
++
++    /// The bare app-icon artwork in its original coordinate system. Keep the transparent gap around the
++    /// accent by winding a circular hole in the shell's clip, so a selected row can show through it.
++    static func hq(_ head: HeadRecord, _ id: String, state: HeadState?, dark: Bool, tiny: Bool) -> String {
++        let form = HQFaceArt.forms[head.form] ?? HQFaceArt.forms["cloud"]!
++        let mono = head.color == "ink"
++        let colors = hqPalette(head.color, dark: dark)
++        let eyes = mono ? (dark ? "#000000" : "#FFFFFF") : (dark || head.color == "paper" ? "#171520" : "#FFFFFF")
++        let fill = "url(#\(id)body)"
++        let outline = head.color == "paper" ? " stroke=\"#B8AD95\" stroke-width=\"6\"" : ""
++        let active = state != nil && state != .idle
++        let x = active ? 510 + 0.27 * (form.eyeX - 506) : form.eyeX
++        let y = active ? 506 + 0.69 * (form.eyeY - 447) : form.eyeY
++        let tilt = active ? -10 + 0.45 * (form.eyeTilt + 23) : form.eyeTilt
++        var defs = #"""
++        <linearGradient id="\#(id)body" x1=".32" y1="0" x2=".85" y2="1">
++          <stop offset="0" stop-color="\#(colors[0])"/><stop offset=".32" stop-color="\#(colors[1])"/>
++          <stop offset=".79" stop-color="\#(colors[2])"/><stop offset="1" stop-color="\#(colors[3])"/>
++        </linearGradient>
++        """#
++        var clip = "", dot = ""
++        if head.accentDot && !tiny {
++            let accent = mono ? hqPalette(form.inkAccent, dark: dark) : colors
++            let cx = js(form.dotX), cy = js(form.dotY)
++            defs += #"""
++            <clipPath id="\#(id)gap"><path d="M0 0H1024V1024H0Z M\#(js(form.dotX - 83)) \#(cy)a83 83 0 1 0 166 0a83 83 0 1 0 -166 0Z"/></clipPath>
++            <linearGradient id="\#(id)dot" x1="0" y1=".2" x2="1" y2=".8">
++              <stop offset="0" stop-color="\#(accent[4])"/><stop offset="1" stop-color="\#(accent[5])"/>
++            </linearGradient>
++            """#
++            clip = " clip-path=\"url(#\(id)gap)\""
++            dot = "<circle cx=\"\(cx)\" cy=\"\(cy)\" r=\"61\" fill=\"url(#\(id)dot)\"/>"
++        }
++        return #"""
++        <svg data-theme="hq" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
++          <defs>\#(defs)</defs>
++          <g class="dh-body" transform="scale(\#(js(1024.0 / 638))) translate(-188 -192)">
++            <g\#(clip)><path d="\#(form.path)" transform="rotate(\#(js(form.rotation)) 506 512)" fill="\#(fill)"\#(outline)/></g>
++            <g class="dh-face" transform="translate(\#(js(x)) \#(js(y))) rotate(\#(js(tilt))) scale(\#(js(form.eyeScale)))" fill="\#(eyes)">
++              \#(hqExpression(state, eyes: eyes))
++            </g>
++            \#(dot)
++          </g>
++        </svg>
++        """#
+     }
+ 
+     /// How far to the right a drawn head's eyes rest, in the picture's 1024 units: every face looks to the right, at the
+     /// words beside it (owner, 2026-11-16: "all look to the right ... so that they are looking at the text on the
+-    /// screen"). A robot's as far as they look over while it works, a Dots face's one lamp, an orb's a little; a pixel
++    /// screen"). A robot's as far as they look over while it works, an orb's a little; a pixel
+     /// creature's eyes stay on their squares and carry their glint on the right instead; nothing without eyes.
+     static func restLook(_ head: HeadRecord, compact: Bool) -> Double {
+         switch head.theme {
+         case "robot": 22 * round(geometry(head.shape, seed: head.seed).k * 100) / 100
+-        case "dots": HeadView.hasFace(head) ? (compact ? 158 : 86) : 0
+         case "orb": head.eyes ? 34 : 0
+         default: 0
+         }
+@@ -771,19 +758,20 @@ nonisolated enum ThemeHeadSVG {
+     // MARK: headSvg (`render.ts:250-264`)
+ 
+     /// The themes this file draws (Shapes is HeadGeometry's; Character was removed by the owner).
+-    static let drawnThemes: Set<String> = ["robot", "dots", "orb", "pixel", "glyph"]
++    static let drawnThemes: Set<String> = ["hq", "robot", "dots", "orb", "pixel", "glyph"]
+ 
+     /// The whole picture as an SVG document, in the icon's 1024 space. `id` prefixes every def so two heads can
+     /// share a document; it stands in for the web's running serial.
+     /// `plain` (the app's own drawing, `Head.plain`): eyes only, always the normal ones, so a finished robot doesn't
+     /// smile, an offline one doesn't sleep, and a pixel creature has tall eyes and no mouth or cheeks. Off, the web's.
+     static func svg(_ head: HeadRecord, state: HeadState? = nil, compact: Bool = false, id: String = "dh1", robotID: String = "rb1",
+-                    plain: Bool = false) -> String {
++                    plain: Bool = false, dark: Bool = false, tiny: Bool = false) -> String {
++        if head.theme == "hq" { return hq(head, id, state: state, dark: dark, tiny: tiny) }
+         let head = plain ? head.plain : head
+         let tone = tone(head.color)
+         let made: Made
+         switch head.theme {
+-        case "dots": made = dots(head, tone, id, compact: compact, state: state)
++        case "dots": made = dots(head, tone, id, compact: compact)
+         case "orb": made = orb(head, tone, id, plain: plain)
+         case "pixel": made = pixel(head, tone, id, plain: plain)
+         case "glyph": made = glyph(head, tone, id)

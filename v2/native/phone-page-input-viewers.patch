@@ -1,0 +1,117 @@
+--- a/App/Chat/Viewer/ArtifactAskBar.swift
++++ b/App/Chat/Viewer/ArtifactAskBar.swift
+@@ -143,6 +143,61 @@
+         if field.isFirstResponder { field.resignFirstResponder() }
+     }
+ 
++    // Keep the same field and draft when reading the artifact at full height.
++    private weak var navigation: UINavigationItem?
++    private var withField: [NSLayoutConstraint] = []
++    private var withoutField: [NSLayoutConstraint] = []
++    private lazy var toggle = UIBarButtonItem(image: nil, style: .plain, target: self, action: #selector(toggleAsk))
++
++    func followPageInputs(in navigation: UINavigationItem?, visible: [NSLayoutConstraint], hidden: [NSLayoutConstraint]) {
++        self.navigation = navigation
++        withField = visible
++        withoutField = hidden
++        NotificationCenter.default.addObserver(self, selector: #selector(preferenceChanged),
++                                               name: PageInputPreference.didChange, object: nil)
++        preferenceChanged()
++    }
++
++    @objc private func preferenceChanged() {
++        setExpanded(PageInputPreference.showsInputs)
++        guard let navigation else { return }
++        var items = navigation.rightBarButtonItems ?? []
++        if PageInputPreference.showsInputs {
++            items.removeAll { $0 === toggle }
++        } else if !items.contains(where: { $0 === toggle }) {
++            items.append(toggle)
++        }
++        if navigation.rightBarButtonItems != items { navigation.rightBarButtonItems = items }
++    }
++
++    private var toggleTitle: String { isHidden ? "Ask about this artifact" : "Hide question field" }
++    private var toggleImage: UIImage? { UIImage(systemName: isHidden ? "questionmark.bubble" : "chevron.down") }
++
++    // Preserve room for the title when a viewer already has two actions.
++    var moreAction: UIAction? {
++        guard navigation == nil, !PageInputPreference.showsInputs else { return nil }
++        let action = UIAction(title: toggleTitle, image: toggleImage) { [weak self] _ in self?.toggleAsk() }
++        action.accessibilityIdentifier = "artifact.ask.toggle"
++        return action
++    }
++
++    @objc private func toggleAsk() {
++        guard !PageInputPreference.showsInputs else { return }
++        setExpanded(isHidden)
++        if !isHidden { field.becomeFirstResponder() }
++    }
++
++    private func setExpanded(_ expanded: Bool) {
++        if !expanded { dismissKeyboard() }
++        isHidden = !expanded
++        NSLayoutConstraint.deactivate(expanded ? withoutField : withField)
++        NSLayoutConstraint.activate(expanded ? withField : withoutField)
++        toggle.accessibilityIdentifier = "artifact.ask.toggle"
++        toggle.accessibilityLabel = toggleTitle
++        toggle.image = toggleImage
++        superview?.setNeedsLayout()
++    }
++
+     static func placeholderText(for botName: String?) -> String {
+         let name = (botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+         if name.isEmpty || name.lowercased() == "the bot" { return "Ask about this artifact…" }
+@@ -215,7 +270,9 @@
+         send.wantsPriorityOverSystemBehavior = true
+         return [send]
+         #else
+-        return [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(submitFromKey))]
++        let send = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(submitFromKey))
++        guard !PageInputPreference.showsInputs, !isHidden else { return [send] }
++        return [send, UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(toggleAsk))]
+         #endif
+     }
+ 
+--- a/App/Chat/Viewer/HTMLPageSheet.swift
++++ b/App/Chat/Viewer/HTMLPageSheet.swift
+@@ -620,6 +620,10 @@
+         }
+         #endif
+         navigationItem.rightBarButtonItems = items
++        askBar?.followPageInputs(in: tile == nil && items.count < 2 ? navigationItem : nil, visible: [webBottom, statusBottom], hidden: [
++            webBox.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
++            statusBar.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -dp(12)),
++        ])
+ 
+         if source != nil {
+             NotificationCenter.default.addObserver(self, selector: #selector(turnEnded(_:)), name: PageSnapshots.turnEnded, object: nil)
+@@ -878,6 +882,7 @@
+     /// Under ⋯, read each time it opens (the file may have landed since, the view may have changed).
+     private func moreActions() -> [UIMenuElement] {
+         var out: [UIMenuElement] = []
++        if let ask = askBar?.moreAction { out.append(ask) }
+         if canComment && commentsUnderMore {   // [tile-chats] checked while commenting; again turns it off
+             out.append(UIMenu(options: .displayInline, children: [
+                 UIAction(title: "Comment on the Page", image: UIImage(systemName: "bubble.left"),
+--- a/App/Pages/Artifacts/ArtifactTextViewController.swift
++++ b/App/Pages/Artifacts/ArtifactTextViewController.swift
+@@ -177,6 +177,9 @@
+         share.isEnabled = false
+         navigationItem.rightBarButtonItem = share
+         shareButton = share
++        askBar?.followPageInputs(in: navigationItem, visible: [textBottom], hidden: [
++            textView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
++        ])
+         if hasModes {
+             buildModes()
+         }
+@@ -356,7 +359,7 @@
+         #else
+         let frame = CGRect(x: safe.left, y: 0,
+                            width: max(0, view.bounds.width - safe.left - safe.right),
+-                           height: askBar != nil ? max(0, view.bounds.height - bottomTrim) : view.bounds.height)
++                           height: askBar?.isHidden == false ? max(0, view.bounds.height - bottomTrim) : view.bounds.height)
+         if web.frame != frame { web.frame = frame }
+         #endif
+     }

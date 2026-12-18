@@ -1,0 +1,1066 @@
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -11,6 +11,9 @@
+ struct MoreRow {
+     var id: String
+     var title: String
++    /// A catalog’s spoken description groups the row in Marketplace or Installed.
++    var marketplaceDetail: String? = nil
++    var installedOnly = false
+     var symbol: String?
+     var image: UIImage?
+     var tile: UIColor
+@@ -623,7 +626,7 @@
+ 
+     /// Hermes-only More row IDs that must never appear when connected to or disconnected from an OpenClaw gateway.
+     private static let openClawExcludedMoreRowIDs: Set<String> = [
+-        "marketplace", "capabilities", "connectors", ComposioRow.id, "passwords", "shopping", PluginCatalogEntry.gbrainRowID,
++        "connect-apps", "marketplace", "capabilities", "connectors", ComposioRow.id, "passwords", "shopping", PluginCatalogEntry.gbrainRowID,
+         "kanban", "artifacts", "pinned", QuickTileStore.rowID,
+     ]
+ 
+--- a/App/Integration/M2Wiring.swift
++++ b/App/Integration/M2Wiring.swift
+@@ -10,6 +10,15 @@
+     /// makes a new model, so they read this when they run: held from the first window, More's Gateway, Settings,
+     /// Capabilities, Marketplace and Connectors rows went with it (Mac polish #3).
+     private(set) static weak var model: AppModel?
++
++    /// Use the last chat on this gateway only while the Bot is still visible in its roster.
++    static func marketplaceProfile(_ services: any AppServices) -> String? {
++        guard let account = services.account else { return nil }
++        let tabs = MainTabController.current
++        let visible = tabs?.services === services ? tabs?.chatOnShow?.session.profile : nil
++        let last = visible ?? MoreChatFolderRecord.read(account: account.id)?.profile
++        return services.bots.first { !$0.hidden && $0.id == last }?.id
++    }
+ 
+     static func install(model: AppModel) {
+         self.model = model
+@@ -132,34 +141,44 @@
+             return [dreaming, activity, memory, meetings]
+         }
+ 
+-        // Apps & Extensions:
+-        // - Hermes: Marketplace, Capabilities, Connectors, Composio (plus Webhooks).
+-        // - OpenClaw: Skills & Tools, Plugins, MCP Servers.
++        // More promotes the available marketplaces from this registry. Search and pinned tabs
++        // use the same page factories, including the gateway and feature gates below.
+         PagesTabs.registerMoreSection(MoreSection(id: "apps", header: "Apps & Extensions") {
+             guard let model = M2Wiring.model else { return [] }
+             if let account = model.account, account.isOpenClaw {
+-                guard model.gateway != nil else { return [] }
+-                let skills = MoreRow(id: "openclaw-skills", title: OpenClawPageTitle.skills, symbol: "sparkles", image: nil,
++                guard let gateway = model.gateway else { return [] }
++                let market = gateway.openClawMarketplace
++                let skills = MoreRow(id: "openclaw-skills", title: OpenClawPageTitle.skills,
++                                     marketplaceDetail: market.skillsDetail, installedOnly: !market.skillSearch,
++                                     symbol: "sparkles", image: nil,
+                                      tile: UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 1)) { [weak model] in
+-                    guard let model, let client = model.gateway, let account = model.account else { return nil }
+-                    return OpenClawSkillsScreen.make(client: client, account: account)
++                    guard let model, let client = model.gateway, let account = model.account, account.isOpenClaw else { return nil }
++                    return OpenClawSkillsScreen.make(client: client, account: account,
++                                                      agentId: marketplaceProfile(model), discover: true)
+                 }
+                 let workshop = MoreRow(id: "openclaw-skill-workshop", title: OpenClawPageTitle.skillWorkshop, symbol: "hammer.fill", image: nil,
+                                        tile: UIColor(red: 0xFF / 255, green: 0x6B / 255, blue: 0x35 / 255, alpha: 1)) { [weak model] in
+                     guard let model, let client = model.gateway, let account = model.account else { return nil }
+                     return OpenClawSkillWorkshopScreen.make(client: client, account: account, bots: model.bots)
+                 }
+-                let plugins = MoreRow(id: "openclaw-plugins", title: OpenClawPageTitle.plugins, symbol: "puzzlepiece.extension.fill", image: nil,
++                let plugins = MoreRow(id: "openclaw-plugins", title: OpenClawPageTitle.plugins,
++                                      marketplaceDetail: market.pluginsDetail, installedOnly: !market.pluginBrowse,
++                                      symbol: "puzzlepiece.extension.fill", image: nil,
+                                       tile: UIColor(red: 0x34 / 255, green: 0xC7 / 255, blue: 0x59 / 255, alpha: 1)) { [weak model] in
+-                    guard let model, let client = model.gateway, let account = model.account else { return nil }
+-                    return OpenClawPluginsScreen.make(client: client, account: account)
++                    guard let model, let client = model.gateway, let account = model.account, account.isOpenClaw else { return nil }
++                    return OpenClawPluginsScreen.make(client: client, account: account, hubAgentId: marketplaceProfile(model))
+                 }
+                 let mcp = MoreRow(id: "openclaw-mcp", title: OpenClawPageTitle.mcp, symbol: "powerplug.fill", image: nil,
+                                   tile: UIColor(red: 1, green: 0x9F / 255, blue: 0x0A / 255, alpha: 1)) { [weak model] in
+                     guard let model, let client = model.gateway, let account = model.account else { return nil }
+                     return OpenClawMCPScreen.make(client: client, account: account)
+                 }
+-                return [skills, workshop, plugins, mcp]
++                return [skills, workshop, plugins, mcp].filter { row in
++                    switch row.id {
++                    case skills.id, plugins.id: return row.marketplaceDetail != nil
++                    default: return true
++                    }
++                }
+             }
+             var capabilities = MoreRow(id: "capabilities", title: "Capabilities", symbol: "square.grid.2x2.fill", image: nil,
+                                        tile: UIColor(red: 0x0A / 255, green: 0x84 / 255, blue: 1, alpha: 1)) { [weak model] in
+@@ -168,22 +187,31 @@
+             }
+             capabilities.status = { CapabilitiesIssues.moreStatus() }
+             guard model.account != nil else { return [capabilities] }
+-            let market = MoreRow(id: "marketplace", title: "Marketplace", symbol: "bag.fill", image: nil,
++            let apps = MoreRow(id: ConnectAppsScreens.directoryID, title: ConnectAppsScreens.directoryTitle,
++                               marketplaceDetail: ConnectAppsFeature.isOn ? "Built-in Connectors and Composio" : "Built-in Connectors",
++                               symbol: "square.grid.2x2.fill", image: nil, tile: .systemBlue) { [weak model] in
++                guard let model, let account = model.account, !account.isOpenClaw else { return nil }
++                return ConnectAppsScreens.makeDirectory(services: model, accountID: account.id)
++            }
++            let market = MoreRow(id: "marketplace", title: MarketplaceController.catalogTitle,
++                                 marketplaceDetail: "Nous Research · Built into Hermes", symbol: "bag.fill", image: nil,
+                                  tile: UIColor(red: 0x34 / 255, green: 0xC7 / 255, blue: 0x59 / 255, alpha: 1)) { [weak model] in
+-                guard let model else { return nil }
++                guard let model, model.account?.isOpenClaw == false else { return nil }
+                 return MarketplaceController.page(services: model)
+             }
+             let connectors = MoreRow(id: "connectors", title: "Connectors", symbol: "powerplug.fill", image: nil,
+                                      tile: UIColor(red: 1, green: 0x9F / 255, blue: 0x0A / 255, alpha: 1)) { [weak model] in
+-                guard let model else { return nil }
+-                return CapabilitiesPages.page(.connectors, services: model)
+-            }
+-            let composio = MoreRow(id: ComposioRow.id, title: ComposioRow.title, symbol: ComposioRow.symbol, image: nil,
++                guard let model, model.account?.isOpenClaw == false else { return nil }
++                return CapabilitiesViewController(services: model, profile: marketplaceProfile(model), tab: .connectors)
++            }
++            let composio = MoreRow(id: ComposioRow.id, title: ComposioRow.title,
++                                   symbol: ComposioRow.symbol, image: nil,
+                                    tile: UIColor(red: 0x30 / 255, green: 0xB0 / 255, blue: 0xC7 / 255, alpha: 1)) { [weak model] in
+-                guard let model else { return nil }
+-                return ConnectAppsScreens.makeRoot(services: model)
+-            }
+-            return [capabilities, market, connectors] + (ConnectAppsFeature.isOn ? [composio] : [])
++                guard let model, model.account?.isOpenClaw == false, ConnectAppsFeature.isOn else { return nil }
++                return ConnectAppsScreens.makeRoot(services: model, browseFirst: true)
++            }
++            // The provider routes stay registered for direct search, Settings and existing pins.
++            return [apps, market, capabilities, connectors] + (ConnectAppsFeature.isOn ? [composio] : [])
+         })
+         // These setup pages remain available for custom tabs even though Settings owns their list.
+         PagesTabs.registerMoreSection(MoreSection(id: "system", header: "OpenClaw Settings") {
+--- a/App/OpenClaw/OpenClawSkillsView.swift
++++ b/App/OpenClaw/OpenClawSkillsView.swift
+@@ -9,10 +9,48 @@
+ import SwiftUI
+ import UIKit
+ 
++/// Match the capabilities offered for the active connection. Older gateways may omit
++/// methods or scopes. The handshake's helpers preserve compatibility with those gateways.
++nonisolated struct OpenClawMarketplace {
++    let skills, skillSearch, plugins, pluginBrowse: Bool
++
++    init(_ info: OpenClawHandshakeInfo?) {
++        let handshake = info ?? .empty
++        func allows(_ method: String) -> Bool {
++            handshake.supportsMethod(method) && handshake.hasScope("operator.read", method: method)
++        }
++        skills = allows("skills.status")
++        skillSearch = allows("skills.search")
++        plugins = allows("plugins.list")
++        pluginBrowse = allows("plugins.catalog.browse")
++    }
++
++    func skillsKeywords(_ words: [String]) -> [String] {
++        skillSearch ? words : words.filter { $0 != "clawhub" }
++    }
++
++    var skillsDetail: String? {
++        if skillSearch { return "ClawHub · Discover new capabilities" }
++        return skills ? "Installed skills" : nil
++    }
++
++    var pluginsDetail: String? {
++        if pluginBrowse { return "OpenClaw · Extend your gateway" }
++        return plugins ? "Installed plugins" : nil
++    }
++}
++
++extension GatewayClient {
++    var openClawMarketplace: OpenClawMarketplace { OpenClawMarketplace(openClawHandshakeInfo) }
++}
++
+ @MainActor
+ enum OpenClawSkillsScreen {
+-    static func make(client: any GatewayClient, account: GatewayAccount, agentId: String? = nil) -> UIViewController {
++    static func make(client: any GatewayClient, account: GatewayAccount, agentId: String? = nil,
++                     discover: Bool = false) -> UIViewController {
+         let model = OpenClawSkillsModel(client: client, account: account, agentId: agentId)
++        let market = model.market
++        if market.skillSearch && (discover || !market.skills) { model.tab = .discover }
+         let page = MorePageController(title: OpenClawPageTitle.skills, identifier: "openclaw.skills.page", OpenClawSkillsView(model: model))
+         page.retained = [model]
+         model.openHub = { [weak page, weak model] tab in
+@@ -213,6 +251,10 @@
+     @ObservationIgnored private var libraryRequest = 0
+     @ObservationIgnored private var toolsRequest = 0
+     private var defaultAgentID: String?
++    var agentLabel: String {
++        let current = selectedAgentId.isEmpty ? defaultAgentID : selectedAgentId
++        return current.map { "Agent · \($0)" } ?? "Default agent"
++    }
+     var toolsLoading = false
+     var toolsError: String?
+     var sessionListError: String?
+@@ -279,6 +321,7 @@
+     }
+ 
+     var handshake: OpenClawHandshakeInfo? { client.openClawHandshakeInfo }
++    var market: OpenClawMarketplace { client.openClawMarketplace }
+ 
+     var isAdmin: Bool {
+         guard let h = handshake, h.isPopulated else { return true }
+@@ -365,13 +408,15 @@
+         var params: [String: JSONValue] = [:]
+         if !selectedAgentId.isEmpty { params["agentId"] = .string(selectedAgentId) }
+ 
+-        do {
+-            let status = try await client.openClawNativeRequest("skills.status", params: .object(params), timeout: .seconds(20))
+-            guard request == inventoryRequest, !Task.isCancelled else { return }
+-            parseSkills(status)
+-        } catch {
+-            guard request == inventoryRequest, !Task.isCancelled else { return }
+-            errorMessage = OpenClawErrors.message(for: error)
++        if market.skills {
++            do {
++                let status = try await client.openClawNativeRequest("skills.status", params: .object(params), timeout: .seconds(20))
++                guard request == inventoryRequest, !Task.isCancelled else { return }
++                parseSkills(status)
++            } catch {
++                guard request == inventoryRequest, !Task.isCancelled else { return }
++                errorMessage = OpenClawErrors.message(for: error)
++            }
+         }
+ 
+         // Security verdicts (`skills.securityVerdicts`)
+@@ -1248,7 +1293,7 @@
+ 
+     var body: some View {
+         OCPage {
+-            OCPageHead(subtitle: "Manage your agent’s skills and tools.",
++            OCPageHead(subtitle: model.agentLabel,
+                        learnMore: URL(string: OCSkillsHub.skillsDocs),
+                        openHelp: { model.openExternalURL(OCSkillsHub.skillsDocs) }) {
+                 if wide { wideHeadActions }
+@@ -1354,7 +1399,14 @@
+     // MARK: Section pills, search, filter chips
+ 
+     private var sectionOptions: [(title: String, value: OpenClawSkillsModel.Tab)] {
+-        OpenClawSkillsModel.Tab.allCases.map { (title: $0.rawValue, value: $0) }
++        let market = model.market
++        return OpenClawSkillsModel.Tab.allCases.filter {
++            switch $0 {
++            case .installed: market.skills
++            case .discover: market.skillSearch
++            default: true
++            }
++        }.map { (title: $0.rawValue, value: $0) }
+     }
+ 
+     private var sectionPills: some View {
+@@ -1462,6 +1514,8 @@
+             } else if model.skills.isEmpty {
+                 if model.errorMessage != nil {
+                     Button("Try Again") { Task { await model.loadAll() } }.ocButton()
++                } else if !model.market.skillSearch {
++                    OCEmpty("No installed skills", systemImage: "square.grid.2x2")
+                 } else {
+                     OCEmpty("No installed skills", message: "Browse ClawHub to find skills for this agent.", systemImage: "square.grid.2x2") {
+                         Button("Browse ClawHub") { model.tab = .discover }.ocButton(.primary)
+--- a/App/Capabilities/Marketplace.swift
++++ b/App/Capabilities/Marketplace.swift
+@@ -271,12 +271,12 @@
+     private let debugModel: CapabilitiesModel
+     #endif
+ 
+-    /// [marketplace-row] More › Integrations › Marketplace (and its tab, and the Mac sidebar's Tools): the page on its
+-    /// own, for the bot Install To starts on (Hermes').
++    static let catalogTitle = "Skills & Plugins"
++
++    /// Open the whole catalog from More. A link from Capabilities can still start on a specific kind.
+     static func page(services: any AppServices) -> MarketplaceController {
+-        let model = CapabilitiesModel(services: services, profile: nil, tab: .plugins)
+-        // [mac-tools] The Mac's store front opens on Discover (the featured pick and the shelves); Plugins is one click down its side.
+-        return MarketplaceController(model: model, router: SettingsRouter(services: services, navigation: nil), kind: DeviceWord.isMac ? .all : .plugins)
++        let model = CapabilitiesModel(services: services, profile: M2Wiring.marketplaceProfile(services), tab: .plugins)
++        return MarketplaceController(model: model, router: SettingsRouter(services: services, navigation: nil), kind: .all)
+     }
+ 
+     init(model: CapabilitiesModel, router: SettingsRouter, kind: MarketplaceKind = .plugins, query: String = "",
+@@ -291,7 +291,7 @@
+         // on the whole page: over two of them (the side list and the cards) SwiftUI logged "Multiple scroll views were
+         // found" every time the page changed, and watched the first one only.
+         super.init(rootView: HQScaledRoot(MarketplaceView(model: model, state: state, router: router), softEdgeOnlyScrolled: false))
+-        title = "Marketplace"
++        title = Self.catalogTitle
+         navigationItem.largeTitleDisplayMode = .never
+         model.presenter = model.presenter ?? self
+         if DeviceWord.isMac {
+@@ -301,7 +301,8 @@
+         let search = UISearchController(searchResultsController: nil)
+         search.obscuresBackgroundDuringPresentation = false
+         search.searchResultsUpdater = self
+-        search.searchBar.placeholder = "Search skills, plugins and authors"
++        search.searchBar.placeholder = "Search the Nous Research catalog"
++        search.searchBar.searchTextField.accessibilityHint = "Search skills, plugins and authors"
+         search.searchBar.text = query
+         state.typeQuery = { [weak search] words in search?.searchBar.text = words }
+         search.searchBar.searchTextField.accessibilityIdentifier = "marketplace.search"
+--- a/App/Settings/TabOrderPage.swift
++++ b/App/Settings/TabOrderPage.swift
+@@ -685,8 +685,9 @@
+         let known: [String: (String, String)] = ["settings": ("Settings", "gearshape"), "capabilities": ("Capabilities", "square.grid.2x2"),
+                                                   "connectors": ("Connectors", "powerplug"), "artifacts": ("Artifacts", "photo.on.rectangle"),
+                                                   "kanban": ("Kanban", "rectangle.split.3x1"), "pinned": ("Tiles", "rectangle.3.group"),
+-                                                  "marketplace": ("Marketplace", "bag"), "passwords": ("Passwords", "key"),
++                                                  "marketplace": (MarketplaceController.catalogTitle, "bag"), "passwords": ("Passwords", "key"),
+                                                   "shopping": ("Shopping & Payments", "bag"),
++                                                  ConnectAppsScreens.directoryID: (ConnectAppsScreens.directoryTitle, "square.grid.2x2"),
+                                                   ComposioRow.id: (ComposioRow.title, ComposioRow.outline),
+                                                   QuickTileStore.rowID: (IntentsText.quickActions, "star.circle"),
+                                                   "openclaw-workboard": (OpenClawPageTitle.workboard, "rectangle.split.3x1"),
+--- a/App/Settings/SettingsDirectory.swift
++++ b/App/Settings/SettingsDirectory.swift
+@@ -35,9 +35,11 @@
+     // Keep the factories in the live registry for custom tabs and direct search.
+     static let phoneChannels = ["profiles", "messaging", "import-sessions"]
+     static let phoneConnections = ["connectors", ComposioRow.id, "webhooks", "openclaw-mcp"]
++    // Provider setup stays under Connections. Direct pins and search open the corresponding work page.
++    static let appProviders: Set<String> = ["connectors", ComposioRow.id]
+     static let phoneSetupIDs = Set(phoneChannels + phoneConnections + [
+         PagesTabs.settingsRowID, "gateway", "capabilities", "passwords", "shopping"
+-    ])
++    ]).subtracting(appProviders)
+ 
+     static func isMobileSetup(_ id: String) -> Bool {
+         phoneSetupIDs.contains(id) || isSetupPage(id)
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -277,7 +277,10 @@
+             case .root("row:tasks"): return store != nil && MorePages.context != nil
+             case .root("row:resume-last-chat"): return store != nil
+             case .root("phone-calls"): return app?.client != nil
+-            case .root(ComposioRow.id): return ConnectAppsFeature.isOn && services.account != nil
++            case .root(ComposioRow.id):
++                return ConnectAppsFeature.isOn && services.account != nil && !setupRows.contains { $0.id == ComposioRow.id }
++            case .root("openclaw:skills"): return app?.gateway?.openClawMarketplace.skillsDetail != nil
++            case .root("openclaw:plugins"): return app?.gateway?.openClawMarketplace.pluginsDetail != nil
+             case .root("app-icon"): return AppIcons.canChange
+             case .root("attachment-limit"): return true
+             // iOS can push any native page. Mac workspace tools open from the sidebar via Open Quickly.
+@@ -302,6 +305,9 @@
+         })
+         for index in entries.indices {
+             guard case .root(let id) = entries[index].target else { continue }
++            if id == "openclaw:skills", let gateway = app?.gateway {
++                entries[index].keywords = gateway.openClawMarketplace.skillsKeywords(entries[index].keywords)
++            }
+             if let heading = headings[id] {
+                 entries[index].context = heading
+             } else if id.hasPrefix("openclaw:") {
+@@ -987,7 +993,19 @@
+         let ids = !DeviceWord.isMac ? SettingsDirectory.phoneChannels + SettingsDirectory.phoneConnections
+             : (pages.account?.isOpenClaw == true ? ["profiles", "import-sessions"] : ["profiles", "messaging", "webhooks", "import-sessions"])
+         let rows = pages.moreSections().flatMap { $0.rows() }
+-        return ids.compactMap { id in rows.first { $0.id == id && !$0.dimmed } }
++        return ids.compactMap { id in
++            guard var row = rows.first(where: { $0.id == id && !$0.dimmed }) else { return nil }
++            // Keep setup shortcuts independent of the provider work pages and their pinned stacks.
++            if SettingsDirectory.appProviders.contains(id) {
++                row.make = { [weak model = M2Wiring.model] in
++                    guard let model, model.account?.isOpenClaw == false else { return nil }
++                    if id == "connectors" { return CapabilitiesPages.page(.connectors, services: model) }
++                    guard ConnectAppsFeature.isOn else { return nil }
++                    return ConnectAppsScreens.makeRoot(services: model)
++                }
++            }
++            return row
++        }
+     }
+ 
+     @ViewBuilder
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -151,18 +151,20 @@
+                 cell.accessibilityIdentifier = "more-row-\(row.id)"
+                 return
+             }
+-            let status = self.status(row)
++            // Keep catalog rows visually identical to Workspace. VoiceOver still names the provider and state.
++            let catalog = row.marketplaceDetail
++            let status = catalog == nil ? self.status(row) : nil
+             cell.contentConfiguration = Self.rowContent(row, status: status)
+             // [mac] Stress test 2026-10-28 #51: More is a source list on the Mac, its rows have no › chevron.
+             cell.accessories = DeviceWord.isMac ? [] : [.disclosureIndicator()]
+-            let badge = row.badge?().flatMap { $0.count > 0 ? $0 : nil }
++            let badge = catalog == nil ? row.badge?().flatMap { $0.count > 0 ? $0 : nil } : nil
+             if let badge {   // [addon-reminder] the red count, before the chevron
+                 cell.accessories.insert(.customView(configuration: .init(customView: CountBadge.view(badge.count), placement: .trailing(),
+                                                                          reservedLayoutWidth: .actual)), at: 0)
+             }
+             cell.accessibilityIdentifier = "more-row-\(row.id)"
+             cell.accessibilityLabel = row.title
+-            cell.accessibilityValue = status?.spoken ?? badge?.spoken
++            cell.accessibilityValue = catalog ?? status?.spoken ?? badge?.spoken
+         }
+         let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
+             elementKind: UICollectionView.elementKindSectionHeader) { [weak self] header, _, path in
+@@ -422,6 +424,7 @@
+         current = current.map { ($0.section, $0.rows.filter { $0.id != PagesTabs.settingsRowID }) }.filter { !$0.rows.isEmpty }
+         #endif
+         let phone = MoreLauncher.phone
++        var marketplaces: [MoreRow] = []
+         if !DeviceWord.isMac {
+             // Filter the launcher only. Search, shortcuts and saved pins still use the original factories.
+             let account = current.first { $0.section.id == "account" }
+@@ -431,7 +434,10 @@
+             settingsButton?.accessibilityValue = badge?.spoken
+             current = current.compactMap { section, rows in
+                 guard section.id != HQCommunity.sectionID else { return nil }
+-                let work = rows.filter { !SettingsDirectory.isMobileSetup($0.id) }
++                marketplaces += rows.filter { $0.marketplaceDetail != nil }
++                let work = rows.filter {
++                    $0.marketplaceDetail == nil && !SettingsDirectory.isMobileSetup($0.id) && !SettingsDirectory.appProviders.contains($0.id)
++                }
+                 return work.isEmpty ? nil : (section, work)
+             }
+         }
+@@ -443,8 +449,15 @@
+             let rows = MoreLauncher.ordered(groups.flatMap(\.rows))
+             if !rows.isEmpty {
+                 current.removeAll { toolGroups.contains($0.section.id) }
+-                current.insert((MoreSection(id: "launcher", header: nil, rows: { rows }), rows), at: 0)
+-            }
++                let title = marketplaces.isEmpty ? nil : "Workspace"
++                current.insert((MoreSection(id: "launcher", header: title, rows: { rows }), rows), at: 0)
++            }
++        }
++        if !marketplaces.isEmpty {
++            let installed = marketplaces.allSatisfy(\.installedOnly)
++            let section = MoreSection(id: installed ? "installed" : "marketplace",
++                                      header: installed ? "Installed" : "Marketplace") { marketplaces }
++            current.insert((section, marketplaces), at: 0)
+         }
+         var snapshot = NSDiffableDataSourceSnapshot<String, String>()
+         for (section, rows) in current {
+@@ -565,6 +578,11 @@
+             if let tab = main.workTab(for: rowId) as? UINavigationController {
+                 main.show(tab)
+                 return tab.viewControllers.first
++            }
++            if SettingsDirectory.appProviders.contains(rowId),
++               let page = main.pages?.moreSections().flatMap({ $0.rows() }).first(where: { $0.id == rowId })?.make() {
++                navigationController?.pushViewController(page, animated: true)
++                return page
+             }
+         }
+         guard let section = current.first(where: { $0.rows.contains { $0.id == rowId } }),
+--- a/HermesKit/Pages/More/MoreSearch.swift
++++ b/HermesKit/Pages/More/MoreSearch.swift
+@@ -83,7 +83,10 @@
+         "usage": ["usage", "tokens", "cost", "quotas", "spend"],
+         "passwords": ["passwords", "logins", "cards", "addresses", "keys", "vault", "keychain", "1password", "bitwarden"],   // [passwords-page]
+         "shopping": ["shopping", "payments", "checkout", "wallet", "stripe", "link", "stripe link", "shop pay", "shop", "shopify", "cards"],   // [shopping-payments]
+-        "composio": ["composio", "connect apps", "api key", "gmail", "slack", "apps"],   // [composio-row]
++        "connect-apps": ["marketplace", "connect apps", "apps and integrations", "apps & integrations"],
++        "marketplace": ["marketplace", "nous research", "noose research", "hermes marketplace", "skills and plugins"],
++        "connectors": ["built-in connectors", "built in connectors", "nous research", "noose research", "hermes connectors", "native connectors"],
++        "composio": ["composio", "api key", "gmail", "slack"],
+         "webhooks": ["webhooks", "hooks", "triggers"],
+         "import-sessions": ["import", "claude", "codex", "conversation", "sessions"],
+         "openclaw-workboard": ["workboard", "kanban", "board", "cards", "tasks", "sessions board"],
+@@ -96,7 +99,8 @@
+         "openclaw-memory": ["memory", "wiki", "search", "embeddings", "active memory"],
+         "openclaw-memory-import": ["memory import", "migration", "claude", "codex", "backfill", "session backfill"],
+         "openclaw-meetings": ["meetings", "transcripts", "logbook", "standup", "timeline"],
+-        "openclaw-skills": ["skills", "clawhub", "library", "tools", "catalog"],
++        // MoreSearchUI supplies the ClawHub synonym only when this gateway offers discovery.
++        "openclaw-skills": ["skills", "marketplace", "library", "tools", "catalog"],
+         "openclaw-skill-workshop": ["workshop", "skill workshop", "proposals", "self-learning"],
+         "openclaw-plugins": ["plugins", "extensions", "marketplace", "add-ons"],
+         "openclaw-mcp": ["mcp", "servers", "apps", "connectors", "oauth"],
+--- a/App/OpenClaw/OpenClawPluginsMCPView.swift
++++ b/App/OpenClaw/OpenClawPluginsMCPView.swift
+@@ -223,7 +223,8 @@
+     }
+     var catalogFilter: CatalogFilter { CatalogFilter(query: trimmedQuery, intent: selectedIntent, category: selectedCategory) }
+     private var displayedFilter: CatalogFilter?
+-    var catalogPending: Bool { displayedFilter != catalogFilter }
++    var market: OpenClawMarketplace { client.openClawMarketplace }
++    var catalogPending: Bool { market.pluginBrowse && displayedFilter != catalogFilter }
+     private(set) var catalogError: String?
+     @ObservationIgnored private var catalogRequest = 0
+     var featuredItems: [CatalogItem] = []
+@@ -284,6 +285,7 @@
+     // MARK: Loading
+ 
+     func loadInstalled() async {
++        guard market.plugins else { return }
+         loading = true
+         errorMessage = nil
+         defer { loading = false }
+@@ -354,6 +356,7 @@
+     }
+ 
+     func browseCatalog(append: Bool = false) async {
++        guard market.pluginBrowse else { return }
+         guard !append || (!catalogPending && !browsing && trimmedQuery.isEmpty && catalogNextCursor != nil) else { return }
+         let filter = catalogFilter
+         catalogRequest += 1
+@@ -443,6 +446,7 @@
+     }
+ 
+     func loadShelves() async {
++        guard market.pluginBrowse else { return }
+         featuredItems = await fetchCatalog(intent: .featured, pageSize: 8)
+         trendingItems = await fetchCatalog(intent: .trending, pageSize: 8)
+     }
+@@ -858,7 +862,7 @@
+ 
+     var body: some View {
+         OCPage {
+-            OCPageHead(subtitle: "Add tools and services to OpenClaw.",
++            OCPageHead(subtitle: model.market.pluginBrowse ? "Add tools and services to OpenClaw." : "Manage plugins on this gateway.",
+                        learnMore: URL(string: OpenClawPluginsModel.docsURL),
+                        openHelp: { model.openDocs() }) {
+                 if DeviceWord.isMac { OCPluginsHeadActions(model: model) }
+@@ -868,7 +872,7 @@
+                 .submitLabel(.search)
+                 .onSubmit { Task { await model.browseCatalog(append: false) } }
+                 .accessibilityIdentifier("openclaw.plugins.search")
+-            OCPluginsFilterChips(model: model)
++            if model.market.pluginBrowse { OCPluginsFilterChips(model: model) }
+             OCPluginsBanners(model: model)
+             if model.isFiltering {
+                 OCPluginsResults(model: model, wide: wide)
+@@ -1136,18 +1140,21 @@
+     var wide: Bool
+ 
+     var body: some View {
+-        installed
+-        if !model.featuredItems.isEmpty { catalogShelf(.featured, items: model.featuredItems) }
+-        if !model.trendingItems.isEmpty { catalogShelf(.trending, items: model.trendingItems) }
+-        if !model.availablePlugins.isEmpty { available }
+-        explore
++        if model.market.plugins { installed }
++        // plugins.list may include uninstalled suggestions even when this gateway only offers inventory.
++        if model.market.pluginBrowse {
++            if !model.featuredItems.isEmpty { catalogShelf(.featured, items: model.featuredItems) }
++            if !model.trendingItems.isEmpty { catalogShelf(.trending, items: model.trendingItems) }
++            if !model.availablePlugins.isEmpty { available }
++            explore
++        }
+         OCPluginsAppsCard(model: model, wide: wide)
+     }
+ 
+     // Installed plugins: a first row, then "Show all N" opens the rest in place.
+     @ViewBuilder private var installed: some View {
+         let all = model.installedPlugins
+-        let room = wide ? 4 : 2
++        let room = model.market.pluginBrowse ? (wide ? 4 : 2) : all.count
+         let shown = model.showAllInstalled ? all : Array(all.prefix(room))
+         OCPluginsShelfHead(title: "Installed plugins",
+                            link: all.count > room ? (model.showAllInstalled ? "Hide" : "Show all \(all.count)") : nil) {
+@@ -1214,8 +1221,9 @@
+     var body: some View {
+         let installed = model.installedMatches
+         let installedIds = Set(installed.map(\.id))
+-        let items = model.catalogPending ? [] : model.catalogItems.filter { item in !(item.pluginId.map(installedIds.contains) ?? false) }
+-        let waiting = model.catalogPending || (model.browsing && items.isEmpty)
++        let browsing = model.market.pluginBrowse
++        let items = (!browsing || model.catalogPending) ? [] : model.catalogItems.filter { item in !(item.pluginId.map(installedIds.contains) ?? false) }
++        let waiting = browsing && (model.catalogPending || (model.browsing && items.isEmpty))
+         OCPluginsShelfHead(title: title, count: waiting ? nil : installed.count + items.count)
+         if !installed.isEmpty || !items.isEmpty {
+             OCPluginsCardGrid(wide: wide) {
+@@ -1231,7 +1239,7 @@
+                     Button("Clear Filters") { model.clearFilters() }.ocButton()
+                 }
+             }
+-        } else {
++        } else if browsing {
+             OCPluginsLoadMore(model: model, wide: wide)
+         }
+     }
+--- a/Tests/OpenClaw/OpenClawWave6Tests.swift
++++ b/Tests/OpenClaw/OpenClawWave6Tests.swift
+@@ -7,6 +7,33 @@
+ 
+ @Suite("OpenClaw Wave 6 Domain 4 (Skills, Workshop, Plugins, MCP, Channels)")
+ struct OpenClawWave6Tests {
++
++    @Test("More lists only the OpenClaw catalogs this connection can read")
++    func marketplaceAvailability() {
++        func market(_ methods: Set<String>, scopes: Set<String> = ["operator.read"]) -> OpenClawMarketplace {
++            var info = OpenClawHandshakeInfo()
++            info.advertisedMethods = methods
++            info.grantedScopes = scopes
++            return OpenClawMarketplace(info)
++        }
++
++        let all = market(["skills.status", "skills.search", "plugins.list", "plugins.catalog.browse"])
++        #expect(all.skillsDetail == "ClawHub · Discover new capabilities")
++        #expect(all.pluginsDetail == "OpenClaw · Extend your gateway")
++        let legacy = market([], scopes: [])
++        #expect(legacy.skillsDetail == all.skillsDetail && legacy.pluginsDetail == all.pluginsDetail)
++        let installed = market(["skills.status", "plugins.list"])
++        #expect(installed.skillsDetail == "Installed skills" && installed.pluginsDetail == "Installed plugins")
++        let words = ["skills", "clawhub"]
++        #expect(installed.skillsKeywords(words) == ["skills"])
++        #expect(all.skillsKeywords(words) == words)
++        let browse = market(["skills.search", "plugins.catalog.browse"])
++        #expect(browse.skillsDetail == all.skillsDetail && browse.pluginsDetail == all.pluginsDetail)
++        let restricted = market(["skills.search", "plugins.list"], scopes: ["operator.sessions.read"])
++        #expect(restricted.skillsDetail == nil && restricted.pluginsDetail == nil)
++        let absent = market(["chat.send"])
++        #expect(absent.skillsDetail == nil && absent.pluginsDetail == nil)
++    }
+ 
+     @Test("Skills keeps session tools and library pins with the chosen agent")
+     @MainActor func scopedTools() async {
+--- a/App/Settings/SettingsNavigator+OpenClaw.swift
++++ b/App/Settings/SettingsNavigator+OpenClaw.swift
+@@ -38,9 +38,9 @@
+         case "openclaw:about": OpenClawAboutScreen.make(client: client, account: account)
+         case "openclaw:secrets": OpenClawSecretsScreen.make(client: client, account: account)
+         case "openclaw:profile": OpenClawProfileActivityScreen.make(client: client, account: account, bots: app.bots)
+-        case "openclaw:skills": OpenClawSkillsScreen.make(client: client, account: account)
++        case "openclaw:skills": OpenClawSkillsScreen.make(client: client, account: account, agentId: M2Wiring.marketplaceProfile(app))
+         case "openclaw:skill-workshop": OpenClawSkillWorkshopScreen.make(client: client, account: account, bots: app.bots)
+-        case "openclaw:plugins": OpenClawPluginsScreen.make(client: client, account: account)
++        case "openclaw:plugins": OpenClawPluginsScreen.make(client: client, account: account, hubAgentId: M2Wiring.marketplaceProfile(app))
+         case "openclaw:mcp": OpenClawMCPScreen.make(client: client, account: account)
+         case "openclaw:channels": OpenClawChannelsScreen.make(client: client, account: account)
+         case "openclaw:dreaming": OpenClawDreamingScreen.make(client: client, account: account, bots: app.bots)
+--- a/App/OpenClaw/Skills/OpenClawSkillsDetailSheets.swift
++++ b/App/OpenClaw/Skills/OpenClawSkillsDetailSheets.swift
+@@ -27,6 +27,7 @@
+     var body: some View {
+         NavigationStack {
+             OCPage(maxWidth: 1100) {
++                OCHint(model.agentLabel)
+                 OCSkillsNotices(model: model)
+                 if wide {
+                     HStack(alignment: .top, spacing: dp(16)) {
+@@ -321,6 +322,7 @@
+     var body: some View {
+         NavigationStack {
+             OCPage {
++                OCHint(model.agentLabel)
+                 OCSkillsNotices(model: model)
+                 headCard
+                 ForEach(detail.warnings, id: \.self) { warning in
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -410,7 +410,14 @@
+     private func authorizedRows(_ context: MorePages.Context) -> (pages: [MoreSearch.Item], settings: [SettingsSearchEntry], actions: [MoreSearch.Item]) {
+         let isOpenClaw = context.account.isOpenClaw
+         func pageKeywords(_ id: String) -> [String] {
+-            MorePages.keywords(for: id) + (isOpenClaw ? SettingsSearch.openClawMoreKeywords[id] ?? [] : [])
++            let words = MorePages.keywords(for: id) + (isOpenClaw ? SettingsSearch.openClawMoreKeywords[id] ?? [] : [])
++            guard isOpenClaw else { return words }
++            let market = context.client.openClawMarketplace
++            switch id {
++            case "openclaw-skills": return market.skillsKeywords(words) + (market.skills ? ["installed"] : [])
++            case "openclaw-plugins": return words + (market.plugins ? ["installed"] : [])
++            default: return words
++            }
+         }
+         let shown = sections().flatMap { $0.rows() }.filter { $0.card == nil }
+         rows = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+--- a/HermesKit/Composio/ComposioClient.swift
++++ b/HermesKit/Composio/ComposioClient.swift
+@@ -493,6 +493,32 @@
+     static let popularShown = 8
+     static let hero = ["gmail", "googlecalendar", "github", "slack", "notion"]
+ 
++    /// A local sample for browsing before a project is linked. Accounts, tools and access
++    /// always come from the authenticated project after setup.
++    static let featured: [ComposioToolkit] = {
++        let copy = [
++            "gmail": ("Gmail", "Search mail and draft replies"),
++            "googlecalendar": ("Google Calendar", "Plan meetings and check availability"),
++            "github": ("GitHub", "Review issues and pull requests"),
++            "slack": ("Slack", "Find messages and follow channels"),
++            "notion": ("Notion", "Search pages and organize notes"),
++            "googledrive": ("Google Drive", "Find files and shared folders"),
++            "linear": ("Linear", "Track issues and projects"),
++            "dropbox": ("Dropbox", "Browse and share files"),
++        ]
++        return (hero + popular.filter { !hero.contains($0) }).compactMap { slug in
++            guard let (name, detail) = copy[slug] else { return nil }
++            return ComposioToolkit(slug: slug, name: name, logo: "", description: detail, noAuth: false, account: nil)
++        }
++    }()
++
++    static func featuredApps(matching query: String) -> [ComposioToolkit] {
++        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
++        return text.isEmpty ? featured : featured.filter {
++            $0.name.localizedStandardContains(text) || $0.description.localizedStandardContains(text)
++        }
++    }
++
+     struct Category: Identifiable, Sendable, Hashable {
+         var id: String
+         var title: String
+--- a/App/ConnectApps/ComposioModel.swift
++++ b/App/ConnectApps/ComposioModel.swift
+@@ -34,6 +34,16 @@
+     @ObservationIgnored let client: ComposioClient
+     @ObservationIgnored weak var presenter: UIViewController?
+ 
++    // Only a live session restore or a verified key can confirm a project for More.
++    // Do not read Keychain or infer connection from cached IDs while building navigation.
++    static let projectDidChange = Notification.Name("ComposioProjectDidChange")
++    private(set) static var confirmedAccount: String? {
++        didSet {
++            guard oldValue != confirmedAccount else { return }
++            NotificationCenter.default.post(name: projectDidChange, object: nil)
++        }
++    }
++    let browseFirst: Bool
+     var phase = Phase.loading
+     var session: ComposioSession?
+     var record: ComposioRecord?
+@@ -74,7 +84,9 @@
+     var applyingAll = false
+     var botsNotice: Notice?
+ 
+-    init(services: any AppServices, keys: ComposioKeychain = ComposioKeychain(), client: ComposioClient? = nil) {
++    init(services: any AppServices, keys: ComposioKeychain = ComposioKeychain(), client: ComposioClient? = nil,
++         browseFirst: Bool = false) {
++        self.browseFirst = browseFirst
+         self.services = services
+         self.keys = keys
+         self.client = client ?? ComposioClient(keys: keys)
+@@ -108,9 +120,11 @@
+     func start() async {
+         phase = .loading
+         let startedAt = ContinuousClock.now
++        let openingAccount = accountId
+         guard keys.status().saved else {
++            Self.confirmedAccount = nil
+             phase = .setup
+-            await findGatewayKey()
++            if !browseFirst { await findGatewayKey() }
+             AppLog.trace("connect", "composio start: no key saved, found gateway key profile=\(gatewayKeyProfile != nil)")
+             return
+         }
+@@ -137,7 +151,11 @@
+             } else {
+                 session = try await sessionFor(user: user, known: known)
+             }
+-            if let session { cache(session, user: user) }
++            guard openingAccount == accountId else { return }
++            if let session {
++                cache(session, user: user)
++                Self.confirmedAccount = openingAccount
++            }
+             phase = .ready
+             async let home: Void = loadHome()
+             async let states: Void = loadBots()
+@@ -147,6 +165,7 @@
+             // [Mac AAA 2026-11-16] Here it is the key saved earlier that was refused, while the field below is empty:
+             // "didn't accept this API key" pointed at nothing on the page.
+             if error.kind == .badKey || error.kind == .noKey {
++                Self.confirmedAccount = nil
+                 phase = .setup
+                 setupNotice = Notice(title: "Key Not Accepted",
+                                      message: "Composio didn’t accept the key saved on this \(DeviceWord.name). Paste a new one below.", isError: true)
+@@ -174,9 +193,10 @@
+     }
+ 
+     /// Whether a bot on this gateway already holds a key (shows "Use the Key on Your Gateway").
+-    private func findGatewayKey() async {
+-        guard let gateway else { return }
++    func findGatewayKey() async {
++        guard gatewayKeyProfile == nil, let gateway else { return }
+         for bot in bots.prefix(12) {
++            guard !Task.isCancelled else { return }
+             if let server = try? await gateway.server(bot.id), server.url != nil || server.transport == "http" { gatewayKeyProfile = bot.id; return }
+         }
+     }
+@@ -195,6 +215,7 @@
+         settingUp = true
+         setupNotice = nil
+         let start = ContinuousClock.now
++        let setupAccount = accountId
+         let fromGateway = typed == nil
+         do {
+             defer { settingUp = false }
+@@ -219,7 +240,9 @@
+                 let known = record?.sessionId ?? cached?.session
+                 let made = try await client.check(key: key, userID: user, session: known)
+                 if made.id != known { noteMultiAccount(made) }   // made just now, so multi-account
++                guard setupAccount == accountId else { return }
+                 try keys.save(key)
++                Self.confirmedAccount = setupAccount
+                 ComposioReconciler.shared.keySaved()
+                 key = ""
+                 session = made
+@@ -489,6 +512,7 @@
+             reason = "this gateway is read-only"
+         }
+         keys.clear()
++        Self.confirmedAccount = nil
+         UserDefaults.standard.removeObject(forKey: cacheKey)
+         UserDefaults.standard.removeObject(forKey: ComposioVerified.key(accountId))
+         UserDefaults.standard.removeObject(forKey: multiKey)
+--- a/App/ConnectApps/ConnectAppsViews.swift
++++ b/App/ConnectApps/ConnectAppsViews.swift
+@@ -5,18 +5,74 @@
+ import UIKit
+ 
+ @MainActor enum ConnectAppsScreens {
+-    /// More › Composio pushes this on More's own stack (DECISION: a pushed page instead of a second sheet over the
+-    /// tab, so the sign-in sheet and the chat hand-off have one presenter; the content is the spec's).
+-    static func makeRoot(services: any AppServices) -> UIViewController { ConnectAppsController(services: services) }
++    static let directoryID = "connect-apps"
++    static let directoryTitle = "Connect Apps"
++
++    static func makeDirectory(services: any AppServices, accountID: String) -> UIViewController {
++        let router = SettingsRouter(services: services, navigation: nil)
++        let page = MorePageController(title: directoryTitle, identifier: "connect-apps.providers",
++                                      ConnectAppsProviders(router: router, accountID: accountID))
++        page.onAppear = { [weak page] in router.navigation = page?.navigationController }
++        return page
++    }
++
++    /// The Composio work page browses first. Its Settings shortcut still goes directly to setup.
++    static func makeRoot(services: any AppServices, browseFirst: Bool = false) -> UIViewController {
++        ConnectAppsController(services: services, browseFirst: browseFirst)
++    }
++}
++
++private struct ConnectAppsProviders: View {
++    let router: SettingsRouter
++    let accountID: String
++    @State private var linked = false
++
++    var body: some View {
++        List {
++            Section {
++                provider("connectors", title: "Built-in Connectors", detail: "Nous Research · Built into Hermes",
++                         symbol: CapabilitiesTab.connectors.symbol)
++                if ConnectAppsFeature.isOn {
++                    provider(ComposioRow.id, title: ComposioRow.title,
++                             detail: linked ? "Project connected" : "More apps · Uses a project key",
++                             symbol: ComposioRow.outline)
++                }
++            }
++        }
++        .hqGroupedPage()
++        .listStyle(.insetGrouped)
++        .onAppear { linked = ComposioModel.confirmedAccount == accountID }
++        .onReceive(NotificationCenter.default.publisher(for: ComposioModel.projectDidChange)) { _ in
++            linked = ComposioModel.confirmedAccount == accountID
++        }
++    }
++
++    private func provider(_ id: String, title: String, detail: String, symbol: String) -> some View {
++        Button {
++            // Re-resolve on this gateway. Push a child so Back returns here, even if it also has a pin.
++            guard router.services.account?.id == accountID,
++                  let tabs = AppRoot.tabs(router.navigation?.viewIfLoaded?.window), tabs.services === router.services,
++                  let pages = tabs.pages,
++                  let row = pages.moreSections().flatMap({ $0.rows() }).first(where: { $0.id == id && !$0.dimmed }),
++                  let destination = row.make() else { return }
++            router.push(destination)
++        } label: {
++            ConnectorWayRow(title: title, detail: detail, symbol: symbol)
++        }
++        .buttonStyle(.plain)
++        .accessibilityLabel(title)
++        .accessibilityValue(detail)
++        .accessibilityIdentifier("connect-apps.provider." + id)
++    }
+ }
+ 
+ final class ConnectAppsController: UIHostingController<HQScaledRoot<ConnectAppsRootView>> {
+     let model: ComposioModel
+ 
+-    init(services: any AppServices) {
+-        model = ComposioModel(services: services)
++    init(services: any AppServices, browseFirst: Bool = false) {
++        model = ComposioModel(services: services, browseFirst: browseFirst)
+         super.init(rootView: HQScaledRoot(ConnectAppsRootView(model: model)))
+-        title = "Composio"   // [connect-find] owner 2026-11-11: the page is named as the row that opens it
++        title = ComposioRow.title
+         navigationItem.largeTitleDisplayMode = .never
+         model.presenter = self
+         rootView.push = { [weak self] controller in
+@@ -39,7 +95,13 @@
+ 
+     override func viewWillAppear(_ animated: Bool) {
+         super.viewWillAppear(animated)
+-        if model.phase == .ready { Task { await model.loadHome() } }
++        // A pinned directory can outlive a project connection or removal made in Settings.
++        let linked = ComposioModel.confirmedAccount == model.accountId
++        if (model.phase == .setup && linked) || (model.phase == .ready && !linked) {
++            Task { await model.start() }
++        } else if model.phase == .ready {
++            Task { await model.loadHome() }
++        }
+     }
+ 
+     /// §10.9: the Composio account menu, built when it opens so the hint is current.
+@@ -84,6 +146,11 @@
+ struct ConnectAppsRootView: View {
+     @Bindable var model: ComposioModel
+     var push: (UIViewController) -> Void = { _ in }
++    private struct Setup: Identifiable {
++        let app: String?
++        var id: String { app ?? "" }
++    }
++    @State private var setup: Setup?
+ 
+     var body: some View {
+         Group {
+@@ -91,6 +158,8 @@
+             case .loading:
+                 VStack(spacing: dp(12)) { ProgressView(); Text("Loading…").foregroundStyle(Color.hqLabel2) }
+                     .frame(maxWidth: .infinity, maxHeight: .infinity)
++            case .setup where model.browseFirst:
++                ConnectAppsDirectory { app in setup = Setup(app: app?.name) }
+             case .setup:
+                 ConnectAppsSetupView(model: model)
+             case .ready:
+@@ -102,6 +171,77 @@
+             }
+         }
+         .background(Color.hqGroupedPage)
++        .sheet(item: $setup) { selection in
++            NavigationStack {
++                ConnectAppsSetupView(model: model, selectedApp: selection.app)
++                    .task { await model.findGatewayKey() }
++                    .navigationTitle("Connect project")
++                    .navigationBarTitleDisplayMode(.inline)
++                    .toolbar {
++                        ToolbarItem(placement: .cancellationAction) {
++                            Button("Cancel") { setup = nil }
++                                .disabled(model.settingUp)
++                                .accessibilityIdentifier("connect-apps.back-to-apps")
++                        }
++                    }
++            }
++            .interactiveDismissDisabled(model.settingUp)
++        }
++        .onChange(of: model.phase) {
++            guard model.browseFirst else { return }
++            if model.phase == .setup, model.setupNotice != nil { setup = Setup(app: nil) }
++            if model.phase == .ready {
++                // Resolve the choice against this project's real catalog without starting sign-in.
++                if let app = setup?.app { model.query = app }
++                setup = nil
++            }
++        }
++    }
++}
++
++private struct ConnectAppsDirectory: View {
++    var connect: (ComposioToolkit?) -> Void
++    @State private var query = ""
++
++    var body: some View {
++        let apps = ComposioCatalog.featuredApps(matching: query)
++        List {
++            Section {
++                Button { connect(nil) } label: {
++                    ConnectorWayRow(title: "Connect project", detail: "Link your Composio project to connect apps",
++                                    symbol: ComposioRow.outline)
++                }
++                .buttonStyle(.plain)
++                .accessibilityIdentifier("connect-apps.connect-project")
++            }
++            Section {
++                ForEach(apps) { app in
++                    ConnectAppRow(toolkit: app, style: .featured) { connect($0) }
++                }
++                if apps.isEmpty {
++                    Text("No matching popular apps.").foregroundStyle(Color.hqLabel2)
++                    Button("Clear search") { query = "" }
++                }
++            } header: { HQSectionLabel { Text("Popular apps") } }
++            Section {
++                Button { LinkOpener.openOutside(URL(string: "https://composio.dev/toolkits")!) } label: {
++                    HStack {
++                        Text("Browse all apps")
++                        Spacer()
++                        Image(systemName: "arrow.up.right").accessibilityHidden(true)
++                    }
++                    .foregroundStyle(Color.hqTint)
++                    .contentShape(Rectangle())
++                }
++                .accessibilityHint("Opens the Composio catalog in your browser")
++                .accessibilityIdentifier("connect-apps.browse-all")
++            }
++        }
++        .hqGroupedPage()
++        .listStyle(.insetGrouped)
++        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search popular apps")
++        .scrollDismissesKeyboard(.interactively)
++        .accessibilityIdentifier("connect-apps.directory")
+     }
+ }
+ 
+@@ -189,6 +329,7 @@
+ 
+ struct ConnectAppsSetupView: View {
+     @Bindable var model: ComposioModel
++    var selectedApp: String? = nil
+     @State private var key = ""
+     @State private var pasteNotice: ComposioModel.Notice?
+     @State private var useManualKey = false
+@@ -209,7 +350,7 @@
+                         }
+                     }
+                     .padding(.bottom, dp(4))
+-                    Text("Set up Composio").font(Font.hq(.title2, weight: .hqBold))
++                    Text(selectedApp.map { "Connect \($0)" } ?? "Set up Composio").font(Font.hq(.title2, weight: .hqBold))
+                     Text(gatewaySelected ? "Use the key already on your gateway to connect apps and manage bot access on this device." : Self.blurb)
+                         .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: dp(380))
+@@ -497,7 +638,7 @@
+ }
+ 
+ struct ConnectAppRow: View {
+-    enum Style { case connected, list }
++    enum Style { case connected, list, featured }
+     let toolkit: ComposioToolkit
+     let style: Style
+     let open: (ComposioToolkit) -> Void
+@@ -514,7 +655,8 @@
+                         let date = ComposioCatalog.connectedDate(toolkit.account?.createdAt ?? "", short: true)
+                         ConnectorStatusLine(words: date.isEmpty ? "Connected" : "Connected \(date)", tone: .good)
+                     } else if !toolkit.description.isEmpty {
+-                        Text(toolkit.description).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2).lineLimit(1)
++                        Text(toolkit.description).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                            .lineLimit(style == .featured ? nil : 1)
+                     }
+                 }
+                 .frame(maxWidth: .infinity, alignment: .leading)
+--- a/Tests/Capabilities/ComposioTests.swift
++++ b/Tests/Capabilities/ComposioTests.swift
+@@ -109,6 +109,15 @@
+         #expect(ComposioStub.seen.first?.url?.host == "backend.composio.dev")
+         #expect(path.hasPrefix("/api/v3.1/tool_router/session/") && !path.contains("/connected_accounts"), "\(path)")
+         #expect(ComposioStub.seen.first?.url?.query == nil && ComposioStub.seen.first?.url?.fragment == nil)
++    }
++
++    @Test func unlinkedCatalogIsLocalAndSearchable() {
++        let apps = ComposioCatalog.featuredApps(matching: "")
++        #expect(apps.map(\.slug) == ["gmail", "googlecalendar", "github", "slack", "notion", "googledrive", "linear", "dropbox"])
++        #expect(apps.allSatisfy { !$0.connected && !$0.description.isEmpty })
++        #expect(ComposioCatalog.featuredApps(matching: "  gMaIl  ").map(\.name) == ["Gmail"])
++        #expect(ComposioCatalog.featuredApps(matching: "shared folders").map(\.slug) == ["googledrive"])
++        #expect(ComposioCatalog.featuredApps(matching: "missing").isEmpty)
+     }
+ 
+     @Test func withoutAKeyNothingIsSent() async {
+--- a/HermesKit/Settings/TabOrder.swift
++++ b/HermesKit/Settings/TabOrder.swift
+@@ -66,7 +66,7 @@
+                                    "openclaw-systems", "openclaw-custodian", "openclaw-meetings", "openclaw-profile", "openclaw-debug", "openclaw-live",
+                                    "openclaw-workboard", "openclaw-dreaming", "openclaw-skill-workshop", "openclaw-dashboards", "openclaw-activity", "openclaw-labs",
+                                    "shopping", "openclaw-questions", "openclaw-memory-import",
+-                                   PluginCatalogEntry.gbrainRowID]
++                                   PluginCatalogEntry.gbrainRowID, "connect-apps"]
+     /// [favorites-retired] A page that is gone → the page its stored tab (key or tag) now opens. Owner 2026-11-22: the
+     /// Quick Actions page replaces Favorites.
+     static let retired = ["favorites": "quick-actions"]

@@ -1,0 +1,49 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { botPreview, cleanPreviewText } from '../src/hq/bot-preview'
+import { lastShownMessage } from '../src/shared/chatPreview'
+import { toMessages } from '../src/shared/messages'
+import { toBot } from '../src/shared/identity'
+
+test('directory previews use the same decision words as the chat and keep silent replies quiet', () => {
+  const text =
+    '[Hermes HQ draft d-1234abcd: send]\nSend this to #example (Slack) exactly as written:\n\nSample message.'
+  assert.equal(cleanPreviewText(text), 'Send it')
+  assert.equal(cleanPreviewText(text.slice(0, 80)), 'Send it')
+  assert.equal(cleanPreviewText('[Hermes HQ draft d-1234'), '')
+  assert.equal(cleanPreviewText('[SILENT]'), '')
+  assert.equal(cleanPreviewText('**NO_REPLY**'), '')
+  assert.equal(botPreview({ text: '[SILENT]', role: 'Calendar helper' }).text, 'Calendar helper')
+  assert.equal(cleanPreviewText('Ready.\n[Hermes HQ app note, not from the person: Hidden]'), 'Ready.')
+  assert.equal(cleanPreviewText('Read MEDIA:/tmp/details.txt now.'), 'Read details.txt now.')
+  assert.equal(cleanPreviewText('Here.\n::preview{file="/tmp/example.html"}'), 'Here.')
+  assert.equal(cleanPreviewText('Done. [Report](#media:%2Ftmp%2Fsecret'), 'Done. Report')
+})
+
+test('a newer follow-up, commentary, delivery or folded exchange cannot displace the public reply', () => {
+  const bot = toBot({
+    name: 'ivy',
+    path: '',
+    canonical_session: { id: 'main', resolved_id: 'main', preview: 'Reply intended for Ivy' },
+  })
+  assert.equal(bot.preview, '')
+  const conversation = toMessages([
+    { role: 'user', text: 'First request' },
+    { role: 'assistant', text: 'Earlier answer' },
+    { role: 'user', text: 'Follow-up' },
+    { role: 'assistant', text: 'Working on it', display_kind: 'commentary' },
+    { role: 'user', text: "Message from agent 'ivy': Internal request" },
+  ])
+  assert.equal(lastShownMessage(conversation)?.text, 'Earlier answer')
+  assert.equal(lastShownMessage(conversation, true)?.text, 'Follow-up')
+  const next = [...conversation, ...toMessages([{ role: 'assistant', text: 'Reply intended for Ivy' }])]
+  assert.equal(lastShownMessage(next)?.text, 'Earlier answer')
+  const resumed = [
+    ...next,
+    ...toMessages([
+      { role: 'user', text: 'Any progress?' },
+      { role: 'assistant', text: 'Final answer' },
+    ]),
+  ]
+  assert.equal(lastShownMessage(resumed)?.text, 'Final answer')
+})

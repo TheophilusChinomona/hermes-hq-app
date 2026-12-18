@@ -1,0 +1,171 @@
+.gateway-report {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.gateway-report .section-title {
+  flex-wrap: wrap;
+}
+.gateway-report .usage-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--inset-panel) var(--gap-standard);
+  margin: var(--gap-standard) 0 0;
+  padding: var(--inset-panel);
+  background: var(--surface);
+  border-radius: var(--radius-group);
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.gateway-report .usage-summary dt,
+.gateway-report .usage-legend,
+.gateway-report small,
+.gateway-report .usage-range,
+.gateway-report .usage-cache {
+  font-size: var(--type-caption);
+  color: var(--muted);
+}
+.gateway-report .usage-summary dd small {
+  display: block;
+  margin-top: 5px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.gateway-report .usage-summary dd {
+  margin: 4px 0;
+  font-size: var(--type-title);
+  font-weight: 600;
+  line-height: 1.2;
+}
+.gateway-report .usage-cache {
+  text-align: end;
+  margin: var(--gap-compact) 4px 0;
+}
+.gateway-report .usage-chart,
+.gateway-report .usage-category,
+.gateway-report .usage-details summary {
+  padding: var(--inset-row);
+  font-size: var(--type-control);
+}
+.gateway-report .usage-legend,
+.gateway-report .usage-range,
+.gateway-report .usage-category > div:first-child {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px var(--gap-standard);
+}
+.gateway-report .usage-legend {
+  margin-top: 6px;
+  justify-content: start;
+}
+.gateway-report .usage-legend span::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  margin-right: 5px;
+  background: var(--blue);
+}
+.gateway-report .usage-legend span[data-part="1"]::before,
+.gateway-report .usage-columns i[data-part="1"] {
+  background: var(--more-orange);
+}
+.gateway-report .usage-legend span[data-part="2"]::before,
+.gateway-report .usage-columns i[data-part="2"] {
+  background: var(--more-teal);
+}
+.gateway-report .usage-legend span[data-part="3"]::before,
+.gateway-report .usage-columns i[data-part="3"] {
+  background: var(--more-indigo);
+}
+.gateway-report .gateway-timeline {
+  overflow-x: auto;
+  padding: 4px;
+  margin: 6px -4px 0;
+}
+.gateway-report .usage-columns {
+  height: 146px;
+  display: flex;
+  gap: min(3px, 0.25%);
+  align-items: stretch;
+  cursor: crosshair;
+  background: repeating-linear-gradient(to top, var(--stroke) 0 1px, transparent 1px 25%);
+}
+.gateway-report .usage-range {
+  margin-top: 6px;
+}
+.gateway-report .usage-columns > div {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  justify-content: flex-end;
+  border-radius: 4px;
+}
+.gateway-report .usage-columns > div[data-selected=true] {
+  background: var(--accent-faint);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.gateway-report .usage-columns i {
+  display: block;
+  width: 84%;
+  max-width: 40px;
+  background: var(--blue);
+}
+.gateway-report .usage-columns i:first-child {
+  border-radius: 3px 3px 0 0;
+}
+.gateway-report .usage-details,
+.gateway-report .usage-category + .usage-category {
+  border-top: 1px solid var(--stroke);
+}
+.gateway-report .usage-details summary {
+  cursor: pointer;
+}
+.gateway-report .usage-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  align-items: start;
+  gap: var(--inset-panel);
+  margin-top: 20px;
+}
+.gateway-report .usage-split:empty {
+  display: none;
+}
+.gateway-report .usage-split > .section {
+  margin-top: 0;
+}
+.gateway-report .usage-category span {
+  overflow-wrap: anywhere;
+}
+.gateway-report .usage-category span:first-child {
+  font-weight: 500;
+}
+.gateway-report .usage-track {
+  border-radius: var(--radius-pill);
+  background: var(--soft);
+  height: 6px;
+  overflow: hidden;
+  margin: 6px 0;
+}
+.gateway-report .usage-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--blue);
+}
+.gateway-report .usage-split .section:nth-child(2) .usage-track i {
+  background: var(--more-teal);
+}
+@container (max-width: 570px) {
+  .gateway-report .usage-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .gateway-report .usage-columns {
+    height: 120px;
+  }
+}

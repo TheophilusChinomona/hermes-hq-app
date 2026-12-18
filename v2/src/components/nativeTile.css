@@ -1,0 +1,195 @@
+.native-tile {
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  container-type: inline-size;
+  color: var(--text);
+  font-size: var(--type-body);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  overflow: hidden;
+  background: var(--surface);
+}
+.native-tile section {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: var(--gap-standard);
+  padding: clamp(12px, 6cqi, 24px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--hq-ink) 8%, transparent), transparent 85%);
+}
+.native-tile header,
+.native-value,
+.tile-axis,
+.native-tile dl > div {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  justify-content: space-between;
+}
+.native-tile header {
+  flex: none;
+}
+.native-tile h3 {
+  font-size: var(--type-body);
+  font-weight: 550;
+}
+.native-tile strong {
+  font-size: 2.25em;
+  font-weight: 550;
+  letter-spacing: -0.045em;
+}
+.native-value {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.native-value span {
+  font-size: var(--type-control);
+  font-weight: 550;
+}
+.native-tile [data-tone='good'] {
+  color: var(--positive);
+}
+.native-tile [data-tone='bad'] {
+  color: var(--danger);
+}
+.native-tile section[data-kind='metric'] .native-value {
+  flex: 1;
+}
+.native-tile dl {
+  margin: 0;
+}
+.native-tile dl > div {
+  padding-block: 7px;
+  border-top: 1px solid var(--line);
+}
+.native-tile dt {
+  color: var(--muted);
+}
+.native-tile dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 550;
+}
+.native-tile .native-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap-standard);
+}
+.native-tile .native-metrics > div {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 2px;
+}
+.native-metrics dd {
+  font-size: 1.4em;
+}
+.native-status dd:before {
+  content: '●';
+  margin-right: 5px;
+  font-size: 0.7em;
+}
+.tile-plot {
+  flex: 1;
+  min-height: 30px;
+  display: flex;
+  flex-direction: column;
+  color: var(--hq-ink);
+}
+.tile-plot svg {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+}
+.tile-axis {
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.tile-progress {
+  flex: 1;
+  display: grid;
+  min-height: 0;
+  align-content: center;
+  justify-items: start;
+  gap: var(--gap-compact);
+}
+.tile-progress progress {
+  width: 100%;
+  accent-color: var(--hq-ink);
+}
+.tile-progress[data-shape='ring'] {
+  grid-template-rows: minmax(0, 1fr) auto;
+  place-items: center;
+}
+.tile-progress svg,
+.tile-progress[data-shape='ring'] strong {
+  grid-area: 1/1;
+  font-size: 1.45em;
+}
+.tile-progress svg {
+  width: 100%;
+  height: 100%;
+  max-height: 210px;
+  color: var(--hq-ink);
+}
+.native-tile[data-expanded='true'] {
+  overflow: auto;
+  user-select: text;
+}
+.native-tile[data-expanded='true'] section {
+  height: auto;
+  min-height: 100%;
+}
+.native-tile[data-expanded='true'] .tile-plot {
+  min-height: 150px;
+}
+.native-tile[data-expanded='true'] .tile-progress {
+  min-height: 180px;
+}
+.native-tile[data-report='true'] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: var(--gap-standard);
+}
+.native-tile[data-report='true'] section {
+  min-height: 0;
+  border-radius: var(--radius-group);
+}
+.native-tile[data-report='true'] section[data-kind='text'],
+.tile-origin {
+  grid-column: 1/-1;
+}
+.native-tile section[data-kind='text'] p {
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+.native-tile .tile-origin {
+  display: block;
+  padding: var(--inset-panel);
+}
+.native-tile[data-expanded='true']:has(.tile-origin) section:only-of-type {
+  min-height: calc(100% - 54px);
+}
+.native-tile .tile-count {
+  margin-top: auto;
+}
+@container (max-width: 235px) {
+  .native-tile section {
+    gap: 5px;
+    font-size: var(--type-caption);
+  }
+  .native-tile strong {
+    font-size: 1.65em;
+  }
+  .native-tile dl > div {
+    padding-block: 4px;
+  }
+  .native-tile h3 {
+    font-size: var(--type-control);
+  }
+  .native-tile .native-metrics {
+    gap: 4px;
+  }
+}

@@ -1,0 +1,27 @@
+--- a/HermesKit/Chat/LiveChatSession+Menus.swift
++++ b/HermesKit/Chat/LiveChatSession+Menus.swift
+@@ -243,9 +243,23 @@
+     @discardableResult
+     func rename(to newTitle: String) async throws -> String {
+         let typed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
++        if !account.isOpenClaw, typed.caseInsensitiveCompare(RosterRules.botChatTitle) == .orderedSame {
++            throw MenusError("Choose a name other than Bot Chat.")
++        }
++        // Name Chat is available from the first frame. Join the open before choosing
++        // the write queue so the manual name belongs to the real chat, even on a slow link.
++        if startsNew, listsWhenStarted, !account.isOpenClaw, runtimeSessionId == nil {
++            openIfWaiting()
++            try await resumeNow()
++        }
+         return try await titleWrites.rename(to: typed) { [self] in
+-            try await storeTitle(typed)
++            if !account.isOpenClaw, ModelMutation.isAuthority(client) {
++                guard let session = runtimeSessionId ?? readSessionId else { throw MenusError.loading }
++                let result = try await TitleMutation.send(client, session: session, profile: profileParam, title: typed)
++                return result["title"]?.string ?? typed
++            }
++            return try await storeTitle(typed)
+         }
+     }
+ 
+     func reconsiderAutomaticTitle() {

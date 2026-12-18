@@ -1,0 +1,45 @@
+{
+  "bundleIdentifier": "com.charlesmcdowell.dispatch",
+  "defaults": {
+    "dispatch.shortcut.epoch": "A57C3E26-5788-438E-955B-1C00401C0012",
+    "dispatch.shortcut.account": "b00c9d74584666612c1353b54a9b0223fa64f3b443f76b6190598663dcd5a7f9",
+    "dispatch.voice.bots": [
+      {
+        "account": "https://studio.example.invalid:10000\nnous:42",
+        "key": "ios-direct::atlas",
+        "name": "Jasper",
+        "id": "aHR0cHM6Ly9zdHVkaW8uZXhhbXBsZS5pbnZhbGlkOjEwMDAwCm5vdXM6NDIKaW9zLWRpcmVjdDo6YXRsYXM="
+      },
+      {
+        "account": "https://studio.example.invalid:10000\nnous:42",
+        "key": "ios-direct::tulip",
+        "name": "Jasper",
+        "id": "aHR0cHM6Ly9zdHVkaW8uZXhhbXBsZS5pbnZhbGlkOjEwMDAwCm5vdXM6NDIKaW9zLWRpcmVjdDo6dHVsaXA="
+      }
+    ]
+  },
+  "savedActions": [
+    {
+      "identifier": "DispatchOpenBotIntent",
+      "title": "Open Bot",
+      "parameters": {
+        "bot": {
+          "typeName": "DispatchBotEntity",
+          "id": "A57C3E26-5788-438E-955B-1C00401C0012:bot:ios-direct::atlas",
+          "name": "Jasper"
+        }
+      }
+    },
+    {
+      "identifier": "DispatchMemoIntent",
+      "title": "Send a Memo to Bot",
+      "parameters": {
+        "bot": {
+          "typeName": "DispatchBotEntity",
+          "id": "A57C3E26-5788-438E-955B-1C00401C0012:bot:ios-direct::tulip",
+          "name": "Jasper"
+        }
+      }
+    }
+  ]
+}

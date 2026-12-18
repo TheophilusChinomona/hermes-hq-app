@@ -1,0 +1,572 @@
+import {available,moveToThread} from '../sideThreads'
+import {canQueueToThread} from '../shared/threads'
+import { useEffect, useRef, useState } from 'react'
+import { AlertCircle, Check, ChevronDown, ChevronUp, CircleHelp, Pencil, ShieldCheck, X } from 'lucide-react'
+import type { Question, Thread } from '../shared/types'
+import { get, loadChat, toast, toggle, update, useHQ } from '../store'
+import { hasQuestionContext, questionParts, promptReview, readableChoice,insertReceipt,bareChoice,pendingClarifyCall } from '../shared/questions'
+import { composerMessage } from '../shared/backgroundText'
+import { canCancelQueuedMessage, withoutQueuedMessage } from '../shared/messages'
+import { decisionMark, requestText } from '../shared/conversationText'
+import { Button, Spinner } from './ui'
+import { DismissQuestion } from './QuestionDismissal'
+
+const explainFirst = 'Please explain the context and options in chat first before asking me to choose.'
+
+function QuestionHeading({ text }: { text: string }) {
+  const { context, title } = questionParts(text)
+  return <>
+    {context && <p className="question-context">{context}</p>}
+    <h3>{title}</h3>
+  </>
+}
+
+export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; chatKey?: string; dictating?: boolean }) {
+  const key = chatKey ?? get().key
+  const review = promptReview(q)
+  const [secret, protect] = useState('')
+  const [identifier,identify]=useState('')
+  const [reviewed,ready]=useState('')
+  const name=useHQ(s=>s.bots.find(b=>b.id===t.profile)?.name)
+  const online=useHQ(s=>s.status==='online')
+  const approval=q.type==='approval'
+  const clarify = q.type === 'clarify'
+  const needsContext = clarify && !hasQuestionContext(q)
+  const container = useRef<HTMLDivElement>(null)
+  const count=t.prompts.length
+  const questionCount = q.questions?.length ?? 0
+  const toggleSize=()=>{
+    protect('')
+    identify('')
+    if (clarify) requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return
+      container.current?.querySelector<HTMLElement>(q.minimized ? '.request-toolbar button:last-child' : 'button')?.focus({ preventScroll: true })
+    })
+    update(key,old=>({...old,prompts:old.prompts.map(p=>p===q?{...p,minimized:!q.minimized}:p)}))
+  }
+  useEffect(()=>{
+    if(!approval||q.minimized)return
+    const timer=setTimeout(()=>ready(review),500)
+    return ()=>{clearTimeout(timer);ready('')}
+  },[approval,review,q.minimized,q.frame])
+  const [now, clock] = useState(Date.now)
+  const [sending, working] = useState(false)
+  const expired = !!q.expiresAt && q.expiresAt <= now
+  const nativeEntry = useHQ(s => s.host?.protectedPrompt) && q.rpc && q.type === 'secret' && q.vaultHost &&
+    !q.questions && !q.choices?.length && (q.protectedKind === 'save' || q.protectedKind === 'code')
+  useEffect(() => {
+    protect('')
+    identify('')
+  }, [q.frame, review, expired, t.promptDisconnected, t.profile, t.sid])
+  const claw = useHQ(s=>s.host?.engine==='openclaw')
+  const readOnly=useHQ(s=>s.host?.readOnly)
+  const busy = dictating || readOnly || sending || !online || !!t.cachedAt || expired || !!t.promptDisconnected || !!t.loading || !!t.readonly || !!t.error
+  useEffect(() => {
+    if (!q.expiresAt || expired) return
+    const timer = setTimeout(
+      () => clock(Date.now()),
+      Math.max(0, Math.min(2_000_000_000, q.expiresAt - Date.now() + 1)),
+    )
+    return () => clearTimeout(timer)
+  }, [q.expiresAt, expired, now])
+  const draft = q.draft ?? { answer: '', answers: {}, picks: {} }
+  const { answers, picks } = draft
+  const persistent = q.type === 'clarify' || q.reasonAllowed
+  const answer = persistent ? draft.answer : secret
+  const change = (patch: Partial<typeof draft>) => {
+    if (busy || !persistent) return
+    update(key, (old) => ({
+      ...old,
+      prompts: old.prompts.map((p) => (p === q ? { ...p, draft: { ...draft, ...patch } } : p)),
+    }))
+  }
+  const choose = (picks: Record<string, string[]>) => change({ picks })
+  const setAnswers = (answers: Record<string, string>) => change({ answers })
+  const setAnswer = (answer: string) => (persistent ? change({ answer }) : protect(answer))
+  const multi = (key: string, draft = '') => [...(picks[key] || []).map(bareChoice), ...(draft.trim() ? [draft.trim()] : [])]
+  const selection = (key: string, choice: string) => {
+    const picked = picks[key]?.includes(choice) ?? false
+    return (
+      <button
+        key={choice}
+        aria-pressed={picked}
+        disabled={busy}
+        className={picked ? 'primary' : 'secondary'}
+        onClick={() => choose({ ...picks, [key]: toggle(picks[key] || [], choice) })}
+      >
+        {picked && <Check size={14} />}
+        {bareChoice(choice)}{(choice!==bareChoice(choice)||choice===q.recommended)&&<small>Recommended</small>}
+      </button>
+    )
+  }
+  const complete = q.questions?.every((item) =>
+    Object.hasOwn(q.locked??{},item.qid) || (item.multi_select ? multi(item.qid, answers[item.qid]).length > 0 : !!answers[item.qid]?.trim()),
+  )
+  const canExplain = clarify && !answer && !Object.values(answers).some(Boolean) &&
+    !Object.values(picks).some(items => items.length) && !Object.keys(q.locked ?? {}).length
+  const submit = async (
+    value: string,
+    lock?: { qid: string; answer: string | null },
+    action?: 'dismiss' | 'explain' | 'mac',
+  ) => {
+    const dismiss = action === 'dismiss'
+    if (action === 'explain' && !canExplain) return
+    const latest = get().threads[key]
+    if (busy || (approval && value!=='deny' && reviewed!==review) || latest?.sid !== t.sid || latest?.prompts[0] !== q) return
+    if (q.expiresAt && q.expiresAt <= Date.now()) {
+      clock(Date.now())
+      return
+    }
+    const composer = (dismiss || clarify) && document.activeElement?.closest('.composer-container')
+    working(true)
+    try {
+      if (!t.sid) throw new Error('Reopen this conversation first.')
+      const reply=await window.hq.call('answer', {
+        anchor:t.rows.findLast(r=>!r.pending&&!r.delivery)?.id,
+        ...(dismiss ? { dismiss: true, dismissedCall: pendingClarifyCall(t.rows, q) } : {}),
+        lock,
+        nativeInput: action === 'mac' || undefined,
+        profile: t.profile,
+        id: q.id,
+        sid: t.sid,
+        generation: q.generation,
+        type: q.type,
+        rpc: q.rpc,
+        review,
+        frame: q.frame,
+        reason: q.reasonAllowed && value === 'deny' ? answer.trim() || undefined : undefined,
+        value:q.protectedKind==='save' && value && identifier.trim()?JSON.stringify({identifier:identifier.trim(),password:value}):
+          q.protectedKind==='code'?value.trim():value,
+        answers: !dismiss && q.questions
+          ? Object.fromEntries(
+              q.questions.map(({ qid, multi_select }, index) => {
+                if (Object.hasOwn(q.locked ?? {}, qid)) return [qid, q.locked![qid]]
+                if (action === 'explain') return [qid, index === 0 ? explainFirst : null]
+                return [qid, multi_select ? JSON.stringify(multi(qid, answers[qid])) : answers[qid]]
+              }),
+            )
+          : undefined,
+      })
+      if (reply.cancelled) return
+      if(lock && reply.remaining?.length){
+        update(key,s=>({...s,prompts:s.prompts.map(p=>p.frame===q.frame && promptReview(p)===review?
+          {...p,locked:{...p.locked,[lock.qid]:lock.answer}}:p)}))
+        return
+      }
+      update(key, (s) => s.sid !== t.sid || s.profile !== t.profile ? s : ({
+        ...s,
+        ...(reply.receipt ? {rows:insertReceipt(s.rows,reply.receipt,t.rows.findLast(r=>!r.pending&&!r.delivery)?.id)}:{}),
+        prompts: s.prompts.filter((p) => promptReview(p) !== review || p.frame !== q.frame),
+      }))
+      if (composer) requestAnimationFrame(() => {
+        if (document.activeElement === document.body && !get().threads[key]?.prompts.length)
+          composer.querySelector<HTMLTextAreaElement>('.compose-bar textarea')?.focus({ preventScroll: true })
+      })
+    } catch (e) {
+      toast(e)
+      if (!q.rpc) void loadChat(key, true)
+    } finally {
+      working(false)
+    }
+  }
+  const choices = q.choices?.length ? q.choices : approval ? ['once', 'deny'] : []
+  const labels: Record<string, string> = {
+    once: 'Allow once',
+    session: 'Allow this session',
+    always: 'Always allow',
+    deny: 'Deny',
+  }
+  const secure = q.type === 'secret' || q.type === 'sudo'
+  const rotate=()=>{
+    protect('');identify('')
+    update(key,old=>({...old,prompts:[...old.prompts.slice(1),old.prompts[0]]}))
+  }
+  const repeatsHost = q.vaultHost && q.detail?.toLowerCase().replace(/^https:\/\//, '').replace(/\/$/, '') === q.vaultHost
+  if(q.minimized) return <div ref={container} className="prompt compact-prompt">
+    {needsContext && <small>{name || t.profile} has a question</small>}
+    <button type="button" className="link" onClick={toggleSize}><ChevronUp size={14}/>
+      {expired?'Request expired':approval?'Review approval':needsContext?'Review question':'Answer request'}{count>1?' ('+count+')':''}
+    </button>
+    {count>1 && <button className="link" onClick={rotate}>Next request</button>}
+  </div>
+  return (
+    <div ref={container} className={clarify ? 'prompt question-prompt' : 'prompt'} role="group"
+      onKeyDown={event => {
+        if (clarify && event.key === 'Escape' && !event.nativeEvent.isComposing && !sending && !dictating) {
+          event.stopPropagation()
+          event.preventDefault()
+          toggleSize()
+        }
+      }} aria-label={claw ? 'OpenClaw request' : 'Hermes request'}>
+      <div className="request-toolbar">
+        {clarify && <CircleHelp size={16} aria-hidden="true" />}
+        <small>{name||t.profile}{clarify && questionCount > 1 ? ' · ' + questionCount + ' questions' : ''}{q.site?' · '+q.site:''}</small>
+        {nativeEntry && !expired && !t.promptDisconnected && !t.error &&
+          <button type="button" className="link" disabled={busy} onClick={() => void submit('', undefined, 'mac')}>
+            {q.protectedKind === 'code' ? 'Enter code on Mac…' : 'Enter login on Mac…'}
+          </button>}
+        {count>1 && <button className="link" disabled={sending} onClick={rotate}>Next request · {count}</button>}
+        <Button plain icon={ChevronDown} label="Minimize request" disabled={sending||dictating} onClick={toggleSize} />
+      </div>
+      {clarify ? <>
+        {sending && <Spinner />}
+        {(q.detail || q.toolExplanation) && <p className="question-context">{q.detail || q.toolExplanation}</p>}
+        {needsContext && <p className="question-context">Check the chat above for context.</p>}
+        {!q.questions?.length && <QuestionHeading text={q.title} />}
+        {q.multi && <small>Choose any that apply.</small>}
+      </> : <h3>
+        {approval ? <ShieldCheck size={18} /> : <AlertCircle size={18} />}
+        {q.title}
+        {sending && <Spinner />}
+      </h3>}
+      {!clarify && !repeatsHost && q.detail && q.detail!==q.title && q.detail!==q.site && <pre tabIndex={0} aria-label="Request details">{q.detail}</pre>}
+      {expired || t.promptDisconnected || t.error ? (
+        <div className="prompt-options" role="status">
+          <span>{expired ? 'This request expired.' : 'Reconnect to review this request.'}</span>
+          <button
+            className="secondary"
+            disabled={t.loading}
+            onClick={() => void loadChat(key, false, t.promptDisconnected ? 'retry' : undefined)}
+          >
+            Refresh chat
+          </button>
+        </div>
+      ) : (
+        <>
+          {!!q.expiresAt && <small>Expires at {new Date(q.expiresAt).toLocaleTimeString()}</small>}
+          {q.reasonAllowed && (
+            <input
+              className="field"
+              disabled={busy}
+              maxLength={1000}
+              aria-label="Reason for denying"
+              placeholder="Reason for denying (optional)"
+              autoComplete="off"
+              value={answer}
+              onChange={(e) => setAnswer(e.target.value)}
+            />
+          )}
+          {q.questions?.map((item) => Object.hasOwn(q.locked??{},item.qid)?(
+            <div className="locked-answer" key={item.qid}><p>{item.question}</p>
+              <small><Check size={14}/> {readableChoice(q.locked![item.qid])} · Saved</small>
+            </div>
+          ):(
+            <div key={item.qid}>
+              <QuestionHeading text={item.question} />
+              {item.multi_select && <small>Choose any that apply.</small>}
+              <div className="prompt-options">
+                {item.choices?.map((choice) =>
+                  item.multi_select ? (
+                    selection(item.qid, choice)
+                  ) : (
+                    <button
+                      key={choice}
+                      disabled={busy}
+                      className={answers[item.qid] === bareChoice(choice) ? 'primary' : 'secondary'}
+                      aria-pressed={answers[item.qid]===bareChoice(choice)}
+                      onClick={() => setAnswers({ ...answers, [item.qid]: answers[item.qid]===bareChoice(choice)?'':bareChoice(choice) })}
+                    >
+                      {bareChoice(choice)}{choice!==bareChoice(choice)&&<small>Recommended</small>}
+                    </button>
+                  ),
+                )}
+              </div>
+              <input
+                disabled={busy}
+                aria-label={item.question}
+                className="field"
+                value={answers[item.qid] || ''}
+                placeholder="Your answer"
+                onChange={(e) => setAnswers({ ...answers, [item.qid]: e.target.value })}
+              />
+              {q.rpc && (q.questions?.length||0)>1 && <div className="prompt-options">
+                <button className="secondary" type="button" disabled={busy || (item.multi_select ? !multi(item.qid,answers[item.qid]).length:!answers[item.qid]?.trim())}
+                  onClick={()=>void submit('',{qid:item.qid,answer:item.multi_select?JSON.stringify(multi(item.qid,answers[item.qid])):answers[item.qid]})}>Save answer</button>
+                <button className="link" disabled={busy} type="button" onClick={()=>void submit('',{qid:item.qid,answer:null})}>Skip question</button>
+              </div>}
+            </div>
+          ))}
+          {q.type === 'connection' &&
+            q.targets?.map((t) => (
+              <div className="prompt-target" key={t.name}>
+                {t.name} · {t.detail || t.state}
+                {t.connect_url && (
+                  <button
+                    className="secondary"
+                    onClick={() => void window.hq.call('external', { url: t.connect_url! }).catch(toast)}
+                  >
+                    Connect
+                  </button>
+                )}
+              </div>
+            ))}
+          <div className="prompt-options">
+            {q.multi && <small>Choose all that apply</small>}
+            {choices.map((choice) =>
+              q.multi ? (
+                selection(q.id, choice)
+              ) : (
+                <button
+                  key={choice}
+                  disabled={busy || (approval && choice!=='deny' && reviewed!==review)}
+                  aria-pressed={approval?undefined:answer===bareChoice(choice)}
+                  className={
+                    choice === 'once' || (!approval&&answer===bareChoice(choice)) ? 'primary' : choice === 'deny' ? 'secondary danger' : 'secondary'
+                  }
+                  onClick={() => approval?void submit(choice):setAnswer(answer===bareChoice(choice)?'':bareChoice(choice))}
+                >
+                  {approval ? (labels[choice] ?? choice) : bareChoice(choice)}
+                  {!approval && (q.recommended===choice||bareChoice(choice)!==choice) && <small>Recommended</small>}
+                </button>
+              ),
+            )}
+            {q.type === 'connection' ? (
+              <>
+                <button className="secondary" disabled={busy} onClick={() => void submit('skip')}>
+                  Skip
+                </button>
+                <button className="primary" disabled={busy} onClick={() => void submit('approve')}>
+                  Continue
+                </button>
+              </>
+            ) : (
+              !approval && (
+                <form
+                  className={q.type === 'clarify' ? 'question-form' : q.protectedKind === 'save' ? 'vault-login' : undefined}
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    if (q.protectedKind==='save' && (!identifier.trim()||!answer))return
+                    void submit(q.multi ? JSON.stringify(multi(q.id, answer)) : answer)
+                  }}
+                >
+                  {q.protectedKind==='save' && <input className="field" autoComplete="off" disabled={busy} value={identifier} onChange={e=>identify(e.target.value)} aria-label="Login name" placeholder="Login name"/>}
+                  {!q.questions && (
+                    <input
+                      aria-label={q.protectedKind==='code'?'Verification code':secure ? 'Secure response' : 'Your answer'}
+                      spellCheck={false}
+                      type={secure ? 'password' : 'text'}
+                      disabled={busy}
+                      autoComplete={q.protectedKind === 'code' ? 'one-time-code' : 'off'}
+                      autoFocus={!clarify}
+                      className="field"
+                      placeholder={q.protectedKind==='code'?'One-time code':q.protectedKind==='save'?'Password':secure ? 'Enter securely' : 'Your answer'}
+                      value={answer}
+                      onChange={(e) => setAnswer(e.target.value)}
+                    />
+                  )}
+                  {canExplain && <button type="button" className="link" disabled={busy}
+                    title={explainFirst} onClick={() => void submit(explainFirst, undefined, 'explain')}>
+                    Ask for context
+                  </button>}
+                  {q.type === 'clarify' && (
+                    <DismissQuestion disabled={busy} onDismiss={() => void submit('', undefined, 'dismiss')} />
+                  )}
+                  <button
+                    className="primary"
+                    type="submit"
+                    disabled={
+                      busy || (q.protectedKind==='save' && !identifier.trim()) ||
+                      (q.questions ? !complete : q.multi ? !multi(q.id, answer).length : !answer.trim())
+                    }
+                  >
+                    Submit
+                  </button>
+                  {secure && (
+                    <Button type="button" plain disabled={busy} icon={X} label="Cancel" onClick={() => void submit('')} />
+                  )}
+                </form>
+              )
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+export async function cancelQueuedMessage(key: string, admissionId: string) {
+  const s = get()
+  const t = s.threads[key]
+  if (!t?.sid || !canCancelQueuedMessage(t, admissionId, s.host?.readOnly)) return false
+  const receipt = await window.hq.rpc(t.profile, 'prompt.cancel', { session_id: t.sid, admission_id: admissionId })
+  if (
+    receipt?.admission_id !== admissionId ||
+    receipt.ref?.session_id !== t.sid ||
+    receipt.status !== 'terminal' ||
+    !['cancelled', 'canceled'].includes(receipt.outcome ?? '')
+  )
+    throw new Error('Couldn’t confirm cancellation. Check the queue.')
+  update(key, (old) =>
+    old.sid === t.sid && old.profile === t.profile ? withoutQueuedMessage(old, admissionId) : old,
+  )
+  return true
+}
+export function Queue({ t, chatKey }: { t: Thread; chatKey?: string }) {
+  const [busy, working] = useState(false)
+  const readOnly = useHQ((s) => s.host?.readOnly)
+  const [edit, change] = useState<{ id: string; text: string; request: string }>()
+  async function replace() {
+    if (!edit || !edit.text.trim() || !t.sid || busy) return
+    const key = chatKey ?? get().key
+    const target = messages.find((a) => a.admission_id === edit.id)
+    if (!target?.controls?.includes('replace')) return
+    const text = edit.text.trim()
+    working(true)
+    try {
+      const receipt = await window.hq.rpc(t.profile, 'prompt.replace_queued', {
+        session_id: t.sid,
+        admission_id: edit.id,
+        submission_id: edit.request,
+        text,
+      })
+      if (receipt.status === 'unknown') throw new Error('The edit is unconfirmed. Try saving it again.')
+      update(key, (old) => {
+        const queued = old.queued.filter((item) => item.admission_id !== edit.id)
+        if (receipt.status === 'queued' && !queued.some((q) => q.admission_id === receipt.admission_id))
+          queued.push({ ...target, ...receipt, text, input_id: edit.request })
+        return {
+          ...old,
+          queued,
+          rows: old.rows.map((m) =>
+            m.run === edit.id
+              ? {
+                  ...m,
+                  text,
+                  run: receipt.admission_id,
+                  delivery: receipt.status === 'queued' ? 'queued' : undefined,
+                }
+              : m,
+          ),
+        }
+      })
+      change(undefined)
+      if (receipt.status === 'terminal') void loadChat(key, true)
+    } catch (e) {
+      toast(e)
+    } finally {
+      working(false)
+    }
+  }
+  const act = async (id: string, action: 'cancel' | 'steer' | 'resume') => {
+    if (!t.sid || busy) return
+    const key = chatKey ?? get().key
+    working(true)
+    try {
+      if (action === 'cancel') {
+        await cancelQueuedMessage(key, id)
+        return
+      }
+      if (action === 'resume') await window.hq.rpc(t.profile, 'prompt.resume_queue', { session_id: t.sid })
+      else
+        await window.hq.rpc(t.profile, 'prompt.steer_queued', {
+          session_id: t.sid,
+          admission_id: id,
+        })
+      update(key, (old) => ({
+        ...old,
+        held: action === 'resume' ? false : old.held,
+        queued: action === 'resume' ? old.queued : old.queued.filter((q) => q.admission_id !== id),
+        rows:
+          action === 'steer'
+            ? old.rows.map((m) => (m.run === id ? { ...m, delivery: undefined } : m))
+            : old.rows,
+      }))
+      if (!t.running) void loadChat(key, true)
+    } catch (e) {
+      toast(e)
+    } finally {
+      working(false)
+    }
+  }
+  const messages = t.queued.filter(composerMessage)
+  if (!messages.length) return null
+  return (
+    <div className="queue">
+      {messages.map((row) => (
+        <div key={row.admission_id}>
+          {edit?.id === row.admission_id ? (
+            <form
+              className="queued-edit"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void replace()
+              }}
+            >
+              <textarea
+                className="field"
+                disabled={busy}
+                rows={2}
+                autoFocus
+                aria-label="Queued message"
+                value={edit.text}
+                onChange={(e) => change({ ...edit, text: e.target.value, request: crypto.randomUUID() })}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    change(undefined)
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    void replace()
+                  }
+                }}
+              />
+              <small>Saving moves this message to the end of the queue.</small>
+              <button className="secondary" disabled={busy} type="button" onClick={() => change(undefined)}>
+                Cancel
+              </button>
+              <button
+                className="primary"
+                disabled={busy || !edit.text.trim() || edit.text.trim() === requestText(row.text)}
+                type="submit"
+              >
+                Save
+              </button>
+            </form>
+          ) : (
+            <>
+              <span className="ellipsis">Queued · {requestText(row.text) || 'Message'}</span>
+              {!decisionMark(row.text) &&
+                row.controls?.includes('replace') &&
+                !t.rows.some((m) => m.run === row.admission_id && m.files?.length) && (
+                  <Button
+                    plain
+                    icon={Pencil}
+                    label="Edit queued message"
+                    disabled={busy || (!!edit && messages.some((q) => q.admission_id === edit.id))}
+                    onClick={() =>
+                      change({ id: row.admission_id, text: requestText(row.text), request: crypto.randomUUID() })
+                    }
+                  />
+                )}
+              {get().key===(chatKey??get().key)&&available(t)&&!row.steering&&!decisionMark(row.text)&&canQueueToThread(row.text)&&(
+                <button aria-label="Send queued message in thread" className="queue-to-thread" disabled={busy||!!edit}
+                  onClick={()=>{working(true);void moveToThread(chatKey??get().key,row.admission_id).catch(toast).finally(()=>working(false))}}>In thread</button>
+              )}
+              {t.held ? (
+                <button disabled={busy} onClick={() => void act(row.admission_id, 'resume')}>
+                  Resume
+                </button>
+              ) : (
+                !decisionMark(row.text) &&
+                row.controls?.includes('steer') && (
+                  <button disabled={busy} onClick={() => void act(row.admission_id, 'steer')}>
+                    Send now
+                  </button>
+                )
+              )}
+              <Button
+                plain
+                icon={X}
+                label="Cancel queued message"
+                disabled={busy || !canCancelQueuedMessage(t, row.admission_id, readOnly)}
+                onClick={() => void act(row.admission_id, 'cancel')}
+              />
+            </>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}

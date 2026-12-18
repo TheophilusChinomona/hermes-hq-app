@@ -1,0 +1,261 @@
+--- a/App/AppDelegate.swift
++++ b/App/AppDelegate.swift
+@@ -690,8 +690,8 @@
+             // [onboarding] The form has already read the gateway's version (§5.14): no second check once the app shows.
+             switch outcome {
+             case .enter:
+-                // [first-run] Hermes is here first, where the first run is drawn (`.update` never gets here: it wins).
+-                if let flow = self.onboarding, FirstRunArrival.next(after: outcome, drawn: flow.drawsArrival) == .arrival {
++                // OpenClaw skips the Hermes greeting and uses the account's normal tab selection.
++                if !account.isOpenClaw, let flow = self.onboarding, FirstRunArrival.next(after: outcome, drawn: flow.drawsArrival) == .arrival {
+                     self.arrive(account, flow: flow)
+                 } else {
+                     self.launch?.signedIn(account, typed: true)
+--- a/App/Onboarding/OnboardingFlow.swift
++++ b/App/Onboarding/OnboardingFlow.swift
+@@ -145,12 +145,12 @@
+ 
+     var current: OnboardingStep? { (navigationController.topViewController as? OnboardingStepController)?.step }
+ 
+-    func go(_ step: OnboardingStep) {
++    func go(_ step: OnboardingStep, engine: GatewayEngine = .hermes) {
+         guard !isBusy, step != current, navigationController.topViewController is OnboardingStepController else { return }
+         if current == .connect { formModel.leftForGuide() }
+         AppLog.trace("onboard", "onboarding step reached: \(step)")
+         if step == .hermes { sawMessage = true }
+-        if step == .connect && current != .start { formModel.engine = .hermes }
++        if step == .connect { formModel.chooseGateway(engine) }
+         // [first-run] A typed address, "I Have the Address" and the like get today's whole form; a link gets Found.
+         if step == .connect, let arrival, !openingFound { arrival.connect.full = true }
+         if let existing = navigationController.viewControllers.first(where: { ($0 as? OnboardingStepController)?.step == step }) {
+@@ -257,23 +257,19 @@
+             guard let self, !self.isBusy else { return }
+             self.openCloud?()
+         }
++        let openClaw: () -> Void = { [weak self] in self?.go(.connect, engine: .openclaw) }
+         switch step {
+         case .welcome:
+             return OnboardingStepController(step: step) {
+-                WelcomeView(go: go) { [weak self] in self?.showForm(address: OnboardingCopy.Start.localAddress) }
++                WelcomeView(go: go, openClaw: openClaw) { [weak self] in self?.showForm(address: OnboardingCopy.Start.localAddress) }
+             }
+         case .start:
+             let fill: (String) -> Void = { [weak self] address in self?.showForm(address: address) }
+             // [cf-access] The form, with the Cloudflare Access token's fields already open under the address.
+             let access: () -> Void = { [weak self] in
+                 guard let self, !self.isBusy else { return }
+-                self.formModel.engine = .hermes
++                self.formModel.chooseGateway(.hermes)
+                 self.formModel.showAccess()
+-                self.go(.connect)
+-            }
+-            let openClaw: () -> Void = { [weak self] in
+-                guard let self, !self.isBusy else { return }
+-                self.formModel.engine = .openclaw
+                 self.go(.connect)
+             }
+             return OnboardingStepController(step: step) { StartView(go: go, fill: fill, cloud: cloud, access: access, openClaw: openClaw) }
+--- a/App/SignIn/SignInView.swift
++++ b/App/SignIn/SignInView.swift
+@@ -244,11 +244,23 @@
+         ask()
+     }
+ 
++    /// A new choice in the guide starts at that gateway's own form. An old
++    /// probe must not switch it back, or offer to pair with the previous host.
++    func chooseGateway(_ choice: GatewayEngine) {
++        guard busy == nil, choice != engine else { return }
++        leftForGuide()
++        address = ""
++        username = ""
++        name = ""
++        notice = nil
++        engine = choice
++    }
++
+     /// [onboarding] The form left the screen for the guide: what was typed stays, except secrets.
+     func leftForGuide() {
+         password = ""
+         wantsAccess = false
+-        if accessOpen || access != nil {
++        if accessOpen || access != nil || checking || !waysAreCurrent {
+             clearAccess()
+             invalidateDiscovery()
+             ways = nil
+@@ -257,6 +269,8 @@
+         openClawSecret = ""
+         openClawBootstrapToken = nil
+         openClawSetupCodeInput = ""
++        openClawSetupCodeError = nil
++        pendingCleartextGateway = nil
+         pendingPairing = nil
+         lastPairingAutoRetryAt = nil
+     }
+@@ -595,7 +609,7 @@
+     func signInWithOpenClaw(silent: Bool = false) {
+         guard busy == nil else { return }
+         if !silent, Date() < pairingNotBefore {
+-            error = SignInCopy.messages["rate-limited"]
++            error = SignInCopy.OpenClaw.message(for: "rate-limited")
+             return
+         }
+         if !silent {
+@@ -941,15 +955,13 @@
+         } message: { gateway in
+             Text("\"\(gateway.name)\" (\(gateway.address)) uses an unencrypted local WebSocket connection (ws://). Anyone on this network could observe credentials or spoof this gateway. Only continue on a network you trust.")
+         }
+-        .onAppear {
+-            if model.engine == .openclaw { openClawDiscovery.start() }
+-        }
+         .onDisappear {
+             openClawDiscovery.stop()
+-        }
+-        .onChange(of: model.engine) { _, engine in
+             showOpenClawSecret = false
+-            if engine == .openclaw { openClawDiscovery.start() } else { openClawDiscovery.stop() }
++        }
++        .onChange(of: model.engine) { _, _ in
++            showOpenClawSecret = false
++            openClawDiscovery.stop()
+         }
+         .onChange(of: model.openClawEntry) { _, _ in showOpenClawSecret = false }
+         .onChange(of: model.openClawAuthMode) { _, _ in showOpenClawSecret = false }
+@@ -1276,7 +1288,8 @@
+     /// [onboarding] The optional Name (§5.13; `W:src/main.ts:187`): under Password, or under the address for Nous only.
+     private var nameField: some View {
+         VStack(alignment: .leading, spacing: dp(6)) {
+-            Text(OnboardingCopy.nameLabel).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
++            let label = model.engine == .openclaw ? "Gateway name" : OnboardingCopy.nameLabel
++            Text(label).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
+             // The field keeps its own text: a binding that shortens what was just typed leaves the extra characters on
+             // show, so the cap is applied here, a turn later, and the model gets the capped text.
+             TextField(OnboardingCopy.namePlaceholder, text: $nameText)
+@@ -1292,6 +1305,7 @@
+                 .focused($focus, equals: .name)
+                 .onSubmit { focus = nil; model.submitFromName() }
+                 .fieldStyle(height: fieldHeight, invalid: false)
++                .accessibilityLabel(label)
+                 .accessibilityIdentifier("sign-in-name")
+         }
+         .disabled(model.busy != nil)
+@@ -1333,6 +1347,21 @@
+                 }
+                 .disabled(model.busy != nil)
+ 
++                // A QR code, setup code or typed address doesn't need Bonjour permission.
++                Button {
++                    focus = nil
++                    if openClawDiscovery.isScanning { openClawDiscovery.stop() }
++                    else { openClawDiscovery.start() }
++                } label: {
++                    Label(openClawDiscovery.isScanning ? "Stop looking for gateways" : "Find nearby gateways",
++                          systemImage: openClawDiscovery.isScanning ? "stop.circle" : "network")
++                        .font(Font.hq(.subheadline, weight: .medium))
++                        .frame(maxWidth: .infinity, minHeight: dp(44))
++                        .contentShape(Rectangle())
++                }
++                .foregroundStyle(Color.hqTintText)
++                .disabled(model.busy != nil)
++                .accessibilityIdentifier("sign-in-openclaw-discovery")
+                 if !openClawDiscovery.gateways.isEmpty { openClawNearbyCard }
+                 if openClawDiscovery.localNetworkDenied {
+                     VStack(alignment: .leading, spacing: dp(6)) {
+@@ -1418,6 +1447,7 @@
+             RoundedRectangle(cornerRadius: HQShape.radius(16, .card), style: .continuous)
+                 .fill(Color(uiColor: HQPalette.card))
+         )
++        .accessibilityElement(children: .contain)
+         .accessibilityIdentifier("sign-in-openclaw-how-to-pair")
+     }
+ 
+@@ -1487,6 +1517,7 @@
+             RoundedRectangle(cornerRadius: HQShape.radius(16, .card), style: .continuous)
+                 .fill(Color(uiColor: HQPalette.card))
+         )
++        .accessibilityElement(children: .contain)
+         .accessibilityIdentifier("sign-in-openclaw-paste-card")
+     }
+ 
+@@ -1536,6 +1567,7 @@
+             RoundedRectangle(cornerRadius: HQShape.radius(16, .card), style: .continuous)
+                 .fill(Color(uiColor: HQPalette.card))
+         )
++        .accessibilityElement(children: .contain)
+         .accessibilityIdentifier("sign-in-openclaw-nearby")
+     }
+ 
+@@ -1572,12 +1604,17 @@
+                 Text(label).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
+                 HStack(spacing: dp(8)) {
+                     Group {
++                        // Token entry is a pairing code supplied by the gateway.
++                        // A generated password can never work in its place.
+                         if showOpenClawSecret {
+                             TextField(placeholder, text: $model.openClawSecret)
++                                .textContentType(isToken ? .oneTimeCode : .password)
+                         } else {
+                             SecureField(placeholder, text: $model.openClawSecret)
++                                .textContentType(isToken ? .oneTimeCode : .password)
+                         }
+                     }
++                    .privacySensitive()
+                     .textInputAutocapitalization(.never)
+                     .autocorrectionDisabled()
+                     .submitLabel(.go)
+@@ -1628,6 +1665,7 @@
+             RoundedRectangle(cornerRadius: HQShape.radius(16, .card), style: .continuous)
+                 .fill(Color(uiColor: HQPalette.card))
+         )
++        .accessibilityElement(children: .contain)
+         .accessibilityIdentifier("sign-in-openclaw-manual")
+     }
+ 
+@@ -1731,6 +1769,7 @@
+             RoundedRectangle(cornerRadius: HQShape.radius(16, .card), style: .continuous)
+                 .fill(Color(uiColor: HQPalette.card))
+         )
++        .accessibilityElement(children: .contain)
+         .accessibilityIdentifier("sign-in-openclaw-pairing")
+     }
+ 
+--- a/HermesKit/OpenClaw/OpenClawDiscovery.swift
++++ b/HermesKit/OpenClaw/OpenClawDiscovery.swift
+@@ -49,6 +49,8 @@
+         localProbeTask?.cancel()
+         localProbeTask = nil
+         isScanning = false
++        localNetworkDenied = false
++        gateways = []
+     }
+ 
+     private func startBonjour() {
+--- a/Tests/OpenClaw/OpenClawSignInTests.swift
++++ b/Tests/OpenClaw/OpenClawSignInTests.swift
+@@ -40,6 +40,27 @@
+ @Suite("OpenClaw Sign-In UI")
+ @MainActor
+ struct OpenClawSignInTests {
++
++    @Test("Welcome chooses the requested gateway without carrying an old address or credentials across")
++    func chooseFromWelcome() async {
++        let driver = FakeOpenClawSignInDriver()
++        driver.probeHandler = { _ in SignInOptions(reachable: true, offersNous: false, offersPassword: true) }
++        let model = SignInModel(driver: driver, address: "https://old.example.com", onOutcome: { _ in })
++        model.username = "test"
++        model.password = "discard"
++        model.name = "Old gateway"
++        model.chooseGateway(.openclaw)
++        await model.probeTask?.value
++        #expect(model.engine == .openclaw && model.address.isEmpty && model.name.isEmpty)
++        #expect(model.username.isEmpty && model.password.isEmpty && model.ways == nil)
++        model.address = "wss://claw.example.com"
++        model.openClawSecret = "discard"
++        model.openClawSetupCodeInput = "discard"
++        model.chooseGateway(.hermes)
++        #expect(model.engine == .hermes && model.address.isEmpty)
++        #expect(model.openClawSetupCodeInput.isEmpty && model.openClawSecret.isEmpty)
++        #expect(driver.recordedOpenClawCalls.isEmpty)
++    }
+ 
+     @Test("Probe auto-detects OpenClaw and switches engine; reachable Hermes switches back")
+     func probeAutoDetectsEngine() async {

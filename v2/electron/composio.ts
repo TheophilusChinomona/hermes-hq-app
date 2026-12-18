@@ -1,0 +1,316 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { PrivateRecord, type SecureCipher } from './privateRecord'
+import { ComposioApi, aliasName, isProject, plausibleKey, type Project } from './composioApi'
+import { changed, ComposioGateway, type GatewayRecord, type Grant } from './composioGateway'
+import { openAuthorizationPage } from './authorizationPage'
+import { record, string } from '../src/shared/identity'
+type Ticket = { ticket: string; host: string }
+type State = {
+  revision: string
+  configured: boolean
+  linked: boolean
+  label: string
+  multiple: boolean
+  all: boolean
+  grants: Grant[]
+}
+type Catalog = Awaited<ReturnType<ComposioApi['catalog']>>
+type Detail = Awaited<ReturnType<ComposioApi['detail']>> & { revision: string }
+type Result = { state?: State; catalog?: Catalog; details?: Detail; flow?: Ticket; message?: string }
+type Query =
+  | { action: 'status' }
+  | { action: 'cancel'; ticket: string }
+  | ({ revision: string } & (
+      | { action: 'setup'; label: string; key?: string; profile?: string }
+      | { action: 'forget' }
+      | { action: 'unlink' }
+      | { action: 'access'; changes: Record<string, boolean>; all: boolean }
+      | { action: 'catalog'; search?: string; cursor?: string; connected?: boolean; scan?: boolean }
+      | { action: 'detail'; slug: string }
+      | { action: 'connect'; slug: string; alias: string; before: string }
+      | { action: 'rename'; slug: string; id: string; alias: string; before: string }
+      | { action: 'disconnect'; slug: string; id: string; before: string }
+      | { action: 'open'; ticket: string; host: string }
+      | { action: 'check'; ticket: string }
+    ))
+export type ComposioOps = { composio: [Query, Result] }
+export const projectFile = (root: string, cipher: SecureCipher) =>
+  new PrivateRecord(join(root, 'composio-project.bin'), cipher, isProject)
+type Link = Awaited<ReturnType<ComposioApi['link']>> & {
+  ticket: string
+  slug: string
+  expires: number
+  revision: string
+}
+function matches(p: Project | undefined, g: GatewayRecord): p is Project {
+  return (
+    !!p && p.identity === g.identity && p.userId === g.shared?.userId && p.sessionId === g.shared.sessionId
+  )
+}
+export class Composio {
+  private busy = false
+  private epoch = 0
+  private link?: Link
+  constructor(
+    private gateway: ComposioGateway,
+    private api: ComposioApi,
+    private file: Pick<PrivateRecord<Project>, 'read' | 'write' | 'clear' | 'check'>,
+    private approve: () => Promise<void>,
+    private open: (url: string) => Promise<void>,
+    private writable: () => boolean,
+  ) {}
+  clear() {
+    this.link = undefined
+    this.epoch++
+  }
+  private async state(g: GatewayRecord, stored: Project | undefined): Promise<State> {
+    const grants = g.shared ? await this.gateway.access(g) : []
+    const project = matches(stored, g) ? stored : undefined
+    return {
+      configured: !!g.shared,
+      linked: !!project,
+      label: project?.label ?? '',
+      multiple: project?.multi ?? false,
+      all: !!g.shared?.allBots,
+      grants,
+      revision: this.gateway.token([g, stored, grants]),
+    }
+  }
+  // A saved all-Bots choice is matched to the same account, session and Mac.
+  // Merely importing another device’s setup never opts this Mac into granting access.
+  async reconcile() {
+    if (this.busy || !this.writable()) return
+    const p = this.file.read()
+    if (!p?.allBots) return
+    this.busy = true
+    const epoch = this.epoch
+    try {
+      const g = await this.gateway.gateway()
+      if (!g.shared?.allBots || !matches(p, g)) return
+      const grants = await this.gateway.access(g)
+      for (const row of grants.filter((x) => x.state === 'off')) {
+        if (!this.writable() || epoch !== this.epoch) return
+        const fresh = await this.gateway.gateway()
+        if (!fresh.shared?.allBots || !matches(p, fresh)) return
+        await this.gateway.apply(p, row, true).catch(() => {})
+      }
+    } finally {
+      this.busy = false
+    }
+  }
+  async run(q: Query): Promise<Result> {
+    if (q.action === 'cancel') {
+      if (this.link?.ticket === q.ticket) this.link = undefined
+      return {}
+    }
+    const reading = ['status', 'catalog', 'detail'].includes(q.action)
+    if (this.busy && !reading) throw Error('Wait for the current Composio change.')
+    if (!reading) this.busy = true
+    const epoch = this.epoch
+    const guard = () => {
+      if (epoch !== this.epoch || (!reading && !this.writable())) throw Error(changed)
+    }
+    try {
+      guard()
+      const g = await this.gateway.gateway(),
+        stored = this.file.read()
+      guard()
+      const current = await this.state(g, stored)
+      if (q.action === 'status') return { state: current }
+      if (current.revision !== q.revision) throw Error(changed)
+      const verify = async () => {
+        guard()
+        const live = await this.gateway.gateway()
+        if (this.gateway.token(live) !== this.gateway.token(g)) throw Error(changed)
+        guard()
+      }
+      if (q.action === 'setup') {
+        this.file.check()
+        const label = string(q.label).trim()
+        if (!label || label.length > 80 || /[\x00-\x1f]/.test(label))
+          throw Error('Give this project a short name on this Mac.')
+        let key = string(q.key).trim()
+        if (q.profile) {
+          if (key) throw Error('Choose only one key source.')
+          await this.approve()
+          await verify()
+          key = await this.gateway.importKey(q.profile, g)
+        }
+        if (!plausibleKey(key) || label.includes(key))
+          throw Error('Enter a valid Composio key and a separate project name.')
+        const verified = await this.api.verify(key, g.shared, matches(stored, g) && stored.multi)
+        await verify()
+        const project: Project = {
+          ...verified,
+          key,
+          label,
+          identity: g.identity,
+          allBots: matches(stored, g) && stored.allBots && verified.allBots,
+        }
+        if (!g.shared) await this.gateway.write(g, verified)
+        guard()
+        this.file.write(project)
+        this.link = undefined
+        return { message: 'Project verified. Review which Bots can use the connected apps.' }
+      }
+      if (q.action === 'forget') {
+        this.file.clear()
+        this.link = undefined
+        return { message: 'Forgot the key on this Mac. Bot access and connected apps are unchanged.' }
+      }
+      if (q.action === 'unlink') {
+        if (!g.shared || current.grants.some((t) => t.state !== 'off'))
+          throw Error('Revoke all Bot grants and resolve unavailable or conflicting servers first.')
+        await verify()
+        const reviewed = await this.state(g, stored)
+        if (reviewed.revision !== current.revision) throw Error(changed)
+        await this.gateway.write(g)
+        this.file.clear()
+        this.link = undefined
+        return { message: 'Project unlinked. The accounts remain in your Composio dashboard.' }
+      }
+      if (!matches(stored, g)) throw Error('Connect the gateway’s project on this Mac first.')
+      const p = stored
+      if (q.action === 'access') {
+        const changes = Object.entries(record(q.changes))
+        if (typeof q.all !== 'boolean' || (!changes.length && q.all === current.all && q.all === p.allBots))
+          throw Error('Choose a change to Bot access.')
+        const requests = changes.map(([name, on]) => {
+          const grant = current.grants.find((t) => t.profile === name)
+          if (
+            !grant ||
+            typeof on !== 'boolean' ||
+            (on ? grant.state !== 'off' : !['on', 'disabled'].includes(grant.state))
+          )
+            throw Error(changed)
+          return { grant, on }
+        })
+        if (
+          q.all &&
+          current.grants.some(
+            (r) =>
+              r.state === 'unavailable' ||
+              r.state === 'conflict' ||
+              r.state === 'disabled' ||
+              (q.changes[r.profile] ?? r.state === 'on') !== true,
+          )
+        )
+          throw Error('Enable every current Bot to include future Bots.')
+        await verify()
+        if (g.shared?.allBots && !q.all) {
+          await this.gateway.write(g, { ...g.shared, allBots: false })
+          this.file.write({ ...p, allBots: false })
+        }
+        const failed: string[] = []
+        for (const { grant, on } of requests) {
+          guard()
+          const live = await this.gateway.gateway()
+          if (!matches(p, live) || live.shared?.allBots !== (g.shared?.allBots === true && q.all))
+            throw Error(changed)
+          try {
+            await this.gateway.apply(p, grant, on)
+          } catch (e) {
+            if (requests.length === 1) throw e
+            failed.push('@' + grant.profile)
+          }
+        }
+        if (failed.length)
+          throw Error(
+            'Some grants could not be confirmed for ' + failed.join(', ') + '. Refresh before retrying.',
+          )
+        guard()
+        if (q.all) {
+          if (!g.shared!.allBots) await this.gateway.write(g, { ...g.shared!, allBots: true })
+          this.file.write({ ...p, allBots: true })
+        }
+        return { message: 'Bot access verified. Start a new chat to use the updated tools.' }
+      }
+      if (q.action === 'catalog') {
+        const catalog = await this.api.catalog(p, q.search, q.cursor, q.connected)
+        guard()
+        // Amortize gateway and Bot access checks when sorting a large directory.
+        // Return bounded batches so an abandoned search stops making requests.
+        const seen = new Set([q.cursor || ''])
+        while (q.scan && catalog.next && seen.size < 5) {
+          if (seen.has(catalog.next)) throw Error('Composio repeated a page. Try loading the list again.')
+          seen.add(catalog.next)
+          const page = await this.api.catalog(p, q.search, catalog.next, q.connected)
+          guard()
+          catalog.results.push(...page.results)
+          catalog.next = page.next
+        }
+        return { catalog }
+      }
+      const detail = async (slug: string) => {
+        const raw = await this.api.detail(p, slug)
+        guard()
+        const ids = new Map<string, string>()
+        const accounts = raw.accounts.map((a) => {
+          const hash = this.gateway.token([p.identity, p.sessionId, slug, a.id])
+          ids.set(hash, a.id)
+          return { ...a, id: hash }
+        })
+        return {
+          ids,
+          details: { ...raw, accounts, revision: this.gateway.token([current.revision, slug, accounts]) },
+        }
+      }
+      if (q.action === 'open' || q.action === 'check') {
+        const f = this.link
+        if (!f || f.ticket !== q.ticket || f.revision !== current.revision || f.expires <= Date.now())
+          throw Error('The sign-in expired. Check connected accounts.')
+        const flow = { ticket: f.ticket, host: f.page.host }
+        if (q.action === 'open') {
+          guard()
+          await openAuthorizationPage(f.page, q.host, this.open)
+          return { flow }
+        }
+        const read = await detail(f.slug)
+        if (!read.details.accounts.some((a) => read.ids.get(a.id) === f.account && a.status === 'ACTIVE'))
+          return { flow, message: 'Waiting for this account to connect.' }
+        this.link = undefined
+        return { details: read.details, message: 'Account connected.' }
+      }
+      const { ids, details } = await detail(q.slug)
+      if (q.action === 'detail') return { details }
+      if (details.revision !== q.before) throw Error(changed)
+      const alias = q.action === 'disconnect' ? '' : aliasName(q.alias)
+      if (alias && details.accounts.some((a) => a.alias === alias))
+        throw Error('Use a different account name.')
+      await verify()
+      if (q.action === 'connect') {
+        if (details.app.noAuth) throw Error('This app does not require sign-in.')
+        if (details.accounts.some((a) => a.status === 'ACTIVE') && (!p.multi || !alias))
+          throw Error('Choose a new account name or disconnect the current account first.')
+        if (!p.multi && alias) throw Error('This session only supports one account per app.')
+        const link = await this.api.link(p, q.slug, alias)
+        guard()
+        const ticket = randomUUID()
+        this.link = {
+          ...link,
+          ticket,
+          slug: q.slug,
+          expires: Date.now() + 15 * 60000,
+          revision: current.revision,
+        }
+        return { flow: { ticket, host: link.page.host } }
+      }
+      const account = ids.get(q.id)
+      if (!account) throw Error(changed)
+      if (q.action === 'disconnect') await this.api.disconnect(p, account)
+      else if (q.action === 'rename') await this.api.rename(p, account, alias)
+      else throw Error(changed)
+      const next = (await detail(q.slug)).details
+      const result = next.accounts.find((a) => a.id === q.id)
+      if (q.action === 'disconnect' ? !!result : result?.alias !== alias)
+        throw Error('The account change could not be verified. Refresh to check it.')
+      return {
+        message: q.action === 'disconnect' ? 'Account disconnected.' : 'Account name saved.',
+        details: next,
+      }
+    } finally {
+      if (!reading) this.busy = false
+    }
+  }
+}

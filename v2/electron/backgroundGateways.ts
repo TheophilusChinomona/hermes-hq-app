@@ -1,0 +1,91 @@
+import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
+import type { GatewayMarker, GatewayPresence } from '../src/shared/gateways'
+import { DirectoryReader } from './gatewayDirectory'
+
+type Watch = {
+  reader: DirectoryReader
+  last?: GatewayPresence
+  timer?: ReturnType<typeof setTimeout>
+  running?: Promise<GatewayPresence>
+}
+
+/** One read-only roster connection per opted-in, closed window. An open
+ * window owns its own connection and badge. Nothing survives application quit. */
+export class BackgroundGateways {
+  private selected = new Set<string>()
+  private watching = new Map<string, Watch>()
+
+  constructor(
+    private connect: (id: string) => (profile: string) => GatewayClient,
+    private changed: () => void,
+    private directory?: (id: string, markers: ReadonlyMap<string, GatewayMarker>) => DirectoryReader,
+  ) {}
+
+  option(id: string, enabled?: boolean) {
+    if (enabled === true) this.selected.add(id)
+    else if (enabled === false) this.forget(id)
+    else if (enabled !== undefined) throw Error('Choose whether to check this gateway in the background.')
+    return this.selected.has(id)
+  }
+
+  closed(id: string, markers: GatewayMarker[]) {
+    if (!this.selected.has(id) || this.watching.has(id)) return
+    const baseline = new Map(markers.map((m) => [m.profile, m]))
+    const watch: Watch = { reader: this.directory?.(id, baseline) ?? new DirectoryReader(this.connect(id), baseline) }
+    this.watching.set(id, watch)
+    void this.refresh(id)
+  }
+
+  refreshing(id: string) {
+    return this.watching.has(id)
+  }
+
+  last(id: string) {
+    return this.watching.get(id)?.last
+  }
+
+  get unread() {
+    let count = 0
+    for (const watch of this.watching.values()) for (const bot of watch.last?.bots ?? []) count += bot.unread
+    return count
+  }
+
+  refresh(id: string) {
+    const watch = this.watching.get(id)
+    if (!watch) return
+    clearTimeout(watch.timer)
+    return (watch.running ??= watch.reader.read().then((result) => {
+      if (this.watching.get(id) === watch) {
+        watch.running = undefined
+        watch.last = result
+        watch.timer = setTimeout(() => void this.refresh(id), 60_000)
+        this.changed()
+        return result
+      }
+      return { state: 'closed' as const, bots: [] }
+    }))
+  }
+
+  wake() {
+    for (const id of this.watching.keys()) void this.refresh(id)
+  }
+
+  opened(id: string) {
+    const watch = this.watching.get(id)
+    if (!watch) return
+    this.watching.delete(id)
+    clearTimeout(watch.timer)
+    watch.reader.close()
+    this.changed()
+  }
+
+  forget(id: string) {
+    this.selected.delete(id)
+    this.opened(id)
+  }
+
+  quit() {
+    this.selected.clear()
+    for (const id of this.watching.keys()) this.opened(id)
+  }
+}

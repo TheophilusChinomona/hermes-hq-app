@@ -1,0 +1,31 @@
+.display-scroll{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain}
+.display-scroll .screen-viewport{position:relative}
+.screen-controls .display-zoom{font-size:var(--type-control);font-variant-numeric:tabular-nums;color:var(--muted);padding:5px 2px;min-width:34px}
+.screen-controls .display-zoom:disabled{opacity:1}
+.screen-controls button[aria-pressed=true],.display-keyboard button[aria-pressed=true]{color:var(--accent-ink);box-shadow:inset 0 0 0 1px var(--accent-ink)}
+.display-keyboard{padding:10px 12px 0;display:grid;gap:8px}
+.display-keyboard :is([role=group],form){display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.display-keyboard :is(input,select){padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--soft);color:var(--text);font:inherit;min-width:0;flex:1}
+@media(max-width:720px){
+ .screen-controls{flex-wrap:wrap;padding:8px 10px;gap:5px}
+ .screen-controls span{min-width:calc(100% - 32px)}
+ .screen-controls button:last-child{margin-left:auto}
+ .display-keyboard button.secondary{padding:6px 10px}
+}
+.capture-entry,.capture-actions,.capture-summary{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.capture-entry{margin-top:12px}
+.capture-entry button{display:inline-flex;align-items:center;gap:6px}
+.capture-actions{padding:8px 12px;justify-content:center;flex-shrink:0;gap:5px}
+.capture-summary{padding:8px 16px 0;justify-content:center;overflow-wrap:anywhere;font-size:var(--type-control)}
+.capture-summary time,.capture-summary small,.capture-expired{color:var(--muted)}
+.capture-actions .display-zoom{min-width:42px;font-variant-numeric:tabular-nums}
+.capture-step{display:block;width:100%;max-height:270px;overflow:hidden;border:1px solid var(--line);border-radius:8px;margin-block:9px;padding:0}
+.capture-step img{max-height:268px!important;display:block;object-fit:contain}
+.dialog.capture-dialog{width:min(94vw,1420px);height:min(90vh,960px)}
+.capture-body{flex:1;overflow:auto;background:var(--soft);min-height:0;display:flex;overscroll-behavior:contain}
+.capture-body>img{object-fit:contain;display:block;flex:none;margin:auto}
+.capture-body>:not(img){max-width:520px;margin:auto;text-align:center;padding:16px}
+.capture-body>.spin{padding:0}
+.capture-setup{width:434px}
+.capture-setup .dialog-body{line-height:1.55;overflow-wrap:anywhere}
+.capture-setup p{margin:0 0 10px}

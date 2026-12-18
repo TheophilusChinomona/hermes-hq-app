@@ -1,0 +1,108 @@
+.connect-apps-dialog .section {
+  margin-top: 0;
+}
+.connect-apps-dialog .row-body > span {
+  font-weight: 550;
+}
+.connect-apps-dialog .row + .row {
+  border-top: 1px solid var(--line);
+}
+.dialog.catalog-dialog {
+  width: 640px;
+}
+.catalog-dialog .more-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--blue);
+}
+.catalog-dialog div.app-name:hover strong {
+  text-decoration: none;
+}
+.gateway-tools .gateway-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.gateway-tools .star-map {
+  position: relative;
+  aspect-ratio: 1;
+  max-width: 380px;
+  margin: auto;
+}
+.gateway-tools .star-map svg {
+  width: 100%;
+  opacity: 0.4;
+}
+.gateway-tools .star-map :is(button, span) {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 24%;
+}
+.gateway-tools .star-map span {
+  font-weight: 600;
+  background: var(--surface);
+}
+.gateway-tools .plugin-manager {
+  margin: 8px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  font-size: var(--type-control);
+}
+.gateway-tools .agent-actions .select {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.gateway-tools .agent-actions {
+  margin-top: 12px;
+}
+.gateway-tools .section > .box > p {
+  margin: 12px 14px;
+  overflow-wrap: anywhere;
+}
+
+.gateway-tools .star-back { margin-inline-start: var(--gap-standard); }
+.gateway-tools .star-map { width: min(100%, 52vh); }
+.gateway-tools .star-map button { text-overflow:ellipsis; display:block; }
+
+.composio-controls {
+  position: sticky;
+  top: calc(-1 * var(--inset-panel));
+  z-index: 1;
+  padding: var(--inset-panel) 0 6px;
+  margin-top: calc(-1 * var(--inset-panel));
+  background: var(--surface);
+}
+.composio-controls .agent-filters {
+  margin: 0 0 8px;
+}
+.composio-controls .more-link {
+  margin-inline-start: auto;
+}
+.composio-controls .link {
+  font-size: var(--type-control);
+}
+.composio-summary,
+.composio-pages {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  font-size: var(--type-control);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.composio-summary {
+  justify-content: space-between;
+  min-height: 28px;
+}
+.composio-pages {
+  flex: none;
+}
+.composio-browser .section {
+  margin-top: 0;
+}
+.composio-browser .app-name {
+  scroll-margin-top: 140px;
+}

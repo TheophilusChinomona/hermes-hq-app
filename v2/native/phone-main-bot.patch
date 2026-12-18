@@ -1,0 +1,401 @@
+diff --git a/App/Bots/BotsOrganizer.swift b/App/Bots/BotsOrganizer.swift
+--- a/App/Bots/BotsOrganizer.swift
++++ b/App/Bots/BotsOrganizer.swift
+@@ -87,11 +87,36 @@
+ 
+     // MARK: - Row menu (§5.1)
+ 
++    /// The same device-local choice from a row, a pinned tile or VoiceOver.
++    /// Capture the account when presenting the action, then recheck its roster.
++    func mainBotActions(for bot: Bot) -> [BotAccessibilityAction] {
++        guard !DeviceWord.isMac, !bot.hidden, MainChatBot.canStart(in: services),
++              let account = services.account?.id else { return [] }
++        let id = bot.id
++        return [BotAccessibilityAction(name: "Set as Main Bot") { [weak self] in
++            guard let self, self.services.account?.id == account, MainChatBot.canStart(in: self.services),
++                  let current = MainChatBot.choices(in: self.services).first(where: { $0.id == id }) else { return }
++            MainChatBot.set(current, in: self.services)
++            Haptics.play(.selection)
++            HQAnnounce.say("\(current.name) is your main Bot.")
++        }]
++    }
++
++    private func mainBotNode(for bot: Bot) -> BotMenuNode? {
++        guard let action = mainBotActions(for: bot).first else { return nil }
++        let selected = MainChatBot.resolve(in: services)?.id == bot.id
++        var node = BotMenuNode.action(selected ? "Main Bot" : action.name, "person.crop.circle.badge.checkmark",
++                                      disabled: selected, checked: selected, action.run)
++        node.identifier = "bot-menu.main-bot"
++        return node
++    }
++
+     func menuNodes(for bot: Bot) -> [BotMenuNode] {
+         guard let host, let editing else { return [] }
+         if isOpenClaw {
+             var info: [BotMenuNode] = [.action("Bot Info", "info.circle") { [weak self] in self?.openInfo(bot) }]
+             if let item = BotMenuHooks.item(.newChat, bot, host) { info.append(item) }
++            if let item = mainBotNode(for: bot) { info.append(item) }
+             if !bot.hidden, BotsViewController.sessionsListed {
+                 var view = BotMenuNode.action("View Sessions", "bubble.left.and.bubble.right") { [weak self] in self?.host?.openAllChats(of: bot.id) }
+                 view.identifier = "bot-menu.view-sessions"
+@@ -128,6 +153,7 @@
+                                    // [macpass] A Mac item that opens a picker to finish ends in "…".
+                                    .action(DeviceWord.isMac ? "Change Face…" : "Change Face", "face.smiling") { [weak self] in self?.openInfo(bot, start: .face) }]
+         if let item = BotMenuHooks.item(.newChat, bot, host) { info.append(item) }
++        if let item = mainBotNode(for: bot) { info.append(item) }
+         if !bot.hidden, host.canOpenChats {
+             let account = services.account?.id
+             let label = host.usesChatDrawer ? "View Chats" : "View Sessions"
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -308,7 +308,7 @@
+         refresh.addAction(UIAction { [weak self] _ in self?.pulledToRefresh() }, for: .valueChanged)
+         collectionView.hqInstallRefresh(refresh)
+ 
+-        // The magnifier and Command-F focus the same field as a tap on the bottom bar.
++        // The magnifier and Command-F explicitly switch the bottom control to roster search.
+         searchController.searchResultsUpdater = self
+         searchController.obscuresBackgroundDuringPresentation = false
+         searchController.searchBar.placeholder = DeviceWord.isMac ? "Search Bots" : "Search"   // [mac] stress test #66
+@@ -335,8 +335,8 @@
+             composeSymbol: phone ? "ellipsis" : "plus"))
+         if phone { bar.composeItem?.accessibilityIdentifier = "bots.actions" }
+         if !DeviceWord.isMac {
+-            let input = PhonePageInput(id: "bots.search", placeholder: "Find a bot or group",
+-                                       action: "Open first chat", search: true)
++            let input = BotChatInput(services: services)
++            input.start = { [weak self] bot in self?.openPrimaryChat(with: bot) }
+             input.onChange = { [weak self] _ in self?.updateQuery() }
+             input.onSubmit = { [weak self] _ in self?.openFirstMatch() }
+             input.install(in: self)
+@@ -519,6 +519,7 @@
+ 
+     override func viewWillAppear(_ animated: Bool) {
+         super.viewWillAppear(animated)
++        (bar?.bottomSearch as? BotChatInput)?.refresh()
+         if needsReload {
+             // [perf] A pop back to a list already showing rows reloads once the slide has landed (the changed rows
+             // animate in then), not in the pop's first frame. A first showing, a tab switch, an unanimated pop and
+@@ -696,6 +697,7 @@
+             guard let self, let bot = self.botsByID[id] else { return }
+             var actions = self.actions(for: bot)
+             actions.moves = self.pinMoveActions(for: bot)   // [a11y] a pinned bot drawn as a row at accessibility sizes
++                + self.mainBotActions(for: bot)
+                 + self.rowMoveActions(for: bot)              // [manualorder] Move Up / Move Down within its block
+             let muted = BotMuteCenter.shared.isMuted(id)
+             cell.contentConfiguration = UIHostingConfiguration {
+@@ -721,7 +723,7 @@
+             cell.accessibilityIdentifier = "bot-tile-\(id)"
+             guard let self, let bot = self.botsByID[id] else { return }
+             let press = TilePress(cell.configurationState, marks: self.paneKeepsSelection)
+-            let moves = self.pinMoveActions(for: bot)
++            let moves = self.pinMoveActions(for: bot) + self.mainBotActions(for: bot)
+             cell.contentConfiguration = UIHostingConfiguration {
+                 PinnedTileView(bot: bot, press: press, muted: BotMuteCenter.shared.isMuted(id), moves: moves)
+             }.hqMargins()
+@@ -956,7 +958,7 @@
+                 },
+                 markRead: {}
+             )
+-            if isPrimary { actions.moves = self.rowMoveActions(for: item.bot) }
++            if isPrimary { actions.moves = self.rowMoveActions(for: item.bot) + self.mainBotActions(for: item.bot) }
+             let muted = isPrimary && BotMuteCenter.shared.isMuted(item.bot.id)
+             cell.contentConfiguration = UIHostingConfiguration {
+                 BotRowView(
+@@ -990,6 +992,7 @@
+                     bot: item.bot,
+                     press: press,
+                     muted: muted,
++                    moves: isPrimary ? self.mainBotActions(for: item.bot) : [],
+                     accountId: item.accountId,
+                     gatewayTag: item.gatewayTag
+                 )
+@@ -1157,6 +1160,7 @@
+     func reload(animated: Bool) {
+         guard isViewLoaded else { return }
+         needsReload = false
++        (bar?.bottomSearch as? BotChatInput)?.refresh()
+         var seen = Set<String>()
+         let bots = services.bots.filter { seen.insert($0.id).inserted }
+         botsByID = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) })
+@@ -1881,6 +1885,10 @@
+ 
+     // MARK: - Actions
+ 
++    private func mainBotActions(for bot: Bot) -> [BotAccessibilityAction] {
++        organizer?.mainBotActions(for: bot) ?? []
++    }
++
+     private func actions(for bot: Bot) -> BotRowActions {
+         BotRowActions(open: { [weak self] in self?.open(bot.id) },
+                       markRead: { [weak self] in self?.markRead(bot.id) })
+@@ -1913,7 +1921,9 @@
+         ChatViewController.push(chat, on: navigation) { [weak self] in
+             self?.opening = false
+             // [botslist] A pick made from a search ends the search: Back shows the whole list (L174).
+-            if let self, self.isViewLoaded, self.searchController.isActive || !self.query.isEmpty { self.endSearchForPick() }
++            if let self, self.isViewLoaded, self.searchController.isActive || !self.query.isEmpty || self.bar?.bottomSearch?.showsCancel == true {
++                self.endSearchForPick()
++            }
+         }
+         // No read here: the dot clears once this open applied fresh history (spec 02 §6.7, `AppModel.chatOpened`).
+     }
+@@ -2010,6 +2020,34 @@
+     func openNewChat(_ bot: Bot) {
+         guard let starter = services as? BotChatStarting else { return }
+         push(starter.newChat(for: bot, folder: nil))
++    }
++
++    private func openPrimaryChat(with bot: Bot) {
++        guard !opening, let navigation = navigationController, navigation.topViewController === self,
++              viewIfLoaded?.window != nil, MainChatBot.canStart(in: services),
++              let input = bar.bottomSearch as? BotChatInput else { return }
++        let split = (tabBarController as? MainTabController)?.split
++        if let current = split?.detailScreens.last as? ChatViewController,
++           let live = current.session as? LiveChatSession, live.account.id == services.account?.id,
++           live.profile == bot.id, live.menus.isBotChat,
++           bot.canonicalSessionId == nil || live.storedSessionId == bot.canonicalSessionId {
++            current.focusComposer()
++            return
++        }
++        guard let chat = makeChat(services.chat(for: bot)) as? ChatViewController else { return }
++        Haptics.play(.soft)
++        ChatViewController.dropHeldPush()
++        chat.hidesBottomBarWhenPushed = true
++        chat.navigationItem.largeTitleDisplayMode = .never
++        chat.focusesOnAppear = true
++        opening = true
++        defer { opening = false }
++        if split?.isDouble == true {
++            // PaneRouter keeps the list visible and crossfades only the detail.
++            navigation.pushViewController(chat, animated: true)
++        } else {
++            input.open(chat, in: navigation)
++        }
+     }
+ 
+     /// Pushes a chat for `model` over the list (Bot Info's recent chats and New Chat).
+diff --git a/App/Kit/PageBarCapsule.swift b/App/Kit/PageBarCapsule.swift
+--- a/App/Kit/PageBarCapsule.swift
++++ b/App/Kit/PageBarCapsule.swift
+@@ -205,7 +205,7 @@
+     /// The magnifier: the field unfolds under the title with the keyboard up.
+     func openSearch() {
+         if let bottomSearch {
+-            if !bottomSearch.isHidden { bottomSearch.textView.becomeFirstResponder() }
++            bottomSearch.openSearch()
+             return
+         }
+         guard let host, let search = configuration.search else { return }
+diff --git a/App/Settings/AppPreferences.swift b/App/Settings/AppPreferences.swift
+--- a/App/Settings/AppPreferences.swift
++++ b/App/Settings/AppPreferences.swift
+@@ -217,6 +217,83 @@
+     static var isOn: Bool { DeviceWord.isMac && chosen }
+ }
+ 
++/// Personal destination for the Bots composer on this device. The gateway's
++/// primary profile, the Side Button and project defaults have separate roles.
++@MainActor enum MainChatBot {
++    static let didChange = Notification.Name("hqn.mainChatBot.changed")
++    // Empty means Ask Every Time. An absent key follows the gateway's primary Bot.
++    private static func key(_ account: String) -> String { "hqn.mainChatBot.\(account)" }
++
++    static func canStart(in services: any AppServices) -> Bool {
++        guard let account = services.account, let pages = services as? any PagesServices,
++              !pages.readOnlyGateway else { return false }
++        #if DEBUG
++        if UserDefaults.standard.bool(forKey: "HQPagesReadOnly") { return false }
++        #endif
++        guard account.isOpenClaw else { return true }
++        guard let info = pages.gateway?.openClawHandshakeInfo, info.isPopulated else { return false }
++        return info.supportsMethod("chat.send") && info.hasScope("operator.write", method: "chat.send")
++    }
++
++    static func choices(in services: any AppServices) -> [Bot] {
++        services.bots.filter { !$0.hidden && !$0.id.isEmpty }
++    }
++
++    static func asks(in services: any AppServices) -> Bool {
++        guard let account = services.account else { return false }
++        return UserDefaults.standard.string(forKey: key(account.id)) == ""
++    }
++
++    static func resolve(in services: any AppServices) -> Bot? {
++        guard let account = services.account else { return nil }
++        let bots = choices(in: services)
++        let primary = (services as? AppModel)?.botStore?.profiles.first(where: \.isDefault)?.name
++        let id = selectedID(account: account, primary: primary, visible: bots.map(\.id))
++        return bots.first { $0.id == id }
++    }
++
++    private static func selectedID(account: GatewayAccount, primary: String?, visible: [String]) -> String? {
++        if let saved = UserDefaults.standard.string(forKey: key(account.id)) {
++            // An empty preference asks every time. A missing or hidden Bot has no fallback.
++            return !saved.isEmpty && visible.contains(saved) ? saved : nil
++        }
++        let id = primary ?? (account.isOpenClaw ? "main" : "default")
++        return visible.contains(id) ? id : (visible.count == 1 ? visible.first : nil)
++    }
++
++    /// Only override the name-based artwork when this gateway's main Bot differs.
++    /// Saved faces and the gateway's profile metadata stay untouched.
++    static func applyFaceDefaults(to input: inout RosterBuilder.Input, account: GatewayAccount) {
++        let visible = input.profiles.filter { !$0.name.isEmpty && !RosterBuilder.meta(for: $0, snapshot: input.meta).hidden }
++        let primary = input.profiles.first(where: \.isDefault)?.name
++        let main = selectedID(account: account, primary: primary, visible: visible.map(\.name))
++        for profile in input.profiles where profile.head == nil {
++            let selected = profile.name == main
++            guard selected != (Head.defaultKey(profile.name) == "default") else { continue }
++            var face = HeadRecord.defaultRecord(profile: profile.name)
++            face.accentDot = selected
++            input.defaultHeads[profile.name] = face.stored
++        }
++    }
++
++    static func set(_ bot: Bot, in services: any AppServices) {
++        guard choices(in: services).contains(where: { $0.id == bot.id }) else { return }
++        save(bot.id, in: services)
++    }
++
++    static func askEveryTime(in services: any AppServices) {
++        save("", in: services)
++    }
++
++    private static func save(_ profile: String, in services: any AppServices) {
++        guard canStart(in: services), let account = services.account,
++              UserDefaults.standard.string(forKey: key(account.id)) != profile else { return }
++        UserDefaults.standard.set(profile, forKey: key(account.id))
++        (services as? AppModel)?.botStore?.rebuild()
++        NotificationCenter.default.post(name: didChange, object: account.id)
++    }
++}
++
+ /// [cmd-n] Tester 2026-11-02 (Mac): ⌘N asked for a bot (and a project) every time. It now starts a chat with one bot at
+ /// once, Hermes (the default profile) unless Settings › Chat › New Chat (⌘N) names another; ⇧⌘N (New Chat With…) keeps
+ /// the chooser. `ask` puts the chooser back on ⌘N.
+diff --git a/App/Settings/ChatSettingsPage.swift b/App/Settings/ChatSettingsPage.swift
+--- a/App/Settings/ChatSettingsPage.swift
++++ b/App/Settings/ChatSettingsPage.swift
+@@ -24,6 +24,7 @@
+     static let newChatMode = "row:new-chat-mode"
+     static let newChatKey = "row:new-chat-key"
+     static let newChatProject = "row:new-chat-project"
++    static let mainBot = "row:main-bot"
+     static let shortcutDefaultBot = "row:shortcut-default-bot"
+     static let resumeLastChat = "row:resume-last-chat"
+     static let tips = "row:tips"
+@@ -38,7 +39,7 @@
+     static func contains(_ row: String) -> Bool {
+         switch row {
+         case dictationShortcut, showFileChanges, showTaskProgress, newChatAsksProject, waitForModels, desktopModelSync, attachmentLimit,
+-             sendWhileBusy, openLinksIn, newChatMode, newChatKey, newChatProject, shortcutDefaultBot,
++             sendWhileBusy, openLinksIn, newChatMode, newChatKey, newChatProject, mainBot, shortcutDefaultBot,
+              resumeLastChat, tips, introSplash, fileBrowser, sessionStrip, messageReactions, composerStyle, swipeLeft,
+              quickThinkingSwipe:
+             true
+@@ -340,8 +341,40 @@
+         }
+     }
+ 
++    @ViewBuilder private var mainBotPicker: some View {
++        let services = model.services
++        if let account = services.account?.id, MainChatBot.canStart(in: services) {
++            let choices = MainChatBot.choices(in: services)
++            let repeated = Dictionary(grouping: choices, by: \.name).filter { $0.value.count > 1 }
++            Picker(selection: Binding(get: { model.mainChatBotID }, set: { id in
++                guard let id, services.account?.id == account, MainChatBot.canStart(in: services) else { return }
++                if id.isEmpty {
++                    MainChatBot.askEveryTime(in: services)
++                } else if let bot = MainChatBot.choices(in: services).first(where: { $0.id == id }) {
++                    MainChatBot.set(bot, in: services)
++                } else { return }
++                Haptics.play(.selection)
++                model.mainChatBotID = id
++            })) {
++                if model.mainChatBotID == nil {
++                    Text("Choose a Bot").tag(String?.none).disabled(true)
++                }
++                ForEach(choices) { bot in
++                    Text(repeated[bot.name] == nil ? bot.name : "\(bot.name) · \(bot.id)").tag(Optional(bot.id))
++                }
++                Text("Ask Every Time").tag(Optional(""))
++            } label: {
++                SettingsRowLabel(title: "Main Bot", systemImage: "person.crop.circle.badge.checkmark",
++                                 subtitle: "Opens this Bot’s primary chat from Bots on this device and gateway.")
++            }
++            .accessibilityIdentifier("settings.main-bot")
++            .revealRow(ChatSettingsRows.mainBot, revealed)
++        }
++    }
++
+     private var sendingAndNewChatsSection: some View {
+         Section {
++            if !DeviceWord.isMac { mainBotPicker }
+             if !model.isOpenClaw {
+                 Toggle(isOn: Binding(get: { model.newChatAsksProject }, set: { on in
+                     model.newChatAsksProject = on
+diff --git a/App/Settings/SettingsRootView.swift b/App/Settings/SettingsRootView.swift
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -136,6 +136,7 @@
+     var launchStartPage = LaunchStartPage.chosen   // [start-page] the Mac opens on a new chat
+     var newChatKeyMode = NewChatKeyBot.mode     // [cmd-n] a tester: New Session or Bot Chat
+     var newChatKeyProject = NewChatKeyBot.project ?? ""   // [cmd-n] "" is No Project
++    var mainChatBotID: String?   // "" asks each time. nil prompts for a missing Bot.
+     var shortcutDefaultBot = ShortcutDefaultBot.profile() ?? ShortcutDefaultBot.ask   // [#559] "" is Ask Every Time
+     /// §4 Largest Attachment, in MB (1…32).
+     var attachmentLimit = AttachmentLimit.megabytes
+@@ -289,6 +290,11 @@
+             case .action(let action): return action == "clear-models" || store != nil
+             }
+         }
++        if !DeviceWord.isMac, MainChatBot.canStart(in: services) {
++            entries.append(.init(id: "app:main-bot", label: "Main Bot", context: ChatSettingsPage.title,
++                                 keywords: ["default bot", "new chat", "bots page", "ask every time"],
++                                 target: .root(ChatSettingsRows.mainBot)))
++        }
+         if !openClaw, SettingsHooks.commandCenter?() != nil { entries.append(SettingsSearch.statusEntry) }
+         // Show the same heading seen while browsing, including when the result is opened from More.
+         let headings = Dictionary(uniqueKeysWithValues: directory.groups.flatMap { group in
+@@ -417,6 +423,8 @@
+         if desktopSyncFolder != nextDesktopSync { desktopSyncFolder = nextDesktopSync }
+         let nextShortcutBot = ShortcutDefaultBot.profile() ?? ShortcutDefaultBot.ask
+         if shortcutDefaultBot != nextShortcutBot { shortcutDefaultBot = nextShortcutBot }
++        let nextMainBot = MainChatBot.asks(in: services) ? "" : MainChatBot.resolve(in: services)?.id
++        if mainChatBotID != nextMainBot { mainChatBotID = nextMainBot }
+         let nextComposerStyle = ComposerStyle.chosen
+         if composerStyle != nextComposerStyle { composerStyle = nextComposerStyle }
+     }
+diff --git a/HermesKit/Model/RosterLayout.swift b/HermesKit/Model/RosterLayout.swift
+--- a/HermesKit/Model/RosterLayout.swift
++++ b/HermesKit/Model/RosterLayout.swift
+@@ -61,6 +61,7 @@
+ nonisolated enum RosterBuilder {
+     nonisolated struct Input: Sendable {
+         var profiles: [RosterProfile]
++        var defaultHeads: [String: JSONValue] = [:]
+         /// Merged local meta snapshot by profile (§5.2); a profile missing here reads its row's own meta.
+         var meta: [String: JSONValue]
+         var sections: [RosterSectionRecord]
+@@ -172,7 +173,7 @@
+                        isWorking: input.working.contains(profile.name),
+                        unread: input.unread.isUnread(profile),
+                        pinned: meta.effectivePinned, pinOrder: pinOrder, sectionName: sectionName,
+-                       hidden: meta.hidden, canonicalSessionId: openId, head: profile.head,
++                       hidden: meta.hidden, canonicalSessionId: openId, head: profile.head ?? input.defaultHeads[profile.name],
+                        needsInput: input.needsInput[profile.name], previewPrefix: parts.isFallback ? nil : parts.prefix,
+                        presence: input.presence[profile.name].flatMap { $0.isEmpty ? nil : $0 },   // [presence]
+                        waking: input.waking.contains(profile.name), attention: input.attention[profile.name],   // [botslist]
+diff --git a/HermesKit/Store/BotStore.swift b/HermesKit/Store/BotStore.swift
+--- a/HermesKit/Store/BotStore.swift
++++ b/HermesKit/Store/BotStore.swift
+@@ -1336,6 +1336,7 @@
+                 }
+             }
+         }
++        MainChatBot.applyFaceDefaults(to: &input, account: account)
+         let output = RosterBuilder.build(input, model: modelLabel)
+         // [manualorder] The saved order follows the bots there are (full answers only: a partial roster drops nobody):
+         // a deleted bot's name leaves it, a new bot keeps the place it folded into.

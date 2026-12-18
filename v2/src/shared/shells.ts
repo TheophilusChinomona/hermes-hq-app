@@ -1,0 +1,58 @@
+export const shellRoute='/api/plugins/hermes-hq-push/terminal'
+export const maxShells=8
+export const maxKeys=65536
+export const faces=['SF Mono','Menlo','Hack Nerd Font'] as const
+export type Face=typeof faces[number]
+export type ShellSize={cols:number;rows:number}
+export type ShellHandshake=ShellSize&{session:string;since:number}
+export type ShellTab={key:string;name:string}
+export type ShellView={
+ computer:string
+ allowed:boolean
+ requireUnlock:boolean
+ open:boolean
+ size:number
+ face:Face
+ tabs:ShellTab[]
+ selected?:string
+}
+export type ShellRequest=
+ |{action:'inspect'|'allow'|'forget'}
+ |{action:'lock';enabled:boolean}
+ |{action:'open'|'close'|'add';page:string}
+ |{action:'font';page:string;face:Face;size:number}
+ |{action:'attach'|'resize';page:string;key:string;size:ShellSize}
+ |{action:'consumed';page:string;key:string;bytes:number}
+ |{action:'keys';page:string;key:string;bytes:Uint8Array}
+ |{action:'rename';page:string;key:string;name:string}
+ |{action:'select'|'end'|'remove';page:string;key:string}
+export type ShellPhase='connecting'|'retrying'|'connected'|'stopped'|'ended'
+export type ShellEvent={kind:'shells';page:string}&(
+ |{type:'lock'}
+ |{type:'status';key:string;phase:ShellPhase;message:string;reset?:boolean}
+ |{type:'output';key:string;data:Uint8Array}
+)
+
+export function validSize(size:ShellSize){
+ return size && Number.isInteger(size.cols) && size.cols>0 && size.cols<=2000 &&
+ Number.isInteger(size.rows) && size.rows>0 && size.rows<=1000
+}
+export function shellFailure(code:number){
+ switch(code){
+ case 1000:return 'Shell ended.'
+ case 4409:return 'This session is open in another window.'
+ case 4403:return 'Terminal is turned off on this computer.'
+ case 4501:return 'This computer doesn’t support Terminal.'
+ case 4429:return 'All eight shells are in use. End a shell to make room.'
+ case 4400:case 4500:return 'The computer refused this shell.'
+ case 404:return 'The relay couldn’t reach Terminal. Check the add-on and relay versions.'
+ }
+}
+
+export function pasteText(text:string){
+ // A paste can include an escape that ends bracketed paste mode, or hidden
+ // control keys. Only accept printable text, tabs and reviewed newlines.
+ return text.replace(/\r\n?/g,'\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,'')
+}
+
+export const terminalKeys=[['Esc','\x1b'],['Tab','\t'],['←','\x1b[D'],['↑','\x1b[A'],['↓','\x1b[B'],['→','\x1b[C'],['Home','\x1b[H'],['End','\x1b[F']] as const

@@ -1,0 +1,142 @@
+import { draftURL } from './draftLinks'
+
+// Keep paths on message attachments. The existing FileChip handles opening
+// and previewing them. Copy and read-aloud get only the accompanying prose.
+const image = /\.(?:png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i
+const media = /\.(?:png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?|mp4|mov|m4v)$/i
+const deliveryExtension =
+  /\.(?:png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?|svg|mp4|mov|m4v|avi|mkv|webm|3gp|mp3|m2a|wav|ogg|opus|m4a|flac|pdf|docx?|odt|rtf|txt|md|epub|xlsx?|ods|csv|tsv|json|xml|ya?ml|kmz|kml|geojson|gpx|pptx?|odp|key|zip|tar|gz|tgz|bz2|xz|7z|rar|apk|ipa|html?)/
+const local = /^(?:~?\/(?!\/)|[A-Za-z]:[\\/])/
+const relative = new RegExp(/^(?![\\/])[^:`<>]+/.source + deliveryExtension.source + '$', 'i')
+const previewFile = /(?:^|\s)(?:file|src|path)\s*=\s*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'"]+))/
+const fileOnly = /^(?:(?:[-*+]|\d+[.)])\s+)?[.,;:!?\s]*$/
+
+// Scan each line in order. Literal code takes priority over markers inside it.
+// A known delivery extension ends an unquoted absolute path containing spaces.
+const quoted = /"[^"\n]+"|'[^'\n]+'|`[^`\n]+`/
+const spaced =
+  /(?:~?\/(?!\/)|[a-z]:[\\/])(?:(?!\bMEDIA:)[^`"'\n]){1,4096}?/.source +
+  deliveryExtension.source +
+  /(?=[\s`"'*_,;:.!?)\]}]|MEDIA:|$)/.source
+const mediaTag =
+  /\bMEDIA:[ \t]*/.source + '(?<tag>' + [quoted.source, spaced, /[^\s`"']+/.source].join('|') + ')'
+const token = new RegExp(
+  [
+    /(?<!`)(?<ticks>`+)(?!`)(?<code>.*?)\k<ticks>(?!`)/.source,
+    /(?<marker>\[Preview:[^\]\n]*\]\(#preview[^)\n]*\))/.source,
+    /(?<link>https?:\/\/[^\s`<>"']+|!?\[[^[\]\r\n]*\]\([^\r\n)]*\))/.source,
+    mediaTag,
+    /(?<![\w/\\:(\[<.~-])(?:~?\/(?!\/)|[A-Za-z]:\\)[^\s`"'<>()\[\]|]*\.(?:png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?|mp4|mov|m4v)(?=$|[\s"'*_,;:.!?)\]}])/
+      .source,
+  ].join('|'),
+  'gi',
+)
+
+function unquote(value: string) {
+  return /^(['"`]).+\1$/.test(value) ? value.slice(1, -1) : value
+}
+
+function deliverable(path: string, explicit: boolean) {
+  return (
+    path.length <= 4096 &&
+    !/[\x00-\x1f\x7f]/.test(path) &&
+    (local.test(path) || (explicit && relative.test(path) && !path.split(/[\\/]/).includes('..')))
+  )
+}
+
+type Media = { text: string; paths: string[]; folders?: Set<string> }
+export function assistantMedia(text: string, streaming = false): Media {
+  return splitMedia(text, streaming, false)
+}
+
+// Text-only transports cannot open attachments. Keep the filename in the reply
+// without handing a path to the renderer or the local file service.
+export function mediaWords(text: string, streaming = false): string {
+  return splitMedia(text, streaming, true).text
+}
+
+function filename(path: string) {
+  return (path.split(/[\\/]/).at(-1) || 'File').replace(/[[\]<>]/g, '\\$&')
+}
+
+function webFile(path: string, namesOnly: boolean) {
+  if (!/^https:\/\//i.test(path) || !draftURL(path)) return
+  const url = new URL(path)
+  const name = filename(url.pathname)
+  return namesOnly ? name : '[' + name + '](<' + url.href + '>)'
+}
+
+function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media {
+  if (!/[\/\\]|media:|::preview\{|\[Preview:/i.test(text)) return { text, paths: [] }
+  const paths = new Set<string>()
+  const folders = new Set<string>()
+  let fence = ''
+  const lines = text.split('\n')
+  const shown = lines.map((line, index) => {
+    const edge = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (fence) {
+      if (edge?.startsWith(fence) && line.trim() === edge) fence = ''
+      return line
+    }
+    if (edge) {
+      fence = edge
+      return line
+    }
+    if (/^(?:    |\t)/.test(line)) return line
+    const last = streaming && index === lines.length - 1
+    if (last && /^\s*(?:::preview\{|@(?:image|file|folder):)/.test(line)) return ''
+    const preview = /^\s*::preview\{([^}\n]*)\}\s*$/.exec(line)
+    const file = preview && previewFile.exec(preview[1])
+    const ref = /^(@file|@image|@folder):[ \t]*(.+)$/.exec(line)
+    const path = file ? (file[1] || file[2] || file[3]).trim() : ref && unquote(ref[2].trim())
+    if (path && deliverable(path, !!file) && (ref?.[1] !== '@image' || image.test(path))) {
+      paths.add(path)
+      if (ref?.[1] === '@folder') folders.add(path)
+      return namesOnly ? filename(path) : ''
+    }
+    if (file && path) return webFile(path, namesOnly) ?? line
+
+    let result = '',
+      prose = '',
+      start = 0,
+      delivered = false
+    for (const match of line.matchAll(token)) {
+      const { marker, code, tag, link } = match.groups!
+      if (link) continue
+      const before = line.slice(start, match.index)
+      let name = '',
+        punctuation = ''
+      if (!marker) {
+        const value = tag ? unquote(tag) : (code?.trim() ?? match[0])
+        if (code !== undefined && !media.test(value)) continue
+        if (tag === value) punctuation = /[.,;:!?]+$/.exec(tag)?.[0] || ''
+        const path = value.slice(0, value.length - punctuation.length)
+        if (
+          last &&
+          tag &&
+          (match.index + match[0].length === line.length ||
+            (tag === value && local.test(path) && !deliveryExtension.test(path.toLowerCase())))
+        )
+          return result + before
+        if (deliverable(path, !!tag)) {
+          paths.add(path)
+          delivered = true
+          name = filename(path)
+        } else {
+          const web = tag && webFile(path, namesOnly)
+          if (!web) continue
+          name = web
+          prose += web
+        }
+      }
+      result += before + name + punctuation
+      prose += before + punctuation
+      start = match.index + match[0].length
+    }
+    // Don't flash a partial quoted file path or preview label while streaming.
+    let tail = line.slice(start)
+    if (last) tail = tail.replace(/\[Preview:.*$|\bMEDIA:\s*(?:["'`][^"'`]*|~?)$/i, '')
+    return delivered && (!namesOnly || last) && fileOnly.test((prose + tail).trimStart()) ? '' : result + tail
+  })
+  return { text: shown.join('\n'), paths: [...paths], ...(folders.size ? { folders } : {}) }
+}

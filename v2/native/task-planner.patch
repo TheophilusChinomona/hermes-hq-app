@@ -1,0 +1,394 @@
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -39,7 +39,7 @@
+     /// `found`: a search's Goals group (any status), over its To Do and Done.
+     nonisolated enum GoalGroupKey: String, Hashable { case active, someday, achieved, letGo, found }
+     private nonisolated enum Item: Hashable {
+-        case filters, task(String), skeleton(Int), week, viewEmpty(String)
++        case filters, task(String), skeleton(Int), week, viewEmpty(String), caughtUp
+         /// [goals] A goal's card (its id), "+ New Goal", and the view with no goals.
+         case goal(String), newGoal, goalsEmpty
+         /// [goals] Step 2: the shelf (its heading and cards, one cell).
+@@ -67,7 +67,6 @@
+     private var allTasksView = false
+     private var isOverviewRoot: Bool { taskHome && directory }
+     private let viewPicker = workViewPicker(id: "tasks.view", hint: "Choose a task view or list")
+-    private let viewBar = UIStackView()
+     private lazy var captureRow = store.readOnlyGateway
+         ? PhonePageInput(id: "tasks.search", placeholder: "Search tasks", action: "Open first result", search: true)
+         : PhonePageInput(id: "tasks.capture", placeholder: "Add a task", action: "Save task", addLabel: "New task options")
+@@ -103,15 +102,15 @@
+                 ViewThatFits(in: .horizontal) {
+                     HStack(spacing: 8) {
+                         ProgressView(value: Double(done), total: Double(max(1, total)))
+-                            .frame(width: 64).accessibilityHidden(true)
+-                        Text("\(total - done) open · \(done) done")
++                            .frame(width: 48).accessibilityHidden(true)
++                        Text("\(done) of \(total) completed")
+                     }
+-                    Text("\(total - done) open · \(done) done")
++                    Text("\(done) of \(total) completed")
+                 }
+                 .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+                 .fixedSize(horizontal: false, vertical: true)
+                 .accessibilityElement(children: .combine)
+-                .accessibilityLabel("\(total - done) open · \(done) done")
++                .accessibilityLabel("\(done) of \(total) completed")
+                 .accessibilityIdentifier("tasks.today.progress")
+                 Spacer(minLength: 0)
+                 if waiting > 0 {
+@@ -133,21 +132,15 @@
+                     .accessibilityIdentifier("tasks.today.waiting")
+                 }
+             }
++            .padding(.horizontal, 20)
+             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+         }.margins(.all, 0)
+     }
+ 
+     private func installWorkspace() {
+-        viewBar.addArrangedSubview(viewPicker)
+-        viewBar.addArrangedSubview(daySummary)
+-        viewBar.alignment = .center
+-        viewBar.spacing = 12
+-        viewBar.isLayoutMarginsRelativeArrangement = true
+-        viewBar.directionalLayoutMargins = .init(top: 0, leading: 20, bottom: 0, trailing: 20)
+-        viewPicker.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+-        viewPicker.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+-        daySummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+-        let stack = UIStackView(arrangedSubviews: [viewBar, collectionView])
++        viewPicker.contentHorizontalAlignment = .center
++        viewPicker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        let stack = UIStackView(arrangedSubviews: [daySummary, collectionView])
+         stack.axis = .vertical
+         daySummary.isHidden = true
+         stack.translatesAutoresizingMaskIntoConstraints = false
+@@ -175,12 +168,12 @@
+ 
+     private func updateWorkspace() {
+         guard taskHome else { return }
+-        viewBar.isHidden = selecting || searching
++        let hidesPicker = selecting || searching
+         let scoped = scope.effective(bots: bots)
+         if captureRow.search {
+             captureRow.isHidden = selecting || !store.hasList || store.needsAddOn
+         } else {
+-            captureRow.isHidden = viewBar.isHidden || !store.hasList || store.readOnlyGateway || store.needsAddOn ||
++            captureRow.isHidden = hidesPicker || !store.hasList || store.readOnlyGateway || store.needsAddOn ||
+                 isOverviewRoot || current == .goals || current == .suggested || current == .bots ||
+                 (scoped != PagesScope.all && scoped != PagesScope.me)
+             captureRow.placeholder = currentList.map { "Add to \(listName($0) ?? "list")" } ??
+@@ -188,8 +181,16 @@
+             captureRow.textView.accessibilityLabel = captureRow.placeholder
+         }
+         if captureRow.isHidden { captureRow.endInput() }
+-        viewPicker.configuration?.title = directory ? "All Lists" : allTasksView ? "All Tasks" :
++        // Only change the navigation item's title view. The tab and Back still name Tasks.
++        let name = directory ? "All Lists" : allTasksView ? "All Tasks" :
+             TasksNavigationLayout.title(for: current, sections: store.sections)
++        if viewPicker.configuration?.title != name {
++            viewPicker.configuration?.title = name
++            viewPicker.accessibilityLabel = name
++            viewPicker.sizeToFit()
++        }
++        let titleView = hidesPicker ? nil : viewPicker
++        if navigationItem.titleView !== titleView { navigationItem.titleView = titleView }
+         func destination(_ choice: TodoView) -> UIAction {
+             let name = TasksNavigationLayout.title(for: choice, sections: store.sections)
+             let symbol = TasksNavigationLayout.symbol(for: choice, sections: store.sections)
+@@ -934,7 +935,8 @@
+         // small centred title (Files, Kanban, Terminal…); the big heading is for Sessions, Jobs and Artifacts.
+         let tabRoot = !DeviceWord.isMac && pinnedView == nil && navigation.viewControllers.first === self && navigation is PaneNavigationController
+         if tabRoot {
+-            PageChrome.applyListHeader(to: self, title: "Tasks")
++            navigationItem.largeTitleDisplayMode = .never
++            ListBarAppearance.dropLookTitle(navigationItem)
+         } else {
+             pushed = true
+             navigationItem.largeTitleDisplayMode = .never
+@@ -1024,9 +1026,16 @@
+         let taskCell = UICollectionView.CellRegistration<TaskListCell, String> { [weak self] cell, _, id in
+             guard let self, let row = self.rows[id] else { return }
+             cell.onMeasure = { [weak self] height in self?.measured(id, height) }
++            let canReply = !row.selecting && !row.done && !self.store.readOnlyGateway &&
++                (row.words.dot == .question || row.words.dot == .ready)
++            let reply: (() -> Void)? = canReply ? { [weak self] in
++                // Open the task's chat at its newest message and focus its existing draft.
++                self?.openTask(id, asking: "", atReply: true)
++            } : nil
+             cell.contentConfiguration = UIHostingConfiguration {
+                 TodoRowView(row: row, toggle: { [weak self] in self?.toggleDone(id) },
+-                            open: { [weak self] in self.map { $0.collectionView.pressRow(at: $0.dataSource.indexPath(for: .task(id))) } })
++                            open: { [weak self] in self.map { $0.collectionView.pressRow(at: $0.dataSource.indexPath(for: .task(id))) } },
++                            reply: reply)
+             }.hqMargins().margins(.all, 0)
+             cell.contentView.alpha = self.dusted.contains(id) ? 0 : 1   // [task-check-off]
+             cell.accessibilityIdentifier = "task-row-\(row.title)"
+@@ -1155,6 +1164,25 @@
+             cell.contentConfiguration = UIHostingConfiguration { TaskMoreRow(text: text) }.hqMargins().margins(.all, 0)
+             cell.configurationUpdateHandler = { cell, state in Self.rowBackground(cell as! UICollectionViewListCell, state) }
+         }
++        let caughtUpCell = UICollectionView.CellRegistration<SoftCardListCell, Item> { [weak self] cell, _, _ in
++            cell.contentConfiguration = UIHostingConfiguration {
++                VStack(spacing: 4) {
++                    Label("You’re all caught up", systemImage: "checkmark.circle")
++                        .font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
++                    Button("View tomorrow") { [weak self] in
++                        guard let self, let date = Calendar.current.date(byAdding: .day, value: 1, to: Date()) else { return }
++                        self.show(.upcoming)
++                        self.goToDay(TodoViews.dayKey(date))
++                    }
++                    .font(Font.hq(.subheadline)).buttonStyle(.plain).foregroundStyle(Color.hqTintText)
++                    .frame(minHeight: 44)
++                    .accessibilityIdentifier("tasks.tomorrow")
++                }
++                .padding(.top, dp(36))
++                .frame(maxWidth: .infinity)
++            }.hqMargins().margins(.all, 0)
++            cell.backgroundConfiguration = .clear()
++        }
+         let emptyCell = UICollectionView.CellRegistration<SoftCardListCell, String> { cell, _, text in
+             cell.contentConfiguration = UIHostingConfiguration { TodoViewEmptyRow(text: text) }.hqMargins().margins(.all, 0)
+             cell.backgroundConfiguration = .clear()
+@@ -1267,6 +1295,7 @@
+             case .task(let id): return cv.dequeueConfiguredReusableCell(using: taskCell, for: path, item: id)
+             case .skeleton(let n): return cv.dequeueConfiguredReusableCell(using: skeletonCell, for: path, item: n)
+             case .week: return cv.dequeueConfiguredReusableCell(using: weekCell, for: path, item: item)
++            case .caughtUp: return cv.dequeueConfiguredReusableCell(using: caughtUpCell, for: path, item: item)
+             case .viewEmpty(let text): return cv.dequeueConfiguredReusableCell(using: emptyCell, for: path, item: text)
+             case .offer(let id): return cv.dequeueConfiguredReusableCell(using: offerCell, for: path, item: id)
+             case .goalOffer(let id): return cv.dequeueConfiguredReusableCell(using: goalOfferCell, for: path, item: id)
+@@ -1335,6 +1364,8 @@
+ 
+     /// A group's heading; none over a list's or Inbox's open tasks, or while searching (one flat list of matches).
+     private func heading(_ kind: TodoGroupKind) -> (title: String, detail: String?)? {
++        // Keep the day boundary when an Overdue group comes first.
++        if taskHome, !searching, current == .today, kind == .today, groups.first?.0 == .today { return nil }
+         if kind == .open { return searching ? ("To Do", nil) : nil }
+         if kind == .done, current == .today, !searching { return ("Done Today", nil) }   // [task-lists] one folded line
+         return TodoViews.heading(kind, now: Date(), sections: store.sections, botName: { [bots] in PagesNames.botName($0 ?? "default", bots: bots) })
+@@ -1455,7 +1486,7 @@
+             made = TodoViews.groups(visible, view: current, sections: store.sections, bots: bots.map(\.id), now: now,
+                                     sort: store.settings.sort, paused: GoalViews.paused(store.goals))
+         }
+-        // Upcoming's week: its dots from every coming day (and today's own tasks), then the picked day alone.
++        // Upcoming's week: its counts from every coming day (and today's own tasks), then the picked day alone.
+         if !showingOverview && current == .upcoming && !searching {
+             week = weekDays(made, visible: visible, now: now)
+         } else {
+@@ -1588,6 +1619,13 @@
+             }
+             // [goals] Step 2: a search's Goals group first (the Goals view's cards, any status), then To Do and Done.
+             goalsFound = searching && appendFoundGoals(to: &snapshot, now: now, scope: scoped)
++            // Keep first-run, filters and unanswered offers distinct from a finished day.
++            let caughtUp = taskHome && current == .today && !searching && !selecting && !all.isEmpty &&
++                activeFilters.isEmpty && waiting.isEmpty && goalOffer == nil && groups.allSatisfy { $0.0 == .done }
++            if caughtUp {
++                snapshot.appendSections([.empty])
++                snapshot.appendItems([.caughtUp], toSection: .empty)
++            }
+             let open = doneOpen || searching
+             for (kind, ids) in groups {
+                 snapshot.appendSections([.group(kind)])
+@@ -1613,7 +1651,7 @@
+                 ideaCards = [:]
+             }
+             // A view with nothing in it says so in one line.
+-            if (nothing && !all.isEmpty && !ideasShown) || (ideasView && ideas.page != nil && !ideasShown) {
++            if (nothing && !caughtUp && !all.isEmpty && !ideasShown) || (ideasView && ideas.page != nil && !ideasShown) {
+                 snapshot.appendSections([.empty])
+                 snapshot.appendItems([.viewEmpty(emptyText(scope: scoped))], toSection: .empty)
+             }
+@@ -1823,14 +1861,18 @@
+         return scoped == PagesScope.me ? "Nothing of your own here." : "Nothing with \(botName(scoped)) here."
+     }
+ 
+-    /// Seven days starting at `today + weekOffset * 7`; a day with tasks carries a dot. A tap on a day shows that day alone.
++    /// Seven days starting at `today + weekOffset * 7`; the count matches the group shown on tap. A tap on a day shows that day alone.
+     private func weekDays(_ made: [TodoGroup], visible: [TodoTask], now: Date) -> [TodoWeekStrip.Day] {
+         let calendar = Calendar.current
+-        var busy = Set(made.compactMap { group -> String? in if case .day(let key) = group.kind { return key } else { return nil } })
++        var counts: [String: Int] = [:]
++        for group in made {
++            if case .day(let key) = group.kind { counts[key] = group.tasks.count }
++        }
+         // Today's own tasks aren't "coming up", but its day on the strip still says it has some.
+         let todayStart = calendar.startOfDay(for: now)
+         let todayKey = TodoViews.dayKey(todayStart, calendar: calendar)
+-        if !TodoViews.dayGroups(visible, day: todayKey, sections: store.sections, bots: bots.map(\.id), now: now).isEmpty { busy.insert(todayKey) }
++        counts[todayKey] = TodoViews.dayGroups(visible, day: todayKey, sections: store.sections,
++                                                bots: bots.map(\.id), now: now).first?.tasks.count
+         let start = calendar.date(byAdding: .day, value: weekOffset * 7, to: todayStart) ?? todayStart
+         let dates = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+         weekTitle = TodoViews.weekRangeTitle(dates, calendar: calendar)
+@@ -1838,7 +1880,7 @@
+             let key = TodoViews.dayKey(date, calendar: calendar)
+             return TodoWeekStrip.Day(key: key, weekday: TodoDates.format(date, template: "EEE", calendar: calendar),
+                                      number: "\(calendar.component(.day, from: date))",
+-                                     today: key == todayKey, busy: busy.contains(key), picked: key == pickedDay)
++                                     today: key == todayKey, count: counts[key] ?? 0, picked: key == pickedDay)
+         }
+     }
+ 
+--- a/App/Pages/Tasks/TaskRowViews.swift
++++ b/App/Pages/Tasks/TaskRowViews.swift
+@@ -100,6 +100,7 @@
+     var toggle: () -> Void
+     /// Pressed through accessibility: opens the task as a click does (`UICollectionView.pressRow`).
+     var open: () -> Void = {}
++    var reply: (() -> Void)?
+     @Environment(\.dynamicTypeSize) private var typeSize
+     @ScaledMetric(relativeTo: .footnote) private var textLineFaceSize: CGFloat = 15
+     /// [ui-sizing] × UI Scale too: a ScaledMetric follows only the text size, and at 150 % the text grew around it.
+@@ -187,7 +188,7 @@
+         let stepsOnLine = !stepsAtEnd && said != nil && row.words.steps != nil
+         return HStack(alignment: .firstTextBaseline, spacing: dp(12)) {
+             lead
+-            VStack(alignment: .leading, spacing: dp(2)) {
++            VStack(alignment: .leading, spacing: dp(4)) {
+                 // At the largest sizes the date goes under the name, so the name keeps the row's width.
+                 let top = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: dp(2))) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: dp(6)))
+                 top {
+@@ -204,12 +205,12 @@
+                     if let profile = faceAtEnd { lineFace(profile) }
+                     if let when = row.words.when {
+                         Text(when)
+-                            .font(Font.hq(.footnote)).monospacedDigit()
++                            .font(Font.hq(.caption)).monospacedDigit()
+                             .foregroundStyle(row.words.late && !row.done ? Color.hqRed : Color.hqLabel2)
+                             .lineLimit(1)
+                             .fixedSize()
+                     } else if stepsAtEnd, let steps = row.words.steps {
+-                        stepsText(steps, font: Font.hq(.footnote))
++                        stepsText(steps, font: Font.hq(.caption))
+                             .lineLimit(1)
+                             .fixedSize()
+                     }
+@@ -218,26 +219,37 @@
+                     HStack(alignment: .firstTextBaseline, spacing: dp(6)) {
+                         if let profile = row.face { lineFace(profile) }
+                         Text(said)
+-                            .font(Font.hq(.footnote))
++                            .font(Font.hq(row.words.tone == .needsYou ? .footnote : .caption))
+                             .foregroundStyle(row.words.tone == .needsYou ? Color.hqOrange : Color.hqLabel2)
+-                            .lineLimit(large ? nil : 1)
++                            .lineLimit(large ? nil : row.words.tone == .needsYou ? 2 : 1)
+                             .layoutPriority(stepsOnLine ? 0 : 1)
+                         // The steps stay whole; a long line is cut before them, not them.
+                         if stepsOnLine, let steps = row.words.steps {
+-                            Text("\(Text("·").foregroundStyle(Color.hqLabel3))\u{00A0}\(stepsText(steps, font: Font.hq(.footnote)))")
+-                                .font(Font.hq(.footnote))
++                            Text("\(Text("·").foregroundStyle(Color.hqLabel3))\u{00A0}\(stepsText(steps, font: Font.hq(.caption)))")
++                                .font(Font.hq(.caption))
+                                 .lineLimit(1)
+                                 .fixedSize()
+                         }
+                         Spacer(minLength: 0)
+-                    }
+-                }
+-            }
+-        }
+-        .padding(.vertical, Theme.isDesktop ? dp(10) : dp(8))
++                        if let reply {
++                            Button(action: reply) {
++                                Image(systemName: "arrowshape.turn.up.left")
++                                    .font(Font.hq(.footnote, weight: .medium))
++                                    .foregroundStyle(Color.hqTintText)
++                                    .frame(width: 24)
++                                    .contentShape(Rectangle().inset(by: -12))
++                            }
++                            .buttonStyle(.plain)
++                            .accessibilityLabel("Reply")
++                        }
++                    }
++                }
++            }
++        }
++        .padding(.vertical, dp(12))
+         .padding(.leading, ListGutter.side)
+         .padding(.trailing, ListGutter.side)
+-        .frame(minHeight: Self.listRowHeight, alignment: .leading)
++        .frame(minHeight: max(Self.listRowHeight, dp(50)), alignment: .leading)
+         .contentShape(Rectangle())
+         .help(pointerWords)
+         .accessibilityElement(children: .ignore)
+@@ -246,6 +258,9 @@
+         .accessibilityAddTraits(.isButton)
+         .accessibilityAction { open() }   // [lists] Mac pass round 6
+         .accessibilityAction(named: row.done ? "Mark Not Done" : "Mark Done") { toggle() }
++        .accessibilityActions {
++            if let reply { Button("Reply", action: reply) }
++        }
+     }
+ 
+     /// The list row's words for VoiceOver: the name, then what is drawn beside and under it.
+@@ -279,17 +294,16 @@
+         return line
+     }
+ 
+-    /// [tasks-colour] The name, after its priority's mark while it is open: "!!" (high) in the name's ink and weight
+-    /// made heavy, "!" (medium) in grey. The circle is plain: its colour said the same and read as a third red.
++    /// A compact flag keeps priority distinct from the words of the task.
+     private var named: Text {
+         let struck = row.done || row.ticking
+         let name = Text(row.title)
+             .font(Font.hq(.callout))
+             .foregroundStyle(struck ? Color.hqLabel2 : Color.hqLabel)
+             .strikethrough(struck, color: Color.hqLabel3)
+-        guard !struck, let mark = TodoViews.priorityMark(row.words.priority) else { return name }
+-        let ink = row.words.priority == 1 ? Color.hqLabel : Color.hqLabel2
+-        return Text("\(Text(mark).font(Font.hq(.callout, weight: .bold)).foregroundStyle(ink))\u{00A0}\(name)")
++        guard !struck, TodoViews.priorityMark(row.words.priority) != nil else { return name }
++        let flag = Image(systemName: row.words.priority == 1 ? "flag.fill" : "flag")
++        return Text("\(Text(flag).font(Font.hq(.caption2)).foregroundStyle(Color.hqLabel2))\u{00A0}\(name)")
+     }
+ 
+     /// [task-lists] The list's icon, small and grey, centred on the words' x-height beside it.
+@@ -455,7 +469,7 @@
+     }
+ }
+ 
+-/// Upcoming's week: seven days at a time, swipeable or stepped week-by-week, with a dot under days that have tasks.
++/// Upcoming's week: seven days at a time, swipeable or stepped week-by-week, with the number of tasks under each date.
+ /// A tap on a day shows that day alone; dropping a task onto a day reschedules it there.
+ struct TodoWeekStrip: View {
+     struct Day: Hashable {
+@@ -463,7 +477,7 @@
+         var weekday: String
+         var number: String
+         var today: Bool
+-        var busy: Bool
++        var count: Int
+         /// The day on show: the list holds this day alone. A second tap shows every day again.
+         var picked = false
+     }
+@@ -540,7 +554,7 @@
+                             // Calendar's week). With no day picked the list holds every coming day.
+                             Text(day.number)
+                                 .font(Font.hq(.callout, weight: day.today || targeted || (day.picked && !DeviceWord.isMac) ? .semibold : .regular)).monospacedDigit()   // [type] Mac: the circle shows the pick
+-                                .foregroundStyle(day.picked ? Color.hqOnTintFill : (day.today || targeted ? Color.hqTintText : (day.busy ? Color.hqLabel : Color.hqLabel2)))
++                                .foregroundStyle(day.picked ? Color.hqOnTintFill : (day.today || targeted ? Color.hqTintText : (day.count > 0 ? Color.hqLabel : Color.hqLabel2)))
+                                 .frame(width: HQFont.scaled(32), height: HQFont.scaled(32))
+                                 .background {
+                                     if day.picked {
+@@ -550,7 +564,10 @@
+                                             .overlay { Circle().strokeBorder(Color.hqTint, style: StrokeStyle(lineWidth: dp(1.5), dash: [3, 2])) }
+                                     }
+                                 }
+-                            Circle().fill(day.busy ? Color.hqLabel3 : Color.clear).frame(width: dp(5), height: dp(5))
++                            Text(day.count > 0 ? String(day.count) : "–")
++                                .font(Font.hq(.caption2)).monospacedDigit()
++                                .foregroundStyle(Color.hqLabel2)
++                                .lineLimit(1).minimumScaleFactor(0.75)
+                         }
+                         .frame(maxWidth: .infinity)
+                         .contentShape(Rectangle())
+@@ -569,7 +586,7 @@
+                         }
+                     }
+                     .accessibilityLabel("\(day.weekday) \(day.number)\(day.today ? ", today" : "")")
+-                    .accessibilityValue(day.busy ? "Has tasks" : "No tasks")
++                    .accessibilityValue(day.count == 1 ? "1 task" : "\(day.count) tasks")
+                     .accessibilityAddTraits(day.picked ? .isSelected : [])
+                     .accessibilityHint(day.picked ? "Shows every coming day again" : "Shows this day alone")
+                     .accessibilityIdentifier("tasks.week.\(day.key)")

@@ -1,0 +1,133 @@
+import { useEffect, useState } from 'react'
+import { pref, useHQ } from '../store'
+import { liveWordsKey, wordsMode, type Recognition, type LanguageStatus } from '../shared/liveWords'
+import { Row, Select, Spinner } from './ui'
+
+const languages: [string, string][] = [
+  ['system', 'System language'],
+  ['en-US', 'English (US)'],
+  ['en-GB', 'English (UK)'],
+  ['en-AU', 'English (Australia)'],
+  ['zh-CN', '中文（普通话）'],
+  ['zh-HK', '粵語'],
+  ['nl-NL', 'Nederlands'],
+  ['fr-FR', 'Français'],
+  ['fr-CA', 'Français (Canada)'],
+  ['de-DE', 'Deutsch'],
+  ['hi-IN', 'हिन्दी'],
+  ['it-IT', 'Italiano'],
+  ['ja-JP', '日本語'],
+  ['ko-KR', '한국어'],
+  ['pt-BR', 'Português (Brasil)'],
+  ['es-ES', 'Español'],
+  ['es-MX', 'Español (México)'],
+  ['sv-SE', 'Svenska'],
+  ['tr-TR', 'Türkçe'],
+  ['ar-SA', 'العربية'],
+]
+function SpeechModel({ language }: { language: string }) {
+  const [model, show] = useState<LanguageStatus>()
+  const [busy, wait] = useState(false)
+  const [error, fail] = useState(false)
+  async function check(install = false) {
+    wait(true)
+    fail(false)
+    try {
+      const result = await window.hq.call('languageModel', { language, install })
+      show(result)
+      if (install && result.state !== 'installed') fail(true)
+    } catch {
+      fail(true)
+    } finally {
+      wait(false)
+    }
+  }
+  useEffect(() => {
+    void check()
+  }, [])
+  const missing = model?.state === 'missing'
+  return (
+    <>
+      <Row
+        right={
+          <Select
+            label="Speech language"
+            options={languages}
+            value={language}
+            change={(recognitionLanguage) => pref({ recognitionLanguage })}
+          />
+        }
+      >
+        Speech language
+      </Row>
+      <Row
+        detail={
+          error
+            ? 'Couldn’t prepare this language. Try again or choose another language.'
+            : missing
+              ? 'Download the speech model from Apple to use this language.'
+              : model?.state === 'installed'
+                ? 'Ready on this Mac · ' + model.language
+                : model
+                  ? 'Requires macOS 26 or later and a supported language.'
+                  : 'Checking this language…'
+        }
+        right={
+          busy ? (
+            <Spinner />
+          ) : (
+            <button className="secondary" onClick={() => void check(missing)}>
+              {missing ? 'Download model' : 'Check again'}
+            </button>
+          )
+        }
+      >
+        Speech model
+      </Row>
+    </>
+  )
+}
+
+export function WordSettings({ remote, mac }: { remote: boolean; mac: boolean }) {
+  const p = useHQ((s) => s.prefs)
+  const mode = wordsMode(p,mac)
+  const options: [string, string][] = [
+    ['clip', remote && !p.gatewayTranscription ? 'Recording off' : 'After recording'],
+  ]
+  if (!remote || p.gatewayTranscription) options.push(['preview', 'Preview every 5s'])
+  if (mac) options.push(['mac', 'On this Mac'])
+  if (p.gatewayTranscription) options.push(['gateway', 'Stream to gateway'])
+  return (
+    <>
+      <Row
+        detail={
+          mode === 'mac'
+            ? 'Recognize on this Mac as you speak. No audio is sent for transcription. Voice memos still include audio when sent.'
+            : mode === 'gateway'
+              ? 'Stream audio to this Bot’s gateway as you speak. If the stream fails, its speech service receives the completed clip. Charges may apply.'
+              : mode === 'preview'
+                ? 'Send partial dictation audio to the selected speech service every five seconds. This can cost more. Only the final transcript enters your draft.'
+                : remote && !p.gatewayTranscription
+                  ? 'Choose on-device recognition or enable gateway transcription to record.'
+                  : 'Transcribe once you finish speaking.'
+        }
+        right={
+          <Select
+            label="Live words"
+            value={mode}
+            options={options}
+            change={(value) =>
+              pref({ recognition: value as Recognition, dictationPreview: value === 'preview',
+                 appearance:{...p.appearance,[liveWordsKey]:value!=='clip'} })
+            }
+          />
+        }
+      >
+        Live words
+      </Row>
+      {mode === 'mac' && (
+        <SpeechModel key={p.recognitionLanguage} language={p.recognitionLanguage || 'system'} />
+      )}
+    </>
+  )
+}

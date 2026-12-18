@@ -1,0 +1,830 @@
+import { openWork } from '../rail'
+import { workRoute } from '../shared/gatewayActions'
+import { navigationIcons } from './NavigationIcon'
+import { PageHeading } from './PageHeading'
+import { LinkedBotRows, showLinkedBots } from './LinkedBots'
+import { hasUnreadSideChat } from '../shared/sessionVisibility'
+import {placements} from '../shared/chatPlacement'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type DragEvent } from 'react'
+import {
+  UserRound as UserIcon,
+  Archive,
+  ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
+  BellOff,
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  CircleDashed,
+  CloudOff,
+  Copy,
+  FolderInput,
+  FolderPlus,
+  Keyboard,
+  Laptop,
+  MoreHorizontal,
+  PanelLeft,
+  PanelLeftOpen,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Server,
+  Shapes,
+  SquarePen,
+  Star,
+  Users,
+} from 'lucide-react'
+import {isMuted} from '../shared/notifications'
+import { botMuteActions } from './BotMute'
+import { Face } from './Face'
+import { newChatChoice, setMainBot } from './ChatKeys'
+import { Button, Menu, menuGroups, keyboardContext, anchor, copy, type MenuPoint, type Action } from './ui'
+import {
+  command,
+  editBot,
+  get,
+  guardBotInfo,
+  hasUnread,
+  loadRoster,
+  markSeen,
+  markUnread,
+  modal,
+  navigate,
+  newChat,
+  openAgent,
+  pref,
+  requestCloseBotInfo,
+  selectBot,
+  set,
+  settings,
+  toast,
+  toggle,
+  useHQ,
+} from '../store'
+import type { Bot, Thread } from '../shared/types'
+import { canOpenAgent, isRemote, isOpenClaw } from '../shared/availability'
+import { keyFor } from '../shared/identity'
+import { botStatus } from '../hq/bot-status'
+import { pinnedTiles } from '../hq/pinned-model'
+import { botPreview, previewLine } from '../hq/bot-preview'
+
+export const GroupFace = memo(function GroupFace({ bot, size = 36 }: { bot: Bot; size?: number }) {
+  const bots = useHQ((s) => s.bots)
+  if (!bot.members || bot.image) return <Face bot={bot} size={size} />
+  const members = bot.members.map((id) => bots.find((b) => b.id === id)).filter((b): b is Bot => !!b)
+  if (members.length < 2) return <Face bot={bot} size={size} />
+  return (
+    <span className="group-face" style={{ width: size, height: size }}>
+      <Face bot={members[0]} size={size * 0.7} />
+      <Face bot={members[1]} size={size * 0.7} />
+    </span>
+  )
+})
+export function pinAction(bot: Bot) {
+  return {
+    label: bot.members?(bot.pinned?'Unpin group':'Pin group'):bot.pinned ? 'Unpin Bot' : 'Pin Bot',
+    icon: bot.pinned ? PinOff : Pin,
+    action: () => {
+      if (!bot.pinned && get().bots.filter((b) => b.pinned && !b.hidden).length >= 6) {
+        toast('Unpin a bot before adding another.')
+        return
+      }
+      void editBot(bot.id, { pinned: !bot.pinned, hidden: false }).catch(toast)
+    },
+  }
+}
+
+import {BotChats,chatModeMenu} from './BotChats'
+export function botInfoActions(bot: Bot): [Action, ...Action[]] {
+  const leading = <GroupFace bot={bot} size={21} />
+  if (bot.members)
+    return [
+      { label: 'Group info', leading, action: () => modal('roomInfo', bot.id) },
+      ...(bot.localRoom
+        ? [{ label: 'Edit group members', icon: Users, action: () => modal('members', bot.id) }]
+        : []),
+    ]
+  return [
+    {
+      label: 'Bot Info',
+      leading,
+      action: () => {
+        // Selecting the active Bot again would replace a side chat or draft with its main chat.
+        const show = () => set({ manage: true, sidebarOpen: false, floatInfo: false })
+        if (!get().noChat && get().active === bot.id) show()
+        else
+          void guardBotInfo(() => {
+            void selectBot(bot.id)
+            show()
+          })
+      },
+    },
+  ]
+}
+
+export function botStatusActions(bot: Bot, inChat = false): Action[] {
+  const { prefs, threads } = get()
+  const unread = hasUnread(bot, prefs) || hasUnreadSideChat(bot.id, threads)
+  const target = bot.members ? 'group' : 'Bot'
+  return [
+    {
+      label: 'Mark ' + (inChat ? target + ' ' : '') + (unread ? 'as read' : 'as unread'),
+      icon: unread ? CheckCheck : CircleDashed,
+      action: () => (unread ? markSeen(bot.id, Date.now(), true) : markUnread(bot.id)),
+    },
+    ...botMuteActions(bot),
+    ...(bot.id !== 'default' && !bot.primary ? [pinAction(bot)] : []),
+  ]
+}
+
+function botActions(bot: Bot): Action[] {
+  const { prefs, bots, host } = get()
+  const change = (patch: Parameters<typeof editBot>[1]) => {
+    void editBot(bot.id, patch).catch(toast)
+  }
+  const sections = [
+    ...new Set([
+      ...prefs.sections,
+      ...bots.filter((b) => !b.members).map((b) => b.section),
+      ...(bot.members ? ['Group chats'] : []),
+      'Unassigned',
+    ]),
+  ]
+  const details = botInfoActions(bot)
+  const organize: Action[] = []
+  if (!bot.members) {
+    details.push(
+      { label: 'Edit Bot', icon: Pencil, action: () => modal('edit', bot.id) },
+      { label: 'Share', icon: navigationIcons.share, action: () => modal('share', bot.id) },
+      { label: 'Copy Bot handle', icon: Copy, action: () => void copy('@' + bot.id) },
+      { label: 'Chat history', icon: navigationIcons.history, action: () => modal('sessions', bot.id) },
+    )
+    if(isOpenClaw(host)){
+      details.push({label:'Agent settings and files',leading:<navigationIcons.advanced className="setting-mark" size={18}/>,action:()=>openAgent('system','agentFiles',bot.id)})
+      if (workRoute(host, 'jobs'))
+        details.push({ label: 'Scheduled jobs', icon: navigationIcons.jobs, action: () => openWork('jobs', bot.id) })
+    }
+    if (!bot.hidden && !host?.readOnly) {
+      const main = newChatChoice(bots, prefs.newChatKey).profile === bot.id
+      organize.push({
+        label: main ? 'Main Bot' : 'Set as Main Bot',
+        icon: Star,
+        checked: main,
+        disabled: main,
+        action: () => setMainBot(bot.id),
+      })
+    }
+    if (!bot.hidden) organize.push(chatModeMenu(bot, prefs))
+  }
+  const visibility: Action[] = []
+  if (bot.id !== 'default' && !bot.primary) {
+    organize.push({
+      label: 'Move to section',
+      icon: FolderInput,
+      sub: [
+        ...sections.map((section) => ({
+          label: section,
+          choice: 'radio' as const,
+          checked: bot.section === section,
+          action: () => change({ section, pinned: false, hidden: false }),
+        })),
+        {
+          label: 'New section',
+          icon: FolderPlus,
+          divider: true,
+          action: () => {
+            set({ sectionName: undefined })
+            modal('section', bot.id)
+          },
+        },
+      ],
+    })
+    visibility.push({
+      label: bot.hidden ? 'Unhide' : 'Hide from Bots',
+      icon: bot.hidden ? ArchiveRestore : Archive,
+      action: () => change({ hidden: !bot.hidden, pinned: false }),
+    })
+  }
+  return menuGroups(details, botStatusActions(bot), organize, visibility)
+}
+function orderedPins(visible: Bot[], order: string[]) {
+  const main = visible.find(b=>b.primary)?.id ?? 'default'
+  return pinnedTiles(visible, true, (b) => b.id, [main, ...order.filter((id) => id !== main)])
+}
+
+const BotPortrait = memo(function BotPortrait({ bot, tile, unread, main }: { bot: Bot; tile?: boolean; unread: boolean; main: boolean }) {
+  const thread = useHQ((s) => s.threads[keyFor(bot.id)])
+  const working = thread?.running
+  const size = tile ? 60 : 40
+  // Make room for the main star or live pin badge without changing the saved face.
+  const badge = unread || working ? tile : main
+  const portrait = badge && bot.head?.theme === 'hq'
+    ? { ...bot, usesDefaultFace: false, head: { ...bot.head, accentDot: false } }
+    : bot
+  return (
+    <span className="bot-portrait">
+      {bot.members ? <GroupFace bot={bot} size={size} /> : <Face bot={portrait} working={working} thread={thread} size={size} />}
+      {(unread || working || main) && (
+        <span aria-hidden="true" className={`badge ${working ? 'busy' : !unread ? 'main-star' : ''}`}>
+          {!working && !unread ? '★' : ''}
+        </span>
+      )}
+    </span>
+  )
+})
+
+const BotRow = memo(function BotRow({
+  bot,
+  main,
+  tile,
+  open,
+  drop,
+}: {
+  bot: Bot
+  main: boolean
+  tile?: boolean
+  open: (at: MenuPoint, items: Action[]) => void
+  drop: (e: DragEvent, bot: Bot) => void
+}) {
+  const prefs = useHQ((s) => s.prefs),
+    active = useHQ((s) => !s.noChat && s.active === bot.id)
+  const thread = useHQ((s) => s.threads[keyFor(bot.id)])
+  const sideUnread = useHQ((s) => hasUnreadSideChat(bot.id, s.threads))
+  const unread = hasUnread(bot, prefs)||sideUnread
+  const working = thread?.running
+  const fallback = bot.description || bot.provider || 'No messages yet'
+  const preview = previewLine(
+    botPreview({ text: thread?.draft || bot.preview, draft: !!thread?.draft, role: fallback }),
+  )
+  const status = botStatus(
+    {
+      preview,
+      approval: thread?.prompts[0]?.type === 'approval'||thread?.groupActions?.some(a=>a.kind==='approval') ? {} : undefined,
+      awaitingReply: !!(thread?.prompts.length||thread?.groupActions?.length),
+      working: working ? 'thinking' : null,
+    },
+    'row',
+  )
+  const summary = thread?.prompts.length||thread?.groupActions?.length ? status.text : thread?.activity || status.text
+  const more = (e: MouseEvent<HTMLElement>) => {
+    e.preventDefault()
+    e.stopPropagation()
+    open(e.type === 'contextmenu' ? { x: e.clientX, y: e.clientY } : anchor(e, false, true), botActions(bot))
+  }
+  return (
+    <><div
+      className={`bot-entry ${tile ? 'tile' : ''} ${active ? 'selected' : ''} ${unread ? 'unread' : ''}`}
+      draggable={!bot.primary && bot.id !== 'default'}
+      onContextMenu={more}
+      onDragStart={(e) => {
+        e.dataTransfer.setData('application/x-hq-bot', bot.id)
+        e.dataTransfer.effectAllowed = 'move'
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('application/x-hq-bot')) e.preventDefault()
+      }}
+      onDrop={(e) => drop(e, bot)}
+    >
+      <button
+        className="bot-button"
+        onKeyDown={keyboardContext}
+        data-hidden={bot.hidden||undefined}
+        data-profile={bot.id}
+        aria-current={active ? 'page' : undefined}
+        title={bot.name}
+        onClick={() => {
+          if (active && get().manage) requestCloseBotInfo()
+          else if (active && get().sidebarOpen) navigate('chat')
+          else void selectBot(bot.id)
+        }}
+      >
+        <BotPortrait bot={bot} tile={tile} unread={unread} main={main} />
+        <span className="bot-text">
+          <span className="bot-name">
+            {bot.name}
+            {isMuted(prefs,bot.id) && <BellOff size={12} />}
+          </span>{' '}
+          {!tile && <small className={thread?.prompts.length ? 'attention' : ''}>{summary}</small>}
+          {main && <span className="sr-only"> Main Bot</span>}
+          {unread && <span className="sr-only"> Unread activity</span>}
+        </span>
+        {unread && !tile && <span className="unread-dot" />}
+      </button>
+      {!tile && (
+        <Button
+          icon={MoreHorizontal}
+          plain
+          label={'Actions for ' + bot.name}
+          className="row-more"
+          size={17}
+          aria-haspopup="menu"
+          onClick={more}
+        />
+      )}
+    </div>
+    {!tile&&!bot.hidden&&!bot.members&&<BotChats bot={bot}/>}</>
+  )
+})
+export function SidebarToggle({ narrow, expanded }: { narrow: boolean; expanded: boolean }) {
+  const sessions = useHQ((s) => !!s.sessionPanel)
+  const label = narrow
+    ? expanded
+      ? 'Close sidebar'
+      : 'Show sidebar'
+    : expanded
+      ? 'Toggle compact sidebar'
+      : 'Expand sidebar'
+  return (
+    <Button
+      plain
+      className="compact-toggle"
+      icon={expanded ? PanelLeft : PanelLeftOpen}
+      label={label}
+      title={(!narrow && expanded ? 'Collapse sidebar' : label) + ' (⌘B)'}
+      aria-controls={sessions ? 'session-list' : 'bot-list'}
+      aria-keyshortcuts="Meta+B"
+      aria-expanded={expanded}
+      onClick={() => command('compact')}
+    />
+  )
+}
+export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
+  const bots = useHQ((s) => s.bots),
+    prefs = useHQ((s) => s.prefs),
+    status = useHQ((s) => s.status)
+  const claw = useHQ(s=>isOpenClaw(s.host))
+  const scroller = useRef<HTMLDivElement>(null)
+  const [unreadAbove, above] = useState<HTMLElement>(),
+    [unreadBelow, below] = useState<HTMLElement>()
+  useLayoutEffect(() => {
+    const el = scroller.current!
+    let frame = 0
+    const measure = () => {
+      frame = 0
+      const unread = [...el.querySelectorAll<HTMLElement>('.bot-entry.unread')]
+      if (!unread.length) {
+        above((old) => (old ? undefined : old))
+        below((old) => (old ? undefined : old))
+        return
+      }
+      const bounds = el.getBoundingClientRect()
+      const nextAbove = unread.findLast((x) => x.getBoundingClientRect().bottom < bounds.top + 14)
+      const nextBelow = unread.find((x) => x.getBoundingClientRect().top > bounds.bottom - 16)
+      above((old) => (old === nextAbove ? old : nextAbove))
+      below((old) => (old === nextBelow ? old : nextBelow))
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure)
+    }
+    const ro = new ResizeObserver(schedule)
+    ro.observe(el)
+    el.addEventListener('scroll', schedule, { passive: true })
+    measure()
+    return () => {
+      cancelAnimationFrame(frame)
+      ro.disconnect()
+      el.removeEventListener('scroll', schedule)
+    }
+  }, [bots, prefs])
+  const jump = (item: HTMLElement) =>
+    item.scrollIntoView({
+      block: 'center',
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    })
+  const [menu, showMenu] = useState<{ at: MenuPoint; items: Action[]; creation?: boolean }>()
+  const open = (at: MenuPoint, items: Action[], creation = false) =>
+    showMenu(old => at.trigger && old?.at.trigger === at.trigger ? undefined : { at, items, creation })
+  const visible = bots.filter((b) => !b.hidden)
+  const main = newChatChoice(bots, prefs.newChatKey).profile
+  const pins = prefs.botVisibility==='none'?[]:orderedPins(visible, prefs.pinned)
+  // Sorting or dragging the flat list should move Bots without reordering their sections.
+  const members = visible.filter((b) => !pins.includes(b))
+  const rows = [...members].sort((a, b) => prefs.botSort==='recent'?b.lastActive-a.lastActive:(prefs.rowOrder.indexOf(a.id) + 1 || 1e5) - (prefs.rowOrder.indexOf(b.id) + 1 || 1e5))
+  const hidden = bots.filter((b) => b.hidden)
+  const groups = prefs.botVisibility && prefs.botVisibility!=='all'?[]:prefs.flatBots?['All Bots']:[...new Set([...prefs.sections, ...members.map((b) => b.section)])]
+  if (hidden.length && prefs.showHiddenBots!==false && (!prefs.botVisibility||prefs.botVisibility==='all')) groups.push('Hidden Bots')
+  const rearrange = (section: string, by: number) => {
+    const next = groups.filter((g) => g !== 'Hidden Bots'),
+      i = next.indexOf(section)
+    next.splice(i, 1)
+    next.splice(Math.max(0, i + by), 0, section)
+    pref({ sections: next })
+  }
+  function drop(e: DragEvent, target?: Bot, section?: string, pin = false) {
+    const id = e.dataTransfer.getData('application/x-hq-bot')
+    const b = bots.find((x) => x.id === id)
+    if (!b || b.primary || id === 'default' || target?.id === id || (!b.members&&(section||target?.section)==='Group chats'&&!target?.pinned)) return
+    e.stopPropagation()
+    e.preventDefault()
+    const toPins = target?.pinned || pin
+    if (toPins && !b.pinned && pins.length >= 6) return toast('You can pin up to six bots.')
+    const order = (toPins ? pins : rows).map((x) => x.id).filter((x) => x !== id)
+    const to = target ? order.indexOf(target.id) : order.length
+    order.splice(Math.max(toPins ? 1 : 0, to), 0, id)
+    const patch = {
+      pinned: !!toPins,
+      hidden: false,
+      section: toPins || prefs.flatBots ? b.section : section || target?.section || b.section,
+    }
+    const commit = () => pref(toPins ? { pinned: order } : { rowOrder: order, botSort:'manual' })
+    if (b.section === patch.section && b.pinned === patch.pinned && !b.hidden) commit()
+    else void editBot(id, patch).then(commit).catch(toast)
+  }
+  const newMenu: Action[] = [
+    ...(!claw ? [{ label: 'New Bot', icon: Shapes, hint: '⌥ ⇧ ⌘ N', action: () => modal('new') }] :
+      [{label:'Manage agents',icon:Shapes,action:()=>openAgent('system','agentManager')}]),
+    { label: 'Add Bots from gateways', icon: Server, action: showLinkedBots },
+    { label: 'New chat', icon: SquarePen, hint: '⌥ ⌘ N', action: newChat },
+    ...(!claw ? [{ label: 'New group chat', icon: Users, action: () => modal('group') }] : []),
+    {
+      label: 'New section',
+      icon: FolderPlus,
+      action: () => {
+        set({ sectionName: undefined })
+        modal('section')
+      },
+    },
+  ]
+  const arrange: Action[] = [
+    ...newMenu,
+    {
+      label: 'Sort by',
+      divider: true,
+      sub: [
+        {
+          label: 'Recent activity',
+          choice: 'radio',
+          checked: prefs.botSort === 'recent',
+          action: () => pref({ botSort: 'recent' }),
+        },
+        {
+          label: 'Manual',
+          choice: 'radio',
+          checked: prefs.botSort !== 'recent',
+          action: () => pref({ botSort: 'manual' }),
+        },
+      ],
+    },
+    {
+      label: 'Group by',
+      sub: [
+        {
+          label: 'Sections',
+          choice: 'radio',
+          checked: !prefs.flatBots,
+          action: () => pref({ flatBots: false }),
+        },
+        { label: 'None', choice: 'radio', checked: !!prefs.flatBots, action: () => pref({ flatBots: true }) },
+      ],
+    },
+    {
+      label: 'Bots in sidebar',
+      sub: (
+        [
+          ['all', 'All Bots'],
+          ['pins', 'Pinned Bots only'],
+          ['none', 'None'],
+        ] as const
+      ).map(([value, label]) => ({
+        label,
+        choice: 'radio' as const,
+        checked: (prefs.botVisibility ?? 'all') === value,
+        action: () => pref({ botVisibility: value }),
+      })),
+    },
+    {
+      label: 'Chats under Bots',
+      sub: placements.map(([value, label]) => ({
+        label,
+        choice: 'radio' as const,
+        checked: prefs.chatsUnder === value,
+        action: () =>
+          pref({ chatsUnder: value, ...(value === 'off' ? {} : { pinnedLook: 'rows' as const }) }),
+      })),
+    },
+    {
+      label: 'Show hidden Bots',
+      choice: 'checkbox',
+      checked: prefs.showHiddenBots !== false,
+      action: () => pref({ showHiddenBots: prefs.showHiddenBots === false }),
+    },
+  ]
+  const enter = (e: DragEvent) => {
+    if (e.dataTransfer.types.includes('application/x-hq-bot')) e.preventDefault()
+  }
+  return (
+    <aside className="sidebar" id="bot-list" aria-label="Bots">
+      <div className="side-top window-drag">
+        <PageHeading title="Bots" />
+        {!narrow && !prefs.compact && <Button plain icon={Search} label="Search" onClick={() => modal('search')} />}
+        <Button
+          plain
+          icon={Plus}
+          label={claw ? "New chat" : "New Bot"}
+          size={21}
+          onClick={claw ? newChat : () => modal('new')}
+          onKeyDown={e=>{
+            if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){
+              e.preventDefault()
+              const r=e.currentTarget.getBoundingClientRect()
+              open({x:r.left,y:r.bottom},arrange)
+            }
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            open(anchor(e), arrange)
+          }}
+        />
+        <Button plain icon={ChevronDown} size={15} label={claw ? 'Create chat or section' : 'Create chat or group'} aria-haspopup="menu"
+          aria-expanded={!!menu?.creation}
+          onClick={e => open(anchor(e, false, true), newMenu, true)} />
+      </div>
+      {unreadAbove && (
+        <button
+          className="unread-jump above"
+          aria-label="More unreads above"
+          onClick={() => jump(unreadAbove)}
+        >
+          <ArrowUp size={14} />
+          <span>More unreads</span>
+        </button>
+      )}
+      <div
+        className="side-scroll"
+        ref={scroller}
+        onContextMenu={(e) => {
+          if (!e.defaultPrevented && !(e.target as HTMLElement).closest('button,.bot-entry,.group-title')) {
+            e.preventDefault()
+            open({ x: e.clientX, y: e.clientY }, arrange)
+          }
+        }}
+      >
+        {prefs.botVisibility&&prefs.botVisibility!=='all'&&!pins.length&&
+          <button className="secondary" onClick={()=>pref({botVisibility:'all'})}>Show all Bots</button>}
+        <div className={prefs.pinnedLook==='rows'?'pin-rows':'pin-grid'} onDragOver={enter} onDrop={(e) => drop(e, undefined, undefined, true)}>
+          {pins.map((b) => (
+            <BotRow key={b.id} bot={b} main={main === b.id} tile={prefs.pinnedLook!=='rows'} open={open} drop={drop} />
+          ))}
+        </div>
+        {groups.map((section, index) => {
+          const isHidden = section === 'Hidden Bots',
+            collapsed = (isHidden||!prefs.flatBots) && prefs.collapsed.includes(section)
+          const members = isHidden ? hidden : prefs.flatBots ? rows : rows.filter((b) => b.section === section)
+          const actions: Action[] = [
+            ...(!claw ? [{
+              label: 'New Bot',
+              icon: Plus,
+              action: () => {
+                set({ sectionName: section })
+                modal('new')
+              },
+            }] : []),
+            {
+              label: 'New section',
+              icon: FolderPlus,
+              action: () => {
+                set({ sectionName: undefined })
+                modal('section')
+              },
+            },
+            {
+              label: 'Rename section',
+              divider: true,
+              icon: Pencil,
+              action: () => {
+                set({ sectionName: section })
+                modal('section')
+              },
+              disabled: section === 'Group chats',
+            },
+            {
+              label: 'Move up',
+              icon: ArrowUp,
+              divider: true,
+              disabled: index === 0,
+              action: () => rearrange(section, -1),
+            },
+            {
+              label: 'Move down',
+              icon: ArrowDown,
+              disabled: index === groups.filter((g) => g !== 'Hidden Bots').length - 1,
+              action: () => rearrange(section, 1),
+            },
+            {
+              label: 'Mark all as read',
+              icon: CheckCheck,
+              divider: true,
+              action: () => members.forEach((b) => markSeen(b.id,Date.now(),true)),
+            },
+          ]
+          return (
+            <section
+              key={section}
+              className="bot-group"
+              onDragOver={enter}
+              onDrop={(e) => !isHidden && drop(e, undefined, section)}
+            >
+              {(!prefs.flatBots||isHidden)&&<div
+                className="group-title"
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  if (!isHidden) open({ x: e.clientX, y: e.clientY }, actions)
+                }}
+              >
+                <button
+                  aria-expanded={!collapsed}
+                  onKeyDown={isHidden?undefined:keyboardContext}
+                  onClick={() => pref({ collapsed: toggle(prefs.collapsed, section) })}
+                >
+                  {section}
+                  {isHidden ? ' ' + members.length : ''}
+                  {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} className="on-hover" />}
+                </button>
+                {!isHidden && (
+                  <Button
+                    plain
+                    icon={MoreHorizontal}
+                    label={section + ' section actions'}
+                    aria-haspopup="menu"
+                    className="on-hover"
+                    onClick={(e) => open(anchor(e), actions)}
+                  />
+                )}
+              </div>}
+              {!collapsed && members.map((b) => <BotRow key={b.id} bot={b} main={main === b.id} open={open} drop={drop} />)}
+            </section>
+          )
+        })}
+        {(!prefs.botVisibility || prefs.botVisibility === 'all') && <LinkedBotRows />}
+        {!claw && status === 'online' && !rows.length && (
+          <button className="side-create" onClick={() => modal('new')}>
+            <Plus size={16} />
+            New Bot
+          </button>
+        )}
+      </div>
+      <div className="side-footer">
+        {unreadBelow && (
+          <button
+            className="unread-jump below"
+            aria-label="More unreads below"
+            onClick={() => jump(unreadBelow)}
+          >
+            <ArrowDown size={14} />
+            <span>More unreads</span>
+          </button>
+        )}
+        <BotFooter />
+      </div>
+      {menu && <Menu {...menu} close={() => showMenu(undefined)} />}
+    </aside>
+  )
+})
+
+function chatActivity(bots: Bot[], threads: Record<string, Thread>, now: number) {
+  const visible = new Map(bots.filter((bot) => !bot.hidden).map((bot) => [bot.id, bot]))
+  const working = new Set<string>()
+  const requests = []
+  let deadline = Infinity
+  for (const [key, t] of Object.entries(threads)) {
+    const bot = visible.get(t.profile)
+    if (!bot || t.error || t.promptDisconnected || t.readonly) continue
+    // Match the first request that the composer can actually show.
+    const q = t.prompts[0]
+    const group = t.groupActions?.some((a) => a.kind === 'approval')
+    if (!group && !q) {
+      if (t.running || t.submitting) working.add(t.profile)
+      continue
+    }
+    if (!t.sid || (q?.expiresAt && q.expiresAt <= now)) continue
+    if (q?.expiresAt) deadline = Math.min(deadline, q.expiresAt)
+    const approval = group || q.type === 'approval'
+    const title = key === keyFor(t.profile) ? 'Main chat' : t.title || 'Side chat'
+    requests.push({ bot, sid: t.sid, title, approval })
+  }
+  return { requests, working: working.size, deadline }
+}
+
+function BotFooter() {
+  const host = useHQ((s) => s.host)
+  const status = useHQ((s) => s.status)
+  const bots = useHQ((s) => s.bots)
+  const threads = useHQ((s) => s.threads)
+  const [tick, refresh] = useState(0)
+  const { requests, working, deadline } = chatActivity(bots, threads, Date.now())
+  useEffect(() => {
+    if (!Number.isFinite(deadline)) return
+    const timer = setTimeout(() => refresh((n) => n + 1), Math.min(2_000_000_000, deadline - Date.now() + 1))
+    return () => clearTimeout(timer)
+  }, [deadline, tick])
+  const gateway = host?.gatewayName || 'This Mac'
+  const Icon = status === 'offline' ? CloudOff : isRemote(host) ? Server : Laptop
+  const summary =
+    status === 'offline'
+      ? 'Offline'
+      : status === 'connecting'
+        ? 'Connecting…'
+        : working
+          ? working + ' working'
+          : 'Connected'
+  const [menu, show] = useState<{ at: MenuPoint; trigger: HTMLElement; requests?: string }>()
+  const close = () => {
+    show(undefined)
+    menu?.trigger.focus({ preventScroll: true })
+  }
+  // A settled request must never leave a menu targeting the previous chat.
+  const signature = JSON.stringify(requests.map(({ bot, sid }) => [bot.id, sid]))
+  useLayoutEffect(() => {
+    if (menu?.requests && (menu.requests !== signature || status !== 'online')) close()
+  }, [signature, status, menu])
+  const account: Action[] = [
+    { label: 'Profile', icon: UserIcon, action: () => modal('profile') },
+    { label: 'Gateways', icon: navigationIcons.gateway, action: () => set({ gatewayOpen: true }) },
+    ...(!isOpenClaw(host) ? [{ label: 'Connect apps', icon: navigationIcons.apps, action: () => modal('apps') }] : []),
+    { label: 'Settings', leading: <navigationIcons.settings className="setting-mark" size={18} />, hint: '⌘ ,', action: () => settings(), divider: true },
+    ...(canOpenAgent(host, 'settings')
+      ? [{ label: 'Advanced Bot settings', leading: <navigationIcons.advanced className="setting-mark" size={18} />, action: () => openAgent() }]
+      : []),
+    {
+      label: 'Keyboard shortcuts',
+      icon: Keyboard,
+      hint: '⌘ /',
+      divider: true,
+      action: () => modal('shortcuts'),
+    },
+    { label: 'About HQ Bot', leading: <navigationIcons.about className="setting-mark" size={18} />, action: () => settings('About HQ Bot') },
+  ]
+  const first = requests[0]
+  const multiple = requests.length > 1
+  const faces = [...new Set(requests.map((r) => r.bot))].slice(0, 3)
+  return (
+    <>
+      {status === 'online' && first && (
+        <button
+          className="waiting-chats"
+          aria-haspopup={multiple ? 'menu' : undefined}
+          aria-expanded={multiple ? !!menu?.requests : undefined}
+          onClick={(e) => {
+            if (!multiple) void selectBot(first.bot.id, first.sid)
+            else show(menu?.requests ? undefined : { at: anchor(e, true), trigger: e.currentTarget, requests: signature })
+          }}
+        >
+          <span className="waiting-faces" aria-hidden="true">
+            {faces.map((bot) => (
+              <GroupFace key={bot.id} bot={bot} size={24} />
+            ))}
+          </span>
+          {multiple ? (
+            requests.length + ' chats need you'
+          ) : (
+            <span className="waiting-label">
+              <span className="ellipsis">{first.bot.name}</span>
+              {first.approval ? ' needs approval' : ' needs a reply'}
+            </span>
+          )}
+          <ChevronRight size={16} />
+        </button>
+      )}
+      <div className="gateway-row">
+        <button
+          className="gateway-menu"
+          title={gateway + ' · ' + summary}
+          aria-haspopup="menu"
+          aria-expanded={!!menu && !menu.requests}
+          onClick={(e) => show(menu && !menu.requests ? undefined : { at: anchor(e, true), trigger: e.currentTarget })}
+        >
+          <Icon size={17} />
+          <span className="ellipsis">{gateway}</span>
+          <ChevronDown size={14} />
+          <small className={status === 'offline' ? 'sr-only' : undefined}>{summary}</small>
+          <span className="sr-only">Account menu</span>
+        </button>
+        {status === 'offline' && (
+          <button className="gateway-retry" onClick={() => void loadRoster('retry')}>
+            Reconnect
+          </button>
+        )}
+      </div>
+      {menu && (
+        <Menu
+          at={menu.at}
+          trigger={menu.trigger}
+          close={close}
+          items={
+            menu.requests
+              ? requests.map(({ bot, sid, title, approval }) => ({
+                  label: bot.name + ' · ' + title,
+                  leading: <GroupFace bot={bot} size={26} />,
+                  detail: approval ? 'Waiting for approval' : 'Waiting for a reply',
+                  action: () => void selectBot(bot.id, sid),
+                }))
+              : account
+          }
+        />
+      )}
+    </>
+  )
+}

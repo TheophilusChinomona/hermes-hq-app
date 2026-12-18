@@ -1,0 +1,974 @@
+--- a/App/Capabilities/CapabilitiesModel.swift
++++ b/App/Capabilities/CapabilitiesModel.swift
+@@ -65,6 +65,7 @@
+     /// [directory] Hermes' own app catalog (`GET /api/mcp/catalog`): nil until read, and when the gateway has none.
+     var catalog: [McpCatalogEntry]?
+     var catalogUnsupported = false
++    var catalogFailed = false
+     @ObservationIgnored var catalogCache: [String: [McpCatalogEntry]] = [:]
+ 
+     // [capabilities] 3x: notices, tools, plugins (methods live in CapabilitiesModel+*.swift)
+@@ -246,6 +247,7 @@
+         skills = skillCache[profile]?.skills
+         official = skillCache[profile]?.official
+         servers = serverCache[profile]
++        catalogFailed = false
+         catalog = catalogCache[profile]   // [directory]
+         skillsError = nil
+         serversError = nil
+@@ -378,7 +380,10 @@
+ 
+     /// Connectors matching the search, in the gateway's order.
+     var shownServers: [McpServer] {
+-        (servers ?? []).filter { matches(name: $0.name, description: $0.plugin ?? "", category: $0.transport) }
++        (servers ?? []).filter { server in
++            matches(name: server.name, description: server.plugin ?? "", category: server.transport)
++                || matches(name: title(of: server), description: catalogEntry(for: server)?.description ?? "", category: nil)
++        }
+     }
+ 
+     /// Official skills not installed (and with no installed skill of that name), A–Z.
+--- a/App/Capabilities/ConnectorDirectory.swift
++++ b/App/Capabilities/ConnectorDirectory.swift
+@@ -15,6 +15,7 @@
+         do {
+             let entries = try await QueryRetry.read { try await store.mcpCatalog(profile) }
+             guard profile == self.profile else { return }
++            catalogFailed = false
+             catalogUnsupported = entries == nil
+             let installedNames = Set((servers ?? []).map(\.name))
+             catalog = entries.map { McpCatalog.ordered(McpCatalog.withBuiltIns($0, installedNames: installedNames)) } ?? []
+@@ -27,7 +28,8 @@
+             }
+         } catch {
+             guard profile == self.profile else { return }
+-            if catalog == nil { catalog = [] }   // the servers above still show; the catalog just stays away
++            catalogFailed = true
++            if catalog == nil { catalog = [] }
+             AppLog.note("connect", "catalog load failed after \(AppLog.ms(since: start)) ms: \(CapabilitiesStore.detail(error))")
+         }
+     }
+@@ -57,7 +59,6 @@
+     let router: SettingsRouter
+     /// [capabilities] 3x §17.5 e: opened from an issue, VoiceOver lands on the failing connector.
+     @AccessibilityFocusState private var spoken: String?
+-    @Environment(\.dynamicTypeSize) private var typeSize
+ 
+     private var query: String { model.query.trimmingCharacters(in: .whitespacesAndNewlines) }
+ 
+@@ -68,21 +69,32 @@
+                     .accessibilityIdentifier("connectors.notice")
+             }
+         }
++        let quietManaged = ManagedAppsSection.isQuiet(model)
+         connectedSection
+-        // [composio-row] Owner 2026-11-12: Composio is a row of its own in More, under Connectors, and off this page,
+-        // so Hermes' own connectors and Composio are apart and neither sits over the other.
+-        let quietManaged = ManagedAppsSection.isQuiet(model)
+-        if !quietManaged { ManagedAppsSection(model: model, router: router) }   // [connectors] the Nous apps, as on the desktop
+-        // [connectors-ux] Popular ends in See All Apps (its own page): the ~65 catalog rows made this page about 7,000 pt
+-        // long, with Popular's apps listed twice. A search still lists every matching app here.
+-        if query.isEmpty { popularSection } else { catalogMatches }
+-        // A search nothing here answers (no connector, no Hermes app, no Nous app) is not a dead end: one row says
+-        // Composio may have it. Only then: with any match, the page is Hermes' own.
+-        if ComposioSection.cameUpShort(query: query, loaded: model.catalog != nil, matches: searchMatches(quietManaged: quietManaged)) {
+-            ComposioSection(model: model, router: router)
+-        }
+-        otherWays
+-        if quietManaged { ManagedAppsSection(model: model, router: router) }    // just a footer line: below the rows that work
++        if query.isEmpty {
++            let discoverFirst = model.servers?.isEmpty == true || quietManaged
++            if discoverFirst { discovery }
++            ManagedAppsSection(model: model, router: router)
++            if !discoverFirst { discovery }
++        } else {
++            if !quietManaged { ManagedAppsSection(model: model, router: router) }
++            catalogMatches
++            if ComposioSection.cameUpShort(query: query, loaded: model.catalog != nil && !model.catalogFailed && model.servers != nil && model.managed?.phase != .loading,
++                                          matches: searchMatches(quietManaged: quietManaged)) {
++                Section {
++                    Text("No connectors match “\(query)”.").foregroundStyle(Color.hqLabel2)
++                        .fixedSize(horizontal: false, vertical: true)
++                }
++                ComposioSection(model: model, router: router)
++            }
++        }
++        if model.catalogFailed {
++            Section {
++                Text("Couldn’t refresh the Hermes app catalog.").foregroundStyle(Color.hqLabel2)
++                Button("Try Again") { Task { await model.reloadCatalog() } }
++                    .accessibilityIdentifier("connectors.retry-catalog")
++            }
++        }
+     }
+ 
+     /// How many rows a search found on this page: connected ones, Hermes' apps, and the Nous apps while they list.
+@@ -96,87 +108,84 @@
+     @ViewBuilder private var connectedSection: some View {
+         if let servers = model.servers {
+             let shown = model.shownServers
+-            if !servers.isEmpty, !(shown.isEmpty && !query.isEmpty) {
++            let issues = shown.filter { ConnectorTone.of($0).isTrouble }
++            let other = shown.filter { !ConnectorTone.of($0).isTrouble }
++            if !issues.isEmpty { group(issues, title: "Needs attention", last: other.isEmpty) }
++            if !other.isEmpty { group(other, title: "Configured for \(model.botName)", last: true) }
++            if servers.isEmpty, query.isEmpty {
+                 Section {
+-                    ForEach(shown) { server in
+-                        ConnectorRow(server: server, title: model.title(of: server), entry: model.catalogEntry(for: server),
+-                                     busy: model.mcpToggling.contains(server.name), readOnly: model.readOnly,
+-                                     toggle: { model.setMcp(server, enabled: $0) },
+-                                     open: { router.push(ConnectorPageController(model: model, server: server, router: router)) })
+-                            .accessibilityFocused($spoken, equals: server.name)
++                    Label {
++                        VStack(alignment: .leading, spacing: dp(4)) {
++                            Text("No MCP servers for \(model.botName)").font(Font.hq(.headline))
++                            Text(model.readOnly ? "This gateway is read-only." : "Choose a Hermes app or enter a server address or command to get started.")
++                                .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                                .fixedSize(horizontal: false, vertical: true)
++                        }
++                    } icon: {
++                        Image(systemName: "powerplug.fill").foregroundStyle(Color.hqTint)
+                     }
+-                } header: { HQSectionLabel {
+-                    Text("Connected")
+-                        .onChange(of: model.spokenServer) { _, name in
+-                            guard let name else { return }
+-                            spoken = name
+-                            model.spokenServer = nil
+-                        }
+-                } } footer: { HQSectionFooter {
+-                    Text("Changes apply to \(model.botName)’s new chats.")   // [connectors-ux] the rows say where they run
+-                } }
+-            }
+-            else if servers.isEmpty, query.isEmpty {
+-                // Nothing connected yet: say so, and where to start when there are apps below to pick (UX study #56).
+-                Section {
+-                    Text(model.readOnly ? "No connectors yet."
+-                         : !model.catalogAvailable.isEmpty ? "No connectors yet. Pick an app below to connect it to \(model.botName)."
+-                         : "No connectors yet. Add one below.")
+-                        .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+-                        .fixedSize(horizontal: false, vertical: true)
+-                        .padding(.vertical, dp(4))
+-                        .accessibilityIdentifier("connectors.none")
+-                } header: { HQSectionLabel { Text("Connected") } }
++                    .padding(.vertical, dp(6))
++                    .accessibilityIdentifier("connectors.none")
++                }
+             }
+         } else if let error = model.serversError {
+             LoadErrorSection(title: "Couldn’t Load Connectors", reason: error) { Task { await model.reloadServers() } }
+         } else if !model.isConnected {
+             Section { Text("Waiting for your gateway…").foregroundStyle(Color.hqLabel2).padding(.vertical, dp(12)) }
+         } else {
+-            Section { ForEach(0..<3, id: \.self) { _ in SkeletonLine() } } header: { HQSectionLabel { Text("Connected") } }
+-        }
+-    }
+-
+-    // MARK: Popular
+-
+-    @ViewBuilder private var popularSection: some View {
+-        let columns = typeSize.isAccessibilitySize ? 2 : typeSize >= .xLarge ? 3 : 4
+-        if model.catalog == nil, model.isConnected {
++            Section { ForEach(0..<3, id: \.self) { _ in SkeletonLine() } } header: { HQSectionLabel { Text("Configured connectors") } }
++        }
++    }
++
++    private func group(_ servers: [McpServer], title: String, last: Bool) -> some View {
++        Section {
++            ForEach(servers) { server in
++                ConnectorRow(server: server, title: model.title(of: server), entry: model.catalogEntry(for: server),
++                             busy: model.mcpToggling.contains(server.name), readOnly: model.readOnly,
++                             toggle: { model.setMcp(server, enabled: $0) },
++                             open: { router.push(ConnectorPageController(model: model, server: server, router: router)) })
++                    .accessibilityFocused($spoken, equals: server.name)
++            }
++        } header: { HQSectionLabel {
++            Text("\(title) · \(servers.count)")
++                .onChange(of: model.spokenServer) { _, name in
++                    guard let name, servers.contains(where: { $0.name == name }) else { return }
++                    spoken = name
++                    model.spokenServer = nil
++                }
++        } } footer: { HQSectionFooter {
++            if last && !model.readOnly { Text("Changes apply to \(model.botName)’s new chats.") }
++        } }
++    }
++
++    @ViewBuilder private var discovery: some View {
++        let all = model.catalogAvailable.count
++        let loading = model.catalog == nil && model.isConnected
++        let canAdd = !model.readOnly && (model.servers != nil || model.catalog != nil)
++        if all > 0 || loading || canAdd {
+             Section {
+-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: dp(8)), count: columns), spacing: dp(12)) {
+-                    ForEach(0..<8, id: \.self) { _ in RoundedRectangle(cornerRadius: dp(12)).fill(Color.hqFill3).frame(height: dp(70)).accessibilityHidden(true) }
+-                }
+-                .padding(.vertical, dp(6))
+-            } header: { HQSectionLabel { Text("Popular") } }
+-        } else if !model.catalogPopular.isEmpty {
+-            Section {
+-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: dp(8), alignment: .top), count: columns), spacing: dp(12)) {
+-                    ForEach(model.catalogPopular) { entry in
+-                        Button { open(entry) } label: {
+-                            VStack(spacing: dp(6)) {
+-                                CatalogLogo(entry: entry, size: 44)
+-                                Text(entry.title).font(Font.hq(.caption)).foregroundStyle(Color.hqLabel).multilineTextAlignment(.center)
+-                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+-                            }
+-                            .frame(maxWidth: .infinity, minHeight: dp(70))
+-                            .contentShape(Rectangle())
+-                        }
+-                        .buttonStyle(.plain)
+-                        .accessibilityLabel(entry.title)
+-                        .accessibilityIdentifier("catalog-tile-\(entry.name)")
+-                    }
+-                }
+-                .padding(.vertical, dp(6))
+-                let all = model.catalogAvailable.count
+-                if all > model.catalogPopular.count {
++                if all > 0 {
+                     Button { router.push(CatalogBrowseController(model: model, router: router)) } label: {
+-                        BrowseRowLabel(title: "See All Apps", count: all)
++                        BrowseRowLabel(title: "Browse Hermes Apps", count: all)
+                     }
+                     .buttonStyle(.plain)
+-                    .accessibilityLabel("See all \(all) apps")
++                    .accessibilityLabel("Browse Hermes Apps, \(all) available")
+                     .accessibilityIdentifier("connectors.all-apps")
+                 }
+-            } header: { HQSectionLabel { Text("Popular") } }
++                if canAdd {
++                    Button { (model.presenter as? CapabilitiesViewController)?.addConnector() } label: {
++                        ConnectorWayRow(title: "Add an MCP Server", detail: "Use a web address or command", symbol: "plus")
++                    }
++                    .buttonStyle(.plain)
++                    .accessibilityIdentifier("connectors.add")
++                }
++                if all > 0 || loading {
++                    PopularAppsGrid(items: loading ? nil : model.catalogPopular, name: { $0.title },
++                                    identifier: { "catalog-tile-" + $0.name }, open: open) { entry in
++                        CatalogLogo(entry: entry, size: 32)
++                    }
++                }
++            } header: { HQSectionLabel { Text("Hermes apps and servers") } }
+         }
+     }
+ 
+@@ -184,31 +193,13 @@
+ 
+     /// With a search, the catalog apps that match (every app, not only Popular's).
+     @ViewBuilder private var catalogMatches: some View {
+-        let all = model.catalogAvailable
+-        let shown = all.filter { $0.matches(query) }
+-        if model.catalog != nil, !all.isEmpty {
++        let shown = model.catalogAvailable.filter { $0.matches(query) }
++        if !shown.isEmpty {
+             Section {
+-                if shown.isEmpty {
+-                    Text("No app matches “\(query)”.").foregroundStyle(Color.hqLabel2).padding(.vertical, dp(4))
+-                }
+                 ForEach(shown) { entry in
+                     CatalogRow(entry: entry) { open(entry) }
+                 }
+             } header: { HQSectionLabel { Text("Apps") } }
+-        }
+-    }
+-
+-    // MARK: Other ways
+-
+-    @ViewBuilder private var otherWays: some View {
+-        if query.isEmpty, !model.readOnly, model.servers != nil || model.catalog != nil {
+-            Section {
+-                Button { (model.presenter as? CapabilitiesViewController)?.addConnector() } label: {
+-                    ConnectorWayRow(title: "Add Your Own", detail: "By web address or command", symbol: "plus")
+-                }
+-                .buttonStyle(.plain)
+-                .accessibilityIdentifier("connectors.add")
+-            } header: { HQSectionLabel { Text("More Ways to Connect") } }
+         }
+     }
+ 
+--- a/App/Capabilities/ConnectorLook.swift
++++ b/App/Capabilities/ConnectorLook.swift
+@@ -215,3 +215,44 @@
+         .contentShape(Rectangle())
+     }
+ }
++
++
++/// Use the available column width, including split view and the Mac settings column.
++struct PopularAppsGrid<Item: Identifiable, Logo: View>: View {
++    let items: [Item]?
++    let name: (Item) -> String
++    let identifier: (Item) -> String
++    let open: (Item) -> Void
++    @ViewBuilder let logo: (Item) -> Logo
++    @ScaledMetric(relativeTo: .body) private var minimum = dp(136)
++
++    var body: some View {
++        LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: dp(10))], spacing: dp(10)) {
++            if let items {
++                ForEach(items) { item in
++                    Button { open(item) } label: {
++                        HStack(spacing: dp(8)) {
++                            logo(item)
++                            Text(name(item)).font(Font.hq(.subheadline, weight: .medium))
++                                .foregroundStyle(Color.hqLabel).multilineTextAlignment(.leading)
++                                .fixedSize(horizontal: false, vertical: true)
++                        }
++                        .padding(.horizontal, dp(10)).padding(.vertical, dp(6))
++                        .frame(maxWidth: .infinity, minHeight: dp(56), alignment: .leading)
++                        .background(Color.hqFill3, in: RoundedRectangle(cornerRadius: dp(12)))
++                        .contentShape(Rectangle())
++                    }
++                    .buttonStyle(.plain)
++                    .accessibilityLabel(name(item))
++                    .accessibilityIdentifier(identifier(item))
++                }
++            } else {
++                ForEach(0..<8, id: \.self) { _ in
++                    RoundedRectangle(cornerRadius: dp(12)).fill(Color.hqFill3)
++                        .frame(height: dp(56)).accessibilityHidden(true)
++                }
++            }
++        }
++        .padding(.vertical, dp(6))
++    }
++}
+--- a/App/Capabilities/Managed/ManagedAppsSections.swift
++++ b/App/Capabilities/Managed/ManagedAppsSections.swift
+@@ -23,10 +23,11 @@
+     }
+ 
+     @ViewBuilder private func content(_ managed: ManagedAppsModel) -> some View {
++        let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
+         if Self.isQuiet(model) {
+             // No card or header for a sentence with nothing to tap.
+             Section {} footer: { HQSectionFooter { nousBox(managed) }}
+-        } else {
++        } else if managed.phase != .ready || query.isEmpty || managed.apps.contains(where: { $0.matches(query) }) {
+             section(managed)
+         }
+     }
+@@ -68,11 +69,11 @@
+                 ready(managed)
+             }
+         } header: { HQSectionLabel {
+-            Text("Managed Apps")
++            Text("Managed by Nous")
+         } } footer: { HQSectionFooter {
+             if managed.phase == .ready {
+                 // [connectors-ux] one sentence, not two that both said "Nous"
+-                Text("Connected through \(model.botName)’s Nous account, so they follow the account, not the bot.")
++                Text("These apps are shared by bots using the same Nous account.")
+             }
+         } }
+     }
+@@ -90,9 +91,6 @@
+             ManagedAppRow(app: app, busy: managed.busy.contains(app.slug), connecting: managed.waiting(app.slug)) {
+                 router.push(ManagedAppController(model: model, slug: app.slug, router: router))
+             }
+-        }
+-        if !query.isEmpty, shown.isEmpty {
+-            Text("No managed app matches “\(query)”.").foregroundStyle(Color.hqLabel2).padding(.vertical, dp(4))
+         }
+         if !apps.isEmpty {
+             Button {
+--- a/App/ConnectApps/ComposioModel.swift
++++ b/App/ConnectApps/ComposioModel.swift
+@@ -45,6 +45,8 @@
+     var connected: [ComposioToolkit]?
+     var connectedError: String?
+     var popular: [ComposioToolkit]?
++    var popularFailed = false
++    @ObservationIgnored private var homeGeneration = 0
+     var query = "" { didSet { if query != oldValue { searchChanged() } } }
+     var results: [ComposioToolkit]? { get { shown(allResults) } set { allResults = newValue } }
+     private var allResults: [ComposioToolkit]?
+@@ -286,37 +288,46 @@
+ 
+     func loadHome() async {
+         guard let session else { return }
++        homeGeneration &+= 1
++        let generation = homeGeneration
+         Task { await loadSignInRules() }
+         connectedError = nil
+         let start = ContinuousClock.now
+         do {
+             // Every page of connected apps (limit 50, up to 10 pages).
+             var all: [ComposioToolkit] = [], cursor = ""
++            var seen = Set<String>()
+             for _ in 0..<10 {
+                 let page = try await client.toolkits(session: session.id, cursor: cursor, limit: 50, connectedOnly: true)
+-                all += page.items.filter { $0.connected && !all.map(\.slug).contains($0.slug) }
++                guard generation == homeGeneration else { return }
++                all += page.items.filter { $0.connected && seen.insert($0.slug).inserted }
+                 cursor = page.next
+                 if cursor.isEmpty { break }
+             }
+             connected = all.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+             AppLog.trace("connect", "composio connected apps loaded in \(AppLog.ms(since: start)) ms: \(all.count)")
+         } catch {
++            guard generation == homeGeneration else { return }
+             connectedError = error.message
+-            if connected == nil { connected = [] }
+             AppLog.note("connect", "composio connected apps load failed after \(AppLog.ms(since: start)) ms: \(error.kind)")
+         }
+-        if let page = try? await client.toolkits(session: session.id, slugs: ComposioCatalog.popular, limit: 30) {
++        let page = try? await client.toolkits(session: session.id, slugs: ComposioCatalog.popular, limit: 30)
++        guard generation == homeGeneration else { return }
++        if let page {
+             let order = Dictionary(ComposioCatalog.popular.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+             popular = page.items.sorted { (order[$0.slug] ?? 99) < (order[$1.slug] ?? 99) }
+-        } else if popular == nil {
+-            popular = []
++            popularFailed = false
++        } else {
++            popularFailed = true
+         }
+     }
+ 
+     var popularShown: [ComposioToolkit] {
+         let taken = Set((connected ?? []).map(\.slug))
+-        return Array((shown(popular) ?? []).filter { !taken.contains($0.slug) }.prefix(ComposioCatalog.popularShown))
+-    }
++        return Array((shown(popular) ?? []).filter { !$0.connected && !taken.contains($0.slug) }.prefix(ComposioCatalog.popularShown))
++    }
++
++    func retrySearch() { searchChanged() }
+ 
+     private func searchChanged() {
+         searchGeneration += 1
+@@ -485,6 +496,12 @@
+         identities = [:]
+         UserDefaults.standard.removeObject(forKey: movingKey)
+         ComposioReconciler.shared.stop()
++        homeGeneration &+= 1
++        query = ""
++        gatewayKeyProfile = nil
++        popularFailed = false
++        connectedError = nil
++        appAccounts = [:]
+         session = nil; record = nil; connected = nil; popular = nil; botStates = nil; results = nil
+         phase = .setup
+         if let reason {
+--- a/App/ConnectApps/ConnectAppsViews.swift
++++ b/App/ConnectApps/ConnectAppsViews.swift
+@@ -1,5 +1,5 @@
+ // Connect Apps (docs/spec/3x-capabilities.md §10.1, §10.4–§10.9): the sheet, key setup, Home, Bots, an app's page and
+-// the account menu. Real app logos (logos.composio.dev) are the rule; a monogram tile is the failure fallback only.
++// the account menu. Real app logos (logos.composio.dev) are the rule; a symbol stands in while the image loads.
+ 
+ import SwiftUI
+ import UIKit
+@@ -155,9 +155,10 @@
+                 Image(uiImage: image).resizable().scaledToFit().padding(size * 0.12)
+                     .background(Color.white, in: RoundedRectangle(cornerRadius: size * 0.24))
+             } else {
+-                Text(String(name.prefix(1)).uppercased()).font(Font.hqSystem(size: size * 0.5, weight: .semibold)).foregroundStyle(.white)
++                Image(systemName: ConnectorSymbol.of(slug)).font(Font.system(size: size * 0.46))
++                    .foregroundStyle(Color.hqTint)
+                     .frame(width: size, height: size)
+-                    .background(Color.hqTint, in: RoundedRectangle(cornerRadius: size * 0.24))
++                    .background(Color.hqTint.opacity(0.10), in: RoundedRectangle(cornerRadius: size * 0.24))
+             }
+         }
+         .frame(width: size, height: size)
+@@ -190,120 +191,130 @@
+     @Bindable var model: ComposioModel
+     @State private var key = ""
+     @State private var pasteNotice: ComposioModel.Notice?
+-    /// The last try was Use the Key on Your Gateway: what it ran into shows under that button, not by the key field
+-    /// further down (out of view on a phone).
+-    @State private var triedGatewayKey = false
++    @State private var useManualKey = false
++    @FocusState private var editing: Bool
++
++    private var gatewaySelected: Bool {
++        model.gatewayKeyProfile != nil && !useManualKey && !editing
++    }
++    private var trimmed: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+ 
+     var body: some View {
+         List {
+             Section {
+-                VStack(spacing: dp(12)) {
++                VStack(spacing: dp(10)) {
++                    HStack(spacing: dp(8)) {
++                        ForEach(ComposioCatalog.hero, id: \.self) { slug in
++                            AppLogo(slug: slug, name: slug, size: dp(40))
++                        }
++                    }
++                    .padding(.bottom, dp(4))
++                    Text("Set up Composio").font(Font.hq(.title2, weight: .hqBold))
++                    Text(gatewaySelected ? "Use the key already on your gateway to connect apps and manage bot access on this device." : Self.blurb)
++                        .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: dp(380))
++                }
++                .multilineTextAlignment(.center)
++                .frame(maxWidth: .infinity)
++                .padding(.vertical, dp(8))
++                .listRowBackground(Color.clear)
++            }
++            Section {
++                if gatewaySelected {
++                    Label("Your gateway has a Composio key.", systemImage: "key.fill")
++                        .foregroundStyle(Color.hqLabel)
++                } else {
+                     HStack(spacing: dp(10)) {
+-                        ForEach(ComposioCatalog.hero, id: \.self) { AppLogo(slug: $0, name: $0, size: dp(48)) }
+-                    }
+-                    Text("Let Your Bots Use Your Apps").font(Font.hq(.title2, weight: .hqBold)).foregroundStyle(Color.hqLabel).multilineTextAlignment(.center)
+-                    // [connect-find] Owner 2026-11-11: say first that a Composio API key is all this takes.
+-                    Text(Self.blurb)
+-                        .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+-                }
+-                .frame(maxWidth: .infinity)
+-                .padding(.vertical, dp(12))
+-                .listRowBackground(Color.clear)
+-            }
+-            // The one-tap way when the gateway already has a key, ahead of the field for another one (UX study #104).
+-            if model.gatewayKeyProfile != nil {
++                        Image(systemName: "key").foregroundStyle(Color.hqLabel2).accessibilityHidden(true)
++                        SecureField("Paste your API key", text: $key)
++                            .focused($editing)
++                            .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.go)
++                            .onSubmit { submit() }
++                            .onChange(of: key) { clearNotice() }
++                            .onChange(of: editing) { if editing { useManualKey = true } }
++                            .accessibilityLabel("Composio API key")
++                            .accessibilityIdentifier("connect-apps.key")
++                        Button("Paste") { paste() }.hqBorderedButtonStyle()
++                            .accessibilityIdentifier("connect-apps.paste")
++                    }
++                    .disabled(model.settingUp)
++                    .padding(.vertical, dp(4))
++                }
++                if let notice = model.setupNotice ?? pasteNotice {
++                    ConnectNotice(notice: notice).accessibilityIdentifier("connect-apps.notice")
++                }
++                VStack(alignment: .leading, spacing: dp(12)) {
++                    Label("HQ checks the key with Composio and saves it in this \(DeviceWord.name)’s Keychain. Enabling a bot also saves the key on its gateway.", systemImage: "lock.fill")
++                        .font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
++                        .fixedSize(horizontal: false, vertical: true)
++                    Button(action: submit) {
++                        HStack(spacing: dp(8)) {
++                            if model.settingUp { ProgressView() }
++                            Text(model.settingUp ? "Checking key…" : gatewaySelected ? "Use gateway key" : "Verify and continue")
++                                .font(Font.hq(.body, weight: .semibold))
++                        }
++                        .frame(maxWidth: DeviceWord.isMac ? nil : .infinity, minHeight: DeviceWord.isMac ? nil : 30)
++                    }
++                    .hqProminentButtonStyle()
++                    .frame(maxWidth: .infinity, alignment: .trailing)
++                    .disabled(model.settingUp || (!gatewaySelected && trimmed.isEmpty))
++                    .accessibilityIdentifier(gatewaySelected ? "connect-apps.use-gateway-key" : "connect-apps.continue")
++                }
++                .padding(.vertical, dp(4))
++                if model.gatewayKeyProfile != nil {
++                    Button(gatewaySelected ? "Enter a different key" : "Use the gateway key instead") {
++                        let switchToManual = gatewaySelected
++                        editing = false
++                        useManualKey = switchToManual
++                        clearNotice()
++                    }
++                    .disabled(model.settingUp)
++                    .accessibilityIdentifier("connect-apps.switch-key")
++                }
++            } header: { HQSectionLabel { Text("Composio API key") } }
++            if !gatewaySelected {
+                 Section {
+-                    Button { triedGatewayKey = true; pasteNotice = nil; model.setUp(typed: nil) } label: {
+-                        Text(model.settingUp ? "Setting Up…" : "Use the Key on Your Gateway").font(Font.hq(.body, weight: .semibold))
+-                            .frame(maxWidth: DeviceWord.isMac ? nil : .infinity, minHeight: DeviceWord.isMac ? nil : 30)
+-                    }
+-                    .hqProminentButtonStyle()
+-                    .frame(maxWidth: .infinity)   // [macpass-settings2] on the Mac a push button at its own width, centred under the app
+-                    .disabled(model.settingUp)
+-                    .listRowBackground(Color.clear)
+-                    .listRowInsets(EdgeInsets())
+-                    .hqDesktopBareRow()
+-                    .accessibilityIdentifier("connect-apps.use-gateway-key")
+-                } footer: { HQSectionFooter {
+-                    Text("Your gateway already has a Composio key. To use a different one, paste it below.")
+-                } }
+-                if triedGatewayKey, let notice = model.setupNotice {
+-                    Section { ConnectNotice(notice: notice).accessibilityIdentifier("connect-apps.notice") }
+-                }
+-            }
+-            // [connect-find] The key field leads (it was step 2, under "Get a free Composio key"): someone who has a
+-            // key pastes it and is done; getting one is the row under Continue.
+-            Section {
+-                HStack(spacing: dp(12)) {
+-                    SecureField("Composio API key", text: $key)
+-                        .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.go)
+-                        .onSubmit { if !key.isEmpty { triedGatewayKey = false; model.setUp(typed: key) } }
+-                        .accessibilityLabel("Composio API key")
+-                        .accessibilityIdentifier("connect-apps.key")
+-                    Button("Paste") { paste() }.hqBorderedButtonStyle().accessibilityIdentifier("connect-apps.paste")
+-                }
+-                .padding(.vertical, dp(4))
+-            } header: { HQSectionLabel { Text(Self.keyHeader) } }
+-            // DECISION 10.4-b: the notice sits by the key field and Continue, where the keyboard leaves it in view
+-            // (at the top of the page it scrolls under the bar while the field has the keyboard).
+-            if let notice = (model.gatewayKeyProfile != nil && triedGatewayKey ? nil : model.setupNotice) ?? pasteNotice {
+-                Section { ConnectNotice(notice: notice).accessibilityIdentifier("connect-apps.notice") }
+-            }
+-            Section {
+-                Button {
+-                    triedGatewayKey = false
+-                    model.setUp(typed: key)
+-                } label: {
+-                    HStack(spacing: dp(8)) {
+-                        if model.settingUp { ProgressView().accessibilityLabel("Checking Your Key") }
+-                        Text("Continue").font(Font.hq(.body, weight: .semibold))
+-                    }
+-                    .frame(maxWidth: DeviceWord.isMac ? nil : .infinity, minHeight: DeviceWord.isMac ? nil : 30)
+-                }
+-                .hqProminentButtonStyle()
+-                // [macpass-settings2] On the Mac the form's default push button at its trailing edge, not a slab across
+-                // the pane.
+-                .frame(maxWidth: .infinity, alignment: DeviceWord.isMac ? .trailing : .center)
+-                .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || model.settingUp)
+-                .listRowBackground(Color.clear)
+-                .listRowInsets(EdgeInsets())
+-                .hqDesktopBareRow()
+-                .accessibilityIdentifier("connect-apps.continue")
+-            } footer: { HQSectionFooter {
+-                Label("Your key stays in this \(DeviceWord.name)’s Keychain. Nothing changes on your gateway until you turn on a bot.", systemImage: "lock.fill")
+-                    .font(Font.hq(.footnote))
+-            } }
+-            Section {
+-                HStack(spacing: dp(12)) {
+-                    VStack(alignment: .leading, spacing: dp(4)) {
+-                        Text(Self.noKeyTitle).foregroundStyle(Color.hqLabel)
+-                        Text(Self.noKeyDetail).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+-                            .fixedSize(horizontal: false, vertical: true)
+-                    }
+-                    .frame(maxWidth: .infinity, alignment: .leading)
+-                    Button("Open") { LinkOpener.openOutside(URL(string: "https://platform.composio.dev")!) }
+-                        .hqRowActionButtonStyle()
+-                        .accessibilityIdentifier("connect-apps.open-composio")
+-                }
+-                .padding(.vertical, dp(4))
+-            }
+-        }
+-        .hqGroupedPage()   // [desktoplook] the page follows the skin
+-        .listStyle(.insetGrouped)
+-        .hqMacForm(settings: true)   // [macpass-settings2] Settings' column and rows: it ran the pane's whole width
++                    Button { LinkOpener.openOutside(URL(string: "https://platform.composio.dev")!) } label: {
++                        HStack(spacing: dp(12)) {
++                            VStack(alignment: .leading, spacing: dp(4)) {
++                                Text("Get an API key").foregroundStyle(Color.hqTint)
++                                Text("Open your project in Composio, go to Settings › API Keys, then copy a key and return here.")
++                                    .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                                    .fixedSize(horizontal: false, vertical: true)
++                            }
++                            .frame(maxWidth: .infinity, alignment: .leading)
++                            Image(systemName: "arrow.up.right").foregroundStyle(Color.hqTint)
++                        }
++                        .padding(.vertical, dp(4)).contentShape(Rectangle())
++                    }
++                    .buttonStyle(.plain)
++                    .accessibilityIdentifier("connect-apps.open-composio")
++                }
++            }
++        }
++        .hqGroupedPage().listStyle(.insetGrouped).hqMacForm(settings: true)
+         .scrollDismissesKeyboard(.interactively)
+         .accessibilityIdentifier("connect-apps.setup")
+-        .onChange(of: model.phase) { key = "" }
+-    }
+-
+-    static let blurb = "All it takes is your Composio API key. Paste it to connect Gmail, Calendar, GitHub and hundreds more, then choose which bots can use them."
+-    static let keyHeader = "Your Composio API Key"
+-    static let noKeyTitle = "Don’t have a key?"
+-    static let noKeyDetail = "Composio is free. Sign up, then copy a key from Settings › API Keys."
++    }
++
++    static let blurb = "All it takes is your Composio API key. Connect an app like Gmail or GitHub, then choose which bots can use it."
++
++    private func clearNotice() {
++        pasteNotice = nil
++        if model.setupNotice?.isError == true { model.setupNotice = nil }
++    }
++
++    private func submit() {
++        guard !model.settingUp, gatewaySelected || !trimmed.isEmpty else { return }
++        let typed = gatewaySelected ? nil : trimmed
++        editing = false
++        pasteNotice = nil
++        model.setUp(typed: typed)
++    }
+ 
+     private func paste() {
+-        model.setupNotice = nil
+-        triedGatewayKey = false
++        clearNotice()
++        useManualKey = true
+         guard UIPasteboard.general.hasStrings else {
+             pasteNotice = .init(title: "Nothing to Paste", message: "Copy your key in Composio first, then \(DeviceWord.tap) Paste.", isError: false); return
+         }
+@@ -320,26 +331,29 @@
+ struct ConnectAppsHomeView: View {
+     @Bindable var model: ComposioModel
+     let push: (UIViewController) -> Void
+-    @Environment(\.dynamicTypeSize) private var typeSize
+-    /// The plus tile grows with the text, so the glyph keeps room in its circle at large sizes.
+-    @ScaledMetric(relativeTo: .body) private var plusSide: CGFloat = dp(32)
+ 
+     private func open(_ toolkit: ComposioToolkit) { push(ConnectAppController(model: model, toolkit: toolkit, push: push)) }
+ 
+     var body: some View {
+         List {
+-            if !model.query.trimmingCharacters(in: .whitespaces).isEmpty {
++            if !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                 results
+             } else {
+-                header
+                 Section {
+                     Button { push(UIHostingController(rootView: ConnectAppsBotsView(model: model)).titled("Bots")) } label: { botsRow }
+                         .buttonStyle(.plain)
+                         .accessibilityIdentifier("connect-apps.bots-row")
+-                }
++                    Button { push(SearchPageHost(rootView: ConnectAllAppsView(model: model, push: push)).titled("All Apps")) } label: {
++                        ConnectorWayRow(title: "Browse all apps", detail: "Find an app and connect an account", symbol: "square.grid.2x2")
++                    }
++                    .buttonStyle(.plain)
++                    .accessibilityIdentifier("connect-apps.all")
++                } footer: { HQSectionFooter {
++                    Text("Each enabled bot can use every app you connect.")
++                } }
+                 if let error = model.connectedError {
+                     Section {
+-                        ConnectNotice(notice: .init(title: "Couldn’t Load Your Apps", message: error, isError: true))
++                        ConnectNotice(notice: .init(title: "Couldn’t refresh your apps", message: error, isError: true))
+                         Button("Try Again") { Task { await model.loadHome() } }
+                     }
+                 }
+@@ -353,12 +367,7 @@
+                         .buttonStyle(.plain)
+                         .accessibilityIdentifier("connect-category-\(category.id)")
+                     }
+-                    Button { push(SearchPageHost(rootView: ConnectAllAppsView(model: model, push: push)).titled("All Apps")) } label: {
+-                        browseRow("All Apps", symbol: "square.grid.2x2.fill", color: Color(uiColor: UIColor(rgb: 0x636366)))
+-                    }
+-                    .buttonStyle(.plain)
+-                    .accessibilityIdentifier("connect-apps.all")
+-                } header: { HQSectionLabel { Text("Browse") } }
++                } header: { HQSectionLabel { Text("Categories") } }
+             }
+         }
+         .hqGroupedPage()   // [desktoplook] the page follows the skin
+@@ -369,43 +378,27 @@
+         .accessibilityIdentifier("connect-apps.home")
+     }
+ 
+-    @ViewBuilder private var header: some View {
+-        Section {
+-            if let connected = model.connected {
+-                if connected.isEmpty {
+-                    VStack(alignment: .leading, spacing: dp(4)) {
+-                        Text("Connect Your First App").font(Font.hq(.title3, weight: .semibold)).foregroundStyle(Color.hqLabel)
+-                        Text("\(DeviceWord.Tap) an app below to sign in to it. Then choose which bots can use it.").font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+-                            .fixedSize(horizontal: false, vertical: true)
+-                    }
+-                    .padding(.vertical, dp(4))
+-                } else {
+-                    HStack(spacing: dp(10)) {
+-                        HStack(spacing: -dp(8)) { ForEach(connected.prefix(3)) { AppLogo(slug: $0.slug, name: $0.name, logo: $0.logo, size: dp(34)) } }
+-                        Text(connected.count == 1 ? "1 app connected" : "\(connected.count) apps connected").font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
+-                    }
+-                    .padding(.vertical, dp(4))
+-                    .accessibilityElement(children: .combine)
+-                    .accessibilityIdentifier("connect-apps.count")
+-                }
+-            } else {
+-                SkeletonLine()
+-            }
+-        }
+-    }
+-
+     private var botsRow: some View {
+         let words = model.botsRow
++        let needsReview = model.botStates != nil && model.bots.contains { bot in
++            switch model.botStates?[bot.id] {
++            case .failed, nil: return true
++            case .off: return model.allBots
++            case .on: return false
++            }
++        }
++        let choose = words.choose && !model.readOnly && !needsReview
+         return HStack(spacing: dp(12)) {
+             if model.onBots.isEmpty {
+-                Image(systemName: "plus").font(Font.hq(.body, weight: .semibold)).foregroundStyle(Color.hqTint).frame(width: plusSide, height: plusSide)
+-                    .background(Color.hqFill3, in: Circle()).accessibilityHidden(true)
++                ConnectorSymbolTile(name: "Bots", symbol: "person.2", size: 34)
+             } else {
+                 HStack(spacing: -dp(8)) { ForEach(model.onBots.prefix(3)) { HeadImage(raw: $0.head, profile: $0.id, size: dp(30)) } }.accessibilityHidden(true)
+             }
+             VStack(alignment: .leading, spacing: dp(4)) {
+-                Text(words.title).foregroundStyle(Color.hqLabel).fixedSize(horizontal: false, vertical: true)
+-                if !words.subtitle.isEmpty { Text(words.subtitle).font(Font.hq(.subheadline)).foregroundStyle(words.choose ? Color.hqTint : Color.hqLabel2) }
++                Text("Bot access").font(Font.hq(.body, weight: SkillRowMetrics.titleWeight)).foregroundStyle(Color.hqLabel)
++                Text(needsReview ? "Review bot access" : choose ? words.subtitle : words.title)
++                    .font(Font.hq(.subheadline)).foregroundStyle(needsReview ? Color.hqOrange : choose ? Color.hqTint : Color.hqLabel2)
++                    .fixedSize(horizontal: false, vertical: true)
+             }
+             .frame(maxWidth: .infinity, alignment: .leading)
+             SettingsChevron()
+@@ -416,48 +409,53 @@
+ 
+     @ViewBuilder private var connectedSection: some View {
+         if let connected = model.connected {
+-            if !connected.isEmpty {
+-                Section { ForEach(connected) { ConnectAppRow(toolkit: $0, style: .connected) { open($0) } } } header: { HQSectionLabel { Text("Connected") } }
+-            }
+-        } else {
++            let linked = connected.filter { !$0.needsSignIn }
++            let expired = connected.filter(\.needsSignIn)
++            if !expired.isEmpty {
++                Section {
++                    ForEach(expired) { ConnectAppRow(toolkit: $0, style: .connected, open: open) }
++                } header: { HQSectionLabel { Text("Needs attention · \(expired.count)") } }
++            }
++            if !linked.isEmpty {
++                Section {
++                    ForEach(linked) { ConnectAppRow(toolkit: $0, style: .connected, open: open) }
++                } header: { HQSectionLabel {
++                    Text("Connected · \(linked.count)").accessibilityIdentifier("connect-apps.count")
++                } }
++            }
++            if connected.isEmpty, model.connectedError == nil {
++                Section {
++                    Label {
++                        VStack(alignment: .leading, spacing: dp(4)) {
++                            Text("Connect your first app").font(Font.hq(.headline))
++                            Text("Choose an app below or search for one by name. Sign in to link your account.")
++                                .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                                .fixedSize(horizontal: false, vertical: true)
++                        }
++                    } icon: { Image(systemName: "app.connected.to.app.below.fill").foregroundStyle(Color.hqTint) }
++                    .padding(.vertical, dp(4))
++                }
++            }
++        } else if model.connectedError == nil {
+             Section { SkeletonLine(); SkeletonLine() } header: { HQSectionLabel { Text("Connected") } }
+         }
+     }
+ 
+     @ViewBuilder private var popularSection: some View {
+-        let columns = typeSize.isAccessibilitySize ? 2 : typeSize >= .xLarge ? 3 : 4
+-        Section {
+-            if model.popular == nil {
+-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: dp(8)), count: columns), spacing: dp(12)) {
+-                    ForEach(0..<8, id: \.self) { _ in RoundedRectangle(cornerRadius: dp(12)).fill(Color.hqFill3).frame(height: dp(70)).accessibilityHidden(true) }
+-                }
+-                .padding(.vertical, dp(6))
+-            } else if model.popularShown.isEmpty {
+-                VStack(alignment: .leading, spacing: dp(4)) {
+-                    Text("You’ve connected every popular app").foregroundStyle(Color.hqLabel)
+-                    Text("Find more under Browse.").font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+-                }
+-                .padding(.vertical, dp(4))
+-            } else {
+-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: dp(8), alignment: .top), count: columns), spacing: dp(12)) {
+-                    ForEach(model.popularShown) { toolkit in
+-                        Button { open(toolkit) } label: {
+-                            VStack(spacing: dp(6)) {
+-                                AppLogo(slug: toolkit.slug, name: toolkit.name, logo: toolkit.logo, size: dp(44))
+-                                Text(toolkit.name).font(Font.hq(.caption)).foregroundStyle(Color.hqLabel).multilineTextAlignment(.center)
+-                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+-                            }
+-                            .frame(maxWidth: .infinity, minHeight: dp(70))
+-                            .contentShape(Rectangle())
+-                        }
+-                        .buttonStyle(.plain)
+-                        .accessibilityLabel(toolkit.name)
+-                        .accessibilityIdentifier("connect-app-tile-\(toolkit.slug)")
+-                    }
+-                }
+-                .padding(.vertical, dp(6))
+-            }
+-        } header: { HQSectionLabel { Text("Popular") } }
++        if model.popularFailed || model.popular == nil || !model.popularShown.isEmpty {
++            Section {
++                if model.popularFailed {
++                    Text("Couldn’t refresh popular apps.").foregroundStyle(Color.hqLabel2)
++                    Button("Try Again") { Task { await model.loadHome() } }
++                }
++                if model.popular != nil || !model.popularFailed {
++                    PopularAppsGrid(items: model.popular == nil ? nil : model.popularShown, name: { $0.name },
++                                    identifier: { "connect-app-tile-" + $0.slug }, open: open) { toolkit in
++                        AppLogo(slug: toolkit.slug, name: toolkit.name, logo: toolkit.logo, size: dp(32))
++                    }
++                }
++            } header: { HQSectionLabel { Text("Popular apps") } }
++        }
+     }
+ 
+     private func browseRow(_ title: String, symbol: String, color: Color) -> some View {
+@@ -474,8 +472,12 @@
+         Section {
+             if let error = model.searchError {
+                 ConnectNotice(notice: .init(title: "Couldn’t Search", message: error, isError: true))
++                Button("Try Again") { model.retrySearch() }
+             } else if let results = model.results {
+-                if results.isEmpty { Text("No Results for “\(model.query.trimmingCharacters(in: .whitespaces))”").foregroundStyle(Color.hqLabel2).padding(.vertical, dp(12)) }
++                if results.isEmpty {
++                    Text("No apps match “\(model.query.trimmingCharacters(in: .whitespacesAndNewlines))”.").foregroundStyle(Color.hqLabel2)
++                    Button("Clear search") { model.query = "" }
++                }
+                 ForEach(results) { ConnectAppRow(toolkit: $0, style: .list) { open($0) } }
+             } else {
+                 SkeletonLine(); SkeletonLine(); SkeletonLine()
+@@ -507,10 +509,10 @@
+                 VStack(alignment: .leading, spacing: dp(4)) {
+                     Text(toolkit.name).foregroundStyle(Color.hqLabel)
+                     if toolkit.needsSignIn {
+-                        Text("Needs a new sign-in").font(Font.hq(.subheadline)).foregroundStyle(Color.hqOrange)
++                        ConnectorStatusLine(words: "Sign in again", tone: .warn)
+                     } else if style == .connected {
+                         let date = ComposioCatalog.connectedDate(toolkit.account?.createdAt ?? "", short: true)
+-                        Text(date.isEmpty ? "Connected" : "Connected \(date)").font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                        ConnectorStatusLine(words: date.isEmpty ? "Connected" : "Connected \(date)", tone: .good)
+                     } else if !toolkit.description.isEmpty {
+                         Text(toolkit.description).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2).lineLimit(1)
+                     }
+@@ -601,6 +603,9 @@
+                     ForEach(items) { ConnectAppRow(toolkit: $0, style: .list) { push(ConnectAppController(model: model, toolkit: $0, push: push)) } }
+                     if loadingMore {
+                         HStack(spacing: dp(10)) { ProgressView(); Text("Loading More").foregroundStyle(Color.hqLabel2) }
++                    } else if let error {
++                        ConnectNotice(notice: .init(title: "Couldn’t load more apps", message: error, isError: true))
++                        Button("Try Again") { Task { await load(reset: false) } }
+                     } else if !next.isEmpty {
+                         Button("Show More") { Task { await load(reset: false) } }.accessibilityIdentifier("connect-apps.show-more")
+                     }
+@@ -629,7 +634,8 @@
+     private func load(reset: Bool) async {
+         guard let session = model.session, reset || !loadingMore else { return }
+         let mine = generation
+-        if reset { items = nil; next = ""; error = nil } else { loadingMore = true }
++        error = nil
++        if reset { items = nil; next = ""; loadingMore = false } else { loadingMore = true }
+         do {
+             let page = try await model.client.toolkits(session: session.id, search: query.trimmingCharacters(in: .whitespaces), cursor: reset ? "" : next, limit: 30)
+             guard mine == generation else { return }
+--- a/UITests/capabilities/CapabilitiesGapTests.swift
++++ b/UITests/capabilities/CapabilitiesGapTests.swift
+@@ -260,7 +260,12 @@
+         let words = app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | ")
+         XCTAssertTrue(words.contains("Your gateway is busy. Wait half a minute, then try again."), "in plain words: \(words)")
+         shot(app, "connect-setup-gateway-busy")
+-        XCTAssertTrue(app.secureTextFields["connect-apps.key"].exists, "still on setup")
++        let method = app.buttons["connect-apps.switch-key"]
++        XCTAssertTrue(method.exists, "a failed gateway read offers manual entry")
++        method.tap()
++        XCTAssertTrue(app.secureTextFields["connect-apps.key"].waitForExistence(timeout: 5))
++        method.tap()
++        XCTAssertTrue(use.waitForExistence(timeout: 5))
+         XCTAssertEqual(state()["reveals"] as? Int, 0, "no key left the gateway")
+         try control(gateway.url, "/__seed", ["reveal_limit": false])
+         reach(app, use)

@@ -1,0 +1,1 @@
+These are the untinted light and dark app icons from the public Hermes HQ app at revision `83273eb8`, under `App/Resources/Assets.xcassets/AppIcon*.appiconset`. Halo was the primary icon there. The source images stay unmodified. The desktop build applies the HQ Bot Dock mask and padding. The six HQ Bot designs come from the shared SVG renderer in `scripts/icon-art.mjs`.

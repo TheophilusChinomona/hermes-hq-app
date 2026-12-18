@@ -1,0 +1,564 @@
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomUUID,
+  sign,
+} from 'node:crypto'
+import WebSocket from 'ws'
+import { pluginChallenge } from './claw/consent'
+import pkg from '../package.json' with { type: 'json' }
+import { record } from '../src/shared/identity'
+import { pinnedConnection } from './openClawTrust'
+import { certificatePin, OpenClawError, openClawAddress } from '../src/shared/openClaw'
+export { OpenClawError, openClawAddress }
+
+// This type stays in Electron. One key per account, including retries of a pending pairing.
+export type OpenClawCredentials = {
+  privateKey: string
+  tlsFingerprint?: string
+  token?: string
+  password?: string
+  bootstrapToken?: string
+  deviceToken?: string
+  scopes?: string[]
+  management?: true
+}
+
+type Hello = {
+  type: 'hello-ok'
+  protocol: 4
+  server: Record<string, unknown>
+  features: Record<string, unknown>
+  policy: Record<string, unknown>
+  auth: { role: 'operator'; scopes?: string[] }
+}
+type Callbacks = {
+  onCredentials?(credentials: OpenClawCredentials): void
+  onReady?(hello: Hello): void
+  onEvent?(event: string, payload: unknown, seq?: number): void
+  onGap?(): void
+  onClose?(error: OpenClawError): void
+}
+
+function identity(encoded: string) {
+  if (typeof encoded !== 'string' || encoded.length !== 64) throw invalidCredentials()
+  const key = createPrivateKey({ format: 'der', type: 'pkcs8', key: Buffer.from(encoded, 'base64url') })
+  if (
+    key.asymmetricKeyType !== 'ed25519' ||
+    key.export({ format: 'der', type: 'pkcs8' }).toString('base64url') !== encoded
+  )
+    throw invalidCredentials()
+  const publicKey = createPublicKey(key).export({ format: 'jwk' }).x!
+  const id = createHash('sha256').update(Buffer.from(publicKey, 'base64url')).digest('hex')
+  return { key, publicKey, id }
+}
+
+function invalidCredentials() {
+  return new OpenClawError('INVALID_CREDENTIALS', 'Check the OpenClaw sign-in details and try again.')
+}
+
+function secret(value: unknown): value is string {
+  return (
+    typeof value === 'string' && !!value.trim() && value.length <= 16384 && !/[\x00-\x1f\x7f]/.test(value)
+  )
+}
+
+const chatScopes = ['operator.read', 'operator.write', 'operator.approvals']
+const managementScopes = [...chatScopes,'operator.admin']
+const deviceScopes = [...chatScopes, 'operator.sessions.read', 'operator.sessions.write', 'operator.questions']
+
+export function isOpenClawCredentials(value: unknown): value is OpenClawCredentials {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const { privateKey, token, password, bootstrapToken, deviceToken, scopes } = value as OpenClawCredentials
+  const supplied = [token, password, bootstrapToken, deviceToken].filter((v) => v !== undefined)
+  if(value && 'management' in value && value.management!==true && value.management!==undefined)return false
+  const allowed=(value as OpenClawCredentials).management?[...deviceScopes,'operator.admin']:deviceScopes
+  if (supplied.length > 1 || !supplied.every(secret)) return false
+  if (
+    scopes !== undefined &&
+    (!deviceToken ||
+      !Array.isArray(scopes) ||
+      scopes.length > allowed.length ||
+      !scopes.every((scope) => allowed.includes(scope)))
+  )
+    return false
+  try {
+    identity(privateKey)
+    const pin = (value as OpenClawCredentials).tlsFingerprint
+    if (pin !== undefined && certificatePin(pin) !== pin) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function openClawDeviceId(credentials: OpenClawCredentials) {
+  return identity(credentials.privateKey).id
+}
+
+export function createOpenClawCredentials(
+  input: {
+    privateKey?: string
+    tlsFingerprint?: string
+    token?: string
+    password?: string
+    bootstrapToken?: string
+    management?: boolean
+  } = {},
+): OpenClawCredentials {
+  const privateKey =
+    input.privateKey ??
+    generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
+  const { token, password, bootstrapToken } = input
+  const credentials = {
+    privateKey,
+    token,
+    password,
+    bootstrapToken,
+    ...(input.management===true?{management:true as const}:{}),
+    ...(input.tlsFingerprint !== undefined ? { tlsFingerprint: certificatePin(input.tlsFingerprint) } : {}),
+  }
+  if (!isOpenClawCredentials(credentials)) throw invalidCredentials()
+  return credentials
+}
+
+function connectParams(credentials: OpenClawCredentials, challenge: Record<string, unknown>) {
+  const nonce = typeof challenge.nonce === 'string' ? challenge.nonce.trim() : ''
+  const signedAt = challenge.ts
+  if (
+    !nonce ||
+    nonce.length > 4096 ||
+    /[|\x00-\x1f]/.test(nonce) ||
+    typeof signedAt !== 'number' ||
+    !Number.isSafeInteger(signedAt) ||
+    signedAt < 0 ||
+    signedAt > Date.now() + 300000
+  )
+    throw new OpenClawError(
+      'BAD_CHALLENGE',
+      'OpenClaw sent an invalid sign-in challenge. Check the gateway and its clock.',
+    )
+
+  const { privateKey, token, password, bootstrapToken, deviceToken, scopes = credentials.management?managementScopes:chatScopes } = credentials
+  const { key, id, publicKey } = identity(privateKey)
+  const client = {
+    id:
+      process.platform === 'darwin'
+        ? 'openclaw-macos'
+        : process.platform === 'linux'
+          ? 'openclaw-linux'
+          : 'gateway-client',
+    displayName: 'HQ',
+    version: pkg.version,
+    mode: 'ui',
+    platform: process.platform,
+    deviceFamily: 'desktop',
+  }
+  const role = 'operator'
+  // Protocol 4 uses the v3 device proof. Passwords do not participate in the signed payload.
+  const proof = [
+    'v3',
+    id,
+    client.id,
+    client.mode,
+    role,
+    scopes.join(','),
+    signedAt,
+    token ?? deviceToken ?? bootstrapToken ?? '',
+    nonce,
+    client.platform,
+    client.deviceFamily,
+  ].join('|')
+  const signature = sign(null, Buffer.from(proof), key).toString('base64url')
+  return {
+    minProtocol: 4,
+    maxProtocol: 4,
+    client,
+    role,
+    scopes,
+    caps: ['agent-kind', 'tool-events', 'approvals', 'exec-approvals'],
+    device: { id, publicKey, nonce, signedAt, signature },
+    auth:
+      token || password || bootstrapToken || deviceToken
+        ? { token, password, bootstrapToken, deviceToken }
+        : undefined,
+  }
+}
+
+// Errors may be shown in chat or during sign-in. Never display a raw server error, close reason or URL.
+function gatewayError(rawError: unknown, connecting: boolean) {
+  const error = record(rawError)
+  const detail = record(error.details)
+  const code = detail?.code ?? error?.code
+  if (!connecting && detail.state === 'rebuilding')
+    return new OpenClawError('WIKI_REBUILDING', 'The wiki is rebuilding. Refresh in a moment.')
+  if (!connecting && detail.state === 'compile-required')
+    return new OpenClawError('WIKI_COMPILE', 'Open Wiki tools and compile the vault first.')
+  if(!connecting&&code==='SESSION_COMPANION_BUSY')return new OpenClawError(code,'A side question is already in progress.')
+  if (code === 'PAIRING_REQUIRED' || error?.code === 'NOT_PAIRED') {
+    const id = detail?.requestId ?? detail?.pairingRequestId
+    const safe =
+      typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(id) && id.toLowerCase() !== 'latest'
+    return new OpenClawError(
+      'PAIRING_REQUIRED',
+      'Review and approve this device' +
+        (safe ? ' (request ' + id + ')' : '') +
+        ' in OpenClaw, then try again.',
+    )
+  }
+  if (code === 'AUTH_RATE_LIMITED' || error?.code === 'RATE_LIMITED')
+    return new OpenClawError('RATE_LIMITED', 'OpenClaw is limiting requests. Wait a moment and try again.')
+  if (
+    code === 'AUTH_SCOPE_MISMATCH' ||
+    code === 'OPERATOR_ACCESS_DENIED' ||
+    (!connecting && error?.code === 'FORBIDDEN')
+  )
+    return new OpenClawError('FORBIDDEN', 'Check this device’s chat permissions in OpenClaw.')
+  if (connecting) {
+    if (code === 'PROTOCOL_MISMATCH' || code === 'PROTOCOL_VERSION_MISMATCH' || detail?.expectedProtocol)
+      return protocolError()
+    if (code === 'AUTH_BOOTSTRAP_TOKEN_INVALID' || code === 'BOOTSTRAP_TOKEN_INVALID')
+      return new OpenClawError(
+        'BOOTSTRAP_TOKEN_INVALID',
+        'This setup code is invalid, expired or already used. Get a new code from OpenClaw.',
+      )
+    if (typeof code === 'string' && /^(?:AUTH_|UNAUTHORIZED|FORBIDDEN|DEVICE_AUTH_)/.test(code))
+      return new OpenClawError(
+        'UNAUTHORIZED',
+        'OpenClaw refused this sign-in. Check your token, password or paired device.',
+      )
+    return new OpenClawError(
+      'CONNECT_FAILED',
+      'Couldn’t sign in. Check that this address serves an OpenClaw gateway.',
+    )
+  }
+  if (
+    error?.code === 'UNKNOWN_METHOD' ||
+    (error?.code === 'INVALID_REQUEST' &&
+      typeof error.message === 'string' &&
+      /^unknown method/i.test(error.message))
+  )
+    return new OpenClawError('UNKNOWN_METHOD', 'This OpenClaw gateway doesn’t support that action.')
+  if (error?.code === 'INVALID_REQUEST' || error?.code === 'INVALID_PARAMS')
+    return new OpenClawError('INVALID_REQUEST', 'OpenClaw couldn’t accept this request.')
+  return new OpenClawError('REQUEST_FAILED', 'OpenClaw couldn’t complete this request.')
+}
+
+function protocolError() {
+  return new OpenClawError('PROTOCOL_MISMATCH', 'HQ needs an OpenClaw gateway that supports protocol 4.')
+}
+
+function connectionLost() {
+  return new OpenClawError('CONNECTION_LOST', 'The connection to OpenClaw was interrupted.')
+}
+
+function limit(value: unknown, fallback: number, maximum: number) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+    ? Math.min(maximum, value)
+    : fallback
+}
+
+type Pending = {
+  method: string
+  progress?: (detail:string)=>void
+  resolve(payload: unknown): void
+  reject(error: Error): void
+  timer: NodeJS.Timeout
+}
+
+// The owner drives reconnection and session recovery. An interrupted write is never replayed here.
+export class OpenClawTransport {
+  private readonly address: string
+  private current: OpenClawCredentials
+  private verification?: AbortController
+  private socket?: WebSocket
+  private opening?: Promise<Hello>
+  private rejectConnect?: (error: Error) => void
+  private hello?: Hello
+  private timer?: NodeJS.Timeout
+  private pending = new Map<string, Pending>()
+
+  constructor(
+    address: string,
+    credentials: OpenClawCredentials,
+    private readonly callbacks: Callbacks = {},
+  ) {
+    this.address = openClawAddress(address)
+    if (!isOpenClawCredentials(credentials)) throw invalidCredentials()
+    const { privateKey, token, password, bootstrapToken, deviceToken, scopes } = credentials
+    if (credentials.tlsFingerprint && !this.address.startsWith('wss://')) throw invalidCredentials()
+    this.current = {
+      privateKey,
+      token,
+      password,
+      bootstrapToken,
+      deviceToken,
+      scopes: scopes?.slice(),
+      ...(credentials.management?{management:true}:{}),
+      ...(credentials.tlsFingerprint ? { tlsFingerprint: credentials.tlsFingerprint } : {}),
+    }
+  }
+
+  get credentials() {
+    return structuredClone(this.current)
+  }
+
+  get ready() {
+    return !!this.hello && this.socket?.readyState === WebSocket.OPEN
+  }
+
+  connect(): Promise<Hello> {
+    if (this.opening) return this.opening
+    if (this.ready) return Promise.resolve(this.hello!)
+    this.close()
+    let socket: WebSocket
+    try {
+      this.verification = new AbortController()
+      socket = new WebSocket(this.address, {
+        ...(this.current.tlsFingerprint
+          ? {
+              createConnection: pinnedConnection(
+                this.address,
+                this.current.tlsFingerprint,
+                this.verification.signal,
+              ),
+            }
+          : {}),
+        followRedirects: false,
+        perMessageDeflate: false,
+        handshakeTimeout: 30000,
+        maxPayload: 64 << 20,
+      })
+    } catch {
+      return Promise.reject(gatewayError(undefined, true))
+    }
+    this.socket = socket
+    this.opening = new Promise((resolve, reject) => {
+      this.rejectConnect = reject
+      const fail = (error: OpenClawError) => {
+        if (this.socket === socket) this.disconnect(error)
+      }
+      this.timer = setTimeout(
+        () =>
+          fail(
+            new OpenClawError('TIMEOUT', 'OpenClaw didn’t respond. Check the gateway address and try again.'),
+          ),
+        30000,
+      )
+      const lost = () => fail(this.hello ? connectionLost() : gatewayError(undefined, true))
+      socket.on('error', (e) => {
+        if (e instanceof OpenClawError) fail(e)
+        else lost()
+      })
+      socket.on('close', lost)
+      let connectId: string | undefined
+      let sequence: number | undefined
+      socket.on('message', (data) => {
+        if (this.socket !== socket) return
+        try {
+          const frame = record(JSON.parse(data.toString()))
+          if (!connectId) {
+            if (frame?.type !== 'event' || frame.event !== 'connect.challenge') throw protocolError()
+            connectId = randomUUID()
+            const params = connectParams(this.current, record(frame.payload))
+            socket.send(JSON.stringify({ type: 'req', id: connectId, method: 'connect', params }), (err) => {
+              if (err) lost()
+            })
+            return
+          }
+          if (!this.hello) {
+            if (frame?.type !== 'res' || frame.id !== connectId) throw protocolError()
+            if (frame.ok !== true) throw gatewayError(frame.error, true)
+            const hello = this.accept(record(frame.payload))
+            clearTimeout(this.timer)
+            const interval = limit(hello.policy.tickIntervalMs, 30000, 120000)
+            this.timer = setTimeout(lost, 2 * interval)
+            this.hello = hello
+            this.rejectConnect = undefined
+            this.opening = undefined
+            resolve(hello)
+            this.callbacks.onReady?.(hello)
+            return
+          }
+          if (frame.type === 'res' && typeof frame.id === 'string') {
+            const call = this.pending.get(frame.id)
+            if (!call) return
+            // An invalid acknowledgement must never turn an uncertain send into a retryable refusal.
+            if (typeof frame.ok !== 'boolean') throw connectionLost()
+            this.timer?.refresh()
+            this.pending.delete(frame.id)
+            clearTimeout(call.timer)
+            if (frame.ok === true) call.resolve(frame.payload)
+            else call.reject(pluginChallenge(call.method,frame.error) ?? gatewayError(frame.error, false))
+          } else if (
+            frame?.type === 'event' &&
+            typeof frame.event === 'string' &&
+            frame.event !== 'connect.challenge'
+          ) {
+            this.timer?.refresh()
+            const seq =
+              typeof frame.seq === 'number' && Number.isSafeInteger(frame.seq) && frame.seq >= 0
+                ? frame.seq
+                : undefined
+            if (seq !== undefined && sequence !== undefined) {
+              if (seq <= sequence) return
+              if (seq > sequence + 1) {
+                // Keep a terminal result, discard incomplete deltas and rebuild from history on reconnect.
+                const { state } = record(frame.payload)
+                if (
+                  frame.event === 'chat' &&
+                  typeof state === 'string' &&
+                  ['final', 'aborted', 'error'].includes(state)
+                )
+                  this.callbacks.onEvent?.(frame.event, frame.payload, seq)
+                this.callbacks.onGap?.()
+                lost()
+                return
+              }
+            }
+            sequence = seq ?? sequence
+            if(frame.event==='plugins.install.progress'){
+              const {requestId,stage,status}=record(frame.payload)
+              const pending=typeof requestId==='string'?this.pending.get(requestId):undefined
+              if(pending?.method==='plugins.install'){
+                const labels=[stage,status].filter((s):s is string=>typeof s==='string'&&/^[a-z][a-z0-9 ._-]{0,59}$/i.test(s))
+                pending.progress?.(labels.join(' · ')||'Installing plugin…')
+              }
+              return
+            }
+            this.callbacks.onEvent?.(frame.event, frame.payload, seq)
+          }
+        } catch (error) {
+          fail(error instanceof OpenClawError ? error : this.hello ? connectionLost() : protocolError())
+        }
+      })
+    })
+    return this.opening
+  }
+
+  private accept(payload: Record<string, unknown>): Hello {
+    const auth = record(payload.auth)
+    if (
+      payload?.type !== 'hello-ok' ||
+      payload.protocol !== 4 ||
+      (auth?.role != null && auth.role !== 'operator')
+    )
+      throw protocolError()
+    // Distinguish a legacy hello without scopes from an explicitly empty grant.
+    // Even an owner token stays limited to chat unless the device explicitly opted into management.
+    const granted = auth.scopes
+    if (granted !== undefined && !Array.isArray(granted)) throw protocolError()
+    const scopes =
+      granted === undefined
+        ? this.current.scopes
+        : granted.includes('operator.admin')
+          ? this.current.management ? managementScopes : chatScopes
+          : deviceScopes.filter((scope) => granted.includes(scope))
+    const management=this.current.management&&scopes?.includes('operator.admin')
+    const downgraded=this.current.deviceToken&&this.current.management&&!management
+    if (secret(auth?.deviceToken) && (auth.deviceToken !== this.current.deviceToken || downgraded)) {
+      const next = {
+        privateKey: this.current.privateKey,
+        deviceToken: auth.deviceToken,
+        ...(management?{management:true as const}:{}),
+        ...(this.current.tlsFingerprint ? { tlsFingerprint: this.current.tlsFingerprint } : {}),
+        ...(scopes ? { scopes } : {}),
+      }
+      try {
+        this.callbacks.onCredentials?.(structuredClone(next))
+      } catch {
+        throw new OpenClawError(
+          'SAVE_FAILED',
+          'HQ couldn’t save the OpenClaw sign-in. Unlock Keychain and try again.',
+        )
+      }
+      this.current = next
+    }
+    return {
+      server: record(payload.server),
+      features: record(payload.features),
+      policy: record(payload.policy),
+      auth: { role: 'operator', scopes },
+      type: 'hello-ok',
+      protocol: 4,
+    }
+  }
+
+  async request<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 30000,
+    progress?: (detail:string)=>void,
+  ): Promise<T> {
+    const socket = this.socket
+    if (!this.ready || !socket)
+      throw new OpenClawError('NOT_CONNECTED', 'Reconnect to OpenClaw and try again.')
+    const id = randomUUID()
+    const message = JSON.stringify({ type: 'req', id, method, params })
+    const bytes = Buffer.byteLength(message)
+    const { maxPayload, maxBufferedBytes } = this.hello?.policy ?? {}
+    if (bytes > limit(maxPayload, 25 << 20, 64 << 20))
+      throw new OpenClawError('TOO_LARGE', 'This request exceeds the OpenClaw gateway size limit.')
+    if (socket.bufferedAmount + bytes > limit(maxBufferedBytes, 50 << 20, 128 << 20))
+      throw new OpenClawError('BUSY', 'OpenClaw is still receiving data. Wait a moment and try again.')
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id))
+          reject(new OpenClawError('TIMEOUT', 'OpenClaw didn’t confirm the request in time.'))
+      }, timeoutMs)
+      // The gateway may close the socket immediately after rotating this Mac's grant.
+      // Persist it in the response handler, before any listeners can start a reconnect.
+      const selfRotation = method === 'device.token.rotate' && params.role === 'operator' &&
+        params.deviceId === openClawDeviceId(this.current)
+      const target = params.deviceId
+      this.pending.set(id, { timer, method, progress, resolve: (value) => {
+        if (method !== 'device.token.rotate') return resolve(value as T)
+        const { token, ...receipt } = record(value)
+        if (selfRotation) {
+          if (receipt.tokenDelivery !== 'in-band' || receipt.role !== 'operator' ||
+            (receipt.deviceId != null && receipt.deviceId !== target) || !secret(token))
+            return reject(new OpenClawError('ROTATION_FAILED','OpenClaw did not return a valid grant for this Mac. Check its pairing.'))
+          const next: OpenClawCredentials = {
+            privateKey:this.current.privateKey, deviceToken:token,
+            ...(this.current.scopes ? {scopes:this.current.scopes} : {}),
+            ...(this.current.management ? {management:true} : {}),
+            ...(this.current.tlsFingerprint ? {tlsFingerprint:this.current.tlsFingerprint} : {}),
+          }
+          try { this.callbacks.onCredentials?.(structuredClone(next)) }
+          catch { return reject(new OpenClawError('SAVE_FAILED','HQ couldn’t save the new device grant. Sign in again.')) }
+          this.current=next
+        }
+        resolve(receipt as T)
+      },reject })
+      socket.send(message, (error) => {
+        if (error && this.socket === socket) this.disconnect(connectionLost())
+      })
+    })
+  }
+
+  close() {
+    this.disconnect(connectionLost(), false)
+  }
+
+  private disconnect(error: OpenClawError, notify = true) {
+    const connected = !!this.hello
+    const socket = this.socket
+    this.verification?.abort()
+    this.verification = undefined
+    this.socket = undefined
+    this.hello = undefined
+    this.opening = undefined
+    clearTimeout(this.timer)
+    this.rejectConnect?.(error)
+    this.rejectConnect = undefined
+    for (const call of this.pending.values()) {
+      clearTimeout(call.timer)
+      call.reject(connectionLost())
+    }
+    this.pending.clear()
+    socket?.terminate()
+    if (connected && notify) this.callbacks.onClose?.(error)
+  }
+}

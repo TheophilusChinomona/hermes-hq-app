@@ -1,0 +1,438 @@
+--- a/App/Theme/Backdrop.swift
++++ b/App/Theme/Backdrop.swift
+@@ -386,20 +386,24 @@
+     }
+ 
+     /// [backdrop-cards] Soft Cards (the app's background only).
+-    func setCards(_ on: Bool) {
+-        guard place == .app, on != cards else { return }
+-        cards = on
+-        if on { defaults.set(true, forKey: keys.cards) } else { defaults.removeObject(forKey: keys.cards) }
++    func setCards(_ on: Bool, style: SoftCardStyle? = nil) {
++        guard place == .app else { return }
++        let next = style ?? cardStyle
++        guard on != cards || next != cardStyle else { return }
++        // The picker changes both keys. Publish once, with the requested material already in place.
++        if next != cardStyle {
++            cardStyle = next
++            if next == .standard { defaults.removeObject(forKey: keys.cardStyle) } else { defaults.set(next.rawValue, forKey: keys.cardStyle) }
++        }
++        if on != cards {
++            cards = on
++            if on { defaults.set(true, forKey: keys.cards) } else { defaults.removeObject(forKey: keys.cards) }
++        }
+         changed()
+     }
+ 
+-    /// [soft-card-style] Soft Cards › Style (the app's background only).
+     func setCardStyle(_ style: SoftCardStyle) {
+-        guard place == .app, style != cardStyle else { return }
+-        cardStyle = style
+-        if style == .standard { defaults.removeObject(forKey: keys.cardStyle) } else { defaults.set(style.rawValue, forKey: keys.cardStyle) }
+-        AppLog.trace("backdrop", "soft card style: \(style.rawValue)")
+-        changed()
++        setCards(cards, style: style)
+     }
+ 
+     /// [openclaw-chat] The OpenClaw Look's contour lines behind chats. Stored only when off: on is the standard.
+@@ -777,7 +781,10 @@
+         if hidesInSheets {
+             var controller = sequence(first: self as UIResponder, next: \.next).first { $0 is UIViewController } as? UIViewController
+             while let parent = controller?.parent { controller = parent }
+-            inSheet = controller?.presentingViewController != nil
++            // More opens the primary Settings stack modally on iPhone and full screen on iPad.
++            // Keep its pages on the app background. A chooser presented over that stack still has its own sheet.
++            let settings = (controller as? UINavigationController)?.viewControllers.first is SettingsRootController
++            inSheet = !settings && controller?.presentingViewController != nil
+         }
+         refresh()
+         BackdropStill.follow(self)
+--- a/App/Settings/Theme/BackgroundSettingsView.swift
++++ b/App/Settings/Theme/BackgroundSettingsView.swift
+@@ -42,7 +42,7 @@
+     static var appNote: String { "Behind Sessions, Bots, Jobs, More, Settings and the pages they open. Wash blends the page color over it so rows stay readable. \(DeviceWord.onlyHere)" }
+     static var chatNote: String { "Behind every chat. Wash blends the page color over it so text and dividers stay readable. \(DeviceWord.onlyHere)" }
+     /// [backdrop-cards]
+-    static let cardsNote = "Cards lay a theme-matched backing behind each list so text stays readable. With Reduce Transparency on, Glass cards are solid."
++    static let cardsNote = "Choose an app background to use Soft Cards on lists."
+     static let sameNote = "Chats show the app’s picture, with their own Wash and Blur."
+     /// Added under the preview while the Hermes Look is on, which keeps its plain pages.
+     // [openclaw-themes] The look's name follows the side.
+@@ -172,11 +172,11 @@
+         }
+     }
+ 
+-    var caption: String {
++    func caption(reduceTransparency: Bool) -> String {
+         switch self {
+         case .off: "Text straight on wallpaper"
+         case .tinted: "Soft theme-tinted blur"
+-        case .glass: "Liquid Glass cards"
++        case .glass: reduceTransparency ? "Solid with Reduce Transparency" : "Liquid Glass cards"
+         case .solid: "Opaque theme cards"
+         }
+     }
+@@ -223,6 +223,7 @@
+ struct BackgroundPage: View {
+     var place: Backdrop.Place
+     @State private var busy = false
++    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+     @State private var draftDim: Double?
+     @State private var dragging = false
+     @State private var selectedGroup: BackdropPreset.Group = .classic
+@@ -260,6 +261,11 @@
+ 
+                 if backdrop.drawn != nil {
+                     controlsCard(dim: dim)
++                } else if place == .app {
++                    Text(BackdropWords.cardsNote)
++                        .font(Font.hq(.footnote))
++                        .foregroundStyle(Color.hqLabel2)
++                        .frame(maxWidth: .infinity, alignment: .leading)
+                 }
+ 
+                 if place == .chats, Backdrop.app.source != nil {
+@@ -388,33 +394,24 @@
+                 let choice = CardChoice.current(for: backdrop)
+                 VStack(alignment: .leading, spacing: dp(6)) {
+                     HStack(alignment: .firstTextBaseline) {
+-                        Text("Cards")
++                        Text("Soft Cards")
+                             .font(Font.hq(.subheadline, weight: .medium))
+                             .foregroundStyle(Color.hqLabel)
+                         Spacer(minLength: 8)
+-                        Text(choice.caption)
++                        Text(choice.caption(reduceTransparency: reduceTransparency || HQAccessibility.overrides.reduceTransparency))
+                             .font(Font.hq(.caption))
+                             .foregroundStyle(Color.hqLabel2)
+                             .accessibilityIdentifier("theme.backgroundCardStyleLine")
+                     }
+-                    HQSegmentedPicker("Cards", options: CardChoice.allCases.map { ($0.title, $0) },
+-                                      selection: Binding(get: { choice }, set: { next in
+-                                          guard next != choice else { return }
+-                                          Haptics.play(.selection)
++                    HQSegmentedPicker("Soft Cards", options: CardChoice.allCases.map { ($0.title, $0) },
++                                      selection: Binding(get: { CardChoice.current(for: backdrop) }, set: { next in
+                                           switch next {
+-                                          case .off:
+-                                              backdrop.setCards(false)
+-                                          case .tinted:
+-                                              backdrop.setCards(true)
+-                                              backdrop.setCardStyle(.tinted)
+-                                          case .glass:
+-                                              backdrop.setCards(true)
+-                                              backdrop.setCardStyle(.glass)
+-                                          case .solid:
+-                                              backdrop.setCards(true)
+-                                              backdrop.setCardStyle(.solid)
++                                          case .off: backdrop.setCards(false)
++                                          case .tinted: backdrop.setCards(true, style: .tinted)
++                                          case .glass: backdrop.setCards(true, style: .glass)
++                                          case .solid: backdrop.setCards(true, style: .solid)
+                                           }
+-                                      }), ticks: false, wholeLabels: true)
++                                      }), wholeLabels: true)
+                         .labelsHidden()
+                         .accessibilityIdentifier("theme.backgroundCards")
+                 }
+@@ -779,10 +776,10 @@
+         Group {
+             if place == .app {
+                 // [soft-cards] The sample rows on their soft card while Soft Cards is on, as the lists draw them.
+-                if backdrop.cards, image != nil {
++                if backdrop.cards, backdrop.drawn != nil {
+                     AppRowsPreview()
+                         .padding(.vertical, BackdropCards.pad)
+-                        .background(SoftCardBackground())
++                        .background(SoftCardBackground(previewDim: dim))
+                         .padding(.horizontal, BackdropCards.side)
+                         .padding(.vertical, dp(12))
+                 } else {
+@@ -817,8 +814,12 @@
+                         .scaledToFill()
+                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                         .clipped()
+-                    if !backdrop.drawsLines { Color.hqPage.opacity(Double(dim) / 100) }
+-                }
++                } else if let drawn = backdrop.drawn {
++                    // The full wallpaper is rendered asynchronously. Show the selected tile immediately,
++                    // keeping the card and wash in place until the full image arrives.
++                    BackdropTilePicture(source: drawn.source, folder: drawn.folder, traits: traits)
++                }
++                if !backdrop.drawsLines { Color.hqPage.opacity(Double(dim) / 100) }
+             }
+         }
+         // [tinted-bubbles] Tinted bubbles show their slice of the picture as it fills this preview.
+@@ -839,8 +840,18 @@
+     ]
+ 
+     var body: some View {
++        // Keep the wallpaper grid reachable at large text sizes. Shorten the sample
++        // before compressing a row or clipping it against the rounded preview.
++        ViewThatFits(in: .vertical) {
++            sample(3)
++            sample(2)
++            sample(1)
++        }
++    }
++
++    private func sample(_ count: Int) -> some View {
+         VStack(spacing: 0) {
+-            ForEach(Self.rows, id: \.profile) { row in
++            ForEach(Self.rows.prefix(count), id: \.profile) { row in
+                 HStack(spacing: dp(12)) {
+                     HeadImage(head: Head.defaultHead(profile: row.profile), size: dp(36))
+                     VStack(alignment: .leading, spacing: dp(2)) {
+@@ -856,5 +867,6 @@
+                 .padding(.vertical, dp(8))
+             }
+         }
+-    }
+-}
++        .fixedSize(horizontal: false, vertical: true)
++    }
++}
+--- a/App/Theme/SoftCard.swift
++++ b/App/Theme/SoftCard.swift
+@@ -75,14 +75,14 @@
+ 
+     /// The theme's page colour at the density this picture needs, for `traits` (Light or Dark, the skin).
+     /// [bubble-card] `backdrop`: the picture the card stands on (a chat's reply stands on the chats').
+-    static func tint(_ traits: UITraitCollection, on backdrop: Backdrop = .app) -> UIColor {
+-        HQPalette.page.resolvedColor(with: traits).withAlphaComponent(CGFloat(density(traits, on: backdrop)))
++    static func tint(_ traits: UITraitCollection, on backdrop: Backdrop = .app, dim: Int? = nil) -> UIColor {
++        HQPalette.page.resolvedColor(with: traits).withAlphaComponent(CGFloat(density(traits, on: backdrop, dim: dim)))
+     }
+ 
+     /// [soft-card-style] The style the cards draw just now.
+     static var style: SoftCardStyle { Backdrop.app.cardStyle.shown(reduceTransparency: HQAccessibility.reduceTransparency) }
+ 
+-    static func density(_ traits: UITraitCollection, on backdrop: Backdrop = .app) -> Double {
++    static func density(_ traits: UITraitCollection, on backdrop: Backdrop = .app, dim: Int? = nil) -> Double {
+         let dark = traits.userInterfaceStyle == .dark
+         let tone = backdrop.picture(for: traits).flatMap { picture in
+             BackdropImages.shared.image(picture).map { SoftCardTone.of($0, picture: picture) }
+@@ -91,7 +91,7 @@
+         var alpha: CGFloat = 1
+         ink.getRed(nil, green: nil, blue: nil, alpha: &alpha)
+         // No picture made yet: the worst one (white in the dark, black in the light).
+-        return density(picture: tone.map { dark ? $0.bright : $0.dark } ?? (dark ? 1 : 0), dim: Double(backdrop.dim) / 100,
++        return density(picture: tone.map { dark ? $0.bright : $0.dark } ?? (dark ? 1 : 0), dim: Double(dim ?? backdrop.dim) / 100,
+                        page: luminance(HQPalette.page.resolvedColor(with: traits)), card: luminance(HQPalette.page.resolvedColor(with: traits)),
+                        ink: luminance(ink.withAlphaComponent(1)), inkAlpha: Double(alpha))
+     }
+@@ -181,6 +181,7 @@
+     /// [bubble-card] A chat bubble's own corner instead of the cards' (Chat Bubbles › Style › Card).
+     var radius: CGFloat? { didSet { if radius != oldValue { setNeedsLayout() } } }
+     /// [bubble-card] The picture this card stands on: the app's, or the chats' for a reply.
++    var previewDim: Int? { didSet { if previewDim != oldValue { paint() } } }
+     var backdrop: Backdrop = .app { didSet { if backdrop !== oldValue { paint() } } }
+ 
+     private var blur: UIVisualEffectView?
+@@ -241,12 +242,12 @@
+         tint.isHidden = style == .glass
+         rim.isHidden = style == .glass
+         switch style {
+-        case .tinted: tint.backgroundColor = SoftCard.tint(traitCollection, on: backdrop)
++        case .tinted: tint.backgroundColor = SoftCard.tint(traitCollection, on: backdrop, dim: previewDim)
+         case .solid: tint.backgroundColor = HQPalette.card.resolvedColor(with: traitCollection).withAlphaComponent(1)
+         case .glass: break
+         }
+         rim.layer.borderColor = SoftCard.edge.resolvedColor(with: traitCollection).cgColor
+-        let glassTint = style == .glass ? SoftCard.tint(traitCollection, on: backdrop) : nil
++        let glassTint = style == .glass ? SoftCard.tint(traitCollection, on: backdrop, dim: previewDim) : nil
+         if style == .glass, glass == nil {
+             let view = UIVisualEffectView(effect: nil)
+             view.isUserInteractionEnabled = false
+@@ -255,9 +256,16 @@
+             setNeedsLayout()
+         }
+         glass?.isHidden = style != .glass
++        if style != .glass, glass?.effect != nil { glass?.effect = nil }
+         if let glass, let glassTint, paintedGlassTint != glassTint || glass.effect == nil {
+             let effect = UIGlassEffect(style: .regular)
++            #if targetEnvironment(macCatalyst)
++            // Catalyst can weaken the material's own tint over a photo. Apply the measured wash
++            // over the glass so secondary text keeps its contrast even at zero background wash.
++            glass.contentView.backgroundColor = glassTint
++            #else
+             effect.tintColor = glassTint
++            #endif
+             glass.effect = effect
+         }
+         paintedGlassTint = glassTint
+@@ -300,6 +308,7 @@
+     var capsule = false
+     /// [bubble-card] A chat bubble's corner, on the chats' picture (the Chat Bubbles preview).
+     var bubbleRadius: CGFloat?
++    var previewDim: Int?
+     func makeUIView(context: Context) -> SoftCardSurface {
+         let surface = SoftCardSurface()
+         updateUIView(surface, context: context)
+@@ -307,6 +316,7 @@
+     }
+     func updateUIView(_ surface: SoftCardSurface, context: Context) {
+         surface.shape = capsule ? .capsule : .card
++        surface.previewDim = previewDim
+         surface.radius = bubbleRadius
+         surface.backdrop = bubbleRadius == nil ? .app : .chats
+     }
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -188,7 +188,7 @@
+         .init(id: "app:chat-bubbles", label: "Chat Bubbles", context: "Appearance", keywords: ["bubble corners", "rounded corners", "message corners", "glass bubbles", "tinted bubbles", "reply bubbles", "plain replies"], target: .root("chat-bubbles")),
+         // [message-colour] On Chat Bubbles; "color" as most people type it.
+         .init(id: "app:message-colour", label: "Message Color", context: "Chat Bubbles", keywords: ["color", "message color", "bubble colour", "bubble color", "my messages", "blue", "graphite", "custom colour"], target: .root("chat-bubbles")),
+-        .init(id: "app:app-background", label: "App Background", context: "Backgrounds", keywords: ["wallpaper", "background picture", "page picture"], target: .root("background:app")),
++        .init(id: "app:app-background", label: "App Background", context: "Backgrounds", keywords: ["wallpaper", "background picture", "page picture", "soft cards", "tinted cards", "glass cards", "solid cards", "wash", "blur"], target: .root("background:app")),
+         .init(id: "app:chat-background", label: "Chat Background", context: "Backgrounds", keywords: ["wallpaper", "background picture", "chat picture"], target: .root("background:chats")),
+         .init(id: "app:backgrounds", label: "Backgrounds", context: "Appearance", keywords: ["wallpapers", "pictures"], target: .root("backgrounds")),   // [theme-pages] after its rows: "app background" finds the row first
+         // [status-page] Said "Gateway", the page these open (its title, and its row in Settings and More), not a fourth
+--- a/App/Kit/HQSegments.swift
++++ b/App/Kit/HQSegments.swift
+@@ -9,10 +9,16 @@
+ import SwiftUI
+ import UIKit
+ 
++extension EnvironmentValues {
++    /// A grouped list already supplies the material. A standalone picker supplies its own.
++    @Entry var hqOnSoftCard = false
++}
++
+ /// A segmented choice: iOS 26's segmented Picker with the look off; the desktop's outlined strip with it on (SwiftUI's
+ /// segmented Picker draws its own glass pill whatever images UIKit is given). With `keepsLabelsWhole`, or at a UI Scale,
+ /// UIKit's segments (`HQSegmentedControl`), whose labels are never cut and whose titles follow the scale.
+ struct HQSegmentedPicker<Value: Hashable>: View {
++    @Environment(\.hqOnSoftCard) private var onSoftCard
+     var label: String
+     var options: [(title: String, value: Value)]
+     @Binding var selection: Value
+@@ -53,7 +59,7 @@
+                                 ticks: ticks, segmentIdentifier: segmentIdentifier)
+                 .accessibilityElement(children: .contain)
+                 .accessibilityLabel(label)
+-        } else if keepsLabelsWhole || HQFont.scale != 1 {
++        } else if onSoftCard || keepsLabelsWhole || HQFont.scale != 1 {
+             // [ui-sizing 2026-11-09] At a UI Scale, UIKit's segments, whose titles follow it: iOS 26's SwiftUI segmented
+             // Picker keeps its 13 pt titles whatever font it is given (Chat Bubbles' Style, Marketplace).
+             HQSegmentsControl(titles: options.map(\.title),
+@@ -147,6 +153,10 @@
+     /// False: the page sets `apportionsSegmentWidthsByContent` itself (Artifacts' filter: equal segments on the Mac).
+     var autoWidths = true
+ 
++    var onSoftCard = false {
++        didSet { if oldValue != onSoftCard { HQSegmentStyle.skin(self) } }
++    }
++
+     override func layoutSubviews() {
+         guard autoWidths else { return super.layoutSubviews() }
+         let font = drawnFont
+@@ -190,6 +200,16 @@
+     }
+ 
+     func updateUIView(_ control: UISegmentedControl, context: Context) {
++        (control as? HQSegmentedControl)?.onSoftCard = context.environment.hqOnSoftCard
++        // A live count or filter can change the titles while the picker stays on screen.
++        if control.numberOfSegments != titles.count {
++            control.removeAllSegments()
++            for (index, title) in titles.enumerated() { control.insertSegment(withTitle: title, at: index, animated: false) }
++        } else {
++            for (index, title) in titles.enumerated() where control.titleForSegment(at: index) != title {
++                control.setTitle(title, forSegmentAt: index)
++            }
++        }
+         context.coordinator.selected = $selected
+         context.coordinator.ticks = ticks
+         if control.selectedSegmentIndex != selected { control.selectedSegmentIndex = selected }
+@@ -397,15 +417,25 @@
+         return UIColor(red: r + (ir - r) * 0.2, green: g + (ig - g) * 0.2, blue: b + (ib - b) * 0.2, alpha: 1)
+     }
+ 
++    // Let the wallpaper show through the selection too. Lift dark tracks toward the
++    // theme's ink and keep the native light thumb and its shadow on light tracks.
++    private static let softSelection = UIColor { @Sendable traits in
++        let dark = traits.userInterfaceStyle == .dark
++        let fill = dark ? HQPalette.label : HQPalette.card
++        return fill.resolvedColor(with: traits).withAlphaComponent(dark ? 0.18 : 0.9)
++    }
++
+     static func skin(_ control: UISegmentedControl) {
+         if objc_getAssociatedObject(control, skinWatchedKey) == nil {
+             objc_setAssociatedObject(control, skinWatchedKey, true, .OBJC_ASSOCIATION_RETAIN)
+             control.registerForTraitChanges([ThemeGenerationTrait.self]) { (control: UISegmentedControl, _) in skin(control) }
+         }
+         let skinned = SkinListCards.skinned(control.traitCollection)
+-        let track: UIColor? = skinned ? trackFill : nil
++        // Keep the native selection and labels, but let the card show through the track.
++        let soft = (control as? HQSegmentedControl)?.onSoftCard == true
++        let track: UIColor? = soft ? .clear : (skinned ? trackFill : nil)
+         if control.backgroundColor != track { control.backgroundColor = track }
+-        let chosen: UIColor? = skinned ? chosenFill : nil
++        let chosen: UIColor? = soft ? softSelection : (skinned ? chosenFill : nil)
+         if control.selectedSegmentTintColor != chosen { control.selectedSegmentTintColor = chosen }
+         for state in [UIControl.State.normal, .selected] {
+             var attributes = control.titleTextAttributes(for: state) ?? [:]
+--- a/App/Root/HQPalette.swift
++++ b/App/Root/HQPalette.swift
+@@ -874,6 +874,7 @@
+                 }
+                 .hqMacCardCorners()   // [mac-ui-issues] a Mac group box's corners, not iOS's card ends
+                 // [backdrop-cards] On Soft Cards a little more room between sections, so each plate keeps its own.
++                .environment(\.hqOnSoftCard, backdrop && Backdrop.app.cards)
+                 .listSectionSpacing(backdrop && Backdrop.app.cards ? .custom(BackdropPlates.sectionSpacing) : .compact)
+                 .tint(Self.inkTint)
+                 .hqInkSwitches()   // [paper-ink]
+--- a/App/Sessions/SessionsHeaderView.swift
++++ b/App/Sessions/SessionsHeaderView.swift
+@@ -1756,6 +1756,16 @@
+     static var font: Font { Font.hq(.subheadline, weight: .medium) }
+ }
+ 
++private struct SessionSwitchBacking: ViewModifier {
++    func body(content: Content) -> some View {
++        if EditorialCard.usesSoftBacking {
++            content.background(SoftCardBackground(capsule: true))
++        } else {
++            content.hqPickGlass(false, in: Capsule(), prominent: true)
++        }
++    }
++}
++
+ struct SessionsPillsSwitch: View {
+     var model: SessionsHeaderModel
+     /// [mac-top] The Mac's switch names its sides; icons default off for a clean native segmented control.
+@@ -1785,7 +1795,13 @@
+         .animation(HQMotion.swiftUI(Self.switchSpring), value: selectedIndex)
+         .padding(dp(2))
+         .frame(height: SessionsMacControl.height)
+-        .background(Color.hqFill3, in: RoundedRectangle(cornerRadius: SessionsMacControl.radius, style: .continuous))
++        .background {
++            if EditorialCard.usesSoftBacking {
++                EditorialSoftBacking(radius: SessionsMacControl.radius)
++            } else {
++                RoundedRectangle(cornerRadius: SessionsMacControl.radius, style: .continuous).fill(Color.hqFill3)
++            }
++        }
+     }
+ 
+     private func macSwitchButton(_ view: SessionPills) -> some View {
+@@ -1889,7 +1905,7 @@
+                     RoundedRectangle(cornerRadius: DesktopRows.radius, style: .continuous).fill(Color.hqFill3)
+                 }
+             }
+-            .hqPickGlass(false, in: Capsule(), prominent: true)
++            .modifier(SessionSwitchBacking())
+             .accessibilityHidden(true)
+             .frame(height: touch)
+             // [switch-sides] The touch: a clear button over each side (its own drawing, unseen, sizes it), the outer one
+--- a/App/Theme/EditorialCard.swift
++++ b/App/Theme/EditorialCard.swift
+@@ -131,7 +131,7 @@
+ // MARK: - SwiftUI Surfaces
+ 
+ /// SoftCard backing anchored to `.app` backdrop at a custom editorial card radius.
+-private struct EditorialSoftBacking: UIViewRepresentable {
++struct EditorialSoftBacking: UIViewRepresentable {
+     var radius: CGFloat
+ 
+     func makeUIView(context: Context) -> SoftCardSurface {

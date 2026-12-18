@@ -1,0 +1,194 @@
+import { PageHeading } from './PageHeading'
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
+import { ChevronDown, Maximize2, Search, SquarePen } from 'lucide-react'
+import { guardWorkspace, modal, navigate, openAgent, openSessionDraft, set, settings, startDraft, useHQ } from '../store'
+import type { Bot, Thread } from '../shared/types'
+import { destinations, type Workspace } from '../workspace'
+import type { FeatureProps } from './agent/AgentHub'
+import { Inbox, Projects } from './agent/Projects'
+import { Conversation } from './agent/Conversation'
+import { Memories, TaskBoard } from './agent/Workspace'
+import { Routines } from './Details'
+import { faceSize } from './Face'
+import { GroupFace } from './Sidebar'
+import {QuickActions} from './quick/QuickActions'
+import { AllChats, ChatProjects } from './ChatDirectory'
+import { Button, Spinner } from './ui'
+import { load } from '../lazy'
+import '../agent.css'
+
+const WorkspaceFiles = lazy(load.workspaceFiles)
+const ShellPage = lazy(() => load.shellPage().then((m) => ({ default: m.ShellPage })))
+const Tiles = lazy(() => load.tiles().then((m) => ({ default: m.Tiles })))
+const Tasks = lazy(() => load.tasks().then((m) => ({ default: m.Tasks })))
+
+const protect = (kind?: string) => set({ workEdit: kind })
+export default function WorkPage({
+  route,
+  active,
+  t,
+  showSearch,
+  panel = false,
+}: {
+  route: Workspace
+  active: Bot
+  t: Thread
+  showSearch: boolean
+  panel?: boolean
+}) {
+  const bots = useHQ((s) => s.bots)
+  const readOnly = useHQ(s => s.host?.readOnly)
+  const askProject = useHQ(s => s.host?.engine !== 'openclaw' && s.prefs.askNewProject !== false)
+  const recording = useHQ(s => !!s.recording)
+  const { page, profile } = route
+  const groupFiles = page === 'files' && !!active.members && profile === active.id
+  const bot = groupFiles ? active : bots.find((b) => b.id === profile && !b.members)
+  const title = useRef<HTMLHeadingElement>(null)
+  const [taskTitle, setTaskTitle] = useState<HTMLSpanElement | null>(null)
+  useLayoutEffect(() => {
+    // The workspace can finish loading after the user has opened More again.
+    if (document.querySelector('#workspace-more:popover-open')) return
+    if (page === 'sessions' && bot) return
+    title.current?.focus({ preventScroll: true })
+  }, [page])
+  const { label } = destinations[page]
+  function content(bot: Bot) {
+    const props: FeatureProps = {
+      bot,
+      t: t.profile === bot.id ? t : undefined,
+      preferences: (tab) => settings(tab, bot.id),
+      go: (next, query) => openAgent(next, query, bot.id),
+      leave: guardWorkspace,
+      protect,
+      // Configuration is fetched afresh each time the Hermes dialog opens.
+      invalidate: () => {},
+    }
+    switch (page) {
+      case 'sessions':
+        return <Sessions bot={bot} panel={panel} />
+      case 'terminal':
+        return <ShellPage/>
+      case 'quick-actions':
+        return <QuickActions bot={bot}/>
+      case 'board':
+        return <TaskBoard {...props} workspace />
+      case 'jobs':
+        return <Routines bot={bot} workspace protect={protect} />
+      case 'files':
+        return <WorkspaceFiles bot={bot} t={t} />
+      case 'tiles':
+        return <Tiles bot={bot} protect={protect} />
+      case 'tasks':
+        return <Tasks bot={bot} protect={protect} titleSlot={taskTitle} showSearch={showSearch} />
+      case 'projects':
+        return <Projects {...props} />
+      case 'memory':
+        return <Memories {...props} />
+      case 'activity':
+        return <Conversation {...props} activity />
+      case 'inbox':
+        return <Inbox {...props} openJobs={() => navigate('jobs', bot.id)} />
+    }
+  }
+  const Page = page === 'sessions' ? 'div' : 'main'
+  return (
+    <Page
+      role={panel ? 'complementary' : 'main'}
+      id={panel ? 'session-list' : undefined}
+      className={'agent-dialog ' + (panel ? 'sidebar sessions-surface' : page === 'sessions' ? 'work-page sessions-surface' : 'work-page')}
+      aria-label={label}
+    >
+      <header className="work-header window-drag">
+        <PageHeading ref={title} title={label} scope={page === 'tasks' || page === 'tiles' ? 'Shared across Bots' : undefined} />
+        {page === 'tasks' && <span ref={setTaskTitle} className="task-header-view" />}
+        {showSearch && page !== 'tasks' && <Button icon={Search} label="Search" onClick={() => modal('search')} plain />}
+        {panel ? (
+          <Button plain icon={Maximize2} label="Expand Sessions" onClick={() => navigate('sessions', profile)} />
+        ) : page === 'terminal' ? <small>Gateway computer</small> : page === 'tasks' || page === 'tiles' ? null : groupFiles ? (
+          <span className="work-profile">
+            <GroupFace bot={active} size={faceSize.inline} />
+            <span className="ellipsis">{active.name}</span>
+          </span>
+        ) : (
+          <label className="work-profile">
+            {bot && <GroupFace bot={bot} size={faceSize.inline} />}
+            <span className="ellipsis">{bot?.name || 'Choose a Bot'}</span>
+            <ChevronDown size={14} />
+            <select
+              value={bot?.id || ''}
+              aria-label="Workspace Bot"
+              onChange={(e) => navigate(page, e.target.value)}
+            >
+              {!bot && (
+                <option value="" disabled>
+                  Choose a Bot
+                </option>
+              )}
+              {bots
+                .filter((b) => !b.members)
+                .map((b) => (
+                  <option value={b.id} key={b.id}>
+                    {b.name} · @{b.id}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
+        {page === 'sessions' && bot && !readOnly && (
+          <Button
+            plain
+            icon={SquarePen}
+            label="New chat"
+            disabled={recording}
+            onClick={() => panel ? openSessionDraft() : askProject ? modal('newChatWith', bot.id) : startDraft(bot.id, '', undefined, true)}
+          />
+        )}
+      </header>
+      <div className="work-canvas">
+        <div className="agent-scroll work-scroll" key={page === 'sessions' ? page : page + ':' + bot?.id}>
+          <div className={'agent-fields work-body work-' + page}>
+            {bot ? (
+              <Suspense fallback={<div className="progress"><Spinner /></div>}>
+                {content(bot)}
+              </Suspense>
+            ) : (
+              <p role="status">This Bot is no longer available. Choose another Bot to continue.</p>
+            )}
+          </div>
+        </div>
+      </div>
+    </Page>
+  )
+}
+
+function Sessions({ bot, panel }: { bot: Bot; panel: boolean }) {
+  const projects = useHQ(s => s.host?.engine !== 'openclaw' && !s.prefs.hideSessionProjects)
+  const [choice, select] = useState<'Chats' | 'Projects'>('Chats')
+  const view = projects ? choice : 'Chats'
+  const [visited, visit] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (panel || document.querySelector('#workspace-more:popover-open')) return
+    const section = root.current?.querySelector<HTMLElement>(':scope > div:not([hidden]):not(.sessions-tabs)')
+    const field = section?.querySelector<HTMLInputElement>('input[type="search"]')
+    const target = field || section?.querySelector<HTMLElement>('[aria-current="true"]') || section?.querySelector('button')
+    target?.focus({ preventScroll: true })
+    field?.select()
+  }, [panel])
+  return (
+    <div className="sessions-page" ref={root}>
+      {projects && (
+        <div className="sessions-tabs segment-strip" role="group" aria-label="Session list">
+          {(['Chats', 'Projects'] as const).map(name => (
+            <button key={name} data-session-list={name === 'Chats' ? '' : undefined} aria-pressed={view === name} onClick={() => {
+              select(name)
+              if (name === 'Projects') visit(true)
+            }}>{name}</button>
+          ))}
+        </div>
+      )}
+      <div hidden={view !== 'Chats'}><AllChats workspace /></div>
+      {projects && visited && <div hidden={view !== 'Projects'}><ChatProjects bot={bot} workspace /></div>}
+    </div>
+  )
+}

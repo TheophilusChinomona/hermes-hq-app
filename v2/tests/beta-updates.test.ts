@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import test from 'node:test'
+import type { AutoUpdater, Dialog, MessageBoxOptions } from 'electron'
+import { betaUpdates } from '../electron/betaUpdates'
+
+function fixture() {
+  let menu = { label: '', enabled: true }
+  const calls: string[] = []
+  const phases: (string | undefined)[] = []
+  const prompts: MessageBoxOptions[] = []
+  const updater = Object.assign(new EventEmitter(), {
+    setFeedURL: ({ url }: { url: string }) => calls.push(url),
+    checkForUpdates: () => calls.push('check'),
+    quitAndInstall: () => calls.push('install'),
+  })
+  const dialog = {
+    async showMessageBox(box: MessageBoxOptions) {
+      prompts.push(box)
+      return { response: prompts.length === 1 ? 1 : 0 }
+    },
+  }
+  const updates = betaUpdates(
+    updater as unknown as AutoUpdater,
+    dialog as unknown as Dialog,
+    '2.0.5',
+    () => menu,
+    (phase) => phases.push(phase),
+  )
+  function rebuild() {
+    const next = updates.menuItem()
+    menu = next
+    return next
+  }
+  return { menu: rebuild(), calls, prompts, updater, check: updates.check, rebuild, updates, phases }
+}
+
+test('More reflects a download, clears failures and can reopen only the ready restart prompt', async () => {
+  const { calls, prompts, updater, updates, phases } = fixture()
+  await updates.review()
+  assert.deepEqual(calls, [])
+  updates.check(false)
+  assert.equal(updates.phase, undefined)
+  updater.emit('update-available')
+  await updates.review()
+  assert.equal(prompts.length, 0)
+  updater.emit('error', new Error())
+  assert.equal(updates.phase, undefined)
+  updates.check(false)
+  updater.emit('update-available')
+  updater.emit('update-downloaded', {}, '', '2.0.6')
+  await updates.review() // The first prompt is still visible.
+  assert.equal(prompts.length, 1)
+  assert.equal(updates.phase, 'ready')
+  assert.deepEqual(phases, ['downloading', undefined, 'downloading', 'ready'])
+  assert.equal(calls.at(-1), 'check')
+  await updates.review()
+  assert.equal(prompts.length, 2)
+  assert.equal(calls.at(-1), 'install')
+})
+
+test('rebuilding the Mac menu preserves progress, retry and the pending restart after Later', async () => {
+  const { menu, calls, prompts, updater, check, rebuild } = fixture()
+  assert.equal(menu.id, 'beta-updates')
+  check(false)
+  const checking = rebuild()
+  assert.equal(checking.label, 'Checking for Updates…')
+  assert.equal(checking.enabled, false)
+  updater.emit('error', new Error())
+  const retry = rebuild()
+  assert.equal(retry.label, 'Check for Updates…')
+  assert.equal(retry.enabled, true)
+  retry.click()
+  updater.emit('update-available')
+  const downloading = rebuild()
+  assert.equal(downloading.label, 'Downloading Update…')
+  assert.equal(downloading.enabled, false)
+  downloading.click()
+  assert.deepEqual(calls.slice(1), ['check', 'check'])
+
+  // The fixture chooses Later for the first dialog, then confirms the next one.
+  assert.equal(prompts.length, 0)
+  updater.emit('update-downloaded', {}, '', '2.0.6')
+  await Promise.resolve()
+  const restart = rebuild()
+  assert.equal(restart.label, 'Restart to Update…')
+  assert.equal(restart.enabled, true)
+  assert.equal(prompts.length, 1)
+  restart.click()
+  await Promise.resolve()
+  assert.equal(prompts.length, 2)
+  assert.deepEqual(calls.slice(1), ['check', 'check', 'install'])
+})
+
+test('beta checks coalesce and a background failure stays quiet', () => {
+  const { check, updater, menu, calls, prompts } = fixture()
+  check(false)
+  check()
+  assert.equal(menu.enabled, false)
+  assert.deepEqual(calls, ['https://gethqapp.com/beta/mac/arm64/2.0.5', 'check'])
+  updater.emit('error', new Error())
+  assert.equal(menu.enabled, true)
+  check(false)
+  updater.emit('update-not-available')
+  assert.equal(prompts.length, 0)
+  check()
+  updater.emit('update-not-available')
+  assert.match(prompts[0].detail!, /2\.0\.5/)
+  check()
+  updater.emit('error', new Error())
+  assert.equal(prompts[1].type, 'warning')
+  assert.equal(menu.enabled, true)
+})
+
+test('a downloaded update waits for restart, including after choosing Later', async () => {
+  const { check, updater, menu, calls, prompts } = fixture()
+  check(false)
+  updater.emit('update-available')
+  assert.equal(menu.enabled, false)
+  updater.emit('update-downloaded', {}, '', '2.0.6')
+  await Promise.resolve()
+  assert.equal(menu.label, 'Restart to Update…')
+  assert.equal(prompts[0].cancelId, 1)
+  assert.match(prompts[0].message, /2\.0\.6/)
+  check(false)
+  assert.equal(prompts.length, 1)
+  assert.equal(calls.at(-1), 'check')
+  check()
+  await Promise.resolve()
+  assert.deepEqual(calls.slice(1), ['check', 'install'])
+})

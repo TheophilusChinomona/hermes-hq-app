@@ -1,0 +1,58 @@
+--- a/HermesKit/Net/RPCFrame+responses.swift
++++ b/HermesKit/Net/RPCFrame+responses.swift
+@@ -62,5 +62,13 @@
+         var payload: JSONValue = ["session_id": .string(session), "ids": .array(ids), "pending_approval": pending,
+                                   "method": .string(method), "epoch": .number(Double(epoch))]
+-        if let promptIds, case .object(var o) = payload { o["prompt_ids"] = .array(promptIds); payload = .object(o) }
++        if let promptIds, case .object(var o) = payload {
++            o["prompt_ids"] = .array(promptIds)
++            // The authority uses an approval's prompt_id as its approval.pending request_id.
++            o["approval_ids"] = .array((result["prompts"]?.array ?? []).compactMap { prompt in
++                guard prompt["kind"]?.string == "approval", let id = prompt["prompt_id"]?.string, !id.isEmpty else { return nil }
++                return .string(id)
++            })
++            payload = .object(o)
++        }
+         out.append(GatewayEvent(type: LocalEvent.openRequests, sessionId: session, seq: nil, payload: payload))
+         return out
+--- a/HermesKit/Chat/ServerRequests.swift
++++ b/HermesKit/Chat/ServerRequests.swift
+@@ -740,4 +740,5 @@
+         // [authority] A snapshot's `prompts` (resume only; `session.events.since` has none) names the shared questions.
+         let promptIds = p["prompt_ids"]?.array.map { Set($0.compactMap(\.string)) }
++        let approvalIds = Set((p["approval_ids"]?.array ?? []).compactMap(\.string))
+         var changedAny = false
+         var kept: [Entry] = []
+@@ -768,6 +769,7 @@
+                 }
+             } else if method != "session.events.since" {
+-                // A queue-only approval: confirmed by `pending_approval`, else gone (resume/activate only).
+-                if let pending, pending["request_id"]?.string == entry.queueRequestId {
++                // Authority snapshots list all pending approvals. Sidecars name one in pending_approval.
++                if let request = entry.queueRequestId,
++                   approvalIds.contains(request) || pending?["request_id"]?.string == request {
+                     entry.unconfirmedSince = nil
+                 } else {
+--- a/Tests/Questions/ServerRequestCenterTests.swift
++++ b/Tests/Questions/ServerRequestCenterTests.swift
+@@ -300,4 +300,20 @@
+     }
+ 
++    @Test(arguments: ["session.resume", "session.activate"])
++    func authorityKeepsOnlyStillPendingQueueApprovals(method: String) {
++        openRequests([], pending: ["request_id": "abc", "command": "ls", "description": "list"])
++        func snapshot(_ prompts: JSONValue) {
++            let events = OpenRequestsIntercept.events(method: method, params: ["session_id": .string(session)],
++                                                      result: ["open_requests": [], "prompts": prompts], epoch: 1)
++            for event in events { center.receive(event) }
++        }
++        let other: JSONValue = ["kind": "approval", "prompt_id": "other"]
++        snapshot([other, ["kind": "approval", "prompt_id": "abc"]])
++        #expect(prompts.approvals.map(\.id) == ["queue:abc"])
++        #expect(client.answers.isEmpty)
++        snapshot([other, ["kind": "clarify", "prompt_id": "abc"]])
++        #expect(prompts.approvals.isEmpty)
++    }
++
+     @Test func pendingApprovalAddsAQueueOnlyCardAndResumeDropsIt() {
+         openRequests([], pending: ["request_id": "abc", "command": "ls", "description": "list", "choices": ["once", "deny"]])

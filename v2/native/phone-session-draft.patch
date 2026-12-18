@@ -1,0 +1,522 @@
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -444,8 +444,8 @@
+     /// [start-page] The Mac's start page: a new chat with the bot that is made on the gateway by its first message, not
+     /// by being on show (`LiveChatSession.opensOnFirstSend`, as a task's), so a launch leaves no empty chat behind.
+     /// Nil when no live chat can be made (signed out).
+-    func startChat(for bot: Bot) -> ChatSessionModel? {
+-        guard let live = newChat(for: bot, folder: nil) as? LiveChatSession else { return nil }
++    func startChat(for bot: Bot, folder: String? = nil, start: [String: JSONValue] = [:]) -> ChatSessionModel? {
++        guard let live = newChat(for: bot, folder: folder, start: start) as? LiveChatSession else { return nil }
+         live.opensOnFirstSend = true
+         botStore?.noteChatOpening(false)
+         return live
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -396,11 +396,7 @@
+                 page: "sessions",
+                 filterMenu: phone ? nil : menu,
+                 search: phone ? nil : search,
+-                // [sessions-m9] The New Chat sheet, a picked chip's bot lit (§7.3).
+-                compose: .action({ [weak self] in
+-                    guard let self else { return }
+-                    self.organizer?.compose(profile: self.pickedBot, asksProject: self.services.account?.isOpenClaw != true)
+-                }),
++                compose: .action({ [weak self] in self?.composeSession() }),
+                 filterLabel: "Filter and Sort"))
+             capsule.onSearchScopeChange = { [weak self] index in
+                 // Scope index 0 = "All chats" (global default), index 1 = current scoped filter.
+@@ -530,8 +526,13 @@
+         if store?.releaseNew() == true { setNeedsReload(animated: false) }
+     }
+ 
++    func composeSession() {
++        if !openSessionDraft() { organizer?.compose(profile: pickedBot, asksProject: services.account?.isOpenClaw != true) }
++    }
++
+     override func viewDidAppear(_ animated: Bool) {
+         super.viewDidAppear(animated)
++        showSessionDraftIfNeeded()
+         installBarItemTips()   // [Mac UI check 2026-11-13] the bar's icon buttons name themselves under the pointer
+         otherAppsOnTop = false           // Back inside a chat pushed from here says the unread count again
+         schedulePeek()
+@@ -2467,7 +2468,7 @@
+                 let chipOnly = SessionFilterWords.filterCount(state) == 0 ? state.botFilter : nil
+                 let botName = chipOnly.map { owners[$0]?.name ?? Self.readableProfileName($0) }
+                 let compose: (() -> Void)? = organizer == nil ? nil : { [weak self] in
+-                    self?.organizer?.compose(profile: self?.pickedBot, asksProject: true)
++                    self?.composeSession()
+                 }
+                 showEmptyState(UIHostingConfiguration {
+                     SessionsNoMatchView(bot: botName, compose: compose) { [weak self] in self?.perform(.clear, nil) }
+@@ -2485,7 +2486,7 @@
+                     button.title = "New Chat"
+                     empty.button = button
+                     empty.buttonProperties.primaryAction = UIAction { [weak self] _ in
+-                        self?.organizer?.compose(profile: self?.pickedBot, asksProject: true)
++                        self?.composeSession()
+                     }
+                 }
+                 showEmptyState(empty)
+@@ -2496,6 +2497,9 @@
+         }
+         slowClock.update(loading: listEmpty && !searching && loadEmptyState == .loading)   // UX study #206
+         scheduleRollover()
++        if paneKeepsSelection, (tabBarController as? MainTabController)?.split?.detailIsEmpty == true {
++            showSessionDraftIfNeeded()   // the roster can arrive after the list
++        }
+     }
+ 
+     /// What an empty list shows: Loading or "Couldn’t Load Chats" while nothing is on hand, else its usual words. With
+@@ -2599,6 +2603,10 @@
+ 
+     /// Marks the row of the chat the right pane shows (`key`: profile + stored id); nil clears it.
+     func markOnShow(_ key: String?, keepsSelection: Bool) {
++        if keepsSelection && !paneKeepsSelection {
++            // The same list can stay visible as an iPad window widens into two panes.
++            DispatchQueue.main.async { [weak self] in self?.showSessionDraftIfNeeded() }
++        }
+         paneKeepsSelection = keepsSelection
+         onShowKey = keepsSelection ? key : nil
+         guard isViewLoaded, dataSource != nil else { return }
+@@ -3855,7 +3863,7 @@
+             let hasBots = organizer?.projectBotChoices(key: key).isEmpty == false
+             barCapsule?.composeItem?.isEnabled = canStartProjectChat(key, hasBots: hasBots)
+         } else {
+-            barCapsule?.composeItem?.isEnabled = true
++            barCapsule?.composeItem?.isEnabled = state.openClaw || (!store.readOnlyGateway && !bots.isEmpty)
+         }
+         let composeIn = composeKey.flatMap { key in state.projects.first { $0.key == key && key != SessionProjects.homeKey }?.label }
+         // [project-default-bot] And with which bot, when the project has a default one (no bot's pill picked).
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -590,11 +590,14 @@
+         switch action {
+         case "new-chat":
+             // [customtabs] With Sessions hidden the new chat opens on Bots (its push goes there).
+-            guard let root = MainTabController.current, let organizer = root.sessionsViewController.organizer,
+-                  let stack = root.listStack(.sessions) else { return }
++            guard let root = MainTabController.current, let stack = root.listStack(.sessions) else { return }
++            root.sessionsViewController.loadViewIfNeeded()
++            guard let organizer = root.sessionsViewController.organizer else { return }
+             root.show(stack)
+             stack.popToRootViewController(animated: false)
+-            organizer.newChat(profile: context.botChoices.first?.id ?? "default")
++            if !root.sessionsViewController.openSessionDraft() {
++                organizer.newChat(profile: context.botChoices.first?.id ?? "default")
++            }
+         case "new-bot":
+             NewBotFlow.present(from: host, services: context.services)
+         case "new-task":
+--- a/App/Sessions/SessionsOrganizer.swift
++++ b/App/Sessions/SessionsOrganizer.swift
+@@ -49,8 +49,26 @@
+     var store: SessionStore? {
+         let current = sessionsServices.sessionStore
+         // Never apply a delayed menu choice to a newly focused gateway.
++        if draftChoice != nil, current !== draftStore { return nil }
+         return drawerOpen == nil || current === drawerStore ? current : nil
+     }
++    // An organizer presented from an unsent Sessions chat returns the resolved folder and
++    // model settings to that draft. Never complete an old sheet against another gateway.
++    private var draftChoice: ((String, String?, [String: JSONValue]) -> Void)?
++    private weak var draftStore: SessionStore?
++    private var requiresProjectHolder: Bool { drawerOpen != nil || draftChoice != nil }
++
++    func selectDraftProject(profile: String, choice: @escaping (String, String?, [String: JSONValue]) -> Void) {
++        guard let store else { return }
++        draftStore = store
++        draftChoice = choice
++        store.loadProjects(also: [profile])
++        let choices = store.newChatEntries().filter {
++            !store.archivedProjects.contains($0.key) && !projectBotChoices(key: $0.key).isEmpty
++        }
++        presentNewChat(projects: choices, picked: profile)
++    }
++
+     private var isOpenClaw: Bool { services.account?.isOpenClaw == true }
+ 
+     /// Where a row's HUD, Undo pill and popover show: the page its row is on (the list, or the Other Apps page pushed
+@@ -577,13 +595,18 @@
+     /// The New Chat sheet. The sheet itself is dismissed, and the pick delivered once, as `chooseBot` does.
+     private func presentNewChat(projects: [SessionProjectEntry], picked: String?) {
+         // Hidden bots are left out, as the chips leave them out (Hermes and the picked chip's bot are always offered).
+-        let bots = services.bots.filter { !$0.hidden || $0.id == "default" || $0.id == picked }
++        let bots = draftChoice == nil ? services.bots.filter { !$0.hidden || $0.id == "default" || $0.id == picked }
++            : MainChatBot.choices(in: services)
+         let ordered = bots.filter { $0.id == "default" } + bots.filter { $0.id != "default" }
+         guard let host = presenter, !ordered.isEmpty else { newChat(profile: picked ?? "default"); return }
+         final class Box { weak var sheet: UINavigationController?; var delivered = false; var bot = "" }
+         let box = Box()
+         let start: (String, String?) -> Void = { [weak self] bot, project in
+             guard !box.delivered else { return }
++            if let self, self.draftChoice != nil {
++                guard let store = self.store, !store.readOnlyGateway,
++                      MainChatBot.choices(in: self.services).contains(where: { $0.id == bot }) else { return }
++            }
+             box.delivered = true
+             // New Project…: the New Project alert for the lit bot, then the chat starts in the project made.
+             if project == NewChatSheetView.newProjectTag {
+@@ -591,7 +614,7 @@
+                 self?.newProject(profile: bot, startsChat: true)
+                 return
+             }
+-            if self?.drawerOpen == nil || project == nil { NewChatLast.note(bot: bot, project: project) }
++            if self?.requiresProjectHolder == false || project == nil { NewChatLast.note(bot: bot, project: project) }
+             if let project { self?.newChat(inProject: project, profile: bot) } else { self?.newChat(profile: bot) }
+         }
+         let opensOn = NewChatLast.opensOn(picked: picked, last: NewChatLast.bot, among: ordered.map(\.id))
+@@ -628,7 +651,7 @@
+         }
+         box.bot = opensOn
+         let view = NewChatSheetView(bots: ordered, projects: projects, looks: looks, bot: opensOn, recent: recent, start: pick, showAll: showAll,
+-                                    onBot: { box.bot = $0 })
++                                    onBot: { box.bot = $0 }, choosingProject: draftChoice != nil)
+         let page = NewChatKeysPage(rootView: AnyView(HQScaledRoot(view)))
+         // [Mac UI check 2026-11-13] C2: Return starts the chat with the lit bot, as the Start Chat button at the foot does.
+         page.onReturn = { pick(box.bot, nil) }
+@@ -646,7 +669,7 @@
+             PanePopover.hangNext(on: list.composeAnchor?.bar, rect: list.composeAnchor?.rect, arrow: .up, from: list,
+                                  size: CGSize(width: dp(400), height: dp(640)), bar: false)
+         }
+-        let sheet = ChatSheet.wrap(page, title: "New Chat", detents: [fit, .large()])
++        let sheet = ChatSheet.wrap(page, title: draftChoice == nil ? "New Chat" : "Choose a Project", detents: [fit, .large()])
+         box.sheet = sheet
+         host.present(sheet, animated: true)
+     }
+@@ -685,7 +708,7 @@
+             ?? (key as NSString).lastPathComponent
+         // Drawer membership includes bots that merely worked in this folder. Never add a project to
+         // one of them implicitly. Offer a bot that actually has the folder, even for a stale default.
+-        if drawerOpen != nil {
++        if requiresProjectHolder {
+             let choices = projectBotChoices(key: key).map(\.id)
+             guard ProjectSheets.canStartChat(store: store, key: key, hasBots: !choices.isEmpty) else { return }
+             let start: (String) -> Void = { [weak self] id in
+@@ -731,7 +754,7 @@
+         let own = store.projectHolders(key: key).map(\.profile).filter { id in
+             bots.contains { $0.id == id && (!$0.hidden || id == "default") }
+         }
+-        let available = drawerOpen == nil ? bots.map(\.id) : own
++        let available = requiresProjectHolder ? own : bots.map(\.id)
+         return ProjectDefaultBot.resolve(stored: store.projectBotChoice(key), own: own, bots: available)
+     }
+ 
+@@ -740,7 +763,8 @@
+     func projectBotChoices(key: String) -> [(id: String, name: String)] {
+         let usual = projectDefaultBot(key: key)
+         var bots = services.bots.filter { !$0.hidden || $0.id == "default" || $0.id == usual }
+-        if drawerOpen != nil {
++        if requiresProjectHolder {
++            if draftChoice != nil { bots = MainChatBot.choices(in: services) }
+             let holders = Set(store?.projectHolders(key: key).map(\.profile) ?? [])
+             bots.removeAll { !holders.contains($0.id) }
+         }
+@@ -781,11 +805,11 @@
+     func chooseBot(project: (name: String, bots: [String])? = nil,
+                    usual: (bot: String?, set: (String) -> Void)? = nil, _ picked: @escaping (String) -> Void) {
+         var bots = services.bots.filter { !$0.hidden || $0.id == "default" || project?.bots.contains($0.id) == true }
+-        if drawerOpen != nil, let project {
++        if requiresProjectHolder, let project {
+             bots.removeAll { !project.bots.contains($0.id) }
+             guard !bots.isEmpty else { return }
+         }
+-        guard bots.count > 1 || (drawerOpen != nil && project != nil), let host = presenter else {
++        guard bots.count > 1 || (requiresProjectHolder && project != nil), let host = presenter else {
+             picked(bots.first?.id ?? "default")
+             return
+         }
+@@ -826,6 +850,7 @@
+     /// `folder`: a project's root; the chat starts there.
+     /// [project-new-chat-model] `start`: what the project's settings add to `session.create`.
+     func newChat(profile: String, folder: String? = nil, start: [String: JSONValue] = [:]) {
++        if let draftChoice { draftChoice(profile, folder, start); return }
+         if drawerOpen != nil {
+             guard let store, !store.readOnlyGateway, drawerSurface?.window != nil else { return }
+         }
+@@ -1369,6 +1394,7 @@
+     var showAll: (_ bot: String) -> Void = { _ in }
+     /// The lit bot changed (the sheet's Return starts the chat with it).
+     var onBot: (_ bot: String) -> Void = { _ in }
++    var choosingProject = false
+ 
+     private var faceSize: CGFloat { Theme.isDesktop ? HQFont.scaled(20) : HQFont.scaled(24) }
+     /// A sheet card's row margin: the Mac's one list gutter; 16 pt on the iPhone and iPad, as its form rows.
+@@ -1496,7 +1522,7 @@
+         // Start Chat stays at the foot of the sheet, under the thumb, however long the list is (owner 2026-11-11).
+         .safeAreaInset(edge: .bottom, spacing: 0) {
+             Button { start(bot, nil) } label: {
+-                Text("Start Chat")
++                Text(choosingProject ? "No Project" : "Start Chat")
+                     .font(Font.hq(.body, weight: .semibold))
+                     .frame(maxWidth: .infinity)
+                     .frame(height: HQFont.scaled(34))
+@@ -1506,7 +1532,7 @@
+             .padding(.horizontal, ListGutter.side)
+             .padding(.top, dp(8))
+             .padding(.bottom, dp(6))
+-            .accessibilityLabel("Start Chat with \(botName)")
++            .accessibilityLabel(choosingProject ? "No Project" : "Start Chat with \(botName)")
+             .accessibilityIdentifier("new-chat-start")
+         }
+     }
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -44,6 +44,11 @@
+     /// chat not made on the gateway yet, its message box in the middle of the pane under the bot's face and name until
+     /// the first message, then at the foot as in any chat. Set before the view loads.
+     var startPage = false
++    var sessionDraft: SessionDraft?
++    var isWaitingForSessionDraft: Bool {
++        sessionDraft != nil && (session as? LiveChatSession)?.opensOnFirstSend == true && session.messages.isEmpty
++    }
++    private var draftPosition: NSLayoutConstraint?
+     /// [start-page] The bots the face and name change the start page to (nil: no menu).
+     var startBotMenu: (() -> UIMenu?)? { didSet { if isViewLoaded { placeholder.botMenu = startPage ? startBotMenu : nil } } }
+     /// [start-page] The message box's own distance from the view's foot with the keys down (`restingBottomConstraints`).
+@@ -239,7 +244,7 @@
+     /// [tasks] The page holds the task's top (the Talk tip waits: its coming moved the newest end, which brought the
+     /// jump button, which sent the tip away, round and round under your finger, 2026-11-05). Nor while the task's chat
+     /// is empty: the tip lay over where the chat starts.
+-    var holdsLeadTop: Bool { suppressesTalkTip || ArrivalFirstWords.leads(self) || (lead != nil && (!leadPinEnded || rows.isEmpty)) }   // [first-run] no tip over the first words
++    var holdsLeadTop: Bool { suppressesTalkTip || isWaitingForSessionDraft || ArrivalFirstWords.leads(self) || (lead != nil && (!leadPinEnded || rows.isEmpty)) }   // [first-run] no tip over the first words
+     /// [tasks] Opens at the newest end, not the task's top: a reply's alert brought you for the reply.
+     func opensAtNewest() { leadPinEnded = true }
+     /// [tasks] A page's own panel pinned under the bar, outside the transcript (`setTopAccessory`, Pinned Task step 3).
+@@ -1373,6 +1378,18 @@
+                 self.composer.insertPrompt(starter.draft)
+             }
+         }
++        if let sessionDraft {
++            NotificationCenter.default.addObserver(self, selector: #selector(refreshChatStarters), name: InAppTips.didChange, object: nil)
++            placeholder.botMenu = { [weak sessionDraft, weak button = placeholder.botButton] in
++                sessionDraft?.botMenu(from: button)
++            }
++            placeholder.onProject = { [weak sessionDraft] in sessionDraft?.chooseProject() }
++            // The normal keyboard guide can always move the box higher. A short pane,
++            // a growing draft and the first message all keep the normal bottom anchor.
++            let limit = composer.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.centerYAnchor)
++            limit.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue + 1)
++            draftPosition = limit
++        }
+         if startPage { placeholder.botMenu = startBotMenu }   // [start-page]
+         // [talk] the intro's capsules (§5.6); Talk with the composer's light tap
+         placeholder.onTalk = { [weak self] in Haptics.play(.light); self?.beginTalk() }
+@@ -1850,15 +1867,15 @@
+     }
+ 
+     private var supportsChatStarters: Bool {
+-        DeviceWord.isMac || (UIDevice.current.userInterfaceIdiom == .phone && !startPage)
+-    }
+-
+-    private func refreshChatStarters() {
++        sessionDraft != nil || DeviceWord.isMac || (UIDevice.current.userInterfaceIdiom == .phone && !startPage)
++    }
++
++    @objc private func refreshChatStarters() {
+         if supportsChatStarters, case .empty = placeholder.mode { updatePlaceholder(animated: false) }
+     }
+ 
+     private var offersChatStarters: Bool {
+-        guard supportsChatStarters, IntroSplash.isOn,
++        guard supportsChatStarters, IntroSplash.isOn, sessionDraft == nil || InAppTips.isOn,
+               !ArrivalFirstWords.leads(self), lead == nil, roomChrome == nil, titleOverride == nil,
+               case .ready = session.connection, !session.isRunning, session.messages.isEmpty, !session.hasOlder,
+               promptDock == nil, (session as? ChatPrompting)?.prompts.isEmpty != false else { return false }
+@@ -1875,6 +1892,15 @@
+         }
+         if offersChatStarters {
+             intro.starters = ChatStarter.suggestions(bot: botName, role: intro.role, about: intro.about, inProject: showsProjectSubtitle)
++        }
++        if isWaitingForSessionDraft {
++            intro.draftProject = sessionProject?.name ?? "Choose a Project"
++            intro.showDraftIntro = IntroSplash.isOn
++            intro.role = nil
++            intro.about = nil
++            intro.talk = false
++            intro.info = false
++            intro.name = intro.name && IntroSplash.isOn
+         }
+         // [start-page] Only who it is: the box under it is the way to start, and Talk is the box's own button.
+         if startPage, DeviceWord.isMac {
+@@ -1912,7 +1938,7 @@
+             case .open:
+                 // [settings] Intro Splash off: the empty chat is blank above the message bar.
+                 mode = roomChrome != nil ? nil
+-                    : IntroSplash.isOn ? .empty(name: botName, head: session.head, profile: session.profile, intro: emptyIntro())   // [talk] [groups]
++                    : (IntroSplash.isOn || isWaitingForSessionDraft) ? .empty(name: botName, head: session.head, profile: session.profile, intro: emptyIntro())   // [talk] [groups]
+                     : .blank
+             }
+         }
+@@ -1921,6 +1947,14 @@
+             var lifted = false
+             if let mode { switch mode { case .empty, .blank: lifted = true; default: break } }
+             setStartLift(lifted, animated: animated)
++        }
++        if let draftPosition {
++            if case .empty(_, _, _, let intro) = mode, intro.draftProject != nil, !intro.hasDraft {
++                draftPosition.constant = intro.starters.isEmpty ? (intro.showDraftIntro ? 166 : 96) : 246
++                draftPosition.isActive = true
++            } else {
++                draftPosition.isActive = false
++            }
+         }
+         guard mode != placeholder.mode else { return }
+         #if targetEnvironment(macCatalyst)
+--- a/App/Chat/ChatPlaceholderView.swift
++++ b/App/Chat/ChatPlaceholderView.swift
+@@ -31,6 +31,8 @@
+         /// Drafts offered on an idle, empty chat.
+         var starters: [ChatStarter] = []
+         var hasDraft = false
++        var draftProject: String?
++        var showDraftIntro = true
+ 
+         /// The role shows only when it differs from the name; the description only when it differs from the role
+         /// (`W:src/ui-bots/bot-intro.tsx`).
+@@ -57,7 +59,9 @@
+     var isNamingChat: Bool { !nameEditor.isHidden }
+     /// [start-page] The bots the start page can change to (nil: the name is plain words). Asked for as the menu opens.
+     var botMenu: (() -> UIMenu?)? { didSet { if case .empty = mode { apply() } } }
+-    private let botButton = UIButton(type: .custom)
++    let botButton = SessionBotButton(type: .custom)
++    var onProject: (() -> Void)?
++    private var projectButton: UIButton?
+     /// [portal] The start page as the desktop's empty chat (`PortalComposer.greeting`): "Welcome back." in the display
+     /// face and a grey line asking what the bot should work on, left-aligned over the card's own column, 16 pt above
+     /// it. No face; the line opens the bots' menu the face and name open in every other look.
+@@ -435,9 +439,14 @@
+ 
+     private func apply() {
+         unsqueeze()
++        projectButton?.removeFromSuperview()
++        projectButton = nil
++        botButton.isHidden = true
++        titleLabel.isAccessibilityElement = true
+         starterList?.removeFromSuperview()
+         starterList = nil
+         titleLabel.accessibilityCustomActions = nil
++        botButton.accessibilityCustomActions = nil
+         #if targetEnvironment(macCatalyst)
+         startGreeting.isHidden = true
+         #endif
+@@ -469,12 +478,14 @@
+             bodyLabel.isHidden = false
+             botButton.isHidden = true
+         case .empty(let name, let raw, let profile, let intro):
+-            head.isHidden = false
++            head.isHidden = !intro.showDraftIntro
+             head.configure(raw: raw, profile: profile)
+             // [start-page] The name with a small chevron while it opens the bots' menu.
+-            let switches = intro.start && botMenu != nil
++            let draft = intro.draftProject != nil
++            let switches = (intro.start || draft) && botMenu != nil
++            let recipient = draft ? "Chat with " + name : name
+             if switches {
+-                let words = NSMutableAttributedString(string: name + " ")
++                let words = NSMutableAttributedString(string: recipient + " ")
+                 if let mark = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) {
+                     let attachment = NSTextAttachment(image: mark.withRenderingMode(.alwaysTemplate))
+                     attachment.bounds = CGRect(x: 0, y: 1, width: 12, height: 7)
+@@ -491,7 +502,8 @@
+             // (`applyPortalStart`), which brings its own display font.
+             titleLabel.font = HQFont.preferred(.title2)
+             botButton.isHidden = !switches
+-            botButton.accessibilityLabel = name
++            botButton.accessibilityLabel = recipient
++            titleLabel.isAccessibilityElement = !switches
+             botButton.menu = switches ? UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
+                 done(self?.botMenu?()?.children ?? [])
+             }]) : nil
+@@ -517,24 +529,32 @@
+             bodyLabel.font = HQFont.preferred(lines.about == nil ? .subheadline : .footnote)
+             bodyLabel.numberOfLines = lines.about == nil ? 0 : 4
+             stack.setCustomSpacing(lines.role == nil ? 10 : 4, after: titleLabel)
+-            if !intro.starters.isEmpty, !intro.start {
++            if let project = intro.draftProject {
++                titleLabel.font = HQFont.preferred(.title2).pagesWeight(.semibold)
++                bodyLabel.isHidden = true
++                let button = SessionDraft.projectButton(project) { [weak self] in self?.onProject?() }
++                let index = stack.arrangedSubviews.firstIndex(of: capsules) ?? stack.arrangedSubviews.count
++                stack.insertArrangedSubview(button, at: index)
++                projectButton = button
++            } else if !intro.starters.isEmpty, !intro.start {
+                 titleLabel.text = "Where should we start?"
+                 titleLabel.font = HQFont.preferred(.title2).pagesWeight(.semibold)
+                 roleLabel.text = [name, lines.role].compactMap { $0 }.joined(separator: " · ")
+                 roleLabel.isHidden = false
+                 stack.setCustomSpacing(dp(4), after: titleLabel)
+                 stack.setCustomSpacing(dp(lines.about == nil ? 20 : 10), after: roleLabel)
++            }
++            if !intro.starters.isEmpty, !intro.start {
+                 let list = ChatStartersView(intro.starters)
+                 list.onPick = { [weak self] in self?.onStarter?($0) }
+                 let index = stack.arrangedSubviews.firstIndex(of: capsules) ?? stack.arrangedSubviews.count
+                 stack.insertArrangedSubview(list, at: index)
+                 let width = list.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -dp(40))
+-                #if targetEnvironment(macCatalyst)
+-                // A regular empty chat keeps its composer at the foot and its actions with the intro.
+-                // Keep these rows readable across a wide pane; the launch page has its own cards.
+-                width.priority = .defaultHigh
+-                list.widthAnchor.constraint(lessThanOrEqualToConstant: dp(490)).isActive = true
+-                #endif
++                if draft || DeviceWord.isMac {
++                    // Keep the rows readable across a wide pane.
++                    width.priority = .defaultHigh
++                    list.widthAnchor.constraint(lessThanOrEqualToConstant: dp(490)).isActive = true
++                }
+                 width.isActive = true
+                 starterList = list
+             }
+@@ -656,9 +676,10 @@
+         }
+         squeezed = drop
+         // VoiceOver can still reach the same editable drafts when large type leaves no room for the rows.
++        let recipient: UIView = botButton.isHidden ? titleLabel : botButton
+         if let starterList, starterList.isHidden, !isNamingChat, case .empty(_, _, _, let intro) = mode {
+-            if titleLabel.accessibilityCustomActions == nil {
+-                titleLabel.accessibilityCustomActions = intro.starters.map { starter in
++            if recipient.accessibilityCustomActions == nil {
++                recipient.accessibilityCustomActions = intro.starters.map { starter in
+                     UIAccessibilityCustomAction(name: "Insert draft for \(starter.title)") { [weak self] _ in
+                         guard let self, let onStarter = self.onStarter else { return false }
+                         onStarter(starter)
+@@ -667,10 +688,10 @@
+                 }
+             }
+         } else {
+-            titleLabel.accessibilityCustomActions = nil
++            recipient.accessibilityCustomActions = nil
+         }
+         var starts = false
+-        if case .empty(_, _, _, let intro) = mode { starts = intro.start }
++        if case .empty(_, _, _, let intro) = mode { starts = intro.start || intro.draftProject != nil }
+         // [start-page] On the start page the intro rests on the message box under it, not in the middle of its room.
+         // [portal] 16 pt over the card, which stands `dp(3)` above the message box's own top.
+         let startGap = portal ? ChatMetrics.portalPoints(PortalComposer.greetingGap) + dp(3) : dp(Self.startGap)
+@@ -716,6 +737,7 @@
+         // Only controls take touches. Let the transcript and keyboard dismissal work underneath.
+         let hit = super.hitTest(point, with: event)
+         guard let hit else { return nil }
++        if let projectButton, hit.isDescendant(of: projectButton) { return hit }
+         if let starterList, hit is UIButton, hit.isDescendant(of: starterList) { return hit }
+         return [retryButton, talkButton, infoButton, nameButton, nameEditor, botButton].contains { hit.isDescendant(of: $0) } ? hit : nil
+     }
+--- a/App/Settings/AppPreferences.swift
++++ b/App/Settings/AppPreferences.swift
+@@ -21,6 +21,7 @@
+ 
+ enum InAppTips {
+     static let key = "hqn.inAppTips"
++    static let didChange = Notification.Name("hqn.inAppTips.changed")
+ 
+     static func isOn(in defaults: UserDefaults) -> Bool {
+         defaults.object(forKey: key) as? Bool ?? true
+@@ -31,6 +32,7 @@
+         set {
+             guard newValue != isOn else { return }
+             UserDefaults.standard.set(newValue, forKey: key)
++            NotificationCenter.default.post(name: didChange, object: nil)
+             AppLog.note("settings", "In-App Tips set to \(newValue)")
+         }
+     }

@@ -1,0 +1,786 @@
+diff --git a/App/Heads/EditHeadView.swift b/App/Heads/EditHeadView.swift
+index f5cceaa..2eb0a85 100644
+--- a/App/Heads/EditHeadView.swift
++++ b/App/Heads/EditHeadView.swift
+@@ -41,7 +41,7 @@ final class EditHeadModel {
+             start = record.forSaving
+         } else {
+             otherTheme = nil
+-            start = HeadRecord.defaultRecord(profile: bot.id)
++            start = HeadRecord.parse(bot.head) ?? HeadRecord.defaultRecord(profile: bot.id)
+         }
+         draft = start
+         revision = opened.revision
+@@ -85,17 +85,15 @@ final class EditHeadModel {
+         round += 1
+     }
+ 
+-    /// The draft in another theme (`themed`): a Shapes head starts with no board and a dot-matrix head never has one;
+-    /// another theme can't go without one. A Shapes form and a dot-matrix outline carry over as the nearest one.
++    /// Carry a compatible form over to the selected theme. HQ and Matrix always stand free.
+     static func themed(_ head: HeadRecord, _ theme: String) -> HeadRecord {
++        guard head.theme != theme else { return head }
+         var next = head
+         next.theme = theme
+-        if theme == "shape" || theme == "matrix" { next.tile = "none" } else if next.tile == "none" { next.tile = "dark" }
+-        if theme == "matrix" {
+-            next.form = MatrixDesign.Silhouette(stored: head.form).rawValue
+-        } else if !HeadRecord.forms.contains(next.form) {
+-            next.form = MatrixDesign.Silhouette(stored: head.form).shapesForm
+-        }
++        next.form = HeadRecord.form(head.form, for: theme)
++        next.accentDot = false
++        if theme == "hq" || theme == "shape" || theme == "matrix" { next.tile = "none" }
++        else if next.tile == "none" { next.tile = "dark" }
+         return next
+     }
+ 
+@@ -119,12 +117,12 @@ final class EditHeadModel {
+         notice = nil
+         var next = base
+         next.applyDescribed(described.parts)
+-        if next.theme == "matrix" { next.tile = "none" } else if next.theme != "shape", next.tile == "none" { next.tile = "dark" }
++        if next.theme == "hq" || next.theme == "matrix" { next.tile = "none" } else if next.theme != "shape", next.tile == "none" { next.tile = "dark" }
+         if !HeadLabels.offeredThemes.contains(next.theme) { next.theme = base.theme }
+         draft = next.forSaving
+     }
+ 
+-    /// A new seed: a new blob, creature, light or pattern.
++    /// A new seed: a new blob, creature or light.
+     func remix() {
+         var next = draft
+         next.seed = 1 + Int((Double.random(in: 0..<1) * 1e6).rounded(.down))
+@@ -311,6 +309,7 @@ struct EditHeadView: View {
+     @State private var describing = false
+     @State private var playing = false
+     @Environment(\.dynamicTypeSize) private var typeSize
++    @Environment(\.colorScheme) private var colorScheme
+     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+ 
+     var body: some View {
+@@ -403,10 +402,42 @@ struct EditHeadView: View {
+         phoneFace ? Color.hqLabel.opacity(0.06) : Color(uiColor: HQPalette.card)
+     }
+ 
++    private func facePreview(size: CGFloat, compact: Bool = false) -> some View {
++        let motion = !reduceMotion && !HQMotion.reduced && !PowerState.shared.saving
++        let hasAccent = model.draft.theme == "hq" && model.draft.accentDot
++        return HeadImage(head: model.draft.head, size: size, working: playing && motion)
++            .accessibilityElement()
++            .accessibilityLabel(phoneFace ? "\(model.bot.name)’s face" : "\(model.bot.name)’s head")
++            .accessibilityValue(Self.describe(model.draft))
++            .accessibilityIdentifier("edit-head.stage")
++            .overlay(alignment: hasAccent ? .topTrailing : .bottomTrailing) {
++                if motion && !compact {
++                    Button { playing.toggle() } label: {
++                        Image(systemName: playing ? "pause.fill" : "play.fill")
++                            .font(Font.hq(.caption, weight: .semibold))
++                            .foregroundStyle(Color.hqPage)
++                            .frame(width: 29, height: 29)
++                            .background(Color.hqLabel, in: Circle())
++                            .overlay(Circle().stroke(Color.hqPage, lineWidth: 2))
++                            .frame(width: 44, height: 44)
++                            .contentShape(Rectangle())
++                    }
++                    .buttonStyle(.plain)
++                    .accessibilityLabel(playing ? "Stop animation" : "Preview working animation")
++                    .accessibilityIdentifier("edit-head.motion")
++                    .offset(x: 10, y: hasAccent ? -8 : 8)
++                }
++            }
++            .task(id: playing) {
++                guard playing else { return }
++                do { try await Task.sleep(for: .seconds(4)) } catch { return }
++                playing = false
++            }
++    }
++
+     private func phoneStage(height: CGFloat) -> some View {
+         let small = height < 480 || typeSize.isAccessibilitySize
+         let size = min(HQFont.scaled(108), max(44, min(122, height * 0.18)))
+-        let motion = !reduceMotion && !HQMotion.reduced && !PowerState.shared.saving
+         return HStack(spacing: 0) {
+             phoneAction("Undo", icon: "arrow.uturn.backward", compact: small) { model.undoLast() }
+                 .disabled(model.undo == nil)
+@@ -414,29 +445,7 @@ struct EditHeadView: View {
+                 .accessibilityIdentifier("edit-head.undo")
+             Spacer(minLength: 0)
+             VStack(spacing: dp(8)) {
+-                HeadImage(head: model.draft.head, size: size, working: playing && motion)
+-                    .accessibilityElement()
+-                    .accessibilityLabel("\(model.bot.name)’s face")
+-                    .accessibilityValue(Self.describe(model.draft))
+-                    .accessibilityIdentifier("edit-head.stage")
+-                    .overlay(alignment: .bottomTrailing) {
+-                        if motion && !small {
+-                            Button { playing.toggle() } label: {
+-                                Image(systemName: playing ? "pause.fill" : "play.fill")
+-                                    .font(Font.hq(.caption, weight: .semibold))
+-                                    .foregroundStyle(Color.hqPage)
+-                                    .frame(width: 29, height: 29)
+-                                    .background(Color.hqLabel, in: Circle())
+-                                    .overlay(Circle().stroke(Color.hqPage, lineWidth: 2))
+-                                    .frame(width: 44, height: 44)
+-                                    .contentShape(Rectangle())
+-                            }
+-                            .buttonStyle(.plain)
+-                            .accessibilityLabel(playing ? "Stop animation" : "Preview working animation")
+-                            .accessibilityIdentifier("edit-head.motion")
+-                            .offset(x: 10, y: 8)
+-                        }
+-                    }
++                facePreview(size: size, compact: small)
+                 if !small {
+                     Text(model.bot.name)
+                         .font(.hq(.headline, weight: .semibold))
+@@ -445,11 +454,6 @@ struct EditHeadView: View {
+                 }
+             }
+             .frame(maxWidth: size + 32)
+-            .task(id: playing) {
+-                guard playing else { return }
+-                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+-                playing = false
+-            }
+             Spacer(minLength: 0)
+             phoneAction("Shuffle", icon: "shuffle", compact: small) { model.shuffle() }
+                 .accessibilityIdentifier("edit-head.shuffle")
+@@ -481,25 +485,30 @@ struct EditHeadView: View {
+     private var phoneThemes: some View {
+         let wideText = typeSize.isAccessibilitySize
+         let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: wideText ? 2 : 4)
+-        return LazyVGrid(columns: columns, spacing: dp(16)) {
+-            ForEach(HeadLabels.offeredThemes, id: \.self) { theme in
+-                let selected = theme == model.draft.theme
+-                let draft = selected ? model.draft : EditHeadModel.themed(model.draft, theme)
+-                phoneTile(HeadLabels.themes[theme] ?? theme, selected: selected) {
+-                    typing = false
+-                    model.pickTheme(theme)
+-                } picture: {
+-                    StripHeadImage(head: draft.head, size: 48)
++        return VStack(spacing: dp(16)) {
++            LazyVGrid(columns: columns, spacing: dp(16)) {
++                ForEach(HeadLabels.offeredThemes, id: \.self) { theme in
++                    let selected = theme == model.draft.theme
++                    let draft = selected ? model.draft : EditHeadModel.themed(model.draft, theme)
++                    phoneTile(HeadLabels.themes[theme] ?? theme, selected: selected) {
++                        typing = false
++                        model.pickTheme(theme)
++                    } picture: {
++                        StripHeadImage(head: draft.head, size: 48)
++                    }
++                    .accessibilityIdentifier("edit-head.theme-\(theme)")
+                 }
+-                .accessibilityIdentifier("edit-head.theme-\(theme)")
+             }
+-            phoneTile("Describe", selected: describing) {
+-                describing.toggle()
+-            } picture: {
+-                Image(systemName: "wand.and.stars")
+-                    .font(.hq(.title2, weight: .medium))
+-                    .foregroundStyle(Color.hqLabel)
++            Button { describing.toggle() } label: {
++                Label("Describe", systemImage: "wand.and.stars")
++                    .font(.hq(.body, weight: .medium))
++                    .frame(maxWidth: .infinity, minHeight: 44)
++                    .background(describing ? Color.hqTint.opacity(0.08) : surface,
++                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+             }
++            .buttonStyle(.plain)
++            .foregroundStyle(describing ? Color.hqTint : Color.hqLabel)
++            .accessibilityAddTraits(describing ? .isSelected : [])
+             .accessibilityIdentifier("edit-head.show-description")
+         }
+     }
+@@ -580,13 +589,9 @@ struct EditHeadView: View {
+         VStack(spacing: dp(8)) {
+             // [ui-sizing 2026-11-09] 96 pt (× UI Scale, at most 128): at 120 the stage took a third of a 375 pt phone
+             // before the first choice.
+-            HeadImage(head: model.draft.head, size: min(HQFont.scaled(96), 128))
+-                .accessibilityElement()
+-                .accessibilityLabel("\(model.bot.name)’s head")
+-                .accessibilityValue(Self.describe(model.draft))
+-                .accessibilityIdentifier("edit-head.stage")
++            facePreview(size: min(HQFont.scaled(96), 128))
+             if let theme = model.otherTheme {
+-                Text("This bot wears a \(theme) head, which HQ no longer draws. Saving makes it a Shapes head.")
++                Text("This bot wears a \(theme) head, which HQ no longer draws. Saving replaces its old face.")
+                     .font(Font.hq(.footnote))
+                     .foregroundStyle(Color.hqLabel2)
+                     .multilineTextAlignment(.center)
+@@ -605,7 +610,7 @@ struct EditHeadView: View {
+         .background(Color.hqGroupedPage)
+     }
+ 
+-    /// What VoiceOver reads for the draft ("Cobalt Hex": every face has the same eyes); DEBUG builds add the fields UI
++    /// What VoiceOver reads for the draft. DEBUG builds add the fields UI
+     /// tests compare.
+     static func describe(_ head: HeadRecord) -> String {
+         let colour = HeadLabels.colors[head.color] ?? head.color
+@@ -613,8 +618,10 @@ struct EditHeadView: View {
+         switch head.theme {
+         case "robot":
+             words = "\(colour) \(HeadLabels.shapes[head.shape] ?? head.shape) robot"
++        case "hq":
++            words = "\(colour) HQ \(HeadLabels.forms[head.form] ?? head.form)"
+         case "dots":
+-            words = head.pattern == "face" ? "\(colour) dots face" : "\(colour) dots, \(HeadLabels.patterns[head.pattern] ?? head.pattern)"
++            words = "\(colour) dots, \(HeadLabels.patterns[head.pattern] ?? head.pattern)"
+         case "orb": words = "\(colour) orb"
+         case "pixel": words = "\(colour) pixel creature"
+         case "glyph": words = "\(head.glyph) on \(HeadLabels.tiles[head.tile] ?? head.tile)"
+@@ -627,7 +634,7 @@ struct EditHeadView: View {
+         return words + " [theme=\(head.theme);color=\(head.color);seed=\(head.seed);form=\(head.form);look=\(head.look);"
+             + "specs=\(head.specs);mouth=\(head.mouth);shape=\(head.shape);face=\(head.face);visor=\(head.visor);"
+             + "shell=\(head.shell);antenna=\(head.antenna);ears=\(head.ears);pattern=\(head.pattern);tile=\(head.tile);"
+-            + "eyes=\(head.eyes);blush=\(head.blush);glyph=\(head.glyph)]"
++            + "eyes=\(head.eyes);blush=\(head.blush);accentDot=\(head.accentDot);glyph=\(head.glyph)]"
+         #else
+         return words
+         #endif
+@@ -672,7 +679,7 @@ struct EditHeadView: View {
+ 
+     // MARK: Themes
+ 
+-    /// Every theme in view at once, each a picture of this bot in it (seven: four to a row).
++    /// Every theme in view at once, each a picture of this bot in it (four to a row).
+     private var themes: some View {
+         VStack(alignment: .leading, spacing: dp(8)) {
+             heading("Theme")
+@@ -742,7 +749,7 @@ struct EditHeadView: View {
+             strip("Visor", HeadRecord.visors, HeadLabels.visors, \.visor)
+             strip("Shell", HeadRecord.shells, HeadLabels.shells, \.shell)
+         case "dots":
+-            strip("Pattern", HeadRecord.patterns, HeadLabels.patterns, \.pattern)
++            strip("Expression", HeadRecord.patterns, HeadLabels.patterns, \.pattern)
+         case "glyph":
+             VStack(alignment: .leading, spacing: dp(8)) {
+                 heading("Emoji or Letters")
+@@ -756,6 +763,8 @@ struct EditHeadView: View {
+                     .foregroundStyle(Color.hqLabel2)
+                     .fixedSize(horizontal: false, vertical: true)
+             }
++        case "hq":
++            strip("Shape", HeadRecord.hqForms, HeadLabels.forms, \.form)
+         case "shape":
+             strip("Shape", HeadRecord.forms, HeadLabels.forms, \.form)
+         case "matrix":
+@@ -796,30 +805,34 @@ struct EditHeadView: View {
+     private func variant(_ field: WritableKeyPath<HeadRecord, String>, _ option: String) -> HeadRecord {
+         var head = model.draft
+         head[keyPath: field] = option
++        if option != model.draft[keyPath: field] { head.accentDot = false }
+         return head
+     }
+ 
+     // MARK: Colours
+ 
+-    /// A Shapes or dot-matrix head has 20 colours; the other themes the first eight (plus the draft's own, carried over).
++    /// Keep a colour carried over from a different theme available alongside the selected theme’s palette.
+     private var palette: [String] {
+         // [face-colour] Without the retired colours: a head that has one shows its stand-in ticked.
+         if model.draft.theme == "shape" || model.draft.theme == "matrix" { return HeadRecord.pickerShapeColors }
+-        let colours = HeadRecord.pickerThemeColors, own = HeadRecord.offered(model.draft.color)
++        let colours = model.draft.theme == "hq" ? HeadRecord.hqColors : HeadRecord.pickerThemeColors
++        let own = HeadRecord.offered(model.draft.color)
+         return colours.contains(own) ? colours : colours + [own]
+     }
+ 
+     private var colours: some View {
+         VStack(alignment: .leading, spacing: dp(10)) {
+             heading("Color", HeadLabels.colors[model.draft.color])
+-            let columns = phoneFace ? [GridItem(.adaptive(minimum: max(44, dp(44))), spacing: dp(8))]
+-                                    : Array(repeating: GridItem(.flexible(), spacing: dp(10)), count: 6)
++            let hq = model.draft.theme == "hq"
++            let columns = phoneFace || hq
++                ? [GridItem(.adaptive(minimum: max(44, dp(44))), spacing: dp(hq ? 4 : 8))]
++                : Array(repeating: GridItem(.flexible(), spacing: dp(10)), count: 6)
+             LazyVGrid(columns: columns, spacing: dp(12)) {
+                 ForEach(palette, id: \.self) { colour in
+                     let selected = HeadRecord.offered(model.draft.color) == colour
+                     Button { model.set { $0.color = colour } } label: {
+                         Circle()
+-                            .fill(Self.swatch(colour))
++                            .fill(swatchStyle(colour))
+                             .frame(width: dp(38), height: dp(38))
+                             .overlay(Circle().strokeBorder(Color.hqLabel3.opacity(colour == "paper" ? 0.6 : 0), lineWidth: HQShape.hairline))
+                             .padding(dp(4))
+@@ -835,6 +848,19 @@ struct EditHeadView: View {
+         }
+     }
+ 
++    /// HQ uses the same gradient as the face. Ink follows the current appearance.
++    private func swatchStyle(_ name: String) -> AnyShapeStyle {
++        guard model.draft.theme == "hq" else { return AnyShapeStyle(Self.swatch(name)) }
++        let palette = ThemeHeadSVG.hqPalette(name, dark: colorScheme == .dark)
++        let locations: [CGFloat] = [0, 0.32, 0.79, 1]
++        let stops = zip(palette, locations).map { hex, location in
++            let rgb = UInt32(hex.dropFirst(), radix: 16) ?? 0
++            return Gradient.Stop(color: Color(uiColor: UIColor(hex: rgb)), location: location)
++        }
++        return AnyShapeStyle(LinearGradient(stops: stops, startPoint: UnitPoint(x: 0.32, y: 0),
++                                            endPoint: UnitPoint(x: 0.85, y: 1)))
++    }
++
+     /// Swatch fill: ink #0A0A0A, paper #E7E1D3, else the colour's accent tone.
+     static func swatch(_ name: String) -> Color {
+         if name == "ink" { return Color(red: 10 / 255, green: 10 / 255, blue: 10 / 255) }
+@@ -888,18 +914,19 @@ struct EditHeadView: View {
+             case "robot":
+                 choice("Antenna", HeadRecord.antennas, HeadLabels.antennas, id: "antenna", get: { model.draft.antenna }, set: { v in model.set { $0.antenna = v } })
+                 choice("Ears", HeadRecord.ears, HeadLabels.ears, id: "ears", get: { model.draft.ears }, set: { v in model.set { $0.ears = v } })
++            case "hq":
++                toggle("Accent dot", id: "accent-dot", \.accentDot)
+             case "shape":
+                 choice("Backdrop", ["none", "dark", "light", "color"], HeadLabels.tiles, id: "backdrop",
+                        get: { model.draft.tile }, set: { v in model.set { $0.tile = v } })
+                 if draft.form == "blob" { remix("New Blob") }
+             default:
+                 choice("Tile", ["dark", "light", "color"], HeadLabels.tiles, id: "tile", get: { model.draft.tile }, set: { v in model.set { $0.tile = v } })
+-                if theme == "orb" || (theme == "dots" && (draft.pattern == "ring" || draft.pattern == "bloom")) {
++                if theme == "orb" {
+                     toggle("Eyes", id: "eyes", \.eyes)
+                 }
+                 if theme == "pixel" { remix("New Creature") }
+                 if theme == "orb" { remix("New Light") }
+-                if theme == "dots" && draft.pattern != "face" { remix("New Pattern") }
+             }
+         }
+         .padding(dp(16))
+@@ -997,7 +1024,7 @@ enum StripHeadImages {
+     }()
+ 
+     static func key(_ head: Head, _ size: CGFloat, _ scale: CGFloat, _ dark: Bool) -> NSString {
+-        "\(head.cacheKey)|\(size)|\(scale)|\(dark)" as NSString
++        "\(head.pictureCacheKey)|\(size)|\(scale)|\(dark)" as NSString
+     }
+ 
+     /// Dots choices use the stage's full grid, rasterized at the thumbnail's pixel size; other heads keep their usual drawing.
+diff --git a/App/Heads/HeadDescribe.swift b/App/Heads/HeadDescribe.swift
+index b44fa64..394b086 100644
+--- a/App/Heads/HeadDescribe.swift
++++ b/App/Heads/HeadDescribe.swift
+@@ -25,6 +25,7 @@ nonisolated enum HeadDescribe {
+         (JSRegex(#"\b(pixel\w*|8.?bit|sprite|creature|monster|alien|invader|critter)\b"#), ["theme": "pixel"], "pixel"),
+         (JSRegex(#"\b(emoji|letters?|initials?|monogram)\b"#), ["theme": "glyph"], "emoji"),
+         (JSRegex(#"\b(shapes?|grok|geometric)\b"#), ["theme": "shape"], "shapes"),
++        (JSRegex(#"\bhq\b"#), ["theme": "hq"], "HQ"),
+         // colours
+         (JSRegex(#"\b(purple|violet|lilac|lavender)\b"#), ["color": "lilac"], "purple"),
+         (JSRegex(#"\b(blue|sky|azure|navy)\b"#), ["color": "sky"], "blue"),
+@@ -51,7 +52,17 @@ nonisolated enum HeadDescribe {
+         (JSRegex(#"\b(wide|flat)\b"#), ["shape": "pebble", "outline": "wide"], "wide"),
+         (JSRegex(#"\b(bucket)\b"#), ["shape": "shield"], "bucket"),
+         (JSRegex(#"\b(hex\w*|gem)\b"#), ["shape": "diamond", "form": "hex"], "hex"),
+-        (JSRegex(#"\b(dispatch|hermes|classic|original|logo)\b"#), ["shape": "dome", "face": "visor", "visor": "band"], "HQ"),
++        (JSRegex(#"\b(dispatch|hermes|dome|original|logo)\b"#), ["shape": "dome", "face": "visor", "visor": "band"], "dome"),
++        (JSRegex(#"\bflower\b"#), ["form": "flower"], "flower"),
++        (JSRegex(#"\bclover\b"#), ["form": "clover"], "clover"),
++        (JSRegex(#"\bsun\b"#), ["form": "sun"], "sun"),
++        (JSRegex(#"\bhouse\b"#), ["form": "house"], "house"),
++        (JSRegex(#"\bsparkle\b"#), ["form": "sparkle"], "sparkle"),
++        (JSRegex(#"\bbear\b"#), ["form": "bear"], "bear"),
++        (JSRegex(#"\b(bunny|rabbit)\b"#), ["form": "bunny"], "bunny"),
++        (JSRegex(#"\bcrown\b"#), ["form": "crown"], "crown"),
++        (JSRegex(#"\bflame\b"#), ["form": "flame"], "flame"),
++        (JSRegex(#"\bmushroom\b"#), ["form": "mushroom"], "mushroom"),
+         // a dot-matrix head's own outlines (native only; the Shapes words above give it the nearest outline)
+         (JSRegex(#"\b(lanky|tall head|long face)\b"#), ["outline": "tall"], "tall"),
+         (JSRegex(#"\b(pebble|stone|egg)\b"#), ["outline": "pebble"], "pebble"),
+@@ -95,10 +106,10 @@ nonisolated enum HeadDescribe {
+         (JSRegex(#"\b(blush\w*|shy|rosy|cute)\b"#), ["blush": "true"], "blush"),
+         (JSRegex(#"\b(smile|smiley)\b"#), ["mouth": "smile"], "smile"),
+         (JSRegex(#"\b(grille|speaker|vent)\b"#), ["mouth": "grille"], "grille"),
+-        // dots patterns and tiles
++        // Legacy Dots names and tile choices
+         (JSRegex(#"\b(wave\w*|voice|sound|equali[sz]er)\b"#), ["pattern": "wave"], "voice wave"),
+         (JSRegex(#"\b(ring|loader|circle of)\b"#), ["pattern": "ring"], "ring"),
+-        (JSRegex(#"\b(bloom|flower|sun)\b"#), ["pattern": "bloom"], "bloom"),
++        (JSRegex(#"\bbloom\b"#), ["pattern": "bloom"], "blush"),
+         (JSRegex(#"\b(ripple|grid)\b"#), ["pattern": "grid"], "ripple"),
+         (JSRegex(#"\b(spark|star)\b"#), ["pattern": "spark", "form": "star"], "spark"),
+         (JSRegex(#"\b(slits?|slanted)\b"#), ["look": "slits"], "slit eyes"),
+@@ -107,6 +118,12 @@ nonisolated enum HeadDescribe {
+         (JSRegex(#"\b(light|daylight)\b"#), ["tile": "light"], "light"),
+         (JSRegex(#"\b(transparent|floating|no (?:background|backdrop|board|tile))\b"#), ["tile": "none"], "no backdrop"),
+         (JSRegex(#"\b(eyes|face)\b"#), ["eyes": "true", "pattern": "face"], "eyes"),
++        (JSRegex(#"\bclassic\b"#), ["pattern": "face", "shape": "dome", "face": "visor", "visor": "band"], "classic"),
++        (JSRegex(#"\bhappy\b"#), ["pattern": "grid"], "happy"),
++        (JSRegex(#"\bblush\w*\b"#), ["pattern": "bloom"], "blush"),
++        (JSRegex(#"\bcurious\b"#), ["pattern": "ring"], "curious"),
++        (JSRegex(#"\bwink\w*\b"#), ["pattern": "spark"], "wink"),
++        (JSRegex(#"\bsleepy\b"#), ["pattern": "wave"], "sleepy"),
+     ]
+ 
+     private static let board = JSRegex(#"\b(dark|night|midnight|light|daylight)\b"#)
+@@ -140,6 +157,12 @@ nonisolated enum HeadDescribe {
+             // A subject alone picks no theme; its emoji shows only on an Emoji head.
+             parts["theme"] = nil
+         }
++        if let form = parts["form"] {
++            if parts["theme"] == nil, HeadRecord.hqForms.contains(form), !HeadRecord.forms.contains(form) {
++                parts["theme"] = "hq"
++            }
++            if parts["theme"] == "dots", form == "flower" || form == "sun" { parts["pattern"] = "bloom" }
++        }
+         // Eyes or a mouth make a lamp matrix a face.
+         if parts["face"] != nil || parts["mouth"] != nil, parts["pattern"] == nil { parts["pattern"] = "face" }
+         // Googly eyes, dark glasses or a monocle only a Shapes head wears.
+@@ -170,11 +193,12 @@ extension HeadRecord {
+             }
+         }
+         hat = "none"
+-        // A dot-matrix head takes an outline word, else the outline nearest its form; a Shapes head a form it has.
+-        if theme == "matrix" {
+-            form = parts["outline"] ?? MatrixDesign.Silhouette(stored: form).rawValue
+-        } else if theme == "shape", !HeadRecord.forms.contains(form) {
+-            form = MatrixDesign.Silhouette(stored: form).shapesForm
+-        }
++        if theme == "hq", parts["form"] == nil {
++            if let shape = parts["shape"], shape == "cat" || shape == "ghost" { form = shape }
++            else if parts["outline"] == "leaf" { form = "leaf" }
++        }
++        if theme == "matrix", let outline = parts["outline"] { form = outline }
++        else { form = Self.form(form, for: theme) }
++        if theme == "hq" { tile = "none" }
+     }
+ }
+diff --git a/App/Heads/HeadModel.swift b/App/Heads/HeadModel.swift
+index 574faa1..5b7782a 100644
+--- a/App/Heads/HeadModel.swift
++++ b/App/Heads/HeadModel.swift
+@@ -6,8 +6,7 @@ import Foundation
+ /// A parsed head record. Only the fields a Shapes or dot-matrix head draws are kept; the robot-only fields are read
+ /// for validation only (an old record with a robot `shape`/`face` still counts as "a head was saved").
+ nonisolated struct Head: Hashable, Sendable {
+-    /// `matrix` (native only, MatrixHead.swift): the dot-matrix head (every bot's default until 2026-11-08; now `shape`).
+-    enum Theme: String, CaseIterable, Sendable { case robot, persona, dots, orb, pixel, glyph, shape, matrix }
++    enum Theme: String, CaseIterable, Sendable { case hq, shape, matrix, robot, dots, orb, pixel, glyph, persona }
+     enum ColorName: String, CaseIterable, Sendable {
+         case ink, mint, teal, sky, lilac, pink, coral, peach, butter, lime, paper
+         case red, grass, forest, cobalt, denim, grape, plum, magenta, rose, wine, caramel, cocoa, slate
+@@ -33,7 +32,7 @@ nonisolated struct Head: Hashable, Sendable {
+     var tile: Tile = .none
+     /// A dot-matrix head's outline (saved in `form`; a Shapes head's is `form` itself).
+     var silhouette: MatrixDesign.Silhouette = .round
+-    /// A Robot, Dots, Orb, Pixel or Emoji head: the whole stored record, drawn by ThemeHeadSVG. Nil for a Shapes or
++    /// An HQ, Robot, Dots, Orb, Pixel or Emoji head: the whole stored record, drawn by ThemeHeadSVG. Nil for a Shapes or
+     /// dot-matrix head.
+     var themed: HeadRecord?
+ 
+@@ -49,6 +48,7 @@ nonisolated struct Head: Hashable, Sendable {
+     /// Every unknown field value falls back exactly as the web does.
+     static func parse(_ raw: JSONValue?) -> Head? {
+         guard case .object(let value)? = raw else { return nil }
++        if value["theme"] == .string("hq") { return HeadRecord.parse(raw).flatMap(Head.init(record:)) }
+         func known(_ list: Set<String>, _ field: JSONValue?) -> Bool { field?.string.map(list.contains) ?? false }
+         guard known(themeNames, value["theme"]) || known(robotShapes, value["shape"]) || known(robotFaces, value["face"])
+         else { return nil }
+@@ -81,7 +81,7 @@ nonisolated struct Head: Hashable, Sendable {
+     /// The picture a bot wears: its saved head, else its §10.3 default. A Character head (a theme the owner removed)
+     /// falls back to the default.
+     static func resolve(_ raw: JSONValue?, profile: String) -> Head {
+-        if let head = parse(raw), head.theme == .shape { return head }
++        if let head = parse(raw), head.theme == .shape || head.theme == .hq { return head }
+         if let record = HeadRecord.parse(raw) { return Head(record: record) ?? defaultHead(profile: profile) }
+         return defaultHead(profile: profile)
+     }
+@@ -115,9 +115,10 @@ nonisolated struct Head: Hashable, Sendable {
+         themed = record
+     }
+ 
+-    /// The head a bot wears until it is given another: the name's plain Shapes head (`defaultShapeHead`), as the web
+-    /// draws it (owner 2026-11-08: Shapes, not the dot-matrix head, is every bot's default).
+-    static func defaultHead(profile: String) -> Head { defaultShapeHead(profile: profile) }
++    /// The editor and the roster use the same default whenever a profile has no saved face.
++    static func defaultHead(profile: String) -> Head {
++        Head(record: HeadRecord.defaultRecord(profile: profile)) ?? defaultShapeHead(profile: profile)
++    }
+ 
+     /// The dot-matrix head picked from the profile name (trimmed, lower case), each bot's default from build 378 until
+     /// 2026-11-08; still what the Matrix app icon and the Cloud forge draw. The same face, in the same colour family, on
+@@ -165,7 +166,7 @@ nonisolated struct Head: Hashable, Sendable {
+         return trimmed.isEmpty ? "default" : trimmed
+     }
+ 
+-    /// `defaultHead` (`head.ts:246-258`): the web's default, a plain Shapes head picked from the profile name.
++    /// V1 Shapes default, preserved for older designs.
+     static func defaultShapeHead(profile: String) -> Head {
+         let hash = max(nameHash(defaultKey(profile)), 1)
+         var random = SeededRandom(seed: hash)
+diff --git a/App/Heads/HeadRecord.swift b/App/Heads/HeadRecord.swift
+index 05f4a62..a18fdee 100644
+--- a/App/Heads/HeadRecord.swift
++++ b/App/Heads/HeadRecord.swift
+@@ -7,8 +7,7 @@ import Foundation
+ 
+ nonisolated struct HeadRecord: Hashable, Sendable {
+     static let version = 6
+-    /// `matrix` is native only (MatrixHead.swift); the web, and builds before it, read a saved one as a robot.
+-    static let themes = ["robot", "persona", "dots", "orb", "pixel", "glyph", "shape", "matrix"]
++    static let themes = ["hq", "shape", "matrix", "robot", "dots", "orb", "pixel", "glyph", "persona"]
+     static let shapes = ["dome", "blob", "puff", "pebble", "shield", "diamond", "cat", "ghost", "cloud", "heart", "star", "drop"]
+     static let offeredShapes = Array(shapes.prefix(8))
+     static let faces = ["visor", "pill", "dots", "surprised", "happy", "content", "wink", "sleepy", "bars", "side", "angry",
+@@ -36,6 +35,10 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+     static let hairs = ["bob", "long", "twin", "pixie", "buns", "pony"]
+     static let patterns = ["face", "grid", "bloom", "ring", "spark", "wave"]
+     static let tiles = ["dark", "light", "color", "none"]
++    static let hqColors = ["lilac", "sky", "teal", "grass", "peach", "pink", "ink"]
++    // Keep the profile hash stable as the picker grows.
++    private static let defaultHQForms = ["cloud", "pill", "round", "square", "hex", "drop", "flower", "sparkle", "clover", "heart", "sun", "triangle", "house"]
++    static let hqForms = defaultHQForms + ["cat", "bear", "bunny", "ghost", "crown", "flame", "leaf", "mushroom", "blob", "star"]
+     static let forms = ["round", "blob", "square", "pill", "triangle", "hex", "cloud", "drop", "star", "heart"]
+     static let looks = ["slits", "dots", "ovals", "googly", "happy", "sleepy", "stars", "hearts"]
+     static let specsList = ["none", "shades", "aviators", "round", "monocle"]
+@@ -60,6 +63,7 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+     var pattern = "face"
+     var tile = "dark"
+     var eyes = true
++    var accentDot = false
+     var glyph = "✨"
+     var form = "round"
+     var look = "slits"
+@@ -99,9 +103,16 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+         head.tile = pick(tiles, "tile", "dark")
+         head.eyes = value["eyes"] != .bool(false)
+         head.glyph = cleanGlyph(value["glyph"])
+-        // A dot-matrix head's form is one of its outlines (a Shapes name saved by build 378 reads as the nearest one).
+-        head.form = head.theme == "matrix" ? MatrixDesign.Silhouette(stored: value["form"]?.string ?? "round").rawValue
+-            : pick(forms, "form", "round")
++        switch head.theme {
++        case "hq":
++            head.form = pick(hqForms, "form", "cloud")
++            head.tile = "none"
++            head.accentDot = value["accentDot"] == .bool(true)
++        case "matrix":
++            head.form = MatrixDesign.Silhouette(stored: value["form"]?.string ?? "round").rawValue
++        default:
++            head.form = pick(forms, "form", "round")
++        }
+         head.look = pick(looks, "look", "slits")
+         head.specs = pick(specsList, "specs", "none")
+         head.hat = pick(hats, "hat", "none")
+@@ -153,9 +164,8 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+             let soft = shape == "blob" || shape == "cloud" ? seed : 0
+             return "robot|\(shape)|\(face)|\(visor)|\(shell)|\(color)|\(antenna)|\(ears)|\(mouth)|\(b)|\(soft)"
+         case "persona": return "persona|\(hair)|\(face)|\(shell)|\(color)|\(ears)|\(mouth)|\(b)|\(tile)"
+-        case "dots":
+-            return pattern == "face" ? "dots|face|\(face)|\(mouth)|\(b)|\(color)|\(tile)"
+-                : "dots|\(pattern)|\(color)|\(tile)|\(eyes ? 1 : 0)|\(seed)"
++        case "hq": return "hq|\(form)|\(color)|\(accentDot ? 1 : 0)"
++        case "dots": return "dots|\(pattern)|\(color)|\(tile)"
+         case "orb": return "orb|\(color)|\(tile)|\(eyes ? 1 : 0)|\(seed)"
+         case "pixel": return "pixel|\(color)|\(tile)|\(seed)"
+         case "glyph": return "glyph|\(glyph)|\(color)|\(tile)"
+@@ -167,14 +177,16 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+ 
+     /// `storedHead(head)`: every field, `v: 6`, plus `headset` for builds from before Ears.
+     var stored: JSONValue {
+-        .object([
++        var fields: [String: JSONValue] = [
+             "v": .number(Double(Self.version)), "theme": .string(theme), "color": .string(color), "seed": .number(Double(seed)),
+             "shape": .string(shape), "face": .string(face), "visor": .string(visor), "shell": .string(shell),
+             "antenna": .string(antenna), "ears": .string(ears), "mouth": .string(mouth), "blush": .bool(blush),
+             "hair": .string(hair), "pattern": .string(pattern), "tile": .string(tile), "eyes": .bool(eyes),
+             "glyph": .string(glyph), "form": .string(form), "look": .string(look), "specs": .string(specs),
+             "hat": .string(hat), "headset": .bool(ears == "headset"),
+-        ])
++        ]
++        if theme == "hq" { fields["accentDot"] = .bool(accentDot) }
++        return .object(fields)
+     }
+ 
+     /// The record a save writes (spec §7.5–7.6): never a hat, and never Character (the owner removed it), which
+@@ -182,6 +194,12 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+     var forSaving: HeadRecord {
+         var record = theme == "persona" ? themedAsShape : self
+         record.hat = "none"
++        if record.theme == "hq" {
++            record.tile = "none"
++            if !Self.hqForms.contains(record.form) { record.form = "cloud" }
++        } else {
++            record.accentDot = false
++        }
+         if record.theme == "matrix" {
+             record.form = MatrixDesign.Silhouette(stored: record.form).rawValue
+             record.specs = "none"
+@@ -241,8 +259,21 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+         hat = "none"
+     }
+ 
+-    /// The record of the head a bot wears until it is given another (`Head.defaultHead`): its plain Shapes head.
+-    static func defaultRecord(profile: String) -> HeadRecord { defaultShapeRecord(profile: profile) }
++    /// The primary bot wears the HQ cloud. Other unsaved profiles use the same seeded choices as desktop.
++    static func defaultRecord(profile: String) -> HeadRecord {
++        let key = Head.defaultKey(profile)
++        let hash = max(Head.nameHash(key), 1)
++        var random = SeededRandom(seed: hash)
++        var record = HeadRecord()
++        record.theme = "hq"
++        record.color = key == "default" ? "lilac" : hqColors[Int(hash % UInt32(hqColors.count))]
++        let seed = Int(hash) % 2147483647
++        record.seed = seed == 0 ? 1 : seed
++        record.form = key == "default" ? "cloud" : any({ random.next() }, defaultHQForms)
++        record.accentDot = key == "default"
++        record.tile = "none"
++        return record
++    }
+ 
+     /// ICON_HEAD dressed as the name's dot-matrix head (`Head.defaultMatrixHead`).
+     static func defaultMatrixRecord(profile: String) -> HeadRecord {
+@@ -251,7 +282,7 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+         return record
+     }
+ 
+-    /// `defaultHead(profile)`: ICON_HEAD dressed as the name's plain Shapes head (the web's default).
++    /// The V1 Shapes default, retained for legacy designs.
+     static func defaultShapeRecord(profile: String) -> HeadRecord {
+         var record = HeadRecord()
+         record.setShapes(from: Head.defaultShapeHead(profile: profile))
+@@ -264,12 +295,28 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+         set { if newValue != facing { seed = MatrixHead.turned(seed: seed) } }
+     }
+ 
+-    /// A saved head in another theme becomes a Shapes head with no board (`themed`, the editor's opening rule).
++    /// Carry the nearest compatible form across themes in both the picker and Describe it.
++    static func form(_ value: String, for theme: String) -> String {
++        if theme == "matrix" { return MatrixDesign.Silhouette(stored: value).rawValue }
++        if theme == "hq" { return hqForms.contains(value) ? value : "cloud" }
++        switch value {
++        case "flower", "clover": return "cloud"
++        case "house", "ghost": return "square"
++        case "cat", "bear", "bunny": return "round"
++        case "flame": return "drop"
++        case "mushroom": return "blob"
++        case "sparkle", "sun", "crown": return "star"
++        default: return forms.contains(value) ? value : MatrixDesign.Silhouette(stored: value).shapesForm
++        }
++    }
++
++    /// A saved head in another theme becomes a Shapes head with no board.
+     var themedAsShape: HeadRecord {
+         var record = self
+         if record.theme != "shape" { record.tile = "none" }
+-        if record.theme == "matrix" { record.form = MatrixDesign.Silhouette(stored: record.form).shapesForm }
++        record.form = Self.form(form, for: "shape")
+         record.theme = "shape"
++        record.accentDot = false
+         return record
+     }
+ 
+@@ -290,11 +337,13 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+ 
+     /// A fresh head in a theme, drawing `random()` in exactly the web's order (robot fields first). Hats are drawn (so
+     /// the sequence matches) and then dropped.
+-    static func roll(_ random: () -> Double, theme: String = "shape") -> HeadRecord {
++    static func roll(_ random: () -> Double, theme: String = "hq") -> HeadRecord {
+         let persona = theme == "persona"
++        let silhouette = theme == "shape" || theme == "hq"
+         var head = HeadRecord()
+         head.theme = theme
+-        head.color = offered(any(random, theme == "shape" ? shapeColors : themeColors))
++        let palette = theme == "hq" ? hqColors : theme == "shape" ? shapeColors : themeColors
++        head.color = offered(any(random, palette))
+         head.seed = 1 + Int((random() * 1e6).rounded(.down))
+         head.shape = any(random, offeredShapes)
+         head.face = persona
+@@ -316,11 +365,11 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+         head.tile = weighted(random, [("dark", 3), ("light", 2), ("color", 2)])
+         head.eyes = random() < 0.5
+         head.glyph = any(random, glyphs)
+-        head.form = any(random, forms)
++        head.form = any(random, theme == "hq" ? hqForms : forms)
+         head.look = weighted(random, [("slits", 6), ("dots", 2), ("ovals", 2)])
+         head.specs = "none"
+         head.hat = "none"
+-        if theme == "shape" {
++        if silhouette {
+             head.tile = weighted(random, [("none", 8), ("dark", 1.5), ("color", 1), ("light", 0.5)])
+             head.look = weighted(random, [("slits", 5), ("dots", 1.5), ("ovals", 1.5), ("googly", 1.5), ("happy", 1), ("sleepy", 0.7),
+                                           ("stars", 0.6), ("hearts", 0.6)])
+@@ -329,6 +378,7 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+             head.hat = "none"
+             head.mouth = weighted(random, [("none", 5), ("smile", 2.5), ("open", 0.7), ("cat", 0.7), ("grille", 0.5)])
+             head.blush = random() < 0.25
++            if theme == "hq" { head.tile = "none" }
+         }
+         if theme == "dots" {
+             if random() < 0.45 { head.pattern = "face" }
+@@ -356,23 +406,25 @@ nonisolated struct HeadRecord: Hashable, Sendable {
+ 
+     /// `ideasFor(theme, about, random, count)`: fresh heads; the first half take what the bot is about (a Shapes head
+     /// keeps its rolled backdrop).
+-    static func ideas(theme: String = "shape", about: String, random: () -> Double, count: Int = 10) -> [HeadRecord] {
++    static func ideas(theme: String = "hq", about: String, random: () -> Double, count: Int = 10) -> [HeadRecord] {
+         let topic = HeadTopics.topic(for: about)
+         let half = Int((Double(count) / 2).rounded(.up))
+         return (0..<count).map { index in
+             var head = roll(random, theme: theme)
+             guard let topic, index < half else { return head }
+             let tile = head.tile
++            let colour = head.color
+             head.apply(topic)
++            if theme == "hq", !hqColors.contains(head.color) { head.color = colour }
+             head.theme = theme
+-            if theme == "shape" || theme == "matrix" { head.tile = tile }
++            if theme == "hq" || theme == "shape" || theme == "matrix" { head.tile = tile }
+             if theme == "matrix" { head.applyMatrix(topic, outline: index == 0) }
+             return head
+         }
+     }
+ 
+     /// The editor's seeded ideas for a bot: `seededRandom(nameHash("<profile>|<theme>|<round>"))`.
+-    static func ideas(profile: String, about: String, round: Int, theme: String = "shape") -> [HeadRecord] {
++    static func ideas(profile: String, about: String, round: Int, theme: String = "hq") -> [HeadRecord] {
+         var random = SeededRandom(seed: max(Head.nameHash("\(profile)|\(theme)|\(round)"), 0))
+         return ideas(theme: theme, about: about, random: { random.next() })
+     }
+@@ -498,7 +550,10 @@ nonisolated enum HeadTopics {
+ /// The names the editor shows (`S/ui-heads/labels.ts`).
+ nonisolated enum HeadLabels {
+     static let forms: [String: String] = ["round": "Round", "blob": "Blob", "square": "Square", "pill": "Pill", "triangle": "Triangle",
+-                                          "hex": "Hex", "cloud": "Cloud", "drop": "Drop", "star": "Star", "heart": "Heart"]
++                                          "hex": "Hex", "cloud": "Cloud", "drop": "Drop", "star": "Star", "heart": "Heart",
++                                          "flower": "Flower", "sparkle": "Sparkle", "clover": "Clover", "sun": "Sun", "house": "House",
++                                          "cat": "Cat", "bear": "Bear", "bunny": "Bunny", "ghost": "Ghost",
++                                          "crown": "Crown", "flame": "Flame", "leaf": "Leaf", "mushroom": "Mushroom"]
+     static let looks: [String: String] = ["slits": "Slits", "dots": "Dots", "ovals": "Ovals", "googly": "Googly", "happy": "Happy",
+                                           "sleepy": "Sleepy", "stars": "Stars", "hearts": "Hearts"]
+     static let specs: [String: String] = ["none": "None", "shades": "Shades", "aviators": "Aviators", "round": "Round", "monocle": "Monocle"]
+@@ -515,13 +570,12 @@ nonisolated enum HeadLabels {
+     static let outlines: [String: String] = ["round": "Round", "square": "Square", "tall": "Tall", "wide": "Wide", "pebble": "Pebble",
+                                              "cloud": "Cloud", "arch": "Arch", "shield": "Shield", "drop": "Drop", "leaf": "Leaf",
+                                              "hex": "Hex", "octagon": "Octagon", "heart": "Heart"]
+-    static let themes: [String: String] = ["robot": "Robot", "persona": "Character", "dots": "Dots", "orb": "Orb", "pixel": "Pixel",
++    static let themes: [String: String] = ["hq": "HQ", "robot": "Robot", "persona": "Character", "dots": "Dots", "orb": "Orb", "pixel": "Pixel",
+                                            "glyph": "Emoji", "shape": "Shapes", "matrix": "Matrix"]
+-    /// The themes the editor offers, in its order (Character was removed by the owner; Shapes, every bot's own head
+-    /// until it is given another, leads).
+-    static let offeredThemes = ["shape", "matrix", "robot", "dots", "orb", "pixel", "glyph"]
++    /// HQ leads the editor. The legacy Character theme is read only.
++    static let offeredThemes = HeadRecord.themes.filter { $0 != "persona" }
+     static let facings: [String: String] = ["left": "Left", "right": "Right"]
+-    static let shapes: [String: String] = ["dome": "HQ", "blob": "Round", "puff": "Block", "pebble": "Wide", "shield": "Bucket",
++    static let shapes: [String: String] = ["dome": "Dome", "blob": "Round", "puff": "Block", "pebble": "Wide", "shield": "Bucket",
+                                            "diamond": "Hex", "cat": "Cat", "ghost": "Ghost", "cloud": "Cloud", "heart": "Heart",
+                                            "star": "Star", "drop": "Drop"]
+     static let faces: [String: String] = ["visor": "Bright", "pill": "Beans", "dots": "Dots", "surprised": "Wide", "happy": "Happy",
+@@ -536,7 +590,7 @@ nonisolated enum HeadLabels {
+     static let ears: [String: String] = ["none": "None", "headset": "Headset", "bolts": "Bolts", "fins": "Fins"]
+     /// A robot's mouth names (`MOUTH_LABELS`: the grille is a grille).
+     static let robotMouths: [String: String] = ["none": "None", "smile": "Smile", "open": "Oh", "cat": "Cat", "grille": "Grille"]
+-    static let patterns: [String: String] = ["face": "Face", "grid": "Ripple", "bloom": "Bloom", "ring": "Ring", "spark": "Spark", "wave": "Voice"]
++    static let patterns: [String: String] = ["face": "Classic", "grid": "Happy", "bloom": "Blush", "ring": "Curious", "spark": "Wink", "wave": "Sleepy"]
+ 
+     /// A head in a few words for VoiceOver ("Robot, Teal, Wink"): its theme, its colour and the theme's main part.
+     static func summary(_ head: HeadRecord) -> String {
+@@ -544,7 +598,7 @@ nonisolated enum HeadLabels {
+         case "robot": shapes[head.shape]
+         case "dots": patterns[head.pattern]
+         case "glyph": head.glyph
+-        case "shape": forms[head.form]
++        case "hq", "shape": forms[head.form]
+         case "matrix": outlines[head.form]
+         default: nil
+         }

@@ -1,0 +1,274 @@
+/* HQ Bot design values. See DESIGN.md for usage and review. */
+:root {
+  /* applyColors in main.tsx sets the active Bot or chosen accent at runtime. */
+  --accent: #167ada;
+  --accent-ink: var(--blue);
+  --on-accent: var(--on-solid);
+  --message-fill: var(--accent);
+  --message-text: var(--on-accent);
+  --accent-faint: color-mix(in srgb, var(--accent) 14%, transparent);
+  --font: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+
+  --type-badge: 10px;
+  --type-meta: 11px;
+  --type-caption: 12px;
+  --type-control: 13px;
+  --type-body: 14px;
+  --type-message-compact: 14.5px;
+  --type-message: 15px;
+  --type-panel-title: 15px;
+  --type-subheading: 16px;
+  --type-heading: 17px;
+  --type-title: 19px;
+  --type-search: 21px;
+  --type-name: 25px;
+  --type-display: 26px;
+
+  --radius-small: 8px;
+  --radius-field: 9px;
+  --radius-group: 14px;
+  --radius-dialog: 16px;
+  --radius-workspace: 20px;
+  --radius-pill: 999px;
+  --radius-message: 18px;
+  --radius-join: 5px;
+  --radius-composer: 23px;
+
+  --gap-compact: 8px;
+  --gap-standard: 10px;
+  --inset-row: 10px 12px;
+  --inset-panel: 16px;
+  --control-size: 36px;
+  --control-compact: 28px;
+  --action-height: 32px;
+  --row-height: 40px;
+  --group-canvas: color-mix(in srgb, var(--rail) 86%, var(--pane));
+  --header-height: 60px;
+
+  --motion-hover: 60ms;
+  --motion-press: 130ms;
+  --motion-fade: 150ms;
+  --motion-menu: 120ms;
+  --motion-dialog: 160ms;
+  --motion-panel: 200ms;
+  --motion-spinner-delay: 180ms;
+
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-snap: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.28, 0.64, 1);
+}
+
+/* Default light palette. Each appearance defines the same roles. */
+:root {
+  color-scheme: light;
+  --pane: #fff;
+  --rail: #f5f5f5;
+  --bot-list: #faf9f6;
+  --surface: #fff;
+  --pop: #fff;
+  --bubble: #f2f2f2;
+  --text: #1c1c1c;
+  --muted: #626262;
+  --quiet: #777;
+  --hint: #929292;
+  --hover: #1c1c1c0f;
+  --active: #1c1c1c15;
+  --soft: #1c1c1c0b;
+  --stroke: #1c1c1c14;
+  --line: #1c1c1c22;
+  --strong: #1c1c1c34;
+  --primary: #1c1c1c;
+  --inverse: #fcfcfc;
+  --blue: #1476dd;
+  --more-indigo: #5856ad;
+  --more-teal: #147d87;
+  --more-orange: #b5660b;
+  --more-pink: #be416b;
+  --danger: #ca303f;
+  --positive: #008456;
+  --usage-warning: #a55c00;
+  --shadow: 0 10px 35px #0001, 0 2px 8px #0001;
+  --scrim: #0006;
+  --answer-fill: var(--bubble);
+  --answer-edge: none;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --pane: #121212;
+  --rail: #0e0e0e;
+  --bot-list: #1d1d1e;
+  --surface: #202020;
+  --pop: #262626;
+  --bubble: #202020;
+  --text: #f5f5f5;
+  --muted: #a6a6a6;
+  --quiet: #909090;
+  --hint: #777;
+  --hover: #f5f5f50f;
+  --active: #f5f5f516;
+  --soft: #f5f5f50a;
+  --stroke: #f5f5f50f;
+  --line: #f5f5f517;
+  --strong: #f5f5f52c;
+  --primary: #fafafa;
+  --inverse: #141414;
+  --blue: #419dff;
+  --more-indigo: #a8a3ff;
+  --more-teal: #54c5cd;
+  --more-orange: #f5ad57;
+  --more-pink: #fa85a6;
+  --danger: #ff6d76;
+  --positive: #36ce81;
+  --usage-warning: #ffbd61;
+  --shadow: 0 16px 36px #0006, 0 4px 12px #0003;
+  --scrim: #0009;
+  --answer-fill: linear-gradient(#242424, #1d1d1d);
+  --answer-edge: inset 0 0 0 1px #ffffff03;
+}
+/* Avoid a light first frame on dark systems before applyColors sets data-theme. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --pane: #121212;
+    --rail: #0e0e0e;
+    --bot-list: #1d1d1e;
+    --surface: #202020;
+    --pop: #262626;
+    --bubble: #202020;
+    --text: #f5f5f5;
+    --muted: #a6a6a6;
+    --stroke: #f5f5f50f;
+    --line: #f5f5f517;
+  }
+}
+
+/* Fixed UI colors. These have a specific background or identity in both themes. */
+:root {
+  --switch-track: #1476dd;
+  --switch-thumb: #fafafa;
+  --unread-edge: #ffffff33;
+  --unread-jump: #3188fa;
+  --unread-jump-hover: #2577e2;
+  --on-solid: #fff;
+  /* Keep the hue of the synced project color legible at small icon sizes. */
+  --project-ink: light-dark(oklch(from currentColor min(l, 0.51) c h), oklch(from currentColor max(l, 0.78) c h));
+  --ink-bubble: #3e3e3e;
+  --hang-up: #de3145;
+  --hang-up-hover: #c72d3d;
+  --brand-tile: #fdfdfd;
+  --cover-start: #ede7da;
+  --cover-end: #f2e6d9;
+  --shade-soft: #0001;
+  --shade: #0002;
+  --shade-strong: #0003;
+  --composer-shadow: 0 1px 3px #00000009, inset 0 0 0 0.5px var(--soft);
+
+  /* Code, screen viewer and terminal content have their own palettes. */
+  --syntax-keyword: light-dark(#aa2f67, #ff8fc3);
+  --syntax-title: light-dark(#7345ab, #bb9dff);
+  --syntax-string: light-dark(#26755f, #91d7b3);
+  --syntax-number: light-dark(#a7510b, #eab47f);
+  --screen-preview: radial-gradient(ellipse at top left, #373739, #141414 80%);
+  --screen-sleep: #eee;
+  --screen-button: #ffffff1f;
+  --screen-button-edge: #ffffff2e;
+  --screen-button-hover: #ffffff35;
+  --screen-background: #101010;
+  --screen-text: #fafafa;
+  --screen-retry: #333;
+  --terminal-background: #141518;
+}
+
+/* The More palette follows the feature. Consumers choose which marks to tint. */
+[data-hq-tone] {
+  --hq-hue: var(--blue);
+  --hq-ink: color-mix(in srgb, var(--hq-hue) 88%, var(--text));
+}
+[data-hq-tone='indigo'] { --hq-hue: var(--more-indigo); }
+[data-hq-tone='purple'] { --hq-hue: color-mix(in srgb, var(--more-indigo) 55%, var(--more-pink)); }
+[data-hq-tone='teal'] { --hq-hue: var(--more-teal); }
+[data-hq-tone='orange'] { --hq-hue: var(--more-orange); }
+[data-hq-tone='green'] { --hq-hue: var(--positive); }
+[data-hq-tone='pink'] { --hq-hue: var(--more-pink); }
+:root[data-contrast='high'] [data-hq-tone] {
+  --hq-ink: color-mix(in srgb, var(--hq-hue) 65%, var(--text));
+}
+
+:root[data-contrast='high'] {
+  --muted: color-mix(in srgb, var(--text) 85%, var(--pane));
+  --quiet: var(--muted);
+  --hint: var(--muted);
+  --stroke: color-mix(in srgb, var(--text) 62%, var(--pane));
+  --line: var(--stroke);
+  --strong: var(--stroke);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --screen-button: #353537;
+    --screen-button-hover: #474749;
+    --screen-button-edge: #979797;
+  }
+}
+
+:root[data-ui-look='paper'] {
+  --pane: light-dark(#fffcf5, #201e1c);
+  --surface: light-dark(#fffdf9, #282521);
+  --bot-list: light-dark(#f7f2e8, #191815);
+  --rail: light-dark(#eee9df, #171513);
+  --bubble: light-dark(#f1ece1, #33302b);
+}
+:root[data-ui-look='cool'] {
+  --pane: light-dark(#f8fbff, #15191e);
+  --surface: light-dark(#fcfdff, #1e252c);
+  --bot-list: light-dark(#f1f5fa, #12161c);
+  --rail: light-dark(#e8eef5, #101419);
+  --bubble: light-dark(#e9eff8, #25303e);
+}
+:root[data-ui-scale='small'] { --ui-step: -1px; }
+:root[data-ui-scale='large'] { --ui-step: 1px; }
+:root[data-ui-scale='larger'] { --ui-step: 2px; }
+:root[data-ui-scale='largest'] { --ui-step: 4px; }
+:root:is([data-ui-scale='small'],[data-ui-scale='large'],[data-ui-scale='larger'],[data-ui-scale='largest']) {
+  --type-badge: calc(10px + var(--ui-step));
+  --type-meta: calc(11px + var(--ui-step));
+  --type-caption: calc(12px + var(--ui-step));
+  --type-control: calc(13px + var(--ui-step));
+  --type-body: calc(14px + var(--ui-step));
+  --type-panel-title: calc(15px + var(--ui-step));
+  --type-subheading: calc(16px + var(--ui-step));
+  --type-heading: calc(17px + var(--ui-step));
+  --type-title: calc(19px + var(--ui-step));
+  --type-search: calc(21px + var(--ui-step));
+  --type-name: calc(25px + var(--ui-step));
+  --type-display: calc(26px + var(--ui-step));
+}
+:root[data-ui-density='compact'] {
+  --gap-compact: 6px;
+  --gap-standard: 8px;
+  --inset-row: 7px 10px;
+  --inset-panel: 12px;
+  --row-height: 36px;
+}
+:root[data-ui-density='relaxed'] {
+  --gap-compact: 10px;
+  --gap-standard: 12px;
+  --inset-row: 12px 14px;
+  --inset-panel: 18px;
+  --row-height: 46px;
+}
+:root[data-ui-corners='soft'] {
+  --radius-small: 5px;
+  --radius-field: 6px;
+  --radius-group: 9px;
+  --radius-dialog: 11px;
+  --radius-workspace: 13px;
+}
+:root[data-ui-corners='square'] {
+  --radius-small: 2px;
+  --radius-field: 2px;
+  --radius-group: 3px;
+  --radius-dialog: 4px;
+  --radius-workspace: 4px;
+}

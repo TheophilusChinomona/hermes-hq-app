@@ -1,0 +1,489 @@
+import { inboxPage } from '../../shared/inbox'
+import {ordinaryChat} from '../../shared/sessionVisibility'
+import { useState, useEffect } from 'react'
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowLeft,
+  Check,
+  Folder,
+  FolderPlus,
+  Inbox as Tray,
+  MessageSquare,
+  PenLine,
+  Plus,
+  Star,
+  X,
+} from 'lucide-react'
+import {markDelivery} from '../../deliveries'
+import { get, navigate, pref, selectBot, useHQ,openDelivery } from '../../store'
+import { matchWords } from '../../shared/agent'
+import {alertsOn} from '../../shared/notifications'
+import { isRemote } from '../../shared/availability'
+import { millis } from '../../shared/identity'
+import { projectKey, treeChats } from '../../shared/projectChats'
+import { ProjectLook } from '../SessionMarks'
+import { Face, faceSize } from '../Face'
+import { navigationIcons } from '../NavigationIcon'
+import type { ProjectInfo } from '../../../vendor/hermes/gateway-contract.generated'
+import type { FeatureProps } from './AgentHub'
+import { Button, Feedback, Row, Section, Spinner, Toggle, useResource } from '../ui'
+import { AgentSearch } from './Config'
+import { Refresh, useAction } from './Workspace'
+
+export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () => void }) {
+  const profile = bot.id
+  const list = useResource(async () => inboxPage(await window.hq.rpc(profile, 'inbox.list', { limit: 200 }), profile), [profile])
+  const readOnly=useHQ(s=>s.host?.readOnly)
+  const alerts = useHQ((s) => !!s.prefs.inboxAlerts[profile])
+  const enabled = useHQ((s) => alertsOn(s.prefs,profile,'inbox') && !bot.hidden)
+  const [unread, only] = useState(false)
+  useEffect(() => {
+    let timer: number | undefined
+    const refresh=()=>{if(document.visibilityState==='visible')list.reload()}
+    const poll=window.setInterval(refresh,30000)
+    window.addEventListener('focus',refresh)
+    document.addEventListener('visibilitychange',refresh)
+    const stop = window.hq.listen((ev) => {
+      if (ev.kind === 'refresh' && ev.profile === profile && !ev.rooms) {
+        window.clearTimeout(timer)
+        timer = window.setTimeout(list.reload, 700)
+      }
+    })
+    return () => {
+      stop()
+      window.clearInterval(poll)
+      window.removeEventListener('focus',refresh)
+      document.removeEventListener('visibilitychange',refresh)
+      window.clearTimeout(timer)
+    }
+  }, [profile])
+  const action = useAction()
+  const rows = list.value?.items.filter((r) => !unread || r.unread)
+  return (
+    <>
+      <div className="agent-actions">
+        <small>Results from your scheduled jobs</small>
+        <button className="secondary" onClick={openJobs || (() => leave(() => navigate('jobs', profile)))}>
+          Manage jobs
+        </button>
+        <Refresh label="inbox" refresh={list.reload} />
+      </div>
+      <Row
+        detail={
+          !enabled
+            ? 'Paused while notifications are off or this Bot is muted or hidden.'
+            : 'On this Mac while HQ is open in the background.'
+        }
+        right={
+          <Toggle
+            label="Inbox notifications"
+            on={alerts}
+            change={(on) => {
+              const inboxAlerts = { ...get().prefs.inboxAlerts }
+              if (on) inboxAlerts[profile] = Date.now()
+              else delete inboxAlerts[profile]
+              pref({ inboxAlerts })
+            }}
+          />
+        }
+      >
+        Inbox notifications
+      </Row>
+      <Feedback {...list} />
+      {action.feedback}
+      {list.value && (
+        <div className="agent-pills">
+          <button aria-pressed={!unread} onClick={() => only(false)}>
+            All deliveries
+          </button>
+          <button aria-pressed={unread} onClick={() => only(true)}>
+            Unread ({list.value.unread_count})
+          </button>
+        </div>
+      )}
+      {rows && !rows.length && (
+        <div className="agent-empty">
+          <Tray size={24} />
+          {unread ? 'You’re caught up.' : 'No jobs have delivered results here yet.'}
+        </div>
+      )}
+      {rows?.map((row) => (
+        <div className="inbox-row" key={row.session_id}>
+          <button
+            className="inbox-item"
+            disabled={action.busy}
+            onClick={() =>
+              leave(()=>void openDelivery(profile,row.session_id,row.unread))
+            }
+          >
+            <span>
+              {row.unread && <span className="edit-mark" />}
+              {row.job_name || 'Job'}
+            </span>
+            <small>{row.preview || 'Open conversation'}</small>
+            <small>{row.running ? 'Running now' : new Date(millis(row.delivered_at)).toLocaleString()}</small>
+          </button>
+          <button
+            className="secondary"
+            disabled={readOnly||action.busy}
+            onClick={()=>void action.run(async()=>{
+              try{await markDelivery(profile,row.session_id,row.unread)}
+              finally{list.reload()}
+            })}
+          >
+            {row.unread ? 'Mark read' : 'Mark unread'}
+          </button>
+        </div>
+      ))}
+    </>
+  )
+}
+
+function ProjectChats({ bot, id, open }: { bot: FeatureProps['bot']; id: string; open: (sid: string) => void }) {
+  const profile = bot.id
+  const faces = useHQ(s => s.prefs.sessionFaces !== false)
+  const [limit, more] = useState(24)
+  const result = useResource(
+    () => window.hq.rpc(profile, 'projects.project_sessions', { project_id: id, session_limit: limit }),
+    [id, profile, limit],
+  )
+  const p = result.value?.project
+  const sessions=treeChats(p).filter(ordinaryChat)
+  return (
+    <Section title="Project conversations">
+      <Feedback {...result} />
+      {result.value && !sessions.length && <Row>No conversations in this project yet.</Row>}
+      {sessions.map((s) => (
+        <Row
+          icon={MessageSquare}
+          leading={faces ? <Face bot={bot} size={faceSize.inline} still /> : undefined}
+          key={s.id}
+          detail={s.preview?.slice(0, 130) || s.model}
+          action={() => open(s.id)}
+        >
+          {s.title || 'Untitled chat'}
+        </Row>
+      ))}
+      {p?.hasMore && limit < 500 && <Row action={() => more((n) => n + 50)}>Show more</Row>}
+    </Section>
+  )
+}
+type Edit = { name: string; description: string; paths: string[]; id?: string }
+export function Projects({ bot, leave, go, protect,query:initialProject }: FeatureProps) {
+  const profile = bot.id
+  const remote = useHQ((s) => isRemote(s.host))
+  const list = useResource(() => window.hq.rpc(profile, 'projects.list', {}), [profile])
+  const [selected, show] = useState(initialProject?.startsWith('view:')?initialProject.slice(5):'')
+  const [draft, edit] = useState<Edit|undefined>(initialProject==='new'?{name:'',description:'',paths:[]}:undefined)
+  useEffect(() => {
+    if (draft && (draft.name || draft.description || draft.paths.length)) protect('project')
+    return () => protect()
+  }, [draft, protect])
+  const [query, type] = useState('')
+  const [archived, archive] = useState(false)
+  const [remove, confirm] = useState('')
+  const action = useAction()
+  const current = list.value?.projects.find((p) => p.id === selected)
+  const rows = list.value?.projects.filter(
+    (p) =>
+      Boolean(p.archived) === archived &&
+      matchWords([p.name, p.slug, p.description, p.primary_path].join(' '), query),
+  )
+  function save() {
+    if (!draft || !draft.name.trim()) return
+    const { name, description, id, paths } = draft
+    void action.run(async () => {
+      const response = id
+        ? await window.hq.rpc(profile, 'projects.update', {
+            id,
+            name: name.trim(),
+            description: description.trim(),
+          })
+        : await window.hq.rpc(profile, 'projects.create', {
+            name: name.trim(),
+            description: description.trim(),
+            folders: paths,
+            use: false,
+          })
+      if (!response.project) throw new Error('Hermes could not verify this project.')
+      edit(undefined)
+      show(response.project.id)
+      type('')
+      archive(false)
+      list.reload()
+    })
+  }
+  function folders() {
+    void action.run(async () => {
+      const picked = await window.hq.call('pick', { folder: true, showHidden: true })
+      const paths = picked.flatMap((f) => (f.path ? [f.path] : []))
+      if (draft) edit({ ...draft, paths: [...new Set([...draft.paths, ...paths])] })
+      else if (selected && paths.length) {
+        try {
+          for (const path of paths)
+            await window.hq.rpc(profile, 'projects.add_folder', { id: selected, path })
+        } finally {
+          list.reload()
+        }
+      }
+    })
+  }
+  function view(p?: ProjectInfo) {
+    show(p?.id || '')
+    confirm('')
+    action.reset()
+    edit(undefined)
+  }
+  const active = current?.id === list.value?.active_id
+  return (
+    <>
+      <div className="agent-actions">
+        {selected || draft ? (
+          <button className="secondary" onClick={() => (draft ? edit(undefined) : view())}>
+            <ArrowLeft size={14} />
+            Back
+          </button>
+        ) : (
+          <small>Multi-folder workspaces for {bot.name}</small>
+        )}
+        <span className="spacer" />
+        <Refresh label="projects" refresh={list.reload} />
+        {!draft && !selected && (
+          <button className="primary" onClick={() => edit({ name: '', description: '', paths: [] })}>
+            <Plus size={15} />
+            New project
+          </button>
+        )}
+      </div>
+      <Feedback {...list} />
+      {action.feedback}
+      {draft ? (
+        <div className="agent-form">
+          <h3>{draft.id ? 'Edit project' : 'New project'}</h3>
+          <input
+            className="field"
+            autoFocus
+            aria-label="Project name"
+            value={draft.name}
+            placeholder="Project name"
+            maxLength={96}
+            onChange={(e) => edit({ ...draft, name: e.target.value })}
+          />
+          <textarea
+            className="field"
+            aria-label="Project description"
+            placeholder="Description (optional)"
+            value={draft.description}
+            onChange={(e) => edit({ ...draft, description: e.target.value })}
+          />
+          {!draft.id &&
+            draft.paths.map((path) => (
+              <Row
+                key={path}
+                icon={Folder}
+                right={
+                  <Button
+                    plain
+                    icon={X}
+                    label={'Remove ' + path}
+                    onClick={() => edit({ ...draft, paths: draft.paths.filter((p) => p !== path) })}
+                  />
+                }
+              >
+                {path}
+              </Row>
+            ))}
+          <div className="agent-actions">
+            {!remote && !draft.id && (
+              <button className="secondary" onClick={folders} disabled={action.busy}>
+                <FolderPlus size={14} />
+                Choose folders
+              </button>
+            )}
+            <button className="primary" disabled={action.busy || !draft.name.trim()} onClick={save}>
+              {action.busy ? <Spinner /> : draft.id ? 'Save project' : 'Create project'}
+            </button>
+          </div>
+        </div>
+      ) : current ? (
+        <>
+          <Section title="Workspace">
+            <Row
+              leading={<ProjectLook id={projectKey(current, profile)} />}
+              detail={current.description || current.slug}
+              right={
+                <Button
+                  icon={PenLine}
+                  label="Edit project"
+                  plain
+                  onClick={() =>
+                    edit({
+                      id: current.id,
+                      name: current.name,
+                      description: current.description || '',
+                      paths: [],
+                    })
+                  }
+                />
+              }
+            >
+              {current.name}
+            </Row>
+            {!current.archived && (
+              <Row
+                action={() =>
+                  void action.run(async () => {
+                    await window.hq.rpc(profile, 'projects.set_active', { id: active ? null : current.id })
+                    list.reload()
+                  })
+                }
+                right={active ? <Check size={15} /> : undefined}
+              >
+                {active ? 'Clear active project' : 'Set active project'}
+              </Row>
+            )}
+            <Row
+              icon={current.archived ? ArchiveRestore : Archive}
+              action={() =>
+                void action.run(async () => {
+                  await window.hq.rpc(profile, 'projects.archive', {
+                    id: current.id,
+                    restore: !!current.archived,
+                  })
+                  archive(!current.archived)
+                  view()
+                  list.reload()
+                })
+              }
+            >
+              {current.archived ? 'Restore project' : 'Archive project'}
+            </Row>
+          </Section>
+          <Section
+            title="Folders"
+            action={
+              !remote && (
+                <button onClick={folders} disabled={action.busy}>
+                  <Plus size={14} />
+                  Add folder
+                </button>
+              )
+            }
+          >
+            {current.folders?.map((f) => (
+              <Row
+                key={f.path}
+                detail={f.path}
+                right={
+                  remove === f.path ? (
+                    <div className="agent-actions">
+                      <button onClick={() => confirm('')} className="secondary">
+                        Cancel
+                      </button>
+                      <button
+                        className="primary"
+                        disabled={action.busy}
+                        onClick={() =>
+                          void action.run(async () => {
+                            await window.hq.rpc(profile, 'projects.remove_folder', {
+                              id: current.id,
+                              path: f.path,
+                            })
+                            confirm('')
+                            list.reload()
+                          })
+                        }
+                      >
+                        Unlink
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <Button
+                        icon={Star}
+                        size={15}
+                        plain
+                        label={f.is_primary ? 'Primary folder' : 'Make primary'}
+                        disabled={!!f.is_primary || action.busy}
+                        onClick={() =>
+                          void action.run(async () => {
+                            await window.hq.rpc(profile, 'projects.set_primary', {
+                              id: current.id,
+                              path: f.path,
+                            })
+                            list.reload()
+                          })
+                        }
+                      />
+                      <Button
+                        icon={X}
+                        plain
+                        size={15}
+                        label="Unlink folder"
+                        disabled={action.busy}
+                        onClick={() => confirm(f.path)}
+                      />
+                    </>
+                  )
+                }
+              >
+                {f.label || f.path.split('/').at(-1) || f.path}
+                {f.is_primary ? ' · Primary' : ''}
+              </Row>
+            ))}
+            {!current.folders?.length && <Row>No folders linked yet.</Row>}
+          </Section>
+          {remove && <p className="agent-copy">Unlinking a folder leaves the files on disk.</p>}
+          <ProjectChats
+            id={current.id}
+            bot={bot}
+            open={(sid) => leave(() => void selectBot(profile, sid))}
+          />
+        </>
+      ) : (
+        list.value && (
+          <>
+            <AgentSearch label="Search projects" value={query} change={type} />
+            <div className="directory-list">
+              <div className="scope-summary">
+                <small>{rows?.length} projects</small>
+                <button aria-pressed={archived} onClick={() => archive(!archived)}>
+                  {archived ? 'Show current' : 'View archived'}
+                </button>
+              </div>
+              <Section className="project-directory">
+                {rows?.map((p) => (
+                  <Row
+                    key={p.id}
+                    leading={<ProjectLook id={projectKey(p, profile)} />}
+                    detail={p.primary_path || p.description || p.slug}
+                    action={() => view(p)}
+                  >
+                    {p.name}
+                    {list.value?.active_id === p.id ? ' · Active' : ''}
+                  </Row>
+                ))}
+              </Section>
+              {!rows?.length && (
+                <p className="agent-empty">
+                  {query
+                    ? 'No matching projects.'
+                    : archived
+                      ? 'No archived projects.'
+                      : 'Create a project to group folders and conversations.'}
+                </p>
+              )}
+              {!remote && (
+                <Section>
+                  <Row leading={<navigationIcons.workspace className="setting-mark" size={20} />} action={() => go('settings', '#workspace')}>Workspace and terminal settings</Row>
+                  <Row icon={navigationIcons.terminal} action={() => go('console', 'project')}>Project commands</Row>
+                </Section>
+              )}
+            </div>
+          </>
+        )
+      )}
+    </>
+  )
+}

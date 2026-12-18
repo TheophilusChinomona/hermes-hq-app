@@ -1,0 +1,85 @@
+diff --git a/hermes_cli/web_models.py b/hermes_cli/web_models.py
+index 6c56416..0ea0680 100644
+--- a/hermes_cli/web_models.py
++++ b/hermes_cli/web_models.py
+@@ -75,6 +75,8 @@ class CustomEndpointUpdate(BaseModel):
+     context_length: Optional[int] = None
+     discover_models: bool = True
+     make_default: bool = False
++    # None retains the older editor's provider-only behavior.
++    clear_current_key: Optional[bool] = None
+     models: Optional[list[str]] = None
+     model_details: Optional[list[CustomEndpointModelDetail]] = None
+ 
+diff --git a/hermes_cli/web_routers/config_env.py b/hermes_cli/web_routers/config_env.py
+index 9abd39d..a2dc902 100644
+--- a/hermes_cli/web_routers/config_env.py
++++ b/hermes_cli/web_routers/config_env.py
+@@ -560,6 +560,22 @@ def _model_names_provider(model_cfg: dict[str, Any], provider_key: str, entry: O
+     return current.removeprefix("custom:") in names
+ 
+ 
++def _mirrored_endpoint_key(cfg: dict, provider: str, entry: dict) -> str:
++    """Only the dashboard variable mirrored by activation for this exact provider."""
++    from hermes_cli.config_secret_refs import dashboard_endpoint_key_env
++    model = cfg.get("model")
++    if (not isinstance(model, dict) or not _model_names_provider(model, provider, entry)
++            or not entry.get("base_url") or not entry.get("key_env")
++            or any(block.get(field) for block in (entry, model)
++                   for field in ("api_key", "api_key_env", "apiKey", "apiKeyEnv", "keyEnv", "key_cmd"))):
++        return ""
++    url = str(model.get("base_url") or "").rstrip("/")
++    if url and url != str(entry["base_url"]).rstrip("/"):
++        return ""
++    name = dashboard_endpoint_key_env(entry, provider)
++    return name if entry["key_env"] == model.get("key_env") == name else ""
++
++
+ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
+     model_cfg = cfg.get("model", {}) if isinstance(cfg.get("model"), dict) else {}
+     current_provider = str(model_cfg.get("provider", "") or "")
+@@ -584,6 +600,8 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
+                 bool(raw_entry.get("discover_models", True)),
+                 raw_entry, _model_names_provider(model_cfg, endpoint_id, raw_entry), "providers",
+             ))
++            if endpoints[-1]["is_current"] and _mirrored_endpoint_key(cfg, endpoint_id, raw_entry):
++                endpoints[-1]["can_clear_current_key"] = True
+ 
+     # Legacy ``custom_providers:`` list entries the migration left behind are
+     # still routed at runtime (get_compatible_custom_providers), so they need a
+@@ -962,13 +980,32 @@ def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] =
+         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+             cfg = load_config()
+             providers = cfg.get("providers")
+-            created = _resolve_custom_endpoint_entry(
+-                providers if isinstance(providers, dict) else {}, body.id or body.name)[1] is None
++            provider, entry = _resolve_custom_endpoint_entry(
++                providers if isinstance(providers, dict) else {}, body.id or body.name)
++            created = entry is None
++            mirror = ""
++            if body.clear_current_key is not None:
++                reviewed = [row for row in _custom_endpoint_response(cfg)["endpoints"] if row["id"] == body.id]
++                if (body.api_key != "" or body.make_default or len(reviewed) != 1
++                        or reviewed[0]["is_current"] != body.clear_current_key
++                        or reviewed[0]["base_url"].rstrip("/") != body.base_url.strip().rstrip("/")):
++                    raise HTTPException(status_code=409, detail="Review the endpoint and default again.")
++                if body.clear_current_key:
++                    mirror = _mirrored_endpoint_key(cfg, provider, entry) if entry else ""
++                    if not mirror:
++                        raise HTTPException(status_code=409, detail="Select another default before clearing this key.")
+             endpoint_id, _entry = _write_custom_endpoint(cfg, body)
++            if mirror:
++                from hermes_cli.model_assignment import drop_model_key
++                drop_model_key(cfg["model"], "key_env")
+             # make_default: the model route and the provider definition it names are one change,
+             # so a lock on either refuses both (never a model.provider naming an omitted entry).
+-            with refusing_locked_omissions(*_ROUTE_SECTIONS) if body.make_default else contextlib.nullcontext():
++            with refusing_locked_omissions(*_ROUTE_SECTIONS) if body.make_default or mirror else contextlib.nullcontext():
+                 save_config(cfg)
++            if mirror:
++                from hermes_cli.config_secret_refs import env_still_referenced
++                if not env_still_referenced(cfg, mirror):
++                    remove_env_value(mirror)
+             response = _custom_endpoint_response(cfg)
+             from hermes_constants import get_hermes_home
+             home = get_hermes_home()

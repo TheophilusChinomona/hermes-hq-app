@@ -1,0 +1,808 @@
+--- a/App/Chat/ChatRow.swift
++++ b/App/Chat/ChatRow.swift
+@@ -404,6 +404,7 @@
+         var travel = TravelCards.Answers()
+         /// [asks] The chat's ask cards: which are answered, the one whose "Something else…" strip is open.
+         var asks = AskRowsInput()
++        var questionDismissals = QuestionDismissals()
+         /// [alerts] Rich incoming Slack / channel notification cards: reply states and active composer target.
+         var alerts = MessageAlertRowsInput()
+         /// [proactive-deck] The chat's swipeable proactive task decks: started and hidden card IDs.
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -957,6 +957,9 @@
+                                          botName: botName, expanded: expanded,
+                                          now: Date(), scope: scope, modelName: details?.modelName,
+                                          prompts: promptsUI?.rowsInput)   // [questions]
++        if presentFeatures.contains(.asks) || presentFeatures.contains(.clarifyLate) {
++            input.questionDismissals = .snapshot(scope: questionScope, messages: messages)
++        }
+         input.inlineFollowUps = (session as? LiveChatSession)?.inlineFollowUps ?? []
+         input.media = (session as? ChatAttachmentSending)?.mediaSnapshot ?? .empty             // [attachments]
+         input.openClaw = (session as? LiveChatSession)?.client.account.isOpenClaw == true      // [openclaw-chat] work line counts
+@@ -6805,6 +6808,31 @@
+         rowId != nil && !atBottom
+     }
+ 
++    // A new chat may have gained a durable id since the layout was first built.
++    var questionScope: String { details?.layoutScope ?? scope }
++
++    func dismissQuestion(_ row: ChatRow) {
++        guard let current = rows.first(where: { $0.id == row.id }), current.fingerprint == row.fingerprint,
++              current.scope == row.scope, case .prompt(let prompt) = current.kind else { return }
++        let key: String
++        switch prompt.kind {
++        case .ask(let card) where card.answerable:
++            guard AskCards.answersByRow(session.messages, queued: askQueuedTexts)[row.id] == nil else { return }
++            key = card.dismissalKey
++            closeOwnAskStrip(card)
++        case .settled(let card) where card.answerable:
++            key = card.dismissalKey
++            promptsUI?.closeLater(for: card)
++        default: return
++        }
++        QuestionDismissals.remember(key)
++        (session as? LiveChatSession)?.refreshWaitingCard(force: true)
++        holdRowIfNeeded(row.id)
++        expanded.remove(row.id)
++        rebuildMessage(row.messageId)
++        HQAnnounce.say("Dismissed")
++    }
++
+     /// [asks] Hold `rowId` steady across a height change when not pinned at the newest end.
+     func holdRowIfNeeded(_ rowId: String) {
+         if !(following && rows.first?.id == rowId) { holdRowId = rowId }
+@@ -6813,7 +6841,7 @@
+     /// Rebuilds one message's rows in place (an expansion changed), however deep in history it is.
+     func rebuildMessage(_ messageId: String) {
+         let messages = session.messages
+-        if messageId == ChatRowBuilder.inlineTailMessageId {
++        if messageId == ChatRowBuilder.inlineTailMessageId || messageId == PromptRows.tailMessageId {
+             model.rebuildNewest(input(), fromMessage: max(0, messages.count - 1))
+         } else {
+             guard let index = messages.lastIndex(where: { $0.id == messageId }) else { return }
+--- a/App/Asks/ChatViewController+Asks.swift
++++ b/App/Asks/ChatViewController+Asks.swift
+@@ -87,7 +87,7 @@
+ 
+     /// [asks] A tap on a card whose own strip ("Answering: …" or "Editing Reply") is open closes the strip first, as
+     /// opening one on another card does; the choices never sit there looking live but deaf.
+-    private func closeOwnAskStrip(_ card: AskCardRow) {
++    func closeOwnAskStrip(_ card: AskCardRow) {
+         guard AskAnswering.shared.activeRowId(in: scope) == card.rowId else { return }
+         (composer.editBanner as? ComposerEditBanner)?.onCancel?()
+     }
+--- a/App/Asks/AskRows.swift
++++ b/App/Asks/AskRows.swift
+@@ -54,13 +54,15 @@
+     var replyExpanded = false
+     /// [calm-chat] Unanswered ask left behind by later conversation; folds quietly when collapsed, answerable when expanded.
+     var stale = false
++    var dismissalKey = ""
++    var dismissed = false
+ 
+     /// Unanswered and still active (used by the offscreen waiting-ask jumper).
+-    var waiting: Bool { answer == nil && !stale }
++    var waiting: Bool { answerable && !stale }
+     /// Unanswered and eligible for interactive choice / "Something else…" taps. An unconfirmed answer (`.failed`)
+     /// counts as answered: it may have gone, and the bubble's own Check and retry are the only way to send it again.
+-    var answerable: Bool { answer == nil }
+-    var isQuietFolded: Bool { stale && answer == nil && !expanded }
++    var answerable: Bool { answer == nil && !dismissed }
++    var isQuietFolded: Bool { (stale || dismissed) && answer == nil && !expanded }
+ }
+ 
+ nonisolated extension PromptRows {
+@@ -78,7 +80,9 @@
+         }()
+         let answer = resolved?.answer
+         let delivery = resolved?.delivery ?? .sent
+-        let canAnswer = answer == nil
++        let dismissalKey = input.questionDismissals.key(callID: call.id, rowID: id, cardID: ask.id)
++        let dismissed = answer == nil && input.questionDismissals.contains(dismissalKey)
++        let canAnswer = answer == nil && !dismissed
+         let stale = answer == nil && (input.asks.stale ?? AskCards.staleRowIds(input.messages)).contains(id)
+         let isAnswering = canAnswer && (input.asks.answering == id || input.asks.answering == ask.id)
+         var card = AskCardRow(
+@@ -91,7 +95,7 @@
+             expanded: input.expanded.contains(id),
+             quoteExpanded: input.expanded.contains(AskRowsInput.quoteExpandKey(id)),
+             replyExpanded: input.expanded.contains(AskRowsInput.replyExpandKey(id)),
+-            stale: stale
++            stale: stale, dismissalKey: dismissalKey, dismissed: dismissed
+         )
+         if canAnswer, let index = input.asks.picked[id] ?? input.asks.picked[ask.id],
+            let own = AskCards.reply(ask, index: index) {
+--- a/App/Asks/AskCardView.swift
++++ b/App/Asks/AskCardView.swift
+@@ -84,6 +84,8 @@
+             g.choiceRows[i].tagFrame = g.choiceRows[i].tagFrame.map(mirror)
+         }
+         g.otherPencilFrame = g.otherPencilFrame.map(mirror)
++        g.other = g.other.map(mirror)
++        dismissQuestion = dismissQuestion.map(mirror)
+         g.paper = g.paper.map(mirror)
+         g.showAll = g.showAll.map(mirror)
+         g.replyButtons = g.replyButtons.map { ($0.0, mirror($0.1)) }
+@@ -129,7 +131,7 @@
+     }
+ 
+     static func make(_ card: AskCardRow, gap: CGFloat, width: CGFloat, category: UIContentSizeCategory) -> RowLayout {
+-        if card.stale && card.answer == nil {
++        if (card.stale || card.dismissed) && card.answer == nil {
+             return makeFolded(card, gap: gap, width: width, category: category)
+         }
+         if let answer = card.answer, !card.expanded {
+@@ -329,13 +331,16 @@
+         var choiceRows: [AskCardGeometry.ChoiceRow] = []
+         let btnFont = PromptFonts.button(category)
+         var otherFrame: CGRect?
++        var dismissFrame: CGRect?
+         var otherPencilFrame: CGRect?
+         var block: ReplyBlock?
+         var pickedBand: CGRect?
+         var sentShowAll: CGRect?
+         var sentShowAllTitle = ""
+ 
+-        if let answer = card.answer {
++        if card.dismissed {
++            y += padV
++        } else if let answer = card.answer {
+             let status = AskCards.status(a, answer, delivery: card.delivery)
+             let statusFont = font(.footnote, category, weight: .semibold, cap: 24)
+             let m = ceil(min(22, max(15, statusFont.pointSize * 1.15)))
+@@ -461,7 +466,11 @@
+             }
+ 
+             dividers.append(CGRect(x: side, y: y, width: cardW, height: 0))
+-            let other = TextKitLayout(PromptLayout.text(otherTitle, titleFont, ChatPalette.askDetail), width: titleWidth)
++            let dismissW = PromptLayout.dismissWidth(btnFont)
++            let otherText = PromptLayout.text(otherTitle, titleFont, ChatPalette.askDetail)
++            let inline = !category.isAccessibilityCategory && ceil(otherText.size().width) + dismissW <= titleWidth
++            let otherW = titleWidth - (inline ? dismissW : 0)
++            let other = TextKitLayout(otherText, width: otherW)
+             let otherH = max(46, max(markLine, ceil(other.size.height)) + 2 * rowPad)
+             let otherY = y + ((otherH - other.size.height) / 2).rounded()
+             let pencilSide = dp(20)
+@@ -470,9 +479,15 @@
+                                 width: pencilSide, height: pencilSide)
+             symbols.append(PromptSymbol(frame: pencil, name: "pencil", style: .quiet))
+             otherPencilFrame = pencil
+-            texts.append(PromptPlacedText(text: other, frame: CGRect(x: titleX, y: otherY, width: titleWidth, height: other.size.height)))
+-            otherFrame = CGRect(x: side, y: y, width: cardW, height: otherH)
++            texts.append(PromptPlacedText(text: other, frame: CGRect(x: titleX, y: otherY, width: otherW, height: other.size.height)))
++            otherFrame = CGRect(x: side, y: y, width: cardW - (inline ? dismissW : 0), height: otherH)
+             y += otherH
++            if inline {
++                dismissFrame = CGRect(x: side + cardW - dismissW, y: y - otherH, width: dismissW, height: otherH)
++            } else {
++                dismissFrame = CGRect(x: side, y: y, width: cardW, height: 46)
++                y += 46
++            }
+         }
+ 
+         let cardFrame = CGRect(x: side, y: top, width: cardW, height: ceil(y - top))
+@@ -522,6 +537,8 @@
+         var layout = PromptRowLayout(cardFrame: cardFrame, texts: texts, approval: nil, symbols: symbols, rules: [],
+                                      accessibility: accessibility)
+         layout.ask = geometry
++        layout.dismissQuestion = dismissFrame
++        layout.dismissFont = btnFont
+         // Generous bottom clearance (+10 pt) so soft light-mode card shadows never clip against cell bounds.
+         return RowLayout(height: ceil(cardFrame.maxY + dp(10)), content: .prompt(layout))
+     }
+@@ -643,8 +660,8 @@
+ 
+         let flatQ = a.question.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+             .filter { !$0.isEmpty }.joined(separator: " ")
+-        // The question alone: a later turn moved past it, which isn't a to-do (expanding still answers it).
+-        let label = PromptLayout.text(flatQ, strongFont, ChatPalette.label2)
++        let prefix = card.dismissed ? "Dismissed · " : ""
++        let label = PromptLayout.text(prefix + flatQ, card.dismissed ? f : strongFont, ChatPalette.label2)
+ 
+         let textX = side + iconSide + dp(7)
+         let maxTextW = max(60, cardW - iconSide - dp(7) - dp(6) - chevW)
+@@ -660,7 +677,7 @@
+         let toggleFrame = CGRect(x: side - dp(6), y: top + (rowH - tapH) / 2, width: rowWidth + dp(12), height: tapH)
+         let pillH = min(rowH, ceil(max(f.lineHeight, iconSide)) + MacIdiom.pt(8))
+         let backingFrame = CGRect(x: side - dp(8), y: top + ((rowH - pillH) / 2).rounded(), width: rowWidth + dp(16), height: pillH)
+-        let accessibility = [source(a, category: category).1, a.question].filter { !$0.isEmpty }.joined(separator: ". ")
++        let accessibility = [card.dismissed ? "Dismissed" : "", source(a, category: category).1, a.question].filter { !$0.isEmpty }.joined(separator: ". ")
+ 
+         guard card.expanded else {
+             var symbols: [PromptSymbol] = []
+--- a/App/Questions/PromptRows.swift
++++ b/App/Questions/PromptRows.swift
+@@ -50,6 +50,8 @@
+     var expanded: Bool = false
+     /// [calm-chat] Unanswered question left behind by later human turns (drops live Answer Now pill).
+     var staleUnanswered: Bool = false
++    var dismissalKey = ""
++    var dismissed = false
+ 
+     var isQuietFolded: Bool { folded && !expanded }
+ }
+@@ -214,7 +216,7 @@
+         guard let prompts = input.prompts else { return [] }
+         var rows: [ChatRow] = []
+         if let note = prompts.clarifyNote, !prompts.hidesAskedNote, runningClarifyId(input.messages) == nil {
+-            rows.append(row(id: "\(tailMessageId)|note", messageId: tailMessageId, kind: .note(note), scope: input.scope))
++            rows.append(noteRow(note, id: "\(tailMessageId)|note", messageId: tailMessageId, input: input))
+         }
+         if let approval = prompts.approval {
+             rows.append(row(id: "\(tailMessageId)|approval", messageId: tailMessageId, kind: .approval(approval), scope: input.scope))
+@@ -239,11 +241,24 @@
+         if call.state == .running {
+             guard let note = input.prompts?.clarifyNote, !hidesRunningClarify(call, input: input),
+                   runningClarifyId(input.messages) == call.id else { return nil }
+-            return row(id: id, messageId: message.id, kind: .note(note), scope: input.scope)
++            return noteRow(note, id: id, messageId: message.id, input: input)
+         }
+         guard let rows = ClarifySettled.rows(fromSummary: call.summary), !rows.isEmpty else { return nil }
+         return row(id: id, messageId: message.id, kind: .settled(settledCard(rows, call: call, message: message, input: input)),
+                    scope: input.scope)
++    }
++
++    // The live cancel receipt uses the same disclosure as the eventual stored tool result.
++    private static func noteRow(_ note: ClarifyNote, id: String, messageId: String, input: ChatRowBuilder.Input) -> ChatRow {
++        // In a sent note "" means cancel, nil means the question was left blank on Send.
++        if case .sent(let sent) = note, sent.contains(where: { $0.answer == "" }) {
++            let rows = sent.map { ClarifyQA(question: $0.question, answer: $0.answer ?? "", unanswered: false) }
++            let card = SettledClarifyCard(rows: rows, key: ClarifyLate.key(rows.map(\.question)), messageId: messageId,
++                                          answerable: false, answeredLater: false, rowId: id, folded: true,
++                                          expanded: input.expanded.contains(id), dismissed: true)
++            return row(id: id, messageId: messageId, kind: .settled(card), scope: input.scope)
++        }
++        return row(id: id, messageId: messageId, kind: .note(note), scope: input.scope)
+     }
+ 
+     /// The settled card: answers you gave later in the chat (after this message) fill its blanks; a blank left over
+@@ -260,11 +275,20 @@
+         let rowId = "\(message.id)|q\(call.id)"
+         let staleUnanswered = blank && ClarifyLate.hasLaterHumanTurn(after: message.id, in: input.messages)
+         let movedPastTurn = !blank && ClarifyLate.hasMovedPastTurn(after: message.id, answeredAt: found?.index, in: input.messages)
+-        let folded = staleUnanswered || movedPastTurn
++        let dismissalKey = input.questionDismissals.key(callID: call.id, rowID: rowId, cardID: key)
++        // A shared gateway can ask one at a time, then store the replies together. Leave the card
++        // open when any blank question timed out or went unanswered without a dismissal.
++        let dismissed = blank && !later && (input.questionDismissals.contains(dismissalKey) ||
++            (shown.count > 1 && shown.allSatisfy { qa in
++                if !qa.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
++                let single = input.questionDismissals.key(callID: call.id, rowID: rowId, cardID: ClarifyLate.key([qa.question]))
++                return input.questionDismissals.contains(single)
++            }))
++        let folded = dismissed || staleUnanswered || movedPastTurn
+         return SettledClarifyCard(rows: shown, key: key, messageId: message.id, multi: multiSelect(call.argsText),
+-                                  answerable: blank && input.room == nil && !staleUnanswered, answeredLater: later,
++                                  answerable: blank && input.room == nil && !staleUnanswered && !dismissed, answeredLater: later,
+                                   rowId: rowId, folded: folded, expanded: input.expanded.contains(rowId),
+-                                  staleUnanswered: staleUnanswered)
++                                  staleUnanswered: staleUnanswered, dismissalKey: dismissalKey, dismissed: dismissed)
+     }
+ 
+     /// The questions (on one line) the call asked as multi-select.
+@@ -398,6 +422,8 @@
+     /// A settled question card's Answer Now button (a question went without an answer), in row coordinates.
+     var answerNow: CGRect? = nil
+     var answerNowFont: UIFont? = nil
++    var dismissQuestion: CGRect? = nil
++    var dismissFont: UIFont? = nil
+ }
+ 
+ nonisolated enum PromptFonts {
+@@ -835,7 +861,7 @@
+     }
+ 
+     static func settled(_ card: SettledClarifyCard, gap: CGFloat, width: CGFloat, category: UIContentSizeCategory) -> RowLayout {
+-        let title = card.answeredLater ? (card.rows.count == 1 ? "Answered later" : "Your answers, some later") : nil
++        let title = card.dismissed ? "Dismissed" : card.answeredLater ? (card.rows.count == 1 ? "Answered later" : "Your answers, some later") : nil
+         if card.folded {
+             if card.expanded {
+                 return qa(card.rows.map { ($0.question, $0.answer.trimmingCharacters(in: .whitespacesAndNewlines), $0.unanswered) },
+@@ -871,8 +897,12 @@
+             var answer: TextKitLayout?
+         }
+         var blocks: [Block] = []
+-        blocks.reserveCapacity(card.rows.count)
+-        for r in card.rows {
++        if card.dismissed {
++            let subject = card.rows.count > 1 ? "\(card.rows.count) questions" : ClarifyLate.flat(card.rows.first?.question ?? "")
++            let (line, _) = clamped(text("Dismissed · " + subject, font, ChatPalette.label2), width: maxTextW, maxLines: 1)
++            blocks.append(Block(question: line, answer: nil))
++        }
++        for r in card.rows where !card.dismissed {
+             let qFlat = ClarifyLate.flat(r.question)
+             let ans = r.answer.trimmingCharacters(in: .whitespacesAndNewlines)
+             let isBlank = ans.isEmpty
+@@ -938,8 +968,8 @@
+ 
+         let leadSymbol = PromptSymbol(
+             frame: CGRect(x: side, y: leadY, width: iconSide, height: iconSide),
+-            name: allSkipped ? "minus.circle" : "checkmark.circle.fill",
+-            style: allSkipped ? .blank : .success
++            name: allSkipped || card.dismissed ? "minus.circle" : "checkmark.circle.fill",
++            style: allSkipped || card.dismissed ? .blank : .success
+         )
+         let chevX = min(side + cardW - chevW, textX + widestText + 6)
+         let chevSymbol = PromptSymbol(
+@@ -954,6 +984,7 @@
+         let backingFrame = CGRect(x: side - dp(8), y: top + ((rowH - pillH) / 2).rounded(), width: rowWidth + dp(16), height: pillH)
+ 
+         let spokenLead: String = {
++            if card.dismissed { return "Dismissed" }
+             if allSkipped {
+                 return answersTitle(card.rows.map { ($0.question, "", $0.unanswered) }).title
+             }
+@@ -973,6 +1004,11 @@
+     }
+ 
+     static let answerNowTitle = "Answer Now"
++    static let dismissTitle = "Dismiss"
++
++    static func dismissWidth(_ font: UIFont) -> CGFloat {
++        ceil((dismissTitle as NSString).size(withAttributes: [.font: font]).width) + dp(32)
++    }
+ 
+     // The chat's cards (owner 2026-11-09: an outline on the page colour looked bare, and every card of this kind is to
+     // look the same): a reply bubble's fill with no edge, a header of a round mark and a semibold title, then the
+@@ -1048,7 +1084,6 @@
+         let mark = ceil(min(28, max(18, answerFont.pointSize * 1.06)))
+         let answerX = x + mark + 8
+         var y = head.maxY + noteHeaderGap + dp(2)
+-        var lastLine: (midY: CGFloat, right: CGFloat, blank: Bool)?   // the last answer's first line, for Answer Now
+         for (i, row) in rows.enumerated() {
+             if i > 0 {
+                 y += 12
+@@ -1067,35 +1102,33 @@
+             texts.append(PromptPlacedText(text: a, frame: CGRect(x: answerX, y: y + (first - lineH) / 2, width: a.size.width, height: a.size.height)))
+             symbols.append(PromptSymbol(frame: CGRect(x: x, y: y + (first - mark) / 2, width: mark, height: mark),
+                                         name: blank ? "minus.circle" : "checkmark.circle.fill", style: blank ? .blank : .picked))
+-            lastLine = (y + first / 2, answerX + a.size.width, blank && a.size.height <= lineH * 1.5)
+             y += max(a.size.height + (first - lineH) / 2, first)
+             spoken.append("\(row.question): \(words)")
+         }
+         var answerFrame: CGRect?
++        var dismissFrame: CGRect?
+         let buttonFont = PromptFonts.button(category)
+         if answerNow {
+-            // One trailing capsule, as a draft card's Send; full width at accessibility sizes.
++            y += 12
++            let dismissW = dismissWidth(buttonFont)
+             let h = max(44, ceil(buttonFont.lineHeight) + MacIdiom.pt(16))
+             let w = min(innerW, ceil((answerNowTitle as NSString).size(withAttributes: [.font: buttonFont]).width) + dp(32))
+-            if let line = lastLine, line.blank, !category.isAccessibilityCategory, line.right + 16 + w <= x + innerW {
+-                // Beside the last "No answer" (owner: no wasted space), centred on its line.
+-                // Shorter than the row's own button, so it stays clear of the question above.
+-                let inlineH = ceil(buttonFont.lineHeight) + MacIdiom.pt(10)
+-                let frame = CGRect(x: x + innerW - w, y: (line.midY - inlineH / 2).rounded(), width: w, height: inlineH)
+-                answerFrame = frame
+-                y = max(y, frame.maxY - dp(4))
++            if !category.isAccessibilityCategory, dismissW + dp(8) + w <= innerW {
++                dismissFrame = CGRect(x: x + innerW - w - dismissW - dp(8), y: y, width: dismissW, height: h)
++                answerFrame = CGRect(x: x + innerW - w, y: y, width: w, height: h)
+             } else {
+-                y += 12
+-                answerFrame = category.isAccessibilityCategory ? CGRect(x: x, y: y, width: innerW, height: h)
+-                    : CGRect(x: x + innerW - w, y: y, width: w, height: h)
+-                y += h
+-            }
++                dismissFrame = CGRect(x: x, y: y, width: innerW, height: h)
++                y += h + dp(4)
++                answerFrame = CGRect(x: x, y: y, width: innerW, height: h)
++            }
++            y += h
+         }
+         let card = CGRect(x: side, y: top, width: cardW, height: ceil(y + notePadV - top))
+         let accessibility = ([title] + spoken).joined(separator: ". ")
+         var layout = PromptRowLayout(
+             cardFrame: card, texts: texts, approval: nil, symbols: symbols, rules: rules,
+-            accessibility: accessibility, answerNow: answerFrame, answerNowFont: buttonFont)
++            accessibility: accessibility, answerNow: answerFrame, answerNowFont: buttonFont,
++            dismissQuestion: dismissFrame, dismissFont: buttonFont)
+         if let collapseRowId {
+             let headerBandH = max(44, head.maxY - top + notePadV)
+             layout.foldToggle = PromptFoldToggle(rowId: collapseRowId,
+--- a/HermesKit/Chat/WaitingCards.swift
++++ b/HermesKit/Chat/WaitingCards.swift
+@@ -1,4 +1,58 @@
+ import Foundation
++import CryptoKit
++
++/// Only explicit dismissals on this device. Keep bounded fingerprints in defaults, never prompt or reply text.
++/// The row builder takes a value snapshot so it never touches mutable state on a background thread.
++nonisolated struct QuestionDismissals: Sendable {
++    private static let preference = "hqn.dismissedQuestions"
++    @MainActor private static var recent = UserDefaults.standard.stringArray(forKey: preference) ?? []
++    @MainActor private static var hashes = Set(recent)
++
++    var scope = ""
++    var keys = Set<String>()
++
++    private var repeats = [String: Int]()
++
++    init(scope: String = "", messages: [ChatMessage] = []) {
++        self.scope = scope
++        // Some providers reuse a tool id across turns. Distinguish each occurrence without depending
++        // on the assistant message's transient live id, and index once rather than scanning per card.
++        var seen = [String: Int]()
++        for message in messages where message.role == .assistant {
++            for part in message.parts {
++                guard case .tool(let call) = part, call.name == AskCards.tool || call.name == "clarify" else { continue }
++                let number = seen[call.id, default: 0]
++                seen[call.id] = number + 1
++                guard number > 0 else { continue }
++                let row = call.name == AskCards.tool ? AskCards.rowId(messageId: message.id, callId: call.id)
++                                                     : "\(message.id)|q\(call.id)"
++                repeats[row] = number
++            }
++        }
++    }
++
++    @MainActor static func snapshot(scope: String, messages: [ChatMessage]) -> Self {
++        var snapshot = Self(scope: scope, messages: messages)
++        snapshot.keys = hashes
++        return snapshot
++    }
++
++    @MainActor static func remember(_ key: String) {
++        guard !key.isEmpty, hashes.insert(key).inserted else { return }
++        recent.append(key)
++        while recent.count > 500 { hashes.remove(recent.removeFirst()) }
++        UserDefaults.standard.set(recent, forKey: preference)
++    }
++
++    func contains(_ key: String) -> Bool { keys.contains(key) }
++
++    func key(callID: String, rowID: String, cardID: String) -> String {
++        // Live assistant rows acquire new ids on reload. Use the durable call ID when available.
++        let source = callID.isEmpty || callID.hasPrefix("stored-tool-") ? rowID : callID
++        guard let data = try? JSONEncoder().encode([scope, source, cardID, String(repeats[rowID] ?? 0)]) else { return "" }
++        return Data(SHA256.hash(data: data)).base64EncodedString()
++    }
++}
+ 
+ // [waiting-cards] A card the bot left waiting on you (a draft to send, an ask, an order to pay). The card tools answer at
+ // once and tell the bot to end its reply, so the turn finishes and no request stays open: without this, a chat that
+@@ -8,7 +62,7 @@
+ nonisolated enum WaitingCards {
+     /// "Draft waiting for you", "Question waiting for you" or "Order waiting for you" when the newest reply holds such a
+     /// card and nothing answered it since; nil once you answered it, wrote to the bot yourself, or nothing waits.
+-    static func detail(in messages: [ChatMessage], now: Date = Date()) -> String? {
++    static func detail(in messages: [ChatMessage], now: Date = Date(), dismissals: QuestionDismissals = .init()) -> String? {
+         guard let at = messages.lastIndex(where: { $0.role == .assistant }) else { return nil }
+         let later = Array(messages[(at + 1)...])
+         // A turn of yours after it: you moved on (or are answering in words), so nothing waits on a tap.
+@@ -26,6 +80,8 @@
+                 if drafts?[DraftCards.rowId(messageId: reply.id, callId: call.id)] == nil { return "Draft waiting for you" }
+             case AskCards.tool:
+                 guard let ask = AskCards.parse(call) else { continue }
++                let rowID = AskCards.rowId(messageId: reply.id, callId: call.id)
++                if dismissals.contains(dismissals.key(callID: call.id, rowID: rowID, cardID: ask.id)) { continue }
+                 if asks == nil { asks = AskCards.answers(later) }
+                 if asks?[ask.id] == nil { return "Question waiting for you" }
+             case ShoppingCards.orderTool:
+--- a/HermesKit/Chat/LiveChatSession+Prompts.swift
++++ b/HermesKit/Chat/LiveChatSession+Prompts.swift
+@@ -48,13 +48,13 @@
+     /// [waiting-cards] Reads whether the newest reply holds a card that waits on you and tells the centre when that
+     /// changed (the Bots row and Needs You show it once the chat is left). Nothing waits while a turn runs: an answer
+     /// just sent, or the bot still at work. Cheap when nothing changed (keyed on the newest message's revision).
+-    func refreshWaitingCard() {
++    func refreshWaitingCard(force: Bool = false) {
+         guard let link = promptLink, let runtime = runtimeSessionId else { return }
+         let busy = turn.busy || externalWork != nil
+         let key = busy ? "busy|\(runtime)" : "\(runtime)|\(messages.count)|\(messages.last?.id ?? "")|\(messages.last?.revision ?? 0)"
+-        guard key != link.waitingCardKey else { return }
++        guard force || key != link.waitingCardKey else { return }
+         link.waitingCardKey = key
+-        let detail = busy ? nil : WaitingCards.detail(in: messages)
++        let detail = busy ? nil : WaitingCards.detail(in: messages, dismissals: .snapshot(scope: layoutScope, messages: messages))
+         guard detail != link.waitingCard else { return }
+         link.waitingCard = detail
+         // After this frame's delivery: the centre's fan-out reaches the chat screen, which must not rebuild mid-delivery.
+--- a/HermesKit/Chat/PromptLogic.swift
++++ b/HermesKit/Chat/PromptLogic.swift
+@@ -107,10 +107,11 @@
+     }
+ 
+     /// The note after Send ("" when skipped, nil = no answer); multi-select answers joined with ", ".
+-    static func sentRows(_ questions: [ClarifyQuestion], _ stages: [String: ClarifyStage], skipped: Bool = false) -> [SentClarifyRow] {
++    static func sentRows(_ questions: [ClarifyQuestion], _ stages: [String: ClarifyStage], skipped: Bool = false,
++                         locked: [String: String?] = [:]) -> [SentClarifyRow] {
+         questions.map { q in
+-            if skipped { return SentClarifyRow(question: q.question, answer: "") }
+-            let answer = stagedAnswer(q, stages[q.qid] ?? ClarifyStage())
++            // Cancel discards local picks, but the gateway keeps answers already locked before reconnect.
++            let answer = skipped ? ((locked[q.qid] ?? nil) ?? "") : stagedAnswer(q, stages[q.qid] ?? ClarifyStage())
+             if let answer, q.multiSelect, let data = answer.data(using: .utf8),
+                let list = try? JSONSerialization.jsonObject(with: data) as? [String] {
+                 return SentClarifyRow(question: q.question, answer: list.joined(separator: ", "))
+--- a/HermesKit/Chat/ServerRequests.swift
++++ b/HermesKit/Chat/ServerRequests.swift
+@@ -1344,7 +1344,8 @@
+             throw error
+         }
+         let questions = ClarifyText.normalize(entry.params["questions"])
+-        finishClarify(entry, rows: ClarifyStaging.sentRows(questions, [:], skipped: true))
++        let locked = ClarifyText.lockedAnswers(entry.params["answers"])
++        finishClarify(entry, rows: ClarifyStaging.sentRows(questions, [:], skipped: true, locked: locked))
+     }
+ 
+     private func finishClarify(_ entry: Entry, rows: [SentClarifyRow]) {
+--- a/App/Questions/ChatPromptCell.swift
++++ b/App/Questions/ChatPromptCell.swift
+@@ -17,6 +17,7 @@
+     func draftCardThread(_ draft: DraftCardRow)
+     /// [questions] Answer Now on a question that went without an answer.
+     func clarifyCardAnswer(_ card: SettledClarifyCard)
++    func dismissQuestion(_ row: ChatRow)
+     /// [shopping] A product card opens its page; the one product's Buy / Notify Me, a follow-up, See All; an order's
+     /// Cancel or Pay (App/Shopping/ChatViewController+Shopping.swift).
+     func shoppingOpen(_ card: ProductsCardRow, index: Int)
+@@ -99,6 +100,8 @@
+     private let threadToggle = UIControl()
+     private var settled: SettledClarifyCard?                 // [questions] a settled question card
+     private let answerNow = UIButton(type: .system).hqPad()
++    private let dismissQuestion = UIButton(type: .system).hqPad()
++    private var dismissibleRow: ChatRow?
+     private var ticker: Timer?
+     /// [shopping] The product cards' view and the order card's buttons, made on first use (ChatPromptCell+Shopping.swift).
+     var shoppingViews = ShoppingCellViews()
+@@ -176,9 +179,17 @@
+             self.handler?.clarifyCardAnswer(card)
+         }, for: .primaryActionTriggered)
+         contentView.addSubview(answerNow)
++        dismissQuestion.isHidden = true
++        dismissQuestion.accessibilityHint = "Closes the question without sending a message."
++        dismissQuestion.addAction(UIAction { [weak self] _ in
++            guard let self, let row = self.dismissibleRow else { return }
++            self.handler?.dismissQuestion(row)
++        }, for: .primaryActionTriggered)
++        contentView.addSubview(dismissQuestion)
+         #if targetEnvironment(macCatalyst)
+         // [Mac AAA 2026-11-16] The card's buttons answer the pointer: the transcript is left out of `PointerEffects`' sweep.
+         PointerEffects.button(answerNow)
++        PointerEffects.button(dismissQuestion)
+         // [hover-shape] Tight outline around the drawn link line, never the full 44 pt touch target.
+         for linkControl in [showAll, threadToggle] {
+             PointerEffects.outline(linkControl) { [weak linkControl] in
+@@ -211,6 +222,7 @@
+         draftBrandTile.isHidden = true
+         toggleRowId = nil
+         settled = nil
++        dismissibleRow = nil
+         stopTicking()
+         resetShopping()   // [shopping]
+         resetTravel()     // [travel]
+@@ -291,6 +303,21 @@
+         placeRules(l.rules)
+         baseAccessibility = l.accessibility
+         configureAnswerNow(spec, l)
++        dismissibleRow = l.dismissQuestion == nil ? nil : row
++        dismissQuestion.isHidden = dismissibleRow == nil
++        if let frame = l.dismissQuestion, let font = l.dismissFont {
++            dismissQuestion.accessibilityIdentifier = l.ask == nil ? "clarify.dismiss" : "ask.dismiss"
++            var config = UIButton.Configuration.plain()
++            config.title = PromptLayout.dismissTitle
++            config.baseForegroundColor = ChatPalette.label2
++            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
++                var attributes = attributes
++                attributes.font = font
++                return attributes
++            }
++            dismissQuestion.configuration = config
++            dismissQuestion.frame = frame
++        }
+         configureShopping(spec, l)   // [shopping]
+         configureTravel(spec, l)     // [travel]
+         configureAsk(spec, l)        // [asks]
+@@ -353,6 +380,9 @@
+                         ?? proactiveDeckAccessibility()                                    // [proactive-deck]
+                         ?? ([card] + (answerNow.isHidden ? [] : [answerNow]))
+                 }
++                if !dismissQuestion.isHidden {
++                    contentView.accessibilityElements?.append(dismissQuestion)
++                }
+             }
+             return
+         }
+--- a/App/Questions/QuestionDockView.swift
++++ b/App/Questions/QuestionDockView.swift
+@@ -178,16 +178,18 @@
+         stepLabel.numberOfLines = 0
+         stepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+         var skip = UIButton.Configuration.plain()
+-        // Skip answers {} (spec 1x-questions.md: cancel-all), so on several questions it says it skips them all.
+-        skip.title = later ? "Cancel" : prompt.questions.count > 1 ? "Skip All" : "Skip"
+-        skip.baseForegroundColor = ChatPalette.tintText
++        skip.title = later ? "Cancel" : "Dismiss"
++        skip.baseForegroundColor = ChatPalette.label2
+         skip.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: dp(12), bottom: 0, trailing: 0)
+         skip.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
+             var a = a; a.font = HQFont.preferred(.body); return a
+         }
+         skipButton.configuration = skip
+         skipButton.accessibilityIdentifier = "question.skip"
+-        if prompt.questions.count > 1 && !later { skipButton.accessibilityLabel = "Skip All Questions" }
++        if !later {
++            skipButton.accessibilityLabel = prompt.questions.count > 1 ? "Dismiss all questions" : "Dismiss question"
++            skipButton.accessibilityHint = "Closes the request without sending a message."
++        }
+         skipButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+         skipButton.setContentHuggingPriority(.required, for: .horizontal)
+         skipButton.addAction(UIAction { [weak self] _ in self.map { $0.delegate?.dockSkip($0) } }, for: .primaryActionTriggered)
+--- a/App/Root/KeyCommands.swift
++++ b/App/Root/KeyCommands.swift
+@@ -506,7 +506,7 @@
+         case .nothing: (pageStep ?? escapePageStep(root)) == .goBack ? "Go Back" : "Stop Reply"
+         // Mac polish #7: out of the card's "Something else…" field first, as its Escape does.
+         case .skipQuestion: questionCard(root)?.isDictating == true ? "Cancel Dictation"   // [question-dictate]
+-            : questionCard(root)?.isTyping == true ? "Leave Answer Field" : "Skip Question"
++            : questionCard(root)?.isTyping == true ? "Leave Answer Field" : "Dismiss Question"
+         // Mac polish #15: a group chat's Stop, as its ⋯ names it.
+         case .stop: root.chatOnShow?.roomChrome != nil ? "Stop All" : "Stop Reply"
+         case .system: "Stop Reply"
+--- a/App/Questions/ChatPromptsController.swift
++++ b/App/Questions/ChatPromptsController.swift
+@@ -399,7 +399,7 @@
+     private var alwaysConfirm: (id: String, digest: String, alert: UIAlertController)?
+     private var lastDisplayedApprovalId: String?
+ 
+-    /// The "Skip All Questions?" confirm, while it is up: it goes as soon as its questions are answered or withdrawn
++    /// The "Dismiss All Questions?" confirm, while it is up: it goes as soon as its questions are answered or withdrawn
+     /// elsewhere (its buttons would do nothing, and a password sheet for this chat waits behind it).
+     private var skipConfirm: (id: String, alert: UIAlertController)?
+ 
+@@ -613,10 +613,10 @@
+         if dock.later { return closeLater() }
+         // Skip cancels every question, so answers already given would be lost: it asks first.
+         guard dock.prompt.questions.count > 1, dock.answeredCount > 0, let chat else { return skip(dock) }
+-        let alert = UIAlertController(title: "Skip All Questions?",
+-                                      message: "The answers you’ve given so far won’t be sent.", preferredStyle: .alert)
++        let alert = UIAlertController(title: "Dismiss All Questions?",
++                                      message: "Unsent answers will be discarded. Saved answers will stay in place.", preferredStyle: .alert)
+         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+-        alert.addAction(UIAlertAction(title: "Skip All", style: .destructive) { [weak self, weak dock] _ in
++        alert.addAction(UIAlertAction(title: "Dismiss", style: .destructive) { [weak self, weak dock] _ in
+             guard let self, let dock, dock.window != nil else { return }
+             self.skip(dock)
+         })
+@@ -629,10 +629,30 @@
+         dock.sending = .skip
+         dock.endEditing(true)
+         let id = dock.prompt.id
++        let messages = chat?.session.messages ?? []
++        let callID = dock.prompt.isPluginOwned ? nil : PromptRows.runningClarifyId(messages)
++        let questionKey = ClarifyLate.key(dock.prompt.questions.map(\.question))
++        let dismissal: String? = {
++            guard let scope = chat?.questionScope, let callID, !callID.isEmpty,
++                  let message = messages.last(where: { message in
++                      message.parts.contains { if case .tool(let call) = $0 { return call.id == callID }; return false }
++                  }) else { return nil }
++            return QuestionDismissals(scope: scope, messages: messages)
++                .key(callID: callID, rowID: "\(message.id)|q\(callID)", cardID: questionKey)
++        }()
+         Task { [weak self] in
+-            guard let self else { return }
++            guard let self, self.prompting.prompts.clarify?.id == id else { return }
+             do {
+                 try await self.prompting.skipClarify(id)
++                if let dismissal, let callID {
++                    QuestionDismissals.remember(dismissal)
++                    // A fast tool.complete may have replaced the running row while the request was in flight.
++                    if let chat = self.chat, let message = chat.session.messages.last(where: { message in
++                        message.parts.contains { if case .tool(let call) = $0 { return call.id == callID }; return false }
++                    }) {
++                        chat.rebuildMessage(message.id)
++                    }
++                }
+             } catch {
+                 dock.sending = .none
+                 self.failed(error, fallback: ServerRequestCenter.clarifyFailed)
+@@ -696,6 +716,11 @@
+         chat.sendLateAnswer(ClarifyLate.message(key: card.key, answers: answers), messageId: messageId)
+     }
+ 
++    func closeLater(for card: SettledClarifyCard) {
++        guard let late, late.key == card.key, late.messageId.isEmpty || late.rowId == card.rowId else { return }
++        closeLater()
++    }
++
+     private func closeLater() {
+         late = nil
+         guard dock?.later == true else { return }
+--- a/Tests/Asks/AskCardsTests.swift
++++ b/Tests/Asks/AskCardsTests.swift
+@@ -237,6 +237,38 @@
+         #expect(ol.ask?.buttons.count == 2 && ol.ask?.other != nil)
+     }
+ 
++    @Test func dismissalsFollowOneCallInItsChatAndYieldToRealAnswers() throws {
++        let ask = try ask()
++        let first = call(args), repeatAsk = call(args, id: "c2")
++        let message = bot([first])
++        var snapshot = QuestionDismissals(scope: "gateway|ivy|studio")
++        let digest = snapshot.key(callID: first.id, rowID: "old", cardID: ask.id)
++        snapshot.keys.insert(digest)
++        #expect(WaitingCards.detail(in: [message], dismissals: snapshot) == nil)
++        #expect(WaitingCards.detail(in: [bot([first, repeatAsk])], dismissals: snapshot) != nil)
++        let repeated = [message, bot([first], id: "next")]
++        var replay = QuestionDismissals(scope: snapshot.scope, messages: repeated)
++        replay.keys = snapshot.keys
++        #expect(WaitingCards.detail(in: repeated, dismissals: replay) != nil)
++        var otherChat = snapshot
++        otherChat.scope = "gateway|ivy|garden"
++        #expect(WaitingCards.detail(in: [message], dismissals: otherChat) != nil)
++        var draft = input([message])
++        draft.questionDismissals = snapshot
++        func row(_ draft: ChatRowBuilder.Input) throws -> AskCardRow {
++            let result = try #require(PromptRows.askRow(first, message: message, input: draft))
++            guard case .prompt(let prompt) = result.kind, case .ask(let card) = prompt.kind else {
++                throw NSError(domain: "No ask card", code: 1)
++            }
++            return card
++        }
++        let dismissed = try row(draft)
++        #expect(dismissed.isQuietFolded && !dismissed.waiting && !dismissed.answerable)
++        draft.asks.answers[ask.id] = .other("Tomorrow")
++        let answered = try row(draft)
++        #expect(!answered.dismissed && answered.answer == .other("Tomorrow"))
++    }
++
+     @Test func choicesShareTheDockMarksAndHaveSeparateTapTargets() throws {
+         let a = try ask([
+             "question": .string("When should I share the notes?"),
+@@ -258,7 +290,10 @@
+             let pencil = try #require(g.otherPencilFrame)
+             for (i, button) in buttons.enumerated() {
+                 let rect = button.frame
+-                #expect(rect.width == frame.width && rect.height >= 46 && frame.contains(rect))
++                #expect(rect.height >= 46 && frame.contains(rect))
++                let dismiss = try #require(layout.dismissQuestion)
++                #expect(frame.contains(dismiss) && dismiss.height >= 44 && !rect.intersects(dismiss))
++                if i < g.choiceRows.count { #expect(rect.width == frame.width) }
+                 #expect(button.accessibilityTraits.contains(.button))
+                 let icon: CGRect
+                 if i < g.choiceRows.count {
+--- a/Tests/Questions/QuestionsLogicTests.swift
++++ b/Tests/Questions/QuestionsLogicTests.swift
+@@ -313,6 +313,39 @@
+         ChatMessage(id: id, role: role, parts: parts, timestamp: at, rowId: nil)
+     }
+ 
++    @Test func dismissedQuestionsKeepSavedAnswersAndLeaveOtherBlanksOpen() throws {
++        let questions = [ClarifyQuestion(qid: "wood", question: "Which wood?", choices: nil, multiSelect: false),
++                         ClarifyQuestion(qid: "count", question: "How many?", choices: nil, multiSelect: false)]
++        let sent = ClarifyStaging.sentRows(questions, ["count": ClarifyStage(draft: "two")],
++                                            skipped: true, locked: ["wood": "Walnut"])
++        #expect(sent.map(\.answer) == ["Walnut", ""])
++        var call = ToolCall(id: "samples", name: "clarify", title: "Question", argsText: nil, summary: nil,
++                            state: .running, durationSeconds: nil)
++        let reply = message("m", .assistant, [.tool(call)])
++        var input = ChatRowBuilder.Input(messages: [reply], isRunning: true, botName: "Ivy", expanded: [],
++                                         now: Date(), scope: "studio", modelName: nil, prompts: PromptRowsInput(clarifyNote: .sent(sent)))
++        let row = try #require(PromptRows.clarifyRow(call, message: reply, input: input))
++        guard case .prompt(let prompt) = row.kind, case .settled(let live) = prompt.kind else {
++            Issue.record("No live dismissal receipt")
++            return
++        }
++        #expect(live.isQuietFolded && !live.answerable && live.rows.first?.answer == "Walnut")
++        call.state = .done
++        input.isRunning = false
++        input.prompts = nil
++        input.messages = [message("m", .assistant, [.tool(call)])]
++        let key = input.questionDismissals.key(callID: call.id, rowID: row.id, cardID: ClarifyLate.key(["How many?"]))
++        input.questionDismissals.keys.insert(key)
++        let stored = PromptRows.settledCard(live.rows, call: call, message: reply, input: input)
++        #expect(stored.dismissed && stored.isQuietFolded && !stored.answerable)
++        input.expanded.insert(stored.rowId)
++        let open = PromptRows.settledCard(live.rows, call: call, message: reply, input: input)
++        #expect(open.expanded && !open.answerable && open.rows.first?.answer == "Walnut")
++        let more = live.rows + [ClarifyQA(question: "When?", answer: "", unanswered: true)]
++        let partial = PromptRows.settledCard(more, call: call, message: reply, input: input)
++        #expect(!partial.dismissed && partial.answerable)
++    }
++
+     @Test func aTimedOutApprovalLeavesNoReceiptOnlyItsNotice() {
+         #expect(ApprovalReceipts.line(choice: nil, expired: false, timedOut: true, turnRunning: true) == nil)
+         #expect(ApprovalReceipts.line(choice: .once, expired: false, timedOut: true, turnRunning: true) == nil)

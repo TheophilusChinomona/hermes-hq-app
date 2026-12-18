@@ -1,0 +1,143 @@
+--- a/HermesKit/Theme/Skin.swift
++++ b/HermesKit/Theme/Skin.swift
+@@ -126,9 +126,8 @@
+                     ownLook: ownLooks[id], syntax: syntaxColours[id])
+     }
+ 
+-    /// [openclaw-themes] OpenClaw's own themes, shown instead of `all` on an OpenClaw gateway (owner 2026-12-07: "open
+-    /// claw themes, not the same themes that are on the Hermes agent side"). Palettes: OpenClawSkinSeeds.generated.swift.
+-    static let openClawDefaultID = "oc-claw"
++    /// Start with the same HQ palette and keep all existing OpenClaw picks valid.
++    static let openClawDefaultID = defaultID
+     static let openClaw: [Skin] = openClawMeta.compactMap { item in
+         guard let pair = openClawSeeds[item.id] else { return nil }
+         return Skin(id: item.id, label: item.label, description: item.description, sansFamily: item.sans,
+@@ -136,7 +135,7 @@
+     }
+ 
+     /// [openclaw-themes] The skins the theme picker offers on that side.
+-    static func list(for side: ThemeSide) -> [Skin] { side == .openClaw ? openClaw : all }
++    static func list(for side: ThemeSide) -> [Skin] { side == .openClaw ? all + openClaw : all }
+     /// [portal] The cards the picker shows for a state: the side's list, less Hermes Portal where it draws exactly as
+     /// Nous does (the Hermes Look on the Hermes side), unless it is the one picked. Nothing stored changes.
+     static func offered(in state: ThemeState) -> [Skin] {
+--- a/App/Settings/Theme/ThemeSettingsView.swift
++++ b/App/Settings/Theme/ThemeSettingsView.swift
+@@ -76,7 +76,7 @@
+     /// [mac] The Mac has no text size setting for this app, so UI Scale is its text size.
+     static let macScaleNote = "Makes text, faces and rows larger or smaller. View › Make Text Bigger (⌘+) and Make Text Smaller (⌘−) change it too. Set on this Mac only."
+     static func gridNote(_ side: ThemeSide) -> String {
+-        let source = side == .hermes ? "Hermes desktop and HQ themes" : "OpenClaw Control UI themes"
++        let source = side == .hermes ? "Hermes desktop and HQ themes" : "HQ and OpenClaw Control UI themes"
+         return "Choose from \(source). Set Light or Dark in Appearance for themes that support both. HQ remembers a separate theme for each service."
+     }
+ 
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -95,9 +95,8 @@
+     static let themeKeywords = ["theme", "skin", "nous", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine",
+                                 "high contrast", "light owl", "factory dark", "factory light"]
+         + SkinCatalog.all.map { $0.label.lowercased() }
+-    /// [openclaw-themes] On OpenClaw's side the grid holds OpenClaw's themes, and no Hermes desktop app's rows.
+-    static let openClawThemeKeywords = ["theme", "skin", "colours", "colors", "openclaw themes", "accent", "accent color",
+-                                        "high contrast", "rose", "gateway theme sync", "control ui", "custom theme", "import theme json"]
++    static let openClawThemeKeywords = themeKeywords
++        + ["openclaw themes", "rose", "gateway theme sync", "control ui", "custom theme", "import theme json"]
+         + SkinCatalog.openClaw.map { $0.label.lowercased() }
+     static func themeKeywords(for side: ThemeSide) -> [String] { side == .openClaw ? openClawThemeKeywords : themeKeywords }
+ 
+--- a/Tests/Theme/OpenClawThemeTests.swift
++++ b/Tests/Theme/OpenClawThemeTests.swift
+@@ -1,5 +1,4 @@
+-// [openclaw-themes] OpenClaw's side has OpenClaw's own themes and look names (owner 2026-12-07): each side keeps its
+-// own pick, an id of the other side never lands in a side's key, and the look switch is named for the side.
++// Both catalogs start with the HQ themes. Each service stores its own selection.
+ 
+ import Foundation
+ import Testing
+@@ -17,10 +16,10 @@
+         let ids = SkinCatalog.openClaw.map(\.id)
+         #expect(ids == ["oc-claw", "oc-knot", "oc-dash", "oc-absolutely", "oc-tide", "oc-beacon", "oc-phosphor", "oc-crt",
+                         "oc-manuscript", "oc-rose", "oc-miami"])
+-        #expect(SkinCatalog.list(for: .openClaw).map(\.id) == ids)
++        #expect(SkinCatalog.list(for: .openClaw) == SkinCatalog.all + SkinCatalog.openClaw)
+         #expect(SkinCatalog.list(for: .hermes) == SkinCatalog.all)
+         #expect(Set(ids).isDisjoint(with: SkinCatalog.all.map(\.id)), "no id on both sides")
+-        #expect(SkinCatalog.skin(SkinCatalog.openClawDefaultID)?.label == "Claw")
++        #expect(SkinCatalog.skin(SkinCatalog.openClawDefaultID)?.label == "HQ")
+         for skin in SkinCatalog.openClaw {
+             let dark = skin.dark
+             #expect(dark != nil, "\(skin.id) has a dark palette")
+@@ -42,7 +41,7 @@
+         #expect(store.load().skinID == "midnight" && store.load().side == .hermes)
+ 
+         store.setSide(.openClaw)
+-        #expect(store.load().skinID == "oc-claw", "OpenClaw starts on Claw")
++        #expect(store.load().skinID == "nous", "OpenClaw starts on HQ")
+         #expect(store.load().side == .openClaw)
+         store.pick(skin: "oc-phosphor")
+         #expect(store.load().skinID == "oc-phosphor")
+@@ -56,21 +55,21 @@
+         #expect(store.load().skinID == "oc-phosphor")
+         // Reset forgets both picks but not the side, which follows the account.
+         store.reset()
+-        #expect(store.load().side == .openClaw && store.load().skinID == "oc-claw")
++        #expect(store.load().side == .openClaw && store.load().skinID == "nous")
+     }
+ 
+     @Test func aWrongSideIdNeverLeaksOrDraws() {
+         let suite = defaults()
+         let store = ThemeStore(defaults: suite)
+-        // Picking the other side's skin is refused on either side.
++        // OpenClaw-only colors remain specific to that service.
+         store.pick(skin: "oc-miami")
+         #expect(suite.object(forKey: ThemeStore.Key.skin) == nil && store.load().skinID == "nous")
+         store.setSide(.openClaw)
+         store.pick(skin: "ember")
+-        #expect(suite.object(forKey: ThemeStore.Key.openClawSkin) == nil && store.load().skinID == "oc-claw")
+-        // A wrong-side id written by hand (or by an old device) draws as that side's default.
+-        suite.set("ember", forKey: ThemeStore.Key.openClawSkin)
+-        #expect(store.load().skinID == "oc-claw")
++        #expect(store.load().skinID == "ember")
++        #expect(suite.object(forKey: ThemeStore.Key.skin) == nil)
++        suite.set("retired", forKey: ThemeStore.Key.openClawSkin)
++        #expect(store.load().skinID == "nous")
+         store.setSide(.hermes)
+         suite.set("oc-miami", forKey: ThemeStore.Key.skin)
+         #expect(store.load().skinID == "nous")
+@@ -79,7 +78,7 @@
+         var state = ThemeState(skinID: "oc-claw")
+         state.side = .openClaw
+         #expect(state.skin.id == "oc-claw" && state.skinID != SkinCatalog.defaultID)
+-        #expect(ThemeState(skinID: "retired", side: .openClaw).skin.id == "oc-claw")
++        #expect(ThemeState(skinID: "retired", side: .openClaw).skin.id == "nous")
+         #expect(!Theme.isStandard(state) && !ThemeResolver.resolve(state).isStandardLook)
+         #expect(!ThemeResolver.resolve(state).groupedPageIsSystem)
+         #expect(ThemeResolver.resolve(state).tokens(dark: false).tint != ThemeResolver.resolve(ThemeState()).tokens(dark: false).tint)
+@@ -147,22 +146,18 @@
+             #expect(SettingsSearch.results(query, in: hermes).contains { $0.id == "app:theme" })
+         }
+         let themeWords = openClaw.first { $0.id == "app:theme" }?.keywords ?? []
+-        #expect(themeWords.contains("phosphor") && !themeWords.contains("midnight") && !themeWords.contains("desktop themes"))
++        #expect(themeWords.contains("phosphor") && themeWords.contains("midnight") && themeWords.contains("hq"))
+         #expect(hermes.first { $0.id == "app:theme" }?.keywords == SettingsSearch.themeKeywords)
+         #expect(openClaw.allSatisfy { !$0.keywords.contains("hermes look") })
+     }
+ 
+-    /// [portal] A search on an OpenClaw gateway is run on that side's rows whatever side was saved last, so the Hermes
+-    /// side's theme names never find Theme there: "nous portal" matched it once Hermes Portal joined Nous in the list.
+-    @Test func aSearchIndexBuiltForOpenClawCarriesNoHermesThemeNames() throws {
++    @Test func openClawFindsSharedThemesAndGatewayThemes() throws {
+         let index = SettingsSearch.index(side: .openClaw).filter(SettingsSearch.isAvailableOnOpenClaw)
+         let theme = try #require(index.first { $0.id == "app:theme" })
+         #expect(theme.keywords == SettingsSearch.openClawThemeKeywords)
+-        #expect(!theme.keywords.contains("nous") && !theme.keywords.contains("hermes portal"))
+-        for query in ["nous portal", "hermes portal", "nous"] {
+-            #expect(SettingsSearch.results(query, in: [theme]).isEmpty, "\(query)")
++        for query in ["HQ", "Hermes Portal", "Tide", "Nous"] {
++            #expect(SettingsSearch.results(query, in: [theme]).first?.id == "app:theme", "\(query)")
+         }
+-        #expect(SettingsSearch.results("nous portal", in: index).isEmpty)
+         #expect(SettingsSearch.results("theme", in: index).contains { $0.id == "app:theme" })
+         #expect(SettingsSearch.results("gateway theme sync", in: index).contains { $0.id == "app:theme" })
+         let lookIndex = SettingsSearch.openClawIndex(connected: false, openClawLook: true)

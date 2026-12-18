@@ -1,0 +1,231 @@
+import { BrowserWindow, dialog, nativeTheme, systemPreferences, type WebContents } from 'electron'
+import { join } from 'node:path'
+import { titleAction } from './desktopMenu'
+import {
+  isViewer,
+  type ViewerKind,
+  type UtilityLaunch,
+  type UtilityCommand,
+  type UtilityIntent,
+} from '../src/shared/utilityWindows'
+
+type Child = { win: BrowserWindow; view: UtilityLaunch; dirty: boolean; tools: Set<string> }
+const titles = {
+  settings: 'Settings',
+  tasks: 'Tasks',
+  file: 'File viewer',
+  screen: 'View screen',
+  watchBrowser: 'Watch browser',
+}
+
+// All views use this account's existing services, partition and app origin.
+// No session listeners, auth bootstrap, second copy of the chat or draft store.
+export class UtilityWindows {
+  private children = new Map<WebContents, Child>()
+  constructor(
+    private owner: () => BrowserWindow | null,
+    private index: string,
+    private deliver: (intent: UtilityIntent) => void,
+    private release: (kind: ViewerKind, tools: Set<string>) => void,
+  ) {}
+  has(sender: WebContents) {
+    return this.children.has(sender)
+  }
+  send(event: import('../src/shared/types').DesktopEvent) {
+    for (const { win } of this.children.values())
+      if (!win.isDestroyed()) win.webContents.send('hq:event', event)
+  }
+  private viewer(kind: ViewerKind) {
+    for (const item of this.children.values())
+      if (item.view.kind === kind && !item.win.isDestroyed()) return item
+  }
+  // Packets are only sent to the owning view. The parent is the fallback
+  // when the OS did not grant us a window.
+  route(kind: ViewerKind, channel: 'hq:screen' | 'hq:event', packet: unknown) {
+    const target = this.viewer(kind)
+    if (!target) return false
+    if (!target.win.webContents.isDestroyed()) target.win.webContents.send(channel, packet)
+    return true
+  }
+  ownsViewer(kind: ViewerKind, sender: WebContents, profile?: string) {
+    const child = this.viewer(kind)
+    if (!child) return this.owner()?.webContents === sender
+    return child.win.webContents === sender && (!profile || child.view.profile === profile)
+  }
+  live(sender: WebContents, token: string, active: boolean) {
+    const child = this.children.get(sender)
+    if (!child || !isViewer(child.view.kind)) return
+    if (active) child.tools.add(token)
+    else child.tools.delete(token)
+  }
+  closeViewers(profile?: string) {
+    for (const { win, view } of this.children.values()) {
+      if (isViewer(view.kind) && (!profile || view.profile === profile) && !win.isDestroyed()) win.destroy()
+    }
+  }
+  canClose(parent: BrowserWindow) {
+    if (![...this.children.values()].some((c) => c.dirty)) return true
+    return this.confirm(parent, 'Close all windows for this gateway?')
+  }
+  private confirm(win: BrowserWindow, message: string) {
+    return (
+      dialog.showMessageBoxSync(win, {
+        type: 'question',
+        message,
+        detail: 'Unsaved changes in the separate windows will be discarded.',
+        buttons: ['Keep editing', 'Discard changes'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      }) === 1
+    )
+  }
+  close() {
+    for (const { win } of this.children.values()) if (!win.isDestroyed()) win.destroy()
+    this.children.clear()
+  }
+  async command(sender: WebContents, q: UtilityCommand) {
+    const owner = this.owner()
+    if (!owner || owner.isDestroyed() || process.platform !== 'darwin')
+      throw Error('Open a Mac gateway window first.')
+    if (q.action === 'titleDoubleClick') {
+      if (sender !== owner.webContents || owner.isFullScreen()) return
+      const preference = systemPreferences.getUserDefault('AppleActionOnDoubleClick', 'string')
+      const action = titleAction(
+        preference,
+        !preference && systemPreferences.getUserDefault('AppleMiniaturizeOnDoubleClick', 'boolean'),
+      )
+      if (action === 'minimize' && owner.isMinimizable()) owner.minimize()
+      if (action === 'zoom' && owner.isMaximizable()) {
+        if (owner.isMaximized()) owner.unmaximize()
+        else owner.maximize()
+      }
+      return
+    }
+    const child = this.children.get(sender)
+    if (q.action === 'open') {
+      if (
+        sender !== owner.webContents ||
+        !Object.hasOwn(titles, q.view.kind) ||
+        !q.view.bots.some((b) => b.id === q.view.profile)
+      )
+        throw Error('Reopen this view from its gateway.')
+      return this.open(owner, q.view)
+    }
+    if (!child) throw Error('Reopen this window.')
+    switch (q.action) {
+      case 'ready':
+        return child.view
+      case 'protect':
+        child.dirty = q.dirty === true
+        return
+      case 'close':
+        child.win.close()
+        return
+      case 'focusOwner':
+        if (q.intent.type !== 'tasksChanged' && q.intent.type !== 'preferences') {
+          if (owner.isMinimized()) owner.restore()
+          owner.show()
+          owner.focus()
+        }
+        this.deliver(q.intent)
+    }
+  }
+  private async open(owner: BrowserWindow, view: UtilityLaunch) {
+    const prior = [...this.children.values()].find(
+      ({ view: open, win }) =>
+        !win.isDestroyed() &&
+        open.kind === view.kind &&
+        (view.kind !== 'file' ||
+          (open.kind === 'file' &&
+            open.profile === view.profile &&
+            open.preview.id === view.preview.id &&
+            open.preview.path === view.preview.path &&
+            open.viewer.sid === view.viewer.sid)),
+    )
+    const viewer = isViewer(view.kind)
+    if (
+      prior &&
+      viewer &&
+      (prior.view.profile !== view.profile ||
+        (view.kind === 'watchBrowser' &&
+          prior.view.kind === 'watchBrowser' &&
+          (prior.view.chatOnly !== view.chatOnly || (view.chatOnly && prior.view.sid !== view.sid))))
+    ) {
+      prior.win.destroy()
+    }
+    if (prior && !prior.win.isDestroyed()) {
+      if (prior.win.isMinimized()) prior.win.restore()
+      prior.win.show()
+      prior.win.focus()
+      return
+    }
+    if (this.children.size >= 12) throw Error('Close another window first.')
+    const main = owner.getNormalBounds()
+    const bot = view.bots.find((b) => b.id === view.profile)
+    const title =
+      view.kind === 'file' ? view.preview.name : titles[view.kind] + (viewer ? ' · ' + bot?.name : '')
+    const win = new BrowserWindow({
+      title: title + ' · ' + owner.title,
+      width: viewer ? main.width : view.kind === 'settings' ? 1010 : 900,
+      height: viewer ? main.height : 800,
+      minWidth: 520,
+      minHeight: 500,
+      show: false,
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#121212' : '#ffffff',
+      webPreferences: {
+        session: owner.webContents.session,
+        preload: join(__dirname, 'preload.cjs'),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webviewTag: false,
+        additionalArguments: ['--hq-utility=' + view.kind],
+      },
+    })
+    const web = win.webContents,
+      child = { win, view, dirty: false, tools: new Set<string>() }
+    this.children.set(web, child)
+    web.setWindowOpenHandler(() => ({ action: 'deny' }))
+    web.on('will-navigate', (e) => e.preventDefault())
+    web.on('will-attach-webview', (e) => e.preventDefault())
+    win.on('page-title-updated', (e) => e.preventDefault())
+    win.on('close', (e) => {
+      if (child.dirty && !this.confirm(win, 'Discard changes and close this window?')) e.preventDefault()
+    })
+    win.once('closed', () => {
+      if (!this.children.delete(web)) return
+      if (isViewer(view.kind)) this.release(view.kind, child.tools)
+    })
+    if (viewer)
+      web.on('render-process-gone', () => {
+        if (!win.isDestroyed()) win.destroy()
+      })
+    win.on('focus', () => {
+      if (owner.isDestroyed()) win.destroy()
+    })
+    try {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const ready = new Promise<void>((resolve) => {
+        const done = () => {
+          if (timer) clearTimeout(timer)
+          win.removeListener('ready-to-show', done)
+          win.removeListener('closed', done)
+          resolve()
+        }
+        if (win.isDestroyed()) return resolve()
+        win.once('ready-to-show', done)
+        win.once('closed', done)
+        timer = setTimeout(done, 1500)
+      })
+      await win.loadFile(this.index)
+      if (!win.isDestroyed()) await ready
+      if (win.isDestroyed()) throw Error()
+      win.show()
+      win.focus()
+    } catch {
+      if (!win.isDestroyed()) win.destroy()
+      throw Error('Could not open this window.')
+    }
+  }
+}

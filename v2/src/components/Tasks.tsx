@@ -1,0 +1,1479 @@
+import { placeTone } from '../icons/catalog'
+import { createPortal } from 'react-dom'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Ellipsis,
+  Settings2,
+  ListFilter,
+  PanelLeft,
+  ListChecks,
+  Reply,
+  Circle,
+  CircleCheck,
+  ClipboardCheck,
+  Flag,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react'
+import { errorText } from '../shared/identity'
+import { taskChatTarget, taskRequest, type HQTask, type TaskDocumentInput, type TaskFields } from '../shared/tasks'
+import { taskCalendar, quickTask } from '../shared/taskSchedule'
+import { type TaskChange, type TaskSection } from '../shared/taskActions'
+import { TaskGoals } from './TaskGoals'
+import { refreshTaskReminders } from './TaskReminders'
+import { TaskSelection } from './TaskSelection'
+import {
+  TaskDates,
+  TaskResults,
+  TaskLists,
+  TaskSettings,
+  Suggestions,
+  TaskWeek,
+  move,
+  Reorder,
+} from './TaskTools'
+import { taskDay, taskGroups, taskPosition, taskSummary, type TaskFilter, type TaskView } from '../shared/taskViews'
+import { TaskNavigation, viewTitle } from './TaskNavigation'
+import { useTaskOrder } from './TaskOrder'
+import { TaskScheduleMenu } from './TaskScheduleMenu'
+import type { Bot } from '../shared/types'
+import { useDetachAction } from '../utilityWindows'
+import { get, set, modal, guardWorkspace, selectBot, setDraft, startDraft, toast, useHQ } from '../store'
+import { Face } from './Face'
+import { ReminderImport } from './ReminderImport'
+import { anchor, Menu, menuGroups, type Action, type MenuPoint, Button, Feedback, Row, Section, Select, Spinner, useMedia, useResource } from './ui'
+import './tasks.css'
+
+const sortOptions: [string, string][] = [
+  ['default', 'Default sort'],
+  ['due', 'Due date'],
+  ['priority', 'Priority'],
+  ['added', 'Newest first'],
+  ['title', 'Title'],
+  ['position', 'Manual order'],
+]
+const priority = ['None', 'High', 'Medium', 'Low']
+const status = {
+  open: 'Open',
+  working: 'Working',
+  ready: 'Ready for you',
+  needs_you: 'Needs you',
+  done: 'Completed',
+}
+type Props = { showSearch: boolean; bot: Bot; titleSlot: HTMLSpanElement | null; protect: (kind?: string) => void }
+
+export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
+  const profile = bot.id
+  const route = useHQ((s) => s.workspace)
+  const editing = useHQ((s) => !!s.workEdit)
+  const detach = useDetachAction({
+    profile,
+    view: { kind: 'tasks', task: route?.task, taskView: route?.taskView },
+    disabled: editing,
+  })
+  const [menu, showMenu] = useState<MenuPoint>()
+  const mac = useHQ(s => s.host?.platform === 'darwin' && !s.host.readOnly && s.host.gatewayName === undefined)
+  const sidebar = useHQ((s) => s.taskSidebar)
+  const wide = useMedia('(min-width: 840px)')
+  const bots = useHQ((s) => s.bots)
+  const language = useHQ((s) => s.prefs.language)
+  const zone = useHQ((s) => s.prefs.timezone)
+  const roster = useMemo(() => new Map(bots.filter((b) => !b.members).map((b) => [b.id, b])), [bots])
+  const name = (id: string) => roster.get(id)?.name || id
+  const data = useResource(() => window.hq.call('tasks', { profile }), [profile], true)
+  const list = data.value
+  const dates = useMemo(() => taskCalendar(language, zone), [language, zone, list])
+  const { timezone } = dates
+  const initial = get().workspace?.taskView
+  const linkedPanel = initial === 'goals' || initial === 'suggestions' ? initial : undefined
+  const [view, select] = useState<TaskFilter>(() =>
+    initial === 'goals' || initial === 'suggestions' ? 'today' : initial ?? 'today')
+  const [query, search] = useState('')
+  const [waitingOnly, focusWaiting] = useState(false)
+  const [tools, showTools] = useState(false)
+  const [sort, sortBy] = useState('default')
+  const [selectedBot, filterBot] = useState('')
+  const [selectedTag, filterTag] = useState('')
+  const [selectedPriority, filterPriority] = useState('')
+  const [day, pickDay] = useState('')
+  const [selection, choose] = useState<HQTask[]>()
+  const [panel, setPanel] = useState<'settings' | 'suggestions' | 'goals' | 'list' | 'reminders' | undefined>(linkedPanel)
+  const [editingList, setEditingList] = useState<{ section: TaskSection; rev: number }>()
+  const [confirmDelete, remove] = useState(false)
+  const [literal, keepLiteral] = useState(false)
+  const linked = useHQ((s) => s.workspace?.task)
+
+  const [current, edit] = useState<HQTask>()
+  const [linkDraft,setLink]=useState('')
+  const [listName, nameList] = useState<string>()
+  const listing = listName !== undefined
+  const [expanded, expand] = useState(false)
+  const [fields, setFields] = useState<TaskFields>({})
+  const [tagText, tags] = useState('')
+  const [error, fail] = useState('')
+  const [busy, wait] = useState(false)
+  const [completed, setCompleted] = useState<HQTask>()
+  useEffect(() => {
+    if (!completed || data.loading) return
+    const timer = window.setTimeout(() => setCompleted(undefined), 6000)
+    return () => window.clearTimeout(timer)
+  }, [completed, data.loading])
+  const title = useRef<HTMLInputElement>(null)
+  const root = useRef<HTMLDivElement>(null)
+  // Move focus in the same commit as the editor or row, before the next key.
+  const [focusTarget, requestFocus] = useState<{ id?: string }>()
+  function focus(id?: string) {
+    requestFocus({ id })
+  }
+  useLayoutEffect(() => {
+    if (!focusTarget) return
+    const { id } = focusTarget
+    const row = id && root.current?.querySelector<HTMLButtonElement>('[data-task="' + CSS.escape(id) + '"]')
+    if (row) row.focus()
+    else title.current?.focus()
+  }, [focusTarget])
+  const dirty = !!listName || Object.keys(fields).length > 0 || tagText !== (current?.tags || []).join(', ')
+  const pending = busy || data.loading || !list
+  const lists = list?.sections || []
+  const activeView = view
+  const section = lists.find((l) => 'list:' + l.id === activeView)
+  const searching = !!query.trim()
+  const logbook = activeView === 'logbook' && !searching
+  const filtered = (list?.tasks || []).filter(
+    (t) =>
+      (!selectedBot || (t.bot === selectedBot && t.who !== 'me')) &&
+      (!selectedTag || t.tags?.includes(selectedTag)) &&
+      (!selectedPriority || String(t.priority || 0) === selectedPriority),
+  )
+  const upcoming = activeView === 'upcoming' && !searching
+  let groups = list ? taskGroups({ ...list, tasks: filtered }, activeView, query, dates, name, day) : []
+  const summary = taskSummary(groups)
+  const today = !searching && activeView === 'today'
+  const canFocus = today && summary.waiting.length > 0
+  useEffect(() => {
+    if (!canFocus) focusWaiting(false)
+  }, [canFocus])
+  if (canFocus && waitingOnly) groups = [{ label: 'Waiting on you', rows: summary.waiting }]
+  if (!logbook && sort !== 'default') {
+    for (const g of groups)
+      g.rows.sort((a, b) =>
+        sort === 'position'
+          ? taskPosition(a) - taskPosition(b)
+          : sort === 'priority'
+            ? (a.priority || 4) - (b.priority || 4)
+            : sort === 'added'
+              ? (b.created_at || '').localeCompare(a.created_at || '')
+              : sort === 'title'
+                ? a.title.localeCompare(b.title)
+                : (a.due || 'z').localeCompare(b.due || 'z'),
+      )
+  }
+  const proposed =
+    !expanded && !literal && !listing
+      ? quickTask(fields.title || '', dates, list?.fields, list?.repeats)
+      : undefined
+
+  const latest = list?.tasks.find((t) => t.id === current?.id)
+  const stale = !!current && !!list && current.rev !== latest?.rev
+
+  useEffect(() => {
+    if (dirty || linkDraft) {
+      protect(listing ? 'list' : 'task')
+      return () => protect()
+    }
+  }, [dirty, linkDraft, protect, listing])
+  useEffect(() => {
+    if (busy || dirty || panel || selection) return
+    const refresh = () => data.reload()
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [busy, dirty, panel, selection])
+  useEffect(() => {
+    if (!linked || !list || data.loading) return
+    const item = list.tasks.find((t) => t.id === linked)
+    const workspace = get().workspace
+    if (workspace?.task === linked) set({ workspace: { ...workspace, task: undefined } })
+    if (item) open(item)
+    else toast('This task is no longer available.')
+  }, [linked, list, data.loading])
+  useEffect(() => {
+    choose(undefined)
+  }, [selectedBot, selectedTag, selectedPriority, query])
+  function clearFilters() {
+    filterBot('')
+    filterTag('')
+    filterPriority('')
+    sortBy('default')
+  }
+  function launch(next: typeof panel) {
+    guardWorkspace(() => {
+      reset()
+      if (next === 'list' && section && list) setEditingList({ section, rev: list.rev })
+      setPanel(next)
+    })
+  }
+  function back() {
+    setPanel(undefined)
+    setEditingList(undefined)
+    fail('')
+  }
+  async function apply(change: TaskChange, message: string) {
+    if (pending) return false
+    setCompleted(undefined)
+    wait(true)
+    fail('')
+    try {
+      const next = await window.hq.call('taskChange', { profile, change, timezone })
+      data.reloadWith(next)
+      refreshTaskReminders()
+      toast(next.warning || message)
+      return true
+    } catch (e) {
+      const message = errorText(e)
+      fail(message)
+      if (message.includes('changed in HQ')) {
+        choose(undefined)
+        data.reload()
+      }
+      return false
+    } finally {
+      wait(false)
+    }
+  }
+
+  async function documentChange(change:TaskDocumentInput) {
+    if(pending || stale || dirty || current?.id!==change.id || current?.rev!==change.rev)return false
+    wait(true)
+    fail('')
+    try {
+      const {list}=await window.hq.call('taskDocument',change)
+      if(!list)return false
+      const updated=list.tasks.find(item=>item.id===change.id)
+      data.reloadWith(list)
+      edit(before=>before?.id===change.id&&before.rev===change.rev ? updated : before)
+      refreshTaskReminders()
+      toast(list.warning || (change.action==='detach'?'Attachment removed':'Attachment added'))
+      return true
+    } catch(e){
+      const message=errorText(e)
+      fail(message)
+      if(message.includes('changed in HQ'))data.reload()
+      return false
+    } finally {
+      wait(false)
+    }
+  }
+
+  function reset(task?: HQTask) {
+    setLink('')
+    setCompleted(undefined)
+    edit(task)
+    back()
+    remove(false)
+    choose(undefined)
+    keepLiteral(false)
+    nameList(undefined)
+    expand(!!task)
+    setFields({})
+    tags((task?.tags || []).join(', '))
+    fail('')
+  }
+  function open(task: HQTask) {
+    guardWorkspace(() => {
+      reset(task)
+      focus()
+    })
+  }
+  useEffect(() => {
+    const close = (event: Event) => {
+      if (current || listing || expanded || dirty || selection) {
+        event.preventDefault()
+        if (selection) choose(undefined)
+        else guardWorkspace(cancel)
+      }
+    }
+    window.addEventListener('hq-back', close)
+    return () => window.removeEventListener('hq-back', close)
+  })
+  function cancel() {
+    if (busy) return
+    reset()
+    focus(current?.id)
+  }
+  function scrollToTop() {
+    root.current?.closest('.work-scroll')?.scrollTo(0, 0)
+  }
+  function switchView(next: TaskView, selectedDay = '') {
+    guardWorkspace(() => {
+      reset()
+      search('')
+      focusWaiting(false)
+      select(next)
+      scrollToTop()
+      pickDay(selectedDay)
+      clearFilters()
+    })
+  }
+
+  // Patch only edited fields. A change to a title must leave a timed due
+  // date, Bot notes, list membership and recurring schedule intact.
+  const defaults: TaskFields = current
+    ? {}
+    : {
+        ...(activeView === 'today'
+          ? { due: dates.today }
+          : activeView === 'upcoming'
+            ? { due: day || dates.tomorrow }
+            : {}),
+        ...(activeView.startsWith('list:') ? { section: activeView.slice(5) } : {}),
+      }
+  const value = { ...defaults, ...current, ...fields }
+  const change = (patch: TaskFields) =>
+    setFields((old) => {
+      const next = { ...old, ...patch }
+      const original = current || defaults
+      for (const key of Object.keys(next) as (keyof TaskFields)[]) {
+        if (next[key] === original[key] || (!next[key] && !original[key])) delete next[key]
+      }
+      return next
+    })
+
+  function duplicate(task: HQTask) {
+    const { notes, who, bot, section, due, priority, starts, repeat, goal, milestone, alert } = task
+    reset()
+    expand(true)
+    tags((task.tags || []).join(', '))
+    setFields({
+      title: ('Copy of ' + task.title).slice(0, 200),
+      notes,
+      who,
+      bot,
+      section,
+      due,
+      priority,
+      starts: starts || null,
+      repeat: repeat || null,
+      goal,
+      milestone,
+      alert,
+      steps: task.steps?.map((step) => ({ ...step, id: crypto.randomUUID(), done: false })),
+    })
+    focus()
+  }
+  async function reviewTaskChat(task: HQTask, reply=false) {
+    const target=taskChatTarget(task,id=>roster.has(id))
+    if (!target || task.status==='done' || !mac) return
+    const panel = root.current
+    const opening = get().key
+    wait(true)
+    fail('')
+    try {
+      const linked=await window.hq.call('taskChat',{profile,id:task.id,rev:task.rev,bot:target})
+      if (!panel?.isConnected || get().key !== opening) return
+      const chat=linked.chat
+      if (!chat || chat.profile!==target) throw Error('Refresh Tasks and check the assigned Bot.')
+      data.reload()
+      edit(value=>value?.id===task.id && value.rev===task.rev ? linked : value)
+      const note=taskRequest(linked,reply)
+      if (window.hq.utility) {
+        await window.hq.windowAction({action:'focusOwner',intent:{type:'chat',profile:chat.profile,sid:chat.session_id,note}})
+        return
+      }
+      await selectBot(chat.profile,chat.session_id)
+      const {key,threads,host}=get()
+      const thread=threads[key]
+      if (!thread || thread.profile!==chat.profile || thread.sid!==chat.session_id || thread.loading ||
+          thread.error || thread.readonly || thread.archived || host?.readOnly) return
+      if (thread.draft || thread.quoted || thread.files.length || thread.links?.length || thread.submitting)
+        return toast('Your draft is still here. Review it before replying.')
+      setDraft(note,key)
+    } catch (e) {
+      if (panel?.isConnected) {
+        fail(errorText(e))
+        data.reload()
+      }
+    } finally {
+      wait(false)
+    }
+  }
+
+  async function save(task?: HQTask, toggle = false, review = false) {
+    if (pending) return
+    setCompleted(undefined)
+    wait(true)
+    fail('')
+    try {
+      if (listing && !toggle) {
+        const created = await window.hq.call('taskListCreate', {
+          profile,
+          rev: list!.rev,
+          name: listName.trim(),
+        })
+        reset()
+        select(`list:${created.id}`)
+        search('')
+        data.reloadWith({ ...list!, sections: [...lists, created] })
+        focus()
+        toast('List created')
+        return
+      }
+      const patch: TaskFields = toggle
+        ? { status: task?.status === 'done' ? 'open' : 'done' }
+        : { ...defaults, ...fields }
+      if (!toggle && tagText !== (task?.tags || []).join(', ')) {
+        patch.tags = [
+          ...new Set(
+            tagText
+              .split(',')
+              .map((s) => s.trim().replace(/^#/, ''))
+              .filter(Boolean),
+          ),
+        ]
+      }
+      const saved = task
+        ? await window.hq.call('taskUpdate', { profile, timezone, id: task.id, rev: task.rev, fields: patch })
+        : await window.hq.call('taskCreate', { profile, timezone, fields: patch })
+      refreshTaskReminders()
+      if (!toggle) {
+        reset()
+        if (!task) {
+          focusWaiting(false)
+          search('')
+          clearFilters()
+          pickDay('')
+          if (!taskGroups({ ...list!, tasks: [saved] }, activeView, '', dates, name).length) {
+            select(saved.who === 'bot' ? 'bots' : 'all')
+          }
+        }
+        focus(task?.id)
+      }
+      if (toggle && saved.status === 'done') {
+        // A repeated occurrence that has already rolled forward is a new task state.
+        // Never use it or a refreshed revision to undo the preceding completion.
+        set({ notice: undefined })
+        setCompleted(saved)
+      } else {
+        toast(
+          toggle
+            ? task?.status === 'done'
+              ? 'Task reopened'
+              : 'Next occurrence scheduled'
+            : task
+              ? 'Task saved'
+              : 'Task added',
+        )
+      }
+      // A row can be opened again before HQ finishes refreshing the list.
+      // Use the returned revision immediately, including for step-only edits.
+      const tasks = task
+        ? list!.tasks.map((item) => (item.id === saved.id ? saved : item))
+        : [...list!.tasks, saved]
+      data.reloadWith({ ...list!, tasks })
+      if (review && !task && !toggle) await reviewTaskChat(saved)
+    } catch (e) {
+      const message = errorText(e)
+      fail(message)
+      if (message.includes('changed in HQ')) data.reload()
+    } finally {
+      wait(false)
+    }
+  }
+
+  async function schedule(task: HQTask, day: string) {
+    try {
+      const due = dates.stamp(day, dates.time(task.due))
+      const saved = await apply(
+        { kind: 'batch', items: [{ id: task.id, rev: task.rev, fields: { due } }] },
+        'Scheduled for ' + dates.label(due),
+      )
+      if (saved) focus(task.id)
+    } catch (e) {
+      fail(errorText(e))
+    }
+  }
+
+  const order = useTaskOrder({
+    enabled: sort === 'position' && !selection && !pending && !logbook,
+    apply,
+    focus,
+    fail,
+  })
+
+  function refresh() {
+    fail('')
+    data.reload()
+  }
+  useEffect(() => {
+    const page = titleSlot?.closest('main')
+    if (!page || pending || panel || current) return
+    page.addEventListener('hq:page-refresh', refresh)
+    return () => page.removeEventListener('hq:page-refresh', refresh)
+  })
+
+  if (!list && !dirty) return <Feedback {...data} />
+  if (list && panel) {
+    const props = { list, busy: pending, back, apply, protect, bots: [...roster.values()] }
+    return (
+      <div
+        className="tasks-workspace"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing && !busy) {
+            e.preventDefault()
+            guardWorkspace(back)
+          }
+        }}
+      >
+        <div className="task-inline">
+          <button type="button" className="secondary" disabled={busy} onClick={() => guardWorkspace(back)}>
+            <ChevronLeft size={16} />
+            Tasks
+          </button>
+          <h3>
+            {{ reminders: 'Reminders', settings: 'Preferences', goals: 'Goals', suggestions: 'Suggestions', list: 'Lists' }[panel]}
+          </h3>
+          {panel === 'goals' && (
+            <button className="secondary" onClick={() => launch('suggestions')}>
+              Review proposals
+            </button>
+          )}
+        </div>
+        {error && (
+          <p role="alert" className="feedback">
+            {error}
+          </p>
+        )}
+        {panel === 'settings' && list.settings && (
+          <TaskSettings
+            {...props}
+            reminders={mac && list.enabled !== false ? () => launch('reminders') : undefined}
+          />
+        )}
+        {panel === 'reminders' && mac && (
+          <ReminderImport
+            key={profile}
+            profile={profile}
+            busy={busy}
+            wait={wait}
+            reload={() => {
+              data.reload()
+              refreshTaskReminders()
+            }}
+          />
+        )}
+        {panel === 'goals' && <TaskGoals {...props} open={open} />}
+        {panel === 'suggestions' && <Suggestions {...props} />}
+        {panel === 'list' && editingList && <TaskLists {...props} {...editingList} />}
+      </div>
+    )
+  }
+  if (list?.enabled === false)
+    return (
+      <div className="tasks-empty" role="status">
+        <h3>Tasks is turned off in HQ</h3>
+        <p>Your lists and goals are kept. Turn Tasks back on to continue.</p>
+        {list.settings && (
+          <button className="primary" onClick={() => launch('settings')}>
+            Task settings
+          </button>
+        )}
+        <button className="secondary" onClick={data.reload}>
+          Refresh tasks
+        </button>
+      </div>
+    )
+  const owner = value.who || 'me'
+  const helper = roster.get(owner === 'me' ? mac && current && current.who==='me'
+    ? taskChatTarget(current,id=>roster.has(id)) || profile : profile : value.bot || 'default')
+  const favoriteFilter = view === 'mine' || view === 'open'
+  const heading = searching ? 'Search results' : view === 'mine' ? 'Assigned to me' : view === 'open' ?
+    'Open tasks' : section?.name || viewTitle(view) || 'Tasks'
+  if (list && !current && !dirty && view.startsWith('list:') && !section)
+    return <div className="tasks-empty" role="status">
+      <h3>This task list is unavailable.</h3>
+      <button className="secondary" onClick={data.reload}>Refresh tasks</button>
+      <button className="secondary" onClick={() => switchView('all')}>Show all tasks</button>
+    </div>
+  const filters = [
+    selectedBot && name(selectedBot),
+    selectedPriority && priority[Number(selectedPriority)] + ' priority',
+    selectedTag && '#' + selectedTag,
+  ].filter(Boolean)
+  const hasFilters = filters.length > 0 || sort !== 'default'
+  const caughtUp = today && !!list?.tasks.length && !filters.length && summary.done === summary.total
+  function beginSelection(items: HQTask[]) {
+    guardWorkspace(() => {
+      reset()
+      scrollToTop()
+      choose(items)
+    })
+  }
+  const actions: Action[] = []
+  if (!listing && !expanded) {
+    if (!selection && groups.length) {
+      actions.push({ label: 'Select tasks', icon: ListChecks, action: () => beginSelection([]) })
+      if (groups[0].label === 'Overdue')
+        actions.push({ label: 'Select overdue', icon: ListChecks, action: () => beginSelection(groups[0].rows.slice(0, 200)) })
+    }
+    if (section) actions.push({ label: 'Edit list', icon: SlidersHorizontal, action: () => launch('list') })
+  }
+  const utilities: Action[] = []
+  if (list?.settings)
+    utilities.push({ label: 'Task settings', icon: Settings2, disabled: pending, action: () => launch('settings') })
+  utilities.push({ label: 'Refresh tasks', icon: RefreshCw, disabled: pending, action: refresh })
+  const windowActions: Action[] = []
+  if (showSearch) windowActions.push({ label: 'Search HQ', icon: Search, action: () => modal('search') })
+  if (detach) windowActions.push(detach)
+  const placeholder = section
+    ? 'Add to ' + section.name
+    : defaults.due
+      ? 'Add a task for ' + dates.label(defaults.due).toLowerCase()
+      : 'Add a task'
+  const showSidebar = wide && sidebar && !current && !!list
+  const navigation = !current && list && (
+    <TaskNavigation
+      list={list}
+      heading={showSidebar ? undefined : heading}
+      active={searching ? undefined : favoriteFilter ? 'all' : view}
+      busy={busy}
+      pending={pending}
+      switchView={switchView}
+      launch={launch}
+      newList={
+        listing
+          ? undefined
+          : () =>
+              guardWorkspace(() => {
+                reset()
+                nameList('')
+                focus()
+              })
+      }
+    />
+  )
+  return (
+    <div
+      className={'tasks-workspace' + (showSidebar ? ' with-list' : '')}
+      ref={root}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
+        if (selection || confirmDelete) {
+          e.preventDefault()
+          choose(undefined)
+          remove(false)
+        } else if (expanded || listing || dirty) {
+          e.preventDefault()
+          guardWorkspace(cancel)
+        } else if (query) {
+          e.preventDefault()
+          search('')
+        }
+      }}
+    >
+      {completed &&
+        list?.tasks.some((t) => t.id === completed.id && t.rev === completed.rev && t.status === 'done') &&
+        createPortal(
+          <div className="toast task-undo" role="status">
+            <CircleCheck size={17} /> Task completed
+            <button disabled={pending} onClick={() => void save(completed, true)}>
+              Undo
+            </button>
+          </div>,
+          document.body,
+        )}
+      {titleSlot &&
+        navigation &&
+        createPortal(
+          <>
+            {showSidebar ? <span className="ellipsis">{heading}</span> : navigation}
+            {!listing && !expanded && summary.total > 0 && (
+              <span className="task-overview">
+                <span className="task-progress">
+                  {today && (
+                    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" strokeWidth="2.5"
+                      role="progressbar" aria-label="Today’s progress" aria-valuenow={summary.done}
+                      aria-valuemin={0} aria-valuemax={summary.total}>
+                      <circle cx="10" cy="10" r="8" stroke="var(--line)" />
+                      <circle cx="10" cy="10" r="8" stroke="var(--positive)" pathLength="1"
+                        strokeDasharray={summary.done / summary.total + ' 1'} transform="rotate(-90 10 10)" />
+                    </svg>
+                  )}
+                  {logbook
+                    ? summary.done + ' done'
+                    : today
+                      ? summary.done + ' of ' + summary.total + ' done'
+                      : summary.total - summary.done + ' open · ' + summary.done + ' done'}
+                </span>
+                {canFocus && !selection && (
+                  <button
+                    className="task-waiting"
+                    aria-pressed={waitingOnly}
+                    aria-label={waitingOnly ? 'Show all of Today' : summary.waiting.length + ' waiting on you'}
+                    onClick={() => {
+                      scrollToTop()
+                      focusWaiting(!waitingOnly)
+                    }}
+                  >
+                    {waitingOnly ? <X size={15} /> : <MessageCircle size={15} />}
+                    {waitingOnly ? 'Show all' : summary.waiting.length + ' waiting'}
+                  </button>
+                )}
+              </span>
+            )}
+            <span className="tasks-toolbar">
+              {wide && (
+                <Button
+                  plain
+                  icon={PanelLeft}
+                  label={sidebar ? 'Hide Tasks sidebar' : 'Show Tasks sidebar'}
+                  aria-pressed={sidebar}
+                  onClick={() => set({ taskSidebar: !sidebar })}
+                />
+              )}
+              <label className={'search-field' + (query ? ' has-query' : '')} title="Search all tasks">
+                <Search size={18} />
+                <input
+                  type="search"
+                  aria-label="Search all tasks"
+                  placeholder="Search all tasks"
+                  value={query}
+                  onChange={(e) => {
+                    scrollToTop()
+                    search(e.target.value)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
+                    e.preventDefault()
+                    search('')
+                    titleSlot.closest('header')?.querySelector('h2')?.focus()
+                  }}
+                />
+                {query && <Button label="Clear search" icon={X} plain size={15} onClick={() => search('')} />}
+              </label>
+              <Button
+                plain
+                icon={ListFilter}
+                label="Sort and filter tasks"
+                aria-pressed={tools || hasFilters}
+                aria-expanded={tools}
+                onClick={() => {
+                  if (!tools) scrollToTop()
+                  showTools(!tools)
+                }}
+              />
+              <Button
+                plain
+                icon={Ellipsis}
+                label="Task actions"
+                aria-haspopup="menu"
+                aria-expanded={!!menu}
+                onClick={(event) => showMenu(menu ? undefined : anchor(event, false, true))}
+              />
+              {menu && <Menu at={menu} items={menuGroups(actions, utilities, windowActions)} close={() => showMenu(undefined)} />}
+            </span>
+          </>,
+          titleSlot,
+        )}
+      {showSidebar && navigation}
+      <div className="task-content">
+        {!current && (
+          <>
+            {selection && (
+              <button className="secondary" onClick={() => choose(groups.flatMap((g) => g.rows).slice(0, 200))}>
+                {groups.reduce((n, group) => n + group.rows.length, 0) > 200
+                  ? 'Select first 200'
+                  : 'Select all shown'}
+              </button>
+            )}
+            {!tools && hasFilters && (
+              <div className="task-inline task-filters">
+                <span>
+                  {[...filters, sort !== 'default' && sortOptions.find(([id]) => id === sort)?.[1]]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+                <button onClick={clearFilters}>Reset</button>
+              </div>
+            )}
+          </>
+        )}
+        {!current && tools && (
+          <div className="task-inline task-filters">
+            <Select label="Sort tasks" value={sort} change={sortBy} options={sortOptions} />
+            <Select
+              label="Filter by Bot"
+              value={selectedBot}
+              change={filterBot}
+              options={[
+                ['', 'All Bots'],
+                ...[...roster.values()].map((b): [string, string] => [b.id, b.name]),
+              ]}
+            />
+            <Select
+              label="Filter by priority"
+              value={selectedPriority}
+              change={filterPriority}
+              options={[['', 'All priorities'], ...priority.map((s, i): [string, string] => [String(i), s])]}
+            />
+            <Select
+              label="Filter by tag"
+              value={selectedTag}
+              change={filterTag}
+              options={[
+                ['', 'All tags'],
+                ...[...new Set(list?.tasks.flatMap((t) => t.tags || []))].map((s): [string, string] => [
+                  s,
+                  '#' + s,
+                ]),
+              ]}
+            />
+            <button className="secondary" onClick={clearFilters}>
+              Reset
+            </button>
+          </div>
+        )}
+        {selection && list && (
+          <TaskSelection
+            key={selection.map((t) => t.id).join(',')}
+            items={selection}
+            list={list}
+            dates={dates}
+            busy={pending}
+            apply={apply}
+            close={() => choose(undefined)}
+          />
+        )}
+        {!current && upcoming && (
+          <TaskWeek
+            dates={dates}
+            chosen={day}
+            select={(d) =>
+              guardWorkspace(() => {
+                reset()
+                pickDay(d)
+              })
+            }
+            tasks={filtered}
+          />
+        )}
+        {current && <h3>Task details</h3>}
+        {!selection && (
+          <form
+            className={'task-form' + (expanded ? ' expanded' : '')}
+            onSubmit={(e) => {
+              e.preventDefault()
+              const review = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value')==='review'
+              if (listing ? listName.trim() : value.title?.trim() && !stale) void save(current,false,review)
+            }}
+          >
+            {listing ? (
+              <div className="task-quick">
+                <input
+                  ref={title}
+                  aria-label="List name"
+                  className="field"
+                  maxLength={60}
+                  placeholder="List name"
+                  disabled={busy}
+                  value={listName}
+                  onChange={(e) => nameList(e.target.value)}
+                />
+                <button type="button" className="secondary" disabled={busy} onClick={cancel}>
+                  Cancel
+                </button>
+                <button className="primary" disabled={pending || !listName.trim()}>
+                  Create list
+                </button>
+              </div>
+            ) : (
+              <div className="task-quick">
+                <input
+                  ref={title}
+                  aria-label="Task title"
+                  className="field"
+                  maxLength={200}
+                  placeholder={placeholder}
+                  disabled={busy}
+                  value={value.title || ''}
+                  onChange={(e) => {
+                    keepLiteral(false)
+                    change({ title: e.target.value })
+                  }}
+                />
+                {!expanded && (
+                  <>
+                    <Button
+                      icon={SlidersHorizontal}
+                      plain
+                      label="Task options"
+                      disabled={busy}
+                      onClick={() => expand(true)}
+                    />
+                    <button className="primary" disabled={!value.title?.trim() || pending}>
+                      <Plus size={16} />
+                      Add task
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            {proposed && (
+              <div className="task-inline task-preview">
+                <span>
+                  {proposed.fields.title} · {proposed.summary}
+                </span>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    const { tags: parsed, ...patch } = proposed.fields
+                    change(patch)
+                    tags((parsed || []).join(', '))
+                    expand(true)
+                  }}
+                >
+                  Use details
+                </button>
+                <button type="button" onClick={() => keepLiteral(true)}>
+                  Keep as typed
+                </button>
+              </div>
+            )}
+            {expanded && (
+              <>
+                <fieldset disabled={busy} className="task-fields">
+                  {list && <TaskDates value={value} dates={dates} list={list} change={change} />}
+                  {!!lists.length && (
+                    <label>
+                      List
+                      <select
+                        className="field"
+                        value={value.section || ''}
+                        onChange={(e) => change({ section: e.target.value || null })}
+                      >
+                        <option value="">No list</option>
+                        {lists.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label>
+                    Assigned to
+                    <select
+                      className="field"
+                      value={owner}
+                      onChange={(e) =>
+                        change({
+                          who: e.target.value as TaskFields['who'],
+                          bot: e.target.value === 'me' ? null : value.bot || bot.id,
+                          ...(e.target.value === 'me' && value.steps?.some(step=>step.who==='bot')
+                            ? {steps:value.steps.map(step=>({...step,who:'me' as const}))} : {}),
+                        })
+                      }
+                    >
+                      <option value="me">Me</option>
+                      <option value="together">Together</option>
+                      <option value="bot" disabled={!!value.repeat}>
+                        Bot
+                      </option>
+                    </select>
+                  </label>
+                  {owner !== 'me' && (
+                    <label>
+                      Bot
+                      <select
+                        className="field"
+                        value={value.bot || 'default'}
+                        onChange={(e) => change({ bot: e.target.value })}
+                      >
+                        {!helper && (
+                          <option value={value.bot || 'default'} disabled>
+                            {value.bot || 'default'} (Unavailable)
+                          </option>
+                        )}
+                        {[...roster.values()].map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name} · @{b.id}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {list?.fields && (
+                    <>
+                      <label>
+                        Priority
+                        <select
+                          className="field"
+                          value={value.priority || 0}
+                          onChange={(e) => change({ priority: Number(e.target.value) })}
+                        >
+                          {priority.map((p, i) => (
+                            <option key={p} value={i}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Tags
+                        <input
+                          className="field"
+                          value={tagText}
+                          placeholder="Separate with commas"
+                          onChange={(e) => tags(e.target.value)}
+                        />
+                      </label>
+                    </>
+                  )}
+                  <label className="task-notes">
+                    Notes
+                    <textarea
+                      className="field"
+                      maxLength={4000}
+                      value={value.notes || ''}
+                      onChange={(e) => change({ notes: e.target.value })}
+                    />
+                  </label>
+                </fieldset>
+                {(owner === 'together' || !!value.steps?.length) && (
+                  <Section
+                    title="Steps"
+                    action={
+                      owner === 'together' && (
+                        <button
+                          type="button"
+                          disabled={busy || (value.steps?.length || 0) >= 50}
+                          onClick={() =>
+                            change({
+                              steps: [
+                                ...(value.steps || []),
+                                { id: crypto.randomUUID(), title: '', who: 'me', done: false },
+                              ],
+                            })
+                          }
+                        >
+                          <Plus size={15} /> Add step
+                        </button>
+                      )
+                    }
+                  >
+                    {value.steps?.map((step, i) => {
+                      const stepName = step.who === 'bot' ? helper?.name || 'Bot' : 'Me'
+                      const modify = (patch: Partial<typeof step>) =>
+                        change({ steps: value.steps?.map((s) => (step === s ? { ...s, ...patch } : s)) })
+                      return (
+                        <div className="row task-step" key={step.id}>
+                          <input
+                            aria-label={step.title + ' · ' + stepName}
+                            type="checkbox"
+                            checked={step.done}
+                            disabled={busy}
+                            onChange={() => modify({ done: !step.done })}
+                          />
+                          <input
+                            className="field"
+                            required
+                            autoFocus={!step.title}
+                            aria-label="Step title"
+                            placeholder="Step title"
+                            maxLength={120}
+                            disabled={busy}
+                            value={step.title}
+                            onChange={(e) => modify({ title: e.target.value })}
+                          />
+                          <select
+                            aria-label="Step owner"
+                            className="field"
+                            disabled={busy}
+                            value={step.who}
+                            onChange={(e) => modify({ who: e.target.value === 'bot' ? 'bot' : 'me' })}
+                          >
+                            <option value="me">Me</option>
+                            <option value="bot" disabled={owner==='me'}>{helper?.name || 'Bot'}</option>
+                          </select>
+                          <Reorder
+                            index={i}
+                            count={value.steps!.length}
+                            label={'step ' + (i + 1)}
+                            onMove={(d) => change({ steps: move(value.steps!, i, d) })}
+                          />
+                          {current && !step.done && (
+                            <button
+                              type="button"
+                              disabled={dirty || pending}
+                              onClick={async () => {
+                                if (
+                                  await apply(
+                                    {
+                                      kind: 'promote',
+                                      task: { id: current.id, rev: current.rev },
+                                      step: step.id,
+                                    },
+                                    'Step moved to a new task',
+                                  )
+                                )
+                                  cancel()
+                              }}
+                            >
+                              Promote
+                            </button>
+                          )}
+                          <Button
+                            icon={X}
+                            label={'Remove step ' + (i + 1)}
+                            plain
+                            disabled={busy}
+                            onClick={() => change({ steps: value.steps?.filter((s) => s !== step) })}
+                          />
+                        </div>
+                      )
+                    })}
+                  </Section>
+                )}
+                {current && (current.status_note || current.page?.summary || current.page?.next) && (
+                  <Section title={status[current.status]}>
+                    {current.status_note && <Row>{current.status_note}</Row>}
+                    {current.page?.summary && <Row>{current.page.summary}</Row>}
+                    {current.page?.next && <Row detail={current.page.next}>Next</Row>}
+                  </Section>
+                )}
+                {current && <TaskResults key={current.id} task={current} profile={profile} disabled={dirty || pending || stale}
+                  files={!!list?.files} document={documentChange} linkDraft={linkDraft} setLink={setLink} />}
+                {current && (
+                  <div className="task-inline task-options">
+                    {owner !== 'me' && !!current.bot && current.status !== 'done' && (
+                      <button
+                        type="button"
+                        disabled={dirty || pending}
+                        onClick={async () => {
+                          if (
+                            await apply(
+                              {
+                                kind: 'prepare',
+                                task: { id: current.id, rev: current.rev },
+                                enabled: !current.prep,
+                              },
+                              'Preparation updated',
+                            )
+                          )
+                            cancel()
+                        }}
+                      >
+                        {owner==='bot'
+                          ? current.prep ? 'Stop extra preparation' : 'Allow extra preparation'
+                          : current.prep ? 'Stop Bot preparation' : 'Allow Bot preparation'}
+                      </button>
+                    )}
+                    <button type="button" disabled={dirty || pending} onClick={() => duplicate(current)}>
+                      Duplicate task
+                    </button>
+                    {!confirmDelete ? (
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={dirty || pending}
+                        onClick={() => remove(true)}
+                      >
+                        Delete task
+                      </button>
+                    ) : (
+                      <>
+                        <span>Permanently delete this task and its attached files?</span>
+                        <button type="button" onClick={() => remove(false)}>
+                          Keep task
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          disabled={dirty || pending}
+                          onClick={async () => {
+                            if (
+                              await apply(
+                                { kind: 'delete', items: [{ id: current.id, rev: current.rev }] },
+                                'Task removed',
+                              )
+                            )
+                              cancel()
+                          }}
+                        >
+                          Confirm deletion
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+                {mac && helper && owner==='bot' && value.status!=='done' && (
+                  <p className="task-owner-note">
+                    {helper.name} can work on assigned tasks in the background and use model credits.
+                  </p>
+                )}
+                <div className="task-actions">
+                  {current && helper && !(mac && current.chat) && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={pending || dirty || stale || !!linkDraft}
+                      title="Open a new draft for review"
+                      onClick={() => mac && current.status!=='done'
+                        ? void reviewTaskChat(current)
+                        : startDraft(
+                          helper.id,
+                          'Can you help me with this task?\n\n' +
+                            current.title +
+                            '\n(Task id ' +
+                            current.id +
+                            ')',
+                        )
+                      }
+                    >
+                      <MessageCircle size={16} />
+                      <span className="ellipsis">Ask {helper.name}</span>
+                    </button>
+                  )}
+                  <button type="button" className="secondary" disabled={busy} onClick={cancel}>
+                    Cancel
+                  </button>
+                  <button className="primary" disabled={pending || !dirty || !value.title?.trim() || stale}>
+                    {busy && <Spinner />}
+                    {current ? 'Save task' : 'Add task'}
+                  </button>
+                  {mac && !current && helper && owner!=='me' && (
+                    <button className="secondary" type="submit" value="review"
+                      disabled={pending || !dirty || !value.title?.trim()}
+                      title={'Review the first message in a new task chat with '+helper.name}>
+                      Add and open chat
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </form>
+        )}
+        {stale ? (
+          <div role="alert" className="feedback">
+            {latest
+              ? 'This task changed in HQ. Reload it to review the latest version.'
+              : 'This task was removed in HQ.'}
+            {latest && <button onClick={() => open(latest)}>Reload task</button>}
+          </div>
+        ) : (
+          error && (
+            <div role="alert" className="feedback">
+              {error}
+            </div>
+          )
+        )}
+        {data.error && <Feedback {...data} />}
+        {!current && caughtUp && !selection && !expanded && !listing && (
+          <div className="tasks-empty task-caught-up" role="status">
+            <CircleCheck size={28} />
+            <h3>You’re all caught up</h3>
+            <button onClick={() => switchView('upcoming', dates.tomorrow)}>
+              View tomorrow <ChevronRight size={15} />
+            </button>
+          </div>
+        )}
+        {!current &&
+          (groups.length
+            ? groups.map((group, i) => (
+                <Section
+                  key={i}
+                  className="task-group"
+                  title={
+                    i === 0 && group.label === heading ? undefined : (
+                      <>
+                        <span className={group.label === 'Overdue' ? 'danger' : ''}>{group.label}</span>{' '}
+                        <small>{group.rows.length}</small>
+                      </>
+                    )
+                  }
+                  action={
+                    group.more && group.more > 0 && group.view ? (
+                      <button onClick={() => switchView(group.view!)}>
+                        {group.more} more <ChevronRight size={14} />
+                      </button>
+                    ) : null
+                  }
+                >
+                  {group.rows.map((t, index) => {
+                    const done = t.status === 'done'
+                    const assigned = t.who !== 'me'
+                    const face = assigned ? roster.get(t.bot || 'default') : undefined
+                    const waiting = t.status === 'needs_you' || t.status === 'ready'
+                    const responder = waiting && roster.get(t.chat?.profile || t.bot || '')
+                    const listName = t.section && lists.find((l) => l.id === t.section)?.name
+                    const description = [
+                      assigned && (t.who === 'together' ? 'With ' : '') + name(t.bot || 'default'),
+                      listName && (searching || (!section && !group.view)) && listName,
+                      !!t.steps?.length &&
+                        t.steps.filter((s) => s.done).length + '/' + t.steps.length + ' steps',
+                      t.repeat,
+                      ...(t.tags?.map((tag) => '#' + tag) || []),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                    const due = dates.day(t.due)
+                    const dueText =
+                      (today && due === dates.today) || (upcoming && due === taskDay(t, dates))
+                        ? dates.timeLabel(t.due)
+                        : dates.label(t.due)
+                    return (
+                      <div
+                        key={t.id}
+                        {...order.row(group.rows, index)}
+                        className={
+                          'task-row' +
+                          (done ? ' completed' : '') +
+                          (t.id === completed?.id ? ' just-done' : '')
+                        }
+                      >
+                        {selection ? (
+                          <input
+                            type="checkbox"
+                            aria-label={'Select ' + t.title}
+                            checked={selection.some((s) => s.id === t.id)}
+                            onChange={(e) =>
+                              choose(
+                                e.target.checked ? [...selection, t] : selection.filter((s) => s.id !== t.id),
+                              )
+                            }
+                          />
+                        ) : (
+                          <Button
+                            icon={done ? CircleCheck : Circle}
+                            size={20}
+                            plain
+                            disabled={pending}
+                            label={(done ? 'Reopen ' : 'Complete ') + t.title}
+                            onClick={() => void save(t, true)}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          data-task={t.id}
+                          disabled={busy}
+                          onClick={() =>
+                            selection
+                              ? choose(
+                                  selection.some((s) => s.id === t.id)
+                                    ? selection.filter((s) => s.id !== t.id)
+                                    : [...selection, t],
+                                )
+                              : open(t)
+                          }
+                        >
+                          <span className="sr-only">Open </span>
+                          <span className="task-copy">
+                            <span className="task-name">{t.title}</span>
+                            {(description || (!done && (t.status_note || t.status !== 'open'))) && (
+                              <small className="task-update">
+                                {face && <Face size={15} still bot={face} />}
+                                {description && <span className="task-meta">{description}</span>}
+                                {!done && (t.status_note || t.status !== 'open') && (
+                                  <span className={'task-status ' + t.status}>
+                                    {t.status_note || status[t.status]}
+                                  </span>
+                                )}
+                              </small>
+                            )}
+                          </span>
+                          {!done && !!t.priority && (
+                            <Flag
+                              className={'task-priority level-' + t.priority}
+                              size={14}
+                              aria-label={priority[t.priority] + ' priority'}
+                            />
+                          )}
+                          {due && (
+                            <small className={done || selection ? 'task-due' : 'sr-only'}>
+                              {dates.label(t.due)}
+                            </small>
+                          )}
+                        </button>
+                        {responder && !selection && (
+                          <button
+                            className="task-reply"
+                            aria-label={'Reply to ' + responder.name + ' about ' + t.title}
+                            title={t.chat ? 'Continue task chat' : 'Open a reply draft for review'}
+                            disabled={pending}
+                            onClick={() => {
+                              if (t.chat) void selectBot(t.chat.profile, t.chat.session_id)
+                              else if (mac && t.bot && t.who!=='me') guardWorkspace(()=>void reviewTaskChat(t,true))
+                              else
+                                startDraft(
+                                  responder.id,
+                                  ['About “' + t.title + '” (task ' + t.id + ')', t.status_note, 'My reply']
+                                    .filter(Boolean)
+                                    .join('\n\n') + '\n',
+                                )
+                            }}
+                          >
+                            <Reply size={15} /> Reply
+                          </button>
+                        )}
+                        {!done && !selection && (
+                          <TaskScheduleMenu
+                            task={t}
+                            dates={dates}
+                            dueText={dueText}
+                            disabled={pending}
+                            schedule={(day) => void schedule(t, day)}
+                          />
+                        )}
+                        {sort === 'position' && !selection && !pending && !done && !logbook && (
+                          <Reorder
+                            label={t.title}
+                            index={index}
+                            count={group.rows.length}
+                            onMove={(delta) => order.move(group.rows, index, index + delta)}
+                          />
+                        )}
+                      </div>
+                    )
+                  })}
+                </Section>
+              ))
+            : !caughtUp &&
+              !data.loading &&
+              !data.error && (
+                <div className="tasks-empty" role="status">
+                  <ClipboardCheck size={30} data-hq-tone={placeTone('tasks')} />
+                  <h3>
+                    {searching || filters.length
+                      ? 'No matching tasks'
+                      : upcoming && day
+                        ? 'Nothing scheduled for ' + dates.label(day)
+                        : 'No tasks here yet'}
+                  </h3>
+                  <p>
+                    {filters.length
+                      ? 'Clear your filters to see more tasks.'
+                      : searching
+                        ? 'Try another title, tag or Bot.'
+                        : 'Add a task above or check another view.'}
+                  </p>
+                  {filters.length > 0 && (
+                    <button className="secondary" onClick={clearFilters}>
+                      Clear filters
+                    </button>
+                  )}
+                  {searching && (
+                    <button className="secondary" onClick={() => search('')}>
+                      Clear search
+                    </button>
+                  )}
+                </div>
+              ))}
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,97 @@
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -311,23 +311,28 @@
+         searchController.searchBar.placeholder = DeviceWord.isMac ? "Search Bots" : "Search"   // [mac] stress test #66
+         searchController.searchBar.searchTextField.accessibilityIdentifier = "bots.search.field"
+         let hasOrganizer = services is SettingsServices
++        let phone = PhoneDock.enabled
++        let actions: PageBarCapsule.Compose?
++        if phone {
++            actions = .menu { [weak self] in self?.phoneActions() ?? [] }
++        } else if hasOrganizer {
++            actions = .menu { [weak self] in self?.organizer?.composeMenu() ?? [] }
++        } else {
++            actions = nil
++        }
+         bar = PageBarCapsule(host: self, configuration: .init(
+             page: "bots",
+-            filterMenu: { [weak self] in
++            filterMenu: phone ? nil : { [weak self] in
+                 Haptics.play(.selection)
+                 return self?.filterMenu() ?? []
+             },
+             search: searchController,
+-            // [bots-plus] A + for what Bots makes (New Bot, New Group Chat, New Section…), not the pencil: the pencil
+-            // always means a new chat, as on Sessions (owner 2026-11-03, menu review #3). Same menu, same order; the id
+-            // stays "bots.compose" (the capsule's third button), which the UI tests use.
+-            compose: hasOrganizer ? .menu({ [weak self] in self?.organizer?.composeMenu() ?? [] }) : nil,
+-            composeLabel: createLabel,
+-            composeSymbol: "plus"))
+-        bar.install()   // [filters-only] Filter stays on the bar, whatever the list (`updateBar`)
+-        if usesChatDrawer {
+-            // Keep Filter, Search and + in their familiar places. A symbol fits beside the gateway title even
+-            // in a narrow list pane, and opens the same chat list when the swipe is assigned to something else.
++            compose: actions,
++            composeLabel: phone ? "Bot actions" : createLabel,
++            composeSymbol: phone ? "ellipsis" : "plus"))
++        if phone { bar.composeItem?.accessibilityIdentifier = "bots.actions" }
++        bar.install()
++        if !phone && usesChatDrawer {
+             let chats = UIBarButtonItem(image: UIImage(systemName: "bubble.left.and.bubble.right"),
+                                         primaryAction: UIAction { [weak self] _ in self?.openAllChats(of: nil) })
+             chats.accessibilityIdentifier = "bots.all-chats"
+@@ -2089,11 +2094,35 @@
+ 
+     // MARK: - Bar (`S/ui-bots/roster-bar.tsx`)
+ 
+-    /// [filters-only] Filter is always on the bar, as Sessions' is (owner 2026-11-03: it waited for 8 bots, a second
+-    /// gateway or a hidden bot, so a short list never reached Sort By › Manual). The bar only says whether a filter is
+-    /// on; [groups] its token names both filters.
++    /// Rebuilt on every open by PageBarCapsule. All Chats is the gateway drawer,
++    /// so it must still work with a hidden or differently filtered Sessions tab.
++    private func phoneActions() -> [UIMenuElement] {
++        var items: [UIMenuElement] = []
++        if usesChatDrawer {
++            let chats = UIAction(title: "All Chats", image: UIImage(systemName: "bubble.left.and.bubble.right")) { [weak self] _ in
++                self?.openAllChats(of: nil)
++            }
++            chats.accessibilityIdentifier = "bots.all-chats"
++            items.append(chats)
++        }
++        let token = BotsBar.token(kind: kind, activity: activity)
++        let icon = token == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
++        let filters = UIMenu(title: "Filter and Sort", image: UIImage(systemName: icon), children: filterMenu())
++        filters.accessibilityIdentifier = "bots.filter"
++        filters.accessibilityValue = token
++        items.append(filters)
++        let create = organizer?.composeMenu() ?? []
++        return [UIMenu(options: .displayInline, children: items)] + create
++    }
++
+     private func updateBar() {
+-        bar.setFilterActive(BotsBar.filtersActive(kind: kind, activity: activity), token: BotsBar.token(kind: kind, activity: activity))
++        let token = BotsBar.token(kind: kind, activity: activity)
++        if PhoneDock.enabled {
++            // The removable filter token stays visible above the list.
++            bar.composeItem?.accessibilityValue = token
++        } else {
++            bar.setFilterActive(BotsBar.filtersActive(kind: kind, activity: activity), token: token)
++        }
+     }
+ 
+     /// Activity ›, Sort By ›, then Show N Hidden Bots and Clear Filters (`S/ui-bots/roster-filters.ts`).
+diff --git a/App/Bots/BotChatsUnder.swift b/App/Bots/BotChatsUnder.swift
+--- a/App/Bots/BotChatsUnder.swift
++++ b/App/Bots/BotChatsUnder.swift
+@@ -865,7 +865,9 @@ struct BotChatsStyleSettingsView: View {
+     // [mac] The Mac's bots are in the sidebar, whose right click has the choice (the Bots list's Filter never shows there).
+     static let note = "How the line beside each bot's chats looks in the sidebar. To show chats under your bots, Control-click a bot or the sidebar's empty space, then choose Chats Under Bots."
+     #else
+-    static let note = "How the line beside each bot's chats looks on the Bots page. To show chats under your bots, open Bots, tap Filter, then Chats Under Bots."
++    static let note = PhoneDock.enabled
++        ? "To show chats below your Hermes bots, open Bots, tap Bot actions (…), then choose Filter and Sort › Chats Under Bots."
++        : "How the line beside each bot's chats looks on the Bots page. To show chats under your bots, open Bots, tap Filter, then Chats Under Bots."
+     #endif
+ 
+     private static func sample(_ id: String, _ title: String, hoursAgo: Double, unread: Bool = false,

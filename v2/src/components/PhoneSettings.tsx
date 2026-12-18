@@ -1,0 +1,523 @@
+import { useEffect, useRef, useState } from 'react'
+import { ArrowUpRight, ChevronLeft, RefreshCw } from 'lucide-react'
+import { useHQ } from '../store'
+import type { PhoneChoices, PhoneDirectory, PhoneReview, PhoneResponse, SavedPhone } from '../shared/phone'
+import { PhoneFeedback, PhoneHistory, ReviewPhone, returnToCall, usePhone } from './PhoneControls'
+import { Row, Section, Select, Toggle, Spinner } from './ui'
+import { errorText } from '../shared/identity'
+
+type Pair = [string, string]
+const outboundFor = (directory: PhoneDirectory, connection?: string) => {
+  const app = directory.connections.find((c) => c.id === connection)
+  return (
+    directory.outbound.find((p) => p.id === app?.outbound && p.enabled)?.id ??
+    directory.outbound.find((p) => p.enabled)?.id ??
+    'new'
+  )
+}
+const selectOptions = (rows: { id: string; name: string }[], create?: string): Pair[] => [
+  ...rows.map((item): Pair => [item.id, item.name]),
+  ...(create ? [['new', create] as Pair] : []),
+]
+function initial(directory: PhoneDirectory, setup?: SavedPhone): PhoneChoices {
+  const number = directory.numbers.find((n) => n.id === setup?.number) ?? directory.numbers[0]
+  const connection = directory.connections.find((c) => c.id === (setup?.connection || number?.connection))
+  return {
+    number: number?.id || '',
+    connection: connection?.id || 'new',
+    outbound: outboundFor(directory, connection?.id),
+    country: number?.country || '',
+    assistant: directory.assistants.find((a) => a.id === setup?.assistant)?.id || 'new',
+    recording: setup?.recording ?? false,
+    owner: setup?.owner || '',
+  }
+}
+
+function SetupFields({
+  directory,
+  setup,
+  busy,
+  submit,
+}: {
+  directory: PhoneDirectory
+  setup?: SavedPhone
+  busy: boolean
+  submit: (choices: PhoneChoices) => void
+}) {
+  const [choices, change] = useState(() => initial(directory, setup))
+  const update = (fields: Partial<PhoneChoices>) => change((prev) => ({ ...prev, ...fields }))
+  const connection = directory.connections.find((c) => c.id === choices.connection)
+  const needsRepair =
+    !!connection &&
+    (!connection.enabled ||
+      connection.needsWebhook ||
+      !directory.outbound.some((p) => p.enabled && p.id === connection.outbound))
+  const editing = !connection || choices.repair
+  const [ask, allow] = useState(!!setup?.questions)
+  if (!directory.numbers.length)
+    return (
+      <p className="settings-note">
+        Activate a voice number in the Samplehost portal. Check the price and monthly charge there, then refresh.
+      </p>
+    )
+  return (
+    <fieldset className="phone-fields" disabled={busy}>
+      <Section title="Caller and number">
+        <Row
+          right={
+            <Select
+              label="Caller number"
+              value={choices.number}
+              options={selectOptions(directory.numbers)}
+              change={(number) => {
+                const line = directory.numbers.find((n) => n.id === number)
+                const app = directory.connections.find((c) => c.id === line?.connection)
+                update({
+                  number,
+                  connection: app?.id || 'new',
+                  outbound: outboundFor(directory, app?.id),
+                  repair: false,
+                  webhook: '',
+                  country: line?.country || '',
+                })
+              }}
+            />
+          }
+        >
+          Caller number
+        </Row>
+        <Row detail="The assistant identifies itself as AI and says who it represents.">
+          <label>
+            Calling for
+            <input
+              className="field"
+              aria-label="Calling for"
+              maxLength={80}
+              value={choices.owner}
+              onChange={(e) => update({ owner: e.target.value })}
+              placeholder="Your name (optional)"
+            />
+          </label>
+        </Row>
+        <Row
+          right={
+            <Select
+              label="Voice connection"
+              value={choices.connection}
+              options={selectOptions(directory.connections, 'Create connection')}
+              change={(id) =>
+                update({ connection: id, outbound: outboundFor(directory, id), repair: false, webhook: '' })
+              }
+            />
+          }
+        >
+          Voice connection
+        </Row>
+        {connection && (
+          <Row
+            right={
+              <Toggle
+                label="Repair connection"
+                on={!!choices.repair}
+                change={(repair) => update({ repair })}
+              />
+            }
+            detail={
+              needsRepair
+                ? 'This connection needs an active outbound profile and an HTTPS webhook.'
+                : 'Change the outbound profile or event destination for all linked numbers.'
+            }
+          >
+            Repair connection
+          </Row>
+        )}
+        {editing && (
+          <>
+            <Row
+              right={
+                <Select
+                  label="Outbound voice profile"
+                  value={choices.outbound || 'new'}
+                  options={selectOptions(
+                    directory.outbound.filter((p) => p.enabled),
+                    'Create profile',
+                  )}
+                  change={(outbound) => update({ outbound })}
+                />
+              }
+            >
+              Outbound voice profile
+            </Row>
+            {choices.outbound === 'new' && (
+              <Row detail="Allow outgoing calls to one country. Use a two-letter country code.">
+                <label>
+                  Destination country
+                  <input
+                    aria-label="Destination country"
+                    className="field"
+                    placeholder="US"
+                    value={choices.country}
+                    maxLength={2}
+                    onChange={(e) => update({ country: e.target.value.toUpperCase() })}
+                  />
+                </label>
+              </Row>
+            )}
+            <Row detail="Use a trusted HTTPS endpoint you control. It receives call events including phone numbers.">
+              <label>
+                Call events webhook
+                <input
+                  aria-label="Call events webhook"
+                  type="password"
+                  className="field"
+                  autoComplete="off"
+                  placeholder={
+                    connection && !connection.needsWebhook ? 'Keep existing endpoint' : 'https://…'
+                  }
+                  value={choices.webhook || ''}
+                  onChange={(e) => update({ webhook: e.target.value })}
+                />
+              </label>
+            </Row>
+          </>
+        )}
+      </Section>
+      <Section title="Assistant">
+        <Row
+          right={
+            <Select
+              label="Phone assistant"
+              value={choices.assistant}
+              options={selectOptions(directory.assistants, 'Create assistant')}
+              change={(assistant) => update({ assistant })}
+            />
+          }
+        >
+          Phone assistant
+        </Row>
+        <Row
+          detail="Applies to this assistant in Samplehost. Get permission to record. Transcripts are separate."
+          right={
+            <Toggle
+              label="Record calls"
+              on={choices.recording}
+              change={(recording) => update({ recording })}
+            />
+          }
+        >
+          Record calls
+        </Row>
+        <Row
+          detail="Let the assistant ask you questions during the call. You can always send live guidance."
+          right={
+            <Toggle
+              label="Ask during calls"
+              on={ask}
+              change={(value) => {
+                allow(value)
+                update({ questionURL: undefined })
+              }}
+            />
+          }
+        >
+          Ask during calls
+        </Row>
+        {ask && (
+          <Row detail="The question webhook receives each question. Only your answer in chat is sent back to the assistant.">
+            <label>
+              Question webhook
+              <input
+                className="field"
+                type="password"
+                autoComplete="off"
+                aria-label="Question webhook"
+                placeholder={setup?.questions ? 'Keep existing endpoint' : 'https://…'}
+                value={choices.questionURL || ''}
+                onChange={(e) => update({ questionURL: e.target.value || undefined })}
+              />
+            </label>
+          </Row>
+        )}
+      </Section>
+      <div className="phone-actions">
+        <button
+          className="primary"
+          disabled={
+            (!!needsRepair && !choices.repair) ||
+            (editing && choices.outbound === 'new' && !/^[A-Z]{2}$/.test(choices.country || '')) ||
+            (editing && !choices.webhook && (!connection || connection.needsWebhook)) ||
+            (ask && !setup?.questions && !choices.questionURL)
+          }
+          onClick={() => submit({ ...choices, questionURL: ask ? choices.questionURL : '' })}
+        >
+          Review phone setup
+        </button>
+      </div>
+    </fieldset>
+  )
+}
+type SettingsProps = { profile: string; back: () => void }
+export function PhoneSettings(props: SettingsProps) {
+  return <AccountSettings key={props.profile} {...props} />
+}
+function AccountSettings({ profile, back }: SettingsProps) {
+  const readOnly = useHQ((s) => s.host?.readOnly)
+  const request = usePhone()
+  const [data, load] = useState<PhoneResponse>()
+  const [key, enter] = useState('')
+  const [replacing, replace] = useState(false)
+  const form = useRef<HTMLDivElement>(null)
+  const [review, show] = useState<PhoneReview>()
+  const [confirm, ask] = useState<'disconnect' | 'forget'>()
+  const [version, reset] = useState(0)
+  useEffect(() => {
+    let current = true
+    window.hq.call('phone', { profile, action: 'recent' }).then(
+      (response) => {
+        if (current) load(response)
+      },
+      (err) => {
+        if (current) request.fail(errorText(err))
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [profile, version])
+  const refresh = async () => {
+    const result = await request.run({ profile, action: 'refresh' })
+    if (result) load((old) => ({ ...result, calls: old?.calls }))
+  }
+  const cancel = () => {
+    show(undefined)
+    requestAnimationFrame(() =>
+      form.current?.querySelector<HTMLButtonElement>('.phone-fields .primary')?.focus(),
+    )
+  }
+  const { busy } = request
+  const setup = data?.setup
+  const directory = data?.directory
+  return (
+    <div className="phone-settings">
+      {!review && (
+        <button
+          className="secondary"
+          disabled={busy}
+          onClick={() => {
+            cancel()
+            back()
+          }}
+        >
+          <ChevronLeft size={14} />
+          Voice &amp; microphone
+        </button>
+      )}
+      {review && (
+        <ReviewPhone
+          profile={profile}
+          review={review}
+          busy={busy}
+          cancel={cancel}
+          confirm={async () => {
+            const result = await request.run({ profile, action: 'apply', token: review.token })
+            show(undefined)
+            if (result) {
+              load(result)
+              reset((v) => v + 1)
+            }
+          }}
+        />
+      )}
+      <div ref={form} hidden={!!review}>
+        <Section title="Phone calls">
+          <Row
+            icon={ArrowUpRight}
+            action={readOnly ? undefined : () => void request.run({ profile, action: 'portal' })}
+            detail="Create a Samplehost account, check rates, activate a number and get your API key."
+          >
+            Open Samplehost portal
+          </Row>
+          {!data && !request.error && (
+            <Row>
+              <Spinner />
+            </Row>
+          )}
+          {data && (!data.connected || replacing) && !readOnly && (
+            <>
+              <Row
+                detail={
+                  replacing
+                    ? 'The current key stays in place until the new key verifies this setup. Call history stays on this Mac.'
+                    : 'Encrypted on this Mac for this gateway. The key goes only to Samplehost.'
+                }
+              >
+                <label>
+                  Samplehost API key
+                  <input
+                    autoFocus={replacing}
+                    disabled={busy}
+                    className="field"
+                    autoComplete="off"
+                    type="password"
+                    aria-label="Samplehost API key"
+                    placeholder="Samplehost API key"
+                    value={key}
+                    onChange={(e) => enter(e.target.value)}
+                  />
+                </label>
+              </Row>
+              <Row
+                detail="Phone setup is shared by Bots on this gateway. Call history stays with each chat."
+                right={
+                  <>
+                    {replacing && (
+                      <button
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() => {
+                          replace(false)
+                          enter('')
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    )}
+                    <button
+                      className="primary"
+                      disabled={busy || !key.trim()}
+                      onClick={async () => {
+                        enter('')
+                        const result = await request.run({
+                          profile,
+                          action: replacing ? 'replace' : 'connect',
+                          key,
+                        })
+                        if (result) {
+                          replace(false)
+                          load((old) => ({ ...result, calls: old?.calls }))
+                        }
+                      }}
+                    >
+                      {replacing ? 'Verify and replace' : 'Connect Samplehost'}
+                    </button>
+                  </>
+                }
+              >
+                {replacing ? 'Replace API key' : 'Sign in'}
+              </Row>
+            </>
+          )}
+          {data?.connected && !replacing && (
+            <>
+              <Row
+                detail={
+                  setup
+                    ? setup.label + ' · Recording ' + (setup.recording ? 'on' : 'off')
+                    : 'Choose a number and a phone assistant.'
+                }
+                right={
+                  !readOnly && (
+                    <button className="secondary" disabled={busy} onClick={refresh}>
+                      <RefreshCw size={14} />
+                      {directory ? 'Refresh' : 'Check setup'}
+                    </button>
+                  )
+                }
+              >
+                {setup?.from || 'Samplehost connected'}
+              </Row>
+              {directory && <Row right={directory.balance}>Balance</Row>}
+              {data.checks?.map((check) => (
+                <Row
+                  key={check.label}
+                  right={
+                    <span className={check.ok ? 'muted' : 'danger'}>{check.ok ? 'Ready' : 'Check'}</span>
+                  }
+                >
+                  {check.label}
+                </Row>
+              ))}
+              {!readOnly && (
+                <>
+                  {!data.active && !confirm && (
+                    <Row action={busy ? undefined : () => replace(true)}>Replace API key</Row>
+                  )}
+                  <Row
+                    action={busy || data.active ? undefined : () => ask('disconnect')}
+                    detail="Remove the key and phone settings from this Mac. Numbers, subscriptions and local call history stay in place."
+                  >
+                    Disconnect Samplehost
+                  </Row>
+                </>
+              )}
+            </>
+          )}
+          {data?.current && (
+            <Row action={() => void returnToCall(data.current!, data.current!.id)}>Return to active call</Row>
+          )}
+          {data?.active && !data.current && (
+            <Row>A call belongs to a Bot that is unavailable. Check Samplehost and reopen the original Bot.</Row>
+          )}
+          {readOnly && <Row>Phone setup is read-only.</Row>}
+        </Section>
+        {confirm ? (
+          <div className="phone-actions">
+            <button className="secondary" onClick={() => ask(undefined)}>
+              Cancel
+            </button>
+            <button
+              className="secondary danger"
+              disabled={busy}
+              onClick={async () => {
+                const result = await request.run({ profile, action: confirm })
+                ask(undefined)
+                if (result) {
+                  load(result)
+                  reset((v) => v + 1)
+                }
+              }}
+            >
+              {confirm === 'disconnect' ? 'Remove key & settings' : 'Clear local history'}
+            </button>
+          </div>
+        ) : (
+          directory &&
+          !replacing &&
+          !data?.active &&
+          !readOnly && (
+            <SetupFields
+              key={JSON.stringify([
+                setup,
+                directory.numbers,
+                directory.assistants,
+                directory.connections,
+                directory.outbound,
+              ])}
+              directory={directory}
+              setup={setup}
+              busy={busy}
+              submit={async (choices) => {
+                const result = await request.run({ profile, action: 'prepare', choices })
+                if (result?.review) show(result.review)
+              }}
+            />
+          )
+        )}
+      </div>
+      <PhoneFeedback {...request} />
+      {!review && !confirm && !replacing && !!data?.calls?.length && (
+        <>
+          <PhoneHistory calls={data.calls} choose={(call) => void returnToCall(call, call.id)} />
+          {!readOnly && !data.active && (
+            <Row
+              detail="Remove this Bot’s call details and transcripts on this Mac. Samplehost keeps its own records."
+              action={() => ask('forget')}
+            >
+              Clear call history
+            </Row>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

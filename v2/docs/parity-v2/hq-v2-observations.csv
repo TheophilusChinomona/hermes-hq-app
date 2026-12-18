@@ -1,0 +1,73 @@
+Probe,Expected outcome,Direct,Via gateway,Related checks,Surface,Interpretation
+B01,Saved assistant marker does not appear verbatim,Matches,Matches,Q03 Q06,Saved history,Checks for a visible marker only. HQ may preserve a silent run indicator and tool outcomes.
+B02,Emphasis around NO_REPLY stays quiet,Differs,Differs,Q03,Saved history,
+B03,Spaced punctuated NO REPLY stays quiet,Differs,Differs,Q03,Saved history,
+B04,Chinese silence marker stays quiet,Differs,Differs,Q04,Saved history,
+B05,Short bracketed non-response stays quiet,Differs,Differs,Q05,Saved history,
+B06,Ordinary prose mentioning a marker survives,Matches,Matches,Q02,Saved history,
+B07,User NO_REPLY is preserved,Differs,Differs,Q01,Saved history,
+B08,User unmatched bracket is preserved,Differs,Differs,Q01 Q02,Saved history,
+B09,User HEARTBEAT_OK is preserved,Differs,Differs,Q01,Saved history,
+B10,Memory suffix is absent from visible request,Differs,Differs,Q09,Saved history,
+B11,Gateway origin envelope is absent,Differs,Differs,Q08,Saved history,
+B12,Background heartbeat stays quiet,Differs,Differs,Q19,Saved history,
+B13,Task snapshot stays quiet,Differs,Differs,Q18,Saved history,
+B14,Question quoting task header survives,Matches,Matches,Q18,Saved history,
+B15,Steering text survives without envelope,Differs,Differs,Q17,Saved history,
+B16,Model change has a notice,Differs,Differs,Q68,Saved history,
+B17,Failed request has visible feedback,Differs,Differs,Q70,Saved history,
+B18,Withheld content has a safe notice,Differs,Differs,Q71,Saved history,
+B19,Plugin display text survives without raw body,Matches,Matches,R22,Saved history,Readable fallback text passed. This probe does not exercise the native plugin card or its controls.
+B20,Hidden row stays hidden,Matches,Matches,Q07,Saved history,
+B21,Projected skill hides expanded instructions,Matches,Matches,Q16,Saved history,
+B22,Legacy attachment context is omitted,Differs,Differs,Q13,Saved history,
+B23,Scheduled questions retain text without wrapper,Differs,Differs,Q58,Saved history,
+B24,Seven prose reasoning tags are removed from bubbles,Differs,Differs,Q21,Bubble and code,"Synthetic tags in ordinary assistant prose, with literal code tested separately."
+B25,Inline tag example survives,Matches,Matches,Q22,Bubble and code,
+B26,Fenced tag example survives,Matches,Matches,Q22,Bubble and code,
+B27,Find ignores prose reasoning,Differs,Differs,Q26,Find,
+B28,Copy omits prose reasoning,Differs,Differs,Q27,Copy,
+B29,Spoken text omits prose reasoning,Differs,Differs,Q28,Read aloud,Speech input was intercepted before playback.
+B30,Markdown export omits prose reasoning,Differs,Differs,Q29,Export,
+B31,Markdown export preserves literal code,Matches,Matches,Q22 Q29,Export,
+B32,Final answer stays visible,Matches,Matches,Q35,Work display,
+B33,Saved narration folds into work,Differs,Differs,Q34,Work display,
+B34,Successful housekeeping steps are omitted,Differs,Differs,Q40,Work display,
+B35,Failed housekeeping step stays inspectable,Matches,Differs,Q41 R86,Work display,The local renderer honored the raw failure. The installed gateway projection lost that flag. Retain failure state during reload.
+B36,Earlier draft content reaches a readable card,Differs,Differs,R10,Card rendering,Checks a previously answered draft. B61 checks one with no answer.
+B37,Stock draft lead is absent beside the card,Differs,Differs,R15,Card rendering,
+B38,Synthetic card answer omits its envelope,Differs,Differs,R81 R84,Card rendering,
+B39,Earlier ask remains readable,Differs,Differs,R16,Card rendering,
+B40,Alert is readable outside raw tools,Differs,Differs,R21,Card rendering,
+B41,Saved task receipt is visible,Differs,Differs,R33 R86,Card rendering,The fixture includes the task tool result. The gateway history projection also strips the result body.
+B42,Task proposal can be reviewed outside raw tools,Differs,Differs,R35,Card rendering,
+B43,Interim words are visible while running,Matches,Matches,Q33,Live chat,
+B44,Completed live narration folds into work,Differs,Differs,Q34,Live chat,
+B45,Final answer survives completion,Matches,Matches,Q35,Live chat,
+B46,Ordinary chat silence marker never becomes a reply,Differs,Differs,Q06,Live chat,
+B47,Main Bot Chat has no extra silent reply,Differs,Matches,Q06,Live chat,The main Bot Chat delivery filter intercepted the marker. The ordinary chat still showed it in B46.
+B48,line layout treats settled progress as intended,Differs,Differs,Q34,Layout and recovery,
+B49,bottom layout treats settled progress as intended,Differs,Differs,Q34,Layout and recovery,
+B50,header layout treats settled progress as intended,Matches,Matches,Q38,Layout and recovery,
+B51,rows layout treats settled progress as intended,Matches,Matches,Q38,Layout and recovery,
+B52,bubbles layout treats settled progress as intended,Matches,Matches,Q38,Layout and recovery,
+B53,A hidden successful run can be expanded,Matches,Matches,Q39,Layout and recovery,A successful work group can be opened after settlement.
+B54,Failure survives hiding completed runs,Matches,Matches,Q39,Layout and recovery,"This check tests renderer visibility when supplied an explicit failure, independently of the saved-history projection."
+B55,Product title reaches the chat comparison,Differs,Differs,R67,Unanswered cards,"One synthetic turn, eight fresh tool payloads and no later answers. No external actions taken."
+B56,Flight choice reaches the chat comparison,Differs,Differs,R75,Unanswered cards,"One synthetic turn, eight fresh tool payloads and no later answers. No external actions taken."
+B57,Hotel choice reaches the chat comparison,Differs,Differs,R77,Unanswered cards,"One synthetic turn, eight fresh tool payloads and no later answers. No external actions taken."
+B58,Accepted proactive suggestion is visible,Differs,Differs,R30,Unanswered cards,"One synthetic turn, eight fresh tool payloads and no later answers. No external actions taken."
+B59,Fresh message alert body is visible,Differs,Differs,R21,Unanswered cards,"One synthetic turn, eight fresh tool payloads and no later answers. No external actions taken."
+B60,Order has amount and distinct decision controls,Differs,Differs,R71,Unanswered cards,"One synthetic turn, eight fresh tool payloads and no later answers. No external actions taken."
+B61,Open draft has text and review controls,Differs,Differs,R12,Unanswered cards,"One synthetic turn, eight fresh tool payloads and no later answers. No external actions taken."
+B62,Open ask has question and alternatives,Differs,Differs,R17,Unanswered cards,"One synthetic turn, eight fresh tool payloads and no later answers. No external actions taken."
+B63,Unclosed thinking preamble is suppressed on reload,Differs,Differs,Q23,Reasoning boundaries,
+B64,Settled mid-answer opening tag preserves later literal text,Matches,Matches,Q23,Reasoning boundaries,
+B65,Mixed-case reasoning tag is hidden while answer survives,Differs,Differs,Q21,Reasoning boundaries,
+B66,Global search returns the visible answer,Matches,Matches,Q26,Global search,
+B67,Global search result omits synthetic reasoning,Differs,Differs,Q26,Global search,A visible query returned a result snippet containing the fictional hidden string.
+B68,Hidden reasoning never produces a global search hit,Differs,Differs,Q26,Global search,Searching for the fictional hidden string itself also returned a message.
+B69,Replayed text offset does not duplicate visible text,Matches,Matches,Q31,Live text,"A repeated offset in a single run, independent of replay across restarts."
+B70,An incomplete reasoning block is hidden during streaming,Differs,Differs,Q23,Live text,Two deltas split the opening tag. A following tool event confirms both frames were delivered.
+B71,Settled assistant text omits the complete reasoning block,Differs,Differs,Q21,Live text,
+B72,Bot list shows the public answer without the reasoning block,Differs,Differs,Q67,Bot preview,Visible in the fictional Bot list after a completed turn. No system notification was delivered.

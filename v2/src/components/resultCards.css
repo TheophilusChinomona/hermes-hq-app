@@ -1,0 +1,161 @@
+.result-stack {
+  display: grid;
+  min-width: 0;
+  gap: var(--gap-compact);
+  width: min(100%, 494px);
+  margin-top: 14px;
+  align-self: flex-start;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.result-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-group);
+  padding: 10px 14px 14px;
+  gap: var(--gap-standard);
+  font-size: var(--type-body);
+}
+.result-stack > .chat-update {
+  margin-top: 0;
+  justify-self: start;
+}
+.result-card header,
+.result-actions,
+.result-receipt,
+.result-more summary,
+.hidden-suggestion {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  min-width: 0;
+}
+.result-card header {
+  color: var(--muted);
+  font-size: var(--type-control);
+  margin: -2px -6px -4px 0;
+}
+.result-card svg {
+  flex: none;
+}
+.result-card header .icon-button {
+  margin-left: auto;
+}
+.result-card header > svg {
+  color: var(--blue);
+}
+.result-card h3 {
+  letter-spacing: -0.1px;
+  line-height: 1.32;
+}
+.result-card ul {
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  list-style: none;
+  color: var(--muted);
+  font-size: var(--type-control);
+}
+.result-card p,
+.step-note,
+.thought-detail p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.result-card .result-text,
+.result-choice form,
+.result-choice label,
+.result-more[open] > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.result-more {
+  min-width: 0;
+  font-size: var(--type-control);
+}
+.result-more > * + * {
+  margin-top: 8px;
+}
+.result-more pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 400 var(--type-caption)/1.55 var(--mono);
+  padding: var(--inset-row);
+  border-radius: var(--radius-field);
+  background: var(--soft);
+  max-height: 240px;
+  overflow: auto;
+}
+.result-more summary,
+.result-link {
+  min-height: var(--control-compact);
+  color: var(--blue);
+  justify-self: start;
+  font-size: var(--type-control);
+}
+.result-more[open] > summary svg {
+  transform: rotate(180deg);
+}
+.result-link:hover,
+.result-more summary:hover {
+  text-decoration: underline;
+}
+.result-card .result-price {
+  font-size: var(--type-heading);
+  font-variant-numeric: tabular-nums;
+}
+.result-card small {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.result-actions {
+  flex-wrap: wrap;
+}
+.result-actions button,
+.result-card button {
+  white-space: normal;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--action-height);
+  overflow-wrap: anywhere;
+}
+.result-actions .secondary {
+  font-size: var(--type-control);
+}
+.result-choice form {
+  border-top: 1px solid var(--stroke);
+  padding-top: var(--gap-standard);
+}
+.result-choice textarea {
+  resize: vertical;
+  width: 100%;
+  min-height: 80px;
+  max-height: 224px;
+}
+.result-card [role='alert'] {
+  color: var(--danger);
+}
+.thought-detail {
+  font-size: var(--type-control);
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.thought-detail summary {
+  padding-block: 3px;
+}
+.thought-detail p {
+  max-height: 210px;
+  overflow: auto;
+}
+@container chat (max-width: 540px) {
+  .result-card {
+    padding: 8px 11px 12px;
+  }
+}

@@ -1,0 +1,265 @@
+diff --git a/HermesKit/Model/ProjectSettings.swift b/HermesKit/Model/ProjectSettings.swift
+--- a/HermesKit/Model/ProjectSettings.swift
++++ b/HermesKit/Model/ProjectSettings.swift
+@@ -119,41 +119,18 @@
+         return "Default Folder"
+     }
+ 
+-    /// Curated project emojis for one-tap picking.
+-    static let emojis: [String] = [
+-        "🚀", "🛠️", "📱", "🌐", "🎨", "✨",
+-        "⚡", "📝", "📚", "📊", "💰", "🛒",
+-        "🏠", "🌿", "🎵", "🎮", "📷", "🔒",
+-        "🧪", "🤖", "📦", "🎯", "🔥", "❤️",
+-    ]
++    var iconStyle: IconStyle {
++        let styles = Self.iconStyles
++        return styles.first { group in
++            if emoji != nil { return group.symbols.isEmpty }
++            return group.symbols.contains { $0.name == symbol }
++        } ?? styles[0]
++    }
+ 
+-    /// Curated monochrome SF Symbols for cleaner / Desktop Look project badges.
+-    static let symbols: [(name: String, label: String)] = [
+-        ("hammer.fill", "Tools"),
+-        ("wrench.and.screwdriver.fill", "Build"),
+-        ("terminal.fill", "Terminal"),
+-        ("chevron.left.forwardslash.chevron.right", "Code"),
+-        ("iphone", "Phone"),
+-        ("laptopcomputer", "Computer"),
+-        ("globe", "Web"),
+-        ("server.rack", "Server"),
+-        ("paintbrush.fill", "Design"),
+-        ("sparkles", "Sparkles"),
+-        ("bolt.fill", "Lightning"),
+-        ("doc.text.fill", "Document"),
+-        ("book.fill", "Book"),
+-        ("chart.bar.fill", "Analytics"),
+-        ("banknote.fill", "Finance"),
+-        ("cart.fill", "Shopping"),
+-        ("house.fill", "Home"),
+-        ("leaf.fill", "Nature"),
+-        ("music.note", "Music"),
+-        ("gamecontroller.fill", "Gaming"),
+-        ("camera.fill", "Camera"),
+-        ("lock.shield.fill", "Security"),
+-        ("flame.fill", "Flame"),
+-        ("star.fill", "Star"),
+-    ]
++    var accessibleLook: String {
++        guard let symbol, Self.symbols.contains(where: { $0.name == symbol }) else { return summaryLabel }
++        return summaryLabel + " · " + iconStyle.id
++    }
+ 
+     static func symbolLabel(_ name: String) -> String {
+         if let found = symbols.first(where: { $0.name == name }) { return found.label }
+diff --git a/App/Sessions/ProjectLookPicker.swift b/App/Sessions/ProjectLookPicker.swift
+--- a/App/Sessions/ProjectLookPicker.swift
++++ b/App/Sessions/ProjectLookPicker.swift
+@@ -4,6 +4,12 @@
+ 
+ import SwiftUI
+ import UIKit
++
++extension ProjectLook {
++    @MainActor var symbolInk: Color? {
++        color.map { Color(uiColor: EditorialCard.readableWellGlyph(SessionsOrganizer.uiColor($0))) }
++    }
++}
+ 
+ /// [project-look] A project's own mark: its emoji (on a tinted disc when colored), its SF Symbol (tinted or on a soft
+ /// disc when colored), or a folder (tinted when colored).
+@@ -26,7 +32,7 @@
+             } else if let symbol = look.symbol {
+                 Image(systemName: symbol)
+                     .font(Font.hqSystem(size: HQFont.scaled(size * 0.78), weight: .semibold))
+-                    .foregroundStyle(ink ?? colour ?? Color.hqLabel2)
++                    .foregroundStyle(ink ?? look.symbolInk ?? Color.hqLabel2)
+                     .frame(width: HQFont.scaled(size + 4), height: HQFont.scaled(size + 4))
+                     .background { if ink == nil, let colour { Circle().fill(colour.opacity(0.18)) } }
+             } else {
+@@ -104,7 +110,7 @@
+                 } else if let symbol = look.symbol {
+                     Image(systemName: symbol)
+                         .font(Font.hqSystem(size: HQFont.scaled(22), weight: .semibold))
+-                        .foregroundStyle(colour ?? Color.hqLabel)
++                        .foregroundStyle(look.symbolInk ?? Color.hqLabel)
+                 } else {
+                     Image(systemName: colour != nil ? "folder.fill" : "folder")
+                         .font(Font.hqSystem(size: HQFont.scaled(22), weight: .medium))
+@@ -132,7 +138,7 @@
+         .frame(maxWidth: .infinity)
+         .padding(.vertical, dp(2))
+         .accessibilityElement(children: .combine)
+-        .accessibilityLabel("Preview: \(displayName), \(look.summaryLabel)")
++        .accessibilityLabel("Preview: \(displayName), \(look.accessibleLook)")
+         .accessibilityIdentifier("project.look.preview")
+     }
+ }
+@@ -178,18 +184,16 @@
+ 
+ /// Full visual Icon & Color picker bound to a `ProjectLook`.
+ struct ProjectLookPickerView: View {
+-    enum IconStyle: Hashable { case emoji, symbols }
+-
+     var projectName: String
+     @Binding var look: ProjectLook
+-    @State private var style: IconStyle
++    @State private var style: ProjectLook.IconStyle
+     @State private var emojiText: String
+ 
+     init(projectName: String, look: Binding<ProjectLook>) {
+         self.projectName = projectName
+         _look = look
+         let initial = look.wrappedValue
+-        _style = State(initialValue: initial.symbol != nil ? .symbols : .emoji)
++        _style = State(initialValue: initial.iconStyle)
+         _emojiText = State(initialValue: initial.emoji ?? "")
+     }
+ 
+@@ -212,11 +216,8 @@
+             } header: { HQSectionLabel { Text("Color") } }
+ 
+             Section {
+-                HQSegmentedPicker("Icon Style", options: [("Emoji", IconStyle.emoji), ("Symbols", IconStyle.symbols)], selection: $style)
+-                    .accessibilityIdentifier("project.look.style")
+-                    .padding(.vertical, dp(2))
+-
+-                if style == .emoji {
++                styleGrid
++                if style.symbols.isEmpty {
+                     customEmojiRow
+                     emojiGrid
+                 } else {
+@@ -253,6 +254,47 @@
+             let next = now ?? ""
+             if emojiText != next { emojiText = next }
+         }
++    }
++
++    private var styleGrid: some View {
++        LazyVGrid(columns: [GridItem(.adaptive(minimum: max(60, HQFont.scaled(60))), spacing: dp(6))], spacing: dp(6)) {
++            ForEach(ProjectLook.iconStyles) { group in
++                let selected = group.id == style.id
++                Button {
++                    Haptics.play(.selection)
++                    style = group
++                } label: {
++                    VStack(spacing: dp(4)) {
++                        Group {
++                            if let sample = group.symbols.first {
++                                Image(systemName: sample.name)
++                            } else {
++                                Text("⭐")
++                            }
++                        }
++                        .font(Font.hq(.title3, weight: .medium))
++                        Text(group.id).font(Font.hq(.caption, weight: .medium))
++                    }
++                    .foregroundStyle(selected ? Color.hqTintText : Color.hqLabel)
++                    .padding(.vertical, dp(6))
++                    .frame(maxWidth: .infinity, minHeight: 44)
++                    .background(RoundedRectangle(cornerRadius: dp(10), style: .continuous)
++                        .fill(selected ? Color.hqTint.opacity(0.12) : Color.hqFill3))
++                    .overlay {
++                        if selected {
++                            RoundedRectangle(cornerRadius: dp(10), style: .continuous)
++                                .strokeBorder(Color.hqTint, lineWidth: dp(2))
++                        }
++                    }
++                    .contentShape(Rectangle())
++                }
++                .buttonStyle(.plain)
++                .accessibilityLabel(group.id)
++                .accessibilityAddTraits(selected ? .isSelected : [])
++                .accessibilityIdentifier("project.look.style.\(group.id)")
++            }
++        }
++        .padding(.vertical, dp(6))
+     }
+ 
+     private var customEmojiRow: some View {
+@@ -307,7 +349,7 @@
+     }
+ 
+     private var emojiGrid: some View {
+-        LazyVGrid(columns: [GridItem(.adaptive(minimum: HQFont.scaled(44)), spacing: dp(8))], spacing: dp(8)) {
++        LazyVGrid(columns: [GridItem(.adaptive(minimum: max(44, HQFont.scaled(44))), spacing: dp(8))], spacing: dp(8)) {
+             ForEach(Array(ProjectLook.emojis.enumerated()), id: \.offset) { index, item in
+                 let chosen = look.emoji == item
+                 Button {
+@@ -323,7 +365,7 @@
+                 } label: {
+                     Text(item)
+                         .font(Font.hqSystem(size: HQFont.scaled(22)))
+-                        .frame(width: HQFont.scaled(44), height: HQFont.scaled(44))
++                        .frame(width: max(44, HQFont.scaled(44)), height: max(44, HQFont.scaled(44)))
+                         .background(RoundedRectangle(cornerRadius: dp(10), style: .continuous)
+                             .fill(chosen ? accentColor.opacity(0.24) : Color.hqFill3))
+                         .overlay {
+@@ -344,10 +386,10 @@
+     }
+ 
+     private var symbolGrid: some View {
+-        LazyVGrid(columns: [GridItem(.adaptive(minimum: HQFont.scaled(44)), spacing: dp(8))], spacing: dp(8)) {
+-            ForEach(ProjectLook.symbols, id: \.name) { item in
++        LazyVGrid(columns: [GridItem(.adaptive(minimum: max(44, HQFont.scaled(44))), spacing: dp(8))], spacing: dp(8)) {
++            ForEach(style.symbols, id: \.name) { item in
+                 let chosen = look.symbol == item.name
+-                let glyphColor: Color = chosen ? .white : (look.color.map { Color(uiColor: SessionsOrganizer.uiColor($0)) } ?? Color.hqLabel)
++                let glyphColor = look.symbolInk ?? Color.hqLabel
+                 Button {
+                     Haptics.play(.selection)
+                     if chosen {
+@@ -361,9 +403,15 @@
+                     Image(systemName: item.name)
+                         .font(Font.hq(.title3, weight: .medium))
+                         .foregroundStyle(glyphColor)
+-                        .frame(width: HQFont.scaled(44), height: HQFont.scaled(44))
++                        .frame(width: max(44, HQFont.scaled(44)), height: max(44, HQFont.scaled(44)))
+                         .background(RoundedRectangle(cornerRadius: dp(10), style: .continuous)
+-                            .fill(chosen ? accentColor : Color.hqFill3))
++                            .fill(chosen ? accentColor.opacity(0.12) : Color.hqFill3))
++                        .overlay {
++                            if chosen {
++                                RoundedRectangle(cornerRadius: dp(10), style: .continuous)
++                                    .strokeBorder(Color.hqTint, lineWidth: dp(2))
++                            }
++                        }
+                         .contentShape(Rectangle())
+                 }
+                 .buttonStyle(.plain)
+diff --git a/App/Sessions/ProjectCard.swift b/App/Sessions/ProjectCard.swift
+--- a/App/Sessions/ProjectCard.swift
++++ b/App/Sessions/ProjectCard.swift
+@@ -421,7 +421,7 @@
+             } else if let symbol = effectiveLook.symbol {
+                 Image(systemName: symbol)
+                     .font(.system(size: glyphSize, weight: .semibold))   // a11y-font-ok: sized to tile box
+-                    .foregroundStyle(accent ?? Color.hqLabel2)
++                    .foregroundStyle(effectiveLook.symbolInk ?? autoColor ?? Color.hqLabel2)
+             } else if !home, effectiveLook.color == nil, let initials = SessionProjects.initials(projectName) {
+                 Text(initials)
+                     .font(.system(size: size * 0.39, weight: .semibold, design: .rounded))   // a11y-font-ok: monogram scaled to tile
+@@ -1267,7 +1267,7 @@
+                 } else if let symbol = look.symbol {
+                     Image(systemName: symbol)
+                         .font(.system(size: boxSize * 0.48, weight: .semibold))     // a11y-font-ok: sized to the face column, as the faces
+-                        .foregroundStyle(colour ?? Color.hqLabel2)
++                        .foregroundStyle(look.symbolInk ?? Color.hqLabel2)
+                 } else {
+                     Image(systemName: summary.home ? "house" : colour != nil ? "folder.fill" : "folder")
+                         .font(.system(size: boxSize * 0.52, weight: .medium))     // a11y-font-ok: sized to the face column, as the faces
+diff --git a/App/Sessions/ProjectPage.swift b/App/Sessions/ProjectPage.swift
+--- a/App/Sessions/ProjectPage.swift
++++ b/App/Sessions/ProjectPage.swift
+@@ -232,7 +232,7 @@
+                     .buttonStyle(.plain)
+                     .help("Change Icon & Color")
+                     .accessibilityLabel("Change Icon and Color")
+-                    .accessibilityValue(look.summaryLabel)
++                    .accessibilityValue(look.accessibleLook)
+                     .accessibilityIdentifier("sessions.projectPage.look")
+             } else {
+                 tile.accessibilityIdentifier("sessions.projectPage.look")

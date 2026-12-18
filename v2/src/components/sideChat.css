@@ -1,0 +1,32 @@
+.side-chat-dialog .dialog-body {
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+.side-chat-dialog .dialog-footer {
+  flex-wrap: wrap;
+}
+.side-chat-dialog .row-body,
+.side-chat-dialog .quote-preview {
+  min-width: 0;
+}
+.side-chat-dialog .side-answer {
+  white-space: pre-wrap;
+  user-select: text;
+  line-height: 1.5;
+}
+.side-chat-dialog .hint {
+  margin: 0;
+}
+.side-chat-dialog .side-box {
+  padding: 0 var(--inset-panel) 12px;
+}
+.side-chat-dialog .side-box textarea {
+  min-height: 58px;
+  max-height: 20vh;
+}
+.side-chat-dialog .side-count {
+  flex: 1;
+  text-align: right;
+  font-size: var(--type-caption);
+  color: var(--muted);
+}

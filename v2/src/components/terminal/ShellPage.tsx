@@ -1,0 +1,205 @@
+import {useLayoutEffect,useRef,useState} from 'react'
+import {ClipboardPaste,Copy,LockKeyhole,Plus,SlidersHorizontal,SquareTerminal} from 'lucide-react'
+import {terminalKeys as keys,faces,maxKeys,maxShells,pasteText,type Face,type ShellRequest,type ShellView} from '../../shared/shells'
+import {errorText} from '../../shared/identity'
+import {navigate,toast,useHQ} from '../../store'
+import {Button,Dialog,Spinner,Toggle} from '../ui'
+import {Screen,type Mode,type ScreenActions,type ScreenStatus} from './Screen'
+import './terminal.css'
+
+type Prompt={kind:'paste'|'options'|'end';key:string;value:string}
+const call=(q:ShellRequest)=>window.hq.call('shells',q)
+export function ShellPage(){
+ const [page]=useState(()=>crypto.randomUUID())
+ const [current,change]=useState<ShellView>()
+ const [pending,busy]=useState(false)
+ const [failure,error]=useState('')
+ const [status,setStatus]=useState<Record<string,ScreenStatus>>({})
+ const [active,setActive]=useState<Prompt>()
+ const [mode,setMode]=useState<Mode>()
+ const [font,editFont]=useState<{face:Face;size:number}>({face:'SF Mono',size:14})
+ const counter=useRef(0)
+ const api=useRef(new Map<string,ScreenActions>())
+ const restricted=useHQ(s=>s.host?.readOnly)
+ const tab=current?.tabs.find(t=>t.key===current.selected)
+ const key=tab?.key??''
+ const phase=status[key]?.phase
+ const screen=()=>api.current.get(key)
+ function message(e:unknown){error(errorText(e)||'Can’t open Terminal right now.')}
+ async function run(q:ShellRequest){
+   const revision=++counter.current
+   busy(true)
+   error('')
+   try{
+     const view=await call(q)
+     if(revision!==counter.current)return
+     if(view)change(view)
+     return view
+   }catch(e){if(revision===counter.current)message(e)}
+   finally{if(revision===counter.current)busy(false)}
+ }
+ useLayoutEffect(()=>{
+   function hide(){
+     counter.current++
+     change(v=>v&&{...v,open:false,tabs:[],selected:undefined})
+     setActive(undefined)
+     editFont({face:'SF Mono',size:14})
+     setStatus({})
+     setMode(undefined)
+     busy(false)
+     error('')
+   }
+   const stop=window.hq.listen(e=>{
+     if(e.kind==='shells'&&e.page===page&&e.type==='lock'){
+       hide()
+       void run({action:'inspect'})
+     }
+   })
+   const visibility=()=>{if(document.hidden){hide();void call({action:'close',page}).catch(()=>{})}}
+   document.addEventListener('visibilitychange',visibility)
+   void run({action:'inspect'})
+   return ()=>{
+     counter.current++
+     stop()
+     document.removeEventListener('visibilitychange',visibility)
+     void call({action:'close',page}).catch(()=>{})
+   }
+ },[page])
+ useLayoutEffect(()=>{
+   setMode(undefined)
+   document.querySelector('.shell-tabs [aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'nearest'})
+ },[key])
+ const resume=()=>{setActive(undefined);screen()?.focus()}
+ useLayoutEffect(()=>{
+   if(!current?.open||restricted||active)return
+   // Shortcuts can arrive before the saved font comes back from Electron.
+   let requestedSize=current.size
+   const changeSize=async(event:Event)=>{
+     const step=(event as CustomEvent<number>).detail
+     const size=step===0?14:Math.max(8,Math.min(32,requestedSize+step))
+     if(size===requestedSize)return
+     requestedSize=size
+     const saving=run({action:'font',page,face:current.face,size})
+     const revision=counter.current
+     if(!await saving&&revision===counter.current)requestedSize=current.size
+   }
+   window.addEventListener('hq.terminal.text',changeSize)
+   return ()=>window.removeEventListener('hq.terminal.text',changeSize)
+ },[page,current,restricted,active])
+ function paste(text:string,owner=key){
+    const code=api.current.get(owner)
+    if(!code||code!==screen())return
+    const value=pasteText(text)
+    if(!value)return
+    if(new TextEncoder().encode(value).length>maxKeys-16)return error('Paste less than 64 KB at a time.')
+    if(value.includes('\n')||value!==text)setActive({kind:'paste',value,key:owner})
+    else{code.paste(value);code.focus()}
+ }
+ async function pasteClipboard(){
+    const owner=screen()
+    try{
+      const text=await navigator.clipboard.readText()
+      if(api.current.get(key)===owner)paste(text)
+    }catch{error('Paste with the keyboard instead.')}
+ }
+ async function save(){
+    if(!active||active.key!==key||!tab||!current)return
+    const name=active.value.trim()
+    if(name!==tab.name && !await run({action:'rename',page,key,name}))return
+    if((font.size!==current.size||font.face!==current.face)&& !await run({action:'font',page,...font}))return
+    resume()
+ }
+ async function finish(action:'remove'|'end'){
+    if(await run({action,page,key})){
+      setActive(undefined)
+      setStatus(s=>{const next={...s};delete next[key];return next})
+    }
+ }
+ const forget=<button type="button" className="secondary" disabled={pending} onClick={()=>void run({action:'forget'})}>Remove access</button>
+ const add=<Button data-new-shell icon={Plus} plain label="New shell" disabled={pending||current?.tabs.length===maxShells}
+    onClick={()=>void run({action:'add',page})}/>
+ const warning=failure&&<div className="shell-error" role="alert">{failure}</div>
+ if(!current?.open||restricted)return <section className="shell-entry">
+   {current?.allowed?<LockKeyhole size={30}/>:<SquareTerminal size={30}/>}
+   <h3>{current?.computer||'Terminal'}</h3>
+   {restricted?<p>Terminal is unavailable while this gateway is read-only.</p>:
+    current?.allowed?<p>Open a shell on this computer. When you leave, disconnected shells can keep running for up to 15 minutes.</p>:
+    current?<p>Terminal can run commands and change files as the user running Hermes. All Bots on this computer share the same shells. This Mac will ask you to unlock Terminal when you open it.</p>:null}
+   {warning}
+   <div className="shell-buttons">
+    {current?.allowed?forget:<button className="secondary" type="button" onClick={()=>navigate('chat')}>Back to chat</button>}
+    {!restricted&&<button className="primary" type="button" disabled={pending} onClick={()=>{
+      if(!current)void run({action:'inspect'})
+      else if(!current.allowed)void run({action:'allow'})
+      else void run({action:'open',page})
+    }}>{pending?<Spinner/>:!current?'Try again':!current.allowed?'Enable Terminal':current.requireUnlock?'Unlock Terminal':'Open Terminal'}</button>}
+   </div>
+ </section>
+ const connected=phase==='connected'
+ const accepting=connected||phase==='retrying'
+ return <div className="shell-deck">
+   <div className="shell-head">
+    <div className="shell-tabs" role="group" aria-label="Shell tabs">
+      {current.tabs.map(t=><button type="button" key={t.key} title={t.name} aria-pressed={t.key===key} disabled={pending}
+        onClick={()=>t.key===key?screen()?.focus():void run({action:'select',page,key:t.key})}>{t.name}</button>)}
+    </div>
+    {add}
+    {tab&&<Button plain label="Shell settings" icon={SlidersHorizontal} onClick={()=>{
+      setActive({kind:'options',key,value:tab.name});editFont({face:current.face,size:current.size})
+    }}/>}
+    <Button icon={LockKeyhole} plain label="Close and hide Terminal" onClick={()=>void run({action:'close',page})}/>
+   </div>
+   {current.tabs.map(t=><Screen key={t.key} page={page} id={t.key} name={t.name} face={current.face} size={current.size}
+     api={api} selected={t.key===key} mode={mode} reset={()=>setMode(undefined)}
+     onStatus={s=>setStatus(old=>({...old,[t.key]:s}))}
+     onPaste={text=>paste(text,t.key)} onError={error}/>)}
+   {!current.tabs.length?<div className="shell-entry"><p>No open shells.</p>
+    <button className="primary" disabled={pending} onClick={()=>void run({action:'add',page})}>Start a shell</button></div>:
+    <>
+     <div className="shell-status">
+      <span className="ellipsis" title={current.computer}>{current.computer}</span>
+      <span role="status">{status[key]?.message}</span>
+      {phase==='stopped'&&<button className="secondary" onClick={()=>screen()?.retry()}>Reconnect</button>}
+      {(phase==='stopped'||phase==='ended')&&<button className="secondary" onClick={()=>void finish('remove')}>Close tab</button>}
+     </div>
+     <div className="shell-tools">
+      <div role="group" aria-label="Terminal keys">
+       {(['Ctrl','Alt'] as const).map(m=><button type="button" key={m} disabled={!accepting} aria-pressed={mode===m}
+         onClick={()=>{setMode(mode===m?undefined:m);screen()?.focus()}}>{m}</button>)}
+       {keys.map(([label,s])=><button type="button" key={label} disabled={!accepting} onClick={()=>{screen()?.send(s);screen()?.focus()}}>{label}</button>)}
+      </div>
+      <Button plain label="Copy selection or screen" icon={Copy} onClick={()=>{
+        const text=screen()?.copy()
+        if(text)void navigator.clipboard.writeText(text).then(()=>toast('Copied')).catch(()=>error('Couldn’t copy this selection.'))
+      }}/>
+      <Button plain label="Paste" disabled={!accepting} icon={ClipboardPaste} onClick={()=>void pasteClipboard()}/>
+     </div>
+    </>}
+   {!active&&warning}
+   {active&&tab&&active.key===key&&<Dialog label={active.kind==='options'?'Shell settings':active.kind==='paste'?'Review paste':'End this shell?'} header className="shell-dialog" onClose={resume}
+     footer={<>
+       <button type="button" className="secondary" data-focus={active.kind!=='options'||undefined} onClick={resume}>Cancel</button>
+       {active.kind==='options'?<button type="button" className="primary" disabled={pending||!active.value.trim()} onClick={()=>void save()}>Done</button>:
+        active.kind==='paste'?<button type="button" className="primary" disabled={!connected||!active.value} onClick={()=>{screen()?.paste(active.value);resume()}}>Paste into shell</button>:
+        <button className="primary" type="button" disabled={pending||!connected} onClick={()=>void finish('end')}>End shell</button>}
+     </>}>
+     <div className="dialog-body">
+      {active.kind==='paste'?<>
+       <p>Pasting into {tab.name} on {current.computer} could run commands immediately.</p>
+       <textarea aria-label="Text to paste" value={active.value} rows={7} spellCheck={false} onChange={e=>setActive({...active,value:pasteText(e.target.value)})}/>
+      </>:active.kind==='end'?<p>This stops {tab.name} and any commands still running in it. Other shells stay open.</p>:<>
+       <label>Tab name<input data-focus maxLength={60} value={active.value} onChange={e=>setActive({...active,value:e.target.value})}/></label>
+       <label>Font<select aria-label="Font" value={font.face} onChange={e=>editFont({...font,face:e.target.value as Face})}>{faces.map(f=><option key={f}>{f}</option>)}</select></label>
+       <label>Text size<select aria-label="Text size" value={font.size} onChange={e=>editFont({...font,size:Number(e.target.value)})}>{Array.from({length:25},(_,i)=><option key={i}>{i+8}</option>)}</select></label>
+       <div className="shell-lock">Require device unlock<Toggle label="Require device unlock" disabled={pending} on={current.requireUnlock} change={enabled=>void run({action:'lock',enabled})}/></div>
+       <div className="shell-buttons">
+        <button className="secondary" onClick={()=>{screen()?.clear();resume()}}>Clear screen</button>
+        <button className="secondary" disabled={!connected} onClick={()=>setActive({kind:'end',key,value:''})}>End shell…</button>
+        {forget}
+       </div>
+      </>}
+      {warning}
+     </div>
+   </Dialog>}
+ </div>
+}

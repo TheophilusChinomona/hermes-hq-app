@@ -1,0 +1,343 @@
+--- a/App/Browser/PreviewTab.swift
++++ b/App/Browser/PreviewTab.swift
+@@ -2077,7 +2077,7 @@
+         )
+         let fallback = Page(url: fallbackURL.absoluteString, title: web.title ?? "", text: "")
+         guard let value = try? await web.callAsyncJavaScript(
+-            "return {url: location.href, title: document.title || '', text: document.body ? document.body.innerText : ''}",
++            "return {url: location.href, title: document.title || '', text: document.body ? document.body.innerText.replace(/\\n+$/, '') : ''}",
+             arguments: [:], in: nil, contentWorld: .defaultClient) as? [String: Any] else { return fallback }
+         guard activeTab === tab, fallbackURL == tab.currentURL else { return fallback }
+         return Page(url: fallback.url, title: value["title"] as? String ?? fallback.title,
+--- a/App/Chat/Menus/ModelCardSheet.swift
++++ b/App/Chat/Menus/ModelCardSheet.swift
+@@ -109,6 +109,13 @@
+         super.viewDidAppear(animated)
+         shown = true
+         panel.sheetAppeared()
++    }
++
++    override func didMove(toParent parent: UIViewController?) {
++        super.didMove(toParent: parent)
++        // A completed navigation pop can detach the panel before UIKit
++        // reports a disappearance. Cancelled interactive pops still have a parent.
++        if shown, parent == nil, embeddedFitHandler != nil { panel.sheetDismissed() }
+     }
+ 
+     override func viewDidDisappear(_ animated: Bool) {
+--- a/App/Kit/PageBarCapsule.swift
++++ b/App/Kit/PageBarCapsule.swift
+@@ -163,6 +163,7 @@
+     /// [sessions-m9] `label`: the page's own words for the button ("Filter and Sort, 2 filters on"), the token its value.
+     func setFilterActive(_ active: Bool, token: String?, label: String? = nil) {
+         filterActive = active
++        (filterButton as? BarItemButton)?.filled = active
+         let image = UIImage(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+         let words = label ?? (active ? "Filter, \(token ?? "") on" : "Filter")
+         filterButton?.setImage(image, for: .normal)
+@@ -334,10 +335,55 @@
+ private final class BarItemButton: UIButton {
+     /// The bar item holding the button: the look takes its glass away (`DesktopBars`).
+     weak var item: UIBarButtonItem?
++    var filled = false {
++        didSet {
++            if oldValue != filled { invalidateIntrinsicContentSize(); setNeedsLayout() }
++        }
++    }
++
++    override func layoutSubviews() {
++        if #unavailable(iOS 27.0) { imageView?.transform = .identity }
++        super.layoutSubviews()
++        guard #unavailable(iOS 27.0), filled, let glyph = imageView else { return }
++        let flat = item?.hidesSharedBackground == true
++        if flat, glyph.bounds.width > glyph.bounds.height {
++            // The bar caps its button at 44 pt. Let the circular symbol extend
++            // equally above and below, just like a standard item at larger sizes.
++            glyph.bounds.size.height = glyph.bounds.width
++        }
++        // A plain bar item optically aligns the circle toward its trailing
++        // edge. A custom button centers it mechanically. Match UIKit's inset
++        // on 26, snapping to the display grid at each Dynamic Type size.
++        let text = traitCollection.preferredContentSizeCategory
++        let scale = max(1, traitCollection.displayScale)
++        let inset: CGFloat
++        if flat {
++            // The bar can cap the button's text category while its custom
++            // desktop symbol still grows to the window's accessibility size.
++            inset = glyph.bounds.width > dp(44) ? 2 : text > .large ? 2 / 3 : 0
++        } else {
++            inset = text > .large ? 1 : 2 / 3
++        }
++        let dx = (inset * scale).rounded() / scale
++        glyph.transform = CGAffineTransform(translationX: effectiveUserInterfaceLayoutDirection == .rightToLeft ? -dx : dx, y: 0)
++    }
+ 
+     override func sizeThatFits(_ size: CGSize) -> CGSize {
+         // The glyph as the button lays it out (UIButton's own answer, and its image view's, grow past it at larger text).
+         let glyph = imageRect(forContentRect: CGRect(x: 0, y: 0, width: dp(1000), height: dp(1000))).size
++        if #unavailable(iOS 27.0) {
++            // iOS 26 uses a narrower item without glass. Keep the hit area from
++            // hqPad while allowing the largest accessibility glyph to draw in full.
++            if item?.hidesSharedBackground == true {
++                let spacing: CGFloat = filled ? 8 : 12
++                return CGSize(width: max(36, glyph.width + spacing), height: max(dp(44), glyph.height))
++            }
++            if filled {
++                let text = traitCollection.preferredContentSizeCategory
++                let side: CGFloat = text > .extraLarge ? 9 : text == .extraLarge ? 22 / 3 : 19 / 3
++                return CGSize(width: glyph.width + 2 * side, height: dp(36))
++            }
++        }
+         if item?.hidesSharedBackground == true { return CGSize(width: max(44, glyph.width + 12), height: dp(44)) }
+         let text = traitCollection.preferredContentSizeCategory
+         let side: CGFloat = text > .extraLarge ? 61 / 6 : text == .extraLarge ? 26 / 3 : 7
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -192,7 +192,7 @@
+             return
+         }
+         if fixedProfile != nil {
+-            navigationItem.rightBarButtonItems = extra + [searchCapsule?.searchItem ?? navigationItem.searchBarPlacementBarButtonItem]
++            navigationItem.rightBarButtonItems = extra + [searchCapsule?.searchItem].compactMap { $0 }
+             return
+         }
+         scopeItem.update(scope: scope, bots: services?.bots ?? [], on: navigationItem, extra: extra, search: searchCapsule?.searchItem,
+--- a/App/Pages/Jobs/JobRowView.swift
++++ b/App/Pages/Jobs/JobRowView.swift
+@@ -347,9 +347,11 @@
+     func update(scope: PagesScope, bots: [Bot], on navigationItem: UINavigationItem, extra: [UIBarButtonItem] = [],
+                 search own: UIBarButtonItem? = nil, menuExtra: UIDeferredMenuElement? = nil, alone: UIBarButtonItem? = nil,
+                 pills: Bool = false, me: Bool = false, scopeInMenuExtra: Bool = false) {
+-        let search = own ?? navigationItem.searchBarPlacementBarButtonItem
++        // UIKit reserves the system search placement item for toolbars. A
++        // page supplies its own magnifier once its search capsule is ready.
++        let search = [own].compactMap { $0 }
+         guard !pills, let title = ScopeMenu.title(scope: scope, bots: bots, me: me) else {
+-            let items = extra + [search] + [alone].compactMap { $0 }
++            let items = extra + search + [alone].compactMap { $0 }
+             if navigationItem.rightBarButtonItems ?? [] != items { navigationItem.rightBarButtonItems = items }
+             return
+         }
+@@ -386,7 +388,7 @@
+         // Bots and Sessions read: filter (All Bots), then New (+), then Search at the edge.
+         // [Mac AAA 2026-11-17] Set again whenever the page's own items change, not only when the filter or search was
+         // missing: Tiles' Edit Tiles never put its Done in the bar (the + and the view switch stayed).
+-        let items = DeviceWord.isMac ? [search] + extra + [item] : extra + [search, item]
++        let items = DeviceWord.isMac ? search + extra + [item] : extra + search + [item]
+         if navigationItem.rightBarButtonItems ?? [] != items { navigationItem.rightBarButtonItems = items }
+     }
+ }
+--- a/App/Root/TabMotion.swift
++++ b/App/Root/TabMotion.swift
+@@ -304,7 +304,7 @@
+              "cpu", "cpu.fill",
+              "globe", "globe.fill",
+              "puzzlepiece.extension", "puzzlepiece.extension.fill",
+-             "brain.head.profile", "brain.head.profile.fill",
++             "brain", "brain.fill", "brain.head.profile", "brain.head.profile.fill",
+              "server.rack",
+              "wand.and.stars",
+              "text.bubble", "text.bubble.fill",
+--- a/Tests/Pages/TasksScopeMenuTests.swift
++++ b/Tests/Pages/TasksScopeMenuTests.swift
+@@ -82,6 +82,10 @@
+         let extra = UIDeferredMenuElement.uncached { done in done([]) }
+         bar.compact = true
+         bar.update(scope: scope, bots: bots, on: navigation, menuExtra: extra, me: true)
++        #expect(navigation.rightBarButtonItems == [bar.item])
++        let search = UIBarButtonItem(systemItem: .search)
++        bar.update(scope: scope, bots: bots, on: navigation, search: search, menuExtra: extra, me: true)
++        #expect(navigation.rightBarButtonItems == [search, bar.item])
+         let inline = try #require(bar.item.menu?.children.first as? UIMenu)
+         #expect(inline.options.contains(.displayInline))
+         #expect((inline.children.first as? UIAction)?.title == "All Bots")
+--- a/Tests/Settings/M9SettingsTests.swift
++++ b/Tests/Settings/M9SettingsTests.swift
+@@ -14,7 +14,10 @@
+         guard let walker = FileManager.default.enumerator(at: root.appendingPathComponent(folder), includingPropertiesForKeys: nil) else { continue }
+         for case let url as URL in walker where url.pathExtension == "swift" {
+             guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+-            out.append((url.path.replacingOccurrences(of: root.path + "/", with: ""), text.components(separatedBy: "\n")))
++            // Simulator file URLs can include the /private prefix for /tmp.
++            // Resolve the path relative to the directory we actually enumerated.
++            let relative = url.pathComponents.suffix(from: url.pathComponents.lastIndex(of: root.lastPathComponent).map { $0 + 1 } ?? 0)
++            out.append((relative.joined(separator: "/"), text.components(separatedBy: "\n")))
+         }
+     }
+     return out
+@@ -334,10 +337,10 @@
+         #expect(AttachmentLimit.refusal(name: "big.mov", megabytes: 100)
+                 == "“big.mov” is larger than 100 MB, the most \(app) can send.")
+         #expect(AttachmentLimit.refusal(name: "big.mov", megabytes: 2)
+-                == "“big.mov” is larger than 2 MB, the largest attachment this iPhone is set to send. To change it, search Settings for “Largest Attachment”.")
++                == "“big.mov” is larger than 2 MB, the largest attachment this \(DeviceWord.name) is set to send. To change it, search Settings for “Largest Attachment”.")
+         #expect(AttachmentLimit.refusal(name: "a", megabytes: 100, app: "HQ").contains("HQ"))
+         #expect(AttachmentLimit.footer(app: "HQ")
+-                == "The largest file HQ attaches or previews, in MB. Up to 100, which is the default. Set on this iPhone only, for every bot.")
++                == "The largest file HQ attaches or previews, in MB. Up to 100, which is the default. Set on this \(DeviceWord.name) only, for every bot.")
+         // [mac] Stress test 2026-10-28 round 6: the Mac's row shows "MB" itself. Round 7: the default with its unit.
+         #expect(AttachmentLimit.macFooter(app: "HQ")
+                 == "Files larger than this aren’t attached or previewed. Default: 100 MB. Set on this Mac for every bot.")
+--- a/Tests/Theme/DesktopGlassTests.swift
++++ b/Tests/Theme/DesktopGlassTests.swift
+@@ -266,10 +266,11 @@
+                         ours.2?.setFilterActive(active, token: active ? "Archived" : nil)
+                         let when = "\(text.rawValue), look \(look), filled \(active)"
+                         guard let want = filterGlyph(plain.1), let got = filterGlyph(ours.1) else { Issue.record("no glyph: \(when)"); continue }
+-                        // UIButton and the bar's own item round a half pixel differently: one pixel (⅓ pt) at most.
+-                        #expect(abs(got.width - want.width) < 0.34 && abs(got.height - want.height) < 0.34, "size, \(when): \(got) vs \(want)")
+-                        #expect(abs(got.minX - want.minX) < 0.34, "across, \(when): \(got) vs \(want)")
+-                        #expect(abs(got.minY - want.minY) < 0.34, "down, \(when): \(got) vs \(want)")
++                        // The button and item may round in opposite directions. Allow one physical pixel.
++                        let pixel = 1 / ours.0.traitCollection.displayScale + 0.001
++                        #expect(abs(got.width - want.width) < pixel && abs(got.height - want.height) < pixel, "size, \(when): \(got) vs \(want)")
++                        #expect(abs(got.minX - want.minX) < pixel, "across, \(when): \(got) vs \(want)")
++                        #expect(abs(got.minY - want.minY) < pixel, "down, \(when): \(got) vs \(want)")
+                     }
+                 }
+             }
+--- a/HermesKit/Voice/SpeechText.swift
++++ b/HermesKit/Voice/SpeechText.swift
+@@ -35,6 +35,21 @@
+     private static let sentenceCut = regex("[.!?…。！？]+[\"'”’)\\]]*\\s+")
+     static let minSentence = 24
+ 
++    /// A clip can group several short sentences. After a dropped stream, only omit complete
++    /// sentences the gateway had time to say. Leave every word of an interrupted sentence.
++    static func droppingSpokenPrefix(_ clip: String, budget: Int) -> String {
++        guard budget > 0 else { return clip }
++        let whole = clip as NSString
++        var start = 0
++        for match in sentenceCut.matches(in: clip, range: NSRange(location: 0, length: whole.length)) {
++            let end = NSMaxRange(match.range)
++            let prefix = whole.substring(to: end).trimmingCharacters(in: .whitespacesAndNewlines)
++            guard prefix.count <= budget else { break }
++            start = end
++        }
++        return whole.substring(from: start)
++    }
++
+     private static func replace(_ text: String, _ expression: NSRegularExpression, _ template: String) -> String {
+         expression.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: template)
+     }
+--- a/HermesKit/Voice/TalkSpeaker.swift
++++ b/HermesKit/Voice/TalkSpeaker.swift
+@@ -643,7 +643,7 @@
+         var voiceChosen = false
+         var format: (rate: Double, channels: Int)?
+         while mode == .phone {
+-            guard let sentence = nextSentence() else {
++            guard var sentence = nextSentence() else {
+                 if finished, text.sentencesFlushed, clipQueue.isEmpty { await drain(); return }
+                 try? await Task.sleep(for: .milliseconds(50))
+                 continue
+@@ -653,7 +653,9 @@
+                     skipBudget -= sentence.count + 1
+                     continue
+                 }
++                sentence = SpeechText.droppingSpokenPrefix(sentence, budget: skipBudget)
+                 skipBudget = 0
++                if sentence.isEmpty { continue }
+             }
+             if !voiceChosen {
+                 voiceChosen = true
+--- a/Tests/Talk/TalkWordingTests.swift
++++ b/Tests/Talk/TalkWordingTests.swift
+@@ -266,6 +266,19 @@
+ 
+ @Suite("Speech text")
+ struct SpeechTextTests {
++    @Test("A fallback skips only the complete sentences already heard inside a clip")
++    func spokenPrefix() {
++        let text = "Ready. Go! The next thought is still in progress."
++        #expect(SpeechText.droppingSpokenPrefix(text, budget: 0) == text)
++        #expect(SpeechText.droppingSpokenPrefix(text, budget: 5) == text)
++        #expect(SpeechText.droppingSpokenPrefix(text, budget: 6) == "Go! The next thought is still in progress.")
++        #expect(SpeechText.droppingSpokenPrefix(text, budget: 9) == "Go! The next thought is still in progress.")
++        #expect(SpeechText.droppingSpokenPrefix(text, budget: 12) == "The next thought is still in progress.")
++        #expect(SpeechText.droppingSpokenPrefix("“Yes!”  A reply", budget: 6) == "A reply")
++        #expect(SpeechText.droppingSpokenPrefix("好了。 下一句", budget: 3) == "下一句")
++        #expect(SpeechText.droppingSpokenPrefix("A partial reply", budget: 8) == "A partial reply")
++    }
++
+     @Test("The vendor's vectors")
+     func vectors() {
+         let cases: [(String, String)] = [
+--- a/ShareKit/ShareKeychain.swift
++++ b/ShareKit/ShareKeychain.swift
+@@ -9,6 +9,12 @@
+ 
+ import Foundation
+ import Security
++
++/// Keep the check of the previous session and its replacement together across concurrent
++/// senders and app vault writes in this process. Never hold the lock over a network call.
++nonisolated enum AccountKeychainWrites {
++    static let lane = NSRecursiveLock()
++}
+ 
+ nonisolated protocol ShareKeychainStore: Sendable {
+     func read() throws -> Data?
+--- a/HermesKit/Net/Keychain.swift
++++ b/HermesKit/Net/Keychain.swift
+@@ -22,7 +22,7 @@
+     }
+ 
+     /// One lane for every vault (re-entrant, so a rule may call another rule inside it).
+-    private static let lane = NSRecursiveLock()
++    private static let lane = AccountKeychainWrites.lane
+     private func serialized<T, E: Error>(_ work: () throws(E) -> T) throws(E) -> T {
+         Self.lane.lock(); defer { Self.lane.unlock() }
+         return try work()
+--- a/ShareKit/ShareSender.swift
++++ b/ShareKit/ShareSender.swift
+@@ -484,6 +484,8 @@
+     private func persistRenewed() {
+         guard let account, nous == nil else { return }
+         let cookies = jar()
++        AccountKeychainWrites.lane.lock()
++        defer { AccountKeychainWrites.lane.unlock() }
+         guard !cookies.isEmpty, !ShareAccounts.sameCookies(cookies, persisted),
+               let data = try? keychain.read(),
+               let updated = ShareAccounts.replacingCookies(in: data, account: account.key, expected: persisted, renewed: cookies) else { return }
+@@ -631,6 +633,8 @@
+ 
+     /// True when there is nothing (more) to write: the pair was stored, or the Keychain no longer holds the spent one.
+     private func storeNous(_ rotated: ShareNous, spent: ShareNous, account: String) -> Bool {
++        AccountKeychainWrites.lane.lock()
++        defer { AccountKeychainWrites.lane.unlock() }
+         guard let data = try? keychain.read() else { return false }
+         guard let updated = ShareAccounts.replacingNous(in: data, account: account, expected: spent, renewed: rotated) else { return true }
+         do { try keychain.update(updated); return true } catch { return false }
+--- a/HermesKit/Model/ProjectFolderWords.swift
++++ b/HermesKit/Model/ProjectFolderWords.swift
+@@ -41,7 +41,7 @@
+     }
+ 
+-    /// The folders a person picks among: no files, no hidden folders, by name.
++    /// Include dot folders, leaving navigation to the picker’s Up row.
+     static func folders(_ entries: [WorkspaceEntry]) -> [WorkspaceEntry] {
+-        entries.filter { $0.isDirectory && !$0.name.hasPrefix(".") }
++        entries.filter { $0.isDirectory && $0.name != "." && $0.name != ".." }
+             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+     }
+--- a/Tests/Sessions/ProjectFolderWordsTests.swift
++++ b/Tests/Sessions/ProjectFolderWordsTests.swift
+@@ -23,9 +23,14 @@
+     }
+ 
+-    @Test func foldersLeaveOutFilesAndHiddenFolders() {
++    @Test func foldersIncludeDotFoldersButSkipFilesAndNavigationEntries() {
+         let entries = [WorkspaceEntry(name: "notes.txt", path: "/p/notes.txt", isDirectory: false),
+                        WorkspaceEntry(name: "site10", path: "/p/site10", isDirectory: true),
+-                       WorkspaceEntry(name: ".git", path: "/p/.git", isDirectory: true),
++                       WorkspaceEntry(name: ".studio", path: "/p/.studio", isDirectory: true),
++                       WorkspaceEntry(name: ".env", path: "/p/.env", isDirectory: false),
++                       WorkspaceEntry(name: ".", path: "/p/.", isDirectory: true),
++                       WorkspaceEntry(name: "..", path: "/p/..", isDirectory: true),
+                        WorkspaceEntry(name: "site2", path: "/p/site2", isDirectory: true)]
+-        #expect(ProjectFolderWords.folders(entries).map(\.name) == ["site2", "site10"])
++        let folders = ProjectFolderWords.folders(entries)
++        #expect(folders.first { $0.name == ".studio" }?.path == "/p/.studio")
++        #expect(folders.filter { $0.name != ".studio" }.map(\.name) == ["site2", "site10"])
+     }

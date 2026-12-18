@@ -1,0 +1,47 @@
+import { build } from 'esbuild'
+import { readFile, copyFile } from 'node:fs/promises'
+const manifest = JSON.parse(await readFile('package.json', 'utf8'))
+await build({
+  define: { HQ_MAC_BETA: JSON.stringify(manifest.hqMacBeta === true) },
+  minifySyntax: !!manifest.previewBundleId,
+  entryPoints: ['electron/main.ts', 'electron/preload.ts', 'electron/tile-tools.ts', 'electron/tile-feed.ts'],
+  outdir: 'dist/electron',
+  outExtension: { '.js': '.cjs' },
+  format: 'cjs',
+  platform: 'node',
+  target: 'node22',
+  bundle: true,
+  external: ['electron'],
+  // ssh2 can use optional Node-ABI add-ons. Keep both Mac architectures
+  // on the bundled crypto fallback, even when a build host has compiled them.
+  plugins: [
+    {
+      name: 'portable-ssh',
+      setup(build) {
+        build.onResolve(
+          { filter: /^(cpu-features|\.\/crypto\/build\/Release\/sshcrypto\.node)$/ },
+          (args) => ({ path: args.path, namespace: 'optional-ssh' }),
+        )
+        build.onLoad({ filter: /.*/, namespace: 'optional-ssh' }, () => ({
+          contents: 'module.exports = undefined',
+        }))
+      },
+    },
+  ],
+  logLevel: 'info',
+})
+for (const file of ['jobs.py', 'agent.py', 'tty_host.py', 'LiveWords.swift'])
+  await copyFile('electron/' + file, 'dist/electron/' + file)
+
+// Dashboard bundles never share the app renderer, preload or storage.
+await build({
+  entryPoints: ['scripts/plugin-host/host.jsx'],
+  outfile: 'dist/electron/dashboard.js',
+  bundle: true, minify: true, format: 'iife', platform: 'browser',
+  target: 'chrome140', define: { 'process.env.NODE_ENV': '"production"' }, legalComments: 'eof',
+})
+await copyFile('src/tokens.css', 'dist/electron/dashboard-tokens.css')
+await copyFile('scripts/plugin-host/host.css', 'dist/electron/dashboard.css')
+await copyFile('node_modules/@tailwindcss/browser/dist/index.global.js','dist/electron/dashboard-styles.js')
+
+if (process.platform === 'darwin') await import('./build-dock-icons.mjs')

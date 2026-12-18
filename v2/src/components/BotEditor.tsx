@@ -1,0 +1,888 @@
+import { useEffect, useRef, useState } from 'react'
+import type { Room } from '../../vendor/hermes/gateway-contract.generated'
+import type { GroupCapabilities } from '../shared/appGroups'
+import { handleIssue, suggestHandle } from '../shared/botHandle'
+import { roomHandles, roomMemberIds } from '../shared/rooms'
+import { centeredPortrait, squareAvatar, type PortraitFrame } from '../avatar'
+import { Camera, Check, Plus, Search, Shuffle, Undo2, Play, Pause } from 'lucide-react'
+import { errorText, localMemberProfile, mainBotProfile } from '../shared/identity'
+import { shapes, swatches, type Bot } from '../shared/types'
+import {
+  placedRoom,
+  editBot,
+  patchBot,
+  changeBotHandle,
+  removeBot,
+  get,
+  loadRoster,
+  modal,
+  pref,
+  selectBot,
+  set,
+  syncGroups,
+  toggle,
+  useHQ,
+} from '../store'
+import { Face } from './Face'
+import { FaceParts, FaceThemes } from './FaceChoices'
+import { defaultHead, rollHead, type Head } from '../hq/heads/head'
+import { headInk } from '../hq/heads/render'
+import { Button, Dialog, Feedback, Spinner, useResource } from './ui'
+
+export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
+  const claw = useHQ((s) => s.host?.engine === 'openclaw')
+  const readOnly = useHQ((s) => !!s.host?.readOnly) && !claw
+  const target = useHQ((s) => s.target)
+  // Hold the original face and revision for this draft, even as the roster polls.
+  const [seed] = useState(bot ?? source)
+  const [draft, setDraft] = useState<Head | 'basic' | 'reset' | undefined>()
+  const [round, moreIdeas] = useState(0)
+  const [handle, changeHandle] = useState<string>()
+  const [description, describe] = useState(seed?.description ?? '')
+  const [retry, retrySave] = useState<{
+    id: string
+    step: 'photo' | 'appearance'
+    data?: string | null
+    headRevision?: number
+  }>()
+  const [file, framePhoto] = useState<File>()
+  const [frame, position] = useState<PortraitFrame>(centeredPortrait)
+  const request = useRef(0)
+  const bots = useHQ((s) => s.bots),
+    section = useHQ((s) => s.sectionName)
+  const [name, type] = useState(bot?.name ?? (source ? source.name.slice(0, 73) + ' (copy)' : ''))
+  const [shape, chooseShape] = useState(seed?.shape ?? 'blob')
+  const [color, chooseColor] = useState(seed?.color ?? swatches.White)
+  const [custom, customize] = useState(false)
+  const [busy, saving] = useState(false),
+    [error, fail] = useState('')
+  const ids = bots.map((b) => b.id)
+  const id = retry?.id ?? bot?.id ?? handle ?? suggestHandle(name.trim(), ids, source?.id)
+  const main = useHQ((s) => !!bot && mainBotProfile(s.bots, s.prefs.newChatKey?.profile) === bot.id)
+  const initial = defaultHead(id, main)
+  const original = seed?.usesDefaultFace && seed.head ? { ...seed.head, accentDot: main } : seed?.head
+  const current = draft ?? (seed ? (original ?? 'basic') : initial)
+  const head = current === 'basic' ? undefined : current === 'reset' ? initial : current
+  const handleError =
+    bot || retry || (!name.trim() && handle === undefined) ? undefined : handleIssue(id, ids)
+  const picker = useRef<HTMLInputElement>(null)
+  const stage = useRef<HTMLFieldSetElement>(null)
+  const [photo, choosePhoto] = useState<string | null>()
+  const [reading, decode] = useState(false)
+  const [moving, preview] = useState(false)
+  const [undo, remember] = useState<{
+    shape: string
+    color: string
+    photo?: string | null
+    custom: boolean
+    draft: typeof draft
+    file?: File
+    frame: PortraitFrame
+  }>()
+  useEffect(() => {
+    if (!moving) return
+    const stop = window.setTimeout(() => preview(false), 4000)
+    return () => window.clearTimeout(stop)
+  }, [moving])
+  useEffect(() => {
+    if (file && stage.current) stage.current.scrollTop = 0
+  }, [file])
+  function snapshot() {
+    remember({ shape, color, photo, custom, file, frame, draft })
+  }
+  function restore() {
+    if (!undo) return
+    chooseColor(undo.color)
+    setDraft(undo.draft)
+    chooseShape(undo.shape)
+    choosePhoto(undo.photo)
+    framePhoto(undo.file)
+    position(undo.frame)
+    customize(undo.custom)
+    remember(undefined)
+    preview(false)
+  }
+  function selectFace(next: Head | 'basic' | 'reset') {
+    snapshot()
+    setDraft(next)
+    customize(true)
+    framePhoto(undefined)
+    choosePhoto(null)
+  }
+  function shuffle() {
+    if (head) {
+      selectFace(rollHead(Math.random, head.theme))
+      moreIdeas((n) => n + 1)
+      return
+    }
+    snapshot()
+    const others = shapes.filter((s) => s !== shape)
+    const colors = Object.values(swatches).filter((c) => c !== color)
+    choosePhoto(null)
+    chooseShape(others[Math.floor(Math.random() * others.length)])
+    chooseColor(colors[Math.floor(Math.random() * colors.length)])
+    customize(true)
+  }
+  const image = photo === undefined ? (bot ?? source)?.image : photo || undefined
+  const photoData = photo === null && !bot?.photo ? undefined : photo
+  async function adjust(next: PortraitFrame) {
+    if (!file) return
+    const ticket = ++request.current
+    position(next)
+    decode(true)
+    try {
+      const data = await squareAvatar(file, 384, next)
+      if (ticket === request.current) choosePhoto(data)
+    } catch (e) {
+      if (ticket === request.current) fail(errorText(e))
+    } finally {
+      if (ticket === request.current) decode(false)
+    }
+  }
+  const pick = async (file?: File) => {
+    if (!file) return
+    fail('')
+    decode(true)
+    try {
+      const data = await squareAvatar(file)
+      snapshot()
+      framePhoto(file)
+      position(centeredPortrait)
+      preview(false)
+      choosePhoto(data)
+    } catch (e) {
+      fail(errorText(e))
+    } finally {
+      decode(false)
+    }
+  }
+  const save = async () => {
+    if (!name.trim() || busy || reading || handleError || readOnly) return
+    saving(true)
+    fail('')
+    try {
+      let profile = bot?.id ?? retry?.id
+      let pending: Bot['pendingSave']
+      let staged = retry ? retry.data : photoData
+      let revision = retry?.headRevision ?? (bot ? (seed?.headRevision ?? 0) : undefined)
+      const appearance = head
+        ? { head: current === 'reset' ? null : head, color: headInk(head) }
+        : { head: null, shape, color }
+      // The gateway merges these fields with a fresh profile. A face-only
+      // edit must never restore text from the roster that opened the dialog.
+      const changes = {
+        ...(!bot || name.trim() !== seed?.name ? { name: name.trim() } : {}),
+        ...(!bot || description.trim() !== (seed?.description ?? '') ? { description: description.trim() } : {}),
+        ...(staged !== undefined ? { photoData: staged } : {}),
+        ...(!bot || (custom && !image)
+          ? { ...appearance, headRevision: revision }
+          : !head && color !== seed?.color
+            ? { color }
+            : {}),
+      }
+      if (profile && retry?.step === 'photo') {
+        const updated = await window.hq.call('photo', { profile, data: retry.data ?? null })
+        patchBot(profile, {
+          photo: updated.photo,
+          image: updated.image,
+          avatarRevision: updated.avatarRevision,
+          avatarChecked: !!updated.image,
+          head: updated.head,
+          usesDefaultFace: updated.usesDefaultFace,
+          headRevision: updated.headRevision,
+          pendingSave: undefined,
+        })
+      } else if (profile) {
+        if (Object.keys(changes).length) pending = await editBot(profile, changes)
+      } else {
+        const created = await window.hq.call('create', {
+          id,
+          name: name.trim(),
+          description: description.trim(),
+          shape,
+          color: head ? headInk(head) : color,
+          head: head ?? null,
+          section: section ?? source?.section,
+          photoData: photo === null ? null : photo || undefined,
+          cloneFrom: source?.id,
+        })
+        pending = created.pendingSave
+        if (pending) staged = created.image ?? photoData
+        revision = created.headRevision
+        profile = created.id
+        set((state) => ({ bots: [...state.bots.filter((b) => b.id !== created.id), created] }))
+      }
+      if (pending) {
+        retrySave({ id: profile, step: pending, data: staged, headRevision: revision })
+        fail(
+          pending === 'photo'
+            ? 'Profile saved. Retry the photo without changing the profile.'
+            : 'Bot created. Retry saving the appearance to finish.',
+        )
+        return
+      }
+      if (bot) modal()
+      else await selectBot(profile)
+    } catch (e) {
+      fail(errorText(e))
+      if (!bot || custom) void loadRoster('poll')
+    } finally {
+      saving(false)
+    }
+  }
+  const title = bot ? 'Edit Bot' : source ? 'Duplicate Bot' : 'Create new Bot'
+  if (seed && target && target !== seed.id) return <UnavailableBot title={title} />
+  return (
+    <Dialog
+      header
+      label={title}
+      className="bot-editor"
+      onClose={() => {
+        if (!busy) modal()
+      }}
+      footer={
+        <>
+          {readOnly ? (
+            <p className="bot-handle">This gateway is read-only.</p>
+          ) : error ? (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          ) : (
+            photoData === null && (
+              <p className="bot-handle" role="status">
+                Saving this face will remove the current Bot photo.
+              </p>
+            )
+          )}
+          <button className="secondary" disabled={busy} onClick={() => modal()}>
+            Cancel
+          </button>
+          <button
+            className="primary"
+            disabled={readOnly || !name.trim() || busy || reading || !!handleError}
+            onClick={() => void save()}
+          >
+            {busy ? (
+              <Spinner />
+            ) : retry?.step === 'photo' ? (
+              'Retry photo'
+            ) : retry ? (
+              'Retry appearance'
+            ) : bot ? (
+              'Save'
+            ) : source ? (
+              'Duplicate'
+            ) : (
+              'Create'
+            )}
+          </button>
+        </>
+      }
+    >
+      <div className="dialog-body">
+        <fieldset ref={stage} className="face-stage" disabled={readOnly || busy || !!retry}>
+          <button
+            type="button"
+            className="face-preview"
+            title="Upload a photo"
+            aria-label="Upload a Bot photo"
+            disabled={busy || reading}
+            onClick={() => picker.current?.click()}
+          >
+            <Face bot={{ color, shape, image, head }} size={108} front working={moving} />
+            <span>{reading ? <Spinner /> : <Camera size={14} />}</span>
+          </button>
+          <input
+            ref={picker}
+            type="file"
+            hidden
+            accept="image/png,image/jpeg,image/webp"
+            onChange={(e) => {
+              void pick(e.target.files?.[0])
+              e.target.value = ''
+            }}
+          />
+          {photo && file && (
+            <div className="portrait-frame">
+              {(['zoom', 'x', 'y'] as const).map((key) => (
+                <label key={key}>
+                  {key === 'zoom' ? 'Zoom' : key === 'x' ? 'Horizontal' : 'Vertical'}
+                  <input
+                    type="range"
+                    min={key === 'zoom' ? 1 : 0}
+                    max={key === 'zoom' ? 4 : 100}
+                    step={key === 'zoom' ? 0.05 : 1}
+                    value={frame[key]}
+                    onChange={(e) => void adjust({ ...frame, [key]: e.currentTarget.valueAsNumber })}
+                  />
+                </label>
+              ))}
+              <button className="link" onClick={() => void adjust(centeredPortrait)}>
+                Center photo
+              </button>
+            </div>
+          )}
+          <div className="face-tools">
+            <Button icon={Shuffle} label="Shuffle face" disabled={reading || busy} onClick={shuffle} />
+            <Button
+              icon={moving ? Pause : Play}
+              className="motion-preview"
+              label={moving ? 'Stop animation' : 'Preview animation'}
+              disabled={reading || busy || !!image}
+              onClick={() => preview(!moving)}
+            />
+            <Button
+              icon={Undo2}
+              label="Undo face change"
+              disabled={!undo || reading || busy}
+              onClick={restore}
+            />
+          </div>
+          <button
+            type="button"
+            className="link"
+            disabled={busy || reading}
+            onClick={() => picker.current?.click()}
+          >
+            {image ? 'Change photo' : 'Upload photo'}
+          </button>
+          {image && (
+            <button
+              className="link"
+              disabled={reading}
+              onClick={() => {
+                snapshot()
+                choosePhoto(null)
+                preview(false)
+              }}
+            >
+              Remove photo
+            </button>
+          )}
+          {bot && !image && current !== 'reset' && (
+            <button type="button" className="link" disabled={reading} onClick={() => selectFace('reset')}>
+              Reset face
+            </button>
+          )}
+        </fieldset>
+        <fieldset className="face-choices" disabled={readOnly || busy || !!retry}>
+          <label className="field-label" htmlFor="profile-name">
+            Bot name
+          </label>
+          <input
+            id="profile-name"
+            className="field"
+            aria-label="Bot name"
+            placeholder="Name your Bot"
+            data-focus
+            value={name}
+            maxLength={80}
+            disabled={busy}
+            onChange={(e) => type(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) void save()
+            }}
+          />
+          {!bot && (
+            <>
+              <label className="field-label" htmlFor="profile-handle">
+                Handle
+              </label>
+              <input
+                id="profile-handle"
+                className="field"
+                value={!name && !handle ? '' : id}
+                maxLength={64}
+                placeholder="studio"
+                spellCheck={false}
+                autoCapitalize="none"
+                autoComplete="off"
+                aria-invalid={!!handleError}
+                aria-describedby="handle-detail"
+                onChange={(e) => changeHandle(e.currentTarget.value.replace(/^@/, '').toLowerCase())}
+              />
+              <small id="handle-detail" className={handleError ? 'error' : 'field-label'}>
+                {handleError || 'Use this handle for mentions. It stays with this Bot.'}
+              </small>
+            </>
+          )}
+          <label className="field-label" htmlFor="bot-description">
+            Description
+          </label>
+          <input
+            className="field"
+            id="bot-description"
+            value={description}
+            maxLength={1000}
+            onChange={(e) => describe(e.currentTarget.value)}
+          />
+          <fieldset className="face-options" disabled={reading}>
+            <FaceThemes
+              head={head ?? initial}
+              basic={{ shape, color, selected: !head }}
+              photo={!!image}
+              choose={selectFace}
+              useBasic={() => {
+                if (head || image) selectFace('basic')
+              }}
+            />
+            {head ? (
+              <FaceParts
+                head={head}
+                choose={selectFace}
+                profile={id}
+                about={name + ' ' + description}
+                round={round}
+              />
+            ) : (
+              <>
+                <div className="field-label">Shape</div>
+                <div className="shape-grid" role="group" aria-label="Bot shape">
+                  {shapes.map((s) => (
+                    <button
+                      key={s}
+                      aria-label={s + ' shape'}
+                      title={s}
+                      aria-pressed={s === shape && !image}
+                      disabled={busy || reading}
+                      onClick={() => {
+                        selectFace('basic')
+                        chooseShape(s)
+                      }}
+                    >
+                      <Face bot={{ shape: s, color }} size={31} still front />
+                    </button>
+                  ))}
+                </div>
+                <div className="field-label">Color</div>
+                <div className="swatch-grid" role="group" aria-label="Bot color">
+                  {Object.entries(swatches).map(([label, value]) => (
+                    <button
+                      key={label}
+                      title={label}
+                      aria-label={label}
+                      aria-pressed={color.toLowerCase() === value}
+                      disabled={busy || reading}
+                      onClick={() => {
+                        snapshot()
+                        chooseColor(value)
+                        customize(true)
+                      }}
+                      style={{ background: value }}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+          </fieldset>
+        </fieldset>
+        {bot && claw && (
+          <p className="bot-handle">
+            These changes appear only on this Mac. Your OpenClaw agent stays the same.
+          </p>
+        )}
+        {bot && !claw && (
+          <div className="bot-operations">
+            <span className="ellipsis">@{bot.id}</span>
+            <button className="link" disabled={readOnly || busy || reading} onClick={() => modal('duplicateBot', bot.id)}>
+              Duplicate Bot…
+            </button>
+            {!bot.primary && bot.id !== 'default' && (
+              <>
+                <button
+                  className="link"
+                  disabled={readOnly || busy || reading || !!retry}
+                  onClick={() => {
+                    if (
+                      custom ||
+                      name !== bot.name ||
+                      description !== (bot.description ?? '') ||
+                      shape !== bot.shape ||
+                      color !== bot.color ||
+                      photo !== undefined ||
+                      file
+                    )
+                      return fail('Save or discard appearance and name edits before changing the handle.')
+                    modal('changeBotHandle', bot.id)
+                  }}
+                >
+                  Change handle…
+                </button>
+                <button
+                  className="link danger"
+                  disabled={readOnly || busy || reading}
+                  onClick={() => modal('deleteBot', bot.id)}
+                >
+                  Delete Bot…
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {source && (
+          <p className="bot-handle">
+            Copies settings, instructions, memory and skills from @{source.id}. Chats and messaging channels
+            stay with the original.
+          </p>
+        )}
+        {!bot && name.trim() && <p className="bot-handle">Creates @{id} with shared Hermes sign-in</p>}
+      </div>
+    </Dialog>
+  )
+}
+function UnavailableBot({title}:{title:string}) {
+  return <Dialog header label={title}>
+    <div className="dialog-body" role="alert">This Bot is no longer available. Choose a Bot again.</div>
+  </Dialog>
+}
+// A closed room has no live thread in the renderer. Check its current
+// membership and requests before invalidating this Bot’s handle.
+async function checkMemberWork(bot: Bot) {
+  const { bots, modal: dialog, target } = get()
+  const groups = bots.filter(group => group.members?.includes(bot.id))
+  await Promise.all(groups.map(async group => {
+    const room_id = group.id.slice(5)
+    const { room, driver_status: driver } = await window.hq.rpc('default', 'groups.state', { room_id })
+    if (!room || room.room_id !== room_id) throw Error('Refresh ' + group.name + ' before continuing.')
+    const member = room.members.find(m => localMemberProfile(m) === bot.id)
+    if (!member || room.disbanded_at) return
+    if (driver?.working || driver?.blocked || driver?.pending_actions?.length)
+      throw Error('Finish pending replies and requests in ' + room.name + ' first.')
+  }))
+  const current = get()
+  if (current.modal !== dialog || current.target !== target ||
+      !current.bots.some(b => b.id === bot.id && b.name === bot.name && !b.primary && !b.members))
+    throw Error('This Bot changed. Reopen it before continuing.')
+}
+
+export function ChangeBotHandle({bot}:{bot:Bot}) {
+  const [next, setNext] = useState('')
+  const [confirmation, confirm] = useState('')
+  const [busy, wait] = useState(false)
+  const [error, fail] = useState('')
+  const bots = useHQ(s=>s.bots)
+  const readOnly = useHQ(s=>s.host?.readOnly)
+  const target = useHQ(s=>s.target)
+  const [opened] = useState(bot)
+  if ((target && target !== bot.id) || bot.name !== opened.name || bot.primary || bot.id === 'default')
+    return <UnavailableBot title="Change handle" />
+  const issue = next && handleIssue(next, bots.map(b=>b.id))
+  const disabled = busy || !!readOnly || !next || !!issue || confirmation !== bot.id
+  async function submit() {
+    if (disabled) return
+    wait(true)
+    fail('')
+    try { await checkMemberWork(bot); await changeBotHandle(bot,confirmation,next) }
+    catch (e) { fail(errorText(e)); wait(false) }
+  }
+  return <Dialog header label={'Change handle for '+bot.name} onClose={()=>{if(!busy)modal()}} footer={<>
+    <button className="secondary" disabled={busy} onClick={()=>modal()}>Cancel</button>
+    <button className="primary" disabled={disabled} onClick={()=>void submit()}>{busy?'Changing…':'Change handle'}</button>
+  </>}>
+    <div className="dialog-body">
+      <p>Hermes may stop this Bot’s gateway while it changes @{bot.id}. Chats and jobs stay with the Bot. Update any scripts that use the old handle.</p>
+      <p className="hint">Pins and text drafts follow this Bot. Saved website sessions and local caches stay separate.</p>
+      <label className="field-label" htmlFor="new-handle">New handle</label>
+      <input className="field" id="new-handle" data-focus value={next} maxLength={64} autoComplete="off" spellCheck={false}
+        aria-invalid={!!issue} aria-describedby={issue?'handle-issue':undefined} disabled={busy}
+        onChange={e=>{setNext(e.currentTarget.value);fail('')}}/>
+      {issue && <p className="error" id="handle-issue" role="alert">{issue}</p>}
+      <label className="field-label" htmlFor="old-handle">Type {bot.id} to confirm</label>
+      <input className="field" id="old-handle" value={confirmation} autoComplete="off" spellCheck={false} disabled={busy}
+        onChange={e=>confirm(e.currentTarget.value)}/>
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>
+  </Dialog>
+}
+
+export function DeleteBot({bot}:{bot:Bot}){
+ const [confirmation,type]=useState('')
+ const [busy,wait]=useState(false)
+ const [error,fail]=useState('')
+ const [opened]=useState(bot)
+ const target=useHQ(s=>s.target)
+ const readOnly=useHQ(s=>s.host?.readOnly)
+ if((target&&target!==bot.id)||bot.name!==opened.name||bot.primary||bot.id==='default')
+   return <UnavailableBot title="Delete Bot"/>
+ const disabled=busy||!!readOnly||confirmation!==bot.id
+ const cancel=()=>{if(!busy)modal()}
+ const submit=async()=>{
+   if(disabled)return
+   wait(true)
+   try{await checkMemberWork(bot);await removeBot(bot,confirmation)}
+   catch(e){fail(errorText(e));wait(false)}
+ }
+ return <Dialog header label={'Delete '+bot.name+'?'} onClose={cancel} footer={<>
+   <button className="secondary" disabled={busy} onClick={cancel}>Cancel</button>
+   <button className="primary" disabled={disabled} onClick={()=>void submit()}>{busy?<Spinner/>:'Delete Bot'}</button>
+ </>}>
+   <div className="dialog-body">
+     <p>This deletes the Bot’s chats, memory, skills and settings on the gateway. This device will also lose its drafts and website data for this Bot. You can’t undo this.</p>
+     <label htmlFor="delete-confirm" className="field-label">Type {bot.id} to confirm</label>
+     <input className="field" id="delete-confirm" data-focus value={confirmation} autoComplete="off" spellCheck={false} disabled={busy} onChange={e=>type(e.currentTarget.value)}/>
+     {error&&<p role="alert" className="error">{error}</p>}
+   </div>
+ </Dialog>
+}
+export function SectionEditor() {
+  const { sectionName: old, target, bots, prefs } = useHQ()
+  const [name, type] = useState(old || '')
+  const [error, fail] = useState(''),
+    [busy, saving] = useState(false)
+  const valid = name.trim() && name.trim() !== old
+  const change = async () => {
+    if (!valid || busy) return
+    const title = name.trim()
+    const groups = [
+      ...new Set([...prefs.sections, ...bots.map((b) => b.section), 'Hidden Bots', 'Group chats']),
+    ]
+    if (groups.some((x) => x.toLocaleLowerCase() === title.toLocaleLowerCase() && x !== old))
+      return fail('This section already exists.')
+    saving(true)
+    try {
+      if (target) await editBot(target, { section: title, pinned: false, hidden: false })
+      if (old) {
+        for (const b of bots.filter((b) => b.section === old))
+          await editBot(b.id, { section: title })
+      }
+      const sections = groups.filter((g) => !['Hidden Bots', 'Group chats'].includes(g))
+      pref({
+        sections: old ? sections.map((s) => (s === old ? title : s)) : [...sections, title],
+        collapsed: prefs.collapsed.map((v) => (v === old ? title : v)),
+      })
+      modal()
+    } catch (e) {
+      fail(errorText(e))
+    } finally {
+      saving(false)
+    }
+  }
+  return (
+    <Dialog
+      label={old ? 'Rename section' : 'New section'}
+      header
+      footer={
+        <>
+          <button className="secondary" disabled={busy} onClick={() => modal()}>
+            Cancel
+          </button>
+          <button className="primary" disabled={busy || !valid} onClick={() => void change()}>
+            {busy ? <Spinner /> : old ? 'Save' : 'Create'}
+          </button>
+        </>
+      }
+    >
+      <div className="dialog-body">
+        <input
+          data-focus
+          className="field"
+          aria-label="Section name"
+          placeholder="Name your section"
+          value={name}
+          maxLength={60}
+          onChange={(e) => type(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) void change()
+          }}
+        />
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </Dialog>
+  )
+}
+function sameRoster(opened: Bot, room: Room) {
+  if (room.disbanded_at || room.room_id !== opened.id.slice(5) || room.revision !== opened.roomRevision ||
+      room.members.length !== opened.members?.length) return false
+  const remaining = new Set(opened.members)
+  return room.members.every(({ profile, member_id, handle, target }) =>
+    !!profile && remaining.delete(profile) &&
+    (member_id || profile) === (opened.memberIds?.[profile] || profile) &&
+    (handle || profile) === opened.handles?.[profile] &&
+    (!target || target.kind === 'local' && (target.profile == null || target.profile === profile)),
+  )
+}
+
+export function GroupEditor({ existing }: { existing?: Bot }) {
+  // Hold the roster the user saw. A poll must never advance the revision
+  // underneath their selection or substitute the current conversation.
+  const [opened] = useState(existing)
+  const target = useHQ((s) => s.target)
+  const readOnly = useHQ((s) => !!s.host?.readOnly || s.status !== 'online')
+  const profiles = useHQ((s) => s.bots).filter(
+    (b) => !b.members && (!b.hidden || opened?.members?.includes(b.id)),
+  )
+  const [name, type] = useState(existing?.name ?? ''),
+    [query, search] = useState('')
+  const [picked, choose] = useState<string[]>(
+    () => existing?.members ?? profiles.filter((b) => b.id === get().active).map((b) => b.id),
+  )
+  const [error, fail] = useState(''),
+    [busy, saving] = useState(false)
+  const [room_id] = useState(() => existing?.id.slice(5) ?? crypto.randomUUID())
+  const [eventId] = useState(() => crypto.randomUUID())
+  const capabilities = useResource(() => window.hq.rpc('default', 'groups.capabilities', {}), [])
+  const data:GroupCapabilities|undefined = capabilities.value
+  const seated = (profile: string) =>
+    !!data?.driver && (!data.seatable_profiles || data.seatable_profiles.includes(profile))
+  const appRun=opened?.appRoom??(!!data?.appGroups&&(!data.driver||!data.methods?.includes('groups.create')||picked.some(p=>!seated(p))))
+  const available=(id:string)=>seated(id)||!!opened?.appRoom||(!opened&&!!data?.appGroups)
+  const missing=picked.filter(p=>!profiles.some(b=>b.id===p))
+  const stale=opened&&(!opened.localRoom||target!==opened.id||existing?.id!==opened.id||
+    opened.roomRevision==null||existing.roomRevision!==opened.roomRevision)
+  const unsupported=opened&&!appRun&&data&&!data.methods?.includes('groups.members.update')
+  const term=query.trim().replace(/^@/,'').toLowerCase()
+  const blocked=readOnly||!!stale||!!unsupported||!data||(!appRun&&!data.driver)||!!missing.length||
+    picked.some(p=>!available(p))||!name.trim()||appRun&&Array.from(name.trim()).length>64||picked.length<2||picked.length>6||busy
+  const submit = async () => {
+    if (blocked) return
+    saving(true)
+    fail('')
+    try {
+      const handles = roomHandles(picked, opened?.handles)
+      const ids = roomMemberIds(picked, Object.fromEntries(
+        (opened?.members ?? []).map(profile => [profile, opened?.memberIds?.[profile] || profile]),
+      ))
+      const members = picked.map((profile) => ({
+        member_id: ids[profile],
+        profile,
+        handle: handles[profile],
+        display_name: profiles.find(b => b.id === profile)!.name,
+        target: { kind: 'local', profile },
+      }))
+      let result
+      if (opened) {
+        const {room,driver_status:driver} = await window.hq.rpc('default', 'groups.state', {room_id})
+        if (!room || opened.roomRevision == null || get().target !== opened.id || !sameRoster(opened, room))
+          throw new Error('This group changed. Reopen Edit group members.')
+        if (driver?.working || driver?.blocked || driver?.pending_actions?.length)
+          throw new Error('Finish pending replies and requests before changing members.')
+        result = await window.hq.rpc('default', 'groups.members.update', {
+          room_id,
+          event_id: eventId,
+          expected_revision: opened.roomRevision,
+          members,
+        })
+      } else if(appRun) result=await window.hq.call('appGroup',{action:'create',id:room_id,name:name.trim(),members:members.map(m=>m.profile)})
+      else result = await window.hq.rpc('default', 'groups.create', { room_id, name: name.trim(), members })
+      if (!result.room || result.room.disbanded_at || (opened || !appRun) && result.room.room_id !== room_id)
+        throw new Error('Refresh the group to check its members.')
+      if (opened) {
+        if (get().target === opened.id && get().modal === 'members') modal()
+        await syncGroups()
+        return
+      }
+      const bot = placedRoom(result.room)
+      set((s) => ({ bots: [...s.bots.filter((b) => b.id !== bot.id), bot] }))
+      await selectBot(bot.id, undefined, true)
+    } catch (e) {
+      fail(errorText(e))
+    } finally {
+      saving(false)
+    }
+  }
+  return (
+    <Dialog
+      header
+      label={existing ? 'Edit group members' : 'Create group chat'}
+      className="group-editor"
+      onClose={() => { if (!busy) modal() }}
+      footer={
+        <>
+          <button className="secondary" disabled={busy} onClick={() => modal()}>
+            Cancel
+          </button>
+          <button className="primary" disabled={blocked} onClick={() => void submit()}>
+            {busy ? <Spinner /> : existing ? 'Save members' : appRun?'Create app-run group':'Create group'}
+          </button>
+        </>
+      }
+    >
+      <div className="dialog-body">
+        {existing ? (
+          <h3>{name}</h3>
+        ) : (
+          <input
+            data-focus
+            className="field"
+            placeholder="Group name"
+            maxLength={80}
+            aria-label="Group name"
+            value={name}
+            onChange={(e) => type(e.target.value)}
+          />
+        )}
+        <div className="field-label">Choose 2 to 6 Hermes Bots · {picked.length} selected</div>
+        <label className="search-field">
+          <Search size={15} />
+          <input
+            type="search"
+            aria-label="Search Bots"
+            placeholder="Search Bots"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+          />
+        </label>
+        <Feedback {...capabilities} />
+        {stale && <p role="alert" className="error">This group changed. Reopen Edit group members.</p>}
+        {unsupported && <p role="alert" className="error">This gateway doesn’t support changing group members.</p>}
+        {readOnly && <p className="hint">Connect to a writable gateway to change members.</p>}
+        {missing.map(id => <p key={id} className="hint">
+          This Bot is no longer available.{' '}
+          <button className="link" disabled={busy || readOnly || !!stale} onClick={() => choose(toggle(picked, id))}>
+            Remove @{id} from this group
+          </button>
+        </p>)}
+        {appRun&&<p className="hint">HQ Bot will run this group while the app is open. Each member gets a separate group session. Shared history is saved on the gateway. Attachments aren’t available.</p>}
+        {appRun&&Array.from(name.trim()).length>64&&<p role="alert" className="error">Use up to 64 characters.</p>}
+        {data && !data.driver && !appRun && (
+          <p className="hint" role="alert">
+            The Hermes group service is unavailable. Start the main gateway and try again.
+          </p>
+        )}
+        {!appRun&&data?.driver && profiles.filter((b) => seated(b.id)).length < 2 && (
+          <p className="hint">This gateway needs two available local profiles to host a group.</p>
+        )}
+        {profiles
+          .filter((b) => [b.name,b.id,opened?.handles?.[b.id]].some(value => value?.toLowerCase().includes(term)))
+          .map((b) => {
+            const on = picked.includes(b.id)
+            const alias = opened?.handles?.[b.id]
+            const repeated = profiles.some(other => other.id !== b.id && other.name.toLowerCase() === b.name.toLowerCase())
+            return (
+              <button
+                key={b.id}
+                className="result"
+                aria-pressed={on}
+                disabled={busy || !data || readOnly || !!stale || !!unsupported || (!on && (!available(b.id) || picked.length >= 6))}
+                onClick={() => choose(toggle(picked, b.id))}
+              >
+                <Face bot={b} />
+                <span>
+                  {b.name}
+                  {(repeated || alias && alias !== b.id || term && !b.name.toLowerCase().includes(term)) &&
+                    <small>@{b.id}{alias && alias !== b.id ? ' · @' + alias + ' in this group' : ''}</small>}
+                  {data&&!available(b.id)?<small>Unavailable on this gateway</small>:data&&!seated(b.id)?<small>App-run groups</small>:null}
+                </span>
+                {on ? <Check size={17} /> : <Plus size={17} className="muted" />}
+              </button>
+            )
+          })}
+        {profiles.length < 2 && (
+          <button className="secondary" onClick={() => modal('new')}>
+            Create another Bot
+          </button>
+        )}
+        {error && !stale && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </Dialog>
+  )
+}

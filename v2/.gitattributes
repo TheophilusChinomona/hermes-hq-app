@@ -1,0 +1,35 @@
+# PDFs may start with plain text. Preserve their raw bytes in checkouts and merges.
+website/worker.patch -text whitespace=-blank-at-eol
+
+# Unified diffs mark an empty context line with a single space.
+native/preview-*.patch -text whitespace=-blank-at-eol
+native/phone-*.patch -text whitespace=-blank-at-eol
+native/hq-face-*.patch -text whitespace=-blank-at-eol
+native/ios-more.patch -text whitespace=-blank-at-eol
+native/mobile-workspace.patch -text whitespace=-blank-at-eol
+native/tile-input.patch -text whitespace=-blank-at-eol
+native/dashboard.patch -text whitespace=-blank-at-eol
+native/common-parity.patch -text whitespace=-blank-at-eol
+native/project-icons.patch -text whitespace=-blank-at-eol
+native/mobile-parity.patch -text whitespace=-blank-at-eol
+native/connections.patch -text whitespace=-blank-at-eol
+native/tasks-today.patch -text whitespace=-blank-at-eol
+native/task-planner.patch -text whitespace=-blank-at-eol
+native/work-view-menus.patch -text whitespace=-blank-at-eol
+native/work-toolbars.patch -text whitespace=-blank-at-eol
+native/native-themes.patch -text whitespace=-blank-at-eol
+native/hq-shared-themes.patch -text whitespace=-blank-at-eol
+native/mac-appearance.patch -text whitespace=-blank-at-eol
+native/soft-cards.patch -text whitespace=-blank-at-eol
+native/appearance-reset.patch -text whitespace=-blank-at-eol
+native/onboarding.patch -text whitespace=-blank-at-eol
+native/openclaw-hq.patch -text whitespace=-blank-at-eol
+native/question-context.patch -text whitespace=-blank-at-eol
+native/queue-cancellation.patch -text whitespace=-blank-at-eol
+native/chat-actions.patch -text whitespace=-blank-at-eol
+native/model-browser.patch -text whitespace=-blank-at-eol
+native/quick-thinking.patch -text whitespace=-blank-at-eol
+native/hermes-hq-mac-push.patch -text whitespace=-blank-at-eol
+native/hermes-hq-recurrence.patch -text whitespace=-blank-at-eol
+native/hermes-compact-history.patch -text whitespace=-blank-at-eol
+native/hermes-provider-key.patch -text whitespace=-blank-at-eol

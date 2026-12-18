@@ -1,0 +1,250 @@
+import { record, string } from './identity'
+import type { Message } from './types'
+import { maskSecrets } from './maskSecrets'
+import { fixDictation, stopTalk, type WordFix } from './talk'
+import { voiceTextAllowed } from './voicePreferences'
+import { makeVoiceRecord, voiceRecordTitle } from './voiceRecord'
+
+export const liveEngines = { 'gpt-live': 'GPT-Live', 'grok-live': 'Grok Live' } as const
+export type VoiceEngine = keyof typeof liveEngines
+export type Spoken = { role: 'user' | 'assistant'; text: string }
+export type LiveEvent =
+  | { kind: 'ready' | 'interrupt' | 'closed' | 'error' | 'ended' }
+  | { kind: 'input'; text: string; item?: string; final?: boolean; eventId?: string }
+  | { kind: 'output'; text: string; eventId?: string }
+  | { kind: 'audio'; data: string; eventId?: string }
+  | { kind: 'ask'; call: string; request?: string }
+export type VoiceControl = { profile: string; id: string } & (
+  | { action: 'start'; engine: VoiceEngine; history: Spoken[]; sdp?: string }
+  | { action: 'audio'; data: ArrayBuffer }
+  | { action: 'answer'; call: string; text: string }
+  | { action: 'close' | 'interrupt' | 'clear' | 'respond' }
+)
+export type LiveVoiceOps = { liveVoice: [VoiceControl, { sdp?: string; greeting?: string; rate?: number }] }
+export type VoiceEvent = { kind: 'liveVoice'; profile: string; id: string; event: LiveEvent }
+
+export function voiceHistory(rows: Message[]): Spoken[] {
+  const history: Spoken[] = []
+  let budget = 12000
+  for (let i = rows.length - 1; i >= 0 && history.length < 20 && budget > 0; i--) {
+    const row = rows[i]
+    if (!voiceTextAllowed(row) || row.voiceTitle || (row.role === 'user' && voiceRecordTitle(row.text))) continue
+    const text = maskSecrets(row.text.trim()).slice(0, Math.min(budget, 2000))
+    history.unshift({ role: row.role, text })
+    budget -= text.length
+  }
+  return history
+}
+export function wireHistory(history: Spoken[]) {
+  let budget = 12000
+  if (!Array.isArray(history) || history.length > 20) throw Error('Share fewer messages.')
+  return history.map(({ role, text }) => {
+    if (
+      !['user', 'assistant'].includes(role) ||
+      typeof text !== 'string' ||
+      text.length > 2000 ||
+      (budget -= text.length) < 0
+    )
+      throw Error('Review the recent chat before sharing it.')
+    return {
+      type: 'message',
+      role,
+      content: [{ type: role === 'user' ? 'input_text' : 'output_text', text: maskSecrets(text) }],
+    }
+  })
+}
+export const callId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[A-Za-z0-9_.:-]{1,256}$/.test(id)
+
+// Retries can replay a frame. Identical words or samples with distinct IDs
+// are still part of the conversation. Bound the window for long calls.
+export function replayedVoiceEvent(seen: Set<string>, id?: string) {
+  if (!id) return false
+  if (seen.has(id)) return true
+  if (seen.size >= 2048) seen.delete(seen.values().next().value!)
+  seen.add(id)
+  return false
+}
+
+export function voiceEvent(
+  raw: string,
+  engine: VoiceEngine,
+  refuse?: (call: string) => void,
+): LiveEvent | undefined {
+  if (typeof raw !== 'string' || raw.length > 1048576) return
+  try {
+    const data = record(JSON.parse(raw)),
+      type = string(data.type)
+    const delta = string(data.delta).slice(0, 8000)
+    const marker = callId(data.event_id) ? { eventId: data.event_id } : {}
+    if (type === 'error') {
+      const { code, message } = record(data.error)
+      if (code === 'response_cancel_not_active' || code === 'context_injection_incomplete') return
+      if (engine === 'grok-live' && !code && /no active response/i.test(string(message))) return
+      return { kind: 'error' }
+    }
+    if (type === 'session.closed') return { kind: 'closed' }
+    if (type === 'input_audio_buffer.speech_started' || type === 'response.cancelled')
+      return { kind: 'interrupt' }
+    if (type === 'response.done') {
+      const status = string(record(data.response).status)
+      if (status === 'failed') return { kind: 'error' }
+      return { kind: ['incomplete', 'cancelled'].includes(status) ? 'interrupt' : 'ended' }
+    }
+    if (engine === 'gpt-live') {
+      if (type === 'session.started') return { kind: 'ready' }
+      if (type === 'session.input_transcript.delta') return { kind: 'input', text: delta, ...marker }
+      if (type === 'session.output_transcript.delta') return { kind: 'output', text: delta, ...marker }
+      if (type === 'session.delegation.created') {
+        const call = record(data.delegation).id
+        if (callId(call)) return { kind: 'ask', call }
+      }
+      return
+    }
+    if (type === 'session.updated') return { kind: 'ready' }
+    if (
+      [
+        'conversation.item.input_audio_transcription.delta',
+        'conversation.item.input_audio_transcription.updated',
+        'conversation.item.input_audio_transcription.completed',
+      ].includes(type)
+    ) {
+      const final = type.endsWith('.completed')
+      return {
+        kind: 'input',
+        text: (final ? string(data.transcript) : delta || string(data.transcript)).slice(0, 8000),
+        item: string(data.item_id).slice(0, 200),
+        final,
+        ...marker,
+      }
+    }
+    if (type === 'response.output_audio_transcript.delta' || type === 'response.audio_transcript.delta')
+      return { kind: 'output', text: delta, ...marker }
+    if (type === 'response.output_audio.delta' || type === 'response.audio.delta') {
+      const audio = string(data.delta)
+      if (audio && audio.length <= 512000 && /^[a-z0-9+/]+=*$/i.test(audio))
+        return { kind: 'audio', data: audio, ...marker }
+    }
+    if (type === 'response.function_call_arguments.done' && callId(data.call_id)) {
+      if (data.name === 'ask_agent') {
+        try {
+          const args = record(JSON.parse(string(data.arguments)))
+          const request = string(args.request).trim().slice(0, 6000)
+          if (request) return { kind: 'ask', call: data.call_id, request }
+        } catch {
+          // The provider still expects a result for a malformed tool call.
+        }
+      }
+      refuse?.(data.call_id)
+    }
+  } catch {
+    /* Ignore non-protocol frames without surfacing provider text. */
+  }
+}
+
+export type VoiceRequest = { call: string; request: string; context: string }
+type Line = Spoken & { item?: string; raw?: string; final?: boolean; consumed?: boolean }
+export class SpokenExchange {
+  private seen = new Set<string>()
+  private frames = new Set<string>()
+  private ended = new Set<string>()
+  private lines: Line[] = []
+  private previous: Spoken[] = []
+  private previousSize = 0
+  private omitted = false
+  constructor(private fixes: WordFix[] = []) {}
+  record(elapsed: number) {
+    return makeVoiceRecord([...this.previous, ...this.transcript], elapsed, this.omitted)
+  }
+  get transcript() {
+    return this.lines.filter((m) => m.text).map(({ role, text }) => ({ role, text }))
+  }
+  discardInput(muted = true) {
+    for (const line of this.lines) {
+      if (line.role !== 'user') continue
+      line.consumed = true
+      if (muted && line.item) this.ended.add(line.item)
+    }
+  }
+  accept(event: LiveEvent, listening = true): VoiceRequest | 'finish' | 'unheard' | undefined {
+    if (event.kind === 'ask') {
+      if (this.seen.has(event.call)) return
+      this.seen.add(event.call)
+      if (this.seen.size > 500) return 'finish'
+      const heard = this.lines
+        .filter((m) => m.role === 'user' && !m.consumed)
+        .map((m) => m.text.trim())
+        .filter(Boolean)
+        .join(' ')
+        .slice(-6000)
+      this.discardInput(false)
+      if (!heard || !listening) return 'unheard'
+      if (stopTalk(heard)) return 'finish'
+      const request = event.request ? fixDictation(event.request, this.fixes) : heard
+      const context = this.transcript
+        .map((m) => (m.role === 'user' ? 'User' : 'Voice') + ': ' + m.text)
+        .join('\n')
+        .slice(-5700)
+      return { call: event.call, request: request.slice(-6000), context }
+    }
+    if (event.kind !== 'input' && event.kind !== 'output') return
+    if (replayedVoiceEvent(this.frames, event.eventId)) return
+    const last = this.lines.at(-1)
+    if (event.kind === 'output') {
+      if (!event.text) return
+      const words = (last?.role === 'assistant' ? last.text : '') + event.text
+      if (words.length > 24000) this.omitted = true
+      if (last?.role === 'assistant') last.text = words.slice(-24000)
+      else this.lines.push({ role: 'assistant', text: words.slice(-24000) })
+    } else {
+      // A final can arrive after another speaker, item or even a handoff.
+      // Correct the same line in place, retaining its original consumption state.
+      if (event.item && this.ended.has(event.item)) return
+      const prior = event.item
+        ? this.lines.find((line) => line.item === event.item)
+        : last?.role === 'user' && !last.item && !last.final && !last.consumed
+          ? last
+          : undefined
+      if (event.item && (event.final || !listening)) this.ended.add(event.item)
+      if (!listening && !(prior && event.final)) return
+      if (!event.text && !(prior && event.final)) return
+      const line: Line = prior ?? { role: 'user', text: '', item: event.item }
+      const words = (event.final ? '' : line.raw || '') + event.text
+      if (words.length > 24000) this.omitted = true
+      line.raw = words.slice(-24000)
+      line.text = fixDictation(line.raw, this.fixes).slice(-24000)
+      line.final = event.final
+      if (event.final && !line.consumed && stopTalk(line.text)) return 'finish'
+      if (!prior) this.lines.push(line)
+    }
+    if (this.lines.length > 40) {
+      const removed = this.lines.shift()
+      if (removed?.item) this.ended.add(removed.item)
+      // The review can include more than the 40 recent lines sent as
+      // optional handoff context. Bound older words to one transcript.
+      if (removed?.text) {
+        this.previous.push({ role: removed.role, text: removed.text })
+        this.previousSize += removed.text.length + 1
+        while (this.previousSize > 24000) {
+          this.previousSize -= this.previous.shift()!.text.length + 1
+          this.omitted = true
+        }
+      }
+    }
+  }
+}
+
+export function liveAnswer(call: string, text: string) {
+  if (!callId(call)) return []
+  const safe = maskSecrets(text.trim()).slice(0, 6000) || 'No spoken result.'
+  const frames: string[] = []
+  for (let offset = 0; offset < safe.length; offset += 1500)
+    frames.push(
+      JSON.stringify({
+        type: 'session.commentary.append',
+        delegation_id: call,
+        content: safe.slice(offset, offset + 1500),
+      }),
+    )
+  return frames
+}

@@ -1,0 +1,66 @@
+/* The header and the optional activity line float above the transcript. */
+.chat-tabs {
+  position:absolute;
+  top:var(--header-height);
+  inset-inline:0;
+  display:flex;
+  min-width:0;
+  align-items:center;
+  gap:4px;
+  height:var(--control-size);
+  z-index:2;
+  padding-inline:var(--gap-standard);
+  background:var(--pane);
+  box-shadow:0 1px 0 var(--stroke);
+  -webkit-app-region:no-drag;
+}
+.chat:has(.chat-tabs) .transcript {
+  margin-block-start:var(--control-size);
+}
+.chat:has(.chat-tabs):has(.header-activity) .transcript {
+  margin-block-start:calc(2 * var(--control-size));
+}
+.chat:has(.chat-tabs) .header-activity { inset-block-start:calc(100% + var(--control-size)); }
+.chat-tabs button {
+  flex:none;
+  height:var(--action-height);
+  min-width:var(--action-height);
+  padding:0 7px;
+  border-radius:var(--radius-small);
+  color:var(--muted);
+  font-size:var(--type-caption);
+  gap:5px;
+  white-space:nowrap;
+}
+.chat-tabs button:focus-visible { outline-offset:-2px; }
+.chat-tabs button:hover,.chat-tabs button[aria-expanded="true"] {background:var(--hover);color:var(--text)}
+.chat-tabs .chat-tab[aria-current="true"] {
+  background:color-mix(in srgb,var(--accent) 12%,var(--pane));
+  color:var(--text);
+  font-weight:500;
+}
+.chat-track {
+  display:flex;
+  align-items:center;
+  flex:1;
+  gap:3px;
+  padding-inline-start:4px;
+  border-inline-start:1px solid var(--line);
+  overflow-x:auto;
+  scrollbar-width:none;
+  overscroll-behavior-inline:contain;
+  min-width:0;
+}
+.chat-track .chat-tab {flex:0 1 auto;min-width:80px;max-width:176px;}
+.chat-tab-dot {width:7px;height:7px;flex:none;border-radius:var(--radius-pill);background:var(--blue)}
+.chat-tab-dot.working {background:var(--positive)}
+.chat-tab-dot.needs {background:var(--usage-warning)}
+.chat-tabs .chat-tabs-all {gap:2px}
+@container chat (max-width:540px){
+  .chat-tabs {padding-inline:6px;gap:2px}
+  .chat-tabs .chat-tabs-all svg {display:none}
+  .chat-tabs .main-tab {gap:3px}
+}
+@container chat (max-width:370px){
+  .chat-tabs .main-tab .ellipsis {position:absolute;clip-path:inset(50%);width:1px;height:1px}
+}

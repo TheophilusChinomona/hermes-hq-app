@@ -1,0 +1,31 @@
+.writing-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.writing-view > * {
+  flex: none;
+}
+.writing-view label {
+  display: grid;
+  gap: 6px;
+}
+.writing-view button[aria-pressed='true'] svg {
+  fill: currentColor;
+  color: var(--accent-ink);
+}
+.snippet-choice {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+  text-align: left;
+  justify-items: start;
+  padding: 0;
+}
+.snippet-choice > * {
+  max-width: 100%;
+}
+.recovery-copy {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

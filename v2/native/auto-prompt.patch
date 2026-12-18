@@ -1,0 +1,46 @@
+diff --git a/HermesKit/Chat/Hydration.swift b/HermesKit/Chat/Hydration.swift
+--- a/HermesKit/Chat/Hydration.swift
++++ b/HermesKit/Chat/Hydration.swift
+@@ -98,7 +98,7 @@
+     /// `text` without the turn context Hermes appended to it (repeatedly, from the end: plugins, memory, system notes).
+     static func strippingTurnContext(_ text: String) -> String {
+         guard mayHaveTurnContext(text) else { return text }
+-        var s = text
++        var s = AutoPrompt.visible(text)
+         while let m = turnContextRE.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+               let fullRange = Range(m.range, in: s) {
+             let removeStart: String.Index
+diff --git a/App/PhoneCalls/PhoneChatLinks.swift b/App/PhoneCalls/PhoneChatLinks.swift
+--- a/App/PhoneCalls/PhoneChatLinks.swift
++++ b/App/PhoneCalls/PhoneChatLinks.swift
+@@ -349,7 +349,8 @@
+     static func shown(_ stored: String) -> String {
+-        rewrites(stored) ? bubble(forStored: stored) ?? stored : stored
++        let visible = AutoPrompt.visible(stored)
++        return rewrites(visible) ? bubble(forStored: visible) ?? visible : visible
+     }
+     /// Cheap check before any message is rewritten.
+     static func rewrites(_ text: String) -> Bool {
+         text.hasPrefix(PhoneResultMessage.header) || text.contains("://phone-call?to=")
+     }
+diff --git a/HermesKit/Presence/SentTitles.swift b/HermesKit/Presence/SentTitles.swift
+--- a/HermesKit/Presence/SentTitles.swift
++++ b/HermesKit/Presence/SentTitles.swift
+@@ -40,6 +40,9 @@
+     /// [phone-calls] A call's result message shows its short line, and a message that carried the call note shows the
+     /// words without it (PhoneChatText).
+     func title(forStored text: String) -> String? {
++        // Earlier app versions could cache the model prompt in place of the user's words.
++        let visible = AutoPrompt.visible(text)
++        if visible != text { return titles[ChatText.flat(visible)] ?? visible }
+         if let inner = ThreadContextNote.stripped(text) { return title(forStored: inner) ?? inner }
+         if let inner = PhoneChatNote.stripped(text) { return title(forStored: inner) ?? inner }
+         return titles[ChatText.flat(text)] ?? GoalBots.planBubble(forStored: text) ?? PhoneResultMessage.bubble(forStored: text)
+@@ -55,6 +58,7 @@
+     /// Stored rows as the chat shows them: a user row that is one of the titled prompts shows its title.
+     func applied(to messages: [ChatMessage]) -> [ChatMessage] {
+         guard !titles.isEmpty || messages.contains(where: { $0.role == .user && ($0.plainText.hasPrefix(GoalBots.planRequestStart)
++                                                                                   || $0.plainText.hasPrefix("[Hermes HQ Auto]")
+                                                                                    || PhoneChatText.rewrites($0.plainText)
+                                                                                    || ThreadContextNote.hasNote($0.plainText)) })
+         else { return messages }

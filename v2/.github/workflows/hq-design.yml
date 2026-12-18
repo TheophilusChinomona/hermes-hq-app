@@ -1,0 +1,85 @@
+name: HQ design
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hq-design-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: HQ desktop design and navigation
+    # Match the macOS 27 text renderer used for the Electron screenshot references.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - name: Check themes, tokens, icons and saved pins
+        run: npm run test:design-rules
+      - name: Check real routes, search, keyboard access, layout and visual references
+        run: |
+          npx playwright test --forbid-only tests/placement-workspace.spec.ts tests/workspace.spec.ts \
+            tests/settings-workspace.spec.ts tests/settings-search.spec.ts tests/layout.spec.ts \
+            tests/design.spec.ts tests/appearance.spec.ts tests/mac-accessibility.spec.ts \
+            tests/settings-navigation-workspace.spec.ts tests/feature-colors-workspace.spec.ts
+      - name: Save failed visual comparisons for review
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hq-visual-comparisons
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            test-results/**/*-expected.png
+            test-results/**/*-actual.png
+            test-results/**/*-diff.png
+
+  mobile:
+    name: HQ iPhone and iPad navigation
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Fetch the same public source revision as the native build
+        run: |
+          source_dir="$RUNNER_TEMP/hq-source"
+          rev=$(python3 -Bc 'from scripts.workspace import REV; print(REV)')
+          git init -q "$source_dir"
+          git -C "$source_dir" fetch --depth=1 https://github.com/mrcharlesiv/hermes-hq-app.git "$rev"
+          echo "HQ_WORKSPACE_SOURCE=$source_dir" >> "$GITHUB_ENV"
+      - run: npm run test:ios-tabs
+      - name: Select Xcode for the simulator preview
+        run: |
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_*.app' | sort -V | tail -1)
+          if [[ -n "$xcode" ]]; then
+            echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+      - name: Check Swift test syntax before building the app
+        run: xcrun swiftc -parse tests/ios/*.swift
+      - name: Build the simulator app with fictional data
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          npm ci
+          brew install xcodegen
+          npm run build:ios
+      - name: Check More, Settings, search and return on iPhone
+        run: HQ_SIM_MORE=1 HQ_SIM_APPEARANCE=light npm run test:ios-native
+      - name: Check the same route on iPad with reduced motion
+        run: |
+          HQ_SIM_MORE=1 HQ_SIM_APPEARANCE=dark HQ_SIM_REDUCE_MOTION=1 \
+            HQ_SIM_DEVICE=com.apple.CoreSimulator.SimDeviceType.iPad-mini-A17-Pro npm run test:ios-native

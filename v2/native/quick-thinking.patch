@@ -1,0 +1,445 @@
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -884,6 +884,21 @@
+         quickThinking.updateExternalPan(pan, origin: screen.composer.thinkingPullOrigin(in: quickThinking))
+     }
+ 
++    // Pool logins and model-family caps don't describe a provider-wide allowance.
++    private func quickGauge(provider: String, options source: ModelOptions? = nil) -> UsageGauge? {
++        let now = Date()
++        guard var row = (source ?? context?.options)?.row(matching: provider),
++              row.limit?.account != true || (row.limit?.resetsAt ?? .distantFuture) <= now,
++              row.usage?.accounts?.isEmpty != false, row.plan?.pausedReason?.isEmpty != false else { return nil }
++        row.usage?.windows.removeAll { $0.modelScoped || ($0.resetsAt ?? .distantFuture) <= now }
++        row.usage?.lastKnown?.windows.removeAll { $0.modelScoped || ($0.resetsAt ?? .distantFuture) <= now }
++        row.plan?.gauges.removeAll { $0.label == "top_tier" || ($0.resetsAt ?? .distantFuture) <= now }
++        let blocks = UsageLimitsModel.blocks(ModelOptions(providers: [row]), currentProvider: provider, now: now)
++        let gauges = blocks.first?.gauges.filter { $0.expiresAt.map { $0 > now } ?? true } ?? []
++        let live = gauges.filter { !$0.stale }
++        return (live.isEmpty ? gauges : live).min { $0.left < $1.left }
++    }
++
+     /// Presents the compact floating thinking slider above the composer without dismissing the keyboard.
+     func presentQuickThinking(pinned: Bool) {
+         guard !DeviceWord.isMac, !modelPanelOpen, let screen, let switcher,
+@@ -904,8 +919,46 @@
+             let restsOn = min(composer.fieldFrame.minY, composer.editBanner?.frame.minY ?? .infinity, tray ?? .infinity)
+             return composer.frame.minY + restsOn - dp(12)
+         }
++        let controls = modelPanelActions(screen: screen, switcher: switcher, closed: { _ in })
+         let actions = QuickThinkingOverlay.Actions(
+             saves: saves,
++            gauge: !state.offline && state.showsSettings ? quickGauge(provider: model.provider) : nil,
++            contextUsed: live?.shownUsage?.contextUsed,
++            contextMax: live?.shownUsage?.contextMax,
++            estimated: live?.shownUsage?.contextEstimated == true,
++            pinned: { [weak self] overlay in
++                guard let self, !state.offline, state.showsSettings else { return }
++                Task { @MainActor [weak self, weak overlay] in
++                    guard let self, let context, let live else { return }
++                    if live.shownUsage?.contextMax == nil { await live.refreshContextEstimate() }
++                    guard let overlay, quickThinking === overlay, context.current().key == model.key else { return }
++                    overlay.refreshUsage(live.shownUsage, gauge: quickGauge(provider: model.provider))
++                }
++                Task { @MainActor [weak self, weak overlay] in
++                    guard let self, let context else { return }
++                    if context.cache.fresh(context.key) == nil { _ = try? await context.load() }
++                    guard let overlay, quickThinking === overlay, context.current().key == model.key else { return }
++                    var options = context.options
++                    if let currentRow = options?.row(matching: model.provider), currentRow.usage?.isOnDemand == true, let live {
++                        let api = GatewaySettingsAPI(client: live.client, profile: live.profileParam)
++                        if let demand = try? await api.pickerUsage() {
++                            options = options?.mergingOnDemand(demand)
++                        }
++                    }
++                    guard quickThinking === overlay, context.current().key == model.key else { return }
++                    overlay.refreshUsage(live?.shownUsage, gauge: quickGauge(provider: model.provider, options: options), updated: modelPanelState())
++                }
++            },
++            switchModel: controls.openAll,
++            defaults: controls.bot?.open,
++            fast: { [weak self] wasOn in
++                Task { @MainActor in
++                    await saves.task?.value
++                    guard let self, self.switcher === switcher, switcher.context.current().key == model.key,
++                          self.modelPanelState()?.fastOn == wasOn else { return }
++                    await controls.setFast(!wasOn)
++                }
++            },
+             setEffort: { [weak screen, weak self] level in
+                 guard switcher.context.current().key == model.key else { return false }
+                 let saved = await switcher.setReasoning(level)
+--- a/App/Chat/Menus/ModelPanel.swift
++++ b/App/Chat/Menus/ModelPanel.swift
+@@ -1719,6 +1719,20 @@
+         var from: CGFloat = 0
+         var to: CGFloat = 0
+         var height: CGFloat = 0
++    }
++
++    // Keep the same touch tracking, drive and adjustable VoiceOver element in both presentations.
++    private var segments: UISegmentedControl?
++    func useQuickSteps() {
++        let control = UISegmentedControl()
++        control.isUserInteractionEnabled = false
++        control.accessibilityElementsHidden = true
++        control.selectedSegmentTintColor = ChatPalette.tintFill
++        control.setTitleTextAttributes([.foregroundColor: ChatPalette.onTintFill], for: .selected)
++        control.setTitleTextAttributes([.foregroundColor: ChatPalette.label], for: .normal)
++        addSubview(control)
++        segments = control
++        titleLabel.text = "Thinking · This chat"
+     }
+ 
+     private var shape = Metrics()
+@@ -1749,6 +1763,13 @@
+             m.height = words
+             return m
+         }
++        if segments != nil, !largeText, width >= CGFloat(stops.count) * 48 {
++            m.barY = ceil(words + 28)
++            m.from = width / CGFloat(stops.count * 2)
++            m.to = width - m.from
++            m.height = m.barY + 22
++            return m
++        }
+         m.barY = ceil(words + 8 + Self.knobSide / 2)
+         m.from = Self.knobSide / 2
+         m.to = width - Self.knobSide / 2
+@@ -1770,9 +1791,27 @@
+         titleLabel.frame = shape.title
+         valueLabel.frame = shape.value
+         let empty = stops.count < 2
+-        for part in [track, lit, litStops, darkStops] { part.isHidden = empty }
+-        knob.isHidden = empty
+-        comets.isHidden = empty
++        let stepped = !empty && segments != nil && !largeText && bounds.width >= CGFloat(stops.count) * 48
++        segments?.isHidden = !stepped
++        if stepped, let segments {
++            let short = ["medium": "Med", "minimal": "Min", "xhigh": "X-high", "none": "Off"]
++            if segments.numberOfSegments != stops.count {
++                segments.removeAllSegments()
++                for i in stops.indices {
++                    segments.insertSegment(withTitle: "", at: i, animated: false)
++                }
++            }
++            for (i, level) in stops.enumerated() {
++                segments.setTitle(short[level] ?? ModelNames.effortLabel(level), forSegmentAt: i)
++            }
++            segments.frame = CGRect(x: 0, y: shape.barY - 22, width: bounds.width, height: 44)
++            segments.selectedSegmentIndex = stop
++            segments.isEnabled = isEnabled
++        }
++        for part in [track, lit, litStops, darkStops] { part.isHidden = empty || stepped }
++        knob.isHidden = empty || stepped
++        comets.isHidden = empty || stepped
++        fill?.layer.isHidden = stepped
+         accessibilityTraits = empty ? .staticText : .adjustable
+         comets.frame = bounds
+         fill?.layer.frame = bounds
+@@ -1858,12 +1897,15 @@
+         let name = level.map { ModelNames.effortLabel($0) }
+         let line = level.map { stops.count == 1 ? ModelPanelModel.effortLine($0) + " · its only level" : ModelPanelModel.effortLine($0) }
+             ?? "This model answers without a thinking step"
++        segments?.selectedSegmentIndex = stops.indices.contains(stop) && (segments?.numberOfSegments ?? 0) > stop ? stop : UISegmentedControl.noSegment
+         accessibilityValue = [name, line].compactMap { $0 }.joined(separator: ", ")
+         let text = NSMutableAttributedString()
+         if let name {
+-            text.append(NSAttributedString(string: name + " · ", attributes: [.font: ModelPanelView.font(.subheadline, .semibold), .foregroundColor: ChatPalette.label]))
++            text.append(NSAttributedString(string: segments != nil && stops.count > 1 ? name : name + " · ", attributes: [.font: ModelPanelView.font(.subheadline, .semibold), .foregroundColor: ChatPalette.label]))
+         }
+-        text.append(NSAttributedString(string: line, attributes: [.font: ModelPanelView.font(.subheadline, .regular), .foregroundColor: ChatPalette.label]))
++        if segments == nil || stops.count < 2 {
++            text.append(NSAttributedString(string: line, attributes: [.font: ModelPanelView.font(.subheadline, .regular), .foregroundColor: ChatPalette.label]))
++        }
+         guard force || valueLabel.attributedText?.string != text.string else { return }
+         // Only the words cross-fade.
+         guard animated, !HQMotion.reduced else {
+--- a/App/Chat/Menus/QuickThinkingOverlay.swift
++++ b/App/Chat/Menus/QuickThinkingOverlay.swift
+@@ -42,6 +42,14 @@
+ final class QuickThinkingOverlay: UIView {
+     struct Actions {
+         var saves = QuickThinkingSaves()
++        var gauge: UsageGauge?
++        var contextUsed: Int?
++        var contextMax: Int?
++        var estimated = false
++        var pinned: ((QuickThinkingOverlay) -> Void)?
++        var switchModel: (() -> Void)?
++        var defaults: (() -> Void)?
++        var fast: ((Bool) -> Void)?
+         var setEffort: (String) async -> Bool
+         var openFullPanel: (() -> Void)? = nil
+         var closed: () -> Void
+@@ -87,7 +95,7 @@
+         max(y + dp(28), dp(36))
+     }
+ 
+-    private let actions: Actions
++    private var actions: Actions
+     private let floorProvider: () -> CGFloat
+     private var state: ModelPanelState
+     private let modelId: String
+@@ -98,6 +106,8 @@
+     private let cardMotion = UIView()
+     private let card = BackedGlassCard(effect: nil)
+     private let starsView = ThinkingCard()
++    private let usage = UIStackView()
++    private let modelButton = UIButton(type: .system)
+     private let headerLogo = UIImageView()
+     private let headerName = UILabel()
+     private let moreButton = UIButton(type: .system)
+@@ -183,8 +193,6 @@
+         headerLogo.isUserInteractionEnabled = false
+         card.contentView.addSubview(headerLogo)
+ 
+-        headerName.font = HQFont.face(ofSize: min(HQFont.preferred(.caption1).pointSize, 15), weight: .medium)
+-        headerName.textColor = ChatPalette.label2
+         headerName.lineBreakMode = .byTruncatingTail
+         headerName.isUserInteractionEnabled = false
+         card.contentView.addSubview(headerName)
+@@ -196,7 +204,16 @@
+         moreButton.tintColor = ChatPalette.label2
+         moreButton.accessibilityLabel = "More model options"
+         moreButton.accessibilityIdentifier = "quick.thinking.more"
+-        moreButton.addTarget(self, action: #selector(moreTapped), for: .touchUpInside)
++        modelButton.accessibilityIdentifier = "quick.thinking.model"
++        modelButton.addTarget(self, action: #selector(switchTapped), for: .touchUpInside)
++        modelButton.isHidden = actions.switchModel == nil
++        card.contentView.addSubview(modelButton)
++        usage.axis = .horizontal
++        usage.distribution = .fillEqually
++        usage.spacing = 14
++        card.contentView.addSubview(usage)
++        thinking.useQuickSteps()
++        moreButton.showsMenuAsPrimaryAction = true
+         moreButton.isHidden = actions.openFullPanel == nil
+         moreButton.alpha = 0
+         card.contentView.addSubview(moreButton)
+@@ -214,6 +231,7 @@
+ 
+         actions.saves.overlay = self
+         applyState(state)
++        configureUsage()
+         restyle()
+ 
+         registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self, UITraitPreferredContentSizeCategory.self]) { (view: QuickThinkingOverlay, _) in
+@@ -259,7 +277,23 @@
+ 
+     private func applyState(_ next: ModelPanelState) {
+         state = next
+-        headerName.text = next.name
++        headerName.text = [next.name, next.provider].filter { !$0.isEmpty }.joined(separator: " · ")
++        headerName.font = HQFont.face(ofSize: 15, weight: .semibold)
++        headerName.textColor = ChatPalette.label
++        modelButton.accessibilityLabel = "Switch model, " + (headerName.text ?? "")
++        headerName.isAccessibilityElement = modelButton.isHidden
++        var items = [UIAction(title: "Model & controls", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in self?.moreTapped() }]
++        if next.showsSettings, next.fastSupported, !next.offline, let fast = actions.fast {
++            let item = UIAction(title: "Fast mode", image: UIImage(systemName: "bolt"), state: next.fastOn ? .on : .off) { [weak self] _ in self?.close { fast(next.fastOn) } }
++            item.subtitle = "This chat only. May cost more."
++            items.insert(item, at: 0)
++        }
++        if let defaults = actions.defaults {
++            let item = UIAction(title: "Bot defaults", image: UIImage(systemName: "person.crop.circle")) { [weak self] _ in self?.close(then: defaults) }
++            item.subtitle = "Bot Info › Brain"
++            items.append(item)
++        }
++        moreButton.menu = UIMenu(children: items)
+         thinking.stops = next.efforts
+         let stopIndex = next.efforts.firstIndex(of: actions.saves.pending ?? next.effort) ?? 0
+         thinking.setStop(stopIndex, animated: false)
+@@ -269,6 +303,72 @@
+         updateHeaderLogo()
+     }
+ 
++    @objc private func switchTapped() {
++        guard let open = actions.switchModel else { return }
++        Haptics.play(.selection)
++        close(then: open)
++    }
++
++    func refreshUsage(_ report: SessionUsage?, gauge: UsageGauge?, updated: ModelPanelState? = nil) {
++        guard isPinned, !closing, !thinking.keepsTouch else { return }
++        if let updated, actions.saves.pending == nil, updated != state {
++            applyState(updated)
++            setNeedsLayout()
++        }
++        guard actions.contextUsed != report?.contextUsed || actions.contextMax != report?.contextMax ||
++              actions.estimated != (report?.contextEstimated == true) || actions.gauge != gauge else { return }
++        actions.contextUsed = report?.contextUsed
++        actions.contextMax = report?.contextMax
++        actions.estimated = report?.contextEstimated == true
++        actions.gauge = gauge
++        usage.arrangedSubviews.forEach { $0.removeFromSuperview() }
++        configureUsage()
++        setNeedsLayout()
++        HQMotion.animate(HQMotion.quick) { self.layoutIfNeeded() }
++    }
++
++    private func configureUsage() {
++        func meter(_ id: String, _ title: String, _ value: String, _ detail: String, _ fraction: Double) {
++            let column = UIStackView()
++            column.axis = .vertical
++            column.spacing = 4
++            column.isAccessibilityElement = true
++            column.accessibilityIdentifier = "quick.thinking." + id
++            column.accessibilityLabel = title
++            column.accessibilityValue = value + ", " + detail
++            let line = UIStackView()
++            line.spacing = 4
++            func label(_ text: String, bold: Bool = false) -> UILabel {
++                let l = UILabel()
++                l.font = HQFont.face(ofSize: 12, weight: bold ? .semibold : .regular)
++                l.text = text
++                l.textColor = bold ? ChatPalette.label : ChatPalette.label2
++                l.adjustsFontSizeToFitWidth = true
++                l.minimumScaleFactor = 0.9
++                return l
++            }
++            let figure = label(value, bold: true)
++            figure.setContentCompressionResistancePriority(.required, for: .horizontal)
++            line.addArrangedSubview(label(title))
++            line.addArrangedSubview(figure)
++            let bar = UIProgressView(progressViewStyle: .default)
++            bar.progressTintColor = ChatPalette.tintFill
++            bar.progress = Float(min(1, max(0, fraction)))
++            column.addArrangedSubview(line)
++            column.addArrangedSubview(bar)
++            column.addArrangedSubview(label(detail))
++            usage.addArrangedSubview(column)
++        }
++        if let used = actions.contextUsed, let capacity = actions.contextMax, capacity > 0, used >= 0 {
++            let fill = Double(used) / Double(capacity)
++            meter("context", "Context", (actions.estimated ? "≈" : "") + UsageLimitsModel.percent(fill) + " used",
++                  SessionInfoRows.count(used) + " used · " + SessionInfoRows.count(max(0, capacity - used)) + " left", fill)
++        }
++        if let gauge = actions.gauge, gauge.left.isFinite {
++            meter("plan", gauge.title, gauge.leftText, gauge.reset ?? "Plan allowance", gauge.left)
++        }
++    }
++
+     private func updateHeaderLogo() {
+         let side = dp(14)
+         headerLogo.image = ProviderLogo.image(provider: state.provider, modelId: modelId, size: side, traits: traitCollection)
+@@ -305,7 +405,9 @@
+         let cardW = min(Self.maxCardWidth, availW)
+         let innerW = max(0, cardW - 2 * Self.padX)
+         let barH = thinking.preferredHeight(width: innerW)
+-        let cardH = Self.padTop + Self.headerHeight + Self.headerGap + barH + Self.padBottom
++        var cardH = Self.padTop + Self.headerHeight + Self.headerGap + barH + Self.padBottom
++        usage.isHidden = usage.arrangedSubviews.isEmpty || floorProvider() - safe.top < cardH + 72
++        if !usage.isHidden { cardH += 60 }
+         let x = safe.left + ((bounds.width - safe.left - safe.right - cardW) / 2).rounded()
+         let floorY = floorProvider()
+         let topLimit = safe.top + dp(12)
+@@ -334,7 +436,7 @@
+         let headerMidY = Self.padTop + Self.headerHeight / 2
+         headerLogo.frame = CGRect(x: Self.padX, y: (headerMidY - logoSide / 2).rounded(), width: logoSide, height: logoSide)
+ 
+-        let moreSide = dp(28)
++        let moreSide = dp(44)
+         let moreRoom: CGFloat = moreButton.isHidden ? 0 : (moreSide + dp(6))
+         if !moreButton.isHidden {
+             moreButton.frame = CGRect(x: b.width - Self.padX - moreSide + dp(4), y: (headerMidY - moreSide / 2).rounded(), width: moreSide, height: moreSide)
+@@ -343,6 +445,8 @@
+         let nameW = max(0, b.width - nameX - Self.padX - moreRoom)
+         headerName.frame = CGRect(x: nameX, y: Self.padTop, width: nameW, height: Self.headerHeight)
+ 
++        modelButton.frame = CGRect(x: Self.padX, y: headerMidY - 22, width: max(0, innerW - moreRoom), height: 44)
++        usage.frame = CGRect(x: Self.padX, y: b.height - Self.padBottom - 46, width: innerW, height: 46)
+         let barY = Self.padTop + Self.headerHeight + Self.headerGap
+         let barH = thinking.preferredHeight(width: innerW)
+         thinking.frame = CGRect(x: Self.padX, y: barY, width: innerW, height: barH)
+@@ -361,24 +465,32 @@
+     }
+ 
+     private func updateReveal() {
+-        let progress = min(1, max(0, lift / dp(48)))
++        let progress = min(1, max(0, lift / (Self.detachPull + dp(10))))
+         card.alpha = min(1, progress * 1.25)
+         dim.alpha = min(1, max(0, lift / Self.detachPull))
+         guard !HQMotion.reduced else { return }
+         let remaining = 1 - progress
+-        card.transform = bloomTransform(amount: remaining, translation: dp(24) * remaining)
++        card.transform = bloomTransform(amount: remaining, translation: min(dp(52), card.bounds.height * 0.32) * remaining)
+     }
+ 
+     private func bloomTransform(amount: CGFloat, translation: CGFloat) -> CGAffineTransform {
+-        let scaleY = 1 - 0.28 * amount
++        let scaleY = 1 - 0.62 * amount
+         let bottomAnchor = (1 - scaleY) * card.bounds.height / 2
+         return CGAffineTransform(translationX: 0, y: translation + bottomAnchor)
+-            .scaledBy(x: 1 - 0.14 * amount, y: scaleY)
++            .scaledBy(x: 1 - 0.24 * amount, y: scaleY)
+     }
+ 
+     private func springOpen(upSpeed: CGFloat) {
+         let remainingTravel = max(dp(16), card.transform.ty)
+-        HQMotion.spring(duration: 0.39, damping: 0.70, velocity: min(4, max(0, upSpeed) / remainingTravel)) { [self] in
++        if !HQMotion.reduced, !usage.isHidden {
++            usage.transform = CGAffineTransform(translationX: 0, y: 7)
++            usage.alpha = 0.4
++            HQMotion.spring(duration: 0.38, damping: 0.86) { [self] in
++                usage.transform = .identity
++                usage.alpha = 1
++            }
++        }
++        HQMotion.spring(duration: 0.32, damping: 0.78, velocity: min(4, max(0, upSpeed) / remainingTravel)) { [self] in
+             card.alpha = 1
+             card.transform = .identity
+         }
+@@ -390,6 +502,7 @@
+             springOpen(upSpeed: upSpeed)
+         }
+         isPinned = true
++        actions.pinned?(self)
+         if let messageField {
+             let tap = UITapGestureRecognizer(target: self, action: #selector(tappedOutside))
+             tap.cancelsTouchesInView = false
+--- a/Tests/Menus/QuickThinkingTests.swift
++++ b/Tests/Menus/QuickThinkingTests.swift
+@@ -25,6 +25,42 @@
+             recents: [],
+             offline: offline
+         )
++    }
++
++    @MainActor @Test func quickUsageFitsPhoneAndTablet() {
++        for width: CGFloat in [320, 390, 1024] {
++            let host = UIView(frame: CGRect(x: 0, y: 0, width: width, height: 760))
++            let composer = UIView(frame: CGRect(x: 0, y: 512, width: width, height: 60))
++            host.addSubview(composer)
++            let overlay = QuickThinkingOverlay.present(
++                in: host, under: composer, state: Self.makeState(), modelId: "demo",
++                pinned: true, floor: { 500 },
++                actions: .init(gauge: UsageGauge(id: "week", title: "Week", left: 0.72, reset: "resets in 2d"),
++                               contextUsed: 24000, contextMax: 128000, switchModel: {},
++                               setEffort: { _ in true }, openFullPanel: {}, closed: {}))
++            overlay.layoutIfNeeded()
++            func find(_ view: UIView, _ id: String) -> UIView? {
++                if view.accessibilityIdentifier == id { return view }
++                for child in view.subviews {
++                    if let found = find(child, id) { return found }
++                }
++                return nil
++            }
++            let context = find(overlay, "quick.thinking.context")
++            let plan = find(overlay, "quick.thinking.plan")
++            #expect(context?.accessibilityValue?.contains("19% used") == true)
++            #expect(plan?.accessibilityValue == "72% left, resets in 2d")
++            #expect(find(overlay, "quick.thinking.more")?.bounds.width == 44)
++            let steps = overlay.thinking.subviews.compactMap { $0 as? UISegmentedControl }.first
++            #expect(steps?.selectedSegmentIndex == 2)
++            overlay.thinking.accessibilityIncrement()
++            #expect(steps?.selectedSegmentIndex == 3)
++            #expect(overlay.thinking.level == "high")
++            if let context, let plan {
++                #expect(context.frame.maxX < plan.frame.minX)
++                #expect(plan.convert(plan.bounds, to: host).maxY <= 500)
++            }
++        }
+     }
+ 
+     @MainActor @Test func externalScrubMovesStopAndCommits() {

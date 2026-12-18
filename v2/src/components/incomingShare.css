@@ -1,0 +1,45 @@
+.incoming-share {
+  width: 460px;
+}
+.incoming-share .dialog-body {
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: var(--inset-panel);
+}
+.incoming-share .section,
+.incoming-share p {
+  margin: 0;
+}
+.incoming-note {
+  display: grid;
+  gap: var(--gap-compact);
+  color: var(--muted);
+  font-size: var(--type-control);
+}
+.incoming-note .field {
+  resize: vertical;
+  color: var(--text);
+  min-height: 80px;
+  max-height: 42vh;
+}
+.incoming-share .row small {
+  color: var(--muted);
+  display: block;
+}
+.incoming-share [role='alert'] {
+  color: var(--danger);
+}
+.incoming-count {
+  margin-right: auto;
+  font-size: var(--type-control);
+  color: var(--muted);
+}
+@media (max-height: 560px) {
+  .incoming-share .dialog-body {
+    gap: var(--gap-compact);
+  }
+  .incoming-note .field {
+    min-height: 60px;
+    height: 64px;
+  }
+}

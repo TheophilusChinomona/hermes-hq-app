@@ -1,0 +1,366 @@
+--- a/App/Heads/EditHeadView.swift
++++ b/App/Heads/EditHeadView.swift
+@@ -202,6 +202,7 @@
+ final class EditHeadController: UIHostingController<HQScaledRoot<EditHeadView>>, EditingPage {
+     let model: EditHeadModel
+     private var saveItem: UIBarButtonItem!
++    private let phoneFace: Bool
+     /// After a save: `true` when it was Reset Head.
+     private let onSaved: (Bool) -> Void
+ 
+@@ -210,9 +211,11 @@
+         let model = EditHeadModel(bot: bot, editing: editing)
+         self.model = model
+         self.onSaved = onSaved
+-        super.init(rootView: HQScaledRoot(EditHeadView(model: model, reset: {})))
+-        rootView = HQScaledRoot(EditHeadView(model: model, reset: { [weak self] in self?.reset() }))
+-        title = "Edit Head"
++        let phone = PhoneDock.enabled && !info.isOpenClaw
++        phoneFace = phone
++        super.init(rootView: HQScaledRoot(EditHeadView(model: model, phoneFace: phone, reset: {})))
++        rootView = HQScaledRoot(EditHeadView(model: model, phoneFace: phone, reset: { [weak self] in self?.reset() }))
++        title = phone ? "Edit Face" : "Edit Head"
+         navigationItem.largeTitleDisplayMode = .never
+         navigationItem.hidesBackButton = true
+         navigationItem.leftBarButtonItem = UIBarButtonItem.hqClose(.cancel, action: UIAction { [weak self] _ in
+@@ -276,7 +279,7 @@
+             let previous = model.start, model = self.model, onSaved = self.onSaved
+             let back = navigationController?.viewControllers.dropLast().last
+             finish(reset: true)
+-            UndoPill.show(label: "Head Reset", in: back) { [weak back] in
++            UndoPill.show(label: phoneFace ? "Face Reset" : "Head Reset", in: back) { [weak back] in
+                 Task {
+                     if await model.save(previous) {
+                         onSaved(false)
+@@ -300,10 +303,231 @@
+ 
+ struct EditHeadView: View {
+     @Bindable var model: EditHeadModel
++    var phoneFace = false
+     var reset: () -> Void
+     @FocusState private var typing: Bool
+ 
++    @State private var customizing = false
++    @State private var describing = false
++    @State private var playing = false
++    @Environment(\.dynamicTypeSize) private var typeSize
++    @Environment(\.accessibilityReduceMotion) private var reduceMotion
++
+     var body: some View {
++        if phoneFace {
++            phoneEditor
++        } else {
++            originalEditor
++        }
++    }
++
++    // Keep one draft and the same controller-owned Save, conflict, undo and discard paths.
++    // Only the controls below the preview scroll. A keyboard or a short sheet shrinks the stage.
++    private var phoneEditor: some View {
++        GeometryReader { bounds in
++            VStack(spacing: 0) {
++                phoneStage(height: bounds.size.height)
++                HQSegmentedPicker("Face options", options: [("Themes", false), ("Customize", true)],
++                                  selection: $customizing)
++                    .accessibilityIdentifier("edit-head.sections")
++                    .padding(.horizontal, dp(20))
++                    .padding(.bottom, dp(8))
++                ScrollViewReader { reader in
++                    ScrollView {
++                        VStack(alignment: .leading, spacing: dp(24)) {
++                            if let notice = model.notice {
++                                Label(notice, systemImage: "exclamationmark.circle.fill")
++                                    .font(.hq(.callout))
++                                    .foregroundStyle(Color.hqRed)
++                                    .fixedSize(horizontal: false, vertical: true)
++                                    .accessibilityIdentifier("edit-head.notice")
++                                    .id(Self.noticeID)
++                            }
++                            if let old = model.otherTheme {
++                                Text("This bot used the retired \(old) theme. Saving replaces its old face.")
++                                    .font(.hq(.footnote)).foregroundStyle(Color.hqLabel2)
++                            }
++                            if customizing {
++                                colours
++                                parts
++                                if model.draft.theme != "matrix" { extras }
++                                myStyle
++                                if model.opened.saved {
++                                    Button("Reset Face", role: .destructive, action: reset)
++                                        .frame(minHeight: 44)
++                                        .accessibilityIdentifier("edit-head.reset")
++                                }
++                            } else {
++                                if describing {
++                                    describe
++                                        .id("phone-face-prompt")
++                                        .onAppear { typing = true }
++                                }
++                                phoneThemes
++                                ideas
++                            }
++                        }
++                        .frame(maxWidth: .infinity, alignment: .leading)
++                        .padding(.horizontal, dp(20))
++                        .padding(.top, dp(12))
++                        .padding(.bottom, dp(32))
++                    }
++                    .id(customizing)
++                    .scrollDismissesKeyboard(.interactively)
++                    .onChange(of: customizing) { _, _ in
++                        typing = false
++                        describing = false
++                    }
++                    .onChange(of: describing) { _, visible in
++                        if visible {
++                            reader.scrollTo("phone-face-prompt", anchor: .top)
++                        } else {
++                            typing = false
++                        }
++                    }
++                    .onChange(of: model.notice) { _, notice in
++                        guard let notice else { return }
++                        typing = false
++                        reader.scrollTo(Self.noticeID, anchor: .top)
++                        HQAnnounce.say(notice, priority: .high)
++                    }
++                }
++            }
++        }
++        .disabled(model.saving)
++        .background(Color.hqPage)
++        .navigationBarBackButtonHidden(true)
++    }
++
++    private var surface: Color {
++        phoneFace ? Color.hqLabel.opacity(0.06) : Color(uiColor: HQPalette.card)
++    }
++
++    private func phoneStage(height: CGFloat) -> some View {
++        let small = height < 480 || typeSize.isAccessibilitySize
++        let size = min(HQFont.scaled(108), max(44, min(122, height * 0.18)))
++        let motion = !reduceMotion && !HQMotion.reduced && !PowerState.shared.saving
++        return HStack(spacing: 0) {
++            phoneAction("Undo", icon: "arrow.uturn.backward", compact: small) { model.undoLast() }
++                .disabled(model.undo == nil)
++                .opacity(model.undo == nil ? 0.4 : 1)
++                .accessibilityIdentifier("edit-head.undo")
++            Spacer(minLength: 0)
++            VStack(spacing: dp(8)) {
++                HeadImage(head: model.draft.head, size: size, working: playing && motion)
++                    .accessibilityElement()
++                    .accessibilityLabel("\(model.bot.name)’s face")
++                    .accessibilityValue(Self.describe(model.draft))
++                    .accessibilityIdentifier("edit-head.stage")
++                    .overlay(alignment: .bottomTrailing) {
++                        if motion && !small {
++                            Button { playing.toggle() } label: {
++                                Image(systemName: playing ? "pause.fill" : "play.fill")
++                                    .font(Font.hq(.caption, weight: .semibold))
++                                    .foregroundStyle(Color.hqPage)
++                                    .frame(width: 29, height: 29)
++                                    .background(Color.hqLabel, in: Circle())
++                                    .overlay(Circle().stroke(Color.hqPage, lineWidth: 2))
++                                    .frame(width: 44, height: 44)
++                                    .contentShape(Rectangle())
++                            }
++                            .buttonStyle(.plain)
++                            .accessibilityLabel(playing ? "Stop animation" : "Preview working animation")
++                            .accessibilityIdentifier("edit-head.motion")
++                            .offset(x: 10, y: 8)
++                        }
++                    }
++                if !small {
++                    Text(model.bot.name)
++                        .font(.hq(.headline, weight: .semibold))
++                        .foregroundStyle(Color.hqLabel)
++                        .lineLimit(1)
++                }
++            }
++            .frame(maxWidth: size + 32)
++            .task(id: playing) {
++                guard playing else { return }
++                do { try await Task.sleep(for: .seconds(4)) } catch { return }
++                playing = false
++            }
++            Spacer(minLength: 0)
++            phoneAction("Shuffle", icon: "shuffle", compact: small) { model.shuffle() }
++                .accessibilityIdentifier("edit-head.shuffle")
++        }
++        .padding(.horizontal, dp(28))
++        .padding(.top, small ? 0 : dp(12))
++        .padding(.bottom, small ? dp(8) : dp(20))
++    }
++
++    private func phoneAction(_ title: String, icon: String, compact: Bool, action: @escaping () -> Void) -> some View {
++        Button(action: action) {
++            VStack(spacing: dp(6)) {
++                Image(systemName: icon)
++                    .font(.hq(.body, weight: .medium))
++                    .frame(width: 44, height: 44)
++                    .background(surface, in: Circle())
++                if !compact {
++                    Text(title).font(.hq(.caption)).lineLimit(1).minimumScaleFactor(0.8)
++                }
++            }
++            .frame(width: 66)
++            .contentShape(Rectangle())
++        }
++        .foregroundStyle(Color.hqLabel)
++        .buttonStyle(.plain)
++        .accessibilityLabel(title)
++    }
++
++    private var phoneThemes: some View {
++        let wideText = typeSize.isAccessibilitySize
++        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: wideText ? 2 : 4)
++        return LazyVGrid(columns: columns, spacing: dp(16)) {
++            ForEach(HeadLabels.offeredThemes, id: \.self) { theme in
++                let selected = theme == model.draft.theme
++                let draft = selected ? model.draft : EditHeadModel.themed(model.draft, theme)
++                phoneTile(HeadLabels.themes[theme] ?? theme, selected: selected) {
++                    typing = false
++                    model.pickTheme(theme)
++                } picture: {
++                    StripHeadImage(head: draft.head, size: 48)
++                }
++                .accessibilityIdentifier("edit-head.theme-\(theme)")
++            }
++            phoneTile("Describe", selected: describing) {
++                describing.toggle()
++            } picture: {
++                Image(systemName: "wand.and.stars")
++                    .font(.hq(.title2, weight: .medium))
++                    .foregroundStyle(Color.hqLabel)
++            }
++            .accessibilityIdentifier("edit-head.show-description")
++        }
++    }
++
++    private func phoneTile<Picture: View>(_ title: String, selected: Bool, action: @escaping () -> Void,
++                                         @ViewBuilder picture: () -> Picture) -> some View {
++        Button(action: action) {
++            VStack(spacing: dp(8)) {
++                picture()
++                    .frame(maxWidth: .infinity, minHeight: 74)
++                    .background(selected ? Color.hqTint.opacity(0.08) : surface,
++                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
++                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
++                        .strokeBorder(selected ? Color.hqTint : .clear, lineWidth: 1.75))
++                Text(title)
++                    .font(.hq(.footnote, weight: selected ? .semibold : .regular))
++                    .foregroundStyle(selected ? Color.hqTint : Color.hqLabel)
++                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
++                    .minimumScaleFactor(0.8)
++            }
++            .contentShape(Rectangle())
++        }
++        .buttonStyle(.plain)
++        .accessibilityLabel(title)
++        .accessibilityAddTraits(selected ? .isSelected : [])
++    }
++
++    private var originalEditor: some View {
+         ScrollViewReader { scroller in
+             ScrollView {
+                 VStack(alignment: .leading, spacing: dp(24)) {
+@@ -411,7 +635,8 @@
+ 
+     private func heading(_ title: String, _ value: String? = nil) -> some View {
+         HStack {
+-            Text(title).font(Font.hq(.subheadline, weight: .semibold)).foregroundStyle(Color.hqLabel2)
++            Text(title).font(Font.hq(phoneFace ? .body : .subheadline, weight: .semibold))
++                .foregroundStyle(phoneFace ? Color.hqLabel : Color.hqLabel2)
+             Spacer()
+             if let value { Text(value).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2) }
+         }
+@@ -422,7 +647,7 @@
+ 
+     private var describe: some View {
+         VStack(alignment: .leading, spacing: dp(8)) {
+-            heading("Describe it")
++            heading(phoneFace ? "Describe your idea" : "Describe it")
+             TextField("sleepy purple cat with goggles", text: Binding(get: { model.words }, set: { model.describe($0) }))
+                 .textInputAutocapitalization(.never)
+                 .autocorrectionDisabled()
+@@ -431,10 +656,12 @@
+                 .onSubmit { typing = false }
+                 .padding(.horizontal, dp(14))
+                 .padding(.vertical, dp(12))
+-                .background(RoundedRectangle(cornerRadius: dp(12), style: .continuous).fill(Color(uiColor: HQPalette.card)))
++                .background(RoundedRectangle(cornerRadius: dp(12), style: .continuous).fill(surface))
++                .accessibilityLabel(phoneFace ? "Describe the face" : "sleepy purple cat with goggles")
+                 .accessibilityIdentifier("edit-head.describe")
+             if let understood = model.understood {
+-                Text(understood.isEmpty ? "Try a color, an animal, a mood, or what the bot does." : "Got it: \(understood.joined(separator: ", "))")
++                Text(understood.isEmpty ? "Try a color, an animal, a mood, or what the bot does." :
++                    (phoneFace ? understood.joined(separator: " · ") : "Got it: \(understood.joined(separator: ", "))"))
+                     .font(Font.hq(.footnote))
+                     .foregroundStyle(Color.hqLabel2)
+                     .fixedSize(horizontal: false, vertical: true)
+@@ -484,9 +711,12 @@
+                     ForEach(Array(model.ideas.enumerated()), id: \.offset) { index, idea in
+                         Button { model.setWhole(idea) } label: {
+                             StripHeadImage(head: idea.head, size: dp(56)).padding(dp(6))
+-                                .background(RoundedRectangle(cornerRadius: dp(14), style: .continuous).fill(Color(uiColor: HQPalette.card)))
++                                .background(RoundedRectangle(cornerRadius: dp(14), style: .continuous).fill(surface))
++                                .overlay(RoundedRectangle(cornerRadius: dp(14), style: .continuous)
++                                    .strokeBorder(phoneFace && model.draft == idea ? Color.hqTint : Color.clear, lineWidth: 1.75))
+                         }
+                         .buttonStyle(.plain)
++                        .accessibilityAddTraits(phoneFace && model.draft == idea ? .isSelected : [])
+                         .accessibilityLabel("Idea \(index + 1): \(HeadLabels.summary(idea))")
+                         .accessibilityIdentifier("edit-head.idea-\(index)")
+                     }
+@@ -519,7 +749,7 @@
+                 GlyphField(glyph: draft.glyph) { text in model.set { $0.glyph = HeadRecord.cleanGlyph(.string(text)) } }
+                     .padding(.horizontal, dp(14))
+                     .padding(.vertical, dp(12))
+-                    .background(RoundedRectangle(cornerRadius: dp(12), style: .continuous).fill(Color(uiColor: HQPalette.card)))
++                    .background(RoundedRectangle(cornerRadius: dp(12), style: .continuous).fill(surface))
+                     .accessibilityIdentifier("edit-head.glyph")
+                 Text("Leaving this empty keeps the current emoji or letters.")
+                     .font(Font.hq(.footnote))
+@@ -544,9 +774,9 @@
+                         let selected = model.draft[keyPath: field] == option
+                         Button { model.set { $0[keyPath: field] = option } } label: {
+                             StripHeadImage(head: variant(field, option).head, size: dp(56)).padding(dp(6))
+-                                .background(RoundedRectangle(cornerRadius: dp(14), style: .continuous).fill(Color(uiColor: HQPalette.card)))
++                                .background(RoundedRectangle(cornerRadius: dp(14), style: .continuous).fill(surface))
+                                 .overlay(RoundedRectangle(cornerRadius: dp(14), style: .continuous)
+-                                    .strokeBorder(selected ? Color.hqTint : Color.clear, lineWidth: 2.5))
++                                    .strokeBorder(selected ? Color.hqTint : Color.clear, lineWidth: phoneFace ? 1.75 : 2.5))
+                         }
+                         .buttonStyle(.plain)
+                         .accessibilityLabel(names[option] ?? option)
+@@ -582,7 +812,9 @@
+     private var colours: some View {
+         VStack(alignment: .leading, spacing: dp(10)) {
+             heading("Color", HeadLabels.colors[model.draft.color])
+-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: dp(10)), count: 6), spacing: dp(12)) {
++            let columns = phoneFace ? [GridItem(.adaptive(minimum: max(44, dp(44))), spacing: dp(8))]
++                                    : Array(repeating: GridItem(.flexible(), spacing: dp(10)), count: 6)
++            LazyVGrid(columns: columns, spacing: dp(12)) {
+                 ForEach(palette, id: \.self) { colour in
+                     let selected = HeadRecord.offered(model.draft.color) == colour
+                     Button { model.set { $0.color = colour } } label: {
+@@ -591,8 +823,8 @@
+                             .frame(width: dp(38), height: dp(38))
+                             .overlay(Circle().strokeBorder(Color.hqLabel3.opacity(colour == "paper" ? 0.6 : 0), lineWidth: HQShape.hairline))
+                             .padding(dp(4))
+-                            .overlay(Circle().strokeBorder(selected ? Color.hqTint : Color.clear, lineWidth: 2.5))
+-                            .frame(maxWidth: .infinity)
++                            .overlay(Circle().strokeBorder(selected ? Color.hqTint : Color.clear, lineWidth: phoneFace ? 1.75 : 2.5))
++                            .frame(maxWidth: .infinity, minHeight: phoneFace ? 44 : nil)
+                     }
+                     .buttonStyle(.plain)
+                     .accessibilityLabel(HeadLabels.colors[colour] ?? colour)
+@@ -671,7 +903,7 @@
+             }
+         }
+         .padding(dp(16))
+-        .background(RoundedRectangle(cornerRadius: dp(16), style: .continuous).fill(Color(uiColor: HQPalette.card)))
++        .background(RoundedRectangle(cornerRadius: dp(16), style: .continuous).fill(surface))
+     }
+ 
+     private var myStyle: some View {

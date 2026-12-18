@@ -1,0 +1,28 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {acknowledged,delivered} from '../electron/delivery'
+import {sendDigest} from '../electron/recovery'
+import type {PromptReceiptResult,StoredTranscriptRow} from '../vendor/hermes/gateway-contract.generated'
+
+const entry={id:'a',profile:'f',sid:'s',text:'Yes',time:1717500000000,after:72,files:[]}
+const echo:StoredTranscriptRow={row_id:73,role:'user',text:'Yes',timestamp:entry.time/1000,row_kind:'message'}
+test('delivery compares the original cursor, clock, role and private display flags before accepting an echo',()=>{
+  assert.deepEqual([...delivered([entry],[echo])],['a'])
+  for(const diff of [{row_id:72},{timestamp:0},{timestamp:entry.time-60001},{role:'assistant'},{display_kind:'hidden'},{display_metadata:{model_only:true}},{truncated:true},{input_id:'foreign'},{text:'Yes indeed'}]){
+    assert.equal(delivered([entry],[{...echo,...diff}]).size,0)
+  }
+  assert.equal(delivered([entry,{...entry,id:'b'}],[echo]).size,0)
+  assert.deepEqual([...delivered([entry,{...entry,id:'b'}],[{...echo,input_id:'b'}])],['b'])
+  assert.equal(delivered([{...entry,after:undefined}],[{...echo,timestamp:entry.time-1}]).size,0)
+  assert.equal(delivered([{...entry,submitted:sendDigest('Yes\n@file:one')}],[echo]).size,0)
+  assert.deepEqual([...delivered([{...entry,files:['one'],submitted:sendDigest('Yes\n@file:one')}],[{...echo,text:'Yes\r\n@file:one'}])],['a'])
+})
+test('delivery rejects a stale, replaced, cancelled or unrelated acknowledgement',()=>{
+  const send={...entry,admission:'token'}
+  const ack={admission_id:'token',ref:{session_id:'s',profile_id:'f'},sequence:12,authority_epoch:1,execution_generation:3,status:'terminal',outcome:'completed'} as PromptReceiptResult
+  assert.ok(acknowledged(send,ack))
+  for(const outcome of ['replaced','rejected','cancelled','expired'])assert.ok(!acknowledged(send,{...ack,outcome}))
+  assert.ok(!acknowledged(send,{...ack,status:'unknown'}))
+  assert.ok(!acknowledged(send,{...ack,admission_id:'other'}))
+  assert.ok(!acknowledged({...send,sid:'different'},ack))
+})

@@ -1,0 +1,809 @@
+import type { Head } from '../hq/heads/head'
+import type * as W from '../../vendor/hermes/gateway-contract.generated'
+
+export const shapes = [
+  'blob',
+  'cloud',
+  'square',
+  'sparkle',
+  'clover',
+  'heart',
+  'flower',
+  'drop',
+  'pill',
+  'triangle',
+  'house',
+  'sun',
+  'hexagon',
+] as const
+export const swatches = {
+  White: '#fcfcfc',
+  Brown: '#a06b39',
+  Red: '#fb2b3e',
+  Orange: '#fd690f',
+  Amber: '#f59312',
+  Yellow: '#ffd400',
+  Green: '#14c16f',
+  Teal: '#13b8a5',
+  Blue: '#1e86fc',
+  Purple: '#8f59f9',
+  Pink: '#fc3199',
+  Gray: '#787878',
+}
+export interface Face {
+  head?: Head
+  shape: string
+  color: string
+  image?: string
+}
+export interface Bot extends Face {
+  usesDefaultFace?: boolean
+  headRevision?: number
+  avatarRevision?: string
+  avatarChecked?: boolean
+  primary?:boolean
+  gatewayReadOnly?:boolean
+  pendingSave?:'photo'|'appearance'
+  id: string
+  name: string
+  description: string
+  section: string
+  pinned: boolean
+  hidden: boolean
+  model: string
+  provider: string
+  preview: string
+  lastActive: number
+  session?: string
+  photo?: boolean
+  members?: string[]
+  roomRevision?: number
+  localRoom?: boolean
+  appRoom?:boolean
+  handles?: Record<string, string>
+  memberIds?: Record<string, string>
+  linkedMembers?: Record<string, string>
+  roomSeq?: number
+}
+export type BotEdit = Partial<
+  Pick<Bot, 'name' | 'description' | 'shape' | 'color' | 'section' | 'pinned' | 'hidden'>
+> & { photoData?: string | null; head?: Head | null; headRevision?: number }
+export type RoomFile = Required<Omit<W.GroupsAttachmentDownloadParams, 'profile'>>
+export interface Attachment {
+  taskFile?: import('./tasks').TaskFile
+  memo?:import('./voiceMemo').Memo
+  indexed?:import('./artifacts').ArtifactRef
+  roomFile?: RoomFile
+  missing?: boolean
+  cached?: boolean
+  upload?: 'waiting'|'uploading'|'uploaded'|'failed'
+  id: string
+  name: string
+  mime: string
+  bytes: number
+  url?: string
+  path?: string
+}
+export interface Message {
+  id: string
+  voiceTitle?: string
+  /** v1 speech turn tags. An explicit empty list disables legacy matching. */
+  voiceFolds?: string[]
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'error'
+  text: string
+  time: number
+  name?: string
+  args?: string
+  result?: string
+  inlineDiff?:string
+  screenCapture?:string
+  imagePath?:string
+  outputToken?: string
+  partialOutput?: boolean
+  progress?: string
+  durationSeconds?: number
+  /** Wall time of the reply, recorded on its first tool when it finishes. */
+  workSeconds?: number
+  toolFailed?: boolean
+  outcomeUnavailable?: boolean
+  stopped?: boolean
+  pending?: boolean
+  files?: Attachment[]
+  author?: string
+  authorID?: string
+  plugin?: {name:string;attrs:Record<string,string>}
+  recovery?: 'billing'|'reconnect'|'owner'|'busy'|'context'|'start'|'retry'
+  sourceLine?: string
+  sourceId?: string
+  replyContext?: {id?:string; text:string}
+  fallback?: {title:string; detail?:string}
+  revealAt?: number
+  reaction?: string
+  reactionRow?:number
+  roomThread?: string
+  update?: { title: string; kind: 'job' | 'helper' | 'process' | 'continuation' | 'wake' | 'notice' | 'plugin' | 'command' | 'side'; question?: boolean; attention?: boolean; failed?: boolean }
+  decision?: { id: string; kind: string; choice: string }
+  reactions?: { author: string; emoji: string;at?:number }[]
+  callId?: string
+  deferredTool?: boolean
+  /** Local display state. A live dismissal can also identify its pending tool call. */
+  questionDismissed?: boolean
+  dismissedCall?: { id?: string; question: string }
+  thought?: string
+  thoughtSeconds?:number
+  outputWarning?:string
+  commentary?: boolean
+  delivery?: 'sending' | 'queued' | 'failed' | 'unknown'
+  uploadAttempt?: string
+  /** A projection of a summarized, truncated or command turn cannot be resubmitted as plain text. */
+  protectedTurn?: boolean
+  /** Exact selection captured for a quoted reply, local to the composer. */
+  excerpt?: boolean
+  segment?: number
+  run?: string
+}
+export type Question = {
+  id: string
+  /** Public introduction from the matching live clarify call, local to this view. */
+  toolExplanation?: string
+  context?: string
+  minimized?: boolean
+  protectedKind?: 'password'|'code'|'unlock'|'save'
+  vaultHost?:string
+  site?:string
+  recommended?:string
+  locked?:Record<string,string|null>
+  expiresAt?: number
+  frame?: string
+  reasonAllowed?: boolean
+  draft?: { answer: string; answers: Record<string, string>; picks: Record<string, string[]> }
+  type: 'approval' | 'clarify' | 'secret' | 'sudo' | 'connection'
+  generation: number
+  rpc?: boolean
+  title: string
+  detail?: string
+  choices?: string[]
+  multi?: boolean
+  questions?: W.ClarifyQuestion[]
+  targets?: W.ConnectionOperationTarget[]
+}
+export interface Page {
+  rows: Message[]
+  next?: string
+  reset?: boolean
+}
+export interface Chat extends Page {
+  sid?: string
+  title?: string
+  running: boolean
+  generation: number
+  model?: string
+  revision?: number
+  provider?: string
+  prompts: Question[]
+  held?: boolean
+  queued: W.CanonicalPendingAdmission[]
+  todos?: W.TodoState
+  todoRun?:string
+  source?: string
+  archived?: boolean
+  roomFiles?: boolean
+  cwd?: string
+  reasoning?: string
+  tier?: string
+  approvalMode?: string
+  fullAccess?:boolean
+  storedId?:string
+  modelSession?:boolean
+  autoGuidance?:boolean
+  contextLength?:number
+  repoBranch?:string
+  projectName?:string
+  projectId?:string
+  reactionsMissing?:boolean
+  seq?: number
+  epoch?: string
+  usage?: W.Usage | null
+  readonly?: string
+  groupActions?: W.RoomDriverStatus['pending_actions']
+  groupPause?:string
+  groupActivity?:W.RoomMemberActivity[]
+  groupMethods?:string[]
+  groupError?:string
+  appGroup?:Omit<import('./appGroups').AppStatus,'prompts'>
+}
+export type ReplyLink = { sid: string; cut?: string; created?:number; seeded?:boolean; unread?:boolean; pendingNote?:boolean; seen?:number }
+export interface Thread extends Chat {
+  faceResult?:{state:'success'|'failure';until:number}
+  unread?:boolean
+  busyThread?:{key:string;at:number;optedOut?:boolean}
+  returning?:boolean
+  branchProblem?:string
+  helpers?: import('./helpers').Helper[]
+  promptDisconnected?: boolean
+  cachedAt?:number
+  waitingReason?:string
+  pendingThought?:string
+  thinkingSince?:number
+  thinkingMs?:number
+  compacting?:boolean
+  attention?:{key:string;text:string;detail?:string;until?:number;level?:string}[]
+  browserScope?: string
+  suggestedPage?:{url:string;label:string}
+  branch?: { parent: string; row: number; ref: string; id: string; title: string;expected?:string;independent?:boolean }
+  profile: string
+  requested?: string
+  loading?: boolean
+  error?: string
+  typing?: string
+  draft: string
+  draftTitle?: string
+  links?: string[]
+  draftProject?: ChatProject
+  files: Attachment[]
+  quoted?: Message
+  submitting?: boolean
+  streamId?: string
+  /** Transient input only. Never copy raw stream data onto a Message or into storage. */
+  segmentBuffer?: { id: string; run?: string; segment?: number; source: string; since: number }
+  turn?: { id: string; since: number }
+  activity?: string
+  modelOverride?: W.CanonicalModelOverride
+}
+export type DesktopEvent =
+  | { kind: 'linkedChat'; token: string; view: import('./linkedBots').LinkedView }
+  | import('./macShortcuts').ShortcutEvent
+  | {kind:'macShareReady'}
+  | {kind:'macAccessChanged'; draft?:boolean}
+  | {kind:'macPushChanged'}
+  | {kind:'clawChange';profile:string;page:string}
+  | {kind:'clawProgress';profile:string;detail:string}
+  | import('./liveVoice').VoiceEvent
+  | {kind:'vaultChanged';profile?:string}
+  | {kind:'utilityOwner';intent:import('./utilityWindows').UtilityIntent}
+  | {kind:'utilityAccess';readOnly:boolean}
+  | import('./shells').ShellEvent
+  | import('./watch').WatchEvent
+  | {kind:'preview';profile:string;sid:string;close:boolean;url:string;label:string}
+  | {kind:'noticeAnswer'; profile:string; sid:string; receipt:Message; id:string; generation:number; frame?:string;anchor?:string}
+  | {kind:'noticeError'; detail:string}
+  | { kind: 'upload'; message: string; file: string; state: NonNullable<Attachment['upload']> }
+  | { kind: 'releaseTools' }
+  | { kind: 'awake' }
+  | { kind: 'audioInterrupted' }
+  | { kind: 'usageChanged'; profile: string; accounts?: boolean }
+  | { kind: 'gatewayRenamed'; name:string }
+  | { kind: 'gatewaySwitching'; available: boolean }
+  | { kind: 'gatewayTabs'; snapshot: import('./gatewayTabs').GatewayTabSnapshot }
+  | ({ kind: 'gatewayTabPage' } & import('./gatewayTabs').GatewaySelection)
+  | { kind: 'attachmentLimit'; mb: number }
+  | { kind: 'hardware'; enabled: boolean }
+  | { kind: 'appUpdate'; phase: HostInfo['appUpdate'] }
+  | { kind: 'recoveryUnavailable' }
+  | { kind: 'sendSaved'; id: string; profile: string }
+  | import('./browser').BrowserEvent
+  | {
+      kind: 'chat'
+      profile: string
+      sid: string
+      type: string
+      payload: Record<string, unknown>
+      seq?: number
+      epoch?: string
+      generation?: number
+      run?: string
+    }
+  | { kind:'boardChanged'; board:string }
+  | { kind:'commandHistory'; profile:string; sid:string }
+  | { kind: 'connection'; profile: string; state: 'online' | 'offline' | 'reconnecting' }
+  | { kind: 'request'; profile: string; sid: string; request: Question }
+  | { kind: 'navigate'; action: string; profile?: string; sid?: string; task?: string }
+  | { kind: 'refresh'; profile: string; rooms?: boolean; jobs?: boolean }
+  | { kind: 'voice'; profile: string; type: string; text: string }
+
+export const allowedMethods = [
+  'profiles.describe',
+  'projects.list',
+  'projects.project_sessions',
+  'projects.create',
+  'projects.update',
+  'projects.set_active',
+  'projects.archive',
+  'projects.add_folder',
+  'projects.remove_folder',
+  'projects.set_primary',
+  'session.context_breakdown',
+  'session.control.read',
+  'rollback.list',
+  'rollback.diff',
+  'inbox.list',
+  'inbox.read',
+  'subagent.tail',
+  'subagent.interrupt',
+  'subagent.steer',
+  'process.kill',
+  'learning.frames',
+  'insights.get',
+  'bot_delivery.list',
+  'skills.manage','delegation.status','session.foreign.list','session.foreign.preview','session.foreign.import',
+  'subagent.list',
+  'process.list',
+  'plugins.list',
+  'mcp.servers.status',
+  'commands.catalog',
+  'complete.slash',
+  'setup.status',
+  'setup.runtime_check',
+  'mcp.catalog',
+  'profiles.get_asset',
+  'model.options',
+  'session.stats',
+  'usage.bars',
+  'connectors.catalog',
+  'connectors.list',
+  'connectors.connect',
+  'connectors.operation.status',
+  'connectors.tools',
+  'vault.list',
+  'vault.sources',
+  'cron.manage',
+  'display.status',
+  'display.thumbnail',
+  'display.start',
+  'display.stop',
+  'groups.list',
+  'groups.log',
+  'groups.state',
+  'groups.capabilities',
+  'groups.rename',
+  'groups.members.update',
+  'groups.create',
+  'groups.stop',
+  'session.interrupt',
+  'prompt.cancel',
+  'prompt.resume_queue',
+  'prompt.steer_queued',
+  'prompt.replace_queued',
+  'message.react',
+] as const
+type RpcMap = Omit<W.RpcMethods, keyof W.CanonicalRpcMethods> & W.CanonicalRpcMethods
+export type RpcName = Extract<(typeof allowedMethods)[number], keyof RpcMap>
+export type RpcInput<M extends RpcName> = RpcMap[M]['params']
+export type RpcOutput<M extends RpcName> = RpcMap[M]['result']
+export type HostInfo = {
+  appUpdate?: 'downloading' | 'ready'
+  readOnly?:boolean
+  forcedReadOnly?:boolean
+  deviceReadOnly?:boolean
+  touchID?:boolean
+  attachmentLimitMB: number
+  hardware: boolean
+  startupHardware: boolean
+  name: string
+  machine: string
+  system: string
+  version: string
+  platform: string
+  quitReminders?:boolean
+  macPush?:boolean
+  protectedPrompt?:boolean
+  nativeWorkspace?: boolean
+  /** Stable identity of this window's gateway. Never resolve Favorites by display name. */
+  gatewayId?: string
+  favoriteAccountDigest?: string
+  gatewayName?: string
+  canSwitchGateways?: boolean
+  engine?: 'openclaw'
+  clawCatalogs?: {
+    botModel?: boolean
+    approvals?: boolean
+    providers?: boolean
+    agentFiles?: boolean
+    agentFileContents?: boolean
+    jobs?: boolean
+    projects?: boolean
+    memory?: boolean
+    channels?: boolean
+    mcp?: boolean
+    usage?: boolean
+    skills: boolean
+    skillSearch: boolean
+    skillTools: boolean
+    plugins: boolean
+    pluginBrowse: boolean
+    pluginPages: boolean
+  }
+  account?:{user:string;provider:string}
+  gatewayPrefill?: { address: string; name: string }
+  zone: string
+}
+export type ChatRef = { profile: string; sid?: string }
+export type ChatProject = { id: string; name: string; key?: string }
+export type RecoveryItem = ChatRef & {
+  id: string
+  text: string
+  time: number
+  files: string[]
+  admission?: string
+  cardSource?: string
+  roomThread?: string
+}
+export type RecoveredSend = {payload:Outgoing; time:number; admission?:string}
+export type DeliveryReview = {accepted:string[]; waiting:RecoveredSend[]}
+export type Outgoing = ChatRef & {
+  /** Local to a single IPC send. Never serialized to the gateway or recovery journal. */
+  uploadAttempt?: string
+  /** Largest numbered row in this chat before the optimistic bubble. */
+  after?: number
+  text: string
+  id: string
+  files: Attachment[]
+  cardSource?: string
+  fresh?: boolean
+  draftTitle?: string
+  project?: ChatProject
+  queued?: boolean
+  command?: boolean
+  commandToken?: string
+  roomThread?: string
+  seedThread?:boolean
+  threadNote?:string
+  /** A user-typed chat message only. Automatic actions, replies and retries never redirect an execution. */
+  mode?:import('./busyMode').BusyMode
+  steerGeneration?:number
+  model?: W.CanonicalModelOverride
+  voice?: boolean
+  voiceContext?:string
+}
+export type Receipt = { sid: string; status: string; run: string; cwd?: string; generation?: number; queueId?: string; modelSession?:boolean; autoGuidance?:boolean }
+export type Inspection = Pick<
+  W.ProfilesDescribeResult,
+  'soul' | 'toolsets' | 'skills' | 'model' | 'mcp_servers'
+>
+export type FolderGrant = { remote?:boolean; grant: string; profile: string; root: string; jump?:{changes:boolean;file?:string;cwd?:string} }
+export type FolderRef = Pick<FolderGrant, 'grant' | 'profile'> & { path: string }
+export type FolderRow = { name: string; kind: 'file' | 'folder' | 'link' }
+export type PlayerRequest = {ticket:string;position:number;playing:boolean;volume:number;muted:boolean;speed:number}
+export type FilePreview = {
+  sourceId?:string
+  ticket?:string
+  name: string
+  type: 'image' | 'text' | 'audio' | 'video' | 'other' | 'workbook'
+  truncated?:boolean
+  data?: string
+  size: number
+}
+export type ScreenOwner = 'bot' | 'you' | 'another'
+export type ScreenPacket = { id: string } & (
+  { kind: 'open' | 'close' } | { kind: 'owner'; owner: ScreenOwner } | { kind: 'data'; data: ArrayBuffer }
+)
+export type RemoteGatewayState = {
+  active: string
+  gateways: { id: string; name: string; base: string; engine?: 'openclaw'; transport?: 'ssh' | 'cloud' }[]
+}
+export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentOps & import('./macShortcuts').ShortcutOps & import('./macShare').ShareOps & import('./macTasks').MacTaskOps & import('./macAccess').MacAccessOps & import('./clawCommands').CommandOps & import('./clawTools').ClawToolOps & import('./clawSide').SideOps & import('./phone').PhoneOps & import('./liveVoice').LiveVoiceOps & import('./liveWords').WordsOps & import('../../electron/composio').ComposioOps & import('../../electron/nousAccounts').NousOps & import('../../electron/dashboard').DashboardOps & import('../../electron/connectorHealth').HealthOps & import('../../electron/marketplace').MarketOps & import('../../electron/mcpPolicies').PolicyOps & import('../../electron/mcpAccounts').McpAccountOps & import('../../electron/linkWallet').LinkOps & import('./vault').VaultOps & import('../../electron/browserPolicy').BrowserPolicyOps & import('./ssh').SSHOps & import('./agent').AgentOps & import('../../electron/serviceSettings').ServiceOps & {
+  recentChats: [undefined, import('./continuity').Shelf|undefined]
+  keepChats: [import('./continuity').Shelf,void]
+  clearChats: [undefined,void]
+  draftIndex: [undefined,import('./continuity').DraftIndex[]]
+  draftFiles: [import('./continuity').DraftRef & {ids:string[];links?:string[]},void]
+  restoreFiles: [import('./continuity').DraftRef, Attachment[]]
+  preferenceSync: [import('./sync').SyncRequest,import('./sync').SyncAnswer]
+  gatewayReadOnly:[{enabled:boolean},boolean]
+  gatewayRename: [{id:string;name:string},RemoteGatewayState]
+  gatewayList: [undefined, RemoteGatewayState]
+  cloud:[import('./cloud').CloudCommand,import('./cloud').CloudView]
+  systemChat:[{enabled?:boolean},boolean]
+  shareMenuSettings:[undefined,void]
+  desktopMenu:[import('./desktop').DesktopMenu,void]
+  closeWindow:[undefined,void]
+  liveTool: [{token:string;tool:import('../liveTools').LiveTool;active:boolean},void]
+  gatewayProbe: [{address:string;access?:import('./gateways').AccessToken},import('./gateways').SignInOptions]
+  gatewayAdd: [import('./gateways').GatewayLogin, void]
+  openClawFind:[undefined,import('./gateways').NearbyClaw[]]
+  openClawInspect:[{address:string},{address:string;fingerprint:string;trusted:boolean}]
+  openClawAdd: [import('./gateways').OpenClawLogin, { pairing: string } | undefined]
+  gatewayCancel: [undefined, void]
+  gatewayUse: [{ id: string } & Partial<import('./gatewayTabs').GatewaySelection>, void]
+  gatewayTabs: [import('./gatewayTabs').GatewayTabRequest, import('./gatewayTabs').GatewayTabSnapshot]
+  gatewayPresence: [import('./gateways').GatewaySnapshot,void]
+  gatewayBackground: [{enabled?:boolean},boolean]
+  gatewayDirectory: [{refresh:boolean},import('./gateways').GatewaySection[]]
+  linkedBots: [{refresh?: boolean; change?: import('./linkedBots').LinkChange}, {
+    sources: import('./linkedBots').LinkedSource[]; directory: import('./gateways').GatewaySection[]
+  }]
+  linkedChat: [import('./linkedBots').LinkedRequest, import('./linkedBots').LinkedView | undefined]
+  gatewayRemove: [{ id: string }, RemoteGatewayState]
+  hqImport: [import('./legacy').LegacyRequest,import('./legacy').LegacyResult]
+  gatewayBackup: [import('./gatewayBackup').GatewayBackupRequest,import('./gatewayBackup').GatewayBackupResult]
+  modelSetup: [import('./modelSetup').ModelSetupRequest,import('./modelSetup').ModelSetupResult]
+  jobDetails: [import('./jobs').JobRequest, import('./jobs').JobResponse]
+  tileWindow:[import('./tileWindow').WindowRequest,boolean]
+  tileWork:[import('./tileRequests').TileWorkChange,import('./tileRequests').TileWorkState]
+  tiles: [import('./tiles').TileRequest, import('./tiles').TileBoard]
+  pageVersions: [import('./tiles').VersionRequest, import('./tiles').VersionResult]
+  tileVersions: [import('./tiles').VersionRequest, import('./tiles').VersionResult]
+  tileSnapshot: [import('./tiles').TileSnapshot, Uint8Array|undefined]
+  artifactList:[import('./artifacts').ArtifactQuery,import('./artifacts').ArtifactResult]
+  remotePreview:[import('./artifacts').ArtifactRef,FilePreview & {path:string}]
+  artifactPreview:[import('./artifacts').ArtifactRef,FilePreview & {path:string}]
+  tilePreview: [{ profile: string; id: string; media?:boolean }, FilePreview & {managedTile?:boolean; usage?:import('./dashboard').TileUsage}]
+  terminalOpen: [import('./setup').TerminalOpen, void]
+  terminalClose: [{ id: string }, void]
+  hermesHelp: [{ profile: string; topic?: string }, import('./setup').HelpIndex]
+  providerKey: [
+    { profile: string; slug: string } & (
+      { action: 'save'; apiKey: string } | { action: 'disconnect'; confirm: string }
+    ),
+    void,
+  ]
+  managePlugin:[import('./plugins').PluginManagement,import('./plugins').PluginReport]
+  checkins:[import('./checkins').CheckRequest,import('./checkins').CheckOverview]
+  deck:[import('./checkins').DeckRequest,import('./checkins').DeckSnapshot]
+  gbrain: [import('./gbrain').GBrainQuery, import('./gbrain').GBrainData]
+  pluginAction: [
+    { profile: string; key: string; change?: import('./agent').PluginChange },
+    { plugin: import('./agent').PluginView; restart?: boolean },
+  ]
+  mcpAction: [
+    { profile: string } & import('./agent').McpAction,
+    { message: string; tools?: { name: string; description: string; hints?:string[] }[] },
+  ]
+  sessionControl: [
+    {
+      profile: string
+      sid: string
+      action: import('./agent').ControlAction
+      revision: string
+      args?: W.SessionControlArgs
+    },
+    { output: string; control: W.SessionControlSnapshot },
+  ]
+  chatReport: [{ profile: string; sid: string; name: string }, string]
+  chatCommand: [import('./hermesCommands').CommandRequest, import('./hermesCommands').CommandReply]
+  commandHistory: [{profile:string;sid:string},import('./hermesCommands').CommandEntry[]]
+  modelContext:[{profile:string},{model?:string;provider?:string;automatic?:number;configured?:number}]
+  toolOutput:[{token:string;offset?:number;full?:boolean},import('./toolOutput').OutputPage]
+  modelControls:[{profile:string;sid:string},import('./modelPreferences').ChatControls]
+  modelChange:[import('./modelPreferences').ModelChange,import('./modelPreferences').ControlResult]
+  moveProjectChat:[{profile:string;sid:string;project:string;name:string;directory:string;generation:number;revision:number},void]
+  sessionChange: [
+    { profile: string; sid: string } & (
+      | { action: 'reasoning'; effort: string }
+      | { action: 'workspace'; directory: string; generation?:number; revision?:number }
+      | { action: 'compress'; focus: string; preview: true }
+      | { action: 'compress'; focus: string; preview: false; generation: number; revision: number }
+    ),
+    { generation: number; revision: number; lines: string[]; status: string; notice?: string },
+  ]
+  watchBoard:[{board?:string},void]
+  environmentReveal:[import('../../electron/environment').RevealRequest,void]
+  providerSignIn:[import('../../electron/providerSignIn').ProviderQuery,Awaited<ReturnType<import('../../electron/providerSignIn').ProviderSignIns['run']>>]
+  providerRotation:[import('../../electron/providerPool').RotationQuery,string]
+  providerPool:[import('../../electron/providerPool').PoolQuery,Awaited<ReturnType<typeof import('../../electron/providerPool').providerPool>>]
+  browserCloud:[{edit?:import('../../electron/cloudBrowser').CloudEdit},import('../../electron/cloudBrowser').CloudState]
+  watchConfig:[{profile:string;change?:import('./watch').BrowserChange;sources?:boolean;review?:string},import('./watch').BrowserConfig]
+  shells:[import('./shells').ShellRequest,import('./shells').ShellView|undefined]
+  watchBrowser:[import('./watch').WatchRequest,void]
+  browserLogin:[import('./browser').LoginTarget&{handle:string},number]
+  browser: [import('./browser').BrowserCommand, void]
+  browserHistory:[import('./browser').BrowserHistoryCommand,import('./browser').SavedPages]
+  screenOpen: [{ profile: string; id: string }, void]
+  screenClose: [{ id: string }, void]
+  screenSetup:[undefined,{sha256:string;file:Attachment}]
+  screenShots:[import('./screenShots').CaptureRequest,import('./screenShots').CaptureResult]
+  screenControl: [{ id: string; take: boolean }, ScreenOwner]
+  localRoster: [undefined, { bots: Bot[]; installation?: 'installed' | 'missing' | 'override' }]
+  host: [undefined, HostInfo]
+  reviewAppUpdate: [undefined, void]
+  clawUpdates: [{ profile: string }, { gateway: boolean; plugins: string[] }]
+  gatewayInfo: [
+    { profile: string },
+    { version?: string; status?: string; platforms: { label: string; state: string }[] },
+  ]
+  favoriteStatus: [{profile:string}, Awaited<ReturnType<typeof import('../../electron/favoriteStatus').favoriteStatus>>]
+  cancelSetup: [{id:string},void]
+  roster: [{ restart?: boolean; start?: boolean; setupId?:string }, Bot[]]
+  preview: [{ profile: string }, Partial<Bot>]
+  open: [ChatRef & { connect?: 'retry' | 'start'; showCards?: boolean }, Chat]
+  history: [{ profile: string; sid: string; cursor: string }, Page]
+  withdrawQueued:[{profile:string;sid:string;admission:string;text:string;generation:number},boolean]
+  branch: [
+    { profile: string; parent: string; id: string; title: string } & (
+      { kind?: 'reply'; row: number;expected?:string;fromQueue?:string;independent?:boolean } | { kind: 'chat'; row?: number; generation: number; revision: number }
+    ),
+    ReplyLink,
+  ]
+  rename: [{ profile: string; sid: string; title: string; listed?: import('./sessionReview').ReviewStamp }, string]
+  readMark:[{profile:string;sid:string;intent?:import('./readMark').ReadIntent},import('./readMark').ReadResult]
+  sessionAction: [
+    { profile: string; sid: string; listed?: import('./sessionReview').ReviewStamp } & (
+      | { action: 'archive' | 'restore' | 'pin' | 'unpin' | 'read' | 'unread' | 'prepareDelete' }
+      | { action: 'delete'; revision: number; generation: number }
+      | { action: 'rewind'; row: number; revision: number; generation: number }
+    ),
+    { revision: number; generation: number },
+  ]
+  searchMessages: [
+    { profile: string; query: string; scope?: 'stored' | 'archived' | 'pinned' | 'unread'; includeArchived?: boolean },
+    import('./sessionSearch').SessionMatches,
+  ]
+  sessions: [
+    {
+      profile: string
+      scope?: 'live' | 'stored' | 'archived' | 'unread' | 'pinned'
+      query?: string
+      cursor?: string
+    },
+    W.CanonicalListResult,
+  ]
+  cancelUpload: [{ profile: string; id: string; attempt: string }, boolean]
+  sendGroup: [Outgoing, W.GroupsSendResult]
+  getGroupFile: [RoomFile, Attachment]
+  reactionSetting:[{profile:string;sid:string;on:boolean},void]
+  appGroup:[import('./appGroups').LocalGroupRequest,import('./appGroups').LocalGroupResponse]
+  groupControl:[import('./rooms').RoomRequest,import('./rooms').RoomResult]
+  recoveryList: [undefined, RecoveryItem[]]
+  recoveryReview:[{profile:string;sid:string},DeliveryReview]
+  recoveryDraft:[{profile:string;id:string},Outgoing]
+  recoveryRemove: [{ profile: string; id: string }, void]
+  recoveryCheck: [{ profile: string; id: string }, 'accepted' | 'unconfirmed']
+  send: [Outgoing, Receipt]
+  dismissQuestionCard: [{ profile: string; sid: string; source: string; review: string }, void]
+  orderCheckout: [Pick<Ops['answerCard'][0], 'profile'|'sid'|'generation'|'source'|'token'|'review'>, void]
+  answerCard: [
+    {
+      profile: string
+      sid: string
+      generation: number
+      source: string
+      token: string
+      action: string
+      entry: string
+      review: string
+      previous?: string
+    },
+    Receipt & { label: string; mark: string },
+  ]
+  answer: [
+    {
+      profile: string
+      sid: string
+      id: string
+      generation: number
+      type: Question['type']
+      value: string
+      review: string
+      dismiss?: boolean
+      dismissedCall?: string
+      frame?: string
+      reason?: string
+      answers?: Record<string, string|null>
+      lock?: {qid:string; answer:string|null}
+      anchor?:string
+      rpc?: boolean
+      nativeInput?:boolean
+    },
+    {remaining?:string[]; receipt?:Message; cancelled?:boolean},
+  ]
+  instructions:[{profile:string;action:'read'|'forget'}|{profile:string;action:'remember';draft:{original:string;text:string}}, {original:string;text:string}|undefined]
+  photo:[{profile:string;data:string|null},Bot]
+  changeBotHandle:[{profile:string;confirmation:string;displayName:string;next:string},{bot:Bot;cleanupFailed?:boolean}]
+  deleteBot:[{profile:string;confirmation:string;displayName:string},{removed:boolean;cleanupFailed?:boolean}]
+  create: [
+    {
+      head?: Head | null
+      cloneFrom?:string
+      id: string
+      name: string
+      shape: string
+      color: string
+      description?: string
+      section?: string
+      photoData?: string|null
+    },
+    Bot,
+  ]
+  edit: [{ profile: string; changes: BotEdit }, Bot]
+  configure: [
+    {
+      profile: string
+      expectedSoul?: string
+      changes: Pick<
+        W.ProfilesConfigureParams,
+        | 'soul'
+        | 'model'
+        | 'provider'
+        | 'enabled_toolsets'
+        | 'disabled_skills'
+        | 'enabled_mcp_servers'
+        | 'confirm_expensive_model'
+      >
+    },
+    W.ProfilesConfigureResult,
+  ]
+  folderOpen: [ChatRef & {projectId?:string;startAt?:string;favorite?:{id:string;action:'open'|'choose'|'forget'}}, FolderGrant | undefined]
+  referenceList: [ChatRef & {kind:'file'|'folder';value:string}, import('./composerReferences').ReferencePath[]]
+  referencePick: [ChatRef & {choice:import('./composerReferences').ReferenceChoice;grant?:string}, Attachment]
+  referenceReview: [ChatRef & {id:string}, import('./composerReferences').ReferencePreview]
+  folderClose: [{ grant: string }, void]
+  folderRead: [FolderRef & { hidden: boolean }, FolderRow[]]
+  folderPreview: [FolderRef, FilePreview & { path: string }]
+  folderReveal: [FolderRef, void]
+  folderChanges: [FolderRef, { name: string; code: string }[]]
+  folderDiff: [FolderRef & { name: string }, { staged: string; working: string }]
+  defaultFolder: [{ action:'read'|'choose'|'clear'; profile?:string; path?:string }, string|undefined]
+  pick: [{ folder?: boolean; showHidden?: boolean }, Attachment[]]
+  stage: [{ name: string; mime: string; data: ArrayBuffer }, Attachment]
+  inspect: [{ path: string }, FilePreview]
+  showFile: [{ path: string }, void]
+  mediaClose:[{ticket:string},void]
+  memoAudio:[{ticket:string},ArrayBuffer|undefined]
+  mediaWindow:[PlayerRequest,void]
+  fileRelease:[{token:string},void]
+  fileExport:[{token:string;share?:boolean},boolean]
+  linkedNote:[{token:string;href:string},FilePreview&{path:string}]
+  mediaThumb:[{id:string;path:string},FilePreview|undefined]
+  savePhoto:[{name:string;data:ArrayBuffer;share:boolean},boolean]
+  channelSetup:[Parameters<ReturnType<typeof import('../../electron/channelSetup').channelSetup>>[0],Awaited<ReturnType<ReturnType<typeof import('../../electron/channelSetup').channelSetup>>>]
+  clawRead:[import('./clawSections').ClawRead,import('./clawSections').ClawItem[]]
+  clawAnalytics: [import('./clawAnalytics').ReportRequest, import('./clawAnalytics').Analytics]
+  clawUsageDetail: [{ profile:string; token:string; id:string }, import('./clawAnalytics').SessionDetail]
+  clawUsage: [{ profile: string }, { groups: import('./usageLimits').ProviderLimits[]; refreshing: boolean }]
+  maintenanceCheck:[{force?:boolean; summary?:boolean},Awaited<ReturnType<typeof import('../../electron/maintenance').checkUpdate>>]
+  maintenanceReceipt:[{},Awaited<ReturnType<typeof import('../../electron/maintenance').lastUpdate>>]
+  maintenanceStatus:[import('../../electron/maintenance').Run,Awaited<ReturnType<typeof import('../../electron/maintenance').operationStatus>>]
+  maintenanceRun:[import('../../electron/maintenance').Job&{review?:string},import('../../electron/maintenance').Run]
+  maintenanceChange:[import('../../electron/maintenance').UpdateChange,Awaited<ReturnType<typeof import('../../electron/maintenance').changeUpdate>>]
+  billing:[{profile:string},Awaited<ReturnType<typeof import('../../electron/billing').billing>>]
+  gatewayUsage:[{days:number},Awaited<ReturnType<typeof import('../../electron/maintenance').usage>>]
+  mergedChats:[{profile:string;ids:string[]},string[]]
+  projectReview:[{profile:string}&({kind:'repo';project:string}|{kind:'status';id:string}),{
+    repository?:{path:string;main:string;publicRepo:string;mirror:boolean}
+    folders?:string[]
+    destinations?:string[]
+    manual?:boolean
+    items?:{state:string;title:string;branch:string;base:string;repo:string;checks:string[];files:string[];comments:string[];summary:string;url?:string;number?:number;failed:boolean;patches:{path:string;patch:string;cut:boolean}[]}[]
+  }]
+  projectReviewChange:[{profile:string}&({kind:'mark';id:string;closed:boolean}|{kind:'link'|'unlink';project:string;folder?:string;publicRepo:string;before?:Ops['projectReview'][1]['repository']}),void]
+  skillContent:[{profile:string;name:string},string]
+  toolsetUsage:[{profile:string},import('./gatewayTools').ToolStats[]]
+  learningGraph:[{profile:string},ReturnType<typeof import('./gatewayTools').learningGraph>]
+  learningRecord:[{profile:string;id:string},string]
+  notices: [undefined, string]
+  external: [{ url: string }, void]
+  export: [{ name: string; content: string }, boolean]
+  shareText:[{text:string},void]
+  shareTable:[{rows:string[][]},boolean]
+  linkPreview:[{url:string},import('./browser').LinkPreview]
+  reminderSchedule:[{rows:import('../../electron/quitReminders').Deadline[]},string[]]
+  notify: [import('./notifications').Notice,void]
+  macPush: [{action:'status'|'enable'|'disable'},import('../../electron/macPush').MacPushStatus]
+  clearNotices:[import('./notifications').ClearNotices,void]
+  openWorkspace: [{ id: string }, void]
+  relaunch: [undefined, void]
+  attachmentLimit: [{ mb: number }, void]
+  hardware: [{ enabled: boolean }, void]
+  stageMemo:[{data:ArrayBuffer;wave:number[];transcript:string},Attachment]
+  speechClip:[{profile:string;text:string},string]
+  speechStatus:[{profile:string},{mode:string;engines:{id:string;available:boolean}[]}]
+  transcribe: [{ profile: string; data: ArrayBuffer; mime?:'audio/webm'|'audio/wav';relay?:boolean }, string]
+}
+export interface Bridge {
+  utility?: import('./utilityWindows').WindowView['kind']
+  windowAction(command:import('./utilityWindows').UtilityCommand):Promise<import('./utilityWindows').UtilityLaunch|void>
+  call<K extends keyof Ops>(key: K, payload: Ops[K][0]): Promise<Ops[K][1]>
+  rpc<M extends RpcName>(profile: string, method: M, params: RpcInput<M>): Promise<RpcOutput<M>>
+  listen(fn: (event: DesktopEvent) => void): () => void
+  dropped(file: File): Promise<Attachment>
+  terminalSend(packet: import('./setup').TerminalInput): void
+  terminalListen(fn: (packet: import('./setup').TerminalOutput) => void): () => void
+  clawLiveListen(fn:(packet:import('./clawLive').LivePacket)=>void):()=>void
+  screenSend(id: string, data: ArrayBuffer): void
+  screenListen(fn: (packet: ScreenPacket) => void): () => void
+}
+declare global {
+  interface Window {
+    hq: Bridge
+  }
+}

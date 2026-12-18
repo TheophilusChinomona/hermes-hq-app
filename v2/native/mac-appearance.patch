@@ -1,0 +1,49 @@
+--- a/App/Debug/ThemeDebugHooks.swift
++++ b/App/Debug/ThemeDebugHooks.swift
+@@ -156,6 +156,28 @@
+         }
+     }
+ 
++    #if targetEnvironment(macCatalyst)
++    // Catalyst presents this demo in a separate sheet. Its content needs the same color trait
++    // as the normal in-window picker, including when a skin changes while the sheet is open.
++    private final class ThemeNavigation: UINavigationController {
++        override func viewDidLoad() {
++            super.viewDidLoad()
++            updateTheme()
++            NotificationCenter.default.addObserver(self, selector: #selector(updateTheme), name: Theme.didChange, object: nil)
++        }
++
++        @objc private func updateTheme() {
++            let generation = Theme.shared.generation
++            traitOverrides[ThemeGenerationTrait.self] = generation
++            guard let window = viewIfLoaded?.window else { return }
++            window.traitOverrides[ThemeGenerationTrait.self] = generation
++            window.updateTraitsIfNeeded()
++        }
++    }
++    #else
++    private typealias ThemeNavigation = UINavigationController
++    #endif
++
+     static func applyAfterLaunch(_ root: MainTabController) {
+         #if targetEnvironment(macCatalyst)
+         let width = UserDefaults.standard.integer(forKey: "HQDebugOwnerPath")
+@@ -189,7 +211,7 @@
+         DispatchQueue.main.asyncAfter(deadline: .now() + (notifications ? 4.0 : 1.0)) {
+             let page: UIViewController = notifications ? NotificationsSettingsController(app: root.services as? AppModel)
+                 : themePage(services: root.services)
+-            let navigation = UINavigationController(rootViewController: page)
++            let navigation = ThemeNavigation(rootViewController: page)
+             let done = { UIBarButtonItem.hqClose(.done, action: UIAction { [weak navigation] _ in
+                 navigation?.dismiss(animated: true)
+             }) }
+@@ -266,7 +288,7 @@
+                 stack.pushViewController(page, animated: false)
+                 return
+             }
+-            let navigation = UINavigationController(rootViewController: themePage(services: nil))
++            let navigation = ThemeNavigation(rootViewController: themePage(services: nil))
+             navigation.topViewController?.navigationItem.rightBarButtonItem = UIBarButtonItem.hqClose(.done, action: UIAction { [weak navigation] _ in
+                 navigation?.dismiss(animated: true)
+             })

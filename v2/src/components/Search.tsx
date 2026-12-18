@@ -1,0 +1,615 @@
+import { viewingActions } from './chatViewing'
+import { appProviders, marketplaceGroup, openRail, providerDetail, railItem } from '../rail'
+import { clawPinLabels, clawPlaces, clawSearchText, type ClawSection } from '../shared/clawSections'
+import {gatewayTools} from '../shared/gatewayTools'
+import {sessionPage} from '../sessionPage'
+import {chatOrigin,ordinaryChat} from '../shared/sessionVisibility'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  ArrowLeft,
+  BookOpen,
+  CircleUser,
+  MessageSquareText,
+  MailQuestion,
+  Command,
+  Globe,
+  MessageCircle,
+  Monitor,
+  Plus,
+  Search as Magnifier,
+  Users,
+  X,
+} from 'lucide-react'
+import type { CanonicalSessionListRow } from '../../vendor/hermes/gateway-contract.generated'
+import {
+  get,
+  guardBotInfo,
+  guardWorkspace,
+  command,
+  navigate,
+  hasUnread,
+  modal,
+  newChat,
+  openAgent,
+  openInspectorTab,
+  selectBot,
+  set,
+  settings,
+  showConversation,
+  useHQ,
+  workProfile,
+} from '../store'
+import { workRoute } from '../shared/gatewayActions'
+import { isOpenClaw, isRemote } from '../shared/availability'
+import { configurationResults, gatewayResults, preferenceResults } from '../settingsSearch'
+import { matchWords } from '../shared/agent'
+import { storedId, millis, errorText, sessionCount } from '../shared/identity'
+import { short } from '../shared/messages'
+import { cleanPreviewText } from '../hq/bot-preview'
+import type { Bot } from '../shared/types'
+import { Button, Dialog, Spinner } from './ui'
+import { navigationIcons, pinIcon } from './NavigationIcon'
+import { configurationIcon, preferenceIcons } from './SettingsIcons'
+import { nativeEntries, openGateways, openNative, workspaceAliases } from '../native'
+import { messageWords } from '../shared/voiceMemo'
+import { workPages, destinations } from '../workspace'
+import { GroupFace } from './Sidebar'
+import { LinkedFace, openLinkedBot, showLinkedBots } from './LinkedBots'
+
+type Hit = {
+  section: string
+  name: string
+  detail?: string
+  pinLabel?: string
+  icon: ReactNode
+  action: () => void
+  unread?: boolean
+}
+type Found = { profile: string; row: CanonicalSessionListRow }
+export function Search({ profile }: { profile?: Bot }) {
+  const host = useHQ((s) => s.host)
+  const native = host?.nativeWorkspace
+  const remote = isRemote(host)
+  const openClaw = isOpenClaw(host)
+  const active = useHQ((s) => s.bots.find((b) => b.id === s.active))
+  const bots = useHQ((s) => s.bots),
+    prefs = useHQ((s) => s.prefs)
+  const [query, type] = useState(()=>profile ? get().sessionQuery || '' : ''),
+    [index, focus] = useState(0)
+  const [history, results] = useState<Found[]>([]),
+    [busy, loading] = useState(false),
+    [cursor, next] = useState<string>()
+  const [error, fail] = useState('')
+  const list = useRef<HTMLDivElement>(null)
+  const composioConnected = useHQ((s) => s.composioConnected)
+  const q = query.trim().toLocaleLowerCase()
+  const revision = useRef(0)
+  const ids = (profile ? [profile.id] : bots.filter((b) => !b.members && !b.hidden).map((b) => b.id)).join(
+    '|',
+  )
+  useEffect(() => {
+    const version = ++revision.current
+    focus(0)
+    results([])
+    fail('')
+    next(undefined)
+    loading(false)
+    if (!profile && q.length < 2) return
+    const timer = setTimeout(
+      async () => {
+        loading(true)
+        const waiting = ids.split('|').filter(Boolean)
+        let errors = 0
+        await Promise.all(
+          [1, 2, 3].map(async () => {
+            while (waiting.length && version === revision.current) {
+              const id = waiting.shift()!
+              try {
+                const data = await sessionPage({ profile: id, query: q || undefined },!!q)
+                if (version !== revision.current) return
+                const rows = q ? data.sessions : data.sessions.filter(ordinaryChat)
+                const matches = (profile ? rows : rows.slice(0, 5)).map((row) => ({
+                  row,
+                  profile: id,
+                }))
+                results((old) => [...old, ...matches])
+                if (profile && data.next_cursor) next(data.next_cursor)
+              } catch (e) {
+                if (version === revision.current) {
+                  errors++
+                  if (profile) fail(errorText(e))
+                }
+              }
+            }
+          }),
+        )
+        if (version === revision.current) {
+          if (!profile && errors > 0) fail('Some Bots couldn’t load their history.')
+          loading(false)
+        }
+      },
+      profile && !q ? 0 : 220,
+    )
+    return () => {
+      clearTimeout(timer)
+      revision.current++
+    }
+  }, [q, ids, !!profile])
+  async function more() {
+    if (!cursor || busy || !profile) return
+    const version = revision.current
+    loading(true)
+    try {
+      const data = await sessionPage({ profile: profile.id, query: q || undefined, cursor },!!q)
+      if (revision.current === version) {
+        results((old) => [...old, ...data.sessions.filter(row=>q||ordinaryChat(row)).map((row) => ({ row, profile: profile.id }))])
+        next(data.next_cursor || undefined)
+      }
+    } catch (e) {
+      if (version === revision.current) fail(errorText(e))
+    } finally {
+      if (version === revision.current) loading(false)
+    }
+  }
+  const linkedBots = useHQ(s => s.linkedBots)
+  const hits: Hit[] = []
+  const target = workProfile()
+  const botName = bots.find((b) => b.id === target)?.name || '@' + target
+  const botSettings = 'Settings · ' + botName
+  if (!profile) {
+    for (const b of bots) {
+      if (b.hidden && !q) continue
+      if (![b.name, '@' + b.id, b.description, b.section].join(' ').toLocaleLowerCase().includes(q)) continue
+      hits.push({
+        section: 'Bots',
+        icon: <GroupFace bot={b} size={28} />,
+        name: b.name,
+        unread: hasUnread(b, prefs),
+        action: () => void selectBot(b.id),
+      })
+    }
+    for (const source of linkedBots ?? []) {
+      for (const bot of source.bots) {
+        if (q && !matchWords([bot.name, '@' + bot.profile, source.name].join(' '), q)) continue
+        hits.push({
+          section: 'Linked Bots',
+          name: bot.name,
+          detail: source.name + ' · @' + bot.profile,
+          icon: <LinkedFace profile={bot.profile} size={28} />,
+          action: () => void openLinkedBot(source.id, bot.profile),
+        })
+      }
+    }
+    if (q) {
+      if(active&&!active.members&&!get().workspace&&!openClaw){
+        for (const [tab, name, terms, Icon] of [
+          ['tools', 'Chat steps', 'tool calls', navigationIcons.workspace],
+          ['library', 'Chat files', 'library attachments', navigationIcons.files],
+          ['helpers', 'Chat helpers', 'subagents', navigationIcons.activity],
+        ] as const) {
+          if (matchWords(name + ' inspector ' + terms, q)) hits.push({
+            section: 'Inspector · ' + active.name, name, icon: <Icon size={20} />,
+            action: () => { modal(); openInspectorTab(tab) },
+          })
+        }
+      }
+      if (matchWords('My profile local account photo display name avatar', q))
+        hits.push({
+          section: 'Actions',
+          name: 'My profile',
+          detail: 'This Mac',
+          icon: <CircleUser size={21} />,
+          action: () => modal('profile'),
+        })
+      if (active && !active.members) {
+        if (matchWords('Bot Info manage Bot profile', q))
+          hits.push({
+            section: 'Actions',
+            name: 'Bot Info',
+            detail: active.name,
+            icon: <GroupFace bot={active} size={28} />,
+            action: () =>
+              guardWorkspace(() => {
+                if (get().noChat) void selectBot(active.id)
+                else navigate('chat')
+                set({ manage: true, floatInfo: false })
+              }),
+          })
+        if (!openClaw && matchWords('Compare Bots profiles handles skills folders',q))
+          hits.push({
+            section:'Actions', name:'Compare Bots', detail:active.name+' · Profiles on this gateway',
+            icon:<Users size={21}/>, action:()=>modal('compareBots',active.id),
+          })
+      }
+      if (matchWords('Sessions other chats', q))
+        hits.push({
+          section: 'Workspace',
+          name: destinations.sessions.label,
+          detail: destinations.sessions.detail,
+          icon: <navigationIcons.sessions size={21} />,
+          action: () => navigate('sessions'),
+        })
+      if (active && matchWords('Library saved messages files links', q))
+        hits.push({
+          section: 'Actions',
+          name: 'Library',
+          detail: 'Saved messages, files and links in this chat',
+          icon: <BookOpen size={21} />,
+          action: () => modal('library'),
+        })
+      if (!openClaw && matchWords('Bot’s computer desktop screen', q.replace("'", '’')))
+        hits.push({
+          section: 'Actions',
+          name: 'Bot’s computer',
+          detail: botName,
+          icon: <Monitor size={21} />,
+          action: () => modal('computer', target),
+        })
+      if (matchWords('Prompt library saved prompts favorite commands snippets', q))
+        hits.push({
+          section: 'Actions',
+          name: 'Prompt library',
+          icon: <MessageSquareText size={21} />,
+          action: () => modal('snippets'),
+        })
+      if (matchWords('Unconfirmed messages delivery recovery outbox', q))
+        hits.push({
+          section: 'Actions',
+          name: 'Unconfirmed messages',
+          icon: <MailQuestion size={21} />,
+          action: () => modal('recovery'),
+        })
+      if (matchWords('In-app Browser web page', q))
+        hits.push({
+          section: 'Actions',
+          name: 'Browser',
+          detail: 'Browse beside this chat',
+          icon: <Globe size={21} />,
+          action: () => {
+            modal()
+            if (!get().browserOpen) command('browser')
+            else {
+              navigate('chat')
+              document.querySelector<HTMLInputElement>('#browser-address')?.select()
+            }
+          },
+        })
+      if (active && !get().workspace && !get().noChat) {
+        for (const { label, icon: Icon, action } of viewingActions(active)) {
+          if (matchWords(label, q))
+            hits.push({ section: 'Actions', name: label, detail: active.name, icon: <Icon size={21} />, action })
+        }
+      }
+      if(matchWords('Edit pins sidebar layout order tabs separators pinned destinations',q))hits.push({
+        section:'Workspace',name:'Edit pins',detail:'Show, hide or reorder destinations for this gateway',icon:<navigationIcons.pin size={20}/>,action:()=>modal('pins')
+      })
+      for (const id of workPages) {
+        if (!workRoute(host, id)) continue
+        const { label, icon } = destinations[id]
+        const Icon = pinIcon(id, icon)
+        const detail = openClaw && id === 'projects' ? 'Project repositories'
+          : remote && id === 'files' ? 'Chat attachments' : destinations[id].detail
+        // Specific OpenClaw queries such as “Scheduled jobs” still open their
+        // named quick view. “Jobs” opens the shared workspace destination.
+        if (matchWords(openClaw ? 'OpenClaw Open Claw ' + label : 'Hermes ' + label + ' ' + detail, q))
+          hits.push({
+            section: 'Workspace',
+            name: label,
+            detail,
+            icon: <Icon size={20} />,
+            action: () => openRail(id),
+          })
+      }
+      const { heading, items: markets } = marketplaceGroup(host)
+      for (const { id, detail } of markets) {
+        const { label, icon } = railItem(id)
+        const section = clawPlaces[id]
+        const aliases = section ? clawSearchText(section, host?.clawCatalogs?.skillSearch) : workspaceAliases[id]
+        if (!matchWords([label, 'Marketplace', heading, aliases].join(' '), q)) continue
+        const Icon = pinIcon(id, icon)
+        hits.push({
+          section: heading,
+          name: label,
+          detail,
+          icon: <Icon size={20} />,
+          action: () => openRail(id),
+        })
+      }
+      if (!openClaw) {
+        for (const id of appProviders) {
+          const { label } = railItem(id)
+          if (!matchWords([label, workspaceAliases[id]].join(' '), q)) continue
+          const Icon = navigationIcons[id]
+          hits.push({
+            section: 'Connect Apps',
+            name: label,
+            detail: providerDetail(id, composioConnected),
+            icon: <Icon size={20} />,
+            action: () => openRail(id),
+          })
+        }
+      }
+      for (const { tab, name, focus, bot } of preferenceResults(q, prefs, host)) {
+        // These actions already open the editor directly from the palette.
+        if (name === 'Keyboard shortcuts' || name === 'My profile') continue
+        const Icon = preferenceIcons[tab]
+        hits.push({
+          section: bot ? botSettings : 'Settings · This Mac',
+          name,
+          detail: name !== tab ? tab : undefined,
+          icon: <Icon className="setting-mark" size={22} />,
+          action: () => settings(tab, undefined, focus),
+        })
+      }
+      // “Main Bot” belongs to the new-chat preference. Keep the gateway
+      // suggestion below settings while exact action names still win below.
+      if (/bot|link|add open|main chat/.test(q) &&
+        matchWords('Add Bots from gateways linked individual OpenClaw Hermes main chat', q))
+        hits.push({
+          section: 'Gateways',
+          name: 'Add Bots from gateways',
+          icon: <navigationIcons.gateway size={20} />,
+          action: showLinkedBots,
+        })
+      for (const { section, route, name, detail } of configurationResults(q, host)) {
+        if (openClaw && markets.some(({ id }) => clawPlaces[id] === route.query)) continue
+        // Keep richer gateway search terms. Don't duplicate a common work result.
+        if (openClaw && (route.query === 'schedules' || route.query === 'jobs' || route.query === 'projects')) {
+          const label = destinations[route.query === 'projects' ? 'projects' : 'jobs'].label
+          if (hits.some((hit) => hit.section === 'Workspace' && hit.name === label)) continue
+        }
+        const chat = section === 'Chat'
+        if (chat && (!active || active.members)) continue
+        const Icon = configurationIcon(route)
+        hits.push({
+          section: section + ' · ' + (chat ? active?.name : botName),
+          name,
+          pinLabel: openClaw ? clawPinLabels[route.query as ClawSection] : undefined,
+          detail,
+          icon: <Icon className={chat ? undefined : 'setting-mark'} size={22} />,
+          action: () => openAgent(route.page, route.query, chat ? active?.id : target),
+        })
+      }
+      const actions: (Hit & { aliases?: string })[] = [
+        { section: 'Actions', name: 'New Bot', icon: <Plus />, action: () => modal('new') },
+        { section: 'Actions', name: 'New chat', icon: <MessageCircle />, action: newChat },
+        {
+          section: 'Actions',
+          name: 'New group chat',
+          aliases: 'Create group chat',
+          icon: <Users />,
+          action: () => modal('group'),
+        },
+        {
+          section: 'Actions',
+          name: 'Keyboard shortcuts',
+          aliases: 'hotkeys commands',
+          icon: <Command />,
+          action: () => modal('shortcuts'),
+        },
+        {
+          section: 'Actions',
+          name: 'Chat history',
+          detail: botName,
+          icon: <navigationIcons.history size={20} />,
+          action: () => {
+            // Both views use Search. Start history without the command as a filter.
+            type('')
+            modal('sessions', target)
+          },
+        },
+      ]
+      hits.push(
+        ...actions.filter((a) => (!openClaw || !['New Bot','New group chat'].includes(a.name)) &&
+          (a.name.toLowerCase().includes(q) || a.aliases?.toLowerCase().includes(q))),
+      )
+      // Exact local destinations outrank keywords (Tasks vs Kanban) and separate-window matches.
+      let exact = hits.findIndex((hit) =>
+        q === 'settings'
+          ? hit.name === 'General' && hit.section !== 'Bots'
+          : hit.name.toLocaleLowerCase() === q,
+      )
+      if (exact < 0 && openClaw) {
+        const label = q.replace(/^open ?claw\s+/, '')
+        exact = hits.findIndex((hit) =>
+          hit.section.startsWith('OpenClaw · ') && hit.name.toLocaleLowerCase() === label)
+        if (exact < 0) exact = hits.findIndex((hit) => hit.pinLabel?.toLocaleLowerCase() === label)
+      }
+      if (exact > 0) hits.unshift(...hits.splice(exact, 1))
+      for (const { name, entry, detail } of gatewayResults(q, host)) {
+        const connection: Hit = {
+          section: entry ? 'Gateways' : 'Workspace',
+          name,
+          detail,
+          icon: <navigationIcons.gateway size={20} />,
+          action: () => {
+            modal()
+            openGateways(entry)
+          },
+        }
+        // A direct gateway request beats incidental settings keywords, but not an exact Bot name.
+        if (exact < 0 && (/^(?:gateways?|open ?claw)$/.test(q) || /^(?:add|new|change|switch) .*gateway/.test(q)))
+          hits.unshift(connection)
+        else hits.push(connection)
+      }
+      if(!openClaw)for(const id of gatewayTools){
+        if (markets.some(item => item.id === id) || appProviders.some(provider => provider === id)) continue
+        const {label,icon}=railItem(id)
+        const name=id==='import-sessions'?'Import coding chats':label
+        const Icon=pinIcon(id,icon)
+        if(matchWords([name,label,id,workspaceAliases[id]].join(' '),q))hits.push({
+          section:'Gateway tools',name,detail:'Open in this window',icon:<Icon size={20}/>,action:()=>openRail(id)})
+      }
+      if (native) {
+        for (const { id, title } of nativeEntries) {
+          if((id==='plugin-page.hermes-hq-gbrain'||id==='composio'||id==='connectors'||id==='marketplace')&&!/hq workspace|separate window/i.test(q))continue
+          if((id==='quick-actions'||id==='terminal')&&!/hq workspace|separate window/i.test(q))continue
+          if (id === 'device-access' && !/hq workspace|separate window/i.test(q)) continue
+          if (id === 'gateway' || id === 'sessions') continue // This destination is handled in the current window above.
+          const claw = id.startsWith('openclaw:')
+          if(openClaw&&claw&&!q.includes('hq workspace')&&!q.includes('separate window'))continue
+          const connect = id === 'workspace-gateways'
+          if (openClaw && !claw && !connect && !q.includes('hq workspace')) continue
+          if (!openClaw && claw && !q.includes('openclaw') && !q.includes('open claw')) continue
+          if (connect && !/ssh|cloud|open ?claw|forwarding|tunnel/.test(q)) continue
+          const Icon = pinIcon(id, Globe)
+          const alias = claw ? 'OpenClaw Open Claw' : workspaceAliases[id] ?? ''
+          if (matchWords([title, id, alias, 'HQ Workspace'].join(' '), q))
+            hits.push({
+              section: 'HQ Workspace · separate window',
+              name: connect ? (/open ?claw/.test(q) ? 'Connect OpenClaw in HQ Workspace' : 'SSH and Cloud in HQ Workspace')
+                : claw ? 'OpenClaw · ' + title : title,
+              detail: claw ? 'Choose an OpenClaw account in HQ Workspace' : 'Choose an account in HQ Workspace',
+              icon: <Icon size={20} />,
+              action: () => {
+                modal()
+                openNative(id)
+              },
+            })
+        }
+      }
+      for (const [key, t] of Object.entries(get().threads)) {
+        const bot = bots.find((b) => b.id === t.profile)
+        if (!bot||!q&&!ordinaryChat(chatOrigin(t))) continue
+        for (const m of t.rows
+          .filter((m) => ['assistant', 'user'].includes(m.role) && messageWords(m).toLocaleLowerCase().includes(q))
+          .slice(-4)
+          .reverse()) {
+          hits.push({
+            name: short(messageWords(m), 120),
+            icon: <GroupFace bot={bot} size={28} />,
+            section: 'Messages',
+            detail: bot.name,
+            action: () =>
+              guardWorkspace(() =>
+                guardBotInfo(() =>
+                  showConversation(() => set({
+                    workspace: undefined,
+                    active: bot.id,
+                    noChat: false,
+                    key,
+                    modal: undefined,
+                    browserOpen: false,
+                    reply: undefined,
+                    find: false,
+                    focusMessage: m.id,
+                    manage: false,
+                    sidebarOpen: false,
+                    floatInfo: false,
+                  })),
+                ),
+              ),
+          })
+        }
+      }
+    }
+  }
+  for (const { row, profile: id } of history) {
+    const bot = bots.find((b) => b.id === id)
+    const sid = storedId(row)
+    if (!bot || !sid) continue
+    const time = millis(row.last_active_at || row.started_at)
+    const date = time
+      ? new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+      : ''
+    hits.push({
+      name: row.title || short(cleanPreviewText(row.preview || row.last_reply)) || 'Untitled chat',
+      section: 'Chats',
+      detail: [!profile ? bot.name : '', row.source, sessionCount(row, openClaw), date,
+        openClaw&&q&&row.preview&&row.preview!==row.title?short(cleanPreviewText(row.preview),120):'']
+        .filter(Boolean)
+        .join(' · '),
+      icon: <GroupFace bot={bot} size={28} />,
+      action: () => void selectBot(id, sid === bot.session ? undefined : sid, false, row),
+    })
+  }
+  if (!profile && !remote && q.length > 1 && (hits.length || /[._]/.test(q)))
+    hits.push({
+      section: botSettings,
+      name: 'Search Hermes settings for “' + query.trim() + '”',
+      icon: <Magnifier size={20} />,
+      action: () => openAgent('settings', query.trim()),
+    })
+  const selected = Math.min(index, Math.max(0, hits.length - 1))
+  useEffect(() => {
+    list.current?.querySelector('.highlighted')?.scrollIntoView({ block: 'nearest' })
+  }, [selected])
+  const placeholder = profile ? 'Search chats with ' + profile.name : 'Search Bots, chats, settings...'
+  return (
+    <Dialog label={profile ? 'Chat history' : 'Search'} className="search-dialog">
+      <div className="search-top">
+        {profile ? (
+          <Button plain icon={ArrowLeft} label="Back to chat" onClick={() => modal()} />
+        ) : (
+          <Magnifier size={24} />
+        )}
+        <input
+          type="search"
+          data-focus
+          value={query}
+          aria-label={placeholder}
+          placeholder={placeholder}
+          role="combobox"
+          aria-controls="result-list"
+          aria-expanded="true"
+          aria-activedescendant={hits.length ? 'hit-' + selected : undefined}
+          onChange={(e) => type(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              hits[selected]?.action()
+            }
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault()
+              focus((selected + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % (hits.length || 1))
+            }
+          }}
+        />
+        {busy && <Spinner />}
+        {query && <Button plain icon={X} label="Clear search" onClick={() => type('')} />}
+      </div>
+      <div className="search-body" ref={list}>
+        <div id="result-list" role="listbox" aria-label="Search results">
+          {hits.map((hit, i) => (
+            <div role="presentation" key={hit.section + i + hit.name}>
+              {hits[i - 1]?.section !== hit.section && <div className="result-title">{hit.section}</div>}
+              <button
+                id={'hit-' + i}
+                role="option"
+                aria-selected={selected === i}
+                tabIndex={-1}
+                className={'result ' + (selected === i ? 'highlighted' : '')}
+                onClick={hit.action}
+              >
+                {hit.icon}
+                <span>
+                  <strong className="ellipsis">{hit.name}</strong>
+                  {hit.detail && <small className="ellipsis">{hit.detail}</small>}
+                </span>
+                {hit.unread && <span className="result-dot" />}
+              </button>
+            </div>
+          ))}
+        </div>
+        {!busy && !hits.length && !error && (
+          <div className="search-empty">
+            <Magnifier size={26} />
+            {query ? 'No results found' : 'No chats yet'}
+            {!profile && !remote && q.length > 1 && (
+              <button className="secondary" onClick={() => openAgent('settings', query.trim())}>
+                Search Hermes settings
+              </button>
+            )}
+          </div>
+        )}
+        {error && <p className="error">{error}</p>}
+        {cursor && (
+          <button className="earlier" disabled={busy} onClick={() => void more()}>
+            Load more chats
+          </button>
+        )}
+      </div>
+    </Dialog>
+  )
+}

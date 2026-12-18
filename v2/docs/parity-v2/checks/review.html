@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>HQ Bot · Review checklist</title>
+<style>
+:root{--ink:var(--foreground,#1d2632);--soft:#525f70;--line:var(--border,#dbe1e6);--tint:#f1f5f9;--blue:#1959a8;--accent-line:#5888c4;--amber:#90490b;--green:#106753}
+@media(prefers-color-scheme:dark){:root{--ink:var(--foreground,#ecedf2);--soft:#aab5c5;--line:var(--border,#3f454e);--tint:#252c35;--blue:#94c3ff;--accent-line:#83a7dc;--amber:#ffc584;--green:#7adbc2}}
+*{box-sizing:border-box}body{font:14px/1.45 var(--font-sans,-apple-system,BlinkMacSystemFont,system-ui,sans-serif);margin:0 auto;max-width:1040px;color:var(--ink)}
+body[data-source]{padding:0 16px 12px}.examples{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin:12px 0}.examples a{font-size:12px;display:block}.examples img{display:block;width:100%;object-fit:contain;height:230px;background:var(--tint);border:1px solid var(--line);border-radius:9px;margin-bottom:6px}main{min-width:0}button,input,select{color:inherit;font:inherit;min-height:36px;max-width:100%;border:1px solid var(--line);background:transparent;border-radius:8px;padding:6px 11px}
+button,summary,label{cursor:pointer}button:disabled{opacity:.52;cursor:default}button:enabled:hover,select:hover,summary:hover{background:var(--tint)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+nav,.filters,.controls,footer,.meta,.context,.review{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+nav{gap:2px;border-bottom:1px solid var(--line)}nav button{border-radius:0;border:0;border-bottom:2px solid transparent;font-weight:560;display:flex;align-items:center;gap:7px;padding:8px}
+nav button[aria-pressed=true]{color:var(--blue);border-bottom-color:currentColor}
+nav span,.id,.small{font-variant-numeric:tabular-nums;font-size:12px;color:var(--soft)}
+p{margin:0}#intro{color:var(--soft);margin:12px 0}
+#bars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:12px}
+#bars button{display:grid;grid-template-columns:minmax(0,1fr) auto;text-align:left;align-items:center;gap:6px;font-size:13px;padding:9px 10px;border-radius:9px}
+#bars[data-count="8"]{grid-template-columns:repeat(4,minmax(0,1fr))}
+#bars[data-count="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+#bars strong{font-size:15px;font-variant-numeric:tabular-nums}#bars button[aria-pressed=true],.filters button[aria-pressed=true]{border-color:var(--blue);color:var(--blue);background:var(--tint)}
+meter{width:100%;height:5px;grid-column:1/-1;border:none;appearance:none;border-radius:5px;background:var(--line)}
+meter::-webkit-meter-bar{height:5px;border:none;background:var(--line)}meter::-webkit-meter-optimum-value{background:var(--accent-line);border-radius:5px}
+meter::-moz-meter-bar{background:var(--accent-line);border-radius:5px}
+h1{margin:0;color:var(--ink);font-size:20px}.shortcuts{display:flex;gap:8px 16px;flex-wrap:wrap;font-size:13px;margin:5px 0 9px}.shortcuts a{padding:4px 0}
+.filters{font-size:13px;margin:7px 0;gap:6px}.filters input{flex:1 1 190px;min-width:115px}
+.controls,footer,.context{justify-content:space-between;color:var(--soft);font-size:12px}.controls{margin:7px 0}
+.link{border:0;color:var(--blue);padding:2px 4px;min-height:32px}
+#list{border-bottom:1px solid var(--line)}details{border-top:1px solid var(--line);overflow-wrap:anywhere}
+summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;list-style:none;padding:11px 4px;border-radius:6px}
+summary::-webkit-details-marker{display:none}summary:after{content:"+";font-size:19px;color:var(--soft);text-align:center;width:18px}
+details[open] summary:after{content:"−"}.meta{font-size:12px;color:var(--soft);gap:5px 9px;margin-bottom:4px}
+.id{font-family:var(--font-mono,ui-monospace,monospace)}.state{color:var(--blue);font-weight:590}.top{font-weight:630;color:var(--amber)}.done{color:var(--green)}
+.title{font-weight:590;line-height:1.36;display:block}.expanded{padding:1px 8px 13px 4px}
+dl{margin:11px 0;font-size:13px}dt{color:var(--soft);font-size:12px;font-weight:600;margin-top:9px}dd{margin:2px 0}
+a{color:var(--blue);text-underline-offset:.2em}code{display:block;font:12px/1.5 var(--font-mono,ui-monospace,monospace)}.review{color:var(--green);font-weight:560;width:fit-content;font-size:13px}
+input[type=checkbox]{min-height:auto;width:17px;height:17px;margin:4px 0;accent-color:var(--green)}
+footer{margin-top:10px}.context{margin:9px 0 3px}#empty{padding:16px 3px;color:var(--soft)}
+[hidden]{display:none!important}@media(max-width:540px){#bars{grid-template-columns:repeat(2,minmax(0,1fr))}#bars[data-count="8"]{grid-template-columns:repeat(2,minmax(0,1fr))}#bars button{font-size:12px;padding:7px 8px}nav button{font-size:13px;padding:6px}.filters input{flex-basis:100%}.filters button{padding:5px 8px}.context{align-items:start}}
+@media(min-width:1050px){body{margin-top:24px}}
+</style>
+<!--STANDALONE-->
+</head>
+<body>
+<main aria-label="HQ Bot review checklist">
+<!--LOCAL_LINKS-->
+<nav aria-label="Review sections" id="nav"></nav>
+<p id="intro"></p>
+<!--RUN_REPORTS-->
+<div id="bars" aria-label="Filter by review status"></div>
+<div class="filters">
+<input type="search" id="q" aria-label="Search this section" placeholder="Search by name, ID or file">
+<button id="p0" aria-pressed="false">P0 only</button>
+<button id="gaps" aria-pressed="false">Original gaps</button>
+<button id="pending" aria-pressed="false" hidden>Needs follow-up</button>
+<button id="screens" aria-pressed="false" hidden>With screenshots</button>
+<button id="todo" aria-pressed="false">Unreviewed</button>
+</div>
+<div class="controls"><span role="status" id="count"></span><button id="clear" class="link">Clear filters</button></div>
+<section id="list" aria-label="Review items"></section>
+<footer><button id="prev">Previous</button><span id="pages"></span><button id="next">Next</button></footer>
+<div class="context"><span id="storage"></span><span>HQ/ refers to the assembled native source.</span></div>
+</main>
+<script type="application/json" id="data"><!--AUDIT--></script>
+<script>
+const el=id=>document.getElementById(id), make=(tag,text,cls)=>{
+ const element=document.createElement(tag)
+ if(text!==undefined)element.textContent=text
+ if(cls)element.className=cls
+ return element
+}
+const groups=JSON.parse(el('data').textContent)
+const help={
+ Workflows:'Start with P0. These checks cover access, private data and actions on your behalf. “In source” means the code is present. Open a row for limits, review steps and test files.',
+ Release:'Titles describe the original findings. Open a row to see what changed. Choose Needs follow-up to focus on the remaining release checks.',
+ 'Chat replay':'The same 72 examples follow three routes. “Needs resume” means the gateway removed information that a verified session history restored.',
+ 'Apple fixtures':'The standard iPhone and iPad runs skip these tests. Each ran separately with disposable fixtures. Open the three earlier failures to see what changed.',
+ 'Build checks':'Open a check to see how it ran and which limits remain. These results cover the packaged local review build and its test suite.'
+}
+let group='Workflows',selected='',page=0
+const size=6, key='hq-review-20261214-v1',flags=['p0','gaps','pending','screens','todo'],done=new Set()
+const pressed=id=>el(id).getAttribute('aria-pressed')==='true'
+const setPressed=(button,value)=>button.setAttribute('aria-pressed',String(value))
+const temp=()=>el('storage').textContent='This browser can keep your review marks only while this page stays open.'
+try{
+ const saved=JSON.parse(localStorage.getItem(key)||'[]')
+ if(Array.isArray(saved)) saved.forEach(id=>done.add(id))
+ el('storage').textContent='Review marks are local to this browser.'
+}catch{temp()}
+function reset(index=0){
+ el('q').value='';flags.forEach(id=>setPressed(el(id),false));selected='';page=index;draw()
+}
+function item(r){
+ const d=make('details'),s=make('summary'),head=make('div'),meta=make('div',undefined,'meta')
+ meta.append(make('span',r.id,'id'))
+ if(r.p)meta.append(make('span',r.p,r.p==='P0'?'top':''))
+ meta.append(make('span',r.state,'state'),make('span',r.area))
+ if(r.screens)meta.append(make('span',r.screens.length===1?'1 screenshot':r.screens.length+' screenshots'))
+ if(done.has(r.id))meta.append(make('span','Reviewed','done'))
+ head.append(meta,make('span',r.title,'title'));s.append(head)
+ const body=make('div',undefined,'expanded'),dl=make('dl')
+ for(const [label,value] of r.detail){
+  if(!value)continue
+  const desc=make('dd')
+  if(Array.isArray(value))value.forEach(path=>{
+    const code=make('code',path)
+    if(!document.body.hasAttribute('data-source')||!/^([a-zA-Z0-9_+.-]+\/)*[a-zA-Z0-9_+.-]+$/.test(path)||path.split('/').includes('..')){
+      desc.append(code);return
+    }
+    const a=make('a');a.href='Source/'+path;a.target='_blank';a.rel='noopener';a.append(code);desc.append(a)
+  })
+  else desc.textContent=value
+  dl.append(make('dt',label),desc)
+ }
+ const label=make('label',undefined,'review'),box=make('input')
+ box.type='checkbox';box.checked=done.has(r.id);box.setAttribute('aria-label','Reviewed '+r.id)
+ box.onchange=()=>{
+  if(box.checked)done.add(r.id);else done.delete(r.id)
+  try{localStorage.setItem(key,JSON.stringify([...done]))}catch{temp()}
+  const i=Array.from(el('list').children).indexOf(d)
+  draw()
+  const row=Array.from(el('list').children).find(v=>v.dataset.id===r.id)
+  if(row){row.open=true;row.querySelector('input').focus({preventScroll:true})}
+  else (el('list').children[i]?.querySelector('summary')||el('todo')).focus()
+ }
+ label.append(box,document.createTextNode('Reviewed'))
+ body.append(make('p',r.note))
+ if(r.screens){
+  const block=make('div',undefined,'examples')
+  for(const [file,title] of r.screens){
+   const a=make('a'),img=make('img')
+   a.href='Screens/'+file;a.target='_blank';a.rel='noopener'
+   img.alt='';img.loading='lazy';img.src=a.href;a.append(img,document.createTextNode(title));block.append(a)
+  }
+  body.append(block)
+ }
+ body.append(dl,label);d.dataset.id=r.id;d.append(s,body)
+ return d
+}
+function draw(){
+ const all=groups[group],q=el('q').value.toLowerCase().trim().split(/\s+/)
+ el('intro').textContent=help[group]
+ if(el('run-reports'))el('run-reports').hidden=group!=='Build checks'
+ el('pending').hidden=group!=='Release'
+ el('screens').hidden=!all.some(r=>r.screens)
+ el('p0').hidden=!all[0].p;el('gaps').hidden=group!=='Workflows'
+ for(const button of el('nav').children)setPressed(button,button.dataset.group===group)
+ const matches=all.filter(r=>(!pressed('p0')||r.p==='P0')&&(!pressed('gaps')||r.gap)&&
+    (!pressed('pending')||r.state!=='Local verification')&&(!pressed('screens')||r.screens)&&(!pressed('todo')||!done.has(r.id))&&q.every(word=>JSON.stringify(Object.values(r)).toLowerCase().includes(word)))
+ el('bars').replaceChildren()
+ const states=[...new Set(all.map(r=>r.state))]
+ const order=['Partial','Verify runtime','Workspace only','In source','Apple-specific','Other platform','Release check']
+ if(group==='Workflows'){states.sort((a,b)=>order.indexOf(a)-order.indexOf(b));states.unshift('')}
+ el('bars').dataset.count=states.length
+ for(const state of states){
+  const n=matches.filter(r=>!state||r.state===state).length
+  const b=make('button'),m=make('meter')
+  b.append(make('span',state||'All workflows'),make('strong',n))
+  b.disabled=n===0&&state!==selected&&state!=='';setPressed(b,state===selected);b.dataset.state=state
+  m.max=matches.length||1;m.value=n;m.setAttribute('aria-hidden','true');b.append(m)
+  b.onclick=()=>{selected=selected===state?'':state;page=0;draw()
+    Array.from(el('bars').children).find(v=>v.dataset.state===state)?.focus({preventScroll:true})}
+  el('bars').append(b)
+ }
+ const rows=matches.filter(r=>!selected||r.state===selected)
+ const pages=Math.max(1,Math.ceil(rows.length/size));page=Math.min(page,pages-1)
+ el('count').textContent=rows.length+' of '+all.length+' shown  ·  '+all.filter(r=>done.has(r.id)).length+' reviewed'
+ el('list').replaceChildren(...rows.slice(page*size,(page+1)*size).map(item))
+ if(!rows.length){const empty=make('p','No matches. Clear filters or try another search.');empty.id='empty';el('list').append(empty)}
+ el('prev').disabled=page===0;el('next').disabled=page>=pages-1
+ el('pages').textContent='Page '+(page+1)+' of '+pages
+}
+for(const [name,rows] of Object.entries(groups)){
+ const b=make('button',name);b.dataset.group=name;b.append(make('span',rows.length))
+ b.onclick=()=>{group=name;reset()};el('nav').append(b)
+}
+for(const id of flags)el(id).onclick=()=>{setPressed(el(id),!pressed(id));page=0;draw()}
+el('q').oninput=()=>{page=0;draw()}
+el('clear').onclick=()=>{reset();el('q').focus()}
+el('prev').onclick=()=>{page--;draw();el('list').querySelector('summary')?.focus()}
+el('next').onclick=()=>{page++;draw();el('list').querySelector('summary')?.focus()}
+function reveal(){
+ const id=location.hash.slice(1)
+ if(!id)return false
+ const presets={
+  'release-open':['Release','pending'],
+  'release-p0':['Release','pending','p0'],
+  'gaps-p0':['Workflows','gaps','p0'],
+  'with-screenshots':['Workflows','screens'],
+ }
+ if(Object.hasOwn(presets,id)){
+  const [name,...filters]=presets[id]
+  if(filters.includes('screens')&&!groups[name].some(r=>r.screens))return false
+  group=name
+  reset()
+  filters.forEach(flag=>setPressed(el(flag),true))
+  draw()
+  el(filters[0]).focus({preventScroll:true})
+  el('nav').scrollIntoView({block:'start'})
+  return true
+ }
+ for(const [name,rows] of Object.entries(groups)){
+  const index=rows.findIndex(r=>r.id===id)
+  if(index<0)continue
+  group=name;reset(Math.floor(index/size))
+  const row=el('list').children[index%size]
+  row.open=true
+  row.querySelector('summary').focus({preventScroll:true})
+  row.scrollIntoView({block:'start'})
+  return true
+ }
+ return false
+}
+for(const link of document.querySelectorAll('.shortcuts a'))link.onclick=()=>{
+ if(link.hash===location.hash)reveal()
+}
+window.addEventListener('hashchange',()=>{if(!reveal()&&!location.hash){group='Workflows';reset()}})
+if(!reveal())draw()
+</script>
+</body>
+</html>

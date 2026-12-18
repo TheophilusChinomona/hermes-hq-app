@@ -6,6 +6,8 @@
 
 **Your Hermes agents, in your pocket.**
 
+**[HQ 2 source and build instructions](v2/)** · The original native app and Windows sources remain at the repository root.
+
 A fast, native iPhone, iPad and Mac app for [Hermes Agent](https://github.com/NousResearch/hermes-agent):
 chat with your bots, approve what they want to run from the lock screen, talk to them out loud, and watch their
 jobs, tasks and browsers, all against the Hermes running on your own computer.

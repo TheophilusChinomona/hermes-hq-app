@@ -1,0 +1,159 @@
+.memo-sheet .dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: var(--type-control);
+  line-height: 1.5;
+}
+.memo-sheet .dialog-body > * {
+  flex-shrink: 0;
+}
+.memo-sheet .dialog-body > strong {
+  font-size: var(--type-body);
+}
+.memo-sheet .dialog-body > small,
+.memo-sheet [role='status'] {
+  color: var(--muted);
+}
+.memo-sheet audio {
+  width: 100%;
+  height: 42px;
+}
+.memo-sheet textarea.field {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  min-height: 72px;
+  resize: vertical;
+}
+.memo-level,
+.memo-option,
+.memo-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  min-width: 0;
+}
+.memo-option {
+  justify-content: space-between;
+  min-height: var(--control-size);
+}
+.memo-sheet .memo-level {
+  padding: 10px 12px;
+  background: var(--soft);
+  border-radius: var(--radius-group);
+}
+.memo-level time {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--type-control);
+}
+.memo-wave {
+  height: 28px;
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.memo-wave i {
+  flex: 1;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+}
+.memo-sheet .memo-wave {
+  color: var(--accent-ink);
+}
+.memo-mic {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  touch-action: none;
+}
+.memo-mic.live {
+  color: var(--danger);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.memo-speed {
+  min-width: 44px;
+  height: var(--control-compact);
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+  border-radius: var(--radius-pill);
+  background: var(--shade-soft);
+  color: inherit;
+}
+.memo-playback {
+  width: 294px;
+  max-width: 100%;
+  min-width: 0;
+  font-size: var(--type-control);
+  line-height: 1.45;
+  white-space: normal;
+  cursor: auto;
+  padding: 3px 0;
+}
+.attachment-tray .memo-playback {
+  flex: none;
+  background: var(--soft);
+  border-radius: var(--radius-group);
+  padding: 6px 10px;
+}
+.memo-playback small {
+  color: inherit;
+  display: block;
+}
+.memo-playback details {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.memo-playback details p {
+  max-height: 125px;
+  overflow-y: auto;
+  user-select: text;
+}
+.memo-playback summary {
+  cursor: pointer;
+}
+.memo-title {
+  color: inherit;
+  font-size: var(--type-caption);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.memo-scrub {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.memo-scrub .memo-wave {
+  opacity: 0.55;
+}
+.memo-scrub input[type='range'] {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 100%;
+  height: var(--control-compact);
+  background: transparent;
+  appearance: none;
+}
+.memo-scrub input::-webkit-slider-thumb {
+  appearance: none;
+  width: 5px;
+  height: 24px;
+  background: currentColor;
+  border-radius: var(--radius-small);
+}
+.memo-scrub input:disabled {
+  opacity: 0;
+}
+.memo-playback .memo-scrub input {
+  color: inherit;
+}

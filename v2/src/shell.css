@@ -1,0 +1,550 @@
+.shell {
+  --nav-width: 52px;
+  --page-width: calc(100vw - var(--nav-width));
+  --sidebar-toggle-x: 84px;
+  display: flex;
+  height: 100dvh;
+  background: var(--pane);
+  isolation: isolate;
+}
+.mac-shell {
+  --window-bar-height: 44px;
+  /* Allow for both hairlines and the outer inset when sizing docked panes. */
+  --page-width: calc(100vw - var(--nav-width) - var(--gap-compact) - 2px);
+  background: var(--rail);
+}
+.chat-layout,
+.conversation-panes {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.chat-layout[inert] {
+  position: absolute;
+  inset: 0 0 0 var(--nav-width);
+  visibility: hidden;
+}
+.sidebar {
+  --rail: var(--bot-list);
+  flex: 0 0 var(--rail-width);
+  width: var(--rail-width);
+  background: var(--rail);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  border-right: 1px solid var(--stroke);
+  z-index: 4;
+  overflow: hidden;
+  contain: layout style;
+  transition:
+    width var(--motion-panel) var(--ease-snap),
+    flex-basis var(--motion-panel) var(--ease-snap);
+}
+/* Blend the list and its divider into the selected window tab. */
+.mac-shell .sidebar {
+  /* Keep the top edge solid. Dithering a flat gradient stop can tint the frame. */
+  background: var(--pane) linear-gradient(var(--pane), var(--bot-list) calc(var(--header-height) - 16px))
+    0 16px no-repeat border-box;
+}
+.mac-shell:not(.bots-overlay) .sidebar {
+  border-image: linear-gradient(transparent 16px, var(--stroke) var(--header-height)) 1;
+}
+.resizer {
+  position: relative;
+  flex: 0 0 6px;
+  z-index: 5;
+  cursor: col-resize;
+  margin: 0 -3px;
+  touch-action: none;
+}
+.resizer::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  width: 2px;
+  top: 0;
+  bottom: 0;
+  transition: background-color var(--motion-fade) var(--ease-out);
+}
+.resizer:hover::after,
+.resizer:active::after {
+  background: var(--strong);
+}
+.resizing .sidebar,
+.resizing .inspector {
+  transition: none;
+}
+.side-top .icon-button.plain {
+  width: var(--control-size);
+  height: var(--control-size);
+}
+.side-top .page-heading {
+  margin-left: 12px;
+}
+.side-top {
+  height: var(--header-height);
+  display: flex;
+  gap: var(--gap-standard);
+  align-items: center;
+  padding: 0 16px 0 8px;
+  justify-content: flex-end;
+  flex: none;
+}
+/* Match the center of Electron's inset window controls in every pane state. */
+.chat-layout > .compact-toggle,
+.mac-shell > .compact-toggle {
+  position: absolute;
+  top: calc(22px - var(--control-size) / 2);
+  left: var(--sidebar-toggle-x);
+  z-index: 5;
+  width: var(--control-size);
+  height: var(--control-size);
+  border-radius: var(--radius-small);
+}
+.side-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 0 12px 32px;
+  scrollbar-width: none;
+}
+.pin-rows{margin:var(--gap-standard) 0}
+.bot-children {position:relative;display:grid;padding:0 2px 4px 36px;gap:1px}
+.bot-children:before{content:'';position:absolute;inset:0 auto 9px 24px;width:1px;background:var(--line)}
+.bot-children button{min-width:0;justify-content:flex-start;gap:var(--gap-compact);padding:6px 8px;color:var(--muted);font-size:var(--type-control);border-radius:var(--radius-small)}
+.bot-children button svg{flex:none}
+.bot-children button.unread{color:var(--text);font-weight:550}
+.bot-children button:is(:hover,[aria-current=true]){background:var(--hover);color:var(--text)}
+.bot-children .attention {color:var(--accent-ink)}
+.compact .bot-children{display:none}
+.pin-grid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px 12px;
+  margin: 14px auto 24px;
+  width: 100%;
+  max-width: 308px;
+}
+.bot-entry {
+  width: 100%;
+  position: relative;
+  min-width: 0;
+  margin: 2px 0;
+}
+.bot-entry.tile {
+  width: 37.5%;
+  max-width: 110px;
+  margin: 0;
+}
+.bot-button {
+  display: flex;
+  width: 100%;
+  gap: var(--gap-standard);
+  justify-content: flex-start;
+  min-height: 62px;
+  padding: 10px 8px;
+  border-radius: 12px;
+  position: relative;
+}
+.bot-button:hover {
+  background: var(--hover);
+}
+.bot-entry.selected:not(.tile) .bot-button,
+.bot-entry:not(.tile):has(.row-more:hover) .bot-button {
+  background: var(--active);
+}
+.bot-button:active:not(:disabled) {
+  transform: none;
+}
+.tile .bot-button {
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+  gap: 7px;
+  padding: 4px;
+  min-height: 88px;
+}
+.tile.selected .bot-name {
+  background: var(--active);
+  border-radius: var(--radius-pill);
+}
+.tile .bot-button:hover .bot-portrait {
+  transform: translateY(-2px);
+}
+.bot-portrait {
+  transition: transform var(--motion-panel) var(--ease-snap);
+}
+.badge {
+  display: none;
+  position: absolute;
+  right: -2px;
+  bottom: 1px;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--rail);
+  border-radius: 50%;
+  background: var(--blue);
+  color: var(--on-solid);
+  line-height: 1;
+}
+.tile .badge,
+.badge.main-star {
+  display: flex;
+}
+.badge.main-star {
+  width: 19px;
+  height: 19px;
+  right: -4px;
+  bottom: -2px;
+  background: var(--muted);
+  color: var(--bot-list);
+  font-size: var(--type-badge);
+}
+.badge.busy {
+  background: var(--positive);
+  animation: pulse 1s alternate infinite;
+}
+@keyframes pulse {
+  to {
+    opacity: 0.45;
+  }
+}
+.bot-text {
+  min-width: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 3px;
+  justify-content: center;
+}
+.bot-name,
+.bot-text small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+.bot-name {
+  font-size: var(--type-body);
+  line-height: 20px;
+  font-weight: 500;
+}
+.bot-text small {
+  color: var(--muted);
+  font-size: var(--type-control);
+  line-height: 18px;
+}
+.bot-text small.attention {
+  color: var(--blue);
+}
+.bot-name svg {
+  margin-left: 5px;
+  color: var(--muted);
+}
+.tile .bot-text {
+  flex: none;
+  width: 100%;
+  text-align: center;
+}
+.tile .bot-name {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 8px;
+  vertical-align: middle;
+  font-size: var(--type-caption);
+  line-height: 16px;
+  font-weight: 500;
+}
+.unread-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--blue);
+  border: 1px solid var(--unread-edge);
+  flex: none;
+}
+.bot-entry .row-more {
+  display: none;
+  position: absolute;
+  right: 6px;
+  top: 17px;
+  background: var(--rail);
+  opacity: 0;
+  scale: 0.92;
+  transition:
+    opacity var(--motion-press) var(--ease-out),
+    scale var(--motion-press) var(--ease-snap),
+    background-color var(--motion-press) var(--ease-out),
+    color var(--motion-press) var(--ease-out),
+    display var(--motion-press) allow-discrete;
+}
+.bot-entry:is(:hover, :focus-within) .row-more {
+  display: inline-flex;
+  opacity: 1;
+  scale: 1;
+}
+@starting-style {
+  .bot-entry:is(:hover, :focus-within) .row-more {
+    opacity: 0;
+    scale: 0.92;
+  }
+}
+.bot-entry:is(:hover, :focus-within):not(.tile) .bot-button {
+  padding-right: 38px;
+}
+.bot-entry:is(:hover, :focus-within) .unread-dot {
+  display: none;
+}
+.bot-group {
+  margin-top: 20px;
+}
+.group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding-inline: 8px 6px;
+  color: var(--muted);
+  font-size: var(--type-control);
+}
+.group-title > button:first-child {
+  justify-content: flex-start;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.on-hover {
+  opacity: 0;
+  transition: opacity var(--motion-press) var(--ease-out);
+}
+.group-title:is(:hover, :focus-within) .on-hover {
+  opacity: 1;
+}
+.group-title > button:hover {
+  color: var(--text);
+}
+.side-footer {
+  position: relative;
+  flex: none;
+  padding: 4px 12px 10px;
+}
+.side-footer::before {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  height: 25px;
+  background: linear-gradient(transparent, var(--rail));
+}
+.gateway-row,
+.waiting-label,
+.waiting-faces {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.gateway-row {
+  position: relative;
+  padding-top: 4px;
+  font-size: var(--type-control);
+}
+.gateway-row::before {
+  content: '';
+  position: absolute;
+  inset: 0 8px auto;
+  border-top: 1px solid var(--stroke);
+}
+.gateway-menu,
+.waiting-chats {
+  justify-content: flex-start;
+  gap: var(--gap-compact);
+  padding: 0 8px;
+  min-width: 0;
+}
+.gateway-menu {
+  height: var(--row-height);
+  flex: 1;
+}
+.gateway-menu svg,
+.gateway-menu small,
+.waiting-chats > svg {
+  color: var(--muted);
+  flex: none;
+}
+.gateway-menu small,
+.waiting-chats > svg {
+  margin-left: auto;
+  font-size: var(--type-caption);
+}
+.gateway-retry {
+  height: var(--control-size);
+  color: var(--blue);
+  padding: 0 6px;
+}
+.gateway-row button:hover,
+.waiting-chats:hover {
+  background: var(--hover);
+}
+.waiting-chats {
+  width: 100%;
+  min-height: 44px;
+  margin-bottom: 4px;
+  font-weight: 500;
+}
+.waiting-label {
+  gap: 4px;
+  white-space: nowrap;
+}
+.waiting-faces {
+  flex: none;
+}
+.waiting-faces > * + * {
+  margin-left: -6px;
+  filter: drop-shadow(-1px 0 var(--rail));
+}
+.side-create {
+  padding: 10px;
+  width: 100%;
+  color: var(--muted);
+  font-size: var(--type-control);
+}
+.side-create:hover {
+  background: var(--hover);
+}
+.empty-state,
+.splash {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  text-align: center;
+  gap: var(--gap-standard);
+  flex: 1;
+  min-width: 0;
+  padding: 24px;
+  animation: appear var(--motion-fade) var(--ease-out);
+}
+.empty-state p,
+.splash p {
+  max-width: 380px;
+  font-size: var(--type-body);
+  line-height: 1.55;
+  color: var(--muted);
+}
+.drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  z-index: 3;
+  border-radius: 0;
+  animation: appear var(--motion-fade) var(--ease-out);
+}
+.drawer-backdrop:active:not(:disabled) {
+  transform: none;
+}
+.bots-overlay .sidebar {
+  position: absolute;
+  left: var(--nav-width);
+  top: 0;
+  width: 280px;
+  box-shadow: var(--shadow);
+  transition:
+    transform var(--motion-panel) var(--ease-snap),
+    display var(--motion-panel) allow-discrete;
+  will-change: transform;
+}
+.mac-shell.bots-overlay .sidebar {
+  left: 0;
+}
+@starting-style {
+  .bots-overlay.drawer-visible .sidebar {
+    transform: translateX(-100%);
+  }
+}
+.bots-overlay:not(.drawer-visible) .sidebar {
+  display: none;
+  transform: translateX(-100%);
+}
+.conversation-panes[inert] {
+  isolation: isolate;
+}
+/* A floating details or thread pane can cover the toggle at minimum width. */
+.bots-overlay .conversation-panes:not([inert]):has(> .drawer-backdrop) {
+  z-index: 5;
+}
+
+.shell > button.offline-toast {
+  pointer-events: auto;
+  position: fixed;
+  z-index: 20;
+  bottom: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  box-shadow: var(--shadow);
+  font-size: var(--type-control);
+  animation: toast-enter var(--motion-fade) var(--ease-snap);
+}
+.resizer:focus-visible::after {
+  background: var(--blue);
+}
+
+.unread-jump {
+  height: 28px;
+  position: absolute;
+  z-index: 2;
+  align-self: center;
+  gap: 4px;
+  background: var(--unread-jump);
+  color: var(--on-solid);
+  border-radius: 99px;
+  box-shadow: 0 2px 12px var(--shade-strong);
+  padding: 0 12px;
+  font-size: var(--type-control);
+  font-weight: 500;
+  animation: enter var(--motion-menu) var(--ease-snap);
+}
+.unread-jump:hover {
+  background: var(--unread-jump-hover);
+}
+.unread-jump.above {
+  top: 61px;
+}
+.unread-jump.below {
+  bottom: 100%;
+  left: 50%;
+  translate: -50% 0;
+  white-space: nowrap;
+}
+/* Respect saved panel sizes when a wide desktop moves onto a small display.
+   Keep enough of the conversation visible to type and use the header. */
+/* Media queries update before the matchMedia listener can move the Bot list
+   into its drawer. Reserve the narrow layout in that first frame too. */
+@media (max-width: 759px) {
+  .shell:not(.bots-overlay) .chat-layout > .sidebar,
+  .shell:not(.bots-overlay) .chat-layout > .resizer {
+    display: none;
+  }
+}
+@media (min-width: 760px) {
+  .sidebar {
+    max-width: calc(var(--page-width) - 400px);
+  }
+}
+@media (min-width: 1050px) {
+  .shell:not(.bots-overlay):has(.inspector) .sidebar {
+    max-width: calc(var(--page-width) - 760px);
+  }
+  .shell .inspector {
+    max-width: max(360px, calc(var(--page-width) - var(--rail-width) - 400px));
+  }
+}

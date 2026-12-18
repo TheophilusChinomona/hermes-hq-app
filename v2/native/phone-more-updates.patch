@@ -1,0 +1,37 @@
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -9,6 +9,7 @@
+     private var settingsButton: UIBarButtonItem?
+     private var dataSource: UICollectionViewDiffableDataSource<String, String>!
+     private var searchUI: MoreSearchUI?
++    private let updates = MoreUpdates()
+     private var notificationTokens: [NSObjectProtocol] = []
+ 
+     isolated deinit {
+@@ -369,6 +370,7 @@
+     override func viewWillAppear(_ animated: Bool) {
+         super.viewWillAppear(animated)
+         providerUsageToolbar?.show(on: self)
++        updates.setVisible(true)
+         searchUI?.restore()   // [morepages] a typed query comes back with its results
+         reload()
+         DesktopListOutliner.attach(to: collectionView)      // [desktoplook2] only while the look is on
+@@ -384,6 +386,7 @@
+     override func viewWillDisappear(_ animated: Bool) {
+         super.viewWillDisappear(animated)
+         providerUsageToolbar?.hide(from: self)
++        updates.setVisible(false)
+         searchUI?.endPhoneEditing()
+     }
+ 
+@@ -454,6 +457,10 @@
+                                       header: installed ? "Installed" : "Marketplace") { marketplaces }
+             current.insert((section, marketplaces), at: 0)
+         }
++        let pending = updates.rows(in: self)
++        if !pending.isEmpty {
++            current.insert((MoreSection(id: "updates", header: "Updates available") { pending }, pending), at: 0)
++        }
+         var snapshot = NSDiffableDataSourceSnapshot<String, String>()
+         for (section, rows) in current {
+             snapshot.appendSections([section.id])

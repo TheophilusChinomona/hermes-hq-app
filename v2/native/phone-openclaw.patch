@@ -1,0 +1,314 @@
+--- a/App/Root/MainTabController.swift
++++ b/App/Root/MainTabController.swift
+@@ -226,13 +226,7 @@
+         // [m2/pages] Jobs, Kanban/Artifacts and More follow Bots and Sessions; cold launch reopens the last tab. A gateway
+         // switch makes them again for the new account (the old PagesTabs cancels its work when released).
+         pages = PagesTabs(services: services, makeChat: makeChat, host: self)
+-        let isOpenClaw = services.account?.isOpenClaw == true
+-        if isOpenClaw {
+-            sessions.tabBarItem = UITabBarItem(title: "Chats", image: TabIcons.barSymbol("bubble.left.and.bubble.right"), tag: 1)
+-            sessions.tabBarItem.accessibilityIdentifier = "tab-sessions"
+-        }
+-        let primaryTabs: [UIViewController] = isOpenClaw ? [sessions] : [bots, sessions]
+-        setViewControllers(primaryTabs + (pages?.tabs ?? []), animated: false)
++        setViewControllers([bots, sessions] + (pages?.tabs ?? []), animated: false)
+         if !fresh { pages?.restoreSelection() }
+         if fresh {
+             pages?.skipRestore()
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -680,7 +680,7 @@
+         }
+         // [more-bots] A hidden Bots tab is a page in More too, right above Bot Profiles. On the
+         // Mac it stays the first of the sidebar's Tools (`pageTabs`).
+-        if account?.isOpenClaw != true, !shown.contains(.main(.bots)) {
++        if !shown.contains(.main(.bots)) {
+             let rest = all["channels"]
+             let bots = MoreRow(id: Self.botsRowID, title: "Bots", symbol: nil, image: TabIcons.bot,
+                                tile: UIColor(red: 0x32 / 255, green: 0xAD / 255, blue: 0xE6 / 255, alpha: 1)) { [weak self] in self?.makeBots() }
+--- a/App/Pages/More/MorePinning.swift
++++ b/App/Pages/More/MorePinning.swift
+@@ -17,7 +17,7 @@
+             guard !account.id.isEmpty, row.card == nil, !row.dimmed, !SettingsDirectory.isSetupPage(row.id) else { return nil }
+             let choice: TabChoice
+             switch row.id {
+-            case PagesTabs.botsRowID where !account.isOpenClaw: choice = .main(.bots)
++            case PagesTabs.botsRowID: choice = .main(.bots)
+             case "jobs": choice = .main(.jobs)
+             case "kanban", "artifacts":
+                 guard !account.isOpenClaw else { return nil }
+--- a/App/Offline/LaunchCoordinator.swift
++++ b/App/Offline/LaunchCoordinator.swift
+@@ -389,7 +389,9 @@
+ 
+     private static func openingList(_ account: GatewayAccount) -> HQTab? {
+         let tag = PagesTabs.savedTabTag(for: account) ?? HQTab.bots.rawValue
+-        if tag == HQTab.bots.rawValue { return account.isOpenClaw ? .sessions : .bots }
++        if tag == HQTab.bots.rawValue {
++            return TabOrder.tabs(for: account.id).contains(.main(.bots)) ? .bots : .sessions
++        }
+         return tag == HQTab.sessions.rawValue ? .sessions : nil
+     }
+ 
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -342,7 +342,7 @@
+             self?.onDataChange?()
+             self?.setNeedsReload()
+         }
+-        title = services.account?.isOpenClaw == true ? "Chats" : "Sessions"
++        title = rootTitle
+         // Inline: the large title sits on the bar row beside its buttons (owner: the separate title row put the list too low).
+         navigationItem.largeTitleDisplayMode = .inline
+         // [openclaw-look] On an OpenClaw gateway the look draws this bar as chats.png's (`OCLookBar.markTab`).
+@@ -366,7 +366,7 @@
+         ListBarAppearance.apply(to: navigationItem)        // the same bar as the Bots tab
+         if !DeviceWord.isMac, let settings = services as? SettingsServices {   // settings stream: the gateway switcher (1x-settings §4.6)
+             titleSwitcher = GatewayTitleSwitcher(host: self, services: services, settings: settings,
+-                                                 baseTitle: services.account?.isOpenClaw == true ? "Chats" : "Sessions")
++                                                 baseTitle: rootTitle)
+         }
+         if let sessionsServices = services as? SessionsServices {
+             organizer = SessionsOrganizer(host: self, services: services, sessionsServices: sessionsServices)
+@@ -761,12 +761,7 @@
+             let prHasRowMark = session.pullRequest.map { $0.drawsMark && !($0.state == .unknown && $0.unknownReason == .unmatched) } ?? false
+             let onPR: (() -> Void)? = coding && prHasRowMark
+                 ? { [weak self] in self?.presentPRCard(session) } : nil
+-            let faces: Bool
+-            if isOpenClaw, fresh != nil, self.chipBots.count <= 1 {
+-                faces = false
+-            } else {
+-                faces = !(self.freshLayout || self.projectLayout) || (self.store?.view.botFaces ?? true)   // [projects-switch]
+-            }
++            let faces = !(isOpenClaw || self.freshLayout || self.projectLayout) || (self.store?.view.botFaces ?? true)
+             let time: String
+             if self.yesterdayKeys.contains(id), let date = session.lastActive {
+                 time = ListTime.formatter("h:mm a", calendar: .current).string(from: date)
+@@ -787,7 +782,8 @@
+                 return self.projectLabelsByKey[key]
+             }()
+             let onProjectPage = self.isProjectPage
+-            let phoneRow = self.phoneList
++            // Share the row, while keeping OpenClaw’s Active/Archived switch and group cards.
++            let phoneRow = self.phoneList || (isOpenClaw && PhoneDock.enabled && card == nil)
+             let row = UIHostingConfiguration {
+                 SessionRowView(session: session, phoneRow: phoneRow, ownerName: owner.name, ownerHead: owner.head,
+                                time: time, busy: busy, detail: detail, muted: muted,
+@@ -2208,7 +2204,7 @@
+         // [slim-rail] And Bot Faces off's slimmer one.
+         let columnWas = ProjectCard.column
+         ProjectCard.fresh = freshLayout || projectLayout || isOpenClaw      // [projects-switch] Group By Project's rows are Recent's
+-        ProjectCard.facesOff = isOpenClaw && chipBots.count <= 1 ? true : !(store?.view.botFaces ?? true)
++        ProjectCard.facesOff = !(store?.view.botFaces ?? true)
+         let columnFlipped = ProjectCard.column != columnWas
+         let pinnedKeys = searching ? [] : Set(groups.first { $0.id == "pinned" }?.sessions.map(Self.key) ?? [])
+         compactKeys = fresh ? [] : pinnedKeys
+@@ -3890,8 +3886,7 @@
+         )
+     }
+ 
+-    /// The page's own title off a project page: "Chats" on an OpenClaw gateway (its tab's name), "Sessions" on Hermes.
+-    private var rootTitle: String { services.account?.isOpenClaw == true ? "Chats" : "Sessions" }
++    private var rootTitle: String { "Sessions" }
+ 
+     /// Option 3B iPhone pushed `< Projects` back bar button & Option 1A Mac project title bar.
+     private func syncProjectPageNavigationChrome() {
+--- a/App/Settings/TabOrderPage.swift
++++ b/App/Settings/TabOrderPage.swift
+@@ -412,10 +412,6 @@
+     }
+ 
+     private var barFooter: String {
+-        if isOpenClaw {
+-            return DeviceWord.isMac ? "Drag to reorder. Chats stays in the sidebar."
+-                                    : "Drag to reorder. Chats stays visible and More stays last."
+-        }
+         var words = DeviceWord.isMac
+             ? "Bots or Sessions always stays: chats open there."
+             : "Drag to reorder. Keep Bots or Sessions for opening chats. More stays last."
+@@ -478,7 +474,6 @@
+     }
+ 
+     private func name(_ tab: TabChoice, pages: [PageChoice]) -> String {
+-        if isOpenClaw, tab == .main(.sessions) { return "Chats" }
+         if case .page(let id) = tab {
+             if let page = pages.first(where: { $0.id == id }) { return page.title }
+             if isOpenClaw, let title = MorePages.openClawTitle(for: id) { return title }
+--- a/HermesKit/Settings/TabOrder.swift
++++ b/HermesKit/Settings/TabOrder.swift
+@@ -131,7 +131,7 @@
+         barLimit
+         #endif
+     }
+-    /// Reorder the visible slots only. OpenClaw may hide Workspace or present Bots as Chats.
++    /// Reorder visible slots without overwriting a hidden Workspace pin.
+     static func editingPin(_ tab: TabChoice, movingTo destination: TabChoice? = nil,
+                            visible: [TabChoice], saved: [TabChoice], openClaw: Bool) -> [TabChoice]? {
+         guard let source = visible.firstIndex(of: tab) else { return nil }
+@@ -258,8 +258,7 @@
+         tabs.contains(tab) && (!tab.isList || tabs.filter(\.isList).count > 1)
+     }
+ 
+-    /// The editor and the bar need the same positions. OpenClaw has no shared Kanban/Artifacts tab and
+-    /// builds just one chat list. A saved layout with only Bots uses its slot for Chats.
++    /// Both gateways have Bots and Sessions. Only Hermes has a Kanban/Artifacts tab.
+     static func displayed(_ tabs: [TabChoice], openClaw: Bool) -> [TabChoice] {
+         guard openClaw else { return tabs }
+         let hasChats = tabs.contains(.main(.sessions))
+@@ -269,7 +268,6 @@
+     /// The sidebar editor applies the same mapping to places while leaving separators in order.
+     static func openClawChoice(_ tab: TabChoice, hasChats: Bool) -> TabChoice? {
+         if tab == .main(.workspace) { return nil }
+-        if tab == .main(.bots) { return hasChats ? nil : .main(.sessions) }
+         return tab
+     }
+ 
+--- a/Tests/OpenClawWorkspaceTests.swift
++++ b/Tests/OpenClawWorkspaceTests.swift
+@@ -97,9 +97,9 @@
+         #expect(OpenClawWorkspaceParser.fallbackDisplayName(forKey: "agent:main:discord:group:guild-9") == "Discord Group")
+     }
+ 
+-    @Test("MainTabController uses native HQ SessionsViewController (Chats) with no separate Bots tab on OpenClaw")
++    @Test("OpenClaw uses the native Bots and Sessions tabs")
+     @MainActor
+-    func mainTabControllerUsesNativeHQChatsTab() {
++    func mainTabControllerUsesBothLists() {
+         let openClawAccount = GatewayAccount(
+             id: "oc-test-1",
+             baseURL: URL(string: "https://example.com")!,
+@@ -113,17 +113,18 @@
+         tabs.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+         tabs.view.layoutIfNeeded()
+ 
+-        // Native tab bar stays intact, with HQ's real SessionsViewController as "Chats" (tag 1) and no separate Bots tab (tag 0).
+         #expect(tabs.isTabBarHidden == (DesktopTabBar.wanted(openClaw: true) != nil))
+         if PhoneDock.enabled {
+             #expect(tabs.view.subviews.contains { $0 is DesktopTabBar && !$0.isHidden })
+         }
+         let tags = (tabs.viewControllers ?? []).map(\.tabBarItem.tag)
+-        #expect(!tags.contains(0))
++        #expect(tags.first == 0)
++        let botsNav = tabs.viewControllers?.first as? UINavigationController
++        #expect(botsNav?.viewControllers.first === tabs.botsViewController)
+         #expect(tags.contains(1))
+         let chatsNav = tabs.viewControllers?.first(where: { $0.tabBarItem.tag == 1 }) as? UINavigationController
+         #expect(chatsNav?.viewControllers.first === tabs.sessionsViewController)
+-        #expect(chatsNav?.tabBarItem.title == "Chats")
++        #expect(chatsNav?.tabBarItem.title == "Sessions")
+     }
+ }
+ 
+--- a/Tests/Settings/TabOrderTests.swift
++++ b/Tests/Settings/TabOrderTests.swift
+@@ -98,12 +98,12 @@
+ 
+     @Test func openClawEditsOnlyTheTabsItCanShow() {
+         let defaults = TabOrder.displayed(TabOrder.defaultTabs, openClaw: true)
+-        #expect(defaults == [.main(.sessions), .main(.jobs)])
+-        let filled = defaults + [files, settings]
++        #expect(defaults == [.main(.bots), .main(.sessions), .main(.jobs)])
++        let filled = defaults + [files]
+         #expect(TabOrder.normalized(filled, limit: TabOrder.barLimit) == filled)
+-        #expect(TabOrder.replacing(.main(.sessions), with: .page("openclaw-skills"), in: filled) == nil)
++        #expect(TabOrder.replacing(.main(.sessions), with: .page("openclaw-skills"), in: filled) != nil)
+         let legacy: [TabChoice] = [files, .main(.workspace), .main(.bots), settings]
+-        #expect(TabOrder.displayed(legacy, openClaw: true) == [files, .main(.sessions), settings])
++        #expect(TabOrder.displayed(legacy, openClaw: true) == [files, .main(.bots), settings])
+         #expect(TabOrder.displayed(legacy, openClaw: false) == legacy)
+     }
+ 
+--- a/App/BotInfo/BotInfoSheet.swift
++++ b/App/BotInfo/BotInfoSheet.swift
+@@ -1153,7 +1153,7 @@
+         } footer: { HQSectionFooter {
+             // [model-scope] Owner 2026-11-03 (menu review #2): this bot's alone, and for the default bot the same setting
+             // as Settings › Model (only a code comment said so).
+-            Text(SettingsWords.botModelScope(bot: model.bot.name, isDefault: model.isDefault))
++            Text(SettingsWords.botModelScope(bot: model.bot.name, isDefault: !model.isOpenClaw && model.isDefault))
+                 .accessibilityIdentifier("bot-info.model-scope")
+         } }
+         // [page-tabs] On its own tab, titled Brain: no "Brain" header over it (UX #118's rule, as Theme's grid), and the
+--- a/App/Settings/Config/ModelPages.swift
++++ b/App/Settings/Config/ModelPages.swift
+@@ -514,7 +514,13 @@
+     private var api: GatewaySettingsAPI? { (services as? GatewaySettingsServices)?.settingsAPI }
+ 
+     /// The row can open (signed in, with the bot editor).
+-    var available: Bool { editing != nil && api != nil }
++    var available: Bool {
++        guard editing != nil, let api else { return false }
++        guard services.account?.isOpenClaw == true else { return true }
++        guard let h = api.client.openClawHandshakeInfo else { return false }
++        return h.supportsMethod("models.list") && h.supportsMethod("agents.update")
++            && h.hasScope("operator.admin", method: "agents.update")
++    }
+ 
+     /// The row's value: the model's name, "Switching…" while one is saved.
+     func value(_ bot: Bot) -> String {
+@@ -527,10 +533,15 @@
+         guard let navigation, let api, let editing else { return }
+         Haptics.play(.selection)
+         let catalog = ModelCatalogModel(api: GatewaySettingsAPI(client: api.client, profile: bot.id))
+-        let current = editing.defaultModel(bot)
++        guard available else { return }
++        var current = editing.defaultModel(bot)
++        let claw = services.account?.isOpenClaw == true
++        if claw, let provider = current.provider, let model = current.model, model.hasPrefix(provider + "/") {
++            current.model = String(model.dropFirst(provider.count + 1))
++        }
+         let chooser = ModelChooserView(catalog: catalog, title: "Default Model", currentProvider: current.provider ?? "",
+                                        currentModel: current.model ?? "",
+-                                       note: SettingsWords.botModelScope(bot: bot.name, isDefault: BotModelPages.isDefault(bot.id))) {   // [model-scope]
++                                       note: SettingsWords.botModelScope(bot: bot.name, isDefault: !claw && BotModelPages.isDefault(bot.id))) {   // [model-scope]
+             [weak self, weak navigation] provider, model in
+             navigation?.popViewController(animated: true)
+             self?.save(bot, provider: provider, model: model, baseURL: catalog.provider(provider)?.apiURL, confirm: false, from: navigation)
+--- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
++++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+@@ -547,6 +547,20 @@
+             return Data("{}".utf8)
+         }
+ 
++        // Bot Info reads the agent's default independently of the active session.
++        if verb == "GET", path == "/api/model/info" {
++            let profiles = try await fetchProfilesList(includeSessions: false, timeout: dur)
++            let id = query.first(where: { $0.name == "profile" })?.value ?? defaultAgent()
++            let matches = profiles["profiles"]?.array?.filter { $0["name"]?.string == id } ?? []
++            guard matches.count == 1, let profile = matches.first else {
++                throw HTTPError(status: 404, body: "This Bot is no longer available.")
++            }
++            let provider = profile["provider"]?.string ?? ""
++            var model = profile["model"]?.string ?? ""
++            if !provider.isEmpty, model.hasPrefix(provider + "/") { model.removeFirst(provider.count + 1) }
++            return try JSONValue.object(["provider": .string(provider), "model": .string(model)]).encoded()
++        }
++
+         // GET /api/model/options
+         if verb == "GET", path == "/api/model/options" {
+             let models = try await connection.request("models.list", params: .object([:]), timeout: dur)
+@@ -556,7 +570,11 @@
+         // POST /api/model/set (set or clear agent default model; empty/null clears override to inherit default)
+         if verb == "POST", path == "/api/model/set" {
+             let bodyJSON = body.flatMap { try? JSONValue.parseFast($0) }
+-            let agentId = resolveAgentId(from: query)
++            guard openClawHandshake.supportsMethod("agents.update"),
++                  openClawHandshake.hasScope("operator.admin", method: "agents.update") else {
++                throw HTTPError(status: 403, body: "Changing a Bot’s default model requires management access.")
++            }
++            let agentId = query.first(where: { $0.name == "profile" })?.value ?? defaultAgent()
+             let model = RosterText.trimmed(bodyJSON?["model"]) ?? ""
+             let provider = RosterText.trimmed(bodyJSON?["provider"]) ?? ""
+             let modelValue: JSONValue
+@@ -574,7 +592,10 @@
+             if let runtime = RosterText.trimmed(bodyJSON?["agentRuntime"] ?? bodyJSON?["agent_runtime"]), !runtime.isEmpty {
+                 updateParams["agentRuntime"] = .string(runtime)
+             }
+-            _ = try await connection.request("agents.update", params: .object(updateParams), timeout: dur)
++            let saved = try await connection.request("agents.update", params: .object(updateParams), timeout: dur)
++            guard saved["ok"]?.bool != false, (saved["agentId"]?.string ?? agentId) == agentId else {
++                throw HTTPError(status: 409, body: "Couldn’t verify the model change for this Bot.")
++            }
+             eventHub.yield(GatewayEvent(type: "profiles.changed", sessionId: "", seq: nil, payload: .object([:])))
+             return try JSONValue.object([
+                 "ok": .bool(true),

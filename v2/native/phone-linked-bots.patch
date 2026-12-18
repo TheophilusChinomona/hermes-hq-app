@@ -1,0 +1,385 @@
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -200,6 +200,7 @@
+     var resumePreferenceRead = false
+     /// Settings stream (1x-settings): saved gateways, news check, capabilities, version (App/Settings/AppModel+Settings.swift).
+     lazy var settingsHub = SettingsHub(signIn: signIn)
++    private(set) lazy var linkedBots = LinkedBots(self)
+     /// [all-gateways] Secondary gateway pool kept live when All Gateways Together is on.
+     private(set) lazy var gatewayPool = MultiGatewayPool(signIn: signIn, cacheDirectory: Self.ensureListsCacheDirectory(), readOnlyGateway: readOnlyGateway)
+     /// [groups] Group chats: the account's rooms, their mirror and their rounds (App/Groups/AppModel+Groups.swift).
+@@ -694,6 +695,7 @@
+             AttachmentCenter.signedOut(accountId: leaving.id)       // [attachments] drafts, phone copies, media cache
+             MemoDisk.flush(); MemoPaths.purge(accountId: leaving.id)   // VOICE: recordings, drafts, played memos
+             // MENUS (spec 1x §2.3): favourites, recents and presets go with the account's other caches.
++            LinkedBotLinks.forget(leaving)
+             ModelPrefs.forget(accountId: leaving.id)
+             CommandFavorites.forget(accountId: leaving.id)            // starred commands
+             ManualChatTitles.forget(accountId: leaving.id)
+diff --git a/App/Bots/BotsOrganizer.swift b/App/Bots/BotsOrganizer.swift
+--- a/App/Bots/BotsOrganizer.swift
++++ b/App/Bots/BotsOrganizer.swift
+@@ -59,8 +59,12 @@
+     /// ([bots-plus]): New Bot, New Group Chat (once the groups stream registers it), New Section…. Settings lives in More,
+     /// as on the web.
+     func composeMenu() -> [UIMenuElement] {
++        var linked: [UIMenuElement] = []
++        if !DeviceWord.isMac, let app = services as? AppModel, let host, let owner = app.account?.id {
++            linked.append(app.linkedBots.action(from: host, owner: owner))
++        }
+         if isOpenClaw {
+-            return [UIAction(title: "New Agent", image: UIImage(systemName: "plus")) { [weak self] _ in self?.newBot() }]
++            return [UIAction(title: "New Agent", image: UIImage(systemName: "plus")) { [weak self] _ in self?.newBot() }] + linked
+         }
+         var first: [UIMenuElement] = [UIAction(title: "New Bot", image: UIImage(systemName: "plus")) { [weak self] _ in self?.newBot() }]
+         if let group = BotMenuHooks.newGroupChat, let host {
+@@ -77,7 +81,7 @@
+         let section = UIAction(title: "New Section…", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
+             self?.newSection(filing: nil)
+         }
+-        return first + [UIMenu(options: .displayInline, children: [section])]
++        return first + linked + [UIMenu(options: .displayInline, children: [section])]
+     }
+ 
+     func newBot() {
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -90,6 +90,7 @@
+     nonisolated private enum Section: Hashable, Sendable { case list(BotListSectionID), tileShortcuts, loading, token, notice }
+     nonisolated private enum Item: Hashable, Sendable {
+         case tile(String), row(String), header(BotListSectionID), skeleton(Int)
++        case linked(ScopedBotKey)
+         case notice(String)          // [offline] the slow-load or stale-list card ("slow" / "stale"), spec 3x-offline §4
+         case token(String)           // the filter token under the bar (what it names)
+         case hint(String)            // settings stream: an empty user section's hint row (section id)
+@@ -103,6 +104,7 @@
+     private(set) var collectionView: UICollectionView!
+     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
+     private var botsByID: [String: Bot] = [:]
++    private var linkedRows: [ScopedBotKey: LinkedBotRow] = [:]
+     private var sections: [BotListSection] = []
+     /// Collapsed sections, for this session only (Hidden starts collapsed, `HB/hidden-bots.ts`).
+     private var collapsed: Set<BotListSectionID> = {
+@@ -334,7 +336,7 @@
+             },
+             search: searchController,
+             compose: actions,
+-            composeLabel: phone ? "Bot actions" : createLabel,
++            composeLabel: DeviceWord.isMac ? createLabel : "Bot actions",
+             composeSymbol: phone ? "ellipsis" : "plus"))
+         if phone { bar.composeItem?.accessibilityIdentifier = "bots.actions" }
+         if !DeviceWord.isMac {
+@@ -469,6 +471,7 @@
+     // (docs/spec/3x-presence.md §5.2).
+     override func viewDidAppear(_ animated: Bool) {
+         super.viewDidAppear(animated)
++        if !DeviceWord.isMac { appModel?.linkedBots.listShown() }
+         PresenceHooks.botsListShown?(self, true)
+         if inMore { services.setBotsListShown(true) }
+         prioritizeVisibleDetails()
+@@ -948,6 +951,20 @@
+             cell.accessibilityIdentifier = "bot-chats-more-\(id)"
+             cell.configurationUpdateHandler = chatBackground(true)
+         }
++        let linkedRegistration = UICollectionView.CellRegistration<SoftCardListCell, ScopedBotKey> { [weak self] cell, _, key in
++            guard let self, let row = self.linkedRows[key] else { return }
++            let actions = BotRowActions(open: { [weak self] in self?.openLinked(key) }, markRead: {})
++            cell.contentConfiguration = UIHostingConfiguration {
++                BotRowView(bot: row.bot, time: "", actions: actions, muted: false, accountId: key.accountId)
++            }.hqMargins().margins(.all, 0)
++            cell.accessibilityIdentifier = "bots.linked.row.\(RosterDisk.accountKey(id: key.accountId)).\(key.profile)"
++            cell.configurationUpdateHandler = { cell, state in
++                if Theme.isDesktop { cell.backgroundConfiguration = DesktopLayout.rowBackground(state); return }
++                var background = UIBackgroundConfiguration.clear()
++                background.backgroundColor = state.isHighlighted || state.isSelected ? HQPalette.cellPressed : .clear
++                cell.backgroundConfiguration = background
++            }
++        }
+         // [all-gateways] Scoped multi-gateway cell registrations (used only when All Gateways Together is on).
+         let scopedRowRegistration = UICollectionView.CellRegistration<SoftCardListCell, String> { [weak self] cell, _, wireKey in
+             guard let self, let item = self.unifiedRoster?.botsByWireKey[wireKey] else { return }
+@@ -955,6 +972,7 @@
+             var actions = isPrimary ? self.actions(for: item.bot) : BotRowActions(
+                 open: { [weak self] in
+                     guard let self, let appModel = self.appModel else { return }
++                    if !DeviceWord.isMac, appModel.linkedBots.openIfLinked(item.bot, accountId: item.accountId, from: self) { return }
+                     appModel.focusGatewayForUnifiedOpen(accountId: item.accountId, from: self) { [weak self] in
+                         self?.open(item.bot.id)
+                     }
+@@ -1083,6 +1101,7 @@
+             case .roomTile(let id): collectionView.dequeueConfiguredReusableCell(using: roomTileRegistration, for: indexPath, item: id)  // [groups]
+             case .chat(let key): collectionView.dequeueConfiguredReusableCell(using: chatRegistration, for: indexPath, item: key)       // [chats-under]
+             case .more(let id): collectionView.dequeueConfiguredReusableCell(using: moreRegistration, for: indexPath, item: id)          // [chats-under]
++            case .linked(let key): collectionView.dequeueConfiguredReusableCell(using: linkedRegistration, for: indexPath, item: key)
+             case .scopedRow(let key): collectionView.dequeueConfiguredReusableCell(using: scopedRowRegistration, for: indexPath, item: key)
+             case .scopedTile(let key): collectionView.dequeueConfiguredReusableCell(using: scopedTileRegistration, for: indexPath, item: key)
+             case .scopedRoom(let key): collectionView.dequeueConfiguredReusableCell(using: scopedRoomRegistration, for: indexPath, item: key)
+@@ -1182,6 +1201,8 @@
+             snapshot.appendSections([.token])
+             snapshot.appendItems([.token(token)])
+         }
++        let linked: [LinkedBotRow] = kind == .groups || DeviceWord.isMac ? [] : appModel?.linkedBots.rows(query: query, activity: activity, unified: isAllGatewaysActive) ?? []
++        linkedRows = Dictionary(linked.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+         if let appModel, appModel.isAllGatewaysActive {
+             let roster = appModel.unifiedRoster(query: query, activity: activity, kind: kind, showHiddenInSearch: !collapsed.contains(.hidden))
+             unifiedRoster = roster
+@@ -1281,6 +1302,19 @@
+             }
+         }
+         }
++        // Keep links out of local sections, pin order, swipe actions and the Main Bot picker.
++        // Search and Return use the same result section and activation path as ordinary rows.
++        if !linked.isEmpty {
++            let results = Section.list(.results)
++            if snapshot.indexOfSection(results) == nil {
++                if snapshot.indexOfSection(.list(.hidden)) != nil {
++                    snapshot.insertSections([results], beforeSection: .list(.hidden))
++                } else {
++                    snapshot.appendSections([results])
++                }
++            }
++            snapshot.appendItems(linked.map { .linked($0.key) }, toSection: results)
++        }
+         let pinnedIndex = Dictionary(pinnedTileIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+         let sectionsByID = Dictionary(sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+         var next: [Item: Int] = [:]
+@@ -1555,6 +1589,8 @@
+             hasher.combine(moreCounts[id])
+             hasher.combine(BotChatsStyle.saved)
+             hasher.combine(botsByID[id]?.name)
++        case .linked(let key):
++            hasher.combine(linkedRows[key])
+         case .scopedRow(let key), .scopedTile(let key):
+             let item = unifiedRoster?.botsByWireKey[key]
+             hasher.combine(item?.bot)
+@@ -1677,7 +1713,7 @@
+ 
+     /// [morepages] §6: every bot is hidden, nothing else is listed and the Hidden section is folded.
+     private func showsAllHidden(bots: [Bot]) -> Bool {
+-        guard kind != .groups, !showsSkeleton || !bots.isEmpty else { return false }
++        guard linkedRows.isEmpty, kind != .groups, !showsSkeleton || !bots.isEmpty else { return false }
+         // Only the group chats listed: a hidden one is folded under Hidden with the bots (audit 05-18).
+         let listedRooms = kind == .bots ? 0 : roomsByID.values.filter { !$0.hidden }.count
+         return BotList.emptyState(bots: bots.count, hidden: bots.filter(\.hidden).count, rooms: listedRooms,
+@@ -1686,7 +1722,7 @@
+ 
+     private func updateEmptyState(bots: [Bot]) {
+         var config: UIContentUnavailableConfiguration?
+-        let noResults = sections.first.map { $0.bots.isEmpty && $0.rooms.isEmpty } ?? true   // [groups] rooms count too
++        let noResults = linkedRows.isEmpty && (sections.first.map { $0.bots.isEmpty && $0.rooms.isEmpty } ?? true)   // [groups] rooms count too
+         if let search = bar.bottomSearch {
+             let path = firstSearchResult
+             search.available = path != nil
+@@ -1728,7 +1764,7 @@
+                 self?.setSection(.hidden, collapsed: false)
+             }
+             config = empty
+-        } else if query.isEmpty, bots.isEmpty, !showsSkeleton, roomsByID.isEmpty || kind == .bots {
++        } else if query.isEmpty, bots.isEmpty, linkedRows.isEmpty, !showsSkeleton, roomsByID.isEmpty || kind == .bots {
+             var empty = UIContentUnavailableConfiguration.empty().hqScaled()
+             // [offline] §4.3: "Couldn’t Load Bots" with a reason in words and Try Again; a raw code is never shown.
+             let failure = rosterStates?.rosterFailure
+@@ -2453,6 +2489,7 @@
+     }
+ 
+     private func pulledToRefresh() {
++        if !DeviceWord.isMac { appModel?.linkedBots.listShown(force: true) }
+         if isAllGatewaysActive { appModel?.gatewayPool.refreshAll() }
+         let generation = pull.begin(collectionView)
+         if let store = (services as? AppModel)?.botStore {
+@@ -2481,7 +2518,7 @@
+ 
+     func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
+         switch dataSource.itemIdentifier(for: indexPath) {
+-        case .row, .tile, .room, .roomTile, .chat, .more, .scopedRow, .scopedTile, .scopedRoom, .scopedRoomTile, .gatewayStatus: return true
++        case .row, .tile, .room, .roomTile, .chat, .more, .linked, .scopedRow, .scopedTile, .scopedRoom, .scopedRoomTile, .gatewayStatus: return true
+         // Settings stream fix: a collection view selects only what it may highlight, so a header tap never toggled its
+         // section (Hidden stayed shut). Its background is clear: nothing shows.
+         case .header: return true
+@@ -2500,12 +2537,21 @@
+         bar?.bottomSearch?.resultHighlight.willDisplay(cell, at: indexPath)
+     }
+ 
++    private func openLinked(_ key: ScopedBotKey) {
++        guard !opening, let row = linkedRows[key] else { return }
++        appModel?.linkedBots.open(row, from: self)
++    }
++
+     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+         switch dataSource.itemIdentifier(for: indexPath) {
++        case .linked(let key):
++            collectionView.deselectItem(at: indexPath, animated: false)
++            openLinked(key)
+         case .row(let id), .tile(let id): open(id)
+         case .room(let key), .roomTile(let key): openRoom(key)   // [groups]
+         case .scopedRow(let wireKey), .scopedTile(let wireKey):
+             if let item = unifiedRoster?.botsByWireKey[wireKey], let appModel {
++                if !DeviceWord.isMac, appModel.linkedBots.openIfLinked(item.bot, accountId: item.accountId, from: self) { return }
+                 appModel.focusGatewayForUnifiedOpen(accountId: item.accountId, from: self) { [weak self] in
+                     self?.open(item.bot.id)
+                 }
+@@ -2580,6 +2626,7 @@
+                 return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                     let open = UIAction(title: "Open Chat", image: UIImage(systemName: "bubble.left")) { [weak self] _ in
+                         guard let self, let appModel = self.appModel else { return }
++                        if !DeviceWord.isMac, appModel.linkedBots.openIfLinked(scoped.bot, accountId: scoped.accountId, from: self) { return }
+                         appModel.focusGatewayForUnifiedOpen(accountId: scoped.accountId, from: self) { [weak self] in
+                             self?.open(scoped.bot.id)
+                         }
+diff --git a/App/Settings/AppModel+Settings.swift b/App/Settings/AppModel+Settings.swift
+--- a/App/Settings/AppModel+Settings.swift
++++ b/App/Settings/AppModel+Settings.swift
+@@ -270,6 +270,7 @@
+     /// Transcripts and the four list files of an account (`roster|botstate|sessions|sessionstate-<key>.json`), and
+     /// (integration) the other streams' per-account copies, as Sign Out deletes them for the account in use.
+     static func purge(_ account: GatewayAccount) {
++        LinkedBotLinks.forget(account)
+         TranscriptCache.shared.purge(account: account.id)
+         AttachmentCenter.signedOut(accountId: account.id)                 // [attachments] drafts, phone copies, media
+         MemoDisk.flush(); MemoPaths.purge(accountId: account.id)          // VOICE: recordings, drafts, played memos
+diff --git a/HermesKit/Net/SignInService.swift b/HermesKit/Net/SignInService.swift
+--- a/HermesKit/Net/SignInService.swift
++++ b/HermesKit/Net/SignInService.swift
+@@ -415,6 +415,17 @@
+         Set(pooledClients.compactMap { $0.value.isShutDown ? nil : $0.key })
+     }
+ 
++    /// Borrow a live secondary connection when available. Otherwise give the view a client of
++    /// its own, using the same credentials, tunnel and DEBUG fixture factory as the pool.
++    func linkedBotClient(for account: GatewayAccount) -> (client: any GatewayClient, owned: Bool)? {
++        guard activeAccountID != account.id, savedAccounts.contains(account),
++              store.stored(account)?.hasSession == true else { return nil }
++        if let existing = existingPooledClient(accountId: account.id) { return (existing, false) }
++        let client = makeClient(for: account)
++        guard client !== activeClient else { return nil }
++        return (client, true)
++    }
++
+     private func makeClient(for account: GatewayAccount) -> any GatewayClient {
+         #if DEBUG
+         if let custom = debugClientFactory?(account) { return custom }
+diff --git a/Tests/Bots/LinkedBotsTests.swift b/Tests/Bots/LinkedBotsTests.swift
+new file mode 100644
+--- /dev/null
++++ b/Tests/Bots/LinkedBotsTests.swift
+@@ -0,0 +1,76 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++struct LinkedBotsTests {
++    private func account(_ host: String, claw: Bool = false) -> GatewayAccount {
++        let url = URL(string: "https://\(host).example")!
++        return GatewayAccount(id: "\(url.absoluteString)|private-user", baseURL: url,
++                              kind: claw ? .openclaw : .password, username: "private-user", label: host)
++    }
++
++    private func bot(_ name: String, hidden: Bool = false) -> Bot {
++        Bot(id: name, name: name, role: "Role", preview: "Secret draft", lastActive: nil,
++            isWorking: true, unread: true, pinned: true, pinOrder: 0, sectionName: "Private",
++            hidden: hidden, canonicalSessionId: "old-session", head: nil)
++    }
++
++    @Test func deviceLinksAreScopedAndForgetBothDirections() throws {
++        let home = account("one"), other = account("two"), claw = account("three", claw: true)
++        var links = LinkedBotLinks()
++        let single = LinkedBotLinks.Selection(profiles: ["main"])
++        links.set(single, for: home, from: home)
++        links.set(.init(all: true), for: home, from: other)
++        #expect(links == LinkedBotLinks())
++        links.set(single, for: claw, from: home)
++        links.set(.init(all: true), for: home, from: claw)
++        links.set(single, for: other, from: claw)
++        let data = try JSONEncoder().encode(links)
++        let json = String(decoding: data, as: UTF8.self)
++        #expect(!json.contains(".example") && !json.contains("private-user"))
++        links = try JSONDecoder().decode(LinkedBotLinks.self, from: data)
++        #expect(links.selection(for: claw.id, from: home.id) == single)
++        #expect(links.selection(for: home.id, from: claw.id).all)
++        #expect(!links.selection(for: other.id, from: claw.id).all)
++        links.remove(home)
++        #expect(links.selection(for: home.id, from: claw.id) == .init())
++        #expect(links.selection(for: claw.id, from: home.id) == .init())
++        #expect(links.selection(for: other.id, from: claw.id) == single)
++        links.set(.init(), for: other, from: claw)
++        #expect(links == LinkedBotLinks())
++    }
++
++    @Test func searchKeepsSourceIdentityAndSkipsPrivateState() {
++        let home = account("one"), hermes = account("two"), claw = account("three", claw: true)
++        let visible = LinkedBotRow.visible([bot("main"), bot("hidden", hidden: true), bot("main"), bot("future")])
++        func rows(_ source: GatewayAccount, _ query: String = "", unified: Bool = false) -> [LinkedBotRow] {
++            LinkedBotRow.rows(for: home.id, from: source, title: source.label, visible: visible,
++                               selection: source.isOpenClaw ? .init(all: true) : .init(profiles: ["main", "hidden"]),
++                               unified: unified, query: query, activity: .all)
++        }
++        #expect(rows(claw).map(\.bot.id) == ["main", "future"])
++        #expect(rows(hermes).map(\.bot.id) == ["main"])
++        #expect(rows(claw, "secret").isEmpty && rows(claw, "hidden").isEmpty)
++        #expect(rows(claw, "three main").first?.key == ScopedBotKey(accountId: claw.id, profile: "main"))
++        #expect(rows(hermes).first?.key != rows(claw).first?.key)
++        #expect(rows(hermes, unified: true).isEmpty)
++        #expect(rows(claw, unified: true).count == 2)
++        #expect(rows(claw).allSatisfy { !$0.bot.pinned && !$0.bot.unread && $0.bot.preview == nil && $0.bot.canonicalSessionId == nil })
++    }
++
++    @Test func rejectsChangedGatewayUnlinkedProfileAndWrongOpenClawChat() {
++        let owner = account("one"), source = account("two", claw: true)
++        let row = LinkedBotRow(destination: owner.id, key: .init(accountId: source.id, profile: "main"),
++                               openClaw: true, bot: bot("main"))
++        let all = LinkedBotLinks.Selection(all: true)
++        #expect(row.matches(source, active: owner.id, selection: all))
++        #expect(!row.matches(source, active: source.id, selection: all))
++        #expect(!row.matches(owner, active: owner.id, selection: all))
++        #expect(!row.matches(source, active: owner.id, selection: .init()))
++        #expect(!row.matches(account("two"), active: owner.id, selection: all))
++        #expect(LinkedBotRow.validPrimary("agent:main:home", for: "main", openClaw: true))
++        #expect(!LinkedBotRow.validPrimary("agent:other:main", for: "main", openClaw: true))
++        #expect(!LinkedBotRow.validPrimary("agent:main:", for: "main", openClaw: true))
++        #expect(!LinkedBotRow.validPrimary("", for: "main", openClaw: false))
++    }
++}
+diff --git a/App/Pages/More/MoreSearchUI.swift b/App/Pages/More/MoreSearchUI.swift
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -340,7 +340,7 @@
+     private func snapshot(recent: Bool) -> Revision? {
+         guard let context = MorePages.context else { return nil }
+         guard let access = Self.access else { return nil }
+-        let bots: [MoreSearch.Item]
++        var bots: [MoreSearch.Item]
+         if !recent, access.allGateways, let appModel = context.services as? AppModel {
+             // [all-gateways] Include bots across every saved gateway (pinned + gateway groups), qualified by gateway title
+             // and searchable by gateway name or host.
+@@ -377,6 +377,14 @@
+                                 keywords: [bot.id, bot.role ?? ""])
+             }
+         }
++        if !recent, !DeviceWord.isMac, let app = context.services as? AppModel {
++            let linked = app.linkedBots.rows(query: "", activity: .all, unified: access.allGateways)
++            bots += linked.map { row in
++                let detail = row.bot.role ?? "Linked Bot"
++                return MoreSearch.Item(id: row.key.wireKey, title: row.bot.name, detail: detail,
++                                       keywords: [row.bot.id, detail], accountId: row.key.accountId, profile: row.bot.id)
++            }
++        }
+         let allowed: (pages: [MoreSearch.Item], settings: [SettingsSearchEntry], actions: [MoreSearch.Item]) =
+             recent ? ([], [], []) : authorizedRows(context)
+         return Revision(access: access, bots: bots, pages: allowed.pages, actions: allowed.actions, settings: allowed.settings,
+@@ -499,6 +507,14 @@
+         case .bots:
+             let profile = item.profile ?? ScopedBotKey(wireKey: item.id)?.profile ?? item.id
+             if let accountId = item.accountId, let appModel = context.services as? AppModel, accountId != appModel.account?.id {
++                if !DeviceWord.isMac {
++                    let linked = appModel.linkedBots.rows(query: "", activity: .all, unified: false)
++                    if let row = linked.first(where: { $0.key.accountId == accountId && $0.key.profile == profile }) {
++                        appModel.linkedBots.open(row, from: host)
++                        return
++                    }
++                    guard revision.access.allGateways else { refresh(); return }
++                }
+                 appModel.focusGatewayForUnifiedOpen(accountId: accountId, from: host) {
+                     guard let root = MainTabController.current else { return }
+                     root.select(.bots)

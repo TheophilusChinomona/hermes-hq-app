@@ -1,0 +1,34 @@
+.dock-pictures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(96px, 100%), 1fr));
+  gap: var(--gap-compact);
+  padding: var(--inset-row);
+}
+.dock-pictures button {
+  min-width: 0;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  border-radius: var(--radius-field);
+  padding: var(--gap-compact);
+  font-size: var(--type-control);
+  color: var(--text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dock-pictures button:hover {
+  background: var(--hover);
+}
+.dock-pictures button[aria-pressed='true'] {
+  background: var(--soft);
+  box-shadow: inset 0 0 0 2px var(--blue);
+}
+.dock-pictures button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+.dock-pictures img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}

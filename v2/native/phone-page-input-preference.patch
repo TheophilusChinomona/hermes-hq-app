@@ -1,0 +1,220 @@
+diff --git a/App/Pages/More/MoreSearchUI.swift b/App/Pages/More/MoreSearchUI.swift
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -56,7 +56,7 @@
+     func restore() { capsule?.restoreIfTyped() }
+ 
+     func openSearch() {
+-        if let phoneBar { phoneBar.textView.becomeFirstResponder() } else { capsule?.openSearch() }
++        if let phoneBar { phoneBar.openSearch() } else { capsule?.openSearch() }
+     }
+ 
+     func endPhoneEditing() { phoneBar?.endInput() }
+diff --git a/App/Pages/MoreViewController.swift b/App/Pages/MoreViewController.swift
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -306,10 +306,16 @@
+             (self?.tabBarController as? MainTabController)?.showSettings()
+         })
+         gear.tintColor = HQPalette.label
++        collectionView.alwaysBounceVertical = true
++        gear.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Search More") { [weak self] _ in
++            guard let search = self?.searchUI else { return false }
++            search.openSearch()
++            return true
++        }]
+         gear.accessibilityIdentifier = "more.settings"
+         gear.accessibilityLabel = "Settings"
+         settingsButton = gear
+-        navigationItem.rightBarButtonItem = gear
++        navigationItem.rightBarButtonItems = [gear] + (navigationItem.rightBarButtonItems ?? [])
+         if MoreLauncher.phone {
+             registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (host: MoreViewController, _) in
+                 host.reload()
+@@ -359,6 +365,15 @@
+     #endif
+ 
++    #if !targetEnvironment(macCatalyst)
++    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
++        // Only a deliberate pull past the top opens search, never a scrolling bounce.
++        guard scrollView === collectionView, !PageInputPreference.showsInputs,
++              scrollView.contentOffset.y + scrollView.adjustedContentInset.top <= -64 else { return }
++        searchUI?.openSearch()
++    }
++    #endif
++
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
+         searchUI?.layoutInput()
+     }
+diff --git a/App/Sessions/SessionsViewController.swift b/App/Sessions/SessionsViewController.swift
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -324,7 +324,7 @@
+         return (bar, bar.hqTrailingButtonRect)
+     }
+     func openSearchFromKeyboard() {
+-        if let phoneTools { phoneTools.textView.becomeFirstResponder() }
++        if let phoneTools { phoneTools.openSearch() }
+         else { barCapsule?.openSearch() }
+     }   // [m9/ipad] Command-F, Command-Shift-F
+     private let swipePeek = SwipePeek(key: SwipePeek.sessionsKey, markerId: "sessions.peek", revealColor: .systemGray, symbol: "ellipsis.circle.fill")
+@@ -445,7 +445,7 @@
+         if UserDefaults.standard.bool(forKey: "HQDebugProjectRowsUnfold") { store?.projectRowsOpenPages = false }
+         #endif
+         installHeader()          // [sessions-m9]
+-        phoneTools?.install(in: self)
++        phoneTools?.install(in: self, searchButton: true)
+         let refresh = UIRefreshControl()
+         refresh.addAction(UIAction { [weak self] _ in self?.pulledToRefresh() }, for: .valueChanged)
+         collectionView.hqInstallRefresh(refresh)
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -319,7 +319,10 @@
+         if phone {
+             actions = .menu { [weak self] in self?.phoneActions() ?? [] }
+         } else if hasOrganizer {
+-            actions = .menu { [weak self] in self?.organizer?.composeMenu() ?? [] }
++            actions = .menu { [weak self] in
++                guard let self else { return [] }
++                return mainChatActions + (organizer?.composeMenu() ?? [])
++            }
+         } else {
+             actions = nil
+         }
+@@ -2158,6 +2161,10 @@
+ 
+     // MARK: - Bar (`S/ui-bots/roster-bar.tsx`)
+ 
++    private var mainChatActions: [UIMenuElement] {
++        (bar.bottomSearch as? BotChatInput)?.toolbarActions() ?? []
++    }
++
+     /// Rebuilt on every open by PageBarCapsule. All Chats is the gateway drawer,
+     /// so it must still work with a hidden or differently filtered Sessions tab.
+     func phoneActions() -> [UIMenuElement] {
+@@ -2176,7 +2183,7 @@
+         filters.accessibilityValue = token
+         items.append(filters)
+         let create = organizer?.composeMenu() ?? []
+-        return [UIMenu(options: .displayInline, children: items)] + create
++        return mainChatActions + [UIMenu(options: .displayInline, children: items)] + create
+     }
+ 
+     private func updateBar() {
+diff --git a/App/Pages/Jobs/JobsViewController.swift b/App/Pages/Jobs/JobsViewController.swift
+--- a/App/Pages/Jobs/JobsViewController.swift
++++ b/App/Pages/Jobs/JobsViewController.swift
+@@ -287,6 +287,7 @@
+             }
+         }
+         input.install(in: self)
++        input.connectAddButton(addItem)
+         capture = input
+         statePicker.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] complete in
+             complete(self?.filterActions() ?? [])
+diff --git a/App/Pages/Kanban/KanbanViewController.swift b/App/Pages/Kanban/KanbanViewController.swift
+--- a/App/Pages/Kanban/KanbanViewController.swift
++++ b/App/Pages/Kanban/KanbanViewController.swift
+@@ -223,6 +223,7 @@
+         add.accessibilityLabel = "New Task"
+         add.accessibilityIdentifier = "kanban.new"
+         addItem = add
++        capture?.connectAddButton(add)
+         navigationItem.rightBarButtonItems = [add, capsule.searchItem, DeviceWord.isMac ? about : nil].compactMap { $0 }
+         configureDataSource()
+         // [a11y] The chips' pill height follows the text size: on a live change the chips are drawn again at the
+@@ -291,7 +292,9 @@
+         super.viewDidLayoutSubviews()
+         if let capture {
+             capture.updateInsets(of: collectionView, surface: collectionView.isHidden ? boardView : nil)
+-            if let boardView { boardView.inputTop = capture.convert(capture.bounds, to: boardView).minY }
++            if let boardView {
++                boardView.inputTop = capture.isHidden ? .greatestFiniteMagnitude : capture.convert(capture.bounds, to: boardView).minY
++            }
+         }
+         if chipToReveal != nil { revealChosenChip(animated: false) }
+         if let row = chipRowScrollView() {   // item 20
+diff --git a/App/Pages/Artifacts/ArtifactsViewController.swift b/App/Pages/Artifacts/ArtifactsViewController.swift
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -84,7 +84,7 @@
+         didSet {
+             guard editingTiles != oldValue, let input = pageInput else { return }
+             if editingTiles { input.endInput() }
+-            input.isHidden = editingTiles
++            input.hiddenByPage = editingTiles
+             view.setNeedsLayout()
+         }
+     }
+@@ -138,10 +138,10 @@
+     private func tilesBarItems() -> [UIBarButtonItem] {
+         guard tilesInBar, services != nil else { return [] }
+         if editingTiles { return [tilesDoneItem] }
+-        if listShowsState, query.pgTrim.isEmpty { return [] }
+         if !DeviceWord.isMac {
+             return services?.readOnlyGateway == false ? [newTileItem] : []
+         }
++        if listShowsState, query.pgTrim.isEmpty { return [] }
+         let symbol = PinActions.viewSymbol
+         if tilesViewItem.image != UIImage(systemName: symbol) { tilesViewItem.image = UIImage(systemName: symbol) }
+         return [newTileItem, tilesViewItem]
+@@ -316,6 +316,7 @@
+             input.onSubmit = { [weak self] _ in self?.newTile() }
+             input.onAdd = { [weak self] in self?.newTile() }
+             input.install(in: self)
++            input.connectAddButton(newTileItem)
+             tileInput = input
+         } else if !DeviceWord.isMac, fixedProfile == nil {
+             let input = PhonePageInput(id: pinnedOnly ? "tiles.search" : "artifacts.search",
+diff --git a/App/Pages/Tasks/TasksViewController.swift b/App/Pages/Tasks/TasksViewController.swift
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -164,6 +164,7 @@
+             captureRow.onSubmit = { [weak self] _ in self?.saveQuickTask() }
+         }
+         captureRow.install(in: self)
++        captureRow.connectAddButton(addItem)
+     }
+ 
+     private func updateWorkspace() {
+@@ -180,16 +181,15 @@
+         }
+         let scoped = scope.effective(bots: bots)
+         if captureRow.search {
+-            captureRow.isHidden = selecting || !store.hasList || store.needsAddOn
++            captureRow.hiddenByPage = selecting || !store.hasList || store.needsAddOn
+         } else {
+-            captureRow.isHidden = hidesPicker || !store.hasList || store.readOnlyGateway || store.needsAddOn ||
++            captureRow.hiddenByPage = hidesPicker || !store.hasList || store.readOnlyGateway || store.needsAddOn ||
+                 isOverviewRoot || current == .goals || current == .suggested || current == .bots ||
+                 (scoped != PagesScope.all && scoped != PagesScope.me)
+             captureRow.placeholder = currentList.map { "Add to \(listName($0) ?? "list")" } ??
+                 newTaskDay.map { "Add task for \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "Add to Inbox"
+             captureRow.textView.accessibilityLabel = captureRow.placeholder
+         }
+-        if captureRow.isHidden { captureRow.endInput() }
+         // Keep the current view separate from the Tasks title.
+         let name = directory ? "All Lists" : allTasksView ? "All Tasks" :
+             TasksNavigationLayout.title(for: current, sections: store.sections)
+@@ -1697,7 +1697,9 @@
+         notePaneListEmpty(!snapshot.itemIdentifiers.contains { taskID(of: $0) != nil })   // [mac] #57
+         refreshHeaders()
+         addItem.isEnabled = !store.readOnlyGateway && !store.needsAddOn
+-        addItem.accessibilityLabel = !showingOverview && current == .goals ? (store.goalsNeedAddOn ? "Update Add-on" : "New Goal") : "New Task"   // [goals] the bar's + makes a goal there
++        if !taskHome || !captureRow.isQuickAddOpen {
++            addItem.accessibilityLabel = !showingOverview && current == .goals ? (store.goalsNeedAddOn ? "Update Add-on" : "New Goal") : "New Task"
++        }
+         if DeviceWord.isMac {
+             sidebar.update(smart: overviewSmart, lists: overviewLists, agents: overviewAgents, picked: current,
+                            editsLists: !store.readOnlyGateway && store.sectionsSupported)
+@@ -2490,7 +2492,7 @@
+         let scoped = scope.effective(bots: bots)
+         let preferred = bot.flatMap { id in bots.contains { $0.id == id } ? id : nil }
+             ?? (scoped == PagesScope.all || scoped == PagesScope.me ? nil : scoped)
+-        let fromRow = taskHome && bot == nil && !captureRow.isHidden && !captureRow.search
++        let fromRow = taskHome && bot == nil && !captureRow.hiddenByPage && !captureRow.search
+         let draft = fromRow ? captureRow.trimmed : ""
+         let read = fromRow ? quickRead : TodoQuickRead()
+         if taskHome { captureRow.endInput() }

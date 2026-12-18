@@ -1,0 +1,127 @@
+import {posix,win32} from 'node:path'
+import {artifactKey,safeArtifactPath,type ArtifactRef} from '../src/shared/artifacts'
+import {attachmentOf,fileLinks} from '../src/shared/messages'
+import type {FilePreview,Message} from '../src/shared/types'
+import {string} from '../src/shared/identity'
+import {generatedImage} from '../src/shared/generatedImage'
+import {responseBytes,type GatewayHttp} from './gatewayHttp'
+import type {AuthenticatedFetch} from './remoteTransport'
+import type {MediaStreams} from './mediaStreams'
+import {validProfile} from './connection'
+
+const stale='Choose this file from the original Bot again.'
+const changed='The file changed on the gateway. Refresh the preview.'
+const MB=1024*1024
+
+export function gatewayFilePath(path:string){
+  return safeArtifactPath(path)&&!/^\w+:\/\//.test(path)&&(posix.isAbsolute(path)||win32.isAbsolute(path)||path.startsWith('~/'))
+}
+// Hermes stores user @file references inside the workspace relative to that
+// chat's cwd. Only resolve those structured references, using the host OS's
+// path syntax. Never fall back to the desktop process's own working folder.
+function attachmentPath(cwd: string, path: string) {
+  if (!gatewayFilePath(cwd) || !safeArtifactPath(path) || gatewayFilePath(path)) return
+  const windows = /^[a-z]:[\\/]/i.test(cwd)
+  if (!windows && (!posix.isAbsolute(cwd) || path.includes('\\'))) return
+  if (/^[~\\/]|:/.test(path) || path.split(/[\\/]/).includes('..')) return
+  const joined = (windows ? win32 : posix).join(cwd, path)
+  if (gatewayFilePath(joined)) return joined
+}
+
+export function fileParams(ref:ArtifactRef){
+  return {path:ref.path,...(ref.sid?{session_id:ref.sid}:{})}
+}
+
+// All calls originate in a single gateway window. The renderer never selects
+// the origin, headers, backend, query, or download route.
+export class RemoteFiles {
+  opened?:import('./openedFiles').OpenedFiles
+  private known=new Map<string,string>()
+  constructor(readonly http:GatewayHttp,private fetch:AuthenticatedFetch,private media:MediaStreams,
+    private owner:(p:string)=>string|undefined){}
+  identity(ref:ArtifactRef){
+    const owner=this.owner(ref.profile)
+    if(!owner||!validProfile(ref.profile)||ref.sid.length>512||!gatewayFilePath(ref.path))throw Error(stale)
+    return owner
+  }
+  allow(ref:ArtifactRef){
+    const owner=this.identity(ref)
+    this.known.set(artifactKey(ref),owner)
+    while(this.known.size>5000)this.known.delete(this.known.keys().next().value!)
+  }
+  track(profile:string,sid:string,rows:Message[],cwd?:string){
+    if(!sid||!this.owner(profile))return
+    for(const row of rows){
+      if(row.toolFailed||row.commentary||row.delivery)continue
+      if (cwd && row.role === 'user') {
+        for (const file of row.files ?? []) {
+          const path = file.path && attachmentPath(cwd, file.path)
+          if (!path) continue
+          file.path = path
+          file.id = 'path:' + path
+        }
+      }
+      const image = generatedImage(row)?.source ?? (!row.name ? row.imagePath : undefined)
+      const paths=(row.role==='assistant'||row.role==='user')?[...row.files??[],...fileLinks(row.text)].map(f=>f.path):[image]
+      for(const path of paths)if(path&&gatewayFilePath(path))this.allow({profile,sid,path})
+    }
+  }
+  check(ref:ArtifactRef){
+    if(!ref.sid||this.known.get(artifactKey(ref))!==this.identity(ref))throw Error(stale)
+    return ref
+  }
+  async stat(ref:ArtifactRef){
+    const owner=this.identity(ref)
+    const data=await this.http({profile:ref.profile,path:'/api/fs/stat',query:fileParams(ref),includeDefaultProfile:true})
+    if(this.identity(ref)!==owner||!Number.isSafeInteger(data.size)||Number(data.size)<0)throw Error(stale)
+    return {size:Number(data.size),stamp:string(data.stamp),path:string(data.path)||ref.path,
+      hostFile:typeof data.mtimeMs==='number'&&Number.isFinite(data.mtimeMs)}
+  }
+  private download(ref:ArtifactRef,init:RequestInit){
+    this.identity(ref)
+    const qs=new URLSearchParams({profile:ref.profile,...fileParams(ref)})
+    return this.fetch('/api/fs/download?'+qs,{...init,method:'GET',redirect:'error',credentials:'omit'})
+  }
+  async bytes(ref:ArtifactRef,limit=24*MB){
+    const owner=this.identity(ref)
+    const content=await responseBytes(await this.download(ref,{signal:AbortSignal.timeout(90000)}),limit)
+    if(this.identity(ref)!==owner)throw Error(stale)
+    return content
+  }
+  async preview(ref:ArtifactRef,player=true,root?:string){
+    const preview=await this.readPreview(ref,player)
+    return player&&this.opened?this.opened.gateway(preview,ref,root):preview
+  }
+  private async readPreview(ref:ArtifactRef,player=true):Promise<FilePreview&{path:string}>{
+    const owner=this.identity(ref)
+    const {path}=ref
+    const {name,mime}=attachmentOf(path)
+    if(/^(video|audio)\//.test(mime)&&player){
+      const {size,stamp}=await this.stat(ref)
+      const source=async(start:number,end:number,signal:AbortSignal)=>{
+        if(this.identity(ref)!==owner)throw Error(stale)
+        if(stamp&&(await this.stat(ref)).stamp!==stamp)throw Error(changed)
+        const response=await this.download(ref,{signal,headers:{Range:`bytes=${start}-${end}`}})
+        if(response.redirected||this.identity(ref)!==owner||response.status!==206||
+           response.headers.get('content-range')!==`bytes ${start}-${end}/${size}`||
+           Number(response.headers.get('content-length'))!==end-start+1||!response.body){
+          await response.body?.cancel().catch(()=>{})
+          throw Error(changed)
+        }
+        return response.body
+      }
+      return {...this.media.remote(name,mime,size,source),path}
+    }
+    if(/^image\//.test(mime)||/\.xlsx$/i.test(name)){
+      const data=await this.bytes(ref)
+      return {path,name,type:mime.startsWith('image/')?'image':'workbook',data:'data:'+mime+';base64,'+data.toString('base64'),size:data.length}
+    }
+    if(/\.(txt|log|md|csv|tsv|json|ts|tsx|js|css|yaml|yml|xml|swift|py|html?|toml|sql|markdown|mdx|rst)$/i.test(path)){
+      const data=await this.http({profile:ref.profile,path:'/api/fs/read-text',query:fileParams(ref),includeDefaultProfile:true})
+      if(this.identity(ref)!==owner||typeof data.text!=='string'||data.binary)throw Error('This file is not readable as text.')
+      if(data.truncated&&/\.html?$/i.test(path))throw Error('This page is too large for a complete preview. Save a copy to view it.')
+      return {path,name,type:'text',data:data.text,size:Number(data.byteSize)||Buffer.byteLength(data.text),truncated:data.truncated===true}
+    }
+    return {path,name,size:(await this.stat(ref)).size,type:'other'}
+  }
+}

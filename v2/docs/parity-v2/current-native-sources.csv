@@ -1,0 +1,353 @@
+Native file,Workflows,Public archive compared to audit,Workspace source,Simulator source
+App/Alerts/AlertRows.swift,M68,Identical,Matches audit,Matches audit
+App/Alerts/ChatViewController+Alerts.swift,M68,Identical,Matches audit,Matches audit
+App/Asks/AskRows.swift,M67,Identical,Matches audit,Matches audit
+App/Asks/ChatViewController+Asks.swift,M67,Identical,Matches audit,Matches audit
+App/Audio/CompletionSounds.swift,M71,Identical,Matches audit,Matches audit
+App/Audio/VoiceConnectedChime.swift,M46,Identical,Matches audit,Matches audit
+App/BotInfo/BotInfoSheet.swift,C20,Identical,Matches audit,Local edits
+App/BotInfo/EditBotController.swift,C17 C18,Identical,Matches audit,Local edits
+App/Bots/AccountViewController.swift,C23,Identical,Matches audit,Matches audit
+App/Bots/BotExtras.swift,C19 C20 C22,Identical,Matches audit,Matches audit
+App/Bots/BotsOrganizer.swift,C21,Identical,Matches audit,Matches audit
+App/Bots/NewBotViewController.swift,C17 M61,Identical,Matches audit,Matches audit
+App/Browser/BrowserChatCard.swift,M55,Identical,Matches audit,Matches audit
+App/Browser/BrowserChoiceController.swift,M56,Identical,Matches audit,Matches audit
+App/Browser/BrowserCloudSettings.swift,M56 S38,Identical,Matches audit,Matches audit
+App/Browser/BrowserViewerController.swift,M55,Identical,Matches audit,Matches audit
+App/Browser/PreviewActEngine.swift,M52,Identical,Matches audit,Matches audit
+App/Browser/PreviewReach.swift,M53,Identical,Matches audit,Matches audit
+App/Browser/PreviewTab.swift,M50 M51 M52,Identical,Local edits,Local edits
+App/Browser/PreviewVault.swift,M54,Identical,Matches audit,Matches audit
+App/Browser/PreviewWorkspace.swift,M51,Identical,Matches audit,Matches audit
+App/Capabilities/AddConnectorController.swift,W48 S48,Identical,Matches audit,Matches audit
+App/Capabilities/CapabilitiesHub.swift,W50 S52 S51,Identical,Matches audit,Matches audit
+App/Capabilities/ConnectorAdvancedController.swift,W50 S48,Identical,Matches audit,Matches audit
+App/Capabilities/ConnectorDirectory.swift,W48,Identical,Local edits,Local edits
+App/Capabilities/ConnectorPageController.swift,W48 S48 S49,Identical,Matches audit,Matches audit
+App/Capabilities/Managed/ManagedAppController.swift,S50,Identical,Matches audit,Matches audit
+App/Capabilities/Marketplace.swift,W45 W46,Identical,Matches audit,Matches audit
+App/Capabilities/PluginCatalogPages.swift,W45,Identical,Matches audit,Matches audit
+App/Capabilities/PluginPages/GBrainHome.swift,W53,Identical,Matches audit,Matches audit
+App/Capabilities/PluginPages/PluginPagesMore.swift,W52,Identical,Matches audit,Matches audit
+App/Capabilities/PluginPages/PluginWebPage.swift,W52,Identical,Matches audit,Matches audit
+App/Capabilities/PluginUpdates.swift,W51 S52,Identical,Matches audit,Matches audit
+App/Capabilities/PluginsSections.swift,W51 S52,Identical,Matches audit,Matches audit
+App/Capabilities/ServerIssueSweep.swift,W50,Identical,Matches audit,Matches audit
+App/Capabilities/SkillCatalogPage.swift,W46,Identical,Matches audit,Matches audit
+App/Capabilities/SkillPageController.swift,W46,Identical,Matches audit,Matches audit
+App/Capabilities/ToolsetSetupSections.swift,S47,Identical,Matches audit,Matches audit
+App/Capabilities/ToolsetsSections.swift,S47,Identical,Matches audit,Matches audit
+App/Chat/Activity/ActivityRows.swift,C49 C52 C56 C46,Identical,Matches audit,Matches audit
+App/Chat/Activity/ChatActivityController.swift,C53 C54 C55 C56 S08,Identical,Matches audit,Local edits
+App/Chat/Activity/StepSheets.swift,C51,Comments,Matches public edit,Matches public edit
+App/Chat/Attachments/AttachmentPickerCoordinator.swift,C41 C43,Identical,Matches audit,Matches audit
+App/Chat/Attachments/ChatAttachmentsController.swift,C36 C41 C42,Identical,Matches audit,Matches audit
+App/Chat/Attachments/ComposerPlusMenu.swift,C33 C34,Identical,Matches audit,Local edits
+App/Chat/Attachments/ComposerRecentPhotosView.swift,C43,Identical,Matches audit,Matches audit
+App/Chat/Cells/ChatReactionsCell.swift,C31,Identical,Matches audit,Matches audit
+App/Chat/Cells/LinkChipView.swift,C48,Identical,Matches audit,Matches audit
+App/Chat/Cells/MermaidCardView.swift,C47,Identical,Matches audit,Matches audit
+App/Chat/ChatProgressDetails.swift,C60,Identical,Matches audit,Matches audit
+App/Chat/ChatViewController+Pins.swift,C62,Comments,Matches public edit,Matches public edit
+App/Chat/ChatViewController.swift,C60,Comments,Matches public edit,Local edits
+App/Chat/ComposerView.swift,C59,Identical,Matches audit,Local edits
+App/Chat/DrawerActions.swift,C01 C04 C08,Identical,Matches audit,Matches audit
+App/Chat/DrawerChatList.swift,C01 C03,Identical,Matches audit,Matches audit
+App/Chat/Find/ChatFindController.swift,C32,Identical,Matches audit,Matches audit
+App/Chat/MacComposerExpand.swift,C59,Identical,Matches audit,Matches audit
+App/Chat/Menus/ChatExecApprovals.swift,M75,Identical,Matches audit,Matches audit
+App/Chat/Menus/ChatMenus+Actions.swift,C04 C06 C07 C09 C11 C12 C13 C14 C15 C46,Identical,Matches audit,Matches audit
+App/Chat/Menus/ChatMenus.swift,C15,Provider placeholder,Matches audit,Local edits
+App/Chat/Menus/CommandsSheetViewController.swift,C35,Identical,Matches audit,Matches audit
+App/Chat/Menus/ModelPanel.swift,C33,Identical,Matches audit,Local edits
+App/Chat/Menus/ModelPricesSheet.swift,M64,Identical,Matches audit,Matches audit
+App/Chat/Menus/PromptsSheet.swift,C34,Identical,Matches audit,Matches audit
+App/Chat/Menus/TranscriptExportSheet.swift,C16,Identical,Matches audit,Matches audit
+App/Chat/Menus/WorkspacePages.swift,C46,Identical,Matches audit,Matches audit
+App/Chat/PhoneBotChatsDrawer.swift,C02 C58,Identical,Matches audit,Matches audit
+App/Chat/Render/MarkdownRenderer.swift,C47,Comments,Matches public edit,Matches public edit
+App/Chat/SelectionQuoteUI.swift,C14,Identical,Matches audit,Matches audit
+App/Chat/SessionInfoSheet.swift,M63,Identical,Matches audit,Matches audit
+App/Chat/SessionStrip.swift,C57,Identical,Matches audit,Matches audit
+App/Chat/Sheets/TableSheetController.swift,M69,Identical,Matches audit,Matches audit
+App/Chat/Threads/ChatViewController+Threads.swift,C10,Identical,Matches audit,Local edits
+App/Chat/UpdateGroups.swift,C61,Comments,Matches public edit,Matches public edit
+App/Chat/UpdatesSheet.swift,C61,Identical,Matches audit,Local edits
+App/Chat/VerificationCodeBanner.swift,M65,Identical,Matches audit,Matches audit
+App/Chat/Viewer/HTMLPageSheet.swift,C45,Identical,Matches audit,Matches audit
+App/Chat/Viewer/MediaViewerController.swift,C44,Identical,Matches audit,Matches audit
+App/Chat/Viewer/PageComment.swift,C45,Identical,Matches audit,Matches audit
+App/Chat/Viewer/VideoPlayerController.swift,M70,Identical,Matches audit,Matches audit
+App/Chat/Viewer/VideoThumbnails.swift,M70,Identical,Matches audit,Matches audit
+App/Chat/Voice/TalkActivity.swift,M40,Identical,Matches audit,Matches audit
+App/ConnectApps/ComposioModel.swift,S51,Identical,Local edits,Local edits
+App/ConnectApps/ConnectAppsViews.swift,S51,Comments,Local edits,Local edits
+App/DeviceAccess/AlarmsAccess.swift,M34,Identical,Matches audit,Matches audit
+App/DeviceAccess/CalendarAccess.swift,M32,Identical,Matches audit,Matches audit
+App/DeviceAccess/ContactsLookup.swift,M32,Identical,Matches audit,Matches audit
+App/DeviceAccess/DeviceAccessCenter.swift,M31,Identical,Matches audit,Matches audit
+App/DeviceAccess/DeviceAccessSettingsView.swift,M31,Identical,Matches audit,Matches audit
+App/DeviceAccess/DraftsAccess.swift,M33,Identical,Matches audit,Matches audit
+App/DeviceAccess/HealthAccess.swift,M34,Identical,Matches audit,Matches audit
+App/DeviceAccess/PhotosAccess.swift,M33,Identical,Matches audit,Matches audit
+App/Gateways/AppModel+AllGateways.swift,M05,Identical,Matches audit,Matches audit
+App/Gateways/CloudAgentControls.swift,M08,Identical,Matches audit,Matches audit
+App/Gateways/CloudDesktopWeb.swift,M08,Identical,Matches audit,Matches audit
+App/Gateways/CloudGatewayFlow.swift,M07,Identical,Matches audit,Matches audit
+App/Gateways/GatewaySwitchGuard.swift,M06,Identical,Matches audit,Matches audit
+App/Gateways/GatewayTitleSwitcher.swift,M06,Comments,Matches public edit,Matches public edit
+App/Gateways/MultiGatewayPool.swift,M05,Identical,Matches audit,Matches audit
+App/Groups/GroupActions.swift,C26,Identical,Matches audit,Matches audit
+App/Groups/GroupBotsPicker.swift,C24,Identical,Matches audit,Matches audit
+App/Groups/GroupInfoSheet.swift,C22 C25 C26 C29 C30,Identical,Matches audit,Matches audit
+App/Groups/GroupRoomChrome.swift,C29,Identical,Matches audit,Matches audit
+App/Heads/FaceMotion.swift,M91,Identical,Matches audit,Matches audit
+App/Heads/MatrixHead.swift,M91,Identical,Matches audit,Matches audit
+App/Integration/M2Wiring.swift,W52 M75 M77 M78,Identical,Matches audit,Matches audit
+App/Intents/AskBotIntent.swift,M28,Comments,Matches public edit,Matches public edit
+App/Intents/QuickActions.swift,M19 M29,Identical,Matches audit,Matches audit
+App/Intents/RemindersSchemaIntents.swift,M30,Identical,Matches audit,Matches audit
+App/Intents/TaskAndJobIntents.swift,M28,Identical,Matches audit,Matches audit
+App/Intents/VoiceNoteIntents.swift,M28,Comments,Matches public edit,Matches public edit
+App/Kit/Accessibility/HQAnnounce.swift,M72,Identical,Matches audit,Matches audit
+App/Kit/Accessibility/HQFieldValidity.swift,M72,Identical,Matches audit,Matches audit
+App/Kit/Accessibility/HQMotion.swift,M72,Identical,Matches audit,Matches audit
+App/Kit/DeferredDelete.swift,C07,Identical,Matches audit,Matches audit
+App/Links/LinkOpener.swift,M51,Identical,Matches audit,Matches audit
+App/Live/LiveActivityCenter.swift,M40,Identical,Matches audit,Matches audit
+App/Mac/MacAppUpdate.swift,M21,Identical,Matches audit,Matches audit
+App/Mac/MacDockMenu.swift,M19,Identical,Matches audit,Matches audit
+App/Mac/MacFileWindow.swift,M17 M70,Identical,Matches audit,Matches audit
+App/Mac/MacGlassShell.swift,M20,Identical,Matches audit,Matches audit
+App/Mac/MacInspector.swift,M16,Comments,Matches public edit,Matches public edit
+App/Mac/MacOpenQuickly.swift,M15,Identical,Matches audit,Matches audit
+App/Mac/MacSettingsWindow.swift,M17,Identical,Matches audit,Matches audit
+App/Mac/MacShortcutsSheet.swift,M18,Identical,Matches audit,Matches audit
+App/Mac/MacSidebarUsage.swift,M20,Identical,Matches audit,Matches audit
+App/Mac/MacTasksWindow.swift,M17,Identical,Matches audit,Matches audit
+App/Mac/MacTitleBarClick.swift,M20,Identical,Matches audit,Matches audit
+App/Mac/MacTypeToChat.swift,M18,Identical,Matches audit,Matches audit
+App/Mac/MacUpdateSheetKit.swift,M21,Identical,Matches audit,Matches audit
+App/Mac/SpreadsheetFile.swift,W33,Identical,Matches audit,Matches audit
+App/Notifications/AppModel+Notifications.swift,M38,Identical,Matches audit,Matches audit
+App/Notifications/NotificationHub.swift,M37 M38,Identical,Matches audit,Matches audit
+App/Notifications/NotificationsSettingsView.swift,M35,Identical,Matches audit,Matches audit
+App/Notifications/PushRegistrar.swift,M36,Identical,Matches audit,Matches audit
+App/Notifications/PushSetupOffer.swift,M36,Identical,Matches audit,Matches audit
+App/Notifications/ReplyPeek.swift,M37,Example or test identities,Matches public edit,Matches public edit
+App/Notifications/ViewingBeat.swift,M37,Identical,Matches audit,Matches audit
+App/Offline/LaunchCoordinator.swift,M09,Identical,Matches audit,Matches audit
+App/Offline/OfflineHub.swift,M09,Identical,Matches audit,Matches audit
+App/Offline/OfflineView.swift,M10,Identical,Matches audit,Matches audit
+App/Onboarding/OnboardingFlow.swift,M01,Identical,Matches audit,Matches audit
+App/Onboarding/SSHSetupView.swift,M03,Identical,Matches audit,Matches audit
+App/OpenClaw/OpenClawCustodianMediaView.swift,M79,Identical,Matches audit,Matches audit
+App/OpenClaw/OpenClawSkillsView.swift,M77,Identical,Matches audit,Matches audit
+App/OpenClaw/OpenClawWorkboardView.swift,M79,Identical,Matches audit,Matches audit
+App/Pages/Artifacts/ArtifactLinkedNotes.swift,W33,Identical,Matches audit,Matches audit
+App/Pages/Artifacts/ArtifactTextViewController.swift,W35,Identical,Matches audit,Matches audit
+App/Pages/Artifacts/ArtifactsViewController.swift,W24 W29 W30 W34,Identical,Local edits,Local edits
+App/Pages/Artifacts/DashboardPagesBar.swift,W29,Identical,Matches audit,Matches audit
+App/Pages/Artifacts/LiveTiles.swift,W26,Identical,Matches audit,Matches audit
+App/Pages/Artifacts/NewTile.swift,W25 W29,Identical,Matches audit,Local edits
+App/Pages/Artifacts/TileUpdates.swift,W27,Identical,Matches audit,Matches audit
+App/Pages/Artifacts/TileVersionsSheet.swift,W28,Identical,Matches audit,Matches audit
+App/Pages/Artifacts/TilesV2Actions.swift,W27 W28,Identical,Matches audit,Local edits
+App/Pages/Goals/GoalPage.swift,W22 W23,Identical,Matches audit,Matches audit
+App/Pages/Goals/GoalTeamSheet.swift,W23,Identical,Matches audit,Matches audit
+App/Pages/Jobs/CronInboxViewController.swift,W06,Identical,Matches audit,Matches audit
+App/Pages/Jobs/JobDetailViewController.swift,W01 W02 W04,Identical,Matches audit,Matches audit
+App/Pages/Jobs/JobEditorView.swift,W02 W03 W04,Identical,Matches audit,Matches audit
+App/Pages/Jobs/JobsViewController.swift,W01 W03 W05,Identical,Matches audit,Local edits
+App/Pages/Kanban/KanbanTaskAttachments.swift,W11,Identical,Matches audit,Matches audit
+App/Pages/Kanban/KanbanTaskSheet.swift,W09 W10 W11 W12,Identical,Matches audit,Local edits
+App/Pages/Kanban/KanbanViewController.swift,W07 W09,Identical,Matches audit,Local edits
+App/Pages/Kanban/NewTaskSheet.swift,W08,Identical,Matches audit,Local edits
+App/Pages/More/CommandCenter/CommandCenter.swift,W39,Identical,Matches audit,Matches audit
+App/Pages/More/CommandCenter/StatusDashboard.swift,W39,Identical,Matches audit,Matches audit
+App/Pages/More/CommandCenter/UsageDashboard.swift,W40,Identical,Matches audit,Matches audit
+App/Pages/More/CommunityInvite.swift,M89,Identical,Matches audit,Matches audit
+App/Pages/More/ImportSessions/ImportSessionsPage.swift,W42,Identical,Matches audit,Matches audit
+App/Pages/More/Kit/MorePages.swift,M12 M80,Identical,Matches audit,Matches audit
+App/Pages/More/Messaging/MessagingModel.swift,M86 M87,Identical,Matches audit,Matches audit
+App/Pages/More/Messaging/MessagingPages.swift,W43,Identical,Matches audit,Matches audit
+App/Pages/More/Messaging/TelegramSetupView.swift,W43,Identical,Matches audit,Matches audit
+App/Pages/More/Profiles/ProfilesModel.swift,M61 M62,Identical,Matches audit,Matches audit
+App/Pages/More/Profiles/ProfilesViews.swift,M61,Identical,Matches audit,Matches audit
+App/Pages/More/Profiles/SoulEditorViewController.swift,M62,Identical,Matches audit,Matches audit
+App/Pages/More/SpawnTree/SpawnDashboard.swift,W38,Identical,Matches audit,Matches audit
+App/Pages/More/SpawnTree/SpawnTreePage.swift,W38,Identical,Matches audit,Matches audit
+App/Pages/More/StarMap/StarMapPage.swift,W41,Identical,Matches audit,Matches audit
+App/Pages/More/Webhooks/WebhooksPages.swift,W44,Identical,Matches audit,Matches audit
+App/Pages/More/Workspace/MoreWorkspacePages.swift,W31 W32,Identical,Matches audit,Matches audit
+App/Pages/PagesTabs.swift,W05,Comments,Matches public edit,Local edits
+App/Pages/Tasks/NewTodoSheet.swift,W13 W20,Identical,Matches audit,Local edits
+App/Pages/Tasks/TaskIdeasViews.swift,W17,Identical,Matches audit,Matches audit
+App/Pages/Tasks/TaskListViews.swift,W14,Identical,Matches audit,Matches audit
+App/Pages/Tasks/TasksHub.swift,M90 W17,Identical,Matches audit,Local edits
+App/Pages/Tasks/TasksSwitchRow.swift,S34,Identical,Matches audit,Matches audit
+App/Pages/Tasks/TasksViewController.swift,W14 W21 W22 W23,Identical,Matches audit,Local edits
+App/Pages/Tasks/TodoSettingsSheet.swift,W18 M30,Identical,Matches audit,Matches audit
+App/Pages/Tasks/TodoSheet.swift,W13 W16 W18 W19,Identical,Matches audit,Local edits
+App/PhoneCalls/PhoneCallController.swift,M48,Provider placeholder,Matches audit,Matches audit
+App/PhoneCalls/PhoneChatCards.swift,M49,Identical,Matches audit,Matches audit
+App/PhoneCalls/PhoneGuideView.swift,M47,Provider placeholder,Matches audit,Matches audit
+App/PhoneCalls/PhoneHistory.swift,M49,Comments,Matches audit,Matches audit
+App/PhoneCalls/PhoneSettingsModel.swift,M47,Provider placeholder,Matches audit,Matches audit
+App/PhoneCalls/PhoneSetupCheck.swift,M47,Provider placeholder,Matches audit,Matches audit
+App/PhoneCalls/PhoneTranscript.swift,M49,Provider placeholder,Matches audit,Matches audit
+App/Presence/AppModel+Presence.swift,M39,Identical,Matches audit,Matches audit
+App/Presence/PresenceCenter.swift,M39,Identical,Matches audit,Matches audit
+App/Presence/PresenceNotice.swift,M39,Identical,Matches audit,Matches audit
+App/Proactivity/ChatViewController+ProactiveDeck.swift,M88,Identical,Matches audit,Matches audit
+App/Questions/LoginWebFields.swift,M65,Identical,Matches audit,Matches audit
+App/Questions/PromptRows.swift,M66 M67,Comments,Matches public edit,Matches public edit
+App/Questions/QuestionDictation.swift,M65,Identical,Matches audit,Matches audit
+App/QuickActions/FavoriteGallerySheet.swift,M23,Identical,Matches audit,Matches audit
+App/QuickActions/FavoriteLiveCards.swift,M25,Identical,Matches audit,Matches audit
+App/QuickActions/FavoriteQuickAskSheet.swift,M26,Identical,Matches audit,Matches audit
+App/QuickActions/QuickActionsRouter.swift,M24 M25 M26,Identical,Matches audit,Local edits
+App/QuickActions/QuickActionsViewController.swift,M23,Identical,Matches audit,Matches audit
+App/Root/ChatMenuBar.swift,M18,Identical,Matches audit,Matches audit
+App/Root/MainTabController.swift,M14 M22,Identical,Matches audit,Local edits
+App/Root/RootSplitController.swift,M22,Comments,Matches public edit,Matches public edit
+App/Root/TabRetap.swift,M22,Identical,Matches audit,Matches audit
+App/Screen/LatestScreenshotsView.swift,M58,Identical,Matches audit,Matches audit
+App/Screen/ScreenControlBar.swift,M57 M58,Identical,Matches audit,Matches audit
+App/Screen/ScreenViewerController.swift,M57,Identical,Matches audit,Matches audit
+App/Screen/StepScreenshotBlock.swift,M58,Identical,Matches audit,Matches audit
+App/Sessions/ProjectPage.swift,W36 W37,Identical,Matches audit,Matches audit
+App/Sessions/ProjectSettingsPage.swift,W36 W37,Identical,Matches audit,Matches audit
+App/Sessions/SessionGrouping.swift,C03,Identical,Matches audit,Matches audit
+App/Sessions/SessionsOrganizer.swift,C07,Comments,Matches public edit,Matches public edit
+App/Settings/AboutView.swift,S44 S45,Identical,Matches audit,Local edits
+App/Settings/AppPreferences.swift,S11 S14,Comments,Matches public edit,Matches public edit
+App/Settings/Appearance/AppearancePage.swift,S05 S07,Identical,Matches audit,Matches audit
+App/Settings/BackupResetPage.swift,S04,Identical,Matches audit,Matches audit
+App/Settings/ChatSettingsPage.swift,S01 S09 S10 S11 S12 S13 S14 S15 S17,Identical,Matches audit,Matches audit
+App/Settings/Config/ConfigPages.swift,S15 S22 S33 S34 S37 S38 S47,Identical,Matches audit,Local edits
+App/Settings/Config/ContextWindowPage.swift,S18,Identical,Matches audit,Matches audit
+App/Settings/Config/CustomProviderPages.swift,S26,Identical,Matches audit,Matches audit
+App/Settings/Config/KeysPages.swift,S28,Identical,Matches audit,Matches audit
+App/Settings/Config/LinkWalletSetup.swift,S43,Identical,Matches audit,Matches audit
+App/Settings/Config/ModelPages.swift,S16 S19 S20 S21,Identical,Matches audit,Local edits
+App/Settings/Config/OnePasswordAllow.swift,S42,Identical,Matches audit,Matches audit
+App/Settings/Config/OnePasswordMove.swift,S42,Identical,Matches audit,Matches audit
+App/Settings/Config/PasswordsPage.swift,S41 S42,Identical,Matches audit,Matches audit
+App/Settings/Config/ProviderAccountsSection.swift,S27,Identical,Matches audit,Matches audit
+App/Settings/Config/ProviderManagerPages.swift,S25,Identical,Matches audit,Matches audit
+App/Settings/Config/SettingsBotScope.swift,S02 S16,Identical,Matches audit,Matches audit
+App/Settings/Config/ShoppingPaymentsPage.swift,S43,Identical,Matches audit,Matches audit
+App/Settings/Config/SubagentsPage.swift,S23 S24,Identical,Matches audit,Matches audit
+App/Settings/Config/TileModelPage.swift,S22,Identical,Matches audit,Matches audit
+App/Settings/Config/VaultBillingPages.swift,S29 S33 S41,Identical,Matches audit,Matches audit
+App/Settings/DiagnosticsView.swift,S44,Identical,Matches audit,Matches audit
+App/Settings/DictationShortcut.swift,M71,Identical,Matches audit,Matches audit
+App/Settings/GatewayPageView.swift,M04,Identical,Matches audit,Matches audit
+App/Settings/ProactivityBetaPage.swift,S39 S40,Identical,Matches audit,Matches audit
+App/Settings/ProactivitySubpages.swift,S40,Identical,Matches audit,Matches audit
+App/Settings/SettingsDirectory.swift,M12 S01 M76,Identical,Matches audit,Local edits
+App/Settings/SettingsNavigator+OpenClaw.swift,M75 M76 M77 M78 M79 M80,Identical,Matches audit,Matches audit
+App/Settings/SettingsNavigator.swift,S04,Comments,Matches public edit,Local edits
+App/Settings/SoundsHapticsPage.swift,M71,Identical,Matches audit,Matches audit
+App/Settings/Theme/BackgroundSettingsView.swift,S06,Identical,Matches audit,Matches audit
+App/Settings/Theme/ThemeSettingsView.swift,S06,Identical,Matches audit,Matches audit
+App/Settings/ToolCallsSettingsView.swift,S08,Identical,Matches audit,Matches audit
+App/Settings/Voice/LiveVoicePicker.swift,M45,Identical,Matches audit,Matches audit
+App/Settings/Voice/VoiceSettingsPages.swift,M43,Comments,Matches public edit,Matches public edit
+App/Share/ShareRosterWriter.swift,M27,Identical,Matches audit,Matches audit
+App/Shopping/ChatViewController+Shopping.swift,W57,Identical,Matches audit,Matches audit
+App/Shopping/OrderCardView.swift,W57,Identical,Matches audit,Matches audit
+App/Shopping/ProductCardsView.swift,W56,Identical,Matches audit,Matches audit
+App/Shopping/ProductPageSheet.swift,W56,Identical,Matches audit,Matches audit
+App/SignIn/SignInServiceDriver.swift,M02 M03,Identical,Matches audit,Matches audit
+App/Sync/SyncHub.swift,M11 M12 M13,Identical,Matches audit,Matches audit
+App/Terminal/TerminalHooks.swift,M59,Identical,Matches audit,Matches audit
+App/Terminal/TerminalKeyBar.swift,M60,Identical,Matches audit,Matches audit
+App/Terminal/TerminalSettings.swift,M59,Identical,Matches audit,Matches audit
+App/Terminal/TerminalTabs.swift,M60,Identical,Matches audit,Matches audit
+App/Terminal/TerminalViewController.swift,M59 M60,Identical,Matches audit,Matches audit
+App/Travel/FlightDetailSheet.swift,W58,Identical,Matches audit,Matches audit
+App/Travel/HotelDetailSheet.swift,W59,Identical,Matches audit,Matches audit
+App/WhatsNew/WhatsNewCoordinator.swift,M21,Identical,Matches audit,Matches audit
+App/Widgets/AddToHomeScreenSheet.swift,M29,Identical,Matches audit,Matches audit
+App/Widgets/WidgetRouter.swift,M29,Identical,Matches audit,Matches audit
+HermesKit/Activity/ToolCallSettings.swift,S08 S09,Identical,Matches audit,Matches audit
+HermesKit/Attachments/DraftStore.swift,C42,Identical,Matches audit,Matches audit
+HermesKit/Chat/ChatActionsModel.swift,C05 C06,Identical,Matches audit,Local edits
+HermesKit/Chat/LiveChatSession+Events.swift,C49 C52,Identical,Matches audit,Matches audit
+HermesKit/Chat/LiveChatSession+Offline.swift,C38,Identical,Matches audit,Matches audit
+HermesKit/Chat/LiveChatSession+Prompts.swift,C39 C40,Identical,Matches audit,Matches audit
+HermesKit/Chat/LiveChatSession+QueueEdit.swift,C37,Identical,Matches audit,Matches audit
+HermesKit/Chat/LiveChatSession+ServerQueue.swift,C37,Identical,Matches audit,Matches audit
+HermesKit/Chat/LostSends.swift,C38,Identical,Matches audit,Local edits
+HermesKit/Chat/ModelPrices.swift,M64,Identical,Matches audit,Matches audit
+HermesKit/Chat/SessionInfoRows.swift,M63,Comments,Matches public edit,Matches public edit
+HermesKit/Chat/TranscriptExport.swift,C16,Identical,Matches audit,Matches audit
+HermesKit/Chat/UsageLimits.swift,M64,Identical,Matches audit,Matches audit
+HermesKit/Device/DeviceAccess.swift,M31 M32 M33 M34,Identical,Matches audit,Matches audit
+HermesKit/Drafts/DraftCards.swift,M66,Identical,Matches audit,Matches audit
+HermesKit/Gateways/GatewayPoolState.swift,M05 M10,Identical,Matches audit,Matches audit
+HermesKit/Groups/GroupRoomSession.swift,C28 C29,Identical,Matches audit,Matches audit
+HermesKit/Groups/GroupStore.swift,C24 C26 C27,Identical,Matches audit,Matches audit
+HermesKit/Intents/QuickTiles.swift,M23 M24 M25 M26,Identical,Matches audit,Matches audit
+HermesKit/Net/AccountStore.swift,M04 M13,Identical,Matches audit,Matches audit
+HermesKit/Net/CloudflareSignIn.swift,M02,Identical,Matches audit,Matches audit
+HermesKit/Net/GatewayAuth.swift,M02,Identical,Matches audit,Matches audit
+HermesKit/Net/GatewayCompatibility.swift,M01,Identical,Matches audit,Matches audit
+HermesKit/Net/OutageGate.swift,M10,Identical,Matches audit,Matches audit
+HermesKit/Net/SSH/SSHPreviewForward.swift,M03 M53,Identical,Matches audit,Matches audit
+HermesKit/OpenClaw/OpenClawChat.swift,M74,Identical,Matches audit,Matches audit
+HermesKit/OpenClaw/OpenClawDeviceIdentity.swift,M73,Identical,Matches audit,Matches audit
+HermesKit/OpenClaw/OpenClawDiscovery.swift,M73,Identical,Matches audit,Matches audit
+HermesKit/OpenClaw/OpenClawSessionDirectory.swift,M74,Identical,Matches audit,Matches audit
+HermesKit/OpenClaw/OpenClawSetupCode.swift,M73,Identical,Matches audit,Matches audit
+HermesKit/OpenClaw/OpenClawSideChatClient.swift,M74,Identical,Matches audit,Matches audit
+HermesKit/OpenClaw/OpenClawThemeSync.swift,M76,Identical,Matches audit,Matches audit
+HermesKit/OpenClaw/OpenClawWorkspaceStore.swift,M80,Identical,Matches audit,Matches audit
+HermesKit/Pages/More/MoreSearch.swift,M15,Identical,Matches audit,Matches audit
+HermesKit/Proactivity/ProactiveDeckCards.swift,M88,Identical,Matches audit,Matches audit
+HermesKit/Push/NotificationPrefs.swift,M35,Identical,Matches audit,Matches audit
+HermesKit/Settings/ConfigSchema.swift,S23 S30 S31 S32 S35 S36 S37,Identical,Matches audit,Matches audit
+HermesKit/Settings/SettingsSync.swift,S03,Identical,Matches audit,Matches audit
+HermesKit/Settings/TabOrder.swift,M14,Identical,Matches audit,Local edits
+HermesKit/Store/GatewaySync.swift,M11,Identical,Matches audit,Matches audit
+HermesKit/Store/ModelPrefs.swift,S17,Identical,Matches audit,Matches audit
+HermesKit/Store/TranscriptCache.swift,M09 M13,Identical,Matches audit,Matches audit
+HermesKit/Store/UiPreferencesSync.swift,M11,Identical,Matches audit,Matches audit
+HermesKit/Voice/AudioSessionCoordinator.swift,M46,Identical,Matches audit,Matches audit
+HermesKit/Voice/DictationRecorder.swift,M41,Identical,Matches audit,Matches audit
+HermesKit/Voice/GatewayWords.swift,M41,Identical,Matches audit,Matches audit
+HermesKit/Voice/GrokLiveVoice.swift,M45,Identical,Matches audit,Matches audit
+HermesKit/Voice/LiveTalkLoop.swift,M45,Identical,Matches audit,Matches audit
+HermesKit/Voice/LiveVoices.swift,M45,Identical,Matches audit,Matches audit
+HermesKit/Voice/MemoGesture.swift,M42,Identical,Matches audit,Matches audit
+HermesKit/Voice/MemoPlayer.swift,M42,Identical,Matches audit,Matches audit
+HermesKit/Voice/MemoUploader.swift,M42,Identical,Matches audit,Matches audit
+HermesKit/Voice/ParakeetWords.swift,M41,Identical,Matches audit,Matches audit
+HermesKit/Voice/SpeechClipPlayback.swift,M43,Identical,Matches audit,Matches audit
+HermesKit/Voice/TalkLoop.swift,M44,Identical,Matches audit,Matches audit
+HermesKit/Voice/TalkStopWord.swift,M44,Identical,Matches audit,Matches audit
+HermesKit/Voice/VoiceDiagnosticsFacts.swift,M46,Identical,Matches audit,Matches audit
+HermesKit/Voice/VoiceGateway.swift,M43,Identical,Matches audit,Matches audit
+HermesKit/Voice/VoiceQuestion.swift,M44,Identical,Matches audit,Matches audit
+NotificationService/NotificationService.swift,M36 M40,Identical,Matches audit,Matches audit
+ShareExtension/ShareModel.swift,M27,Identical,Matches audit,Matches audit
+ShareExtension/ShareView.swift,M27,Identical,Matches audit,Matches audit
+Tests/Capabilities/ComposioAccountsTests.swift,S51,Example or test identities,Matches public edit,Matches public edit
+Tests/Pages/ArtifactAskBarTests.swift,W35,Identical,Matches audit,Matches audit
+Tests/Pages/ArtifactHiddenTests.swift,W34,Identical,Matches audit,Matches audit
+Tests/Pages/ArtifactRepeatsTests.swift,W34,Identical,Matches audit,Matches audit
+Tests/Pages/KanbanBoardWritesTests.swift,W07,Identical,Matches audit,Matches audit
+Tests/Pages/KanbanLiveUpdatesTests.swift,W10,Identical,Matches audit,Matches audit
+Tests/Pages/TasksTriageTests.swift,W13 W14 W15 W16,Identical,Matches audit,Matches audit
+Tests/Pages/TodoQuickParseTests.swift,W20,Identical,Matches audit,Matches audit
+windows/src/HermesHQ.Windows/Features/Briefs/BriefsFeature.cs,M84,Identical,Outside build,Outside build
+windows/src/HermesHQ.Windows/Features/Coding/CodingFeature.cs,M85,Identical,Outside build,Outside build
+windows/src/HermesHQ.Windows/Features/Notifications/NotificationsFeature.cs,M83,Identical,Outside build,Outside build
+windows/src/HermesHQ.Windows/Features/PhoneCalls/PhoneCallsFeature.cs,M85,Provider placeholder,Outside build,Outside build
+windows/src/HermesHQ.Windows/Services/WindowsShellIntegration.cs,M82,Identical,Outside build,Outside build
+windows/src/HermesHQ.Windows/Services/WindowsUpdateService.cs,M81,Identical,Outside build,Outside build
+windows/src/HermesHQ.Windows/Shell/FeatureRegistry.cs,M81 M85,Provider placeholder,Outside build,Outside build
+windows/src/HermesHQ.Windows/Shell/WorkspaceBar.cs,M82,Identical,Outside build,Outside build

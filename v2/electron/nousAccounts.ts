@@ -1,0 +1,361 @@
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { validProfile } from './connection'
+import { authorizationPage, openAuthorizationPage } from './authorizationPage'
+import { record, string } from '../src/shared/identity'
+import { maskSecrets } from '../src/shared/maskSecrets'
+import type { ServiceRpc } from './mcpAccounts'
+type Account = { id: string; alias: string; label: string; status: string; active: boolean; retired: boolean }
+type Tool = {
+  slug: string
+  name: string
+  description: string
+  facet: string
+  enabled: boolean
+  locked: boolean
+}
+type Policy = { enabled: boolean; locked: boolean; tools: Tool[]; stale: boolean; available: boolean }
+type View = { accounts: Account[]; named: boolean; policy?: Policy; revision: string }
+type Impact = { bots: string[]; unavailable: string[]; revision: string }
+type Flow = { ticket: string; host: string }
+type Result = { view?: View; impact?: Impact; flow?: Flow; message?: string }
+type Base = { profile: string; slug: string }
+type Edit = { revision: string } & (
+  | { action: 'rename'; id: string; alias: string }
+  | { action: 'impact'; id: string }
+  | { action: 'remove'; id: string; impact: string }
+  | { action: 'connect'; id?: string; alias?: string }
+  | { action: 'enable'; enabled: boolean }
+  | { action: 'tools'; changes: Record<string, boolean> }
+)
+type Request = Base &
+  (
+    | { action: 'list'; refresh?: boolean }
+    | Edit
+    | { action: 'open'; ticket: string; host: string }
+    | { action: 'check' | 'stop'; ticket: string }
+  )
+export type NousOps = { nous: [Request, Result] }
+type Operation = Base & {
+  op: string
+  page: ReturnType<typeof authorizationPage>
+  identity: string
+  expires: number
+  alias?: string
+}
+const objectOwner = { type: 'account' }
+const stale = 'These connections or access rules changed. Refresh before continuing.'
+const unavailable = 'Nous accounts are unavailable. Check the gateway version and your Nous sign-in.'
+const text = (v: unknown) => maskSecrets(string(v)).slice(0, 500)
+const values = (v: unknown): string[] => {
+  if (v == null) return []
+  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string' && x && x.length <= 256)) throw Error(stale)
+  return [...new Set(v)]
+}
+function rule(layer: unknown, slug: string) {
+  const r = record(layer),
+    body = record(r.body),
+    tags = record(body.tags)
+  if (!['unrestricted', 'deny', 'allow', 'deny-all'].includes(string(body.mode))) throw Error(stale)
+  return {
+    member: r.kind === 'member',
+    revision: string(r.revision),
+    enabled:
+      body.mode === 'allow'
+        ? values(body.connectors).includes(slug)
+        : body.mode !== 'deny-all' && !values(body.disabled_connectors).includes(slug),
+    disabled: values(record(body.tools)[slug]),
+    enableTags: values(tags.enable),
+    disableTags: values(tags.disable),
+  }
+}
+function policyView(slug: string, policy: unknown, inventory: unknown) {
+  const layers = record(policy).layers
+  if (!Array.isArray(layers)) return
+  const rules = layers.map((layer) => rule(layer, slug)),
+    members = rules.filter((r) => r.member),
+    others = rules.filter((r) => !r.member)
+  const member = members[0]
+  const listing = record(inventory)
+  const available = Array.isArray(listing.tools) && listing.connector === slug
+  const locked = members.length !== 1 || !member.revision || others.some((r) => !r.enabled)
+  const seen = new Set<string>()
+  const tools: Tool[] = []
+  if (available)
+    for (const value of listing.tools as unknown[]) {
+      const tool = record(value),
+        id = string(tool.slug),
+        hints = values(tool.hints)
+      if (!id || id.length > 256 || seen.has(id) || Object.hasOwn(Object.prototype, id) || id === 'prototype')
+        throw Error(stale)
+      seen.add(id)
+      const tagLock = rules.some(
+        (r) =>
+          r.disableTags.some((h) => hints.includes(h)) ||
+          (!!r.enableTags.length && !r.enableTags.some((h) => hints.includes(h))),
+      )
+      const denied = tagLock || others.some((r) => r.disabled.includes(id))
+      tools.push({
+        slug: id,
+        name: text(tool.name) || id,
+        description: text(tool.description),
+        facet: text(tool.facet),
+        enabled: !denied && !member?.disabled.includes(id),
+        locked: denied || locked,
+      })
+    }
+  const view: Policy = {
+    enabled: !!member?.enabled && others.every((r) => r.enabled),
+    locked,
+    available,
+    stale: listing.stale === true,
+    tools,
+  }
+  return { view, revision: member?.revision, disabled: member?.disabled || [], signature: rules }
+}
+export class NousAccounts {
+  private salt = randomBytes(32)
+  private flows = new Map<string, Operation>()
+  private busy = false
+  constructor(
+    private rpc: ServiceRpc,
+    private owner: (profile: string) => string | undefined,
+    private bots: () => string[],
+    private open: (url: string) => Promise<void>,
+  ) {}
+  clear() {
+    this.flows.clear()
+  }
+  private token(input: unknown) {
+    return createHmac('sha256', this.salt).update(JSON.stringify(input)).digest('hex')
+  }
+  private async accounts(profile: string, slug: string) {
+    const data = record(
+      await this.rpc(profile, 'connectors.accounts', { profile }).catch(() => {
+        throw Error(unavailable)
+      }),
+    )
+    if (!Array.isArray(data.accounts)) throw Error(unavailable)
+    const rows = data.accounts.map(record)
+    const ids = new Map<string, string>()
+    const accounts = rows
+      .filter((a) => a.connector === slug)
+      .map((a) => {
+        const key = string(a.connection_id),
+          id = this.token([profile, slug, key])
+        if (!key || ids.has(id)) throw Error(stale)
+        ids.set(id, key)
+        return {
+          id,
+          alias: text(a.alias),
+          label: text(a.label),
+          active: a.active === true,
+          retired: a.disabled === true,
+          status: text(a.status) || 'unknown',
+        }
+      })
+      .sort(
+        (a, b) =>
+          Number(a.retired) - Number(b.retired) ||
+          Number(b.active) - Number(a.active) ||
+          a.id.localeCompare(b.id),
+      )
+    const named = !rows.length || rows.every((a) => Object.hasOwn(a, 'alias'))
+    return { accounts, ids, named }
+  }
+  async run(q: Request): Promise<Result> {
+    const { profile, slug } = q,
+      identity = this.owner(profile)
+    if (
+      !validProfile(profile) ||
+      !identity ||
+      profile === 'all' ||
+      typeof slug !== 'string' ||
+      !/^[a-z0-9][a-z0-9_-]{0,127}$/.test(slug)
+    )
+      throw Error('Choose an app and a connected Bot.')
+    const valid = () => {
+      if (this.owner(profile) !== identity) throw Error(stale)
+    }
+    const call = async (method: string, params: Record<string, unknown>) => {
+      valid()
+      const result = await this.rpc(profile, method, { profile, ...params }).catch(() => {
+        throw Error('Nous could not confirm the change. Refresh the account before retrying.')
+      })
+      valid()
+      return record(result)
+    }
+    const load = async (refresh = false) => {
+      valid()
+      const { accounts, ids, named } = await this.accounts(profile, slug)
+      const [policy, tools] = await Promise.all([
+        call('connectors.policy.get', {}).catch(() => null),
+        call('connectors.tools', { slug, refresh }).catch(() => null),
+      ])
+      valid()
+      const rules = policyView(slug, policy, tools)
+      const revision = this.token([identity, profile, slug, accounts, named, rules?.signature, rules?.view])
+      return { view: { accounts, named, policy: rules?.view, revision }, ids, rules }
+    }
+    if (q.action === 'list') return { view: (await load(q.refresh === true)).view }
+    for (const [key, session] of this.flows) if (session.expires <= Date.now()) this.flows.delete(key)
+    if (this.busy) throw Error('Wait for the current account change.')
+    this.busy = true
+    try {
+      if ('ticket' in q) {
+        const op = this.flows.get(q.ticket)
+        if (!op || op.profile !== profile || op.slug !== slug || op.identity !== identity)
+          throw Error('The sign-in expired. Check your accounts.')
+        if (q.action === 'open') {
+          await openAuthorizationPage(op.page, q.host, this.open)
+          return { flow: { ticket: q.ticket, host: q.host } }
+        }
+        if (q.action !== 'check' && q.action !== 'stop') throw Error(stale)
+        const params = { op_id: op.op, owner: objectOwner }
+        if (q.action === 'stop') {
+          this.flows.delete(q.ticket)
+          await call('connection.respond', { ...params, result: { settled_by: 'continue' } }).catch(() => {})
+          return { message: 'Stopped waiting for sign-in.' }
+        }
+        await call('connectors.operation.wake', params).catch(() => {})
+        const result = await call('connectors.operation.status', params)
+        const target = Array.isArray(result.targets) ? record(result.targets[0]) : {}
+        if (
+          result.op_id !== op.op ||
+          target.name !== slug ||
+          (op.alias && target.alias && target.alias !== op.alias)
+        )
+          throw Error(stale)
+        if (target.state === 'connected') {
+          this.flows.delete(q.ticket)
+          return { message: 'Account connected.' }
+        }
+        if (result.settled || !['initiated', 'pending'].includes(string(target.state))) {
+          this.flows.delete(q.ticket)
+          throw Error('Sign-in did not finish. Check the account and try again.')
+        }
+        return { flow: { ticket: q.ticket, host: op.page.host }, message: 'Waiting for sign-in.' }
+      }
+      const { view, ids, rules } = await load()
+      if (view.revision !== q.revision) throw Error(stale)
+      const account = 'id' in q ? view.accounts.find((a) => a.id === q.id) : undefined
+      const key = account && ids.get(account.id)
+      if ('id' in q && q.id && !key) throw Error(stale)
+      if (q.action === 'connect' || q.action === 'rename') {
+        const rename = q.action === 'rename'
+        const alias = rename || !account ? string(q.alias).trim().toLowerCase() : account.alias
+        if ((rename || !account) && (!view.named || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(alias)))
+          throw Error(
+            'Use a unique name of up to 32 lowercase letters, numbers or dashes, starting with a letter or number.',
+          )
+        if (alias && view.accounts.some((a) => a.id !== account?.id && a.alias === alias))
+          throw Error('This account name is already in use.')
+        if (account?.retired) throw Error(stale)
+        if (rename) {
+          if (!key) throw Error(stale)
+          const row = await call('connectors.accounts.rename', { connection_id: key, alias })
+          if (row.connection_id !== key || row.connector !== slug || row.alias !== alias) throw Error(stale)
+          return { message: 'Account renamed.' }
+        }
+        if (!view.named && account && view.accounts.filter((a) => !a.retired).length > 1)
+          throw Error('Update Hermes before choosing an account to reconnect.')
+        const result = await call('connectors.connect', {
+          owner: objectOwner,
+          connectors: [slug],
+          reconnect: !!account,
+          ...(alias ? { alias } : key && view.named ? { connection_id: key } : {}),
+        })
+        const target = Array.isArray(result.targets) ? record(result.targets[0]) : {}
+        if (target.name !== slug || (alias && target.alias && target.alias !== alias)) throw Error(stale)
+        if (target.state === 'connected') return { message: 'Account connected.' }
+        if (result.settled || !string(result.op_id)) throw Error('Sign-in did not start. Check your account.')
+        const page = authorizationPage(target.connect_url)
+        const ticket = randomUUID()
+        this.flows.set(ticket, {
+          op: string(result.op_id),
+          page,
+          identity,
+          profile,
+          slug,
+          alias,
+          expires: Date.now() + 15 * 60000,
+        })
+        return { flow: { ticket, host: page.host } }
+      }
+      if (q.action === 'impact' || q.action === 'remove') {
+        if (!key || account?.retired) throw Error(stale)
+        const profiles = [
+          ...new Set([
+            profile,
+            ...this.bots().filter((p) => p !== 'all' && validProfile(p) && this.owner(p)),
+          ]),
+        ].sort()
+        const bots = [profile],
+          unavailable: string[] = []
+        const owners = profiles.map((p) => this.owner(p))
+        for (let i = 0; i < profiles.length; i += 3)
+          await Promise.all(
+            profiles.slice(i, i + 3).map(async (p) => {
+              if (p === profile) return
+              try {
+                const found = await this.accounts(p, slug)
+                if (found.accounts.some((a) => !a.retired && found.ids.get(a.id) === key)) bots.push(p)
+              } catch {
+                unavailable.push(p)
+              }
+            }),
+          )
+        valid()
+        if (profiles.some((p, i) => owners[i] !== this.owner(p))) throw Error(stale)
+        const impact = {
+          bots: bots.sort(),
+          unavailable: unavailable.sort(),
+          revision: this.token([key, view.revision, owners, bots, unavailable]),
+        }
+        if (q.action === 'impact') return { impact }
+        if (q.impact !== impact.revision || (await load()).view.revision !== view.revision) throw Error(stale)
+        const removed = await call('connectors.accounts.remove', { connection_id: key })
+        if (removed.status !== 'removed' || removed.connection_id !== key || removed.connector !== slug)
+          throw Error(stale)
+        return { message: 'Disconnected the shared account.' }
+      }
+      if (!rules || rules.view.locked || !rules.revision) throw Error('This account policy cannot be edited.')
+      const enabled = q.action === 'enable' ? q.enabled : undefined
+      const disabled = new Set(rules.disabled)
+      if (q.action === 'tools') {
+        if (
+          !rules.view.available ||
+          !rules.view.enabled ||
+          rules.view.stale ||
+          !Object.keys(record(q.changes)).length
+        )
+          throw Error(stale)
+        for (const [id, on] of Object.entries(record(q.changes))) {
+          const tool = rules.view.tools.find((t) => t.slug === id)
+          if (!tool || tool.locked || typeof on !== 'boolean')
+            throw Error('Choose available tools permitted by your organization.')
+          if (on) disabled.delete(id)
+          else disabled.add(id)
+        }
+      } else if (q.action !== 'enable' || typeof enabled !== 'boolean') throw Error(stale)
+      const change =
+        q.action === 'tools'
+          ? { type: 'tools', connector: slug, disabled_tools: [...disabled] }
+          : { type: 'connector', connector: slug, enabled }
+      const result = await call('connectors.policy.set', { change, expected_revision: rules.revision })
+      const after = (await load()).rules
+      if (
+        !after?.revision ||
+        result.revision !== after.revision ||
+        (q.action === 'tools'
+          ? Object.entries(q.changes).some(
+              ([id, on]) => after.view.tools.find((t) => t.slug === id)?.enabled !== on,
+            )
+          : after.view.enabled !== enabled)
+      )
+        throw Error('The saved rules could not be verified. Refresh the account.')
+      return { message: 'Nous access updated and verified.' }
+    } finally {
+      this.busy = false
+    }
+  }
+}

@@ -1,0 +1,1143 @@
+--- a/App/Pages/Jobs/JobsViewController.swift
++++ b/App/Pages/Jobs/JobsViewController.swift
+@@ -221,18 +221,47 @@
+         case all = "All jobs", issues = "Issues", active = "Active", paused = "Paused", done = "Done"
+     }
+     private var jobFilter = JobFilter.all
+-    private let statePicker = workViewPicker(id: "jobs.states", hint: "Filter jobs by status")
+-
+-    private func updateStatePicker() {
+-        statePicker.configuration?.title = jobFilter.rawValue
+-        statePicker.menu = UIMenu(children: JobFilter.allCases.map { choice in
++    private let statePicker = workViewPicker(id: "jobs.states", hint: "Filter jobs")
++    private lazy var inboxButton: UIButton = {
++        var config = UIButton.Configuration.plain()
++        config.baseForegroundColor = HQPalette.label
++        config.imagePadding = 6
++        config.contentInsets = .zero
++        config.titleLineBreakMode = .byTruncatingTail
++        let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.openInbox() })
++        button.accessibilityIdentifier = "jobs.inbox"
++        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
++        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
++        return button
++    }()
++
++    private func updateFilters() {
++        let bots = services?.bots ?? []
++        let title = ScopeMenu.title(scope: scope, bots: bots)
++        let selected = scope.effective(bots: bots) != PagesScope.all
++        statePicker.configuration?.title = jobFilter.rawValue + (selected ? title.map { " · " + $0 } ?? "" : "")
++        statePicker.accessibilityHint = title == nil ? "Filter jobs by status" : "Filter jobs by status or Bot"
++        inboxButton.isHidden = inboxStore?.supported != true
++        let unread = inboxStore?.unreadCount ?? 0
++        inboxButton.configuration?.title = unread > 0 ? "Inbox (\(unread))" : "Inbox"
++        inboxButton.configuration?.image = inboxItem.image
++        inboxButton.accessibilityLabel = inboxItem.accessibilityLabel
++    }
++
++    private func filterActions() -> [UIMenuElement] {
++        let states = JobFilter.allCases.map { choice in
+             UIAction(title: choice.rawValue, state: jobFilter == choice ? .on : .off) { [weak self] _ in
+-                guard let self else { return }
+-                jobFilter = choice
+-                updateStatePicker()
+-                reload(animated: false)
+-            }
+-        })
++                self?.jobFilter = choice
++                self?.reload(animated: false)
++            }
++        }
++        let bots = services?.bots ?? []
++        guard let title = ScopeMenu.title(scope: scope, bots: bots) else { return states }
++        let choices = ScopeMenu.make(scope: scope, bots: bots) { _ in }
++        let botMenu = UIMenu(title: "Bots", image: UIImage(systemName: "person.2"),
++                             options: .singleSelection, children: choices.children)
++        botMenu.subtitle = title
++        return [UIMenu(options: [.displayInline, .singleSelection], children: states), botMenu]
+     }
+ 
+     private func installStates() {
+@@ -259,16 +288,22 @@
+         }
+         input.install(in: self)
+         capture = input
+-        updateStatePicker()
+-        view.addSubview(statePicker)
+-        statePicker.translatesAutoresizingMaskIntoConstraints = false
++        statePicker.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] complete in
++            complete(self?.filterActions() ?? [])
++        }])
++        let filters = UIStackView(arrangedSubviews: [statePicker, UIView(), inboxButton])
++        filters.spacing = 8
++        filters.alignment = .center
++        filters.translatesAutoresizingMaskIntoConstraints = false
++        statePicker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        view.addSubview(filters)
+         collectionView.translatesAutoresizingMaskIntoConstraints = false
+         let safe = view.safeAreaLayoutGuide
+         NSLayoutConstraint.activate([
+-            statePicker.topAnchor.constraint(equalTo: safe.topAnchor),
+-            statePicker.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 20),
+-            statePicker.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -20),
+-            collectionView.topAnchor.constraint(equalTo: statePicker.bottomAnchor),
++            filters.topAnchor.constraint(equalTo: safe.topAnchor),
++            filters.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 20),
++            filters.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -20),
++            collectionView.topAnchor.constraint(equalTo: filters.bottomAnchor),
+             collectionView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+             collectionView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+             collectionView.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+@@ -616,8 +651,14 @@
+         addItem.isEnabled = !store.readOnlyGateway
+         updateCapture()
+         updateInboxItem()
+-        let barExtras = inboxStore?.supported == true ? [inboxItem, addItem] : [addItem]
+-        scopeItem.update(scope: scope, bots: services?.bots ?? [], on: navigationItem, extra: barExtras, search: searchCapsule?.searchItem)
++        if DeviceWord.isMac {
++            let barExtras = inboxStore?.supported == true ? [inboxItem, addItem] : [addItem]
++            scopeItem.update(scope: scope, bots: services?.bots ?? [], on: navigationItem, extra: barExtras, search: searchCapsule?.searchItem)
++        } else {
++            updateFilters()
++            let items = [addItem, searchCapsule?.searchItem].compactMap { $0 }
++            if navigationItem.rightBarButtonItems != items { navigationItem.rightBarButtonItems = items }
++        }
+         updateEmptyState(visibleCount: visible.count + blueprints.count)
+         // [mac-audit G] Owner 2026-11-02 (Mac audit #18): no jobs at all and nothing narrowing the list (no search, All
+         // Bots): All Bots and Search have nothing to act on and leave the bar. [Mac UI check 2026-11-13] Owner: one place
+--- a/App/Pages/Kanban/KanbanViewController.swift
++++ b/App/Pages/Kanban/KanbanViewController.swift
+@@ -226,8 +226,7 @@
+         add.accessibilityLabel = "New Task"
+         add.accessibilityIdentifier = "kanban.new"
+         addItem = add
+-        // Trailing edge inward: New Task · Search · How Kanban Works.
+-        navigationItem.rightBarButtonItems = [add, capsule.searchItem, about].compactMap { $0 }
++        navigationItem.rightBarButtonItems = [add, capsule.searchItem, DeviceWord.isMac ? about : nil].compactMap { $0 }
+         configureDataSource()
+         // [a11y] The chips' pill height follows the text size: on a live change the chips are drawn again at the
+         // new height and the row's layout re-read. Also repaint the board bar on theme/style changes.
+@@ -715,7 +714,7 @@
+         boardView.isHidden = !showsBoard
+         boardView.apply(showsBoard ? columns : [], changed: changed, animated: animated)
+         boardView.selected = firstBoardMatch ?? onShowTask
+-        let signature = "\(Theme.shared.generation)|\(store.boardTitle)|\(store.boardKey)|\(store.boards?.boards.map { "\($0.slug):\($0.total ?? -1)" } ?? [])"
++        let signature = "\(store.boards != nil)|\(Theme.shared.generation)|\(store.boardTitle)|\(store.boardKey)|\(store.boards?.boards.map { "\($0.slug):\($0.total ?? -1)" } ?? [])"
+         if signature != boardSignature, let barBoardButton {
+             boardSignature = signature
+             configureBoardButton(barBoardButton, inBar: true)
+@@ -765,6 +764,14 @@
+             button.heightAnchor.constraint(greaterThanOrEqualToConstant: dp(44)),
+         ])
+         return button
++    }
++
++    private func boardHelp() -> UIAction {
++        let help = UIAction(title: "How Kanban Works", image: UIImage(systemName: "info.circle")) { [weak self] _ in
++            self?.showAbout()
++        }
++        help.accessibilityIdentifier = "kanban.help"
++        return help
+     }
+ 
+     private func configureBoardButton(_ button: UIButton, inBar: Bool = false) {
+@@ -801,9 +808,24 @@
+             button.configuration?.image = UIImage(systemName: "chevron.down", withConfiguration: chevron)
+             button.tintColor = desktop ? HQPalette.label2 : HQPalette.tint
+         }
+-        button.isEnabled = store.boards != nil
++        button.isEnabled = !DeviceWord.isMac || store.boards != nil
+         button.accessibilityLabel = "Board: \(title). Switch board"
+         let boards = store.boards?.boards ?? []
++        if !DeviceWord.isMac {
++            let help = boardHelp()
++            button.showsMenuAsPrimaryAction = true
++            if store.boards == nil {
++                button.menu = UIMenu(children: [help])
++                return
++            }
++            if boards.count > 8 {
++                let switchBoard = UIAction(title: "Switch Board…", image: UIImage(systemName: "list.bullet")) { [weak self] _ in
++                    self?.showBoardList()
++                }
++                button.menu = UIMenu(children: [switchBoard, help])
++                return
++            }
++        }
+         if boards.count > 8 {
+             button.showsMenuAsPrimaryAction = false
+             button.menu = nil
+@@ -822,7 +844,7 @@
+             // [kanban-boards] Owner 2026-11-22 ("There are some on there that I’d like to delete or rename and I can’t"):
+             // the open board's Rename and Delete under the list, and Manage Boards for any other.
+             let picks = UIMenu(options: [.displayInline, .singleSelection], children: items)
+-            button.menu = UIMenu(title: "Boards", children: [picks, boardActionsMenu(includeManage: true)])
++            button.menu = UIMenu(title: "Boards", children: [picks, boardActionsMenu(includeManage: true)] + (DeviceWord.isMac ? [] : [boardHelp()]))
+         }
+     }
+ 
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -63,10 +63,11 @@
+     /// On Mac: always nil (single split view with the collapsible Tasks sidebar beside the list).
+     private let pinnedView: TodoView?
+     private var taskHome: Bool { !DeviceWord.isMac && pinnedView == nil }
++    private lazy var viewRow = workViewRow(viewPicker)
+     private var directory = false
+     private var allTasksView = false
+     private var isOverviewRoot: Bool { taskHome && directory }
+-    private let viewPicker = workViewPicker(id: "tasks.view", hint: "Choose a task view or list")
++    private let viewPicker = workViewPicker(id: "tasks.view", hint: "Choose a view, filter or organize tasks")
+     private lazy var captureRow = store.readOnlyGateway
+         ? PhonePageInput(id: "tasks.search", placeholder: "Search tasks", action: "Open first result", search: true)
+         : PhonePageInput(id: "tasks.capture", placeholder: "Add a task", action: "Save task", addLabel: "New task options")
+@@ -101,19 +102,25 @@
+             HStack(spacing: 8) {
+                 ViewThatFits(in: .horizontal) {
+                     HStack(spacing: 8) {
+-                        ProgressView(value: Double(done), total: Double(max(1, total)))
+-                            .frame(width: 48).accessibilityHidden(true)
+-                        Text("\(done) of \(total) completed")
++                        Circle().stroke(Color.hqLabel2.opacity(0.22), lineWidth: 2)
++                            .overlay {
++                                Circle().trim(from: 0, to: CGFloat(done) / CGFloat(max(1, total)))
++                                    .stroke(Color.hqGreen, style: StrokeStyle(lineWidth: 2, lineCap: .round))
++                                    .rotationEffect(.degrees(-90))
++                            }
++                            .frame(width: 15, height: 15).accessibilityHidden(true)
++                        Text("\(done) of \(total) done")
+                     }
+-                    Text("\(done) of \(total) completed")
++                    Text("\(done)/\(total) done")
++                    Text("\(done)/\(total)").fixedSize()
+                 }
+                 .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+-                .fixedSize(horizontal: false, vertical: true)
++                .lineLimit(1)
+                 .accessibilityElement(children: .combine)
+                 .accessibilityLabel("\(done) of \(total) completed")
+                 .accessibilityIdentifier("tasks.today.progress")
+-                Spacer(minLength: 0)
+                 if waiting > 0 {
++                    Divider().frame(height: 16)
+                     Button {
+                         guard let self else { return }
+                         self.waitingOnly.toggle()
+@@ -121,30 +128,52 @@
+                         self.reload(animated: false)
+                         self.collectionView.setContentOffset(CGPoint(x: 0, y: -self.collectionView.adjustedContentInset.top), animated: false)
+                     } label: {
+-                        Label(focused ? "Show all" : "\(waiting) waiting",
+-                              systemImage: focused ? "xmark.circle.fill" : "bubble.left")
+-                            .font(Font.hq(.subheadline, weight: .medium))
+-                            .fixedSize(horizontal: false, vertical: true)
+-                            .frame(minHeight: 44).contentShape(Rectangle())
++                        let title = focused ? "Show all" : "\(waiting) waiting"
++                        let icon = Image(systemName: focused ? "xmark.circle.fill" : "bubble.left")
++                        ViewThatFits(in: .horizontal) {
++                            Text("\(icon) \(title)").fixedSize()
++                            Text(title).fixedSize()
++                            if focused {
++                                icon
++                            } else {
++                                HStack(spacing: 4) {
++                                    icon.imageScale(.small)
++                                    Text("\(waiting)").minimumScaleFactor(0.5)
++                                }
++                            }
++                        }
++                        .font(Font.hq(.subheadline, weight: .medium))
++                        .lineLimit(1)
++                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                     }
++                    .layoutPriority(1)
+                     .buttonStyle(.plain).foregroundStyle(Color.hqTintText)
+                     .accessibilityLabel(focused ? "Show all of Today" : "Show \(waiting) tasks waiting on you")
+                     .accessibilityIdentifier("tasks.today.waiting")
+                 }
+             }
+-            .padding(.horizontal, 20)
+-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
++            .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+         }.margins(.all, 0)
+     }
+ 
+     private func installWorkspace() {
+-        viewPicker.contentHorizontalAlignment = .center
+-        viewPicker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+-        let stack = UIStackView(arrangedSubviews: [daySummary, collectionView])
++        viewRow.addArrangedSubview(daySummary)
++        viewRow.alignment = .center
++        daySummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        let stack = UIStackView(arrangedSubviews: [viewRow, collectionView])
+         stack.axis = .vertical
+         daySummary.isHidden = true
+         stack.translatesAutoresizingMaskIntoConstraints = false
+         view.addSubview(stack)
++        let fullHeight = stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
++        let safe = view.safeAreaLayoutGuide
++        NSLayoutConstraint.activate([
++            stack.topAnchor.constraint(equalTo: safe.topAnchor),
++            stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
++            stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
++            fullHeight
++        ])
++        guard taskHome else { return }
+         if captureRow.search {
+             captureRow.onChange = { [weak self] in self?.applySearch($0) }
+         } else {
+@@ -156,19 +185,19 @@
+             captureRow.onSubmit = { [weak self] _ in self?.saveQuickTask() }
+         }
+         captureRow.install(in: self)
+-        let fullHeight = stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+-        let safe = view.safeAreaLayoutGuide
+-        NSLayoutConstraint.activate([
+-            stack.topAnchor.constraint(equalTo: safe.topAnchor),
+-            stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+-            stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+-            fullHeight
+-        ])
+     }
+ 
+     private func updateWorkspace() {
+-        guard taskHome else { return }
++        guard !DeviceWord.isMac else { return }
+         let hidesPicker = selecting || searching
++        viewRow.isHidden = hidesPicker
++        // A list opened from All Lists keeps its own filters and Back destination.
++        guard taskHome else {
++            viewPicker.configuration?.title = TasksNavigationLayout.title(for: current, sections: store.sections)
++            viewPicker.accessibilityHint = "Filter or organize tasks"
++            viewPicker.menu = UIMenu(children: taskOptions().children)
++            return
++        }
+         let scoped = scope.effective(bots: bots)
+         if captureRow.search {
+             captureRow.isHidden = selecting || !store.hasList || store.needsAddOn
+@@ -181,16 +210,10 @@
+             captureRow.textView.accessibilityLabel = captureRow.placeholder
+         }
+         if captureRow.isHidden { captureRow.endInput() }
+-        // Only change the navigation item's title view. The tab and Back still name Tasks.
++        // Keep the current view separate from the Tasks title.
+         let name = directory ? "All Lists" : allTasksView ? "All Tasks" :
+             TasksNavigationLayout.title(for: current, sections: store.sections)
+-        if viewPicker.configuration?.title != name {
+-            viewPicker.configuration?.title = name
+-            viewPicker.accessibilityLabel = name
+-            viewPicker.sizeToFit()
+-        }
+-        let titleView = hidesPicker ? nil : viewPicker
+-        if navigationItem.titleView !== titleView { navigationItem.titleView = titleView }
++        viewPicker.configuration?.title = name
+         func destination(_ choice: TodoView) -> UIAction {
+             let name = TasksNavigationLayout.title(for: choice, sections: store.sections)
+             let symbol = TasksNavigationLayout.symbol(for: choice, sections: store.sections)
+@@ -228,7 +251,21 @@
+         if store.goalsSupported || store.goalsNeedAddOn { planning.append(destination(.goals)) }
+         if store.ideasCount != nil { planning.append(destination(.suggested)) }
+         let groups = [views, lists, planning].filter { !$0.isEmpty }
+-        viewPicker.menu = UIMenu(children: groups.map { UIMenu(options: .displayInline, children: $0) })
++        var sections = groups.map { UIMenu(options: .displayInline, children: $0) }
++        if !store.needsAddOn {
++            sections.insert(taskOptions(), at: 1)
++        }
++        viewPicker.menu = UIMenu(children: sections)
++    }
++
++    private func taskOptions() -> UIMenu {
++        let options = UIMenu(title: isOverviewRoot ? "List Options" : "Filters and Options",
++                             image: UIImage(systemName: "slider.horizontal.3"),
++                             children: [UIDeferredMenuElement.uncached { [weak self] done in
++                                 done(self?.menuItems() ?? [])
++                             }])
++        options.accessibilityIdentifier = "tasks.options"
++        return options
+     }
+ 
+     // Share New Task’s local date vocabulary. Only extract fields this row
+@@ -616,7 +653,7 @@
+         self.current = pinnedView ?? .today
+         self.scope = scope ?? PagesScope(account: context.account, key: TasksHub.scopeKey(context.account))
+         super.init(nibName: nil, bundle: nil)
+-        title = taskHome ? "Tasks" : (DeviceWord.isMac ? "Tasks" : TasksNavigationLayout.title(for: current, sections: store.sections))
++        title = "Tasks"
+         Self.live.add(self)
+     }
+ 
+@@ -801,7 +838,11 @@
+ 
+     override func viewDidLoad() {
+         super.viewDidLoad()
+-        settleTitle()
++        if DeviceWord.isMac {
++            navigationItem.largeTitleDisplayMode = .never
++        } else {
++            PageChrome.applyListHeader(to: self, title: "Tasks")
++        }
+         // The bots are a filter glyph beside the magnifier and +: "All Bots" in words squeezed "Tasks" to "…". The
+         // Mac's table has the room for the words.
+         scopeItem.compact = true
+@@ -817,8 +858,8 @@
+         collectionView.dragDelegate = self
+         collectionView.dropDelegate = self
+         collectionView.dragInteractionEnabled = true
+-        if taskHome { installWorkspace() } else { view.addSubview(collectionView) }
+-        ListBarAppearance.pinTitle(in: self, grouped: usesGroupedPage, softEdgeAround: taskHome ? nil : collectionView)
++        if DeviceWord.isMac { view.addSubview(collectionView) } else { installWorkspace() }
++        ListBarAppearance.pinTitle(in: self, grouped: usesGroupedPage, softEdgeAround: DeviceWord.isMac ? collectionView : nil)
+         let backdrop = PageBackdrop.install(in: self, clearing: [collectionView])
+         backdrop.onCardsChange = { [weak self] in   // [soft-cards] titles keep a card's room
+             BackdropCards.redraw(self?.dataSource)
+@@ -917,38 +958,8 @@
+         if let scopeObserver { scope.stopObserving(scopeObserver) }
+     }
+ 
+-    /// Pushed from More (not a tab of its own): the small centred title the other pushed More pages have, and the scope
+-    /// as a glyph, as Artifacts there (UX study #88). A tab root keeps the list header. Owner 2026-11-04: the title was
+-    /// "way too small compared to the other pages": the view loaded before the push (no navigation controller yet), so
+-    /// the page took the tab's header, the Desktop Look's 12 pt "TASKS". So it's decided again once it is on a stack.
+-    private var titleSettled = false
+-    private var pushed = false
+-    private func settleTitle() {
+-        if pushed { ListBarAppearance.dropLookTitle(navigationItem) }   // `pinTitle` set the tab's label
+-        guard !titleSettled else { return }
+-        guard let navigation = navigationController else {
+-            title = taskHome || DeviceWord.isMac ? "Tasks" : TasksNavigationLayout.title(for: current, sections: store.sections)
+-            return
+-        }
+-        titleSettled = true
+-        // [mac] Mac polish #59 (owner's call 2026-11-07): on the Mac Tasks is one of the sidebar's Tools, which have the
+-        // small centred title (Files, Kanban, Terminal…); the big heading is for Sessions, Jobs and Artifacts.
+-        let tabRoot = !DeviceWord.isMac && pinnedView == nil && navigation.viewControllers.first === self && navigation is PaneNavigationController
+-        if tabRoot {
+-            navigationItem.largeTitleDisplayMode = .never
+-            ListBarAppearance.dropLookTitle(navigationItem)
+-        } else {
+-            pushed = true
+-            navigationItem.largeTitleDisplayMode = .never
+-            ListBarAppearance.dropLookTitle(navigationItem)
+-            if !taskHome && !DeviceWord.isMac {
+-                title = TasksNavigationLayout.title(for: current, sections: store.sections)
+-            }
+-        }
+-    }
+-
+     override func viewWillAppear(_ animated: Bool) {
+-        settleTitle()
++        if DeviceWord.isMac { ListBarAppearance.dropLookTitle(navigationItem) }
+         super.viewWillAppear(animated)
+         installBarItemTips()   // [Mac UI check 2026-11-13] the bar's icon buttons name themselves under the pointer
+         Self.onScreen = true
+@@ -1708,10 +1719,6 @@
+         refreshHeaders()
+         addItem.isEnabled = !store.readOnlyGateway && !store.needsAddOn
+         addItem.accessibilityLabel = !showingOverview && current == .goals ? (store.goalsNeedAddOn ? "Update Add-on" : "New Goal") : "New Task"   // [goals] the bar's + makes a goal there
+-        if !taskHome && !DeviceWord.isMac {
+-            let wanted = TasksNavigationLayout.title(for: current, sections: store.sections)
+-            if title != wanted { title = wanted }
+-        }
+         if DeviceWord.isMac {
+             sidebar.update(smart: overviewSmart, lists: overviewLists, agents: overviewAgents, picked: current,
+                            editsLists: !store.readOnlyGateway && store.sectionsSupported)
+@@ -1720,8 +1727,8 @@
+         }
+         if selecting {
+             updateSelectionBar()
+-        } else if isOverviewRoot {
+-            let items = [addItem, searchCapsule?.searchItem, moreItem].compactMap { $0 }
++        } else if !DeviceWord.isMac && !searching {
++            let items = [addItem, searchCapsule?.searchItem].compactMap { $0 }
+             if navigationItem.rightBarButtonItems ?? [] != items { navigationItem.rightBarButtonItems = items }
+         } else {
+             // [Filter] [Search] [+], as Sessions: the bots, then Sort, Select, Import and Settings in Filter's menu. With
+@@ -1777,6 +1784,7 @@
+             }
+             // A scope changed in a pushed view must also be the scope of the next search from Overview.
+             let child = TasksViewController(store: store, context: context, pinnedView: view, scope: scope)
++            AppRoot.tabs(self.view.window)?.pages?.attachTitleSwitcher(child, title: "Tasks")
+             navigationController?.pushViewController(child, animated: self.view.window != nil)
+             return
+         }
+@@ -1791,7 +1799,6 @@
+         weekOffset = 0
+         openIdea = nil
+         goalOfferKept = nil
+-        if !DeviceWord.isMac && !taskHome { title = TasksNavigationLayout.title(for: current, sections: store.sections) }
+         guard isViewLoaded else { return }
+         if view == .suggested { readIdeas() }
+         reload(animated: false)
+@@ -2101,7 +2108,7 @@
+     }
+ 
+     private var nestsBotScope: Bool {
+-        UIDevice.current.userInterfaceIdiom == .phone && scopeItem.compact
++        !DeviceWord.isMac
+     }
+ 
+     private func menuItems() -> [UIMenuElement] {
+--- a/App/QuickActions/QuickActionsViewController.swift
++++ b/App/QuickActions/QuickActionsViewController.swift
+@@ -525,7 +525,7 @@
+ 
+     private func updateBarItems() {
+         moreBarItem.menu = makePageMenu()
+-        if list.tiles.isEmpty {
++        if list.tiles.isEmpty || (!DeviceWord.isMac && !isEditing) {
+             navigationItem.rightBarButtonItems = [moreBarItem, addBarItem]
+         } else if isEditing {
+             navigationItem.rightBarButtonItems = [editItem, addBarItem]
+@@ -619,9 +619,18 @@
+         let refresh = UIAction(title: "Refresh Live Cards", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+             Task { await self?.liveModel.refreshAll(); self?.reload() }
+         }
++        var tools = [searchAction]
++        if !DeviceWord.isMac && !list.tiles.isEmpty {
++            let edit = UIAction(title: "Edit Favorites", image: UIImage(systemName: "pencil")) { [weak self] _ in
++                self?.setEditing(true, animated: true)
++            }
++            edit.accessibilityIdentifier = "quick-actions.edit"
++            tools.append(edit)
++        }
+         return UIMenu(children: [
++            UIMenu(options: .displayInline, children: tools),
+             UIMenu(options: .displayInline, children: [customTile, presets, newPage, addSection]),
+-            UIMenu(options: .displayInline, children: [searchAction, gwFilter, refresh]),
++            UIMenu(options: .displayInline, children: [gwFilter, refresh]),
+         ])
+     }
+ 
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -31,6 +31,7 @@
+     private let previews: ArtifactPreviews
+     /// [pins] The Pinned page: the pins alone (no segments, no pass over the chats).
+     let pinnedOnly: Bool
++    private var tilesHome: Bool { pinnedOnly && !DeviceWord.isMac && fixedProfile == nil }
+     /// [mac-tools] Owner 2026-11-09 (the Tools sketch): on the Mac, Artifacts and Tiles are a grid over the whole window,
+     /// not rows in a list's column beside an empty pane: files and links are cards, as many across as fit, pictures a
+     /// grid of thumbnails, and All · Images · Files · Links stand in the top bar. A file opened from it shows beside
+@@ -104,7 +105,9 @@
+     /// [tile-soft] And on the iPhone and iPad once the Grid is the tiles alone (`gridIsBare`): + is in the bar there too.
+     private var tilesInBar: Bool { pinnedOnly }
+     private lazy var newTileItem: UIBarButtonItem = {
+-        let item = UIBarButtonItem(title: "+ Add Tile", primaryAction: UIAction { [weak self] _ in self?.newTile() })
++        let action = UIAction { [weak self] _ in self?.newTile() }
++        let item = DeviceWord.isMac ? UIBarButtonItem(title: "+ Add Tile", primaryAction: action)
++                                    : UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: action)
+         item.accessibilityLabel = "Add Tile"
+         item.accessibilityIdentifier = "tile.new"
+         DesktopBars.markThin(item)
+@@ -117,14 +120,6 @@
+         DesktopBars.markThin(item)
+         return item
+     }()
+-    private lazy var editTilesItem: UIBarButtonItem = {
+-        let item = UIBarButtonItem(title: "Edit", primaryAction: UIAction { [weak self] _ in
+-            guard let self else { return }
+-            ArtifactPins.view = .grid
+-            self.setEditingTiles(true)
+-        })
+-        item.accessibilityIdentifier = "tiles.edit"
+-        return item
+-    }()
++    private lazy var tilesLayoutMenu = tilesViewMenu(openAll: false)
+     private lazy var tilesDoneItem: UIBarButtonItem = {
+         let item = UIBarButtonItem(title: "Done", primaryAction: UIAction { [weak self] _ in self?.setEditingTiles(false) })
+@@ -199,17 +194,13 @@
+             search.available = path != nil
+             search.resultHighlight.show(path, in: collectionView)
+         }
+-        // Split the two actions across the bar to keep the page title and Back on small phones.
+-        if pinnedOnly, !DeviceWord.isMac, navigationItem.leftBarButtonItem == nil || navigationItem.leftBarButtonItem === editTilesItem {
+-            let canEdit = !editingTiles && !listShowsState && query.pgTrim.isEmpty
+-                && services?.readOnlyGateway == false && !currentPagePins().isEmpty
+-            // The phone already shows Find a tile along the bottom. Keep its keyboard shortcut.
+-            searchCapsule?.searchItem?.isHidden = canEdit && searchCapsule?.bottomSearch != nil
+-                && traitCollection.userInterfaceIdiom == .phone
+-            navigationItem.leftItemsSupplementBackButton = true
+-            if (navigationItem.leftBarButtonItem === editTilesItem) != canEdit {
+-                navigationItem.leftBarButtonItem = canEdit ? editTilesItem : nil
+-            }
++        if tilesHome {
++            let layout = PinActions.title(ArtifactPins.view)
++            let name = currentScope == PagesScope.all ? layout : layout + " · " + PagesNames.botName(currentScope, bots: services?.bots ?? [])
++            pagesHeader.updateLayout(editingTiles ? nil : name, menu: tilesLayoutMenu)
++            let items = editingTiles ? [tilesDoneItem] : given + [searchCapsule?.searchItem].compactMap { $0 }
++            if navigationItem.rightBarButtonItems != items { navigationItem.rightBarButtonItems = items }
++            return
+         }
+         let extra = given
+         // [Mac AAA 2026-11-17] Edit Tiles on the Mac: Done alone in the bar, as with no tiles (Home Screen's edit): the
+@@ -231,10 +222,8 @@
+             navigationItem.rightBarButtonItems = extra + [searchCapsule?.searchItem].compactMap { $0 }
+             return
+         }
+-        scopeItem.update(scope: scope, bots: services?.bots ?? [], on: navigationItem, extra: extra, search: searchCapsule?.searchItem,
+-                         // [tile-soft] The bare Grid's View As: under the bots in the filter's menu (a ⋯ of its own with one bot).
+-                         menuExtra: pinnedOnly && !DeviceWord.isMac ? tilesViewElement(openAll: false) : nil,
+-                         alone: pinnedOnly && !DeviceWord.isMac && !editingTiles && !listShowsState ? tilesMoreItem : nil)
++        scopeItem.update(scope: scope, bots: services?.bots ?? [], on: navigationItem,
++                         extra: extra, search: searchCapsule?.searchItem)
+     }
+ 
+     nonisolated static func filterKey(_ account: GatewayAccount) -> String { "pages.artifactsFilter.\(account.id)" }
+@@ -254,7 +243,7 @@
+             || (navigationController?.viewControllers.first === self && navigationController is PaneNavigationController)
+         // [mac-tools] The grid's bar is a Tool's: the plain title, then the segments (`installBarFilter`).
+         barFilterHost = isGrid && !pinnedOnly && paneRoot
+-        let tabRoot = !(DeviceWord.isMac && pinnedOnly) && paneRoot && !barFilterHost
++        let tabRoot = tilesHome || (!(DeviceWord.isMac && pinnedOnly) && paneRoot && !barFilterHost)
+         // [mac] Mac polish #59 (follow-up): the Tool keeps its pinned title over a soft edge (`pinTitle` below), as Tasks
+         // does, with the plain title: the tiles fade under the bar, not drawn under its words on a clear bar.
+         let toolRoot = (DeviceWord.isMac && pinnedOnly && paneRoot) || barFilterHost
+@@ -1621,19 +1610,37 @@
+ 
+     private func tilesViewElement(openAll: Bool) -> UIDeferredMenuElement {
+         UIDeferredMenuElement.uncached { [weak self] done in
+-            var children = PinActions.viewMenu(openAll: openAll ? { self?.openPinnedPage() } : nil,
+-                                               editTiles: { self?.setEditingTiles(true) }).children
+-            if let self {
+-                if let visibility = self.dashboardVisibility() { children.append(visibility) }
+-                if self.currentPagePins().contains(where: { self.dashboardReading($0)?.approved == true }) {
+-                    children.append(UIAction(title: "Page report", image: UIImage(systemName: "rectangle.on.rectangle")) { [weak self] _ in self?.monitorDashboard() })
++            guard let self else { done([]); return }
++            let dashboard = pinnedOnly && !DeviceWord.isMac && fixedProfile == nil
++            var children = PinActions.viewMenu(openAll: openAll ? { [weak self] in self?.openPinnedPage() } : nil,
++                                               editTiles: dashboard ? nil : { [weak self] in self?.setEditingTiles(true) }).children
++            if dashboard {
++                let bots = services?.bots ?? []
++                if let title = ScopeMenu.title(scope: scope, bots: bots) {
++                    let choices = ScopeMenu.make(scope: scope, bots: bots) { _ in }
++                    let menu = UIMenu(title: "Bots", image: UIImage(systemName: "person.2"),
++                                      options: .singleSelection, children: choices.children)
++                    menu.subtitle = title
++                    children.insert(menu, at: 0)
+                 }
+-                if self.pins.canUndoLayout {
+-                    children.append(UIAction(title: "Undo tile change", image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in self?.pins.undoLayout() })
++                if !listShowsState && query.pgTrim.isEmpty && services?.readOnlyGateway == false && !currentPagePins().isEmpty {
++                    let edit = PinActions.editTilesAction { [weak self] in
++                        ArtifactPins.view = .grid
++                        self?.setEditingTiles(true)
++                    }
++                    edit.accessibilityIdentifier = "tiles.edit"
++                    children.insert(edit, at: 0)
+                 }
+             }
++            if let visibility = self.dashboardVisibility() { children.append(visibility) }
++            if self.currentPagePins().contains(where: { self.dashboardReading($0)?.approved == true }) {
++                children.append(UIAction(title: "Page report", image: UIImage(systemName: "rectangle.on.rectangle")) { [weak self] _ in self?.monitorDashboard() })
++            }
++            if self.pins.canUndoLayout {
++                children.append(UIAction(title: "Undo tile change", image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in self?.pins.undoLayout() })
++            }
+             // [dashboard] New Page: the way to a second page while there is one (the names show from two).
+-            if let self, self.showsPages {
++            if self.showsPages && !dashboard {
+                 let new = UIAction(title: "New Page…", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { [weak self] _ in self?.askNewPage() }
+                 new.accessibilityIdentifier = "dashboard.page.new"
+                 var pageActions: [UIMenuElement] = [new]
+@@ -1671,14 +1678,6 @@
+     private var gridIsBare: Bool {
+         pinnedOnly && fixedProfile == nil && !DeviceWord.isMac && ArtifactPins.view == .grid && !ArtifactPins.showsNames
+     }
+-
+-    /// With one bot the bar has no filter to hold View As: a ⋯ of its own.
+-    private lazy var tilesMoreItem: UIBarButtonItem = {
+-        let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: tilesViewMenu(openAll: false))
+-        item.accessibilityIdentifier = "pins.view"
+-        item.accessibilityLabel = "View As"
+-        return item
+-    }()
+ 
+     // MARK: Dashboard pages
+ 
+@@ -1702,7 +1701,7 @@
+-    /// The names in the band once there are two pages (none while searching, on the shelf or Bot Info).
++    /// Keep page actions available even on the first page of Tiles.
+     private func showPages() {
+         guard pinnedOnly else { return }
+-        guard showsPages, pins.pages.count > 1 else {
++        guard showsPages, tilesHome || pins.pages.count > 1 else {
+             pagesHeader.update(pages: [], current: pins.currentPage, counts: [:])
+             return
+         }
+@@ -2074,7 +2073,11 @@
+         let page = ArtifactsViewController(store: store, scope: scope, services: services, pinnedOnly: true, fixedProfile: fixedProfile,
+                                            makeChat: makeChat)
+         page.showInChatOverride = showInChatOverride
+-        page.navigationItem.largeTitleDisplayMode = .never
++        if page.tilesHome {
++            AppRoot.tabs(view.window)?.pages?.attachTitleSwitcher(page, title: "Tiles")
++        } else {
++            page.navigationItem.largeTitleDisplayMode = .never
++        }
+         navigation.pushViewController(page, animated: true)
+     }
+ 
+--- a/App/Pages/Artifacts/PinnedArtifacts.swift
++++ b/App/Pages/Artifacts/PinnedArtifacts.swift
+@@ -764,7 +764,7 @@
+         return UIMenu(children: children)
+     }
+ 
+-    private static func title(_ view: PinsView) -> String {
++    static func title(_ view: PinsView) -> String {
+         switch view {
+         case .grid: "Grid"
+         case .cards: "Cards"
+--- a/App/Pages/Artifacts/DashboardPagesBar.swift
++++ b/App/Pages/Artifacts/DashboardPagesBar.swift
+@@ -1,20 +1,12 @@
+-// [dashboard] The Dashboard's pages as a row of names under its header (owner 2026-11-03: "pages within the dashboards
+-// page"): tap one to show it, hold one to Rename, Move or Delete it, ＋ for a new page. It scrolls sideways when the
+-// names outgrow the width. [header-menus] A ⋯ after the ＋ opens the shown page's hold menu (owner 2026-11-03, menu review
+-// "Actions you can only reach by long-press").
+-//
+-// [tiles-chips-same] Owner 2026-11-15: "The chips on the top of the Tile page aren't set up the same way the chips are on
+-// other pages." The names were UIKit buttons in the tile list's first cell: they scrolled away with the tiles, sat 20 pt
+-// in (the rails sit 16), right under the bar (the rails keep `DesktopRows.underBar`), and had no edge fade or 44 pt
+-// touch. They are now Tasks' band (`TaskViewsHeader`): a fixed row under the bar that the list starts beneath, drawn
+-// with the same `SessionPill`s in the same scrolling rail (a wrapping row on the Mac), ＋ drawn as Tasks' New List.
+-
++// Tiles shares Tasks’ scrolling page buttons and view picker. Only the page names scroll.
+ import SwiftUI
+ import UIKit
+ 
+ @MainActor @Observable
+ final class DashboardPagesModel {
+-    /// Empty: no row (one page, the Artifacts shelf, or a search).
++    var layoutTitle: String?
++    var layoutMenu: UIMenu?
++    @ObservationIgnored var railFrame: CGRect = .zero
+     var pages: [DashboardPage] = []
+     var current: String = DashboardPage.mainId
+     /// How many tiles each page holds (for VoiceOver).
+@@ -41,6 +33,25 @@
+     var pauseAll: (Bool) -> Void = { _ in }
+ }
+ 
++private struct DashboardLayoutPicker: UIViewRepresentable {
++    let title: String
++    let menu: UIMenu
++
++    func makeUIView(context: Context) -> UIButton {
++        workViewPicker(id: "pins.view", hint: "Change the view, filter by Bot or edit tiles")
++    }
++
++    func updateUIView(_ button: UIButton, context: Context) {
++        if button.menu !== menu { button.menu = menu }
++        if button.configuration?.title != title { button.configuration?.title = title }
++    }
++
++    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
++        let size = uiView.intrinsicContentSize
++        return CGSize(width: min(max(44, size.width), proposal.width ?? size.width), height: max(44, size.height))
++    }
++}
++
+ struct DashboardPagesBand: View {
+     var model: DashboardPagesModel
+     var actions: DashboardPageActions
+@@ -49,9 +60,22 @@
+     static let space = "dashboard.pages.band"
+ 
+     var body: some View {
+-        Group {
+-            if !model.pages.isEmpty { rail }
+-        }
++        HStack(spacing: dp(8)) {
++            if !model.pages.isEmpty {
++                scrollingRail
++                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(Self.space)) }) { model.railFrame = $0 }
++            }
++            if let title = model.layoutTitle, let menu = model.layoutMenu {
++                DashboardLayoutPicker(title: title, menu: menu)
++                    .frame(maxWidth: 140, alignment: .trailing)
++                    .fixedSize(horizontal: true, vertical: false)
++                    .layoutPriority(1)
++            }
++            if model.pages.isEmpty { Spacer(minLength: 0) } else { pageMenu }
++        }
++        .padding(.leading, model.pages.isEmpty ? 16 : 0)
++        .padding(.trailing, 12)
++        .padding(.vertical, dp(4))
+         .frame(maxWidth: .infinity)
+         .background(Color(uiColor: DesktopPillBand.color))   // as Tasks' band
+         .coordinateSpace(.named(Self.space))
+@@ -107,15 +131,13 @@
+                 pill
+             }
+         }
+-        // ＋, as Tasks' New List.
+-        SessionPill(caption: "", name: "New Page", picked: false, identifier: "dashboard.page.add", hasFace: true, lead: 10) {
+-            actions.add()
+-        } face: {
+-            Self.mark("plus")
+-        }
+-        // [header-menus] The shown page's hold menu, a tap away: drawn as the ＋, titled with the page's name.
++    }
++
++    @ViewBuilder private var pageMenu: some View {
+         if let page = model.pages.first(where: { $0.id == model.current }) {
+             Menu {
++                Button { actions.add() } label: { Label("New Page…", systemImage: "plus.rectangle.on.rectangle") }
++                    .accessibilityIdentifier("dashboard.page.new")
+                 Section(page.name) { menu(for: page) }
+                 Section("Tiles on This Page") {
+                     Button { actions.updateAll() } label: { Label("Update All Now", systemImage: "arrow.clockwise") }
+@@ -128,9 +150,8 @@
+             .menuIndicator(.hidden)
+             .menuStyle(.button)
+             .buttonStyle(.plain)
+-            // The 44 pt touch outside the Menu: inside its label, the glass grew to the whole touch frame (a ⋯ 10 pt
+-            // taller than the ＋ beside it).
+-            .frame(minHeight: dp(44))
++            .frame(minWidth: 44, minHeight: 44)
++            .fixedSize()
+             .contentShape(Rectangle())
+             .accessibilityLabel("Actions for \(page.name)")
+             .accessibilityIdentifier("dashboard.page.menu")
+@@ -180,32 +201,14 @@
+         }
+     }
+ 
+-    @ViewBuilder private var rail: some View {
+-        if DeviceWord.isMac {
+-            // As Tasks' views on the Mac: every name in sight, wrapping to a second line in a narrow pane.
+-            PagesFlowLayout(spacing: dp(8), lineSpacing: 0) { pills }
+-                .padding(.horizontal, Theme.isDesktop ? DesktopRows.gutter : 16)
+-                .padding(.top, DesktopRows.underBar)
+-                .padding(.bottom, Theme.isDesktop ? dp(2) : dp(4))
+-                .frame(maxWidth: .infinity, alignment: .leading)
+-                .hqPickGlassRow()
+-                .hqFlatPicks()
+-                .accessibilityElement(children: .contain)
+-                .accessibilityLabel("Pages")
+-                .accessibilityIdentifier("dashboard.pages")
+-        } else {
+-            scrollingRail
+-        }
+-    }
+-
+     private var scrollingRail: some View {
+         let shadowRoom = dp(16)
+         return ScrollViewReader { proxy in
+             ScrollView(.horizontal) {
+                 HStack(spacing: dp(8)) { pills }
+-                    .padding(.horizontal, Theme.isDesktop ? DesktopRows.gutter : 16)
+-                    .padding(.top, DesktopRows.underBar + shadowRoom)
+-                    .padding(.bottom, (Theme.isDesktop ? dp(2) : dp(4)) + shadowRoom)
++                    .padding(.leading, Theme.isDesktop ? DesktopRows.gutter : 16)
++                    .padding(.trailing, dp(4))
++                    .padding(.vertical, shadowRoom)
+                     .hqPickGlassRow()
+             }
+             // [rail-scroller] Owner 2026-11-18 (Mac screenshot): `.hidden` still shows the scroller with a mouse
+@@ -309,7 +312,13 @@
+         self.height = height
+     }
+ 
+-    /// The names and the shown one (none: no row); the band is measured again only when what it draws changed.
++    func updateLayout(_ title: String?, menu: UIMenu) {
++        guard model.layoutTitle != title || model.layoutMenu !== menu else { return }
++        model.layoutTitle = title
++        model.layoutMenu = menu
++        controller?.view.setNeedsLayout()
++    }
++
+     func update(pages: [DashboardPage], current: String, counts: [String: Int]) {
+         guard host != nil else { return }
+         var changed = false
+@@ -332,6 +341,7 @@
+     private func page(under session: UIDropSession) -> String? {
+         guard let view = host?.view, shows else { return nil }
+         let point = session.location(in: view)
++        guard model.railFrame.contains(point) else { return nil }
+         return model.frames.first { id, frame in id != model.current && frame.insetBy(dx: -dp(4), dy: -dp(8)).contains(point) }?.key
+     }
+ 
+@@ -359,7 +369,7 @@
+         guard let host, let height, let controller, controller.view.bounds.width > 0 else { return }
+         let view = controller.view!
+         let safeWidth = max(1, view.bounds.width - view.safeAreaInsets.left - view.safeAreaInsets.right)
+-        let fitted = model.pages.isEmpty ? 0 : host.sizeThatFits(in: CGSize(width: safeWidth, height: .greatestFiniteMagnitude)).height
++        let fitted = model.pages.isEmpty && model.layoutTitle == nil ? 0 : host.sizeThatFits(in: CGSize(width: safeWidth, height: .greatestFiniteMagnitude)).height
+         // To the pixel, not the point: a band a fraction taller than its content left a line of the list above it.
+         let scale = max(view.window?.screen.scale ?? controller.traitCollection.displayScale, 1)
+         let target = fitted.isFinite ? max(0, (fitted * scale).rounded(.up) / scale) : 0
+--- a/App/Gateways/GatewayTitleSwitcher.swift
++++ b/App/Gateways/GatewayTitleSwitcher.swift
+@@ -1,10 +1,5 @@
+-// The Bots and Sessions titles switch gateways (spec 1x-settings §4.6; owner: "A + unread dots"): with two or more
+-// saved gateways the title gets the system's title menu (gateways with "In Use" / "Signed Out" / "N New", then Add
+-// Gateway… and Manage Gateways…) and the subtitle names the gateway in use, after a news dot when another gateway has
+-// news. One saved gateway: the plain title, as before. The menu hangs on the subtitle under the inline large title — no
+-// custom title view, no extra height. No `titleMenuProvider` and no compact `subtitleView`: with either, iOS draws a
+-// centred title on scroll with its own menu chevron beside the subtitle's (owner, build 284: "MORE ⌄ / Mac Studio ⌄"
+-// moved to the centre, "two down arrows… confusing"); without them the title scrolls away as it does with one gateway.
++// Reserve the same subtitle line for the current gateway on every main page.
++// Only offer the switcher when there is another saved gateway.
+ 
+ import UIKit
+ 
+@@ -13,7 +8,7 @@
+     let services: any AppServices
+     let settings: any SettingsServices
+     let baseTitle: String
+-    /// Called when the switcher turns off (one gateway left): the host shows its own subtitle again.
++    /// Called when the switcher turns off: the host shows its own subtitle again.
+     var onDeactivate: (() -> Void)?
+     private(set) var isActive = false
+     private var token: UUID?
+@@ -47,7 +42,7 @@
+ 
+     func refresh() {
+         guard let item = host?.navigationItem else { return }
+-        let active = gateways.accounts.count > 1
++        let active = !gateways.accounts.isEmpty
+         if active {
+             isActive = true
+             apply()
+@@ -58,14 +53,13 @@
+             item.largeSubtitleView = nil
+             item.attributedSubtitle = nil
+             item.subtitle = nil
+-            subtitleButtons = []
++            subtitle = nil
+             onDeactivate?()
+         }
+     }
+ 
+-    /// The subtitle as a button that opens the gateway menu: iOS 26 shows no title menu with an inline large title
+-    /// (spec §4.6 UNKNOWN 1, checked on the simulator), so the fallback the spec names carries the chevron.
+-    private var subtitleButtons: [UIButton] = []
++    // Give both states the same UIKit metrics so changing the gateway count never moves the title.
++    private var subtitle: UIButton?
+     private var lastShown: [String] = []
+     /// The gateway a running switch is going to (its landing is announced).
+     private var announcedSwitch: String?
+@@ -113,25 +107,31 @@
+         words.foregroundColor = ink
+         words.font = HQFont.preferred(.footnote)
+         title += words
+-        // [botslist] One spoken line (parity §2 L128). The page's name is left out: the large title beside this button is
+-        // its own VoiceOver element on iOS (a header reading "Bots"), so "Bots" would be read twice.
+         let switching = gateways.switchingTo.flatMap { id in gateways.accounts.first { $0.id == id }?.title }
+-        let spoken = GatewayNews.switcherLabel(page: nil, gateway: rowsCurrentTitle, switchingTo: switching, link: linkWords,
+-                                               otherNews: gateways.otherNews)
+-        // The inline large title draws `largeSubtitleView` (the only one: see the header).
+-        if subtitleButtons.isEmpty { subtitleButtons = [makeSubtitleButton()] }
+-        for button in subtitleButtons {
+-            var config = button.configuration ?? .plain()
+-            config.attributedTitle = title
+-            config.baseForegroundColor = ink   // the chevron
+-            button.configuration = config
+-            button.accessibilityLabel = spoken
++        let canSwitch = gateways.accounts.count > 1
++        let button: UIButton
++        if let subtitle, (subtitle.menu != nil) == canSwitch {
++            button = subtitle
++        } else {
++            button = makeSubtitleButton(canSwitch: canSwitch)
++            subtitle = button
++        }
++        var config = button.configuration ?? .plain()
++        config.attributedTitle = title
++        config.baseForegroundColor = ink
++        button.configuration = config
++        button.isUserInteractionEnabled = canSwitch && switching == nil
++        if canSwitch {
++            button.accessibilityLabel = GatewayNews.switcherLabel(page: nil, gateway: rowsCurrentTitle, switchingTo: switching,
++                                                                  link: linkWords, otherNews: gateways.otherNews)
+             button.accessibilityHint = "Shows your gateways."
+-            // While a switch runs the menu is not offered (`gateway-title.tsx:73-75`).
+-            button.isUserInteractionEnabled = switching == nil
+             button.accessibilityTraits = switching == nil ? [.button] : [.button, .notEnabled]
+-            button.sizeToFit()
+-        }
++        } else {
++            button.accessibilityLabel = text
++            button.accessibilityTraits = .staticText
++        }
++        button.sizeToFit()
++        Self.placeSubtitle(button, on: item)
+         // The switch landed: say where we are now (once, from the page on screen).
+         if let was = announcedSwitch, switching == nil {
+             announcedSwitch = nil
+@@ -139,22 +139,30 @@
+         } else if let switching {
+             announcedSwitch = switching
+         }
+-        if item.largeSubtitleView !== subtitleButtons[0] { item.largeSubtitleView = subtitleButtons[0] }
+         item.titleMenuProvider = nil
+-        item.subtitleView = nil
+         host?.navigationController?.navigationBar.setNeedsLayout()
+         // What the menu shows per row (news, signed out, name, all-gateways mode): an open menu follows changes.
+         let shown = ["all:\(AllGatewaysMode.isOn)"] + gateways.accounts.map { "\($0.id)|\($0.title)|\($0.news)|\($0.hasSession)|\($0.isCurrent)" }
+         if shown != lastShown { lastShown = shown; updateOpenMenus() }
+     }
+ 
+-    private func makeSubtitleButton() -> UIButton {
++    static func placeSubtitle(_ view: UIView, on item: UINavigationItem) {
++        if item.style == .editor {
++            item.largeSubtitleView = nil
++            if item.subtitleView !== view { item.subtitleView = view }
++        } else {
++            item.subtitleView = nil
++            if item.largeSubtitleView !== view { item.largeSubtitleView = view }
++        }
++    }
++
++    private func makeSubtitleButton(canSwitch: Bool) -> UIButton {
+         var config = UIButton.Configuration.plain()
+         config.contentInsets = NSDirectionalEdgeInsets(top: dp(2), leading: 0, bottom: dp(2), trailing: 0)
+         let chevronConfig: UIImage.SymbolConfiguration = DeviceWord.isMac
+             ? MacGlyph.accessory(weight: .semibold)
+             : UIImage.SymbolConfiguration(textStyle: .caption2, scale: .small).applying(UIImage.SymbolConfiguration(weight: .semibold))
+-        config.image = UIImage(systemName: "chevron.down", withConfiguration: chevronConfig)
++        config.image = canSwitch ? UIImage(systemName: "chevron.down", withConfiguration: chevronConfig) : nil
+         config.imagePlacement = .trailing
+         config.imagePadding = 4
+         config.baseForegroundColor = HQPalette.label2
+@@ -162,11 +170,13 @@
+         // onto two clipped lines under the title.
+         config.titleLineBreakMode = .byTruncatingTail
+         let button = TallTouchButton(configuration: config).hqPad()
+-        button.showsMenuAsPrimaryAction = true
+-        button.menu = UIMenu(title: "Gateways", children: [UIDeferredMenuElement.uncached { [weak self] completion in
+-            completion(self.map { $0.menu([]).children } ?? [])
+-        }])
+-        button.accessibilityIdentifier = "gateway-switcher"
++        if canSwitch {
++            button.showsMenuAsPrimaryAction = true
++            button.menu = UIMenu(title: "Gateways", children: [UIDeferredMenuElement.uncached { [weak self] completion in
++                completion(self.map { $0.menu([]).children } ?? [])
++            }])
++        }
++        button.accessibilityIdentifier = canSwitch ? "gateway-switcher" : "gateway-name"
+         button.contentHorizontalAlignment = .leading
+         button.registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self]) { (btn: UIButton, _) in
+             btn.setNeedsUpdateConfiguration()
+@@ -190,7 +200,7 @@
+ 
+     /// Counts that land while the menu is open update it in place (`S/gateway-title.tsx:61` patches subtitles live).
+     private func updateOpenMenus() {
+-        for button in subtitleButtons {
++        if let button = subtitle, button.menu != nil {
+             button.contextMenuInteraction?.updateVisibleMenu { [weak self] current in
+                 guard let self else { return current }
+                 return current.replacingChildren(self.menuContent().children)
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -156,11 +156,9 @@
+     /// The Kanban tab's board (its row marks the task on show in the right pane, on the Mac).
+     var kanban: KanbanViewController? { tab3Nav?.viewControllers.first as? KanbanViewController }
+     private var tab3Kind: KanbanAvailability?
+-    /// The gateway switcher under each page tab's title (with two or more saved gateways), as Bots and Sessions have:
+-    /// one header for every tab (verify round 1: Bots/Sessions alone had the subtitle, which shrinks the inline large
+-    /// title, so the header changed size between tabs).
++    /// The same gateway subtitle on tabs and on destinations opened from More or search.
+     private var titleSwitchers: [ObjectIdentifier: GatewayTitleSwitcher] = [:]
+-    /// With one gateway: the link's "Offline" / "Reconnecting…" under each page tab's title, as on Bots and Sessions.
++    /// Keep connection status available when no gateway subtitle is active.
+     private var linkSubtitles: [ObjectIdentifier: LinkSubtitle] = [:]
+     private let appServices: any AppServices
+     private var moreNav: UINavigationController?
+@@ -533,7 +531,7 @@
+         }
+     }
+ 
+-    /// Keep the row's own compact title when pushed. Only its dedicated tab gets a leading root title.
++    /// The row factory supplies the same header here and when opened from More.
+     static func pageTab(_ row: MoreRow, openClaw: Bool) -> UINavigationController? {
+         guard row.card == nil, let page = row.make() else { return nil }
+         #if targetEnvironment(macCatalyst)
+@@ -599,7 +597,10 @@
+     /// [pins] The Pinned page: the pinned artifacts alone, as cards (a More row, or a tab from Settings › Tabs).
+     func makePinned() -> UIViewController {
+         guard let artifactsStore, let scope, let services else { return UIViewController() }
+-        return ArtifactsViewController(store: artifactsStore, scope: scope, services: services, pinnedOnly: true, makeChat: makeChat)
++        let page = ArtifactsViewController(store: artifactsStore, scope: scope, services: services, pinnedOnly: true, makeChat: makeChat)
++        // Favorites can open a tile directly without going through a More row.
++        attachTitleSwitcher(page, title: "Tiles")
++        return page
+     }
+ 
+     /// [quick-actions] More › Quick Actions (docs/spec/3x-morepages.md §25): the same page the shortcut opens, on
+@@ -696,6 +697,21 @@
+                "Choose a place in PagesTabs.sectionOrder for \(Set(all.keys).subtracting(Self.sectionOrder))")
+         return all.values.sorted { a, b in
+             (Self.sectionOrder.firstIndex(of: a.id) ?? 99, a.id) < (Self.sectionOrder.firstIndex(of: b.id) ?? 99, b.id)
++        }.map { section in
++            MoreSection(id: section.id, header: section.header) { [weak self] in
++                section.rows().map { row in
++                    guard row.card == nil, !SettingsDirectory.isMobileSetup(row.id) else { return row }
++                    // Decorate the factory once so pins, More, search and Favorites use the same header.
++                    var destination = row
++                    destination.make = { [weak self] in
++                        guard let page = row.make() else { return nil }
++                        PageChrome.applyListHeader(to: page, title: row.title)
++                        self?.attachTitleSwitcher(page, title: row.title)
++                        return page
++                    }
++                    return destination
++                }
++            }
+         }
+     }
+ 
+@@ -732,7 +748,8 @@
+         if tag != HQTab.workspace.rawValue, let pending = pendingAvailability { apply(pending) }
+     }
+ 
+-    private func attachTitleSwitcher(_ root: UIViewController, title: String) {
++    func attachTitleSwitcher(_ root: UIViewController, title: String) {
++        guard titleSwitchers[ObjectIdentifier(root)]?.host !== root else { return }
+         guard let settings = appServices as? SettingsServices else { return }
+         titleSwitchers = titleSwitchers.filter { $0.value.host != nil }
+         linkSubtitles = linkSubtitles.filter { $0.value.host != nil }
+--- a/App/Pages/PageKit.swift
++++ b/App/Pages/PageKit.swift
+@@ -60,9 +60,7 @@
+     }
+ }
+ 
+-/// Pages pushed onto a tab's stack (Artifacts or Settings from More, a job, a skill…) get the standard small centred
+-/// title. Only a tab's root keeps the large title, inline on the bar row: beside a Back button UIKit drops a large
+-/// title onto its own row, which put every pushed page low on the screen (owner 2026-10-10, "header too far from the top").
++/// Main destinations keep their leading gateway header on every route. Details use a compact title.
+ final class PushedPageTitles: NSObject, UINavigationControllerDelegate {
+     static let shared = PushedPageTitles()
+ 
+@@ -81,6 +79,27 @@
+         MacPlaceTitle.leadInSettingsPane(viewController, in: navigationController)   // [mac-ui-issues]
+         MacPlaceTitle.leadPage(viewController, in: navigationController)   // [Mac UI check 2026-11-13] V17
+         #endif
++        // A work page keeps its tab header when opened through More, including in the iPad detail pane.
++        let item = viewController.navigationItem
++        let gateway = item.largeSubtitleView ?? item.subtitleView
++        let workPage = gateway is TallTouchButton
++        if navigationController is DetailNavigationController {
++            navigationController.navigationBar.prefersLargeTitles = workPage
++        }
++        if workPage, let gateway {
++            // With a Back button UIKit expands .inline into a second, oversized title row.
++            // The editor style keeps Back and places the title at the leading edge beside it.
++            let pushed = viewController !== navigationController.viewControllers.first
++            item.style = pushed ? .editor : .navigator
++            item.largeTitleDisplayMode = pushed ? .never : .inline
++            GatewayTitleSwitcher.placeSubtitle(gateway, on: item)
++            if pushed {
++                for bar in [item.standardAppearance, item.scrollEdgeAppearance].compactMap({ $0 }) {
++                    bar.titleTextAttributes[.font] = HQFont.preferred(.title2).pagesWeight(.bold)
++                }
++            }
++            return
++        }
+         guard viewController !== navigationController.viewControllers.first else {
+             #if targetEnvironment(macCatalyst)
+             MacPlaceTitle.leadIfMarked(viewController)

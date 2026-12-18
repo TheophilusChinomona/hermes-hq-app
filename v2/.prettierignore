@@ -1,0 +1,9 @@
+dist
+node_modules
+release
+playwright-report
+test-results
+src/hq
+vendor
+package-lock.json
+docs/*.png

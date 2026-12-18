@@ -1,0 +1,58 @@
+.dialog.linked-chat {
+  width: 640px;
+  height: min(720px, 85dvh);
+}
+.linked-chat .dialog-header h2 {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.linked-chat .linked-source,
+.linked-chat .linked-status,
+.linked-chat > .error {
+  padding: var(--inset-row);
+  overflow-wrap: anywhere;
+}
+.linked-chat .linked-source,
+.linked-chat .linked-status,
+.linked-chat [role='log'] [role='status'] {
+  color: var(--muted);
+  font-size: var(--type-control);
+  background: var(--soft);
+}
+.linked-chat .dialog-body {
+  flex: 1;
+  overflow-anchor: none;
+}
+.linked-chat [role='log'] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--gap-standard);
+  user-select: text;
+}
+.linked-chat .linked-line {
+  max-width: 88%;
+  padding: var(--inset-row);
+  border-radius: var(--radius-message);
+  font-size: var(--type-message);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--soft);
+}
+.linked-chat .linked-line.user,
+.linked-chat .linked-send:enabled {
+  background: var(--message-fill);
+  color: var(--message-text);
+}
+.linked-chat .linked-line.user {
+  align-self: flex-end;
+}
+.linked-chat textarea {
+  resize: none;
+  min-width: 0;
+}
+.linked-chat .linked-send {
+  border-radius: var(--radius-pill);
+}

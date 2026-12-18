@@ -1,0 +1,82 @@
+.agent-fields.work-quick-actions {max-width:1120px}
+.quick-actions {container-type:inline-size;min-width:0;display:flex;flex-direction:column;gap:16px}
+.qa-toolbar,.qa-buttons,.qa-pages,.qa-card-head,.qa-launch,.qa-task,.qa-toggle,.qa-card-head h3 {display:flex;align-items:center;gap:var(--gap-compact);min-width:0;flex-wrap:wrap}
+.qa-toolbar,.qa-card-head {justify-content:space-between}
+.qa-pages {max-width:100%;gap:4px}
+.qa-pages .secondary {max-width:100%;white-space:normal;overflow-wrap:anywhere;background:transparent;color:var(--muted)}
+.qa-pages button[aria-pressed=true],.qa-buttons button[aria-pressed=true] {background:var(--active);color:var(--text)}
+.qa-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:stretch}
+.qa-card {min-width:0;display:flex;flex-direction:column;gap:10px;align-items:stretch;overflow-wrap:anywhere;padding:14px;border-radius:var(--radius-group);background:var(--soft);--icon:var(--accent-ink);font-size:var(--type-control)}
+.qa-card[data-color=red] {--icon:var(--danger)}
+.qa-card[data-color=yellow],.qa-card[data-color=orange] {--icon:var(--usage-warning)}
+.qa-card[data-color=teal],.qa-card[data-color=green] {--icon:var(--positive)}
+.qa-card[data-color=indigo] {--icon:var(--blue)}
+.qa-card[data-color=pink] {--icon:color-mix(in srgb,var(--danger),var(--accent) 40%)}
+.qa-card[data-color=gray] {--icon:var(--muted)}
+.qa-card[draggable=true] {box-shadow:inset 0 0 0 1px var(--line);cursor:grab}
+.qa-card :is(small,p),.qa-form :is(h3,p) {margin:0;white-space:pre-wrap}
+.qa-card small {display:block;font-size:var(--type-caption);color:var(--muted);line-height:1.4}
+.qa-card-head h3,.qa-launch {flex:1;flex-wrap:nowrap;font-size:var(--type-body);font-weight:600;text-align:left;white-space:normal;margin:0;padding:0}
+.qa-launch {min-height:32px;justify-content:flex-start}
+.qa-card:has(.qa-launch):not([data-size=section]) {background:color-mix(in srgb,var(--icon) 7%,var(--pane));align-self:start}
+.qa-card:has(.qa-launch):not([data-size=mini],[data-size=section]) .qa-launch {flex-direction:column;align-items:flex-start;gap:14px}
+.qa-card:has(.qa-launch) .qa-card-head {align-items:flex-start}
+.qa-card:has(.qa-launch) .qa-card-head .icon-button {color:var(--muted)}
+.qa-card:has(.qa-launch):hover {box-shadow:inset 0 0 0 1px var(--line)}
+.qa-card:has(.qa-launch) small {text-transform:none}
+.qa-card-head :is(h3,.qa-launch) svg {color:var(--icon);flex:none}
+.qa-card-head {flex-wrap:nowrap}
+.qa-card-head .icon-button {flex:none}
+.qa-card[data-size=section] {grid-column:1/-1;background:none;padding:6px 0 0}
+.qa-card[data-size=section] .qa-launch {font-size:var(--type-subheading)}
+.qa-card[data-size=mini] {padding:6px 10px;align-self:start}
+.qa-card:is([data-size=wide],[data-size=large]) {grid-column:span 2}
+.qa-card:is([data-size=large],[data-size=tall-card],[data-size=extra-large]) {grid-row:span 2;min-height:185px}
+.qa-card:is([data-size=banner],[data-size=extra-large]) {grid-column:1/-1}
+.qa-card .link {align-self:flex-start;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.qa-card .tile-face,.qa-tile {width:100%;max-width:100%;overflow:hidden}
+.qa-card .tile-face {height:110px;position:relative;border-radius:var(--radius-field)}
+.qa-card progress {width:100%;accent-color:var(--accent-ink)}
+.qa-card .prompt {margin:0;max-width:100%}
+.qa-ask,.qa-answer,.qa-job,.qa-step {display:grid;min-width:0;gap:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.qa-answer>div[role=status] {max-height:220px;overflow:auto;user-select:text;line-height:1.5}
+.qa-buttons :is(input,textarea) {min-width:70px;flex:1}
+.qa-task {align-items:baseline;flex-wrap:nowrap}
+.qa-task button {text-align:left;flex:1;white-space:normal;overflow-wrap:anywhere}
+.qa-task input:checked+button {color:var(--muted);text-decoration:line-through}
+.qa-chart {display:flex;height:66px;gap:2px;align-items:end}
+.qa-chart span {flex:1;background:var(--icon);border-radius:3px 3px 0 0}
+.qa-empty {display:flex;flex-direction:column;align-items:center;text-align:center;padding:44px 10px;gap:10px}
+.qa-empty h3,.qa-empty p {margin:0}
+.qa-empty p,.qa-form p {color:var(--muted)}
+.dialog.qa-dialog {width:min(580px,calc(100vw - 32px))}
+.qa-form,.qa-dialog .qa-ask {display:flex;flex-direction:column;gap:15px;padding:16px}
+.qa-form label:not(.qa-toggle),.qa-form fieldset {display:flex;flex-direction:column;gap:6px;min-width:0;font-size:var(--type-control)}
+.qa-form fieldset {border:1px solid var(--line);border-radius:var(--radius-field);padding:12px;gap:10px}
+.qa-form legend {color:var(--muted)}
+.qa-form :is(input:not([type=checkbox]),select,textarea),.qa-ask textarea,.quick-actions input:not([type=checkbox]) {
+ display:block;color:var(--text);background:var(--soft);border:1px solid var(--line);border-radius:var(--radius-field);padding:8px 10px;max-width:100%;font-size:var(--type-body);resize:vertical}
+.qa-pair,.qa-options {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.qa-options {margin-top:8px}
+.qa-options button {white-space:normal;min-height:36px;justify-content:flex-start}
+@container (max-width:890px){.qa-grid {grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container (max-width:675px){.qa-grid {grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container (max-width:444px){
+ .qa-grid {grid-template-columns:minmax(0,1fr)}
+ .qa-card:is([data-size=wide],[data-size=large]) {grid-column:1/-1}
+}
+
+.qa-entry,.qa-assignment,.qa-assignment label {display:grid;min-width:0;gap:var(--gap-compact)}
+.qa-assignment {grid-template-columns:repeat(auto-fit,minmax(min(100%,136px),1fr))}
+.qa-assignment label {font-size:var(--type-caption);color:var(--muted);gap:4px}
+.qa-entry select {width:100%;min-width:0;max-width:100%;background:var(--pane);border:1px solid var(--line);border-radius:var(--radius-field);font-size:var(--type-control);color:var(--text);padding:6px}
+.qa-card .qa-entry input:not([type=checkbox]) {background:var(--pane)}
+.qa-card .qa-late,.qa-card .qa-stall {color:var(--usage-warning)}
+.qa-card .qa-task button,.qa-card .qa-buttons strong,.qa-dialog .qa-form select {min-width:0}
+.qa-card .qa-task button,.qa-dialog .qa-task button {display:block;text-align:left;overflow-wrap:anywhere}
+.qa-dialog .qa-task small {display:block;color:var(--muted)}
+.qa-dialog .qa-step,.qa-dialog .qa-form {overflow-wrap:anywhere}
+.qa-dialog .qa-step p {color:var(--text);user-select:text}
+.qa-dialog .qa-ask textarea {min-height:88px}
+.qa-dialog .qa-form label {max-width:100%}
+.qa-search .dialog-body {padding:var(--gap-compact) 16px 16px}

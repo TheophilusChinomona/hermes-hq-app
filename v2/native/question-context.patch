@@ -1,0 +1,399 @@
+--- a/windows/src/Hermes.Core/Chat/ConversationGuidance.txt
++++ b/windows/src/Hermes.Core/Chat/ConversationGuidance.txt
+@@ -1,2 +1,2 @@
+ [Hermes HQ Auto]
+-[Apply this guidance only to requests tagged [Hermes HQ Auto], including this one. For untagged requests, follow the agent's normal behavior. Respect the user's instructions and this agent's rules. Answer quick questions directly. For longer independent work, if delegate_task offers background delivery, call it with the goal and constraints. Once dispatch is confirmed, acknowledge briefly and end the turn without polling. Keep approvals in this chat. Answer unrelated questions while work continues. For a correction or stop, list helpers and steer or stop the matching subagent_id. Ask if unclear. Use real tool calls and report changes only after confirmation. Check results against the latest instructions. When returning a requested file, verify it is accessible from this chat and send MEDIA: followed by its actual absolute path on a separate line.]
++[Apply this guidance only to requests tagged [Hermes HQ Auto], including this one. For untagged requests, follow the agent's normal behavior. Respect the user's instructions and this agent's rules. Answer quick questions directly. For longer independent work, if delegate_task offers background delivery, call it with the goal and constraints. Once dispatch is confirmed, acknowledge briefly and end the turn without polling. Keep approvals in this chat. Answer unrelated questions while work continues. For a correction or stop, list helpers and steer or stop the matching subagent_id. Decide routine details yourself. For a material decision, ask here before acting or delegating. Immediately before each clarify call, after any work tools, write a visible plain-text paragraph in chat (at least 40 characters) describing what you found or propose, why it matters and what each option changes. Then use clarify with only the short question in each question field and the options in choices, recommended first. Group independent questions. If clarify is unavailable, ask in chat. After a skip or a request for context, respond in chat without another card this turn. Use real tool calls and report changes only after confirmation. Check results against the latest instructions. When returning a requested file, verify it is accessible from this chat and send MEDIA: followed by its actual absolute path on a separate line.]
+--- a/HermesKit/Chat/ConversationGuidance.swift
++++ b/HermesKit/Chat/ConversationGuidance.swift
+@@ -5,7 +5,7 @@
+ /// chat, then include only that tag on subsequent Auto prompts. Steer and Queue
+ /// never opt in. An in-flight redirect continues the original turn unmodified.
+ struct ConversationGuidance {
+-    private static let key = "hq.conversationGuidance.v2"
++    private static let key = "hq.conversationGuidance.v4"
+     private let receipt: String
+     private let defaults: UserDefaults
+ 
+--- a/HermesKit/Net/GatewayConnection.swift
++++ b/HermesKit/Net/GatewayConnection.swift
+@@ -102,6 +102,7 @@
+     private var returned: (at: ContinuousClock.Instant, away: Duration)?
+     private var everReady = false
+     private var heartbeat = false
++    private var supportsClarifyBatch = false
+     private var sessionAuthority = false   // [authority] this socket's `gateway.ready` named the session authority
+     private var generations = BoundedLRU<String, Int>(limit: 256)   // [authority] session → its latest turn (`execution_generation`)
+     private var lastInbound = ContinuousClock.now
+@@ -299,7 +300,7 @@
+         let id = nextId
+         nextId += 1
+         // [authority] The frame as this socket's server takes it; the caller (and `pending`) keep the app's own verb.
+-        let wire = AuthorityWire.adapt(method, params, authority: sessionAuthority,
++        let wire = AuthorityWire.adapt(method, params, authority: sessionAuthority, clarifyBatch: supportsClarifyBatch,
+                                        generation: params["session_id"]?.string.flatMap { generations.value(for: $0) })
+         let text = RPCFrame.request(id: id, method: wire.method, params: wire.params)
+         return try await withTaskCancellationHandler {
+@@ -879,6 +880,7 @@
+         identityCallId = nil                // [v0.23.4 client-identity]
+         helloCallId = nil                   // [v1.0.0 client.hello]
+         helloSessions = []
++        supportsClarifyBatch = false
+         declinesNotShown.set(false)
+         supportsClientActivity.set(false)
+         supportsClientActivityConnection.set(false)
+@@ -1498,6 +1500,7 @@
+     }
+ 
+     private func applyCapabilitiesSummary(_ summary: ClientCapabilitiesSummary) {
++        supportsClarifyBatch = summary.canonicalClarifyBatch && ServerRequestsSwitch.enabled
+         declinesNotShown.set(summary.declinesNotShown)
+         supportsProjectSessionsPaging.set(summary.projectSessionsPaging)
+         supportsDeviceBridge.set(summary.deviceBridge)
+--- a/HermesKit/Net/AuthorityWire.swift
++++ b/HermesKit/Net/AuthorityWire.swift
+@@ -18,7 +18,7 @@
+     static let turnControls: Set<String> = ["session.redirect", "session.steer", "session.interrupt", "approval.respond"]
+ 
+     /// The frame as this socket takes it: `generation` is the session's latest known turn (nil when none was seen).
+-    static func adapt(_ method: String, _ params: JSONValue, authority: Bool, generation: Int? = nil) -> (method: String, params: JSONValue) {
++    static func adapt(_ method: String, _ params: JSONValue, authority: Bool, clarifyBatch: Bool = false, generation: Int? = nil) -> (method: String, params: JSONValue) {
+         guard var object = params.object else { return (method, params) }
+         guard authority else {
+             if method == "prompt.submit", object["submission_id"] != nil { object["submission_id"] = nil; return (method, .object(object)) }
+@@ -28,6 +28,22 @@
+         }
+         switch method {
+         case "prompt.submit":
++            // Hermes only allows replacement and steering of plain queued text.
++            let plainQueue = object["queued"]?.bool == true && object["api_text"] == nil &&
++                object["attachments"] == nil && object["model_override"] == nil &&
++                object["interrupted"] == nil && object["text"]?.string?.hasPrefix("/") == false
++
++            if clarifyBatch && object["surface"] == nil && !plainQueue {
++                object["clarify_batch"] = true
++                // Ordinary typed turns outside Auto. Preserve commands, voice, attachments, and prepared model input.
++                if object["api_text"] == nil, object["attachments"] == nil, object["interrupted"] == nil,
++                   object["submission_id"]?.string?.hasPrefix("hq-local-user-") == true,
++                   let text = object["text"]?.string, !text.isEmpty, !text.hasPrefix("/"),
++                   !text.hasPrefix("["), !text.hasPrefix("<") {
++                    let model = text + "\n\n(Hermes HQ: Decide routine details yourself. For a material decision, ask here before acting or delegating. Immediately before each clarify call, after any work tools, write a visible plain-text paragraph in chat (at least 40 characters) describing what you found or propose, why it matters and what each option changes. Then use clarify with only the short question in each question field and the options in choices, recommended first. Group independent questions. If clarify is unavailable, ask in chat. After a skip or a request for context, respond in chat without another card this turn.)"
++                    if model.utf8.count <= 1_000_000 { object["api_text"] = .string(model) }
++                }
++            }
+             if object["submission_id"]?.string?.isEmpty ?? true { object["submission_id"] = .string(UUID().uuidString.lowercased()) }
+         case "session.activate":
+             return ("session.resume", params)
+--- a/HermesKit/Contracts+questions.swift
++++ b/HermesKit/Contracts+questions.swift
+@@ -119,6 +119,30 @@
+ nonisolated struct ClarifyPrompt: Equatable, Sendable {
+     var id: String                 // srq id = the request id `clarify.lock` names
+     var questions: [ClarifyQuestion]
++    var explanation: String? = nil
++
++    // Only the question itself or its public explanation can open the dock.
++    // A prior reply, another run or a queued message may be unrelated.
++    var hasContext: Bool {
++        explanation != nil || questions.allSatisfy { Self.split($0.question).context != nil }
++    }
++
++    static func split(_ text: String) -> (context: String?, title: String) {
++        let parts = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n\n")
++            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
++        guard parts.count > 1, let last = parts.last, parts.first != last else { return (nil, text) }
++        return (parts.dropLast().joined(separator: "\n\n"), last)
++    }
++
++    static func explanation(_ params: JSONValue, questions: [ClarifyQuestion]) -> String? {
++        for key in ["reason", "description", "explanation"] {
++            guard let raw = params[key]?.string else { continue }
++            let text = NotificationText.redact(raw).trimmingCharacters(in: .whitespacesAndNewlines)
++            if !text.isEmpty, !questions.contains(where: { $0.question == text }) { return text }
++        }
++        return nil
++    }
++
+     /// Answers the gateway already holds (a reconnect replay's `answers`): qid → answer (nil = skipped).
+     var lockedAnswers: [String: String?] = [:]
+     var sending = false
+@@ -137,6 +161,12 @@
+ 
+ /// The dock's page and picks for one request, kept in memory by request id until Send / Skip (Q15).
+ nonisolated struct ClarifyDraft: Equatable, Sendable {
++    // A request ID survives replay. Only preserve local picks for the same decision.
++    struct Review: Equatable, Sendable {
++        var questions: [ClarifyQuestion]
++        var explanation: String?
++    }
++    var review: Review? = nil
+     var page = 0
+     var stages: [String: ClarifyStage] = [:]
+     /// Presentation only: the request still waits while the transcript is being read.
+--- a/HermesKit/Chat/ServerRequests.swift
++++ b/HermesKit/Chat/ServerRequests.swift
+@@ -321,6 +321,7 @@
+             case .clarify:
+                 let questions = ClarifyText.normalize(entry.params["questions"])
+                 let prompt = ClarifyPrompt(id: entry.id, questions: questions,
++                                           explanation: ClarifyPrompt.explanation(entry.params, questions: questions),
+                                            lockedAnswers: ClarifyText.lockedAnswers(entry.params["answers"]),
+                                            sending: entry.state == .answering,
+                                            owner: entry.clarifyOwner)
+@@ -377,6 +378,7 @@
+             case .clarify:
+                 let questions = ClarifyText.normalize(entry.params["questions"])
+                 let prompt = ClarifyPrompt(id: entry.id, questions: questions,
++                                           explanation: ClarifyPrompt.explanation(entry.params, questions: questions),
+                                            lockedAnswers: ClarifyText.lockedAnswers(entry.params["answers"]),
+                                            sending: entry.state == .answering,
+                                            owner: entry.clarifyOwner)
+@@ -690,7 +692,9 @@
+         let prompt = SharedPrompt(promptId: promptId, generation: generation)
+         let question: JSONValue = ["qid": .string(promptId), "question": p["question"] ?? .null,
+                                    "choices": p["choices"] ?? .array([]), "multi_select": p["multi_select"] ?? .bool(false)]
+-        let params: JSONValue = ["session_id": .string(session), "questions": .array([question])]
++        let params: JSONValue = ["session_id": .string(session), "questions": .array([question]),
++                                 "reason": p["reason"] ?? .null, "description": p["description"] ?? .null,
++                                 "explanation": p["explanation"] ?? .null]
+         if links(for: session).contains(where: { $0.turnInterrupted }) || ClarifyText.normalize(params["questions"]).isEmpty {
+             // The user already stopped this turn, or there is nothing to ask: the empty answer the authority records as
+             // skipped (§2.3).
+--- a/App/Questions/PromptRows.swift
++++ b/App/Questions/PromptRows.swift
+@@ -13,11 +13,13 @@
+     /// True while `QuestionDockView` is expanded on screen for the open clarify prompt: suppresses the duplicate
+     /// `"A question for you"` transcript card above the dock while still marking the turn as waiting on the user.
+     var clarifyDockExpanded: Bool = false
++    /// A compact review button must not reveal the unexplained question immediately above it.
++    var awaitingContext = false
+     /// [receipts] Answered approvals, each folded to one line under the message its turn asked from.
+     var receipts: [ApprovalReceiptRow] = []
+ 
+     var hidesAskedNote: Bool {
+-        if clarifyDockExpanded, case .asked? = clarifyNote { return true }
++        if clarifyDockExpanded || awaitingContext, case .asked? = clarifyNote { return true }
+         return false
+     }
+ }
+--- a/App/Questions/ChatPromptsController.swift
++++ b/App/Questions/ChatPromptsController.swift
+@@ -153,6 +153,7 @@
+                                      first: clarify.questions.first?.question ?? "",
+                                      asker: asker,
+                                      questions: clarify.questions.map(\.question))
++            out.awaitingContext = !clarify.hasContext
+             out.clarifyDockExpanded = dock?.prompt.id == clarify.id && dock?.draft.minimized == false
+         } else if prompts.clarifyUndelivered {
+             out.clarifyNote = .undelivered
+@@ -473,14 +474,18 @@
+         if prompts.clarify != nil { late = nil }
+         if late != nil, dock?.later == true { return }
+         if let clarify = prompts.clarify {
+-            if let dock, dock.prompt.id == clarify.id {
++            let review = ClarifyDraft.Review(questions: clarify.questions, explanation: clarify.explanation)
++            if let dock, dock.prompt.id == clarify.id, dock.draft.review == review {
+                 dock.sending = clarify.sending ? (dock.sending == .none ? .send : dock.sending) : .none
+                 // A reconnect's replay may bring locks the gateway already holds: they fill the questions the user
+                 // hasn't touched (§4.3).
+                 if dock.mergeReplayed(clarify.lockedAnswers) { prompting.saveClarifyDraft(clarify.id, dock.draft) }
+                 return
+             }
+-            let draft = ClarifyStaging.initialDraft(clarify, saved: prompting.clarifyDraft(clarify.id))
++            let saved = prompting.clarifyDraft(clarify.id).flatMap { $0.review == review ? $0 : nil }
++            var draft = ClarifyStaging.initialDraft(clarify, saved: saved)
++            draft.review = review
++            if saved == nil && !clarify.hasContext { draft.minimized = true }
+             let view = QuestionDockView(prompt: clarify, draft: draft)
+             adopt(view)
+             prompting.saveClarifyDraft(clarify.id, draft)
+--- a/App/Questions/QuestionResumeView.swift
++++ b/App/Questions/QuestionResumeView.swift
+@@ -3,6 +3,7 @@
+ /// A minimized question sits above the message field. Only an explicit answer or skip resolves the request.
+ final class QuestionResumeView: UIView {
+     private let button = UIButton(type: .system).hqPad()
++    private var review = false
+     private var count = 1
+     var onTap: (() -> Void)?
+ 
+@@ -29,6 +30,7 @@
+     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+ 
+     func show(_ dock: QuestionDockView) {
++        review = !dock.later && !dock.prompt.hasContext
+         count = dock.prompt.questions.count
+         button.accessibilityValue = count > 1 ? "Question \(dock.page + 1) of \(count)" : nil
+         applyLook()
+@@ -38,7 +40,7 @@
+ 
+     private func applyLook() {
+         var c = Theme.isDesktop ? UIButton.Configuration.filled() : UIButton.Configuration.hqGlass()
+-        c.title = count > 1 ? "Answer questions" : "Answer question"
++        c.title = review ? "Review question" : (count > 1 ? "Answer questions" : "Answer question")
+         c.image = UIImage(systemName: "chevron.up", withConfiguration: UIImage.SymbolConfiguration(textStyle: .body, scale: .small))
+         c.imagePlacement = .trailing
+         c.imagePadding = 10
+--- a/App/Questions/QuestionDockView.swift
++++ b/App/Questions/QuestionDockView.swift
+@@ -228,7 +228,7 @@
+         var pageConstraints: [NSLayoutConstraint] = []
+         for (index, question) in prompt.questions.enumerated() {
+             let page = QuestionPageView(question: question, stage: draft.stages[question.qid] ?? ClarifyStage(),
+-                                        last: index == prompt.questions.count - 1)
++                                        last: index == prompt.questions.count - 1, explanation: prompt.explanation, live: !later)
+             page.translatesAutoresizingMaskIntoConstraints = false
+             page.accessibilityIdentifier = "question.page.\(index)"
+             page.onStage = { [weak self] stage in self?.stageChanged(question.qid, stage) }
+@@ -442,8 +442,8 @@
+ 
+     var showsExplain: Bool {
+         guard !later, draft.page == 0, !footHidden, let first = prompt.questions.first else { return false }
+-        guard !(first.choices ?? []).isEmpty, !VerificationCodePrompt.asksForCode(first.question) else { return false }
+-        return prompt.questions.count == 1 || answeredCount == 0
++        guard !VerificationCodePrompt.asksForCode(first.question), answeredCount == 0 else { return false }
++        return true
+     }
+ 
+     /// Whether the text section sits on its card now (tests).
+@@ -693,7 +693,7 @@
+     /// Once it has an answer (a pick, or words in "Something else…") or its field is open, Next is back, so a page
+     /// returned to with Back can be left again without picking twice.
+     var footHidden: Bool {
+-        guard draft.page == 0, advancesOnPick(0) else { return false }
++        guard prompt.hasContext, draft.page == 0, advancesOnPick(0) else { return false }
+         let question = prompt.questions[0]
+         let stage = draft.stages[question.qid] ?? ClarifyStage()
+         return !stage.other && ClarifyStaging.stagedAnswer(question, stage) == nil
+@@ -882,17 +882,17 @@
+     var isEditing: Bool { field?.isEditing == true }
+     private var asksCode: Bool { VerificationCodePrompt.asksForCode(question.question) }
+ 
+-    init(question: ClarifyQuestion, stage: ClarifyStage, last: Bool) {
++    init(question: ClarifyQuestion, stage: ClarifyStage, last: Bool, explanation: String? = nil, live: Bool = false) {
+         self.question = question
+         self.stage = stage
+         self.last = last
+         super.init(frame: .zero)
+-        build()
++        build(explanation: explanation, live: live)
+     }
+ 
+     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+ 
+-    private func build() {
++    private func build(explanation: String?, live: Bool) {
+         stack.axis = .vertical
+         stack.spacing = 0
+         stack.translatesAutoresizingMaskIntoConstraints = false
+@@ -909,7 +909,20 @@
+         title.textColor = ChatPalette.label
+         title.numberOfLines = 0
+         title.lineBreakMode = .byWordWrapping   // a word longer than the line still breaks
+-        title.text = question.question
++        let parts = ClarifyPrompt.split(question.question)
++        if live {
++            let context = UILabel()
++            context.accessibilityIdentifier = "question.context"
++            context.font = HQFont.preferred(.subheadline)
++            context.adjustsFontForContentSizeCategory = true
++            context.numberOfLines = 0
++            context.textColor = ChatPalette.label2
++            context.text = [explanation, parts.context].compactMap { $0 }.joined(separator: "\n")
++            if context.text?.isEmpty != false { context.text = "Check the chat above for context." }
++            stack.addArrangedSubview(context)
++            stack.setCustomSpacing(dp(6), after: context)
++        }
++        title.text = live ? parts.title : question.question
+         title.accessibilityTraits = .header
+         stack.addArrangedSubview(title)
+         if question.multiSelect {
+--- a/HermesKit/Chat/ClarifyContext.swift
++++ b/HermesKit/Chat/ClarifyContext.swift
+@@ -41,6 +41,34 @@
+         return nil
+     }
+ 
++    /// Associate only a unique running call whose questions match this prompt.
++    /// Several tools can run in parallel, and older gateways ask one at a time.
++    static func presented(_ prompt: ClarifyPrompt, messages: [ChatMessage]) -> ClarifyPrompt {
++        guard !prompt.isPluginOwned else { return prompt }
++        var matches: [String] = []
++        for message in messages.suffix(3).reversed() {
++            if message.role == .user && !message.isPending { break }
++            guard message.role == .assistant else { continue }
++            for part in message.parts {
++                guard case .tool(let call) = part, call.state == .running, call.name == tool,
++                      let raw = call.argsText, let args = ChatJSON.parse(string: raw)?.object else { continue }
++                let context = text(args: args)
++                let items = args["questions"]?.array?.compactMap { $0["question"]?.string } ?? []
++                let questions = (args["question"]?.string.map { [$0] } ?? []) + items
++                let shown = prompt.questions.map { strip($0.question, context: context) }
++                if questions == shown || (shown.count == 1 && questions.contains(shown[0])) {
++                    matches.append(context ?? "")
++                }
++            }
++        }
++        guard matches.count == 1, let context = matches.first, !context.isEmpty else { return prompt }
++        var result = strip(prompt, context: context)
++        if result.explanation == nil && !result.hasContext && !result.questions.contains(where: { $0.question == context }) {
++            result.explanation = NotificationText.redact(context)
++        }
++        return result
++    }
++
+     /// A gateway-forwarded card carries the context in front of its question (`"<context>\n\n<question>"`). With the
+     /// context drawn as its own bubble, the question keeps only its own words. Anything that isn't exactly that
+     /// prefix, or would leave nothing, is returned as it was.
+--- a/HermesKit/Chat/LiveChatSession+Prompts.swift
++++ b/HermesKit/Chat/LiveChatSession+Prompts.swift
+@@ -116,9 +116,8 @@
+         var out = promptLink?.prompts ?? ChatPrompts()
+         // [clarify-context] A gateway-forwarded card has the call's context in front of its question; the context is
+         // its own bubble above the card, so the card keeps just the question.
+-        guard out.clarify != nil || !out.clarifies.isEmpty, let context = ClarifyContext.running(in: messages) else { return out }
+-        out.clarify = out.clarify.map { ClarifyContext.strip($0, context: context) }
+-        out.clarifies = out.clarifies.map { ClarifyContext.strip($0, context: context) }
++        out.clarify = out.clarify.map { ClarifyContext.presented($0, messages: messages) }
++        out.clarifies = out.clarifies.map { ClarifyContext.presented($0, messages: messages) }
+         return out
+     }
+ 
+--- a/Tests/Questions/ClarifyContextTests.swift
++++ b/Tests/Questions/ClarifyContextTests.swift
+@@ -194,6 +194,8 @@
+                                                   "question": .string(folded), "choices": ["Wide", "Tall"]])])
+         #expect(await waitUntil { session.prompts.clarify != nil })
+         #expect(session.prompts.clarify?.questions.map(\.question) == [Self.question])
++        #expect(session.prompts.clarify?.explanation == Self.context)
++        #expect(session.prompts.clarify?.hasContext == true)
+         let call = try #require(session.messages.flatMap(\.parts).compactMap { part -> ToolCall? in
+             if case .tool(let c) = part, c.name == "clarify" { return c }; return nil
+         }.first)
+--- a/Tests/Questions/QuestionsScreenTests.swift
++++ b/Tests/Questions/QuestionsScreenTests.swift
+@@ -67,9 +67,24 @@
+ 
+     func deliver(_ id: String, _ method: String, _ params: JSONValue = [:], session: String? = nil) {
+         var p = params.object ?? [:]
++        if method == "clarify" && p["reason"] == nil { p["reason"] = "We need the final selections for the review." }
+         p["session_id"] = .string(session ?? runtime)
+         center.receive(GatewayEvent(type: LocalEvent.serverRequest, sessionId: session ?? runtime, seq: nil,
+                                     payload: ["id": .string(id), "method": .string(method), "params": .object(p), "epoch": 1]))
++    }
++
++    @Test func aBareQuestionWaitsForExplicitReview() async throws {
++        deliver("bare", "clarify", ["reason": .null, "questions": [["qid": "a", "question": "Which one?"]]])
++        let (chat, window, _) = try onScreen(PromptSheetStore())
++        defer { window.isHidden = true; window.rootViewController = nil }
++        #expect(await waitUntil { chat.promptsUI?.dockView != nil })
++        #expect(chat.promptsUI?.dockView?.draft.minimized == true)
++        #expect(chat.promptsUI?.rowsInput?.hidesAskedNote == true)
++        #expect(client.calls("clarify.lock").isEmpty)
++        deliver("bare", "clarify", ["reason": "Friday is the last day to book the studio.",
++                                    "questions": [["qid": "a", "question": "Which one?"]]])
++        #expect(await waitUntil { chat.promptsUI?.dockView?.draft.minimized == false })
++        #expect(chat.promptsUI?.dockView?.prompt.explanation == "Friday is the last day to book the studio.")
+     }
+ 
+     /// The chat on screen in a real window, with the account's sheet store.

@@ -1,0 +1,195 @@
+--- a/App/BotInfo/BotInfoSheet.swift
++++ b/App/BotInfo/BotInfoSheet.swift
+@@ -681,9 +681,15 @@
+     @State private var tabsTop: CGFloat = .greatestFiniteMagnitude
+     @State private var barBottom: CGFloat = 0
+ 
+-    private var tabsStrip: some View {
++    private var phone: Bool { PhoneDock.enabled }
++
++    @ViewBuilder private var tabsStrip: some View {
++        if phone {
++            PhoneBotTabs(model: model)
++        } else {
+         HQSegmentedTabs(tabs: model.tabs, title: \.title, selection: Binding(get: { model.tab }, set: { model.select($0) }),
+                        identifier: "bot-info.tab")
++        }
+     }
+ 
+     /// [ui-sizing] The iOS look only: the Desktop Look's outlined header keeps today's page.
+@@ -695,6 +701,9 @@
+     var body: some View {
+         let bot = model.bot
+         List {
++            if phone {
++                Section { PhoneBotHeader(model: model) }.listSectionSpacing(.compact)
++            } else {
+             Section {
+                 VStack(spacing: Theme.isDesktop ? dp(10) : dp(8)) {
+                     // [botslist] The head with the list's status badge (parity §3 L213, `info-sheet.tsx:142-155`).
+@@ -725,6 +734,8 @@
+             }
+             .listSectionSpacing(.compact)
+ 
++            }
++
+             // [tabs] Under the header, as Capabilities' tabs sit under its Bot row.
+             Section {
+                 tabsStrip
+@@ -737,14 +748,16 @@
+ 
+             switch model.tab {
+             case .about: BotInfoAboutTab(model: model)
+-            case .brain: BotInfoModelSection(model: model)
++            case .brain:
++                if phone { PhoneBotBrain(model: model) }
++                else { BotInfoModelSection(model: model) }
+             case .chats: BotInfoChatsTab(model: model)
+             case .artifacts:
+                 if let view = model.artifactsView() { view }
+             case .settings: BotInfoSettingsTab(model: model)
+             }
+         }
+-        .hqGroupedPage()   // [desktoplook] the page follows the skin
++        .modifier(PhoneBotCanvas(enabled: phone)).hqGroupedPage()
+         .listStyle(.insetGrouped)
+         // [desktoplook] The look's header card is an outlined box: it keeps the list's own top inset, as Settings does,
+         // instead of butting into the bar (UX study #122).
+@@ -759,7 +772,7 @@
+                     tabsStrip
+                         .padding(.horizontal, dp(16))
+                         .padding(.bottom, dp(8))
+-                        .background(Color.hqGroupedPage)
++                        .background(phone && !Theme.isDesktop ? Color.hqPage : Color.hqGroupedPage)
+                 }
+             }
+         }
+@@ -799,7 +812,7 @@
+         Group {
+             if BotFaces.shared.supportsPictures {
+                 Menu {
+-                    Button { model.changeFace() } label: { Label("Edit Head", systemImage: "face.smiling") }
++                    Button { model.changeFace() } label: { Label(PhoneDock.enabled ? "Edit Face" : "Edit Head", systemImage: "face.smiling") }
+                         .accessibilityIdentifier("bot-info.face.head")
+                     Section("Use a Photo") {
+                         Button { model.choosePhoto(.library) } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
+@@ -856,6 +869,12 @@
+                 BotInfoAbout(text: description, expanded: $model.aboutExpanded)
+             }
+             LabeledContent("Handle", value: "@\(model.handle)")
++            if PhoneDock.enabled {
++                Button { model.select(.brain) } label: {
++                    PhoneBotModelLabel(model: model, title: "Model & reasoning")
++                }
++                .accessibilityIdentifier("bot-info.model-summary")
++            }
+-            if model.isOpenClaw {
++            else if model.isOpenClaw {
+                 if let modelName = model.modelInfo.model, !modelName.isEmpty {
+                     LabeledContent("Model", value: modelName)
+@@ -1224,7 +1243,13 @@
+ 
+     /// [botinfo-chats] A 1-line action row in the list's tint, matching the read row and Duplicate Bot.
+     private func action(_ title: String, hint: String? = nil, spokenDetail: String? = nil, id: String, run: @escaping () -> Void) -> some View {
+-        Button(title, action: run)
++        Button(action: run) {
++            if PhoneDock.enabled {
++                Label(title, systemImage: id == "bot-info.new-chat" ? "square.and.pencil" :
++                        id == "bot-info.bot-chat" ? "bubble.left" : "bubble.left.and.bubble.right")
++                    .foregroundStyle(Color.hqLabel)
++            } else { Text(title) }
++        }
+             .accessibilityLabel(spokenDetail.map { "\(title), \($0)" } ?? title)
+             .accessibilityHint(hint ?? "")
+             .help(hint ?? spokenDetail ?? "")
+--- a/App/BotInfo/EditBotController.swift
++++ b/App/BotInfo/EditBotController.swift
+@@ -292,9 +292,12 @@
+     var choosePhoto: (BotPhotoPicker.Source) -> Void
+     @Environment(\.dynamicTypeSize) private var typeSize
+ 
++    private var phone: Bool { PhoneDock.enabled && !model.info.isOpenClaw }
++
+     var body: some View {
+         let bot = model.bot
+         Form {
++            if !phone {
+             Section {
+                 Text("Appearance and role for \(bot.name).")
+                     .font(Font.hq(.subheadline))
+@@ -306,8 +309,34 @@
+                     .hqDesktopBareRow()                 // [desktoplook2] a note on the page, not a field
+             }
+             .listSectionSpacing(.compact)
++            }
+             Section {
+-                if model.supportsPictures {
++                if phone && model.supportsPictures {
++                    VStack(spacing: dp(16)) {
++                        face(bot)
++                        HStack(spacing: dp(10)) {
++                            editHeadButton
++                            Menu {
++                                Button { choosePhoto(.library) } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
++                                    .accessibilityIdentifier("edit-bot.choose-library")
++                                Button { choosePhoto(.file) } label: { Label("Choose File", systemImage: "folder") }
++                                    .accessibilityIdentifier("edit-bot.choose-file")
++                            } label: {
++                                Label("Photo", systemImage: "photo").frame(minHeight: Self.borderedLabelMinHeight)
++                            }
++                            .hqBorderedButtonStyle()
++                            .accessibilityIdentifier("edit-bot.choose-image")
++                        }
++                        if model.faceShowsPhoto {
++                            Button("Remove Picture", role: .destructive) { model.removePicture() }
++                                .buttonStyle(.borderless)
++                                .accessibilityIdentifier("edit-bot.remove-picture")
++                        }
++                    }
++                    .padding(.vertical, dp(8))
++                    .frame(maxWidth: .infinity)
++                    .listRowBackground(Color.clear)
++                } else if model.supportsPictures {
+                     picturePicker(bot)       // [photoheads] Head | Upload
+                     if model.faceShowsPhoto {
+                         // Only for a real photo: a saved head's desktop copy is not a picture to remove.
+@@ -326,10 +355,10 @@
+                     .padding(.vertical, Theme.isDesktop ? dp(12) : dp(4))
+                 }
+             } header: { HQSectionLabel {
+-                Text("Picture")
++                if !phone { Text("Picture") }
+             } } footer: { HQSectionFooter {
+                 // [edit-picture] The note stands under the card, not inside it (design pick 22 as approved).
+-                if pictureNoteBelow { headNote }
++                if pictureNoteBelow || phone { headNote }
+             } }
+             Section {
+                 // Empty means no custom title, so the field is never filled with the name (that would save one).
+@@ -350,7 +379,7 @@
+                     .accessibilityIdentifier("edit-bot.description")
+             } header: { HQSectionLabel { Text("Description") } }
+         }
+-        .hqGroupedPage()   // [desktoplook] the page follows the skin
++        .modifier(PhoneBotCanvas(enabled: phone)).hqGroupedPage()
+         .contentMargins(.top, 0, for: .scrollContent)
+         .disabled(model.saving)
+         .navigationBarBackButtonHidden(true)
+@@ -372,7 +401,7 @@
+ 
+     private var editHeadButton: some View {
+         // At least 44 pt tall at every text size (stress round 1: 31 pt at the smallest).
+-        Button(action: editHead) { Text("Edit Head").frame(minHeight: Self.borderedLabelMinHeight) }
++        Button(action: editHead) { Text(phone ? "Edit Face" : "Edit Head").frame(minHeight: Self.borderedLabelMinHeight) }
+             .hqBorderedButtonStyle()
+             .accessibilityIdentifier("edit-bot.edit-head")
+     }
+@@ -479,7 +508,7 @@
+ 
+     /// A staged photo as an app-icon tile; a staged removal as the head; otherwise the bot's face as every list draws it.
+     @ViewBuilder private func face(_ bot: Bot) -> some View {
+-        let side: CGFloat = dp(72)
++        let side: CGFloat = phone ? dp(98) : dp(72)
+         Group {
+             switch model.picture {
+             case .photo(let image, _):

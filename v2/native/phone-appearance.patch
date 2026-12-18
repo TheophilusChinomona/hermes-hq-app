@@ -1,0 +1,804 @@
+diff --git a/App/Settings/Appearance/AppearancePage.swift b/App/Settings/Appearance/AppearancePage.swift
+index 61178fc..4499351 100644
+--- a/App/Settings/Appearance/AppearancePage.swift
++++ b/App/Settings/Appearance/AppearancePage.swift
+@@ -1,18 +1,11 @@
+-// Settings › Appearance, regrouped (owner 2026-11-18: "we just kept cramming in new features"). Every look setting,
+-// grouped by what it changes:
+-//   Look             Light or Dark, Theme (the themes only), Desktop Look
+-//   Text Size        UI Scale
+-//   Chats            Chat Bubbles (the Desktop Look's Corners and Text Box too), Backgrounds; on the Mac, Thinking Bar
+-//   Bots & Sessions  Density, Chats Under Bots, Working Ring
+-//   App              Tabs, App Icon
+-// The Mac's Appearance category draws these groups in its pane. On the iPhone and iPad they are a page of their own
+-// behind one Appearance row of the Settings list (owner's pick, 2026-11-18).
+-
++// Appearance owns visual layout. Chat owns sending, gestures and conversation behavior.
+ import SwiftUI
+ import UIKit
+ 
+ /// The rows a search result can land on that Appearance draws (`row:<id>`).
+ enum AppearanceRows {
++    static let pageInput = "row:page-input"
++    static let backgrounds = "row:backgrounds"
+     static let lightOrDark = "row:appearance"
+     static let desktopLook = "row:desktop-look"
+     static let highContrast = "row:high-contrast"
+@@ -22,12 +15,17 @@ enum AppearanceRows {
+     static let density = "row:density"
+     static let workingRing = "row:working-ring"
+     static let thinkingBar = "row:thinking-drive"
++    static let introSplash = "row:intro-splash"
++    static let fileBrowser = "row:file-browser"
++    static let sessionStrip = "row:session-strip"
++    static let composerStyle = "row:composer-style"
+     static let chatBackground = "row:chat-background"
+ 
+     /// Whether Appearance draws `row` on this device (Thinking Bar lives in Appearance › Chats on both iOS and Mac).
+     static func contains(_ row: String) -> Bool {
+         switch row {
+         case lightOrDark, desktopLook, highContrast, desktopRadius, uiScale, density, workingRing, thinkingBar, chatBackground: true
++        case pageInput, backgrounds, introSplash, fileBrowser, sessionStrip, composerStyle: true
+         case windowTransparency: DeviceWord.isMac
+         default: false
+         }
+@@ -78,15 +76,16 @@ struct AppearancePageView: View {
+ /// Appearance's groups, as list sections.
+ struct AppearanceSections: View {
+     enum Part: String {
+-        case look, size, chats, lists, app
++        case look, size, layout, backgrounds, chats, lists
+ 
+         var title: String {
+             switch self {
+             case .look: "Look"
+             case .size: "Text Size"
+-            case .chats: "Chats"
++            case .chats: "Chat Layout"
+             case .lists: "Bots & Sessions"
+-            case .app: "App"
++            case .layout: "Page Layout"
++            case .backgrounds: "Backgrounds"
+             }
+         }
+     }
+@@ -103,6 +102,7 @@ struct AppearanceSections: View {
+     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+     #endif
+     @Environment(\.colorSchemeContrast) private var systemContrast
++    @AppStorage(PageInputPreference.key) private var showsPageInputs = PageInputPreference.defaultShowsInputs
+     @State private var confirmReset = false
+ 
+     private var increaseContrast: Bool { systemContrast == .increased || HQAccessibility.overrides.contrast }
+@@ -113,9 +113,10 @@ struct AppearanceSections: View {
+         let state = Theme.shared.state
+         look(state)
+         size(state)
++        layout
++        backgrounds(state)
+         chats(state)
+         lists(state)
+-        appSection
+         resetSection
+     }
+ 
+@@ -173,6 +174,7 @@ struct AppearanceSections: View {
+             }
+             lightOrDark
+             themeRow(state)
++            appIconRow
+             #if targetEnvironment(macCatalyst)
+             windowTransparencyRow(state)
+             #endif
+@@ -285,24 +287,76 @@ struct AppearanceSections: View {
+         } header: { header(.size) } footer: { HQSectionFooter { Text(ThemeSettingsView.conciseScaleNote) } }
+     }
+ 
+-    // MARK: Chats
++    @ViewBuilder private func backgrounds(_ state: ThemeState) -> some View {
++        if !state.desktopLook {
++            Section {
++                BackgroundRows { place in router.push(BackgroundPageController.make(place)) }
++            } header: { header(.backgrounds) }
++            .id(AppearanceRows.backgrounds)
++        } else if BackdropLines.offered {
++            Section {
++                OpenClawChatBackgroundRow()
++                    .revealRow(AppearanceRows.chatBackground, revealed)
++            } header: { header(.backgrounds) }
++        }
++    }
++
++    // MARK: Chat Layout
+ 
+-    @ViewBuilder private func chats(_ state: ThemeState) -> some View {
++    private func chats(_ state: ThemeState) -> some View {
+         Section {
+             chatBubblesRow(state)
+-            if !state.desktopLook { backgroundsRow(state) }
+-            if BackdropLines.offered {
+-                OpenClawChatBackgroundRow()
+-                    .revealRow(AppearanceRows.chatBackground, revealed)
+-            }
++            messageBar
+             thinkingBarRow
++            if !model.isOpenClaw {
++                Toggle(isOn: Binding(get: { model.fileBrowser }, set: { on in
++                    model.fileBrowser = on
++                    FileBrowserPref.isOn = on
++                })) {
++                    SettingsRowLabel(title: SettingsSearch.fileBrowserLabel, systemImage: "folder")
++                }
++                .accessibilityIdentifier("settings.file-browser")
++                .revealRow(AppearanceRows.fileBrowser, revealed)
++            }
++            Toggle(isOn: Binding(get: { model.sessionStrip }, set: { on in
++                model.sessionStrip = on
++                SessionStripPref.isOn = on
++            })) {
++                SettingsRowLabel(title: "Other Chats at the Top", systemImage: "capsule")
++            }
++            .accessibilityIdentifier("settings.session-strip")
++            .revealRow(AppearanceRows.sessionStrip, revealed)
++            Toggle(isOn: Binding(get: { model.introSplash }, set: { on in
++                model.introSplash = on
++                IntroSplash.isOn = on
++            })) {
++                SettingsRowLabel(title: SettingsSearch.introSplashLabel, systemImage: "hand.wave")
++            }
++            .accessibilityIdentifier("settings.intro-splash")
++            .revealRow(AppearanceRows.introSplash, revealed)
+         } header: { header(.chats) }
+-        .hqFormGroup([
+-            ("Chat Bubbles", state.desktopLook ? "\(state.appliedDesktopCorners) pt" : BubbleStyles.shown(state.bubbleStyle).title),
+-            ("Backgrounds", state.desktopLook ? nil : (BackdropWords.summary ?? "None")),
+-            (BackdropWords.title(.chats), BackdropLines.offered ? BackdropLines.name(Backdrop.chats.lookLines) : nil),
+-            ("Thinking Bar", model.thinkingDrive.title)
+-        ])
++    }
++
++    @ViewBuilder private var messageBar: some View {
++        let composerStyle = Binding(get: { model.composerStyle }, set: { (value: ComposerStyle) in
++            Haptics.play(.selection)
++            model.composerStyle = value
++            ComposerStyle.chosen = value
++        })
++        SettingsMenuRowFace(title: SettingsSearch.composerStyleLabel, systemImage: "text.bubble", value: model.composerStyle.title)
++        .overlay {
++            Menu {
++                Picker(SettingsSearch.composerStyleLabel, selection: composerStyle) {
++                    ForEach(ComposerStyle.allCases) { Text($0.title).tag($0) }
++                }
++            } label: {
++                Color.clear.frame(minHeight: 44).contentShape(Rectangle())
++            }
++            .accessibilityLabel(SettingsSearch.composerStyleLabel)
++            .accessibilityValue(model.composerStyle.title)
++            .accessibilityIdentifier("settings.composer-style")
++        }
++        .revealRow(AppearanceRows.composerStyle, revealed)
+     }
+ 
+     /// In the Desktop Look the page holds that look's own Corners and Text Box.
+@@ -314,14 +368,6 @@ struct AppearanceSections: View {
+         .accessibilityIdentifier("settings.chat-bubbles-row")
+     }
+ 
+-    /// Shown in the iOS look only: the Desktop Look keeps its plain pages.
+-    private func backgroundsRow(_ state: ThemeState) -> some View {
+-        NavRow(title: "Backgrounds", systemImage: "photo.on.rectangle", value: BackdropWords.summary ?? "None") {
+-            SettingsNavigator.openRoot("backgrounds", router: router)
+-        }
+-        .accessibilityIdentifier("settings.backgrounds-row")
+-    }
+-
+     /// [thinking-drive] Thinking Bar in Appearance › Chats on both iPhone and Mac (hidden in the Mac Desktop Look,
+     /// where the bar draws calmly whatever the drive).
+     @ViewBuilder private var thinkingBarRow: some View {
+@@ -385,21 +431,25 @@ struct AppearanceSections: View {
+         .revealRow(AppearanceRows.workingRing, revealed)
+     }
+ 
+-    // MARK: App
+-
+-    private var appSection: some View {
++    private var layout: some View {
+         Section {
+-            tabsRow
+-            appIconRow
+-        } header: { header(.app) }
+-    }
+-
+-    /// [taborder] [mac] Mac polish #131: "Sidebar" on the Mac, which has no tab bar, with a sidebar's glyph.
+-    private var tabsRow: some View {
+-        NavRow(title: SettingsWords.tabsPageTitle(), systemImage: DeviceWord.isMac ? "sidebar.left" : "dock.rectangle") {
+-            SettingsNavigator.openRoot("tab-order", router: router)
+-        }
+-        .accessibilityIdentifier("settings.tab-order")
++            NavRow(title: "Edit Tabs", systemImage: "dock.rectangle") {
++                SettingsNavigator.openRoot("tab-order", router: router)
++            }
++            .accessibilityIdentifier("settings.tab-order")
++            Toggle(isOn: $showsPageInputs) {
++                HStack {
++                    SettingsRowLabel(title: SettingsSearch.pageInputLabel, systemImage: "rectangle.bottomthird.inset.filled")
++                }
++            }
++            .accessibilityIdentifier("settings.page-input")
++            .revealRow(AppearanceRows.pageInput, revealed)
++            .onChange(of: showsPageInputs) {
++                NotificationCenter.default.post(name: PageInputPreference.didChange, object: nil)
++            }
++        } header: { header(.layout) } footer: { HQSectionFooter {
++            Text("Use this field for search and quick entry outside chats. The chat message field is always visible.")
++        } }
+     }
+ 
+     /// [app-icons] Only an iPhone or iPad that can't change its icon goes without the row.
+diff --git a/App/Settings/ChatSettingsPage.swift b/App/Settings/ChatSettingsPage.swift
+index 0aa35a9..736520c 100644
+--- a/App/Settings/ChatSettingsPage.swift
++++ b/App/Settings/ChatSettingsPage.swift
+@@ -1,6 +1,6 @@
+ // Settings › Chat, grouped by what each control changes (matching AppearancePage):
+-//   Conversation Display  Tool Calls, File Changes, Message Reactions, Show Task Progress, Greeting on Empty Chats
+-//   Toolbar & Navigation  Message Bar, Quick Swipe to Thinking, Files Button in Chats, Other Chats at the Top, Open Links In
++//   Conversation Display  Tool Calls, File Changes, Message Reactions, Show Task Progress
++//   Gestures & Links      Quick Swipe to Thinking, Open Links In
+ //   Send While Replying   Auto (Hermes), Steer, Queue
+ //   Sending & New Chats   New Chat Asks for a Project, (offline Largest Attachment), (Mac ⌘N)
+ //   Startup & Models      (iOS: Reopen Last Chat on Launch, In-App Tips), Favorites Wait for Models, Clear Favorites
+@@ -28,11 +28,7 @@ enum ChatSettingsRows {
+     static let shortcutDefaultBot = "row:shortcut-default-bot"
+     static let resumeLastChat = "row:resume-last-chat"
+     static let tips = "row:tips"
+-    static let introSplash = "row:intro-splash"
+-    static let fileBrowser = "row:file-browser"
+-    static let sessionStrip = "row:session-strip"
+     static let messageReactions = "row:message-reactions"
+-    static let composerStyle = "row:composer-style"
+     static let swipeLeft = "row:swipe-left"
+     static let quickThinkingSwipe = "row:quick-thinking-swipe"
+ 
+@@ -40,7 +36,7 @@ enum ChatSettingsRows {
+         switch row {
+         case dictationShortcut, showFileChanges, showTaskProgress, newChatAsksProject, waitForModels, desktopModelSync, attachmentLimit,
+              sendWhileBusy, openLinksIn, newChatMode, newChatKey, newChatProject, mainBot, shortcutDefaultBot,
+-             resumeLastChat, tips, introSplash, fileBrowser, sessionStrip, messageReactions, composerStyle, swipeLeft,
++             resumeLastChat, tips, messageReactions, swipeLeft,
+              quickThinkingSwipe:
+             true
+         default:
+@@ -116,7 +112,7 @@ struct ChatSections: View {
+ 
+     var body: some View {
+         conversationDisplaySection
+-        toolbarAndNavigationSection
++        gesturesAndLinksSection
+         if !DeviceWord.isMac { swipeLeftSection }
+         if ChatSettingsPage.showsCameraSection(idiom: UIDevice.current.userInterfaceIdiom) {
+             cameraSection
+@@ -187,14 +183,6 @@ struct ChatSections: View {
+                 .accessibilityIdentifier("settings.message-reactions")
+                 .revealRow(ChatSettingsRows.messageReactions, revealed)
+             }
+-            Toggle(isOn: Binding(get: { model.introSplash }, set: { on in
+-                model.introSplash = on
+-                IntroSplash.isOn = on
+-            })) {
+-                SettingsRowLabel(title: SettingsSearch.introSplashLabel, systemImage: "hand.wave")
+-            }
+-            .accessibilityIdentifier("settings.intro-splash")
+-            .revealRow(ChatSettingsRows.introSplash, revealed)
+         } header: { HQSectionLabel { Text("Conversation Display") } }
+         .hqFormGroup([
+             (SettingsHooks.toolCallsTitle, model.toolCallsSummary),
+@@ -202,41 +190,10 @@ struct ChatSections: View {
+         ])
+     }
+ 
+-    // MARK: 2. Toolbar & Navigation
++    // MARK: 2. Gestures & Links
+ 
+-    private var toolbarAndNavigationSection: some View {
++    private var gesturesAndLinksSection: some View {
+         Section {
+-            let composerStyle = Binding(get: { model.composerStyle }, set: { (value: ComposerStyle) in
+-                Haptics.play(.selection)
+-                model.composerStyle = value
+-                ComposerStyle.chosen = value
+-            })
+-            if DeviceWord.isMac {
+-                HStack(spacing: dp(12)) {
+-                    SettingsRowLabel(title: SettingsSearch.composerStyleLabel, systemImage: "text.bubble")
+-                    Spacer(minLength: 16)
+-                    MacPopUp(label: SettingsSearch.composerStyleLabel, selection: composerStyle, options: ComposerStyle.allCases) { $0.title }
+-                        .accessibilityIdentifier("settings.composer-style")
+-                        .hqMacSettingsControl()
+-                }
+-                .help(ChatRowNotes.composerStyle(mac: true))
+-                .revealRow(ChatSettingsRows.composerStyle, revealed)
+-            } else {
+-                SettingsMenuRowFace(title: SettingsSearch.composerStyleLabel, systemImage: "text.bubble", value: model.composerStyle.title)
+-                .overlay {
+-                    Menu {
+-                        Picker(SettingsSearch.composerStyleLabel, selection: composerStyle) {
+-                            ForEach(ComposerStyle.allCases) { Text($0.title).tag($0) }
+-                        }
+-                    } label: {
+-                        Color.clear.frame(minHeight: 44).contentShape(Rectangle())
+-                    }
+-                    .accessibilityLabel(SettingsSearch.composerStyleLabel)
+-                    .accessibilityValue(model.composerStyle.title)
+-                    .accessibilityIdentifier("settings.composer-style")
+-                }
+-                .revealRow(ChatSettingsRows.composerStyle, revealed)
+-            }
+             if !DeviceWord.isMac {
+                 Toggle(isOn: $quickThinkingSwipe) {
+                     SettingsRowLabel(title: SettingsSearch.quickThinkingSwipeLabel, systemImage: "hand.draw")
+@@ -244,24 +201,6 @@ struct ChatSections: View {
+                 .accessibilityIdentifier("settings.quick-thinking-swipe")
+                 .revealRow(ChatSettingsRows.quickThinkingSwipe, revealed)
+             }
+-            if !model.isOpenClaw {
+-                Toggle(isOn: Binding(get: { model.fileBrowser }, set: { on in
+-                    model.fileBrowser = on
+-                    FileBrowserPref.isOn = on
+-                })) {
+-                    SettingsRowLabel(title: SettingsSearch.fileBrowserLabel, systemImage: "folder")
+-                }
+-                .accessibilityIdentifier("settings.file-browser")
+-                .revealRow(ChatSettingsRows.fileBrowser, revealed)
+-            }
+-            Toggle(isOn: Binding(get: { model.sessionStrip }, set: { on in
+-                model.sessionStrip = on
+-                SessionStripPref.isOn = on
+-            })) {
+-                SettingsRowLabel(title: "Other Chats at the Top", systemImage: "capsule")
+-            }
+-            .accessibilityIdentifier("settings.session-strip")
+-            .revealRow(ChatSettingsRows.sessionStrip, revealed)
+             let linkChoice = Binding(get: { model.linkChoice }, set: { (value: LinkBrowserChoice) in
+                 Haptics.play(.selection)
+                 model.linkChoice = value
+@@ -297,9 +236,8 @@ struct ChatSections: View {
+                 }
+                 .revealRow(ChatSettingsRows.openLinksIn, revealed)
+             }
+-        } header: { HQSectionLabel { Text("Toolbar & Navigation") } }
++        } header: { HQSectionLabel { Text("Gestures & Links") } }
+         .hqFormGroup([
+-            (SettingsSearch.composerStyleLabel, model.composerStyle.title),
+             (SettingsSearch.openLinksInLabel, model.linkChoice.title(installed: model.linkBrowsers))
+         ])
+     }
+diff --git a/App/Settings/SettingsRootView.swift b/App/Settings/SettingsRootView.swift
+index 6b61cde..348043b 100644
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -814,6 +814,12 @@ final class SettingsRootController: UIHostingController<HQScaledRoot<SettingsRoo
+     /// Also used by More when it has just installed this root and its SwiftUI list is not on screen yet.
+     func open(target: SettingsSearchEntry.Target) {
+         switch target {
++        case .root("backgrounds"):
++            reveal(AppearanceRows.backgrounds)
++        case .root("background:app"), .root("background:chats"):
++            let place: Backdrop.Place = target == .root("background:app") ? .app : .chats
++            router.push([AppearancePage.make(model: model, router: router, reveal: AppearanceRows.backgrounds),
++                         BackgroundPageController.make(place)])
+         case .root("appearance"):
+             if model.twoColumn { router.jump?(.appearance) }
+             else { router.push(AppearancePage.make(model: model, router: router)) }
+diff --git a/App/Settings/Theme/BackgroundSettingsView.swift b/App/Settings/Theme/BackgroundSettingsView.swift
+index 66d205c..ac3ce54 100644
+--- a/App/Settings/Theme/BackgroundSettingsView.swift
++++ b/App/Settings/Theme/BackgroundSettingsView.swift
+@@ -1,10 +1,4 @@
+-// [backdrop] Theme › Backgrounds (owner 2026-11-01: "one background on all of the app and then a separate background for
+-// chats. Or I can have them be the same"): two rows, App Background and Chat Background, each opening its own page. A
+-// page has a preview, the pictures to pick from (None, the app's own in their groups, Your Photo), then Dim and Blur.
+-// Chat Background starts with Use App Background. iOS look only, as the backgrounds are (App/Theme/Backdrop.swift).
+-// [theme-pages] Owner 2026-11-03: the two rows are Settings › Appearance › Backgrounds, a page of their own, not a tab
+-// on the Theme page.
+-
++// Appearance shows both background previews. Each editor owns its photo, removal and adjustments.
+ import SwiftUI
+ import UIKit
+ 
+@@ -107,9 +101,11 @@ struct BackgroundRows: View {
+                 HStack(spacing: dp(12)) {
+                     BackdropThumb(place: place)
+                         .frame(width: HQFont.scaled(22), height: HQFont.scaled(36))   // [ui-sizing] × UI Scale, as the row
+-                    Text(BackdropWords.title(place)).foregroundStyle(Color.hqLabel)
+-                    Spacer(minLength: 16)
+-                    Text(BackdropWords.value(place)).foregroundStyle(Color.hqLabel2).lineLimit(1)
++                    VStack(alignment: .leading, spacing: dp(2)) {
++                        Text(BackdropWords.title(place)).foregroundStyle(Color.hqLabel)
++                        Text(BackdropWords.value(place)).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
++                    }
++                    Spacer(minLength: 8)
+                     SettingsChevron()
+                 }
+                 .contentShape(Rectangle())
+@@ -223,6 +219,7 @@ struct OpenClawChatBackgroundRow: View {
+ struct BackgroundPage: View {
+     var place: Backdrop.Place
+     @State private var busy = false
++    @State private var confirmPhotoRemoval = false
+     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+     @State private var draftDim: Double?
+     @State private var dragging = false
+@@ -251,74 +248,45 @@ struct BackgroundPage: View {
+         let _ = (backdrop.revision, Backdrop.app.revision)
+         let dim = Int((draftDim ?? Double(backdrop.dim)).rounded())
+         let side: CGFloat = DeviceWord.isMac ? dp(20) : 16
+-        VStack(spacing: 0) {
+-            // Pinned preview + live Wash / Blur / Cards strip so every adjustment is visible in real time.
+-            VStack(spacing: dp(10)) {
+-                BackdropPreview(place: place, dim: dim)
+-                    .clipShape(RoundedRectangle(cornerRadius: dp(16), style: .continuous))
+-                    .overlay(RoundedRectangle(cornerRadius: dp(16), style: .continuous).strokeBorder(Color.hqStroke, lineWidth: HQShape.hairline))
+-                    .accessibilityIdentifier("theme.backgroundPreview")
+-
+-                if backdrop.drawn != nil {
+-                    controlsCard(dim: dim)
+-                } else if place == .app {
+-                    Text(BackdropWords.cardsNote)
+-                        .font(Font.hq(.footnote))
+-                        .foregroundStyle(Color.hqLabel2)
+-                        .frame(maxWidth: .infinity, alignment: .leading)
++        let preview = VStack(spacing: 0) {
++            BackdropPreview(place: place, dim: dim)
++                .clipShape(RoundedRectangle(cornerRadius: dp(16), style: .continuous))
++                .overlay(RoundedRectangle(cornerRadius: dp(16), style: .continuous).strokeBorder(Color.hqStroke, lineWidth: HQShape.hairline))
++                .accessibilityIdentifier("theme.backgroundPreview")
++            if !backdrop.followsApp {
++                ViewThatFits(in: .horizontal) {
++                    HStack(spacing: dp(16)) { pictureActions }.fixedSize(horizontal: true, vertical: false)
++                    VStack(alignment: .leading) { pictureActions }
+                 }
+-
+-                if place == .chats, Backdrop.app.source != nil {
+-                    Toggle(isOn: Binding(get: { backdrop.sameAsApp }, set: { on in
+-                        Haptics.play(.selection)
+-                        backdrop.setSameAsApp(on)
+-                    })) {
+-                        Text("Use App Background").foregroundStyle(Color.hqLabel)
+-                    }
+-                    .tint(Color.hqTint)
+-                    .padding(.horizontal, dp(14))
+-                    .padding(.vertical, dp(10))
+-                    .background(Color(uiColor: HQPalette.card), in: RoundedRectangle(cornerRadius: dp(14), style: .continuous))
+-                    .accessibilityIdentifier("theme.backgroundSame")
+-                }
+-
+-                if !backdrop.followsApp {
+-                    categoryChips
++                .font(Font.hq(.subheadline, weight: .medium))
++                .tint(Color.hqTintText)
++                .disabled(busy)
++                .confirmationDialog("Remove this background photo?", isPresented: $confirmPhotoRemoval, titleVisibility: .visible) {
++                    Button("Remove Background", role: .destructive) { pick(nil) }
++                    Button("Cancel", role: .cancel) {}
++                } message: {
++                    Text("The original photo stays in your library or files.")
+                 }
+             }
+-            .padding(.horizontal, side)
+-            .padding(.top, dp(8))
+-            .padding(.bottom, dp(10))
++        }
+ 
++        // Keep the preview in sight while adjusting it. In landscape or at large text
++        // sizes let the whole editor scroll so the controls always remain reachable.
++        ViewThatFits(in: .vertical) {
++            VStack(spacing: 0) {
++                preview
++                ScrollView { options(dim: dim) }
++                    .frame(minHeight: 260)
++            }
+             ScrollView {
+-                VStack(alignment: .leading, spacing: dp(12)) {
+-                    if backdrop.followsApp {
+-                        Text(BackdropWords.sameNote)
+-                            .font(Font.hq(.footnote))
+-                            .foregroundStyle(Color.hqLabel2)
+-                            .padding(.horizontal, dp(4))
+-                    } else {
+-                        BackdropGrid(place: place, group: selectedGroup, busy: busy, columns: columns) { source in
+-                            pick(source)
+-                        } pickPhoto: { from in
+-                            BackdropPicker.pick(from, for: place) { busy = $0 }
+-                        } pickColor: { current in
+-                            BackdropColorPicker.present(for: place, initial: current)
+-                        }
+-                        .padding(dp(12))
+-                        .background(Color(uiColor: HQPalette.card), in: RoundedRectangle(cornerRadius: dp(16), style: .continuous))
+-                    }
+-                    if Theme.isDesktop {
+-                        Text(BackdropWords.desktopNote)
+-                            .font(Font.hq(.footnote))
+-                            .foregroundStyle(Color.hqLabel2)
+-                            .padding(.horizontal, dp(4))
+-                    }
++                VStack(spacing: 0) {
++                    preview
++                    options(dim: dim)
+                 }
+-                .padding(.horizontal, side)
+-                .padding(.bottom, dp(20))
+             }
+         }
++        .padding(.horizontal, side)
++        .padding(.top, dp(8))
+         .background(Color(uiColor: HQPalette.groupedPage).ignoresSafeArea())
+         .hqMacForm(settings: true)
+         .animation(HQMotion.reduced ? nil : .default, value: backdrop.followsApp)
+@@ -341,6 +309,88 @@ struct BackgroundPage: View {
+         }
+     }
+ 
++    private func options(dim: Int) -> some View {
++        VStack(alignment: .leading, spacing: dp(10)) {
++            if backdrop.drawn != nil {
++                controlsCard(dim: dim)
++            } else if place == .app {
++                Text(BackdropWords.cardsNote)
++                    .font(Font.hq(.footnote))
++                    .foregroundStyle(Color.hqLabel2)
++                    .frame(maxWidth: .infinity, alignment: .leading)
++            }
++
++            if place == .chats, Backdrop.app.source != nil {
++                Toggle(isOn: Binding(get: { backdrop.sameAsApp }, set: { on in
++                    Haptics.play(.selection)
++                    backdrop.setSameAsApp(on)
++                })) {
++                    Text("Use App Background").foregroundStyle(Color.hqLabel)
++                }
++                .tint(Color.hqTint)
++                .padding(.horizontal, dp(14))
++                .padding(.vertical, dp(10))
++                .background(Color(uiColor: HQPalette.card), in: RoundedRectangle(cornerRadius: dp(14), style: .continuous))
++                .accessibilityIdentifier("theme.backgroundSame")
++            }
++
++            if backdrop.followsApp {
++                Text(BackdropWords.sameNote)
++                    .font(Font.hq(.footnote))
++                    .foregroundStyle(Color.hqLabel2)
++                    .padding(.horizontal, dp(4))
++            } else {
++                categoryChips
++                BackdropGrid(place: place, group: selectedGroup, columns: columns) { source in
++                    pick(source)
++                } pickColor: { current in
++                    BackdropColorPicker.present(for: place, initial: current)
++                }
++                .padding(dp(12))
++                .background(Color(uiColor: HQPalette.card), in: RoundedRectangle(cornerRadius: dp(16), style: .continuous))
++            }
++            if Theme.isDesktop {
++                Text(BackdropWords.desktopNote)
++                    .font(Font.hq(.footnote))
++                    .foregroundStyle(Color.hqLabel2)
++                    .padding(.horizontal, dp(4))
++            }
++        }
++        .frame(maxWidth: .infinity, alignment: .leading)
++        .padding(.vertical, dp(10))
++    }
++
++    @ViewBuilder private var pictureActions: some View {
++        Menu {
++            Button { pickPhoto(.library) } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
++                .accessibilityIdentifier("theme.backgroundLibrary")
++            Button { pickPhoto(.file) } label: { Label("Choose File", systemImage: "folder") }
++                .accessibilityIdentifier("theme.backgroundFile")
++        } label: {
++            Group {
++                if busy { ProgressView("Reading photo…") }
++                else { Label("Choose Photo", systemImage: "photo.badge.plus") }
++            }
++            .frame(minHeight: 44)
++        }
++        .menuOrder(.fixed)
++        .accessibilityIdentifier("theme.backgroundTile.\(place.rawValue).photo")
++        if backdrop.chosen != nil {
++            Button {
++                if case .photo = backdrop.chosen { confirmPhotoRemoval = true }
++                else { pick(nil) }
++            } label: {
++                Text("Remove Background")
++                    .frame(minHeight: 44)
++            }
++            .accessibilityIdentifier("theme.backgroundRemove.\(place.rawValue)")
++        }
++    }
++
++    private func pickPhoto(_ source: BackdropPicker.Source) {
++        BackdropPicker.pick(source, for: place) { busy = $0 }
++    }
++
+     private func controlsCard(dim: Int) -> some View {
+         VStack(alignment: .leading, spacing: dp(10)) {
+             // Compact Wash slider + Blur pill in one row.
+@@ -438,6 +488,8 @@ struct BackgroundPage: View {
+                             .padding(.horizontal, dp(12))
+                             .padding(.vertical, dp(6))
+                             .background(on ? Color.hqTintFill : Color(uiColor: HQPalette.card), in: Capsule())
++                            .frame(minHeight: 44)
++                            .contentShape(Rectangle())
+                     }
+                     .buttonStyle(.plain)
+                     .accessibilityLabel(group.title)
+@@ -487,23 +539,20 @@ private extension BackdropPreset.Group {
+ 
+ // MARK: - The pictures to pick from
+ 
+-/// One group of the app's pictures in rows of `columns`, the first group between None and Your Photo. Not a LazyVGrid:
++/// One group of the app’s pictures in rows of `columns`. Avoid a LazyVGrid here as
+ /// in a List row a lazy grid's height can differ from pass to pass (the Mac 479 layout loop on this same page).
+ private struct BackdropGrid: View {
+     var place: Backdrop.Place
+     var group: BackdropPreset.Group
+-    var busy: Bool
+     var columns: Int
+     var pick: (Backdrop.Source?) -> Void
+-    var pickPhoto: (BackdropPicker.Source) -> Void
+     var pickColor: (UInt32?) -> Void
+     @Environment(\.colorScheme) private var scheme
+ 
+-    private enum Item: Hashable { case none, preset(BackdropPreset), photo, color }
++    private enum Item: Hashable { case preset(BackdropPreset), color }
+     private var items: [Item] {
+         let pictures = group.presets.map(Item.preset)
+         switch group {
+-        case .classic: return [.none] + pictures + [.photo]
+         case .solids: return pictures + [.color]
+         default: return pictures
+         }
+@@ -530,17 +579,6 @@ private struct BackdropGrid: View {
+ 
+     @ViewBuilder private func tile(_ item: Item, backdrop: Backdrop, traits: UITraitCollection) -> some View {
+         switch item {
+-        case .none:
+-            Button { pick(nil) } label: {
+-                BackdropTile(name: "None", selected: backdrop.chosen == nil) {
+-                    ZStack {
+-                        Color.hqPage
+-                        Image(systemName: "circle.slash").font(Font.hq(.title3)).foregroundStyle(Color.hqLabel2)
+-                    }
+-                }
+-            }
+-            .buttonStyle(.plain)
+-            .modifier(TileTraits(name: "None", selected: backdrop.chosen == nil, id: "\(place.rawValue).none"))
+         case .preset(let preset):
+             let selected = backdrop.chosen == .preset(preset)
+             Button { pick(.preset(preset)) } label: {
+@@ -595,31 +633,6 @@ private struct BackdropGrid: View {
+             .buttonStyle(.plain)
+             .modifier(TileTraits(name: customHex == nil ? "Custom" : "Custom Color, choose another", selected: customHex != nil,
+                                  id: "\(place.rawValue).color"))
+-        case .photo:
+-            let photo: Backdrop.Source? = if case .photo = backdrop.chosen { backdrop.chosen } else { nil }
+-            Menu {
+-                Button { pickPhoto(.library) } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
+-                    .accessibilityIdentifier("theme.backgroundLibrary")
+-                Button { pickPhoto(.file) } label: { Label("Choose File", systemImage: "folder") }
+-                    .accessibilityIdentifier("theme.backgroundFile")
+-            } label: {
+-                BackdropTile(name: "Your Photo", selected: photo != nil) {
+-                    ZStack {
+-                        if let photo {
+-                            BackdropTilePicture(source: photo, folder: backdrop.folder, traits: traits)
+-                        } else {
+-                            Color.hqPage
+-                            Image(systemName: "photo.badge.plus").font(Font.hq(.title3)).foregroundStyle(Color.hqTintText)
+-                        }
+-                        if busy { ProgressView().accessibilityLabel("Reading the picture") }
+-                    }
+-                }
+-            }
+-            .menuOrder(.fixed)
+-            .buttonStyle(.plain)
+-            .disabled(busy)
+-            .modifier(TileTraits(name: photo == nil ? "Your Photo" : "Your Photo, choose another", selected: photo != nil,
+-                                 id: "\(place.rawValue).photo"))
+         }
+     }
+ }
+diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/SettingsSearch.swift
+index b304c4a..d3b8405 100644
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -110,6 +110,7 @@ nonisolated enum SettingsSearch {
+     static let workingRingLabel = "Working Ring"
+     static let workingRingNote = "Working Ring is the moving line around a bot or chat while it works. Off, its working dots and “Working…” still show."
+     static let sendWhileBusyLabel = "Send While Replying"   // [send-while-busy]
++    static let pageInputLabel = "Show Bottom Text Field"
+     static let composerStyleLabel = "Message Bar"           // [compact-composer]
+     static let swipeLeftLabel = "Swipe Left in a Bot's Chat"   // [swipe-left]
+     static let quickThinkingSwipeLabel = "Quick Swipe to Thinking"
+@@ -188,8 +189,8 @@ nonisolated enum SettingsSearch {
+         .init(id: "app:chat-bubbles", label: "Chat Bubbles", context: "Appearance", keywords: ["bubble corners", "rounded corners", "message corners", "glass bubbles", "tinted bubbles", "reply bubbles", "plain replies"], target: .root("chat-bubbles")),
+         // [message-colour] On Chat Bubbles; "color" as most people type it.
+         .init(id: "app:message-colour", label: "Message Color", context: "Chat Bubbles", keywords: ["color", "message color", "bubble colour", "bubble color", "my messages", "blue", "graphite", "custom colour"], target: .root("chat-bubbles")),
+-        .init(id: "app:app-background", label: "App Background", context: "Backgrounds", keywords: ["wallpaper", "background picture", "page picture", "soft cards", "tinted cards", "glass cards", "solid cards", "wash", "blur"], target: .root("background:app")),
+-        .init(id: "app:chat-background", label: "Chat Background", context: "Backgrounds", keywords: ["wallpaper", "background picture", "chat picture"], target: .root("background:chats")),
++        .init(id: "app:app-background", label: "App Background", context: "Appearance", keywords: ["wallpaper", "remove background", "clear", "reset", "no picture", "delete photo", "custom color", "background picture", "page picture", "soft cards", "tinted cards", "glass cards", "solid cards", "wash", "blur"], target: .root("background:app")),
++        .init(id: "app:chat-background", label: "Chat Background", context: "Appearance", keywords: ["wallpaper", "remove background", "clear", "reset", "no picture", "delete photo", "custom color", "background picture", "chat picture"], target: .root("background:chats")),
+         .init(id: "app:backgrounds", label: "Backgrounds", context: "Appearance", keywords: ["wallpapers", "pictures"], target: .root("backgrounds")),   // [theme-pages] after its rows: "app background" finds the row first
+         // [status-page] Said "Gateway", the page these open (its title, and its row in Settings and More), not a fourth
+         // name for it ("Gateway Connection"); "connection" still finds them (owner 2026-11-03: one home per page).
+@@ -215,7 +216,11 @@ nonisolated enum SettingsSearch {
+         .init(id: "app:tool-calls", label: "Tool Calls After Reply", context: "Chat", keywords: ["tool calls", "steps", "hide steps", "keep"], target: .root("tool-calls")),
+         .init(id: "app:send-while-busy", label: sendWhileBusyLabel, context: "Chat", keywords: busySendKeywords(allowAuto: true), target: .root("row:send-while-busy")),   // [send-while-busy]
+         .init(id: "app:swipe-left", label: swipeLeftLabel, context: "Chat", keywords: ["swipe", "swipe left", "edge", "right edge", "gesture", "drawer", "chats", "side question", "btw", "threads", "browser", "off", "tab"], target: .root("row:swipe-left")),   // [swipe-left]
+-        .init(id: "app:composer-style", label: composerStyleLabel, context: "Chat", keywords: ["composer", "input", "message bar", "text box", "compact", "classic", "single row", "two row", "model selector", "plus menu", ChatRowNotes.composerStyle()], target: .root("row:composer-style")),   // [compact-composer]
++        .init(id: "app:page-input", label: pageInputLabel, context: "Appearance",
++              keywords: ["show input outside chats", "bottom text input", "page input", "hide composer", "quick add",
++                         "above the tab bar", "nav bar", "navigation bar", "text box", "search field", "message bar", "edit tabs"],
++              target: .root("row:page-input")),
++        .init(id: "app:composer-style", label: composerStyleLabel, context: "Appearance", keywords: ["composer", "input", "message bar", "text box", "compact", "classic", "single row", "two row", "model selector", "plus menu", ChatRowNotes.composerStyle()], target: .root("row:composer-style")),   // [compact-composer]
+         .init(id: "app:quick-thinking-swipe", label: quickThinkingSwipeLabel, context: "Chat", keywords: ["swipe up", "thinking level", "reasoning", "gesture", "message box"], target: .root("row:quick-thinking-swipe")),
+         .init(id: "app:open-links-in", label: openLinksInLabel, context: "Chat", keywords: ["browser", "links", "urls", "web", "safari", "chrome", "firefox", "edge", "brave", "external browser", "default browser", "in-app browser", ChatRowNotes.openLinksIn], target: .root("row:open-links-in")),   // [links-browser]
+         .init(id: "app:new-chat-mode", label: "⌘N Opens", context: "Chat", keywords: ["command n", "cmd n", "shortcut", "keyboard", "bot chat", "new session", "persistent", "existing chat", "focus", ChatRowNotes.newChatMode(botChat: true), ChatRowNotes.newChatMode(botChat: false)], target: .root("row:new-chat-mode")),
+@@ -226,7 +231,7 @@ nonisolated enum SettingsSearch {
+         .init(id: "app:tips", label: "In-App Tips", context: "Chat", keywords: ["tips", "hints", "help"], target: .root("row:tips")),
+         .init(id: "app:appearance", label: "Light or Dark", context: "Appearance", keywords: ["appearance", "dark", "light", "theme", "mode"], target: .root("row:appearance")),
+         // [mac] Mac polish #131: the page is Sidebar on the Mac, and its Kanban Tab control Kanban.
+-        .init(id: "app:tab-order", label: SettingsWords.tabsPageTitle(), context: "Appearance", keywords: ["tabs", "tab bar", "tab order", "reorder", "rearrange", "organize", "move tabs", "sessions first", "sidebar", "hide tabs", "hide bots", "custom tabs", "add a tab", "files tab", "edit tabs", "replace tab", "swap tab", "pin tab"], target: .root("tab-order")),   // [taborder]
++        .init(id: "app:tab-order", label: "Edit Tabs", context: "Appearance", keywords: ["tabs", "tab bar", "tab order", "reorder", "rearrange", "organize", "move tabs", "sessions first", "sidebar", "hide tabs", "hide bots", "custom tabs", "add a tab", "files tab", "edit tabs", "replace tab", "swap tab", "pin tab"], target: .root("tab-order")),   // [taborder]
+         // [kanban-tab-one] Owner 2026-11-03 (one home per page): the one Kanban Tab picker is on Tabs, with the other tab
+         // choices (listed after Tabs, which "tabs" finds first). It chooses whether Kanban or Artifacts has the tab, so
+         // "artifacts tab" finds it too.
+@@ -236,11 +241,11 @@ nonisolated enum SettingsSearch {
+         .init(id: "app:app-icon", label: "App Icon", context: "Appearance", keywords: ["icon", "home screen", "dock", "alternate icon", "hq bot", "lagoon", "mint", "ember", "rose", "slate", "halo", "feather", "original", "pearl", "black and white", "hermes", "winged", "god", "shapes", "matrix", "robot", "change icon"], target: .root("app-icon")),
+         .init(id: "app:haptics", label: "Haptics", context: soundsSection, keywords: ["vibration", "taptic", "taps", "buzz", "feedback"], target: .root("row:haptics")),
+         .init(id: "app:attachment-limit", label: "Largest Attachment", context: "Replies & Attachments", keywords: ["chat behavior", "megabytes", "size", "file size", "limit", "mb", "upload"], target: .root("attachment-limit")),
+-        .init(id: "app:file-browser", label: fileBrowserLabel, context: "Chat", keywords: ["file browser", "files", "folder", "project folder", "workspace"], target: .root("row:file-browser")),
++        .init(id: "app:file-browser", label: fileBrowserLabel, context: "Appearance", keywords: ["file browser", "files", "folder", "project folder", "workspace"], target: .root("row:file-browser")),
+         // [session-strip]
+-        .init(id: "app:session-strip", label: "Other Chats at the Top", context: "Chat", keywords: ["session strip", "sessions", "chats", "switch chats", "pills", "top bar", "move between chats", "other sessions"], target: .root("row:session-strip")),
++        .init(id: "app:session-strip", label: "Other Chats at the Top", context: "Appearance", keywords: ["session strip", "sessions", "chats", "switch chats", "pills", "top bar", "move between chats", "other sessions"], target: .root("row:session-strip")),
+         .init(id: "app:message-reactions", label: "Message Reactions", context: "Chat", keywords: ["reactions", "tapback", "tapbacks", "emoji", "react", "like", ChatRowNotes.messageReactions], target: .root("row:message-reactions")),
+-        .init(id: "app:intro-splash", label: introSplashLabel, context: "Chat", keywords: ["intro splash", "intro", "greeting", "empty chat", "face", "welcome"], target: .root("row:intro-splash")),
++        .init(id: "app:intro-splash", label: introSplashLabel, context: "Appearance", keywords: ["intro splash", "intro", "greeting", "empty chat", "face", "welcome"], target: .root("row:intro-splash")),
+         .init(id: "app:completion-sound", label: "Completion Sound", context: soundsSection, keywords: ["sound", "chime", "cue", "reply finished"], target: .root("row:completion-sound")),
+         .init(id: "app:sound", label: "Sound", context: soundsSection, keywords: ["chime", "preset", "preview", "tone"], target: .root("sound-picker")),
+         .init(id: "app:thinking-drive", label: "Thinking Bar", context: "Appearance", keywords: ["lightspeed", "afterburner", "calm", "hyperspace", "warp", "thinking", "effort", "reasoning", "slider", "model panel", "animation"], target: .root("row:thinking-drive")),   // [thinking-drive]
+@@ -407,7 +412,7 @@ nonisolated enum SettingsSearch {
+         "appearance", "chat", "sounds", "theme", "chat-bubbles", "backgrounds", "background:app", "background:chats",
+         "tab-order", "app-icon", "tool-calls", "sound-picker", "attachment-limit",
+         "row:desktop-look", "row:high-contrast", "row:desktop-radius", "row:chat-background",
+-        "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
++        "row:page-input", "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
+         "row:haptics", "row:completion-sound", "row:thinking-drive",
+         "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:composer-style", "row:quick-thinking-swipe",
+         "row:open-links-in", "row:new-chat-mode", "row:new-chat-key", "row:shortcut-default-bot",
+diff --git a/Tests/Composer/ComposerStyleTests.swift b/Tests/Composer/ComposerStyleTests.swift
+--- a/Tests/Composer/ComposerStyleTests.swift
++++ b/Tests/Composer/ComposerStyleTests.swift
+@@ -1,4 +1,4 @@
+-// [compact-composer] Settings › Chat › Message Bar (Compact default vs. Classic fallback): single-row Grok-style pill,
++// [compact-composer] Settings › Appearance › Message Bar (Compact default vs. Classic fallback): single-row Grok-style pill,
+ // deduplicated + sheet with 4 unique tiles and hero Model card, in-sheet Model push, and live switching.
+ 
+ import Foundation
+@@ -52,10 +52,12 @@
+ 
+     @Test func settingSyncsAcrossDevicesAndIsSearchable() {
+         #expect(SyncedSettingKeys.settings.contains(ComposerStyle.key))
+-        #expect(ChatSettingsRows.contains(ChatSettingsRows.composerStyle))
++        #expect(AppearanceRows.contains(AppearanceRows.composerStyle))
++        #expect(SettingsDestination.section(forRowID: AppearanceRows.composerStyle) == .appearance)
+         let entry = SettingsSearch.appRows.first { $0.id == "app:composer-style" }
+         #expect(entry?.label == SettingsSearch.composerStyleLabel)
+-        #expect(entry?.target == .root(ChatSettingsRows.composerStyle))
++        #expect(entry?.context == "Appearance")
++        #expect(entry?.target == .root(AppearanceRows.composerStyle))
+     }
+ 
+     @Test func compactBarIsSingleRowWithoutCommandsOrModelChipAndClassicRestoresBoth() {

@@ -1,0 +1,35 @@
+@font-face{font-family:'HQ Hack';font-weight:400;src:url('./fonts/HackNerdFontMono-Regular.ttf') format('truetype');font-display:swap}
+@font-face{font-family:'HQ Hack';font-weight:700;src:url('./fonts/HackNerdFontMono-Bold.ttf') format('truetype');font-display:swap}
+.work-page .work-scroll:has(.work-terminal){padding:0;display:flex}
+.work-page .work-body.work-terminal{max-width:none;display:flex;flex-direction:column}
+.shell-entry{display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;max-width:470px;margin:auto;padding:24px;overflow-wrap:anywhere}
+.shell-entry svg{color:var(--muted)}
+.shell-entry h3{font-size:var(--type-heading);margin:0}
+.shell-entry p,.shell-dialog p{margin:0;color:var(--muted);line-height:1.5}
+.shell-buttons{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;margin-top:5px}
+.shell-deck{flex:1;min-height:295px;display:flex;flex-direction:column;padding:6px 12px 10px;gap:7px;overflow:hidden}
+.shell-head,.shell-tools,.shell-status,.shell-lock,.shell-dialog label{display:flex;align-items:center;gap:6px;min-width:0}
+.shell-tabs,.shell-tools [role=group]{display:flex;flex:1;overflow-x:auto;gap:4px;align-items:center;padding:3px;scrollbar-width:thin}
+.shell-tabs button,.shell-tools [role=group] button{background:var(--soft);padding:6px 10px;border-radius:8px;flex:none;line-height:1.45;font-size:var(--type-control);white-space:nowrap}
+.shell-tools [role=group] button{min-width:29px;padding-inline:6px}
+@container agent-content (max-width:505px){
+ .shell-tools [role=group] button{min-width:25px;padding-inline:4px}
+ .shell-tools [role=group]{gap:3px}
+}
+.shell-tabs button{max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.shell-tabs button:hover,.shell-tools [role=group] button:hover{background:var(--hover)}
+.shell-tabs button[aria-pressed=true],.shell-tools button[aria-pressed=true]{background:var(--active);color:var(--text);box-shadow:inset 0 0 0 1px var(--line)}
+.shell-screen{flex:1;min-height:120px;padding:8px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--pane)}
+.shell-screen:focus-within{border-color:var(--accent-ink)}
+.shell-screen .xterm{height:100%;text-align:left;user-select:text}
+.shell-screen .xterm .xterm-helper-textarea{max-width:0}
+.shell-status{font-size:var(--type-control);color:var(--muted);padding-inline:4px;gap:10px;overflow-wrap:anywhere}
+.shell-status .ellipsis{max-width:38%;margin-right:auto}
+.shell-status button{flex-shrink:0}
+.shell-error{font-size:var(--type-control);color:var(--danger);overflow-wrap:anywhere}
+.shell-dialog{width:440px;max-width:calc(100% - 32px)}
+.shell-dialog .dialog-body{display:grid;gap:14px}
+.shell-dialog .shell-buttons{justify-content:start}
+.shell-dialog label,.shell-lock{justify-content:space-between}
+.shell-dialog :is(textarea,input,select){border:1px solid var(--line);background:var(--soft);padding:7px 10px;border-radius:8px;font:inherit;color:inherit;width:min(63%,228px);min-width:0}
+.shell-dialog textarea{font-family:var(--mono);width:100%;resize:vertical;user-select:text}

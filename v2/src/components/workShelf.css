@@ -1,0 +1,57 @@
+.work-shelf,
+.work-buttons,
+.work-shelf button {
+ display:flex;
+ align-items:center;
+ gap:var(--gap-compact);
+ min-width:0;
+}
+.work-shelf {
+ margin-block-end:var(--gap-compact);
+}
+.work-shelf button {
+ max-width:100%;
+ background:var(--bubble);
+ color:var(--muted);
+ border:1px solid var(--stroke);
+ border-radius:var(--radius-workspace);
+ padding:4px 9px;
+ min-height:var(--control-compact);
+ font-size:var(--type-caption);
+}
+.work-shelf button svg { flex:none }
+.work-shelf button:hover {color:var(--text);background:var(--hover)}
+.chat-work .dialog-body { overflow-wrap:anywhere }
+.chat-work .section:first-child { margin-top:0 }
+.chat-work .section + small { display:block; margin-top:12px }
+.chat-work .box > :is(small,button.link,p,pre,details,[role=alertdialog]) {
+  display:block;
+  margin-inline:12px;
+  margin-block-end:10px;
+}
+.chat-work .box > :first-child:not(.row) { margin-block-start:10px }
+.chat-work .box > small { line-height:1.5 }
+.chat-work .box > button.link { min-height:var(--control-compact) }
+.chat-work .work-buttons {flex-wrap:wrap}
+.chat-work .dialog-body pre,
+.chat-work .dialog-body p {
+ user-select:text;
+ white-space:pre-wrap;
+ margin-block:8px;
+}
+.chat-work .dialog-body pre {
+ max-height:28vh;
+ overflow:auto;
+ padding:10px;
+ font-size:var(--type-caption);
+ background:var(--soft);
+ border-radius:var(--radius-small);
+}
+.chat-work .dialog-body summary {
+ cursor:pointer;
+ display:flex;
+ gap:var(--gap-compact);
+ align-items:center;
+ min-height:var(--control-compact);
+}
+.chat-work .dialog-body summary span { color:var(--muted);font-size:var(--type-caption) }

@@ -1,0 +1,84 @@
+.dialog.file-dialog .dialog-body {gap:var(--gap-compact);align-items:stretch}
+.file-dialog .dialog-body>*{flex:none;min-width:0}
+.file-dialog .file-source,.file-dialog .file-question,.file-tools,.photo-pin,.photo-pin label{
+  display:flex;align-items:center;gap:var(--gap-compact);flex-wrap:wrap;min-width:0
+}
+.file-dialog .file-source {margin:0}
+.file-dialog .viewer-head {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:var(--gap-compact)}
+.file-dialog .viewer-head:empty {display:none}
+.file-dialog .viewer-head .file-source {flex:1 1 auto;width:auto}
+.file-dialog .viewer-head .file-tools+.file-source {justify-content:flex-end}
+.file-dialog .file-question {align-items:end;margin:0;scroll-margin-block-end:var(--gap-compact)}
+.file-dialog .file-question label {display:grid;gap:var(--gap-compact);flex:1 1 200px}
+.file-tools .field,.photo-pin label,.photo-pin input {flex:1 1 140px;min-width:0}
+.file-tools .select {max-width:100%;overflow:hidden;white-space:nowrap}
+.file-tools .select:has([aria-label='Page element']){max-width:calc(100% - 48px)}
+.file-tools button[aria-pressed='true']{background:var(--accent-faint);box-shadow:inset 0 0 0 1px var(--accent-ink)}
+.file-dialog .dialog-footer {gap:var(--gap-compact);flex-wrap:wrap}
+.file-dialog .file-path {flex:1;min-width:0;max-width:100%}
+.photo-workbench,.generated-view,.recording-preview{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--gap-compact)}
+.recording-preview{justify-items:center}
+.recording-preview :is(video,audio){display:block;max-width:100%;width:100%}
+.file-chip .video-thumb {display:grid;place-items:center}
+.file-chip .video-thumb img {width:56px;height:36px;object-fit:cover}
+
+.generated-view iframe{width:100%;height:clamp(200px,48vh,660px);border:1px solid var(--line);border-radius:var(--radius-field);background:var(--surface)}
+.generated-view :is(pre,p){overflow-wrap:anywhere;user-select:text}
+.generated-view pre{max-height:50vh;overflow:auto}
+.photo-stage{height:clamp(180px,49vh,740px);width:100%;overflow:auto;display:flex;align-items:safe center;justify-content:safe center;
+  background:var(--hover);border-radius:var(--radius-small)}
+.photo-paper{flex:none;position:relative}
+.file-dialog .photo-paper img {display:block;width:100%;height:auto;max-height:none;border-radius:0}
+.photo-paper canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.photo-paper canvas[data-edit=true]{pointer-events:auto;cursor:crosshair;touch-action:none}
+.photo-paper canvas:focus-visible{outline:2px solid var(--accent-ink);outline-offset:-2px}
+.pen-cursor{position:absolute;transform:translate(-50%,-50%);width:12px;height:12px;pointer-events:none;border:2px solid var(--on-solid);border-radius:50%;box-shadow:0 0 0 1px var(--screen-background)}
+@media(max-height:620px){
+  .file-dialog .dialog-body{padding:var(--gap-standard)}
+  .file-dialog .photo-stage,.generated-view iframe{height:clamp(160px,33vh,260px)}
+  .file-dialog .dialog-footer{padding-block:var(--gap-compact);min-height:44px}
+}
+
+.file-dialog .file-transfers {gap:calc(var(--gap-compact) / 2)}
+.file-note .file-tools .field,.file-dialog .file-source .field {width:auto;max-width:100%;min-width:0}
+.file-note .markdown {user-select:text;overflow-wrap:anywhere}
+.file-note .markdown :is(h1,h2,h3,h4,h5,h6) {scroll-margin-block:var(--gap-standard)}
+.file-note .markdown .link {display:inline;text-align:left}
+.file-note .markdown pre {white-space:pre-wrap}
+.file-note .markdown table {display:block;overflow:auto}
+@media(max-width:640px){
+  .file-dialog .open-source-chat span {display:none}
+  .file-dialog .viewer-head:has(.file-transfers) .file-source {flex:1 1 260px}
+  .file-dialog .file-source .field {flex:1 1 160px}
+}
+
+.file-table {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--gap-compact)}
+.file-table select.field {flex:0 1 auto;width:auto;max-width:min(42%,280px);text-overflow:ellipsis}
+.file-table .table-scroll {
+  max-height:40vh;
+  overflow:auto;
+  user-select:text;
+  scroll-padding-top:calc(3lh + 2 * var(--gap-compact));
+  scroll-padding-left:48px;
+}
+.file-table table {border-spacing:0;width:100%;font-size:var(--type-control);text-align:left}
+.file-table :is(th,td) {padding:var(--gap-compact);border-bottom:1px solid var(--stroke)}
+.file-table th {position:sticky;background:var(--pop);z-index:1}
+.file-table thead th {top:0}
+.file-table th:first-child {left:0;width:40px;text-align:center;color:var(--muted);font-weight:500}
+.file-table thead th:first-child {z-index:2}
+.file-table :is(th button,.copy-cell) {
+  display:block;
+  text-align:inherit;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  width:100%;
+  min-width:5ch;
+  max-width:min(320px,60vw);
+  overflow:auto;
+  user-select:text;
+}
+.file-table th button {max-height:3lh}
+.file-table .copy-cell {position:relative;min-height:var(--control-compact);max-height:min(8lh,18vh)}
+.file-table .copy-cell:hover {background:var(--hover)}
+.file-table table button:focus-visible {outline-offset:-1px}

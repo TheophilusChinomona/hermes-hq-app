@@ -1,0 +1,42 @@
+.dialog.compare-bots {
+  width: 660px;
+}
+.compare-bots .comparison-name {
+  display: flex;
+  gap: var(--gap-standard);
+  align-items: center;
+}
+.compare-bots table {
+  margin-block: var(--gap-standard);
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--type-control);
+}
+.compare-bots :is(th, td) {
+  padding: var(--gap-standard) var(--gap-compact);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+}
+.compare-bots th:first-child {
+  width: 25%;
+  font-weight: 500;
+  color: var(--muted);
+}
+.compare-bots th .face {
+  margin-bottom: var(--gap-compact);
+}
+.compare-bots table small {
+  display: block;
+  color: var(--muted);
+}
+.compare-bots table ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.compare-bots li + li {
+  margin-top: 4px;
+}

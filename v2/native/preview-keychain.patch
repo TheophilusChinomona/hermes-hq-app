@@ -1,0 +1,180 @@
+--- a/Shared/PushSeal.swift
++++ b/Shared/PushSeal.swift
+@@ -173,6 +173,10 @@
+     }
+ 
+     private static func discoverBase() -> String? {
++        // The preview package verifies this exact group against its signed entitlements.
++        // No temporary Keychain write is needed to discover the group on a fresh install.
++        if let base = Bundle.main.object(forInfoDictionaryKey: "HQPreviewVaultGroup") as? String,
++           !base.isEmpty { return base }
+         lock.lock()
+         if let cached = baseGroup {
+             lock.unlock()
+--- a/HermesKit/Net/Keychain.swift
++++ b/HermesKit/Net/Keychain.swift
+@@ -38,6 +38,34 @@
+     }
+ 
+     private var query: [String: Any] { baseQuery() }
++
++    // The same serialized lane protects every read and renewal, including the
++    // explicitly chosen session-only mode. Never persist its sign-ins or sign-out markers.
++    private final class PreviewState: @unchecked Sendable {
++        var temporary: SavedAccounts?
++        var hasSavedAccounts = false
++        var issue: String?
++    }
++    private let preview = PreviewState()
++
++    var canConnectOnce: Bool { serialized { !preview.hasSavedAccounts && preview.issue != nil } }
++    var previewIssue: String? { serialized { preview.issue } }
++    var sessionOnly: Bool { serialized { preview.temporary != nil } }
++
++    private func unavailable(_ operation: String, _ status: OSStatus? = nil) -> GatewayFailure {
++        preview.issue = operation + (status.map { " (\($0))" } ?? "")
++        return .keychainUnavailable
++    }
++
++    func useForSession(_ account: StoredAccount) throws(GatewayFailure) -> SavedAccounts {
++        try serialized { () throws(GatewayFailure) -> SavedAccounts in
++            guard canConnectOnce || preview.temporary != nil else { throw .keychainUnavailable }
++            var list = preview.temporary ?? SavedAccounts()
++            list.save(account)
++            preview.temporary = list
++            return list
++        }
++    }
+ 
+     // MARK: Reads
+ 
+@@ -82,6 +110,7 @@
+     func save(_ stored: StoredAccount) throws(GatewayFailure) {
+         try serialized { () throws(GatewayFailure) in
+             var list = try editable()
++            preview.hasSavedAccounts = !list.accounts.isEmpty
+             list.save(stored)
+             try store(list)
+             markSignedOut(false)
+@@ -221,6 +250,7 @@
+     /// Deletes the whole item (tests, "forget everything").
+     func removeAll() {
+         serialized {
++            if preview.temporary != nil { preview.temporary = SavedAccounts(); return }
+             _ = SecItemDelete(query as CFDictionary)
+             if let legacy = KeychainGroups.legacyAppGroup(migratingTo: .share) {
+                 _ = SecItemDelete(baseQuery(group: legacy) as CFDictionary)
+@@ -246,8 +276,9 @@
+ 
+     // MARK: Lane internals
+ 
+-    private var signedOutPending: Bool { UserDefaults.standard.bool(forKey: signedOutKey) }
++    private var signedOutPending: Bool { preview.temporary == nil && UserDefaults.standard.bool(forKey: signedOutKey) }
+     private func markSignedOut(_ value: Bool) {
++        guard preview.temporary == nil else { return }
+         if value { UserDefaults.standard.set(true, forKey: signedOutKey) } else { UserDefaults.standard.removeObject(forKey: signedOutKey) }
+     }
+ 
+@@ -272,6 +303,7 @@
+     }
+ 
+     private func raw() throws(GatewayFailure) -> SavedAccounts? {
++        if let session = preview.temporary { return session }
+         var q = query
+         q[kSecReturnData as String] = true
+         q[kSecMatchLimit as String] = kSecMatchLimitOne
+@@ -281,7 +313,7 @@
+             return try readAndMigrateLegacy()
+         }
+         if status == errSecInteractionNotAllowed { throw .keychainLocked }
+-        guard status == errSecSuccess, let data = result as? Data else { throw .keychainUnavailable }
++        guard status == errSecSuccess, let data = result as? Data else { throw unavailable("Read", status) }
+         guard let value = SavedAccounts.decode(data) else { throw .keychainUnreadable }
+         return value
+     }
+@@ -296,7 +328,7 @@
+         let status = SecItemCopyMatching(q as CFDictionary, &result)
+         if status == errSecItemNotFound { return nil }
+         if status == errSecInteractionNotAllowed { throw .keychainLocked }
+-        guard status == errSecSuccess, let data = result as? Data else { throw .keychainUnavailable }
++        guard status == errSecSuccess, let data = result as? Data else { throw unavailable("Read previous", status) }
+         guard let value = SavedAccounts.decode(data) else { throw .keychainUnreadable }
+         // Copy into the scoped `.share` group first; remove the legacy copy only once the scoped write succeeds.
+         let changes: [String: Any] = [kSecValueData as String: data,
+@@ -326,24 +358,31 @@
+     /// whoever is current" at the next launch, and after this write that is another gateway (a switch, or a renewal
+     /// written while the next one became current).
+     private func store(_ list: SavedAccounts) throws(GatewayFailure) {
++        if preview.temporary != nil { preview.temporary = list; return }
+         if list.accounts.isEmpty {
+             let status = SecItemDelete(query as CFDictionary)
+             if let legacy = KeychainGroups.legacyAppGroup(migratingTo: .share) {
+                 _ = SecItemDelete(baseQuery(group: legacy) as CFDictionary)
+             }
+             guard status == errSecSuccess || status == errSecItemNotFound else { throw .keychainUnavailable }
++            preview.hasSavedAccounts = false
+             if signedOutPending { markSignedOut(false) }
+             return
+         }
+-        guard let data = try? list.encoded() else { throw .keychainUnavailable }
++        guard let data = try? list.encoded() else { throw unavailable("Encode") }
+         let changes: [String: Any] = [kSecValueData as String: data,
+                                       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+-        var status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+-        if status == errSecItemNotFound {
+-            status = SecItemAdd(query.merging(changes) { _, new in new } as CFDictionary, nil)
++        let target = query
++        var status = SecItemAdd(target.merging(changes) { _, new in new } as CFDictionary, nil)
++        let updating = status == errSecDuplicateItem
++        if updating {
++            preview.hasSavedAccounts = true
++            status = SecItemUpdate(target as CFDictionary, changes as CFDictionary)
+         }
+         if status == errSecInteractionNotAllowed { throw .keychainLocked }
+-        guard status == errSecSuccess else { throw .keychainUnavailable }
++        guard status == errSecSuccess else { throw unavailable(updating ? "Update" : "Add", status) }
++        preview.hasSavedAccounts = true
++        preview.issue = nil
+         if let legacy = KeychainGroups.legacyAppGroup(migratingTo: .share) {
+             _ = SecItemDelete(baseQuery(group: legacy) as CFDictionary)
+         }
+--- a/HermesKit/Net/AccountStore.swift
++++ b/HermesKit/Net/AccountStore.swift
+@@ -35,8 +35,23 @@
+     /// `save(_:)` with the Keychain write and re-read off the main thread.
+     func saveOffMain(_ stored: StoredAccount) async throws(GatewayFailure) {
+         let vault = self.vault
+-        try await Self.offMain { () throws(GatewayFailure) in try vault.save(stored) }.get()
+-        try await reloadOffMain()
++        // A verified sign-in can remain in this process if Keychain refuses the
++        // write. Never switch an existing persistent account to temporary storage.
++        if !vault.sessionOnly {
++            let result = await Self.offMain { () throws(GatewayFailure) in try vault.save(stored) }
++            switch result {
++            case .success:
++                try await reloadOffMain()
++                return
++            case .failure(.keychainUnavailable) where accounts.isEmpty && vault.canConnectOnce:
++                break
++            case .failure(let failure):
++                throw failure
++            }
++        }
++        guard !Task.isCancelled, await PreviewSignIn.confirm(issue: vault.previewIssue),
++              !Task.isCancelled else { throw .keychainUnavailable }
++        apply(try vault.useForSession(stored))
+     }
+ 
+     @concurrent private nonisolated static func load(_ vault: AccountVault) async -> Result<SavedAccounts?, GatewayFailure> {
+--- a/App/SignIn/SignInView.swift
++++ b/App/SignIn/SignInView.swift
+@@ -717,6 +717,9 @@
+                     return
+                 }
+                 self.error = SignInCopy.message(for: error, ownLogin: self.ownLoginTitle != nil)
++                if code == "keychain-unavailable" {
++                    self.error = PreviewSignIn.message(issue: AccountVault.app.previewIssue)
++                }
+                 self.addressInvalid = SignInCopy.marksAddress(code)
+                 self.passwordInvalid = SignInCopy.marksPassword(code)
+             }

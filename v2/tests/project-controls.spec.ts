@@ -1,0 +1,274 @@
+import {test,expect,jasper,otherChats,type Fixture} from './support/fixture'
+import {services} from './support/services'
+import type {Page} from '@playwright/test'
+
+const folder='/Studio/Bookmarks'
+const sid='jasper-poster'
+function project(server:Fixture){
+  server.projectLists.set('jasper',[{id:'book',slug:'book',name:'Bookmark designs',primary_path:folder,created_at:100}])
+  server.threads.set(sid,[{row_id:9,role:'assistant',text:'Print a sample.'}])
+  server.titles.set(sid,'Poster print')
+  server.projectRows.set('jasper/book',[{id:sid,title:'Poster print',git_branch:'layout/header'}])
+  const answer=server.answer.bind(server)
+  server.answer=(profile,method,params)=>{
+    const result=answer(profile,method,params) as {sessions?:{id:string}[]}|undefined
+    if(method==='session.list'&&result?.sessions){
+      const row=result.sessions.find(r=>r.id===sid)
+      if(row)Object.assign(row,{cwd:folder,workspace:folder,git_branch:'layout/header'})
+    }
+    return result
+  }
+}
+async function workspace(page:Page) {
+  await page.getByRole('button',{name:'More',exact:true}).press('Enter')
+  await page.getByRole('group',{name:'More destinations'}).getByRole('button',{name:'Sessions',exact:true}).press('Enter')
+  if (await page.evaluate(() => innerWidth >= 760)) await page.getByRole('button',{name:'Expand Sessions'}).click()
+  return page.getByRole('main',{name:'Sessions'})
+}
+
+test('project icon styles preview, persist and reset from the Sessions project header', async ({
+  hq: { page, server, resize },
+}, info) => {
+  project(server)
+  await jasper(page)
+  const draft = page.locator('#composer')
+  await draft.fill('Keep the bookmark draft')
+  const sessions = await workspace(page)
+  const projects = sessions.getByRole('button', { name: 'Projects', exact: true })
+  const row = sessions.locator('.project-directory .row').filter({ hasText: 'Bookmark designs' })
+  const edit = sessions.getByRole('button', { name: 'Change project icon' })
+  const dialog = page.getByRole('dialog', { name: 'Project icon', exact: true })
+  const styles = dialog.getByRole('group', { name: 'Icon style' })
+  const icons = dialog.getByRole('group', { name: 'Project icons' })
+  const saved = () => page.evaluate((key) =>
+    JSON.parse(localStorage.getItem('hq.settings')!).sessionPrefs.projectLooks[key], folder)
+  const open = async () => {
+    await projects.press('Enter')
+    await row.press('Enter')
+    await edit.press('Enter')
+    await expect(dialog).toBeVisible()
+  }
+  await resize(1440, 900)
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+  await open()
+  await expect(styles.getByRole('button')).toHaveCount(7)
+  await expect(styles.getByRole('button', { name: 'Outline' })).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Tab')
+  const star = icons.getByRole('button', { name: 'Star' })
+  await expect(star).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Space')
+  await expect(icons.getByRole('button', { name: 'Heart' })).toHaveAttribute('aria-pressed', 'true')
+  await dialog.getByLabel('Project color').selectOption('6')
+  await expect.poll(saved).toEqual({ symbol: 'heart.fill', color: 6 })
+  await dialog.screenshot({ path: info.outputPath('project-icons-light.png'), scale: 'css' })
+  await resize(520, 500)
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  const top = (await styles.boundingBox())!.y
+  for (const style of ['Outline', 'Ring', 'Disc', 'Letters', 'Emoji', 'Tile']) {
+    await styles.getByRole('button', { name: style }).click()
+    await expect(icons.getByRole('button').first()).toBeInViewport()
+    await expect(icons.locator('.project-glyph').first()).toHaveAttribute('data-style', style)
+    expect((await styles.boundingBox())!.y).toBeCloseTo(top, 0)
+    expect(await dialog.locator('.dialog-body').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  }
+  expect(await saved()).toEqual({ symbol: 'heart.fill', color: 6 })
+  await star.click()
+  await expect.poll(saved).toEqual({ symbol: 'star.square.fill', color: 6 })
+  await dialog.screenshot({ path: info.outputPath('project-icons-dark.png'), scale: 'css' })
+  await page.keyboard.press('Escape')
+  await expect(edit).toBeFocused()
+  await sessions.getByRole('button', { name: 'Back to projects' }).press('Enter')
+  await expect(row.getByRole('img', { name: 'Star · Tile · Teal' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(draft).toHaveValue('Keep the bookmark draft')
+
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('button', { name: 'Pin Sessions', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await page.reload()
+  await page.locator('.place-bar').getByRole('button', { name: 'Sessions', exact: true }).click()
+  await open()
+  await expect(styles.getByRole('button', { name: 'Tile' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(star).toHaveAttribute('aria-pressed', 'true')
+  await styles.getByRole('button', { name: 'Emoji' }).click()
+  await dialog.getByLabel('Custom project emoji').fill('👩🏽‍💻')
+  await expect.poll(saved).toEqual({ emoji: '👩🏽‍💻', color: 6 })
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await expect(draft).toHaveValue('Keep the bookmark draft')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Search' }).getByRole('combobox').fill('Sessions')
+  await page.getByRole('option').filter({ hasText: 'Chats across all Bots' }).click()
+  await open()
+  await expect(dialog.getByLabel('Custom project emoji')).toHaveValue('👩🏽‍💻')
+  await styles.getByRole('button', { name: 'Letters' }).click()
+  await icons.getByRole('button', { name: 'B', exact: true }).click()
+  await expect.poll(saved).toEqual({ symbol: 'b.square', color: 6 })
+  await dialog.getByRole('button', { name: 'Use folder' }).click()
+  await expect.poll(saved).toEqual({ color: 6 })
+  await page.keyboard.press('Escape')
+  await expect(edit.locator('svg.project-mark')).toHaveAttribute('aria-label', 'Teal')
+  await page.keyboard.press('Escape')
+  await expect(draft).toHaveValue('Keep the bookmark draft')
+})
+
+test('a project keeps its chosen color and emoji across Sessions and the Projects page', async ({
+  hq: { page, server, resize },
+}) => {
+  project(server)
+  server.projectLists.get('jasper')!.push({ id: 'print', slug: 'print', name: 'Print samples', created_at: 101 })
+  await jasper(page)
+  await resize(520, 500)
+  const sessions = await workspace(page)
+  await sessions.getByRole('button', { name: 'Projects', exact: true }).press('Enter')
+  const row = sessions.locator('.project-directory .row').filter({ hasText: 'Bookmark designs' })
+  const customize = async () => {
+    await row.press('Enter')
+    await sessions.getByRole('button', { name: 'Appearance and new chat defaults' }).press('Enter')
+  }
+  const back = sessions.getByRole('button', { name: 'Back to projects' })
+  await customize()
+  await sessions.getByLabel('Project color').selectOption('0')
+  await back.press('Enter')
+  await expect(row.getByRole('img', { name: 'Red' })).toBeVisible()
+  await customize()
+  await sessions.getByLabel('Custom project emoji').fill('📚')
+  await back.press('Enter')
+  await expect(row.locator('.project-mark')).toContainText('📚')
+  await page.getByRole('button', { name: 'More', exact: true }).press('Enter')
+  await page.getByRole('group', { name: 'More destinations' })
+    .getByRole('button', { name: 'Projects', exact: true }).press('Enter')
+  const projects = page.getByRole('main', { name: 'Projects' })
+  const projectRows = projects.locator('.project-directory .row')
+  await expect(projectRows.nth(1)).toHaveCSS('border-top-width', '0px')
+  const mark = projectRows.filter({ hasText: 'Bookmark designs' }).locator('.project-mark')
+  await expect(mark).toContainText('📚')
+  await expect(mark.locator('[aria-label="Red"]')).toBeVisible()
+  await expect(projects.getByRole('searchbox')).toBeInViewport({ ratio: 1 })
+  expect(await projects.locator('.directory-list').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+})
+
+test('Projects visibility and recent-chat settings apply separately in Sessions and the chat drawer',async({
+  hq:{page,server,resize},
+})=>{
+  project(server)
+  await jasper(page)
+  const draft=page.locator('#composer')
+  await draft.fill('Keep the current plan')
+  const sessions=await workspace(page)
+  const chats=sessions.locator('.session-conversation')
+  const row=chats.filter({hasText:'Poster print'})
+  const projects=sessions.getByRole('button',{name:'Projects',exact:true})
+  const option=async (name:string)=>{
+    await sessions.getByRole('button',{name:/^Sort and group chats/}).press('Enter')
+    await page.getByRole('menuitemcheckbox',{name,exact:true}).press('Enter')
+  }
+  await expect(row).toHaveCount(1)
+  await expect(projects).toBeVisible()
+  await option('Show Projects tab')
+  await expect(projects).toHaveCount(0)
+  await expect(row).toHaveCount(1)
+  await option('Project chats in Recent')
+  await expect(row).toHaveCount(0)
+  const field=sessions.getByRole('searchbox',{name:'Search all chats'})
+  await field.fill('Poster')
+  await expect(row).toHaveCount(1)
+  await field.fill('')
+  await expect(row).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(draft).toHaveValue('Keep the current plan')
+  await page.getByRole('button',{name:'Other chats with Jasper'}).press('Enter')
+  const drawer=otherChats(page)
+  await expect(drawer.getByRole('button',{name:'All Bots',exact:true})).toBeVisible()
+  await expect(drawer.getByRole('button',{name:'Projects',exact:true})).toHaveCount(0)
+  await resize(520,500)
+  await workspace(page)
+  await expect(projects).toHaveCount(0)
+  await option('Show Projects tab')
+  await expect(projects).toBeVisible()
+  await expect(row).toHaveCount(0)
+  await option('Project chats in Recent')
+  await expect(row).toHaveCount(1)
+  await expect(sessions.getByRole('searchbox',{name:'Search all chats'})).toHaveValue('')
+  expect(server.calls.some(c=>c.method==='prompt.submit')).toBe(false)
+})
+
+test('a project links and removes a mirror, shows review facts, copies the branch and closes only the HQ label',async({
+  hq:{page,server,resize},
+},info)=>{
+  project(server)
+  let linked:Record<string,unknown>|undefined,closed=false
+  const calls=services(server,({profile,path,method,query,body})=>{
+    if(profile!=='jasper')return 404
+    if(path.endsWith('/pr-repos')){
+      if(method==='GET')return {repos:linked?[linked]:[]}
+      if(method==='DELETE'&&query.get('project')===folder){linked=undefined;return {ok:true}}
+      if(method==='PUT'&&body.project===folder){
+        linked={...body,mirror:!!body.public_repo,main:'trunk'}
+        return {repo:linked}
+      }
+    }
+    if(path.endsWith('/pr-status'))return {sessions:[{profile,id:sid,manual:closed,items:[{
+      number:45,repo:'library/print',branch:'layout/header',base:'trunk',title:'Adjust the heading',state:'open',
+      comments:[{author:'Editor',body:'Move the heading left'}],
+      checks:{state:'failed',runs:[{name:'Layout test',conclusion:'failed'}]},
+    }]}]}
+    if(path.endsWith('/pr-mark')&&method==='PUT'&&body.id===sid&&body.profile===profile){
+      closed=body.closed===true
+      return {ok:true,closed}
+    }
+    return 404
+  })
+  await jasper(page)
+  const draft=page.locator('#composer')
+  await draft.fill('Keep my print note')
+  await page.evaluate(()=>{navigator.clipboard.writeText=async text=>{document.body.dataset.copied=text}})
+  const sessions=await workspace(page)
+  await sessions.getByRole('button',{name:'Projects',exact:true}).press('Enter')
+  await sessions.getByRole('button',{name:/^Bookmark designs/}).press('Enter')
+  const toggle=sessions.getByRole('switch',{name:'Show branch on rows'})
+  await toggle.click()
+  await expect(sessions.getByRole('button',{name:/^Poster print/})).toContainText('layout/header')
+  await sessions.getByRole('button',{name:/^Linked repository/}).press('Enter')
+  const link=page.getByRole('dialog',{name:'Linked repository'})
+  const publicRepo=link.getByLabel('Public repository (optional)')
+  await expect(link.getByLabel('Repository folder')).toHaveValue(folder)
+  await publicRepo.fill('https://github.com/library/print')
+  await link.getByRole('button',{name:'Link repository'}).press('Enter')
+  await expect(link).toContainText('trunk')
+  await expect(publicRepo).toHaveValue('library/print')
+  expect(linked).toMatchObject({path:folder,project:folder,public_repo:'library/print'})
+  await link.getByRole('button',{name:'Unlink repository'}).press('Enter')
+  await expect(link.getByRole('button',{name:'Link repository'})).toBeEnabled()
+  expect(linked).toBeUndefined()
+  await page.keyboard.press('Escape')
+  await sessions.getByRole('button',{name:'Branch and pull requests: Poster print'}).press('Enter')
+  const review=page.getByRole('dialog',{name:'Branch and pull requests'})
+  await expect(review).toContainText('Adjust the heading')
+  await expect(review).toContainText('Editor · Move the heading left')
+  await expect(review).toContainText('Layout test · failed')
+  await review.getByRole('button',{name:/Copy branch name/}).first().press('Enter')
+  await expect.poll(()=>page.evaluate(()=>document.body.dataset.copied)).toBe('layout/header')
+  for(const colorScheme of ['light','dark'] as const){
+    await resize(520,500)
+    await page.emulateMedia({colorScheme,reducedMotion:'reduce'})
+    expect(await review.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1)
+    await page.screenshot({path:info.outputPath('review-'+colorScheme+'.png'),scale:'css'})
+  }
+  await review.getByRole('button',{name:/^Mark closed in HQ/}).press('Enter')
+  await expect(review.getByRole('button',{name:/^Reopen in HQ/})).toBeVisible()
+  expect(closed).toBe(true)
+  await review.getByRole('button',{name:/^Reopen in HQ/}).press('Enter')
+  await expect(review.getByRole('button',{name:/^Mark closed in HQ/})).toBeVisible()
+  expect(closed).toBe(false)
+  await page.keyboard.press('Escape')
+  await page.locator('.place-bar').getByRole('button',{name:'Chat',exact:true}).press('Enter')
+  await expect(draft).toHaveValue('Keep my print note')
+  expect(server.calls.some(c=>c.method==='prompt.submit')).toBe(false)
+  expect(calls.filter(c=>c.path.endsWith('/pr-mark')).map(c=>c.body)).toEqual([
+    {profile:'jasper',id:sid,closed:true},{profile:'jasper',id:sid,closed:false},
+  ])
+})

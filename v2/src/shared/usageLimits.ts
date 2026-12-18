@@ -1,0 +1,344 @@
+import type {
+  ModelOptionProvider,
+  PlanGauge,
+  ProviderUsage,
+  ProviderUsageWindow,
+  SessionStats,
+  UsageModel,
+} from '../../vendor/hermes/gateway-contract.generated'
+import { rateWindows } from './rateWindows'
+
+type Window = {
+  label: string
+  left: number
+  resetsAt?: number
+  modelOnly?: boolean
+  stale?: boolean
+  expiresAt?: number
+  detail?: string
+}
+type Note = { label: string; resetsAt?: number; expiresAt?: number }
+export type ProviderLimits = {
+  slug: string
+  name: string
+  account?: string
+  windows: Window[]
+  notes: Note[]
+  status?: string
+  balance?: string
+  shares: { model: string; percent: number }[]
+  precision: number
+  warn: number
+  danger: number
+}
+
+// Catalog labels can come from custom integrations. Never use a credential ID,
+// endpoint, or raw error message as the fallback for a missing display name.
+function label(value: unknown) {
+  if (
+    typeof value !== 'string' ||
+    value.length > 256 ||
+    /[?=\\\r\n]|:\/\/|\b(?:sk-|bearer\s|ghp_|AIza)/i.test(value)
+  )
+    return ''
+  return value.trim()
+}
+const list = <T>(items?: T[] | null) => (Array.isArray(items) ? items.filter(Boolean) : [])
+const percent = (n: number) => Math.min(100, Math.max(0, n))
+function reset(value?: string | number | null) {
+  const time = typeof value === 'string' ? Date.parse(value) : value
+  return time != null && Number.isFinite(new Date(time).getTime()) ? time : undefined
+}
+
+export function activePlanWindows(groups: ProviderLimits[], now: number) {
+  return groups.flatMap((group) => {
+    const windows = group.windows.filter((w) => !w.resetsAt || w.resetsAt > now)
+    return windows.length ? [{ ...group, windows }] : []
+  })
+}
+
+export function onDemand(row: ModelOptionProvider) {
+  return (
+    row.authenticated !== false &&
+    !row.is_user_defined &&
+    !row.usage?.accounts?.length &&
+    row.usage?.on_demand === true
+  )
+}
+
+function windows(items: ProviderUsageWindow[] | undefined, now: number, summary?: string | null): Window[] {
+  return list(items).flatMap((w, i) => {
+    const resetsAt = reset(w.resets_at)
+    if (!Number.isFinite(w.used_percent) || (resetsAt != null && resetsAt <= now)) return []
+    return [
+      {
+        label: (!i && label(summary)) || label(w.label) || 'Allowance',
+        left: 100 - percent(w.used_percent),
+        modelOnly: w.scope === 'model',
+        resetsAt,
+      },
+    ]
+  })
+}
+
+const planLabels = new Map([
+  ['day', 'Today'],
+  ['week', 'This week'],
+  ['month', 'This month'],
+  ['top_tier', 'Large models'],
+])
+
+function base(row: ModelOptionProvider, usage?: ProviderUsage | null): ProviderLimits {
+  // Default to amber at 30% left and red at 10%, unless the provider
+  // publishes its own thresholds in percent used.
+  const warn = usage?.warn_used_percent ?? 70
+  const danger = usage?.danger_used_percent ?? 90
+  const valid =
+    Number.isFinite(warn) && Number.isFinite(danger) && warn >= 0 && warn <= danger && danger <= 100
+  return {
+    slug: row.slug,
+    name: label(row.name) || label(row.slug) || 'Provider',
+    windows: [],
+    notes: [],
+    shares: [],
+    precision:
+      usage?.precision === 1 || (usage?.precision == null && usage?.display_mode === 'persistent') ? 1 : 0,
+    warn: valid ? warn : 70,
+    danger: valid ? danger : 90,
+  }
+}
+
+function addBalance(group: ProviderLimits, bars: UsageModel, now: number) {
+  const resetsAt = reset(bars.renews_at)
+  const expired = resetsAt != null && resetsAt <= now
+  const plan = !expired && bars.plan_bar
+  const remaining = expired
+    ? ''
+    : label(bars.plan_bar?.remaining_display || bars.subscription_remaining_display)
+  const topup = label(bars.topup_bar?.remaining_display || bars.topup_remaining_display)
+  group.balance = (!expired && label(bars.total_spendable_display)) || remaining || topup
+  if (plan && Number.isFinite(plan.fill_fraction)) {
+    group.windows.push({
+      label: label(bars.plan_name) || 'Plan allowance',
+      left: percent(100 * plan.fill_fraction),
+      resetsAt,
+      detail:
+        remaining &&
+        remaining + (label(plan.total_display) ? ' of ' + label(plan.total_display) : '') + ' left',
+    })
+  } else if (remaining) group.notes.push({ label: remaining + ' plan credits left' })
+  // A top-up has no cap. Its fill_fraction is always 1, even at a low balance.
+  if (topup) group.notes.push({ label: topup + ' top-up credits left' })
+  if (group.balance && !remaining && !topup) group.notes.push({ label: group.balance + ' available' })
+}
+
+function spanText(ms: number) {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000))
+  const hours = Math.floor(minutes / 60)
+  if (hours >= 24) return Math.floor(hours / 24) + 'd' + (hours % 24 ? ' ' + (hours % 24) + 'h' : '')
+  if (hours) return hours + 'h' + (minutes % 60 ? ' ' + (minutes % 60) + 'm' : '')
+  return minutes + 'm'
+}
+
+function ageText(ms: number) {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000)
+  if (minutes < 1) return 'just now'
+  const hours = Math.floor(minutes / 60)
+  if (hours >= 24) return Math.floor(hours / 24) + 'd ago'
+  if (hours) return hours + 'h' + (minutes % 60 ? ' ' + (minutes % 60) + 'm' : '') + ' ago'
+  return minutes + 'm ago'
+}
+
+export function matchesProvider(row: Pick<ModelOptionProvider, 'slug' | 'aliases'>, slug: string) {
+  const target = slug.trim().toLowerCase()
+  if (!target) return false
+  return row.slug.toLowerCase() === target || list(row.aliases).some((a) => a.toLowerCase() === target)
+}
+
+export function providerLimits({
+  providers,
+  current,
+  demand,
+  bars,
+  stats,
+  gauge,
+  now,
+}: {
+  providers?: ModelOptionProvider[]
+  current: string
+  demand?: ModelOptionProvider[]
+  bars?: UsageModel
+  stats?: Pick<SessionStats, 'provider' | 'rate_limit' | 'plan_gauge'>
+  gauge?: PlanGauge | null
+  now: number
+}): ProviderLimits[] {
+  const catalog = list(providers).filter((p) => label(p.slug))
+  const rows = catalog.filter((p) => p.authenticated !== false)
+  const rate = rateWindows(stats, now)
+  const fallback = stats?.plan_gauge ?? gauge
+  if ((fallback || bars?.available) && !catalog.some((p) => p.slug === 'nous'))
+    rows.push({ slug: 'nous', name: 'Nous' })
+  if (rate && !catalog.some((p) => matchesProvider(p, rate.provider)) && !rows.some((p) => matchesProvider(p, rate.provider)))
+    rows.push({ slug: rate.provider, name: rate.provider })
+  const route = (slug: string) =>
+    rows.find((p) => p.slug.toLowerCase() === slug.trim().toLowerCase()) ??
+    rows.find((p) => matchesProvider(p, slug))
+  const active = route(current) ?? rows.find((p) => p.is_current)
+  const rateRow = rate && route(rate.provider)
+  rows.sort((a, b) => Number(b === active) - Number(a === active))
+
+  const result: ProviderLimits[] = []
+  for (const row of rows) {
+    let usage = row.usage
+    if (onDemand(row) && demand) {
+      const extra = demand.find(
+        (p) =>
+          p?.slug === row.slug &&
+          p.authenticated !== false &&
+          !p.is_user_defined &&
+          !p.usage?.accounts?.length,
+      )?.usage
+      usage = { ...usage, windows: [], model_shares: [], ...(extra ?? { unavailable: true }) }
+    }
+    const group = base(row, usage)
+    const plan = row.plan_usage
+    const accounts = list(usage?.accounts)
+    const limit = row.limit
+    if (limit?.scope === 'account') {
+      const resetsAt = reset(limit.resets_at)
+      if (resetsAt == null || resetsAt > now) {
+        group.status = 'Rate limited'
+        group.notes.push({ label: group.status, resetsAt })
+      }
+    } else if (limit?.scope === 'models') {
+      for (const [model, date] of Object.entries(limit.models ?? {})) {
+        const resetsAt = reset(date)
+        if (label(model) && (resetsAt == null || resetsAt > now))
+          group.notes.push({ label: label(model) + ' rate limited', resetsAt })
+      }
+      if (group.notes.length)
+        group.status = group.notes.length === 1 ? '1 model limited' : group.notes.length + ' models limited'
+    }
+
+    if (plan?.paused_reason) {
+      group.status = 'Paused'
+      group.notes.push({ label: 'Included usage paused' })
+    } else if (list(plan?.gauges).length) {
+      // These can also appear as legacy usage.windows. Draw the richer set only once.
+      for (const g of list(plan?.gauges)) {
+        const resetsAt = reset(g.resets_at_ms)
+        if (!Number.isFinite(g.left_fraction) || (resetsAt != null && resetsAt <= now)) continue
+        group.windows.push({
+          label: planLabels.get(g.label) || label(g.title) || label(g.label) || 'Allowance',
+          left: percent(100 * g.left_fraction),
+          modelOnly: g.scope === 'top_tier' || g.label === 'top_tier',
+          resetsAt,
+        })
+      }
+      if (plan?.credits_pay && group.windows.some((w) => w.left === 0))
+        group.notes.push({ label: 'Extra usage draws on credits' })
+    } else if (accounts.length) {
+      // A pool's entries have independent quotas. Never average them or use a legacy global window.
+      for (const [i, account] of accounts.entries()) {
+        const login = base(row, usage)
+        login.account = label(account.label) || 'Account ' + (i + 1)
+        if (account.state === 'ready' || account.state === 'limited')
+          login.windows = windows(account.windows, now)
+        const resetsAt = reset(account.resets_at)
+        if (account.state === 'limited' && (resetsAt == null || resetsAt > now)) {
+          login.status = 'Rate limited'
+          login.notes.push({ label: login.status, resetsAt })
+        } else if (!login.windows.length) {
+          login.status = account.state === 'unavailable' ? 'Signed out' : 'Not reported'
+          login.notes.push({ label: login.status })
+        }
+        result.push(login)
+      }
+    } else if (usage?.unavailable) {
+      if (usage.show_unavailable !== false) {
+        group.status ??= 'Unavailable'
+        group.notes.push({ label: 'Usage temporarily unavailable' })
+      }
+    } else {
+      group.windows = windows(usage?.windows, now, usage?.summary_label)
+      if (!group.windows.length && usage?.last_known) {
+        const last = usage.last_known
+        const asOf = reset(last.as_of)
+        const expiresAt = reset(last.expires_at)
+        const retryAt = reset(last.retry_at)
+        if (asOf != null && expiresAt != null && expiresAt > now) {
+          const dated = windows(last.windows, now, usage.summary_label).map((w) => ({
+            ...w,
+            stale: true,
+            expiresAt: w.resetsAt != null ? Math.min(w.resetsAt, expiresAt) : expiresAt,
+          }))
+          if (dated.length) {
+            group.windows = dated
+            const why = last.reason === 'throttled' ? 'refresh throttled' : 'refresh failed'
+            const retry = retryAt != null && retryAt > now ? ' · retry in ' + spanText(retryAt - now) : ''
+            group.notes.push({
+              label: 'Last read ' + ageText(now - asOf) + ' · ' + why + retry,
+              expiresAt,
+            })
+          }
+        }
+      }
+      if (group.windows.some((w) => w.left < 100 && !w.stale))
+        group.shares = list(usage?.model_shares).flatMap((s) =>
+          label(s.model_id) && Number.isFinite(s.percent) && s.percent > 0 && s.percent <= 100
+            ? [{ model: label(s.model_id), percent: s.percent }]
+            : [],
+        )
+    }
+    if (
+      row.slug === 'nous' &&
+      !row.is_user_defined &&
+      !group.windows.length &&
+      !plan?.paused_reason &&
+      !accounts.length
+    ) {
+      const resetsAt = reset(fallback?.resets_at_ms)
+      if (fallback && Number.isFinite(fallback.used_bp) && (resetsAt == null || resetsAt > now))
+        group.windows.push({
+          label: planLabels.get(fallback.id) || label(fallback.label) || 'Allowance',
+          left: 100 - percent(fallback.used_bp / 100),
+          modelOnly: fallback.id === 'top_tier',
+          resetsAt,
+        })
+      else if (bars?.available && !plan) addBalance(group, bars, now)
+    }
+    if (rate && row === rateRow) {
+      for (const bucket of rate.windows) {
+        if (bucket.left == null) {
+          // Some APIs report a limit without a reliable remaining count.
+          group.notes.push({
+            label: bucket.label + ' limit · ' + bucket.limit.toLocaleString(),
+            resetsAt: bucket.resetsAt,
+            expiresAt: bucket.expiresAt,
+          })
+          continue
+        }
+        group.windows.push({
+          label: bucket.label,
+          left: bucket.left,
+          resetsAt: bucket.resetsAt,
+          expiresAt: bucket.expiresAt,
+          detail: bucket.remaining.toLocaleString() + ' of ' + bucket.limit.toLocaleString() + ' left',
+        })
+      }
+      if (!group.windows.length && !group.balance) group.status ??= 'Rate limits'
+    }
+    if (group.windows.length || group.notes.length) result.push(group)
+  }
+  return result
+}
+
+// A model-specific cap must not make an entire subscription look depleted.
+export function primaryWindow(group: ProviderLimits) {
+  const live = group.windows.filter((w) => !w.modelOnly && !w.expiresAt)
+  const dated = live.length ? live : group.windows.filter((w) => !w.modelOnly && w.stale)
+  return (dated.length ? dated : group.windows).reduce<Window | undefined>(
+    (best, w) => (!best || w.left < best.left ? w : best),
+    undefined,
+  )
+}

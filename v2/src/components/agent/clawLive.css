@@ -1,0 +1,78 @@
+.claw-live-terminal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-compact);
+  height: max(255px, calc(100vh - 210px));
+  min-width: 0;
+}
+.claw-live-terminal .shell-status {
+  flex-wrap: wrap;
+}
+.claw-live-terminal .shell-screen {
+  min-width: 0;
+}
+.claw-browser {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-compact);
+}
+.claw-browser-row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+}
+.claw-browser-row strong,
+.claw-browser-row input {
+  min-width: 0;
+  flex: 1;
+}
+.claw-browser-row:has([role='status']) {
+  flex-wrap: wrap;
+}
+.claw-browser-row [role='status'] {
+  color: var(--muted);
+}
+.claw-browser-row :is(input, select) {
+  color: var(--text);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  font: inherit;
+  border-radius: 7px;
+  padding: 6px 8px;
+}
+.claw-browser-row select {
+  max-width: 90px;
+}
+.claw-browser-stage {
+  background: var(--screen-background);
+  border-radius: var(--radius-field);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+.claw-browser-stage img {
+  max-width: 100%;
+  max-height: max(180px, calc(100vh - 285px));
+  min-width: 0;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.claw-browser-stage img[tabindex] {
+  cursor: crosshair;
+}
+.claw-desktop .live-screen {
+  height: max(210px, calc(100vh - 230px));
+  overflow: hidden;
+  border-radius: var(--radius-field);
+}
+.claw-desktop .screen-placeholder {
+  padding: 12px;
+  text-align: center;
+}
+.claw-desktop .screen-controls {
+  padding-inline: 0;
+}
+.claw-desktop .display-keyboard {
+  padding-inline: 0;
+}

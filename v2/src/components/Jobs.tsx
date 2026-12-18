@@ -1,0 +1,595 @@
+import { placeTone } from '../icons/catalog'
+import { useEffect, useMemo, useState } from 'react'
+import {
+  CalendarClock,
+  History,
+  Pencil,
+  ChevronDown,
+  ChevronRight,
+  Clock3,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react'
+import type { CronJobRow, CronManageParams } from '../../vendor/hermes/gateway-contract.generated'
+import type { Bot } from '../shared/types'
+import { errorText } from '../shared/identity'
+import { toast, useHQ } from '../store'
+import { Button, Dialog, Feedback, Row, ViewMenu, useResource } from './ui'
+import { JobEditor } from './JobEditor'
+import { JobHistory } from './JobHistory'
+import {unchangedJob} from '../shared/jobs'
+import {hash} from '../shared/identity'
+import { isRemote } from '../shared/availability'
+import { jobIssue } from '../shared/jobs'
+import './jobs.css'
+
+type Props = {
+  bot: Bot
+  workspace?: boolean
+  protect?: (kind?: 'job') => void
+}
+
+const states = ['All', 'Active', 'Paused', 'Completed', 'Error', 'Issues'] as const
+type State = (typeof states)[number]
+
+// Only translate unambiguous fixed-time schedules. Hermes retains the original
+// expression and computes all run times in the configured scheduling time zone.
+function scheduleLabel(value = '') {
+  const fields = /^([0-5]?\d) ([01]?\d|2[0-3]) (\*|1) \* (\*|1-5|0,6|[0-7])$/.exec(value)
+  if (!fields) return value
+  const [, minute, hours, day, weekday] = fields
+  if (day === '1' && weekday !== '*') return value
+  const weekdays = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays']
+  const cadence =
+    day === '1'
+      ? 'First of the month'
+      : weekday === '*'
+        ? 'Daily'
+        : weekday === '1-5'
+          ? 'Weekdays'
+          : weekday === '0,6'
+            ? 'Weekends'
+            : weekdays[Number(weekday) % 7]
+  const hour = Number(hours)
+  return cadence + ' at ' + (hour % 12 || 12) + ':' + minute.padStart(2, '0') + (hour < 12 ? ' AM' : ' PM')
+}
+
+function status(job: CronJobRow): State {
+  // One-shot jobs are disabled after their last run, but can't be resumed.
+  if (job.state === 'completed') return 'Completed'
+  if (job.state === 'error') return 'Error'
+  return job.enabled === false || job.state === 'paused' ? 'Paused' : 'Active'
+}
+
+export function Routines(props: Props) {
+  return <Jobs key={props.bot.id} {...props} />
+}
+
+function Jobs({ bot, workspace = false, protect }: Props) {
+  const remote = useHQ((s) => isRemote(s.host))
+  const [editing, edit] = useState<{ bot: Bot; id?: string }>()
+  const [busy, wait] = useState(false)
+  const [history, showHistory] = useState('')
+  const [run, confirmRun] = useState('')
+  const [combined, combine] = useState(false)
+  const [ignored, dismiss] = useState<Record<string, string>>(() => {
+    try {
+      const data = JSON.parse(localStorage.getItem('hq.jobIssues') || '{}')
+      return data && typeof data === 'object' && !Array.isArray(data) ? data : {}
+    } catch {
+      return {}
+    }
+  })
+  const bots = useHQ((s) => s.bots)
+  const scope = combined ? bots.filter((b) => !b.members && !b.hidden) : [bot]
+  const scopeKey = JSON.stringify(scope.map((b) => b.id))
+  const [query, type] = useState('')
+  const [filter, select] = useState<State>('All')
+  const [error, fail] = useState('')
+  const [open, expand] = useState('')
+  const [remove, confirm] = useState('')
+  const language = useHQ((s) => s.prefs.language)
+  const timezone = useHQ((s) => s.prefs.timezone)
+  const date = useMemo(
+    () =>
+      new Intl.DateTimeFormat(language || undefined, {
+        timeZone: timezone || undefined,
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }),
+    [language, timezone],
+  )
+  const time = (value?: string | null) =>
+    value && Number.isFinite(Date.parse(value)) ? date.format(new Date(value)) : ''
+  const resource = useResource(
+    async () => {
+      const failed: string[] = []
+      const warnings: string[] = []
+      const queue = [...scope]
+      const groups = new Map<string, CronJobRow[]>()
+      async function next() {
+        while (queue.length) {
+          const owner = queue.shift()!
+          try {
+            const res = await window.hq.rpc(owner.id, 'cron.manage', {
+              action: 'list',
+              include_disabled: true,
+            })
+            if (res.success === false || res.error)
+              throw new Error(res.error || 'Unable to load scheduled jobs.')
+            groups.set(owner.id, res.jobs ?? [])
+            if (res.warning || res.gateway_running === false)
+              warnings.push(owner.name + ' · ' + (res.warning || 'Start the gateway to run jobs.'))
+          } catch (e) {
+            if (!combined) throw e
+            failed.push(owner.name)
+          }
+        }
+      }
+      // Avoid opening a socket for every known Bot at once on large rosters.
+      await Promise.all(Array.from({ length: Math.min(3, scope.length) }, next))
+      if (failed.length) warnings.push('Could not load jobs for ' + failed.join(', ') + '.')
+      return { groups, warnings }
+    },
+    [scopeKey, combined],
+    true,
+  )
+  useEffect(() => {
+    if (editing || busy || resource.loading) return
+    let timer: ReturnType<typeof setTimeout>
+    const stop = window.hq.listen((ev) => {
+      if (ev.kind === 'refresh' && ev.jobs && scope.some((b) => b.id === ev.profile)) {
+        clearTimeout(timer)
+        timer = setTimeout(resource.reload, 400)
+      }
+    })
+    const poll = setInterval(() => {
+      if (document.visibilityState === 'visible') resource.reload()
+    }, 60000)
+    return () => {
+      clearInterval(poll)
+      clearTimeout(timer)
+      stop()
+    }
+  }, [editing, busy, resource.loading, scopeKey])
+
+  const all = scope.flatMap((owner) =>
+    (resource.value?.groups.get(owner.id) ?? []).map((job) => {
+      const key = JSON.stringify([owner.id, job.job_id])
+      const revision = JSON.stringify([job.last_run_at, job.next_run_at, job.last_status, job.state, hash(jobIssue(job))])
+      const issue = ignored[key] === revision ? '' : jobIssue(job)
+      return { owner, job, key, issue, revision }
+    }),
+  )
+  const search = query.trim().toLocaleLowerCase()
+  const jobs = all.filter(
+    ({ owner, job, issue }) =>
+      (filter === 'All' || (filter === 'Issues' ? issue : status(job) === filter)) &&
+      [
+        owner.name,
+        owner.id,
+        job.name,
+        job.job_id,
+        job.prompt_preview,
+        job.schedule,
+        scheduleLabel(job.schedule),
+      ]
+        .join(' ')
+        .toLocaleLowerCase()
+        .includes(search),
+  )
+  function resetSelection() {
+    expand('')
+    confirm('')
+    confirmRun('')
+    showHistory('')
+    fail('')
+  }
+  async function act(profile: string, params: CronManageParams | { action: 'run'; name: string }) {
+    if (busy) return
+    wait(true)
+    fail('')
+    try {
+      const current=await window.hq.rpc(profile,'cron.manage',{action:'list',include_disabled:true})
+      const before=all.find(r=>r.owner.id===profile&&r.job.job_id===params.name)
+      if(!before||current.error||current.success===false)throw Error('Refresh Jobs to check the current schedule.')
+      unchangedJob(before.job,current.jobs??[])
+      if (params.action === 'run') {
+        const result = await window.hq.call('jobDetails', { profile, id: params.name, action: 'run' })
+        toast(remote || result.dispatch === 'claimed'
+          ? 'Hermes accepted the run. Open history to check the result.'
+          : 'Run queued for the next scheduler check.')
+      } else {
+        const res = await window.hq.rpc(profile, 'cron.manage', params)
+        if (res.success === false || res.error)
+          throw new Error(res.error || 'Hermes could not save this job.')
+        if (res.warning) toast(res.warning)
+      }
+      resetSelection()
+      resource.reload()
+    } catch (e) {
+      fail(errorText(e))
+      confirm('')
+      confirmRun('')
+    } finally {
+      wait(false)
+    }
+  }
+  const actions = (
+    <button
+      className="primary"
+      disabled={busy}
+      onClick={() => {
+        edit({ bot })
+        resetSelection()
+      }}
+    >
+      <Plus size={16} />
+      {workspace ? 'New job' : 'Create a routine'}
+    </button>
+  )
+  const form = editing && (
+    <JobEditor
+      {...editing}
+      protect={protect}
+      routine={!workspace}
+      cancel={() => edit(undefined)}
+      onSave={() => {
+        edit(undefined)
+        resetSelection()
+        if (!editing.id) {
+          type('')
+          select('All')
+        }
+        resource.reload()
+      }}
+    />
+  )
+
+  const searchLabel = workspace ? 'Search jobs' : 'Search routines'
+  const searchBox = (
+    <label className="search-field">
+      <Search size={15} />
+      <input
+        data-focus
+        aria-label={searchLabel}
+        type="search"
+        placeholder={searchLabel}
+        value={query}
+        onChange={(e) => {
+          type(e.target.value)
+          resetSelection()
+        }}
+      />
+      {query && <Button icon={X} label="Clear search" plain size={15} onClick={() => type('')} />}
+    </label>
+  )
+  const feedback = (
+    <>
+      {(!resource.value || resource.error) && <Feedback {...resource} />}
+      {resource.value?.warnings.map((warning, i) => (
+        <p className="hint" key={i}>
+          {warning}
+        </p>
+      ))}
+    </>
+  )
+  const failure = error && (
+    <div className="error" role="alert">
+      {error}
+    </div>
+  )
+  const rows = jobs.map(({ job, owner, key, issue, revision }) => {
+    const id = job.job_id
+    const state = status(job)
+    const paused = state === 'Paused' || job.enabled===false
+    const next = state === 'Active' && time(job.next_run_at)
+    const last = time(job.last_run_at)
+    const toggle = () => {
+      resetSelection()
+      expand(open === key ? '' : key)
+    }
+    return (
+      <div key={key} className="job">
+        {workspace ? (
+          <button className="row job-summary" aria-expanded={open === key} onClick={toggle}>
+            <span className="job-title">
+              <span className="ellipsis">
+                {combined && owner.name + ' · '}
+                {job.name || id}
+              </span>
+              {job.prompt_preview && <small className="ellipsis">{job.prompt_preview}</small>}
+            </span>
+            <span className="job-schedule" title={job.schedule}>
+              {scheduleLabel(job.schedule) || '—'}
+            </span>
+            <span className="job-next" title={next ? job.next_run_at || undefined : undefined}>
+              <span className="sr-only">Next run </span>
+              {next || '—'}
+            </span>
+            <span className="job-status" data-state={state}>
+              {state}
+              {issue && state !== 'Error' && (
+                <span className="danger" aria-label="Needs attention">
+                  !
+                </span>
+              )}
+            </span>
+            {open === key ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          </button>
+        ) : (
+          <Row
+            icon={Clock3}
+            detail={[paused ? state : job.schedule, next && 'Next run ' + next].filter(Boolean).join(' · ')}
+            action={toggle}
+            right={open === key ? <ChevronDown size={16} /> : undefined}
+          >
+            {job.name || id}
+          </Row>
+        )}
+        {open === key && (
+          <div className="job-details">
+            <p>{job.prompt_preview || job.name || id}</p>
+            <small>
+              {[job.schedule, last && 'Last run ' + last, job.last_status, job.deliver]
+                .filter(Boolean)
+                .join(' · ')}
+            </small>
+            {(job.last_error || job.last_fire_error || job.last_delivery_error) && (
+              <small className="danger">
+                {job.last_error || job.last_fire_error || job.last_delivery_error}
+              </small>
+            )}
+            {issue && (
+              <div className="job-template">
+                <small className="danger">{issue.startsWith('Overdue') ? issue : 'Needs attention'}</small>
+                <button
+                  className="secondary"
+                  onClick={() => {
+                    const next = Object.fromEntries([
+                      ...Object.entries(ignored)
+                        .filter(([k]) => k !== key)
+                        .slice(-299),
+                      [key, revision],
+                    ])
+                    dismiss(next)
+                    try {
+                      localStorage.setItem('hq.jobIssues', JSON.stringify(next))
+                    } catch {
+                      toast('This dismissal could not be saved on this Mac.')
+                    }
+                  }}
+                >
+                  Dismiss issue
+                </button>
+              </div>
+            )}
+            {job.model && (
+              <small>
+                Model · {job.provider && job.provider + ' / '}
+                {job.model}
+              </small>
+            )}
+            <div className="job-actions">
+              {state !== 'Completed' && (
+                <>
+                  <button
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => {
+                      edit({ bot: owner, id })
+                      resetSelection()
+                    }}
+                  >
+                    <Pencil size={15} />
+                    Edit
+                  </button>
+                  <button
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => {
+                      confirmRun(key)
+                      confirm('')
+                    }}
+                  >
+                    Run now
+                  </button>
+                </>
+              )}
+              {(
+                <button
+                  className="secondary"
+                  disabled={busy}
+                  aria-expanded={history === key}
+                  onClick={() => showHistory(history === key ? '' : key)}
+                >
+                  <History size={15} />
+                  History
+                </button>
+              )}
+              {state !== 'Completed' && (
+                <button
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => void act(owner.id, { action: paused ? 'resume' : 'pause', name: id })}
+                >
+                  {paused ? <Play size={15} /> : <Pause size={15} />}
+                  {paused ? 'Resume' : 'Pause'}
+                </button>
+              )}
+              <button
+                className="danger"
+                disabled={busy}
+                onClick={() =>
+                  remove === key ? void act(owner.id, { action: 'remove', name: id }) : confirm(key)
+                }
+              >
+                <Trash2 size={15} />
+                {remove === key ? 'Confirm removal' : 'Remove'}
+              </button>
+            </div>
+            {run === key && (
+              <div className="job-run" role="group" aria-label="Run job now">
+                <p>
+                  Run {job.name || id} once on {owner.name}?{paused ? ' The schedule will stay paused.' : ''}{' '}
+                  Results go to {job.deliver || 'the configured destination'}.
+                </p>
+                <div className="job-actions">
+                  <button className="secondary" disabled={busy} onClick={() => confirmRun('')}>
+                    Cancel
+                  </button>
+                  <button
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => void act(owner.id, { action: 'run', name: id })}
+                  >
+                    Confirm run
+                  </button>
+                </div>
+              </div>
+            )}
+            {history === key && <JobHistory profile={owner.id} id={id} />}
+          </div>
+        )}
+      </div>
+    )
+  })
+  if (!workspace) {
+    return (
+      <Dialog
+        label={editing ? (editing.id ? 'Edit routine' : 'Create a routine') : 'Routines'}
+        header
+        className="routine-dialog"
+        footer={!editing && actions}
+      >
+        <div className="dialog-body">
+          {failure}
+          {editing ? (
+            form
+          ) : (
+            <>
+              {searchBox}
+              {feedback}
+              {resource.value && (
+                <p className="hint">
+                  {jobs.length
+                    ? bot.name + ' · ' + jobs.length + ' routines'
+                    : query
+                      ? 'No matching routines'
+                      : 'No routines for ' + bot.name + ' yet.'}
+                </p>
+              )}
+              {rows}
+            </>
+          )}
+        </div>
+      </Dialog>
+    )
+  }
+
+  return (
+    <div className="jobs-workspace">
+      {editing ? (
+        form
+      ) : (
+        <>
+          <div className="jobs-toolbar">
+            <ViewMenu
+              label="Filter jobs"
+              title={filter === 'All' ? 'All jobs' : filter}
+              items={states.flatMap((state) => {
+                const count =
+                  state === 'All'
+                    ? all.length
+                    : all.filter(({ job, issue }) => (state === 'Issues' ? issue : status(job) === state))
+                        .length
+                if (!count && state !== 'All' && filter !== state) return []
+                return [
+                  {
+                    label: state === 'All' ? 'All jobs' : state,
+                    hint: String(count),
+                    checked: state === filter,
+                    action: () => {
+                      select(state)
+                      resetSelection()
+                    },
+                  },
+                ]
+              })}
+            />
+            {searchBox}
+            <button
+              className="secondary"
+              aria-pressed={combined}
+              disabled={busy}
+              onClick={() => {
+                combine(!combined)
+                resetSelection()
+                select('All')
+              }}
+            >
+              All Bots
+            </button>
+            <Button
+              data-page-refresh label="Refresh jobs"
+              icon={RefreshCw}
+              plain
+              size={16}
+              disabled={busy || resource.loading}
+              onClick={() => {
+                resetSelection()
+                resource.reload()
+              }}
+            />
+            {actions}
+          </div>
+          {feedback}
+          {failure}
+          {!!jobs.length && (
+            <div className="jobs-list box">
+              <div className="jobs-heading" aria-hidden="true">
+                <span>Job</span>
+                <span>Schedule</span>
+                <span>Next run</span>
+                <span>Status</span>
+              </div>
+              {rows}
+            </div>
+          )}
+          {resource.value && !jobs.length && (
+            <div className="jobs-empty" role="status">
+              <CalendarClock size={28} data-hq-tone={placeTone('jobs')} />
+              <h3>
+                {all.length
+                  ? 'No matching jobs'
+                  : combined
+                    ? 'No jobs yet'
+                    : 'No jobs for ' + bot.name + ' yet'}
+              </h3>
+              {all.length ? (
+                <button
+                  className="secondary"
+                  onClick={() => {
+                    type('')
+                    select('All')
+                  }}
+                >
+                  Clear filters
+                </button>
+              ) : (
+                <p>Choose New job to schedule a recurring task.</p>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

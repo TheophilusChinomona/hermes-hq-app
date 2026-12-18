@@ -1,0 +1,294 @@
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -197,7 +197,12 @@
+             let name = TasksNavigationLayout.title(for: choice, sections: store.sections)
+             let symbol = TasksNavigationLayout.symbol(for: choice, sections: store.sections)
+             let selected = !directory && !allTasksView && choice == current
+-            return UIAction(title: name, image: UIImage(systemName: symbol), state: selected ? .on : .off) { [weak self] _ in
++            var listColor: UIColor?
++            if case .list(let id) = choice {
++                listColor = TodoLists.color(store.sections.first { $0.id == id })?.uiInk
++            }
++            let image = HQNavigation.taskSymbol(symbol, key: choice.key, listColor: listColor)
++            return UIAction(title: name, image: image, state: selected ? .on : .off) { [weak self] _ in
+                 guard let self else { return }
+                 self.directory = false
+                 self.waitingOnly = false
+@@ -208,7 +213,7 @@
+         }
+         var views: [UIAction] = [destination(.today), destination(.upcoming), destination(.inbox)]
+         if TodoViews.showsBots(store.tasks) { views.append(destination(.bots)) }
+-        views.append(UIAction(title: "All Tasks", image: UIImage(systemName: "checklist"), state: allTasksView ? .on : .off) { [weak self] _ in
++        views.append(UIAction(title: "All Tasks", image: HQNavigation.taskSymbol("checklist", key: "all"), state: allTasksView ? .on : .off) { [weak self] _ in
+             guard let self else { return }
+             self.directory = false
+             self.current = .inbox
+@@ -216,7 +221,7 @@
+             self.allTasksView = true
+             self.reload(animated: false)
+         })
+-        views.append(UIAction(title: "Logbook", image: UIImage(systemName: "book.closed")) { [weak self] _ in
++        views.append(UIAction(title: "Logbook", image: HQNavigation.taskSymbol("book.closed", key: "logbook")) { [weak self] _ in
+             self?.openLogbook()
+         })
+         var lists = store.sections.map { destination(.list($0.id)) }
+--- a/App/Pages/Tasks/TasksNavigationViews.swift
++++ b/App/Pages/Tasks/TasksNavigationViews.swift
+@@ -95,13 +95,7 @@
+     }
+ 
+     var uiTint: UIColor {
+-        switch view {
+-        case .today: return HQPalette.tint
+-        case .upcoming: return HQPalette.red
+-        case .inbox: return HQPalette.label2
+-        case .goals: return ChatPalette.green
+-        default: return HQPalette.tint
+-        }
++        HQNavigation.taskTints[view.key] ?? HQPalette.label2
+     }
+ 
+     var tint: Color { Color(uiColor: uiTint) }
+@@ -407,7 +401,7 @@
+         HStack(alignment: .firstTextBaseline, spacing: dp(6)) {
+             Image(systemName: "sparkle")
+                 .font(Font.hq(.caption2, weight: .bold))
+-                .foregroundStyle(Color.hqOrange)
++                .foregroundStyle(Color(uiColor: HQNavigation.taskTints["suggested"] ?? HQPalette.label2))
+                 .accessibilityHidden(true)
+             Text("Suggested · \(count)")
+                 .font(Font.hq(.footnote, weight: .semibold))
+@@ -656,7 +650,7 @@
+                     onPick(.suggested)
+                 } label: {
+                     HStack(spacing: dp(12)) {
+-                        EditorialIconWell(symbol: "sparkle", color: HQPalette.orange, side: dp(30))
++                        EditorialIconWell(symbol: "sparkle", color: HQNavigation.taskTints["suggested"] ?? HQPalette.label2, side: dp(30))
+                         VStack(alignment: .leading, spacing: dp(2)) {
+                             Text("Suggested")
+                                 .font(Font.hq(.body, weight: .medium))
+@@ -704,7 +698,7 @@
+                     onPick(.bots)
+                 } label: {
+                     HStack(spacing: dp(12)) {
+-                        EditorialIconWell(symbol: "person.2", color: HQPalette.label2, side: dp(30))
++                        EditorialIconWell(symbol: "person.2", color: HQNavigation.bots.moreTint, side: dp(30))
+                         Text("Bots’ Tasks")
+                             .font(Font.hq(.body, weight: .medium))
+                             .foregroundStyle(Color.hqLabel)
+@@ -836,7 +830,7 @@
+                             spoken: suggested.spoken,
+                             identifier: suggested.identifier,
+                             icon: {
+-                                rowIcon("sparkle", Color.hqOrange)
++                                rowIcon("sparkle", Color(uiColor: HQNavigation.taskTints["suggested"] ?? HQPalette.label2))
+                             },
+                             action: { onPick(.suggested) }
+                         )
+@@ -850,7 +844,7 @@
+                             spoken: agents.botsSpoken,
+                             identifier: agents.botsIdentifier,
+                             icon: {
+-                                rowIcon("person.2", Color.hqLabel2)
++                                rowIcon("person.2", Color(uiColor: HQNavigation.bots.moreTint))
+                             },
+                             action: { onPick(.bots) }
+                         )
+--- a/App/Pages/Artifacts/NewTile.swift
++++ b/App/Pages/Artifacts/NewTile.swift
+@@ -275,7 +275,8 @@
+                         } label: {
+                             HStack(spacing: dp(8)) {
+                                 Label { Text(idea.words).foregroundStyle(Color.hqLabel) } icon: {
+-                                    Image(systemName: UIImage(systemName: idea.symbol) != nil ? idea.symbol : "sparkles").foregroundStyle(Color.hqTint)
++                                    Image(systemName: UIImage(systemName: idea.symbol) != nil ? idea.symbol : "sparkles")
++                                        .foregroundStyle(Color(uiColor: HQNavigation.ideaTints[idea.symbol] ?? HQNavigation.tiles.moreTint))
+                                 }
+                                 if idea.matched {
+                                     Spacer(minLength: 4)
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -2534,6 +2534,7 @@
+             var config = words.isEmpty ? UIContentUnavailableConfiguration.empty().hqScaled() : UIContentUnavailableConfiguration.search().hqScaled()
+             if words.isEmpty {
+                 config.image = UIImage(systemName: "pin")
++                config.imageProperties.tintColor = HQNavigation.tiles.moreTint
+                 // [dashboard] One page empty, others not: say which.
+                 // Audit 863 (08b-8): with one bot picked, its tiles only; another bot's here says so.
+                 let kept = hidden.visible(pins.pins)
+@@ -2597,7 +2598,10 @@
+         let bot = current == PagesScope.all ? nil : PagesNames.botName(current, bots: services?.bots ?? [])
+         let text = ArtifactListWords.empty(filter: filter, bot: bot, query: words)
+         var config = words.isEmpty ? UIContentUnavailableConfiguration.empty().hqScaled() : UIContentUnavailableConfiguration.search().hqScaled()
+-        if words.isEmpty { config.image = UIImage(systemName: "photo.on.rectangle") }
++        if words.isEmpty {
++            config.image = UIImage(systemName: "photo.on.rectangle")
++            config.imageProperties.tintColor = HQNavigation.artifacts.moreTint
++        }
+         config.text = text.title
+         config.secondaryText = text.description
+         config.directionalLayoutMargins = stateMargins(for: config)
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -143,13 +143,21 @@
+             content.secondaryTextProperties.color = HQPalette.label2
+             content.secondaryTextProperties.numberOfLines = isAX ? 0 : 1
+             if !oneLineValue { content.textToSecondaryTextVerticalPadding = 2 }
+-            content.image = self.tile(kind, item)
+             content.imageProperties.maximumSize = CGSize(width: dp(29), height: dp(29))
+-            if Theme.inkIcons == .plain, kind == .goTo || kind == .settings || kind == .actions {
++            if !DeviceWord.isMac, kind == .goTo || kind == .settings {
++                let id = item.tabPageID ?? String(item.id.dropFirst(item.id.hasPrefix("tab-") ? 4 : 0))
++                let place = kind == .settings ? HQNavigation.settings : HQNavigation.page(id)
++                content.image = place?.image(selected: false) ?? MoreViewController.glyph(self.row(kind, item))
++                content.imageProperties.maximumSize = CGSize(width: dp(20), height: dp(20))
++                content.imageProperties.reservedLayoutSize = CGSize(width: dp(20), height: dp(20))
++                content.imageProperties.tintColor = self.rows[id]?.dimmed == true ? HQPalette.label3 : (place ?? .more).moreTint
++            } else if Theme.inkIcons == .plain, kind == .goTo || kind == .settings || kind == .actions {
+                 // [paper-icons] As More's own rows in an ink skin: the glyph alone in the theme's text.
+                 content.image = MoreViewController.glyph(self.row(kind, item), configuration: UIImage.SymbolConfiguration(pointSize: MacIdiom.half(18), weight: .regular))
+                 content.imageProperties.reservedLayoutSize = CGSize(width: dp(29), height: dp(29))
+                 content.imageProperties.tintColor = HQPalette.label
++            } else {
++                content.image = self.tile(kind, item)
+             }
+             content.imageToTextPadding = dp(14)
+             let pad = oneLineValue ? MoreMetrics.rowPad : dp(12)
+--- a/App/Settings/TabOrderPage.swift
++++ b/App/Settings/TabOrderPage.swift
+@@ -543,7 +543,8 @@
+                     }
+                 }
+             } icon: {
+-                iconBox(icon(tab, page: page).foregroundStyle(Color.hqLabel))
++                let available = page.map { choice in pages.contains { $0.id == choice.id } } ?? true
++                iconBox(icon(tab, page: page, available: available).foregroundStyle(Color.hqLabel))
+             }
+         }
+         .tint(Color.hqTint)
+@@ -587,9 +588,10 @@
+ 
+     /// The tab's own glyph, at a row's size.
+     @ViewBuilder
+-    private func icon(_ tab: TabChoice, page: PageChoice?) -> some View {
++    private func icon(_ tab: TabChoice, page: PageChoice?, available: Bool = true) -> some View {
+         if let icon = navigationIcon(tab) {
+             Image(uiImage: icon.image(selected: false)).resizable().scaledToFit()
++                .foregroundStyle(available ? Color(uiColor: icon.moreTint) : Color.hqLabel2)
+                 .frame(width: glyphPoints, height: glyphPoints)
+         } else {
+             fallbackIcon(tab, page: page)
+@@ -598,7 +600,7 @@
+ 
+     private func navigationIcon(_ tab: TabChoice) -> HQNavigation? {
+         switch tab {
+-        case .main(.workspace): Self.workspaceTitle == "Kanban" ? .board : nil
++        case .main(.workspace): Self.workspaceTitle == "Kanban" ? .board : .artifacts
+         case .main(let tab): HQNavigation.page(tab.key)
+         case .page(let id): HQNavigation.page(id)
+         }
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -1314,7 +1314,13 @@
+         }
+         let title = item.title(services: model.services, moreRows: more)
+         let value = issue?.text ?? summary(item)
+-        return NavRow(title: title, systemImage: item.symbol(moreRows: more), value: value, valueIsIssue: issue?.isIssue == true) {
++        let place: HQNavigation? = switch item {
++        case .more(let id): HQNavigation.page(id)
++        case .openClaw(let id): HQNavigation.page("openclaw-" + id)
++        default: HQNavigation.page(item.storageKey)
++        }
++        return NavRow(title: title, systemImage: item.symbol(moreRows: more), value: value,
++                      valueIsIssue: issue?.isIssue == true, place: place ?? .settings) {
+             model.openResult?(.root(item.storageKey))
+         }
+         .accessibilityValue(issue?.spoken ?? value ?? "")
+@@ -1706,12 +1712,13 @@
+     var systemImage: String? = nil
+     var value: String? = nil
+     var valueIsIssue = false
++    var place: HQNavigation? = nil
+     var action: () -> Void
+ 
+     var body: some View {
+         Button(action: action) {
+             SettingsDisclosureFace(title: title, systemImage: systemImage, value: value,
+-                                   valueColor: valueIsIssue ? Color.hqRed : nil)
++                                   valueColor: valueIsIssue ? Color.hqRed : nil, place: place)
+         }
+         .hqMacFormRowHeight()
+         .hqMacRowHover()
+@@ -1725,10 +1732,11 @@
+     var value: String?
+     var valueColor: Color?
+     var showsChevron = true
++    var place: HQNavigation? = nil
+ 
+     var body: some View {
+         HStack(spacing: dp(8)) {
+-            SettingsRowLabel(title: title, systemImage: systemImage, keepsColumn: false, value: value, valueColor: valueColor)
++            SettingsRowLabel(title: title, systemImage: systemImage, keepsColumn: false, value: value, valueColor: valueColor, place: place)
+                 .frame(maxWidth: .infinity, alignment: .leading)
+             if showsChevron { SettingsChevron().fixedSize() }
+         }
+@@ -1784,6 +1792,7 @@
+     var subtitle: String? = nil
+     var value: String?
+     var valueColor: Color?
++    var place: HQNavigation? = nil
+     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 29
+     @ScaledMetric(relativeTo: .body) private var desktopIconWidth: CGFloat = 20
+     @Environment(\.dynamicTypeSize) private var typeSize
+@@ -1855,6 +1864,9 @@
+                             }
+                             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + capHalf }
+                             .alignmentGuide(.lastTextBaseline) { $0[VerticalAlignment.center] + capHalf }
++                    } else if let place, Theme.inkIcons == nil {
++                        Image(systemName: systemImage).font(Font.hqSystem(size: 18))
++                            .foregroundStyle(Color(uiColor: place.moreTint)).frame(width: width, height: width)
+                     } else if desktop {
+                         Image(systemName: systemImage).font(Font.hqSystem(size: 15)).foregroundStyle(Color.hqLabel2).frame(width: width)
+                     } else if let ink = Theme.inkIcons {
+--- a/App/Pages/Artifacts/PinnedArtifacts.swift
++++ b/App/Pages/Artifacts/PinnedArtifacts.swift
+@@ -38,6 +38,12 @@
+     /// [tiles] A page that's gone: a page's own broken mark, not a photo's.
+     static func goneGlyph(_ pin: ArtifactPin) -> String { pin.isPage ? "doc.questionmark" : goneGlyph }
+ 
++    static func tint(_ pin: ArtifactPin) -> UIColor {
++        if pin.dashboardCandidate { return HQNavigation.tiles.moreTint }
++        if pin.kind == .image { return HQNavigation.artifacts.moreTint }
++        return (pin.kind == .link ? HQNavigation.browser : .files).moreTint
++    }
++
+     static func glyph(_ pin: ArtifactPin) -> String {
+         if pin.isPage { return "chart.xyaxis.line" }
+         if pin.kind == .image { return "photo" }
+@@ -64,7 +70,7 @@
+                         ProgressView()
+                     } else {
+                         EditorialIconWell(symbol: failed ? Self.goneGlyph(pin) : Self.glyph(pin),
+-                                          color: failed ? HQPalette.label3 : HQPalette.tint,
++                                          color: failed ? HQPalette.label3 : PinCardView.tint(pin),
+                                           side: HQFont.scaled(44), weight: .regular)
+                     }
+                 }
+@@ -78,7 +84,7 @@
+                 if !typeSize.isAccessibilitySize {
+                     // Mac polish #46: a picture that's gone wears the broken mark here too, in grey, not the blue photo.
+                     EditorialIconWell(symbol: failed ? Self.goneGlyph(pin) : pin.isPage ? "safari" : Self.glyph(pin),
+-                                      color: failed ? HQPalette.label3 : HQPalette.tint,
++                                      color: failed ? HQPalette.label3 : PinCardView.tint(pin),
+                                       side: HQFont.scaled(26), weight: .medium)
+                 }
+                 VStack(alignment: .leading, spacing: 1) {
+@@ -219,7 +225,7 @@
+                     } else {
+                         VStack(spacing: dp(10)) {
+                             EditorialIconWell(symbol: failed ? PinCardView.goneGlyph(pin) : PinCardView.glyph(pin),
+-                                              color: failed ? HQPalette.label3 : HQPalette.tint,
++                                              color: failed ? HQPalette.label3 : PinCardView.tint(pin),
+                                               side: HQFont.scaled(44), weight: .medium)
+                             if !showsName && (failed || !pin.isPage && pin.kind != .image) {
+                                 Text(pin.name)

@@ -1,0 +1,379 @@
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -361,10 +361,12 @@
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
+         searchUI?.layoutInput()
++        providerUsageToolbar?.layout(on: self)
+     }
+ 
+     override func viewWillAppear(_ animated: Bool) {
+         super.viewWillAppear(animated)
++        providerUsageToolbar?.show(on: self)
+         searchUI?.restore()   // [morepages] a typed query comes back with its results
+         reload()
+         DesktopListOutliner.attach(to: collectionView)      // [desktoplook2] only while the look is on
+@@ -379,6 +381,7 @@
+ 
+     override func viewWillDisappear(_ animated: Bool) {
+         super.viewWillDisappear(animated)
++        providerUsageToolbar?.hide(from: self)
+         searchUI?.endPhoneEditing()
+     }
+ 
+--- a/HermesKit/Settings/GatewaySettingsAPI.swift
++++ b/HermesKit/Settings/GatewaySettingsAPI.swift
+@@ -93,6 +93,11 @@
+         ModelOptions(json: try await json("GET", "/api/model/options", query: [URLQueryItem(name: "explicit_only", value: "1")] + profileQuery))
+     }
+ 
++    /// Separate read for `fetch_mode: on_demand` providers (for example Google AI Ultra).
++    func pickerUsage() async throws -> ModelOptions {
++        ModelOptions(json: try await json("GET", "/api/model/options", query: [URLQueryItem(name: "picker_usage", value: "1")] + profileQuery))
++    }
++
+     func auxiliary() async throws -> [AuxiliaryAssignment] {
+         try await json("GET", "/api/model/auxiliary", query: profileQuery)["tasks"]?.array?.compactMap(AuxiliaryAssignment.init) ?? []
+     }
+--- a/HermesKit/Chat/ModelCatalog.swift
++++ b/HermesKit/Chat/ModelCatalog.swift
+@@ -30,6 +30,7 @@
+     var capabilities: [String: ModelCapabilities]
+     /// False for a provider listed but not signed in (only with `include_unconfigured`); nil when the gateway says nothing.
+     var authenticated: Bool? = nil
++    var isUserDefined = false
+     /// ⋯ › Model Prices: the gateway's $/Mtok per model (`ModelPricing`); empty when it knows none.
+     var pricing: [String: ModelPrice] = [:]
+     /// Nous before its prices are cached (`pricing_pending`): asked again, they come.
+@@ -87,6 +88,7 @@
+                                        models: (row["models"]?.array ?? []).compactMap(\.string),
+                                        aliases: (row["aliases"]?.array ?? []).compactMap(\.string), capabilities: caps)
+             out.authenticated = row["authenticated"]?.bool
++            out.isUserDefined = row["is_user_defined"]?.bool ?? false
+             for (id, value) in row["pricing"]?.object ?? [:] {
+                 if let price = ModelPrice(json: value) { out.pricing[id] = price }
+             }
+@@ -106,6 +108,34 @@
+         }
+     }
+ 
++    var onDemandSlugs: [String] {
++        providers
++            .filter { $0.authenticated != false && !$0.isUserDefined && $0.usage?.isOnDemand == true }
++            .map(\.slug)
++            .sorted()
++    }
++
++    func mergingOnDemand(_ demand: ModelOptions?) -> ModelOptions {
++        guard let demand else { return self }
++        var copy = self
++        for index in copy.providers.indices {
++            var row = copy.providers[index]
++            guard row.authenticated != false, !row.isUserDefined, let base = row.usage, base.isOnDemand else { continue }
++            let extra = demand.providers.first {
++                $0.slug == row.slug && $0.authenticated != false && !$0.isUserDefined && ($0.usage?.accounts?.isEmpty ?? true)
++            }?.usage
++            var merged = base
++            merged.windows = extra?.windows ?? []
++            merged.shares = extra?.shares ?? []
++            merged.lastKnown = extra?.lastKnown
++            merged.unavailable = extra?.unavailable ?? true
++            if let summary = extra?.summaryLabel { merged.summaryLabel = summary }
++            row.usage = merged
++            copy.providers[index] = row
++        }
++        return copy
++    }
++
+     func row(matching provider: String) -> ModelProviderRow? { providers.first { $0.matches(provider) } }
+ 
+     /// The catalog's capabilities for a pick, nil while it doesn't say (callers then assume reasoning).
+--- a/HermesKit/Chat/SidebarUsage.swift
++++ b/HermesKit/Chat/SidebarUsage.swift
+@@ -47,11 +47,13 @@
+     static func providerName(slug: String, fallback: String) -> String {
+         switch slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+         case "openai-codex", "codex": return "Codex"
+-        case "anthropic", "claude", "claude-code": return "Claude"
++        case "anthropic", "claude", "claude-code", "claude-subscription", "claude-subscription-directsdk-experimental": return "Claude"
+         case "nous", "nous-portal": return "Nous"
+         case "openrouter": return "OpenRouter"
+         case "openai", "openai-api": return "OpenAI"
++        case "google-ai-ultra", "google-account", "solstice": return "Google AI Ultra"
+         case "gemini", "google", "vertex": return "Gemini"
++        case "opencode-go": return "OpenCode Go"
+         case "copilot", "github-copilot", "copilot-acp": return "Copilot"
+         case "xai", "xai-oauth": return "Grok"
+         case "minimax", "minimax-oauth", "minimax-cn": return "MiniMax"
+@@ -240,7 +241,9 @@
+         if let accounts = row.usage?.accounts, !accounts.isEmpty {
+             return accounts.contains { !$0.windows.isEmpty }
+         }
+-        return !(row.usage?.windows.isEmpty ?? true)
++        if !(row.usage?.windows.isEmpty ?? true) { return true }
++        if let last = row.usage?.lastKnown, !last.windows.isEmpty { return true }
++        return false
+     }
+ 
+     /// True when a signed-in provider in a catalog has models, yet no populated allowance windows/plan yet (the
+@@ -248,9 +251,12 @@
+     /// An account-wide live rate limit is never treated as pending (the live cooldown note is more truthful than
+     /// carrying forward an older percentage bar).
+     static func hasPendingUsage(_ row: ModelProviderRow) -> Bool {
+-        guard row.authenticated != false, !row.models.isEmpty else { return false }
++        guard row.authenticated != false, !row.isUserDefined, !row.models.isEmpty else { return false }
+         if row.limit?.account == true { return false }
+         if row.plan != nil { return false }
++        if row.usage?.isOnDemand == true || row.usage?.unavailable == true || row.usage?.lastKnown != nil {
++            return false
++        }
+         if let accounts = row.usage?.accounts, !accounts.isEmpty {
+             return accounts.contains { $0.state == .unknown && $0.windows.isEmpty }
+         }
+@@ -629,7 +635,7 @@
+     }
+ 
+     private func show(_ options: ModelOptions) {
+-        let next = UsageLimitsModel.blocks(options, currentProvider: "", now: now())
++        let next = UsageLimitsModel.blocks(options, currentProvider: options.provider, now: now())
+         let changed = next != blocks
+         blocks = next
+         if changed || isRefreshing == false { onChange() }
+--- a/HermesKit/Chat/UsageLimits.swift
++++ b/HermesKit/Chat/UsageLimits.swift
+@@ -47,10 +47,73 @@
+ nonisolated struct ProviderUsage: Hashable, Sendable {
+     var windows: [UsageWindow]
+     var accounts: [UsageAccount]?
++    var lastKnown: LastKnown?
++    var shares: [Share]
++    var onDemand = false
++    var unavailable = false
++    var displayMode: String?
++    var precision: Int?
++    var warnUsedPercent: Double?
++    var dangerUsedPercent: Double?
++    var showUnavailable: Bool?
++    var summaryLabel: String?
++
++    nonisolated struct LastKnown: Hashable, Sendable {
++        var windows: [UsageWindow]
++        var asOf: Date
++        var expiresAt: Date
++        var reason: String
++        var retryAt: Date?
++
++        init?(json: JSONValue?) {
++            guard let json, json.object != nil,
++                  let asOf = UsageDates.parse(json["as_of"]?.string),
++                  let expiresAt = UsageDates.parse(json["expires_at"]?.string) else { return nil }
++            self.windows = (json["windows"]?.array ?? []).compactMap(UsageWindow.init(json:))
++            self.asOf = asOf
++            self.expiresAt = expiresAt
++            self.reason = json["reason"]?.string ?? "failed"
++            self.retryAt = UsageDates.parse(json["retry_at"]?.string)
++        }
++    }
++
++    nonisolated struct Share: Hashable, Sendable {
++        var model: String
++        var percent: Double
++
++        init?(json: JSONValue) {
++            guard let name = json["model_id"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
++                  !name.isEmpty, name.count <= 256,
++                  name.range(of: #"[?=\\\r\n]|://|\b(sk-|bearer\s|ghp_|AIza)"#, options: [.regularExpression, .caseInsensitive]) == nil,
++                  let value = json["percent"]?.double, value.isFinite, value > 0, value <= 100 else { return nil }
++            model = name
++            percent = value
++        }
++    }
++
++    var isOnDemand: Bool { onDemand && (accounts?.isEmpty ?? true) }
++    var resolvedPrecision: Int { precision == 1 || (precision == nil && displayMode == "persistent") ? 1 : 0 }
++    var resolvedThresholds: (warn: Double, danger: Double) {
++        let warn = warnUsedPercent ?? 75
++        let danger = dangerUsedPercent ?? 90
++        let valid = warn.isFinite && danger.isFinite && warn >= 0 && warn <= danger && danger <= 100
++        return valid ? (warn, danger) : (75, 90)
++    }
+ 
+     init?(json: JSONValue?) {
+         guard let json, json.object != nil else { return nil }
+         windows = (json["windows"]?.array ?? []).compactMap(UsageWindow.init(json:))
++        lastKnown = LastKnown(json: json["last_known"])
++        shares = (json["model_shares"]?.array ?? []).compactMap(Share.init(json:))
+         accounts = json["accounts"]?.array.map { $0.compactMap(UsageAccount.init(json:)) }
++        onDemand = json["on_demand"]?.bool ?? false
++        unavailable = json["unavailable"]?.bool ?? false
++        displayMode = json["display_mode"]?.string
++        precision = json["precision"]?.int
++        warnUsedPercent = json["warn_used_percent"]?.double
++        dangerUsedPercent = json["danger_used_percent"]?.double
++        showUnavailable = json["show_unavailable"]?.bool
++        summaryLabel = json["summary_label"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
++        if summaryLabel?.isEmpty == true { summaryLabel = nil }
+     }
+ }
+@@ -311,20 +370,26 @@
+     /// "resets in 6d 3h"
+     var reset: String?
+     /// "86% left"
+-    var leftText: String { "\(UsageLimitsModel.percent(left)) left" }
++    var leftText: String { "\(UsageLimitsModel.percent(left, precision: precision)) left" }
+     /// "86% left · resets in 6d 3h"
+     var detail: String { [leftText, reset].compactMap { $0 }.joined(separator: " · ") }
+     /// Under a tenth left: the bar warns.
+-    var low: Bool { left < 0.1 }
++    var low: Bool { (1 - left) * 100 >= dangerUsedPercent - 0.0001 }
+     /// Under a quarter left: the bar turns orange before it turns red.
+-    var warning: Bool { left < 0.25 }
++    var warning: Bool { (1 - left) * 100 >= warnUsedPercent - 0.0001 }
+     /// When it fills again, if the gateway said (a reminder is set for it).
+     var resetsAt: Date?
+     /// 0…1 of the window gone by, when its length is known from its name ("Session" 5 h, "Weekly" 7 d): where an even
+     /// pace would have the bar.
+     var elapsed: Double?
+     /// How the allowance is going at the rate it has been used.
+     var pace: UsagePace?
++    var modelOnly = false
++    var precision = 0
++    var warnUsedPercent: Double = 75
++    var dangerUsedPercent: Double = 90
++    var stale = false
++    var expiresAt: Date?
+ 
+     init(id: String, title: String, left: Double, reset: String? = nil, resetsAt: Date? = nil,
+          elapsed: Double? = nil, pace: UsagePace? = nil) {
+@@ -361,6 +426,7 @@
+     var gauges: [UsageGauge]
+     /// What a bar can't say: "Rate limited · back in 2h", "Not reported yet", "Signed out".
+     var notes: [String]
++    var shares: [ProviderUsage.Share] = []
+ }
+ 
+ nonisolated enum UsageLimitsModel {
+@@ -385,7 +451,9 @@
+                 var notes = limitNotes
+                 if let paused = plan.pausedReason, !paused.isEmpty { notes.append(paused) }
+                 let gauges = plan.gauges.enumerated().map { i, g in
+-                    gauge(id: "\(row.slug).plan.\(i)", title: planWord(g), left: g.leftFraction, resetsAt: g.resetsAt, now: now)
++                    var value = gauge(id: "\(row.slug).plan.\(i)", title: planWord(g), left: g.leftFraction, resetsAt: g.resetsAt, now: now)
++                    value.modelOnly = g.label == "top_tier"
++                    return value
+                 }
+                 out.append(UsageBlock(id: "\(row.slug).plan", provider: row.slug, title: title, account: plan.plan, current: current, gauges: gauges, notes: notes))
+             } else if let accounts = row.usage?.accounts, !accounts.isEmpty {
+@@ -406,7 +474,39 @@
+                 }
+-            } else if let windows = row.usage?.windows, !windows.isEmpty {
+-                out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
+-                                      gauges: windowGauges(windows, id: row.slug, now: now), notes: limitNotes))
++            } else if let usage = row.usage, usage.unavailable {
++                if usage.showUnavailable != false {
++                    let notes = limitNotes + ["Usage temporarily unavailable"]
++                    out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
++                                          gauges: [], notes: notes))
++                } else if !limitNotes.isEmpty {
++                    out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: limitNotes))
++                }
++            } else if let usage = row.usage, !usage.windows.isEmpty {
++                let live = usage.windows.filter { !passed($0.resetsAt, now) }
++                if !live.isEmpty {
++                    out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
++                                          gauges: windowGauges(live, id: row.slug, usage: usage, now: now), notes: limitNotes,
++                                          shares: usage.shares))
++                } else if !limitNotes.isEmpty {
++                    out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: limitNotes))
++                }
++            } else if let usage = row.usage, let last = usage.lastKnown, last.expiresAt > now {
++                let live = last.windows.filter { !passed($0.resetsAt, now) }
++                if !live.isEmpty {
++                    let dated = windowGauges(live, id: row.slug, usage: usage, now: now).map { g in
++                        var copy = g
++                        copy.stale = true
++                        copy.expiresAt = g.resetsAt.map { min($0, last.expiresAt) } ?? last.expiresAt
++                        return copy
++                    }
++                    let minutes = max(0, Int(now.timeIntervalSince(last.asOf) / 60))
++                    let age = minutes < 1 ? "just now" : minutes < 60 ? "\(minutes)m ago" : "\(minutes / 60)h ago"
++                    let why = last.reason == "throttled" ? "refresh throttled" : "refresh failed"
++                    let retry = last.retryAt.flatMap { $0 > now ? " · retry \(UsageDates.until($0, now: now))" : nil } ?? ""
++                    out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
++                                          gauges: dated, notes: limitNotes + ["Last read \(age) · \(why)\(retry)"]))
++                } else if !limitNotes.isEmpty {
++                    out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: limitNotes))
++                }
+             } else if !limitNotes.isEmpty {
+                 out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: limitNotes))
+             }
+@@ -424,6 +516,7 @@
+     static func worthAskingAgain(_ options: ModelOptions) -> Bool {
+         options.providers.contains { row in
+-            guard row.authenticated != false, !row.models.isEmpty else { return false }
++            guard row.authenticated != false, !row.isUserDefined, !row.models.isEmpty else { return false }
++            if row.usage?.isOnDemand == true || row.usage?.unavailable == true || row.usage?.lastKnown != nil { return false }
+             if let accounts = row.usage?.accounts { return accounts.contains { $0.state == .unknown && $0.windows.isEmpty } }
+             return row.usage == nil && row.plan == nil
+         }
+@@ -439,8 +532,41 @@
+ 
+-    private static func windowGauges(_ windows: [UsageWindow], id: String, now: Date) -> [UsageGauge] {
+-        windows.enumerated().map { i, w in
+-            gauge(id: "\(id).\(i)", title: w.label, left: 1 - w.usedPercent / 100, resetsAt: w.resetsAt, now: now)
++    private static func windowGauges(_ windows: [UsageWindow], id: String, usage: ProviderUsage? = nil, now: Date) -> [UsageGauge] {
++        let precision = usage?.resolvedPrecision ?? 0
++        let thresholds = usage?.resolvedThresholds ?? (warn: 75, danger: 90)
++        return windows.enumerated().map { i, w in
++            let label = (i == 0 ? usage?.summaryLabel : nil) ?? w.label
++            var value = gauge(id: "\(id).\(i)", title: label, left: 1 - w.usedPercent / 100, resetsAt: w.resetsAt, now: now)
++            value.modelOnly = w.modelScoped
++            value.precision = precision
++            value.warnUsedPercent = thresholds.warn
++            value.dangerUsedPercent = thresholds.danger
++            return value
+         }
+     }
+ 
++    static func nousBarsBlock(json: JSONValue, current: Bool, now: Date = Date()) -> UsageBlock? {
++        guard json["available"]?.bool == true else { return nil }
++        let resetsAt = UsageDates.parse(json["renews_at"]?.string)
++        let expired = passed(resetsAt, now)
++        let planName = json["plan_name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
++        let planBar = expired ? nil : json["plan_bar"]
++        let remaining = expired ? nil : (planBar?["remaining_display"]?.string ?? json["subscription_remaining_display"]?.string)?.trimmingCharacters(in: .whitespacesAndNewlines)
++        let topup = (json["topup_bar"]?["remaining_display"]?.string ?? json["topup_remaining_display"]?.string)?.trimmingCharacters(in: .whitespacesAndNewlines)
++        let spendable = expired ? nil : json["total_spendable_display"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
++        var gauges: [UsageGauge] = []
++        var notes: [String] = []
++        if let fill = planBar?["fill_fraction"]?.double, fill.isFinite {
++            let title = (planName?.isEmpty == false ? planName! : "Plan allowance")
++            gauges.append(gauge(id: "nous.bars.plan", title: title, left: fill, resetsAt: resetsAt, now: now))
++        } else if let remaining, !remaining.isEmpty {
++            notes.append("\(remaining) plan credits left")
++        }
++        if let topup, !topup.isEmpty { notes.append("\(topup) top-up credits left") }
++        if let spendable, !spendable.isEmpty, (remaining?.isEmpty ?? true) && (topup?.isEmpty ?? true) {
++            notes.append("\(spendable) available")
++        }
++        guard !gauges.isEmpty || !notes.isEmpty else { return nil }
++        return UsageBlock(id: "nous.bars", provider: "nous", title: "Nous", account: nil, current: current, gauges: gauges, notes: notes)
++    }
++
+     private static func gauge(id: String, title: String, left: Double, resetsAt: Date?, now: Date) -> UsageGauge {
+@@ -518,5 +650,14 @@
+     }
+ 
+-    static func percent(_ fraction: Double) -> String { "\(Int((max(0, min(1, fraction)) * 100).rounded()))%" }
++    static func percent(_ fraction: Double) -> String { percent(fraction, precision: 0) }
++
++    static func percent(_ fraction: Double, precision: Int) -> String {
++        let pct = max(0, min(1, fraction.isFinite ? fraction : 0)) * 100
++        guard precision > 0 else { return "\(Int(pct.rounded()))%" }
++        let text = String(format: "%.\(precision)f", pct)
++        if pct > 0, Double(text) == 0 { return "<0.1%" }
++        if pct < 100, Double(text) == 100 { return ">99.9%" }
++        return "\(text)%"
++    }
+ 
+     /// The gateway's allowance ids in words (`PlanUsageGauge.label`); any other id shows its title.

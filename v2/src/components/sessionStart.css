@@ -1,0 +1,302 @@
+/* Keep the first prompt on the same track as the conversation. A short window
+   can scroll the introduction out of the way of a growing draft. */
+.chat.session-start {
+  --session-tint: var(--more-indigo);
+  overflow: auto;
+  min-height: 0;
+  padding-block: var(--header-height) 34px;
+  scroll-padding: var(--header-height) 0 20px;
+}
+.session-start:has(.session-art [data-face-color='sky']) {
+  --session-tint: var(--blue);
+}
+.session-start:has(.session-art [data-face-color='teal']) {
+  --session-tint: var(--more-teal);
+}
+.session-start:has(.session-art [data-face-color='cocoa']) {
+  --session-tint: var(--more-orange);
+}
+.session-start > .transcript {
+  display: none;
+}
+.session-start > .composer-dock {
+  margin: auto;
+  width: min(89%, 660px);
+}
+.session-heading {
+  display: flex;
+  justify-content: center;
+  margin-bottom: clamp(18px, 4.5cqw, 32px);
+}
+.session-heading h1 {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  font-size: clamp(var(--type-search), 5.4cqw, calc(var(--type-heading) * 2));
+  letter-spacing: -0.048em;
+  line-height: 1.24;
+}
+.session-heading button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  font: inherit;
+  letter-spacing: inherit;
+  border-radius: var(--radius-group);
+}
+.session-art {
+  width: min(90cqw, 440px);
+  height: clamp(84px, 20cqw, 122px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  isolation: isolate;
+  position: relative;
+  pointer-events: none;
+}
+.session-art::before,
+.session-art::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -45% 0 -30%;
+}
+.session-art::before {
+  background: radial-gradient(
+    ellipse closest-side,
+    color-mix(in srgb, var(--session-tint) 17%, transparent),
+    transparent 90%
+  );
+}
+.session-art::after {
+  opacity: 0.28;
+  background: radial-gradient(circle, var(--session-tint) 0.8px, transparent 1px) center / 13px 13px;
+  mask-image: radial-gradient(ellipse closest-side, black, transparent 90%);
+}
+.session-stars {
+  position: absolute;
+  height: 125%;
+  width: 100%;
+  z-index: -1;
+  color: color-mix(in srgb, var(--session-tint) 74%, var(--text));
+}
+.session-art .face {
+  width: auto;
+  height: 100%;
+  aspect-ratio: 1;
+  filter: drop-shadow(0 8px 12px color-mix(in srgb, var(--session-tint) 11%, transparent));
+}
+.session-art:has(.face + .face) .face {
+  height: 66%;
+  margin: 0 -6px;
+}
+.session-art .face:nth-child(3) {
+  height: 85%;
+  z-index: 1;
+}
+.session-recipient {
+  display: flex;
+  align-items: center;
+  gap: 0.23em;
+  padding: 0.06em 0.28em;
+  max-width: 100%;
+  white-space: nowrap;
+  border-radius: var(--radius-field);
+  font-weight: 510;
+}
+.session-recipient strong {
+  font-weight: 665;
+}
+.session-recipient svg {
+  color: var(--muted);
+  height: 0.8em;
+  width: 0.8em;
+  flex: none;
+}
+.session-heading button:is(:hover, [aria-expanded='true']) .session-recipient {
+  background: var(--hover);
+}
+.session-heading:has(.session-recipient:only-child) h1 {
+  font-size: var(--type-heading);
+}
+.session-start .composer {
+  padding: 16px 12px 12px;
+  border-radius: var(--radius-composer);
+  box-shadow:
+    0 14px 34px -18px var(--shade),
+    var(--composer-shadow);
+}
+.session-start .composer:focus-within {
+  border-color: color-mix(in srgb, var(--session-tint) 45%, var(--line));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--session-tint) 8%, transparent),
+    var(--composer-shadow);
+}
+.session-start .compose-bar {
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.session-start .compose-bar textarea {
+  order: -1;
+  flex: 0 0 100%;
+  padding-inline: 7px;
+  min-width: 0;
+  min-height: 3.1em;
+  margin: 0 0 12px;
+  font-size: clamp(var(--type-message), 2.94cqw, var(--type-heading));
+  line-height: 1.52;
+}
+.session-start .compose-bar textarea::placeholder {
+  color: var(--muted);
+}
+.session-start .compose-bar .icon-button {
+  width: var(--control-size);
+  height: var(--control-size);
+}
+.session-start .compose-bar .icon-button:not(.send, .primary-mic, :hover) {
+  background: transparent;
+  color: var(--text);
+}
+.session-start .compose-bar .mic .lucide {
+  fill: none;
+}
+.session-start .compose-bar .icon-button[aria-label='Composer actions'] {
+  border: 1px solid var(--line);
+}
+.session-start .compose-bar .send:disabled {
+  background: var(--primary);
+  color: var(--inverse);
+  opacity: 0.48;
+}
+.session-start .compose-bar .send:only-of-type {
+  margin-left: auto;
+}
+.session-spacer {
+  flex: 1;
+}
+.session-option {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  flex-shrink: 1;
+  max-width: 35%;
+  min-width: 0;
+  padding: 0 9px;
+  font-size: var(--type-control);
+  font-weight: 500;
+  height: var(--control-size);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+}
+.session-option svg {
+  flex: none;
+}
+.session-option[data-selected='true'] {
+  background: var(--accent-faint);
+  color: var(--accent-ink);
+}
+.session-option:is(:hover, [aria-expanded='true']) {
+  background: var(--hover);
+  color: var(--text);
+}
+.session-starters {
+  min-height: var(--control-size);
+  margin-top: clamp(14px, 3.9cqw, 24px);
+}
+.session-starters .chat-starters {
+  max-width: 100%;
+}
+.session-starters .pill.small {
+  height: var(--control-size);
+  padding: 0 12px;
+  gap: 7px;
+  font-size: var(--type-control);
+  letter-spacing: -0.015em;
+  font-weight: 450;
+  border: 1px solid var(--stroke);
+  background: color-mix(in srgb, var(--surface) 50%, transparent);
+}
+.session-starters .pill:hover {
+  background: var(--hover);
+  border-color: var(--line);
+}
+.session-starters svg {
+  color: var(--more-indigo);
+  flex: none;
+}
+.session-starters button:nth-child(2) svg {
+  color: var(--more-teal);
+}
+.session-starters button:nth-child(3) svg {
+  color: var(--more-orange);
+}
+@container chat (max-width: 620px) {
+  .session-start > .composer-dock {
+    width: 92%;
+  }
+  .session-starters {
+    min-height: 74px;
+  }
+  .session-starters .chat-starters {
+    align-items: stretch;
+    flex-wrap: nowrap;
+  }
+  .session-starters .pill.small {
+    flex: 1;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    text-align: left;
+    text-wrap: balance;
+    white-space: normal;
+    min-width: 0;
+    height: auto;
+    padding: var(--gap-standard);
+    font-size: var(--type-caption);
+    line-height: 1.35;
+    border-radius: var(--radius-group);
+  }
+  .session-option {
+    padding-inline: 5px;
+    max-width: 30%;
+    gap: 4px;
+  }
+}
+@container chat (max-width: 480px) {
+  .session-start .compose-bar {
+    gap: 3px;
+  }
+  .session-start .compose-bar .icon-button {
+    width: var(--action-height);
+    height: var(--action-height);
+  }
+  .session-option {
+    max-width: 28%;
+  }
+  .session-start .session-model {
+    max-width: 24%;
+  }
+}
+@media (max-height: 620px) {
+  .chat.session-start {
+    padding-block: 44px 14px;
+  }
+  .session-heading {
+    margin-bottom: 16px;
+  }
+  .session-heading h1 {
+    font-size: var(--type-name);
+  }
+  .session-art {
+    height: 76px;
+  }
+  .session-starters {
+    margin-top: 12px;
+  }
+  .session-start:has(.expanded, .attachment-tray) .session-art {
+    display: none;
+  }
+}

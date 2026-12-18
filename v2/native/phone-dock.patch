@@ -1,0 +1,1079 @@
+diff --git a/App/Theme/Backdrop.swift b/App/Theme/Backdrop.swift
+--- a/App/Theme/Backdrop.swift
++++ b/App/Theme/Backdrop.swift
+@@ -205,8 +205,14 @@
+ 
+     /// The picture as drawn for `traits` (Light or Dark, the theme's tint), or nil while it is made the first time:
+     /// that happens off the main thread, and `pictureReady` is posted when it's done.
+-    func image(for traits: UITraitCollection) -> UIImage? {
+-        guard let picture = picture(for: traits) else { return nil }
++    func image(for traits: UITraitCollection, frosted: Bool = false) -> UIImage? {
++        guard var picture = picture(for: traits) else { return nil }
++        // Render the footer once with the existing off-main wallpaper blur. Keep
++        // its small copies out of the full-size app and chat image cache.
++        if frosted && !picture.blur && !drawsLines && !drawnIsSolid {
++            picture.blur = true
++            return BackdropImages.frosted.image(picture)
++        }
+         return BackdropImages.shared.image(picture)
+     }
+ 
+@@ -587,6 +593,7 @@
+ /// the app's background draw the same copy. Let go when iOS asks for memory, and made again when next shown.
+ @MainActor final class BackdropImages {
+     static let shared = BackdropImages()
++    static let frosted = BackdropImages()
+     private static let limit = 3
+     /// Most recently used last.
+     private var made: [(picture: BackdropPicture, image: UIImage)] = []
+@@ -659,7 +666,11 @@
+     private let veil = UIView()
+     private var watches: [NSObjectProtocol] = []
+ 
+-    init(place: Backdrop.Place, frame: CGRect = .zero, backdrop: Backdrop? = nil) {
++    private let frosted: Bool
++    var onDockTones: ((BackdropTones, CGRect, Double) -> Void)?
++
++    init(place: Backdrop.Place, frame: CGRect = .zero, backdrop: Backdrop? = nil, frosted: Bool = false) {
++        self.frosted = frosted
+         self.place = place
+         self.backdrop = backdrop ?? (place == .app ? .app : .chats)
+         super.init(frame: frame)
+@@ -759,6 +770,12 @@
+                                    dim: dim, traits: traitCollection)
+             page = BackdropInk.make(picture: whole, dim: dim, traits: traitCollection)
++            if let onDockTones, size.height > 0 {
++                // The bottom band is the mirror of the top band in the centered crop.
++                var band = BackdropInkMath.region(image: image.size, view: size, band: bounds.height)
++                band.origin.y = 1 - band.maxY
++                onDockTones(tones, band, dim)
++            }
+         }
+         if !isHidden, abs(veil.alpha - CGFloat(dim)) > 0.001 { veil.alpha = CGFloat(dim) }
+         guard bar != barInk || page != pageInk else { return }
+         barInk = bar
+@@ -786,7 +803,7 @@
+ 
+     func refresh() {
+         let was = !isHidden
+-        let wanted = backdrop.shows && !inSheet ? backdrop.image(for: traitCollection) : nil
++        let wanted = backdrop.shows && !inSheet ? backdrop.image(for: traitCollection, frosted: frosted) : nil
+         if backdrop.shows, !inSheet, let image = wanted ?? imageView.image {
+             isHidden = false
+             if imageView.image !== image {
+diff --git a/App/Theme/DesktopTabBar.swift b/App/Theme/DesktopTabBar.swift
+--- a/App/Theme/DesktopTabBar.swift
++++ b/App/Theme/DesktopTabBar.swift
+@@ -80,12 +80,18 @@
+ 
+     /// The docked bar the app's current look asks for (nil: the system bar). On the iPhone and iPad this is the
+     /// Desktop Look exactly.
+-    static var wanted: Style? { style(desktopLook: Theme.isDesktop, mac: onMac) ?? (paperPhone ? .glass : nil) }
++    static var wanted: Style? {
++        if PhoneDock.enabled { return .desktop }
++        return style(desktopLook: Theme.isDesktop, mac: onMac) ?? (paperPhone ? .glass : nil)
++    }
+ 
+     /// The bar a host's tabs ask for: `wanted`, or on an OpenClaw gateway in the OpenClaw Look on an iPhone the
+     /// floating capsule (`openClawPhone`). Both are bars of this app's own, so `wanted != nil` still says whether one
+     /// is drawn (the tab motion, the pages' insets and the terminal read that).
+-    static func wanted(openClaw: Bool) -> Style? { openClawPhone(openClaw: openClaw) ? .glass : wanted }
++    static func wanted(openClaw: Bool) -> Style? {
++        if PhoneDock.enabled { return .desktop }
++        return openClawPhone(openClaw: openClaw) ? .glass : wanted
++    }
+ 
+     /// [openclaw-look] The OpenClaw Look on an iPhone: the mockups' tab bar (chats.html `.tabs`, _template.png) is a
+     /// floating capsule of the theme's raised surface inside a hairline, the picked tab on a soft pill in the accent and
+@@ -131,7 +137,11 @@
+     /// The solid floating capsule at the iPhone's measures: Paper's, or the OpenClaw Look's.
+     var phoneCapsule: Bool { Self.paperPhone || clawPhone }
+     /// The room children keep clear of this bar (over the window's own bottom inset).
+-    var roomHeight: CGFloat { style == .glass && phoneCapsule ? Glass.phoneBarHeight : style.height }
++    private var phoneDock: PhoneDock?
++    var roomHeight: CGFloat {
++        if phoneDock != nil { return PhoneDock.room(above: Self.lastInset) }
++        return style == .glass && phoneCapsule ? Glass.phoneBarHeight : style.height
++    }
+     /// [openclaw-look] The host's tabs are an OpenClaw gateway's.
+     private var hostIsOpenClaw: Bool { (host as? MainTabController)?.services.account?.isOpenClaw == true }
+     /// [mac] The glass style's capsule, its selection pill and the pointer's hover pill.
+@@ -176,6 +186,16 @@
+             topHairline.leadingAnchor.constraint(equalTo: leadingAnchor), topHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
+             topHairline.topAnchor.constraint(equalTo: topAnchor), topHairline.heightAnchor.constraint(equalToConstant: HQShape.hairline),
+         ])
++        if PhoneDock.enabled {
++            desktopFrost.isHidden = true
++            stack.isHidden = true
++            topHairline.isHidden = true
++            let dock = PhoneDock(host: host)
++            dock.frame = bounds
++            dock.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++            addSubview(dock)
++            phoneDock = dock
++        }
+         themeToken = NotificationCenter.default.addObserver(forName: Theme.didChange, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated { self?.sync() }
+         }
+@@ -250,7 +270,7 @@
+         let inset = host?.view.window?.safeAreaInsets.bottom ?? superview?.safeAreaInsets.bottom ?? 0
+         if Self.lastInset != inset {
+             Self.lastInset = inset
+-            if phoneCapsule { applyInsets() }   // [paper-solid] the phone bar's height over the inset changed
++            if phoneDock != nil || phoneCapsule { applyInsets() }
+         }
+         heightConstraint?.constant = roomHeight + inset
+     }
+@@ -405,6 +425,12 @@
+ 
+     func rebuild() {
+         guard let host, superview != nil else { return }
++        if let phoneDock {
++            phoneDock.rebuild()
++            updateHeight()
++            applyInsets()
++            return
++        }
+         badgeWatch = []
+         buttons.forEach { $0.removeFromSuperview() }
+         buttons = (host.viewControllers ?? []).enumerated().map { index, controller in
+@@ -445,7 +445,7 @@
+         }
+         guard host.delegate?.tabBarController?(host, shouldSelect: target) ?? true else { return nil }
+         Haptics.play(.selection)
+-        host.selectedIndex = index
++        host.switchPage { host.selectedIndex = index }
+         host.delegate?.tabBarController?(host, didSelect: target)
+         return target
+     }
+@@ -464,6 +490,7 @@
+     }
+ 
+     func recolor() {
++        if let phoneDock { phoneDock.refresh(); return }
+         guard let host else { return }
+         if style == .glass {
+             backgroundColor = .clear
+@@ -540,23 +567,29 @@
+         }
+     }
+ 
++    // Keep the dock under the chat composer. Immersive detail pages can still cover it.
++    private func coversBar(_ page: UIViewController) -> Bool {
++        page.hidesBottomBarWhenPushed && !(phoneDock != nil && page is ChatViewController)
++    }
++
+     /// A navigation stack is about to show `page`: hide under a page that asks for no bottom bar (the chat), as the
+     /// system bar does, and come back when it is popped.
+     func navigationWillShow(_ page: UIViewController, in navigation: UINavigationController, animated: Bool) {
+         guard superview != nil, navigation === host?.selectedViewController else { return }
+         let index = navigation.viewControllers.firstIndex(of: page) ?? navigation.viewControllers.count - 1
+-        let covered = navigation.viewControllers.prefix(index + 1).contains(where: \.hidesBottomBarWhenPushed) || page.hidesBottomBarWhenPushed
++        let covered = navigation.viewControllers.prefix(index + 1).contains { coversBar($0) } || coversBar(page)
+         setCovered(covered, animated: animated, coordinator: navigation.transitionCoordinator)
+     }
+ 
+     /// A navigation stack finished showing a page: the bar settles on what the stack now shows.
+     func navigationDidShow(in navigation: UINavigationController) {
+         guard superview != nil, navigation === host?.selectedViewController else { return }
++        phoneDock?.updateBackdrop()
+         noteTop(of: navigation, animated: false)
+     }
+ 
+     private func noteTop(of navigation: UINavigationController?, animated: Bool) {
+-        let covered = (navigation?.viewControllers ?? []).contains(where: \.hidesBottomBarWhenPushed)
++        let covered = (navigation?.viewControllers ?? []).contains { coversBar($0) }
+         setCovered(covered, animated: animated, coordinator: nil)
+     }
+ 
+@@ -590,6 +623,11 @@
+     }
+ 
+     func selectionChanged() {
++        if let phoneDock {
++            phoneDock.settle()
++            noteTop(of: host?.selectedViewController as? UINavigationController, animated: false)
++            return
++        }
+         if style == .glass, superview != nil { movePill() }
+         recolor()
+         noteTop(of: host?.selectedViewController as? UINavigationController, animated: false)
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -354,6 +354,7 @@
+     /// A still (non-scrolling) scroll view holding the inverted table. The bar's scroll edge effect needs a
+     /// scroll view whose top is the screen's top; the flipped table's own top is the screen's bottom.
+     private let edgeHost = UIScrollView()
++    private lazy var inputFade = PageContentFade()
+     /// [portal] The stage under the message box on the iPhone and iPad (`PortalDockBand`); hidden in every other state.
+     private let portalDock = PortalDockBand()
+     private var portalDockTop: NSLayoutConstraint?
+@@ -2023,7 +2024,8 @@
+             Self.warmKeyboardGuide(in: window)
+             if keyboardBottomConstraints.isEmpty {
+                 let guide = view.keyboardLayoutGuide
+-                guide.usesBottomSafeArea = false
++                // At rest, clear the phone dock. The same guide follows a raised keyboard.
++                guide.usesBottomSafeArea = PhoneDock.enabled && tabBarController is MainTabController
+                 let gap = -ChatMetrics.composerBottomUp
+                 let followKeys = composer.bottomAnchor.constraint(equalTo: guide.topAnchor, constant: gap)
+                 followKeys.priority = .defaultHigh
+@@ -2504,6 +2506,16 @@
+         updateInsets()
+         if let beforeResize { _ = restore(beforeResize) }
+         repairLayouts()   // first pass now knows the actual column width
++        if PhoneDock.enabled {
++            // The table is inverted. Fade its upright host so only the messages
++            // disappear into the field, leaving the wallpaper and controls intact.
++            composer.layoutIfNeeded()
++            if promptDock == nil, !composer.isHidden, !composer.fieldFrame.isEmpty {
++                inputFade.apply(to: edgeHost, behind: composer)
++            } else if edgeHost.mask === inputFade {
++                edgeHost.mask = nil
++            }
++        }
+         updateBottomEdge()
+         if promptDock != nil { updateJumpButton() }   // [questions] a dock that grew may leave it no room
+         voice.layout()   // VOICE: the recorder's circle rides the keyboard
+@@ -2594,6 +2606,7 @@
+     /// bar fades the other way, so only one bottom bar shows at a time. Only when the page on the other side has a
+     /// tab bar.
+     private func fadeBottomBarWithTabBar(appearing: Bool) {
++        if PhoneDock.enabled { return }
+         guard !movingBetweenPanes, let coordinator = transitionCoordinator, coordinator.isAnimated, tabBarController != nil,
+               let stack = navigationController?.viewControllers else { return }
+         let others = appearing ? Array(stack.dropLast()) : stack.filter { $0 !== self }
+@@ -3707,5 +3720,8 @@
+         // The Mac field floats over the rows and supplies its own surface.
+         // [portal] Nor under the desktop's card, which stands on the stage itself (`portalDock`).
+-        let hide = (following && glideLink == nil) || !under || DeviceWord.isMac || ComposerView.portalCard
++        // The phone fades the transcript itself. Avoid a second full-width
++        // blur, and keep the floating iPad field clear as before.
++        let floatingInput = (PhoneDock.enabled || !ComposerView.oneBox) && promptDock == nil
++        let hide = floatingInput || (following && glideLink == nil) || !under || DeviceWord.isMac || ComposerView.portalCard
+         guard edgeHost.bottomEdgeEffect.isHidden != hide else { return }
+         if Self.traceScroll { print("[Scroll] bottom edge \(hide ? "hidden" : "shown")") }
+diff --git a/App/Chat/ChatChrome.swift b/App/Chat/ChatChrome.swift
+--- a/App/Chat/ChatChrome.swift
++++ b/App/Chat/ChatChrome.swift
+@@ -24,7 +24,7 @@
+     }
+ }
+ 
+-/// Jump to latest (spec 06 §4.4): a 44 pt interactive glass circle with a down chevron. The spec shows no count and
++/// Jump to latest keeps a 44 pt tap target around a smaller glass arrow. The spec shows no count and
+ /// no dot (the owner rejected unread numbers); `showsCount` exists for the brief's optional count, off by default.
+ final class JumpButton: UIView {
+     static var showsCount = false
+@@ -160,8 +160,11 @@
+         setNeedsLayout()
+     }
+ 
++    // Match a neighbouring pill, but cover less of the transcript when alone.
++    private var glassArrowDiameter: CGFloat { matchedVisualHeight ?? MacIdiom.pt(32) }
++
+     private func updateArrowSymbol() {
+-        let glassD = matchedVisualHeight ?? ChatMetrics.jumpSize
++        let glassD = glassArrowDiameter
+         let glassSize: CGFloat = glassD <= MacIdiom.pt(36) ? MacIdiom.half(15) : MacIdiom.half(18)
+         chevron.image = UIImage(systemName: "arrow.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: glassSize, weight: .semibold))
+         if desktop {
+@@ -210,8 +213,7 @@
+             addSubview(backing)
+         }
+         addSubview(glass)
+-        // An 18 pt down arrow (spec 06 §4.4).
+-        chevron.image = UIImage(systemName: "arrow.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: MacIdiom.half(18), weight: .semibold))
++        updateArrowSymbol()
+         chevron.tintColor = ChatPalette.label2
+         chevron.contentMode = .center
+         glass.contentView.addSubview(chevron)
+@@ -275,7 +277,8 @@
+ 
+     override func layoutSubviews() {
+         super.layoutSubviews()
+-        let glassD = min(matchedVisualHeight ?? bounds.height, bounds.width, bounds.height)
++        let height = mode.isCapsule ? (matchedVisualHeight ?? bounds.height) : glassArrowDiameter
++        let glassD = min(height, bounds.width, bounds.height)
+         let glassW = mode.isCapsule ? bounds.width : glassD
+         glass.frame = CGRect(x: ((bounds.width - glassW) / 2).rounded(), y: ((bounds.height - glassD) / 2).rounded(), width: glassW, height: glassD)
+         backing.frame = glass.frame
+diff --git a/Tests/Theme/JumpStackTests.swift b/Tests/Theme/JumpStackTests.swift
+--- a/Tests/Theme/JumpStackTests.swift
++++ b/Tests/Theme/JumpStackTests.swift
+@@ -56,10 +56,30 @@
+             chat.view.layoutIfNeeded()
+             chat.setJumpShownForTests(true)
+             let jump = chat.jumpFrameForTests
++            let visible = chat.jumpVisibleFrameForTests
++            let diameter: CGFloat = look ? JumpButton.desktopDiameter : 32
++            #expect(visible.size == CGSize(width: diameter, height: diameter))
++            #expect(abs(visible.midX - jump.midX) < 0.5 && abs(visible.midY - jump.midY) < 0.5)
+             #expect(jump.width == ChatMetrics.jumpSize && jump.height == ChatMetrics.jumpSize, "got \(jump)")
+             #expect(abs(jump.midX - chat.view.bounds.midX) <= 1, "centred when alone: \(jump) in \(chat.view.bounds)")
+             for (name, frame) in chat.jumpNeighboursForTests {
+                 #expect(!jump.intersects(frame), "the jump \(jump) meets the \(name) \(frame)")
++            }
++        }
++    }
++
++    @Test func compactArrowKeepsItsTouchAreaAndLeavesLabelledActionsFullSize() {
++        let jump = JumpButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
++        jump.setShown(true, animated: false)
++        for mode in [JumpButton.Mode.approval, .ask(up: false), .latest] {
++            jump.setMode(mode)
++            jump.frame.size.width = jump.preferredWidth
++            jump.layoutIfNeeded()
++            if mode.isCapsule {
++                #expect(jump.visibleShapeFrame == jump.bounds)
++            } else {
++                #expect(jump.visibleShapeFrame == jump.bounds.insetBy(dx: 6, dy: 6))
++                #expect(jump.hitTest(CGPoint(x: 2, y: 22), with: nil) === jump)
+             }
+         }
+     }
+diff --git a/App/Chat/ChatPalette.swift b/App/Chat/ChatPalette.swift
+--- a/App/Chat/ChatPalette.swift
++++ b/App/Chat/ChatPalette.swift
+@@ -298,13 +298,14 @@
+     /// [portal] Screen points per window point: 1, but 0.77 in a Mac window drawn in the iPad idiom.
+     static var portalScreen: CGFloat { DeviceWord.isMac ? MacTypeSteps.catalyst : 1 }
+-    // [desktoplook] UX study #200: keyboard down, the Desktop Look's box (drawn 4 pt outside the row) meets the
+-    // message column's 16 pt gutter; the standard look keeps 26 (owner 2026-11-16 tried 16 and kept 26).
++    // The compact iPhone bar sits 20 pt from each edge above the dock. The Desktop Look's
++    // box draws 4 pt outside the row, aligning with the message column's 16 pt gutter.
+     // [mac] Stress test 2026-10-28 #53: in the iOS look on the Mac the composer (and the Talk card and docked cards on
+     // its edges) starts at the bubbles' 16 pt, so the three line up; the Desktop Look's box already does (20 − 4).
+     // [breathing-room] On the Mac both follow the column. Each look draws its field about 4 pt outside the row (the
+     // Desktop Look's one box, the iOS look's capsule), so the row sits 4 pt inside the column and the edge lands on it.
+     @MainActor static var composerSideDown: CGFloat {
+-        DeviceWord.isMac ? sideInset + MacIdiom.pt(4) : Theme.boxComposer ? 20 : 26
++        if DeviceWord.isMac { return sideInset + MacIdiom.pt(4) }
++        return Theme.boxComposer || (PhoneDock.enabled && ComposerStyle.isCompact) ? 20 : 26
+     }
+     // [desktoplook] Over the keys the Desktop Look's box (drawn 4 pt outside the row, 3 pt below it) lines up with the
+     // keyboard's keys, 7 pt in, and keeps 11 pt clear of the keyboard's round top (owner 2026-10-20: the box sat on the
+diff --git a/Tests/Chat/KeyboardOpenScrollTests.swift b/Tests/Chat/KeyboardOpenScrollTests.swift
+--- a/Tests/Chat/KeyboardOpenScrollTests.swift
++++ b/Tests/Chat/KeyboardOpenScrollTests.swift
+@@ -105,6 +105,44 @@
+         await settle(chat, seconds: 0.15)
+     }
+ 
++    @Test func chatFadeFollowsThePhoneComposer() async throws {
++        guard PhoneDock.enabled || !ComposerView.oneBox else { return }
++        let (chat, window, lift) = try await open(KeyboardScrollTestSession(messages: makeHistory(count: 24)))
++        defer { window.isHidden = true; window.rootViewController = nil }
++        let table = chat.tableViewForTests
++        let host = try #require(table.superview as? UIScrollView)
++        func checkFloatingInput() throws {
++            let field = chat.composer.convert(chat.composer.fieldFrame, to: host)
++            #expect(host.bounds.maxY >= field.maxY)
++            #expect(table.mask == nil)
++            if PhoneDock.enabled {
++                let mask = try #require(host.mask as? PageContentFade)
++                let fade = try #require(mask.layer as? CAGradientLayer)
++                let start = mask.frame.minY + fade.startPoint.y * mask.bounds.height
++                #expect(abs(start - (field.minY - 40)) < 0.5)
++                #expect(mask.frame.maxY > field.minY)
++                #expect(mask.frame.maxY < field.minY + chat.composer.minFieldHeight / 2)
++            } else {
++                #expect(host.mask == nil)
++            }
++            #expect(host.bottomEdgeEffect.isHidden && table.topEdgeEffect.isHidden)
++            #expect((chat.composer.backgroundColor?.cgColor.alpha ?? 0) == 0)
++        }
++        await settle(chat)
++        chat.scrollViewWillBeginDragging(table)
++        chat.debugScroll(by: 300)
++        chat.scrollViewDidEndDragging(table, willDecelerate: false)
++        #expect(!chat.followingForTests && !chat.isAtBottomForTests)
++        try checkFloatingInput()
++        await raiseKeyboard(chat, lift: lift)
++        try checkFloatingInput()
++        chat.composer.text = "First line\nSecond line\nThird line"
++        await settle(chat)
++        try checkFloatingInput()
++        await lowerKeyboard(chat, lift: lift)
++        try checkFloatingInput()
++    }
++
+     /// Reproduces the everyday iPhone case: sending with the keyboard up leaves ~284 pt of room above the composer,
+     /// so a medium reply (~380 pt) engages the top hold (`following = false`). Closing the keyboard lets the whole
+     /// reply fit on screen at the bottom; reopening the keyboard must then move the chat to the bottom rather than
+diff --git a/Tests/Chat/ChatRefineTests.swift b/Tests/Chat/ChatRefineTests.swift
+--- a/Tests/Chat/ChatRefineTests.swift
++++ b/Tests/Chat/ChatRefineTests.swift
+@@ -125,8 +125,8 @@
+         var state = ThemeTable.current.state
+         state.desktopLook = false
+         try ThemeTable.$testSet.withValue(ThemeResolver.resolve(state)) {
+-            // Owner 2026-11-16: tried 16 pt, kept 26.
+-            #expect(ChatMetrics.composerSideDown == 26)
++            let compactPhone = PhoneDock.enabled && ComposerStyle.isCompact
++            #expect(ChatMetrics.composerSideDown == (compactPhone ? 20 : 26))
+             let composer = ComposerView(frame: CGRect(x: 0, y: 0, width: 402, height: 180))
+             composer.layoutIfNeeded()
+             func labels(_ view: UIView) -> [UILabel] {
+diff --git a/App/Chat/ComposerView.swift b/App/Chat/ComposerView.swift
+--- a/App/Chat/ComposerView.swift
++++ b/App/Chat/ComposerView.swift
+@@ -730,17 +730,16 @@
+     /// [composer-expand] In two rows the buttons sit 4 pt further in from the card's edges (8 pt to the discs' edges),
+     /// and the card's corner grows by as much, so the discs stay concentric with it and don't crowd its corners.
+     private var toolbarPad: CGFloat { expanded ? barScaled(4) : 0 }
+-    /// [compact-composer] Extra breathing room around the Compact single-row pill: 4 pt per side in the iOS glass bar
+-    /// (52 pt pill, 8 pt clear around every 36 pt disc and concentric 26 pt corners) and 2 design points on Mac.
++    /// Center the 44 pt controls in the compact bar, with 3 pt of inset on iPhone.
+     private var compactPad: CGFloat {
+         guard ComposerStyle.isCompact else { return 0 }
+-        if barMode { return barScaled(4) }
++        if barMode { return barScaled(PhoneDock.enabled ? 3 : 4) }
+         if Self.macPlainBox { return dp(2) }
+         return 0
+     }
+     /// Vertical and horizontal inset of the control row from the pill's outer edges.
+     private var controlPad: CGFloat { expanded ? toolbarPad : compactPad }
+-    /// Single-line floor height for the composer bar (52 pt on iPhone Compact, 44 pt in one-row Classic).
++    /// Single-line floor height for the composer bar (50 pt on iPhone Compact, 44 pt in one-row Classic).
+     var minFieldHeight: CGFloat { ChatMetrics.control + 2 * compactPad }
+     /// Where the mic sits: a glyph in the field beside the circle (the Desktop Look), or [composer-expand] on its own
+     /// disc 8 pt before the circle (the iOS look's bar, in one row or two). Owner 2026-10-31: ☰ and the mic gaining
+@@ -1110,7 +1109,10 @@
+         guard let window, !DeviceWord.isMac else { return ChatMetrics.composerSideDown + columnMargin }
+         let bottom = convert(bounds, to: window).maxY
+         let gap = window.bounds.height - bottom
+-        let progress = min(1, max(0, (gap - ChatMetrics.composerBottomDown) / 40))
++        let rest = PhoneDock.enabled
++            ? max(ChatMetrics.composerBottomDown, (superview?.safeAreaInsets.bottom ?? 0) + ChatMetrics.composerBottomUp)
++            : ChatMetrics.composerBottomDown
++        let progress = min(1, max(0, (gap - rest) / 40))
+         return ChatMetrics.composerSideDown - (ChatMetrics.composerSideDown - ChatMetrics.composerSideUp) * progress + columnMargin
+     }
+ 
+@@ -1458,6 +1458,7 @@
+     private var appliedFieldRadius: CGFloat = -1
+     /// [bar-over-picture] The bar's glass tint as last applied (`ChatBarGlass`).
+     private var appliedBarTint: UIColor?
++    var barGlassTint: UIColor? { ChatBarGlass.tint(traitCollection) }
+ 
+     /// True in the iOS look on the iPhone and iPad: the field's glass is the whole row's bar. [desktop-composer] In the
+     /// iPhone's Desktop Look too, unless Theme › Text Box › Desktop is picked.
+@@ -1580,10 +1581,10 @@
+             // bar's own outline, never the accent (a blue ring read as a web form field, owner 2026-10-15).
+             // [mac-message-box] The iOS look's box: one even line all round, a step stronger while typing.
+             restrokeBox()
+-        } else if field.effect == nil || appliedBarTint != ChatBarGlass.tint(traitCollection) {
+-            let tint = ChatBarGlass.tint(traitCollection)
++        } else if field.effect == nil || appliedBarTint != barGlassTint {
++            let tint = barGlassTint
+             appliedBarTint = tint
+-            field.effect = ChatBarGlass.effect(traitCollection, interactive: true)
++            field.effect = ChatBarGlass.effect(tint: tint, interactive: true)
+             field.backgroundColor = nil
+         }
+         let radius = desktop ? (Theme.isDesktop ? ChatMetrics.fieldRadius : Self.macBoxRadius) : barRadius
+@@ -3121,9 +3122,13 @@
+     }
+ 
+     static func effect(_ traits: UITraitCollection, interactive: Bool) -> UIGlassEffect {
++        effect(tint: tint(traits), interactive: interactive)
++    }
++
++    static func effect(tint: UIColor?, interactive: Bool) -> UIGlassEffect {
+         let glass = UIGlassEffect(style: .regular)
+         glass.isInteractive = interactive
+-        glass.tintColor = tint(traits)
++        glass.tintColor = tint
+         return glass
+     }
+ }
+diff --git a/App/Chat/Voice/TalkAwayPill.swift b/App/Chat/Voice/TalkAwayPill.swift
+--- a/App/Chat/Voice/TalkAwayPill.swift
++++ b/App/Chat/Voice/TalkAwayPill.swift
+@@ -342,15 +342,13 @@
+         if let anchoring = front as? any TalkPillAnchoring, front.viewIfLoaded?.window != nil {
+             return convert(CGPoint(x: 0, y: anchoring.talkPillBottomInWindow), from: window).y
+         }
+-        #if targetEnvironment(macCatalyst)
+-        // [mac] The app's own glass bar stands in for the system's (DesktopTabBar). The pill is centred on the window, so
++        // The app's own bar stands in for the system's (DesktopTabBar). The pill is centred on the window, so
+         // only a bar under its middle lifts it: one pane, not the list column beside a chat.
+         if let docked = AppRoot.tabs(window)?.view.subviews.last(where: { $0 is DesktopTabBar }) as? DesktopTabBar,
+            !docked.isHidden, !docked.coveredByPage, docked.alpha > 0.01 {
+             let bar = docked.convert(docked.bounds, to: self)
+             if bar.minY < bounds.maxY - 1, bar.maxX > bounds.midX - dp(100), bar.minX < bounds.midX + dp(100) { return bar.minY }
+         }
+-        #endif
+         if let tabs = root as? UITabBarController, !tabs.tabBar.isHidden, tabs.tabBar.window != nil, tabs.tabBar.alpha > 0.01,
+            !front.hidesBottomBarWhenPushed {
+             let bar = tabs.tabBar.convert(tabs.tabBar.bounds, to: self)
+diff --git a/App/Pages/More/MoreLauncher.swift b/App/Pages/More/MoreLauncher.swift
+--- a/App/Pages/More/MoreLauncher.swift
++++ b/App/Pages/More/MoreLauncher.swift
+@@ -228,7 +228,8 @@
+         } else {
+             contentConfiguration = UIHostingConfiguration {
+                 Label(row.title, systemImage: "gearshape").font(Font.hq(.subheadline, weight: .medium))
+-                    .foregroundStyle(Color.hqLabel).padding(.horizontal, 12).frame(height: 42)
++                    .lineLimit(1).minimumScaleFactor(0.88)
++                    .foregroundStyle(Color.hqLabel).padding(.horizontal, 8).frame(height: 42)
+                     .background(Color(uiColor: HQPalette.fill3), in: Capsule())
+                     .accessibilityAddTraits(.isButton)
+             }.margins(.leading, 0).margins(.trailing, 12).margins(.vertical, 0)
+--- a/Tests/Theme/MacTabBarTests.swift
++++ b/Tests/Theme/MacTabBarTests.swift
+@@ -87,6 +87,194 @@
+         tabs.loadViewIfNeeded()
+         tabs.view.frame = CGRect(x: 0, y: 0, width: 440, height: 900)
+         return tabs
++    }
++
++    @Test func changingPagesDoesNotHoldTheOutgoingInputOnScreen() throws {
++        let tabs = MainTabController(services: FakeAppServices()) { _ in UIViewController() }
++        tabs.loadViewIfNeeded()
++        let pages = try #require(tabs.viewControllers)
++        try #require(pages.count >= 2)
++        // Calling through UIKit's delegate also checks the selector is wired up.
++        let transition = tabs.delegate?.tabBarController?(tabs, animationControllerForTransitionFrom: pages[0],
++                                                        to: pages[1])
++        let animator = try #require(transition)
++        #expect(animator.transitionDuration(using: nil) == 0)
++    }
++
++    @Test func dockBlurStaysBelowThePageInput() throws {
++        let tabs = host()
++        let dock = PhoneDock(host: tabs)
++        dock.frame = CGRect(x: 0, y: 600, width: 375, height: 56)
++        tabs.view.addSubview(dock)
++        dock.layoutIfNeeded()
++        let backdrop = try #require(dock.subviews.compactMap { $0 as? PageFooter }.first)
++        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 375, height: 656))
++        scroll.contentSize = CGSize(width: 375, height: 1600)
++        tabs.view.insertSubview(scroll, belowSubview: dock)
++        let input = PhonePageInput(id: "more.search", placeholder: "Search", action: "Open", search: true)
++        tabs.view.addSubview(input)
++        let bottom = dock.frame.minY - ChatMetrics.composerBottomUp
++        input.frame = CGRect(x: 0, y: bottom - input.minFieldHeight, width: 375, height: input.minFieldHeight)
++        input.layoutIfNeeded()
++        input.updateInsets(of: scroll)
++        #expect(!input.subviews.contains { $0 is PageFooter })
++        #expect(dock.convert(backdrop.frame, to: input).minY >= input.fieldFrame.maxY)
++        let mask = try #require(scroll.mask)
++        let fade = try #require(mask.layer as? CAGradientLayer)
++        let field = input.convert(input.fieldFrame, to: scroll)
++        let start = mask.frame.minY + fade.startPoint.y * mask.bounds.height
++        #expect(abs(start - (field.minY - 40)) < 0.5)
++        #expect(mask.frame.maxY > field.minY && mask.frame.maxY < field.midY)
++
++        let end = mask.frame.maxY - scroll.bounds.minY
++        scroll.contentOffset.y += 140
++        #expect(abs(mask.frame.maxY - scroll.bounds.minY - end) < 0.5)
++
++        // The keyboard raises the glass. Only the list's cutoff should move with it.
++        input.frame.origin.y -= 220
++        input.updateInsets(of: scroll)
++        #expect(abs(mask.frame.maxY - scroll.bounds.minY - (end - 220)) < 0.5)
++        #expect(!input.subviews.contains { $0 is PageFooter })
++        let results = UIScrollView(frame: scroll.frame)
++        tabs.view.insertSubview(results, belowSubview: input)
++        input.updateInsets(of: results)
++        #expect(scroll.mask == nil && results.mask === mask)
++        input.isHidden = true
++        input.updateInsets(of: results)
++        #expect(results.mask == nil)
++    }
++
++    @Test func dockContrastFollowsTheVisiblePhotoAndDimLevel() {
++        let width = BackdropTones.columns
++        var cells = [Double](repeating: 1, count: width * BackdropTones.rows)
++        let bottom = cells.count - 2 * width
++        for i in bottom..<cells.count { cells[i] = 0 }
++        let height = 2 / CGFloat(BackdropTones.rows)
++        let band = CGRect(x: 0, y: 1 - height, width: 1, height: height)
++        func shade(dark: Bool, dim: Double = 0) -> CGFloat {
++            PageFooter.dockContrast(BackdropTones(cells: cells), band: band, dim: dim,
++                                    page: dark ? 0 : 1, dark: dark)
++        }
++        #expect(shade(dark: true) == 0)
++        #expect(shade(dark: false) > 0)
++        #expect(shade(dark: false, dim: 0.9) == 0)
++        // Even a single bright patch behind a tab needs contrast in Dark.
++        cells[bottom + width / 2] = 1
++        cells[bottom + width + width / 2] = 1
++        #expect(shade(dark: true) > 0)
++    }
++
++    @Test func phoneDockSwapsGlassForTheFooterWhileAFieldIsVisible() throws {
++        let tabs = host()
++        let navigation = try #require(tabs.selectedViewController as? UINavigationController)
++        let page = try #require(navigation.topViewController)
++        let dock = PhoneDock(host: tabs)
++        dock.frame = CGRect(x: 0, y: 600, width: 375, height: 56)
++        tabs.view.addSubview(dock)
++        dock.rebuild()
++        dock.layoutIfNeeded()
++        let footer = try #require(dock.subviews.compactMap { $0 as? PageFooter }.first)
++        let frame = buttons(dock).reduce(CGRect.null) { $0.union($1.frame) }
++        let input = PhonePageInput(id: "more.search", placeholder: "Search", action: "Open", search: true)
++        page.view.addSubview(input)
++        for hidden in [true, false, true] {
++            input.isHidden = hidden
++            dock.updateBackdrop()
++            let glass = dock.subviews.first { $0.accessibilityIdentifier == "hq-phone-dock-capsule" }
++            #expect(footer.isHidden == hidden)
++            #expect(buttons(dock).reduce(CGRect.null) { $0.union($1.frame) } == frame)
++            if hidden {
++                let capsule = try #require(glass as? UIVisualEffectView)
++                #expect(capsule.frame == frame && !frame.isEmpty)
++                if HQAccessibility.reduceTransparency || Theme.solidChrome {
++                    #expect(capsule.effect == nil && capsule.backgroundColor != nil)
++                } else {
++                    #expect(capsule.effect is UIGlassEffect)
++                }
++            } else {
++                #expect(glass == nil)
++                if !HQAccessibility.reduceTransparency && !Theme.solidChrome {
++                    #expect(footer.layer.mask === footer.fade)
++                }
++            }
++        }
++    }
++
++    @Test func phoneSelectionRestsFlatAfterAnInterruptedSwitch() async throws {
++        let tabs = host()
++        let dock = PhoneDock(host: tabs)
++        dock.frame = CGRect(x: 0, y: 0, width: 375, height: 56)
++        tabs.view.addSubview(dock)
++        dock.rebuild()
++        dock.layoutIfNeeded()
++        let lens = try #require(dock.subviews.first { $0.accessibilityIdentifier == "hq-phone-dock-selection" })
++        tabs.selectedIndex = 2
++        dock.settle()
++        #expect(!lens.subviews.contains { $0 is UIVisualEffectView })
++        let page = try #require((tabs.viewControllers?[1] as? UINavigationController)?.topViewController)
++        page.view.addSubview(PhonePageInput(id: "sessions.search", placeholder: "Search", action: "Open", search: true))
++        tabs.selectedIndex = 1
++        dock.settle()
++        dock.settle() // UIKit's duplicate selection notification.
++        // During the stretch, neither glass nor its fading cover may reach the input.
++        #expect(lens.clipsToBounds)
++        #expect(lens.frame.minY >= dock.bounds.minY)
++        try await Task.sleep(for: .seconds(1))
++        #expect(lens.transform == .identity)
++        #expect(!lens.subviews.contains { $0 is UIVisualEffectView })
++        #expect((lens.subviews.first?.subviews.first?.backgroundColor?.cgColor.alpha ?? 0) > 0)
++    }
++
++    @Test func phoneTapAnimatesTheFillThroughThePageSwitch() async throws {
++        guard PhoneDock.enabled else { return }
++        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
++        let window = UIWindow(windowScene: scene)
++        let tabs = MainTabController(services: FakeAppServices()) { _ in UIViewController() }
++        window.rootViewController = tabs
++        window.isHidden = false
++        defer { window.isHidden = true }
++        window.layoutIfNeeded()
++        let dock = try #require(tabs.desktopTabBar.subviews.compactMap { $0 as? PhoneDock }.first)
++        let lens = try #require(dock.subviews.first { $0.accessibilityIdentifier == "hq-phone-dock-selection" })
++        let controls = buttons(dock)
++        try #require(controls.count >= 2)
++        let original = tabs.selectedIndex
++        let target = original == 0 ? controls.count - 1 : 0
++        let start = lens.center
++        controls[target].sendActions(for: .primaryActionTriggered)
++        #expect(tabs.selectedIndex == target)
++        #expect(lens.center == controls[target].center)
++        if HQMotion.reduced {
++            #expect(lens.layer.animation(forKey: "dock.travel") == nil)
++            #expect(lens.transform == .identity)
++            return
++        }
++        let spring = try #require(lens.layer.animation(forKey: "dock.travel") as? CASpringAnimation)
++        #expect(spring.fromValue as? CGPoint == start)
++        #expect(lens.transform != .identity)
++        let framed = dock.subviews.contains { $0.accessibilityIdentifier == "hq-phone-dock-capsule" }
++        let glassSelection = !framed && !HQAccessibility.reduceTransparency && !Theme.solidChrome
++        #expect((lens.subviews.first is UIVisualEffectView) == glassSelection)
++        try await Task.sleep(for: .milliseconds(80))
++        controls[original].sendActions(for: .primaryActionTriggered)
++        dock.settle()
++        let redirect = try #require(lens.layer.animation(forKey: "dock.travel") as? CASpringAnimation)
++        #expect(redirect.toValue as? CGPoint == controls[original].center)
++        try await Task.sleep(for: .seconds(1))
++        #expect(lens.center == controls[original].center)
++        #expect(lens.transform == .identity)
++        #expect(!lens.subviews.contains { $0 is UIVisualEffectView })
++        #expect(lens.subviews.first?.alpha == 1)
++    }
++
++    @Test func standardLightCardsHaveOneEdgeAndDarkCardsHaveNone() {
++        ThemeTable.$testSet.withValue(ThemeResolver.resolve(.default)) {
++            let light = UITraitCollection(userInterfaceStyle: .light)
++            let dark = UITraitCollection(userInterfaceStyle: .dark)
++            let edge = HQPalette.groupedEdge
++            #expect(edge.resolvedColor(with: light).cgColor.alpha == HQAlpha.selected)
++            #expect(edge.resolvedColor(with: dark).cgColor.alpha == 0)
++        }
+     }
+ 
+     private func buttons(_ bar: UIView) -> [UIControl] {
+--- a/App/Root/TabMotion.swift
++++ b/App/Root/TabMotion.swift
+@@ -59,6 +59,17 @@
+         viewGenerations.object(forKey: view)?.value ?? 0
+     }
+ 
++    /// Invalidate pending preparation as well as any frames already covering the old glyph.
++    static func cancel(in view: UIImageView) {
++        guard viewGenerations.object(forKey: view) != nil else { return }
++        _ = nextGeneration(for: view)
++        for overlay in view.subviews where overlay is Overlay {
++            overlay.removeFromSuperview()
++            view.stopAnimating()
++            view.animationImages = nil
++        }
++    }
++
+     private struct ArtRequest: @unchecked Sendable {
+         let kind: Kind
+         let glyph: TabIcons.Glyph?
+@@ -275,7 +286,7 @@
+         case "photo.on.rectangle", "photo.on.rectangle.fill": return .sunrise
+         case "ellipsis", "ellipsis.circle", "ellipsis.circle.fill": return .spread
+         case "gearshape", "gearshape.fill": return .gear
+-        case "square.grid.2x2", "square.grid.2x2.fill": return .grid
++        case "square.grid.2x2", "square.grid.2x2.fill", "circle.grid.2x2", "circle.grid.2x2.fill": return .grid
+         case "powerplug", "powerplug.fill": return .plug
+         case "person.crop.circle", "person.crop.circle.fill": return .person
+         case "message", "message.fill": return .message
+@@ -382,7 +393,8 @@
+             return ArtRequest(kind: kind, glyph: nil, symbol: jobs.symbol, origin: jobs.origin, size: jobs.size,
+                               scale: scale, room: 0.25, bold: bold, raster: nil, viewBoundsSize: view.bounds.size)
+         default:
+-            let raster = barRaster(in: view)
++            // The dock has already selected its new symbol, but the layer can still show the idle outline.
++            let raster = view is TabIconView ? nil : barRaster(in: view)
+             guard let shown = raster ?? shownSymbol(in: view) else { return nil }
+             let room: CGFloat = switch kind { case .spread: 0.6; case .message, .pin, .terminal, .stack, .checklist, .bag: 0.4; default: 0.25 }
+             return ArtRequest(kind: kind, glyph: nil, symbol: shown, origin: .zero, size: shown.size,
+--- a/Tests/TabMotionTests.swift
++++ b/Tests/TabMotionTests.swift
+@@ -136,6 +136,55 @@
+         print("[tabmotion-strip] \(folder.path)")
+     }
+ 
++    @Test func phoneDockPlaysTheSelectedArtworkAndCancelsStaleFrames() async throws {
++        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
++        let tabs = UITabBarController()
++        let images = [TabIcons.bot, TabIcons.barSymbol("bubble.left.and.bubble.right"),
++                      TabIcons.jobs, TabIcons.kanban, TabIcons.barSymbol("ellipsis.circle")]
++        tabs.viewControllers = images.enumerated().map { index, image in
++            let page = UIViewController()
++            page.tabBarItem = UITabBarItem(title: "Tab", image: image, tag: index)
++            return page
++        }
++        window.rootViewController = tabs
++        window.isHidden = false
++        defer { window.isHidden = true }
++        let dock = PhoneDock(host: tabs)
++        dock.frame = CGRect(x: 0, y: 500, width: 375, height: 56)
++        tabs.view.addSubview(dock)
++        dock.rebuild()
++        dock.layoutIfNeeded()
++        let buttons = dock.subviews.compactMap { $0 as? UIButton }
++        let kinds: [TabMotion.Kind] = [.bot, .typing, .clock, .kanban, .grid]
++        try #require(buttons.count == kinds.count)
++        var previous: TabIconView?
++        for (index, button) in buttons.enumerated() {
++            // A plain UITabBarController has no MainTabController selection callback.
++            tabs.selectedIndex = index
++            dock.settle()
++            let glyph = try #require(button.subviews.compactMap { $0 as? TabIconView }.first)
++            let source = try #require(glyph.icon)
++            #expect(TabMotion.kind(of: source) == kinds[index])
++            #expect(previous?.animationImages == nil)
++            #expect(glyph.animationImages == nil)
++            let motion = try #require(TabMotion.motion(kinds[index], source: source, in: glyph))
++            #expect(motion.frames.count > 20)
++            let rest = motion.frames.first?.dataProvider?.data as Data?
++            #expect(rest == (motion.frames.last?.dataProvider?.data as Data?))
++            #expect(motion.frames.contains { ($0.dataProvider?.data as Data?) != rest })
++            button.sendActions(for: .primaryActionTriggered)
++            if HQMotion.reduced {
++                #expect(glyph.animationImages == nil)
++            } else {
++                for _ in 0..<50 where glyph.animationImages == nil {
++                    try await Task.sleep(for: .milliseconds(10))
++                }
++                #expect(glyph.animationImages != nil)
++            }
++            previous = glyph
++        }
++    }
++
+     @Test func everyTabPageHasASymbol() {
+         for (id, symbol) in Self.pageSymbols() {
+             #expect(UIImage(systemName: symbol) != nil, "\(id): \(symbol) is no SF Symbol")
+diff --git a/App/Chat/PhoneBotChatsDrawer.swift b/App/Chat/PhoneBotChatsDrawer.swift
+--- a/App/Chat/PhoneBotChatsDrawer.swift
++++ b/App/Chat/PhoneBotChatsDrawer.swift
+@@ -511,7 +511,8 @@
+     private func putKeysDown() {
+         guard let screen, overlay == nil else { return }
+         keysWereUp = screen.composer.textView.isFirstResponder
+-        screen.view.endEditing(true)
++        // The chats drawer also covers the other pane's search field on iPad.
++        hostView?.endEditing(true)
+     }
+ 
+     // MARK: Edge pan (open)
+@@ -640,12 +641,8 @@
+         case .began:
+             Haptics.prepare(.soft)
+             Haptics.prepare(.light)
+-            if let running = animator {
+-                running.stopAnimation(true)
+-                animator = nil
+-                progress = overlay.currentVisualProgress()
+-                applyProgress(progress)
+-            }
++            interruptAnimation()
++            overlay.alpha = 1
+             closing = false
+             dragStartProgress = progress
+             dragStartedOpen = progress >= 0.5
+@@ -714,7 +711,13 @@
+     // MARK: Overlay management & animation
+ 
+     private var hostView: UIView? {
+-        launcher?.view ?? screen?.navigationController?.view ?? screen?.view
++        if let launcher { return launcher.view }
++        guard let screen else { return nil }
++        guard mode == .chats else { return screen.navigationController?.view ?? screen.view }
++        // Cover the phone dock and both iPad panes, staying inside this presentation.
++        var host: UIViewController = screen
++        while let parent = host.parent { host = parent }
++        return host.view
+     }
+ 
+     private func ensureOverlay() -> DrawerOverlayView {
+@@ -817,61 +820,65 @@
+     private func didSettleOpen() {
+         progress = 1
+         drawerStore?.setBotChatsDrawer(self, shown: true)
+-        UIAccessibility.post(notification: .screenChanged, argument: overlay?.panelView)
+-        overlay?.becomeFirstResponder()
++        // A tap on Search during the slide has already moved focus inside the drawer.
++        guard let overlay, overlay.hqFirstResponder == nil else { return }
++        UIAccessibility.post(notification: .screenChanged, argument: overlay.panelView)
++        overlay.becomeFirstResponder()
++    }
++
++    private func interruptAnimation() {
++        guard let running = animator, let overlay else { return }
++        // Read the visible frame before UIKit removes the animation and exposes its endpoint.
++        let visible = overlay.currentVisualProgress()
++        let alpha = CGFloat(overlay.layer.presentation()?.opacity ?? overlay.layer.opacity)
++        animator = nil
++        running.stopAnimation(true)
++        applyProgress(visible)
++        overlay.alpha = alpha
+     }
+ 
+     private func animate(to target: CGFloat, velocityX: CGFloat, animated: Bool) {
+-        animator?.stopAnimation(true)
+-        animator = nil
++        interruptAnimation()
+         guard let overlay else {
+             progress = 0
+             return
+         }
+         let closing = target <= 0.001
++        if closing { overlay.endEditing(true) }
+         if !animated {
++            overlay.alpha = 1
+             applyProgress(target)
+             if closing { teardownOverlay() } else { didSettleOpen() }
+             return
+         }
++        // Track the fade and slide alike so an interrupted close cannot remove a reopened drawer.
++        let anim: UIViewPropertyAnimator
+         if HQMotion.reduced {
+-            if closing {
+-                UIView.animate(withDuration: HQMotion.fade, animations: {
+-                    overlay.alpha = 0
+-                }, completion: { [weak self] _ in
+-                    self?.teardownOverlay()
+-                })
+-                return
+-            }
+-            // Fade in only a drawer that wasn't showing yet (a tap on the grabber); one already dragged partway
+-            // out just settles, rather than vanishing and fading back.
+-            let wasShowing = progress > 0.01 && overlay.alpha > 0.99
+-            applyProgress(1)
+-            if wasShowing { didSettleOpen(); return }
+-            overlay.alpha = 0
+-            // motion-ok: the Reduce Motion path itself, a cross-fade in place of the slide.
+-            UIView.animate(withDuration: HQMotion.fade, animations: {
+-                overlay.alpha = 1
+-            }, completion: { [weak self] _ in
+-                self?.didSettleOpen()
+-            })
+-            return
+-        }
+-
+-        let distance = max(1, abs(target - progress) * overlay.drawerWidth)
+-        let sign = BotChatsDrawerRules.inwardSign(isRTL: isRTL)
+-        let directedVelocity = closing ? (-velocityX * sign) : (velocityX * sign)
+-        let normalizedVelocity = min(14, max(0, directedVelocity / distance))
+-        let timing = UISpringTimingParameters(dampingRatio: 0.94,
+-                                              initialVelocity: CGVector(dx: normalizedVelocity, dy: 0))
+-        // motion-ok: Reduce Motion took the cross-fade branch above (`HQMotion.reduced`); this is the full slide.
+-        let anim = UIViewPropertyAnimator(duration: closing ? 0.24 : 0.34, timingParameters: timing)
++            if !closing {
++                if progress <= 0.01 { overlay.alpha = 0 }
++                applyProgress(1)
++                // A panel pulled into view by hand is already visible.
++                if overlay.alpha == 1 { didSettleOpen(); return }
++            }
++            // motion-ok: opacity only.
++            anim = UIViewPropertyAnimator(duration: HQMotion.fade, curve: .easeInOut) {
++                overlay.alpha = closing ? 0 : 1
++            }
++        } else {
++            overlay.alpha = 1
++            let distance = max(1, abs(target - progress) * overlay.drawerWidth)
++            let sign = BotChatsDrawerRules.inwardSign(isRTL: isRTL)
++            let directedVelocity = closing ? (-velocityX * sign) : (velocityX * sign)
++            let normalizedVelocity = min(14, max(0, directedVelocity / distance))
++            let timing = UISpringTimingParameters(dampingRatio: 0.94,
++                                                  initialVelocity: CGVector(dx: normalizedVelocity, dy: 0))
++            // motion-ok: Reduce Motion uses the fade above.
++            anim = UIViewPropertyAnimator(duration: closing ? 0.24 : 0.34, timingParameters: timing)
++            anim.addAnimations { [weak self] in self?.applyProgress(target) }
++        }
+         anim.isUserInteractionEnabled = true
+-        anim.addAnimations { [weak self] in
+-            self?.applyProgress(target)
+-        }
+-        anim.addCompletion { [weak self] position in
+-            guard let self else { return }
++        anim.addCompletion { [weak self, weak anim] position in
++            guard let self, let anim, self.animator === anim else { return }
+             self.animator = nil
+             guard position == .end else { return }
+             if closing { self.teardownOverlay() } else { self.didSettleOpen() }
+diff --git a/App/Chat/PhoneBotChats.swift b/App/Chat/PhoneBotChats.swift
+--- a/App/Chat/PhoneBotChats.swift
++++ b/App/Chat/PhoneBotChats.swift
+@@ -156,10 +156,8 @@
+                 let keepBot = !DeviceWord.isMac && (screen.session as? LiveChatSession)?.isBotChat == true
+-                guard let navigation = screen.navigationController, navigation.topViewController === screen,
+-                      app.openNewChat(like: screen.session, draft: "", replacing: screen, keepBot: keepBot) else { return }
+-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+-                    (navigation.topViewController as? ChatViewController)?.focusComposer()
+-                }
++                guard screen.navigationController?.topViewController === screen else { return }
++                // placeNewChat focuses the intended screen when it appears.
++                _ = app.openNewChat(like: screen.session, draft: "", replacing: screen, keepBot: keepBot)
+             }
+         } else {
+             let chat = groups[indexPath.section - 1].chats[indexPath.row]
+             let entry = SessionStripEntry(id: chat.id, title: chat.title, isBotChat: false,
+@@ -182,7 +180,8 @@
+         let launcher = DrawerLauncher()
+         launcher.modalPresentationStyle = .overFullScreen
+         launcher.origin = host
+-        host.view.endEditing(true)
++        // The full-screen launcher also covers the other pane on iPad.
++        host.view.window?.endEditing(true)
+         host.present(launcher, animated: false) { [weak launcher, weak app] in
+             guard let launcher, let app else { return }
+             launcher.drawer = PhoneBotChatsDrawer(launcher: launcher, app: app)
+diff --git a/App/Chat/SessionStrip.swift b/App/Chat/SessionStrip.swift
+--- a/App/Chat/SessionStrip.swift
++++ b/App/Chat/SessionStrip.swift
+@@ -1083,11 +1083,8 @@
+             PointerEffects.surface(newChat, pill: true)
+         }
+         newChat.addAction(UIAction { [weak self] _ in
+-            guard let self, let screen = self.screen, let app = self.app, let navigation = screen.navigationController else { return }
+-            guard app.openNewChat(like: screen.session, draft: "", replacing: screen) else { return }
+-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+-                (navigation.topViewController as? ChatViewController)?.focusComposer()
+-            }
++            guard let self, let screen = self.screen, let app = self.app else { return }
++            _ = app.openNewChat(like: screen.session, draft: "", replacing: screen)
+         }, for: .primaryActionTriggered)
+         view.addSubview(newChat)
+         rightRule.backgroundColor = Self.ruleColor
+diff --git a/Tests/Chat/BotChatsDrawerTests.swift b/Tests/Chat/BotChatsDrawerTests.swift
+--- a/Tests/Chat/BotChatsDrawerTests.swift
++++ b/Tests/Chat/BotChatsDrawerTests.swift
+@@ -1,10 +1,45 @@
+ import CoreGraphics
+ import Foundation
+ import Testing
++import UIKit
+ @testable import HermesHQNative
+ 
+ @Suite("Bot chats right-edge drawer rules")
+ struct BotChatsDrawerTests {
++    #if !targetEnvironment(macCatalyst)
++    @Test("Drawer transitions preserve a search started during opening and release it as closing begins")
++    @MainActor func interruptedDrawerSearch() async throws {
++        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
++        let window = UIWindow(windowScene: scene)
++        let host = DrawerLauncher()
++        window.rootViewController = host
++        window.makeKeyAndVisible()
++        let app = AppModel()
++        let drawer = PhoneBotChatsDrawer(launcher: host, app: app)
++        defer {
++            drawer.dismissImmediately()
++            window.isHidden = true
++            withExtendedLifetime(app) {}
++        }
++        drawer.showChats(profile: nil)
++        let overlay = try #require(host.view.subviews.first { $0.accessibilityIdentifier == "bot-chats-drawer.overlay" })
++        // Use the real toolbar in the account-free launcher.
++        let search = DrawerToolbar()
++        search.frame = CGRect(x: 0, y: 100, width: overlay.bounds.width, height: 44)
++        overlay.addSubview(search)
++        search.beginSearch()
++        let field = try #require(search.hqFirstResponder)
++        try await Task.sleep(for: .milliseconds(550))
++        #expect(field.isFirstResponder)
++        drawer.close()
++        #expect(!field.isFirstResponder)
++        drawer.open(animated: false)
++        try await Task.sleep(for: .milliseconds(400))
++        #expect(drawer.isPresented)
++        #expect(drawer.progress == 1)
++    }
++    #endif
++
+     @Test("Drawer fills the chat container full-width across iPhone and iPad panes")
+     func drawerWidth() {
+         #expect(BotChatsDrawerRules.drawerWidth(containerWidth: 393) == 393)
+--- a/App/Root/MainTabController.swift
++++ b/App/Root/MainTabController.swift
+@@ -310,9 +310,13 @@
+     override var selectedViewController: UIViewController? {
+         get { super.selectedViewController }
+         set {
+-            let changed = newValue !== super.selectedViewController
+-            super.selectedViewController = newValue
+-            if changed { reportShownTab() }
++            guard newValue !== super.selectedViewController else {
++                super.selectedViewController = newValue
++                return
++            }
++            // Keep the system bar's selection, retap and delegate callbacks.
++            switchPage { super.selectedViewController = newValue }
++            reportShownTab()
+         }
+     }
+     #endif

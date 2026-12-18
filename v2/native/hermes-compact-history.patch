@@ -1,0 +1,104 @@
+diff --git a/gateway/session_controls.py b/gateway/session_controls.py
+index adedc98..0f291a1 100644
+--- a/gateway/session_controls.py
++++ b/gateway/session_controls.py
+@@ -136,6 +136,74 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
+                                'approval.respond', 'clarify.respond'})
+ 
+ 
++def _public_history_row(row):
++    metadata = row.get("display_metadata") or {}
++    return (isinstance(metadata, dict) and "display_content" not in row
++            and not any(row.get(k) for k in ("archived", "compacted", "truncated", "content_truncated",
++                                             "display_payload_ref", "model_only", "modelOnly", "commentary_withheld"))
++            and row.get("active") not in (0, False) and "analysis" not in (
++                row.get("channel"), row.get("phase"), metadata.get("phase"))
++            and not metadata.get("model_only") and not metadata.get("commentary_withheld"))
++
++
++def _compact_model_notice(row):
++    """Only the public label. Never copy a system instruction into the transcript."""
++    text = row.get("content")
++    if (row.get("role") != "user" or row.get("display_kind") != "model_switch"
++            or not _public_history_row(row) or not isinstance(text, str)):
++        return row
++    match = re.match(r"^\[System: The active model for this chat has changed to ([a-zA-Z0-9_.:@/+-]{1,192}?)"
++                     r"(?: via provider ([a-zA-Z0-9_.:@/+-]{1,96}?))?\. From this point", text)
++    if not match:
++        return row
++    label = "Model changed to " + match[1] + (" · " + match[2] if match[2] else "")
++    return {**row, "content": label, "display_metadata": {"display_text": label}}
++
++
++def _compact_tool_outcome(row, name):
++    """Failure bit or bounded task receipt. Never return raw tool output or a decision."""
++    import json
++    if (name not in ("todo", "todo_list", "react_to_message", "tasks_add", "tasks_offer")
++            or row.get("display_kind") not in (None, "", "normal", "message")
++            or not _public_history_row(row)):
++        return {}
++    if row.get("is_error") is True:
++        return {"is_error": True}
++    raw = row.get("content")
++    if not isinstance(raw, str) or len(raw) > 65536:
++        return {}
++    try:
++        data = json.loads(raw)
++    except (ValueError, RecursionError):
++        return {}
++    if not isinstance(data, dict):
++        return {}
++    if data.get("ok") is False or data.get("success") is False or data.get("error"):
++        return {"is_error": True}
++    if name not in ("tasks_add", "tasks_offer"):
++        return {}
++    item = data.get("task" if name == "tasks_add" else "offer", data)
++    if not isinstance(item, dict):
++        return {}
++    def label(value):
++        return isinstance(value, str) and 0 < len(value) <= 512 and value.isprintable()
++    if not label(item.get("id")):
++        return {}
++    if name == "tasks_add":
++        if not label(item.get("title")) or type(item.get("rev")) is not int or item["rev"] < 1:
++            return {}
++        receipt = {"id": item["id"], "rev": item["rev"], "title": item["title"]}
++    else:
++        tasks = item.get("tasks")
++        if (not label(item.get("list")) or not isinstance(tasks, list) or len(tasks) > 50
++                or any(not isinstance(t, dict) or not label(t.get("title")) for t in tasks)):
++            return {}
++        receipt = {k: item[k] for k in ("id", "bot", "session_id", "list", "state", "why") if label(item.get(k))}
++        receipt["tasks"] = [{"title": t["title"]} for t in tasks]
++    text = json.dumps(receipt, separators=(",", ":"))
++    return {"result": text} if len(text) <= 8192 else {}
++
++
+ def display_projection(history, profile_home, image_urls=True):
+     """Main's TUI display rows for a snapshot's stored rows: the sidecar's own
+     ``_history_to_messages`` (compaction handoffs stripped, ``/steer`` unwrapped, tool rows
+@@ -143,7 +211,23 @@ def display_projection(history, profile_home, image_urls=True):
+     image parts read ``[image]``."""
+     from tui_gateway import server
+     rows = [{**row, '_row_id': row['row_id']} if 'row_id' in row else row for row in history]
+-    return server._history_to_messages(rows, profile_home=profile_home, image_urls=image_urls)
++    tools = {}
++    for row in rows:
++        call = row.get("tool_call_id")
++        if row.get("role") == "tool" and isinstance(call, str) and call:
++            tools[call] = row if call not in tools else None
++    displayed = server._history_to_messages([_compact_model_notice(row) for row in rows],
++                                            profile_home=profile_home, image_urls=image_urls)
++    for step in displayed:
++        call = step.get("tool_call_id")
++        if step.get("role") != "tool" or not isinstance(call, str) or "result" in step:
++            continue
++        source = tools.get(call)
++        if (source and source.get("timestamp") == step.get("timestamp")
++                and (source.get("tool_name") or source.get("name")) == step.get("name")
++                and (not source.get("name") or source["name"] == step.get("name"))):
++            step.update(_compact_tool_outcome(source, step.get("name")))
++    return displayed
+ 
+ 
+ def model_only(row):

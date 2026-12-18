@@ -1,0 +1,405 @@
+import {categories as notificationCategories} from './shared/notifications'
+import { agentResults, categories, matchWords, pages, settingsPageLabels, words } from './shared/agent'
+import { canOpenAgent, canOpenPreference, canUseMicrophone, isOpenClaw, isRemote } from './shared/availability'
+import { clawSearchText, clawSections, type ClawSection } from './shared/clawSections'
+import type { HostInfo } from './shared/types'
+import { destinations } from './workspace'
+import type { GatewayEntry } from './shared/utilityWindows'
+import { settingsTabs, type Preferences, type SettingsTab, type SettingsRoute } from './store'
+
+type Section = {
+  aliases: string
+  bot?: boolean
+  controls?: [label: string, aliases: string][]
+}
+
+// Control names match an accessible label or data-setting-focus in the owning page.
+const sections: Record<SettingsTab, Section> = {
+  General: {
+    aliases: 'this Mac app HQ Bot preferences account',
+    controls: [
+      ['My profile', 'local account photo display name avatar'],
+      ['Check plugins at launch', 'plugin update reminders startup'],
+      ['Show intro at launch','splash screen welcome'],
+      ['Open at launch','startup destination last chat tasks jobs inbox sessions'],
+      ['Date language', 'locale date format language and region'],
+      ['Hardware acceleration', 'GPU graphics'],
+      ['Largest attachment', 'maximum file size attachment limit upload paste megabytes MB'],
+      ['Time zone', 'timezone clock'],
+    ],
+  },
+  Appearance: {
+    aliases: 'display look and feel style personalize layout',
+    controls: [
+      ['Theme', 'dark light mode follow system theme and color'],
+      ['Accent color', 'colour'],
+      ['App look','paper cool gray skin palette hermes OpenClaw portal nous'],
+      ['Desktop look','hermes OpenClaw palette'],
+      ['Desktop radius','desktop look corners'],
+      ['Desktop composer','desktop look glass box'],
+      ['Interface text','scale font larger'],
+      ['Interface spacing','density compact relaxed'],
+      ['Interface corners','square rounded'],
+      ['Attach files','composer toolbar'],
+      ['Model selector','composer toolbar'],
+      ['Message bar','compact classic composer toolbar text input field box bottom bar'],
+      ['Dictation button','composer toolbar'],
+      ['Voice chat button','composer toolbar'],
+      ['Message size','font text scale'],
+      ['Message spacing','density compact relaxed'],
+      ['Chat background','wallpaper dots grid accent tint plain none remove clear reset no background'],
+      ['Bubble style','corners rounded square outline'],
+      ['Bubble finish','glass solid card tinted'],
+      ['Bubble corners','radius size'],
+      ['Message color','custom colour outgoing'],
+      ['Bot message color','custom colour face outgoing'],
+      ['Plain replies','assistant decoration'],
+      ['Composer shape','corners rounded square text input field'],
+      ['Increase contrast','accessibility'],
+      ['Working Ring', 'outline busy bot activity'],
+      ['Thinking Bar', 'reasoning effort motion lightspeed afterburner calm'],
+      ['Dock icon', 'app icon macOS artwork'],
+      ['Dock icon appearance', 'macOS dark light automatic'],
+      ['Reset chat appearance','restore chat style'],
+      ['Kanban in sidebar','board pin tab automatic show hide'],
+      ['Compact sidebar', 'collapse hide Bot list sidebar and tabs'],
+      ['New chat introduction','bot description intro splash greeting on empty chats'],
+      ['New chat tips','chat actions in app hints'],
+      ['Files in chat','file browser working folder chat header files button in chats'],
+      ['Other chats at the top','tabs session strip switch chats'],
+      ['Chats under Bots','sidebar placement sessions'],
+      ['Pinned Bots','faces rows pinned sidebar'],
+      ['Reset interface and chat appearance', 'restore defaults'],
+    ],
+  },
+  'Chat & browser': {
+    aliases: 'conversation replies web browsing',
+    controls: [
+      ['Message reactions','emoji like reply'],
+      ['Show tool steps', 'inline steps'],
+      ['Open links in','web URL default browser Safari browser beside chat links and browser'],
+      ['Restore browser tabs','browser history pinned pages'],
+      ['Keep website sign-ins','account browser cookies persist logins'],
+      ['Show link previews','titles site icons favicon links'],
+      ['Show result cards', 'rich cards drafts choices suggestions'],
+      ['File changes', 'patches diffs edits collapsed expanded'],
+      ['Show thinking summaries', 'provider reasoning summaries'],
+      ['Live tool calls', 'tool layout placement bubbles rows header bottom'],
+      ['Show completed tool summaries', 'keep completed steps finished tool calls'],
+    ],
+  },
+  'Typing & shortcuts': {
+    aliases: 'input',
+    controls: [
+      ['Send while replying', 'auto steer queue busy'],
+      ['Keyboard shortcuts', 'hotkeys commands'],
+      ['Default project folder','new chat working directory cwd'],
+      ['New chat shortcut','cmd n command n'],
+      ['Ask in Sessions','new chat asks for a project session list'],
+      ['Ask for a project','new chat project prompt keyboard'],
+      ['Wait for models','refresh catalog model picker'],
+      ['Bot for Apple Shortcuts','Siri voice shortcut default Bot'],
+      ['Bot for new chats','main bot default bot ask every time'],
+      ['System-wide New Chat','global shortcut hotkey command control option n'],
+      ['Recent chats in Dock','dock menu shortcuts favorites memo'],
+      ['Share Menu','sharing extensions mac system settings share service'],
+      ['Check spelling in messages', 'spellcheck spell check typing and sending'],
+      ['Send with ⌘ Return', 'command cmd enter shortcut newline'],
+    ],
+  },
+  Notifications: {
+    aliases: 'texting',
+    controls: [
+      ['Completion sound','reply finished tone bell'],
+      ['Desktop notifications', 'alerts banners'],
+      ['Show notification previews', 'show message previews notification text'],
+      ...Object.values(notificationCategories).map((label):[string,string]=>[label,'alert notifications for '+label]),
+      ['Answer approvals with Touch ID','biometric notification actions'],
+    ],
+  },
+  'Device Access': {
+    aliases: 'Mac permissions device access recent requests privacy',
+    controls: [
+      ['Contacts','address book phone numbers birthdays'],
+      ['Location','coordinates street address while locked'],
+      ['Reminders','Apple Reminders lists'],
+      ['Calendar','Apple Calendar events'],
+      ['Photos','library photos videos JPEG favorites'],
+      ['Email drafts','mail drafts'],
+    ],
+  },
+  'Voice & microphone': {
+    aliases: 'voice chat speaking speed read aloud',
+    controls: [['Read replies aloud','automatic speech read aloud'],['Microphone button','voice memo dictate'],['Memo playback speed','voice memo rate'],['Default voice engine','GPT Live Grok Live realtime'],['Live words','preview dictation partial audio transcript recognition'],['Voice chat engine','GPT Live Grok Live realtime'],['Phone calls','Samplehost assistant recording number call history'],['Dictation shortcut','record voice keyboard'],['Microphone', 'audio input device'], ['Gateway transcription', 'speech to text dictate'],
+      ['Gateway speech','text to speech synthesis'],['Test microphone','check input level'],['Play test sound','speaker diagnostics'], ['Send memo on release','record audio message'],
+      ['Include memo transcript','voice note transcription'], ['Dictation corrections','word fixes heard as replace with'], ['Check live voice','speech diagnostics engines']],
+  },
+  'Backup & recovery': { aliases: 'restore import export reset layout sync gateway devices',controls:[['Keep recent chats offline','cache encrypted local history'],['Gateway settings backup','Hermes import export reset restore defaults'],['Import from HQ','migrate previous app drafts history parked messages Favorites']] },
+  'About HQ Bot': { aliases: 'updates version help', controls:[
+    ['What’s new','release notes changelog'],['Support','help website'],['Community on Discord','join chat'],
+    ['Privacy policy','privacy policy'],['Open source licenses','legal notices acknowledgements']
+  ] },
+  'Tools & permissions': { aliases: 'manage access toolsets MCP servers', bot: true },
+  'Tile Model':{aliases:'dashboard tiles scheduled jobs default fallback model pause resume automatic updates',bot:true},
+  'Check-ins':{aliases:'proactivity proactive suggestions check ins nudges quiet hours schedule find items teammates watch',bot:true},
+  'Vault & keys': { aliases: 'passwords', bot: true },
+  Usage: { aliases: 'usage & billing plan cost allowance tokens Nous invoices credits payment method renewal auto reload', bot: true },
+}
+
+type Match = { tab: SettingsTab; name: string; bot?: boolean; focus?: string }
+
+function settingsMatches(
+  query: string,
+  prefs: Pick<Preferences, 'showSteps' | 'notifications'> & Partial<Pick<Preferences, 'appearance'>>,
+  remote = false,
+  openClaw = false,
+) {
+  const term = words(query)
+    .replace(/\bsettings?\b/g, '')
+    .trim()
+  const matches: Match[] = []
+  for (const tab of settingsTabs) {
+    if (openClaw && tab === 'Device Access') continue
+    const { aliases, controls, bot } = sections[tab]
+    if (remote && tab === 'Voice & microphone') {
+      if (term) {
+        for (const [name, aliases] of controls ?? []) {
+          if (openClaw && !['Read replies aloud', 'Memo playback speed'].includes(name)) continue
+          if (matchWords(name + ' ' + aliases, term)) matches.push({ tab, name, focus: name })
+        }
+      }
+      if (
+        !term ||
+        matchWords(
+          openClaw
+            ? 'Read aloud speaking voice speed'
+            : 'Read aloud speaking voice speed gateway transcription gateway speech voice memo dictation corrections word fixes diagnostics',
+          term,
+        )
+      )
+        matches.push({ tab, name: 'Read aloud' })
+      continue
+    }
+    if (remote && tab === 'Vault & keys') {
+      if (!term || matchWords('Vault passwords', term)) matches.push({ tab, name: 'Vault', bot })
+      continue
+    }
+    if (!term || words(tab) === term) {
+      matches.push({
+        tab,
+        name: tab,
+        bot,
+        focus: tab === 'Notifications' ? 'Desktop notifications' : undefined,
+      })
+      continue
+    }
+    const fields = controls?.filter(([label, other]) => matchWords(label + ' ' + other, term))
+    if (fields?.length) {
+      for (const [name] of fields) {
+        if (name === 'Import from HQ' && !remote) continue
+        if (
+          openClaw &&
+          [
+            'Send while replying',
+            'Default project folder',
+            'Ask in Sessions',
+            'Ask for a project',
+            'Kanban in sidebar',
+            'Files in chat',
+            'Check plugins at launch',
+            'Import from HQ',
+            'Message reactions',
+            'Gateway settings backup',
+            'Answer approvals with Touch ID',
+            'Dictation button',
+            'Voice chat button',
+          ].includes(name)
+        )
+          continue
+        let focus = name
+        if (name === 'Model selector' && prefs.appearance?.['hqn.composerStyle'] === 'classic')
+          focus = 'Message bar'
+        const desktop = prefs.appearance?.['hqn.theme.desktopLook'] === true
+        if (
+          (!desktop && ['Desktop radius', 'Desktop composer'].includes(name)) ||
+          (desktop && ['Bubble finish', 'Message color'].includes(name))
+        )
+          focus = 'Desktop look'
+        if (!prefs.showSteps && (name === 'Live tool calls' || name === 'Show completed tool summaries'))
+          focus = 'Show tool steps'
+        if (!prefs.notifications && tab === 'Notifications' && name !== 'Completion sound')
+          focus = 'Desktop notifications'
+        matches.push({ tab, name, focus })
+      }
+    } else if (matchWords(tab + ' ' + aliases, term)) matches.push({ tab, name: tab, bot })
+  }
+  // Direct control and page names beat keywords on a different page.
+  if (term) {
+    const parts = term.split(/\s+/)
+    const direct = (match: Match) => {
+      const tokens = words(match.name).split(' ')
+      return Number(parts.every((part) => tokens.includes(part)))
+    }
+    matches.sort((a, b) => direct(b) - direct(a))
+  }
+  return matches
+}
+
+// The palette and the Settings sidebar resolve to the same control and prerequisite.
+export function preferenceResults(query: string, prefs: Preferences, host?: HostInfo) {
+  const recording = canUseMicrophone(host, prefs)
+  const matches = settingsMatches(query, prefs, isRemote(host), isOpenClaw(host))
+  return matches.filter(({ tab, name }) => {
+    if (tab === 'Voice & microphone') {
+      if (
+        host?.readOnly &&
+        [
+          'Gateway transcription',
+          'Gateway speech',
+          'Live words',
+          'Default voice engine',
+          'Voice chat engine',
+        ].includes(name)
+      )
+        return false
+      if (
+        !recording &&
+        [
+          'Microphone',
+          'Microphone button',
+          'Dictation shortcut',
+          'Send memo on release',
+          'Include memo transcript',
+          'Dictation corrections',
+          'Test microphone',
+          'Play test sound',
+        ].includes(name)
+      )
+        return false
+    }
+    if (!canOpenPreference(host, tab)) return false
+    if (host?.readOnly && name === 'Default project folder') return false
+    if (!host?.touchID && name === 'Answer approvals with Touch ID') return false
+    if (name === 'Ask for a project' && prefs.newChatKey?.mode === 'botChat') return false
+    return (
+      host?.platform === 'darwin' ||
+      ![
+        'Working Ring',
+        'Thinking Bar',
+        'Dock icon',
+        'Dock icon appearance',
+        'Share Menu',
+        'Recent chats in Dock',
+        'System-wide New Chat',
+        'Bot for Apple Shortcuts',
+      ].includes(name)
+    )
+  })
+}
+
+type GatewayResult = { name: string; detail: string; entry?: GatewayEntry }
+export function gatewayResults(query: string, host?: HostInfo) {
+  const term = words(query)
+    .replace(/\bsettings?\b/g, '')
+    .replace(/\badding\b/g, 'add')
+    .replace(/\bchanging\b/g, 'change')
+    .replace(/\bswitching\b/g, 'switch')
+    .trim()
+  const matches: GatewayResult[] = []
+  if (!term) return matches
+  if (
+    /\b(add|new|another|second|address)\b/.test(term) &&
+    /(gateway|server|connection)/.test(term) &&
+    matchWords('add new another connect to second remote hermes gateways servers connections address', term)
+  )
+    matches.push({ name: 'Add gateway', detail: 'Connect to a Hermes address', entry: 'add' })
+  if (
+    matchWords(
+      'gateways change switch choose open saved other manage edit rename remove remote connect sign in nous servers accounts connections read only background all together',
+      term,
+    )
+  )
+    matches.push({ name: 'Gateways', detail: 'Switch gateways or manage saved connections' })
+  if (host?.platform === 'darwin') {
+    if (
+      /cloud|hosted/.test(term) &&
+      matchWords(
+        'Hermes Cloud hosted agents Desktop compute storage spending team Nous Portal gateway connect add',
+        term,
+      )
+    )
+      matches.push({ name: 'Hermes Cloud', detail: 'Manage hosted agents and desktops', entry: 'cloud' })
+    if (
+      /ssh|tunnel|forward/.test(term) &&
+      matchWords('Connect with SSH key tunnel forwarded private previews gateway add', term)
+    )
+      matches.push({
+        name: 'Connect with SSH',
+        detail: 'Connect to a private Hermes dashboard',
+        entry: 'ssh',
+      })
+  }
+  if (
+    /open ?claw/.test(term) &&
+    matchWords('Connect to OpenClaw Open Claw gateway setup code token password sign in chat add', term)
+  )
+    matches.push({ name: 'Connect to OpenClaw', detail: 'Open Bots and chats in HQ', entry: 'openclaw' })
+  return matches
+}
+
+type ConfigurationResult = {
+  name: string
+  detail: string
+  route: Exclude<SettingsRoute, { page: 'preferences' }>
+  section: 'OpenClaw' | 'Interactive setup' | 'Hermes' | 'Advanced settings' | 'Settings' | 'Chat'
+}
+
+export function configurationResults(query: string, host?: HostInfo) {
+  const matches: ConfigurationResult[] = []
+  const remote = isRemote(host)
+  if (isOpenClaw(host)) {
+    for (const [key, name] of Object.entries(clawSections))
+      if (canOpenAgent(host, 'system', key) && matchWords(clawSearchText(key as ClawSection, host?.clawCatalogs?.skillSearch), query))
+        matches.push({
+          section: 'OpenClaw',
+          name,
+          detail: 'OpenClaw tools',
+          route: { page: 'system', query: key },
+        })
+    return matches
+  }
+  for (const [page, key, name, detail] of agentResults(query)) {
+    if (!canOpenAgent(host, page, key)) continue
+    matches.push({
+      section: page === 'setup' ? 'Interactive setup' : 'Hermes',
+      name: page === 'setup' && key === 'config' ? 'Agent behavior setup' : name,
+      detail,
+      route: { page, query: key },
+    })
+  }
+  for (const [page, label, description] of pages) {
+    if (Object.hasOwn(destinations, page) || !canOpenAgent(host, page)) continue
+    const chat = page === 'session' || page === 'slash'
+    const name = remote && page === 'system' ? 'System status' : (settingsPageLabels[page] ?? label)
+    const detail =
+      remote && page === 'system'
+        ? 'Gateway status and activity'
+        : remote && page === 'model'
+          ? 'Provider accounts and API keys'
+          : description
+    const alias = page === 'session' ? 'Conversation details' : ''
+    if (matchWords(['Hermes', alias, label, name, detail].join(' '), query))
+      matches.push({ section: chat ? 'Chat' : 'Settings', name, detail, route: { page } })
+  }
+  for (const [id, label, detail] of remote ? [] : categories) {
+    const name = id === 'models' ? 'Model & reasoning' : id === 'memory' ? 'Memory settings' : label
+    if (matchWords([name, label, detail].join(' '), query))
+      matches.push({
+        section: name === label ? 'Advanced settings' : 'Settings',
+        name,
+        detail,
+        route: { page: 'settings', query: '#' + id },
+      })
+  }
+  return matches
+}

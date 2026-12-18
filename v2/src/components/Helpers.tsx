@@ -1,0 +1,408 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  CircleAlert,
+  Clock3,
+  FileText,
+  GitFork,
+  ListTree,
+  Search,
+  Square,
+  Terminal,
+  Wrench,
+} from 'lucide-react'
+import { get, update } from '../store'
+import { errorText } from '../shared/identity'
+import { liveHelper, reconcileHelpers, type Helper } from '../shared/helpers'
+import type { Thread } from '../shared/types'
+import { Button } from './ui'
+import './helpers.css'
+
+const words = {
+  running: 'Running',
+  queued: 'Queued',
+  completed: 'Done',
+  interrupted: 'Stopped',
+  failed: 'Failed',
+  timeout: 'Timed out',
+  error: 'Failed',
+  inactive: 'No longer active',
+}
+function elapsed(h: Helper, at: number) {
+  const seconds = Math.max(0, Math.floor(((h.end ?? at) - h.start) / 1000))
+  const two = (n: number) => String(n).padStart(2, '0')
+  return (
+    (seconds >= 3600
+      ? Math.floor(seconds / 3600) + ':' + two(Math.floor(seconds / 60) % 60)
+      : Math.floor(seconds / 60)) +
+    ':' +
+    two(seconds % 60)
+  )
+}
+function Assignment({ goal }: { goal: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const long = goal.length > 140 || goal.split('\n').length > 3
+  return (
+    <>
+      <h3 className={long && !expanded ? 'helper-folded' : ''}>{goal}</h3>
+      {long && (
+        <button className="helper-assignment" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Show less' : 'Full assignment'}
+        </button>
+      )}
+    </>
+  )
+}
+function Mark({ h }: { h: Helper }) {
+  const Icon =
+    h.status === 'completed'
+      ? Check
+      : h.status === 'queued'
+        ? Clock3
+        : liveHelper(h)
+          ? GitFork
+          : h.status === 'failed' || h.status === 'error' || h.status === 'timeout'
+            ? CircleAlert
+            : Square
+  return (
+    <span className={'helper-mark ' + h.status}>
+      <Icon size={16} />
+    </span>
+  )
+}
+function Report({ h }: { h: Helper }) {
+  const [all, expand] = useState(false)
+  return (
+    <>
+      {h.summary && <p className="helper-result">{h.summary}</p>}
+      {h.steps.length > 0 && (
+        <>
+          <div className="helper-steps-title">
+            <strong>Steps</strong>
+            {h.steps.length > 12 && (
+              <button onClick={() => expand(!all)}>{all ? 'Latest 12' : 'Show all ' + h.steps.length}</button>
+            )}
+          </div>
+          <ol>
+            {(all ? h.steps : h.steps.slice(-12)).map((s, i) => {
+              const Icon = /read|write|edit/.test(s.tool)
+                ? FileText
+                : /search|find/.test(s.tool)
+                  ? Search
+                  : /terminal|shell/.test(s.tool)
+                    ? Terminal
+                    : Wrench
+              return (
+                <li key={i}>
+                  <Icon size={14} />
+                  <span>
+                    {s.tool.replaceAll('_', ' ')}
+                    {s.text && s.tool ? ' · ' : ''}
+                    {s.text}
+                  </span>
+                  <time>{elapsed({ ...h, end: undefined }, s.at)}</time>
+                </li>
+              )
+            })}
+          </ol>
+        </>
+      )}
+      {h.files.length > 0 && (
+        <details>
+          <summary>Files · {h.files.length}</summary>
+          {h.files.map((file) => (
+            <p key={file}>{file}</p>
+          ))}
+        </details>
+      )}
+      {h.output && (
+        <details open>
+          <summary>Output</summary>
+          <pre>{h.output}</pre>
+        </details>
+      )}
+      {!h.summary && !h.steps.length && !h.output && !h.files.length && <small>No steps reported yet.</small>}
+    </>
+  )
+}
+
+export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: string; threadKey: string;panel?:boolean }) {
+  const { profile, running, readonly } = t
+  const rows = t.helpers ?? []
+  const active = rows.filter(liveHelper)
+  const [open, show] = useState(panel)
+  const [target, choose] = useState('')
+  const [reports, viewReports] = useState(false)
+  const [confirm, ask] = useState(false)
+  const [now, tick] = useState(Date.now)
+  const [unavailable, warn] = useState(false)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const back = useRef<HTMLButtonElement>(null)
+  const current = rows.find((h) => h.id === target)
+  const watching = open && current && liveHelper(current) ? current.id : ''
+  const liveCount = active.length
+  function change(id: string, fn: (h: Helper) => Partial<Helper>) {
+    update(threadKey, (old) =>
+      old.sid !== sid || old.profile !== profile
+        ? old
+        : { ...old, helpers: old.helpers?.map((h) => (h.id === id ? { ...h, ...fn(h) } : h)) },
+    )
+  }
+  useEffect(() => {
+    if(panel)return // The chat shelf owns the list subscription.
+    let cancelled = false
+    let timer: number
+    async function poll() {
+      const before = get().threads[threadKey]?.helpers
+      try {
+        const res = await window.hq.rpc(profile, 'subagent.list', { session_id: sid })
+        if (cancelled) return
+        warn(false)
+        update(threadKey, (old) => {
+          if (
+            !Array.isArray(res.subagents) ||
+            old.profile !== profile ||
+            old.sid !== sid ||
+            old.helpers !== before ||
+            (!old.helpers?.length && !res.subagents?.length)
+          )
+            return old
+          return { ...old, helpers: reconcileHelpers(old.helpers ?? [], res.subagents ?? [], Date.now()) }
+        })
+      } catch {
+        if (!cancelled) warn(true)
+      }
+      if (!cancelled && (running || liveCount)) timer = window.setTimeout(poll, 5000)
+    }
+    void poll()
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [threadKey, sid, profile, running, liveCount,panel])
+  useEffect(() => {
+    if (!liveCount) return
+    tick(Date.now())
+    const timer = window.setInterval(() => tick(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [liveCount])
+  useEffect(() => {
+    if (!watching) return
+    let cancelled = false
+    let timer: number
+    async function tail() {
+      try {
+        const res = await window.hq.rpc(profile, 'subagent.tail', { session_id: sid, subagent_id: watching })
+        if (!cancelled && res.text) change(watching, () => ({ output: res.text?.slice(-16384) }))
+      } catch {
+        /* A gateway can stream steps without offering an output tail. */
+      }
+      if (!cancelled) timer = window.setTimeout(tail, 3500)
+    }
+    void tail()
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [threadKey, sid, profile, watching])
+  useEffect(() => {
+    if (!rows.length) {
+      show(false)
+      viewReports(false)
+    }
+    if (!current) {
+      choose('')
+      ask(false)
+    }
+  }, [rows.length, current?.id])
+  function navigate(id = '', reports = false) {
+    ask(false)
+    choose(id)
+    viewReports(reports)
+    const origin = document.activeElement
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body || document.activeElement === origin)
+        (id || reports ? back : toggle).current?.focus()
+    })
+  }
+  function collapse() {
+    show(false)
+    navigate()
+  }
+  async function act(h: Helper, stop: boolean) {
+    if (h.busy || !liveHelper(h) || readonly) return
+    const args = { session_id: sid, subagent_id: h.id }
+    const text = h.draft?.trim()
+    if (!stop && (!text || h.steer === false)) return
+    ask(false)
+    change(h.id, () => ({ busy: true, feedback: undefined }))
+    try {
+      if (stop) {
+        const result = await window.hq.rpc(profile, 'subagent.interrupt', args)
+        if (!result.found) throw Error('Helper is no longer active.')
+      } else {
+        const result = await window.hq.rpc(profile, 'subagent.steer', { ...args, text: text! })
+        if (result.status !== 'queued') throw Error('Guidance was not accepted.')
+      }
+      change(h.id, (row) => ({
+        busy: false,
+        feedback: liveHelper(row) ? (stop ? 'Stop requested.' : 'Guidance queued.') : undefined,
+        draft: !stop && row.draft === h.draft ? '' : row.draft,
+      }))
+    } catch (e) {
+      change(h.id, () => ({ busy: false, feedback: errorText(e) }))
+    }
+  }
+  if (!rows.length) return null
+  const count = rows.length + ' helper' + (rows.length === 1 ? '' : 's')
+  const states = [...new Set(rows.map((h) => words[h.status]))]
+    .map((word) => rows.filter((h) => words[h.status] === word).length + ' ' + word.toLowerCase())
+    .join(' · ')
+  const h = current
+  return (
+    <section
+      aria-label={panel?'Chat helpers':'Helpers'}
+      className={'helpers' + (open ? ' expanded' : '')}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !open || e.nativeEvent.isComposing) return
+        e.preventDefault()
+        if (confirm) {
+          ask(false)
+          requestAnimationFrame(() => back.current?.focus())
+        } else if (h || reports) navigate()
+        else collapse()
+      }}
+    >
+      <div className="helper-bar">
+        {open && (h || reports) ? (
+          <button ref={back} onClick={() => navigate()}>
+            <ChevronLeft size={15} />
+            All helpers
+          </button>
+        ) : null}
+        {(!open || (!h && !reports)) && (
+          <button
+            ref={toggle}
+            aria-expanded={open}
+            aria-label={(open ? 'Collapse' : 'Expand') + ' helper activity, ' + count + ', ' + states}
+            className="helper-toggle"
+            onClick={() => (open ? collapse() : show(true))}
+          >
+            <GitFork size={16} />
+            <strong>{open ? 'Activity' : count}</strong>
+            <span className="ellipsis">{states}</span>
+            {!open && (
+              <>
+                <span className="helper-preview ellipsis">{(active[0] ?? rows[0]).goal}</span>
+                <time>{elapsed(active[0] ?? rows[0], now)}</time>
+                <ChevronDown size={15} />
+              </>
+            )}
+          </button>
+        )}
+        {open && !reports && (
+          <button className="helper-reports" onClick={() => navigate('', true)}>
+            <ListTree size={15} />
+            Reports &amp; Steps
+          </button>
+        )}
+        {open && <Button plain icon={ChevronUp} label="Collapse activity" size={15} onClick={collapse} />}
+      </div>
+      {open && (
+        <div className="helper-scroll" key={reports ? 'reports' : target}>
+          {unavailable && <small role="status">Can’t refresh helpers. Showing recent activity.</small>}
+          {reports ? (
+            <>
+              <h3>Reports &amp; Steps</h3>
+              {rows.map((item) => (
+                <article key={item.id}>
+                  <button onClick={() => navigate(item.id)}>
+                    <Mark h={item} />
+                    <strong>{item.goal}</strong>
+                    <ChevronRight size={14} />
+                  </button>
+                  <Report h={item} />
+                </article>
+              ))}
+            </>
+          ) : !h ? (
+            rows.map((item) => (
+              <button className="helper-row" key={item.id} onClick={() => navigate(item.id)}>
+                <Mark h={item} />
+                <span>
+                  <strong>{item.goal}</strong>
+                  <small className="ellipsis">
+                    {words[item.status]}
+                    {item.lastTool ? ' · ' + item.lastTool.replaceAll('_', ' ') : ''}
+                    {item.model ? ' · ' + item.model : ''}
+                  </small>
+                </span>
+                <time>{elapsed(item, now)}</time>
+                <ChevronRight size={14} />
+              </button>
+            ))
+          ) : (
+            <article>
+              <div className="helper-status">
+                <Mark h={h} />
+                <strong>{words[h.status]}</strong>
+                <time>{elapsed(h, now)}</time>
+                {!readonly && liveHelper(h) && !confirm && (
+                  <button className="helper-stop" disabled={h.busy} onClick={() => ask(true)}>
+                    <Square size={10} fill="currentColor" />
+                    Stop
+                  </button>
+                )}
+              </div>
+              <Assignment goal={h.goal} />
+              <small>
+                {[h.model, h.tools + ' tool' + (h.tools === 1 ? '' : 's')].filter(Boolean).join(' · ')}
+              </small>
+              {confirm && liveHelper(h) && (
+                <div className="helper-confirm">
+                  <strong>Stop this helper?</strong>
+                  <button className="secondary" onClick={() => ask(false)}>
+                    Cancel
+                  </button>
+                  <button className="helper-stop" onClick={() => void act(h, true)}>
+                    Confirm stop
+                  </button>
+                </div>
+              )}
+              {!readonly && ((liveHelper(h) && h.steer !== false) || h.draft) && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void act(h, false)
+                  }}
+                >
+                  <input
+                    aria-label="Steer this helper"
+                    placeholder="Steer this helper…"
+                    value={h.draft ?? ''}
+                    readOnly={!liveHelper(h) || h.steer === false}
+                    onChange={(e) => change(h.id, () => ({ draft: e.target.value, feedback: undefined }))}
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Send guidance"
+                    disabled={!liveHelper(h) || h.steer === false || !h.draft?.trim() || h.busy}
+                  >
+                    <ArrowUp size={17} />
+                  </button>
+                </form>
+              )}
+              {h.feedback && <small role="status">{h.feedback}</small>}
+              <Report h={h} />
+            </article>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}

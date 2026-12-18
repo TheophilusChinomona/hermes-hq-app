@@ -1,0 +1,386 @@
+import { useEffect, useState } from 'react'
+import { matchWords, type BoardCreate, type BoardEdit, type BoardInfo } from '../../shared/agent'
+import { get, useHQ } from '../../store'
+import { Row, Section, Select } from '../ui'
+import { AgentSearch } from './Config'
+import { useAction } from './Workspace'
+
+// Keep the current rows in place for background reads. An explicit refresh
+// retains the parent resource's normal progress, retry and focus behavior.
+export function useBoardUpdates<T extends { writable: boolean; board?: string }>(
+  initial: T | undefined,
+  paused: boolean,
+  read: () => Promise<T>,
+  board?: string,
+) {
+  const readOnly = useHQ((s) => s.host?.readOnly)
+  const [fresh, update] = useState<{ initial: T; current: T }>()
+  const current = fresh && fresh.initial === initial ? fresh.current : initial
+  const watching = current?.board ?? board
+  useEffect(() => {
+    if (!initial || paused) return
+    let closed = false
+    let reading = false
+    let pending = false
+    async function refresh() {
+      if (closed || reading || document.hidden) return
+      reading = true
+      try {
+        const current = await read()
+        if (!closed) update({ initial: initial!, current })
+      } catch {
+        /* Keep a visible board during a temporary disconnect. Manual refresh reports errors. */
+      } finally {
+        reading = false
+        if (pending) {
+          pending = false
+          void refresh()
+        }
+      }
+    }
+    function watch() {
+      if (watching) void window.hq.call('watchBoard', { board: watching }).catch(() => {})
+    }
+    const stop = window.hq.listen((event) => {
+      // The shared plugin socket uses the gateway's primary profile even
+      // when the currently selected workspace Bot is a different profile.
+      if (
+        event.kind === 'awake' ||
+        (event.kind === 'connection' && event.profile === 'default' && event.state === 'online')
+      ) {
+        watch()
+      } else if (event.kind !== 'boardChanged' || event.board !== watching) return
+      // This read may already have taken its snapshot. Coalesce later events
+      // into a single follow-up read, scoped to the same visible board or card.
+      if (reading) pending = true
+      else void refresh()
+    })
+    watch()
+    const id = setInterval(refresh, 8000)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      closed = true
+      stop()
+      if (watching) void window.hq.call('watchBoard', {}).catch(() => {})
+      clearInterval(id)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [initial, paused, watching])
+  // The helper reports file permissions. The gateway can also be read only
+  // on this Mac, even when the underlying SQLite file is writable.
+  return current?.writable && readOnly ? { ...current, writable: false } : current
+}
+
+// Count and verify every page, including the archive, against the board
+// revision that the helper will recheck under its write lock.
+async function reviewBoard(profile: string, { board, instance, boards }: BoardInfo) {
+  const original = boards.find((b) => b.slug === board)?.name
+  let revision: string | undefined
+  const pages: string[] = []
+  let count = 0
+  for (const archived of [false, true]) {
+    let offset = 0
+    for (;;) {
+      const page = await window.hq.call('agentBoard', { profile, board, archived, offset })
+      if (page.board !== board || page.instance !== instance || page.boards.find((b) => b.slug === board)?.name !== original)
+        throw Error('This board changed. Close Manage boards and review it again.')
+      if (!page.writable || get().host?.readOnly) throw Error('This board is read only.')
+      revision ??= page.revision
+      if (page.revision !== revision) throw Error('The tasks changed. Review this board before confirming again.')
+      // Retain a digest per page instead of holding every card in memory.
+      const bytes = new TextEncoder().encode(JSON.stringify(page.tasks))
+      pages.push(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).join())
+      count += page.tasks.length
+      if (!page.more) break
+      if (!page.tasks.length) throw Error('Could not check all tasks on this board.')
+      offset += page.tasks.length
+    }
+  }
+  if (!revision) throw Error('Could not verify this board.')
+  return { count, signature: pages.join('|'), revision }
+}
+
+export function BoardManager({
+  profile,
+  info,
+  done,
+  protect,
+}: {
+  profile: string
+  info: BoardInfo
+  done: (id?: string) => void
+  protect: (what?: 'task') => void
+}) {
+  const { board, boards, writable, revision } = info
+  const original = boards.find((b) => b.slug === board)?.name || board
+  const [q, search] = useState('')
+  const [name, rename] = useState(original)
+  const [removing, remove] = useState<{ action: 'archive' | 'remove'; count: number; signature: string; revision: string }>()
+  const [confirm, type] = useState('')
+  const action = useAction()
+  const dirty = name !== original || !!confirm
+  const matches = boards.filter((b) => matchWords(b.name + ' ' + b.slug, q))
+  useEffect(() => {
+    if (dirty) protect('task')
+    return () => protect()
+  }, [dirty, protect])
+  useEffect(() => {
+    if (!writable) {
+      remove(undefined)
+      type('')
+    }
+  }, [writable])
+  function review(kind: 'archive' | 'remove') {
+    void action.run(async () => {
+      const review = await reviewBoard(profile, info)
+      remove({ action: kind, ...review })
+    })
+  }
+  function submit(manage: BoardEdit) {
+    if (!writable) return
+    void action.run(async () => {
+      try {
+        if (manage.action !== 'rename') {
+          const latest = await reviewBoard(profile, info)
+          if (latest.signature !== removing?.signature || latest.revision !== manage.revision)
+            throw Error('The tasks changed. Review this board before confirming again.')
+        }
+        const result = await window.hq.call('agentBoard', { profile, board, manage })
+        done(result.board)
+      } catch (error) {
+        // Every failure ends the destructive confirmation, even a failed
+        // page read or a concurrent edit while the write lock was pending.
+        remove(undefined)
+        type('')
+        throw error
+      }
+    })
+  }
+  return (
+    <div className="agent-form">
+      <h3>Manage boards</h3>
+      <AgentSearch label="Find a board" value={q} change={search} />
+      <Section title="Shared boards">
+        {!matches.length && (
+          <Row>
+            <span role="status">No matching boards.</span>
+          </Row>
+        )}
+        {matches.map((b) => (
+          <Row
+            key={b.slug}
+            detail={b.slug}
+            action={!dirty && !action.busy && b.slug !== board ? () => done(b.slug) : undefined}
+            right={b.slug === board ? <small>Selected</small> : undefined}
+          >
+            {b.name}
+          </Row>
+        ))}
+      </Section>
+      <label>
+        Board name
+        <input
+          className="field"
+          maxLength={90}
+          value={name}
+          disabled={!writable || !!removing || action.busy}
+          onChange={(e) => rename(e.target.value)}
+        />
+      </label>
+      {board === 'default' ? (
+        <p>The default board always stays available.</p>
+      ) : !writable ? (
+        <p>This board is read only.</p>
+      ) : removing ? (
+        <>
+          <p>
+            {removing.action === 'archive' ? 'Archive' : 'Permanently delete'} “{original}” and its{' '}
+            {removing.count.toLocaleString()} {removing.count === 1 ? 'task' : 'tasks'} for every profile.{' '}
+            {removing.action === 'archive'
+              ? 'Hermes keeps an archived copy with the evidence.'
+              : 'This also deletes the evidence.'}
+          </p>
+          <label>
+            Type {board} to confirm
+            <input
+              className="field"
+              autoFocus
+              disabled={action.busy}
+              value={confirm}
+              onChange={(e) => type(e.target.value)}
+            />
+          </label>
+        </>
+      ) : null}
+      {action.feedback}
+      {action.busy && <p role="status">Checking board…</p>}
+      <div className="agent-actions">
+        {!removing && board !== 'default' && writable && (
+          <>
+            <button className="secondary" disabled={dirty || action.busy} onClick={() => review('archive')}>
+              Archive board
+            </button>
+            <button
+              className="secondary danger"
+              disabled={dirty || action.busy}
+              onClick={() => review('remove')}
+            >
+              Delete board
+            </button>
+          </>
+        )}
+        <span className="spacer" />
+        <button
+          className="secondary"
+          disabled={action.busy}
+          onClick={() => {
+            if (removing) {
+              remove(undefined)
+              type('')
+            } else done()
+          }}
+        >
+          Cancel
+        </button>
+        {removing && writable ? (
+          <button
+            className="primary"
+            disabled={action.busy || confirm !== board}
+            onClick={() => submit({ action: removing.action, confirm, revision: removing.revision })}
+          >
+            {removing.action === 'archive' ? 'Confirm archive' : 'Permanently delete board'}
+          </button>
+        ) : (
+          <button
+            className="primary"
+            disabled={!writable || action.busy || !name.trim() || name.trim() === original}
+            onClick={() => submit({ action: 'rename', revision, name })}
+          >
+            Save name
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function KanbanRouting({
+  task,
+  info,
+  edit,
+}: {
+  task: BoardCreate
+  info: BoardInfo
+  edit: (t: BoardCreate) => void
+}) {
+  const bots = useHQ((s) => (s.bots.length ? s.bots : s.localBots))
+  const [skills, type] = useState('')
+  const dependencies = info.tasks.filter((t) => t.status !== 'done')
+  const titles = new Map<string, number>()
+  for (const { title } of dependencies) titles.set(title, (titles.get(title) ?? 0) + 1)
+  return (
+    <>
+      <div className="kanban-routing">
+        <div>
+          Starting stage
+          <Select
+            label="Starting stage"
+            value={task.lane || 'blocked'}
+            change={(v) => edit({ ...task, lane: v as BoardCreate['lane'] })}
+            options={[
+              ['blocked', 'Blocked'],
+              ['triage', 'Triage'],
+              ['ready', 'Ready'],
+            ]}
+          />
+        </div>
+        <div>
+          Assignee
+          <Select
+            label="New task assignee"
+            value={task.assignee || ''}
+            change={(assignee) => edit({ ...task, assignee })}
+            options={[
+              ['', 'Unassigned'],
+              ...bots.filter((b) => !b.members).map((b): [string, string] => [b.id, b.name + ' · @' + b.id]),
+            ]}
+          />
+        </div>
+        <label>
+          Priority <small>(higher first)</small>
+          <input
+            className="field"
+            type="number"
+            aria-label="Priority"
+            title="Higher numbers go first"
+            min="-99999"
+            max="99999"
+            step="1"
+            value={Number.isNaN(task.priority) ? '' : (task.priority ?? 0)}
+            onChange={(e) => edit({ ...task, priority: e.target.valueAsNumber })}
+          />
+        </label>
+        <label>
+          Skills
+          <input
+            className="field"
+            placeholder="Comma-separated names"
+            value={skills}
+            maxLength={1400}
+            onChange={(e) => {
+              type(e.target.value)
+              edit({
+                ...task,
+                skills: [
+                  ...new Set(
+                    e.target.value
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                  ),
+                ],
+              })
+            }}
+          />
+        </label>
+        {dependencies.length > 0 && (
+          <div>
+            Wait for
+            <Select
+              label="Wait for task"
+              value={task.parents?.[0] || ''}
+              change={(v) => edit({ ...task, parents: v ? [v] : [] })}
+              options={[
+                ['', 'No dependency'],
+                ...dependencies.map(({ id, title }): [string, string] => [
+                  id,
+                  titles.get(title) === 1 ? title : title + ' · ' + id,
+                ]),
+              ]}
+            />
+          </div>
+        )}
+        <label>
+          <input
+            type="checkbox"
+            checked={!!task.goalMode}
+            onChange={(e) => edit({ ...task, goalMode: e.target.checked })}
+          />{' '}
+          Goal mode
+        </label>
+      </div>
+      {task.goalMode && <p>Hermes can take multiple turns to reach the goal.</p>}
+      <p>
+        {task.lane === 'ready'
+          ? task.parents?.length
+            ? 'Hermes can dispatch this task as soon as its dependency is complete. Model and tool charges may apply.'
+            : 'Hermes can dispatch this task immediately. Model and tool charges may apply.'
+          : task.lane === 'triage'
+            ? 'Starts in Triage for review.'
+            : 'Stays blocked until you unblock it.'}
+      </p>
+    </>
+  )
+}

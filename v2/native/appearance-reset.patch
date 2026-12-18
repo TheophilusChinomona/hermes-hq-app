@@ -1,0 +1,30 @@
+--- a/App/Theme/Theme.swift
++++ b/App/Theme/Theme.swift
+@@ -297,6 +297,8 @@
+         Backdrop.app.reset()
+         Backdrop.chats.reset()
+         WorkingRing.isOn = false
++        ThinkingDrive.chosen = .lightspeed
++        BotChatsStyle.saved = .branch
+         reload()
+     }
+ 
+--- a/App/Settings/Appearance/AppearancePage.swift
++++ b/App/Settings/Appearance/AppearancePage.swift
+@@ -438,6 +438,7 @@
+                     Haptics.play(.selection)
+                     Theme.shared.resetAppearance()
+                     workingRing = false
++                    model.thinkingDrive = ThinkingDrive.chosen
+                     #if targetEnvironment(macCatalyst)
+                     windowTransparency = true
+                     MacGlassShell.setUserTransparencyEnabled(true)
+@@ -445,7 +446,7 @@
+                 }
+                 Button("Cancel", role: .cancel) {}
+             } message: {
+-                Text("Resets both Hermes and OpenClaw themes, the look, Light or Dark, text size, chat bubbles, and backgrounds.")
++                Text("Resets both themes, Light or Dark, text size, chat bubbles, backgrounds, Thinking Bar, and list appearance. Keeps your tabs and app icon.")
+             }
+         } footer: {
+             HQSectionFooter {

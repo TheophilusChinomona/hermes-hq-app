@@ -1,0 +1,149 @@
+import type { Question, Thread, DesktopEvent } from './types'
+import { promptReview } from './questions'
+import { string } from './identity'
+import { previewSource } from '../hq/bot-preview'
+import { hiddenBody } from './displayContent'
+import { notificationPreview } from './notificationPreview'
+
+export const categories={
+  replies:'New replies', groups:'Group messages', approvals:'Approval requests', questions:'Questions and sign-in',
+  errors:'Errors and interruptions', work:'Completed work', billing:'Credits and usage', plugins:'Plugin alerts',
+  computer:'Computer activity',tasks:'Task reminders',inbox:'Job deliveries',
+}
+export type Category=keyof typeof categories
+export type NotificationPrefs={
+  notifications:boolean
+  showBody:boolean
+  muted:string[]
+  muteUntil:Record<string,number>
+  disabledAlerts:Category[]
+  approvalActions:boolean
+}
+export type ClearNotices={profile?:string;sid?:string;eventId?:string;category?:Category;includeReminders?:boolean}
+export type Notice={
+  profile:string; sid?:string; task?:string; delivery?:boolean; title:string; detail:string
+  category?:Category; eventId?:string; occurrence?:string; expires?:number; test?:boolean
+  decision?:Pick<Question,'id'|'generation'|'frame'|'rpc'> & {review:string;choices:string[];anchor?:string}
+}
+export function isMuted(p:Pick<NotificationPrefs,'muted'|'muteUntil'>,profile:string,now=Date.now()) {
+  return p.muted.includes(profile)||(p.muteUntil?.[profile]||0)>now
+}
+export const alertsOn=(p:NotificationPrefs,profile:string,category:Category)=>
+  p.notifications && !p.disabledAlerts?.includes(category) && !isMuted(p,profile)
+
+const computer=/^(?:computer|computer_use|desktop|terminal_screen|screen_control|computer_control)(?:[._-]|$)/i
+export function computerCall(name:string){
+  return computer.test(name)
+}
+export function creditKey(key: unknown) {
+  return key === 'credits.depleted' || key === 'credits.restored' ? key : undefined
+}
+
+// One billing event can be broadcast to several sessions of the same Bot.
+// Keep its claim until the last session withdraws it, or the account recovers.
+export class CreditClaims {
+  private active = new Map<string, { key: string; id: string; sessions: Set<string> }>()
+  show(profile: string, sid: string, key: string, id: string) {
+    const old = this.active.get(profile)
+    if (old?.key === key && old.id === id) {
+      old.sessions.add(sid)
+      return { fresh: false }
+    }
+    this.active.set(profile, { key, id, sessions: new Set([sid]) })
+    return { fresh: true, withdraw: old?.key }
+  }
+  clear(profile: string, sid: string, key: string, scope: unknown) {
+    const old = this.active.get(profile)
+    if (old?.key !== key) return scope !== 'session'
+    old.sessions.delete(sid)
+    if (scope === 'session' && old.sessions.size) return false
+    this.active.delete(profile)
+    return true
+  }
+  forget(profile: string) { this.active.delete(profile) }
+}
+export function eventNotice(ev:Extract<DesktopEvent,{kind:'chat'|'request'}>,thread:Thread,
+  prefs:NotificationPrefs,name:string,preview:string, now=Date.now()):Notice|undefined {
+  const {profile,sid}=ev
+  const base=()=>({profile,sid,title:notificationPreview(name,160)})
+  const type=ev.kind==='chat'?ev.type:'request'
+  const payload=ev.kind==='chat'?ev.payload:{}
+  if (['notification.show', 'plugin.card', 'tool.start', 'message.complete'].includes(type) && hiddenBody(payload)) return
+  const id=string(payload.prompt_id ?? payload.request_id ?? payload.key ?? payload.id)
+  const run=ev.kind==='chat'?ev.run||ev.generation:undefined
+  const eventId=JSON.stringify([type,run,ev.kind==='chat'?ev.epoch:undefined,ev.kind==='chat'?ev.seq:undefined])
+  const credit = type === 'notification.show' && creditKey(payload.key)
+  if (credit) {
+    if (!alertsOn(prefs, profile, 'billing')) return
+    return { ...base(), category: 'billing', eventId: credit, occurrence: string(payload.id),
+      detail: credit === 'credits.depleted' ? 'Credits depleted. Usage is paused.' : 'Credits restored. Usage can resume.' }
+  }
+  if (type === 'process.finished') {
+    const process = string(payload.process_id)
+    const failed = payload.failed === true
+    const category = failed ? 'errors' : 'work'
+    if (!process || !alertsOn(prefs, profile, category)) return
+    return { ...base(), sid: thread.storedId || thread.requested || sid, category, eventId: 'process:' + process,
+      detail: failed ? 'A background process failed.' : 'A background process finished.' }
+  }
+  const request=ev.kind==='request'?ev.request:thread.prompts.find(q=>q.id===id)
+  if (request && ['approval.request','clarify.request','request'].includes(type)) {
+    const approval=request.type==='approval'
+    const category=approval?'approvals':'questions'
+    if(!alertsOn(prefs,profile,category) || request.expiresAt && request.expiresAt<=now)return
+    const choices=(request.choices?.length?request.choices:['once','deny']).filter(c=>['once','deny'].includes(c))
+    return {...base(),category,eventId:'request:'+request.id+':'+request.generation,expires:request.expiresAt,
+      detail:approval?'Review an approval request':request.type==='clarify'?'A question needs your reply':'Private input needed',
+      ...(approval && prefs.approvalActions && choices.length?{decision:{id:request.id,generation:request.generation,rpc:request.rpc,
+        frame:request.frame,review:promptReview(request),choices,anchor:thread.rows.findLast(r=>!r.pending&&!r.delivery)?.id}}:{})}
+  }
+  if(type==='tool.start' && computerCall(string(payload.name || payload.tool_name))) {
+    if(!alertsOn(prefs,profile,'computer'))return
+    return {...base(),category:'computer',eventId:'computer:'+String(payload.tool_id||payload.tool_call_id||payload.id||run||eventId),expires:now+90000,detail:'Computer session started'}
+  }
+  let category:Category
+  const last=thread.rows.findLast(m=>m.role==='assistant'||m.role==='error')
+  if(type==='plugin.card')category='plugins'
+  else if(type==='error' || (type==='message.complete' && last?.role==='error')) category=last?.recovery==='billing'?'billing':'errors'
+  else if(type==='message.complete')category=last?.update?.kind==='job'?'work':'replies'
+  else if(type==='notification.show')category=/credit|quota|billing|limit/i.test(string(payload.kind||payload.title))?'billing':'work'
+  else return
+  if(!alertsOn(prefs,profile,category))return
+  const detail=category==='replies' ? (prefs.showBody && notificationPreview(previewSource(preview)) || 'New reply') :
+    category==='errors'?'A turn needs attention':category==='billing'?'Review usage and credits':category==='plugins'?'New plugin update':'Work update'
+  return {...base(),category,eventId:category==='replies'||category==='errors'?JSON.stringify([category,run,last?.id]):id||eventId,detail}
+}
+
+export function noticeKey(n:Notice){
+  return JSON.stringify([n.profile,n.sid??'',n.category??(n.task?'tasks':n.delivery?'inbox':'replies'),n.task||n.eventId||''])
+}
+export const fingerprint=(n:Notice)=>JSON.stringify([n.title,n.detail,n.decision?.review,n.decision?.frame,...(n.occurrence?[n.occurrence]:[])])
+
+
+export function cleanMutes(value:unknown, now=Date.now()):Record<string,number> {
+  if(!value || typeof value!=='object'|| Array.isArray(value)) return {}
+  return Object.fromEntries(Object.entries(value).filter(([,time])=>Number.isFinite(time) && time>now))
+}
+export function noticeCategory(n:Notice):Category {
+  return n.category ?? (n.task?'tasks':n.delivery?'inbox':'replies')
+}
+export function matchesNotice(n:Notice,target:ClearNotices) {
+  return (target.profile===undefined || n.profile===target.profile) &&
+    (target.sid===undefined || n.sid===target.sid) &&
+    (target.eventId===undefined || n.eventId===target.eventId) &&
+    (target.category===undefined || noticeCategory(n)===target.category) &&
+    (target.includeReminders || !n.task && !n.delivery)
+}
+export function isForeground(key:string,state:{key:string;reply?:{key:string};workspace?:unknown;modal?:unknown;manage?:boolean;noChat?:boolean},focused:boolean){
+  return focused && !state.noChat && !state.workspace && !state.modal && !state.manage && (key===state.key || key===state.reply?.key)
+}
+export const muteOptions=[['One hour',1],['Eight hours',8],['One week',168]] as const
+export function changeMute(p:Pick<NotificationPrefs,'muted'|'muteUntil'>,profile:string,hours?:number|'forever',now=Date.now()){
+  const muted=p.muted.filter(id=>id!==profile)
+  const muteUntil=cleanMutes(p.muteUntil,now)
+  delete muteUntil[profile]
+  if(hours === 'forever')muted.push(profile)
+  else if(hours)Object.defineProperty(muteUntil,profile,{enumerable:true,value:now+hours*3600000})
+  else if(!isMuted(p,profile,now))muted.push(profile)
+  return {muted,muteUntil}
+}

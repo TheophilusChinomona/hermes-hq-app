@@ -1,0 +1,51 @@
+import { isRemote } from '../../shared/availability'
+import { useHQ } from '../../store'
+import { Feedback, useResource } from '../ui'
+import { Choices, type FormProps } from './FavoriteFields'
+import { taskChoices } from './taskModel'
+
+export function TaskOptions({ a, set }: FormProps) {
+  const bots = useHQ((s) => s.bots)
+  const local = useHQ((s) => !isRemote(s.host))
+  const request = useResource(
+    async () => (local ? window.hq.call('tasks', { profile: 'default' }) : undefined),
+    [local],
+  )
+  const add = a.kind === 'add-task'
+  const options = taskChoices(request.value).filter(
+    ([key]) => !add || key === 'today' || key === 'upcoming' || key === 'inbox' || key.startsWith('list:'),
+  )
+  return (
+    <>
+      <Choices
+        label={add ? 'Task list' : 'Filter'}
+        items={options}
+        value={a.taskView || (add ? '' : 'today')}
+        empty={add ? 'No list' : 'Today'}
+        change={(key) =>
+          set({
+            taskView: key || (add ? undefined : 'today'),
+            taskViewName: options.find(([v]) => key === v)?.[1],
+            ...(key === 'mine' ? { bot: undefined, botName: undefined } : {}),
+          })
+        }
+      />
+      {a.taskView !== 'mine' && a.taskView !== 'logbook' && (
+        <Choices
+          label="Assign new tasks to"
+          value={a.bot}
+          empty={a.taskView === 'bots' ? 'Choose a Bot at entry' : 'Me'}
+          items={bots.filter((b) => !b.members && !b.hidden).map((b) => [b.id, b.name + ' · @' + b.id])}
+          change={(bot) => set({ bot: bot || undefined, botName: bots.find((b) => b.id === bot)?.name })}
+        />
+      )}
+      {!add && (
+        <label className="qa-toggle">
+          <input type="checkbox" checked={!!a.flag} onChange={(e) => set({ flag: e.target.checked })} />
+          Show task notes
+        </label>
+      )}
+      {request.error && <Feedback {...request} />}
+    </>
+  )
+}

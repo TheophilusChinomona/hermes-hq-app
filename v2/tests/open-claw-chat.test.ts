@@ -1,0 +1,1011 @@
+import { hold } from './support/hold'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Files } from '../electron/files'
+import { Uploads } from '../electron/uploads'
+import { OpenClawChat } from '../electron/openClawChat'
+import { Recovery } from '../electron/recovery'
+import { emptyThread, eventIn } from '../src/shared/messages'
+import { promptReview } from '../src/shared/questions'
+import { reviewStamp } from '../src/shared/sessionReview'
+import type { DesktopEvent, Ops, Outgoing, Thread } from '../src/shared/types'
+
+const profile = 'juniper'
+const sid = 'agent:juniper:main'
+const other = 'agent:juniper:weekend'
+const send: Outgoing = { profile, sid, id: 'sample-1', text: 'Plan the weekend', files: [] }
+const base = { profile, sid }
+type Fields = Record<string, unknown>
+type Hooks = Parameters<ConstructorParameters<typeof OpenClawChat>[0]>[0]
+function fixture(files?: Files, scopes?: string[], methods = ['approval.resolve']) {
+  const events: DesktopEvent[] = []
+  const calls: { method: string; params: Fields }[] = []
+  const sockets: Hooks[] = []
+  const mock: Record<string, (p: Fields) => unknown> = {
+    'agents.list': () => ({
+      defaultId: profile,
+      mainKey: 'main',
+      agents: [
+        { id: 'nova', name: 'Nova' },
+        {
+          id: profile,
+          identity: { name: 'Juniper', theme: 'Organizer', avatarUrl: 'data:image/png;base64,cGhvdG8=' },
+          model: { primary: 'sample/writer' },
+        },
+        { id: 'private-internal', kind: 'system' },
+        { id: 'room:abc' },
+        { id: 'constructor' },
+      ],
+    }),
+    'sessions.list': () => ({
+      sessions: [
+        { key: sid, agentId: profile, updatedAt: 1710000000000, lastMessagePreview: '**Home**' },
+        {
+          key: other,
+          sessionId: 'weekend-1',
+          lifecycleRevision: 'r1',
+          label: 'Weekend',
+          pinned: true,
+          markedUnreadAt: 1700000000000,
+        },
+        { key: 'agent:nova:main', agentId: 'nova', label: 'Other Bot' },
+        { key: 'agent:juniper:foreign', agentId: 'nova', label: 'Wrong Bot' },
+      ],
+    }),
+    'chat.history': () => ({
+      sessionKey: sid,
+      sessionId: 'backing-1',
+      messages: [],
+      sessionInfo: { agentId: profile, modelProvider: 'sample', model: 'writer', lifecycleRevision: 'test' },
+    }),
+    'chat.send': (params) => ({ status: 'started', runId: params.idempotencyKey }),
+    'chat.abort': () => ({ aborted: true }),
+    'sessions.create': ({ key }) => ({ key, sessionId: 'fresh-1' }),
+    'sessions.patch': ({ key }) => ({ key, ok: true }),
+    'models.list': () => ({
+      models: [
+        {
+          id: 'sample/writer',
+          provider: 'sample',
+          reasoning: true,
+          thinkingLevels: [{ id: 'off' }, { id: 'high' }],
+        },
+        { id: 'artist', provider: 'sample', manualSelectionAllowed: false },
+        { id: 'sk-private', provider: 'unconfigured' },
+      ],
+    }),
+    'approval.resolve': () => ({ applied: true }),
+  }
+  const policy = { maxPayload: 64000, attachments: { maxBytes: 20, maxImageBytes: 8 } }
+  const chat = new OpenClawChat(
+    (callbacks) => {
+      sockets.push(callbacks)
+      return {
+        ready: true,
+        close() {},
+        connect: async () => ({ features: { methods }, policy, auth: { scopes } }),
+        async request(method, params = {}) {
+          calls.push({ method, params })
+          if (!mock[method]) throw Error('Unexpected call ' + method)
+          return mock[method](params)
+        },
+      }
+    },
+    (event) => events.push(event),
+    files,
+  )
+  const event = (name: string, payload: Fields) => sockets.at(-1)!.onEvent(name, payload)
+  const frame = (state: string, fields: Fields = {}) =>
+    event('chat', { state, sessionKey: sid, runId: send.id, ...fields })
+  const drain = (thread: Thread) =>
+    events
+      .splice(0)
+      .reduce((t, event) => (event.kind === 'chat' && event.sid === t.sid ? eventIn(t, event) : t), thread)
+  return { chat, mock, calls, events, sockets, event, frame, drain, policy }
+}
+
+test('Agent roster, avatar and primary previews stay scoped and share one session list', async () => {
+  const { chat, calls, mock } = fixture()
+  const bots = await chat.roster({})
+  assert.deepEqual(
+    bots.map((b) => b.id),
+    [profile, 'nova'],
+  )
+  const [bot] = bots
+  assert.equal(bot.name, 'Juniper')
+  assert.equal(bot.primary, true)
+  assert.equal(bot.pinned, true)
+  assert.equal(bot.description, 'Organizer')
+  assert.equal(bot.model, 'writer')
+  assert.equal(bot.provider, 'sample')
+  assert.equal(bot.session, sid)
+  assert.equal(bot.photo, true)
+  assert.equal(bot.preview, 'Home')
+  assert.equal((await chat.preview({ profile })).lastActive, 1710000000000)
+  assert.deepEqual(await chat.rpc(profile, 'profiles.get_asset', { asset: 'avatar', name: profile }), {
+    data: 'data:image/png;base64,cGhvdG8=',
+    found: true,
+  })
+  assert.equal(calls.filter((c) => c.method === 'sessions.list').length, 1)
+  await assert.rejects(chat.rpc('nova', 'profiles.get_asset', { asset: 'avatar', name: profile }))
+  await assert.rejects(chat.rpc(profile, 'cron.manage', { action: 'run' }))
+  await assert.rejects(chat.open({ profile: 'nova', sid }))
+  await assert.rejects(chat.open({ profile: 'unknown' }))
+  assert.ok(!calls.some((c) => c.method === 'chat.history'))
+  mock['chat.history'] = () => ({ sessionKey: 'agent:nova:main', messages: [] })
+  await assert.rejects(chat.open({ profile }), /changed/)
+  assert.equal(chat.hasChat(profile, sid), false)
+  await assert.rejects(chat.send(send))
+})
+
+test('Directory mode requests compact metadata only and discards unsolicited previews', async () => {
+  const { chat, calls } = fixture()
+  const [bot] = await chat.roster({}, true)
+  assert.equal(bot.lastActive, 1710000000000)
+  assert.equal(bot.preview, '')
+  assert.deepEqual(calls.find((c) => c.method === 'sessions.list')?.params, {
+    limit: 300,
+    includeGlobal: true,
+    rowMode: 'compact',
+    includeDerivedTitles: false,
+    includeLastMessage: false,
+    includeActivitySummary: false,
+  })
+  assert.equal((await chat.preview({ profile })).preview, 'Home')
+  assert.equal((await chat.sessions({ profile })).sessions[0].source, 'OpenClaw')
+})
+
+test('The latest authenticated socket owns every tab and old disconnects or callbacks are ignored', async () => {
+  const { chat, events, sockets, mock } = fixture()
+  await chat.roster()
+  mock['chat.history'] = ({ sessionKey }) => ({ sessionKey, messages: [] })
+  const one = await chat.open(base)
+  await chat.open({ profile: 'nova' })
+  chat.close()
+  assert.equal(chat.hasProfile(profile), false)
+  await chat.roster()
+  assert.equal(sockets.length, 2)
+  assert.deepEqual(events.splice(0), [
+    { kind: 'connection', state: 'online', profile },
+    { kind: 'connection', state: 'online', profile: 'nova' },
+  ])
+  await assert.rejects(chat.send(send), /changed/)
+  const two = await chat.open(base)
+  assert.notEqual(one.epoch, two.epoch)
+  sockets[0].onEvent('chat', { state: 'final', sessionKey: sid, runId: 'old', message: 'old' })
+  sockets[0].onGap()
+  sockets[0].onClose()
+  assert.deepEqual(events, [])
+  assert.equal(chat.hasChat(profile, sid), true)
+  assert.equal((await chat.send(send)).status, 'started')
+})
+
+test('A read-only or explicitly unscoped grant allows history but no writes or actionable approvals', async () => {
+  for (const scopes of [[], ['operator.read']]) {
+    const { chat, event, calls, events } = fixture(undefined, scopes)
+    const [primary, secondary] = await chat.roster()
+    assert.equal(primary.gatewayReadOnly, true)
+    assert.equal(secondary.gatewayReadOnly, undefined)
+    const page = await chat.sessions({ profile })
+    assert.match((await chat.open(base)).readonly!, /read-only/)
+    await assert.rejects(chat.send(send), /read-only/)
+    await assert.rejects(chat.send({ ...send, fresh: true, sid: undefined }), /read-only/)
+    await assert.rejects(
+      chat.sessionAction({ profile, sid: other, action: 'pin', listed: reviewStamp(page.sessions[1]) }),
+      /read-only/,
+    )
+    event('exec.approval.requested', {
+      sessionKey: sid,
+      id: 'approve',
+      request: { command: 'echo sample' },
+      expiresAtMs: Date.now() + 60000,
+    })
+    assert.deepEqual(events, [])
+    assert.ok(calls.every((c) => ['agents.list', 'sessions.list', 'chat.history'].includes(c.method)))
+  }
+  for (const scope of ['operator.sessions.write', 'operator.admin']) {
+    const { chat } = fixture(undefined, [scope])
+    assert.equal((await chat.roster())[0].gatewayReadOnly, false)
+    assert.equal((await chat.open(base)).readonly, undefined)
+    assert.equal((await chat.send(send)).status, 'started')
+  }
+})
+
+test('Chat history separates literal user text, model-only blocks, tools, attachments and physical offsets', async () => {
+  const { chat, calls, mock } = fixture()
+  await chat.roster()
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    sessionId: 'history',
+    messages: [
+      { role: 'system', content: 'private' },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'NO_REPLY' },
+          { type: 'image', mimeType: 'image/png', data: 'cGhvdG8=' },
+          { type: 'image_url', image_url: { url: 'https://private.example' } },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', text: 'private' },
+          { type: 'toolCall', name: 'read', id: 'read-1', arguments: { file: 'menu.md' } },
+        ],
+      },
+      {
+        role: 'toolResult',
+        toolCallId: 'read-1',
+        isError: true,
+        content: [{ type: 'text', text: 'Missing menu' }],
+      },
+      { role: 'assistant', content: 'private', openclawDisplayContent: '[[reply_to_current]] All set' },
+      { role: 'assistant', channel: 'analysis', content: 'private' },
+      { role: 'assistant', content: '<think>private</think>Done' },
+    ],
+    totalMessages: 17,
+    nextOffset: 11,
+    hasMore: true,
+  })
+  const opened = await chat.open({ profile })
+  assert.deepEqual(
+    opened.rows.map((m) => m.role),
+    ['user', 'tool', 'assistant', 'assistant'],
+  )
+  assert.equal(opened.rows[0].text, 'NO_REPLY')
+  assert.equal(opened.rows[0].files?.[0].url, 'data:image/png;base64,cGhvdG8=')
+  assert.equal(opened.rows[0].files?.[1].url, undefined)
+  assert.match(opened.rows[1].args!, /menu.md/)
+  assert.equal(opened.rows[1].result, 'Missing menu')
+  assert.equal(opened.rows[1].toolFailed, true)
+  assert.equal(opened.rows[2].text, 'All set')
+  assert.equal(opened.rows[3].text, 'Done')
+  assert.doesNotMatch(JSON.stringify(opened), /private/)
+  assert.equal(opened.next, '11')
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    sessionId: 'history',
+    messages: [{ role: 'user', content: 'Older' }],
+  })
+  const page = await chat.history({ ...base, cursor: opened.next })
+  assert.equal(page.rows[0].text, 'Older')
+  assert.equal(calls.at(-1)?.params.offset, 11)
+  mock['chat.history'] = () => ({ sessionKey: sid, sessionId: 'new-owner', messages: [] })
+  await assert.rejects(chat.history({ ...base, cursor: '12' }), /changed/)
+  await assert.rejects(chat.history({ ...base, cursor: '-1' }))
+})
+
+test('history keeps OpenClaw media names without granting access to remote links or hidden files', async () => {
+  const { chat, mock } = fixture()
+  await chat.roster()
+  const media = [
+    {
+      fileName: 'colors.txt',
+      kind: 'document',
+      contentType: 'text/plain',
+      url: 'media://inbound/private',
+      sizeBytes: 19,
+      hydrationSuppressed: true,
+    },
+  ]
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    messages: [
+      { role: 'user', content: 'Which color?', __openclaw: { media } },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'attachment',
+            attachment: {
+              fileName: 'finish.pdf',
+              contentType: 'application/pdf',
+              url: 'file:///private/finish.pdf',
+            },
+          },
+        ],
+      },
+      { role: 'assistant', content: 'private', openclawDisplayContent: '', __openclaw: { media } },
+    ],
+  })
+  const { rows } = await chat.open(base)
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].files?.[0].name, 'colors.txt')
+  assert.equal(rows[0].files?.[0].bytes, 19)
+  assert.equal(rows[0].files?.[0].cached, true)
+  assert.equal(rows[1].files?.[0].name, 'finish.pdf')
+  assert.doesNotMatch(JSON.stringify(rows), /private|media:\/\/|file:\/\//)
+})
+
+test('HQ chat reducer sees one streaming reply across partial text, replacements, tool steps and replayed frames', async () => {
+  const { chat, calls, frame, event, drain, events } = fixture()
+  await chat.roster()
+  let thread = { ...emptyThread(profile), ...(await chat.open({ profile })) }
+  const receipt = await chat.send(send)
+  assert.equal(receipt.status, 'started')
+  assert.deepEqual(calls.at(-1)?.params, {
+    sessionKey: sid,
+    sessionId: 'backing-1',
+    agentId: profile,
+    message: send.text,
+    idempotencyKey: send.id,
+    deliver: false,
+  })
+  event('agent', {
+    runId: send.id,
+    stream: 'tool',
+    data: { phase: 'start', toolCallId: 'call', name: 'read', args: { file: 'list.txt' } },
+  })
+  event('agent', {
+    runId: send.id,
+    stream: 'tool',
+    data: { phase: 'result', toolCallId: 'call', result: { content: [{ type: 'text', text: 'Found' }] } },
+  })
+  frame('delta', { seq: 1, deltaText: '[[reply_to:abc' })
+  frame('delta', { seq: 2, deltaText: ']] One' })
+  frame('delta', { seq: 2, deltaText: 'REPLAY' })
+  thread = drain(thread)
+  assert.equal(thread.running, true)
+  assert.equal(thread.rows[0].result, 'Found')
+  assert.equal(thread.rows[1].text, 'One')
+  frame('delta', {
+    seq: 3,
+    deltaText: '!',
+    message: {
+      content: [
+        { type: 'thinking', text: 'private' },
+        { type: 'text', text: 'One more!' },
+      ],
+    },
+  })
+  thread = drain(thread)
+  assert.equal(thread.rows[1].text, 'One more!')
+  frame('delta', { seq: 4, replace: true, deltaText: 'Complete' })
+  thread = drain(thread)
+  assert.equal(thread.rows[1].text, 'Complete')
+  frame('final', { usage: { inputTokens: 3, outputTokens: 4, totalTokens: 7 } })
+  thread = drain(thread)
+  assert.equal(thread.running, false)
+  assert.equal(thread.usage?.total, 7)
+  assert.equal(thread.rows.length, 2)
+  frame('final', { message: 'Duplicate' })
+  frame('delta', { seq: 6, deltaText: 'Late' })
+  assert.deepEqual(events, [])
+})
+
+test('Snapshots after a tool append only new words and never reveal model-only deltas', async () => {
+  const { chat, frame, event, events, drain } = fixture()
+  await chat.roster()
+  let thread = { ...emptyThread(profile), ...(await chat.open(base)) }
+  await chat.send(send)
+  frame('delta', { seq: 1, deltaText: '[[reply_to_cur' })
+  assert.ok(!events.some((e) => e.kind === 'chat' && e.type === 'message.delta'))
+  frame('delta', { seq: 2, deltaText: 'rent]] Checking' })
+  event('agent', {
+    runId: send.id,
+    stream: 'tool',
+    data: { phase: 'start', toolCallId: 'read1', name: 'read' },
+  })
+  frame('delta', { seq: 3, message: { content: 'Checking\nFound one' } })
+  thread = drain(thread)
+  assert.deepEqual(
+    thread.rows.filter((row) => row.role === 'assistant').map((row) => row.text),
+    ['Checking', 'Found one'],
+  )
+  frame('delta', {
+    seq: 4,
+    replace: true,
+    deltaText: 'private',
+    message: { content: 'private', openclawDisplayContent: [] },
+  })
+  frame('delta', {
+    seq: 5,
+    deltaText: 'private',
+    message: { content: [{ type: 'thinking', text: 'private' }] },
+  })
+  frame('final', { message: { content: 'private', openclawDisplayContent: null } })
+  assert.doesNotMatch(JSON.stringify(events), /private/)
+  thread = drain(thread)
+  assert.deepEqual(
+    thread.rows.filter((row) => row.role === 'assistant').map((row) => row.text),
+    ['Checking'],
+  )
+  assert.equal(thread.running, false)
+})
+
+test('History supersedes an old run and rejects stale and cross-agent frames before Stop', async () => {
+  const { chat, calls, frame, event, mock, events } = fixture()
+  await chat.roster()
+  const opened = await chat.open(base)
+  const receipt = await chat.send(send)
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    sessionId: 'backing-1',
+    messages: [],
+    sessionInfo: { hasActiveRun: true, activeRunIds: ['new-run'] },
+  })
+  const updated = await chat.open(base)
+  assert.notEqual(updated.generation, opened.generation)
+  assert.notEqual(updated.generation, receipt.generation)
+  events.length = 0
+  frame('final', { message: 'late' })
+  frame('delta', { runId: 'new-run', agentId: 'nova', deltaText: 'wrong owner' })
+  frame('delta', { runId: 'new-run', sessionId: 'backing-2', deltaText: 'wrong backing' })
+  event('agent', {
+    runId: 'new-run',
+    stream: 'tool',
+    data: { phase: 'start', agentId: 'nova', toolCallId: 'tool' },
+  })
+  assert.deepEqual(events, [])
+  await assert.rejects(
+    chat.rpc(profile, 'session.interrupt', { session_id: sid, execution_generation: receipt.generation }),
+    /changed/,
+  )
+  await chat.rpc(profile, 'session.interrupt', { session_id: sid, execution_generation: updated.generation })
+  assert.equal(calls.at(-1)?.params.runId, 'new-run')
+  mock['chat.history'] = () => ({ sessionKey: sid, messages: [], sessionInfo: { hasActiveRun: false } })
+  assert.equal((await chat.open(base)).running, false)
+  frame('delta', { runId: 'new-run', deltaText: 'old' })
+  assert.deepEqual(events, [])
+})
+
+test('Restoring in-flight text supports Stop only for the reviewed generation and session', async () => {
+  const { chat, frame, calls, mock, drain } = fixture()
+  await chat.roster()
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    messages: [],
+    sessionInfo: { hasActiveRun: true },
+    inFlightRun: { runId: send.id, text: 'Writing' },
+  })
+  const opened = await chat.open(base)
+  let thread = drain({ ...emptyThread(profile), ...opened })
+  frame('delta', { seq: 1, message: { content: 'Writing now' } })
+  thread = drain(thread)
+  assert.equal(thread.rows[0].text, 'Writing now')
+  await assert.rejects(chat.send(send), /Wait/)
+  await assert.rejects(
+    chat.rpc(profile, 'session.interrupt', { session_id: sid, execution_generation: opened.generation + 1 }),
+  )
+  await assert.rejects(
+    chat.rpc('nova', 'session.interrupt', { session_id: sid, execution_generation: opened.generation }),
+  )
+  await chat.rpc(profile, 'session.interrupt', { session_id: sid, execution_generation: opened.generation })
+  assert.deepEqual(calls.at(-1), {
+    method: 'chat.abort',
+    params: { sessionKey: sid, agentId: profile, runId: send.id },
+  })
+  frame('aborted', {})
+  thread = drain(thread)
+  assert.equal(thread.rows.at(-1)?.text, 'Stopped')
+  assert.equal(thread.running, false)
+  assert.equal((await chat.open(base)).running, false)
+})
+
+test('Early terminal events cannot be reopened by a late send ack. Raw error details stay private', async () => {
+  const { chat, frame, mock, events } = fixture()
+  await chat.roster()
+  await chat.open(base)
+  mock['chat.send'] = () => {
+    frame('error', { errorKind: 'rate_limit', errorMessage: 'private credential' })
+    return { runId: send.id, status: 'started' }
+  }
+  const receipt = await chat.send(send)
+  assert.equal(receipt.status, 'terminal')
+  assert.doesNotMatch(JSON.stringify(events), /private/)
+  assert.match(JSON.stringify(events), /rate limit/)
+  assert.equal((await chat.open(base)).running, false)
+})
+
+test('New chat uses a stable HQ key, persists model choice at creation, and rejects misrouted confirmations', async () => {
+  const { chat, calls, mock } = fixture()
+  await chat.roster()
+  const message = { ...send, sid: undefined, fresh: true, model: { provider: 'sample', model: 'writer' } }
+  const expected = 'agent:juniper:hq-sample-1'
+  let assigned = ''
+  const receipt = await chat.send(message, (id) => {
+    assigned = id
+  })
+  assert.equal(receipt.sid, expected)
+  assert.equal(assigned, expected)
+  assert.deepEqual(calls.at(-2), {
+    method: 'sessions.create',
+    params: { agentId: profile, key: expected, model: 'sample/writer', idempotencyKey: send.id },
+  })
+  assert.equal(calls.at(-1)?.params.sessionKey, expected)
+  assert.equal(calls.at(-1)?.params.sessionId, 'fresh-1')
+  mock['sessions.create'] = () => ({ key: 'agent:nova:hq-another' })
+  await assert.rejects(chat.send({ ...message, id: 'another' }), /changed/)
+  assert.equal(calls.filter((c) => c.method === 'chat.send').length, 1)
+})
+
+test('Session list ownership, native mutation guards, model catalog and reasoning levels', async () => {
+  const { chat, calls } = fixture()
+  await chat.roster()
+  const page = await chat.sessions({ profile })
+  assert.deepEqual(
+    page.sessions.map((row) => row.id),
+    [sid, other],
+  )
+  assert.deepEqual(
+    (await chat.sessions({ profile, scope: 'unread' })).sessions.map((row) => row.id),
+    [other],
+  )
+  await chat.sessionAction({ profile, sid: other, action: 'unpin', listed: reviewStamp(page.sessions[1]) })
+  assert.deepEqual(calls.at(-1)?.params, {
+    agentId: profile,
+    key: other,
+    expectedSessionId: 'weekend-1',
+    expectedLifecycleRevision: 'r1',
+    pinned: false,
+  })
+  await assert.rejects(chat.sessionAction({ profile, sid: other, action: 'prepareDelete' }))
+  await assert.rejects(chat.rename({ ...base, title: 'Renamed primary' }))
+  await chat.rename({ profile, sid: other, title: 'Renamed' })
+  assert.equal(calls.at(-1)?.params.label, 'Renamed')
+  const opened = await chat.open(base)
+  const choice = {
+    ...base,
+    generation: opened.generation,
+    revision: opened.revision!,
+    action: 'model' as const,
+    provider: 'sample',
+    model: 'writer',
+  }
+  const result = await chat.rpc(profile, 'model.options', { session_id: sid })
+  assert.ok('providers' in result && result.providers)
+  assert.deepEqual(result.providers[0].capabilities?.writer.reasoning_efforts, ['none', 'high'])
+  assert.doesNotMatch(JSON.stringify(result), /sk-private/)
+  await assert.rejects(chat.modelChange({ ...choice, model: 'artist' }))
+  await assert.rejects(chat.modelChange({ ...choice, effort: 'xhigh' }))
+  await chat.modelChange({ ...choice, effort: 'none' })
+  assert.deepEqual(calls.at(-1)?.params, {
+    agentId: profile,
+    key: sid,
+    model: 'sample/writer',
+    thinkingLevel: 'off',
+    expectedSessionId: 'backing-1',
+    expectedLifecycleRevision: 'test',
+  })
+  await assert.rejects(chat.modelChange(choice), /changed/)
+})
+
+test('Attachment sends use only file grants, honor gateway limits, and revalidate original bytes', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-openclaw-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const files = new Files(dir, true)
+  const { chat, calls, frame } = fixture(files)
+  const path = join(dir, 'menu.txt')
+  writeFileSync(path, 'Sample')
+  const picked = await files.pick(path)
+  await chat.roster()
+  await chat.open(base)
+  const message = { ...send, files: [{ ...picked, name: 'forged.txt', path: '/never-read', bytes: 100 }] }
+  await chat.send(message)
+  assert.deepEqual(calls.at(-1)?.params.attachments, [
+    {
+      type: 'file',
+      origin: 'file',
+      sizeBytes: 6,
+      fileName: 'menu.txt',
+      mimeType: 'text/plain',
+      content: 'U2FtcGxl',
+    },
+  ])
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /never-read|forged|hq-openclaw-/)
+  frame('final', { message: 'Done' })
+  writeFileSync(path, 'Changed')
+  await assert.rejects(chat.send(message), /changed|Choose/)
+  writeFileSync(join(dir, 'photo.png'), 'sample photo')
+  await assert.rejects(chat.send({ ...send, files: [await files.pick(join(dir, 'photo.png'))] }), /too large/)
+  assert.equal(calls.filter((call) => call.method === 'chat.send').length, 1)
+})
+
+test('Delivery stays uncertain across disconnect until the matching gateway receipt and never auto-sends', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-openclaw-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const cipher = {
+    isEncryptionAvailable: () => true,
+    encryptString: (s: string) => Buffer.from(s).reverse(),
+    decryptString: (b: Buffer) => Buffer.from(b).reverse().toString(),
+  }
+  const journal = new Recovery(dir, cipher, () => profile)
+  const { chat, mock, calls, sockets, events } = fixture()
+  await chat.roster()
+  await chat.open(base)
+  mock['chat.send'] = () => {
+    sockets[0].onClose()
+    throw Object.assign(Error('Lost'), { code: 'CONNECTION_LOST' })
+  }
+  const result = await journal.track(
+    send,
+    (assign) => chat.send(send, assign),
+    () => assert.fail(),
+  )
+  assert.equal(result.status, 'unknown')
+  assert.ok(
+    events.some(
+      (event) => event.kind === 'connection' && event.profile === 'default' && event.state === 'offline',
+    ),
+  )
+  assert.equal(chat.hasChat(profile, sid), false)
+  await chat.roster({ restart: true })
+  assert.equal(sockets.length, 2)
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    messages: [{ role: 'user', content: send.text }],
+    inputReceipts: [{ runId: 'other', state: 'consumed' }],
+  })
+  assert.equal((await chat.review(journal, base)).waiting[0].payload.id, send.id)
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    messages: [],
+    inputReceipts: [{ runId: send.id, state: 'consumed' }],
+  })
+  assert.equal(await chat.check(journal, { profile, id: send.id }), 'accepted')
+  assert.deepEqual(journal.list(), [])
+  const other = { ...send, id: 'second-turn' }
+  await journal.track(
+    other,
+    async (assign) => {
+      assign(sid, other.text)
+      return { sid, run: other.id, status: 'unknown' }
+    },
+    () => assert.fail(),
+  )
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    messages: [{ role: 'user', content: other.text, __openclaw: { idempotencyKey: other.id + ':user' } }],
+  })
+  assert.equal(await chat.check(journal, { profile, id: other.id }), 'accepted')
+  assert.deepEqual(journal.list(), [])
+  assert.equal(calls.filter((c) => c.method === 'chat.send').length, 1)
+})
+
+test('Only this device’s live, matching command decision can be applied once', async () => {
+  const { chat, event, calls, events, sockets } = fixture()
+  await chat.roster()
+  await chat.open(base)
+  await chat.send(send)
+  const request = {
+    sessionKey: sid,
+    id: 'ask-1',
+    expiresAtMs: Date.now() + 60000,
+    request: {
+      command: 'echo sample',
+      agentId: profile,
+      allowedDecisions: ['allow-once', 'allow-always', 'deny'],
+    },
+  }
+  event('exec.approval.requested', { ...request, sessionKey: other })
+  event('exec.approval.requested', { ...request, expiresAtMs: Date.now() - 1 })
+  assert.equal(events.filter((e) => e.kind === 'request').length, 0)
+  event('exec.approval.requested', request)
+  const first = events.find((e) => e.kind === 'request')
+  assert.ok(first?.kind === 'request')
+  const q = first.request
+  assert.deepEqual(q.choices, ['once', 'deny'])
+  const answer: Ops['answer'][0] = {
+    ...base,
+    id: q.id,
+    type: q.type,
+    review: promptReview(q),
+    frame: q.frame,
+    generation: q.generation,
+    value: 'once',
+    rpc: q.rpc,
+  }
+  for (const invalid of [
+    { profile: 'nova' },
+    { sid: other },
+    { frame: 'other' },
+    { review: 'different' },
+    { generation: 99 },
+    { value: 'always' },
+  ])
+    await assert.rejects(chat.answer({ ...answer, ...invalid }))
+  const decision = chat.answer(answer)
+  await assert.rejects(chat.answer(answer))
+  await decision
+  assert.deepEqual(calls.at(-1), {
+    method: 'approval.resolve',
+    params: { kind: 'exec', id: 'ask-1', decision: 'allow-once' },
+  })
+  await assert.rejects(chat.answer(answer))
+  event('exec.approval.requested', { ...request, id: 'ask-2' })
+  sockets[0].onGap()
+  assert.equal((await chat.open(base)).prompts.length, 0)
+  assert.equal(calls.filter((c) => c.method === 'approval.resolve').length, 1)
+})
+
+test('a read receipt cannot erase a newer unread mark from another device', async () => {
+  const { chat, calls, mock } = fixture()
+  await chat.roster()
+  const page = await chat.sessions({ profile })
+  const listed = reviewStamp(page.sessions[1])
+  const read = { profile, sid: other, action: 'read' as const, listed }
+  mock['sessions.list'] = () => ({
+    sessions: [{ key: other, label: 'Weekend', markedUnreadAt: 1800000000000 }],
+  })
+  await chat.sessions({ profile })
+  mock['sessions.patch'] = () => ({ ok: true, applied: false, key: other })
+  await assert.rejects(chat.sessionAction(read), /changed/)
+  assert.equal(calls.at(-1)?.params.expectedMarkedUnreadAt, 1700000000000)
+  assert.equal(calls.at(-1)?.params.unread, false)
+})
+
+test('OpenClaw strips repeated and split reply directives and keeps trailing machine context out of history', async () => {
+  const { chat, mock, frame, drain } = fixture()
+  await chat.roster()
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    messages: [
+      { role:'user', content:'Can you check?\n<memory-context>private</memory-context>' },
+      { role:'assistant', content:'[[reply_to_current]] Yes [[reply_to: last]] I can.' },
+      { role:'assistant', content:'All [[ REPLY_TO_CURRENT ]] done.' },
+      { role:'assistant', content:'MEDIA:/tmp/fictional/photo.png' },
+    ],
+  })
+  const opened = await chat.open(base)
+  assert.deepEqual(opened.rows.map(r=>r.text), ['Can you check?', 'Yes I can.', 'All done.', 'photo.png'])
+  assert.equal(opened.rows.at(-1)?.files, undefined)
+  let thread = { ...emptyThread(profile), ...opened }
+  await chat.send(send)
+  frame('delta', { seq: 1, deltaText: 'First [[reply_to_c' })
+  thread = drain(thread)
+  assert.equal(thread.rows.at(-1)?.text.trim(), 'First')
+  frame('delta', { seq: 2, deltaText: 'urrent]] next [[reply_to:fiction]] last.' })
+  frame('final', { seq: 3 })
+  thread = drain(thread)
+  assert.equal(thread.rows.at(-1)?.text, 'First next last.')
+})
+
+test('hidden terminal events settle only the matching run and cannot leave a draft reply or an attachment', async () => {
+  for (const state of ['final', 'error', 'aborted']) {
+    const { chat, frame, events, drain } = fixture()
+    await chat.roster()
+    let thread = { ...emptyThread(profile), ...(await chat.open(base)) }
+    const hidden = { modelOnly: true, message: 'private MEDIA:/tmp/hidden.png' }
+    frame(state, { ...hidden, runId: 'unknown' })
+    assert.equal(events.length, 0)
+    await chat.send(send)
+    frame('delta', { seq: 1, deltaText: 'Temporary' })
+    thread = drain(thread)
+    assert.equal(thread.rows.at(-1)?.text, 'Temporary')
+    frame(state, { ...hidden, agentId: 'nova' })
+    frame(state, { ...hidden, runId: 'other' })
+    frame(state, { ...hidden, sessionId: 'other' })
+    frame(state, { ...hidden, sessionKey: other })
+    assert.deepEqual(events, [])
+    frame(state, hidden)
+    assert.doesNotMatch(JSON.stringify(events), /private|hidden\.png/)
+    thread = drain(thread)
+    assert.equal(thread.running, false)
+    assert.ok(thread.rows.every((row) => !row.files?.length && !row.pending && row.role !== 'assistant'))
+    assert.equal(thread.segmentBuffer, undefined)
+    frame('delta', { seq: 3, deltaText: 'late' })
+    assert.deepEqual(events, [])
+    assert.equal((await chat.send({ ...send, id: 'next' })).status, 'started')
+  }
+})
+
+test('an early hidden completion cannot be reopened by the send acknowledgement', async () => {
+  const { chat, mock, frame, events } = fixture()
+  await chat.roster()
+  await chat.open(base)
+  mock['chat.send'] = () => {
+    frame('final', { message: { modelOnly: true, content: 'private' } })
+    return { runId: send.id, status: 'started' }
+  }
+  assert.equal((await chat.send(send)).status, 'terminal')
+  assert.doesNotMatch(JSON.stringify(events), /private/)
+})
+
+test('OpenClaw honors projected blocks, snapshots, restored runs and hidden attachment metadata', async () => {
+  const { chat, mock, frame, events, drain } = fixture()
+  await chat.roster()
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    inFlightRun: { runId: send.id, text: 'private', openclawDisplayContent: '' },
+    messages: [
+      { role: 'assistant', text: 'private', display_content: '' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'private', openclawDisplayContent: '' },
+          {
+            type: 'text',
+            text: 'private',
+            openclawDisplayContent: [{ type: 'text', text: 'Public answer' }],
+          },
+          { type: 'attachment', attachment: { fileName: 'private.png' }, openclawDisplayContent: [] },
+        ],
+      },
+      {
+        role: 'toolResult',
+        toolCallId: 't',
+        error: 'private',
+        result: 'private',
+        openclawDisplayContent: '',
+      },
+      { role: 'assistant', content: 'Example: `[[reply_to_current]]`. [[reply_to: here]]Continue.' },
+      {
+        role: 'assistant',
+        content: '```txt\n[[reply_to_current]] example\n```\n[[reply_to_current]] Reply.',
+      },
+    ],
+  })
+  const opened = await chat.open(base)
+  assert.doesNotMatch(JSON.stringify([opened.rows, events]), /private/)
+  assert.deepEqual(
+    opened.rows.filter((r) => r.role === 'assistant').map((r) => r.text),
+    [
+      'Public answer',
+      'Example: `[[reply_to_current]]`. Continue.',
+      '```txt\n[[reply_to_current]] example\n```\nReply.',
+    ],
+  )
+  assert.equal(opened.rows.find((r) => r.role === 'tool')?.result, 'Tool failed.')
+  let thread = drain({ ...emptyThread(profile), ...opened })
+  frame('delta', { seq: 1, deltaText: 'private', openclawDisplayContent: 'Writing.' })
+  assert.doesNotMatch(JSON.stringify(events), /private/)
+  thread = drain(thread)
+  assert.equal(thread.rows.at(-1)?.text, 'Writing.')
+  frame('final', { message: 'private', openclawDisplayContent: 'MEDIA:/tmp/private/report.pdf' })
+  assert.doesNotMatch(JSON.stringify(events), /private/)
+  thread = drain(thread)
+  assert.equal(thread.rows.at(-1)?.text, 'report.pdf')
+  assert.equal(thread.rows.at(-1)?.files?.length ?? 0, 0)
+})
+
+test('Snoozing hides a session until it wakes while explicit search still finds it', async () => {
+  const { chat, mock } = fixture()
+  const item = { key:other, label:'Weekend', snoozedUntil:Date.now()+3600000 }
+  mock['sessions.list']=()=>({sessions:[item]})
+  await chat.roster({})
+  assert.deepEqual((await chat.sessions({ profile })).sessions, [])
+  assert.equal((await chat.sessions({ profile, query:'Weekend' })).sessions[0].id, other)
+  item.snoozedUntil=Date.now()-10
+  assert.equal((await chat.sessions({ profile })).sessions[0].id, other)
+})
+
+test('Explicit gateway search uses the message index alongside titles without crossing agents or duplicating results',async()=>{
+ const {chat,mock,calls}=fixture(undefined,undefined,['sessions.search'])
+ mock['sessions.list']=()=>({sessions:[{key:other,agentId:profile,label:'Weekend',lastMessagePreview:'Newest'}]})
+ mock['sessions.search']=()=>({results:[
+   {sessionKey:other,snippet:'Weekend proofs'},
+   {sessionKey:other,snippet:'Second match'},
+   {sessionKey:'agent:juniper:extra',snippet:'Proof from storage'},
+   {sessionKey:'agent:nova:other',snippet:'Private elsewhere'},
+   {sessionId:'agent:juniper:wrong',agentId:'nova',snippet:'Wrong agent'},
+ ]})
+ await chat.roster()
+ const result=await chat.sessions({profile,query:'proof'})
+ assert.deepEqual(result.sessions.map(s=>[s.title,s.preview]),[['Weekend','Weekend proofs'],['Proof from storage','Proof from storage']])
+ assert.deepEqual((await chat.sessions({profile})).sessions.map(s=>s.preview),['Newest'])
+ await chat.sessions({profile,query:'proof',scope:'archived'})
+ await chat.sessions({profile,query:'proof',cursor:'3'})
+ assert.deepEqual(calls.filter(c=>c.method==='sessions.search').map(c=>c.params),[{query:'proof',agentId:profile,limit:25}])
+ mock['sessions.search']=()=>{throw Error('Index unavailable')}
+ assert.equal((await chat.sessions({profile,query:'proof'})).sessions.length,1)
+})
+
+test('Plugin and system decisions stay bound to their kind, expiry, agent and explicit choices',async()=>{
+ const {chat,event,events,calls}=fixture()
+ await chat.roster()
+ await chat.open(base)
+ const expiresAtMs=Date.now()+60000
+ const item={sessionKey:sid,id:'proof',expiresAtMs,request:{title:'Publish preview',agentId:profile,description:'Release the proof to Studio',allowedDecisions:['allow-once','deny']}}
+ event('plugin.approval.requested',{...item,request:{...item.request,agentId:'other'}})
+ event('plugin.approval.requested',{...item,expiresAtMs:0})
+ event('plugin.approval.requested',{...item,kind:'exec'})
+ assert.ok(!events.some(e=>e.kind==='request'))
+ event('plugin.approval.requested',item)
+ const request=events.find(e=>e.kind==='request')
+ assert.ok(request?.kind==='request')
+ const q=request.request
+ assert.match(q.detail!,/Release the proof/)
+ event('exec.approval.resolved',{id:item.id})
+ await chat.answer({...base,id:q.id,review:promptReview(q),frame:q.frame,type:q.type,rpc:true,generation:q.generation,value:'once'})
+ assert.deepEqual(calls.at(-1),{method:'approval.resolve',params:{id:'proof',kind:'plugin',decision:'allow-once'}})
+ event('openclaw.approval.requested',{...item,id:'change',allowedDecisions:['deny']})
+ const last=events.filter(e=>e.kind==='request').at(-1)
+ assert.ok(last?.kind==='request')
+ assert.deepEqual(last.request.choices,['deny'])
+ event('openclaw.approval.resolved',{id:'change'})
+ assert.equal((await chat.open(base)).prompts.length,0)
+})
+test('Reconnect reads pending requests, with live removal taking precedence over a delayed list',async()=>{
+ const {chat,event,events,calls,mock}=fixture(undefined,undefined,['plugin.approval.list','plugin.approval.resolve'])
+ const pending={id:'one',sessionKey:sid,expiresAtMs:Date.now()+50000,request:{title:'Approve plugin action',allowedDecisions:['allow-once','deny']}}
+ let resolve!:(data:unknown)=>void
+ mock['plugin.approval.list']=()=>new Promise(done=>{resolve=done})
+ mock['plugin.approval.resolve']=()=>({ok:true})
+ await chat.roster()
+ await chat.open(base)
+ event('plugin.approval.removed',{id:'one'})
+ resolve({pending:[pending]})
+ await new Promise<void>(done=>setImmediate(done))
+ assert.equal(events.some(e=>e.kind==='request'),false)
+ mock['plugin.approval.list']=()=>({pending:[pending,{...pending,id:'two',sessionKey:other}]})
+ await chat.open(base)
+ await new Promise<void>(done=>setImmediate(done))
+ const requests=events.filter(e=>e.kind==='request')
+ assert.equal(requests.length,1)
+ const q=requests[0].request
+ await chat.answer({...base,id:q.id,review:promptReview(q),frame:q.frame,type:q.type,rpc:true,generation:q.generation,value:'deny'})
+ assert.deepEqual(calls.at(-1),{method:'plugin.approval.resolve',params:{id:'one',decision:'deny'}})
+})
+
+test('opening an OpenClaw run keeps scheduled provenance after a generic history refresh', async () => {
+  const { chat, mock } = fixture()
+  const job = 'agent:juniper:night'
+  mock['sessions.list'] = () => ({ sessions: [{ key: job, source: 'Cron', agentId: profile }] })
+  mock['chat.history'] = () => ({
+    sessionKey: job, messages: [], sessionInfo: { agentId: profile, source: 'gui' },
+  })
+  await chat.roster({})
+  await chat.sessions({ profile })
+  assert.equal((await chat.open({ profile, sid: job })).source, 'cron')
+})
+
+test('cancelling OpenClaw file preparation cannot create a chat, send or leak a grant to the next selection', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-openclaw-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const files = new Files(dir, true)
+  const { chat, calls } = fixture(files)
+  const path = join(dir, 'menu.txt')
+  writeFileSync(path, 'Sample')
+  const picked = await files.pick(path)
+  const started = hold()
+  const resume = hold()
+  const read = files.bytesFor.bind(files)
+  files.bytesFor = async file => {
+    started.resolve()
+    await resume.promise
+    return read(file)
+  }
+  await chat.roster()
+  const uploads = new Uploads()
+  const q = { ...send, fresh: true, sid: undefined, files: [picked], uploadAttempt: 'one' }
+  let assigned = false
+  const delivery = uploads.prepare(q, upload => chat.send(q, () => { assigned = true }, upload))
+  await started.promise
+  assert.equal(uploads.cancel({ id: q.id, profile, attempt: 'one' }), true)
+  await assert.rejects(delivery, /cancelled before sending/)
+  resume.resolve()
+  await read(picked)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(assigned, false)
+  assert.deepEqual(calls.filter(c => ['sessions.create', 'chat.send', 'agent'].includes(c.method)), [])
+})
+
+test('OpenClaw progress follows the opened session and ignores stale or foreign updates', async () => {
+  const { chat, mock, event, drain } = fixture(undefined, ['operator.read'], ['progressCard.get'])
+  await chat.roster({})
+  let card: Fields | null = {revision:3,steps:[{step:'Review samples',status:'in_progress'}]}
+  mock['progressCard.get'] = (p) => {
+    assert.equal(p.sessionKey,sid)
+    return {sessionKey:sid,card}
+  }
+  let thread = { ...emptyThread(profile), ...await chat.open(base) }
+  const updated = async () => {
+    await new Promise(resolve=>setImmediate(resolve))
+    thread = drain(thread)
+    return thread.todos?.todos[0]?.content
+  }
+  assert.equal(await updated(),'Review samples')
+  for (card of [{revision:2,steps:[]},{revision:4,sessionKey:other,steps:[]}]) {
+    event('progressCard.changed',{sessionKey:sid})
+    assert.equal(await updated(),'Review samples')
+  }
+  card=null
+  event('progressCard.changed',{sessionKey:other})
+  assert.equal(await updated(),'Review samples')
+  event('progressCard.changed',{sessionKey:sid})
+  assert.equal(await updated(),undefined)
+})

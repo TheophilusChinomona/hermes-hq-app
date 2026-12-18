@@ -1,0 +1,169 @@
+import { packager } from '@electron/packager'
+import { Resvg } from '@resvg/resvg-js'
+import { execFileSync } from 'node:child_process'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { installShare, shareDocument } from './build-mac-share.mjs'
+import { buildAccess } from './build-mac-access.mjs'
+const root = fileURLToPath(new URL('../', import.meta.url))
+const json = async (file) => JSON.parse(await readFile(join(root, file), 'utf8'))
+const pkg = await json('package.json')
+const privateInput = process.argv.includes('--private-input')
+if (privateInput && (process.argv.includes('--mac-preview') || pkg.hqMacBeta !== false ||
+    pkg.previewBundleId !== 'com.hqbot.preview2.mac' || pkg.productName !== 'HQ 2 Preview'))
+  throw Error('A private preview input requires a clean, staged preview without updates.')
+const preview = process.argv.includes('--mac-preview') || privateInput
+const localV2 = process.argv.includes('--local-v2')
+if (localV2) {
+  if (preview || !process.argv.includes('--workspace')) throw Error('Use npm run package:local-v2.')
+  pkg.name = 'hq-bot-local-v2'
+  pkg.productName = 'HQ Bot 2 Local'
+  pkg.version = (await json('scripts/beta.json')).version
+}
+const signer = privateInput ? undefined : process.env.HQ_PREVIEW_SIGNING_SHA1
+if (preview && !privateInput && (!signer || pkg.productName !== 'HQ 2 Preview' || !pkg.previewBundleId)) {
+  throw new Error('Use scripts/mac-preview.py to stage an isolated, signed Mac preview.')
+}
+const { version: electronVersion } = await json('node_modules/electron/package.json')
+if (process.platform !== 'darwin') throw new Error('Create the macOS app bundle on a Mac.')
+const temp = await mkdtemp(join(tmpdir(), 'hq-bot-pack-'))
+const appDir = join(temp, 'app')
+const bundleID = preview ? pkg.previewBundleId : localV2 ? 'com.hqbot.local2.mac' : 'com.hqbot.desktop'
+const isolated = !preview && process.argv.includes('--isolated')
+const out = isolated ? await mkdtemp(join(tmpdir(), 'hq-bot-check-')) : resolve(root, 'release')
+async function createIcon() {
+  const theme = await readFile(join(root, 'assets/hq-bot.svg'))
+  const set = join(temp, 'HQ Bot.iconset')
+  await mkdir(set)
+  for (const size of [16, 32, 128, 256, 512]) {
+    for (const scale of [1, 2]) {
+      const png = new Resvg(theme, { fitTo: { mode: 'width', value: size * scale } }).render().asPng()
+      await writeFile(join(set, `icon_${size}x${size}${scale === 2 ? '@2x' : ''}.png`), png)
+    }
+  }
+  const icon = join(temp, 'HQ Bot.icns')
+  execFileSync('/usr/bin/iconutil', ['-c', 'icns', set, '-o', icon])
+  return icon
+}
+async function licenses() {
+  const items = [await readFile(join(root, 'THIRD_PARTY.md'), 'utf8'),
+    await readFile(join(root, 'src/components/terminal/fonts/LICENSE.txt'), 'utf8')]
+  for (const dir of ['src/hq', 'vendor/hermes']) {
+    items.push(dir + '\n' + (await readFile(join(root, dir, 'LICENSE'), 'utf8')))
+  }
+  const rfb = join(root, 'node_modules/@novnc/novnc')
+  const docs = join(rfb, 'docs')
+  items.push('noVNC · unmodified source in novnc-source')
+  for (const file of (await readdir(docs)).filter((f) => f.startsWith('LICENSE.')))
+    items.push(await readFile(join(docs, file), 'utf8'))
+  await cp(rfb, join(appDir, 'novnc-source'), { recursive: true })
+  const { packages } = await json('package-lock.json')
+  for (const [dir, info] of Object.entries(packages)) {
+    if (!dir || info.dev) continue
+    const files = await readdir(join(root, dir)).catch(() => [])
+    const license = files.find((f) => /^(licen[cs]e|copying)(?:\.|$)/i.test(f))
+    const text = license ? await readFile(join(root, dir, license), 'utf8') : info.license
+    items.push(dir.replace(/^node_modules\//, '') + ' ' + info.version + '\n' + text)
+  }
+  await writeFile(join(appDir, 'THIRD-PARTY-NOTICES.txt'), items.join('\n\n-----------\n\n'))
+}
+try {
+  const { name, productName, version, description, main } = pkg
+  await mkdir(appDir)
+  await cp(join(root, 'dist'), join(appDir, 'dist'), { recursive: true })
+  await writeFile(
+    join(appDir, 'package.json'),
+    JSON.stringify({ name, productName, version, description, main }),
+  )
+  await licenses()
+  const icon = await createIcon()
+  // Keep the executable outside the ASAR so the system can verify and launch
+  // it without a temporary extraction. The bundle signing pass signs it too.
+  const unlock = join(temp, 'HQTerminalUnlock')
+  execFileSync('/usr/bin/xcrun', ['swiftc', '-O', join(root, 'electron/TerminalUnlock.swift'), '-o', unlock])
+  const words=join(temp,'HQLiveWords')
+  execFileSync('/usr/bin/xcrun',['swiftc','-O',join(root,'electron/LiveWords.swift'),'-o',words])
+  const access = join(temp,'HQMacAccess.node')
+  const actions = buildAccess(access, bundleID)
+  const reminders=join(temp,'HQReminders.node')
+  execFileSync('/usr/bin/xcrun',['clang','-O2','-fobjc-arc','-fblocks','-bundle','-undefined','dynamic_lookup',
+    '-I'+resolve(process.execPath,'../../include/node'),'-framework','Foundation','-framework','UserNotifications',
+    '-framework','AppKit','-framework','Security',join(root,'electron/MacReminders.m'),'-o',reminders])
+  const [folder] = await packager({
+    dir: appDir,
+    tmpdir: temp, // Concurrent packages must never clean each other’s signing directory.
+    out,
+    overwrite: true,
+    platform: 'darwin',
+    arch: process.arch,
+    electronVersion,
+    name: productName,
+    executableName: productName,
+    appBundleId: bundleID,
+    osxSign: preview && !privateInput
+      ? {
+          identity: signer,
+          continueOnError: false,
+          preAutoEntitlements: false,
+          preEmbedProvisioningProfile: false,
+        }
+      : undefined,
+    appCategoryType: 'public.app-category.productivity',
+    icon,
+    extraResource: [unlock,reminders,words,access,actions],
+    asar: { unpack: '**/tile-tools.cjs' },
+    prune: false,
+    darwinDarkModeSupport: true,
+    extendInfo: {
+      ...shareDocument(bundleID),
+      NSContactsUsageDescription: 'Look up contacts for Bots using only the fields enabled in Device Access.',
+      NSLocationUsageDescription: 'Share this Mac’s location with Bots at the precision chosen in Device Access.',
+      NSLocationWhenInUseUsageDescription: 'Share this Mac’s location when enabled in Device Access.',
+      NSPhotoLibraryUsageDescription: 'Find photos and share JPEG copies when enabled in Device Access.',
+      NSCalendarsUsageDescription: 'Find or add events when enabled in Device Access.',
+      NSCalendarsFullAccessUsageDescription: 'Find or add events when enabled in Device Access.',
+      NSRemindersUsageDescription: 'Import selected reminders into Tasks or share reminders through Device Access.',
+      NSRemindersFullAccessUsageDescription: 'Import selected reminders into Tasks or share reminders through Device Access.',
+      NSLocalNetworkUsageDescription: 'Find OpenClaw gateways advertised on your local network when you choose Find nearby.',
+      NSBonjourServices: ['_openclaw-gw._tcp'],
+      NSSpeechRecognitionUsageDescription: 'Show live words during dictation, voice memos and voice chat on this Mac.',
+      NSMicrophoneUsageDescription:
+        'Use the microphone for dictation and voice conversations with your Hermes Bots.',
+      NSHighResolutionCapable: true,
+      LSApplicationCategoryType: 'public.app-category.productivity',
+    },
+  })
+  const bundle = join(folder, productName + '.app')
+  if (!preview || privateInput) {
+    execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', '--timestamp=none', bundle], {
+      stdio: 'inherit',
+    })
+  }
+  installShare({bundle, bundleID, productName, version, icon, temp, signer: preview ? signer : undefined})
+  if (!preview && process.argv.includes('--workspace')) {
+    const helper = localV2 ? 'HQ Bot 2 Local Workspace.app' : 'HQ Workspace.app'
+    const nested = join(bundle, 'Contents/Helpers', helper)
+    const source = join(root, 'release/workspace', helper)
+    const places = await json('native/places.json')
+    const installed = JSON.parse(
+      await readFile(join(source, 'Contents/Resources/workspace-routes.json'), 'utf8'),
+    )
+    if (JSON.stringify(places) !== JSON.stringify(installed)) throw new Error('Rebuild HQ Workspace first.')
+    await mkdir(join(bundle, 'Contents/Helpers'), { recursive: true })
+    execFileSync('/usr/bin/ditto', [source, nested])
+    // Keep the independently sandboxed Catalyst helper's own entitlements.
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', bundle], {
+      stdio: 'inherit',
+    })
+  }
+  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'inherit' })
+  const verifyShortcuts = join(temp, 'verify-shortcuts')
+  execFileSync('/usr/bin/xcrun', ['swiftc', join(root, 'scripts/check-mac-shortcuts.swift'), '-o', verifyShortcuts])
+  execFileSync(verifyShortcuts, [join(bundle, 'Contents/Resources')], { stdio: 'inherit' })
+  console.log('Built and verified', bundle)
+} finally {
+  await rm(temp, { recursive: true, force: true, maxRetries: 3 })
+}

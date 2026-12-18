@@ -1,0 +1,126 @@
+Registry or context,Source identifier,HQ name or role,Closest HQ Bot entry or gap,Related workflow IDs,HQ declaration
+Apple main,bots,Bots,Chat › Bot list,C17 C18 C19 C20 C21 M91,HermesKit/Settings/TabOrder.swift:13
+Apple main,sessions,Sessions,"Other Sessions and Search, no equivalent global destination",C01 C03 C04 C06 C07 C57,HermesKit/Settings/TabOrder.swift:13
+Apple main,jobs,Jobs,Jobs and Inbox,W01 W02 W03 W04 W05 W06,HermesKit/Settings/TabOrder.swift:13
+Apple main,workspace,Workspace,"Kanban, file and artifact workflows split across surfaces",W07 W30 W31,HermesKit/Settings/TabOrder.swift:13
+Apple main,more,More,Rail › More and direct search,M14 M15,HermesKit/Settings/TabOrder.swift:13
+Apple stored page 100,files,Files,Files only covers conversation attachments,W30 W31 W33,HermesKit/Settings/TabOrder.swift:53
+Apple stored page 101,review,Changes,Conversation checkpoint diffs cover a subset,W32 C46,HermesKit/Settings/TabOrder.swift:53
+Apple stored page 102,command-center,Status & Maintenance,Hermes Agent › System,W39,HermesKit/Settings/TabOrder.swift:53
+Apple stored page 103,capabilities,Capabilities,Skills and Hermes Agent › Extensions,S47 W46 W48 S48 S49 W50,HermesKit/Settings/TabOrder.swift:53
+Apple stored page 104,profiles,Bot Profiles,Bot editor and Profile & instructions,M61 M62 C17 C19 C20,HermesKit/Settings/TabOrder.swift:53
+Apple stored page 105,messaging,Messaging,Hermes Agent › Channels,M86 M87 W43,HermesKit/Settings/TabOrder.swift:53
+Apple stored page 106,spawn-tree,Spawn Tree,Subagents and Activity,W38 C53,HermesKit/Settings/TabOrder.swift:53
+Apple stored page 107,star-map,Star Map,No equivalent view found,W41,HermesKit/Settings/TabOrder.swift:54
+Apple stored page 108,webhooks,Webhooks,Hermes Agent › Channels,W44,HermesKit/Settings/TabOrder.swift:54
+Apple stored page 109,connectors,Connectors,"Extensions, MCP and Connect apps",S48 S49 S50 W48 W50,HermesKit/Settings/TabOrder.swift:54
+Apple stored page 110,import-sessions,Import Sessions,No equivalent importer found,W42,HermesKit/Settings/TabOrder.swift:54
+Apple stored page 111,settings,Settings,App Settings and per-bot Hermes Agent,S01 S02 S03 S04,HermesKit/Settings/TabOrder.swift:54
+Apple stored page 112,artifacts,Artifacts,Files and Tiles cover parts of the library,W30 W34 W35,HermesKit/Settings/TabOrder.swift:54
+Apple stored page 113,kanban,Kanban,Kanban,W07 W08 W09 W10 W11 W12,HermesKit/Settings/TabOrder.swift:54
+Apple stored page 114,pinned,Tiles,Tiles,W24 W25 W26 W27 W28 W29 S22,HermesKit/Settings/TabOrder.swift:55
+Apple stored page 115,terminal,Terminal,Interactive setup provides a local CLI,M59 M60,HermesKit/Settings/TabOrder.swift:56
+Apple stored page 116,tasks,Tasks,"Tasks, with partial linked work and no shared Goals equivalent",W13 W14 W15 W16 W17 W18 W19 W20 W21 W22 W23 M90,HermesKit/Settings/TabOrder.swift:57
+Apple stored page 117,marketplace,Marketplace,"Skills, Extensions and Console cover pieces",W45 W46 S52,HermesKit/Settings/TabOrder.swift:58
+Apple stored page 118,usage,Usage,Hermes Agent › System › Usage analytics,W40 S29 M64,HermesKit/Settings/TabOrder.swift:59
+Apple stored page 119,passwords,Passwords,Vault search and setup,S41 S42 M54,HermesKit/Settings/TabOrder.swift:60
+Apple stored page 120,composio,Composio,No dedicated integration found,S51,HermesKit/Settings/TabOrder.swift:61
+Apple stored page 121,favorites,Favorites (retired Apple ID),Restore as quick-actions,M23,HermesKit/Settings/TabOrder.swift:62
+Apple stored page 122,quick-actions,Quick Actions,No equivalent personalized page found,M23 M24 M25 M26,HermesKit/Settings/TabOrder.swift:63
+Apple stored page 123,openclaw-skills,Skills,Requires OpenClaw connection and account support,M73 M77,HermesKit/Settings/TabOrder.swift:64
+Apple stored page 124,openclaw-config,Gateway Config,Requires OpenClaw connection and account support,M73 M76,HermesKit/Settings/TabOrder.swift:64
+Apple stored page 125,openclaw-secrets,Secrets & Env,Requires OpenClaw connection and account support,M73 M76,HermesKit/Settings/TabOrder.swift:64
+Apple stored page 126,openclaw-approvals,Approvals,Requires OpenClaw connection and account support,M73 M75,HermesKit/Settings/TabOrder.swift:64
+Apple stored page 127,openclaw-voice,Voice & Speech,Requires OpenClaw connection and account support,M73 M75,HermesKit/Settings/TabOrder.swift:64
+Apple stored page 128,openclaw-models,Models,Requires OpenClaw connection and account support,M73 M75,HermesKit/Settings/TabOrder.swift:65
+Apple stored page 129,openclaw-search,Web Search,Requires OpenClaw connection and account support,M73 M75,HermesKit/Settings/TabOrder.swift:65
+Apple stored page 130,openclaw-plugins,Plugins,Requires OpenClaw connection and account support,M73 M77,HermesKit/Settings/TabOrder.swift:65
+Apple stored page 131,openclaw-mcp,MCP Servers,Requires OpenClaw connection and account support,M73 M77,HermesKit/Settings/TabOrder.swift:65
+Apple stored page 132,openclaw-memory,Memory & Wiki,Requires OpenClaw connection and account support,M73 M78,HermesKit/Settings/TabOrder.swift:65
+Apple stored page 133,openclaw-systems,Systems,Requires OpenClaw connection and account support,M73 M80,HermesKit/Settings/TabOrder.swift:66
+Apple stored page 134,openclaw-custodian,Ask OpenClaw,Requires OpenClaw connection and account support,M73 M79,HermesKit/Settings/TabOrder.swift:66
+Apple stored page 135,openclaw-meetings,Meetings,Requires OpenClaw connection and account support,M73 M79,HermesKit/Settings/TabOrder.swift:66
+Apple stored page 136,openclaw-profile,Profile,Requires OpenClaw connection and account support,M73 M76,HermesKit/Settings/TabOrder.swift:66
+Apple stored page 137,openclaw-debug,Debug & Logs,Requires OpenClaw connection and account support,M73 M76,HermesKit/Settings/TabOrder.swift:66
+Apple stored page 138,openclaw-live,Live Workspace,Requires OpenClaw connection and account support,M73 M80,HermesKit/Settings/TabOrder.swift:66
+Apple stored page 139,openclaw-workboard,Workboard,Requires OpenClaw connection and account support,M73 M79,HermesKit/Settings/TabOrder.swift:67
+Apple stored page 140,openclaw-dreaming,Dreaming,Requires OpenClaw connection and account support,M73 M78,HermesKit/Settings/TabOrder.swift:67
+Apple stored page 141,openclaw-skill-workshop,Skill Workshop,Requires OpenClaw connection and account support,M73 M77,HermesKit/Settings/TabOrder.swift:67
+Apple stored page 142,openclaw-dashboards,Dashboards,Requires OpenClaw connection and account support,M73 M79,HermesKit/Settings/TabOrder.swift:67
+Apple stored page 143,openclaw-activity,Activity,Requires OpenClaw connection and account support,M73 M79,HermesKit/Settings/TabOrder.swift:67
+Apple stored page 144,openclaw-labs,Labs,Requires OpenClaw connection and account support,M73 M76,HermesKit/Settings/TabOrder.swift:67
+Apple stored page 145,shopping,Shopping & Payments,No dedicated shopping flow found,S43 W56 W57,HermesKit/Settings/TabOrder.swift:68
+Apple stored page 146,openclaw-questions,Questions,Requires OpenClaw connection and account support,M73 M75,HermesKit/Settings/TabOrder.swift:68
+Apple stored page 147,openclaw-memory-import,Memory Import,Requires OpenClaw connection and account support,M73 M78,HermesKit/Settings/TabOrder.swift:68
+Apple stored page 148,plugin-page.hermes-hq-gbrain,GBrain,No dedicated plugin page found,W53,HermesKit/Settings/TabOrder.swift:69
+Apple conditional,gateway,Gateway,Local Hermes connection only,M01 M02 M03 M04 M05 M06 M07 M08,App/Integration/M2Wiring.swift:59
+Apple conditional,plugin-page.*,Plugin pages (dynamic),No dynamic dashboard host found,W52,App/Capabilities/PluginPages/PluginPagesMore.swift:33
+Apple conditional,discord-invite,Community invite card,No equivalent entry found,M89,App/Pages/More/CommunityInvite.swift:61
+Alternate account label,messaging,Channels,Requires OpenClaw connection and account support,M73 M77,App/Pages/More/Kit/MorePages.swift:137
+Alternate account label,files,Agent Files,Requires OpenClaw connection and account support,M73 M80,App/Pages/More/Kit/MorePages.swift:137
+Alternate account label,command-center,Gateway Status,Requires OpenClaw connection and account support,M73 M76,App/Pages/More/Kit/MorePages.swift:137
+Apple Settings,gateway,Gateway,Local connection and setup,M01 M02 M04 M07,App/Settings/SettingsDirectory.swift:107
+Apple Settings,appearance,Appearance,App Settings and rail pins,S05 S06 S07 M14,App/Settings/SettingsDirectory.swift:108
+Apple Settings,chat,Chat,App Settings and chat actions,S08 S09 S10 S11 S12 S13 S14 S15,App/Settings/SettingsDirectory.swift:109
+Apple Settings,notifications,Notifications,App Settings › Desktop notifications,M35 M36 M37 M38,App/Settings/SettingsDirectory.swift:110
+Apple Settings,sounds,Sounds & Haptics,Audio preferences cover a subset,M46 M71,App/Settings/SettingsDirectory.swift:111
+Apple Settings,device-access,Device Access,No scoped device service found,M31 M32 M33 M34,App/Settings/SettingsDirectory.swift:112
+Apple Settings,config:model,Model,Models & providers and Agent settings,S16 S17 S18 S19 S20 S21 S22,App/Settings/SettingsDirectory.swift:51
+Apple Settings,providers,Providers,Models & providers,S25 S26 S27,App/Settings/SettingsDirectory.swift:119
+Apple Settings,keys,Keys,Keys & environment,S28,App/Settings/SettingsDirectory.swift:120
+Apple Settings,billing,Billing,System › Usage analytics covers a subset,S29,App/Settings/SettingsDirectory.swift:121
+Apple Settings,config:chat,Chat Behavior,Agent settings › Agent behavior,S30,App/Settings/SettingsDirectory.swift:52
+Apple Settings,config:voice,Voice,Agent settings › Voice & speech and voice controls,M41 M42 M43 M44 M45 M46 M47,App/Settings/SettingsDirectory.swift:52
+Apple Settings,config:memory,Memory,Memory and Agent settings › Memory & context,S31,App/Settings/SettingsDirectory.swift:52
+Apple Settings,proactivity-beta,Proactivity,No dedicated check-ins page found,S39 S40 M88,App/Settings/SettingsDirectory.swift:113
+Apple Settings,capabilities,Capabilities,Skills and Extensions,S47 S48 S49 W46 W51,App/Settings/SettingsDirectory.swift:116
+Apple Settings,config:workspace,Workspace,Agent settings › Workspace & terminal,S32 S33 S34,App/Settings/SettingsDirectory.swift:53
+Apple Settings,config:browser,Browser,Agent settings › Web & computer,S37 S38 M56,App/Settings/SettingsDirectory.swift:53
+Apple Settings,config:safety,Safety,Agent settings › Safety & privacy,S35,App/Settings/SettingsDirectory.swift:53
+Apple Settings,config:advanced,Advanced,Agent settings across multiple categories,S23 S24 S36,App/Settings/SettingsDirectory.swift:53
+Apple Settings,vault,Passwords,Vault and interactive setup,S41 S42,App/Settings/SettingsDirectory.swift:117
+Apple Settings,shopping,Shopping & Payments,No dedicated setup found,S43,App/Settings/SettingsDirectory.swift:118
+Apple Settings,backup-reset,Backup & Reset,System backups cover a different data scope,S04,App/Settings/SettingsDirectory.swift:123
+Apple Settings,about,About,Settings and System diagnostics,S44 S45 M21,App/Settings/SettingsDirectory.swift:124
+OpenClaw Settings,openclaw:models,Models,Requires OpenClaw connection and account support,M73 M75,App/Settings/SettingsDirectory.swift:21
+OpenClaw Settings,openclaw:voice,Voice & Speech,Requires OpenClaw connection and account support,M73 M75,App/Settings/SettingsDirectory.swift:21
+OpenClaw Settings,openclaw:search,Web Search,Requires OpenClaw connection and account support,M73 M75,App/Settings/SettingsDirectory.swift:21
+OpenClaw Settings,openclaw:approvals,Approvals,Requires OpenClaw connection and account support,M73 M75,App/Settings/SettingsDirectory.swift:21
+OpenClaw Settings,openclaw:profile,Profile,Requires OpenClaw connection and account support,M73 M76,App/Settings/SettingsDirectory.swift:22
+OpenClaw Settings,openclaw:secrets,Secrets & Env,Requires OpenClaw connection and account support,M73 M76,App/Settings/SettingsDirectory.swift:22
+OpenClaw Settings,openclaw:memory-import,Memory Import,Requires OpenClaw connection and account support,M73 M78,App/Settings/SettingsDirectory.swift:22
+OpenClaw Settings,openclaw:config,Gateway Config,Requires OpenClaw connection and account support,M73 M76,App/Settings/SettingsDirectory.swift:23
+OpenClaw Settings,openclaw:devices,Devices & Nodes,Requires OpenClaw connection and account support,M73 M76,App/Settings/SettingsDirectory.swift:23
+OpenClaw Settings,openclaw:portals,Portals,Requires OpenClaw connection and account support,M73 M80,App/Settings/SettingsDirectory.swift:23
+OpenClaw Settings,openclaw:status,Gateway Status,Requires OpenClaw connection and account support,M73 M76,App/Settings/SettingsDirectory.swift:23
+OpenClaw Settings,openclaw:labs,Labs,Requires OpenClaw connection and account support,M73 M76,App/Settings/SettingsDirectory.swift:24
+OpenClaw Settings,openclaw:debug,Debug & Logs,Requires OpenClaw connection and account support,M73 M76,App/Settings/SettingsDirectory.swift:24
+OpenClaw Settings,openclaw:about,About & Updates,Requires OpenClaw connection and account support,M73 M76,App/Settings/SettingsDirectory.swift:25
+Windows Places,sessions,Sessions,"Other Sessions and Search, no equivalent global destination",C01 C03 C04 C06 C07 C57 M82,windows/src/HermesHQ.Windows/Shell/Places.cs:26
+Windows Places,jobs,Jobs,Jobs and Inbox,W01 W02 W03 W04 W05 W06,windows/src/HermesHQ.Windows/Shell/Places.cs:27
+Windows Places,artifacts,Artifacts,Files and Tiles cover parts of the library,W30 W34 W35,windows/src/HermesHQ.Windows/Shell/Places.cs:28
+Windows Places,quick-actions,Favorites,No equivalent personalized page found,M23 M24 M25 M26,windows/src/HermesHQ.Windows/Shell/Places.cs:30
+Windows Places,briefs,Briefs,Inbox covers some deliveries,M84 W06,windows/src/HermesHQ.Windows/Shell/Places.cs:32
+Windows Places,tasks,Tasks,"Tasks, with partial linked work and no shared Goals equivalent",W13 W14 W15 W16 W17 W18 W19 W20 W21 W22 W23 M90,windows/src/HermesHQ.Windows/Shell/Places.cs:33
+Windows Places,files,Files,Files only covers conversation attachments,W30 W31 W33,windows/src/HermesHQ.Windows/Shell/Places.cs:34
+Windows Places,review,Changes,Conversation checkpoint diffs cover a subset,W32 C46,windows/src/HermesHQ.Windows/Shell/Places.cs:35
+Windows Places,terminal,Terminal,Interactive setup provides a local CLI,M59 M60,windows/src/HermesHQ.Windows/Shell/Places.cs:36
+Windows Places,kanban,Kanban,Kanban,W07 W08 W09 W10 W11 W12,windows/src/HermesHQ.Windows/Shell/Places.cs:37
+Windows Places,tiles,Tiles,Tiles,W24 W25 W26 W27 W28 W29 S22,windows/src/HermesHQ.Windows/Shell/Places.cs:38
+Windows Places,command-center,Status & Maintenance,Hermes Agent › System,W39,windows/src/HermesHQ.Windows/Shell/Places.cs:39
+Windows Places,usage,Usage,Hermes Agent › System › Usage analytics,W40 S29 M64,windows/src/HermesHQ.Windows/Shell/Places.cs:40
+Windows Places,spawn-tree,Spawn Tree,Subagents and Activity,W38 C53,windows/src/HermesHQ.Windows/Shell/Places.cs:41
+Windows Places,star-map,Star Map,No equivalent view found,W41,windows/src/HermesHQ.Windows/Shell/Places.cs:42
+Windows Places,marketplace,Marketplace,"Skills, Extensions and Console cover pieces",W45 W46 S52,windows/src/HermesHQ.Windows/Shell/Places.cs:43
+Windows Places,gbrain,GBrain,No dedicated plugin page found,W53,windows/src/HermesHQ.Windows/Shell/Places.cs:44
+Windows Places,profiles,Bot Profiles,Bot editor and Profile & instructions,M61 M62 C17 C19 C20,windows/src/HermesHQ.Windows/Shell/Places.cs:45
+Windows Places,messaging,Messaging,Hermes Agent › Channels,M86 M87 W43,windows/src/HermesHQ.Windows/Shell/Places.cs:46
+Windows Places,capabilities,Capabilities,Skills and Hermes Agent › Extensions,S47 W46 W48 S48 S49 W50,windows/src/HermesHQ.Windows/Shell/Places.cs:47
+Windows Places,webhooks,Webhooks,Hermes Agent › Channels,W44,windows/src/HermesHQ.Windows/Shell/Places.cs:48
+Windows Places,import-sessions,Import Sessions,No equivalent importer found,W42,windows/src/HermesHQ.Windows/Shell/Places.cs:49
+Windows Places,settings,Settings,App Settings and per-bot Hermes Agent,S01 S02 S03 S04,windows/src/HermesHQ.Windows/Shell/Places.cs:50
+Windows added place,plugin-page,Plugin pages (dynamic),No dynamic dashboard host found,W52,windows/src/HermesHQ.Windows/Features/Capabilities/PluginPagesService.cs:44
+Windows added place,connect-apps,Connect Apps,Connect apps,S50,windows/src/HermesHQ.Windows/Features/ConnectApps/ConnectAppsFeature.cs:26
+Windows added place,phone-calls,Phone Calls,No telephone history found,M47 M48 M49,windows/src/HermesHQ.Windows/Features/PhoneCalls/PhoneCallsFeature.cs:71
+Windows added place,coding-pipeline,Coding Pipeline,Projects covers folders,W37 M85,windows/src/HermesHQ.Windows/Features/Coding/CodingFeature.cs:41
+Windows added place,coding-repository,Project Repository,Projects and conversation details,W37 M85,windows/src/HermesHQ.Windows/Features/Coding/CodingFeature.cs:43

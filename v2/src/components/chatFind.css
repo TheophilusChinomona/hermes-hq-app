@@ -1,0 +1,16 @@
+.chat .transcript-inner ::highlight(hq-results) {
+  background-color: color-mix(in srgb, var(--blue) 25%, var(--pane));
+  color: var(--text);
+}
+.chat .transcript-inner ::highlight(hq-current) {
+  background-color: var(--primary);
+  color: var(--inverse);
+  text-decoration: underline;
+}
+.chat .find-bar > input {
+  min-width: 0;
+}
+.chat .find-bar > small {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

@@ -1,0 +1,210 @@
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -167,6 +167,7 @@
+     private let appServices: any AppServices
+     private var moreNav: UINavigationController?
+     private(set) var more: MoreViewController?
++    let usageToolbar = UsageToolbar()
+ 
+     /// The tabs after Bots and Sessions (none without a signed-in gateway: previews and tests). Jobs is here even while
+     /// hidden; MainTabController leaves out what Settings › Tabs hides.
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -189,6 +189,8 @@
+     private var groups: (any GroupServices)? { services as? GroupServices }
+     /// The trailing capsule: Filter, Search, + (shared with Sessions, whose third button is the pencil).
+     private(set) var bar: PageBarCapsule!
++    private var tabletActions: [UIBarButtonItem] = []
++    private var compactUsageActions = false
+     /// [bots-plus] What the + makes, for VoiceOver and the Mac's pointer tip: the bar's + and the Mac rail's + say the same.
+     var createLabel: String { services is GroupServices ? "New Bot, Group Chat or Section" : "New Bot or Section" }   // [groups]
+     func openSearchFromKeyboard() { bar?.openSearch() }   // [m9/ipad] Command-F
+@@ -283,6 +285,7 @@
+ 
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
++        providerUsageToolbar?.layout(on: self)
+         bar?.bottomSearch?.updateInsets(of: collectionView)
+         hqPlaceMacEmptyTitle()   // [mac] Stress test 2026-10-28 round 7: the title level with the detail placeholder's
+     }
+@@ -323,6 +326,7 @@
+         } else if hasOrganizer {
+             actions = .menu { [weak self] in
+                 guard let self else { return [] }
++                if compactUsageActions { return phoneActions() }
+                 return mainChatActions + (organizer?.composeMenu() ?? [])
+             }
+         } else {
+@@ -358,6 +362,7 @@
+         // [bots-plus] On the Mac a + is hairline strokes: one weight step heavier, as Jobs' + (#58), so it reads as heavy
+         // as the Filter and the magnifier beside it. Nothing changes on the iPhone or iPad.
+         if let plus = bar.composeItem { DesktopBars.markThin(plus) }
++        if !phone { tabletActions = navigationItem.rightBarButtonItems ?? [] }
+ 
+         if let settings = services as? SettingsServices {
+             // Settings stream: compose, menus, drag and drop, the gateway switcher.
+@@ -517,6 +522,7 @@
+ 
+     override func viewDidDisappear(_ animated: Bool) {
+         super.viewDidDisappear(animated)
++        providerUsageToolbar?.hide(from: self)
+         bar?.bottomSearch?.endInput()
+         PresenceHooks.botsListShown?(self, false)
+         if inMore { services.setBotsListShown(false) }
+@@ -524,6 +530,7 @@
+ 
+     override func viewWillAppear(_ animated: Bool) {
+         super.viewWillAppear(animated)
++        providerUsageToolbar?.show(on: self)
+         (bar?.bottomSearch as? BotChatInput)?.refresh()
+         if needsReload {
+             // [perf] A pop back to a list already showing rows reloads once the slide has landed (the changed rows
+@@ -2193,9 +2200,22 @@
+         return mainChatActions + [UIMenu(options: .displayInline, children: items)] + create
+     }
+ 
++    // In a narrow iPad pane the full group and the rings would cover the gateway title.
++    // Use the same menu as the phone until the pane widens or the rings move away.
++    func fitUsageToolbar(compact: Bool) {
++        guard !PhoneDock.enabled, compact != compactUsageActions,
++              let compose = bar?.composeItem, let search = bar?.searchItem else { return }
++        compactUsageActions = compact
++        compose.image = UIImage(systemName: compact ? "ellipsis" : "plus")
++        compose.accessibilityIdentifier = compact ? "bots.actions" : "bots.compose"
++        compose.accessibilityValue = nil
++        navigationItem.rightBarButtonItems = compact ? [compose, search] : tabletActions
++        updateBar()
++    }
++
+     private func updateBar() {
+         let token = BotsBar.token(kind: kind, activity: activity)
+-        if PhoneDock.enabled {
++        if PhoneDock.enabled || compactUsageActions {
+             // The removable filter token stays visible above the list.
+             bar.composeItem?.accessibilityValue = token
+         } else {
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -488,6 +488,7 @@
+ 
+     override func viewWillAppear(_ animated: Bool) {
+         super.viewWillAppear(animated)
++        providerUsageToolbar?.show(on: self)
+         if needsReload {
+             // [perf] As on Bots: a pop back to rows reloads once the slide has landed; anything else in place.
+             if animated, let coordinator = transitionCoordinator, dataSource.snapshot().numberOfItems > 0 {
+@@ -516,6 +517,7 @@
+ 
+     override func viewDidDisappear(_ animated: Bool) {
+         super.viewDidDisappear(animated)
++        providerUsageToolbar?.hide(from: self)
+         // [sessions-layout] Another tab (the list itself still on top of its stack): the page was left. A chat pushed
+         // over it is not leaving: the chat read there is in New for You on the way back.
+         if navigationController?.topViewController === self { releaseNew() }
+@@ -605,6 +607,7 @@
+     // [sessions-m9]
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
++        providerUsageToolbar?.layout(on: self)
+         layoutHeader()
+         phoneTools?.updateInsets(of: collectionView)
+     }
+--- a/App/Root/MainTabController.swift
++++ b/App/Root/MainTabController.swift
+@@ -247,7 +247,9 @@
+         let selectedTag = selectedViewController?.tabBarItem.tag
+         let lists = builtTabs.filter { $0.tabBarItem.tag == HQTab.bots.rawValue || $0.tabBarItem.tag == HQTab.sessions.rawValue }
+         guard !lists.isEmpty else { return }
++        let visibleList = pages?.usageToolbar.detachList()
+         pages = PagesTabs(services: services, makeChat: makeChat, host: self)
++        if let visibleList { pages?.usageToolbar.show(on: visibleList) }
+         pages?.skipRestore()
+         setViewControllers(lists + (pages?.tabs ?? []), animated: false)
+         updateBadges()   // The focused gateway can have a different set of pinned tabs.
+--- a/App/Root/PaneRouter.swift
++++ b/App/Root/PaneRouter.swift
+@@ -286,6 +286,7 @@
+             session = SessionsViewController.otherAppsKey   // the page beside the list marks the row that opened it
+         }
+         let double = split?.isDouble ?? false
++        if double { pages?.usageToolbar.refreshSelection() }
+         services.setListsBesideChat(double)   // the list beside a chat keeps its on-screen refresh
+         botsViewController.markOnShow(bot, room: room, keepsSelection: double)
+         sessionsViewController.markOnShow(session, keepsSelection: double)
+--- a/App/Settings/Appearance/AppearancePage.swift
++++ b/App/Settings/Appearance/AppearancePage.swift
+@@ -4,6 +4,7 @@
+ 
+ /// The rows a search result can land on that Appearance draws (`row:<id>`).
+ enum AppearanceRows {
++    static let usagePlacement = "row:usage-placement"
+     static let pageInput = "row:page-input"
+     static let backgrounds = "row:backgrounds"
+     static let lightOrDark = "row:appearance"
+@@ -28,4 +29,5 @@
+         case pageInput, backgrounds, introSplash, fileBrowser, sessionStrip, composerStyle: true
++        case usagePlacement: true
+         case windowTransparency: DeviceWord.isMac
+         default: false
+         }
+@@ -96,6 +98,7 @@
+     var revealed: String?
+     // A gateway pull or a change in another window can update the mode while Settings is open.
+     @AppStorage(AppearanceSetting.key) private var appearance: AppearanceSetting = .system
++    @AppStorage(UsageToolbar.listsKey) private var usageOnLists = false
+     @AppStorage(WorkingRing.key) private var workingRing = false   // [ring-off-default]
+     #if targetEnvironment(macCatalyst)
+     @AppStorage(MacGlassShell.transparencyKey) private var windowTransparency = true
+@@ -437,6 +440,15 @@
+                 SettingsNavigator.openRoot("tab-order", router: router)
+             }
+             .accessibilityIdentifier("settings.tab-order")
++            Toggle(isOn: $usageOnLists) {
++                SettingsRowLabel(title: SettingsSearch.usagePlacementLabel, systemImage: "gauge.with.dots.needle.67percent",
++                                 subtitle: "Move the provider usage rings from More.")
++            }
++            .accessibilityIdentifier("settings.usage-placement")
++            .revealRow(AppearanceRows.usagePlacement, revealed)
++            .onChange(of: usageOnLists) {
++                NotificationCenter.default.post(name: UsageToolbar.placementChanged, object: nil)
++            }
+         } header: { header(.layout) }
+     }
+ 
+@@ -464,6 +476,7 @@
+                     Haptics.play(.selection)
+                     Theme.shared.resetAppearance()
+                     workingRing = false
++                    usageOnLists = false
+                     model.thinkingDrive = ThinkingDrive.chosen
+                     #if targetEnvironment(macCatalyst)
+                     windowTransparency = true
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -109,6 +109,7 @@
+     static let workingRingLabel = "Working Ring"
+     static let workingRingNote = "Working Ring is the moving line around a bot or chat while it works. Off, its working dots and “Working…” still show."
+     static let sendWhileBusyLabel = "Send While Replying"   // [send-while-busy]
++    static let usagePlacementLabel = "Usage on Bots & Sessions"
+     static let pageInputLabel = "Show Quick Action Field"
+     static let composerStyleLabel = "Message Bar"           // [compact-composer]
+     static let swipeLeftLabel = "Swipe Left in a Bot's Chat"   // [swipe-left]
+@@ -215,6 +216,9 @@
+         .init(id: "app:tool-calls", label: "Tool Calls After Reply", context: "Chat", keywords: ["tool calls", "steps", "hide steps", "keep"], target: .root("tool-calls")),
+         .init(id: "app:send-while-busy", label: sendWhileBusyLabel, context: "Chat", keywords: busySendKeywords(allowAuto: true), target: .root("row:send-while-busy")),   // [send-while-busy]
+         .init(id: "app:swipe-left", label: swipeLeftLabel, context: "Chat", keywords: ["swipe", "swipe left", "edge", "right edge", "gesture", "drawer", "chats", "side question", "btw", "threads", "browser", "off", "tab"], target: .root("row:swipe-left")),   // [swipe-left]
++        .init(id: "app:usage-placement", label: usagePlacementLabel, context: "Appearance",
++              keywords: ["provider usage", "usage rings", "usage limits", "usage remaining", "plan limits", "More", "Bots and Sessions"],
++              target: .root("row:usage-placement")),
+         .init(id: "app:page-input", label: pageInputLabel, context: "Appearance",
+               keywords: ["show input outside chats", "show bottom text field", "bottom text input", "page input",
+                          "quick actions by page", "quick action text field", "page shortcut", "hide composer", "quick add",
+@@ -412,7 +416,7 @@
+         "appearance", "chat", "sounds", "theme", "chat-bubbles", "backgrounds", "background:app", "background:chats",
+         "tab-order", "app-icon", "tool-calls", "sound-picker", "attachment-limit",
+         "row:desktop-look", "row:high-contrast", "row:desktop-radius", "row:chat-background",
+-        "row:page-input", "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
++        "row:usage-placement", "row:page-input", "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
+         "row:haptics", "row:completion-sound", "row:thinking-drive",
+         "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:composer-style", "row:quick-thinking-swipe",
+         "row:open-links-in", "row:new-chat-mode", "row:new-chat-key", "row:shortcut-default-bot",

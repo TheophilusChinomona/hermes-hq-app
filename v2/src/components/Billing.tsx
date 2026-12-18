@@ -1,0 +1,86 @@
+import { ArrowUpRight, RefreshCw } from 'lucide-react'
+import { toast } from '../store'
+import { Button, Feedback, Row, Section, useResource } from './ui'
+
+export function Billing({ profile }: { profile: string }) {
+  const report = useResource(() => window.hq.call('billing', { profile }), [profile])
+  const b = report.value
+  return (
+    <Section
+      title="Nous billing"
+      action={
+        <Button
+          plain
+          label="Refresh billing"
+          icon={RefreshCw}
+          disabled={report.loading}
+          onClick={report.reload}
+        />
+      }
+    >
+      <Feedback {...report} />
+      {b?.status === 'free' && (
+        <Row detail="There is no billing account on this gateway.">
+          Free tier{b.model ? ' · ' + b.model : ''}
+        </Row>
+      )}
+      {b?.status === 'signedOut' && <Row>Sign in to Nous on this Bot’s gateway to check billing.</Row>}
+      {b?.status === 'unavailable' && <Row>This gateway did not return billing information.</Row>}
+      {b?.status === 'connected' && (
+        <>
+          <Row
+            detail={[b.account, b.role].filter(Boolean).join(' · ') || 'Signed in'}
+            right={<small>{b.balance ?? 'Unavailable'}</small>}
+          >
+            Account balance
+          </Row>
+          {b.method && <Row right={<small>{b.method}</small>}>Payment method</Row>}
+          {b.reload && <Row detail={b.reload}>Auto reload</Row>}
+          {b.cap && (
+            <Row detail={[b.spent && b.spent + ' spent', b.cap + ' limit'].filter(Boolean).join(' · ')}>
+              Monthly spending
+            </Row>
+          )}
+          {b.plan && (
+            <Row detail={[b.plan, b.renews && 'Renews ' + b.renews].filter(Boolean).join(' · ')}>
+              Nous plan
+            </Row>
+          )}
+          {b.allowances.map((bar, i) => (
+            <Row
+              key={i}
+              detail={bar.detail + (bar.reset ? ' · Resets ' + new Date(bar.reset).toLocaleString() : '')}
+              right={
+                bar.left !== undefined && (
+                  <progress className="billing-allowance" aria-label={bar.name + ' remaining'} max={1} value={bar.left} />
+                )
+              }
+            >
+              {bar.name}
+            </Row>
+          ))}
+          {!b.allowances.length && <Row>Allowances unavailable for this account.</Row>}
+          {b.available && <Row right={<small>{b.available}</small>}>Spendable credits</Row>}
+          {b.invoices.map((row, i) => (
+            <Row key={i} right={<small>{row.total}</small>} detail={row.status}>
+              Invoice {row.label}
+            </Row>
+          ))}
+          <Row
+            icon={ArrowUpRight}
+            detail={
+              b.invoices.length
+                ? 'Open Nous Portal in your browser.'
+                : 'This gateway does not list invoices. Find them in your Nous account.'
+            }
+            action={() =>
+              void window.hq.call('external', { url: 'https://portal.nousresearch.com/billing' }).catch(toast)
+            }
+          >
+            View billing and invoices in Nous Portal
+          </Row>
+        </>
+      )}
+    </Section>
+  )
+}

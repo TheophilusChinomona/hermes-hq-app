@@ -1,0 +1,1758 @@
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -2953,7 +2953,16 @@
+             navigationItem.rightBarButtonItems = [headerItems[0]] + browserItem + items + ocTrailing + readAloudItem
+             tipHeader()
+             #else
+-            navigationItem.rightBarButtonItems = items + ocTrailing
++            if PhoneDock.enabled, menus?.offersInspector == true {
++                navigationItem.rightBarButtonItems = [item]
++            } else if let inspector = menus?.inspectorMenu() {
++                let button = UIBarButtonItem(image: UIImage(systemName: "sidebar.right"), menu: inspector)
++                button.accessibilityLabel = "Inspector"
++                button.accessibilityIdentifier = "chat.inspector"
++                navigationItem.rightBarButtonItems = [item, button] + ocTrailing
++            } else {
++                navigationItem.rightBarButtonItems = items + ocTrailing
++            }
+             #endif
+         } else {
+             navigationItem.rightBarButtonItems = ocTrailing.isEmpty ? nil : ocTrailing
+@@ -6489,6 +6498,10 @@
+         guard let memos = session as? ChatVoiceMemos else { return }
+         if let roomChrome, roomChrome.refusesMemo(memo, typed: text) { return }   // [groups] no one to send to
+         menus?.closeModelPanel()
++        if let anchor = threadAnchorId, !session.messages.contains(where: { $0.id == anchor }) {
++            showNotice("This message is no longer available. Cancel the reply to keep your recording.")
++            return
++        }
+         voice.memoSending()
+         if sendAsThreadReply(memo: memo, text: text) { return }   // [threads] Reply in Thread with a voice memo
+         // A memo recorded under "Replying to …" goes out under the quote too (after the memo, which opens the message).
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -1,4 +1,5 @@
+ import UIKit
++import WebKit
+ import SwiftUI
+ 
+ /// The chat screen's menus (spec 1x): the ⋯ menu (Share and Info tiles, Model ▸, Rename…, fixed slots for later
+@@ -194,25 +195,89 @@
+     }
+ 
+     #if !targetEnvironment(macCatalyst)
+-    /// [menu-tidy] Owner 2026-11-15: the iPhone's ⋯ had grown a row per feature (3 tiles and 12 rows) until Archive sat
+-    /// below the fold. Now it is ordered by use and fits without scrolling: Find · Pin · Archive tiles (`ChatMenuModel
+-    /// .compact`); Model, Prompts, Usage & Limits, Model Prices, Read Replies Aloud, Watch Browser and Rename…; then
+-    /// More ▸ with Mark as Unread, Share and Info, the workspace (Files, Changes, Branch, Export), and Delete Chat last
+-    /// in red, short enough that it never scrolls. Info is also the title's tap. The Mac keeps its own sections (`macSections`).
++    /// Web content lives only as long as this chat controller and uses an ephemeral store.
++    private var readingPage: WKWebView?
++
++    private var bookmarkKey: String? {
++        guard let live, let id = live.readSessionId ?? live.storedSessionId, !id.isEmpty else { return nil }
++        let segments = [String(describing: live.account.id), session.profile, id]
++        return "hq.library." + segments.map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
++    }
++
++    var offersInspector: Bool {
++        live?.account.isOpenClaw == false && !(session is ChatRoomSurface)
++    }
++
++    func inspectorMenu() -> UIMenu? {
++        guard offersInspector else { return nil }
++        var entries: [UIMenuElement] = [
++            UIAction(title: "Chat Info", image: UIImage(systemName: "info.circle")) { [weak self] _ in self?.perform(.info) },
++            UIAction(title: "Tool Calls", image: UIImage(systemName: "wrench.and.screwdriver")) { [weak self] _ in
++                self?.screen?.activity.openStepsSheet(forMessage: nil)
++            }
++        ]
++        if let chats = botChatsEntry() {
++            entries.append(UIAction(title: "Sessions", image: UIImage(systemName: "bubble.left.and.bubble.right")) { _ in chats.open() })
++        }
++        if session is ChatSessionMoreActions {
++            entries.append(UIAction(title: "Files", image: UIImage(systemName: "folder")) { [weak self] _ in self?.perform(.files) })
++            entries.append(UIAction(title: "Changes", image: UIImage(systemName: "plus.forwardslash.minus")) { [weak self] _ in self?.perform(.changes) })
++        }
++        entries.append(UIAction(title: "Library", image: UIImage(systemName: "bookmark")) { [weak self] _ in self?.openLibrary() })
++        entries.append(UIAction(title: "Browser", image: UIImage(systemName: "safari")) { [weak self] _ in self?.browse(nil) })
++        return UIMenu(title: "Inspector", image: UIImage(systemName: "sidebar.right"),
++                      identifier: UIMenu.Identifier("chat.inspector"), children: entries)
++    }
++
++    private func openLibrary() {
++        guard let screen else { return }
++        let saved = Set(bookmarkKey.flatMap { UserDefaults.standard.stringArray(forKey: $0) } ?? [])
++        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
++        var seen = Set<URL>()
++        var links = [URL]()
++        var texts = [String]()
++        for message in session.messages where message.role == .assistant || message.role == .user {
++            let text = ChatTranscript.readableText(ChatTranscript.blocks(message))
++            if saved.contains(message.id) { texts.append(text) }
++            for match in detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? [] {
++                if let url = match.url, url.scheme == "https", url.user == nil, url.password == nil, seen.insert(url).inserted { links.append(url) }
++            }
++        }
++        let page = PhoneLibrary(bookmarks: texts, links: links) { [weak self, weak screen] url in
++            screen?.dismiss(animated: true) { self?.browse(url) }
++        }
++        screen.present(ChatSheet.wrap(UIHostingController(rootView: page), title: "Library", detents: [.large()]), animated: true)
++    }
++
++    private func browse(_ url: URL?) {
++        guard let screen else { return }
++        let config = WKWebViewConfiguration()
++        config.websiteDataStore = .nonPersistent()
++        let web = readingPage ?? WKWebView(frame: .zero, configuration: config)
++        readingPage = web
++        let browser = PhoneBrowser(web: web) { [weak screen] page in
++            screen?.dismiss(animated: true) {
++                guard let screen else { return }
++                let draft = screen.composer.text
++                screen.composer.text = draft + (draft.isEmpty ? "" : "\n") + "About \(page.absoluteString)\n"
++                screen.focusComposer()
++            }
++        }
++        screen.present(ChatSheet.wrap(browser, title: "Browser", detents: [.large()]), animated: true)
++        if let url { browser.loadPage(url) }
++    }
++
+     private func compactElements(_ state: ChatMenuState, _ bySlot: [Slot: [UIMenuElement]]) -> [UIMenuElement] {
+         let menu = ChatMenuModel.compact(state, listActions: session is ChatSessionMoreActions)
+         var out: [UIMenuElement] = [
+             UIMenu(title: "", options: .displayInline, preferredElementSize: .medium, children: menu.tiles.map(menuAction)),
+         ]
++        if PhoneDock.enabled, let inspector = inspectorMenu() { out.append(inspector) }
+         out += bySlot[.model] ?? []
+         out += bySlot[.openClaw] ?? []   // [openclaw-from] Side Chat, and the chat a side chat came from
+-        // Owner 2026-11-15, round 2: "so that More doesn't have to scroll": Prompts, Usage & Limits and Model Prices
+-        // sit under Model (their subtitles read the model), which leaves More ▸ short enough to show whole.
+-        out += bySlot[.tools] ?? []
+-        out += bySlot[.readAloud] ?? []
+-        out += bySlot[.browser] ?? []
+-        out += bySlot[.screen] ?? []
+-        out += bySlot[.phone] ?? []   // [phone-calls] Phone Call, with a connected samplehost key
++        var actions = menu.chat.filter { $0.id != .archive }.map(menuAction)
++        if session is ChatSessionActions, let rename = menu.rename { actions.append(menuAction(rename)) }
++        if !actions.isEmpty { out.append(UIMenu(title: "", options: .displayInline, children: actions)) }
+         // Always offer the bot's full chat list in a bot chat, regardless of whether the top strip is turned on.
+         if let botChats = botChatsEntry() {
+             let chats = UIAction(title: botChats.item.title,
+@@ -223,14 +288,19 @@
+             chats.accessibilityIdentifier = "chat.more.bot-chats"
+             out.append(chats)
+         }
+-        if session is ChatSessionActions, let rename = menu.rename { out.append(menuAction(rename)) }
+-        var more: [UIMenuElement] = []
+-        let sections: [[UIMenuElement]] = [menu.chat.map(menuAction), menu.workspace.map(menuAction),
+-                                           menu.delete.map { [menuAction($0)] } ?? []]
+-        for section in sections where !section.isEmpty {
+-            more.append(UIMenu(title: "", options: .displayInline, children: section))
++        var workspace: [UIMenuElement] = menu.workspace.map(menuAction)
++        workspace += bySlot[.tools] ?? []
++        if !workspace.isEmpty {
++            out.append(UIMenu(title: "Workspace", image: UIImage(systemName: "folder"), children: workspace))
+         }
+-        if !more.isEmpty { out.append(UIMenu(title: "More", image: UIImage(systemName: "ellipsis.circle"), children: more)) }
++        var controls = bySlot[.readAloud] ?? []
++        controls += bySlot[.browser] ?? []
++        controls += bySlot[.screen] ?? []
++        controls += bySlot[.phone] ?? []
++        if !controls.isEmpty { out.append(UIMenu(title: "", options: .displayInline, children: controls)) }
++        var end = menu.chat.filter { $0.id == .archive }.map(menuAction)
++        if let delete = menu.delete { end.append(menuAction(delete)) }
++        if !end.isEmpty { out.append(UIMenu(title: "", options: .displayInline, children: end)) }
+         // [activity] DEBUG items other streams add here (Tool Calls) stay in the ⋯ itself, after More.
+         out += slotItems[.more]?() ?? []
+         return out
+@@ -1361,7 +1431,21 @@
+             }
+             side.accessibilityIdentifier = "message.sideChat"
+             children.insert(side, at: min(2, children.count))
++        }
++        #if !targetEnvironment(macCatalyst)
++        if session is LiveChatSession, !(session is ChatRoomSurface), live?.account.isOpenClaw == false,
++           let key = bookmarkKey, delivery == nil, !message.isPending, !markdown.isEmpty {
++            let saved = UserDefaults.standard.stringArray(forKey: key)?.contains(messageId) == true
++            let bookmark = UIAction(title: saved ? "Remove Bookmark" : "Bookmark",
++                                    image: UIImage(systemName: saved ? "bookmark.slash" : "bookmark")) { _ in
++                var ids = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
++                if saved { ids.remove(messageId) } else { ids.insert(messageId) }
++                UserDefaults.standard.set(Array(ids), forKey: key)
++            }
++            bookmark.accessibilityIdentifier = "message.bookmark"
++            children.insert(bookmark, at: min(2, children.count))
+         }
++        #endif
+         // [threads] Reply in Thread, in a bot's own chat: the next message starts a thread hung under this one
+         // (the way in when the bot is idle; while it works the thread button stands before Send).
+         if delivery == nil, let screen, screen.canThread(under: message) {
+@@ -1674,4 +1758,122 @@
+     func chatCellShowLiveSteps() {
+         activity.openStepsSheet(forMessage: nil)
+     }
+-}
+\ No newline at end of file
++}
++
++#if !targetEnvironment(macCatalyst)
++private struct PhoneLibrary: View {
++    let bookmarks: [String]
++    let links: [URL]
++    let open: (URL) -> Void
++
++    var body: some View {
++        List {
++            Section("Bookmarks") {
++                if bookmarks.isEmpty { Text("Hold a message and choose Bookmark. Saved messages appear here when loaded.").foregroundStyle(Color.hqLabel2) }
++                ForEach(bookmarks.indices, id: \.self) { i in Text(bookmarks[i]).textSelection(.enabled) }
++            }
++            Section("Links in this chat") {
++                if links.isEmpty { Text("No HTTPS links in the loaded messages.").foregroundStyle(Color.hqLabel2) }
++                ForEach(links, id: \.self) { url in Button(url.absoluteString) { open(url) } }
++            }
++        }
++        .hqGroupedPage()
++    }
++}
++
++private final class PhoneBrowser: UIViewController, WKNavigationDelegate, UITextFieldDelegate {
++    private let web: WKWebView
++    private let ask: (URL) -> Void
++    private let address = UITextField()
++    private let status = UILabel()
++    private let compose = UIButton(type: .system)
++
++    init(web: WKWebView, ask: @escaping (URL) -> Void) {
++        self.web = web
++        self.ask = ask
++        super.init(nibName: nil, bundle: nil)
++        web.navigationDelegate = self
++    }
++    required init?(coder: NSCoder) { fatalError() }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        view.backgroundColor = HQPalette.panePage
++        address.borderStyle = .roundedRect
++        address.keyboardType = .URL
++        address.autocorrectionType = .no
++        address.autocapitalizationType = .none
++        address.returnKeyType = .go
++        address.placeholder = "Enter an HTTPS address"
++        address.text = web.url?.absoluteString
++        address.delegate = self
++        let controls = UIStackView()
++        for (symbol, label, action) in [
++            ("chevron.left", "Back", { [weak self] in _ = self?.web.goBack() }),
++            ("chevron.right", "Forward", { [weak self] in _ = self?.web.goForward() }),
++            ("arrow.clockwise", "Reload", { [weak self] in _ = self?.web.reload() })
++        ] {
++            let button = UIButton(type: .system)
++            button.setImage(UIImage(systemName: symbol), for: .normal)
++            button.accessibilityLabel = label
++            button.addAction(UIAction { _ in action() }, for: .touchUpInside)
++            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
++            controls.addArrangedSubview(button)
++        }
++        compose.setTitle("Add URL to draft", for: .normal)
++        compose.isEnabled = web.url != nil && !web.isLoading
++        compose.addAction(UIAction { [weak self] _ in
++            guard let self, let url = web.url, url.scheme == "https" else { return }
++            ask(url)
++        }, for: .touchUpInside)
++        controls.addArrangedSubview(compose)
++        controls.heightAnchor.constraint(equalToConstant: 44).isActive = true
++        status.font = HQFont.preferred(.footnote)
++        status.numberOfLines = 0
++        status.text = web.url == nil ? "Private to this chat. The Bot only receives a link if you send it." : nil
++        let stack = UIStackView(arrangedSubviews: [address, status, web, controls])
++        stack.axis = .vertical
++        stack.spacing = 8
++        stack.translatesAutoresizingMaskIntoConstraints = false
++        view.addSubview(stack)
++        let safe = view.safeAreaLayoutGuide
++        NSLayoutConstraint.activate([
++            stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
++            stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
++            stack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
++            stack.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
++        ])
++    }
++    func loadPage(_ url: URL) {
++        guard url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else {
++            status.text = "Use an HTTPS URL without account details."
++            return
++        }
++        address.resignFirstResponder()
++        web.load(URLRequest(url: url))
++    }
++    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
++        let raw = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
++        if let url = URL(string: raw.contains("://") ? raw : "https://" + raw) { loadPage(url) }
++        return false
++    }
++    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
++                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
++        let url = action.request.url
++        let allowed = url?.scheme == "https" && url?.user == nil && url?.password == nil
++        decisionHandler(allowed ? .allow : .cancel)
++    }
++    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
++        compose.isEnabled = false
++        status.text = "Loading…"
++    }
++    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
++        address.text = web.url?.absoluteString
++        status.text = nil
++        compose.isEnabled = true
++    }
++    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
++        status.text = error.localizedDescription
++    }
++}
++#endif
+--- a/App/Chat/Threads/ChatViewController+Threads.swift
++++ b/App/Chat/Threads/ChatViewController+Threads.swift
+@@ -213,7 +213,7 @@
+         threadAnchorId = nil
+         composer.editBanner = nil
+         guard !ChatText.trimmed(text).isEmpty else { return true }
+-        let anchor = session.messages.last(where: { $0.id == anchorId })
++        guard let anchor = session.messages.last(where: { $0.id == anchorId }) else { showNotice("This message is no longer available."); composer.text = text; return true }
+         AppLog.trace("composer", "thread reply sent \(logTag): under \(AppLog.tag(anchorId))")
+         // Replying in a thread is going into it: its own chat opens (the message it hangs under may be far up).
+         if let key = host.start(text: text, under: anchor) { openThread(key: key) }
+@@ -225,7 +225,7 @@
+         guard let anchorId = threadAnchorId, let host = threadsHost else { return false }
+         threadAnchorId = nil
+         composer.editBanner = nil
+-        let anchor = session.messages.last(where: { $0.id == anchorId })
++        guard let anchor = session.messages.last(where: { $0.id == anchorId }) else { showNotice("This message is no longer available."); composer.text = text; return true }
+         AppLog.trace("composer", "thread memo reply sent \(logTag): under \(AppLog.tag(anchorId))")
+         if let key = host.start(text: text, memo: memo, under: anchor) { openThread(key: key) }
+         return true
+--- a/App/Chat/Threads/ThreadStore.swift
++++ b/App/Chat/Threads/ThreadStore.swift
+@@ -213,7 +213,13 @@
+         guard let model else { return nil }
+         let parentId = parent.readSessionId
+         // §9: `localId` is the bubble of the words this thread is taking over; they are its message, not its seed.
+-        let seed = ThreadSeed.rows(from: parent.messages.filter { $0.id != localId },
++        // An explicit reply branches at the selected turn. Keep automatic busy routing on the live tail.
++        var history = parent.messages
++        if busyReason == nil, localId == nil, let anchor {
++            guard let end = history.lastIndex(where: { $0.id == anchor.id }) else { return nil }
++            history = Array(history[...end])
++        }
++        let seed = ThreadSeed.rows(from: history.filter { $0.id != localId },
+                                    running: parent.isRunning || parent.externalWorking,
+                                    anchorRow: anchor?.rowId, busyReason: busyReason,
+                                    isSeedable: { !SideTaskRow.isSideRow($0) })
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -93,7 +93,7 @@
+     /// Owner 2026-11-17 (Mac calls Q13): on the Mac the Tiles page has no row under the bar ("5 Items … + ⊞"): its New
+     /// Tile + and its View As switch are bar items, as Jobs' and Tasks' + are, and Edit Tiles' Done takes their place.
+     /// [tile-soft] And on the iPhone and iPad once the Grid is the tiles alone (`gridIsBare`): + is in the bar there too.
+-    private var tilesInBar: Bool { pinnedOnly && (DeviceWord.isMac || gridIsBare) }
++    private var tilesInBar: Bool { pinnedOnly }
+     private lazy var newTileItem: UIBarButtonItem = {
+         let item = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in self?.newTile() })
+         item.accessibilityLabel = "New Tile"
+@@ -178,7 +178,7 @@
+         let extra = given
+         // [Mac AAA 2026-11-17] Edit Tiles on the Mac: Done alone in the bar, as with no tiles (Home Screen's edit): the
+         // filter, the view switch, + and search have nothing to do until it ends.
+-        if DeviceWord.isMac, tilesInBar, editingTiles {
++        if tilesInBar, editingTiles {
+             if navigationItem.rightBarButtonItems ?? [] != [tilesDoneItem] { navigationItem.rightBarButtonItems = [tilesDoneItem] }
+             return
+         }
+@@ -197,8 +197,8 @@
+         }
+         scopeItem.update(scope: scope, bots: services?.bots ?? [], on: navigationItem, extra: extra, search: searchCapsule?.searchItem,
+                          // [tile-soft] The bare Grid's View As: under the bots in the filter's menu (a ⋯ of its own with one bot).
+-                         menuExtra: gridIsBare ? tilesViewElement(openAll: false) : nil,
+-                         alone: gridIsBare && !editingTiles && !listShowsState ? tilesMoreItem : nil)
++                         menuExtra: pinnedOnly && !DeviceWord.isMac ? tilesViewElement(openAll: false) : nil,
++                         alone: pinnedOnly && !DeviceWord.isMac && !editingTiles && !listShowsState ? tilesMoreItem : nil)
+     }
+ 
+     nonisolated static func filterKey(_ account: GatewayAccount) -> String { "pages.artifactsFilter.\(account.id)" }
+@@ -527,7 +527,7 @@
+             AppLog.trace("pages", "tile resize began")
+         case .changed:
+             guard let current = resizing else { return }
+-            let width = usableCollectionWidth - ScrollBarLane.listTrailing - 2 * Self.gridInset
++            let width = usableCollectionWidth - ScrollBarLane.listTrailing - 2 * Self.tileInset
+             let spacing = Self.tileGridSpacing
+             let metrics = Self.gridMetrics(width: width, spacing: spacing, scale: Self.tileScale)
+             let rowHeight = metrics.cell + (ArtifactPins.showsNames ? PinTileView.nameHeight : 0)
+@@ -840,7 +840,7 @@
+     /// for a name under every row of tiles when names show.
+     private func pinnedGridLayout(_ environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
+         let width = environment.container.effectiveContentSize.width - ScrollBarLane.listTrailing   // [mac] the scroller's lane
+-        let inset = Self.gridInset, spacing = Self.tileGridSpacing
++        let inset = Self.tileInset, spacing = Self.tileGridSpacing
+         let usableWidth = max(1, width - 2 * inset)
+         let layout = Self.gridMetrics(width: usableWidth, spacing: spacing, scale: Self.tileScale)
+         let name = ArtifactPins.showsNames ? PinTileView.nameHeight : 0
+@@ -873,6 +873,7 @@
+ 
+     /// The page's one side inset (`MacInset.side`, 20 pt on every device).
+     nonisolated static let gridInset: CGFloat = MacInset.side
++    nonisolated static let tileInset: CGFloat = DeviceWord.isMac ? gridInset : 16
+     /// A row's hairline starts at its words. On the Mac: the inset, the row's tile (it follows UI Scale and Density) and
+     /// its 12 pt gap. The iPhone and iPad keep their 76.
+     static var separatorLeading: CGFloat { DeviceWord.isMac ? gridInset + Density.ios(36, 30) + 12 : 76 }
+@@ -923,7 +924,7 @@
+     /// [mac-tiles] The zoom of the Grid's tiles now, for the live pages in them (`LiveTileBox`).
+     var gridTileZoom: CGFloat {
+         let width = usableCollectionWidth - ScrollBarLane.listTrailing
+-        let metrics = Self.gridMetrics(width: width - 2 * Self.gridInset, spacing: Self.tileGridSpacing, scale: Self.tileScale)
++        let metrics = Self.gridMetrics(width: width - 2 * Self.tileInset, spacing: Self.tileGridSpacing, scale: Self.tileScale)
+         return Self.tileZoom(cell: metrics.cell, scale: Self.tileScale)
+     }
+ 
+@@ -935,7 +936,7 @@
+         case .grid:
+             let spacing = Self.tileGridSpacing
+             let scale = Self.tileScale
+-            let metrics = Self.gridMetrics(width: width - 2 * Self.gridInset, spacing: spacing, scale: scale)
++            let metrics = Self.gridMetrics(width: width - 2 * Self.tileInset, spacing: spacing, scale: scale)
+             let span = pin.tileSize.span
+             let across = CGFloat(min(span.columns, metrics.columns)), down = CGFloat(span.rows)
+             let rowGap = spacing + (ArtifactPins.showsNames ? PinTileView.nameHeight : 0)
+--- a/App/Pages/Goals/GoalPlainView.swift
++++ b/App/Pages/Goals/GoalPlainView.swift
+@@ -57,21 +57,45 @@
+         }
+     }
+ 
++    private func goalLinks(_ proxy: ScrollViewProxy) -> some View {
++        ScrollView(.horizontal, showsIndicators: false) {
++            HStack(spacing: 16) {
++                ForEach(["Details", "Milestones", "Tasks"], id: \.self) { name in
++                    Button(name) {
++                        focus = nil
++                        HQMotion.withAnimation { proxy.scrollTo("goal." + name.lowercased(), anchor: .top) }
++                    }
++                    .font(Font.hq(.subheadline, weight: .medium))
++                    .frame(minHeight: 44)
++                    .accessibilityIdentifier("goal.jump." + name.lowercased())
++                }
++                if !model.store.readOnlyGateway && !model.gone {
++                    Button("Add Task", systemImage: "plus") { model.addTask() }
++                        .font(Font.hq(.subheadline, weight: .medium))
++                        .frame(minHeight: 44)
++                }
++            }
++            .padding(.horizontal, 20)
++        }
++    }
++
+     private func content(_ goal: Goal) -> some View {
+         let tasks = model.tasks
+         return ScrollViewReader { proxy in
+             ScrollView {
+                 VStack(alignment: .leading, spacing: 0) {
++                    titleRow(goal, tasks: tasks)
++                    progress(goal, tasks: tasks)
++                    goalLinks(proxy)
+                     offer(goal)
+                     looksDone(goal)
+                     botOffers(goal)
+-                    titleRow(goal, tasks: tasks)
++                    Color.clear.frame(height: 1).id("goal.details")
+                     statusRow(goal)
+                     numberRow(goal)
+                     dateRow(goal)
+                     whoRow(goal)
+                     whyRow(goal)
+-                    progress(goal, tasks: tasks)
+                     standsCard(goal)
+                     stallCard(goal)
+                     quietWords(goal)
+@@ -81,7 +105,9 @@
+                         }
+                     }
+                     planAsk(goal)
++                    Color.clear.frame(height: 1).id("goal.milestones")
+                     milestones(goal, tasks: tasks, proxy: proxy)
++                    Color.clear.frame(height: 1).id("goal.tasks")
+                     loose(goal, tasks: tasks, proxy: proxy)
+                 }
+                 .padding(.trailing, ScrollBarLane.listTrailing)
+--- a/App/Pages/Jobs/JobsViewController.swift
++++ b/App/Pages/Jobs/JobsViewController.swift
+@@ -96,6 +96,27 @@
+         hqPlaceMacEmptyTitle()   // [mac] Stress test 2026-10-28 round 7: the title level with the detail placeholder's
+     }
+ 
++    private let statePicker = HQSegmentedControl(items: ["All", "Issues", "Active", "Paused", "Done"])
++
++    private func installStates() {
++        statePicker.selectedSegmentIndex = 0
++        statePicker.accessibilityIdentifier = "jobs.states"
++        statePicker.addAction(UIAction { [weak self] _ in self?.reload(animated: false) }, for: .valueChanged)
++        view.addSubview(statePicker)
++        statePicker.translatesAutoresizingMaskIntoConstraints = false
++        collectionView.translatesAutoresizingMaskIntoConstraints = false
++        let safe = view.safeAreaLayoutGuide
++        NSLayoutConstraint.activate([
++            statePicker.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
++            statePicker.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
++            statePicker.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
++            collectionView.topAnchor.constraint(equalTo: statePicker.bottomAnchor, constant: 8),
++            collectionView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
++            collectionView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
++            collectionView.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
++        ])
++    }
++
+     override func viewDidLoad() {
+         super.viewDidLoad()
+         view.backgroundColor = HQPalette.panePage
+@@ -107,7 +128,8 @@
+         collectionView.keyboardDismissMode = .onDrag
+         collectionView.accessibilityIdentifier = "jobs.list"
+         view.addSubview(collectionView)
+-        ListBarAppearance.pinTitle(in: self, softEdgeAround: collectionView)   // owner 2026-11-01: every tab's top
++        if !DeviceWord.isMac { installStates() }
++        ListBarAppearance.pinTitle(in: self, softEdgeAround: !DeviceWord.isMac ? nil : collectionView)   // owner 2026-11-01: every tab's top
+         // [backdrop] Theme › App Background. [soft-cards] A group's title draws with a card's room on one: again as that flips.
+         PageBackdrop.install(in: self, clearing: [collectionView]).onCardsChange = { [weak self] in
+             BackdropCards.redraw(self?.dataSource)
+@@ -349,7 +371,17 @@
+         let now = Date()
+         let words = query.pgTrim.lowercased()
+         let all = store.jobs
+-        let visible = words.isEmpty ? all : all.filter { job in
++        let state = statePicker.selectedSegmentIndex
++        let filtered = all.filter { job in
++            switch state {
++            case 1: return store.attention(job, now: now).section == .needsAttention
++            case 2: return [.running, .scheduled].contains(store.attention(job, now: now).section)
++            case 3: return store.attention(job, now: now).section == .paused
++            case 4: return store.attention(job, now: now).section == .completed
++            default: return true
++            }
++        }
++        let visible = words.isEmpty ? filtered : filtered.filter { job in
+             let fields = [JobWords.jobTitle(job), store.title(job), job.prompt ?? "", job.scheduleDisplay ?? "",
+                           job.schedule?.expr ?? "", job.deliver ?? ""]
+             return fields.contains { $0.lowercased().contains(words) }
+@@ -375,14 +407,14 @@
+         sections = JobWords.Section.allCases.compactMap { section in grouped[section].map { (section, $0) } }
+         // [jobs-badge] On screen, everything under Needs Attention has been seen (the tab's "When Seen" count), a search
+         // or not: the list is the place the badge sends the person to.
+-        if observing { store.markAttentionSeen(now: now) }
++        if observing && (state <= 1) && words.isEmpty { store.markAttentionSeen(now: now) }
+         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+         if !store.hasList && store.loading && skeleton.isShown {
+             snapshot.appendSections([.skeleton])
+             snapshot.appendItems([slowClock.slow ? .slow : .skeleton(0)], toSection: .skeleton)
+         }
+         slowClock.update(loading: !store.hasList && store.loading)
+-        let open = completedOpen || !words.isEmpty
++        let open = completedOpen || !words.isEmpty || state == 4
+         for (section, keys) in sections {
+             snapshot.appendSections([.group(section)])
+             if section == .completed && !open {
+@@ -396,7 +428,7 @@
+             snapshot.appendItems([.count(count)], toSection: .count)
+         }
+         // [jobs] Blueprints follow the jobs (and the search); with no jobs the "No Jobs" words sit above them.
+-        let blueprints = store.hasList ? store.blueprints.filter { JobBlueprints.matches($0, words) } : []
++        let blueprints = store.hasList && state <= 0 ? store.blueprints.filter { JobBlueprints.matches($0, words) } : []
+         if !blueprints.isEmpty {
+             if visible.isEmpty && words.isEmpty {
+                 snapshot.appendSections([.empty])
+@@ -501,6 +533,10 @@
+     }
+ 
+     private func updateEmptyState(visibleCount: Int) {
++        if statePicker.selectedSegmentIndex > 0, visibleCount == 0, store.hasList, query.pgTrim.isEmpty {
++            emptyConfiguration = PageStates.empty(symbol: "line.3.horizontal.decrease", title: "No matching jobs", text: "Choose All to see every schedule.")
++            return
++        }
+         switch PageStates.listState(hasList: store.hasList, loading: store.loading, error: store.loadError,
+                                     query: query, matches: visibleCount > 0) {
+         case .content, .pending:
+--- a/App/Pages/Kanban/KanbanBoardView.swift
++++ b/App/Pages/Kanban/KanbanBoardView.swift
+@@ -41,7 +41,7 @@
+     static let topGap: CGFloat = MacIdiom.pt(8)
+     /// [Mac AAA 2026-11-16] The page's one side inset (`MacInset.side`): the columns stood 4 pt left of "Kanban" over
+     /// them, where every other Tool's cards (Status, Usage, Spawn Tree) start on the title's edge.
+-    static let margin: CGFloat = MacInset.side
++    static let margin: CGFloat = DeviceWord.isMac ? MacInset.side : 16
+     /// The narrowest a column gets before the board scrolls sideways instead.
+     static var narrowest: CGFloat { HQFont.scaled(224) }
+ 
+@@ -180,7 +180,8 @@
+             let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
+             let section = NSCollectionLayoutSection(group: group)
+             section.interGroupSpacing = 8
+-            section.contentInsets = NSDirectionalEdgeInsets(top: dp(8), leading: dp(10), bottom: dp(12), trailing: dp(10))
++            let side = DeviceWord.isMac ? dp(10) : 0
++            section.contentInsets = NSDirectionalEdgeInsets(top: dp(8), leading: side, bottom: dp(12), trailing: side)
+             return ScrollBarLane.keep(section)
+         }
+         list = UICollectionView(frame: .zero, collectionViewLayout: layout)
+@@ -293,14 +294,15 @@
+         let isBlockedActive = status == "blocked" && !isEmpty
+         let isRunningActive = status == "running" && !isEmpty
+ 
+-        panel.layer.cornerRadius = desktop ? HQShape.desktopRadius(.card) : MacRadius.card
++        panel.layer.cornerRadius = DeviceWord.isMac ? (desktop ? HQShape.desktopRadius(.card) : MacRadius.card) : EditorialCard.Tier.card.radius
++        headerDivider.isHidden = !DeviceWord.isMac
+         if dropping {
+             panel.backgroundColor = HQPalette.tint.withAlphaComponent(0.08)
+             panel.layer.borderWidth = HQShape.line(2)
+             panel.layer.borderColor = HQPalette.tint.resolvedColor(with: traitCollection).cgColor
+         } else {
+-            panel.backgroundColor = desktop ? .clear : Self.panelFill
+-            panel.layer.borderWidth = HQShape.hairline
++            panel.backgroundColor = desktop || !DeviceWord.isMac ? .clear : Self.panelFill
++            panel.layer.borderWidth = DeviceWord.isMac ? HQShape.hairline : 0
+             panel.layer.borderColor = (desktop ? UIColor(Color.hqStroke) : Self.panelBorder)
+                 .resolvedColor(with: traitCollection).cgColor
+         }
+@@ -443,16 +445,16 @@
+     var selected: Bool
+     @Environment(\.colorScheme) private var colorScheme
+     @Environment(\.dynamicTypeSize) private var typeSize
+-    static let radius: CGFloat = MacIdiom.pt(10)
++    static var radius: CGFloat { DeviceWord.isMac ? MacIdiom.pt(10) : EditorialCard.Tier.card.radius }
+ 
+     var body: some View {
+         let _ = Theme.touch()
+         let desktop = Theme.isDesktop
+         let shape = RoundedRectangle(cornerRadius: desktop ? HQShape.desktopRadius(.control) : Self.radius, style: .continuous)
+-        let cardFill: Color = desktop ? Color.hqGroupedCard : Color(uiColor: HQPalette.card)
++        let cardFill = DeviceWord.isMac && desktop ? Color.hqGroupedCard : Color(uiColor: EditorialCard.surface)
+         let strokeColor: Color = selected
+             ? Color.hqTint.opacity(0.68)
+-            : Color(uiColor: desktop ? UIColor(Color.hqStroke) : HQPalette.cardEdge)
++            : Color(uiColor: DeviceWord.isMac ? (desktop ? UIColor(Color.hqStroke) : HQPalette.cardEdge) : EditorialCard.edge)
+ 
+         VStack(alignment: .leading, spacing: dp(8)) {
+             Text(row.title.isEmpty ? row.id : row.title)
+@@ -508,8 +510,8 @@
+ 
+             footer
+         }
+-        .padding(.horizontal, dp(12))
+-        .padding(.vertical, dp(10))
++        .padding(.horizontal, dp(DeviceWord.isMac ? 12 : 16))
++        .padding(.vertical, dp(DeviceWord.isMac ? 10 : 14))
+         // [Mac UI check 2026-11-13] The chosen card is a soft tint with a crisp edge, as other selections are.
+         .background {
+             ZStack {
+@@ -518,7 +520,7 @@
+             }
+         }
+         .overlay(shape.strokeBorder(strokeColor, lineWidth: selected ? HQShape.line(1.5) : HQShape.hairline))
+-        .shadow(color: !desktop && colorScheme == .light ? Color.black.opacity(selected ? 0.06 : 0.035) : .clear,
++        .shadow(color: DeviceWord.isMac && !desktop && colorScheme == .light ? Color.black.opacity(selected ? 0.06 : 0.035) : .clear,
+                 radius: selected ? 3 : 2, x: 0, y: 1)
+         // [rest-hands 2026-11-17] A card answers the pointer as the app's other cards do: lit under it, deeper while the
+         // button is down (a real pointer found it dead; the column lists sit too deep for the screen's row hover).
+--- a/App/Pages/Kanban/KanbanTaskSheet.swift
++++ b/App/Pages/Kanban/KanbanTaskSheet.swift
+@@ -423,6 +423,7 @@
+ enum KanbanTaskSheet {
+     static func make(taskId: String, store: KanbanStore, services: PagesServices) -> UIViewController {
+         let model = KanbanTaskModel(taskId: taskId, store: store, services: services)
++        model.panel = !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+         let host = KanbanTaskHostController(model: model)
+         let nav = UINavigationController(rootViewController: host)
+         SheetStyle.apply(nav, from: nil)   // [m9/ipad] D6: a centred form sheet in two panes (§4.8)
+--- a/App/Pages/Kanban/KanbanViewController.swift
++++ b/App/Pages/Kanban/KanbanViewController.swift
+@@ -45,14 +45,90 @@
+     /// across the window (`KanbanBoardView`), its board picker in the bar beside the title. The chips and the one list
+     /// below stay the iPhone's and the iPad's. The collection view is still here on the Mac: it shows Loading, Couldn't
+     /// Load and No Tasks Yet while there is no board to draw.
+-    static var boardMode: Bool { DeviceWord.isMac }
++    static var boardMode: Bool { true }
++    private var assigneeFilter: String?
++    private let owners = UIButton(type: .system)
++    private var compactList = false
++
++    private func installFilters() {
++        var face = UIButton.Configuration.plain()
++        face.imagePlacement = .trailing
++        face.imagePadding = 4
++        face.contentInsets = .zero
++        face.titleLineBreakMode = .byTruncatingTail
++        let picker = UIButton(configuration: face)
++        picker.accessibilityIdentifier = "kanban.board"
++        picker.showsMenuAsPrimaryAction = true
++        picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        barBoardButton = picker
++        owners.accessibilityIdentifier = "kanban.assignee"
++        owners.showsMenuAsPrimaryAction = true
++        owners.tintColor = HQPalette.label
++        owners.titleLabel?.font = HQFont.preferred(.subheadline)
++        let layout = UIButton(type: .system)
++        layout.tintColor = HQPalette.label
++        layout.accessibilityIdentifier = "kanban.layout"
++        layout.accessibilityLabel = "Show list"
++        layout.setImage(UIImage(systemName: "list.bullet"), for: .normal)
++        layout.addAction(UIAction { [weak self, weak layout] _ in
++            guard let self else { return }
++            compactList.toggle()
++            layout?.accessibilityLabel = compactList ? "Show board" : "Show list"
++            layout?.setImage(UIImage(systemName: compactList ? "rectangle.split.3x1" : "list.bullet"), for: .normal)
++            reload(animated: false)
++        }, for: .touchUpInside)
++        let bar = UIStackView(arrangedSubviews: [picker, UIView(), owners, layout])
++        bar.spacing = 8
++        view.addSubview(bar)
++        bar.translatesAutoresizingMaskIntoConstraints = false
++        collectionView.autoresizingMask = []
++        collectionView.translatesAutoresizingMaskIntoConstraints = false
++        let safe = view.safeAreaLayoutGuide
++        NSLayoutConstraint.activate([
++            bar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
++            bar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
++            bar.topAnchor.constraint(equalTo: safe.topAnchor),
++            bar.heightAnchor.constraint(equalToConstant: 48),
++            layout.widthAnchor.constraint(equalToConstant: 44),
++            owners.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, multiplier: 0.42),
++            picker.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, multiplier: 0.45),
++            collectionView.topAnchor.constraint(equalTo: bar.bottomAnchor),
++            collectionView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
++            collectionView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
++            collectionView.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
++        ])
++    }
++    private func filteredBoard(_ board: KanbanBoard) -> KanbanBoard {
++        var filtered = KanbanModel.filter(board, query)
++        guard !DeviceWord.isMac else { return filtered }
++        let names = Set(board.columns.flatMap { $0.tasks.compactMap(\.assignee) }).sorted()
++        let choices: [String?] = [nil, ""] + names.map { Optional($0) }
++        func title(_ id: String?) -> String {
++            guard let id else { return "All assignees" }
++            return id.isEmpty ? "Unassigned" : PagesNames.botName(id, bots: services?.bots ?? [])
++        }
++        if !choices.contains(assigneeFilter) { assigneeFilter = nil }
++        owners.setTitle(title(assigneeFilter) + " ⌄", for: .normal)
++        owners.menu = UIMenu(title: "Shared board", children: choices.map { id in
++            UIAction(title: title(id), state: id == assigneeFilter ? .on : .off) { [weak self] _ in
++                self?.assigneeFilter = id
++                self?.reload(animated: false)
++            }
++        } + [UIAction(title: "Refresh", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in self?.pulled() }])
++        if let assigneeFilter {
++            filtered.columns = filtered.columns.map { col in
++                KanbanColumn(name: col.name, tasks: col.tasks.filter { ($0.assignee ?? "") == assigneeFilter })
++            }
++        }
++        return filtered
++    }
+     private var boardView: KanbanBoardView?
+     private var barBoardTitle: UILabel?
+     private var barBoardButton: UIButton?
+     /// [kanban-boards] The boards page while it is open: it follows renames and deletes.
+     private weak var boardList: KanbanBoardListController?
+     /// The page is the board (the window gives it the whole width, and most of it beside an open task).
+-    var isBoard: Bool { boardView != nil }
++    var isBoard: Bool { boardView != nil && !compactList }
+     private static let live = NSHashTable<KanbanViewController>.weakObjects()
+ 
+     /// Every Kanban page marks the card of the task the right pane shows (the tab's and one opened from Tools).
+@@ -89,7 +165,7 @@
+         super.viewDidLoad()
+         Self.live.add(self)
+         let board = Self.boardMode
+-        if board {
++        if board && DeviceWord.isMac {
+             installBoardBar()   // [mac-tools]
+         } else if DeviceWord.isMac && !pushedOnMac {
+             PageChrome.applyListHeader(to: self, title: "Kanban")   // [mac] #23
+@@ -98,7 +174,7 @@
+         // The app's page colour, as Bots, Sessions, Jobs and the chat (verify round 1: Kanban alone was grouped grey).
+         // [mac] Stress test 2026-10-28 #23: pushed from More, the grouped grey of the other More pages.
+         // [mac-tools] The board uses `panePage` so the Mac floating glass canvas shines through when active.
+-        let background = pushedOnMac && !board ? HQPalette.paneGroupedPage : HQPalette.panePage
++        let background = !DeviceWord.isMac || (pushedOnMac && !board) ? HQPalette.paneGroupedPage : HQPalette.panePage
+         view.backgroundColor = background
+         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: makeLayout())
+         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+@@ -108,9 +184,10 @@
+         collectionView.keyboardDismissMode = .onDrag
+         collectionView.accessibilityIdentifier = "kanban.list"
+         view.addSubview(collectionView)
+-        if !pushedOnMac || board { ListBarAppearance.pinTitle(in: self, softEdgeAround: collectionView) }   // owner 2026-11-01: every tab's top
++        if !pushedOnMac || board { ListBarAppearance.pinTitle(in: self, grouped: !DeviceWord.isMac, softEdgeAround: !DeviceWord.isMac ? nil : collectionView) }   // owner 2026-11-01: every tab's top
+         // [backdrop-cards] Owner 2026-11-12: the board too ("Yes I think so"), as Jobs and the other pages.
+         PageBackdrop.install(in: self, clearing: [collectionView])
++        if !DeviceWord.isMac { installFilters() }
+         if board { installBoard() }
+         notices = PageNoticeHost(in: view)
+         let refresh = UIRefreshControl()
+@@ -251,7 +328,9 @@
+     /// The chip row's own horizontal scroller (an orthogonal section's cells sit in one, nested under the main
+     /// collection view); nil before the chips' first layout, and on the Mac, where the row wraps instead of scrolling.
+     private func chipRowScrollView() -> UIScrollView? {
+-        guard !Self.chipsWrap, let path = dataSource.snapshot().itemIdentifiers(inSection: .chips).first.flatMap(dataSource.indexPath(for:)),
++        guard compactList, !Self.chipsWrap, let snapshot = dataSource?.snapshot(),
++              snapshot.sectionIdentifiers.contains(.chips),
++              let path = snapshot.itemIdentifiers(inSection: .chips).first.flatMap(dataSource.indexPath(for:)),
+               let cell = collectionView.cellForItem(at: path), let row = cell.superview as? UIScrollView, row !== collectionView else { return nil }
+         return row
+     }
+@@ -536,10 +615,10 @@
+         board.isHidden = true
+         view.addSubview(board)
+         NSLayoutConstraint.activate([
+-            board.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
++            board.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: DeviceWord.isMac ? 0 : 48),
+             board.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+             board.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+-            board.bottomAnchor.constraint(equalTo: view.bottomAnchor),
++            board.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+         ])
+         board.row = { [weak self] id in self?.rowModels[id] }
+         board.statusOf = { [weak self] id in self?.tasks[id]?.status }
+@@ -592,6 +671,7 @@
+         snapshot.reconfigureItems(snapshot.itemIdentifiers)
+         dataSource.apply(snapshot, animatingDifferences: false)
+         let showsBoard = shown != nil && !noCards
++        collectionView.isHidden = showsBoard
+         boardView.isHidden = !showsBoard
+         boardView.apply(showsBoard ? columns : [], changed: changed, animated: animated)
+         boardView.selected = onShowTask
+@@ -800,8 +880,11 @@
+         boardList?.update(boards: store.boards?.boards ?? [], current: store.boardKey)   // [kanban-boards]
+         let names = store.board?.columns.map(\.name) ?? KanbanModel.statusOrder
+         let order = KanbanModel.chipOrder(names)
+-        let shown = store.board.map { KanbanModel.filter($0, query) }
+-        if let boardView { reloadBoard(boardView, shown: shown, order: order, animated: animated); return }   // [mac-tools]
++        let shown = store.board.map { filteredBoard($0) }
++        boardView?.isHidden = compactList
++        if compactList { collectionView.isHidden = false }
++        if compactList, let barBoardButton { configureBoardButton(barBoardButton, inBar: true) }
++        if !compactList, let boardView { reloadBoard(boardView, shown: shown, order: order, animated: animated); return }   // [mac-tools]
+         let counts = shown.map(KanbanModel.statusCounts) ?? [:]
+         chipCounts = counts
+         // A search that empties the picked chip drops the pick.
+@@ -828,8 +911,7 @@
+             groups = list.isEmpty ? [] : [("status:" + chosen, KanbanModel.groupHeading(count: list.count, status: chosen), list.map(\.id))]
+         }
+         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+-        snapshot.appendSections([.top, .chips])
+-        snapshot.appendItems([.board], toSection: .top)
++        snapshot.appendSections([.chips])
+         snapshot.appendItems(order.map { .chip($0) }, toSection: .chips)
+         if shown == nil {
+             snapshot.appendSections([.state])
+@@ -1011,7 +1093,7 @@
+     func newTask() {
+         guard let services else { return }
+         if store.readOnlyGateway { KanbanFeedback.readOnly(from: self); return }
+-        let sheet = NewTaskSheet.make(store: store, services: services, startIn: chosen == "ready" ? "ready" : "triage") { [weak self] warning in
++        let sheet = NewTaskSheet.make(store: store, services: services, startIn: "blocked") { [weak self] warning in
+             if let warning { self?.notices.show(warning, seconds: 5) }
+             self?.reload(animated: true)
+         }
+--- a/App/Pages/Kanban/NewTaskSheet.swift
++++ b/App/Pages/Kanban/NewTaskSheet.swift
+@@ -1,5 +1,5 @@
+ // New Task (docs/spec/1x-pages.md §4.7): a form sheet — what needs doing and details, who does it (the resolved
+-// default first, every bot, then No One Yet), Start In (Triage | Ready) and More Options (priority, skills, goal mode).
++// default first, every bot, then No One Yet), Start In (Blocked | Triage | Ready) and More Options (priority, skills, goal mode).
+ // Add sends only what was given, on the board Add was tapped on; a failure keeps the sheet open with the reason.
+ 
+ import SwiftUI
+@@ -26,7 +26,7 @@
+         self.store = store
+         self.services = services
+         who = store.resolvedDefault
+-        start = startIn
++        start = startIn == "triage" ? "triage" : "blocked"
+     }
+ 
+     /// The resolved default first, then every bot, then "" (No One Yet).
+@@ -147,6 +147,7 @@
+             _ = model.title
+             _ = model.details
+             _ = model.skills
++            _ = model.start
+             _ = model.saving
+         } onChange: { [weak self] in
+             DispatchQueue.main.async { self?.updateAdd(); self?.observe() }
+@@ -154,6 +155,7 @@
+     }
+ 
+     private func updateAdd() {
++        addItem.title = model.start == "ready" ? "Queue task" : "Save task"
+         if model.saving {
+             let spinner = UIActivityIndicatorView(style: .medium)
+             spinner.startAnimating()
+@@ -246,10 +248,16 @@
+                 if model.who.isEmpty { Text("The task waits until you assign it.") }
+             } }
+             Section {
+-                HQSegmentedPicker("Start In", options: [("Triage", "triage"), ("Ready", "ready")],
++                HQSegmentedPicker("Start In", options: [("Blocked", "blocked"), ("Triage", "triage"), ("Ready", "ready")],
+                                   selection: Binding(get: { model.start }, set: { PagesHaptics.selection(); model.start = $0 }), ticks: false)   // [desktoplook3]
+                 .accessibilityIdentifier("kanban.new.start")
+-            } header: { HQSectionLabel { Text("Start In") } } footer: { HQSectionFooter { Text(KanbanModel.statusHelp[model.start] ?? "") }}
++            } header: { HQSectionLabel { Text("Start In") } } footer: { HQSectionFooter { if model.start == "ready" {
++                    Text("Hermes can start work immediately. Model and tool charges may apply.")
++                } else if model.start == "triage" {
++                    Text("Save in Triage for review without queuing work.")
++                } else {
++                    Text("The task stays blocked until you unblock it.")
++                } }}
+             Section {
+                 DisclosureGroup("More Options", isExpanded: $model.more) {
+                     // The task sheet's priority choices (a bare "0" field gave no hint which way goes first), and a
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -126,6 +126,19 @@
+             cell.contentConfiguration = Self.rowContent(row, status: status)
+             // [mac] Stress test 2026-10-28 #51: More is a source list on the Mac, its rows have no › chevron.
+             cell.accessories = DeviceWord.isMac ? [] : [.disclosureIndicator()]
++            if MorePinning.canPin(row, in: self) {
++                let pin = UIButton(type: .system)
++                pin.setImage(UIImage(systemName: "pin"), for: .normal)
++                pin.tintColor = HQPalette.label2
++                pin.frame.size = CGSize(width: 44, height: 44)
++                pin.accessibilityIdentifier = "more.pin.\(row.id)"
++                pin.accessibilityLabel = "Pin \(row.title)"
++                pin.addAction(UIAction { [weak self] _ in
++                    guard let self, let latest = self.row(id) else { return }
++                    MorePinning.pin(latest, in: self)
++                }, for: .touchUpInside)
++                cell.accessories = [.customView(configuration: .init(customView: pin, placement: .trailing(), reservedLayoutWidth: .actual))]
++            }
+             let badge = row.badge?().flatMap { $0.count > 0 ? $0 : nil }
+             if let badge {   // [addon-reminder] the red count, before the chevron
+                 cell.accessories.insert(.customView(configuration: .init(customView: CountBadge.view(badge.count), placement: .trailing(),
+@@ -226,7 +239,7 @@
+             content.imageProperties.reservedLayoutSize = CGSize(width: side, height: side)
+             content.imageProperties.tintColor = HQPalette.label
+         }
+-        if Theme.isDesktop {   // [desktoplook2] the desktop's small monochrome glyph, no coloured tile (css:157-162)
++        if !DeviceWord.isMac || Theme.isDesktop {   // [desktoplook2] the desktop's small monochrome glyph, no coloured tile (css:157-162)
+             content.image = Self.glyph(row)
+             content.imageProperties.maximumSize = CGSize(width: dp(20), height: dp(20))
+             content.imageProperties.reservedLayoutSize = CGSize(width: dp(20), height: dp(20))
+@@ -297,7 +310,7 @@
+         editTabs.accessibilityIdentifier = "more.edit-tabs"
+         if MoreLauncher.phone {
+             let picker = UIBarButtonItem(image: nil, primaryAction: UIAction { [weak self] _ in
+-                UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: MoreLauncher.listKey), forKey: MoreLauncher.listKey)
++                UserDefaults.standard.set(UserDefaults.standard.object(forKey: MoreLauncher.listKey) as? Bool == false, forKey: MoreLauncher.listKey)
+                 Haptics.play(.selection)
+                 self?.reload()
+             })
+@@ -385,6 +398,13 @@
+     func reload() {
+         guard isViewLoaded else { return }
+         current = sections().map { ($0, $0.rows()) }.filter { !$0.rows.isEmpty }
++        // Give work the first rows, preserving account ordering within the other groups.
++        if !DeviceWord.isMac, let index = current.firstIndex(where: { $0.section.id == "workspace" }) {
++            var workspace = current.remove(at: index)
++            let priority = ["tasks", "kanban", "jobs", "artifacts", "pinned"]
++            workspace.rows.sort { (priority.firstIndex(of: $0.id) ?? priority.count) < (priority.firstIndex(of: $1.id) ?? priority.count) }
++            current.insert(workspace, at: 0)
++        }
+         #if targetEnvironment(macCatalyst)
+         // [mac-ui-issues] Owner 2026-11-09 ("really refine the app"): no Settings row on the Mac. It only opened the
+         // Settings window, which the sidebar's gear, the app menu and ⌘, already do; the gear carries the row's red dot
+@@ -396,7 +416,7 @@
+         details = phone ? MoreTileDetails.snapshot(pages: main?.pages) : [:]
+         let canUseTiles = phone && !Theme.isDesktop && !BackdropCards.on(self) &&
+             !traitCollection.preferredContentSizeCategory.isAccessibilityCategory && MoreLauncher.titleFont.pointSize <= 20
+-        let grid = canUseTiles && !UserDefaults.standard.bool(forKey: MoreLauncher.listKey)
++        let grid = canUseTiles && (UserDefaults.standard.object(forKey: MoreLauncher.listKey) as? Bool == false)
+         layoutButton?.isHidden = !canUseTiles
+         layoutButton?.image = UIImage(systemName: grid ? "list.bullet" : "square.grid.2x2")
+         layoutButton?.accessibilityLabel = grid ? "Show List" : "Show Grid"
+--- a/App/Pages/Tasks/NewTodoSheet.swift
++++ b/App/Pages/Tasks/NewTodoSheet.swift
+@@ -509,7 +509,7 @@
+                 } footer: {
+                     if let helper = model.helper {
+                         HQSectionFooter {
+-                            Text(model.alone ? "\(model.botName(helper))’s chat opens and it starts on the task right away." : TodoWords.newTaskHelpNote(model.botName(helper)))
++                            Text("Open the saved task to ask \(model.botName(helper)) to start.")
+                                 .accessibilityIdentifier("tasks.new.help-note")
+                         }
+                     }
+--- a/App/Pages/Tasks/TaskPage.swift
++++ b/App/Pages/Tasks/TaskPage.swift
+@@ -332,3 +332,13 @@
+         return UIColor(red: r2 + (r1 - r2) * a1, green: g2 + (g1 - g2) * a1, blue: b2 + (b1 - b2) * a1, alpha: 1)
+     }
+ }
++
++
++extension ChatViewController {
++    /// Choosing a helper can suggest the first question. Sending stays with the user.
++    func prepareTaskQuestion(_ words: String) {
++        loadViewIfNeeded()
++        if composer.text.isEmpty { composer.text = words }
++        focusComposer()
++    }
++}
+--- a/App/Pages/Tasks/TasksHub.swift
++++ b/App/Pages/Tasks/TasksHub.swift
+@@ -359,7 +359,7 @@
+         let words = question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+         AppLog.note("tasks", "task chat pushed for \(AppLog.tag(model.profile)) (\(words.count) chars)")
+         guard !words.isEmpty else { return }
+-        model.send(words)   // a task's chat not made yet waits for its open (LiveChatSession.opensOnFirstSend)
++        (chat as? ChatViewController)?.prepareTaskQuestion(words)
+     }
+ }
+ 
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -62,7 +62,148 @@
+     /// On iPhone/iPad: nil = Grouped Overview root; non-nil = pushed view (Today, Upcoming, Inbox, Goals, a list, or Bots).
+     /// On Mac: always nil (single split view with the collapsible Tasks sidebar beside the list).
+     private let pinnedView: TodoView?
+-    private var isOverviewRoot: Bool { !DeviceWord.isMac && pinnedView == nil }
++    private var taskHome: Bool { !DeviceWord.isMac && pinnedView == nil }
++    private var directory = false
++    private var allTasksView = false
++    private var isOverviewRoot: Bool { taskHome && directory }
++    private let viewRail = UIScrollView()
++    private let destinations = UIStackView()
++    private let captureRow = UIStackView()
++    private let quickTask = UITextField()
++    private let saveTask = UIButton(type: .system)
++    private var savingTask = false
++    private var railKey = [String]()
++
++    private func installWorkspace() {
++        let stack = UIStackView(arrangedSubviews: [viewRail, captureRow, collectionView])
++        stack.axis = .vertical
++        stack.setCustomSpacing(8, after: viewRail)
++        let captureHeight = captureRow.heightAnchor.constraint(equalToConstant: 50)
++        captureHeight.priority = .defaultHigh
++        captureHeight.isActive = true
++        stack.translatesAutoresizingMaskIntoConstraints = false
++        view.addSubview(stack)
++        viewRail.showsHorizontalScrollIndicator = false
++        destinations.spacing = 4
++        destinations.translatesAutoresizingMaskIntoConstraints = false
++        viewRail.addSubview(destinations)
++        let safe = view.safeAreaLayoutGuide
++        let content = viewRail.contentLayoutGuide
++        NSLayoutConstraint.activate([
++            stack.topAnchor.constraint(equalTo: safe.topAnchor),
++            stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
++            stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
++            stack.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
++            viewRail.heightAnchor.constraint(equalToConstant: 48),
++            destinations.heightAnchor.constraint(equalTo: viewRail.frameLayoutGuide.heightAnchor),
++            destinations.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
++            destinations.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
++            destinations.topAnchor.constraint(equalTo: content.topAnchor),
++            destinations.bottomAnchor.constraint(equalTo: content.bottomAnchor)
++        ])
++        captureRow.isLayoutMarginsRelativeArrangement = true
++        let entryCard = UIView()
++        entryCard.isUserInteractionEnabled = false
++        entryCard.backgroundColor = HQPalette.paneCard
++        entryCard.layer.cornerCurve = .continuous
++        entryCard.layer.cornerRadius = EditorialCard.Tier.card.radius
++        entryCard.translatesAutoresizingMaskIntoConstraints = false
++        captureRow.insertSubview(entryCard, at: 0)
++        NSLayoutConstraint.activate([
++            entryCard.leadingAnchor.constraint(equalTo: captureRow.leadingAnchor, constant: 16),
++            entryCard.trailingAnchor.constraint(equalTo: captureRow.trailingAnchor, constant: -16),
++            entryCard.topAnchor.constraint(equalTo: captureRow.topAnchor),
++            entryCard.bottomAnchor.constraint(equalTo: captureRow.bottomAnchor)
++        ])
++        captureRow.directionalLayoutMargins = .init(top: 2, leading: 32, bottom: 4, trailing: 22)
++        quickTask.font = HQFont.preferred(.body)
++        quickTask.adjustsFontForContentSizeCategory = true
++        quickTask.returnKeyType = .done
++        quickTask.accessibilityIdentifier = "tasks.capture"
++        quickTask.addAction(UIAction { [weak self] _ in self?.saveQuickTask() }, for: .editingDidEndOnExit)
++        saveTask.setImage(UIImage(systemName: "plus.circle.fill"), for: .normal)
++        saveTask.accessibilityLabel = "Save task"
++        saveTask.addAction(UIAction { [weak self] _ in self?.saveQuickTask() }, for: .touchUpInside)
++        captureRow.addArrangedSubview(quickTask)
++        captureRow.addArrangedSubview(saveTask)
++        saveTask.widthAnchor.constraint(equalToConstant: 44).isActive = true
++        saveTask.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
++    }
++
++    private func updateWorkspace() {
++        guard taskHome else { return }
++        viewRail.isHidden = selecting || searching
++        let scoped = scope.effective(bots: bots)
++        captureRow.isHidden = viewRail.isHidden || !store.hasList || store.readOnlyGateway || store.needsAddOn ||
++            isOverviewRoot || current == .goals || current == .suggested || current == .bots ||
++            (scoped != PagesScope.all && scoped != PagesScope.me)
++        quickTask.placeholder = currentList.map { "Add to \(listName($0) ?? "list")" } ??
++            newTaskDay.map { "Add task for \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "Add to Inbox"
++        var choices: [TodoView] = [.today, .upcoming, .inbox]
++        if store.goalsSupported || store.goalsNeedAddOn { choices.append(.goals) }
++        choices += store.sections.map { .list($0.id) }
++        if store.ideasCount != nil { choices.append(.suggested) }
++        if TodoViews.showsBots(store.tasks) { choices.append(.bots) }
++        let titles = choices.map { TasksNavigationLayout.title(for: $0, sections: store.sections) }
++        let key = [current.key, String(directory), String(allTasksView)] + choices.map { $0.key } + titles
++        guard key != railKey else { return }
++        railKey = key
++        destinations.arrangedSubviews.forEach { $0.removeFromSuperview() }
++        func add(_ name: String, _ selected: Bool, _ action: @escaping () -> Void) {
++            var config = selected ? UIButton.Configuration.tinted() : .plain()
++            config.title = name
++            config.cornerStyle = .capsule
++            config.baseForegroundColor = selected ? view.tintColor : HQPalette.label2
++            config.contentInsets = .init(top: 7, leading: 10, bottom: 7, trailing: 10)
++            let button = UIButton(configuration: config, primaryAction: UIAction(title: name) { _ in action() })
++            if selected { button.accessibilityTraits.insert(.selected) }
++            destinations.addArrangedSubview(button)
++        }
++        for (choice, label) in zip(choices, titles) {
++            add(label, !directory && !allTasksView && choice == current) { [weak self] in
++                guard let self else { return }
++                self.directory = false
++                self.allTasksView = false
++                if choice == self.current { self.reload(animated: false) }
++                self.show(choice)
++            }
++        }
++        add("All Tasks", allTasksView) { [weak self] in
++            guard let self else { return }
++            self.directory = false
++            self.current = .inbox
++            self.pickedDay = nil
++            self.allTasksView = true
++            self.reload(animated: false)
++        }
++        add("All Lists", directory) { [weak self] in
++            self?.directory = true
++            self?.allTasksView = false
++            self?.readIdeas()
++            self?.reload(animated: false)
++        }
++        add("Logbook", false) { [weak self] in self?.openLogbook() }
++    }
++
++    private func saveQuickTask() {
++        let text = (quickTask.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
++        guard !text.isEmpty, !savingTask, !captureRow.isHidden, !store.readOnlyGateway else { return }
++        savingTask = true
++        saveTask.isEnabled = false
++        let due = newTaskDay.map { TodoDates.wire($0, hasTime: false) }
++        var fields = TodoWire.newTask(title: text, who: .me, bot: nil, due: due, repeatRule: nil, prep: false)
++        if let section = currentList { fields["section"] = .string(section) }
++        Task { [weak self, store] in
++            let made = await store.add(fields)
++            guard let self else { return }
++            self.savingTask = false
++            self.saveTask.isEnabled = true
++            guard let made else { self.notices.show("Couldn’t save. Your draft is still here."); return }
++            if self.quickTask.text?.trimmingCharacters(in: .whitespacesAndNewlines) == text { self.quickTask.text = nil }
++            self.reload(animated: true)
++            self.notices.show("Added “\(made.title)”")
++        }
++    }
+     // A pushed list can switch to Goals in place. PageBackdrop saves the original color, so
+     // keep it dynamic when switching views or restoring the page after a wallpaper change.
+     private nonisolated struct GroupedPage: UITraitDefinition {
+@@ -74,7 +215,7 @@
+         }
+     }
+     private var usesGroupedPage: Bool {
+-        !DeviceWord.isMac && !searching && (isOverviewRoot || current == .goals || current == .suggested)
++        !DeviceWord.isMac
+     }
+     private var collectionView: UICollectionView!
+     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
+@@ -285,7 +426,7 @@
+         self.current = pinnedView ?? .today
+         self.scope = scope ?? PagesScope(account: context.account, key: TasksHub.scopeKey(context.account))
+         super.init(nibName: nil, bundle: nil)
+-        title = isOverviewRoot ? "Tasks" : (DeviceWord.isMac ? "Tasks" : TasksNavigationLayout.title(for: current, sections: store.sections))
++        title = taskHome ? "Tasks" : (DeviceWord.isMac ? "Tasks" : TasksNavigationLayout.title(for: current, sections: store.sections))
+         Self.live.add(self)
+     }
+ 
+@@ -485,8 +626,8 @@
+         collectionView.dragDelegate = self
+         collectionView.dropDelegate = self
+         collectionView.dragInteractionEnabled = true
+-        view.addSubview(collectionView)
+-        ListBarAppearance.pinTitle(in: self, grouped: usesGroupedPage, softEdgeAround: collectionView)
++        if taskHome { installWorkspace() } else { view.addSubview(collectionView) }
++        ListBarAppearance.pinTitle(in: self, grouped: usesGroupedPage, softEdgeAround: taskHome ? nil : collectionView)
+         let backdrop = PageBackdrop.install(in: self, clearing: [collectionView])
+         backdrop.onCardsChange = { [weak self] in   // [soft-cards] titles keep a card's room
+             BackdropCards.redraw(self?.dataSource)
+@@ -594,7 +735,7 @@
+         if pushed { ListBarAppearance.dropLookTitle(navigationItem) }   // `pinTitle` set the tab's label
+         guard !titleSettled else { return }
+         guard let navigation = navigationController else {
+-            title = isOverviewRoot || DeviceWord.isMac ? "Tasks" : TasksNavigationLayout.title(for: current, sections: store.sections)
++            title = taskHome || DeviceWord.isMac ? "Tasks" : TasksNavigationLayout.title(for: current, sections: store.sections)
+             return
+         }
+         titleSettled = true
+@@ -607,7 +748,7 @@
+             pushed = true
+             navigationItem.largeTitleDisplayMode = .never
+             ListBarAppearance.dropLookTitle(navigationItem)
+-            if !isOverviewRoot && !DeviceWord.isMac {
++            if !taskHome && !DeviceWord.isMac {
+                 title = TasksNavigationLayout.title(for: current, sections: store.sections)
+             }
+         }
+@@ -625,7 +766,7 @@
+         reload(animated: false)
+         startMinuteClock()
+         Task { await store.refresh() }
+-        if isOverviewRoot || current == .suggested || DeviceWord.isMac { readIdeas() }
++        if taskHome || current == .suggested || DeviceWord.isMac { readIdeas() }
+         for path in collectionView.indexPathsForSelectedItems ?? [] where dataSource.itemIdentifier(for: path) != onShowTask.map(Item.task) {
+             collectionView.deselectItem(at: path, animated: animated)
+         }
+@@ -652,9 +793,11 @@
+ 
+     private func makeLayout() -> UICollectionViewLayout {
+         let cards = UICollectionViewCompositionalLayout { [weak self] index, environment in
+-            var config = UICollectionLayoutListConfiguration(appearance: .plain)
++            let group: Bool = if case .group? = self?.dataSource?.sectionIdentifier(for: index) { true } else { false }
++            let inset = group && !DeviceWord.isMac && !BackdropCards.on(self)
++            var config = UICollectionLayoutListConfiguration(appearance: inset ? .insetGrouped : .plain)
+             config.backgroundColor = .clear
+-            config.showsSeparators = false
++            config.showsSeparators = inset
+             if let section = self?.dataSource?.sectionIdentifier(for: index), self?.hasHeader(section) == true {
+                 config.headerMode = .supplementary
+             }
+@@ -703,7 +846,12 @@
+             // accessibility tree). The row inside is the button; the cell keeps only "selected".
+             cell.accessibilityTraits = row.picked ? .selected : []
+             #endif
+-            cell.configurationUpdateHandler = { cell, state in Self.rowBackground(cell as! UICollectionViewListCell, state) }
++            if !DeviceWord.isMac && !BackdropCards.on(self) {
++                cell.configurationUpdateHandler = nil
++                cell.backgroundConfiguration = cell.defaultBackgroundConfiguration()
++            } else {
++                cell.configurationUpdateHandler = { cell, state in Self.rowBackground(cell as! UICollectionViewListCell, state) }
++            }
+         }
+         let ideaRowCell = UICollectionView.CellRegistration<SoftCardListCell, String> { [weak self] cell, _, id in
+             guard let self, let card = self.ideaCards[id] else { return }
+@@ -1102,12 +1250,13 @@
+         let previousLists = overviewLists
+         let previousAgents = overviewAgents
+         buildNavigationModels(navTasks, allTasks: all, now: now)
++        updateWorkspace()
+ 
+         // A search looks through every view: what's open, then what's done.
+         var made: [TodoGroup]
+         if showingOverview {
+             made = []
+-        } else if searching {
++        } else if searching || allTasksView {
+             let open = visible.filter { !$0.isDone }, done = visible.filter(\.isDone)
+             made = [TodoGroup(kind: .open, tasks: TodoSections.ordered(open, sort: "due")),
+                     TodoGroup(kind: .done, tasks: TodoSections.sorted(done, in: .done))].filter { !$0.tasks.isEmpty }
+@@ -1318,7 +1467,7 @@
+         refreshHeaders()
+         addItem.isEnabled = !store.readOnlyGateway && !store.needsAddOn
+         addItem.accessibilityLabel = !showingOverview && current == .goals ? (store.goalsNeedAddOn ? "Update Add-on" : "New Goal") : "New Task"   // [goals] the bar's + makes a goal there
+-        if !isOverviewRoot && !DeviceWord.isMac {
++        if !taskHome && !DeviceWord.isMac {
+             let wanted = TasksNavigationLayout.title(for: current, sections: store.sections)
+             if title != wanted { title = wanted }
+         }
+@@ -1376,6 +1525,10 @@
+ 
+     /// Opens a view: pushes onto the navigation stack from the iPhone Grouped Overview, or switches in-place on Mac / pushed view.
+     func show(_ view: TodoView) {
++        if allTasksView {
++            allTasksView = false
++            if view == current && isViewLoaded { reload(animated: false) }
++        }
+         if isOverviewRoot {
+             if let top = navigationController?.topViewController as? TasksViewController, top !== self {
+                 top.show(view)
+@@ -1397,7 +1550,7 @@
+         weekOffset = 0
+         openIdea = nil
+         goalOfferKept = nil
+-        if !DeviceWord.isMac { title = TasksNavigationLayout.title(for: current, sections: store.sections) }
++        if !DeviceWord.isMac && !taskHome { title = TasksNavigationLayout.title(for: current, sections: store.sections) }
+         guard isViewLoaded else { return }
+         if view == .suggested { readIdeas() }
+         reload(animated: false)
+@@ -1663,7 +1816,7 @@
+     }
+ 
+     private func pulledToRefresh() {
+-        let suggested = (isOverviewRoot || current == .suggested || DeviceWord.isMac) ? ideas : nil
++        let suggested = (taskHome || current == .suggested || DeviceWord.isMac) ? ideas : nil
+         pull.refresh(collectionView) { [store] in
+             await store.refresh(force: true)
+         } companion: {
+@@ -2080,9 +2233,9 @@
+                                       section: currentList, dueDay: newTaskDay) { [weak self] task in
+             guard let self, let task else { return }
+             self.reload(animated: true)
+-            // A bot asked to help hears about it now, in the task's own chat on its page, and says what it would take.
++            // Saving opens the task. Only an explicit send may start work.
+             if task.helper != nil {
+-                self.openTask(task.id, asking: task.whoKind == .bot ? TaskNow.startRequest : TodoWords.helpQuestion)
++                self.openTask(task.id)
+             } else if self.rows[task.id] != nil {
+                 self.notices.show("Added “\(task.title)”")
+             } else {
+@@ -2124,7 +2277,7 @@
+     }
+     #endif
+ 
+-    /// `asking`: the question goes into the task's own chat at once (New Task with a bot). `atReply`: the page opens at
++    /// `asking`: the question is offered as a draft in the task's own chat. `atReply`: the page opens at
+     /// its chat's newest end (a reply's alert), not the task's top.
+     func openTask(_ id: String, asking question: String? = nil, atReply: Bool = false) {
+         openWaitToken += 1
+--- a/App/Pages/Tasks/TodoSheet.swift
++++ b/App/Pages/Tasks/TodoSheet.swift
+@@ -724,9 +724,7 @@
+         if let chat, chatAtHand {
+             let words = question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+             if words.isEmpty { chat.focusComposer(); return }
+-            let out = (chat.session as? LiveChatSession)?.wrapsSend?(words) ?? (text: words, display: words)
+-            chat.sendFromCard(out.text, display: out.display)
+-            AppLog.note("tasks", "task chat asked from the page (\(words.count) chars)")
++            chat.prepareTaskQuestion(words)
+             return
+         }
+         if question == nil { PagesHaptics.selection() }
+--- a/App/Settings/SettingsDirectory.swift
++++ b/App/Settings/SettingsDirectory.swift
+@@ -38,7 +38,7 @@
+     }
+ 
+     init(openClaw: Bool, connected: Bool, hasConfig: Bool, moreIDs: [String] = []) {
+-        var groups = [Group("App", openClaw ? [.appearance, .chat, .sounds]
++        var groups = [Group("App preferences", openClaw ? [.appearance, .chat, .sounds]
+                                            : [.appearance, .chat, .notifications, .sounds, .deviceAccess])]
+         // The Mac has no More tab. These setup pages are supplied by its live registry.
+         if !moreIDs.isEmpty {
+@@ -49,9 +49,10 @@
+         } else if hasConfig {
+             groups += [
+                 Group("Models & Providers", [.config("model"), .providers, .keys, .billing]),
+-                Group("Bot Behavior", [.config("chat"), .config("voice"), .config("memory"), .proactivity]),
+-                Group("Tools & Workspace", [.capabilities, .config("workspace"), .config("browser"), .config("safety"), .config("advanced")]),
+-                Group("Personal", [.passwords, .shopping]),
++                Group("Hermes Agent", [.config("chat"), .config("voice"), .config("memory"), .proactivity]),
++                Group("Tools & Workspace", [.capabilities, .config("workspace"), .config("browser")]),
++                Group("Permissions & Advanced", [.config("safety"), .config("advanced")]),
++                Group("Vault & Payments", [.passwords, .shopping]),
+                 Group("Backup & About", [.backup, .about]),
+             ]
+         } else {
+--- a/App/Theme/EditorialCard.swift
++++ b/App/Theme/EditorialCard.swift
+@@ -5,9 +5,9 @@
+ import UIKit
+ 
+ @MainActor enum EditorialCard {
+-    /// Two card radius tiers (plus `.well` for recessed inner blocks) so every surface speaks one geometric language.
++    /// Work cards share the inset list corner. Inner wells keep their smaller radius.
+     enum Tier: Sendable, Hashable {
+-        /// Large full-bleed dashboard tiles (`PinTileView`), aligned with `ProjectCard.radius` (22 pt).
++        /// Large full-bleed dashboard tiles (`PinTileView`), aligned with `ProjectCard.radius` (the grouped list corner).
+         case tile
+         /// Standalone & grouped medium cards (Favorites, Tasks Overview, Offers/Suggested, Goals, `PinCardView`, `ProjectPageHeader`).
+         case card
+@@ -16,10 +16,8 @@
+ 
+         @MainActor var radius: CGFloat {
+             switch self {
+-            case .tile:
+-                return Theme.isDesktop ? DesktopRows.radius : HQShape.radius(22, .card)
+-            case .card:
+-                return Theme.isDesktop ? DesktopRows.radius : HQShape.radius(16, .card)
++            case .tile, .card:
++                return Theme.isDesktop ? DesktopRows.groupRadius : 24
+             case .well:
+                 return Theme.isDesktop ? HQShape.desktopRadius(.inline) : HQShape.radius(10, .card)
+             }
+@@ -30,14 +28,13 @@
+ 
+     nonisolated static let surface = HQPalette.paneCard
+ 
+-    /// A light outline keeps a standalone card legible when its fill matches a plain page.
+-    /// Keep the stronger outline in the desktop look and with Increase Contrast.
++    /// Keep stronger outlines for increased contrast and the Desktop Look.
+     nonisolated static let edge = UIColor { @Sendable traits in
+         let high = traits.accessibilityContrast == .high || HQAccessibility.overrides.contrast
+         if high || ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self], { $0.state.desktopLook }) {
+             return ChatPalette.decisionEdge.resolvedColor(with: traits)
+         }
+-        return HQPalette.label.resolvedColor(with: traits).withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.09 : 0.06)
++        return HQPalette.groupedEdge.resolvedColor(with: traits)
+     }
+ 
+     /// Recessed inner well fill: steps slightly deeper toward `page` in dark mode (staying in the skin's exact hue)
+--- a/App/Theme/ThemeShapes.swift
++++ b/App/Theme/ThemeShapes.swift
+@@ -52,7 +52,16 @@
+ 
+     /// `standard` with the look off; the desktop's corner for the role with it on, never rounder than `standard`.
+     static func radius(_ standard: CGFloat, _ role: Role) -> CGFloat {
+-        ThemeTable.desktopLook ? min(standard, desktopRadius(role)) : standard
++        if ThemeTable.desktopLook { return min(standard, desktopRadius(role)) }
++        switch role {
++        case .field: return min(standard, 9)
++        case .control: return min(standard, 8)
++        case .group, .tile, .card, .toolCard: return min(standard, 14)
++        case .sheet: return min(standard, 16)
++        case .surface: return min(standard, 20)
++        case .bubble: return min(standard, 18)
++        case .inline, .tag, .pill, .capsule: return standard
++        }
+     }
+ 
+     /// Matched inset corners share their center until the inset reaches the parent's radius.
+--- a/App/Theme/ThemeTrait.swift
++++ b/App/Theme/ThemeTrait.swift
+@@ -92,9 +92,11 @@
+     /// A dynamic colour that reads one token of the theme its trait collection belongs to. `@Sendable`: SwiftUI
+     /// resolves colours off the main thread.
+     static func make(_ token: KeyPath<ThemeTokens, RGBA> & Sendable) -> UIColor {
++        let canvas = token == \.page || token == \.grouped || token == \.sidebar
+         let painted = ChatColourTrait.paints(token)
+         return UIColor { @Sendable traits in
+             let dark = traits.userInterfaceStyle == .dark
++            if dark && canvas && ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self], { $0.state.desktopLook }) { return .black }
+             // [a11y] Increase Contrast (spec 3x-a11y §5.2): the standard look has its own stronger values; the Desktop
+             // Look draws its High Contrast mixes (ThemeContrast). A picked skin keeps its own (the Theme page says so).
+             let high = traits.accessibilityContrast == .high || HQAccessibility.overrides.contrast
+@@ -147,6 +149,7 @@
+     /// own grouped colour otherwise.
+     static func makeGroupedPage() -> UIColor {
+         UIColor { @Sendable traits in
+             let set = ThemeTable.set(generation: traits[ThemeGenerationTrait.self])
++            if traits.userInterfaceStyle == .dark && (set.groupedPageIsSystem || set.state.desktopLook) { return .black }
+             if let mac = macDarkGrouped(set, traits) { return mac.page.uiColor }
+             if set.groupedPageIsSystem { return UIColor.systemGroupedBackground.resolvedColor(with: traits) }
+--- a/HermesKit/Chat/ChatActionsModel.swift
++++ b/HermesKit/Chat/ChatActionsModel.swift
+@@ -102,18 +102,14 @@
+     /// Every row the ⋯ offers, in order (the Model ▸ and Watch Browser rows are the screen's own).
+     static func all(_ s: ChatMenuState) -> [ChatMenuRow] { tiles(s) + rows(s) + more(s) + danger(s) }
+ 
+-    /// [menu-tidy] The iPhone's and iPad's ⋯, by how often each row is used (owner 2026-11-15: "insanely busy. Things
+-    /// like being able to easily archive a session are hidden"). Three tiles for what you do to the chat most — Find,
+-    /// Pin, Archive; where one isn't offered (a bot's own chat has no Archive) the next of Share and Info takes its
+-    /// place. Rename… stays a row; everything else goes under More ▸, with Delete Chat last and in red. `listActions`:
+-    /// the chat can be pinned, archived and searched (`ChatSessionMoreActions`); the demo's stand-in can't.
++    /// Reading tools first, then conversation actions and workspace tools.
+     static func compact(_ s: ChatMenuState, listActions: Bool = true) -> ChatMenuCompact {
+         let offered = tiles(s) + rows(s) + danger(s)
+         func pick(_ id: ChatMenuItemID) -> ChatMenuRow? { offered.first { $0.id == id } }
+-        let order: [ChatMenuItemID] = listActions ? [.find, .pin, .archive, .share, .info] : [.share, .info]
++        let order: [ChatMenuItemID] = listActions ? [.share, .find, .info] : [.share, .info]
+         let tiles = Array(order.compactMap(pick).prefix(3))
+         let tiled = Set(tiles.map(\.id))
+-        let chat = listActions ? [ChatMenuItemID.unread, .share, .info].filter { !tiled.contains($0) }.compactMap(pick)
++        let chat = listActions ? [ChatMenuItemID.pin, .unread, .archive].filter { !tiled.contains($0) }.compactMap(pick)
+             : [ChatMenuItemID.share, .info].filter { !tiled.contains($0) }.compactMap(pick)
+         return ChatMenuCompact(tiles: tiles, rename: pick(.rename), chat: chat, workspace: listActions ? more(s) : [],
+                                delete: listActions ? pick(.delete) : nil)
+@@ -122,14 +118,14 @@
+ 
+ /// [menu-tidy] The iPhone's ⋯ (`ChatMenuModel.compact`): tiles, Rename…, and what More ▸ holds.
+ nonisolated struct ChatMenuCompact: Hashable, Sendable {
+-    /// Up to three: Find · Pin · Archive, then Share and Info fill a gap.
++    /// Share, Find and Info when available.
+     var tiles: [ChatMenuRow]
+     var rename: ChatMenuRow?
+-    /// More ▸, first: Mark as Read/Unread, and Share and Info when they aren't tiles.
++    /// Actions on the conversation.
+     var chat: [ChatMenuRow]
+     /// More ▸: Files, Changes, Branch in New Chat, Export Chat….
+     var workspace: [ChatMenuRow]
+-    /// More ▸, last and in red.
++    /// Destructive actions stay last.
+     var delete: ChatMenuRow?
+ }
+ 
+--- a/HermesKit/Chat/LostSends.swift
++++ b/HermesKit/Chat/LostSends.swift
+@@ -4,7 +4,7 @@
+ // marked bubble back when it opens again (the row must never point at a message the chat no longer shows).
+ // One per process, as `QueueStash`. On disk: one small JSON file per account,
+ // `{"v":1,"chats":{"<profile>\u{1F}<stored id>":[{id,text,at}]}}`, written 0.3 s after the last change, off the main
+-// thread. At most 20 entries per chat, 2,000 characters each.
++// thread. At most 20 entries per chat, with the submitted text intact.
+ 
+ import Foundation
+ 
+@@ -21,7 +21,6 @@
+     }
+ 
+     nonisolated static let maxEntries = 20
+-    nonisolated static let maxCharacters = 2_000
+     /// Device and gateway clocks may differ slightly; row ids break ties only within this window.
+     nonisolated static let clockSkewTolerance: TimeInterval = 60
+ 
+@@ -46,13 +45,13 @@
+ 
+     /// A send was marked: kept (an entry with the same id is replaced; the oldest goes past twenty).
+     func note(accountId: String, profile: String, chatId: String, entry: Entry) {
+-        let text = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+-        guard !chatId.isEmpty, !text.isEmpty else { return }
++        let text = entry.text
++        guard !chatId.isEmpty, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+         loadIfNeeded(accountId)
+         let key = Self.key(profile: profile, chatId: chatId)
+         var list = accounts[accountId]?[key] ?? []
+         list.removeAll { $0.id == entry.id }
+-        list.append(Entry(id: entry.id, text: String(text.prefix(Self.maxCharacters)), at: entry.at, after: entry.after))
++        list.append(Entry(id: entry.id, text: text, at: entry.at, after: entry.after))
+         if list.count > Self.maxEntries { list.removeFirst(list.count - Self.maxEntries) }
+         accounts[accountId, default: [:]][key] = list
+         changed(accountId)
+@@ -141,7 +140,7 @@
+               let shape = try? JSONDecoder().decode(FileShape.self, from: data), shape.v == 1 else { return [:] }
+         return shape.chats.compactMapValues { list in
+             let kept = list.filter { !$0.text.isEmpty }.suffix(maxEntries)
+-                .map { Entry(id: $0.id, text: String($0.text.prefix(maxCharacters)), at: $0.at, after: $0.after) }
++                .map { Entry(id: $0.id, text: $0.text, at: $0.at, after: $0.after) }
+             return kept.isEmpty ? nil : Array(kept)
+         }
+     }
+--- a/HermesKit/Pages/KanbanStore.swift
++++ b/HermesKit/Pages/KanbanStore.swift
+@@ -747,7 +747,7 @@
+             throw PagesMessageError(JobsStore.readOnlyNotice)
+         }
+         var fields: [String: JSONValue] = ["title": .string(title.pgTrim), "priority": .number(Double(priority)),
+-                                           "triage": .bool(start == "triage"), "goal_mode": .bool(goalMode)]
++                                           "triage": .bool(start != "ready"), "goal_mode": .bool(goalMode)]
+         let details = body.pgTrim
+         if !details.isEmpty { fields["body"] = .string(details) }
+         if let assignee, !assignee.isEmpty { fields["assignee"] = .string(assignee) }
+@@ -756,14 +756,24 @@
+         let startTime = ContinuousClock.now
+         do {
+             let created = try await api.create(.object(fields), board: started)
+-            if let task = created.task, task.status != start {
+-                _ = try? await api.patch(task.id, ["status": .string(start)], board: started)
+-            }
+-            pickedStatus[boardKey] = start
++            // Create Blocked through Triage. Never pass through Ready or re-submit a successful POST.
++            var status = created.task?.status
++            var warnings = [created.warning].compactMap { $0 }
++            if start == "blocked", let task = created.task, task.status != start {
++                do {
++                    status = try await api.patch(task.id, ["status": .string("blocked")], board: started)?.status
++                } catch {
++                    warnings.append("Couldn’t block the saved task. \(PagesREST.reason(error))")
++                }
++            }
++            if status != start {
++                warnings.append("Task saved. Check its status on the board before continuing.")
++            }
++            if started == slug, let status { pickedStatus[boardKey] = status }
+             Task { await readBoard() }
+             Task { await readBoards() }
+             AppLog.trace("config", "kanban create task \(AppLog.tag(created.task?.id)) ok in \(AppLog.ms(since: startTime)) ms, warning \(created.warning != nil)")
+-            return created.warning
++            return warnings.isEmpty ? nil : warnings.joined(separator: " ")
+         } catch {
+             AppLog.note("config", "kanban create task failed after \(AppLog.ms(since: startTime)) ms: \(PagesREST.reason(error))")
+             throw error
+--- a/HermesKit/Theme/ThemeTokens.swift
++++ b/HermesKit/Theme/ThemeTokens.swift
+@@ -251,22 +251,20 @@
+         func pick(_ light: RGBA, _ darkValue: RGBA) -> RGBA { dark ? darkValue : light }
+         // Pure neutral base ink (#1C1C1C light, #F5F5F5 dark — never harsh #000/#FFF or cool blue-grey).
+         let ink = pick(RGBA(hex: 0x1C1C1C), RGBA(hex: 0xF5F5F5))
+-        // 4-step pure neutral surface ladder:
+-        //   Light: sidebar #F5F5F5 -> pane #FFFFFF -> elevated #FFFFFF (hairline-separated)
+-        //   Dark:  sidebar #0E0E0E -> chrome #121212 -> pane #161616 -> elevated #1F1F1F
+-        let page = pick(RGBA(hex: 0xFFFFFF), RGBA(hex: 0x161616))
+-        let sidebar = pick(RGBA(hex: 0xF5F5F5), RGBA(hex: 0x0E0E0E))
+-        let elevated = pick(RGBA(hex: 0xF4F4F4), RGBA(hex: 0x1F1F1F))
+-        let groupedCard = pick(RGBA(hex: 0xF5F5F5), RGBA(hex: 0x1F1F1F))
++        // HQ 2 pane, rail, raised surface and conversation colors.
++        let page = pick(RGBA.white, RGBA.black)
++        let sidebar = pick(RGBA(hex: 0xF5F5F5), RGBA.black)
++        let elevated = pick(RGBA(hex: 0xF4F4F4), RGBA(hex: 0x202020))
++        let groupedCard = pick(RGBA(hex: 0xF5F5F5), RGBA(hex: 0x202020))
+         // 3-tier translucent hairline border ramp (Light 24/12/8%, Dark 22/10/6%).
+         let strokePrimary = ink.alpha(dark ? 0.22 : 0.24)
+         let strokeSecondary = ink.alpha(dark ? 0.10 : 0.12)
+         let strokeTertiary = ink.alpha(dark ? 0.06 : 0.08)
+         let separator = strokeSecondary
+-        // Calibrated blue accent family (Sand blue/2 light #126FD4: 5.0:1 white contrast; dark #4D9BFF).
+-        let tint = pick(RGBA(hex: 0x126FD4), RGBA(hex: 0x4D9BFF))
++        // Calibrated blue accent family (HQ blue light #1476DD; dark #4D9BFF).
++        let tint = pick(RGBA(hex: 0x1476DD), RGBA(hex: 0x4D9BFF))
+         let tintText = pick(RGBA(hex: 0x0B6DD3), RGBA(hex: 0x4D9BFF))
+-        let decisionCard = pick(RGBA(hex: 0xFFFFFF), RGBA(hex: 0x1F1F1F))
++        let decisionCard = pick(RGBA(hex: 0xFFFFFF), RGBA(hex: 0x202020))
+         let decisionEdge = strokeSecondary
+         let decisionTagBg = tint.alpha(dark ? 0.16 : 0.10)
+         let decisionGround = decisionCard.over(page)
+@@ -277,7 +275,7 @@
+         let fill2 = ink.alpha(dark ? 0.12 : 0.10)
+         let fill3 = ink.alpha(dark ? 0.08 : 0.07)
+         let fill4 = ink.alpha(0.04)
+-        let botBubble = pick(RGBA(hex: 0xF2F2F2), RGBA(hex: 0x1F1F1F))
++        let botBubble = pick(RGBA(hex: 0xF2F2F2), RGBA(hex: 0x202020))
+         let codeFill = pick(ink.alpha(0.04), RGBA(hex: 0x1A1A1A))
+         return ThemeTokens(
+             page: page, label: ink, label2: ink.alpha(dark ? 0.66 : 0.68), label3: ink.alpha(dark ? 0.48 : 0.50),
+@@ -289,11 +287,11 @@
+             fill3: fill3,
+             fill4: fill4,
+             cellPressed: pick(RGBA(hex: 0xE5E5E5), RGBA(hex: 0x292929)),
+-            groupedCard: groupedCard, lifted: pick(RGBA(hex: 0xFFFFFF), RGBA(hex: 0x1F1F1F)),
+-            searchFill: ink.alpha(0.06),
+-            orange: pick(RGBA(hex: 0xAA6300), RGBA(hex: 0xE28600)), red: pick(RGBA(hex: 0xCD2834), RGBA(hex: 0xFF6463)),
++            groupedCard: groupedCard, lifted: pick(RGBA(hex: 0xFFFFFF), RGBA(hex: 0x202020)),
++            searchFill: ink.alpha(0.06),
++            orange: pick(RGBA(hex: 0xAA6300), RGBA(hex: 0xE28600)), red: pick(RGBA(hex: 0xCA303F), RGBA(hex: 0xFF6463)),
+             alertRed: pick(RGBA(hex: 0xE72E3B), RGBA(hex: 0xFF6463)),
+-            green: pick(RGBA(hex: 0x00854A), RGBA(hex: 0x00BA69)), muted: pick(RGBA(hex: 0x7A7A7A), RGBA(hex: 0x8C8C8C)),
++            green: pick(RGBA(hex: 0x008456), RGBA(hex: 0x00BA69)), muted: pick(RGBA(hex: 0x7A7A7A), RGBA(hex: 0x8C8C8C)),
+             botBubble: botBubble,
+             promptCard: botBubble,
+             promptEdge: strokeSecondary,
+@@ -301,7 +299,7 @@
+             decisionEdge: decisionEdge,
+             decisionTagBg: decisionTagBg,
+             decisionTagFg: decisionTagFg,
+-            meBubble: pick(RGBA(hex: 0x126FD4), RGBA(hex: 0x116DD2)), meText: .white,
++            meBubble: pick(RGBA(hex: 0x1476DD), RGBA(hex: 0x116DD2)), meText: .white,
+             meTime: pick(RGBA.white.alpha(0.85), RGBA.white.alpha(0.88)),
+             codeFill: codeFill,
+             codeFillOnBubble: dark ? codeFill : codeFill.over(botBubble),
+--- a/App/Root/HQPalette.swift
++++ b/App/Root/HQPalette.swift
+@@ -230,6 +230,12 @@
+     /// while the sheet sits on glass, nothing off it, so the page reads as it always did there.
+     static let glassCard = UIColor { @Sendable traits in
+         traits[GlassSheetTrait.self] ? sheetCard.resolvedColor(with: traits) : .clear
++    }
++    /// The standard light theme uses the same fine rim on grouped lists and standalone cards.
++    static let groupedEdge = UIColor { @Sendable traits in
++        guard traits.userInterfaceStyle == .light,
++              ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self], { $0.isStandardLook }) else { return .clear }
++        return UIColor(white: 0, alpha: HQAlpha.selected)
+     }
+     /// [glass-design] The thin edge of a solid card standing on Liquid Glass: white 12 % in dark, black 6 % in light.
+     /// The dark card measured 1.05:1 against the dark glass, so without it the cards ran into the glass (owner
+@@ -872,6 +878,9 @@
+                     else if !system { Color.hqGroupedPage.ignoresSafeArea() }
+                     else if sheetForm { Color(uiColor: HQPalette.sheetPage).ignoresSafeArea() }
+                 }
++                .background {
++                    if !backdrop && !DeviceWord.isMac { GlassListProbe(grouped: true) }
++                }
+                 .hqMacCardCorners()   // [mac-ui-issues] a Mac group box's corners, not iOS's card ends
+                 // [backdrop-cards] On Soft Cards a little more room between sections, so each plate keeps its own.
+                 .listSectionSpacing(backdrop && Backdrop.app.cards ? .custom(BackdropPlates.sectionSpacing) : .compact)
+--- a/App/Kit/GlassSheetKit.swift
++++ b/App/Kit/GlassSheetKit.swift
+@@ -304,7 +304,10 @@
+     private var radius = GlassSheetKit.cardRadius
+     private static let key = malloc(1)!
+ 
+-    private init(list: UIScrollView) {
++    private let grouped: Bool
++
++    private init(list: UIScrollView, grouped: Bool) {
++        self.grouped = grouped
+         self.list = list
+         super.init()
+         stroke.name = "hq.glass.edge"
+@@ -318,7 +321,7 @@
+             list.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.offsetChanged() } },
+             list.observe(\.bounds, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.invalidateAndSchedule() } },
+         ]
+-        list.registerForTraitChanges([GlassSheetTrait.self, UITraitUserInterfaceStyle.self]) { [weak self] (_: UIScrollView, _) in
++        list.registerForTraitChanges([GlassSheetTrait.self, UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self]) { [weak self] (_: UIScrollView, _) in
+             self?.invalidateAndSchedule()
+         }
+     }
+@@ -339,12 +342,12 @@
+         schedule()
+     }
+ 
+-    /// Attaches (once) to a table or a SwiftUI list on a glass sheet; again later only redraws.
+-    static func attach(to list: UIScrollView) {
++    /// Reuse the section geometry on opaque grouped pages without changing glass sheets.
++    static func attach(to list: UIScrollView, grouped: Bool = false) {
+         guard list is UITableView || list is UICollectionView else { return }
+         if let existing = objc_getAssociatedObject(list, key) as? GlassCardOutliner { existing.schedule(); return }
+-        guard list.traitCollection[GlassSheetTrait.self], GlassSheetKit.designed else { return }
+-        let outliner = GlassCardOutliner(list: list)
++        guard grouped || (list.traitCollection[GlassSheetTrait.self] && GlassSheetKit.designed) else { return }
++        let outliner = GlassCardOutliner(list: list, grouped: grouped)
+         objc_setAssociatedObject(list, key, outliner, .OBJC_ASSOCIATION_RETAIN)
+         outliner.schedule()
+     }
+@@ -362,7 +365,9 @@
+ 
+     private func update() {
+         guard let list else { return }
+-        guard list.traitCollection[GlassSheetTrait.self], GlassSheetKit.designed else {
++        let traits = list.traitCollection
++        let edge = (grouped ? HQPalette.groupedEdge : HQPalette.glassEdge).resolvedColor(with: traits)
++        guard GlassSheetKit.designed, edge.cgColor.alpha > 0, !grouped || !Backdrop.app.shows else {
+             if stroke.path != nil { stroke.path = nil }
+             return
+         }
+@@ -375,7 +380,7 @@
+         }
+         stroke.frame = CGRect(origin: .zero, size: list.contentSize)
+         stroke.path = path.cgPath
+-        stroke.strokeColor = HQPalette.cardEdge.resolvedColor(with: list.traitCollection).cgColor
++        stroke.strokeColor = edge.cgColor
+     }
+ 
+     /// A card's outline with the cards' own corners. Owner 2026-11-17 (a screenshot of New Chat inside a project, the
+@@ -459,10 +464,16 @@
+ /// [glass-design] Put behind a SwiftUI List / Form on a glass sheet (`hqGroupedPage`): finds the list beside it and
+ /// attaches `GlassCardOutliner`, as `DesktopListProbe` does for the Desktop Look's outline.
+ struct GlassListProbe: UIViewRepresentable {
+-    func makeUIView(context: Context) -> ProbeView { ProbeView() }
++    var grouped = false
++    func makeUIView(context: Context) -> ProbeView {
++        let probe = ProbeView()
++        probe.grouped = grouped
++        return probe
++    }
+     func updateUIView(_ view: ProbeView, context: Context) { view.find() }
+ 
+     final class ProbeView: UIView {
++        var grouped = false
+         override func didMoveToWindow() {
+             super.didMoveToWindow()
+             find()
+@@ -477,7 +488,7 @@
+                     for _ in 0..<6 {
+                         guard let current = ancestor else { return }
+                         if let list = Self.firstList(in: current, depth: 6) {
+-                            GlassCardOutliner.attach(to: list)
++                            GlassCardOutliner.attach(to: list, grouped: self.grouped)
+                             return
+                         }
+                         ancestor = current.superview

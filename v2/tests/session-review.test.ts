@@ -1,0 +1,51 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {checkListed,checkSnapshot,reviewStamp} from '../src/shared/sessionReview'
+import {scopedHistory} from '../electron/scopedHistory'
+import {actionPayload} from '../electron/sessionHistory'
+import type {CanonicalSnapshot,CanonicalSessionListRow} from '../vendor/hermes/gateway-contract.generated'
+
+const visible:CanonicalSessionListRow={session_id:'side',id:'side',title:'Review',source:'gui',message_count:1,running:false,last_active_at:144,started_at:100}
+const listed=reviewStamp(visible)
+const snap={session_id:'side',stored_session_id:'side',info:{source:'gui',title:'Review',profile_name:'studio'},running:false,revision:2,execution_generation:4,message_count:1} as CanonicalSnapshot
+
+test('the last live row and the snapshot must still describe what was shown before marking or staging destructive changes',()=>{
+ checkListed(listed,visible)
+ checkSnapshot(listed,snap)
+ for(const change of [{message_count:2},{last_active_at:151},{title:'Another'},{source:'task_chat'},{hidden:true},{running:true}]){
+   assert.throws(()=>checkListed(listed,{...visible,...change}))
+ }
+ for(const change of [{task_id:'changed'},{source:'kanban'},{read_only:true},{last_active_at:170},{profile_name:'other'}]){
+   for (const action of ['archive','read','prepareDelete'] as const)
+     assert.throws(()=>actionPayload({action,sid:'side',profile:'studio',listed},{...snap,info:{...snap.info,...change}}))
+ }
+ assert.throws(()=>actionPayload({action:'read',sid:'side',profile:'studio',listed},{...snap,message_count:2}))
+ assert.throws(()=>actionPayload({action:'delete',sid:'side',profile:'studio',revision:1,generation:4},snap))
+ assert.throws(()=>actionPayload({action:'archive',sid:'side',profile:'studio'},snap,visible))
+ assert.deepEqual(actionPayload({action:'archive',sid:'side',profile:'studio',listed},snap),{operation:'archive',payload:{archived:true}})
+})
+
+test('remote pin, unread and archive scopes page by raw offset, suppress foreign and hidden rows, and expose no private payloads',async()=>{
+ const all=Array.from({length:148},(_,i)=>({id:'s'+i,_lineage_root_id:i===6?'original':null,profile:i===2?'other':'studio',archived:i===3,hidden:i===4,pinned:i%2===0,unread:i!==0,title:'Meeting '+i,source:'gui',last_active:200+i,message_count:1,system_prompt:'hidden sentinel'}))
+ const offsets:number[]=[]
+ const read=(scope:'pinned'|'unread'|'archived',cursor?:string,query?:string)=>scopedHistory(async q=>{
+  assert.equal(q.profile,'studio')
+  assert.equal(q.path,'/api/sessions')
+  assert.equal(q.query?.order,'recent')
+  const offset=Number(q.query?.offset)
+  offsets.push(offset)
+  return {sessions:all.slice(offset,offset+100),offset,total:all.length}
+ },{profile:'studio',scope,cursor,query})
+ const a=await read('pinned')
+ assert.equal(a.sessions.length,50)
+ const b=await read('pinned',a.next_cursor!)
+ const ids=[...a.sessions,...b.sessions].map(r=>r.session_id)
+ assert.equal(new Set(ids).size,72)
+ assert.deepEqual(offsets,[0,100,103])
+ assert.equal(a.sessions.find(r=>r.session_id==='s6')?.id,'original')
+ assert.ok(!JSON.stringify(a).includes('sentinel'))
+ assert.equal((await read('unread',undefined,'Meeting 0')).sessions.length,0)
+ assert.deepEqual((await read('archived')).sessions.map(r=>r.id),['s3'])
+ await assert.rejects(read('pinned','not-a-cursor'))
+ await assert.rejects(scopedHistory(async()=>({sessions:[],storage:{studio:'corrupt'}}),{scope:'unread',profile:'studio'}))
+})

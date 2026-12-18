@@ -1,0 +1,37 @@
+Ref,HQ action,HQ shortcut,Mac status,Mac behavior,Acceptance test,Workflow,HQ source,Mac source
+H01,New Chat,⌘N,Partial,New Bot,"Restore native default Bot, project and draft behavior. Verify a new conversation cannot silently change Bots.",M18,App/Root/KeyCommands.swift:173,electron/main.ts:603
+H02,New Chat Here,⌥⌘N,Missing,No equivalent accelerator,Open a fresh conversation in the active Bot and project without carrying an unrelated draft.,M18,App/Root/KeyCommands.swift:173,electron/main.ts:603
+H03,New Chat With…,⇧⌘N,Partial,New chat,Restore the Bot and project chooser with the saved and most recent selections.,M18,App/Root/KeyCommands.swift:174,electron/main.ts:604
+H04,Close Chat,⌘W,Partial,Window close,"Close the current chat first when eligible. Protect edits, lost sends and recordings.",M18,App/Root/KeyCommands.swift:176,electron/main.ts:609
+H05,Close Window,⇧⌘W,Missing,No dedicated equivalent found,"Check the main, settings and viewer windows independently.",M18,App/Root/KeyCommands.swift:176,electron/main.ts:609
+H06,Archive Chat,⌃⌘A,Missing,Session action,Archive the right chat with Undo and a predictable next selection.,C06,App/Root/KeyCommands.swift:179,electron/main.ts:573
+H07,Archive Chat on iPad,⌘Delete,Other platform,Hardware keyboard on iPad,Test visibility and archive on iPad. Do not transfer this binding to Mac deletion.,C06,App/Root/KeyCommands.swift:183,electron/main.ts:573
+H08,Find Next,⌘G,Partial,Enter in Find,"Restore the menu command while a search is active. Move through every occurrence, including earlier pages.",C32,App/Root/KeyCommands.swift:191,src/components/ChatFind.tsx:128
+H09,Find Previous,⇧⌘G,Partial,Gateways,The primary Mac binding conflicts with Find Previous. Shift-Enter in Find is an alternative. Verify focus after resolving the conflict.,C32,App/Root/KeyCommands.swift:191,electron/main.ts:602
+H10,Find,⌘F,In source,Find in chat,"Check find in chat, lists, the browser and the foreground modal independently.",C32,App/Root/KeyCommands.swift:200,electron/main.ts:625
+H11,Search Sessions,⇧⌘F,Missing,Per-Bot session filtering,Restore direct all-session search and return to the same query after selecting a match.,M15,App/Root/KeyCommands.swift:202,electron/main.ts:573
+H12,Open Quickly,⌘K,Partial,Search,"Check every saved place, account scope, dynamic page, field, exact chat match and unavailable destination.",M15,App/Root/KeyCommands.swift:203,electron/main.ts:624
+H13,Quick Actions,⇧⌘K,Missing,Optional separate window only,Open the personal action page without changing the current conversation.,M23,App/Root/KeyCommands.swift:204,electron/main.ts:624
+H14,Go to Message Field,⌘L,Missing,No chat focus command,"Focus the correct composer. Respect a draft, Find, the address bar and an open decision.",M18,App/Root/KeyCommands.swift:215,electron/main.ts:573
+H15,Send,⌘Return,In source,Composer with configurable Return,"Check explicit send, newline, composing text, upload in progress, busy routing and modal focus.",M18,App/Root/KeyCommands.swift:216,src/components/Composer.tsx:380
+H16,Message Actions,⌃Return,Missing,Message menu,Open actions on the focused or selected row and return focus on dismissal.,M18,App/Root/KeyCommands.swift:218,src/components/Message.tsx:513
+H17,Expand Message Field,⌃⌘E,Missing,Growing composer,"Restore keyboard expansion and exit with insertion point, attachments and text preserved.",C59,App/Root/KeyCommands.swift:220,src/components/Composer.tsx:45
+H18,"Stop Reply, Close or Back",Escape,Partial,Closes multiple overlays,"Check native priority for sheets, menus, selection, expanded input, current work, Back and empty focus. Verify no accidental cancellation.",M18,App/Root/KeyCommands.swift:232,src/main.tsx:282
+H19,Delete Chat,⌘Delete,Missing,Session action,"Check eligibility, confirmation, active Bot, shared scope and post-delete fallback.",C07,App/Root/KeyCommands.swift:243,electron/main.ts:573
+H20,Numbered destinations,⌘1 through ⌘9 on Mac,Missing,Mouse pins and direct search,Map the active pin order including hidden pages. Preserve eligible iPad positions and More.,M14,App/Root/KeyCommands.swift:247,src/workspace.ts:15
+H21,Additional destinations,Go menu beyond the numbered places,Missing,More and search,Keep the remaining eligible Mac places reachable and omit unavailable ones without renumbering saved IDs.,M14,App/Root/KeyCommands.swift:260,src/workspace.ts:15
+H22,Next Chat,⌘↓,Missing,No equivalent chat command,"Follow the current navigation order, skipping non-chat rows. Do not override text selection in an editor.",M18,App/Root/KeyCommands.swift:251,electron/main.ts:573
+H23,Previous Chat,⌘↑,Missing,No equivalent chat command,Traverse in reverse and verify first and last cases with unread and pinned chats.,M18,App/Root/KeyCommands.swift:252,electron/main.ts:573
+H24,Back,⌘[,Missing,Surface-specific controls,"Preserve list position and detail context, including a selected chat and pending draft.",M18,App/Root/KeyCommands.swift:256,electron/main.ts:573
+H25,Refresh,⌘R,Partial,Refresh,"Verify that the frontmost destination reloads without resetting a partial edit, search or selection.",M18,App/Root/KeyCommands.swift:263,electron/main.ts:640
+H26,Show or hide sidebar,⌃⌘S,Partial,⌘B compact sidebar,"Check restoring width, previous selection and focus when hiding and showing the column.",M18,App/Root/KeyCommands.swift:269,electron/main.ts:631
+H27,Show or hide list,⇧⌘L,Missing,No separate list binding,Toggle only the list column and retain the inspector and selected chat.,M18,App/Root/KeyCommands.swift:270,electron/main.ts:573
+H28,Show or hide Tasks sidebar,Tasks-specific menu,Missing,No corresponding menu,Expose the command only when the correct Tasks window or page can act on it.,M18,App/Root/KeyCommands.swift:271,electron/main.ts:573
+H29,Larger text,⌘+,Partial,Electron zoom,Test text size independently from whole-window magnification. Verify terminal-specific handling.,M18,App/Root/KeyCommands.swift:276,electron/main.ts:643
+H30,Actual size,⌘0,Partial,Reset zoom,Reset text to the expected size without overwriting an unrelated device preference.,M18,App/Root/KeyCommands.swift:277,electron/main.ts:642
+H31,Smaller text,⌘−,Partial,Electron zoom,"Check lower bound, persistence, accessibility and the foreground terminal.",M18,App/Root/KeyCommands.swift:278,electron/main.ts:644
+H32,Keyboard Shortcuts,⌘/,Partial,Keyboard shortcuts,"List currently valid commands with the active key, contextual labels and correct window focus.",M18,App/Root/KeyCommands.swift:309,electron/main.ts:653
+H33,Previous terminal tab,⇧⌘[,Missing,No general terminal,Switch live tabs without affecting an unrelated browser or chat.,M60,App/Root/KeyCommands.swift:320,electron/main.ts:573
+H34,Next terminal tab,⇧⌘],Missing,No general terminal,"Preserve selection, scrollback and reconnect state at both ends of the tab list.",M60,App/Root/KeyCommands.swift:321,electron/main.ts:573
+H35,New terminal tab,⌘T,Missing,No general terminal,Open a new terminal with visible host and working directory. Recheck the foreground shortcut scope.,M60,App/Root/KeyCommands.swift:324,electron/main.ts:573
+H36,Settings,"⌘,",In source,Settings,Return to the previous page or requested setting without changing the active Bot or dismissing an in-progress review.,S01,App/Root/KeyCommands.swift:394,electron/main.ts:578

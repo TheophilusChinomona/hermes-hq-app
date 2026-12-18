@@ -1,0 +1,64 @@
+diff --git a/HermesKit/Settings/TabOrder.swift b/HermesKit/Settings/TabOrder.swift
+--- a/HermesKit/Settings/TabOrder.swift
++++ b/HermesKit/Settings/TabOrder.swift
+@@ -131,7 +131,37 @@
+         barLimit
+         #endif
+     }
+-    static let defaultTabs: [TabChoice] = HQTab.movable.map(TabChoice.main)
++    /// Reorder the visible slots only. OpenClaw may hide Workspace or present Bots as Chats.
++    static func editingPin(_ tab: TabChoice, movingTo destination: TabChoice? = nil,
++                           visible: [TabChoice], saved: [TabChoice], openClaw: Bool) -> [TabChoice]? {
++        guard let source = visible.firstIndex(of: tab) else { return nil }
++        let hasChats = saved.contains(.main(.sessions))
++        let slots = saved.indices.filter { index in
++            let pin = saved[index]
++            let shown = openClaw ? openClawChoice(pin, hasChats: hasChats) : pin
++            return shown.map(visible.contains) == true
++        }
++        let pins = slots.map { saved[$0] }
++        guard displayed(pins, openClaw: openClaw) == visible else { return nil }
++        var next = saved
++        if let destination {
++            guard let target = visible.firstIndex(of: destination), target != source else { return nil }
++            var moved = pins
++            moved.insert(moved.remove(at: source), at: target)
++            for (slot, value) in zip(slots, moved) { next[slot] = value }
++        } else {
++            guard canHide(tab, from: visible) else { return nil }
++            next.remove(at: slots[source])
++        }
++        return next
++    }
++
++    // AppDelegate sets the device name before opening the first account. Leave all
++    // movable tabs available to the editor, including the fourth saved pin.
++    static var defaultTabs: [TabChoice] {
++        if DeviceWord.name == "iPhone" { return [.main(.bots), .main(.sessions), .main(.jobs)] }
++        return HQTab.movable.map(TabChoice.main)
++    }
+ 
+     static func key(for accountId: String) -> String { accountPrefix + accountId }
+ 
+diff --git a/App/Settings/TabOrderPage.swift b/App/Settings/TabOrderPage.swift
+--- a/App/Settings/TabOrderPage.swift
++++ b/App/Settings/TabOrderPage.swift
+@@ -49,7 +49,8 @@
+         let pages = Self.pageChoices()
+         let current = visibleShown
+         let editingAccountID = currentAccount?.id
+-        let movable = TabOrder.displayed(TabOrder.defaultTabs, openClaw: isOpenClaw)
++        let defaults = TabOrder.displayed(TabOrder.defaultTabs, openClaw: isOpenClaw)
++        let movable = TabOrder.displayed(HQTab.movable.map(TabChoice.main), openClaw: isOpenClaw)
+         let more = (movable + pages.map { TabChoice.page($0.id) }).filter { !current.contains($0) }
+         let full = current.count >= TabOrder.limit
+         ScrollViewReader { proxy in
+@@ -112,7 +113,7 @@
+                         Text(addFooter(full: full))
+                     } }
+                 }
+-                if current != movable || (DeviceWord.isMac && layout.contains(where: \.isSeparator)) {
++                if current != defaults || (DeviceWord.isMac && layout.contains(where: \.isSeparator)) {
+                     Section {
+                         Button("Use Default Tabs") {
+                             if DeviceWord.isMac {

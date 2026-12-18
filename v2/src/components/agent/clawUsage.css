@@ -1,0 +1,90 @@
+.claw-usage {
+  margin-top: var(--inset-panel);
+}
+.claw-usage :is(.report-controls,.report-buttons,.report-dates,.agent-pills,.agent-actions,.agent-filters) {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-standard);
+}
+.claw-usage > .agent-actions:last-child {
+  margin-top: var(--inset-panel);
+}
+.claw-usage .report-controls,
+.claw-usage .report-dates {
+  padding: var(--inset-row);
+  font-size: var(--type-control);
+}
+.claw-usage .report-dates label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-compact);
+}
+.claw-usage .report-dates input {
+  color: var(--text);
+  font: inherit;
+  background: var(--soft);
+  padding: var(--gap-compact);
+  border-radius: var(--radius-field);
+}
+.claw-usage .select {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.claw-usage .report-buttons {
+  justify-content: flex-end;
+}
+.claw-usage .report-session {
+  display: flex;
+  align-items: center;
+  padding-right: var(--gap-standard);
+}
+.claw-usage .report-session .row {
+  flex: 1;
+  min-width: 0;
+}
+.claw-usage .report-session + .report-session,
+.claw-usage .report-controls + .row,
+.claw-usage .report-dates + .row {
+  border-top: 1px solid var(--stroke);
+}
+.claw-usage .usage-statistics {
+  border: none;
+}
+.claw-usage .agent-pills {
+  margin-block: var(--gap-standard);
+}
+.claw-usage .usage-help,
+.claw-usage .usage-statistics {
+  color: var(--muted);
+  font-size: var(--type-control);
+}
+.claw-usage .usage-help {
+  margin: var(--gap-standard) 0;
+  line-height: 1.5;
+}
+.claw-usage .usage-help summary {
+  cursor: pointer;
+}
+.claw-usage .usage-chart button {
+  margin-top: var(--gap-standard);
+}
+.claw-usage .limit-provider {
+  padding: var(--inset-row);
+}
+.claw-usage-dialog {
+  width: 560px;
+}
+.claw-usage-dialog .usage-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.claw-usage-dialog .row-body,
+.claw-usage .usage-category {
+  overflow-wrap: anywhere;
+}
+.claw-usage-dialog .agent-actions {
+  margin-top: var(--inset-panel);
+}

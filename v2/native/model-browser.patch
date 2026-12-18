@@ -1,0 +1,181 @@
+--- a/App/Chat/Menus/ModelSheetViewController.swift
++++ b/App/Chat/Menus/ModelSheetViewController.swift
+@@ -23,6 +23,37 @@
+     private var models: [ModelChoice] = []
+     private var sections: [ModelSection] = []
+     private var query = ""
++    private let collection = UISegmentedControl(items: ["All", "Favorites", "Recent"])
++    private let providerButton = UIButton(type: .system)
++    private var providerFilter: String?
++    private var filtering: Bool { collection.selectedSegmentIndex > 0 || providerFilter != nil }
++    private lazy var emptyResults = Self.headerLabel("", id: "models.no-results")
++
++    private func changeFilter() {
++        Haptics.play(.selection)
++        rebuild()
++        tableView.setContentOffset(CGPoint(x: 0, y: -tableView.adjustedContentInset.top), animated: false)
++    }
++
++    private func updateFilters() {
++        var seen = Set<String>()
++        let providers = (models + context.sheetFavorites()).filter { seen.insert($0.provider).inserted }
++        if let providerFilter, !seen.contains(providerFilter) { self.providerFilter = nil }
++        func action(_ slug: String?, _ name: String) -> UIAction {
++            UIAction(title: name, state: providerFilter == slug ? .on : .off) { [weak self] _ in
++                self?.providerFilter = slug
++                self?.changeFilter()
++            }
++        }
++        providerButton.menu = UIMenu(title: "Provider", children: [action(nil, "All providers")] +
++            providers.map { action($0.provider, $0.providerName ?? $0.provider) })
++        providerButton.isHidden = providers.count < 2
++        providerButton.accessibilityValue = providerFilter ?? "All providers"
++        providerButton.setImage(UIImage(systemName: providerFilter == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"), for: .normal)
++        let current = context.current()
++        let name = ModelNames.modelDisplayParts(current.id.isEmpty ? current.name : current.id).name
++        navigationItem.subtitle = [phoneSubtitle ?? "This chat", name].filter { !$0.isEmpty }.joined(separator: " · ")
++    }
+     /// The provider slugs folded to their heading (`ModelPrefs.foldedProviders`).
+     private lazy var folded = context.prefs.foldedProviders
+     private var loadTask: Task<Void, Never>?
+@@ -94,8 +125,27 @@
+         tableView.delegate = self
+         tableView.translatesAutoresizingMaskIntoConstraints = false
+         view.addSubview(tableView)
++        collection.selectedSegmentIndex = 0
++        collection.accessibilityIdentifier = "models.collection"
++        collection.addAction(UIAction { [weak self] _ in self?.changeFilter() }, for: .valueChanged)
++        providerButton.accessibilityLabel = "Filter by provider"
++        providerButton.accessibilityIdentifier = "models.provider"
++        providerButton.showsMenuAsPrimaryAction = true
++        providerButton.isHidden = true
++        let minimumWidth = providerButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
++        minimumWidth.priority = .defaultHigh
++        minimumWidth.isActive = true
++        let filters = UIStackView(arrangedSubviews: [collection, providerButton])
++        filters.spacing = 6
++        filters.translatesAutoresizingMaskIntoConstraints = false
++        view.addSubview(filters)
+         NSLayoutConstraint.activate([
+-            tableView.topAnchor.constraint(equalTo: view.topAnchor),
++            tableView.topAnchor.constraint(equalTo: filters.bottomAnchor, constant: 4),
++            filters.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
++            filters.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
++            filters.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
++            filters.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
++            providerButton.widthAnchor.constraint(lessThanOrEqualToConstant: 44),
+             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+@@ -348,17 +398,32 @@
+ 
+     private func buildSections() -> [ModelSection] {
+         let current = context.current()
+-        var out = ModelSheetModel.sections(models, query: query, current: (current.id, current.provider))
+-        if !favorites.isEmpty { out.insert(ModelSection(provider: "", title: "Favorites", models: favorites), at: 0) }
++        let mode = collection.selectedSegmentIndex
++        let candidates: [ModelChoice]
++        switch mode {
++        case 1: candidates = context.sheetFavorites()
++        case 2: candidates = context.input().recents
++        default: candidates = models
++        }
++        let filtered = candidates.filter { providerFilter == nil || providerFilter == $0.provider }
++        var out = ModelSheetModel.sections(filtered, query: query, current: (current.id, current.provider))
++        if mode > 0 {
++            let matches = Set(out.flatMap { $0.models.map(\.key) })
++            let rows = filtered.filter { matches.contains($0.key) }
++            return rows.isEmpty ? [] : [ModelSection(provider: "", title: mode == 1 ? "Favorites" : "Recent", models: rows)]
++        }
++        if !filtering, !favorites.isEmpty { out.insert(ModelSection(provider: "", title: "Favorites", models: favorites), at: 0) }
+         return out
+     }
+ 
+     private func rebuild() {
++        if state == .loaded { updateFilters() }
+         sections = buildSections()
+         applyState()
+     }
+ 
+     private func applyState() {
++        tableView.backgroundView = nil
+         switch state {
+         case .loading:
+             contentUnavailableConfiguration = nil
+@@ -375,7 +440,13 @@
+             tableView.accessibilityLabel = nil
+         case .loaded:
+             tableView.accessibilityLabel = nil
+-            if sections.isEmpty {
++            if sections.isEmpty && filtering {
++                contentUnavailableConfiguration = nil
++                emptyResults.textAlignment = .center
++                emptyResults.text = !query.isEmpty || providerFilter != nil ? "No matches. Try All or another provider." :
++                    collection.selectedSegmentIndex == 1 ? "Star a model in All to save it here." : "Models you switch to will appear here."
++                tableView.backgroundView = emptyResults
++            } else if sections.isEmpty {
+                 // A search that found nothing reads like the system's own search (magnifier, spelling hint).
+                 if query.isEmpty {
+                     // [glass-design] The sheets' one empty state (GlassSheetKit); off the iOS look, the title alone as before.
+@@ -462,7 +533,7 @@
+     /// With favourites the list opens at its top; without, the current model's provider section starts at the top
+     /// when the current row isn't fully visible (spec 1x §6 "Opening position").
+     private func positionOnce() {
+-        guard !positioned, state == .loaded, !sections.isEmpty, query.isEmpty else { return }
++        guard !positioned, !filtering, state == .loaded, !sections.isEmpty, query.isEmpty else { return }
+         positioned = true
+         guard favorites.isEmpty else { return }
+         let current = context.current()
+@@ -486,6 +557,7 @@
+         guard text != query else { return }
+         query = text
+         rebuild()
++        tableView.setContentOffset(CGPoint(x: 0, y: -tableView.adjustedContentInset.top), animated: false)
+     }
+ 
+     func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) { MenusSheet.expand(self) }
+@@ -502,7 +574,7 @@
+         guard state != .loading, section < sections.count else { return nil }
+         let provider = sections[section].provider
+         // Favorites, and every heading while searching, stay plain: nothing to fold there.
+-        guard !provider.isEmpty, query.isEmpty else {
++        guard !filtering, !provider.isEmpty, query.isEmpty else {
+             let header = tableView.dequeueReusableHeaderFooterView(withIdentifier: MenusSectionHeader.reuse) as? MenusSectionHeader
+             header?.configure(sections[section].title)
+             return header
+@@ -535,7 +607,7 @@
+ 
+     /// A provider's section shows its heading alone (never while searching, never Favorites).
+     private func isFolded(_ section: Int) -> Bool {
+-        query.isEmpty && section < sections.count && !sections[section].provider.isEmpty && folded.contains(sections[section].provider)
++        !filtering && query.isEmpty && section < sections.count && !sections[section].provider.isEmpty && folded.contains(sections[section].provider)
+     }
+ 
+     private func toggleFold(_ provider: String) {
+@@ -586,7 +658,14 @@
+         let cell = tableView.dequeueReusableCell(withIdentifier: ModelRowCell.reuse, for: indexPath) as! ModelRowCell
+         let chip = PlanUsageMultiplier.chip(context.options?.row(matching: model.provider), model: model.id)
+         cell.phoneCatalog = phoneCatalog
+-        cell.configure(model, subtitle: section.provider.isEmpty ? (model.providerName ?? model.provider) : nil,
++        var details: [String] = []
++        if section.provider.isEmpty { details.append(model.providerName ?? model.provider) }
++        if model.key == current.key { details.append("Current") }
++        if let caps = context.capabilities(model) {
++            if caps.reasoning == true { details.append("Thinking") }
++            if caps.fast == true { details.append("Fast") }
++        }
++        cell.configure(model, subtitle: details.isEmpty ? nil : details.joined(separator: " · "),
+                        fact: fact(for: model), usageChip: chip, rowWidth: rowWidth,
+                        selected: model.id == current.id && model.provider == current.provider,
+                        favorite: context.prefs.isFavorite(model), offline: context.offline)
+@@ -619,6 +698,10 @@
+         context.prefs.toggleFavorite(provider: model.provider, model: model.id)
+         mutatingPrefs = false
+ 
++        if filtering {
++            rebuild()
++            return
++        }
+         let next = buildSections()
+         guard state == .loaded, !sections.isEmpty, !next.isEmpty else {
+             sections = next

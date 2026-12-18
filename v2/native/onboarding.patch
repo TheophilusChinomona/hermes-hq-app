@@ -1,0 +1,1010 @@
+--- a/App/Onboarding/Arrival/ArrivalBeats.swift
++++ b/App/Onboarding/Arrival/ArrivalBeats.swift
+@@ -177,7 +177,7 @@
+             try await s.tw([(\.faceLid, 0)], 200)                    // and it wakes
+             Haptics.play(.success)
+             HQMotion.withAnimation(.easeOut(duration: 0.6), fades: true) { beats.heading = true }
+-            HQAnnounce.say(OnboardingCopy.Arrival.hereHeading, priority: .high, coalesce: true)
++            HQAnnounce.say("You’re connected", priority: .high, coalesce: true)
+             try await s.sleep(260)
+             try await s.tw([(\.faceGX, -0.05)], 200, .inOut)
+             try await s.sleep(240)
+--- a/App/Onboarding/Arrival/ArrivalFirstWords.swift
++++ b/App/Onboarding/Arrival/ArrivalFirstWords.swift
+@@ -2,10 +2,7 @@
+ // bot's own chat once Say Hello has opened it:
+ //
+ //   1. The face flies from Hermes is here up into the chat's header (`ArrivalFlight`), so it never leaves the screen.
+-//   2. Their own Hermes writes the first message, live: the app asks it to with a turn that shows no bubble
+-//      (`LiveChatSession.sendHidden`, the gateway's own `prompt.submit … display_kind: "hidden"`; no add-on needed).
+-//   3. Starters are available immediately. A completed greeting may add a permission card
+-//      above them while the chat is untouched; only its explicit button requests permission.
++//   2. Opening a chat never submits a prompt. Each starter is an editable local draft.
+ //
+ // Only where the first run is drawn (`FirstRunArrival`), once per arrival. Nothing here runs with the switch off.
+ 
+@@ -27,6 +24,7 @@
+     private var initialAssistant: String?
+     private var initialUser: String?
+     private var editingObserver: NSObjectProtocol?
++    private var readiness: Task<Void, Never>?
+     private let cards = UIStackView()
+     private let ping = ChatNoticeCard(identifier: "chat.firstRun.ping")
+ 
+@@ -51,12 +49,15 @@
+     }
+ 
+     isolated deinit {
++        readiness?.cancel()
+         if let editingObserver { NotificationCenter.default.removeObserver(editingObserver) }
+     }
+ 
+     private func start(_ live: LiveChatSession) {
+         guard let chat, !live.isRunning, live.queuedMessages.isEmpty, chat.composer.text.isEmpty,
+               !chat.composer.textView.isFirstResponder, chat.composer.viewOnlyReason == nil,
++              chat.replyQuote == nil, chat.composer.replyBanner == nil, chat.sendOverride == nil,
++              chat.composer.attachmentCount == 0, live.serverQueuedMessages.isEmpty,
+               live.messages.last?.role != .user else { step = .done; return }
+         initialAssistant = live.messages.last { $0.role == .assistant }?.id
+         initialUser = live.messages.last { $0.role == .user }?.id
+@@ -70,7 +71,7 @@
+             self?.picked(text)
+         })
+         chat.setGuestCard(cards)
+-        live.sendHidden(OnboardingCopy.Arrival.greetingPrompt, display: nil)
++        checkModel(in: chat, session: live)
+         Task { [weak self] in
+             let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+             guard let self, self.step == .starters else { return }
+@@ -92,6 +93,7 @@
+         let next = Self.presentation(replied: replied, running: live.isRunning, engaged: engaged, canAsk: canAsk)
+         if next == .done { finish() }
+         else if next == .ping, step == .starters { showPing() }
++        else { checkModel(in: chat, session: live) }
+     }
+ 
+     // MARK: Pings
+@@ -132,15 +134,76 @@
+         ping.removeFromSuperview()
+     }
+ 
++    /// Recheck at tap time. Draft restoration, an attachment or a quoted
++    /// reply may have arrived since these suggestions appeared.
+     private func picked(_ text: String) {
+-        guard step != .done, let chat, chat.composer.text.isEmpty, chat.composer.viewOnlyReason == nil else { return }
++        guard step != .done, let chat, let live = chat.session as? LiveChatSession,
++              canOffer(in: chat, session: live) else { finish(); return }
+         finish()
+-        if chat.sendFromCard(text, display: text) { ArrivalSound.play(.sent) }
++        // Use the ordinary local draft binding. Keep the keyboard and focus
++        // where the person left them. Only the composer's Send submits text.
++        chat.composer.text = text
++        chat.composer.textView.selectedRange = NSRange(location: (text as NSString).length, length: 0)
++        HQAnnounce.say("Draft ready. Edit it or choose Send.", coalesce: true)
++    }
++
++    private func canOffer(in chat: ChatViewController, session: LiveChatSession) -> Bool {
++        chat.viewIfLoaded?.window != nil && chat.presentedViewController == nil && !chat.isNamingChat
++            && session.account.id == MainTabController.current?.services.account?.id
++            && !session.isRunning && session.queuedMessages.isEmpty && session.serverQueuedMessages.isEmpty
++            && chat.replyQuote == nil && chat.composer.replyBanner == nil && chat.sendOverride == nil
++            && !chat.composer.textView.isFirstResponder && !chat.composer.isHidden && chat.composer.canInsertStarter
++    }
++
++    nonisolated static func needsModel(_ response: JSONValue?) -> Bool {
++        response?["ok"] == .bool(false)
++    }
++
++    /// Only ask an idle, empty first chat, once. This optional read never
++    /// blocks connecting or drafting. Older gateways can simply ignore it.
++    private func checkModel(in chat: ChatViewController, session: LiveChatSession) {
++        guard readiness == nil, step == .starters, case .ready = session.connection,
++              session.messages.isEmpty, !session.hasOlder, !session.account.isOpenClaw,
++              canOffer(in: chat, session: session) else { return }
++        let client = session.client
++        let params: JSONValue = session.profile.isEmpty ? [:] : ["profile": .string(session.profile)]
++        readiness = Task { [weak self, weak chat, weak session] in
++            let answer = try? await client.call("setup.runtime_check", params, timeout: .seconds(6))
++            guard !Task.isCancelled, let self, let chat, let session,
++                  self.step == .starters, chat.session === session, session.messages.isEmpty, !session.hasOlder,
++                  case .ready = session.connection, self.canOffer(in: chat, session: session) else { return }
++            if !Self.needsModel(answer) {
++                let label = UILabel()
++                label.accessibilityIdentifier = "chat.firstRun.readiness"
++                label.numberOfLines = 0
++                label.font = HQFont.preferred(.subheadline)
++                label.adjustsFontForContentSizeCategory = true
++                label.textColor = HQPalette.label2
++                label.textAlignment = .center
++                label.text = answer?["ok"] == .bool(true)
++                    ? "Model ready. Choose a question to edit or write your own."
++                    : "HQ couldn’t verify the model. You can still write a draft."
++                self.cards.insertArrangedSubview(label, at: 0)
++                return
++            }
++            let note = ChatNoticeCard(identifier: "chat.firstRun.model")
++            let title = "Choose a model to start chatting"
++            let body = "Your Bot needs a model and a connected provider. You can still write a draft."
++            note.onClose = { [weak note] in note?.removeFromSuperview() }
++            note.onPrimary = { [weak chat, weak note] in
++                note?.removeFromSuperview()
++                chat?.presentModelSheet()
++            }
++            note.show(.init(title: title, body: body, primary: "Choose a model", copyText: nil))
++            self.cards.insertArrangedSubview(note, at: 0)
++            HQAnnounce.say("\(title). \(body)", coalesce: true)
++        }
+     }
+ 
+     private func finish() {
+         guard step != .done else { return }
+         step = .done
++        readiness?.cancel()
+         if let editingObserver { NotificationCenter.default.removeObserver(editingObserver) }
+         editingObserver = nil
+         chat?.setGuestCard(nil)
+@@ -175,6 +224,7 @@
+                 self?.pick(title)
+             }).hqPad()
+             button.accessibilityIdentifier = "chat.firstRun.starter.\(index)"
++            button.accessibilityHint = "Adds an editable draft. Choose Send when ready."
+             button.heightAnchor.constraint(greaterThanOrEqualToConstant: dp(44)).isActive = true
+             row.addArrangedSubview(button)
+         }
+--- a/App/Onboarding/Arrival/ArrivalHost.swift
++++ b/App/Onboarding/Arrival/ArrivalHost.swift
+@@ -17,12 +17,16 @@
+     /// Others came with it: the face sits higher (read once the roster is in, before Hermes is here shows).
+     private var more = false
+     /// The screens drawn over the stage.
+-    static let drawnSteps: Set<OnboardingStep> = [.welcome, .start, .hermes, .connect]
++    static let drawnSteps: Set<OnboardingStep> = [.connect]
+ 
+     init(navigation: OnboardingNavigationController) {
+         self.navigation = navigation
+         super.init()
+         let view = navigation.view!
++        // Welcome and the guide use their own artwork. The stage starts
++        // with shown == false, so setShown(false) skips its first fade.
++        stage.under.alpha = 0
++        stage.over.alpha = 0
+         view.insertSubview(stage.under, at: 0)
+         view.addSubview(stage.over)
+         view.addSubview(stage.touch)
+@@ -96,13 +100,7 @@
+         }
+         guard let step = (controller as? OnboardingStepController)?.step else { return }
+         entrance(step).count += 1
+-        switch step {
+-        case .welcome: stage.hello()
+-        case .start: stage.whereIs()
+-        case .hermes: stage.note()
+-        case .connect: stage.found()
+-        default: break
+-        }
++        stage.found()
+     }
+ 
+     /// Found ↔ today's form, in place on the connect step.
+@@ -133,7 +131,7 @@
+             var lift: (() -> Void)?
+             let here = ArrivalHereController(kit: self.kit, beats: self.beats, roster: roster) { lift?() }
+             lift = { [weak here] in
+-                guard let here else { return sayHello(profile) }
++                guard let here, here.face.window != nil, here.face.alpha > 0 else { return sayHello(profile) }
+                 ArrivalFlight.takeOff(from: here.face, raw: roster.head, profile: profile) { sayHello(profile) }
+             }
+             flow.push(locked: here)
+--- a/App/Onboarding/Arrival/ArrivalScreens.swift
++++ b/App/Onboarding/Arrival/ArrivalScreens.swift
+@@ -703,9 +703,9 @@
+     var body: some View {
+         let copy = OnboardingCopy.Arrival.self
+         ArrivalPage(kit: kit, zone: 290, back: signingIn ? nil : back) {
+-            ArrivalEyebrow(text: copy.foundEyebrow).rise(entrance, 1.0)
+-            ArrivalHeading(text: copy.foundHeading, id: "onboarding.found").rise(entrance, 1.06, blur: true)
+-            ArrivalLead(text: copy.foundLead).rise(entrance, 1.12)
++            ArrivalEyebrow(text: "HQ").rise(entrance, 1.0)
++            ArrivalHeading(text: model.reachable && waysKnown ? copy.foundHeading : "Check this address", id: "onboarding.found").rise(entrance, 1.06, blur: true)
++            ArrivalLead(text: "Continue only if you recognize this computer.").rise(entrance, 1.12)
+             pill.padding(.top, dp(20)).rise(entrance, 1.22)
+         } footer: {
+             if nousOffered {
+@@ -796,9 +796,17 @@
+     var body: some View {
+         let copy = OnboardingCopy.Arrival.self
+         ArrivalPage(kit: kit, zone: roster.others.isEmpty ? 456 : 438) {
+-            ArrivalHeading(text: copy.hereHeading, big: true, id: "onboarding.here")
+-                .late(beats.heading, blur: true)
+-            ArrivalLead(text: copy.hereLead).late(beats.lead)
++            ArrivalHeading(text: "You’re connected", big: true, id: "onboarding.here")
++            VStack(alignment: .leading, spacing: dp(8)) {
++                Label("Connected to the gateway", systemImage: "checkmark.circle.fill")
++                Label("Signed in", systemImage: "checkmark.circle.fill")
++                Label(roster.known ? "Bot found · " + roster.profile : "Check your Bots in chat",
++                      systemImage: roster.known ? "checkmark.circle.fill" : "info.circle")
++                Label("Open chat to check the model", systemImage: "bubble.left")
++            }
++            .font(Font.hq(.subheadline))
++            .foregroundStyle(Color.hqLabel)
++            .accessibilityIdentifier("onboarding.here.checks")
+             if !roster.others.isEmpty {
+                 VStack(spacing: dp(10)) {
+                     HStack(spacing: dp(14)) {
+@@ -817,9 +816,7 @@
+                 .late(beats.others)
+             }
+         } footer: {
+-            GuideActionButton(title: copy.sayHello, id: "onboarding.here.hello") { kit.tap(); sayHello() }
+-                .late(beats.button)
+-                .disabled(!beats.button)
++            GuideActionButton(title: "Open chat", id: "onboarding.here.hello") { kit.tap(); sayHello() }
+         }
+     }
+ }
+--- a/App/Onboarding/GuideActions.swift
++++ b/App/Onboarding/GuideActions.swift
+@@ -102,7 +102,7 @@
+ /// Whether this device already runs Tailscale and Hermes should stay off the internet (the setup's `--private`). One
+ /// per flow, so the choice made on the first screen holds on the ones after it.
+ @Observable final class SetupReach {
+-    var tailnetOnly = false
++    var tailnetOnly = true
+ }
+ 
+ /// One command card's (or the manual page's) status line: the web's `.ios-setup-copied` (`wireGuide`,
+@@ -118,7 +118,19 @@
+     }
+ 
+     /// What Copy and Send hand over: the `--private` command or message once the device is said to run Tailscale.
+-    var text: String { kind.text(tailnetOnly: reach?.tailnetOnly ?? false) }
++    var text: String {
++        let privateOnly = reach?.tailnetOnly ?? true
++        switch kind {
++        case .agent: return SetupInstructions.message(privateOnly: privateOnly)
++        case .prompt: return SetupInstructions.windowsMessage
++        case .steps: return SetupInstructions.manualText
++        case .connect, .connectLinux: return kind.text(tailnetOnly: privateOnly)
++        }
++    }
++
++    func changedScope() {
++        if !status.isEmpty { say("Connection settings changed. Copy the updated instructions before continuing.") }
++    }
+ 
+     func copy() {
+         status = ""
+--- a/App/Onboarding/LetHermesView.swift
++++ b/App/Onboarding/LetHermesView.swift
+@@ -13,23 +13,35 @@
+         _feedback = State(initialValue: GuideFeedback(.agent, actions: actions, reach: reach))
+     }
+ 
++    @State private var shareFrame = CGRect.zero
++
+     var body: some View {
+-        let copy = OnboardingCopy.LetHermes.self
+-        // The message first, what happens next under it, the ways on pinned below. Hermes Cloud and "no Hermes yet" are
+-        // rows of the question before this screen; the Tailscale switch is for the few who need it, so it comes last.
+-        GuidePage(id: "onboarding.hermes", heading: copy.heading) {
+-            GuideParagraph(copy.lead)
+-            CommandCard(id: "onboarding.hermes", copyTitle: copy.copy, shareTitle: copy.share, feedback: feedback) {
+-                GuideDisclosure(title: copy.showMessage, id: "onboarding.hermes.show-message") {
++        let copied = feedback.status == feedback.kind.copied
++        GuidePage(id: "onboarding.hermes", heading: copied ? "Message copied" : "Ask your Hermes agent") {
++            GuideSteps(steps: [
++                copied ? "Open the chat where you usually talk to **your Hermes agent**." : "For Hermes on Mac or Linux, **copy the setup message** below.",
++                copied ? "**Paste the message and send it.** Follow the instructions in the chat." : "Open your usual chat with **your Hermes agent**. Paste the message and **send it**.",
++                "When Hermes replies with an **https://** address, come back here and tap **I have the address**."
++            ])
++            VStack(spacing: dp(8)) {
++                GuideActionButton(title: copied ? "Copy again" : "Copy message for Hermes",
++                                  id: "onboarding.hermes.copy", prominent: !copied) { feedback.copy() }
++                if !copied {
++                    GuideStatusLine(text: feedback.status, id: "onboarding.hermes.status")
++                }
++                GuideActionButton(title: "I have the address", id: "onboarding.hermes.have-address", prominent: copied) { go(.connect) }
++                GuideDisclosure(title: "Show the message", id: "onboarding.hermes.show-message") {
+                     GuideBlock(text: feedback.text, id: "onboarding.hermes.message")
+                 }
++                GuideTintedButton(title: "Share message…", id: "onboarding.hermes.share", fill: true) {
++                    feedback.share(from: shareFrame)
++                }
++                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { shareFrame = $0 }
+             }
+-            GuideSteps(steps: reach.tailnetOnly ? OnboardingCopy.Tailnet.letHermesSteps : copy.steps)
+-            GuideParagraph((reach.tailnetOnly ? OnboardingCopy.Tailnet.letHermesFootnote : copy.footnote) + " " + copy.windows, font: .subheadline)
+             GuideTailnetToggle(reach: reach, id: "onboarding.hermes.tailnet")
+-        } footer: {
+-            GuideActionButton(title: copy.haveAddress, id: "onboarding.hermes.have-address") { go(.connect) }
+-            GuideActionButton(title: copy.myself, id: "onboarding.hermes.myself", prominent: false) { go(.where) }
++            GuideParagraph("Review changes before approving them. Only enter passwords on the sign-in page or computer. If someone manages your Bot, ask them for the address.", font: .subheadline)
++            GuideActionButton(title: "Use Terminal or set up Windows", id: "onboarding.hermes.myself", prominent: false) { go(.where) }
+         }
++        .onChange(of: feedback.text) { feedback.changedScope() }
+     }
+ }
+--- a/App/Onboarding/ManualSetupView.swift
++++ b/App/Onboarding/ManualSetupView.swift
+@@ -7,7 +7,6 @@
+     let go: (OnboardingStep) -> Void
+     @State private var feedback: GuideFeedback
+     @State private var links: GuideLinkOpener
+-    @ScaledMetric(relativeTo: .body) private var badge: CGFloat = dp(28)
+ 
+     init(actions: GuideActions, go: @escaping (OnboardingStep) -> Void) {
+         self.go = go
+@@ -16,48 +15,19 @@
+     }
+ 
+     var body: some View {
+-        let copy = OnboardingCopy.Manual.self, setup = OnboardingCopy.Setup.self
+-        GuidePage(id: "onboarding.manual", heading: copy.heading, error: links.error) {
+-            GuideParagraph(copy.lead) { links.open($0) }
+-                .accessibilityIdentifier("onboarding.manual.admin-link")
++        let copy = OnboardingCopy.Manual.self
++        GuidePage(id: "onboarding.manual", heading: "Use your own network", error: links.error) {
++            GuideParagraph("Follow these steps on the computer that runs Hermes. Use a trusted private network for password sign-in. For a public HTTPS address, use Nous or your own identity provider.")
+             VStack(alignment: .leading, spacing: dp(8)) {
+                 GuideTintedButton(title: copy.copyAll, id: "onboarding.manual.copy-all") { feedback.copy() }
+                 GuideStatusLine(text: feedback.status, id: "onboarding.manual.status")
+             }
+             .animation(HQMotion.swiftUI(.smooth(duration: HQMotion.fade), fades: true), value: feedback.status)
+-            section(1, copy.title1) {
+-                GuideBlock(text: setup.serve, id: "onboarding.manual.serve")
+-                GuideParagraph(copy.text1, font: .subheadline)
+-                link(copy.link1, OnboardingCopy.Links.tailscaleServe, "onboarding.manual.serve-link")
+-                GuideParagraph(copy.ownAddress, font: .subheadline)
+-                    .accessibilityIdentifier("onboarding.manual.own-address")
+-            }
+-            section(2, copy.title2) {
+-                GuideParagraph(copy.secretLead, font: .subheadline)
+-                GuideBlock(text: setup.secret, id: "onboarding.manual.secret")
+-                GuideParagraph(copy.envLead, font: .subheadline)
+-                GuideBlock(text: setup.env, id: "onboarding.manual.env")
+-                GuideParagraph(copy.text2, font: .subheadline)
+-                link(copy.link2, OnboardingCopy.Links.dashboard, "onboarding.manual.signin-link")
+-            }
+-            section(3, copy.title3) {
+-                GuideParagraph(copy.text3, font: .subheadline)
+-                GuideBlock(text: setup.start, id: "onboarding.manual.start")
+-            }
++            GuideSteps(steps: SetupInstructions.manual)
++            link("Webapp authentication guide", SetupInstructions.guide, "onboarding.manual.signin-link")
++            link(copy.link1, OnboardingCopy.Links.tailscaleServe, "onboarding.manual.serve-link")
+         } footer: {
+             GuideActionButton(title: copy.signIn, id: "onboarding.manual.next") { go(.connect) }
+-        }
+-    }
+-
+-    private func section<Content: View>(_ number: Int, _ title: String, @ViewBuilder content: () -> Content) -> some View {
+-        GuideStepRow(number: number, badge: badge) {
+-            VStack(alignment: .leading, spacing: dp(10)) {
+-                Text(title).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
+-                    .fixedSize(horizontal: false, vertical: true)
+-                    .accessibilityLabel("\(number). \(title)")
+-                    .accessibilityAddTraits(.isHeader)
+-                content()
+-            }
+         }
+     }
+ 
+--- a/App/Onboarding/OnboardingFlow.swift
++++ b/App/Onboarding/OnboardingFlow.swift
+@@ -11,6 +11,14 @@
+     let step: OnboardingStep
+     /// [Mac calls 2026-11-17] Whether the screen centres its block top to bottom (the Mac's first-run window).
+     let layout = FirstRunLayout()
++
++    /// Native Back and an edge swipe can pop the cached form without go().
++    /// Presenting a QR scanner or sharing sheet must keep the form intact.
++    var onPop: (() -> Void)?
++    override func didMove(toParent parent: UIViewController?) {
++        super.didMove(toParent: parent)
++        if parent == nil { onPop?() }
++    }
+ 
+     init<Content: View>(step: OnboardingStep, title: String = "", @ViewBuilder content: () -> Content) {
+         self.step = step
+@@ -139,14 +147,13 @@
+ 
+     func go(_ step: OnboardingStep) {
+         guard !isBusy, step != current, navigationController.topViewController is OnboardingStepController else { return }
+-        let leavingForm = current == .connect
++        if current == .connect { formModel.leftForGuide() }
+         AppLog.trace("onboard", "onboarding step reached: \(step)")
+         if step == .hermes { sawMessage = true }
++        if step == .connect && current != .start { formModel.engine = .hermes }
+         // [first-run] A typed address, "I Have the Address" and the like get today's whole form; a link gets Found.
+         if step == .connect, let arrival, !openingFound { arrival.connect.full = true }
+         if let existing = navigationController.viewControllers.first(where: { ($0 as? OnboardingStepController)?.step == step }) {
+-            // The form popped off for the guide keeps what was typed, except the password (DECISION D7).
+-            if leavingForm { formModel.leftForGuide() }
+             navigationController.popToViewController(existing, animated: animated)
+         } else {
+             navigationController.pushViewController(make(step), animated: animated)
+@@ -170,6 +177,7 @@
+             openingFound = true
+             arrival.connect.full = false
+         }
++        formModel.engine = .hermes
+         go(.connect)
+         openingFound = false
+         formModel.fill(address: address)
+@@ -223,6 +231,9 @@
+ 
+     private func make(_ step: OnboardingStep) -> UIViewController {
+         let controller = build(step)
++        if step == .connect {
++            (controller as? OnboardingStepController)?.onPop = { [weak self] in self?.formModel.leftForGuide() }
++        }
+         // [Mac calls 2026-11-17] Owner's call (Q19, "Middle of the window"): in the Mac's first-run window every screen's
+         // block sits in the middle of the window, top to bottom. Not in the Add Gateway sheet, nor off the Mac.
+         if case .root = mode, DeviceWord.isMac { (controller as? OnboardingStepController)?.layout.centred = true }
+@@ -247,16 +258,18 @@
+             guard let self, !self.isBusy else { return }
+             self.openCloud?()
+         }
+-        if let arrival, let screen = buildArrival(step, arrival: arrival, go: go, cloud: cloud) { return screen }
+         switch step {
+         case .welcome:
+-            return OnboardingStepController(step: step) { WelcomeView(go: go) }
++            return OnboardingStepController(step: step) {
++                WelcomeView(go: go) { [weak self] in self?.showForm(address: OnboardingCopy.Start.localAddress) }
++            }
+         case .start:
+             let fill: (String) -> Void = { [weak self] address in self?.showForm(address: address) }
+             // [cf-access] The form, with the Cloudflare Access token's fields already open under the address.
+             let access: () -> Void = { [weak self] in
+                 guard let self, !self.isBusy else { return }
+-                self.formModel.accessOpen = true
++                self.formModel.engine = .hermes
++                self.formModel.showAccess()
+                 self.go(.connect)
+             }
+             let openClaw: () -> Void = { [weak self] in
+@@ -301,34 +314,6 @@
+         }
+     }
+ 
+-    /// [first-run] The redrawn screens (welcome, start, hermes); nil for every other step.
+-    private func buildArrival(_ step: OnboardingStep, arrival: ArrivalHost, go: @escaping (OnboardingStep) -> Void,
+-                              cloud: (() -> Void)?) -> UIViewController? {
+-        let kit = arrival.kit, entrance = arrival.entrance(step)
+-        let back: () -> Void = { [weak self] in self?.back() }
+-        switch step {
+-        case .welcome:
+-            return arrival.screen(step) { ArrivalHelloView(kit: kit, entrance: entrance, go: go) }
+-        case .start:
+-            let access: () -> Void = { [weak self] in
+-                guard let self, !self.isBusy else { return }
+-                self.formModel.accessOpen = true
+-                self.go(.connect)
+-            }
+-            let openClaw: () -> Void = { [weak self] in
+-                guard let self, !self.isBusy else { return }
+-                self.formModel.engine = .openclaw
+-                self.go(.connect)
+-            }
+-            return arrival.screen(step) { ArrivalWhereView(kit: kit, entrance: entrance, go: go, back: back, cloud: cloud, access: access, openClaw: openClaw) }
+-        case .hermes:
+-            let note = ArrivalNoteModel(actions: actions, reach: reach, kit: kit)
+-            return arrival.screen(step) { ArrivalNoteView(kit: kit, entrance: entrance, model: note, go: go, back: back) }
+-        default:
+-            return nil
+-        }
+-    }
+-
+     /// The form is made once and kept: popped off for the guide and shown again, it still holds what was typed.
+     private func makeForm() -> UIViewController {
+         if let form { return form }
+--- a/App/Onboarding/OnboardingKit.swift
++++ b/App/Onboarding/OnboardingKit.swift
+@@ -176,6 +176,7 @@
+     let id: String
+     let heading: String
+     var error: String = ""
++    var progress: (step: Int, total: Int)? = nil
+     @ViewBuilder var content: Content
+     @ViewBuilder var footer: Footer
+     @Environment(\.dynamicTypeSize) private var typeSize
+@@ -186,12 +187,7 @@
+     var body: some View {
+         FirstRunScroll {
+             VStack(alignment: .leading, spacing: dp(20)) {
+-                Text(heading)
+-                    .font(Font.hq(.title, weight: .hqBold))
+-                    .foregroundStyle(Color.hqLabel)
+-                    .fixedSize(horizontal: false, vertical: true)
+-                    .accessibilityAddTraits(.isHeader)
+-                    .accessibilityIdentifier(id)
++                SetupGuideHeading(title: heading, id: id, progress: progress)
+                 content
+                 if !error.isEmpty {
+                     Label { Text(error) } icon: { Image(systemName: "exclamationmark.circle.fill") }
+@@ -241,7 +237,7 @@
+     var body: some View {
+         VStack(alignment: .leading, spacing: dp(20)) {
+             ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+-                GuideStepRow(number: index + 1, badge: badge) {
++                GuideStepRow(number: index + 1, badge: min(badge, dp(48))) {
+                     GuideParagraph(step, color: .hqLabel).accessibilityHidden(true)
+                 }
+                 .accessibilityElement(children: .ignore)
+@@ -381,6 +377,7 @@
+             GuideStatusLine(text: feedback.status, id: id + ".status")
+             extra
+         }
++        .onChange(of: feedback.text) { feedback.changedScope() }
+         .animation(HQMotion.swiftUI(.smooth(duration: HQMotion.fade), fades: true), value: feedback.status)
+     }
+ 
+@@ -462,13 +459,17 @@
+ 
+     var body: some View {
+         let isOn = Binding(get: { reach.tailnetOnly }, set: { reach.tailnetOnly = $0 })
++        let title = "Private Tailscale network"
++        let detail = reach.tailnetOnly
++            ? "Tailscale links your devices privately. Sign in on both with the same account. Turn off for a public address with Nous sign-in."
++            : "Anyone can reach the public HTTPS address. Nous sign-in protects your Bots. Turn on to limit access to your Tailscale network."
+         // At the accessibility sizes the switch goes under the words: beside them it pushes the page past the screen.
+         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: dp(10))) : AnyLayout(HStackLayout(spacing: dp(12)))
+         GuideCard {
+             layout {
+                 VStack(alignment: .leading, spacing: dp(4)) {
+-                    Text(OnboardingCopy.Tailnet.toggleTitle).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
+-                    Text(OnboardingCopy.Tailnet.toggleText).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                    Text(title).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
++                    Text(detail).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+                 }
+                 .multilineTextAlignment(.leading)
+                 .fixedSize(horizontal: false, vertical: true)
+@@ -477,9 +478,9 @@
+                 .onTapGesture { isOn.wrappedValue.toggle() }
+                 // The switch says it all to VoiceOver: its label and hint are these words.
+                 .accessibilityHidden(true)
+-                Toggle(OnboardingCopy.Tailnet.toggleTitle, isOn: isOn)
++                Toggle(title, isOn: isOn)
+                     .labelsHidden()
+-                    .accessibilityHint(OnboardingCopy.Tailnet.toggleText)
++                    .accessibilityHint(detail)
+                     .accessibilityIdentifier(id)
+             }
+         }
+@@ -492,16 +493,18 @@
+     let title: String
+     let text: String
+     let id: String
++    var compact: Bool = false
+     let action: () -> Void
+-    @ScaledMetric(relativeTo: .body) private var icon: CGFloat = dp(36)
++    @ScaledMetric(relativeTo: .body) private var icon: CGFloat = dp(40)
+ 
+     var body: some View {
+         Button(action: action) {
+             HStack(spacing: dp(14)) {
+                 Image(systemName: symbol)
+-                    .font(Font.hq(.title2))
+-                    .foregroundStyle(Color.hqTint)
+-                    .frame(width: min(icon, 58))
++                    .font(Font.hq(.title3, weight: .medium))
++                    .foregroundStyle(Color.hqTintText)
++                    .frame(width: min(icon, 58), height: min(icon, 58))
++                    .background(Color.hqTint.opacity(0.10), in: RoundedRectangle(cornerRadius: dp(12)))
+                     .accessibilityHidden(true)
+                 VStack(alignment: .leading, spacing: dp(4)) {
+                     Text(title).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
+@@ -512,12 +515,14 @@
+                 .frame(maxWidth: .infinity, alignment: .leading)
+                 SettingsChevron()
+             }
+-            .padding(.vertical, dp(14))
++            .padding(.vertical, dp(compact ? 10 : 14))
+             .padding(.horizontal, dp(16))
+-            .frame(maxWidth: .infinity, minHeight: dp(76), alignment: .leading)
++            .frame(maxWidth: .infinity, minHeight: dp(compact ? 66 : 76), alignment: .leading)
+             .contentShape(Rectangle())
+         }
+-        .buttonStyle(HQPressStyle(rest: Color(uiColor: HQPalette.groupedCard), pressedFill: Color(uiColor: HQPalette.cellPressed), radius: HQShape.radius(14, .card)))
++        .buttonStyle(HQPressStyle(shrink: 0.985, rest: Color(uiColor: HQPalette.groupedCard),
++                                  pressedFill: Color(uiColor: HQPalette.cellPressed), radius: HQShape.radius(16, .card),
++                                  edge: Color.hqLabel.opacity(0.10)))
+         .accessibilityElement(children: .combine)
+         .accessibilityIdentifier(id)
+     }
+--- a/App/Onboarding/QuickSetupViews.swift
++++ b/App/Onboarding/QuickSetupViews.swift
+@@ -3,6 +3,12 @@
+ // person to type on their own computer; the app never runs anything.
+ 
+ import SwiftUI
++
++// HQ Connect prints a hermes:// link. Builds with an isolated scheme
++// use the HTTPS address instead, never another installation’s account.
++private var canScanConnectLink: Bool {
++    !DeviceWord.isMac && AppIdentity.current.urlScheme == AppIdentity.original.urlScheme
++}
+ 
+ /// Step 1: get the setup command onto the computer (Copy, or the share sheet).
+ struct QuickSetupCommandView: View {
+@@ -18,14 +24,15 @@
+ 
+     var body: some View {
+         let copy = OnboardingCopy.quick(kind, tailnetOnly: reach.tailnetOnly), id = "onboarding.\(kind.rawValue)-1"
+-        GuidePage(id: id, heading: copy.heading1) {
+-            GuideParagraph(copy.lead1)
++        GuidePage(id: id, heading: "Copy the setup command", progress: (1, 3)) {
++            GuideParagraph("Run this on the " + (kind == .mac ? "Mac" : "Linux computer") + " that runs Hermes. It downloads HQ Connect, sets up background access and adds themes to Hermes Desktop.")
++            GuideTailnetToggle(reach: reach, id: id + ".tailnet")
+             CommandCard(id: id, block: feedback.text, copyTitle: copy.copy, shareTitle: copy.share, feedback: feedback)
+-            GuideParagraph(copy.footnote1, font: .subheadline)
+-            // For the few whose device runs Tailscale: under the command it changes, not above it.
+-            GuideTailnetToggle(reach: reach, id: id + ".tailnet")
++            GuideParagraph(reach.tailnetOnly
++                           ? "If you use **github.com/mrcharlesiv/hermes-hq** on your computer, copy the command that ends in `--private`."
++                           : copy.footnote1, font: .subheadline)
+         } footer: {
+-            GuideActionButton(title: copy.next, id: id + ".next") { go(kind == .mac ? .mac2 : .linux2) }
++            GuideActionButton(title: "Show how to run it", id: id + ".next") { go(kind == .mac ? .mac2 : .linux2) }
+         }
+     }
+ }
+@@ -44,9 +51,14 @@
+ 
+     var body: some View {
+         let copy = OnboardingCopy.quick(kind, tailnetOnly: reach.tailnetOnly), id = "onboarding.\(kind.rawValue)-2"
+-        GuidePage(id: id, heading: copy.heading2, error: links.error) {
+-            GuideSteps(steps: copy.steps2)
+-            GuideNote(text: copy.note2)
++        GuidePage(id: id, heading: "Run the command", error: links.error, progress: (2, 3)) {
++            GuideSteps(steps: Array(copy.steps2.prefix(2)) + [
++                "Follow the prompts to sign in to **Nous** and **Tailscale**. Open any sign-in link in your browser.",
++                reach.tailnetOnly
++                    ? "Connect both devices to the same Tailscale network. Wait for the address to appear."
++                    : "Allow Tailscale Funnel if you want a public address. For a private address instead, go back and copy the private command."
++            ])
++            GuideNote(text: "If interrupted, run the same command again to continue. Keep that computer awake while using HQ.")
+             GuideDisclosure(title: copy.troubleTitle, id: id + ".trouble") {
+                 VStack(alignment: .leading, spacing: dp(14)) {
+                     ForEach(Array(copy.trouble.enumerated()), id: \.offset) { index, item in
+@@ -54,13 +66,16 @@
+                             Text(item.problem).font(Font.hq(.subheadline, weight: .semibold)).foregroundStyle(Color.hqLabel)
+                                 .fixedSize(horizontal: false, vertical: true)
+                                 .accessibilityIdentifier("\(id).trouble.\(index)")
+-                            GuideParagraph(item.fix, font: .subheadline) { links.open($0) }
++                            GuideParagraph(item.problem == "Anything else"
++                                           ? "Check the last error and remove any private information before you ask for help."
++                                           : item.fix.replacingOccurrences(of: "hermes serve", with: "hermes gateway run"),
++                                           font: .subheadline) { links.open($0) }
+                         }
+                     }
+                 }
+             }
+         } footer: {
+-            GuideActionButton(title: copy.next, id: id + ".next") { go(kind == .mac ? .mac3 : .linux3) }
++            GuideActionButton(title: canScanConnectLink ? "I see the QR code" : "I see the address", id: id + ".next") { go(kind == .mac ? .mac3 : .linux3) }
+         }
+     }
+ }
+@@ -74,12 +89,22 @@
+ 
+     var body: some View {
+         let copy = OnboardingCopy.quick(kind, tailnetOnly: reach.tailnetOnly), id = "onboarding.\(kind.rawValue)-3"
+-        GuidePage(id: id, heading: copy.heading3) {
+-            GuideParagraph(copy.lead3)
+-            GuideSteps(steps: copy.steps3)
++        GuidePage(id: id, heading: canScanConnectLink ? "Scan the QR code" : "Use the HTTPS address", progress: (3, 3)) {
++            if canScanConnectLink {
++                GuideParagraph(copy.lead3)
++                GuideSteps(steps: copy.steps3)
++                GuideParagraph("If the camera can’t open HQ, enter the **https://** address below the code instead.")
++            } else {
++                GuideParagraph("Look below the QR code in the terminal for the address that starts with **https://**.")
++                GuideSteps(steps: [
++                    "Copy that address, or keep it in view while you type.",
++                    "Choose **Enter address** here and paste or type it into HQ.",
++                    "Sign in with the same **Nous** account you used during setup."
++                ])
++            }
+             GuideNote(text: copy.note3)
+         } footer: {
+-            GuideActionButton(title: copy.typeAddress, id: id + ".type-address", prominent: DeviceWord.isMac) { go(.connect) }
++            GuideActionButton(title: canScanConnectLink ? "Enter address instead" : "Enter address", id: id + ".type-address", prominent: !canScanConnectLink) { go(.connect) }
+         }
+     }
+ }
+--- a/App/Onboarding/SSHSetupView.swift
++++ b/App/Onboarding/SSHSetupView.swift
+@@ -177,7 +177,7 @@
+             .disabled(model.busy)
+             GuideDisclosure(title: copy.keyTitle, id: "onboarding.ssh.key") { key }
+             GuideDisclosure(title: copy.more, id: "onboarding.ssh.more") { more }
+-            GuideParagraph(copy.footnote, font: .subheadline)
++            GuideParagraph("Keep that computer awake. Check the port with `hermes webapp --status`. If it differs from 9119, enter it under **More Options**.", font: .subheadline)
+         } footer: {
+             connectButton
+         }
+--- a/App/Onboarding/StartView.swift
++++ b/App/Onboarding/StartView.swift
+@@ -24,8 +24,7 @@
+ 
+     var body: some View {
+         let copy = OnboardingCopy.Start.self
+-        GuidePage(id: "onboarding.start", heading: copy.heading) {
+-            GuideParagraph(copy.lead)
++        GuidePage(id: "onboarding.start", heading: "Advanced setup") {
+             VStack(spacing: dp(10)) {
+                 ForEach(copy.choices, id: \.id) { choice in
+                     GuideChoiceRow(symbol: choice.symbol, title: choice.title, text: choice.text, id: "onboarding.start." + choice.id) {
+@@ -38,8 +37,8 @@
+                                    id: "onboarding.start." + cloudCopy.id, action: cloud)
+                 }
+                 if let openClaw {
+-                    GuideChoiceRow(symbol: "bolt.horizontal.circle", title: "On OpenClaw",
+-                                   text: "Scan a QR code or paste a setup code.",
++                    GuideChoiceRow(symbol: "bolt.horizontal.circle", title: "OpenClaw",
++                                   text: DeviceWord.isMac ? "Paste a setup code or enter an address." : "Scan a QR code or paste a setup code.",
+                                    id: "onboarding.start.openclaw", action: openClaw)
+                 }
+                 if ssh {
+@@ -51,7 +50,9 @@
+                     GuideChoiceRow(symbol: copy.accessSymbol, title: copy.accessTitle, text: copy.accessText,
+                                    id: "onboarding.start." + copy.accessID, action: access)
+                 }
+-                GuideChoiceRow(symbol: copy.noneSymbol, title: copy.noneTitle, text: copy.noneText, id: "onboarding.start." + copy.noneID) {
++                GuideChoiceRow(symbol: "network", title: "Private network or proxy",
++                               text: "Use your own VPN or HTTPS address.", id: "onboarding.start.manual") { go(.manual) }
++                GuideChoiceRow(symbol: copy.noneSymbol, title: copy.noneTitle, text: "Choose where to run Hermes.", id: "onboarding.start." + copy.noneID) {
+                     go(.getHermes)
+                 }
+             }
+@@ -71,21 +72,26 @@
+ 
+     var body: some View {
+         let copy = OnboardingCopy.GetHermes.self
+-        GuidePage(id: "onboarding.get-hermes", heading: copy.heading, error: links.error) {
+-            GuideParagraph(copy.lead)
++        GuidePage(id: "onboarding.get-hermes", heading: "Set up Hermes", error: links.error) {
++            GuideParagraph("Hermes runs your Bots. HQ connects to it so you can chat from this \(DeviceWord.name).")
+             VStack(spacing: dp(10)) {
+                 if let cloud {
+                     GuideChoiceRow(symbol: OnboardingCopy.Cloud.symbol, title: copy.cloudTitle, text: copy.cloudText,
+                                    id: "onboarding.get-hermes.cloud", action: cloud)
+                 }
+-                GuideChoiceRow(symbol: copy.installSymbol, title: copy.installTitle, text: copy.installText,
+-                               id: "onboarding.get-hermes.install") { links.open(OnboardingCopy.Links.hermes) }
++                GuideChoiceRow(symbol: copy.installSymbol, title: "Install on a computer",
++                               text: "Open the guide for Mac, Linux or Windows.",
++                               id: "onboarding.get-hermes.install") { links.open("https://hermesagent.com/docs/getting-started/installation") }
+             }
+-            GuideParagraph(copy.after, font: .subheadline)
++            GuideSteps(steps: [
++                "If you’re installing it yourself, open **hermesagent.com/docs** on the computer you’ll use for Hermes.",
++                "Follow the installation guide. Choose a model and check that Hermes can reply.",
++                "Keep that computer awake. Return here to connect it to HQ."
++            ])
+         } footer: {
+             // Nobody is left on the docs: installed, the way on is here. [mac] Back to the question, where a Hermes on
+             // this Mac has its own row.
+-            GuideActionButton(title: copy.installed, id: "onboarding.get-hermes.installed", prominent: false) {
++            GuideActionButton(title: "I’ve installed Hermes", id: "onboarding.get-hermes.installed") {
+                 go(DeviceWord.isMac ? .start : .hermes)
+             }
+         }
+--- a/App/Onboarding/WindowsViews.swift
++++ b/App/Onboarding/WindowsViews.swift
+@@ -15,7 +15,7 @@
+ 
+     var body: some View {
+         let copy = OnboardingCopy.Windows.self
+-        GuidePage(id: "onboarding.other-1", heading: copy.heading1, error: links.error) {
++        GuidePage(id: "onboarding.other-1", heading: "Connect both devices", error: links.error, progress: (1, 2)) {
+             GuideParagraph(copy.lead1)
+             VStack(alignment: .leading, spacing: dp(20)) {
+                 GuideStepRow(number: 1, badge: badge) {
+@@ -33,7 +33,7 @@
+                 }
+             }
+         } footer: {
+-            GuideActionButton(title: copy.next, id: "onboarding.other-1.next") { go(.other2) }
++            GuideActionButton(title: "Both devices are connected", id: "onboarding.other-1.next") { go(.other2) }
+         }
+     }
+ }
+@@ -49,15 +49,15 @@
+ 
+     var body: some View {
+         let copy = OnboardingCopy.Windows.self
+-        GuidePage(id: "onboarding.other-2", heading: copy.heading2) {
++        GuidePage(id: "onboarding.other-2", heading: "Connect to Windows", progress: (2, 2)) {
+             GuideParagraph(copy.lead2)
+             CommandCard(id: "onboarding.other-2", copyTitle: copy.copy, feedback: feedback) {
+                 GuideDisclosure(title: copy.showMessage, id: "onboarding.other-2.show-message") {
+-                    GuideBlock(text: OnboardingCopy.hermesSetupPrompt, id: "onboarding.other-2.message")
++                    GuideBlock(text: feedback.text, id: "onboarding.other-2.message")
+                 }
+             }
+-            GuideParagraph(copy.after)
+-            Button(copy.myself) { go(.manual) }
++            GuideParagraph("Follow the sign-in instructions from Hermes. Enter passwords on your computer, never in chat. When you have an address, come back here.")
++            Button("Set up the connection manually") { go(.manual) }
+                 .font(Font.hq(.body))
+                 .foregroundStyle(Color.hqTint)
+                 .frame(maxWidth: .infinity, minHeight: dp(44))
+--- a/App/SignIn/SignInView.swift
++++ b/App/SignIn/SignInView.swift
+@@ -112,6 +112,13 @@
+     // for ("Behind Cloudflare Access?"), when the address answers with Access's own sign-in, or when a gateway saved
+     // at this address already has one.
+     var accessOpen = false
++    private var wantsAccess = false
++    /// A deliberate choice of Access keeps the empty fields visible while
++    /// typing. Changing the address still invalidates the token itself.
++    func showAccess() {
++        wantsAccess = true
++        accessOpen = true
++    }
+     var accessId = "" { didSet { if accessId != oldValue { accessChanged() } } }
+     var accessSecret = "" { didSet { if accessSecret != oldValue { accessChanged() } } }
+     /// The address answered with Cloudflare Access's sign-in (no token yet, or one it did not take).
+@@ -216,7 +223,7 @@
+         fillingAccess = true
+         accessId = ""
+         accessSecret = ""
+-        accessOpen = false
++        accessOpen = wantsAccess
+         behindAccess = false
+         fillingAccess = false
+         driver.useAccess(nil)
+@@ -240,6 +247,13 @@
+     /// [onboarding] The form left the screen for the guide: what was typed stays, except secrets.
+     func leftForGuide() {
+         password = ""
++        wantsAccess = false
++        if accessOpen || access != nil {
++            clearAccess()
++            invalidateDiscovery()
++            ways = nil
++            note = nil
++        }
+         openClawSecret = ""
+         openClawBootstrapToken = nil
+         openClawSetupCodeInput = ""
+@@ -316,6 +330,7 @@
+         // allowing the cancelled answer to publish or announcing each keystroke.
+         invalidateDiscovery(continuingCheck: checking && busy == nil && SignInAddress.looksLikeAddress(text))
+         if text.isEmpty {
++            password = ""
+             lastNormalizedAddress = ""
+             clearAccess()
+             asked = ""; ways = nil; autofillOrigin = nil; ownLoginTitle = nil; note = nil; checking = false; behindAccess = false; reachable = false
+@@ -347,6 +362,7 @@
+         }
+         let normalized = Self.normalizedAddressKey(text)
+         if normalized != lastNormalizedAddress {
++            password = ""
+             pairingNotBefore = .distantPast
+             lastNormalizedAddress = normalized
+             resetOpenClawAddress()
+@@ -786,8 +802,8 @@
+         FirstRunScroll {
+             VStack(spacing: 0) {
+                 header
+-                    .padding(.top, centred ? 0 : dp(48))
+-                    .padding(.bottom, dp(28))
++                    .padding(.top, centred ? 0 : dp(10))
++                    .padding(.bottom, dp(20))
+                 VStack(alignment: .leading, spacing: dp(16)) {
+                     enginePicker
+                     if model.engine == .hermes || model.behindAccess {
+@@ -840,7 +856,7 @@
+                     }
+                     if (model.engine == .openclaw ? model.openClawEntry == .manual && model.pendingPairing == nil : model.ways != nil), !model.accessOpen {
+                         // [cf-access] Quiet, and only once there is an address: most gateways have no Access in front.
+-                        Button(SignInCopy.Access.open) { model.accessOpen = true; focus = .accessId }
++                        Button(SignInCopy.Access.open) { model.showAccess(); focus = .accessId }
+                             .font(Font.hq(.subheadline))
+                             .foregroundStyle(Color.hqTintText)
+                             .frame(maxWidth: .infinity, minHeight: dp(44))
+@@ -986,7 +1002,10 @@
+                 else { HQAnnounce.say(error, priority: .high, coalesce: true) }
+             }
+         }
+-        .onAppear { model.viewMovesVoiceOverFocus = true }
++        .onAppear {
++            model.viewMovesVoiceOverFocus = true
++            if !model.waysAreCurrent && !model.checking { model.ask() }
++        }
+         .onDisappear { model.viewMovesVoiceOverFocus = false }
+         .background(Color.hqPage.ignoresSafeArea())
+         .onChange(of: focus) { old, new in
+@@ -1016,7 +1035,7 @@
+ 
+     private var header: some View {
+         VStack(spacing: dp(10)) {
+-            WornAppIcon(side: dp(72))
++            SetupPortrait(size: dp(66))
+             Text(model.displayHeading)
+                 .font(Font.hq(.largeTitle, weight: .hqBold))
+                 .foregroundStyle(Color.hqLabel)
+--- a/Tests/Onboarding/OnboardingModelTests.swift
++++ b/Tests/Onboarding/OnboardingModelTests.swift
+@@ -23,7 +23,15 @@
+             let feedback = GuideFeedback(kind, actions: log.actions)
+             #expect(feedback.status.isEmpty)
+             feedback.copy()
+-            #expect(log.copied == [kind.text] && feedback.status == kind.copied && log.said == [kind.copied])
++            let expected: String = switch kind {
++            case .agent: SetupInstructions.message(privateOnly: true)
++            case .prompt: SetupInstructions.windowsMessage
++            case .steps: SetupInstructions.manualText
++            case .connect, .connectLinux: OnboardingCopy.Tailnet.command
++            }
++            #expect(log.copied == [expected] && feedback.status == kind.copied && log.said == [kind.copied])
++            #expect(!expected.contains("hermes dashboard") && !expected.contains("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="))
++            #expect(feedback.text == expected, "copy matches the text offered for review")
+             log.copyWorks = false
+             feedback.copy()
+             #expect(feedback.status == kind.couldNotCopy && log.said.last == kind.couldNotCopy)
+@@ -35,7 +43,7 @@
+         let feedback = GuideFeedback(.connect, actions: log.actions)
+         feedback.copy()
+         feedback.share()
+-        #expect(log.shared == [OnboardingCopy.connectCommand] && feedback.status.isEmpty, "a new tap clears the old line")
++        #expect(log.shared == [OnboardingCopy.Tailnet.command] && feedback.status.isEmpty, "a new tap clears the old line")
+         log.shareWorks = false
+         feedback.share()
+         #expect(feedback.status == "Couldn’t open sharing. Tap Copy instead." && log.said.last == feedback.status)
+@@ -49,11 +57,20 @@
+         let linux = GuideFeedback(.connectLinux, actions: log.actions, reach: reach)
+         let agent = GuideFeedback(.agent, actions: log.actions, reach: reach)
+         mac.copy()
+-        #expect(log.copied == [OnboardingCopy.connectCommand], "off by default")
++        #expect(reach.tailnetOnly && log.copied == [OnboardingCopy.Tailnet.command], "private by default")
++        #expect(agent.text.contains("--agent --private"))
++        reach.tailnetOnly = false
++        #expect(!agent.text.contains("--private"))
++        #expect(mac.text == OnboardingCopy.connectCommand && linux.text == mac.text)
++        #expect(SetupReach().tailnetOnly, "the public choice only affects this flow")
+         reach.tailnetOnly = true
+         mac.copy(); linux.share(); agent.copy()
+-        #expect(log.copied == [OnboardingCopy.connectCommand, OnboardingCopy.Tailnet.command, OnboardingCopy.Tailnet.prompt])
++        #expect(log.copied == [OnboardingCopy.Tailnet.command, OnboardingCopy.Tailnet.command, SetupInstructions.message(privateOnly: true)])
+         #expect(log.shared == [OnboardingCopy.Tailnet.command])
++        #expect(agent.text.contains("--agent --private"))
++        #expect(!SetupInstructions.message(privateOnly: false).contains("--private"))
++        #expect(SetupInstructions.windowsMessage.contains(DeviceWord.name))
++        #expect(SetupInstructions.manualText.contains(SetupInstructions.guide))
+         #expect(mac.status == OnboardingCopy.FeedbackKind.connect.copied, "the same line under the card")
+         for kind in [OnboardingCopy.FeedbackKind.prompt, .steps] { #expect(kind.text(tailnetOnly: true) == kind.text) }
+     }
+@@ -264,6 +281,29 @@
+         #expect(model.address == "hermes://session/abc")
+     }
+ 
++    @Test func editingAnAddressKeepsChosenAccessFieldsButNeverCredentials() {
++        let model = SignInModel(driver: FlowDriver(), onSignedIn: {})
++        model.delay = .seconds(600)
++        model.showAccess()
++        model.address = "one.example.com"
++        model.password = "test"
++        model.accessId = "id"
++        model.accessSecret = "secret"
++        model.address = "two.example.com"
++        #expect(model.accessOpen && model.accessId.isEmpty && model.accessSecret.isEmpty)
++        #expect(model.password.isEmpty)
++        model.leftForGuide()
++        #expect(!model.accessOpen && model.address == "two.example.com")
++    }
++
++    @Test func modelHelpRequiresAnExplicitNegativeReadinessResult() {
++        #expect(ArrivalFirstWords.needsModel(["ok": false]))
++        #expect(!ArrivalFirstWords.needsModel(["ok": true]))
++        #expect(!ArrivalFirstWords.needsModel(["ok": "false"]))
++        #expect(!ArrivalFirstWords.needsModel(["other": false]))
++        #expect(!ArrivalFirstWords.needsModel(nil))
++    }
++
+     @Test func theFieldStopsAtSixty() {
+         let model = SignInModel(driver: FlowDriver(), onSignedIn: {})
+         model.name = String(repeating: "x", count: 500)

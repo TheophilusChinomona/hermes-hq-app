@@ -1,0 +1,398 @@
+import { memo, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Copy,
+  ExternalLink,
+  Globe,
+  Eye,
+  EyeOff,
+  KeyRound,
+  MessageCirclePlus,
+  MoreHorizontal,
+  Pin,
+  PinOff,
+  PanelRightOpen,
+  Trash2,
+  Plus,
+  RotateCw,
+  Search,
+  X,
+} from 'lucide-react'
+import { modal,closeBrowser, current, get, setDraft, toast, useHQ } from '../store'
+import { browserCommand, closeTab, loadPage, newTab, selectTab, usePages, pinPage, forgetPages, clearSiteData, type BrowserTab } from '../browser'
+import { type LoginTarget,addressURL } from '../shared/browser'
+import { isOpenClaw } from '../shared/availability'
+import { BrowserFind } from './BrowserFind'
+import type { Bot } from '../shared/types'
+import { Button, Spinner, copy, Menu, Dialog, Feedback,Row,useResource, anchor, type Action, type MenuPoint } from './ui'
+
+const quickLinks = [
+  ['GitHub', 'https://github.com/'],
+  ['Hacker News', 'https://news.ycombinator.com/'],
+  ['Wikipedia', 'https://en.wikipedia.org/'],
+]
+function tabName(tab: BrowserTab) {
+  return tab.title || (tab.url ? new URL(tab.url).hostname : 'New tab')
+}
+
+// WebContentsView draws above HTML. Detach it whenever a different desktop
+// surface covers this pane, without navigating away from the user's page.
+function WebPage({ id }: { id: string }) {
+  const space = useRef<HTMLDivElement>(null)
+  const covered = useHQ((s) => !!(s.gatewayOpen || s.modal || s.workspace || s.sidebarOpen || s.discardWork))
+  useLayoutEffect(() => {
+    const el = space.current!
+    if (covered) return
+    let frame = 0
+    let last = ''
+    let hidden = false
+    function hide() {
+      cancelAnimationFrame(frame)
+      frame = 0
+      if (hidden) return
+      hidden = true
+      last = ''
+      void browserCommand({ action: 'hide', id }).catch(toast)
+    }
+    function apply() {
+      frame = 0
+      if (document.querySelector('[role="menu"],dialog[open],[role="dialog"]:not([popover]),:popover-open'))
+        return hide()
+      const { x, y, width, height } = el.getBoundingClientRect()
+      if (!width || !height) return hide()
+      const bounds = { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) }
+      const next = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`
+      if (!hidden && next === last) return
+      hidden = false
+      last = next
+      void browserCommand({ action: 'show', id, bounds }).catch(toast)
+    }
+    function sync() {
+      if (hidden || document.querySelector('[role="menu"],dialog[open],[role="dialog"]:not([popover]),:popover-open'))
+        return apply()
+      if (!frame) frame = requestAnimationFrame(apply)
+    }
+    const size = new ResizeObserver(sync)
+    size.observe(el)
+    const portals = new MutationObserver(sync)
+    portals.observe(document.body, { childList: true })
+    document.addEventListener('toggle', sync, true)
+    window.addEventListener('resize', sync)
+    apply()
+    return () => {
+      cancelAnimationFrame(frame)
+      size.disconnect()
+      portals.disconnect()
+      document.removeEventListener('toggle', sync, true)
+      window.removeEventListener('resize', sync)
+      hidden = false
+      hide()
+    }
+  }, [id, covered])
+  return (
+    <div
+      className="browser-page"
+      ref={space}
+      aria-label="Web page"
+      role="region"
+      tabIndex={0}
+      onFocus={() => void browserCommand({ action: 'focus', id }).catch(toast)}
+    />
+  )
+}
+
+function LoginChooser({target,profile,onClose}:{target:LoginTarget;profile:string;onClose:()=>void}){
+  const choices=useResource(()=>window.hq.rpc(profile,'vault.list',{}),[profile])
+  useLayoutEffect(()=>window.hq.listen(event=>{
+    if(event.kind==='vaultChanged'&&(!event.profile||event.profile===profile))onClose()
+  }),[onClose,profile])
+  const matches=choices.value?.items?.filter(item=>item.kind==='login'&&(item.origin===target.origin||item.allowed_origins?.includes(target.origin)))??[]
+  function choose(handle:string){
+    flushSync(onClose)
+    requestAnimationFrame(()=>void window.hq.call('browserLogin',{...target,handle})
+      .then(count=>toast('Filled '+count+(count===1?' field.':' fields.'))).catch(toast))
+  }
+  return <Dialog header label="Fill saved login" onClose={onClose}>
+    <div className="dialog-body">
+      <p className="settings-note">Choose a login saved for <strong>{target.origin}</strong>. You’ll submit the form yourself.</p>
+      <Feedback {...choices}/>
+      {choices.value&&!matches.length&&<p>No saved logins for this site. Check the sources in Vault.</p>}
+      {matches.map(item=><Row key={item.id} icon={KeyRound} action={()=>choose(item.id)}
+        detail={[item.identifier,item.backend].filter(Boolean).join(' · ')}>{item.label}</Row>)}
+    </div>
+  </Dialog>
+}
+
+export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { bot: Bot; scope: string; overlay: boolean }) {
+  const readOnly=useHQ(s=>s.host?.readOnly)
+  const botBrowser=useHQ(s=>!isOpenClaw(s.host))&&!bot.members
+  const { tabs, selected, pins,owner } = usePages((s) => s[scope])
+  const [actions,menu]=useState<MenuPoint>()
+  const [forget,confirm]=useState(false)
+  const [signOut,confirmSignOut]=useState(false)
+  const [login,chooseLogin]=useState<LoginTarget>()
+  const [share,consent]=useState<{id:string;url:string}>()
+  const tab = tabs.find((item) => item.id === selected)!
+  const address = useRef<HTMLInputElement>(null)
+  const [draft, edit] = useState<string>()
+  const [invalid, warn] = useState(false)
+  const loaded = !!tab.url && !tab.error
+  const visit = (url: string) => {
+    warn(false)
+    edit(undefined)
+    loadPage(scope, tab.id, url)
+  }
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    const url = addressURL(draft ?? tab.url)
+    if (url) visit(url)
+    else {
+      warn(true)
+      address.current?.select()
+    }
+  }
+  useLayoutEffect(() => {
+    edit(undefined)
+    warn(false)
+    address.current?.select()
+    const shortcut = (event: KeyboardEvent) => {
+      if ((!event.metaKey && !event.ctrlKey) || event.key.toLowerCase() !== 'l') return
+      if (get().gatewayOpen || get().modal || get().workspace || get().sidebarOpen) return
+      event.preventDefault()
+      address.current?.select()
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [selected])
+  const ask = () => {
+    if (!loaded || current()?.browserScope !== scope) return
+    const page = [tab.title.replace(/\s+/g, ' ').trim().slice(0, 200), tab.url].filter(Boolean).join('\n')
+    // Move the caret as part of this click. A delayed focus change can put
+    // the user's next Return in the composer instead of the address bar.
+    flushSync(() => {
+      setDraft([current().draft, page].filter(Boolean).join('\n\n') + '\n')
+      if (overlay) closeBrowser()
+    })
+    const input = document.querySelector<HTMLTextAreaElement>('#composer')
+    input?.focus({ preventScroll: true })
+    if (input) input.setSelectionRange(input.value.length, input.value.length)
+  }
+  const control = (action: 'back' | 'forward' | 'reload' | 'stop') => {
+    warn(false)
+    edit(undefined)
+    void browserCommand({ action, id: tab.id }).catch(toast)
+  }
+  const actionName = bot.members ? 'Add to chat' : 'Ask ' + bot.name
+  const pinned=pins.includes(tab.url)
+  const stop=()=>void browserCommand({action:'share',id:tab.id,enabled:false,url:tab.url}).catch(toast)
+  useLayoutEffect(()=>()=>{void browserCommand({action:'share',id:selected,enabled:false,url:''}).catch(()=>{})},[selected])
+  const items:Action[]=[
+    ...(loaded&&!tab.detached?[{
+      label:'Find in page…', icon:Search,
+      action:()=>{window.dispatchEvent(new CustomEvent('hq.browser.command',{detail:'find'}))},
+    }]:[]),
+    ...(botBrowser?[{label:'Watch '+bot.name+'’s browser',icon:Eye,action:()=>modal('watchBrowser',bot.id)}]:[]),
+    ...(loaded?[{label:pinned?'Unpin page':'Pin page for '+bot.name, icon:pinned?PinOff:Pin,
+      action:()=>void pinPage(scope,tab.url,!pinned).catch(toast)},
+      {label:tab.detached?'Return to chat':'Open in separate window',icon:PanelRightOpen,disabled:tab.loading,
+       action:()=>void browserCommand({action:tab.detached?'return':'detach',id:tab.id}).catch(toast)}
+      ]:[]),
+    ...(botBrowser&&loaded&&tab.url.startsWith('https://')&&!tab.detached&&!tab.sharing&&!readOnly?[{
+      label:'Fill saved login…',icon:KeyRound,disabled:tab.loading||!tab.document,
+      action:()=>chooseLogin({id:tab.id,origin:new URL(tab.url).origin,document:tab.document!})}]:[]),
+    ...(botBrowser&&owner.sid&&loaded&&!tab.privateApp&&!tab.detached&&!readOnly?[{
+      label:tab.sharing?'Stop sharing page':'Share page with '+bot.name+'…',icon:tab.sharing?EyeOff:Eye,disabled:tab.loading,
+      action:()=>tab.sharing?stop():consent({id:tab.id,url:tab.url})}]:[]),
+    ...(pins.length?[{label:'Pinned pages',icon:Pin,sub:pins.map(url=>({label:url,action:()=>newTab(scope,url)}))}]:[]),
+    {label:'Clear website data…',divider:true,icon:Trash2,danger:true,action:()=>confirmSignOut(true)},
+    {label:'Clear chat tabs…',icon:Trash2,danger:true,action:()=>confirm(true)}
+  ]
+  return (
+    <aside className="inspector browser-pane" aria-label="Browser">
+      <header className="info-header window-drag">
+        <h2>{tab.privateApp?'SSH preview':'Browser'}</h2>
+        {loaded && (
+          <>
+            <button
+              type="button"
+              className="pill small browser-ask"
+              title="Add this page to your draft"
+              onClick={ask}
+              disabled={tab.loading}
+            >
+              <MessageCirclePlus size={15} />
+              <span className="ellipsis">{actionName}</span>
+            </button>
+            {!tab.privateApp&&<Button
+              plain
+              icon={ExternalLink}
+              label="Open in default browser"
+              onClick={() => void window.hq.call('external', { url: tab.url }).catch(toast)}
+            />}
+          </>
+        )}
+        <Button plain label="Browser options" icon={MoreHorizontal} aria-haspopup="menu" aria-expanded={!!actions} onClick={e=>menu(actions ? undefined : anchor(e,false,true))}/>
+        <Button plain label="New tab" icon={Plus} onClick={() => newTab(scope)} />
+        <Button plain label="Close browser" icon={X} onClick={closeBrowser} />
+      </header>
+      {(tabs.length > 1 || tab.url) && (
+        <div className="browser-tabs" role="tablist" aria-label="Browser tabs">
+          {tabs.map((item, index) => {
+            const name = tabName(item)
+            return (
+              <div className="browser-tab" key={item.id} role="presentation">
+                <button
+                  role="tab"
+                  title={name}
+                  aria-label={name}
+                  aria-selected={item.id === selected}
+                  tabIndex={item.id === selected ? 0 : -1}
+                  onClick={() => selectTab(scope, item.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Delete') {
+                      e.preventDefault()
+                      void closeTab(scope, item.id).catch(toast)
+                      return
+                    }
+                    const i =
+                      e.key === 'Home'
+                        ? 0
+                        : e.key === 'End'
+                          ? tabs.length - 1
+                          : e.key === 'ArrowRight'
+                            ? index + 1
+                            : e.key === 'ArrowLeft'
+                              ? index - 1
+                              : undefined
+                    if (i === undefined) return
+                    e.preventDefault()
+                    const next = tabs[(i + tabs.length) % tabs.length]
+                    flushSync(() => selectTab(scope, next.id))
+                    document.querySelector<HTMLElement>('.browser-tab [aria-selected=true]')?.focus()
+                  }}
+                >
+                  {item.loading ? <Spinner size={13} /> : pins.includes(item.url)?<Pin size={13} aria-label="Pinned"/>:<Globe size={13} aria-hidden="true" />}
+                  <span className="ellipsis">{name}</span>
+                </button>
+                <Button
+                  plain
+                  label={'Close tab ' + name}
+                  size={13}
+                  icon={X}
+                  onClick={() => void closeTab(scope, item.id).catch(toast)}
+                />
+              </div>
+            )
+          })}
+        </div>
+      )}
+      <form className="browser-toolbar" onSubmit={submit}>
+        <Button plain label="Back" icon={ArrowLeft} disabled={!tab.back} onClick={() => control('back')} />
+        <Button
+          plain
+          label="Forward"
+          icon={ArrowRight}
+          disabled={!tab.forward}
+          onClick={() => control('forward')}
+        />
+        <Button
+          plain
+          label={tab.loading ? 'Stop loading' : 'Reload'}
+          icon={tab.loading ? X : RotateCw}
+          size={16}
+          disabled={!tab.url}
+          onClick={() => control(tab.loading ? 'stop' : 'reload')}
+        />
+        <div className="browser-address">
+          <input
+            id="browser-address"
+            ref={address}
+            aria-label="Address or search"
+            aria-invalid={invalid}
+            value={draft ?? tab.url}
+            placeholder="Enter URL or search…"
+            autoCapitalize="off"
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(e) => {
+              edit(e.target.value)
+              warn(false)
+            }}
+            onFocus={(e) => e.currentTarget.select()}
+            onBlur={() => {
+              if (!invalid) edit(undefined)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && (invalid || draft !== undefined)) {
+                e.stopPropagation()
+                warn(false)
+                edit(undefined)
+              }
+            }}
+          />
+          {loaded && draft === undefined && (
+            <Button plain size={14} icon={Copy} label="Copy link" onClick={() => void copy(tab.url)} />
+          )}
+        </div>
+      </form>
+      {loaded && !tab.detached && <BrowserFind key={tab.id + ':' + tab.url} tab={tab} />}
+      {invalid && (
+        <p className="browser-warning" role="alert">
+          Enter a search or an HTTP or HTTPS address without sign-in details.
+        </p>
+      )}
+      {actions&&<Menu at={actions} items={items} close={()=>menu(undefined)}/>}
+      {tab.sharing&&<div className="browser-sharing" role="status">
+        <Eye size={15}/><span className="ellipsis">Sharing with {bot.name}</span>
+        <button className="pill small" onClick={stop}>Stop sharing</button>
+      </div>}
+      {login&&<LoginChooser target={login} profile={owner.profile} onClose={()=>chooseLogin(undefined)}/>}
+      {share&&<Dialog label={'Share with '+bot.name+'?'} header onClose={()=>consent(undefined)} footer={<>
+        <button className="secondary" onClick={()=>consent(undefined)}>Cancel</button>
+        <button className="pill" onClick={()=>{consent(undefined);void browserCommand({action:'share',...share,enabled:true}).catch(toast)}}>Share page</button>
+      </>}><div className="dialog-body">{bot.name} can read visible text, the address and controls on <strong>{new URL(share.url).host}</strong>, scroll and highlight items. You’ll be asked before clicks or typing. Sharing ends when you leave this page.</div></Dialog>}
+      {signOut&&<Dialog label="Clear website data?" header onClose={()=>confirmSignOut(false)} footer={<>
+        <button className="secondary" onClick={()=>confirmSignOut(false)}>Cancel</button>
+        <button className="pill" onClick={()=>{confirmSignOut(false);void clearSiteData(scope).catch(toast)}}>Clear data</button>
+      </>}><div className="dialog-body">Close {bot.name}’s browser tabs and clear website sign-ins and cached data on this device. Saved addresses, pins and Vault items stay in place.</div></Dialog>}
+      {forget&&<Dialog label="Clear chat tabs?" header onClose={()=>confirm(false)} footer={<>
+        <button className="secondary" onClick={()=>confirm(false)}>Cancel</button>
+        <button className="pill" onClick={()=>{confirm(false);void forgetPages(scope).catch(toast)}}>Clear tabs</button>
+      </>}><div className="dialog-body">Close all pages for this chat and forget their addresses. Pinned pages and website sign-ins stay on this device.</div></Dialog>}
+      {tab.detached?<div className="browser-start">
+        <PanelRightOpen size={32}/><h3>Open in a separate window</h3>
+        <button className="pill" onClick={()=>void browserCommand({action:'return',id:tab.id}).catch(toast)}>Return to chat</button>
+      </div>:tab.error ? (
+        <div className="browser-start">
+          <Globe size={34} />
+          <h3>Page unavailable</h3>
+          <p role="alert">{tab.error}</p>
+          <button type="button" className="pill" onClick={() => visit(tab.url)}>
+            Try again
+          </button>
+        </div>
+      ) : tab.url ? (
+        <WebPage id={tab.id} />
+      ) : (
+        <div className="browser-start">
+          <Globe size={36} aria-hidden="true" />
+          <h3>Browse beside your chat</h3>
+          <p>
+            Open a page, then use <strong>{actionName}</strong> to add its title and link to your draft.
+          </p>
+          <div className="browser-links">
+            {quickLinks.map(([name, url]) => (
+              <button className="pill small" key={name} onClick={() => visit(url)}>
+                {name}
+                <ArrowUpRight size={13} />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </aside>
+  )
+})

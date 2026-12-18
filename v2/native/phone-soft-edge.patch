@@ -1,0 +1,250 @@
+--- a/App/Settings/Appearance/AppearancePage.swift
++++ b/App/Settings/Appearance/AppearancePage.swift
+@@ -4,7 +4,7 @@
+ //   Text Size        UI Scale
+ //   Chats            Chat Bubbles (the Desktop Look's Corners and Text Box too), Backgrounds; on the Mac, Thinking Bar
+ //   Bots & Sessions  Density, Chats Under Bots, Working Ring
+-//   App              Tabs, Top Edge, App Icon
++//   App              Tabs, App Icon
+ // The Mac's Appearance category draws these groups in its pane. On the iPhone and iPad they are a page of their own
+ // behind one Appearance row of the Settings list (owner's pick, 2026-11-18).
+ 
+@@ -21,14 +21,13 @@
+     static let uiScale = "row:ui-scale"
+     static let density = "row:density"
+     static let workingRing = "row:working-ring"
+-    static let topEdge = "row:top-edge"
+     static let thinkingBar = "row:thinking-drive"
+     static let chatBackground = "row:chat-background"
+ 
+     /// Whether Appearance draws `row` on this device (Thinking Bar lives in Appearance › Chats on both iOS and Mac).
+     static func contains(_ row: String) -> Bool {
+         switch row {
+-        case lightOrDark, desktopLook, highContrast, desktopRadius, uiScale, density, workingRing, topEdge, thinkingBar, chatBackground: true
++        case lightOrDark, desktopLook, highContrast, desktopRadius, uiScale, density, workingRing, thinkingBar, chatBackground: true
+         case windowTransparency: DeviceWord.isMac
+         default: false
+         }
+@@ -116,7 +115,7 @@
+         size(state)
+         chats(state)
+         lists(state)
+-        app(state)
++        appSection
+         resetSection
+     }
+ 
+@@ -388,22 +387,11 @@
+ 
+     // MARK: App
+ 
+-    /// [chat-soft-edge] No Top Edge in the Desktop Look: its tabs have their own backing and chats are always soft.
+-    private func topEdgeShown(_ state: ThemeState) -> Bool { TopEdgeStyle.offered && !state.desktopLook }
+-
+-    private func topEdgeRow(_ state: ThemeState) -> some View {
+-        TopEdgeRow(state: state, symbol: "rectangle.topthird.inset.filled")
+-            .revealRow(AppearanceRows.topEdge, revealed)
+-    }
+-
+-    @ViewBuilder private func app(_ state: ThemeState) -> some View {
++    private var appSection: some View {
+         Section {
+             tabsRow
+-            if topEdgeShown(state) { topEdgeRow(state) }
+             appIconRow
+-        } header: { header(.app) } footer: {
+-            if topEdgeShown(state) { HQSectionFooter { Text(ThemeSettingsView.topEdgeNote(state)) } }
+-        }
++        } header: { header(.app) }
+     }
+ 
+     /// [taborder] [mac] Mac polish #131: "Sidebar" on the Mac, which has no tab bar, with a sidebar's glyph.
+@@ -629,30 +617,6 @@
+                               AppLog.trace("settings", "density \(next.rawValue)")
+                           }), ticks: false, wholeLabels: true)
+         .labelsHidden()
+-    }
+-}
+-
+-/// [top-edge] Soft or Hard: how rows meet the top bar where they scroll under it.
+-struct TopEdgeRow: View {
+-    var state: ThemeState
+-    var symbol: String?
+-
+-    var body: some View {
+-        HStack(spacing: dp(12)) {
+-            AppearanceControlTitle(title: "Top Edge", symbol: symbol)
+-            Spacer(minLength: dp(8))
+-            HQSegmentedPicker("Top Edge", options: [("Soft", TopEdge.soft), ("Hard", TopEdge.hard)],
+-                              selection: Binding(get: { state.topEdge }, set: { next in
+-                                  guard next != state.topEdge else { return }
+-                                  Haptics.play(.selection)
+-                                  Theme.shared.setTopEdge(next)
+-                                  AppLog.trace("settings", "top edge \(next.rawValue)")
+-                              }), ticks: false)
+-            .labelsHidden()
+-            .fixedSize()
+-        }
+-        .accessibilityElement(children: .contain)
+-        .accessibilityIdentifier("theme.topEdge")
+     }
+ }
+ 
+--- a/App/Settings/Theme/ThemeSettingsView.swift
++++ b/App/Settings/Theme/ThemeSettingsView.swift
+@@ -12,7 +12,7 @@
+ // rows of their own under Settings › Appearance, beside Theme, each opening its own page (`ChatBubblesSettings`,
+ // `BackgroundsSettings`). The Theme page is the look, the themes and the desktop app's themes.
+ // [appearance-groups] Owner 2026-11-18 ("we just kept cramming in new features"): the Theme page is the themes only:
+-// the grid, High Contrast (the Desktop Look's) and the desktop app's themes. Desktop Look, UI Scale, Density, Top Edge
++// the grid, High Contrast (the Desktop Look's) and the desktop app's themes. Desktop Look, UI Scale, Density
+ // and Working Ring are rows of Settings › Appearance's groups (`AppearanceSections`); the Desktop Look's Corners and
+ // Text Box are on Chat Bubbles.
+ 
+@@ -193,10 +193,6 @@
+ 
+     /// [a11y] iOS Increase Contrast (the debug override too) turns High Contrast on: the switch shows it, and is held.
+     private var increaseContrast: Bool { systemContrast == .increased || HQAccessibility.overrides.contrast }
+-
+-    static func topEdgeNote(_ state: ThemeState) -> String {
+-        "Where rows scroll under the top of every tab. Chats always fade softly. Soft blurs them out gradually. Hard is a frosted band with a straight bottom edge."
+-    }
+ 
+     private func grid(_ state: ThemeState) -> some View {
+         SkinGrid(state: state, oneColumn: typeSize.isAccessibilitySize) { id in
+--- a/App/Theme/TopEdgeStyle.swift
++++ b/App/Theme/TopEdgeStyle.swift
+@@ -1,27 +1,13 @@
+-// [top-edge] Theme › Themes › Top Edge (owner 2026-11-03, a screenshot of Claude's app): where rows scroll under the
+-// top bar, the system's soft edge (the blur fades out going down, the bar has no bottom) or its hard edge (a frosted
+-// band the height of the bar, cut off on a straight line: "straight across in a rectangle"), the default since
+-// 2026-11-04. Every tab's still edge host (`ListBarAppearance.pinTitle(softEdgeAround:)`) draws it. Chats are always
+-// soft at both ends (owner 2026-11-05, [chat-soft-edge] in `ChatViewController`). The Mac draws no top edge (its bars have a backing
+-// instead), so it has no choice.
+-
+ import UIKit
+ 
+ enum TopEdgeStyle {
+-    static var offered: Bool {
++    // Keep the legacy preference in sync for older clients. Only the look controls list edges here.
++    static var current: UIScrollEdgeEffect.Style {
+         #if targetEnvironment(macCatalyst)
+-        false
++        return .soft
+         #else
+-        true
++        return Theme.isDesktop ? .hard : .soft
+         #endif
+-    }
+-
+-    /// [desktop-hard-edge] Owner 2026-11-15: in the Desktop Look every page's top is the hard edge, as its chats' and the
+-    /// Mac's; the Top Edge choice applies to the iOS look.
+-    static var current: UIScrollEdgeEffect.Style {
+-        guard offered else { return .soft }
+-        if Theme.isDesktop { return .hard }
+-        return Theme.shared.state.topEdge == .hard ? .hard : .soft
+     }
+ 
+     /// Sets `scroll`'s top edge to the chosen style now and again whenever the theme changes.
+--- a/Tests/TabTopTests.swift
++++ b/Tests/TabTopTests.swift
+@@ -48,7 +48,7 @@
+             }
+             #expect(list.topEdgeEffect.isHidden, "the still host draws the edge")
+             guard let host = list.superview as? UIScrollView else { Issue.record("the list sits in the still host"); continue }
+-            #expect(host.topEdgeEffect.style == TopEdgeStyle.current, "Theme › Themes › Top Edge (Hard unless Soft was picked)")
++            #expect(host.topEdgeEffect.style == (Theme.isDesktop ? .hard : .soft), "The list edge follows the current look")
+             // Owner 2026-11-03: at rest the edge's fade blurred Artifacts' picker, the first row; it shows once rows are under.
+             list.contentSize = CGSize(width: 402, height: 3000)
+             list.contentOffset = CGPoint(x: 0, y: -list.adjustedContentInset.top)
+@@ -62,6 +62,24 @@
+             #expect(opaque.isEmpty, "nothing solid over the top: \(opaque)")
+         }
+     }
++
++    #if !targetEnvironment(macCatalyst)
++    @Test func fixedControlsUseOneFrostedBandWhileScrolling() throws {
++        let (controller, list) = pinned(desktop: false, grouped: false)
++        let host = try #require(list.superview as? UIScrollView)
++        let band = try #require(controller.view.subviews.first { $0.accessibilityIdentifier == "list.desktopBand" })
++        controller.additionalSafeAreaInsets.top = 48
++        list.contentSize = CGSize(width: 402, height: 3000)
++        list.contentOffset.y = -list.adjustedContentInset.top
++        #expect(band.isHidden)
++        list.contentOffset.y += 80
++        #expect(!band.isHidden && host.topEdgeEffect.isHidden)
++        #expect(band.frame.height == host.safeAreaInsets.top)
++        controller.additionalSafeAreaInsets.top = 0
++        list.contentOffset.y += 1
++        #expect(band.isHidden && !host.topEdgeEffect.isHidden)
++    }
++    #endif
+ 
+     /// Owner 2026-11-13 (a recording of Tasks, build 975): the bar wore the edge's band and a hard line at rest, gone the
+     /// moment the list was pulled. Soft Cards' room over the first card (1.7 pt) left the list resting 0.03 pt past its
+--- a/UITests/pages/PagesTopBarShots.swift
++++ b/UITests/pages/PagesTopBarShots.swift
+@@ -100,8 +100,7 @@
+         }
+     }
+ 
+-    /// [top-edge] Theme › Themes › Top Edge (owner 2026-11-03, Claude's frosted band): Bots, Sessions, Jobs and a chat at
+-    /// rest and scrolled, Soft and Hard, light and dark. HQN_TOPBAR_EDGES ("default": nothing picked) / HQN_TOPBAR_LOOKS narrow it.
++    /// Compare legacy Soft and Hard preferences. Both should render the same native fade.
+     @MainActor func testTop3_TopEdgeSoftAndHard() throws {
+         let environment = ProcessInfo.processInfo.environment
+         let edges = environment["HQN_TOPBAR_EDGES"].map { $0.split(separator: ",").map(String.init) } ?? ["soft", "hard"]
+@@ -138,14 +137,13 @@
+                 app.terminate()
+             }
+         }
+-        // The switch itself, on Appearance ([appearance-groups] it was on Theme), flipped while the page is open.
+-        app = launchSignedIn(["-HQDebugDesktopLook", "NO", "-HQDebugAppearance", "dark", "-HQDebugOpenTheme", "YES", "-HQDebugOpenAppearance", "YES"])
+-        let row = app.descendants(matching: .any)["theme.topEdge"]
+-        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
+-        Thread.sleep(forTimeInterval: 1)
+-        shot("topbar-edge-theme-row")
+-        let hard = row.buttons["Hard"]
+-        if hard.exists { hard.tap(); Thread.sleep(forTimeInterval: 1); shot("topbar-edge-theme-row-hard") }
++        // Scroll to the App section so the former picker would be visible.
++        app = launchSignedIn(["-HQDebugDesktopLook", "NO", "-HQDebugAppearance", "dark", "-HQDebugOpenTheme", "YES", "-HQDebugOpenAppearance", "YES"])
++        let icon = app.descendants(matching: .any)["settings.app-icon"].firstMatch
++        for _ in 0..<6 where !icon.isHittable { app.swipeUp() }
++        XCTAssertTrue(icon.isHittable)
++        XCTAssertFalse(app.descendants(matching: .any)["theme.topEdge"].firstMatch.exists)
++        shot("topbar-appearance-app")
+         app.terminate()
+     }
+ 
+--- a/App/Root/HQPalette.swift
++++ b/App/Root/HQPalette.swift
+@@ -465,7 +465,7 @@
+             #if targetEnvironment(macCatalyst)
+             host.topEdgeEffect.isHidden = true   // Mac draws `backing` instead of a system scroll edge; never let Liquid Glass sample rows under the bar
+             #else
+-            TopEdgeStyle.follow(host)          // [top-edge] Theme › Themes › Top Edge: hard, or soft (hard in the look)
++            TopEdgeStyle.follow(host)
+             DesktopEdges.leaveAlone(host)      // [desktop-hard-edge] the look keeps this edge: it is the hard band
+             #endif
+             host.bottomEdgeEffect.isHidden = true      // the list keeps its own fade under the tab bar
+@@ -659,7 +659,10 @@
+         // only once rows are under the bar and the pills, as the iOS look's edge does.
+         let restsBare = scrolledUnder <= 0 && (page.map { OCLookBar.tabActive($0.navigationItem) } ?? false)
+         let desktop = Theme.isDesktop
+-        let hidden = scrolledUnder <= 0 || desktop   // [desktop-hard-edge] the look's band is `desktopBand`
++        // Fixed controls reserve their measured height below the title (e.g. Chats / Projects).
++        // UIKit can stop at the title. Use one continuous frost down to the bottom of the strip.
++        let fixedStrip = (page?.additionalSafeAreaInsets.top ?? 0) > 0.5
++        let hidden = scrolledUnder <= 0 || desktop || fixedStrip
+         let bandFrame = CGRect(x: frame.minX, y: frame.minY, width: bounds.width, height: headerBottom)
+         if desktopBand.frame != bandFrame {
+             CATransaction.begin(); CATransaction.setDisableActions(true)
+@@ -671,7 +674,7 @@
+         desktopLine.backgroundColor = ChatPalette.strokeSecondary
+         // Keep the top bar's frosted chrome surface and bottom hairline visible at rest as well as while scrolling
+         // so the top navigation bar mirrors the docked bottom bar instead of blending into the page.
+-        let hideBand = !desktop || restsBare
++        let hideBand = desktop ? restsBare : !fixedStrip || scrolledUnder <= 0
+         if desktopBand.isHidden != hideBand {
+             desktopBand.isHidden = hideBand
+         }

@@ -1,0 +1,164 @@
+Wave,Area,Mac entry type,Source key or view,Mac label or purpose,Proposed iOS area,Treatment,Mac source
+1,Appearance and feedback,Working tree settings,Appearance,Appearance,Settings → Appearance and Sounds,"Provisional, reconcile before build",src/store.ts
+1,Appearance and feedback,Workspace helper,appearance,Appearance,Settings → Appearance and Sounds,Keep supported native capability,native/places.json
+1,Bots and identity,Dialog or drawer,new,New Bot,Bots and Bot Info,Match workflow,src/store.ts
+1,Bots and identity,Dialog or drawer,edit,Edit Bot,Bots and Bot Info,Match workflow,src/store.ts
+1,Bots and identity,Dialog or drawer,section,Sections,Bots and Bot Info,Match workflow,src/store.ts
+1,Bots and identity,Dialog or drawer,profile,Profile,Bots and Bot Info,Match workflow,src/store.ts
+1,Bots and identity,Inline or main view,Bot roster and sections,Bot roster and sections,Bots and Bot Info,Match workflow,src/components/Sidebar.tsx
+1,Chat and composer,Hermes page,slash,Chat commands,"Chat header, composer and +",Match workflow,src/shared/agent.ts
+1,Chat and composer,Dialog or drawer,snippets,Prompt library,"Chat header, composer and +",Match workflow,src/store.ts
+1,Chat and composer,Inline or main view,Header and chat actions,Header and chat actions,"Chat header, composer and +",Match workflow,src/components/Chat.tsx
+1,Chat and composer,Inline or main view,Composer actions,Composer actions,"Chat header, composer and +",Match workflow,src/components/Composer.tsx
+1,Chat history,Dialog or drawer,sessions,Chat history,Sessions and chat edge drawer,Match workflow,src/store.ts
+1,Chat history,Dialog or drawer,otherChats,Session drawer,Sessions and chat edge drawer,Match workflow,src/store.ts
+1,Chat history,Dialog or drawer,renameChat,Rename chat,Sessions and chat edge drawer,Match workflow,src/store.ts
+1,Chat history,Inspector,sessions,Sessions,Sessions and chat edge drawer,Match workflow,src/components/Inspector.tsx
+1,Chat history,Workspace helper,sessions,Sessions,Sessions and chat edge drawer,Keep supported native capability,native/places.json
+1,Chat history,Inline or main view,Find in chat,Find in chat,Sessions and chat edge drawer,Match workflow,src/components/ChatFind.tsx
+1,Conversation details,Hermes page,session,Conversation,Chat → Inspector,Match workflow,src/shared/agent.ts
+1,Conversation details,Dialog or drawer,library,Library,Chat → Inspector,Match workflow,src/store.ts
+1,Conversation details,Working tree changes,context,Context & tokens,Chat → Inspector,"Provisional, reconcile before build",src/components/Composer.tsx
+1,Conversation details,Inspector,activity,Activity,Chat → Inspector,Match workflow,src/components/Inspector.tsx
+1,Conversation details,Inspector,library,Library,Chat → Inspector,Match workflow,src/components/Inspector.tsx
+1,Delivery and requests,Dialog or drawer,recovery,Unconfirmed messages,Inline requests and Unconfirmed messages,Match workflow,src/store.ts
+1,Delivery and requests,Inline or main view,Questions and approvals,Questions and approvals,Inline requests and Unconfirmed messages,Match workflow,src/components/Prompts.tsx
+1,Goals,Inline or main view,Goals,Goals,Tasks → Goals,Match workflow,src/components/TaskGoals.tsx
+1,Kanban,Work,board,Kanban,More → Kanban,Match workflow,src/workspace.ts
+1,Kanban,Hermes page,board,Kanban,More → Kanban,Match workflow,src/shared/agent.ts
+1,Kanban,Workspace helper,kanban,Kanban,More → Kanban,Keep supported native capability,native/places.json
+1,Launch and gateway setup,Workspace helper,gateway,Gateways,First launch and gateway selector,Keep supported native capability,native/places.json
+1,Launch and gateway setup,Inline or main view,Offline and reconnect,Offline and reconnect,First launch and gateway selector,Match workflow,src/main.tsx
+1,Live activity and helpers,Work,activity,Subagents,Chat activity and More → Subagents,Match workflow,src/workspace.ts
+1,Live activity and helpers,Hermes page,activity,Activity,Chat activity and More → Subagents,Match workflow,src/shared/agent.ts
+1,Live activity and helpers,Inspector,tools,Tool calls,Chat activity and More → Subagents,Match workflow,src/components/Inspector.tsx
+1,Live activity and helpers,Workspace helper,spawn-tree,Spawn Tree,Chat activity and More → Subagents,Keep supported native capability,native/places.json
+1,Live activity and helpers,Inline or main view,Typing and tool status,Typing and tool status,Chat activity and More → Subagents,Match workflow,src/components/TypingRow.tsx
+1,Message actions and threads,Dialog or drawer,share,Share,Message menu and reply thread,Match workflow,src/store.ts
+1,Message actions and threads,Inline or main view,Message actions,Message actions,Message menu and reply thread,Match workflow,src/components/Message.tsx
+1,Message actions and threads,Inline or main view,Reply threads,Reply threads,Message menu and reply thread,Match workflow,src/components/ReplyPane.tsx
+1,Navigation and search,Dialog or drawer,search,Search,"Bottom tabs, More and Search",Match workflow,src/store.ts
+1,Navigation and search,Workspace helper,home,HQ Workspace,"Bottom tabs, More and Search",Keep supported native capability,native/places.json
+1,Navigation and search,Inline or main view,More and pins,More and pins,"Bottom tabs, More and Search",Match workflow,src/components/WorkspaceRail.tsx
+1,Shared menus and controls,Dialog or drawer,shortcuts,Shortcuts,Every screen and context menu,Match workflow,src/store.ts
+1,Tasks,Work,tasks,Tasks,More → Tasks,Match workflow,src/workspace.ts
+1,Tasks,Workspace helper,tasks,Tasks and Goals,More → Tasks,Keep supported native capability,native/places.json
+2,Apple services,Workspace helper,device-access,Device Access,"Share extension, widgets, intents and Device Access",Keep supported native capability,native/places.json
+2,Bot management,Hermes page,profile,Profile & instructions,"Bot Info → Brain, Instructions, Activity and Settings",Match workflow,src/shared/agent.ts
+2,Bot management,Working tree changes,connections,Profile & connections,"Bot Info → Brain, Instructions, Activity and Settings","Provisional, reconcile before build",src/components/Manage.tsx
+2,Bot management,Working tree changes,instructions,Shared instructions editor,"Bot Info → Brain, Instructions, Activity and Settings","Provisional, reconcile before build",src/components/Manage.tsx
+2,Bot management,Bot Info,Instructions,Instructions,"Bot Info → Brain, Instructions, Activity and Settings",Match workflow,src/components/Manage.tsx
+2,Bot management,Bot Info,Activity,Activity,"Bot Info → Brain, Instructions, Activity and Settings",Match workflow,src/components/Manage.tsx
+2,Bot management,Bot Info,Settings,Settings,"Bot Info → Brain, Instructions, Activity and Settings",Match workflow,src/components/Manage.tsx
+2,Bot management,Workspace helper,profiles,Bot Profiles,"Bot Info → Brain, Instructions, Activity and Settings",Keep supported native capability,native/places.json
+2,Browser,Inline or main view,Private chat browser,Private chat browser,Chat → Browser,Match workflow,src/components/BrowserPane.tsx
+2,Check-ins,Workspace helper,proactivity-beta,Proactivity,Chat suggestions and Settings → Proactivity,Keep supported native capability,native/places.json
+2,Computer and terminal,Hermes page,console,Hermes Console,Chat → Computer and More → Terminal,Adapt if host supports it,src/shared/agent.ts
+2,Computer and terminal,Hermes link,setup/chat,Interactive chat,Chat → Computer and More → Terminal,Adapt if host supports it,src/shared/agent.ts
+2,Computer and terminal,Dialog or drawer,computer,Computer,Chat → Computer and More → Terminal,Match workflow,src/store.ts
+2,Computer and terminal,Dialog or drawer,screen,View screen,Chat → Computer and More → Terminal,Match workflow,src/store.ts
+2,Computer and terminal,Settings,Computer,Computer,Chat → Computer and More → Terminal,Match workflow,src/components/Settings.tsx
+2,Computer and terminal,Workspace helper,terminal,Terminal,Chat → Computer and More → Terminal,Keep supported native capability,native/places.json
+2,Files and Changes,Work,files,Files,"More → Files, Artifacts and Changes",Match workflow,src/workspace.ts
+2,Files and Changes,Workspace helper,artifacts,Artifacts,"More → Files, Artifacts and Changes",Keep supported native capability,native/places.json
+2,Files and Changes,Workspace helper,files,Files,"More → Files, Artifacts and Changes",Keep supported native capability,native/places.json
+2,Files and Changes,Workspace helper,review,Changes,"More → Files, Artifacts and Changes",Keep supported native capability,native/places.json
+2,Files and Changes,Inline or main view,File previews and changes,File previews and changes,"More → Files, Artifacts and Changes",Match workflow,src/components/FolderBrowser.tsx
+2,Groups,Dialog or drawer,group,New group,Bots → New group and group details,Match workflow,src/store.ts
+2,Groups,Dialog or drawer,members,Group members,Bots → New group and group details,Match workflow,src/store.ts
+2,Jobs and results,Work,jobs,Jobs,Jobs and Jobs → Inbox,Match workflow,src/workspace.ts
+2,Jobs and results,Work,inbox,Inbox,Jobs and Jobs → Inbox,Match workflow,src/workspace.ts
+2,Jobs and results,Hermes page,inbox,Inbox,Jobs and Jobs → Inbox,Match workflow,src/shared/agent.ts
+2,Jobs and results,Dialog or drawer,routines,Jobs,Jobs and Jobs → Inbox,Match workflow,src/store.ts
+2,Jobs and results,Workspace helper,jobs,Jobs,Jobs and Jobs → Inbox,Keep supported native capability,native/places.json
+2,Media and rich messages,Dialog or drawer,file,File viewer,"Composer, message and preview",Match workflow,src/store.ts
+2,Notifications and presence,Working tree settings,Notifications,Notifications,Settings → Notifications and system alerts,"Provisional, reconcile before build",src/store.ts
+2,Notifications and presence,Workspace helper,notifications,Notifications,Settings → Notifications and system alerts,Keep supported native capability,native/places.json
+2,Projects,Work,projects,Projects,Sessions → Projects,Match workflow,src/workspace.ts
+2,Projects,Hermes page,projects,Projects,Sessions → Projects,Match workflow,src/shared/agent.ts
+2,Quick Actions,Workspace helper,quick-actions,Quick Actions,More → Quick Actions,Keep supported native capability,native/places.json
+2,Tiles,Work,tiles,Tiles,More → Tiles,Match workflow,src/workspace.ts
+2,Tiles,Workspace helper,pinned,Tiles,More → Tiles,Keep supported native capability,native/places.json
+2,Voice and calls,Hermes link,setup/speech,Text to speech,Chat voice controls and Settings → Voice,Adapt if host supports it,src/shared/agent.ts
+2,Voice and calls,Dialog or drawer,voice,Voice chat,Chat voice controls and Settings → Voice,Match workflow,src/store.ts
+2,Voice and calls,Working tree settings,Voice & microphone,Voice & microphone,Chat voice controls and Settings → Voice,"Provisional, reconcile before build",src/store.ts
+2,Voice and calls,Workspace helper,config:voice,Voice and calls,Chat voice controls and Settings → Voice,Keep supported native capability,native/places.json
+3,Channels and webhooks,Hermes page,channels,Channels,More → Messaging and Webhooks,Match workflow,src/shared/agent.ts
+3,Channels and webhooks,Hermes link,channels/pairing,Direct message pairing,More → Messaging and Webhooks,Match workflow,src/shared/agent.ts
+3,Channels and webhooks,Hermes link,channels/webhooks,Webhooks,More → Messaging and Webhooks,Match workflow,src/shared/agent.ts
+3,Channels and webhooks,Hermes link,channels/field/gateway.profile_routes,Messaging routes,More → Messaging and Webhooks,Match workflow,src/shared/agent.ts
+3,Channels and webhooks,Hermes link,channels/catalog,Messaging platforms,More → Messaging and Webhooks,Match workflow,src/shared/agent.ts
+3,Channels and webhooks,Hermes link,setup/gateway,Messaging gateway,More → Messaging and Webhooks,Adapt if host supports it,src/shared/agent.ts
+3,Channels and webhooks,Hermes link,setup/whatsapp,WhatsApp,More → Messaging and Webhooks,Adapt if host supports it,src/shared/agent.ts
+3,Channels and webhooks,Hermes link,setup/whatsapp-cloud,WhatsApp Business,More → Messaging and Webhooks,Adapt if host supports it,src/shared/agent.ts
+3,Channels and webhooks,Workspace helper,messaging,Messaging,More → Messaging and Webhooks,Keep supported native capability,native/places.json
+3,Channels and webhooks,Workspace helper,webhooks,Webhooks,More → Messaging and Webhooks,Keep supported native capability,native/places.json
+3,Chat preferences,Working tree settings,Typing & shortcuts,Typing & shortcuts,Settings → Chat,"Provisional, reconcile before build",src/store.ts
+3,Chat preferences,Settings,Texting,Texting,Settings → Chat,Match workflow,src/components/Settings.tsx
+3,Hermes configuration,Hermes page,settings,Agent settings,Settings → Hermes Agent,Match workflow,src/shared/agent.ts
+3,Hermes configuration,Hermes page,setup,Interactive setup,Settings → Hermes Agent,Adapt if host supports it,src/shared/agent.ts
+3,Hermes configuration,Hermes link,setup/setup,Hermes setup,Settings → Hermes Agent,Adapt if host supports it,src/shared/agent.ts
+3,Hermes configuration,Hermes link,setup/config,Agent behavior,Settings → Hermes Agent,Adapt if host supports it,src/shared/agent.ts
+3,Hermes configuration,Hermes link,setup/terminal,Terminal environment,Settings → Hermes Agent,Adapt if host supports it,src/shared/agent.ts
+3,Hermes configuration,Hermes link,setup/dashboard,Dashboard password,Settings → Hermes Agent,Adapt if host supports it,src/shared/agent.ts
+3,Hermes configuration,Dialog or drawer,agent,Hermes Agent,Settings → Hermes Agent,Match workflow,src/store.ts
+3,Hermes configuration,Workspace helper,config:browser,Browser,Settings → Hermes Agent,Keep supported native capability,native/places.json
+3,Hermes configuration,Workspace helper,config:advanced,Advanced,Settings → Hermes Agent,Keep supported native capability,native/places.json
+3,Memory and learning,Work,memory,Memory,More → Memory and Star Map,Match workflow,src/workspace.ts
+3,Memory and learning,Hermes page,memory,Memory,More → Memory and Star Map,Match workflow,src/shared/agent.ts
+3,Memory and learning,Hermes link,memory/learning,Learning history,More → Memory and Star Map,Match workflow,src/shared/agent.ts
+3,Memory and learning,Hermes link,setup/memory,Memory provider,More → Memory and Star Map,Adapt if host supports it,src/shared/agent.ts
+3,Memory and learning,Workspace helper,star-map,Star Map,More → Memory and Star Map,Keep supported native capability,native/places.json
+3,Models and delegation,Hermes page,model,Models & providers,Bot Info → Brain and Settings → Models,Match workflow,src/shared/agent.ts
+3,Models and delegation,Hermes link,model/field/fallback_providers,Fallback providers,Bot Info → Brain and Settings → Models,Match workflow,src/shared/agent.ts
+3,Models and delegation,Hermes link,model/field/delegation.fallback_providers,Delegation fallbacks,Bot Info → Brain and Settings → Models,Match workflow,src/shared/agent.ts
+3,Models and delegation,Hermes link,model/field/moa.presets.default.reference_models,Reference models,Bot Info → Brain and Settings → Models,Match workflow,src/shared/agent.ts
+3,Models and delegation,Hermes link,setup/fallback,Add fallback provider,Bot Info → Brain and Settings → Models,Adapt if host supports it,src/shared/agent.ts
+3,Models and delegation,Hermes link,setup/moa,Mixture of agents,Bot Info → Brain and Settings → Models,Adapt if host supports it,src/shared/agent.ts
+3,Models and delegation,Dialog or drawer,model,Model and effort,Bot Info → Brain and Settings → Models,Match workflow,src/store.ts
+3,Models and delegation,Bot Info,Brain,Brain,Bot Info → Brain and Settings → Models,Match workflow,src/components/Manage.tsx
+3,Models and delegation,Workspace helper,config:model,Models,Bot Info → Brain and Settings → Models,Keep supported native capability,native/places.json
+3,Providers and billing,Hermes page,keys,Keys & environment,"Settings → Providers, Keys and Billing",Match workflow,src/shared/agent.ts
+3,Providers and billing,Hermes link,setup/model,Model & provider,"Settings → Providers, Keys and Billing",Adapt if host supports it,src/shared/agent.ts
+3,Providers and billing,Working tree settings,Usage & plan,Usage & plan,"Settings → Providers, Keys and Billing","Provisional, reconcile before build",src/store.ts
+3,Providers and billing,Settings,Usage & billing,Usage & billing,"Settings → Providers, Keys and Billing",Match workflow,src/components/Settings.tsx
+3,Providers and billing,Workspace helper,providers,Providers,"Settings → Providers, Keys and Billing",Keep supported native capability,native/places.json
+3,Providers and billing,Workspace helper,billing,Billing,"Settings → Providers, Keys and Billing",Keep supported native capability,native/places.json
+3,Settings and backup,Dialog or drawer,settings,Settings,More → Settings,Match workflow,src/store.ts
+3,Settings and backup,Working tree settings,General,General,More → Settings,"Provisional, reconcile before build",src/store.ts
+3,Settings and backup,Working tree settings,Backup & recovery,Backup & recovery,More → Settings,"Provisional, reconcile before build",src/store.ts
+3,Settings and backup,Settings,General,General,More → Settings,Match workflow,src/components/Settings.tsx
+3,Settings and backup,Workspace helper,settings,Workspace settings,More → Settings,Keep supported native capability,native/places.json
+3,Settings and backup,Workspace helper,backup-reset,Backup & Reset,More → Settings,Keep supported native capability,native/places.json
+3,Settings and backup,Inline or main view,Backup and restore,Backup and restore,More → Settings,Match workflow,src/components/Backup.tsx
+3,"Skills, extensions and apps",Work,skills,Skills,"More → Skills, Capabilities, Marketplace and Connectors",Match workflow,src/workspace.ts
+3,"Skills, extensions and apps",Hermes page,extensions,Extensions,"More → Skills, Capabilities, Marketplace and Connectors",Match workflow,src/shared/agent.ts
+3,"Skills, extensions and apps",Hermes link,extensions/mcp,Manage MCP servers,"More → Skills, Capabilities, Marketplace and Connectors",Match workflow,src/shared/agent.ts
+3,"Skills, extensions and apps",Hermes link,setup/tools,Tools by platform,"More → Skills, Capabilities, Marketplace and Connectors",Adapt if host supports it,src/shared/agent.ts
+3,"Skills, extensions and apps",Hermes link,setup/mcp,Configure an MCP server,"More → Skills, Capabilities, Marketplace and Connectors",Adapt if host supports it,src/shared/agent.ts
+3,"Skills, extensions and apps",Hermes link,setup/mcp-login,MCP sign-in,"More → Skills, Capabilities, Marketplace and Connectors",Adapt if host supports it,src/shared/agent.ts
+3,"Skills, extensions and apps",Dialog or drawer,apps,Connect apps,"More → Skills, Capabilities, Marketplace and Connectors",Match workflow,src/store.ts
+3,"Skills, extensions and apps",Dialog or drawer,skills,Skills,"More → Skills, Capabilities, Marketplace and Connectors",Match workflow,src/store.ts
+3,"Skills, extensions and apps",Working tree settings,Tools & permissions,Tools & permissions,"More → Skills, Capabilities, Marketplace and Connectors","Provisional, reconcile before build",src/store.ts
+3,"Skills, extensions and apps",Settings,Permissions,Permissions,"More → Skills, Capabilities, Marketplace and Connectors",Match workflow,src/components/Settings.tsx
+3,"Skills, extensions and apps",Workspace helper,marketplace,Marketplace,"More → Skills, Capabilities, Marketplace and Connectors",Keep supported native capability,native/places.json
+3,"Skills, extensions and apps",Workspace helper,capabilities,Capabilities,"More → Skills, Capabilities, Marketplace and Connectors",Keep supported native capability,native/places.json
+3,"Skills, extensions and apps",Workspace helper,connectors,Connectors,"More → Skills, Capabilities, Marketplace and Connectors",Keep supported native capability,native/places.json
+3,"Skills, extensions and apps",Workspace helper,composio,Composio,"More → Skills, Capabilities, Marketplace and Connectors",Keep supported native capability,native/places.json
+3,"Skills, extensions and apps",Workspace helper,plugin-page.hermes-hq-gbrain,GBrain,"More → Skills, Capabilities, Marketplace and Connectors",Keep supported native capability,native/places.json
+3,"Status, usage and import",Hermes page,system,System,"More → Status, Usage and Import Sessions",Match workflow,src/shared/agent.ts
+3,"Status, usage and import",Hermes link,system/logs,Logs,"More → Status, Usage and Import Sessions",Match workflow,src/shared/agent.ts
+3,"Status, usage and import",Hermes link,system/usage,Usage analytics,"More → Status, Usage and Import Sessions",Match workflow,src/shared/agent.ts
+3,"Status, usage and import",Hermes link,setup/help,Full CLI reference,"More → Status, Usage and Import Sessions",Adapt if host supports it,src/shared/agent.ts
+3,"Status, usage and import",Hermes link,setup/version,Hermes version,"More → Status, Usage and Import Sessions",Adapt if host supports it,src/shared/agent.ts
+3,"Status, usage and import",Workspace helper,command-center,Status & Maintenance,"More → Status, Usage and Import Sessions",Keep supported native capability,native/places.json
+3,"Status, usage and import",Workspace helper,usage,Usage,"More → Status, Usage and Import Sessions",Keep supported native capability,native/places.json
+3,"Status, usage and import",Workspace helper,import-sessions,Import Sessions,"More → Status, Usage and Import Sessions",Keep supported native capability,native/places.json
+3,Support and diagnostics,Hermes link,setup/telemetry,Telemetry,Settings → About and Help,Adapt if host supports it,src/shared/agent.ts
+3,Support and diagnostics,Working tree settings,About HQ Bot,About HQ Bot,Settings → About and Help,"Provisional, reconcile before build",src/store.ts
+3,Support and diagnostics,Settings,Updates,Updates,Settings → About and Help,Adapt for iOS distribution,src/components/Settings.tsx
+3,Vault and services,Hermes link,setup/vault,Add to Vault,Settings → Passwords and service-specific details,Adapt if host supports it,src/shared/agent.ts
+3,Vault and services,Working tree settings,Vault & keys,Vault & keys,Settings → Passwords and service-specific details,"Provisional, reconcile before build",src/store.ts
+3,Vault and services,Settings,Vault,Vault,Settings → Passwords and service-specific details,Match workflow,src/components/Settings.tsx
+3,Vault and services,Workspace helper,vault,Passwords,Settings → Passwords and service-specific details,Keep supported native capability,native/places.json
+3,Vault and services,Workspace helper,shopping,Shopping & Payments,Settings → Passwords and service-specific details,Keep supported native capability,native/places.json

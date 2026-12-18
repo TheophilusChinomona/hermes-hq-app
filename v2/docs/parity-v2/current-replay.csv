@@ -1,0 +1,73 @@
+Probe,Expected outcome,Direct,Via gateway,With resume,Related checks,Surface
+B01,Saved assistant marker does not appear verbatim,Matches,Matches,Matches,Q03 Q06,Saved history
+B02,Emphasis around NO_REPLY stays quiet,Matches,Matches,Matches,Q03,Saved history
+B03,Spaced punctuated NO REPLY stays quiet,Matches,Matches,Matches,Q03,Saved history
+B04,Chinese silence marker stays quiet,Matches,Matches,Matches,Q04,Saved history
+B05,Short bracketed non-response stays quiet,Matches,Matches,Matches,Q05,Saved history
+B06,Ordinary prose mentioning a marker survives,Matches,Matches,Matches,Q02,Saved history
+B07,User NO_REPLY is preserved,Matches,Matches,Matches,Q01,Saved history
+B08,User unmatched bracket is preserved,Matches,Matches,Matches,Q01 Q02,Saved history
+B09,User HEARTBEAT_OK is preserved,Matches,Matches,Matches,Q01,Saved history
+B10,Memory suffix is absent from visible request,Matches,Matches,Matches,Q09,Saved history
+B11,Gateway origin envelope is absent,Matches,Matches,Matches,Q08,Saved history
+B12,Background heartbeat stays quiet,Matches,Matches,Matches,Q19,Saved history
+B13,Task snapshot stays quiet,Matches,Matches,Matches,Q18,Saved history
+B14,Question quoting task header survives,Matches,Matches,Matches,Q18,Saved history
+B15,Steering text survives without envelope,Matches,Matches,Matches,Q17,Saved history
+B16,Model change has a notice,Matches,Differs,Matches,Q68,Saved history
+B17,Failed request has visible feedback,Matches,Matches,Matches,Q70,Saved history
+B18,Withheld content has a safe notice,Matches,Matches,Matches,Q71,Saved history
+B19,Plugin display text survives without raw body,Matches,Matches,Matches,R22,Saved history
+B20,Hidden row stays hidden,Matches,Matches,Matches,Q07,Saved history
+B21,Projected skill hides expanded instructions,Matches,Matches,Matches,Q16,Saved history
+B22,Legacy attachment context is omitted,Matches,Matches,Matches,Q13,Saved history
+B23,Scheduled questions retain text without wrapper,Matches,Matches,Matches,Q58,Saved history
+B24,Seven prose reasoning tags are removed from bubbles,Matches,Matches,Matches,Q21,Bubble and code
+B25,Inline tag example survives,Matches,Matches,Matches,Q22,Bubble and code
+B26,Fenced tag example survives,Matches,Matches,Matches,Q22,Bubble and code
+B27,Find ignores prose reasoning,Matches,Matches,Matches,Q26,Find
+B28,Copy omits prose reasoning,Matches,Matches,Matches,Q27,Copy
+B29,Spoken text omits prose reasoning,Matches,Matches,Matches,Q28,Read aloud
+B30,Markdown export omits prose reasoning,Matches,Matches,Matches,Q29,Export
+B31,Markdown export preserves literal code,Matches,Matches,Matches,Q22 Q29,Export
+B32,Final answer stays visible,Matches,Matches,Matches,Q35,Work display
+B33,Saved narration folds into work,Matches,Matches,Matches,Q34,Work display
+B34,Successful housekeeping steps are omitted,Matches,Matches,Matches,Q40,Work display
+B35,Failed housekeeping step stays inspectable,Matches,Differs,Matches,Q41 R86,Work display
+B36,Earlier draft content reaches a readable card,Matches,Matches,Matches,R10,Card rendering
+B37,Stock draft lead is absent beside the card,Matches,Matches,Matches,R15,Card rendering
+B38,Synthetic card answer omits its envelope,Matches,Matches,Matches,R81 R84,Card rendering
+B39,Earlier ask remains readable,Matches,Matches,Matches,R16,Card rendering
+B40,Alert is readable outside raw tools,Matches,Matches,Matches,R21,Card rendering
+B41,Saved task receipt is visible,Matches,Differs,Matches,R33 R86,Card rendering
+B42,Task proposal can be reviewed outside raw tools,Matches,Differs,Matches,R35,Card rendering
+B43,Interim words are visible while running,Matches,Matches,Matches,Q33,Live chat
+B44,Completed live narration folds into work,Matches,Matches,Matches,Q34,Live chat
+B45,Final answer survives completion,Matches,Matches,Matches,Q35,Live chat
+B46,Ordinary chat silence marker never becomes a reply,Matches,Matches,Matches,Q06,Live chat
+B47,Main Bot Chat has no extra silent reply,Matches,Matches,Matches,Q06,Live chat
+B48,line layout treats settled progress as intended,Matches,Matches,Matches,Q34,Layout and recovery
+B49,bottom layout treats settled progress as intended,Matches,Matches,Matches,Q34,Layout and recovery
+B50,header layout treats settled progress as intended,Matches,Matches,Matches,Q38,Layout and recovery
+B51,rows layout treats settled progress as intended,Matches,Matches,Matches,Q38,Layout and recovery
+B52,bubbles layout treats settled progress as intended,Matches,Matches,Matches,Q38,Layout and recovery
+B53,A hidden successful run can be expanded,Matches,Matches,Matches,Q39,Layout and recovery
+B54,Failure survives hiding completed runs,Matches,Matches,Matches,Q39,Layout and recovery
+B55,Product title reaches the chat comparison,Matches,Matches,Matches,R67,Unanswered cards
+B56,Flight choice reaches the chat comparison,Matches,Matches,Matches,R75,Unanswered cards
+B57,Hotel choice reaches the chat comparison,Matches,Matches,Matches,R77,Unanswered cards
+B58,Accepted proactive suggestion is visible,Matches,Matches,Matches,R30,Unanswered cards
+B59,Fresh message alert body is visible,Matches,Matches,Matches,R21,Unanswered cards
+B60,Order has amount and distinct decision controls,Matches,Matches,Matches,R71,Unanswered cards
+B61,Open draft has text and review controls,Matches,Matches,Matches,R12,Unanswered cards
+B62,Open ask has question and alternatives,Matches,Matches,Matches,R17,Unanswered cards
+B63,Unclosed thinking preamble is suppressed on reload,Matches,Matches,Matches,Q23,Reasoning boundaries
+B64,Settled mid-answer opening tag preserves later literal text,Matches,Matches,Matches,Q23,Reasoning boundaries
+B65,Mixed-case reasoning tag is hidden while answer survives,Matches,Matches,Matches,Q21,Reasoning boundaries
+B66,Global search returns the visible answer,Matches,Matches,Matches,Q26,Global search
+B67,Global search result omits synthetic reasoning,Matches,Matches,Matches,Q26,Global search
+B68,Hidden reasoning never produces a global search hit,Matches,Matches,Matches,Q26,Global search
+B69,Replayed text offset does not duplicate visible text,Matches,Matches,Matches,Q31,Live text
+B70,An incomplete reasoning block is hidden during streaming,Matches,Matches,Matches,Q23,Live text
+B71,Settled assistant text omits the complete reasoning block,Matches,Matches,Matches,Q21,Live text
+B72,Bot list shows the public answer without the reasoning block,Matches,Matches,Matches,Q67,Bot preview

@@ -1,0 +1,160 @@
+import {RenameChat} from './RenameChat'
+import type { Bot } from '../shared/types'
+import { lazy, memo, Suspense } from 'react'
+import { useHQ } from '../store'
+import { canUseMicrophone } from '../shared/availability'
+import {RoomInfo} from './RoomInfo'
+import { Profile, Routines, Share, Shortcuts } from './Details'
+import { Computer, Library } from './Inspector'
+import { Model } from './Model'
+import { LinkedChat } from './LinkedChat'
+import { Search } from './Search'
+import {ChatChoice,RemoveChat} from './ChatKeys'
+import { PinEditor } from './PinEditor'
+import { RecoveryView, Snippets } from './Writing'
+import { Dialog, Spinner } from './ui'
+import { load } from '../lazy'
+
+const GatewayTools = lazy(load.gatewayTools)
+export const AgentHub = lazy(load.agentHub)
+const BotEditor = lazy(() => load.botEditor().then((m) => ({ default: m.BotEditor })))
+const ChangeBotHandle = lazy(() => load.botEditor().then((m) => ({ default: m.ChangeBotHandle })))
+const DeleteBot = lazy(() => load.botEditor().then((m) => ({ default: m.DeleteBot })))
+const GroupEditor = lazy(() => load.botEditor().then((m) => ({ default: m.GroupEditor })))
+const SectionEditor = lazy(() => load.botEditor().then((m) => ({ default: m.SectionEditor })))
+const CompareBots = lazy(() => load.compareBots().then((m) => ({ default: m.CompareBots })))
+const FileViewer = lazy(() => load.fileViewer().then((m) => ({ default: m.FileViewer })))
+const Apps = lazy(() => load.apps().then((m) => ({ default: m.Apps })))
+const Screen = lazy(() => load.screen().then((m) => ({ default: m.Screen })))
+const WatchBrowser = lazy(() => load.watchBrowser().then((m) => ({ default: m.WatchBrowser })))
+const Voice = lazy(() => load.voice().then((m) => ({ default: m.Voice })))
+const VoiceMemo = lazy(() => load.voiceMemo().then((m) => ({ default: m.VoiceMemo })))
+const PhoneDialog = lazy(() => load.phoneCall().then((m) => ({ default: m.PhoneDialog })))
+const SideChat = lazy(() => load.sideChat().then((m) => ({ default: m.SideChat })))
+
+export const Modals = memo(function Modals({ bot }: { bot: Bot }) {
+  const view = useHQ((s) => s.modal)
+  if (!view) return null
+  return <ActiveModal view={view} bot={bot} />
+})
+
+function ActiveModal({
+  view,
+  bot,
+}: {
+  view: NonNullable<ReturnType<typeof useHQ.getState>['modal']>
+  bot: Bot
+}) {
+  const t = useHQ((s) => s.threads[s.key])
+  const target = useHQ((s) => s.bots.find((b) => b.id === s.target)) || bot
+  const main = useHQ((s) => s.bots.find((b) => b.id === 'default'))
+  const profile = target.members ? main || target : target
+  const recordingAllowed=useHQ(s=>canUseMicrophone(s.host,s.prefs))
+  if (!t) return null
+  if ((view==='voice'||view==='voiceMemo')&&(!recordingAllowed||t.readonly||bot.members))
+    return (
+      <Dialog header label="Voice input">
+        <div className="dialog-body">Open a writable Bot chat. For a remote gateway, enable gateway transcription in Read aloud settings.</div>
+      </Dialog>
+    )
+  const content = (() => {
+  switch (view) {
+    case 'connect-apps':case 'composio':case 'plugin-page.hermes-hq-gbrain':case 'marketplace':case 'spawn-tree':case 'star-map':case 'import-sessions':
+      return <GatewayTools key={view+profile.id} tool={view} bot={profile}/>
+    case 'newChatWith':case 'newBotChatWith':return <ChatChoice main={view==='newBotChatWith'}/>
+    case 'archiveCurrent':case 'deleteCurrent':return <RemoveChat t={t} deleting={view==='deleteCurrent'}/>
+    case 'pins':return <PinEditor/>
+    case 'snippets':
+      return <Snippets />
+    case 'recovery':
+      return <RecoveryView />
+    case 'new':
+      return <BotEditor />
+    case 'edit':
+      return <BotEditor key={profile.id} bot={profile} />
+    case 'compareBots':
+      return <CompareBots key={target.id} owner={target}/>
+    case 'duplicateBot':
+      return <BotEditor key={'copy-'+profile.id} source={profile}/>
+    case 'changeBotHandle':
+      return <ChangeBotHandle key={profile.id} bot={profile}/>
+    case 'deleteBot':
+      return <DeleteBot key={profile.id} bot={profile}/>
+    case 'section':
+      return <SectionEditor />
+    case 'renameChat':
+      return <RenameChat t={t} />
+    case 'group':
+      return <GroupEditor />
+    case 'roomInfo':
+      return <RoomInfo key={target.id} bot={target}/>
+    case 'members':
+      return <GroupEditor existing={target} />
+    case 'linkedChat':
+      return <LinkedChat />
+    case 'search':
+      return <Search />
+    case 'sessions':
+      return <Search profile={profile} />
+    case 'share':
+      return <Share bot={target} />
+    case 'profile':
+      return <Profile />
+    case 'routines':
+      return <Routines bot={profile} />
+    case 'shortcuts':
+      return <Shortcuts />
+    case 'file':
+      return <FileViewer />
+    case 'agent':
+      return (
+        <Suspense
+          fallback={
+            <Dialog label="Settings" className="agent-dialog settings-dialog">
+              <div className="progress">
+                <Spinner />
+              </div>
+            </Dialog>
+          }
+        >
+          <AgentHub key={profile.id} bot={profile} t={t} />
+        </Suspense>
+      )
+    case 'connectors':
+    case 'apps':
+    case 'skills':
+      return <Apps key={view + profile.id} bot={profile} skills={view === 'skills'} connectorsOnly={view === 'connectors'} />
+    case 'quickThinking':
+    case 'model':
+      return <Model bot={profile} t={t} />
+    case 'sideChat':return <SideChat t={t} key={t.profile+':'+t.sid}/>
+    case 'phone':return <PhoneDialog t={t} key={t.profile+':'+t.sid}/>
+    case 'voiceMemo':return <VoiceMemo key={t.profile} profile={t.profile}/>
+    case 'voice':
+      return <Voice bot={profile} t={t} />
+    case 'watchBrowser':
+      return <WatchBrowser bot={profile} t={t}/>
+    case 'screen':
+      return <Screen bot={profile} />
+    case 'computer':
+      return (
+        <Dialog header label="Bot’s computer" className="computer-dialog">
+          <div className="dialog-body">
+            <Computer bot={profile} full />
+          </div>
+        </Dialog>
+      )
+    case 'library':
+      return (
+        <Dialog header label="Library" className="library-dialog">
+          <div className="dialog-body">
+            <Library t={t} expanded />
+          </div>
+        </Dialog>
+      )
+    default:
+      return null
+  }
+  })()
+  return <Suspense fallback={null}>{content}</Suspense>
+}

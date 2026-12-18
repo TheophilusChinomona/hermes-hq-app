@@ -1,0 +1,50 @@
+import { useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import './tokens.css'
+import './base.css'
+import './components/tileWindow.css'
+import { NativeTile } from './components/NativeTile'
+import type { ReportPage } from './shared/tileWindow'
+
+function WindowPage({ page }: { page: ReportPage }) {
+  const [report, expand] = useState(false)
+  return (
+    <main className="tile-window" data-expanded={report}>
+      <header className="tile-window-header">
+        <h1>{page.name}</h1>
+        <button className="secondary" aria-pressed={report} onClick={() => expand(!report)}>
+          Report view
+        </button>
+      </header>
+      {!page.items.length && <p>Show previews for dashboard files on this page to see them here.</p>}
+      <div className="tile-window-grid">
+        {page.items.map(({ title, owner, data, html, error }, index) => (
+          <article key={index}>
+            <header>
+              <h2>{title}</h2>
+              <small>
+                {owner}
+                {error ? ' · Refresh failed' : ''}
+              </small>
+            </header>
+            {data ? (
+              <NativeTile data={data} full={report} />
+            ) : html ? (
+              <iframe sandbox="" title={title} referrerPolicy="no-referrer" srcDoc={html} />
+            ) : (
+              <p>{error ? 'Preview unavailable' : 'Loading…'}</p>
+            )}
+          </article>
+        ))}
+      </div>
+    </main>
+  )
+}
+const root = createRoot(document.getElementById('root')!)
+const feed = (window as unknown as { tileFeed: (show: (p: ReportPage) => void) => void }).tileFeed
+feed((page) => {
+  document.documentElement.dataset.theme = page.dark ? 'dark' : 'light'
+  document.documentElement.dataset.contrast = page.contrast ? 'high' : 'standard'
+  document.title = page.name + ' · Tiles'
+  root.render(<WindowPage page={page} />)
+})

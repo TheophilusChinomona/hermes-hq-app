@@ -1,0 +1,857 @@
+import { canCancelQueuedMessage } from '../shared/messages'
+import { cancelQueuedMessage } from './Prompts'
+import {phoneProposal} from '../shared/phone'
+import {openSide} from '../store'
+import {openPhone} from './PhoneControls'
+import {TileDelivery} from './TileRequests'
+import { DismissedQuestion } from './QuestionDismissal'
+import {reactToMessage} from '../messageReactions'
+import {reactionChips, reactionName, reactionTarget,tapbacks} from '../shared/reactions'
+import {UserText} from './DraftTools'
+import {InlineEdit} from './ChangedFiles'
+import {VideoThumb} from './MediaPlayer'
+import { InlineAttachment } from './InlineAttachment'
+import {messagePins} from './ArtifactPins'
+import {LinkChip} from './LinkChip'
+import {ChatTable} from './ChatTable'
+import {Diagram} from './Diagram'
+import {extractMath} from '../shared/tex'
+import { createContext,useContext,lazy, Suspense, memo, useMemo, useState, type MouseEvent, type ReactNode, isValidElement } from 'react'
+import Markdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import {
+  Bookmark,
+  BookmarkCheck,
+  BookmarkPlus,
+  Check,
+  ChevronDown,
+  CircleAlert,
+  CircleStop,
+  Clipboard,
+  Copy,
+  File,
+  FileImage,
+  FileText,
+  Folder,
+  Forward,
+  GitBranch,
+  History,
+  MessageSquareReply,
+  MoreHorizontal,
+  Pencil,
+  Reply,
+  RotateCcw,
+  Share,
+  Search,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react'
+import hljs from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import python from 'highlight.js/lib/languages/python'
+import ts from 'highlight.js/lib/languages/typescript'
+import js from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import html from 'highlight.js/lib/languages/xml'
+import css from 'highlight.js/lib/languages/css'
+import swift from 'highlight.js/lib/languages/swift'
+import sql from 'highlight.js/lib/languages/sql'
+import {shareMessage} from '../shared/transcript'
+import { Button, Dialog, Menu, menuGroups, anchor, copy, Spinner, type MenuPoint, type Action } from './ui'
+import {
+  checkFailed,
+  discardFailed,
+  editFailed,
+  findInChat,
+  get,
+  libraryKey,
+  loadChat,
+  openAgent,
+  openWebLink,
+  set,
+  shareText,
+  pref,
+  selectBot,
+  send,
+  setDraft,
+  showFile,
+  toast,
+  update,
+  useHQ,
+} from '../store'
+import {Markers,usePlacements} from './Threads'
+import {startThread,mainFor} from '../sideThreads'
+import type { Attachment, Message } from '../shared/types'
+import { workSummary } from '../shared/chat-steps'
+import {StepDisclosure,CopySteps} from './ToolOutput'
+import { attachmentOf,fileLinks } from '../shared/messages'
+import { string } from '../shared/identity'
+import { turnBoundary, type TurnAction } from '../shared/sessionTurns'
+import { ReviseTurn } from './ReviseTurn'
+import { branchChat } from '../sessionActions'
+import {messageWords} from '../shared/voiceMemo'
+import { GBrainCitation, GBrainSave, privateBrainChat } from './GBrainChat'
+import {MemoPlayer} from './VoiceMemo'
+import {speak,stopSpeaking} from '../voice'
+
+for (const [id, lang] of Object.entries({
+  bash,
+  python,
+  typescript: ts,
+  javascript: js,
+  json,
+  html,
+  css,
+  swift,
+  sql,
+}))
+  hljs.registerLanguage(id, lang)
+const textOf = (node: ReactNode): string =>
+  Array.isArray(node)
+    ? node.map(textOf).join('')
+    : isValidElement<{ children: ReactNode }>(node)
+      ? textOf(node.props.children)
+      : String(node ?? '')
+const FileContext=createContext<{key:string;m:Message}|undefined>(undefined)
+function useOpenLink(){
+  const context=useContext(FileContext)
+  return (url:string)=>{
+  if (/^https?:\/\//i.test(url)) openWebLink(url)
+  else if (url.startsWith('#')) document.getElementById(url.slice(1))?.scrollIntoView()
+  else if (/^(?:file:\/\/|sandbox:)?~?\//.test(url)) {
+    try {
+      const file=attachmentOf(decodeURIComponent(url.replace(/^(?:file:\/\/|sandbox:)/, '')))
+      const related=context?[...context.m.files??[],...fileLinks(context.m.text)]:undefined
+      showFile(file,undefined,context?.key,related)
+    } catch {
+      toast('Invalid file path')
+    }
+  } else toast('Only web links and local attachments can be opened.')
+}
+}
+
+const Code = memo(function Code({ text, language }: { text: string; language: string }) {
+  const [copied, mark] = useState(false)
+  const html = useMemo(
+    () =>
+      language && hljs.getLanguage(language) && text.length < 64000
+        ? hljs.highlight(text, { language, ignoreIllegals: true }).value
+        : '',
+    [text, language],
+  )
+  return (
+    <div className="code-block">
+      <div>
+        <span>{language || 'Code'}</span>
+        <button
+          onClick={() => {
+            void copy(text)
+            mark(true)
+            setTimeout(() => mark(false), 1600)
+          }}
+        >
+          {copied ? <Check size={14} /> : <Copy size={14} />}
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre>{html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}</pre>
+    </div>
+  )
+})
+const md: Components = {
+  p:({children,node})=>{
+    const first=node?.children.length===1?node.children[0]:undefined
+    const href=first?.type==='element'&&first.tagName==='a'?first.properties.href:undefined
+    return <><p>{children}</p>{typeof href==='string'&&/^https?:/i.test(href)&&textOf(children)===href&&<LinkChip href={href}/>}</>
+  },
+  a: function MarkdownLink({href,children}){
+    const openLink=useOpenLink()
+    const chat=useContext(FileContext)
+    if(href&&phoneProposal(href)){
+      if(chat?.m.role!=='assistant')return <>{children}</>
+      return <button className="link phone-proposal" onClick={()=>openPhone(chat.key,href)}>Review call · {children}</button>
+    }
+    if (href?.startsWith('#gbrain/')) {
+      if (chat?.m.role !== 'assistant') return <>{children}</>
+      return <GBrainCitation href={href} chatKey={chat.key}>{children}</GBrainCitation>
+    }
+    if (!href) return <>{children}</>
+    return (
+    <a
+      href={href}
+      onClick={(e) => {
+        e.preventDefault()
+        if (href) openLink(href)
+      }}
+    >
+      {children}
+    </a>
+  )},
+  img: function MarkdownImage({src,alt}){
+    const openLink=useOpenLink()
+    if (!src) return <>{alt || 'Image unavailable'}</>
+    return (
+    <button className="inline-image" onClick={() => openLink(string(src))}>
+      <FileImage size={15} />
+      {alt || 'View image'}
+    </button>
+  )},
+  table: ({ children }) => <ChatTable>{children}</ChatTable>,
+  pre: ({ children }) => {
+    const code = isValidElement<{ className?: string }>(children) ? children.props.className : ''
+    const language=code?.replace('language-', '') || ''
+    const text=textOf(children).replace(/\n$/, '')
+    const source=<Code language={language} text={text}/>
+    return language.toLowerCase()==='mermaid'?<Diagram text={text} source={source}/>:source
+  },
+}
+const plugins = [remarkGfm]
+const FormulaView=lazy(()=>import('./FormulaView'))
+export const MarkdownBody = memo(function MarkdownBody({ text }: { text: string }) {
+  const claw=useHQ(s=>s.host?.engine==='openclaw')
+  const prepared=useMemo(()=>extractMath(text),[text])
+  const components:Components=useMemo(()=>prepared.formulas.size?{...md,code:({children,...rest})=>{
+    const value=prepared.formulas.get(textOf(children))
+    if(!value)return <code className={rest.className}>{children}</code>
+    return <Suspense fallback={<code>{value.source}</code>}><FormulaView value={value}/></Suspense>
+  }}:md,[prepared])
+  return (
+    <Markdown
+      components={components}
+      remarkPlugins={plugins}
+      urlTransform={(url,property) => (!claw&&property==='href'&&phoneProposal(url) || /^(?:https?:\/\/|#)/i.test(url) || (!claw && /^(?:file:\/\/|sandbox:)?~?\//i.test(url)) ? url : '')}
+    >
+      {prepared.text}
+    </Markdown>
+  )
+})
+export const formatBytes = (bytes: number) =>
+  bytes > 1048576
+    ? (bytes / 1048576).toFixed(1) + ' MB'
+    : bytes > 1024
+      ? Math.ceil(bytes / 1024) + ' KB'
+      : bytes + ' B'
+export function FileChip({ file, remove, repair, preview, chatKey, related }: { file: Attachment; remove?: () => void; repair?:()=>void;preview?:()=>void;chatKey?:string;related?:Attachment[] }) {
+  const unavailable=useHQ(s=>s.host?.engine==='openclaw' && s.status==='online')
+  const open=()=>showFile(file,undefined,chatKey,related)
+  if(file.memo&&!repair)return <MemoPlayer file={file} chatKey={chatKey} open={open} remove={remove}/>
+  const page=file.mime==='text/html'
+  if (!remove && file.url && file.mime.startsWith('image/'))
+    return (
+      <button className="photo-tile" onClick={open} aria-label={'Open ' + file.name}>
+        <img src={file.url} alt={file.name} loading="lazy" />
+      </button>
+    )
+  const Icon = file.mime.startsWith('image/')
+    ? FileImage
+    : file.mime === 'inode/directory'
+      ? Folder
+      : file.mime === 'application/octet-stream'
+        ? File
+        : FileText
+  const chip = (
+    <div className={'file-chip'+(page&&!remove?' generated-page':'')}>
+      <button disabled={file.cached} onClick={repair??preview??open} aria-label={repair?'Choose '+file.name+' again':preview?'Review '+file.name:undefined}>
+        {file.url ? <img src={file.url} alt="" /> : file.mime.startsWith('video/')?<VideoThumb file={file}/>:<Icon size={21} />}
+        <span>
+          <strong>{file.name}</strong>
+          {file.missing ? <small>{repair?'Missing · Choose again':'Unavailable · Remove'}</small> : file.cached?<small>{unavailable?'Preview unavailable':'Reconnect to open'}</small> :
+          file.upload && file.upload!=='uploaded' ? <small role="status">{file.upload==='failed'?'Upload failed':file.upload==='waiting'?'Waiting':'Uploading…'}</small> :
+          page&&!remove ? <small>Preview page</small> : file.bytes > 0 && <small>{formatBytes(file.bytes)}</small>}
+        </span>
+      </button>
+      {remove && <Button plain icon={X} label={'Remove ' + file.name} size={14} onClick={remove} />}
+    </div>
+  )
+  return related && chatKey && !remove && !file.upload && (page || /^(video|audio)\//.test(file.mime))
+    ? <InlineAttachment key={chatKey} file={file} chatKey={chatKey}>{chip}</InlineAttachment> : chip
+}
+export function ToolStatus({ call, size }: { call: Message; size: number }) {
+  if (call.pending) return <Spinner size={size} />
+  if (call.toolFailed) return <CircleAlert aria-label="Failed" size={size} className="danger" />
+  if (call.stopped) return <CircleStop aria-label="Stopped" size={size} />
+  if (call.outcomeUnavailable) return <CircleAlert aria-label="Result unavailable" size={size} className="muted" />
+  return <Check aria-label="Finished" size={size} />
+}
+const timeFormats = new Map<string, Intl.DateTimeFormat>()
+function formatClock(time: number, language: string, timeZone: string) {
+  const id = `${language}|${timeZone}`
+  let fmt = timeFormats.get(id)
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(language || undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZone: timeZone || undefined,
+    })
+    timeFormats.set(id, fmt)
+  }
+  return fmt.format(time)
+}
+
+export const ToolGroup = memo(function ToolGroup({
+  rows,
+  notes,
+  indicator,
+  live,
+}: {
+  rows: Message[]
+  notes?: Message[]
+  indicator?: ReactNode
+  live?: boolean
+}) {
+  const keep = useHQ((s) => s.prefs.keepSteps)
+  const [revealed, show] = useState(false)
+  if (
+    !live &&
+    !keep &&
+    !revealed &&
+    !indicator &&
+    !rows.some((row) => row.pending || row.toolFailed || row.stopped)
+  )
+    return (
+      <button type="button" className="reveal-steps" data-mid={rows[0].id} onClick={() => show(true)}>
+        Show {rows.length} tool {rows.length === 1 ? 'call' : 'calls'}
+      </button>
+    )
+  const first = rows[0],
+    last = rows.at(-1)!
+  const active = rows.findLast((row) => row.pending)
+  const status = active ?? rows.find((row) => row.toolFailed || row.stopped) ?? last
+  return (
+    <details className={indicator ? 'tool-group live-steps' : 'tool-group'} data-mid={first.id}>
+      <summary className={indicator ? 'working-indicator' : undefined}>
+        {indicator ?? (
+          <>
+            <ToolStatus call={status} size={13} />
+            <span>{active?.text || workSummary(rows)}</span>
+          </>
+        )}
+        <ChevronDown size={13} />
+      </summary>
+      <div>
+        {notes?.map((m) => (
+          <p className="step-note" key={m.id} data-mid={m.id}>
+            {m.text}
+          </p>
+        ))}
+        {!live && !active && <CopySteps rows={rows} notes={notes}/>}
+        {rows.map(m=><div key={m.id}><StepDisclosure call={m}/><InlineEdit message={m}/></div>)}
+      </div>
+    </details>
+  )
+})
+function timestamp(time: number, zone: string, language: string) {
+  if (!time) return ''
+  return new Date(time).toLocaleString(language || undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone: zone || undefined,
+  })
+}
+export const Bubble = memo(function Bubble({
+  m,
+  join,
+  focus,
+  chatKey,
+  fold,
+}: {
+  m: Message
+  join: boolean
+  focus: boolean
+  chatKey?: string
+  fold?: { count: number; expanded: boolean; toggle: () => void }
+}) {
+  const [at, menu] = useState<MenuPoint & { excerpt?: string }>()
+  const [reuse, confirmReuse] = useState<{ text: string; key: string; sid?: string }>()
+  const [fact, reviewFact] = useState<{ text: string; key: string; profile: string }>()
+  const [intent, revise] = useState<TurnAction>()
+  const [manual, play] = useState(false)
+  const canShare=useHQ(s=>s.host?.platform==='darwin'||typeof navigator.share==='function')
+  const [dismissed,dismiss] = useState(false)
+  const [deliveryCheck,checking]=useState<'checking'|'review'>()
+  const [cancelling, cancel] = useState<string>()
+  const [cancellingQueue, setCancellingQueue] = useState(false)
+  const [reveal]=useState(()=>!!m.revealAt && Date.now()-m.revealAt < 350)
+  const showThought = useHQ((s) => s.prefs.readableThoughts)
+  const profile = useHQ((s) => s.active)
+  const key = useHQ((s) => chatKey ?? s.key)
+  const automatic=useHQ(s=>s.readingReply?.key===key&&s.readingReply.id===m.id)
+  const playing=manual||automatic
+  const sid = useHQ((s) => s.threads[key]?.sid)
+  const canCancelQueued = useHQ(
+    (s) => m.delivery === 'queued' && canCancelQueuedMessage(s.threads[key], m.run, s.host?.readOnly),
+  )
+  const canSide=useHQ(s=>!chatKey&&!!sid&&s.host?.engine==='openclaw'&&s.status==='online')
+  const allowReaction = useHQ(s=>s.host?.engine!=='openclaw' && s.prefs.appearance['hqn.reactions']===true && !s.host?.readOnly && s.status==='online' && !!reactionTarget(m,s.threads[key]))
+  const speaker=useHQ(s=>s.bots.find(b=>b.id===profile)?.name)
+  const badges=reactionChips(m,m.author||speaker||'Bot')
+  const placements=usePlacements(m.id)
+  const link=placements[0]
+  const child=useHQ(s=>!!s.threads[key]&&!!mainFor(s.threads[key]))
+  const shelf = useHQ((s) => chatKey ?? libraryKey(s))
+  const threadable =
+    !chatKey && !child &&
+    !profile.startsWith('room:') &&
+    !!sid &&
+    !m.decision &&
+    /^row:[1-9]\d*$/.test(m.id) &&
+    !m.pending &&
+    ['assistant', 'user'].includes(m.role)
+  const focusBox = () => document.getElementById(chatKey ? 'reply-composer' : 'composer')?.focus()
+  const favorites = useHQ((s) => s.prefs.favorites[shelf])
+  const language = useHQ((s) => s.prefs.language)
+  const tz = useHQ((s) => s.prefs.timezone)
+  const saved = favorites?.some((x) => x.id === m.id)
+  const user = m.role === 'user'
+  const quote = () => {
+    update(key, { quoted: m })
+    focusBox()
+  }
+  function insert(text: string) {
+    const draft = get().threads[key]?.draft ?? ''
+    setDraft(draft + (draft && !draft.endsWith('\n') ? '\n' : '') + text, key)
+    focusBox()
+  }
+  function useInDraft(text: string) {
+    const current = get().threads[key]
+    if (!current) return
+    if (current.draft) confirmReuse({ key, sid: current.sid, text })
+    else insert(text)
+  }
+  const read = () => {
+    if (playing) {
+      stopSpeaking()
+      play(false)
+      return
+    }
+    play(true)
+    void speak(messageWords(m), profile)
+      .catch(toast)
+      .finally(() => play(false))
+  }
+  const star = () => {
+    const list = favorites || []
+    const stored = { ...m, files: m.files?.map((f) => ({ ...f, url: undefined })) }
+    pref({
+      favorites: {
+        ...get().prefs.favorites,
+        [shelf]: saved ? list.filter((x) => x.id !== m.id) : [stored, ...list],
+      },
+    })
+    toast(saved ? 'Removed from Library' : 'Saved to Library')
+  }
+  const reactTo=(emoji:string)=>reactToMessage(key,m.id,emoji)
+  const cancelQueued = async () => {
+    if (!m.run || cancellingQueue) return
+    setCancellingQueue(true)
+    try {
+      await cancelQueuedMessage(key, m.run)
+    } catch (e) {
+      toast(e)
+    } finally {
+      setCancellingQueue(false)
+    }
+  }
+  const revisionActions: Action[] = []
+  const reuseActions: Action[] = []
+  const thread = threadable && at && get().threads[key]
+  if (thread) {
+    if (!thread.readonly && !thread.archived && !m.protectedTurn)
+      reuseActions.push({
+        label: 'Branch from here',
+        icon: GitBranch,
+        action: () => void branchChat(key, m.id),
+      })
+    if (turnBoundary(thread, m.id, 'edit'))
+      revisionActions.push({ label: 'Edit and resend', icon: Pencil, action: () => revise('edit') })
+    if (turnBoundary(thread, m.id, 'regenerate'))
+      revisionActions.push({ label: 'Regenerate reply', icon: RotateCcw, action: () => revise('regenerate') })
+    if (turnBoundary(thread, m.id, 'rewind'))
+      revisionActions.push({ label: 'Rewind to here', icon: History, action: () => revise('rewind') })
+  }
+  if (at && !m.decision && !m.protectedTurn) {
+    const rows = get().threads[key]?.rows ?? []
+    const index = rows.findIndex((row) => row.id === m.id)
+    const prompt =
+      !user && index > 0 ? rows.slice(0, index).findLast((row) => row.role === 'user') : undefined
+    if (user && m.text.trim())
+      reuseActions.unshift({ label: 'Use in draft…', icon: Pencil, action: () => useInDraft(m.text) })
+    else if (
+      prompt?.text.trim() &&
+      !prompt.protectedTurn &&
+      !prompt.decision &&
+      !prompt.files?.length &&
+      !prompt.delivery
+    )
+      reuseActions.unshift({
+        label: 'Reuse prompt in draft',
+        icon: Pencil,
+        action: () => useInDraft(prompt.text),
+      })
+    else if (!user) reuseActions.unshift({ label: 'Quote reply', icon: Reply, action: quote })
+  }
+  const targets = at ? get().bots.filter((b) => !b.hidden && b.id !== profile) : []
+  const saveFact = (): Action[] => {
+    const s = get()
+    const t = s.threads[key]
+    if (chatKey || !t || !privateBrainChat(t) || t.readonly || t.archived || t.cachedAt ||
+      s.host?.engine === 'openclaw' || s.host?.readOnly || s.status !== 'online' ||
+      !s.bots.some(b => b.id === t.profile && !b.hidden && !b.members && !b.gatewayReadOnly) ||
+      m.pending || m.delivery || m.protectedTurn || m.decision || m.update || m.commentary ||
+      !['user', 'assistant'].includes(m.role) || !m.text.trim()) return []
+    const text = at?.excerpt ?? messageWords(m)
+    return [{
+      label: 'Save to GBrain',
+      icon: BookmarkPlus,
+      action: () => {
+        focusBox()
+        reviewFact({ text, key, profile: t.profile })
+      },
+    }]
+  }
+  const items = at
+    ? menuGroups(
+        [
+          { label: 'Reply', icon: Reply, action: quote },
+          ...(canSide && m.text
+            ? [{ label: 'Ask in Side Chat', icon: MessageSquareReply, action: () => openSide(key, m.text) }]
+            : []),
+          ...(threadable
+            ? [
+                {
+                  label: link ? 'Open reply thread' : 'Reply in a thread',
+                  icon: MessageSquareReply,
+                  action: () => startThread(m),
+                },
+                ...(link
+                  ? [
+                      {
+                        label: 'Start another thread',
+                        icon: MessageSquareReply,
+                        action: () => startThread(m, true),
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
+        ],
+        [
+          { label: 'Copy', icon: Copy, action: () => void copy(messageWords(m)) },
+          ...(!m.pending &&
+          !m.delivery &&
+          !m.commentary &&
+          !m.update &&
+          ['user', 'assistant'].includes(m.role)
+            ? [
+                {
+                  label: canShare ? 'Share message…' : 'Copy readable text',
+                  icon: Share,
+                  action: () => {
+                    try {
+                      void shareText(shareMessage(m)).catch(toast)
+                    } catch (e) {
+                      toast(e)
+                    }
+                  },
+                },
+              ]
+            : []),
+          ...(targets.length
+            ? [
+                {
+                  label: 'Forward to Bot',
+                  icon: Forward,
+                  sub: targets.map((bot) => ({
+                    label: bot.name,
+                    action: () => {
+                      const to = bot.id + '::'
+                      void selectBot(bot.id).then(() => {
+                        setDraft([get().threads[to]?.draft, m.text].filter(Boolean).join('\n'), to)
+                      })
+                    },
+                  })),
+                },
+              ]
+            : []),
+          {
+            label: saved ? 'Remove from Library' : 'Save to Library',
+            icon: saved ? BookmarkCheck : Bookmark,
+            action: star,
+          },
+          ...saveFact(),
+          ...messagePins(m, key),
+          { label: playing ? 'Stop reading' : 'Read aloud', icon: playing ? VolumeX : Volume2, action: read },
+          ...(allowReaction
+            ? [
+                {
+                  label: 'React',
+                  sub: tapbacks.map(([emoji, name]) => ({
+                    label: emoji + '  ' + name,
+                    checked: m.reaction === emoji,
+                    action: () => void reactTo(emoji),
+                  })),
+                },
+              ]
+            : []),
+        ],
+        reuseActions,
+        revisionActions,
+        ...(canCancelQueued || cancellingQueue
+          ? [
+              [
+                {
+                  label: cancellingQueue ? 'Cancelling…' : 'Cancel message',
+                  icon: X,
+                  danger: true,
+                  disabled: cancellingQueue,
+                  action: () => void cancelQueued(),
+                },
+              ],
+            ]
+          : []),
+      )
+    : []
+  function showMenu(point: MenuPoint, root: Element) {
+    const selection = window.getSelection()
+    const content = root.querySelector('.markdown,.user-content')
+    const excerpt =
+      selection && content?.contains(selection.anchorNode) && content.contains(selection.focusNode)
+        ? (selection.toString().trim()?selection.toString():undefined)
+        : undefined
+    menu({ ...point, excerpt })
+  }
+  const selectionItems = (excerpt: string): Action[] => [
+    {
+      label: 'Reply to selection',
+      icon: Reply,
+      action: () => {
+        update(key, { quoted: { ...m, text: excerpt, excerpt: true, files: undefined } })
+        window.getSelection()?.removeAllRanges()
+        focusBox()
+      },
+    },
+    ...(canSide?[{label:'Ask in Side Chat',icon:MessageSquareReply,action:()=>openSide(key,excerpt)}]:[]),
+    { label: 'Copy selection', icon: Copy, action: () => void copy(excerpt) },
+    ...saveFact(),
+    ...(!chatKey ? [{ label: 'Find in chat', icon: Search, action: () => findInChat(excerpt) }] : []),
+  ]
+  const context = (e: MouseEvent) => {
+    e.preventDefault()
+    showMenu({ x: e.clientX, y: e.clientY }, e.currentTarget)
+  }
+  if (m.update)
+    return (
+      <details data-mid={m.id} className="chat-update" open={!!(m.update.question || m.update.attention || focus)}>
+        <summary>
+          <ChevronDown size={14} />
+          {m.update.title}
+        </summary>
+        <div className="markdown">
+          {m.update.kind==='command'?<pre>{m.text}</pre>:<MarkdownBody text={m.text} />}
+          <button className="copy-steps" onClick={()=>void copy(m.text)}><Copy size={13}/>Copy update</button>
+        </div>
+      </details>
+    )
+  if (m.role==='error' && dismissed && !focus) return <button className="reveal-steps" data-mid={m.id} onClick={()=>dismiss(false)}>Show error</button>
+  if (m.role === 'note' && m.questionDismissed && m.result)
+    return <DismissedQuestion mid={m.id} detail={m.result} open={focus} />
+  if (m.role === 'note' && m.result)
+    return <details className="chat-update" open={focus} data-mid={m.id}><summary><ChevronDown size={14}/>{m.text}</summary><div className="markdown">{m.protectedTurn?<div style={{whiteSpace:'pre-wrap'}}>{m.result}</div>:<MarkdownBody text={m.result}/>} </div></details>
+  if (m.role === 'note')
+    return (
+      <div data-mid={m.id} className="message-note" title={m.result}>
+        {m.text}
+      </div>
+    )
+  return (
+    <div
+      className={`message ${user ? 'user' : 'assistant'} ${join ? 'joined' : ''} ${focus ? 'match' : ''} ${m.role === 'error' ? 'has-error' : ''}`}
+      data-mid={m.id}
+    >
+      {!!m.time && (
+        <time dateTime={new Date(m.time).toISOString()}>
+          {formatClock(m.time, language || '', tz || '')}
+        </time>
+      )}
+      {m.author && <div className="author">{m.author}</div>}
+      {m.sourceLine && <small className="message-source">{m.sourceLine}</small>}
+      {m.fallback && <details className="chat-update model-change">
+        <summary><ChevronDown size={14}/>Model fallback · {m.fallback.title}</summary>
+        <span>{m.fallback.detail || 'The requested model was unavailable.'}</span>
+      </details>}
+      {m.replyContext && <button className="quoted-context" onClick={()=>{
+        const ref=m.replyContext?.id
+        const target=ref && get().threads[key]?.rows.find(r=>r.id==='row:'+ref || r.sourceId===ref)
+        if (target && !chatKey) set({focusMessage:target.id})
+        else if (target) Array.from(document.querySelectorAll<HTMLElement>('[data-mid]')).find(e=>e.dataset.mid===target.id)?.scrollIntoView({block:'center'})
+        else toast('The original message is outside this page.')
+      }}>↩ {m.replyContext.text}</button>}
+      <div className="bubble-line">
+        <div
+          className={'bubble'+(reveal?' immediate-answer':'')}
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+              e.preventDefault()
+              const rect = e.currentTarget.getBoundingClientRect()
+              showMenu({ x: rect.left, y: rect.bottom + 6 }, e.currentTarget)
+            }
+          }}
+          title={timestamp(m.time, tz, language)}
+          onContextMenu={context}
+        >
+          {showThought && m.thought && (
+            <details className="thought-detail">
+              <summary>Thinking{m.thoughtSeconds?' · '+m.thoughtSeconds+'s':''}</summary>
+              <p>{m.thought}</p>
+            </details>
+          )}
+          {m.files?.map((file, i) => (
+            <FileChip file={file} key={file.id + i} chatKey={key} related={m.files} />
+          ))}
+          {m.text &&
+            (user ? (
+              <div className="user-content">
+                {m.voiceTitle && m.text.startsWith(m.voiceTitle + '\n\n') ? (
+                  <details className="voice-record" open={focus || undefined}>
+                    <summary><ChevronDown size={15} />{m.voiceTitle}</summary>
+                    <div>{m.text.slice(m.voiceTitle.length + 2)}</div>
+                    {fold && <button className="link" aria-expanded={fold.expanded} onClick={fold.toggle}>
+                      {fold.expanded ? 'Hide' : 'Show'} original messages ({fold.count})
+                    </button>}
+                  </details>
+                ) : <UserText text={m.text} />}
+              </div>
+            ) : (
+              <div className="markdown">
+                <FileContext.Provider value={{key,m}}><MarkdownBody text={m.text} /></FileContext.Provider>
+              </div>
+            ))}
+          {!user&&!m.pending&&!m.delivery&&!m.protectedTurn&&!m.author&&(m.files?.length||/\.html?|\.tile\.json/i.test(m.text))?
+            <TileDelivery threadKey={key} message={m}/>:null}
+        </div>
+        {!m.pending && (
+          <span className="message-actions">
+            <Button plain icon={Reply} label="Reply" size={15} onClick={quote} />
+            <Button plain icon={Clipboard} label="Copy message" size={15} onClick={() => void copy(messageWords(m))} />
+            <Button
+              plain
+              icon={MoreHorizontal}
+              data-message-menu
+              label="Message actions"
+              size={16}
+              aria-haspopup="menu"
+              aria-expanded={!!at}
+              onClick={(e) => {
+                if (at) return menu(undefined)
+                const root = e.currentTarget.closest('.bubble-line')?.querySelector('.bubble')
+                const point = anchor(e, false, user)
+                // A window shortcut clicks the action button without focusing it.
+                // Let Menu return to the bubble or composer that actually invoked it.
+                if (e.detail === 0 && document.activeElement !== e.currentTarget) delete point.trigger
+                if (root) showMenu(point, root)
+                else menu(point)
+              }}
+            />
+          </span>
+        )}
+      </div>
+      {threadable && link && <Markers placements={placements}/>}
+      {!!badges.length&&<div role="group" aria-label="Reactions" className="message-reactions">{badges.map(({emoji,authors,mine})=>{
+        const label=reactionName(emoji)+' from '+authors.join(', ')
+        const badge=emoji+(authors.length>1?' '+authors.length:'')
+        return mine&&allowReaction?<button key={emoji} aria-label={'Remove reaction '+label} onClick={()=>void reactTo(emoji)} title={label}>{badge}</button>
+          :<span key={emoji} role="img" aria-label={label} title={label}>{badge}</span>
+      })}</div>}
+      {m.recovery && <div className="message-recovery">
+        {m.recovery==='billing' ? <button onClick={()=>openAgent('system','usage',profile)}>View usage</button>
+        : m.recovery==='reconnect' || m.recovery==='start' ? <button onClick={()=>void loadChat(key,false,'retry')}>Reconnect</button>
+        : m.recovery==='owner' ? <button onClick={()=>set({gatewayOpen:true})}>Check gateway</button>
+        : <button onClick={()=>{
+           const t=get().threads[key]
+           const i=t?.rows.findIndex(r=>r.id===m.id)
+           const prompt=t?.rows.slice(0,i).findLast(r=>r.role==='user')
+           if(!prompt || prompt.decision || prompt.protectedTurn || prompt.files?.length || prompt.delivery) return toast('Review the original request before sending a new message.')
+           if(t.draft && t.draft!==prompt.text)return toast('Finish your current draft first.')
+           setDraft(prompt.text,key)
+           focusBox()
+         }}>{m.recovery==='context'?'Shorten request':'Review request'}</button>}
+        <button onClick={()=>void copy(m.text)}>Copy error</button>
+        <button onClick={()=>dismiss(true)}>Dismiss</button>
+      </div>}
+      {m.delivery && (
+        <div className="delivery">
+          {m.decision && m.delivery === 'unknown' ? (
+            <span>Delivery unconfirmed · Check the original request</span>
+          ) : m.delivery === 'sending' ? (
+            m.uploadAttempt && m.files?.some(f => f.upload === 'waiting' || f.upload === 'uploading') ? (
+              <button disabled={cancelling === m.uploadAttempt} onClick={async () => {
+                const attempt = m.uploadAttempt
+                const chat = get().threads[key]
+                if (!attempt || !chat?.rows.some(row => row.id === m.id && row.uploadAttempt === attempt)) return
+                cancel(attempt)
+                try {
+                  const stopped = await window.hq.call('cancelUpload', { profile: chat.profile, id: m.id, attempt })
+                  if (!stopped && get().threads[key]?.rows.some(row => row.uploadAttempt === attempt))
+                    toast('This upload has finished. Check the message for delivery.')
+                } catch (error) {
+                  cancel(undefined)
+                  toast(error)
+                }
+              }}>{cancelling === m.uploadAttempt ? 'Cancelling…' : 'Cancel upload'}</button>
+            ) : 'Sending…'
+          ) : m.delivery === 'queued' ? (
+            <>
+              <span>{cancellingQueue ? 'Cancelling…' : 'Queued'}</span>
+              {canCancelQueued && !cancellingQueue && (
+                <button onClick={() => void cancelQueued()}>Cancel</button>
+              )}
+            </>
+          ) : (
+            <>
+              <span role={m.delivery === 'failed' && m.files?.length ? 'alert' : undefined}>{m.delivery === 'unknown' ? 'Delivery unconfirmed' : m.result || 'Couldn’t send'}</span>
+              {m.delivery==='unknown' && <button disabled={deliveryCheck==='checking'} onClick={async()=>{
+                checking('checking')
+                const found=await checkFailed(m.id,key)
+                checking(found===false?'review':undefined)
+              }}>{deliveryCheck==='checking'?'Checking…':'Check delivery'}</button>}
+              {m.delivery==='unknown' && deliveryCheck==='review' && <span>Still unconfirmed. Check the chat before sending again.</span>}
+              {m.files?.some(f=>f.missing)?<span>Edit to replace missing files.</span>:
+                (m.delivery==='failed'||deliveryCheck==='review')&&<button onClick={()=>{checking(undefined);void send(undefined,false,m.id,key)}}>{m.delivery==='failed'?'Retry':'Send again'}</button>}
+              <button
+                onClick={() => {
+                  if (editFailed(m.id, key)) focusBox()
+                }}
+              >
+                Edit
+              </button>
+              <button onClick={() => discardFailed(m.id, key)}>Dismiss</button>
+            </>
+          )}
+        </div>
+      )}
+      {at && (
+        <Menu at={at} close={() => menu(undefined)} items={at.excerpt ? selectionItems(at.excerpt) : items} />
+      )}
+      {fact?.key === key && (
+        <GBrainSave profile={fact.profile} initial={fact.text} chatKey={key} onClose={() => reviewFact(undefined)} />
+      )}
+      {reuse && (
+        <Dialog label="Insert into draft?" header onClose={() => confirmReuse(undefined)} footer={<>
+          <button className="secondary" data-focus onClick={() => confirmReuse(undefined)}>Cancel</button>
+          <button className="primary" onClick={() => {
+            confirmReuse(undefined)
+            const current = get().threads[key]
+            if (current && key === reuse.key && current.sid === reuse.sid) insert(reuse.text)
+          }}>Insert</button>
+        </>}>
+          <div className="dialog-body">Add this message after your current text.</div>
+        </Dialog>
+      )}
+      {intent && <ReviseTurn threadKey={key} mid={m.id} action={intent} close={() => revise(undefined)} />}
+    </div>
+  )
+})

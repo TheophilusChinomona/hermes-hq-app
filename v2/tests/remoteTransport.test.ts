@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import test, { type TestContext } from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
+import { WebSocketServer, type WebSocket } from 'ws'
+import { remoteAttach } from '../electron/remoteTransport'
+import { GatewayClient } from '../vendor/hermes/node/gateway-client'
+
+const base = 'https://studio.example:10000/subpath/'
+
+test('remote attach uses only the supplied HTTPS gateway and an encoded, single-use ticket', async () => {
+  const grant = await remoteAttach(base, 'Bot-one', async (path, init) => {
+    assert.equal(path, '/api/auth/ws-ticket')
+    assert.equal(init?.method, 'POST')
+    assert.equal(init?.redirect, 'error')
+    assert.equal(init?.body, '{}')
+    assert.equal(new Headers(init?.headers).get('content-type'), 'application/json')
+    return Response.json({ ticket: 'A+B=/&?', url: 'wss://other.example/' })
+  })
+  const url = new URL(grant.url)
+  assert.equal(url.origin, 'wss://studio.example:10000')
+  assert.equal(url.pathname, '/subpath/api/ws')
+  assert.deepEqual(
+    [...url.searchParams],
+    [
+      ['profile', 'Bot-one'],
+      ['ticket', 'A+B=/&?'],
+    ],
+  )
+  assert.deepEqual(grant.protocols, [])
+  assert.equal(grant.dashboardProfile, 'Bot-one')
+})
+
+test('invalid addresses and profile names fail before authentication, and error bodies stay private', async () => {
+  const never = async () => assert.fail('must not issue a ticket')
+  for (const target of [
+    'http://studio.example',
+    'https://a:b@studio.example',
+    base + '?token=example',
+    'invalid',
+  ]) {
+    await assert.rejects(remoteAttach(target, 'default', never), /HTTPS address/)
+  }
+  await assert.rejects(remoteAttach(base, '../bot', never), /profile/)
+  await assert.rejects(remoteAttach(base, 'bot', never, true), /profile/)
+  await assert.rejects(
+    remoteAttach(base, 'default', async () => new Response('secret', { status: 401 })),
+    {
+      message: 'Hermes refused the connection. Sign in again.',
+    },
+  )
+  await assert.rejects(
+    remoteAttach(base, 'default', async () => new Response('secret')),
+    /valid connection ticket/,
+  )
+  await assert.rejects(
+    remoteAttach(base, 'default', async () => Response.json({ ticket: '' })),
+    /valid connection ticket/,
+  )
+})
+
+type Frame = { id: string; method: string; params: Record<string, unknown> }
+
+// Real Node WebSocket upgrade and RPCs on loopback only. No Hermes installation,
+// user credentials, live dashboard or changes to global TLS settings.
+async function fixture(
+  t: TestContext,
+  options: { local?: boolean; rejectHello?: boolean; timeout?: number } = {},
+) {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(typeof address === 'object' && address)
+  const loopback = 'ws://127.0.0.1:' + address.port
+  const calls: Frame[] = []
+  const upgrades: string[] = []
+  let tickets = 0
+  server.on('connection', (socket, req) => {
+    upgrades.push(req.url ?? '')
+    if (!options.local) {
+      assert.equal(req.headers.origin, undefined)
+      assert.equal(req.headers.authorization, undefined)
+      assert.equal(req.headers['sec-websocket-protocol'], undefined)
+    }
+    socket.on('message', (data) => {
+      const frame: Frame = JSON.parse(data.toString())
+      calls.push(frame)
+      const { id, method } = frame
+      if (options.rejectHello && method === 'client.hello') {
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unsupported' } }))
+        return
+      }
+      const result =
+        method === 'runtime.describe'
+          ? { session_create: { parameters: ['client', 'request_id', 'source'], sources: ['gui'] } }
+          : { session_id: 's1' }
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })
+  })
+  const client = new GatewayClient({
+    source: 'gui',
+    client: { name: 'hq-bot', version: '2' },
+    startupTimeoutMs: options.timeout ?? 3000,
+    requestTimeoutMs: 3000,
+    connect: async () => {
+      if (options.local)
+        return { url: loopback, protocols: ['hermes-gateway-v1'], profile_id: 'local', instance_id: 'test' }
+      const grant = await remoteAttach(base, 'Bot-one', async () =>
+        Response.json({ ticket: 'private-' + ++tickets }),
+      )
+      const url = new URL(grant.url)
+      return { ...grant, url: loopback + url.pathname + url.search }
+    },
+  })
+  t.after(() => {
+    client.kill()
+    server.clients.forEach((socket) => socket.terminate())
+    server.close()
+  })
+  const connected = async () =>
+    (await once(server, 'connection', { signal: AbortSignal.timeout(5000) }))[0] as WebSocket
+  const first = connected()
+  client.start()
+  client.drain()
+  return { client, connected, first, calls, upgrades }
+}
+
+function ready(ws: WebSocket, authority = true, hello = true) {
+  const payload = { session_authority: authority, resumed_handshake: hello, heartbeat: true }
+  ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload } }))
+}
+
+test('dashboard waits for readiness, scopes sessions, and obtains a fresh ticket after a dropped connection', async (t) => {
+  const { client, calls, connected, first, upgrades } = await fixture(t)
+  const roster = client.request('profiles.list')
+  const socket = await first
+  await wait(25)
+  assert.equal(calls.length, 0)
+  ready(socket)
+  await roster
+  assert.equal(calls[0].method, 'client.hello')
+  assert.deepEqual(calls[0].params.capabilities, { server_requests: true })
+  assert.deepEqual(calls.find((f) => f.method === 'client.capabilities')?.params.client, {
+    name: 'hq-bot',
+    version: '2',
+    kind: 'desktop',
+  })
+  assert.deepEqual(calls.find((f) => f.method === 'runtime.describe')?.params, {})
+  assert.deepEqual(calls.find((f) => f.method === 'profiles.list')?.params, {})
+  await client.request('session.create')
+  assert.equal(calls.at(-1)?.params.source, 'gui')
+  assert.equal(calls.at(-1)?.params.profile, 'Bot-one')
+  await client.request('prompt.submit', { session_id: 's1', submission_id: 'test' })
+  assert.deepEqual(calls.at(-1)?.params, { session_id: 's1', input_id: 'test', profile: 'Bot-one' })
+  await assert.rejects(client.request('session.list', { profile: 'another' }), /profile changed/)
+  await assert.rejects(client.request('model.disconnect', { slug: 'test' }), /provider keys/)
+  await assert.rejects(client.request('model.save_key', { slug: 'test', api_key: 'test' }), /provider keys/)
+  assert.equal(
+    calls.some((frame) => frame.method.startsWith('model.')),
+    false,
+  )
+
+  const next = connected()
+  socket.terminate()
+  const replacement = await next
+  const before = calls.length
+  ready(replacement, true, false)
+  await client.request('session.resume', { session_id: 's1' })
+  assert.equal(calls[before].method, 'client.capabilities')
+  assert.equal(calls.at(-1)?.params.profile, 'Bot-one')
+  assert.deepEqual(upgrades, [
+    '/subpath/api/ws?profile=Bot-one&ticket=private-1',
+    '/subpath/api/ws?profile=Bot-one&ticket=private-2',
+  ])
+  assert.doesNotMatch(client.getLogTail(), /private-/)
+})
+
+test('a refused client.hello falls back on the same connection', async (t) => {
+  const { client, calls, first, upgrades } = await fixture(t, { rejectHello: true })
+  ready(await first)
+  await client.request('session.list')
+  assert.ok(calls.some((f) => f.method === 'client.capabilities' && f.params.server_requests === true))
+  assert.equal(upgrades.length, 1)
+})
+
+test('legacy dashboards never receive a chat request or trigger a reconnect loop', async (t) => {
+  const { client, first, calls } = await fixture(t)
+  const pending = client.request('session.create')
+  ready(await first, false, false)
+  await assert.rejects(pending, /session authority/)
+  await wait(15)
+  assert.ok(calls.every((f) => f.method === 'client.capabilities'))
+  assert.doesNotMatch(client.getLogTail(), /scheduling gateway reconnect/)
+})
+
+test('a silent dashboard releases callers and never logs the ticket', async (t) => {
+  const { client, first } = await fixture(t, { timeout: 150 })
+  const pending = client.request('profiles.list')
+  await first
+  await assert.rejects(pending, /did not become ready/)
+  assert.doesNotMatch(client.getLogTail(), /private-/)
+})
+
+test('local one-use grants still describe and create without a gateway.ready announcement', async (t) => {
+  const { client, calls, first } = await fixture(t, { local: true })
+  await first
+  await client.request('session.create')
+  assert.equal(calls[0].method, 'runtime.describe')
+  assert.equal(calls.at(-1)?.params.profile, undefined)
+})

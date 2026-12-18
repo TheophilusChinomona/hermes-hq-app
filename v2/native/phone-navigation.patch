@@ -1,0 +1,234 @@
+--- a/App/Root/MainTabController.swift
++++ b/App/Root/MainTabController.swift
+@@ -38,6 +38,7 @@
+     override func setViewControllers(_ viewControllers: [UIViewController]?, animated: Bool) {
+         // [taborder] Every set goes in the owner's order for this gateway (Settings › Tabs), whoever builds the list.
+         builtTabs = viewControllers ?? []
++        for tab in builtTabs { HQNavigation.install(on: tab.tabBarItem) }
+         #if targetEnvironment(macCatalyst)
+         SidebarLayout.migrateIfNeeded(for: services.account?.id, in: .standard,
+                                       botsHaveRow: services.account?.isOpenClaw == true || !MacSidebar.botsInSidebar)
+@@ -1004,7 +1005,14 @@
+     /// takes only an image, so this one is 120 frames a turn (as smooth as the screen draws, owner: "A TON smoother"
+     /// than 485's 12); the app's own bars turn a real ring over `Spinner.still` (`TabIconView`). Not resized by the
+     /// system bar, so drawn at the idle calendar's size there (`jobs`).
+-    static let jobsRunning = jobsRunning(pointSize: jobsBarSize, weight: .semibold, systemBar: true)
++    static let jobsRunning: UIImage = {
++        let still = UIImage(named: "HQTab-jobs-running")!.withRenderingMode(.alwaysTemplate)
++        // Spinner takes the outer radius. The Jobs artwork draws its stroke at 8.45 on the 24-point grid.
++        let stroke: CGFloat = 1.85
++        let spinner = Spinner(still: still, centre: CGPoint(x: 12, y: 13.2), radius: 8.45 + stroke / 2, line: stroke)
++        spinners.setObject(SpinnerBox(spinner), forKey: still)
++        return runningImage(spinner)
++    }()
+ 
+     /// The Jobs tab's calendar in the system bar, a plain image so it can be bigger and bolder than the bar draws
+     /// symbols (owner 2026-10-30 on 492: "the Jobs icon still looks smaller than the rest"). Its white grid left it
+@@ -1097,7 +1105,10 @@
+ 
+     /// The running icon as one animated image (24 frames, one turn a second; one still frame with Reduce Motion or on Mac, where `TabIconView` rotates its ring on the GPU).
+     static func jobsRunning(pointSize: CGFloat, weight: UIImage.SymbolWeight = .regular, systemBar: Bool = false) -> UIImage {
+-        let spinner = jobsSpinner(pointSize: pointSize, weight: weight, systemBar: systemBar)
++        runningImage(jobsSpinner(pointSize: pointSize, weight: weight, systemBar: systemBar))
++    }
++
++    private static func runningImage(_ spinner: Spinner) -> UIImage {
+         #if targetEnvironment(macCatalyst)
+         let count = 1
+         #else
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -149,7 +149,7 @@
+     private var savedTab: Int?
+ 
+     private var jobsNav: UINavigationController?
+-    private static let jobsIcon = TabIcons.jobs
++    private static let jobsIcon = HQNavigation.jobs.image(selected: false)
+     /// The Jobs list (its row marks the job on show in the right pane).
+     var jobs: JobsViewController? { jobsNav?.viewControllers.first as? JobsViewController }
+     private var tab3Nav: UINavigationController?
+@@ -314,6 +314,7 @@
+         let image = count > 0 ? TabIcons.jobsRunning : Self.jobsIcon
+         guard item.image !== image else { return }
+         AppLog.trace("pages", "jobs tab spinner \(count > 0 ? "on" : "off") (\(count) working)")
++        item.selectedImage = count > 0 ? image : HQNavigation.jobs.image(selected: true)
+         item.image = image
+     }
+ 
+--- a/App/Root/TabMotion.swift
++++ b/App/Root/TabMotion.swift
+@@ -37,6 +37,7 @@
+         case bot, kanban, typing, clock, sunrise, spread
+         case gear, grid, plug, person, message, folder, branch, gauge, tree, sparkles, sign, stack, pin, tiles, terminal, checklist, bag
+         case changes, star, bars, favorite
++        case hq
+     }
+ 
+     private final class GenerationBox { var value: UInt = 0 }
+@@ -81,6 +82,7 @@
+         let bold: Bool
+         let raster: UIImage?
+         let viewBoundsSize: CGSize
++        var navigationSheet: UIImage? = nil
+     }
+ 
+     private struct PreparedPlayback: @unchecked Sendable {
+@@ -277,6 +278,7 @@
+ 
+     static func kind(of source: UIImage) -> Kind? {
+         if TabIcons.spinner(of: source) != nil { return nil }       // the running Jobs ring turns already
++        if let place = HQNavigation.place(for: source) { return place.kind }
+         if source === TabIcons.jobs { return .clock }
+         if let glyph = TabIcons.glyph(of: source) { return glyph.shape == .bot ? .bot : .kanban }
+         // The system bar's symbol (filled, or bold) and the app's bars' outline (`TabIcons.barSymbol`).
+@@ -382,6 +384,11 @@
+     private static func artRequest(_ kind: Kind, source: UIImage, in view: UIImageView) -> ArtRequest? {
+         let scale = view.traitCollection.displayScale > 0 ? view.traitCollection.displayScale : 3
+         let bold = view.traitCollection.legibilityWeight == .bold
++        if let place = HQNavigation.place(for: source), let sheet = place.sheet {
++            return ArtRequest(kind: kind, glyph: nil, symbol: source, origin: .zero, size: source.size,
++                              scale: scale, room: 0, bold: bold, raster: nil, viewBoundsSize: view.bounds.size,
++                              navigationSheet: sheet)
++        }
+         switch kind {
+         case .bot, .kanban:
+             guard let glyph = TabIcons.glyph(of: source) else { return nil }
+@@ -403,8 +411,10 @@
+     }
+ 
+     private nonisolated static func computeMotion(_ req: ArtRequest) -> Motion? {
++        if let sheet = req.navigationSheet { return HQNavigation.motion(sheet: sheet) }
+         let art = SymbolArt(symbol: req.symbol, origin: req.origin, size: req.size, scale: req.scale, room: req.room)
+         let motion: Motion?
+         switch req.kind {
++        case .hq: return nil // HQ animation sheets are handled above.
+         case .bot, .kanban: motion = req.glyph.flatMap { glyphMotion($0, kind: req.kind, art: art) }
+         case .typing: motion = typing(art)
+--- a/App/Theme/DesktopTabBar.swift
++++ b/App/Theme/DesktopTabBar.swift
+@@ -788,6 +788,14 @@
+     }
+ 
+     func apply(selected: Bool) {
++        // iPad's optional desktop bar hosts the same two weights as the system bar.
++        if let place = HQNavigation.place(for: item) {
++            let image = TabIcons.spinner(of: item.image)?.still ?? place.image(selected: selected)
++            if icon.icon !== image {
++                TabMotion.cancel(in: icon)
++                icon.icon = image
++            }
++        }
+         if style == .glass {
+             let standard = Theme.isStandard(Theme.shared.state)
+             // [openclaw-look] The mockup's tabs: the picked one in the accent, the others in the bar's bright ink.
+@@ -810,7 +818,8 @@
+         )
+         badgeLeading?.constant = Self.badgeOffset * scale   // the glyph grows with UI Scale; the badge stays at its edge
+         // A drawn glyph (Bots, Kanban) ignores the symbol configuration: redraw it at the same size so it scales with UI Scale.
+-        if scale != drawnScale, let image = TabIcons.redrawn(item.image, pointSize: TabIcons.pointSize * scale) {
++        if HQNavigation.place(for: item) == nil, scale != drawnScale,
++           let image = TabIcons.redrawn(item.image, pointSize: TabIcons.pointSize * scale) {
+             icon.icon = image
+             drawnScale = scale
+         }
+--- a/App/Pages/More/MoreLauncher.swift
++++ b/App/Pages/More/MoreLauncher.swift
+@@ -13,12 +13,7 @@
+ 
+     static func symbol(_ row: MoreRow) -> UIImage? {
+         let size = HQFont.scaled(18)
+-        switch row.id {
+-        case "kanban": return TabIcons.kanban(pointSize: size)
+-        case PagesTabs.botsRowID: return TabIcons.bot(pointSize: size)
+-        default:
+-            return MoreViewController.glyph(row, configuration: UIImage.SymbolConfiguration(pointSize: size, weight: .regular))
+-        }
++        return MoreViewController.glyph(row, configuration: UIImage.SymbolConfiguration(pointSize: size, weight: .regular))
+     }
+ 
+     static func style(_ content: inout UIListContentConfiguration, for row: MoreRow) {
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -293,5 +293,5 @@
+         searchUI = MoreSearchUI(host: self, menu: collectionView, sections: sections)   // [morepages] §18
+         #if !targetEnvironment(macCatalyst)
+-        let gear = UIBarButtonItem(image: UIImage(systemName: "gearshape"), primaryAction: UIAction { [weak self] _ in
++        let gear = UIBarButtonItem(image: HQNavigation.settings.image(selected: false), primaryAction: UIAction { [weak self] _ in
+             (self?.tabBarController as? MainTabController)?.showSettings()
+         })
+@@ -526,6 +526,7 @@
+     /// [desktoplook2] The row's glyph alone, as a template the cell tints. A symbol filled for its white-on-tile look
+     /// takes its outline form when there is one, so every glyph has the sidebar's one weight (UX study #197).
+     static func glyph(_ row: MoreRow, configuration: UIImage.SymbolConfiguration? = nil) -> UIImage? {
++        if let icon = HQNavigation.page(row.id) { return icon.image(selected: false) }
+         // [more-bots] The Bots tab's drawn head is solid for the system bar and the tile: here its outline, as its own bars draw it.
+         if let image = row.image { return (TabIcons.redrawn(image, pointSize: 15) ?? image).withRenderingMode(.alwaysTemplate) }
+         let config = configuration ?? UIImage.SymbolConfiguration(pointSize: MacIdiom.half(15), weight: .regular)
+--- a/App/Settings/TabOrderPage.swift
++++ b/App/Settings/TabOrderPage.swift
+@@ -578,6 +578,24 @@
+     /// The tab's own glyph, at a row's size.
+     @ViewBuilder
+     private func icon(_ tab: TabChoice, page: PageChoice?) -> some View {
++        if let icon = navigationIcon(tab) {
++            Image(uiImage: icon.image(selected: false)).resizable().scaledToFit()
++                .frame(width: glyphPoints, height: glyphPoints)
++        } else {
++            fallbackIcon(tab, page: page)
++        }
++    }
++
++    private func navigationIcon(_ tab: TabChoice) -> HQNavigation? {
++        switch tab {
++        case .main(.workspace): Self.workspaceTitle == "Kanban" ? .board : nil
++        case .main(let tab): HQNavigation.page(tab.key)
++        case .page(let id): HQNavigation.page(id)
++        }
++    }
++
++    @ViewBuilder
++    private func fallbackIcon(_ tab: TabChoice, page: PageChoice?) -> some View {
+         switch tab {
+         case .main(.bots): Image(uiImage: botGlyph)
+         case .main(.sessions): symbol("bubble.left.and.bubble.right")
+@@ -611,7 +629,7 @@
+         DeviceWord.isMac ? TabIcons.bot(pointSize: macGlyphPoints, line: 0.07) : TabIcons.bot(pointSize: glyphPoints, line: 0.09)
+     }
+     private var kanbanGlyph: UIImage {
+-        DeviceWord.isMac ? TabIcons.kanban(pointSize: macGlyphPoints * 0.9, line: 0.07) : TabIcons.kanban(pointSize: glyphPoints, line: 0.09)
++        DeviceWord.isMac ? TabIcons.kanban(pointSize: macGlyphPoints * 0.9, line: 0.07) : HQNavigation.board.image(selected: false)
+     }
+ 
+     @ViewBuilder
+--- a/Tests/TabMotionTests.swift
++++ b/Tests/TabMotionTests.swift
+@@ -134,6 +134,29 @@
+         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+         try? strip.pngData()?.write(to: folder.appendingPathComponent(name.replacingOccurrences(of: " ", with: "_") + ".png"))
+         print("[tabmotion-strip] \(folder.path)")
++    }
++
++    @Test func hqNavigationTemplatesAndMotionArePaired() throws {
++        let item = UITabBarItem(title: "Files", image: nil, tag: TabChoice.page("files").tag)
++        item.accessibilityIdentifier = "tab-page-files"
++        HQNavigation.install(on: item)
++        #expect(item.image === HQNavigation.files.image(selected: false))
++        #expect(item.selectedImage?.pngData() == HQNavigation.files.image(selected: true).pngData())
++        for id in TabChoice.pageIDs {
++            #expect(HQNavigation.page(id) != nil, "Missing HQ artwork for \(id)")
++        }
++        for place in HQNavigation.allCases {
++            let idle = place.image(selected: false)
++            let active = place.image(selected: true)
++            #expect(idle.size == CGSize(width: 24, height: 24))
++            #expect(idle.pngData() != active.pngData())
++            #expect(TabMotion.kind(of: idle) == place.kind)
++            let sheet = try #require(place.sheet)
++            let motion = try #require(HQNavigation.motion(sheet: sheet))
++            #expect(motion.frames.count == 64)
++            #expect(motion.size == CGSize(width: 32, height: 32))
++        }
++        #expect(TabIcons.spinner(of: TabIcons.jobsRunning) != nil)
+     }
+ 
+     @Test func phoneDockPlaysTheSelectedArtworkAndCancelsStaleFrames() async throws {

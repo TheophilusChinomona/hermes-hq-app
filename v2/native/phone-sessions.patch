@@ -1,0 +1,631 @@
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -863,6 +863,12 @@
+         let sessions = SessionStore(client: client, account: account, cacheDirectory: directory,
+             autoStart: false, snapshot: seed, configure: { [bots, attachments] sessions in
+             sessions.readOnlyGateway = self.readOnlyGateway
++            // New Hermes accounts on iPhone and iPad start with a one-line preview.
++            // Existing saved preferences, including an explicit off, always win.
++            if !DeviceWord.isMac, !account.isOpenClaw, sessions.syncStartedEmpty {
++                sessions.view.recentPreview = true
++                sessions.device.view.recentPreview = true
++            }
+             // [own-folder] A bot's own chat, whose folder New Chat leaves out of its projects.
+             sessions.botChatId = { [weak bots] profile in bots?.profile(named: profile)?.canonicalSession?.openId }
+             // [sessions-m9] A row's pending line (3x-sessions §9.4): a send that may never have arrived wins over words
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -73,6 +73,7 @@
+     private var pageEdgeSwipeSpent = false
+     /// [sessions-motion] Settles a `slide` still running at once (nil when none is).
+     private var finishSlide: (() -> Void)?
++    private var activePager: SessionsSlide?
+     /// The Other Apps page while it is in the stack (its rows' actions and reloads go through this list).
+     private weak var otherAppsPage: OtherAppsViewController?
+     /// The roster by profile, rebuilt once per reload: rows draw their owner's name and head from it.
+@@ -298,6 +298,10 @@
+         return drop
+     }()
+     private var barCapsule: PageBarCapsule?
++    private var phoneTools: PhoneSessionTools?
++    private var phoneOffsets: [SessionPills: CGFloat] = [:]
++    private var phoneList: Bool { phoneTools != nil && !isProjectPage }
++    private var phoneFolders: Bool { phoneList && store?.view.pills == .projects }
+     /// Compact `All Bots ⌄` scope picker and 1-click `New`/`Working` status toggles folded into the Mac navigation bar
+     /// when no Projects switch is shown.
+     private var macScopeItem: UIBarButtonItem?
+@@ -317,7 +321,10 @@
+               let bar = navigationController?.navigationBar, !bar.isHidden else { return nil }
+         return (bar, bar.hqTrailingButtonRect)
+     }
+-    func openSearchFromKeyboard() { barCapsule?.openSearch() }   // [m9/ipad] Command-F, Command-Shift-F
++    func openSearchFromKeyboard() {
++        if let phoneTools { phoneTools.field.becomeFirstResponder() }
++        else { barCapsule?.openSearch() }
++    }   // [m9/ipad] Command-F, Command-Shift-F
+     private let swipePeek = SwipePeek(key: SwipePeek.sessionsKey, markerId: "sessions.peek", revealColor: .systemGray, symbol: "ellipsis.circle.fill")
+     static let peekKey = SwipePeek.sessionsKey
+ 
+@@ -375,10 +382,18 @@
+             search.searchBar.placeholder = SessionsSearchWords.placeholder(botName: nil)
+             search.searchBar.searchTextField.accessibilityIdentifier = "sessions.search.field"
+             collectionView.keyboardDismissMode = .onDrag
++            let phone = PhoneDock.enabled && services.account?.isOpenClaw != true && store != nil
++            let menu: () -> [UIMenuElement] = { [weak self] in self?.filterMenu() ?? [] }
++            if phone {
++                let tools = PhoneSessionTools(menu: menu)
++                tools.onQuery = { [weak self] in self?.updateQuery($0) }
++                tools.onSubmit = { [weak self] in self?.pendingSearch?() }
++                phoneTools = tools
++            }
+             let capsule = PageBarCapsule(host: self, configuration: .init(
+                 page: "sessions",
+-                filterMenu: { [weak self] in self?.filterMenu() ?? [] },
+-                search: search,
++                filterMenu: phone ? nil : menu,
++                search: phone ? nil : search,
+                 // [sessions-m9] The New Chat sheet, a picked chip's bot lit (§7.3).
+                 compose: .action({ [weak self] in
+                     guard let self else { return }
+@@ -428,6 +443,7 @@
+         if UserDefaults.standard.bool(forKey: "HQDebugProjectRowsUnfold") { store?.projectRowsOpenPages = false }
+         #endif
+         installHeader()          // [sessions-m9]
++        phoneTools?.install(in: view)
+         let refresh = UIRefreshControl()
+         refresh.addAction(UIAction { [weak self] _ in self?.pulledToRefresh() }, for: .valueChanged)
+         collectionView.hqInstallRefresh(refresh)
+@@ -587,6 +603,13 @@
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
+         layoutHeader()
++        if let tools = phoneTools {
++            let room = max(64, view.bounds.maxY - tools.frame.minY - view.safeAreaInsets.bottom + 12)
++            if abs(collectionView.contentInset.bottom - room) > 0.5 {
++                collectionView.contentInset.bottom = room
++                collectionView.verticalScrollIndicatorInsets.bottom = room
++            }
++        }
+     }
+ 
+     private func makeLayout() -> UICollectionViewLayout {
+@@ -731,7 +754,7 @@
+             let detail = session.isMainChat || isOpenClaw ? baseDetail.union([.preview]) : baseDetail
+             let muted = BotMuteCenter.shared.isMuted(session.profile)   // UX study #248
+             let origin = session.origin          // where it came from: the platform's mark before the title
+-            let compact = self.compactKeys.contains(id)   // [sessions-layout] Pinned: one line
++            let compact = self.compactKeys.contains(id) && (isOpenClaw || !detail.contains(.preview))
+             let short = self.shortKeys.contains(id)       // [sessions-layout] New for You: one line of preview
+             let card = self.cardKeys[id]                  // [project-cards] inside a project's card
+             // [sessions-fresh] Pinned's and Recent's one line, with or without the face (Show › Bot Faces, which only
+@@ -768,8 +791,9 @@
+                 return self.projectLabelsByKey[key]
+             }()
+             let onProjectPage = self.isProjectPage
++            let phoneRow = self.phoneList
+             let row = UIHostingConfiguration {
+-                SessionRowView(session: session, ownerName: owner.name, ownerHead: owner.head,
++                SessionRowView(session: session, phoneRow: phoneRow, ownerName: owner.name, ownerHead: owner.head,
+                                time: time, busy: busy, detail: detail, muted: muted,
+                                origin: origin, compact: compact, shortPreview: short, card: card, fresh: fresh, faces: faces,
+                                recentLayout: self.freshLayout || self.projectLayout, codingProject: coding, onProjectPage: onProjectPage,
+@@ -1173,7 +1197,7 @@
+                                     digestSubtitle: directory ? group.digestTitle ?? group.digestSubtitle : group.digestSubtitle,
+                                     digestBotName: digestBotName,
+                                     digestState: group.digestState,
+-                                    onQuickNewChat: onQuickNewChat, onPickBotNewChat: onPickBotNewChat,
++                                    onQuickNewChat: phoneFolders ? nil : onQuickNewChat, onPickBotNewChat: onPickBotNewChat,
+                                     pathSuffix: group.pathSuffix, inFavoritesSection: directory && group.favorite,
+                                     showPreview: store?.view.rowDetail.contains(.preview) ?? true,
+                                     verifiedEmpty: group.verifiedEmpty)
+@@ -1183,8 +1207,8 @@
+         // [sessions-layout] "Projects" over the first project, with Edit (Reorder Projects…).
+         // [openclaw-chats] "Your groups" over the first of the gateway's own groups, with Edit (the Session Groups sheet).
+         let firstOwnGroup = ownGroup && (section == 0 || !SessionListPipeline.isOpenClawGroup(groups[section - 1].id))
+-        let firstProject = summary != nil && !ownGroup && (section == 0 || !SessionListPipeline.isProject(groups[section - 1].id))
+-        let afterFavorites = directory && summary != nil && !group.favorite && section > 0 && groups[section - 1].favorite
++        let firstProject = !phoneFolders && summary != nil && !ownGroup && (section == 0 || !SessionListPipeline.isProject(groups[section - 1].id))
++        let afterFavorites = !phoneFolders && directory && summary != nil && !group.favorite && section > 0 && groups[section - 1].favorite
+         let favorites = firstProject && directory && group.favorite
+         let caption: String? = firstOwnGroup ? SessionListPipeline.openClawYourGroupsTitle
+             : favorites ? "Favorites" : afterFavorites ? "Other Projects" : firstProject ? SessionListPipeline.projectsTitle : nil
+@@ -1291,7 +1315,7 @@
+             return
+         }
+         header.renderedHeaderSignature = AnyHashable(signature)
+-        let view = SessionDateHeaderView(title: title, onNewChat: onNewChat, onLook: onLook, onSettings: onSettings,
++        let view = SessionDateHeaderView(title: title, phoneFolder: phoneFolders, onNewChat: onNewChat, onLook: onLook, onSettings: onSettings,
+                                          onRename: onRename, onDelete: onDelete, fold: fold,
+                                          order: order, dropTarget: dropTarget, summary: summary, badge: badge,
+                                          // [three-piles] the piles have no state of their own (each row says its own);
+@@ -2141,7 +2165,7 @@
+             // screen beside the chat, so only the chat on show stays there once read.
+             if paneKeepsSelection { store.keepNew.formIntersection(onShowKey.map { [$0] } ?? []) }
+             store.holdNew()
+-            groups = store.listGroups(order: chipBots.map(\.id), botNames: names)
++            groups = store.listGroups(order: chipBots.map(\.id), botNames: names, phoneSessions: phoneTools != nil)
+             sessions = groups.flatMap(\.sessions)
+             // [openclaw-chats] The Mac's way into the sessions table: the list's last row (the iPhone's is in Filter).
+             if isOpenClaw, DeviceWord.isMac, store.statusChip == nil, !sessions.isEmpty || groups.contains(where: \.collapsed),
+@@ -2699,7 +2723,11 @@
+             collectionView.deselectItem(at: indexPath, animated: false)
+             searchReturn = (query, searchesAllChats, state, store?.statusChip, collectionView.contentOffset.y)
+             let controller = barCapsule?.searchController
+-            barCapsule?.clearSearch()
++            if let phoneTools {
++                phoneTools.field.resignFirstResponder()
++                phoneTools.field.text = ""
++                updateQuery("")
++            } else { barCapsule?.clearSearch() }
+             if let controller { updateSearchResults(for: controller) }
+             var page = state
+             page.prefs.groupBy = .project
+@@ -2873,11 +2901,16 @@
+     }
+ 
+     func updateSearchResults(for searchController: UISearchController) {
+-        let text = searchController.searchBar.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+         barCapsule?.updateSearchState()
++        updateQuery(searchController.searchBar.text ?? "")
++    }
++
++    private func updateQuery(_ raw: String) {
++        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+         guard text != query else { return }
+         let wasSearching = searching
+         query = text
++        phoneOffsets.removeAll()
+         pendingSearch = nil
+         searchHits = []
+         rawSnippets = [:]
+@@ -2935,6 +2968,11 @@
+ 
+     /// [sessions-m9] The chip changed under a typed query: the gateway is asked again, for that bot.
+     private func rerunSearch() {
++        if let tools = phoneTools, searching {
++            query = ""
++            updateQuery(tools.field.text ?? "")
++            return
++        }
+         guard let controller = navigationItem.searchController, searching else { return }
+         query = ""
+         updateSearchResults(for: controller)
+@@ -2942,6 +2980,11 @@
+ 
+     /// Fills the search field and searches, as typing would (tests, the debug hooks).
+     func search(_ text: String) {
++        if let tools = phoneTools {
++            tools.field.text = text
++            updateQuery(text)
++            return
++        }
+         barCapsule?.openSearch()
+         guard let controller = navigationItem.searchController else { return }
+         controller.isActive = true
+@@ -3056,13 +3099,23 @@
+     }
+ 
+     private func filterElements(_ state: SessionFilterState) -> [UIMenuElement] {
+-        let elements = SessionFilterMenu.elements(SessionFilterMenuModel.nodes(state, end: menuEnd)) { [weak self] action, item in
++        var elements = SessionFilterMenu.elements(SessionFilterMenuModel.nodes(state, end: menuEnd)) { [weak self] action, item in
+             self?.perform(action, item)
+         }
+         // In Projects the filter menu owns bot selection. Replace the two-way All Bots
+         // toggle in place, keeping both the individual choices and All Bots in the same menu.
+-        guard DeviceWord.isMac || headerModel.mobileProjects, !state.openClaw,
+-              state.prefs.pills == .projects, headerModel.bots.count > 1 else { return elements }
++        if phoneTools != nil, searchScope(respectingChoice: false).isScoped {
++            let all = UIAction(title: "Search all chats", image: UIImage(systemName: "magnifyingglass"),
++                               state: searchesAllChats ? .on : .off) { [weak self] _ in
++                guard let self else { return }
++                self.searchesAllChats.toggle()
++                self.refreshChrome()
++                self.rerunSearch()
++            }
++            elements.insert(all, at: 0)
++        }
++        guard phoneTools != nil || ((DeviceWord.isMac || headerModel.mobileProjects) && state.prefs.pills == .projects),
++              !state.openClaw, headerModel.bots.count > 1 else { return elements }
+         return elements.map { section in
+             guard let menu = section as? UIMenu, menu.identifier.rawValue == "sessions.filter.filters" else { return section }
+             return menu.replacingChildren(menu.children.map { child in
+@@ -3128,6 +3181,10 @@
+     private func apply(_ state: SessionFilterState, animated: Bool = true) {
+         guard let store else { return }
+         let previousSearchScope = searchScope()
++        if phoneTools != nil && (state.botFilter != store.botFilter || state.prefs.statusFilter != store.view.statusFilter) {
++            searchesAllChats = false
++            phoneOffsets.removeAll()
++        }
+         let regroup = store.view.groupBy != state.prefs.groupBy || store.view.openClawGrouping != state.prefs.openClawGrouping
+         store.apply(state)
+         if searching, searchScope() != previousSearchScope { rerunSearch() }
+@@ -3148,12 +3205,14 @@
+     /// The menu on screen (the root, or the submenu the user is in) with its checks, subtitles and end row as they are
+     /// now. Nothing while it is closed.
+     private func redrawOpenMenu() {
+-        barCapsule?.updateFilterMenu { [weak self] current in
++        let build: (UIMenu) -> UIMenu = { [weak self] current in
+             guard let self, let state = self.filterStateNow() else { return current }
+             let rebuilt = self.filterElements(state)
+             if current.identifier == PageBarCapsule.filterMenuIdentifier { return current.replacingChildren(rebuilt) }
+             return SessionFilterMenu.find(current.identifier, in: rebuilt) ?? current
+         }
++        if let phoneTools { phoneTools.filters.contextMenuInteraction?.updateVisibleMenu(build) }
++        else { barCapsule?.updateFilterMenu(build) }
+     }
+ 
+     /// A chip: one bot's chats; the lit chip or All: every bot.
+@@ -3191,7 +3250,22 @@
+     /// shown is that view's home (`goHome`), as a tab bar's tab tapped again.
+     func pickPills(_ pills: SessionPills) {
+         guard var state = filterStateNow() else { return }
+-        guard state.prefs.pills != pills else { goHome(state); return }
++        guard state.prefs.pills != pills else { if phoneTools == nil { goHome(state) }; return }
++        if phoneList {
++            Haptics.play(.selection)
++            let previous = state.prefs.pills
++            phoneOffsets[previous] = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
++            if pills == .projects { groupBeforeProjects = state.prefs.groupBy }
++            let group: SessionGroupBy = pills == .projects ? .project : groupBeforeProjects
++            state.prefs.groupBy = group == .project && pills == .bots ? .date : group
++            if pills == .projects && SessionListPipeline.isFlat(state.prefs) { state.prefs.sortBy = .updated }
++            let target = phoneOffsets[pills] ?? 0
++            slide(pills == .projects ? .toProjects : .toBots) {
++                self.apply(state, animated: false)
++                self.restoreListOffset(target - self.collectionView.adjustedContentInset.top)
++            }
++            return
++        }
+         Haptics.play(.selection)
+         if pills == .bots {
+             store?.projectPRFilter = nil
+@@ -3405,7 +3406,12 @@
+     /// The pills dissolve from their old look under the new one rather than blinking out. Under Reduce Motion, the
+     /// cross-fade alone.
+     private func slide(_ motion: SessionsSlide, resetTop: Bool = false, _ change: () -> Void) {
+-        finishSlide?()   // a slide still running settles first: a picture of a half-moved list would be taken
++        // On a quick reversal the incoming list becomes the outgoing one. Keep its
++        // visible position before settling the previous animation for the snapshot.
++        let reversing = (activePager == .toProjects && motion == .toBots)
++            || (activePager == .toBots && motion == .toProjects)
++        let offset = reversing ? (collectionView.layer.presentation()?.affineTransform().tx ?? 0) : 0
++        finishSlide?()
+         guard view.window != nil, !HQMotion.reduced, let list = collectionView, let superview = list.superview,
+               let oldList = list.snapshotView(afterScreenUpdates: false) else {
+             crossfade {
+@@ -3435,7 +3441,8 @@
+         suppressHeaderAnimation = true
+         UIView.performWithoutAnimation {
+             change()
+-            if isPager, headerModel.pills != oldPills {
++            // The phone's native picker has already moved to the tapped side.
++            if isPager, !headerModel.phoneSessions, headerModel.pills != oldPills {
+                 pendingPills = headerModel.pills
+                 headerModel.pills = oldPills
+             }
+@@ -3483,7 +3490,6 @@
+                 box.isUserInteractionEnabled = false
+                 newSnap.frame = CGRect(x: 0, y: -oldRailHeight, width: newRailFrame.width, height: newRailHeight)
+                 box.addSubview(newSnap)
+-                box.transform = CGAffineTransform(translationX: path.newFrom, y: 0)
+                 superview.insertSubview(box, aboveSubview: list)
+                 newRow2 = box
+                 let mask = UIView(frame: CGRect(x: 0, y: 0, width: newRailFrame.width, height: oldRailHeight))
+@@ -3536,7 +3542,13 @@
+             pushed.mask = mask
+             return mask
+         }
+-        list.transform = CGAffineTransform(translationX: path.newFrom, y: 0)
++        let incoming = CGAffineTransform(translationX: path.newFrom + offset, y: 0)
++        let outgoing = CGAffineTransform(translationX: offset, y: 0)
++        list.transform = incoming
++        newRow2?.transform = incoming
++        oldList.transform = outgoing
++        oldRow2?.transform = outgoing
++        activePager = isPager ? motion : nil
+         var settled = false
+         let finish = { [weak self] in
+             guard !settled else { return }
+@@ -3550,7 +3562,8 @@
+             list.transform = .identity
+             list.alpha = 1
+             rail?.alpha = 1
+-            if self?.finishSlide != nil { self?.finishSlide = nil }
++            self?.activePager = nil
++            self?.finishSlide = nil
+         }
+         finishSlide = {
+             list.layer.removeAllAnimations()
+@@ -3721,7 +3795,7 @@
+         if headerModel.archiveSwitch != archiveSwitch { headerModel.archiveSwitch = archiveSwitch; headerChanged = true }
+         if headerModel.showsSwitch != showsSwitch { headerModel.showsSwitch = showsSwitch; headerChanged = true }
+         let scope = searchScope(respectingChoice: false)
+-        if !searching, previousSearchScope != scope {
++        if (!searching || phoneTools != nil), previousSearchScope != scope {
+             previousSearchScope = scope
+             searchesAllChats = !scope.isScoped
+         }
+@@ -3743,7 +3817,16 @@
+             if DeviceWord.isMac || scope.onProjectPage { barCapsule?.searchItem?.accessibilityLabel = placeholder }
+             else { barCapsule?.searchItem?.accessibilityLabel = "Search" }
+         }
+-        let strip = searching && searchesAllChats ? nil : SessionFilterWords.stripText(state)
++        var strip = searching && searchesAllChats ? nil : SessionFilterWords.stripText(state)
++        if phoneTools != nil, !searching || !searchesAllChats {
++            let bot = state.botFilter.flatMap { owners[$0]?.name }
++            let words = [bot, strip].compactMap { $0 }
++            strip = words.isEmpty ? nil : words.joined(separator: " · ")
++        }
++        if let tools = phoneTools {
++            tools.update(active: SessionFilterWords.filtersActive(state), label: SessionFilterWords.buttonLabel(state),
++                         value: SessionFilterWords.token(state), placeholder: scope.isScoped ? (searchesAllChats ? "Search all chats" : words.placeholder) : nil)
++        }
+         if headerModel.strip != strip { headerModel.strip = strip; headerChanged = true }
+         // [sessions-ux] Compose says where its chat starts while one project is picked (it is that page's New Chat).
+         let composeKey = pickedProjects.count == 1 ? pickedProjects.first : nil
+@@ -4035,6 +4118,7 @@
+ 
+     private func installHeader() {
+         guard store != nil else { return }
++        headerModel.phoneSessions = phoneTools != nil
+         headerModel.onPick = { [weak self] profile in self?.pickBot(profile) }
+         // [mac-scope-menu] A bot's face for the Mac's bot menu and its button: its photo as a circle, or its head.
+         headerModel.face = { [weak self] id, side, dark, scale in
+@@ -4082,6 +4166,7 @@
+             guard let self, var state = self.filterStateNow() else { return }
+             Haptics.play(.selection)
+             SessionFilterApply.clearStrip(&state)
++            if self.phoneTools != nil { state.botFilter = nil }
+             self.apply(state)
+         }
+         let host = UIHostingController(rootView: SessionsHeaderView(model: headerModel))
+--- a/App/Sessions/SessionsHeaderView.swift
++++ b/App/Sessions/SessionsHeaderView.swift
+@@ -129,6 +129,7 @@
+         shownStatus.contains(.new) && SessionsNewChip.caption(statusChips[.new] ?? 0) != nil
+     }
+ 
++    var phoneSessions = false
+     var isEmpty: Bool { !hasRail && strip == nil }
+     /// When true on Mac (no Projects switch shown), the scope picker lives inline in the navigation bar beside Filter
+     /// and Search instead of occupying a mostly-empty sub-row beneath the bar.
+@@ -137,6 +138,7 @@
+     var macUnreadCount: Int = 0
+     /// Keep the directory itself as the picker. Show an active scope so it can be cleared in place.
+     var hasRail: Bool {
++        if phoneSessions { return !onPage }
+         if DeviceWord.isMac {
+             return !onPage && (pills != .projects || botPicked || !pickedProjects.isEmpty || status != nil)
+         }
+@@ -281,7 +283,8 @@
+     }
+ 
+     @ViewBuilder private var rail: some View {
+-        if DeviceWord.isMac { macRow } else { pillRail }
++        if model.phoneSessions { PhoneSessionSwitch(model: model) }
++        else if DeviceWord.isMac { macRow } else { pillRail }
+     }
+ 
+     /// Mac Sessions sub-header beneath the `Chats | Projects` underline tabs bar:
+--- a/App/Sessions/SessionRowViews.swift
++++ b/App/Sessions/SessionRowViews.swift
+@@ -33,6 +33,7 @@
+     /// 14 pt title and small to read (owner: nothing tiny); now the subheadline, 13 pt, one step under it, as the iPhone's.
+-    static var secondStyle: Font.TextStyle { .subheadline }
++    static var secondStyle: Font.TextStyle { SessionListMetrics.detail }
+     var session: SessionSummary
++    var phoneRow = false
+     var ownerName: String
+     var ownerHead: JSONValue?
+     var time: String
+@@ -211,7 +212,13 @@
+     }
+ 
+     @ViewBuilder private var rowBody: some View {
+-        if onProjectPage && session.status == .needsInput && !codingProject {
++        if phoneRow {
++            PhoneSessionRow(session: session, owner: ownerName, head: ownerHead, title: displayTitle,
++                            time: time, detail: detail, pinned: fresh == .pinned || compact, faces: faces)
++                .rowArc(showsArc)
++                .accessibilityElement(children: .ignore)
++                .accessibilityLabel(accessibilityText)
++        } else if onProjectPage && session.status == .needsInput && !codingProject {
+             projectQuestion
+         } else if let card { cardBody(card) } else if let fresh { freshBody(fresh) } else if compact && !large { compactBody } else { fullBody }
+     }
+@@ -342,8 +348,8 @@
+             }
+             return showBot ? ownerName : nil
+         }()
+-        let resultOrPreview = outcomeLine
+-        let hasSubline = codingProject || status != nil || (fresh == .recent && resultOrPreview != nil)
++        let resultOrPreview = fresh == .pinned ? previewLine : outcomeLine
++        let hasSubline = codingProject || status != nil || resultOrPreview != nil
+         let metaOnLine2 = contextMeta != nil && hasSubline
+         let nestedTopPad: CGFloat = dp(6)
+         let nestedBottomPad: CGFloat = nestedLast ? dp(14) : dp(8)
+@@ -451,7 +457,7 @@
+                         .lineLimit(large ? 3 : 1)
+                         .truncationMode(.tail)
+                         .padding(.bottom, dp(2))
+-                } else if fresh == .recent, let resultOrPreview {
++                } else if let resultOrPreview {
+                     if metaOnLine2, let contextMeta {
+                         Text("\(Text(resultOrPreview).foregroundStyle(Color.hqLabel2))\(Text(" · \(contextMeta)").foregroundStyle(Color.hqLabel3))")
+                             .font(Font.hq(desk ? DesktopRows.previewStyle : .footnote))
+@@ -745,7 +745,7 @@
+                     if large && !codingProject { trailingText }
+                 }
+             }
+-            .padding(.vertical, desk ? (fixedDeskHeight ? 0 : 9) : Density.ios(13, 7))
++            .padding(.vertical, desk ? (fixedDeskHeight ? 0 : 9) : Density.ios(9, 6))
+             .padding(.horizontal, ProjectCard.gutter)
+             .frame(maxWidth: .infinity, alignment: .leading)
+             .contentShape(Rectangle())
+@@ -754,7 +754,7 @@
+             .accessibilityAddTraits(.isButton)
+ 
+         }
+-        .frame(minHeight: large ? 0 : desk ? DesktopRows.height : Density.ios(72, 50))
++        .frame(minHeight: large ? 0 : desk ? DesktopRows.height : SessionListMetrics.height)
+         .frame(height: desk && fixedDeskHeight ? DesktopRows.height : nil)
+         .rowArc(showsArc)
+         .opacity(busy ? 0.45 : 1)
+@@ -901,14 +901,13 @@
+ 
+     private var face: some View {
+         // [moods] The bot's face acts out its turn on the row of the chat it runs in (not on every chat it has).
+-        HeadImage(raw: ownerHead, profile: session.profile, size: desk ? DesktopRows.face : Density.ios(40, 32), working: session.isRunning,
++        HeadImage(raw: ownerHead, profile: session.profile, size: desk ? DesktopRows.face : SessionListMetrics.face, working: session.isRunning,
+                   moods: session.isRunning)
+             .overlay(alignment: .topTrailing) {
+                 if session.unread || session.status == .needsInput {
+-                    // 10 + 0.17 × 40 ≈ 17 pt, 3 pt outside the corner, ringed 2 pt in the page colour.
+                     // [sessions-m9] Orange while the chat waits for the user (the web's needs-you badge).
+                     Circle().fill(session.status == .needsInput ? Color.hqOrange : Color.hqTint)
+-                        .frame(width: desk ? dp(10) : dp(17), height: desk ? dp(10) : dp(17))
++                        .frame(width: desk ? dp(10) : Density.ios(12, 10), height: desk ? dp(10) : Density.ios(12, 10))
+                         .background(Circle().fill(Color.hqPage).padding(-dp(2)))
+                         .offset(x: dp(3), y: -3)
+                 }
+@@ -934,7 +933,7 @@
+     private var titleFont: Font {
+         // [density] Through the font factory on the iPhone too (it was the system body there), so UI Scale reaches it.
+         // [type] Mac: callout, the row title of every Mac list (Jobs, Tasks, Artifacts, Files; the Desktop Look's own).
+-        let style: Font.TextStyle = Density.compact || DeviceWord.isMac ? .callout : .body
++        let style: Font.TextStyle = SessionListMetrics.title
+         if codingProject {
+             let bucket = CodingPipeline.bucket(for: session)
+             return (session.unread || session.status == .needsInput || bucket == .ready || bucket == .needsYou) ? Font.hq(style, weight: .medium) : Font.hq(style)
+@@ -1191,6 +1197,7 @@
+ /// 20 pt break above it. [sessions-layout] A project's header is a row of its own (`summary`): folder, name, time.
+ struct SessionDateHeaderView: View {
+     var title: String
++    var phoneFolder = false
+     /// A project's header (Group By Project): its + starts a new chat in the project.
+     var onNewChat: (() -> Void)? = nil
+     /// [project-look] A project's header: Icon & Color… opens the visual look picker directly.
+@@ -1295,7 +1302,9 @@
+ 
+     private var header: some View {
+         Group {
+-            if let summary {
++            if let summary, phoneFolder {
++                PhoneProjectHeader(title: title, summary: summary, favorite: order?.favorite == true)
++            } else if let summary {
+                 ProjectCardHeader(title: title, summary: summary, favorite: order?.favorite == true, folds: fold != nil,
+                                   opensPage: fold?.opensPage == true, dropTarget: dropTarget, motion: motion, menuSpot: hasMenu,
+                                   over: overRow)
+--- a/HermesKit/Store/SessionStore+View.swift
++++ b/HermesKit/Store/SessionStore+View.swift
+@@ -401,7 +401,7 @@
+ 
+     /// The list as it is drawn: pool → filter → pinned → sort → group (`SessionListPipeline`). `botNames`: Group By
+     /// Bot's headers.
+-    func listGroups(order: [String] = [], botNames: [String: String] = [:], now: Date = Date(),
++    func listGroups(order: [String] = [], botNames: [String: String] = [:], phoneSessions: Bool = false, now: Date = Date(),
+                     calendar: Calendar = .current) -> [SessionGroup] {
+         SessionListPipeline.groups(SessionListInput(live: sessions, archived: archivedSessions, prefs: view, botFilter: botFilter,
+                                                     projectsByProfile: displayProjectsByProfile, projects: projectEntries(order: order, bot: botFilter),
+@@ -419,7 +419,7 @@
+                                                     codingProjects: Set(device.codingProjects.filter(\.value).keys),
+                                                     projectPRState: projectPRFilter.flatMap { view.projectFilter == [$0.key] && isCodingProject($0.key) ? $0.state : nil },
+                                                     projectPipelineBucket: projectPipelineFilter.flatMap { view.projectFilter == [$0.key] && isCodingProject($0.key) ? $0.bucket : nil },
+-                                                    liveUnderProjects: false, projectRowsOpenPages: projectRowsOpenPages,
++                                                    liveUnderProjects: false, projectRowsOpenPages: projectRowsOpenPages, phoneSessions: phoneSessions,
+                                                     openClaw: account.isOpenClaw, openClawGroups: openClawGroups,
+                                                     automations: account.isOpenClaw ? cronSessions : [],
+                                                     now: now, calendar: calendar))
+--- a/HermesKit/Model/SessionListPipeline.swift
++++ b/HermesKit/Model/SessionListPipeline.swift
+@@ -107,6 +107,7 @@
+     var liveUnderProjects = false
+     /// A pushed project has room for a decision section before the pinned chats.
+     var projectRowsOpenPages = false
++    var phoneSessions = false
+     /// OpenClaw gateway: uses OpenClaw's untitled Main Chat top slot + Adaptive Zones / Custom Groups pipeline.
+     var openClaw = false
+     var openClawGroups: [OpenClawCustomGroup] = []
+@@ -464,7 +465,7 @@
+         let lifts = !isFlat(prefs) && prefs.statusFilter.isEmpty && !isFresh(prefs)
+         // [sessions-triage] Group By Recent lifts Needs You first and Working second (even if pinned or older, with
+         // zero duplication below), so urgent input requests and running agents never get buried under Pinned/Yesterday.
+-        let triages = isFresh(prefs) && prefs.statusFilter.isEmpty
++        let triages = !input.phoneSessions && isFresh(prefs) && prefs.statusFilter.isEmpty
+         let triageNeeds = triages ? ranked(sort(rows.filter { !$0.archived && asks($0) }, by: .updated)) : []
+         let triageNeedsKeys = Set(triageNeeds.map(key))
+         let triageWorking = triages ? ranked(sort(rows.filter {
+@@ -481,7 +482,9 @@
+         let keepsNew = prefs.groupBy == .project
+         let rest = sorted.filter { !$0.pinned && (keepsNew || !lifted.contains(key($0))) }
+         // [project-keep] Every list below but a project's own leaves the kept projects' chats out.
+-        let listedRest = kept.isEmpty ? rest : rest.filter { !keptAway($0) }
++        let listedRest = kept.isEmpty ? rest : rest.filter {
++            !keptAway($0) || (input.phoneSessions && isFresh(prefs) && asks($0))
++        }
+         var out: [SessionGroup] = []
+         if !triageNeeds.isEmpty { out.append(SessionGroup(id: triageNeedsId, title: "Needs You", sessions: triageNeeds)) }
+         if !triageWorking.isEmpty { out.append(SessionGroup(id: triageWorkingId, title: "Working", sessions: triageWorking)) }
+@@ -636,6 +639,12 @@
+                 else { remaining.append(group) }
+             }
+             out += waiting + remaining + last
++            if input.phoneSessions, let index = out.firstIndex(where: { $0.id == home }) {
++                var other = out.remove(at: index)
++                other.id = "phone-other"
++                other.title = "Other chats"
++                out.append(other)
++            }
+         case .bot:
+             // [manual-order] One group per bot, the bot with the newest chat first, then the user's order.
+             var groups = bucketed(listedRest) { session in
+@@ -923,7 +932,8 @@
+                     }
+                 }
+             }
+-            guard !filtered else { return group }
++            // A filter reveals matching rows in ordinary groups. Projects still open on their own page.
++            guard !filtered || (input.projectRowsOpenPages && isProject(group.id)) else { return group }
+             // [sessions-layout] A project is folded until opened; any other group until closed. [sessions-fresh] Group By
+             // Recent's Pinned draws its newest few until See All. [sessions-collapse] It closes too (owner 2026-11-11:
+             // "collapse all of the categories on the sessions page for every view").
+--- a/App/Sessions/ProjectCard.swift
++++ b/App/Sessions/ProjectCard.swift
+@@ -49,7 +49,7 @@
+     /// left???", then "Slim the rail ~10pt more (Bot Faces off)". With no faces the column held an 8 pt dot in 28 pt:
+     /// it is `slimColumn` wide, the folder stands in it without its box, and the names start 10 pt further left.
+     static var column: CGFloat {
+-        Theme.isDesktop ? DesktopRows.face : slim ? slimColumn : fresh ? face : Density.ios(40, 32)   // [density] the chat rows' column too
++        Theme.isDesktop ? DesktopRows.face : slim ? slimColumn : fresh ? face : SessionListMetrics.face   // [density] the chat rows' column too
+     }
+     static var slimColumn: CGFloat { Density.ios(18, 16) }
+     /// [slim-rail] Group By Recent with Bot Faces off, outside the Desktop Look (the list sets it as it reloads).
+@@ -68,7 +68,7 @@
+     /// [projects-tidy] The list's side margin (`ListGutter`: 14 pt on the Mac).
+     static var gutter: CGFloat { ListGutter.side }
+     /// Compact Option 2A project tile size (28pt on iOS, 28pt on Mac) so 7-10 projects fit cleanly above the fold.
+-    static var grokTileSize: CGFloat { dp(DeviceWord.isMac ? 34 : 38) }
++    static var grokTileSize: CGFloat { Theme.isDesktop ? dp(38) : SessionListMetrics.face }
+     static let grokCardRadius: CGFloat = 14
+     static let grokTreeRadius: CGFloat = 8
+     static let grokTreeWidth: CGFloat = 1.5
+@@ -996,7 +996,8 @@
+     static var quietColumn: CGFloat { (ProjectCard.face * 0.8).rounded() }
+     // [ui-sizing] Compact's callout, as the chat rows under it.
+     private var nameFont: Font {
+-        if standardRow { return Font.hq(DeviceWord.isMac ? .callout : .body, weight: .medium) }
++        if directoryRow && !desk { return Font.hq(SessionListMetrics.title, weight: .medium) }
++        if standardRow { return Font.hq(.body, weight: .medium) }
+         if directoryRow { return Font.hq(.callout, weight: .medium) }
+         return desk || Density.compact ? Font.hq(.callout, weight: .semibold) : Font.hq(.body, weight: .semibold)
+     }
+@@ -1145,7 +1146,7 @@
+                             if standardRow && !large { projectStatus }
+                             if let preview = summary.preview {
+                                 Text(preview)
+-                                    .font(Font.hq(DeviceWord.isMac ? .footnote : .subheadline))
++                                    .font(Font.hq(desk ? .subheadline : SessionListMetrics.detail))
+                                     .foregroundStyle(Color.hqLabel2)
+                                     .lineLimit(large ? 3 : 1)
+                                     .truncationMode(summary.pathSuffix == nil ? .tail : .middle)

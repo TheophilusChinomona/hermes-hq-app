@@ -1,0 +1,427 @@
+import { basename, extname, isAbsolute, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import type { Upload } from './uploads'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, stat, writeFile, realpath, open } from 'node:fs/promises'
+import {memoReference,type Memo} from '../src/shared/voiceMemo'
+import { attachmentOf, fileLinks } from '../src/shared/messages'
+import { safeName } from '../src/shared/identity'
+import { attachmentLimitError, chatFileLimitMessage, defaultAttachmentMB, maxChatFiles } from '../src/shared/attachmentLimit'
+import { groupFileError } from '../src/shared/room-files'
+import { generatedImage } from '../src/shared/generatedImage'
+import type { Attachment, FilePreview, Message, Outgoing, RoomFile } from '../src/shared/types'
+import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
+import type {
+  CanonicalAttachment,
+  CanonicalAttachedImageResult,
+  FileAttachResult,
+  GroupsSendResult,
+  RoomAttachment,
+  RoomAttachmentBytes,
+} from '../vendor/hermes/gateway-contract.generated'
+
+import { labelOnly } from '../src/shared/continuity'
+import type { Stats } from 'node:fs'
+
+const stamp = (s: Stats) => [s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs,s.isDirectory()].join(':')
+export type FileGrant={file: Attachment; fingerprint:string; reference?:import('./composerReferences').ReferenceSource}
+const MiB = 1024 * 1024
+export class Files {
+  references?:import('./composerReferences').ComposerReferences
+  opened?:import('./openedFiles').OpenedFiles
+  trackRemote?:(profile:string,sid:string,rows:Message[],cwd?:string)=>void
+  stream?:(path:string,mime:string)=>Promise<FilePreview>
+  private picks = new Map<string, Attachment>()
+  async videoThumbnail({id,path}:{id:string;path:string}){
+    // A model naming a video never causes disk access. Only trusted picker
+    // grants can produce a thumbnail without an explicit click to view.
+    const pick=this.picks.get(id)??[...this.picks.values()].find(f=>f.path===path)
+    if(!pick||pick.path!==path||!pick.mime.startsWith('video/')||!this.stream)return
+    this.checkSize(pick.bytes)
+    return this.stream(await this.checked(this.grant(pick.id)),pick.mime)
+  }
+  // Keep the original fingerprint for a missing draft item. It can be saved
+  // again, but never picked or uploaded until a subsequent validation succeeds.
+  private unavailable=new Map<string,FileGrant>()
+  private known = new Set<string>()
+  private stamps=new Map<string,string>()
+  private completed=new WeakMap<GatewayClient,Map<string,unknown>>()
+  draftGrant(id:string):FileGrant {
+    return this.unavailable.get(id)??this.grant(id)
+  }
+  grant(id:string):FileGrant {
+    const reference=this.references?.grant(id)
+    if(reference)return reference
+    const file=this.picks.get(id),fingerprint=this.stamps.get(id)
+    if (!file?.path || !fingerprint) throw Error('Choose this attachment again.')
+    return {file:{...labelOnly(file),path:file.path,...(file.memo?{memo:file.memo}:{})},fingerprint}
+  }
+  private async checked(grant:FileGrant) {
+    const {file,fingerprint}=grant
+    try {
+      const path=file.path!
+      if (!isAbsolute(path) || await realpath(path)!==path || stamp(await stat(path))!==fingerprint)
+        throw Error()
+      if (this.remote && file.mime==='inode/directory') throw Error()
+      return path
+    } catch {
+      throw Error(file.name+' changed or is missing. Choose it again.')
+    }
+  }
+  async recover(grant:FileGrant):Promise<Attachment>{
+    const file=grant.file
+    try {
+      if(grant.reference){
+        if (!this.references) throw Error('Choose this reference again.')
+        const restored=this.references.restore(grant)
+        this.unavailable.delete(file.id)
+        return restored
+      }
+      const path=await this.checked(grant)
+      this.unavailable.delete(file.id)
+      this.picks.set(file.id,{...file,path})
+      this.stamps.set(file.id,grant.fingerprint)
+      this.known.add(path)
+      return {...file,path}
+    } catch {
+      this.unavailable.set(file.id,grant)
+      if(this.unavailable.size>256)this.unavailable.delete(this.unavailable.keys().next().value!)
+      return {...labelOnly(file),missing:true}
+    }
+  }
+  async bytesFor(file:Attachment) {
+    const grant=this.grant(file.id)
+    const handle=await open(await this.checked(grant),'r')
+    try {
+      if(stamp(await handle.stat())!==grant.fingerprint) throw Error('Choose '+file.name+' again.')
+      const bytes=await handle.readFile()
+      if(bytes.length!==file.bytes || stamp(await handle.stat())!==grant.fingerprint)
+        throw Error(file.name+' changed. Choose it again.')
+      return bytes
+    } finally {await handle.close()}
+  }
+  private async upload<T>(client:GatewayClient,scope:string,message:string,file:Attachment,signal:AbortSignal|undefined,work:()=>Promise<T>):Promise<T>{
+    // Retry only the failed part of this exact send. A new session, connection,
+    // request ID, or repaired file has its own server-side attachment scope.
+    const key=JSON.stringify([scope,message,file.id])
+    const done=this.completed.get(client)??new Map<string,unknown>()
+    this.completed.set(client,done)
+    try {
+      this.checkSize(file.bytes)
+      await this.checked(this.grant(file.id))
+      signal?.throwIfAborted()
+      if (message && done.has(key)) {
+        this.progress(message,file.id,'uploaded')
+        return done.get(key) as T
+      }
+      this.progress(message,file.id,'uploading')
+      const result=await work()
+      signal?.throwIfAborted()
+      if(message) {
+        done.set(key,result)
+        if(done.size>128) done.delete(done.keys().next().value!)
+      }
+      this.progress(message,file.id,'uploaded')
+      return result
+    } catch(e) {
+      if(!signal?.aborted)this.progress(message,file.id,'failed')
+      throw e
+    }
+  }
+  constructor(
+    private dataRoot: string,
+    private remote = false,
+    private progress:(message:string,file:string,state:NonNullable<Attachment['upload']>)=>void=()=>{},
+    private limitMB: () => number = () => defaultAttachmentMB,
+  ) {}
+  hasCustomLimit() {
+    return this.limitMB() < defaultAttachmentMB
+  }
+  checkSize(bytes: number) {
+    const message = attachmentLimitError(bytes, this.limitMB())
+    if (message) throw Error(message)
+  }
+  async pick(path: string) {
+    const file = await realpath(path)
+    const info = await stat(file)
+    if (!info.isFile() && !info.isDirectory()) throw new Error('Choose a regular file or folder.')
+    if (info.isFile()) this.checkSize(info.size)
+    const pick = { ...attachmentOf(file), id: randomUUID(), bytes: info.isDirectory() ? 0 : info.size }
+    if (info.isDirectory()) pick.mime = 'inode/directory'
+    if (/^image\//.test(pick.mime) && info.size <= 3 * MiB)
+      pick.url = 'data:' + pick.mime + ';base64,' + (await readFile(file)).toString('base64')
+    this.stamps.set(pick.id,stamp(info))
+    this.picks.set(pick.id, { ...pick, url: undefined })
+    this.known.add(file)
+    return pick
+  }
+  chosenDirectory(path: unknown) {
+    const chosen = [...this.picks.values()].find((p) => p.path === path && p.mime === 'inode/directory')
+    if (!chosen?.path) throw new Error('Choose a folder from the file picker.')
+    return chosen.path
+  }
+  async memo(data:ArrayBuffer,memo:Memo){
+    const file=await this.stage('voice-memo.wav',data)
+    file.memo=memo
+    this.picks.set(file.id,file)
+    return file
+  }
+  async stage(name: string, data: ArrayBuffer) {
+    if (!(data instanceof ArrayBuffer) || data.byteLength > 25 * MiB)
+      throw new Error('Paste a file up to 25 MB.')
+    this.checkSize(data.byteLength)
+    const dir = join(this.dataRoot, 'Attachments', randomUUID())
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    const file = join(dir, safeName(basename(name)).replace(/^\.+/, '') || 'Pasted file')
+    await writeFile(file, new Uint8Array(data), { mode: 0o600, flag: 'wx' })
+    return this.pick(file)
+  }
+  track(rows: Message[], cwd?: string, profile?:string,sid?:string) {
+    if (this.remote) {
+      if(profile&&sid)this.trackRemote?.(profile,sid,rows,cwd)
+      return
+    }
+    for (const row of rows) {
+      const generated = generatedImage(row)?.source ?? (!row.name && !row.toolFailed ? row.imagePath : undefined)
+      if (generated && (isAbsolute(generated) || generated.startsWith('~/'))) this.known.add(generated)
+      for (const file of [...(row.files ?? []), ...fileLinks(row.text)]) {
+        if (!file.path) continue
+        if (!isAbsolute(file.path) && !file.path.startsWith('~/')) {
+          if (!cwd || !isAbsolute(cwd)) continue
+          file.path = resolve(cwd, file.path)
+          file.id = 'path:' + file.path
+        }
+        this.known.add(file.path)
+      }
+    }
+  }
+  // Only prefetch verified, content-addressed user images under this
+  // profile's cache. A path written by a model requires an explicit click.
+  async thumbnails(rows: Message[], home?: string) {
+    if (this.remote || !home || !isAbsolute(home)) return
+    const root = join(home, 'cache', 'documents', 'native-inputs')
+    let budget = 8 * MiB
+    for (const row of rows.slice().reverse()) {
+      if (row.role !== 'user') continue
+      for (const file of row.files ?? []) {
+        const path = file.path
+        if (!path || !path.startsWith(root + '/') || !file.mime.startsWith('image/')) continue
+        const verified = path.slice(root.length + 1).match(/^([a-f0-9]{64})\/[^/]+$/)
+        if (!verified) continue
+        try {
+          if ((await realpath(path)) !== path) continue
+          const info = await stat(path)
+          if (!info.isFile() || info.size > Math.min(budget, 3 * MiB, this.limitMB() * MiB)) continue
+          const data = await readFile(path)
+          if (createHash('sha256').update(data).digest('hex') !== verified[1]) continue
+          file.url = 'data:' + file.mime + ';base64,' + data.toString('base64')
+          file.bytes = data.length
+          budget -= data.length
+        } catch {
+          /* A cache miss leaves an ordinary attachment chip. */
+        }
+      }
+    }
+  }
+  async validate(path: string) {
+    if (!this.known.has(path))
+      throw new Error('Select the file from a conversation or the file picker first.')
+    if (!isAbsolute(path) && !path.startsWith('~/'))
+      throw new Error('Hermes didn’t provide a workspace for this file.')
+    const file = await realpath(path.startsWith('~/') ? join(homedir(), path.slice(2)) : resolve(path))
+    return file
+  }
+  async inspect(path: string,stream=true): Promise<FilePreview> {
+    const file = await this.validate(path)
+    if (this.hasCustomLimit()) this.checkSize((await stat(file)).size)
+    return this.inspectTile(file,stream)
+  }
+  // Only internal callers may supply a validated local path. Normal previews
+  // require a picked/chat file, and a tile must belong to the saved dashboard.
+  async inspectTile(file:string,stream=true,root?:string):Promise<FilePreview>{
+    const preview=await this.readPreview(file,stream)
+    return stream&&this.opened?this.opened.local(preview,file,root):preview
+  }
+  private async readPreview(file: string,stream=true): Promise<FilePreview> {
+    const info = await stat(file)
+    const base = { name: basename(file), size: info.size }
+    const mime = attachmentOf(file).mime
+    if(info.isFile()&&/\.xlsx$/i.test(file)&&info.size<=24*MiB)return {...base,type:'workbook',data:'data:'+mime+';base64,'+(await readFile(file)).toString('base64')}
+    if(stream && info.isFile() && this.stream && /^(audio|video)\//.test(mime))return this.stream(file,mime)
+    if (info.isFile() && info.size < 24 * MiB && /^(image|video|audio)\//.test(mime))
+      return {
+        ...base,
+        type: mime.split('/')[0] as 'image' | 'audio' | 'video',
+        data: 'data:' + mime + ';base64,' + (await readFile(file)).toString('base64'),
+      }
+    if (
+      info.isFile() &&
+      info.size < 2 * MiB &&
+      /^\.(txt|log|md|csv|tsv|json|ts|tsx|js|css|yaml|yml|xml|swift|py|html?|toml|sql|mdx|markdown)$/i.test(extname(file))
+    )
+      return { ...base, type: 'text', data: await readFile(file, 'utf8') }
+    return { ...base, type: 'other' }
+  }
+  // A retry must refer to the same staged bytes and event, even after a
+  // dropped receipt. The gateway deduplicates both the upload and the send.
+  async sendGroup(client: GatewayClient, payload: Outgoing, upload?: Upload) {
+    const { profile, id, text, roomThread, files } = payload
+    const room_id = profile.slice(5)
+    if (!profile.startsWith('room:') || !room_id || room_id !== payload.sid)
+      throw new Error('Select the group again before sending.')
+    const picks = files.map((file) => {
+      const pick = this.picks.get(file.id)
+      if (!pick?.path) throw new Error('Attach ' + file.name + ' again before sending.')
+      return pick
+    })
+    for (const pick of picks) this.checkSize(pick.bytes)
+    const error = groupFileError(picks)
+    if (error) throw new Error(error)
+    const attachments = []
+    for (const [i, file] of picks.entries()) {
+      attachments.push(await this.upload(client,'room:'+room_id,id,file,upload?.signal,async()=>{
+      const bytes = await this.bytesFor(file)
+      if (bytes.length !== file.bytes) throw new Error(file.name + ' has changed. Attach it again.')
+      upload?.signal.throwIfAborted()
+      const result = await client.request<RoomAttachment>('groups.attachment.upload', {
+        room_id,
+        upload_id: id + '-' + i,
+        name: file.name,
+        mime: file.mime,
+        kind: file.mime.startsWith('image/') ? 'image' : file.mime === 'application/pdf' ? 'pdf' : 'file',
+        data_base64: bytes.toString('base64'),
+      })
+      const { attachment_id, kind, name, mime, size } = result
+      if (
+        !attachment_id ||
+        size !== bytes.length ||
+        createHash('sha256').update(bytes).digest('hex') !== result.sha256
+      )
+        throw new Error('Hermes could not confirm the upload of ' + file.name + '.')
+      return { attachment_id, kind, name, mime, size }
+      }))
+    }
+    upload?.commit()
+    return client.request<GroupsSendResult>('groups.send', {
+      room_id,
+      event_id: id,
+      payload: { text, thread_id: roomThread ?? id, ...(attachments.length ? { attachments } : {}) },
+    })
+  }
+  private groupDownloads = new Map<string, Promise<Attachment>>()
+  async getGroupFile(client: GatewayClient, ref: RoomFile) {
+    const { room_id, event_id, attachment_id } = ref
+    const key = JSON.stringify([room_id, event_id, attachment_id])
+    if (!room_id || !event_id || !attachment_id)
+      throw new Error('This file is missing a group message reference.')
+    const cached = this.groupDownloads.get(key)
+    if (cached) return cached
+    const download = async () => {
+      const data = await client.request<RoomAttachmentBytes>('groups.attachment.download', {
+        room_id,
+        event_id,
+        attachment_id,
+      })
+      if (data.attachment_id !== attachment_id || data.data_base64.length > 20_000_000)
+        throw new Error('Invalid group attachment.')
+      const bytes = Buffer.from(data.data_base64, 'base64')
+      if (bytes.length !== data.size || createHash('sha256').update(bytes).digest('hex') !== data.sha256)
+        throw new Error('This file is incomplete. Try downloading it again.')
+      const pick = await this.stage(data.name, Uint8Array.from(bytes).buffer)
+      return { ...pick, url: undefined }
+    }
+    const result = download().catch((err) => {
+      this.groupDownloads.delete(key)
+      throw err
+    })
+    this.groupDownloads.set(key, result)
+    return result
+  }
+  async attach(client: GatewayClient, sid: string, files: Attachment[], message="", profile="", signal?: AbortSignal) {
+    if (files.length > maxChatFiles) throw new Error(chatFileLimitMessage)
+    // A draft may predate a lower device limit. Check the actual grants
+    // for the whole batch before the first upload, including retries.
+    const references = new Map<string,{ref:string;context?:string}>()
+    const context:string[] = []
+    for (const file of files) {
+      signal?.throwIfAborted()
+      const grant=this.references?.grant(file.id)
+      if (grant) {
+        this.checkSize(grant.file.bytes)
+        const checked=await this.references!.verify(file.id,profile,sid)
+        references.set(file.id, checked)
+        if(checked.context)context.push(checked.context)
+        continue
+      }
+      const pick = this.picks.get(file.id)
+      if (!pick) throw Error('Attach ' + file.name + ' again before sending.')
+      this.checkSize(pick.bytes)
+    }
+    if(Buffer.byteLength(context.join('\n\n'))>512*1024)throw Error('Choose a smaller set of changes to send.')
+    let memo:string|undefined
+    const images: CanonicalAttachment[] = [],
+      refs: string[] = []
+    for (const file of files) {
+      signal?.throwIfAborted()
+      const ref=references.get(file.id)
+      if(ref){
+        refs.push(ref.ref)
+        continue
+      }
+      const pick = this.picks.get(file.id)
+      if (!pick?.path) throw new Error('Attach ' + file.name + ' again before sending.')
+      if (pick.mime === 'inode/directory') {
+        if (this.remote) throw new Error('Attach individual files to a remote chat.')
+        await this.checked(this.grant(pick.id))
+        refs.push('@folder:' + JSON.stringify(pick.path))
+        continue
+      }
+      if (pick.mime.startsWith('image/')) {
+        if (pick.bytes > 20 * MiB) throw new Error('Choose an image smaller than 20 MB.')
+        images.push(await this.upload(client,sid,message,pick,signal,async()=>{
+        const content = (await this.bytesFor(pick)).toString('base64')
+        signal?.throwIfAborted()
+        const result = await client.request<CanonicalAttachedImageResult>('image.attach_bytes', {
+          session_id: sid,
+          filename: pick.name,
+          content_base64: content,
+        })
+        if (!result.path || !result.attached) throw new Error('Hermes could not attach ' + pick.name)
+        return { path: result.path, mime: result.mime }
+        }))
+      } else {
+        if(pick.memo&&memo)throw Error('Send one voice memo at a time.')
+        const ref=await this.upload(client,sid,message,pick,signal,async()=>{
+        const bytes = this.remote || pick.memo ? await this.bytesFor(pick) : undefined
+        signal?.throwIfAborted()
+        const result = await client.request<FileAttachResult>('file.attach', {
+          session_id: sid,
+          name: pick.name,
+          // A local gateway can keep paths inside its workspace in place.
+          // A memo lives in an expendable draft folder. Always stage its bytes
+          // with the Bot so another client can play it after that folder goes.
+          ...(bytes
+            ? {
+                data_url:
+                  'data:' +
+                  (pick.mime || 'application/octet-stream') +
+                  ';base64,' +
+                  bytes.toString('base64'),
+              }
+            : { path: pick.path }),
+        })
+        if (!result.attached || !result.ref_text) throw new Error('Hermes could not attach ' + pick.name)
+        return pick.memo?memoReference(result.path,pick.memo.transcript):result.ref_text
+        })
+        if(pick.memo)memo=ref
+        else refs.push(ref)
+      }
+    }
+    // Uploading other files can take minutes. Confirm a mixed batch again
+    // just before submission so a stale review cannot ride along.
+    if(references.size && (references.size>1 || references.size<files.length)){
+      for(const id of references.keys()) await this.references!.verify(id,profile,sid)
+    }
+    return { images, refs,memo, ...(context.length?{context:context.join('\n\n')}:{}) }
+  }
+}

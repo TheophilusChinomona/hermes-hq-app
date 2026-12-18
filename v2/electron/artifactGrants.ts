@@ -1,0 +1,49 @@
+import {createHash} from 'node:crypto'
+import {realpath,stat} from 'node:fs/promises'
+import type {Tile} from '../src/shared/tiles'
+import {SealedFile,type VaultCipher} from './continuity'
+
+const digest=(parts:unknown[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+type Grant={id:string;scope:string;file:string}
+async function identity(path:string) {
+  const s=await stat(path,{bigint:true})
+  if(!s.isFile())throw Error('Choose a regular file.')
+  // A dashboard can refresh a report in place. Retargeting a symlink or
+  // replacing the underlying file needs a new explicit selection.
+  return digest([path,String(s.dev),String(s.ino),String(s.birthtimeNs)])
+}
+
+export class ArtifactGrants {
+  private store:SealedFile<Grant[]>
+  constructor(root:string,cipher:VaultCipher,private owner:(profile:string)=>string|undefined){
+    this.store=new SealedFile(root,cipher,'pinned-file-access')
+  }
+  private scope(pin:Tile) {
+    const owner=this.owner(pin.profile)
+    return owner && digest([owner,pin.profile,pin.id,pin.value,pin.pinnedAt])
+  }
+  async prepare(pin:Tile,path:string){
+    const scope=this.scope(pin)
+    if(!scope)return
+    const grant={id:digest([pin.id]),scope,file:await identity(path)}
+    return ()=>this.change(grant.id,grant)
+  }
+  private change(id:string,add?:Grant) {
+    try {
+      const grants=(this.store.read()??[]).filter(g=>g.id!==id)
+      if(add)grants.unshift(add)
+      this.store.save(grants.slice(0,120))
+    } catch { /* Locked Keychain. The original chat or picker is still required. */ }
+  }
+  forget(id:string){this.change(digest([id]))}
+  async resolve(pin:Tile,local:string){
+    const scope=this.scope(pin)
+    if(!scope)return
+    let grant
+    try {grant=this.store.read()?.find(g=>g.scope===scope)}catch{return}
+    if(!grant)return
+    const path=await realpath(local)
+    if(await identity(path)!==grant.file)throw Error('This file changed. Choose it again before opening its preview.')
+    return path
+  }
+}

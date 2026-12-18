@@ -1,0 +1,1369 @@
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -47,7 +47,7 @@
+     static func reset() { activity = .all; kind = .all }
+ }
+ 
+-final class BotsViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating {
++final class BotsViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating, PaneListEmptiness {
+     private let services: any AppServices
+     private let makeChat: (any ChatSessionModel) -> UIViewController
+     /// Called when the roster changes (`services.onBotsChange`), even while the list is off screen: the tab controller
+@@ -59,19 +59,21 @@
+     #endif
+ 
+     /// [m9/ipad] The placeholder beside the list drops "Choose an item" while the list is empty; it hears when that flips.
+-    /// UIKit's `contentUnavailableConfiguration` can't be overridden (it lives in an extension), so writes go through here.
++    var paneListIsEmpty: Bool { emptyConfiguration != nil }
++
+     private var emptyConfiguration: (any UIContentConfiguration)? {
+-        get { BackdropState.unwrap(contentUnavailableConfiguration) }
++        get { BackdropState.unwrap(DeviceWord.isMac ? contentUnavailableConfiguration : collectionView?.pageBackgroundState) }
+         set {
+-            let flipped = (contentUnavailableConfiguration == nil) != (newValue == nil)
++            let flipped = paneListIsEmpty != (newValue != nil)
+             #if targetEnvironment(macCatalyst)
+             // [mac] Mac polish #4: the right pane shows this state itself (the list is folded into the sidebar), so a
+             // change from one state to another (Couldn’t Load Bots to No Bots Yet, a new reason) reaches it too.
+-            let changed = flipped || Self.words(of: BackdropState.unwrap(contentUnavailableConfiguration)) != Self.words(of: newValue)
++            let changed = flipped || Self.words(of: self.emptyConfiguration) != Self.words(of: newValue)
++            contentUnavailableConfiguration = BackdropState.wrap(newValue)
+             #else
+             let changed = flipped
++            collectionView.pageBackgroundState = BackdropState.wrap(newValue)
+             #endif
+-            contentUnavailableConfiguration = BackdropState.wrap(newValue)   // [backdrop-cards] a soft card on Soft Cards
+             guard changed else { return }
+             NotificationCenter.default.post(name: DetailPlaceholderViewController.listStateChanged, object: self)
+         }
+@@ -279,6 +281,7 @@
+ 
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
++        bar?.bottomSearch?.updateInsets(of: collectionView)
+         hqPlaceMacEmptyTitle()   // [mac] Stress test 2026-10-28 round 7: the title level with the detail placeholder's
+     }
+ 
+@@ -305,7 +308,7 @@
+         refresh.addAction(UIAction { [weak self] _ in self?.pulledToRefresh() }, for: .valueChanged)
+         collectionView.hqInstallRefresh(refresh)
+ 
+-        // One capsule top right. The search field stays folded away until the magnifier opens it.
++        // The magnifier and Command-F focus the same field as a tap on the bottom bar.
+         searchController.searchResultsUpdater = self
+         searchController.obscuresBackgroundDuringPresentation = false
+         searchController.searchBar.placeholder = DeviceWord.isMac ? "Search Bots" : "Search"   // [mac] stress test #66
+@@ -331,6 +334,14 @@
+             composeLabel: phone ? "Bot actions" : createLabel,
+             composeSymbol: phone ? "ellipsis" : "plus"))
+         if phone { bar.composeItem?.accessibilityIdentifier = "bots.actions" }
++        if !DeviceWord.isMac {
++            let input = PhonePageInput(id: "bots.search", placeholder: "Find a bot or group",
++                                       action: "Open first chat", search: true)
++            input.onChange = { [weak self] _ in self?.updateQuery() }
++            input.onSubmit = { [weak self] _ in self?.openFirstMatch() }
++            input.install(in: self)
++            bar.bottomSearch = input
++        }
+         bar.install()
+         if !phone && usesChatDrawer {
+             let chats = UIBarButtonItem(image: UIImage(systemName: "bubble.left.and.bubble.right"),
+@@ -485,7 +496,8 @@
+         guard organizer != nil, isViewLoaded else { return }
+         swipePeek.schedule(in: self, collectionView: collectionView, ready: { [weak self] in
+             guard let self else { return false }
+-            return self.query.isEmpty && !self.searchController.isActive && !self.collectionView.isEditing
++            return self.query.isEmpty && !self.searchController.isActive && self.bar.bottomSearch?.textView.isFirstResponder != true
++                && !self.collectionView.isEditing
+         }, rows: { [weak self] in
+             guard let self else { return [] }
+             return self.collectionView.indexPathsForVisibleItems.sorted().compactMap { path in
+@@ -500,6 +512,7 @@
+ 
+     override func viewDidDisappear(_ animated: Bool) {
+         super.viewDidDisappear(animated)
++        bar?.bottomSearch?.endInput()
+         PresenceHooks.botsListShown?(self, false)
+         if inMore { services.setBotsListShown(false) }
+     }
+@@ -1667,6 +1680,7 @@
+     private func updateEmptyState(bots: [Bot]) {
+         var config: UIContentUnavailableConfiguration?
+         let noResults = sections.first.map { $0.bots.isEmpty && $0.rooms.isEmpty } ?? true   // [groups] rooms count too
++        bar.bottomSearch?.available = !query.isEmpty && !noResults
+         if !query.isEmpty, noResults {
+             config = UIContentUnavailableConfiguration.search().hqScaled()   // [rest-hands 2026-11-17] as every other state
+         } else if kind == .groups, activity == .all, roomsByID.isEmpty {
+@@ -1918,6 +1932,10 @@
+     /// coming Back shows the whole list (parity §3 L174, `S/ui-bots/list-close.ts`).
+     func endSearchForPick() {
+         guard isViewLoaded else { return }
++        if bar?.bottomSearch != nil {
++            bar.clearSearch()
++            return
++        }
+         if searchController.isActive { searchController.isActive = false }
+         if !query.isEmpty {
+             searchController.searchBar.text = ""
+@@ -2088,6 +2106,10 @@
+     /// Fills the search field and filters the list, as typing would.
+     func search(_ text: String) {
+         bar.openSearch()
++        if let input = bar.bottomSearch {
++            input.text = text
++            return
++        }
+         searchController.searchBar.text = text
+         updateSearchResults(for: searchController)
+     }
+@@ -2799,7 +2821,21 @@
+ 
+     // MARK: - Search
+ 
++    /// Use the same filtered order and gateway routing as tapping a result, skipping any filter token.
++    private func openFirstMatch() {
++        guard !query.isEmpty, !opening else { return }
++        let snapshot = dataSource.snapshot()
++        guard snapshot.indexOfSection(.list(.results)) != nil,
++              let first = snapshot.itemIdentifiers(inSection: .list(.results)).first,
++              let path = dataSource.indexPath(for: first) else { return }
++        collectionView(collectionView, didSelectItemAt: path)
++    }
++
+     func updateSearchResults(for searchController: UISearchController) {
++        updateQuery()
++    }
++
++    private func updateQuery() {
+         bar?.updateSearchState()
+         let text = (bar?.query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+         guard text != query else { return }
+diff --git a/App/Chat/Attachments/ComposerTextView.swift b/App/Chat/Attachments/ComposerTextView.swift
+--- a/App/Chat/Attachments/ComposerTextView.swift
++++ b/App/Chat/Attachments/ComposerTextView.swift
+@@ -148,6 +148,7 @@
+     /// [m9/composer] A hardware Return with nothing to send (the key is swallowed either way): the chat decides
+     /// whether a waiting queue row goes out (`EmptyReturn`, docs/spec/3x-composer.md §1.2).
+     var onHardwareReturnEmpty: (() -> Void)?
++    private(set) var insertingLineBreak = false
+ 
+     // MARK: [composer-drawers] The slash / @ drawer's keys (docs/spec/3x-composer.md §9.5)
+ 
+@@ -199,7 +200,11 @@
+         switch rule {
+         case .send: onHardwareReturn?(command); return true
+         case .swallow: onHardwareReturnEmpty?(); return true
+-        case .newline: insertText("\n"); return true
++        case .newline:
++            insertingLineBreak = true
++            defer { insertingLineBreak = false }
++            insertText("\n")
++            return true
+         case .pass: return false
+         }
+     }
+diff --git a/App/Chat/ComposerView.swift b/App/Chat/ComposerView.swift
+--- a/App/Chat/ComposerView.swift
++++ b/App/Chat/ComposerView.swift
+@@ -11,11 +11,13 @@
+ /// keyboard down, 8 pt from the sides and above the keys with it up. The view controller pins this view to the keyboard
+ /// layout guide; the side inset follows the row's own distance from the screen bottom, so it changes inside the
+ /// keyboard's animation.
+-final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTap {
++class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTap {
+     /// VOICE: `.talk` starts a live conversation and `.stopDictation` ends a dictation (docs/spec/3x-talk.md §5.1, §8).
+     enum Primary: Equatable { case send, stop, disabled, talk, stopDictation }
+ 
+     var onSend: ((String) -> Void)?
++    /// A list can reuse the composer without inheriting the chat's Send semantics.
++    var pageAction: (id: String, label: String)? { didSet { updatePrimary(animated: false) } }
+     /// Quotes live only in the persisted, editable Markdown draft; never regroup or deduplicate them.
+     func addSelectionQuote(_ fragment: String, focus: Bool = true) {
+         guard viewOnlyReason == nil else { return }
+@@ -654,7 +656,8 @@
+     let dictateButton = ComposerGlassButton(symbol: "mic", label: "Dictate", identifier: "composer.dictate")
+     var onDictate: (() -> Void)? { didSet { dictateButton.onTap = onDictate; setNeedsLayout() } }
+     private var dictateShown: Bool {
+-        (barAcceptsDictate && onDictate != nil && !micShown && !dictating && !memoActive && isEnabled) || cardDictateShown
++        if pageAction != nil { return onDictate != nil }
++        return (barAcceptsDictate && onDictate != nil && !micShown && !dictating && !memoActive && isEnabled) || cardDictateShown
+     }
+     /// [portal] In the desktop's card the mic stays while words are typed (`PortalComposer.keepsMic`), as Dictate:
+     /// the Voice Memo mic still shows only on an empty box (spec 1x-voice V5).
+@@ -1109,7 +1112,7 @@
+         guard let window, !DeviceWord.isMac else { return ChatMetrics.composerSideDown + columnMargin }
+         let bottom = convert(bounds, to: window).maxY
+         let gap = window.bounds.height - bottom
+-        let rest = PhoneDock.enabled
++        let rest = PhoneDock.enabled || pageAction != nil
+             ? max(ChatMetrics.composerBottomDown, (superview?.safeAreaInsets.bottom ?? 0) + ChatMetrics.composerBottomUp)
+             : ChatMetrics.composerBottomDown
+         let progress = min(1, max(0, (gap - rest) / 40))
+@@ -1625,7 +1628,7 @@
+     }
+ 
+     func textViewDidBeginEditing(_ textView: UITextView) {
+-        if ComposerKeyboard.followsSystem { ComposerKeyboard.apply(to: textView) }
++        if pageAction == nil, ComposerKeyboard.followsSystem { ComposerKeyboard.apply(to: textView) }
+         #if targetEnvironment(macCatalyst)
+         ChatTextSelector.putAwayActive()   // [Mac UI check 2026-11-13] V21: one selection at a time
+         #endif
+@@ -2392,11 +2395,18 @@
+         primaryButton.alpha = hidden ? 0 : busy || dimTalk ? 0.45 : 1
+         primaryButton.isUserInteractionEnabled = !hidden && !busy && !dimTalk
+         defer {
+-            if busy || dimTalk { primaryButton.accessibilityTraits.insert(.notEnabled) } else { primaryButton.accessibilityTraits.remove(.notEnabled) }
++            if busy || dimTalk || (pageAction != nil && next == .disabled) {
++                primaryButton.accessibilityTraits.insert(.notEnabled)
++            } else {
++                primaryButton.accessibilityTraits.remove(.notEnabled)
++            }
+         }
+         // [composer] While a queued message is edited the circle is its Save (spec 3x-composer §15.5).
+         defer {
+-            if memoSend == nil, drawn == .send || drawn == .disabled {
++            if let pageAction {
++                primaryButton.accessibilityIdentifier = pageAction.id
++                primaryButton.accessibilityLabel = pageAction.label
++            } else if memoSend == nil, drawn == .send || drawn == .disabled {
+                 if dictating && drawn == .send {
+                     primaryButton.accessibilityLabel = "Send Dictation"
+                 } else {
+diff --git a/App/Kit/PageBarCapsule.swift b/App/Kit/PageBarCapsule.swift
+--- a/App/Kit/PageBarCapsule.swift
++++ b/App/Kit/PageBarCapsule.swift
+@@ -196,11 +196,18 @@
+ 
+     // MARK: - Search
+ 
+-    var query: String { configuration.search?.searchBar.text ?? "" }
++    /// On iOS some list pages keep their search visible above the dock.
++    /// The toolbar and Find command must focus that same field.
++    weak var bottomSearch: PhonePageInput?
++    var query: String { bottomSearch?.text ?? configuration.search?.searchBar.text ?? "" }
+     var isSearchShown: Bool { host?.navigationItem.searchController != nil }
+ 
+     /// The magnifier: the field unfolds under the title with the keyboard up.
+     func openSearch() {
++        if let bottomSearch {
++            if !bottomSearch.isHidden { bottomSearch.textView.becomeFirstResponder() }
++            return
++        }
+         guard let host, let search = configuration.search else { return }
+         if host.navigationItem.searchController !== search { host.navigationItem.searchController = search }
+         // A search ended by opening a result (Settings: `endSearch`, then a push) is folded away while its field is still
+@@ -274,6 +281,7 @@
+ 
+     /// The page shows again (another tab, or back from a pushed page) holding a query: its field is there with it.
+     func restoreIfTyped() {
++        if bottomSearch != nil { updateSearchState(); return }
+         guard let host, let search = configuration.search else { return }
+         updateSearchState()
+         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+@@ -282,6 +290,7 @@
+ 
+     /// Clears the query and folds the field (a page changed what it lists: another board).
+     func clearSearch() {
++        if let bottomSearch { bottomSearch.cancelSearch(); return }
+         guard let search = configuration.search else { return }
+         search.searchBar.text = ""
+         if search.isActive { search.isActive = false }
+diff --git a/App/Pages/Artifacts/ArtifactsViewController.swift b/App/Pages/Artifacts/ArtifactsViewController.swift
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -78,7 +78,14 @@
+     private var makingTimer: Timer?
+     /// [dashboard] Edit Tiles (owner 2026-11-02, "more like widgets"): the Grid's tiles wiggle, a corner handle sizes each,
+     /// a badge unpins, and Done (in the Pinned header) ends it. A hold lifts a tile to move it, without a menu.
+-    private var editingTiles = false
++    private var editingTiles = false {
++        didSet {
++            guard editingTiles != oldValue, let input = searchCapsule?.bottomSearch else { return }
++            if editingTiles { input.endInput() }
++            input.isHidden = editingTiles
++            view.setNeedsLayout()
++        }
++    }
+     /// On the list only while editing (a row's swipe actions and the scroll are left alone otherwise).
+     private var resizePan: UIPanGestureRecognizer?
+     /// The tile being sized: its pin, its frame when the drag began, and the size it has now.
+@@ -175,6 +182,7 @@
+ 
+     /// The bar's trailing items: the scope menu (none for one fixed bot), search, and `extra`.
+     private func updateBarItems(extra given: [UIBarButtonItem] = []) {
++        searchCapsule?.bottomSearch?.available = firstSearchResult != nil
+         let extra = given
+         // [Mac AAA 2026-11-17] Edit Tiles on the Mac: Done alone in the bar, as with no tiles (Home Screen's edit): the
+         // filter, the view switch, + and search have nothing to do until it ends.
+@@ -273,6 +281,19 @@
+         collectionView.hqInstallRefresh(refresh)
+         searchCapsule = PageBarCapsule.search(on: self, page: pinnedOnly ? "pinned" : "artifacts",
+                                               placeholder: pinnedOnly ? "Search Tiles" : "Search Artifacts", updater: self)   // [morepages] §5
++        if !DeviceWord.isMac, fixedProfile == nil {
++            let input = PhonePageInput(id: pinnedOnly ? "tiles.search" : "artifacts.search",
++                                       placeholder: pinnedOnly ? "Search tiles" : "Search artifacts",
++                                       action: pinnedOnly ? "Open first matching tile" : "Open first matching artifact",
++                                       search: true)
++            input.onChange = { [weak self] text in self?.applySearch(text) }
++            input.onSubmit = { [weak self] text in
++                guard let self, !self.editingTiles, self.query.pgTrim == text, let path = self.firstSearchResult else { return }
++                self.collectionView(self.collectionView, didSelectItemAt: path)
++            }
++            input.install(in: self)
++            searchCapsule?.bottomSearch = input
++        }
+         configureDataSource()
+         if barFilterHost { placeBarFilter() }
+         if !pinnedOnly { claimStore() }
+@@ -425,6 +446,7 @@
+ 
+     override func viewWillDisappear(_ animated: Bool) {
+         super.viewWillDisappear(animated)
++        searchCapsule?.bottomSearch?.endInput()
+         prewarmTask?.cancel()
+         prewarmTask = nil
+         if pinnedOnly { navigationController?.interactiveContentPopGestureRecognizer?.isEnabled = true }
+@@ -2555,6 +2577,7 @@
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
+         layoutCollectionView()
++        searchCapsule?.bottomSearch?.updateInsets(of: collectionView)
+         if pinnedOnly { pagesHeader.layout() }
+         if barFilterHost, dataSource != nil { placeBarFilter() }
+         // [mac-tiles] The window (or the list beside a chat) changed width: the tiles' pages follow their new cell. The
+@@ -2641,11 +2664,25 @@
+     }
+ 
+     func updateSearchResults(for searchController: UISearchController) {
+-        let text = searchController.searchBar.text ?? ""
++        applySearch(searchController.searchBar.text ?? "")
++    }
++
++    private func applySearch(_ text: String) {
+         searchCapsule?.updateSearchState()   // [morepages]
+         guard text != query else { return }
+         query = text
+         reload(animated: false)
++    }
++
++    /// Use the displayed order after scope, segment and visibility filtering. Skip controls and unavailable files.
++    private var firstSearchResult: IndexPath? {
++        guard !query.pgTrim.isEmpty, let item = dataSource.snapshot().itemIdentifiers.first(where: {
++            switch $0 {
++            case .pin, .pinRow, .image, .row: true
++            default: false
++            }
++        }) else { return nil }
++        return dataSource.indexPath(for: item)
+     }
+ 
+     /// Picks a segment (All when nil).
+diff --git a/App/Pages/Jobs/JobActions.swift b/App/Pages/Jobs/JobActions.swift
+--- a/App/Pages/Jobs/JobActions.swift
++++ b/App/Pages/Jobs/JobActions.swift
+@@ -187,7 +187,7 @@
+     }
+ 
+     /// One editor at a time, never over another sheet or alert.
+-    private func present(_ model: JobEditorModel, from controller: UIViewController) {
++    private func present(_ model: JobEditorModel, from controller: UIViewController, afterCreate: (() -> Void)? = nil) {
+         let presenter = Self.topmost(controller)
+         guard openEditor?.presentingViewController == nil, !(presenter is UIAlertController), !presenter.isBeingDismissed else { return }
+         let host = Self.resultHost(for: controller)
+@@ -197,6 +197,7 @@
+             case .created(let key):
+                 PagesHaptics.success()
+                 PagesHUD.show("Job Created", symbol: "checkmark", from: host)
++                afterCreate?()
+                 self?.onCreated?(key)
+                 // Run Once Now: the first run starts at once, with Run Now's own answers (Run Started, a refusal). The
+                 // gateway's answer stands in when the list read after it lacks the job (audit 863: another bot than the
+@@ -222,12 +223,14 @@
+     }
+ 
+     /// New Job, for the page's bot (the first bot under All Bots), optionally starting from a blueprint.
+-    func newJob(from controller: UIViewController, blueprint: Blueprint? = nil) {
++    func newJob(from controller: UIViewController, blueprint: Blueprint? = nil, prompt: String = "",
++                afterCreate: (() -> Void)? = nil) {
+         if store.readOnlyGateway { refusedNotice(controller); return }
+         let bots = editorBots()
+         let scope = currentScope?() ?? store.scope
+         let profile = blueprint != nil ? store.listProfile : (scope == PagesScope.all ? (bots.first?.id ?? "default") : scope)
+-        present(JobEditorModel(store: store, mode: .create, bots: bots, profile: profile, blueprint: blueprint), from: controller)
++        present(JobEditorModel(store: store, mode: .create, bots: bots, profile: profile,
++                               blueprint: blueprint, prompt: prompt), from: controller, afterCreate: afterCreate)
+     }
+ 
+     func edit(_ job: CronJob, from controller: UIViewController) {
+diff --git a/App/Pages/Jobs/JobsViewController.swift b/App/Pages/Jobs/JobsViewController.swift
+--- a/App/Pages/Jobs/JobsViewController.swift
++++ b/App/Pages/Jobs/JobsViewController.swift
+@@ -6,7 +6,7 @@
+ import SwiftUI
+ import UIKit
+ 
+-final class JobsViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating {
++final class JobsViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating, PaneListEmptiness {
+     // [jobs] `.empty` (the "No Jobs" words when blueprints follow them) and `.blueprints` (docs/spec/3x-jobs.md §6.6).
+     private nonisolated enum Section: Hashable { case group(JobWords.Section), skeleton, count, empty, blueprints }
+     private nonisolated enum Item: Hashable { case job(String), showCompleted, skeleton(Int), slow, count(String), emptyNote(String), blueprint(String) }
+@@ -18,12 +18,14 @@
+     let actions: JobActions
+ 
+     /// [m9/ipad] The placeholder beside the list drops "Choose an item" while the list is empty; it hears when that flips.
+-    /// UIKit's `contentUnavailableConfiguration` can't be overridden (it lives in an extension), so writes go through here.
++    var paneListIsEmpty: Bool { emptyConfiguration != nil }
++
+     private var emptyConfiguration: (any UIContentConfiguration)? {
+-        get { BackdropState.unwrap(contentUnavailableConfiguration) }
++        get { BackdropState.unwrap(DeviceWord.isMac ? contentUnavailableConfiguration : collectionView?.pageBackgroundState) }
+         set {
+-            let flipped = (contentUnavailableConfiguration == nil) != (newValue == nil)
+-            contentUnavailableConfiguration = BackdropState.wrap(newValue)   // [backdrop-cards] a soft card on Soft Cards
++            let flipped = paneListIsEmpty != (newValue != nil)
++            if DeviceWord.isMac { contentUnavailableConfiguration = BackdropState.wrap(newValue) }
++            else { collectionView.pageBackgroundState = BackdropState.wrap(newValue) }
+             // [mac] Stress test 2026-10-28 round 8: placed as it's set. A state set after the last layout (each reload
+             // writes a fresh one) kept the system's centring until something laid the page out again, so its title
+             // stood 17 to 22 pt above the detail placeholder's.
+@@ -49,6 +51,40 @@
+     /// [morepages] Search behind the bar's magnifier (3x-morepages §5).
+     private var searchCapsule: PageBarCapsule?
+     private var scopeObserver: UUID?
++    private var capture: PhonePageInput?
++    private var draftScope: String?
++    private var prompts: [String: String] = [:]
++
++    private func composeJob() {
++        capture?.endInput()
++        let prompt = capture?.trimmed ?? ""
++        let owner = draftScope
++        actions.newJob(from: self, prompt: prompt) { [weak self] in
++            guard let self, !prompt.isEmpty, let owner else { return }
++            if owner == draftScope, capture?.trimmed == prompt { capture?.text = "" }
++            else if prompts[owner]?.pgTrim == prompt { prompts[owner] = nil }
++        }
++    }
++
++    private func updateCapture() {
++        guard let capture else { return }
++        if capture.search {
++            let job = dataSource.snapshot().itemIdentifiers.first { if case .job = $0 { return true }; return false }
++            capture.firstMatch(job) { [weak self] item in
++                if case .job(let key) = item { self?.openDetail(key) }
++            }
++            return
++        }
++        let current = scope.effective(bots: services?.bots ?? [])
++        if let draftScope, draftScope != current {
++            capture.endInput()
++            prompts[draftScope] = capture.text
++            capture.text = prompts.removeValue(forKey: current) ?? ""
++        }
++        draftScope = current
++        capture.available = !store.readOnlyGateway
++    }
++
+     private var observing = false
+     private let pull = ListPullCycle()
+     // [jobs] New Job (docs/spec/3x-jobs.md §4.5) and the blueprints the list offers.
+@@ -56,7 +92,7 @@
+         // A symbol image, not `systemItem: .add`: the Desktop Look's quiet grey glyph needs an image to work on (#124).
+         let item = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in
+             guard let self else { return }
+-            self.actions.newJob(from: self)
++            self.composeJob()
+         })
+         item.accessibilityLabel = "New Job"
+         item.accessibilityIdentifier = "jobs.new"
+@@ -93,12 +129,26 @@
+ 
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
++        capture?.followPosition()
+         hqPlaceMacEmptyTitle()   // [mac] Stress test 2026-10-28 round 7: the title level with the detail placeholder's
+     }
+ 
+     private let statePicker = HQSegmentedControl(items: ["All", "Issues", "Active", "Paused", "Done"])
+ 
+     private func installStates() {
++        let input: PhonePageInput
++        if store.readOnlyGateway {
++            input = PhonePageInput(id: "jobs.search", placeholder: "Search jobs",
++                                   action: "Open first result", search: true)
++            input.onChange = { [weak self] in self?.applySearch($0) }
++        } else {
++            input = PhonePageInput(id: "jobs.capture", placeholder: "Describe a new job",
++                                   action: "Review new job")
++            input.onSubmit = { [weak self] _ in self?.composeJob() }
++            input.onAdd = { [weak self] in self?.composeJob() }
++        }
++        input.install(in: self)
++        capture = input
+         statePicker.selectedSegmentIndex = 0
+         statePicker.accessibilityIdentifier = "jobs.states"
+         statePicker.addAction(UIAction { [weak self] _ in self?.reload(animated: false) }, for: .valueChanged)
+@@ -113,7 +163,7 @@
+             collectionView.topAnchor.constraint(equalTo: statePicker.bottomAnchor, constant: 8),
+             collectionView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+             collectionView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+-            collectionView.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
++            collectionView.bottomAnchor.constraint(equalTo: capture?.topAnchor ?? safe.bottomAnchor)
+         ])
+     }
+ 
+@@ -141,6 +191,7 @@
+         refresh.addAction(UIAction { [weak self] _ in self?.pulledToRefresh() }, for: .valueChanged)
+         collectionView.hqInstallRefresh(refresh)
+         searchCapsule = PageBarCapsule.search(on: self, page: "jobs", placeholder: "Search Jobs", updater: self)   // [morepages] §5
++        if capture?.search == true { searchCapsule?.bottomSearch = capture }
+         configureDataSource()
+         claimStore()
+         slowClock.onSlow = { [weak self] in self?.setNeedsReload() }   // UX study #206
+@@ -456,6 +507,7 @@
+         remarkOnShow()   // [m9/ipad]
+         refreshHeaders()
+         addItem.isEnabled = !store.readOnlyGateway
++        updateCapture()
+         updateInboxItem()
+         let barExtras = inboxStore?.supported == true ? [inboxItem, addItem] : [addItem]
+         scopeItem.update(scope: scope, bots: services?.bots ?? [], on: navigationItem, extra: barExtras, search: searchCapsule?.searchItem)
+@@ -642,8 +694,11 @@
+     // MARK: Search
+ 
+     func updateSearchResults(for searchController: UISearchController) {
+-        let text = searchController.searchBar.text ?? ""
+-        searchCapsule?.updateSearchState()   // [morepages]
++        applySearch(searchController.searchBar.text ?? "")
++    }
++
++    private func applySearch(_ text: String) {
++        searchCapsule?.updateSearchState()
+         guard text != query else { return }
+         query = text
+         reload(animated: false)
+diff --git a/App/Pages/Kanban/KanbanBoardView.swift b/App/Pages/Kanban/KanbanBoardView.swift
+--- a/App/Pages/Kanban/KanbanBoardView.swift
++++ b/App/Pages/Kanban/KanbanBoardView.swift
+@@ -49,6 +49,7 @@
+         super.init(frame: frame)
+         scroll.alwaysBounceHorizontal = false
+         scroll.alwaysBounceVertical = false
++        if !DeviceWord.isMac { scroll.keyboardDismissMode = .onDrag }
+         scroll.showsVerticalScrollIndicator = false
+         scroll.contentInsetAdjustmentBehavior = .never
+         scroll.horizontalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: Self.margin, bottom: 0, right: Self.margin)
+@@ -191,6 +192,7 @@
+         list.dropDelegate = self
+         list.dragInteractionEnabled = true
+         list.alwaysBounceVertical = false
++        if !DeviceWord.isMac { list.keyboardDismissMode = .onDrag }
+         list.contentInsetAdjustmentBehavior = .never
+         list.translatesAutoresizingMaskIntoConstraints = false
+         list.accessibilityIdentifier = "kanban.column.\(status).cards"
+diff --git a/App/Pages/Kanban/KanbanViewController.swift b/App/Pages/Kanban/KanbanViewController.swift
+--- a/App/Pages/Kanban/KanbanViewController.swift
++++ b/App/Pages/Kanban/KanbanViewController.swift
+@@ -49,8 +49,23 @@
+     private var assigneeFilter: String?
+     private let owners = UIButton(type: .system)
+     private var compactList = false
++    private var capture: PhonePageInput?
++    private var titleDrafts: [String: String] = [:]
+ 
+     private func installFilters() {
++        let input: PhonePageInput
++        if store.readOnlyGateway {
++            input = PhonePageInput(id: "kanban.search", placeholder: "Search tasks",
++                                   action: "Open first result", search: true)
++            input.onChange = { [weak self] in self?.applySearch($0) }
++        } else {
++            input = PhonePageInput(id: "kanban.capture", placeholder: "New task title",
++                                   action: "Review new task")
++            input.onSubmit = { [weak self] _ in self?.newTask() }
++            input.onAdd = { [weak self] in self?.newTask() }
++        }
++        input.install(in: self)
++        capture = input
+         var face = UIButton.Configuration.plain()
+         face.imagePlacement = .trailing
+         face.imagePadding = 4
+@@ -95,7 +110,7 @@
+             collectionView.topAnchor.constraint(equalTo: bar.bottomAnchor),
+             collectionView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+             collectionView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+-            collectionView.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
++            collectionView.bottomAnchor.constraint(equalTo: capture?.topAnchor ?? safe.bottomAnchor)
+         ])
+     }
+     private func filteredBoard(_ board: KanbanBoard) -> KanbanBoard {
+@@ -195,6 +210,7 @@
+         collectionView.hqInstallRefresh(refresh)
+         let capsule = PageBarCapsule.search(on: self, page: "kanban", placeholder: "Search Tasks", updater: self)   // [morepages] §5
+         searchCapsule = capsule
++        if capture?.search == true { searchCapsule?.bottomSearch = capture }
+         let about = UIBarButtonItem(image: UIImage(systemName: "info.circle"), primaryAction: UIAction { [weak self] _ in self?.showAbout() })
+         about.accessibilityLabel = "How Kanban Works"
+         let add = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in self?.newTask() })
+@@ -268,6 +284,7 @@
+ 
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
++        capture?.followPosition()
+         if chipToReveal != nil { revealChosenChip(animated: false) }
+         if let row = chipRowScrollView() {   // item 20
+             // Owner 2026-11-17 (a screenshot of the board on Soft Cards): the chips ran on past the card to the
+@@ -618,7 +635,7 @@
+             board.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: DeviceWord.isMac ? 0 : 48),
+             board.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+             board.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+-            board.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
++            board.bottomAnchor.constraint(equalTo: capture?.topAnchor ?? view.safeAreaLayoutGuide.bottomAnchor),
+         ])
+         board.row = { [weak self] id in self?.rowModels[id] }
+         board.statusOf = { [weak self] id in self?.tasks[id]?.status }
+@@ -659,6 +676,9 @@
+         tasks = nextTasks
+         rowModels = nextRows
+         groups = []
++        searchCapsule?.bottomSearch?.firstMatch(columns.lazy.compactMap { $0.ids.first }.first) { [weak self] in
++            self?.openTask($0)
++        }
+         let noCards = nextTasks.isEmpty
+         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+         if shown == nil {
+@@ -877,6 +897,15 @@
+ 
+     func reload(animated: Bool) {
+         guard isViewLoaded else { return }
++        if let capture, !capture.search {
++            // An empty key is the gateway's current board before its slug arrives.
++            if let lastBoard, !lastBoard.isEmpty, lastBoard != store.boardKey {
++                capture.endInput()
++                titleDrafts[lastBoard] = capture.text
++                capture.text = titleDrafts.removeValue(forKey: store.boardKey) ?? ""
++            }
++            capture.available = store.board != nil && !store.readOnlyGateway
++        }
+         boardList?.update(boards: store.boards?.boards ?? [], current: store.boardKey)   // [kanban-boards]
+         let names = store.board?.columns.map(\.name) ?? KanbanModel.statusOrder
+         let order = KanbanModel.chipOrder(names)
+@@ -928,6 +957,7 @@
+                 snapshot.appendItems(group.ids.map { .task($0) }, toSection: .group(group.key))
+             }
+         }
++        searchCapsule?.bottomSearch?.firstMatch(groups.first?.ids.first) { [weak self] in self?.openTask($0) }
+         let board = "\(Theme.shared.generation)|\(store.boardTitle)|\(store.boardKey)|\(store.boards?.boards.map { "\($0.slug):\($0.total ?? -1)" } ?? [])"
+         var nextChips: [String: String] = [:]
+         for status in order { nextChips[status] = "\(counts[status] ?? 0)|\(status == chosen)" }
+@@ -1041,8 +1071,11 @@
+     }
+ 
+     func updateSearchResults(for searchController: UISearchController) {
+-        let text = searchController.searchBar.text ?? ""
+-        searchCapsule?.updateSearchState()   // [morepages]
++        applySearch(searchController.searchBar.text ?? "")
++    }
++
++    private func applySearch(_ text: String) {
++        searchCapsule?.updateSearchState()
+         guard text != query else { return }
+         query = text
+         reload(animated: false)
+@@ -1093,11 +1126,23 @@
+     func newTask() {
+         guard let services else { return }
+         if store.readOnlyGateway { KanbanFeedback.readOnly(from: self); return }
+-        let sheet = NewTaskSheet.make(store: store, services: services, startIn: "blocked") { [weak self] warning in
+-            if let warning { self?.notices.show(warning, seconds: 5) }
+-            self?.reload(animated: true)
+-        }
+-        present(sheet, animated: true)
++        let presenter: UIViewController = (presentedViewController as? UISearchController) ?? self
++        guard presenter.presentedViewController == nil else { return }
++        if capture != nil, lastBoard != store.boardKey { reload(animated: false); return }
++        let board = store.boardKey
++        let draft = capture?.trimmed ?? ""
++        capture?.endInput()
++        let sheet = NewTaskSheet.make(store: store, services: services, startIn: "blocked", title: draft) { [weak self] warning in
++            guard let self else { return }
++            if lastBoard == board, capture?.trimmed == draft {
++                capture?.text = ""
++            } else if titleDrafts[board]?.pgTrim == draft {
++                titleDrafts[board] = nil
++            }
++            if let warning { notices.show(warning, seconds: 5) }
++            reload(animated: true)
++        }
++        presenter.present(sheet, animated: true)
+     }
+ 
+     private func showAbout() {
+diff --git a/App/Pages/Kanban/NewTaskSheet.swift b/App/Pages/Kanban/NewTaskSheet.swift
+--- a/App/Pages/Kanban/NewTaskSheet.swift
++++ b/App/Pages/Kanban/NewTaskSheet.swift
+@@ -9,7 +9,9 @@
+ final class NewTaskModel {
+     let store: KanbanStore
+     @ObservationIgnored weak var services: PagesServices?
+-    var title = ""
++    let initialTitle: String
++    private let boardKey: String
++    var title: String
+     var details = ""
+     var who: String
+     var start: String
+@@ -22,9 +24,12 @@
+     @ObservationIgnored var onCreated: ((String?) -> Void)?
+     @ObservationIgnored weak var controller: UIViewController?
+ 
+-    init(store: KanbanStore, services: PagesServices, startIn: String) {
++    init(store: KanbanStore, services: PagesServices, startIn: String, title: String = "") {
+         self.store = store
+         self.services = services
++        self.initialTitle = title
++        self.title = title
++        boardKey = store.boardKey
+         who = store.resolvedDefault
+         start = startIn == "triage" ? "triage" : "blocked"
+     }
+@@ -40,6 +45,10 @@
+ 
+     func add() {
+         guard !title.pgTrim.isEmpty, !saving else { return }
++        guard boardKey.isEmpty || boardKey == store.boardKey else {
++            failure = "The board changed. Return to Kanban and check the selected board."
++            return
++        }
+         saving = true
+         failure = nil
+         controller?.isModalInPresentation = true
+@@ -83,8 +92,9 @@
+ }
+ 
+ enum NewTaskSheet {
+-    static func make(store: KanbanStore, services: PagesServices, startIn: String, onCreated: @escaping (String?) -> Void) -> UIViewController {
+-        let model = NewTaskModel(store: store, services: services, startIn: startIn)
++    static func make(store: KanbanStore, services: PagesServices, startIn: String, title: String = "",
++                     onCreated: @escaping (String?) -> Void) -> UIViewController {
++        let model = NewTaskModel(store: store, services: services, startIn: startIn, title: title)
+         model.onCreated = onCreated
+         let host = NewTaskHostController(model: model)
+         // Verify round 2: the one sheet bar every other sheet has (✕ leading, inline title, no grabber, opaque page).
+@@ -120,7 +130,7 @@
+     @objc private func addFromKeyboard() { model.add() }
+ 
+     /// [Mac UI check 2026-11-13] Words typed in (the task, its details, skills) are asked about before they go.
+-    var hasChanges: Bool { !(model.title + model.details + model.skills).pgTrim.isEmpty }
++    var hasChanges: Bool { model.title.pgTrim != model.initialTitle || !(model.details + model.skills).pgTrim.isEmpty }
+     var isSaving: Bool { model.saving }
+ 
+     /// ✕ (after `ChatSheet.wrap`): closes, except while the task is being saved; typed words ask first.
+@@ -316,7 +326,7 @@
+         }
+         .hqGroupedPage()   // [desktoplook] the page follows the skin
+         .disabled(model.saving)
+-        .onAppear { focus = .title }
++        .onAppear { if model.initialTitle.isEmpty { focus = .title } }
+     }
+ }
+ 
+diff --git a/App/Pages/More/MoreSearchUI.swift b/App/Pages/More/MoreSearchUI.swift
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -1,4 +1,4 @@
+-// The magnifier in More's navigation bar opens the same folding search as Bots and Sessions.
++// The iOS composer and folding search on Mac share one search pipeline.
+ // Clearing search brings More back. Opening a result keeps the query so Back restores the results.
+ // Return opens the first result.
+ 
+@@ -9,6 +9,7 @@
+     private weak var host: UIViewController?
+     private let sections: () -> [MoreSection]
+     private(set) var capsule: PageBarCapsule?
++    private var phoneBar: PhonePageInput?
+     private weak var menu: UICollectionView?
+     private var list: UICollectionView!
+     private var dataSource: UICollectionViewDiffableDataSource<String, String>!
+@@ -27,7 +28,19 @@
+         self.host = host
+         self.sections = sections
+         super.init()
+-        if MoreLauncher.phone { self.menu = menu }
++        if !DeviceWord.isMac {
++            self.menu = menu
++            menu.keyboardDismissMode = .onDrag
++            let bar = PhonePageInput(id: "more.search", placeholder: "Search", action: "Open first result", search: true)
++            bar.textView.accessibilityLabel = MoreSearch.placeholder
++            phoneBar = bar
++            bar.install(in: host)
++            build(in: host.view)
++            host.view.bringSubviewToFront(bar)
++            bar.onChange = { [weak self] text in self?.search(text) }
++            bar.onSubmit = { [weak self] _ in self?.openFirst() }
++            return
++        }
+         let capsule = PageBarCapsule.search(on: host, page: "more", placeholder: MoreSearch.fieldPlaceholder, updater: self)
+         capsule.searchItem?.accessibilityLabel = MoreSearch.placeholder
+         capsule.searchController?.searchBar.searchTextField.accessibilityLabel = MoreSearch.placeholder
+@@ -42,10 +55,18 @@
+     /// The page shows again: a typed query unfolds the field with its results.
+     func restore() { capsule?.restoreIfTyped() }
+ 
+-    func openSearch() { capsule?.openSearch() }
++    func openSearch() {
++        if let phoneBar { phoneBar.textView.becomeFirstResponder() } else { capsule?.openSearch() }
++    }
++
++    func endPhoneEditing() { phoneBar?.endInput() }
++
++    func layoutInput() {
++        if let menu { phoneBar?.updateInsets(of: list.isHidden ? menu : list) }
++    }
+ 
+     func refreshIfNeeded() {
+-        guard MoreLauncher.phone, !query.isEmpty else { return }
++        guard phoneBar != nil, !query.isEmpty else { return }
+         refresh()
+     }
+ 
+@@ -71,14 +92,19 @@
+     private func build(in view: UIView) {
+         var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
+         config.headerMode = .supplementary
+-        config.backgroundColor = HQPalette.groupedPage
++        config.backgroundColor = phoneBar == nil ? HQPalette.groupedPage : .clear
+         // [mac] Each group keeps the scroller's lane (`ScrollBarLane.keep`).
+         let layout = UICollectionViewCompositionalLayout { _, environment in
+             ScrollBarLane.keep(NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment))
+         }
+         list = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+         list.translatesAutoresizingMaskIntoConstraints = false
+-        list.backgroundColor = HQPalette.groupedPage
++        list.backgroundColor = phoneBar == nil ? HQPalette.groupedPage : .clear
++        if phoneBar != nil {
++            BackdropPlates.attach(to: list, ink: { [weak self] in PageBackdrop.inkStyle(on: self?.host) }) { [weak self] in
++                PageBackdrop.showsPicture(on: self?.host)
++            }
++        }
+         list.delegate = self
+         list.keyboardDismissMode = .onDrag
+         list.accessibilityIdentifier = "more.results"
+@@ -212,7 +238,10 @@
+     func updateSearchResults(for searchController: UISearchController) {
+         capsule?.updateSearchState()
+         returnKey(searchController.searchBar)
+-        let text = searchController.searchBar.text ?? ""
++        search(searchController.searchBar.text ?? "")
++    }
++
++    private func search(_ text: String) {
+         if text != query { allSessions = false }
+         query = text
+         refresh()
+@@ -243,14 +272,18 @@
+             list.isHidden = true
+             menu?.isHidden = false
++            layoutInput()
+             list.backgroundView = nil
+             return
+         }
++        phoneBar?.available = true
+         let id = flight.begin()
+         pending = results(for: trimmed, allSessions: allSessions) { [weak self] groups, terms, revision in
+             guard let self, let submit = self.flight.finish(id, accepted: revision != nil) else { return }
+             self.pending = nil
+             self.revision = revision
+             self.groups = groups
++            self.phoneBar?.available = MoreSearch.first(groups) != nil
+             self.queryTerms = terms
+             self.showResults(trimmed)
++            self.layoutInput()
+             if submit { self.openFirst() }
+@@ -450,6 +483,7 @@
+         guard isCurrent(revision) else { refresh(); return }
+         guard let host, let navigation = host.navigationController, let context = MorePages.context,
+               navigation.topViewController === host, navigation.transitionCoordinator == nil else { return }
++        endPhoneEditing()
+         capsule?.searchController?.searchBar.resignFirstResponder()
+         switch kind {
+         case .goTo:
+diff --git a/App/Pages/MoreViewController.swift b/App/Pages/MoreViewController.swift
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -365,6 +365,11 @@
+     func scrollViewDidScroll(_ scrollView: UIScrollView) { updateEdgeLine() }
+     #endif
+ 
++    override func viewDidLayoutSubviews() {
++        super.viewDidLayoutSubviews()
++        searchUI?.layoutInput()
++    }
++
+     override func viewWillAppear(_ animated: Bool) {
+         super.viewWillAppear(animated)
+         searchUI?.restore()   // [morepages] a typed query comes back with its results
+@@ -377,6 +382,11 @@
+             transitionCoordinator?.animate(alongsideTransition: { _ in self.collectionView.deselectItem(at: selected, animated: true) })
+             if transitionCoordinator == nil { collectionView.deselectItem(at: selected, animated: animated) }
+         }
++    }
++
++    override func viewWillDisappear(_ animated: Bool) {
++        super.viewWillDisappear(animated)
++        searchUI?.endPhoneEditing()
+     }
+ 
+     override func viewDidAppear(_ animated: Bool) {
+diff --git a/App/Pages/Tasks/NewTodoSheet.swift b/App/Pages/Tasks/NewTodoSheet.swift
+--- a/App/Pages/Tasks/NewTodoSheet.swift
++++ b/App/Pages/Tasks/NewTodoSheet.swift
+@@ -9,6 +9,7 @@
+ final class NewTodoModel {
+     let store: TasksStore
+     let bots: [Bot]
++    var initialTitle = ""
+     var title = ""
+     var notes = ""
+     /// The bot on it (with you, or `alone`); nil: just you.
+@@ -225,6 +226,7 @@
+             }
+             // Your own: the sheet stays for the next one.
+             done?(made)
++            self.initialTitle = ""
+             self.startOver()
+             self.addedCount += 1
+             let words = "Added “\(made.title)”"
+@@ -240,8 +242,10 @@
+ 
+ enum NewTodoSheet {
+     static func make(store: TasksStore, bots: [Bot], preferredBot: String?, section: String? = nil, dueDay: Date? = nil,
+-                     onCreated: @escaping (TodoTask?) -> Void) -> UIViewController {
++                     title: String = "", onCreated: @escaping (TodoTask?) -> Void) -> UIViewController {
+         let model = NewTodoModel(store: store, bots: bots, preferredBot: preferredBot, section: section, dueDay: dueDay)
++        model.initialTitle = title
++        model.title = title
+         model.onCreated = onCreated
+         let host = NewTodoHost(model: model)
+         let roomy = UISheetPresentationController.Detent.custom(identifier: .init("tasks.new.roomy")) { context in
+@@ -295,7 +299,7 @@
+     // Any typed draft requires confirmation before dismissing the sheet.
+     var hasChanges: Bool {
+         !model.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+-            || !model.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
++            || model.title.pgTrim != model.initialTitle
+     }
+     var isSaving: Bool { model.saving }
+ 
+diff --git a/App/Pages/Tasks/TasksViewController.swift b/App/Pages/Tasks/TasksViewController.swift
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -68,21 +68,31 @@
+     private var isOverviewRoot: Bool { taskHome && directory }
+     private let viewRail = UIScrollView()
+     private let destinations = UIStackView()
+-    private let captureRow = UIStackView()
+-    private let quickTask = UITextField()
+-    private let saveTask = UIButton(type: .system)
++    private lazy var captureRow = store.readOnlyGateway
++        ? PhonePageInput(id: "tasks.search", placeholder: "Search tasks", action: "Open first result", search: true)
++        : PhonePageInput(id: "tasks.capture", placeholder: "Add a task", action: "Save task", addLabel: "New task options")
++    private var captureBottom: NSLayoutConstraint!
+     private var savingTask = false
+     private var railKey = [String]()
+ 
+     private func installWorkspace() {
+-        let stack = UIStackView(arrangedSubviews: [viewRail, captureRow, collectionView])
++        let stack = UIStackView(arrangedSubviews: [viewRail, collectionView])
+         stack.axis = .vertical
+         stack.setCustomSpacing(8, after: viewRail)
+-        let captureHeight = captureRow.heightAnchor.constraint(equalToConstant: 50)
+-        captureHeight.priority = .defaultHigh
+-        captureHeight.isActive = true
+         stack.translatesAutoresizingMaskIntoConstraints = false
+         view.addSubview(stack)
++        if captureRow.search {
++            captureRow.onChange = { [weak self] in self?.applySearch($0) }
++        } else {
++            captureRow.textView.accessibilityIdentifier = "tasks.capture"
++            captureRow.textView.returnKeyType = .done
++            captureRow.onAdd = { [weak self] in self?.newTask() }
++            captureRow.onSubmit = { [weak self] _ in self?.saveQuickTask() }
++        }
++        captureRow.install(in: self)
++        captureBottom = stack.bottomAnchor.constraint(equalTo: captureRow.topAnchor)
++        let fullHeight = stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
++        fullHeight.priority = .defaultLow
+         viewRail.showsHorizontalScrollIndicator = false
+         destinations.spacing = 4
+         destinations.translatesAutoresizingMaskIntoConstraints = false
+@@ -93,7 +103,7 @@
+             stack.topAnchor.constraint(equalTo: safe.topAnchor),
+             stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+             stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+-            stack.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
++            fullHeight,
+             viewRail.heightAnchor.constraint(equalToConstant: 48),
+             destinations.heightAnchor.constraint(equalTo: viewRail.frameLayoutGuide.heightAnchor),
+             destinations.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+@@ -101,44 +111,24 @@
+             destinations.topAnchor.constraint(equalTo: content.topAnchor),
+             destinations.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+         ])
+-        captureRow.isLayoutMarginsRelativeArrangement = true
+-        let entryCard = UIView()
+-        entryCard.isUserInteractionEnabled = false
+-        entryCard.backgroundColor = HQPalette.paneCard
+-        entryCard.layer.cornerCurve = .continuous
+-        entryCard.layer.cornerRadius = EditorialCard.Tier.card.radius
+-        entryCard.translatesAutoresizingMaskIntoConstraints = false
+-        captureRow.insertSubview(entryCard, at: 0)
+-        NSLayoutConstraint.activate([
+-            entryCard.leadingAnchor.constraint(equalTo: captureRow.leadingAnchor, constant: 16),
+-            entryCard.trailingAnchor.constraint(equalTo: captureRow.trailingAnchor, constant: -16),
+-            entryCard.topAnchor.constraint(equalTo: captureRow.topAnchor),
+-            entryCard.bottomAnchor.constraint(equalTo: captureRow.bottomAnchor)
+-        ])
+-        captureRow.directionalLayoutMargins = .init(top: 2, leading: 32, bottom: 4, trailing: 22)
+-        quickTask.font = HQFont.preferred(.body)
+-        quickTask.adjustsFontForContentSizeCategory = true
+-        quickTask.returnKeyType = .done
+-        quickTask.accessibilityIdentifier = "tasks.capture"
+-        quickTask.addAction(UIAction { [weak self] _ in self?.saveQuickTask() }, for: .editingDidEndOnExit)
+-        saveTask.setImage(UIImage(systemName: "plus.circle.fill"), for: .normal)
+-        saveTask.accessibilityLabel = "Save task"
+-        saveTask.addAction(UIAction { [weak self] _ in self?.saveQuickTask() }, for: .touchUpInside)
+-        captureRow.addArrangedSubview(quickTask)
+-        captureRow.addArrangedSubview(saveTask)
+-        saveTask.widthAnchor.constraint(equalToConstant: 44).isActive = true
+-        saveTask.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+     }
+ 
+     private func updateWorkspace() {
+         guard taskHome else { return }
+         viewRail.isHidden = selecting || searching
+         let scoped = scope.effective(bots: bots)
+-        captureRow.isHidden = viewRail.isHidden || !store.hasList || store.readOnlyGateway || store.needsAddOn ||
+-            isOverviewRoot || current == .goals || current == .suggested || current == .bots ||
+-            (scoped != PagesScope.all && scoped != PagesScope.me)
+-        quickTask.placeholder = currentList.map { "Add to \(listName($0) ?? "list")" } ??
+-            newTaskDay.map { "Add task for \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "Add to Inbox"
++        if captureRow.search {
++            captureRow.isHidden = selecting || !store.hasList || store.needsAddOn
++        } else {
++            captureRow.isHidden = viewRail.isHidden || !store.hasList || store.readOnlyGateway || store.needsAddOn ||
++                isOverviewRoot || current == .goals || current == .suggested || current == .bots ||
++                (scoped != PagesScope.all && scoped != PagesScope.me)
++            captureRow.placeholder = currentList.map { "Add to \(listName($0) ?? "list")" } ??
++                newTaskDay.map { "Add task for \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "Add to Inbox"
++            captureRow.textView.accessibilityLabel = captureRow.placeholder
++        }
++        if captureRow.isHidden { captureRow.endInput() }
++        captureBottom.isActive = !captureRow.isHidden
+         var choices: [TodoView] = [.today, .upcoming, .inbox]
+         if store.goalsSupported || store.goalsNeedAddOn { choices.append(.goals) }
+         choices += store.sections.map { .list($0.id) }
+@@ -186,10 +176,10 @@
+     }
+ 
+     private func saveQuickTask() {
+-        let text = (quickTask.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
++        let text = captureRow.trimmed
+         guard !text.isEmpty, !savingTask, !captureRow.isHidden, !store.readOnlyGateway else { return }
+         savingTask = true
+-        saveTask.isEnabled = false
++        captureRow.available = false
+         let due = newTaskDay.map { TodoDates.wire($0, hasTime: false) }
+         var fields = TodoWire.newTask(title: text, who: .me, bot: nil, due: due, repeatRule: nil, prep: false)
+         if let section = currentList { fields["section"] = .string(section) }
+@@ -197,9 +187,9 @@
+             let made = await store.add(fields)
+             guard let self else { return }
+             self.savingTask = false
+-            self.saveTask.isEnabled = true
++            self.captureRow.available = true
+             guard let made else { self.notices.show("Couldn’t save. Your draft is still here."); return }
+-            if self.quickTask.text?.trimmingCharacters(in: .whitespacesAndNewlines) == text { self.quickTask.text = nil }
++            if self.captureRow.trimmed == text { self.captureRow.text = "" }
+             self.reload(animated: true)
+             self.notices.show("Added “\(made.title)”")
+         }
+@@ -439,6 +429,7 @@
+ 
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
++        if taskHome { captureRow.followPosition() }
+         layoutSidebarAndContent()
+         hqPlaceMacEmptyTitle()
+         fitWide()
+@@ -643,6 +634,7 @@
+         refresh.addAction(UIAction { [weak self] _ in self?.pulledToRefresh() }, for: .valueChanged)
+         collectionView.hqInstallRefresh(refresh)
+         searchCapsule = PageBarCapsule.search(on: self, page: "tasks", placeholder: "Search Tasks", updater: self)
++        if taskHome && captureRow.search { searchCapsule?.bottomSearch = captureRow }
+         configureDataSource()
+         claimStore()
+         scopeObserver = scope.observe { [weak self] _ in self?.filtersChanged(animated: false) }
+@@ -1464,6 +1456,15 @@
+         }
+         if !changed.isEmpty { snapshot.reconfigureItems(changed) }
+         dataSource.apply(snapshot, animatingDifferences: animated && !HQMotion.reduced)
++        if let search = searchCapsule?.bottomSearch {
++            let first = snapshot.itemIdentifiers.first {
++                switch $0 { case .task, .goal: true; default: false }
++            }
++            search.firstMatch(first) { [weak self] item in
++                guard let self, let path = dataSource.indexPath(for: item) else { return }
++                collectionView(collectionView, didSelectItemAt: path)
++            }
++        }
+         if paneKeepsSelection { markOnShow(onShowTask, keepsSelection: true) }   // [mac] #41
+         notePaneListEmpty(!snapshot.itemIdentifiers.contains { taskID(of: $0) != nil })   // [mac] #57
+         refreshHeaders()
+@@ -1763,25 +1764,16 @@
+         return scope == PagesScope.me ? "Nothing of your own yet." : "Nothing with \(botName) yet."
+     }
+ 
+-    /// The empty state. Beside the Mac sidebar it sits in the list's own background so it never covers the sidebar.
++    /// Leave the mobile entry row and view picker, or the Mac sidebar, reachable.
+     private func showEmpty(_ state: (any UIContentConfiguration)?) {
+         let state = BackdropState.wrap(state)   // [backdrop-cards] a soft card behind it on Soft Cards
+-        guard showsSidebar else {
++        guard taskHome || showsSidebar else {
+             if collectionView.backgroundView != nil { collectionView.backgroundView = nil }
+             contentUnavailableConfiguration = state
+             return
+         }
+         if contentUnavailableConfiguration != nil { contentUnavailableConfiguration = nil }
+-        guard let state else {
+-            if collectionView.backgroundView != nil { collectionView.backgroundView = nil }
+-            return
+-        }
+-        // The same kind of state again keeps its view (a button in it is not swapped out under a finger).
+-        if let shown = collectionView.backgroundView as? (any UIView & UIContentView), shown.supports(state) {
+-            shown.configuration = state
+-        } else {
+-            collectionView.backgroundView = state.makeContentView()
+-        }
++        collectionView.pageBackgroundState = state
+     }
+ 
+     /// The sidebar came or went: an empty state on show moves between the page and the list's own background.
+@@ -1836,7 +1828,10 @@
+     #endif
+ 
+     func updateSearchResults(for searchController: UISearchController) {
+-        let text = searchController.searchBar.text ?? ""
++        applySearch(searchController.searchBar.text ?? "")
++    }
++
++    private func applySearch(_ text: String) {
+         searchCapsule?.updateSearchState()
+         guard text != query else { return }
+         query = text
+@@ -2231,9 +2226,12 @@
+         let scoped = scope.effective(bots: bots)
+         let preferred = bot.flatMap { id in bots.contains { $0.id == id } ? id : nil }
+             ?? (scoped == PagesScope.all || scoped == PagesScope.me ? nil : scoped)
++        let draft = taskHome && bot == nil && !captureRow.isHidden ? captureRow.trimmed : ""
++        if taskHome { captureRow.endInput() }
+         let sheet = NewTodoSheet.make(store: store, bots: bots, preferredBot: preferred,
+-                                      section: currentList, dueDay: newTaskDay) { [weak self] task in
++                                      section: currentList, dueDay: newTaskDay, title: draft) { [weak self] task in
+             guard let self, let task else { return }
++            if !draft.isEmpty, self.captureRow.trimmed == draft { self.captureRow.text = "" }
+             self.reload(animated: true)
+             // Saving opens the task. Only an explicit send may start work.
+             if task.helper != nil {
+diff --git a/App/Sessions/SessionsViewController.swift b/App/Sessions/SessionsViewController.swift
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -300,6 +300,7 @@
+     private var barCapsule: PageBarCapsule?
+     private var phoneTools: PhoneSessionTools?
+     private var phoneOffsets: [SessionPills: CGFloat] = [:]
+-    private var phoneList: Bool { phoneTools != nil && !isProjectPage }
++    private var compactSessions: Bool { PhoneDock.enabled && services.account?.isOpenClaw != true && phoneTools != nil }
++    private var phoneList: Bool { compactSessions && !isProjectPage }
+     private var phoneFolders: Bool { phoneList && store?.view.pills == .projects }
+     /// Compact `All Bots ⌄` scope picker and 1-click `New`/`Working` status toggles folded into the Mac navigation bar
+@@ -324,7 +325,7 @@
+         return (bar, bar.hqTrailingButtonRect)
+     }
+     func openSearchFromKeyboard() {
+-        if let phoneTools { phoneTools.field.becomeFirstResponder() }
++        if let phoneTools { phoneTools.textView.becomeFirstResponder() }
+         else { barCapsule?.openSearch() }
+     }   // [m9/ipad] Command-F, Command-Shift-F
+     private let swipePeek = SwipePeek(key: SwipePeek.sessionsKey, markerId: "sessions.peek", revealColor: .systemGray, symbol: "ellipsis.circle.fill")
+@@ -384,12 +385,12 @@
+             search.searchBar.placeholder = SessionsSearchWords.placeholder(botName: nil)
+             search.searchBar.searchTextField.accessibilityIdentifier = "sessions.search.field"
+             collectionView.keyboardDismissMode = .onDrag
+-            let phone = PhoneDock.enabled && services.account?.isOpenClaw != true && store != nil
++            let phone = !DeviceWord.isMac && store != nil
+             let menu: () -> [UIMenuElement] = { [weak self] in self?.filterMenu() ?? [] }
+             if phone {
+                 let tools = PhoneSessionTools(menu: menu)
+-                tools.onQuery = { [weak self] in self?.updateQuery($0) }
+-                tools.onSubmit = { [weak self] in self?.pendingSearch?() }
++                tools.onChange = { [weak self] in self?.updateQuery($0) }
++                tools.onSubmit = { [weak self] query in self?.openFirstMatch(query) }
+                 phoneTools = tools
+             }
+             let capsule = PageBarCapsule(host: self, configuration: .init(
+@@ -445,7 +446,7 @@
+         if UserDefaults.standard.bool(forKey: "HQDebugProjectRowsUnfold") { store?.projectRowsOpenPages = false }
+         #endif
+         installHeader()          // [sessions-m9]
+-        phoneTools?.install(in: view)
++        phoneTools?.install(in: self)
+         let refresh = UIRefreshControl()
+         refresh.addAction(UIAction { [weak self] _ in self?.pulledToRefresh() }, for: .valueChanged)
+         collectionView.hqInstallRefresh(refresh)
+@@ -605,13 +606,7 @@
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
+         layoutHeader()
+-        if let tools = phoneTools {
+-            let room = max(64, view.bounds.maxY - tools.frame.minY - view.safeAreaInsets.bottom + 12)
+-            if abs(collectionView.contentInset.bottom - room) > 0.5 {
+-                collectionView.contentInset.bottom = room
+-                collectionView.verticalScrollIndicatorInsets.bottom = room
+-            }
+-        }
++        phoneTools?.updateInsets(of: collectionView)
+     }
+ 
+     private func makeLayout() -> UICollectionViewLayout {
+@@ -2188,7 +2183,7 @@
+             // screen beside the chat, so only the chat on show stays there once read.
+             if paneKeepsSelection { store.keepNew.formIntersection(onShowKey.map { [$0] } ?? []) }
+             store.holdNew()
+-            groups = store.listGroups(order: chipBots.map(\.id), botNames: names, phoneSessions: phoneTools != nil)
++            groups = store.listGroups(order: chipBots.map(\.id), botNames: names, phoneSessions: compactSessions)
+             sessions = groups.flatMap(\.sessions)
+             // [openclaw-chats] The Mac's way into the sessions table: the list's last row (the iPhone's is in Filter).
+             if isOpenClaw, DeviceWord.isMac, store.statusChip == nil, !sessions.isEmpty || groups.contains(where: \.collapsed),
+@@ -2417,6 +2412,7 @@
+             refreshVisibleHeaders()
+         }
+         unfoldGroup = nil
++        phoneTools?.available = searching && snapshot.itemIdentifiers.contains(where: isSearchResult)
+         // A row starts or stops working: its neighbours' hairlines are asked again.
+         let rings = Set(snapshot.itemIdentifiers.filter { id in
+             sessionsByID[id].map { SessionRowView.showsArc($0, busy: busy.contains(Self.realKey(id))) } ?? false
+@@ -2770,9 +2766,7 @@
+             searchReturn = (query, searchesAllChats, state, store?.statusChip, collectionView.contentOffset.y)
+             let controller = barCapsule?.searchController
+             if let phoneTools {
+-                phoneTools.field.resignFirstResponder()
+-                phoneTools.field.text = ""
+-                updateQuery("")
++                phoneTools.cancelSearch()
+             } else { barCapsule?.clearSearch() }
+             if let controller { updateSearchResults(for: controller) }
+             var page = state
+@@ -2949,6 +2943,16 @@
+     func updateSearchResults(for searchController: UISearchController) {
+         barCapsule?.updateSearchState()
+         updateQuery(searchController.searchBar.text ?? "")
++    }
++
++    private func isSearchResult(_ id: String) -> Bool {
++        matchingProjects[id] != nil || (sessionsByID[id] != nil && !busy.contains(Self.realKey(id)))
++    }
++
++    private func openFirstMatch(_ text: String) {
++        guard searching, text == query, let id = dataSource.snapshot().itemIdentifiers.first(where: isSearchResult),
++              let path = dataSource.indexPath(for: id) else { return }
++        collectionView(collectionView, didSelectItemAt: path)
+     }
+ 
+     private func updateQuery(_ raw: String) {
+@@ -3017,7 +3021,7 @@
+     private func rerunSearch() {
+         if let tools = phoneTools, searching {
+             query = ""
+-            updateQuery(tools.field.text ?? "")
++            updateQuery(tools.text)
+             return
+         }
+         guard let controller = navigationItem.searchController, searching else { return }
+@@ -3028,8 +3032,7 @@
+     /// Fills the search field and searches, as typing would (tests, the debug hooks).
+     func search(_ text: String) {
+         if let tools = phoneTools {
+-            tools.field.text = text
+-            updateQuery(text)
++            tools.text = text
+             return
+         }
+         barCapsule?.openSearch()
+@@ -3161,7 +3164,7 @@
+             }
+             elements.insert(all, at: 0)
+         }
+-        guard phoneTools != nil || ((DeviceWord.isMac || headerModel.mobileProjects) && state.prefs.pills == .projects),
++        guard compactSessions || ((DeviceWord.isMac || headerModel.mobileProjects) && state.prefs.pills == .projects),
+               !state.openClaw, headerModel.bots.count > 1 else { return elements }
+         return elements.map { section in
+             guard let menu = section as? UIMenu, menu.identifier.rawValue == "sessions.filter.filters" else { return section }
+@@ -3297,7 +3300,7 @@
+     /// shown is that view's home (`goHome`), as a tab bar's tab tapped again.
+     func pickPills(_ pills: SessionPills) {
+         guard var state = filterStateNow() else { return }
+-        guard state.prefs.pills != pills else { if phoneTools == nil { goHome(state) }; return }
++        guard state.prefs.pills != pills else { if !compactSessions { goHome(state) }; return }
+         if phoneList {
+             Haptics.play(.selection)
+             let previous = state.prefs.pills
+@@ -3871,7 +3872,7 @@
+             else { barCapsule?.searchItem?.accessibilityLabel = "Search" }
+         }
+         var strip = searching && searchesAllChats ? nil : SessionFilterWords.stripText(state)
+-        if phoneTools != nil, !searching || !searchesAllChats {
++        if compactSessions, !searching || !searchesAllChats {
+             let bot = state.botFilter.flatMap { owners[$0]?.name }
+             let words = [bot, strip].compactMap { $0 }
+             strip = words.isEmpty ? nil : words.joined(separator: " · ")
+@@ -4171,7 +4172,7 @@
+ 
+     private func installHeader() {
+         guard store != nil else { return }
+-        headerModel.phoneSessions = phoneTools != nil
++        headerModel.phoneSessions = compactSessions
+         headerModel.onPick = { [weak self] profile in self?.pickBot(profile) }
+         // [mac-scope-menu] A bot's face for the Mac's bot menu and its button: its photo as a circle, or its head.
+         headerModel.face = { [weak self] id, side, dark, scale in
+@@ -4219,7 +4220,7 @@
+             guard let self, var state = self.filterStateNow() else { return }
+             Haptics.play(.selection)
+             SessionFilterApply.clearStrip(&state)
+-            if self.phoneTools != nil { state.botFilter = nil }
++            if self.compactSessions { state.botFilter = nil }
+             self.apply(state)
+         }
+         let host = UIHostingController(rootView: SessionsHeaderView(model: headerModel))
+diff --git a/HermesKit/Pages/JobEditor.swift b/HermesKit/Pages/JobEditor.swift
+--- a/HermesKit/Pages/JobEditor.swift
++++ b/HermesKit/Pages/JobEditor.swift
+@@ -70,12 +70,16 @@
+     /// Counts live editor models (the stress plan's leak check).
+     nonisolated(unsafe) static var liveCount = 0
+ 
+-    init(store: JobsStore, mode: Mode, bots: [(id: String, name: String)], profile: String, blueprint: Blueprint? = nil) {
++    init(store: JobsStore, mode: Mode, bots: [(id: String, name: String)], profile: String,
++         blueprint: Blueprint? = nil, prompt: String = "") {
+         self.store = store
+         self.mode = mode
+         self.bots = bots
+         var form = Form(profile: profile)
+         if case .edit(let job) = mode { form = Self.form(for: job) }
++        // A prompt from the Jobs page is the starting value, so closing
++        // without editing returns to the draft without a discard alert.
++        if case .create = mode, blueprint == nil { form.prompt = prompt }
+         if case .create = mode, let blueprint {
+             form.blueprintKey = blueprint.key
+             form.slots = Self.seededSlots(blueprint)

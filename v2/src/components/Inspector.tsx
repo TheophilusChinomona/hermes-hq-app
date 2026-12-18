@@ -1,0 +1,642 @@
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  ArrowUpRight,
+  Bookmark,
+  ChevronDown,
+  File,
+  FileImage,
+  FolderOpen,
+  Link2,
+  Maximize2,
+  Monitor,
+  Play,
+  RefreshCw,
+  Search,
+  Settings,
+  SquarePen,
+  Volume2,
+  X,
+} from 'lucide-react'
+import {
+  chooseInfo,
+  earlier,
+  editBot,
+  get,
+  libraryKey,
+  modal,
+  newChat,
+  pref,
+  selectBot,
+  set,
+  showFile,
+  toast,
+  useHQ,
+} from '../store'
+import { openWork } from '../rail'
+import { workRoute } from '../shared/gatewayActions'
+import { isOpenClaw, isRemote } from '../shared/availability'
+import {DisplayHistory} from './DisplayHistory'
+import {SavedProgress} from './WorkShelf'
+import { fileLinks, short } from '../shared/messages'
+import type { Attachment, Bot, Message, Thread } from '../shared/types'
+import { voiceProfile, speak } from '../voice'
+import { Button, Feedback, Row, Section, Select, Spinner, useResource } from './ui'
+import { GroupFace } from './Sidebar'
+import { navigationIcons } from './NavigationIcon'
+import { Face, faceSize } from './Face'
+import { formatBytes } from './Message'
+import { OtherSessions } from './OtherSessions'
+import {Helpers} from './Helpers'
+import { ToolCalls } from './ToolCalls'
+
+export function Editable({
+  bot,
+  field = 'name',
+  children,
+  placeholder,
+}: {
+  bot: Bot
+  field?: 'name' | 'description'
+  children?: ReactNode
+  placeholder?: string
+}) {
+  const [editing, edit] = useState(false)
+  const [text, type] = useState(bot[field])
+  const [busy, saving] = useState(false)
+  async function commit() {
+    if (!editing || busy) return
+    edit(false)
+    if (text.trim() === bot[field] || (field === 'name' && !text.trim())) return
+    saving(true)
+    try {
+      await editBot(bot.id, { [field]: text.trim() })
+    } catch (e) {
+      toast(e)
+    } finally {
+      saving(false)
+    }
+  }
+  const label = bot.members ? 'Rename group' : field === 'name' ? 'Rename Bot' : 'Change description'
+  if (!editing)
+    return (
+      <button
+        className={'editable ' + field}
+        aria-label={(bot[field] || placeholder || '') + ', ' + label}
+        title={label}
+        disabled={busy}
+        onClick={() => {
+          type(bot[field])
+          edit(true)
+        }}
+      >
+        {busy ? <Spinner /> : (children ?? (bot[field] || placeholder))}
+      </button>
+    )
+  return (
+    <input
+      ref={(el) => {
+        if (el && !document.activeElement?.isSameNode(el)) {
+          el.focus()
+          el.select()
+        }
+      }}
+      className={'editable ' + field}
+      value={text}
+      aria-label={label}
+      maxLength={field === 'name' ? 80 : 1000}
+      onChange={(e) => type(e.target.value)}
+      placeholder={placeholder}
+      onBlur={() => void commit()}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          edit(false)
+        }
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur()
+      }}
+    />
+  )
+}
+export function useVoices() {
+  const [voices, fill] = useState<SpeechSynthesisVoice[]>([])
+  useEffect(() => {
+    if (!window.speechSynthesis) return
+    const load = () => fill(speechSynthesis.getVoices().filter((v) => v.localService))
+    load()
+    speechSynthesis.addEventListener('voiceschanged', load)
+    return () => speechSynthesis.removeEventListener('voiceschanged', load)
+  }, [])
+  return voices
+}
+export function VoiceSelector({ profile }: { profile: string }) {
+  const voices = useVoices()
+  const prefs = useHQ((s) => s.prefs)
+  const [expanded, expand] = useState(false)
+  const setting = voiceProfile(profile)
+  const current = voices.find((v) => v.voiceURI === setting.voice) || voices.find((v) => v.default)
+  const save = (changes: Partial<typeof setting>) =>
+    pref({ voices: { ...prefs.voices, [profile]: { ...setting, ...changes } } })
+  return (
+    <>
+      <Row
+        right={
+          <button
+            className="select"
+            title="Voice and speed"
+            aria-description="Voice and speed"
+            aria-expanded={expanded}
+            onClick={() => expand(!expanded)}
+          >
+            <span className="ellipsis">{prefs.gatewaySpeech?'Gateway':current?.name || 'System'}</span>
+            <small>{setting.speed.toFixed(1)}x</small>
+            <ChevronDown size={13} />
+          </button>
+        }
+      >
+        Voice
+      </Row>
+      {expanded && (
+        <>
+          {!prefs.gatewaySpeech&&<Row
+            right={
+              <Select
+                label="Speaking voice"
+                value={setting.voice}
+                change={(voice) => save({ voice })}
+                options={[
+                  ['', 'System'],
+                  ...voices.map((v): [string, string] => [v.voiceURI, v.name + ' · ' + v.lang]),
+                ]}
+              />
+            }
+          >
+            Voice
+          </Row>}
+          <Row
+            right={
+              <Select
+                label="Speaking speed"
+                value={String(setting.speed)}
+                change={(value) => save({ speed: Number(value) })}
+                options={[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((v) => [String(v), v + '×'])}
+              />
+            }
+          >
+            Speed
+          </Row>
+          <Row
+            icon={Volume2}
+            action={() => void speak('Hi, this is how I sound.', profile).catch(toast)}
+            right={<Play size={13} />}
+          >
+            Preview voice
+          </Row>
+        </>
+      )}
+    </>
+  )
+}
+export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
+  const profile = bot.id
+  const local = useHQ((s) => !!s.host && !isRemote(s.host))
+  const resource = useResource(async () => {
+    const status = await window.hq.rpc(profile, 'display.status', {})
+    const thumbnail =
+      status.running && !!status.display?.startsWith(':') && status.lease?.holder !== 'human'
+        ? (await window.hq.rpc(profile, 'display.thumbnail', {}).catch(() => null))?.data_url
+        : null
+    return { status, thumbnail }
+  }, [profile])
+  const [busy, setBusy] = useState(false)
+  const [confirm, request] = useState(false)
+  const { status, thumbnail } = resource.value || {}
+  const onMac = status?.display === 'This Mac'
+  const label = status?.running
+    ? onMac
+      ? local
+        ? 'This Mac'
+        : 'Gateway Mac'
+      : status.lease?.holder === 'human'
+        ? 'In use'
+        : 'Awake'
+    : status?.supported === false
+      ? 'Unavailable'
+      : status?.installed === false
+        ? 'Setup required'
+        : resource.error
+          ? 'Offline'
+          : resource.loading
+            ? 'Checking…'
+            : 'Asleep'
+  async function change() {
+    if (!status) return
+    if (status.running && !confirm) {
+      request(true)
+      return
+    }
+    setBusy(true)
+    try {
+      if (status.running) await window.hq.rpc(profile, 'display.stop', {})
+      else await window.hq.rpc(profile, 'display.start', {})
+      request(false)
+      resource.reload()
+    } catch (e) {
+      toast(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const preview = thumbnail ? (
+    <img alt="Computer preview" src={thumbnail} />
+  ) : (
+    <div className="sleep-face">
+      <Face still bot={bot} size={full ? 84 : 25} />
+      {!status?.running && (
+        <span>
+          z<sup>z</sup>
+        </span>
+      )}
+    </div>
+  )
+  if (!full)
+    return (
+      <button className="computer-card" onClick={() => modal('computer', profile)}>
+        <span>
+          Bot’s computer<small>{label}</small>
+        </span>
+        <span className="computer-thumbnail">{preview}</span>
+      </button>
+    )
+  return (
+    <div className="computer-details">
+      <div className="computer-screen">
+        {preview}
+        {status?.running && (
+          <button className="pill view-screen" onClick={() => modal('screen', profile)}>
+            <Maximize2 size={15} />
+            View screen
+          </button>
+        )}
+      </div>
+      <DisplayHistory bot={bot} setup={!!(resource.error||status?.supported===false||status?.installed===false)} command={status?.install_command}/>
+      <Feedback {...resource} />
+      {status && (
+        <Section
+          title={bot.name + '’s computer'}
+          action={
+            <Button icon={RefreshCw} data-page-refresh label="Refresh computer" size={15} plain onClick={resource.reload} />
+          }
+        >
+          <Row
+            icon={Monitor}
+            detail={
+              status.running
+                ? onMac
+                  ? local
+                    ? 'Opens a live view of this Mac. You can take control separately.'
+                    : 'Opens a live view of the gateway Mac. You can take control separately.'
+                  : [status.geometry?.replace(/^(\d+)x(\d+)$/, '$1×$2'), status.browser]
+                      .filter(Boolean)
+                      .join(' · ')
+                : status.blocker || undefined
+            }
+            right={
+              !onMac && status.supported && status.installed && status.lease?.holder !== 'human' ? (
+                <button className="secondary" disabled={busy} onClick={() => void change()}>
+                  {busy ? <Spinner /> : status.running ? confirm ? 'Confirm stop' : 'Stop' : 'Wake up'}
+                </button>
+              ) : null
+            }
+          >
+            {label}
+          </Row>
+          {confirm && (
+            <Row
+              right={
+                <button className="link" onClick={() => request(false)}>
+                  Cancel
+                </button>
+              }
+            >
+              Stopping the display can interrupt active work.
+            </Row>
+          )}
+          {!status.installed && status.install_command && (
+            <Row detail={<code>{status.install_command}</code>}>Set up in Terminal</Row>
+          )}
+        </Section>
+      )}
+    </div>
+  )
+}
+function Activity({ bot, t }: { bot: Bot; t: Thread }) {
+  const remote = useHQ((s) => isRemote(s.host))
+  const claw = useHQ(s=>s.host?.engine==='openclaw')
+  const hasJobs = useHQ((s) => !!workRoute(s.host, 'jobs'))
+  const groups=useHQ(s=>s.bots).filter(b=>b.members?.includes(bot.id)&&!b.hidden)
+  if (bot.members)
+    return (
+      <Section
+        title="Group members"
+        action={bot.localRoom ? <button onClick={() => modal('members', bot.id)}>Edit</button> : undefined}
+      >
+        {bot.members.map((id) => (
+          <Member key={id} id={id} room={bot} />
+        ))}
+      </Section>
+    )
+  const recent = t.rows.filter((m) => m.role === 'tool' && m.pending).slice(-4)
+  return (
+    <>
+      {t.running && (
+        <Section title="In progress">
+          {recent.length ? (
+            recent.map((m) => (
+              <Row key={m.id} right={<Spinner size={14} />}>
+                {m.text}
+              </Row>
+            ))
+          ) : (
+            <Row right={<Spinner size={14} />}>
+              {t.prompts.length ? 'Waiting for your reply' : t.activity || 'Thinking…'}
+            </Row>
+          )}
+        </Section>
+      )}
+      <SavedProgress t={t}/>
+      {(!!t.helpers?.length||t.rows.some(r=>r.files?.length||r.role==='tool'))&&<Section title="In this chat">
+        {t.rows.some(r=>r.role==='tool')&&<Row icon={navigationIcons.workspace} action={()=>chooseInfo('tools')}>Steps</Row>}
+        {t.rows.some(r=>r.files?.length)&&<Row icon={navigationIcons.files} action={()=>chooseInfo('library')}>Files</Row>}
+        {!!t.helpers?.length&&<Row icon={navigationIcons.activity} action={()=>chooseInfo('helpers')}>Helpers</Row>}
+      </Section>}
+      <Section title="Bot">
+        {hasJobs && (
+          <Row icon={navigationIcons.jobs} action={() => openWork('jobs', bot.id)}>
+            Jobs
+          </Row>
+        )}
+        <Row icon={navigationIcons.history} action={() => modal('sessions', bot.id)}>
+          Chat history
+        </Row>
+      </Section>
+      {groups.length>0&&<Section title="Group chats">{groups.map(room=>
+        <Row key={room.id} action={()=>modal('roomInfo',room.id)}><span className="member"><GroupFace bot={room} size={28}/>{room.name}</span></Row>)}</Section>}
+      {!claw && <Section title="Computer"><Computer bot={bot} /></Section>}
+      <Section title={remote ? 'Read aloud' : 'Voice chat'}>
+        <VoiceSelector profile={bot.id} />
+      </Section>
+    </>
+  )
+}
+function Member({ id, room }: { id: string; room: Bot }) {
+  const bot = useHQ((s) => s.bots.find((b) => b.id === id && !b.members))
+  const name = id.startsWith('linked:') ? room.linkedMembers?.[id] : undefined
+  const alias = room.handles?.[id]
+  if (name) return <Row>{name}{alias && ' (@' + alias + ')'}</Row>
+  return bot ? (
+    <Row action={() => void selectBot(id)}>
+      <span className="member">
+        <Face bot={bot} size={28} />
+        {bot.name}
+      </span>
+    </Row>
+  ) : (
+    <Row>@{alias || id} · Unavailable</Row>
+  )
+}
+export function Library({ t, expanded = false }: { t: Thread; expanded?: boolean }) {
+  const [query, type] = useState('')
+  const [busy, loading] = useState(false)
+  const claw = useHQ((s) => isOpenClaw(s.host))
+  const favorites = useHQ((s) => s.prefs.favorites[libraryKey(s)])
+  const { files, links, saved } = useMemo(() => {
+    const files = new Map<string, Attachment>()
+    const links = new Map<string, string>()
+    for (const m of [...t.rows].reverse()) {
+      if (!['assistant', 'user'].includes(m.role)) continue
+      for (const f of m.files ?? []) files.set(f.path || f.id, f)
+      if (!claw) for (const f of fileLinks(m.text)) files.set(f.path || f.id, f)
+      for (const match of m.text.matchAll(/https?:\/\/[^\s<>()\]"']+/gi)) {
+        const url = match[0].replace(/[,:.;!?*]+$/, '')
+        try {
+          links.set(url, new URL(url).host)
+        } catch {}
+      }
+    }
+    const filter = (text: string) => text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
+    return {
+      files: [...files.values()].filter((f) => filter(f.name)),
+      links: [...links].filter(([url]) => filter(url)),
+      saved: favorites?.filter((m) => filter(m.text)) || [],
+    }
+  }, [t.rows, query, favorites, claw])
+  const more = async () => {
+    loading(true)
+    try {
+      await earlier(get().key)
+    } catch (e) {
+      toast(e)
+    } finally {
+      loading(false)
+    }
+  }
+  function jump(m: Message) {
+    if (t.rows.some((r) => r.id === m.id)) {
+      set({ modal: undefined, focusMessage: m.id, find: false, floatInfo: false })
+    } else {
+      const text = m.text || m.files?.map((f) => f.name).join('\n') || 'Preview unavailable'
+      showFile({ id: m.id, name: 'Saved message', bytes: text.length, mime: 'text/plain', url: text })
+    }
+  }
+  return (
+    <div className="library">
+      <div className="library-search">
+        <label className="search-field">
+          <Search size={16} />
+          <input
+            type="search"
+            aria-label="Search library"
+            placeholder="Search"
+            value={query}
+            onChange={(e) => type(e.target.value)}
+          />
+          {query && <Button label="Clear search" icon={X} plain size={15} onClick={() => type('')} />}
+        </label>
+        {!expanded && (
+          <Button label="Expand library" icon={Maximize2} size={16} plain onClick={() => modal('library')} />
+        )}
+      </div>
+      {saved.length > 0 && (
+        <Section title="Saved messages">
+          {saved.map((m) => (
+            <Row key={m.id} icon={Bookmark} action={() => jump(m)}>
+              {short(m.text, 105) || 'Attachment'}
+            </Row>
+          ))}
+        </Section>
+      )}
+      {files.length > 0 && (
+        <Section title="Files">
+          {files.map((f) => (
+            <Row
+              key={f.id}
+              icon={f.mime.startsWith('image/') ? FileImage : File}
+              detail={f.cached ? 'Preview unavailable' : f.bytes > 0 ? formatBytes(f.bytes) : undefined}
+              action={f.cached ? undefined : () => showFile(f)}
+            >
+              {f.name}
+            </Row>
+          ))}
+        </Section>
+      )}
+      {links.length > 0 && (
+        <Section title="Links">
+          {links.map(([url, host]) => (
+            <Row
+              key={url}
+              icon={Link2}
+              right={<ArrowUpRight size={14} />}
+              detail={<span className="ellipsis">{url}</span>}
+              action={() => void window.hq.call('external', { url }).catch(toast)}
+            >
+              {host}
+            </Row>
+          ))}
+        </Section>
+      )}
+      {!saved.length && !files.length && !links.length && (
+        <div className="library-empty">
+          <FolderOpen size={28} />
+          <h3>{query ? 'No results' : 'Your library'}</h3>
+          <p>
+            {query
+              ? 'Try a different search.'
+              : 'Files, links and saved messages from this chat appear here.'}
+          </p>
+        </div>
+      )}
+      {t.next && (
+        <button className="earlier" disabled={busy} onClick={() => void more()}>
+          {busy ? <Spinner /> : 'Load earlier messages'}
+        </button>
+      )}
+    </div>
+  )
+}
+const sharedTabs = [
+  ['activity', 'Activity'],
+  ['library', 'Library'],
+] as const
+const botTabs = [...sharedTabs, ['tools', 'Tool calls'], ['sessions', 'Sessions']] as const
+
+export const Inspector = memo(function Inspector({ bot, t, close }: { bot: Bot; t: Thread; close: () => void }) {
+  const info = useHQ((s) => s.info)
+  const chatKey = useHQ((s) => s.key)
+  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const sessionsVisit = useHQ((s) => s.sessionsVisit)
+  const recording = useHQ((s) => !!s.recording)
+  const readOnly = useHQ((s) => s.host?.readOnly)
+  const scroll = useRef<HTMLDivElement>(null)
+  const tabs = bot.members ? sharedTabs : botTabs
+  const active = tabs.find(([id]) => id === info)?.[0] ?? 'activity'
+  const sessions = mac && active === 'sessions'
+  const identity = (
+    <div className="info-identity">
+      {bot.members ? (
+        <GroupFace bot={bot} size={faceSize.header} />
+      ) : (
+        <button aria-label="Edit Bot" onClick={() => modal('edit')}>
+          <Face bot={bot} size={faceSize.header} working={t.running} />
+        </button>
+      )}
+      <div className="info-title">
+        <Editable bot={bot} />
+        {t.title && t.title !== bot.name && <small className="ellipsis">{t.title}</small>}
+      </div>
+    </div>
+  )
+  // Keep the docked page and scroll position while the adjacent chat changes.
+  const scrollKey = sessions ? sessionsVisit : chatKey
+  const panels = {
+    activity: info==='helpers'&&!bot.members?<div className="inspector-helpers">
+      <Row action={()=>chooseInfo('activity')}>Back to activity</Row>
+      {t.sid&&t.helpers?.length?<Helpers key={chatKey} threadKey={chatKey} t={t} sid={t.sid} panel/>:<p>No helpers in this chat.</p>}
+    </div>:<Activity bot={bot} t={t} />,
+    library: <Library t={t} />,
+    tools: <ToolCalls key={chatKey} t={t} />,
+    sessions: <OtherSessions key={scrollKey} bot={bot} t={t} />,
+  }
+  useLayoutEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0
+  }, [active, scrollKey])
+  return (
+    <aside className={sessions ? 'inspector sessions-inspector' : 'inspector'} aria-label="Conversation details">
+      <header className="info-header window-drag">
+        {identity}
+        {!bot.members ? (
+          <Button
+            icon={Settings}
+            plain
+            label="Manage Bot"
+            onClick={() => {
+              closeOverlay()
+              set({ manage: true })
+            }}
+          />
+        ) : (
+          <Button icon={Settings} label="Group info" onClick={()=>modal('roomInfo',bot.id)}/>
+        )}
+        {sessions && !readOnly && (
+          <Button plain label="New chat" icon={SquarePen} disabled={recording} onClick={newChat} />
+        )}
+        <Button plain icon={X} label="Close details" onClick={close} />
+      </header>
+      <div className="segment-strip info-tabs" role="tablist" aria-label="Conversation information">
+        {tabs.map(([id, label], index) => (
+          <button
+            key={id}
+            id={'info-tab-' + id}
+            role="tab"
+            aria-selected={active === id}
+            aria-controls={'info-panel-' + id}
+            tabIndex={active === id ? 0 : -1}
+            onClick={() => chooseInfo(id)}
+            onKeyDown={(e) => {
+              const count = tabs.length
+              const positions: Record<string, number> = {
+                ArrowLeft: (index + count - 1) % count,
+                ArrowRight: (index + 1) % count,
+                Home: 0,
+                End: count - 1,
+              }
+              const next = tabs[positions[e.key]]
+              if (!next) return
+              e.preventDefault()
+              chooseInfo(next[0])
+              document.getElementById('info-tab-' + next[0])?.focus()
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="info-scroll" ref={scroll}>
+        {tabs.map(([id]) => (
+          <div
+            key={id}
+            role="tabpanel"
+            id={'info-panel-' + id}
+            aria-labelledby={'info-tab-' + id}
+            hidden={active !== id}
+          >
+            {active === id && panels[id]}
+          </div>
+        ))}
+      </div>
+    </aside>
+  )
+})
+function closeOverlay() {
+  set({ floatInfo: false })
+}

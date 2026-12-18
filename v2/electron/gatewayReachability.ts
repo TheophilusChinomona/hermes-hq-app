@@ -1,0 +1,75 @@
+// One probe budget per connection, shared by its HTTP clients. The chat
+// socket already retries on its own. No operation is queued or replayed.
+const gatewayDown = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530])
+export class GatewayReachability {
+  private open = false
+  private holdUntil = 0
+  private delay = 2000
+  private timeouts = 0
+  private failures = 0
+  private held?: 'offline' | 'stall'
+  private epoch = 0
+  constructor(private clock: () => number = () => performance.now()) {}
+  socket(connected: boolean) {
+    this.epoch++
+    this.open = connected
+    if (connected) {
+      this.failures = 0
+      this.recover()
+    } else if (this.held === 'stall') this.recover()
+  }
+  reconnect() {
+    if (this.open) this.socket(false)
+    else if (++this.failures >= 2) this.unreachable()
+  }
+  private recover() {
+    this.held = undefined
+    this.holdUntil = 0
+    this.delay = 2000
+    this.timeouts = 0
+  }
+  private hold() {
+    this.holdUntil = this.clock() + this.delay
+    this.delay = Math.min(this.delay * 2, 30000)
+  }
+  private unreachable() {
+    if (this.open || this.held) return
+    this.held = 'offline'
+    this.hold()
+  }
+  wake() {
+    this.holdUntil = 0
+  }
+  // Capture a socket generation. A late timeout from the old connection
+  // must not put a freshly reconnected gateway back into a stall.
+  admit() {
+    if (this.held) {
+      if (this.clock() < this.holdUntil) return this.held
+      this.hold()
+    }
+    const epoch = this.epoch
+    return (outcome: number | 'timeout' | 'unreachable') => {
+      if (epoch !== this.epoch) return
+      if (typeof outcome === 'number' && !gatewayDown.has(outcome)) {
+        this.recover()
+        return
+      }
+      if (outcome === 'timeout' && this.open) {
+        if (!this.held && ++this.timeouts >= 3) {
+          this.held = 'stall'
+          this.hold()
+        }
+      } else this.unreachable()
+    }
+  }
+}
+
+const gates = new WeakMap<object, GatewayReachability>()
+export function reachability(client: object) {
+  let gate = gates.get(client)
+  if (!gate) {
+    gate = new GatewayReachability()
+    gates.set(client, gate)
+  }
+  return gate
+}

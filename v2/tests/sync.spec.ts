@@ -1,0 +1,40 @@
+import {test,expect,jasper} from './support/fixture'
+test.use({withAgent:true})
+test('preference sync is explicit, merges HQ records, handles restart and never turns into repeated writes',async({hq:{page,server,resize}})=>{
+ await jasper(page)
+ const key='hermes-hq-sync.bots'
+ const owner=server.profiles.find(p=>p.name==='default')!
+ owner.ui_meta[key]={v:1,at:30,by:'Phone',data:{pinOrder:['jasper','atlas'],rowOrder:['sage']}}
+ owner.ui_meta_revisions[key]=4
+ await page.locator('#composer').fill('Private local draft')
+ await resize(520,500)
+ await page.getByRole('button',{name:'Settings',exact:true}).click()
+ const panel=page.getByRole('dialog',{name:'Settings',exact:true})
+ await panel.getByRole('button',{name:'Settings navigation'}).click()
+ await panel.getByRole('button',{name:'Backup & recovery'}).click()
+ const settings=panel.getByRole('switch',{name:'Bot and section order'})
+ const syncs=()=>server.calls.filter(c=>c.method==='profiles.configure'&&c.params.ui_meta?.[key])
+ await settings.click()
+ await panel.getByRole('button',{name:'Cancel',exact:true}).click()
+ await expect(settings).toHaveAttribute('aria-checked','false')
+ await settings.click()
+ await panel.getByRole('button',{name:'Enable sync'}).click()
+ await expect(panel.getByText(/Last synced/)).toBeVisible()
+ const prefs=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('hq.settings')!))
+ expect((await prefs()).pinned).toEqual(['jasper','atlas'])
+ expect(syncs()).toHaveLength(0)
+ await page.reload()
+ await expect(page.locator('#composer')).toHaveValue('Private local draft')
+ await page.evaluate(()=>{
+   const p=JSON.parse(localStorage.getItem('hq.settings')!)
+   localStorage.setItem('hq.settings',JSON.stringify({...p,pinned:['atlas','jasper']}))
+ })
+ await page.reload()
+ await expect.poll(()=>syncs().length).toBe(1)
+ expect(syncs()[0].params.ui_meta_expected_revisions).toEqual({[key]:4})
+ expect(owner.ui_meta[key].data.pinOrder).toEqual(['atlas','jasper'])
+ expect(JSON.stringify(syncs())).not.toContain('Private local draft')
+ await page.evaluate(()=>window.dispatchEvent(new Event('hq.request.sync')))
+ await expect(page.locator('#composer')).toHaveValue('Private local draft')
+ expect(syncs()).toHaveLength(1)
+})

@@ -1,0 +1,57 @@
+import { useEffect } from 'react'
+import { BookOpen, History, PenLine, SlidersHorizontal } from 'lucide-react'
+import { isRemote } from '../../shared/availability'
+import { modal, navigate, useHQ } from '../../store'
+import { MessageColor } from '../MacTheme'
+import { Face } from '../Face'
+import { Row, Section } from '../ui'
+import { BotInstructions, useBotInstructions } from '../BotInstructions'
+import type { FeatureProps } from './AgentHub'
+
+export function ProfileSettings({ bot, go, leave, protect }: FeatureProps) {
+  const profile = bot.id
+  const remote = useHQ((s) => isRemote(s.host))
+  const editor = useBotInstructions(profile)
+  const changed = !!editor.draft
+  useEffect(() => {
+    if (changed) protect('profile edit')
+    return () => protect()
+  }, [changed, protect])
+  return (
+    <>
+      <Section>
+        <Row
+          action={() => leave(() => modal('edit', profile))}
+          right={<PenLine size={15} />}
+          detail={bot.description || 'Edit name, appearance, and description'}
+        >
+          <span className="agent-tag">
+            <Face bot={bot} size={25} />
+            {bot.name} · @{profile}
+          </span>
+        </Row>
+        <MessageColor profile={profile} name={bot.name}/>
+      </Section>
+      <BotInstructions editor={editor} />
+      <Section title="This Bot">
+        {remote ? (
+          <Row icon={BookOpen} action={() => go('memory', 'learning')}>
+            Learning history
+          </Row>
+        ) : (
+          <>
+            <Row icon={SlidersHorizontal} action={() => go('settings', '#behavior')}>
+              Personality and behavior
+            </Row>
+            <Row icon={BookOpen} action={() => leave(() => navigate('memory', profile))}>
+              Memory
+            </Row>
+          </>
+        )}
+        <Row icon={History} action={() => leave(() => modal('sessions', profile))}>
+          Chat history
+        </Row>
+      </Section>
+    </>
+  )
+}

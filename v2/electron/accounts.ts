@@ -1,0 +1,275 @@
+import { isSSHRecord, type SSHRecord } from './sshIdentity'
+import { SSHGateway } from './sshGateway'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { createRemoteSession, isRemoteCredentials, type RemoteCredentials } from './remoteAuth'
+import { isOpenClawCredentials, openClawAddress, type OpenClawCredentials } from './openClawTransport'
+import type { RemoteGatewayState } from '../src/shared/types'
+
+type Cipher = {
+  isEncryptionAvailable(): boolean
+  getSelectedStorageBackend?(): string
+  encryptString(plain: string): Buffer
+  decryptString(data: Buffer): string
+}
+// Shared gateway secrets are used for enrollment only.
+function isDeviceGrant(device: unknown): device is OpenClawCredentials {
+  return isOpenClawCredentials(device) && !!device.deviceToken
+}
+type ClawAccount = { base: string; device: OpenClawCredentials }
+type Account = { id: string; name: string; credentials: RemoteCredentials | ClawAccount | SSHRecord }
+type Saved = { active: string; accounts: Account[] }
+const locked = 'HQ couldn’t open your saved gateways. Unlock Keychain and reopen HQ.'
+const saveFailed = 'HQ couldn’t save your gateway securely. Unlock Keychain and try again.'
+
+// One encrypted index, private to the desktop main process. A renderer gets
+// gateway labels and public origins only. Never parse or import another app's vault.
+export class GatewayAccounts {
+  private saved?: Saved
+  private path: string
+  private links=new Map<string,SSHGateway>()
+  private sessions = new Map<string, ReturnType<typeof createRemoteSession> & { revoke: () => void }>()
+  private dropSession(id: string) {
+    this.sessions.get(id)?.revoke()
+    this.sessions.delete(id)
+  }
+  constructor(
+    private root: string,
+    private cipher: Cipher,
+    private onSwitchingChange?: (available: boolean) => void,
+  ) {
+    this.path = join(root, 'gateways.bin')
+  }
+  private requireEncryption() {
+    if (!this.cipher.isEncryptionAvailable() || this.cipher.getSelectedStorageBackend?.() === 'basic_text')
+      throw new Error(locked)
+  }
+  // A fresh or cached index can be read without touching Keychain. Check both
+  // directions before redeeming a one-time code or replacing a device grant.
+  prepareSignIn() {
+    this.read()
+    try {
+      this.requireEncryption()
+      const probe = randomUUID()
+      if (this.cipher.decryptString(this.cipher.encryptString(probe)) !== probe) throw new Error()
+    } catch {
+      throw new Error(saveFailed)
+    }
+  }
+  private read() {
+    if (this.saved) return this.saved
+    if (!existsSync(this.path)) return (this.saved = { active: '', accounts: [] })
+    try {
+      this.requireEncryption()
+      const data: Saved = JSON.parse(this.cipher.decryptString(readFileSync(this.path)))
+      if (
+        !Array.isArray(data.accounts) ||
+        typeof data.active !== 'string' ||
+        !data.accounts.every(
+          (a) =>
+            typeof a.name === 'string' && /^[0-9a-f-]{36}$/.test(a.id) &&
+            ('device' in a.credentials
+              ? openClawAddress(a.credentials.base) === a.credentials.base && isDeviceGrant(a.credentials.device)
+              : 'ssh' in a.credentials ? isSSHRecord(a.credentials) : isRemoteCredentials(a.credentials)),
+        ) ||
+        (data.active && !data.accounts.some((a) => a.id === data.active))
+      )
+        throw new Error()
+      for(const {credentials} of data.accounts){
+        if ('device' in credentials || 'ssh' in credentials) continue
+        if(credentials.username&&credentials.cookies)
+          credentials.nativeDigest=createHash('sha256').update(credentials.base+'|'+credentials.username).digest('hex')
+        delete credentials.username
+      }
+      return (this.saved = data)
+    } catch {
+      throw new Error(locked)
+    }
+  }
+  // Local Hermes is always a choice alongside the saved remote gateways.
+  get canSwitchGateways() {
+    try {
+      return this.read().accounts.length > 0
+    } catch {
+      // The local window remains available while the saved directory is locked.
+      return false
+    }
+  }
+  private save(next: Saved) {
+    const couldSwitch = this.canSwitchGateways
+    const temp = this.path + '.' + randomUUID()
+    try {
+      this.requireEncryption()
+      mkdirSync(this.root, { recursive: true, mode: 0o700 })
+      writeFileSync(temp, this.cipher.encryptString(JSON.stringify(next)), { flag: 'wx', mode: 0o600 })
+      renameSync(temp, this.path)
+      this.saved = next
+    } catch {
+      rmSync(temp, { force: true })
+      throw new Error(saveFailed)
+    }
+    if (couldSwitch !== this.canSwitchGateways) this.onSwitchingChange?.(this.canSwitchGateways)
+  }
+  list(active = this.read().active): RemoteGatewayState {
+    return {
+      active,
+      gateways: this.read().accounts.map(({ id, name, credentials }) => ({
+        id,
+        name,
+        base: credentials.base,
+        ...('ssh' in credentials?{transport:'ssh' as const}:{}),
+        ...('device' in credentials ? { engine: 'openclaw' as const } : {}),
+      })),
+    }
+  }
+  private find(id: string) {
+    const entry = this.read().accounts.find((a) => a.id === id)
+    if (!entry) throw new Error('Select a saved gateway.')
+    return entry
+  }
+  identity(id:string){
+    const credentials=this.find(id).credentials
+    if ('device' in credentials) return {user:'This Mac',provider:'OpenClaw'}
+    if ('ssh' in credentials) return {user:credentials.ssh.user,provider:'SSH'}
+    const {userId,provider='nous'}=credentials
+    return {user:userId,provider}
+  }
+  nativeAccount(id:string){
+    const credentials=this.find(id).credentials
+    if ('device' in credentials || 'ssh' in credentials) return undefined
+    const {base,userId,cookies,nativeDigest}=credentials
+    return cookies?(nativeDigest?'digest:'+nativeDigest:undefined):base+'|nous:'+userId
+  }
+  name(id: string) {
+    return this.find(id).name
+  }
+  select(id: string) {
+    if (id !== '') this.find(id)
+    if (this.read().active !== id) this.save({ ...this.read(), active: id })
+  }
+  add(credentials: RemoteCredentials, name: string) {
+    if (!isRemoteCredentials(credentials)) throw new Error('Incomplete gateway sign-in.')
+    const { accounts } = this.read()
+    const prior = accounts.find(
+      (a) => !('device' in a.credentials) && !('ssh' in a.credentials) && a.credentials.base === credentials.base && a.credentials.userId === credentials.userId &&
+        (a.credentials.provider??'nous')===(credentials.provider??'nous'),
+    )
+    const id = prior?.id ?? randomUUID()
+    const label = name.trim().slice(0, 64) || prior?.name || new URL(credentials.base).hostname
+    const entry = { id, credentials, name: label }
+    this.save({ active: id, accounts: [entry, ...accounts.filter((a) => a !== prior)] })
+    this.dropSession(id)
+    return id
+  }
+  sshRecord(id:string) {
+    if(!id)return
+    const entry=this.find(id).credentials
+    if('ssh' in entry)return entry.ssh
+  }
+  ssh(id:string){
+    const login=this.sshRecord(id)
+    if(!login)return
+    const prior=this.links.get(id)
+    if(prior)return prior
+    const connection=new SSHGateway(login)
+    this.links.set(id,connection)
+    return connection
+  }
+  release(id:string){
+    this.links.get(id)?.close()
+    this.links.delete(id)
+  }
+  close(){
+    for (const id of this.sessions.keys()) this.dropSession(id)
+    for(const id of this.links.keys())this.release(id)
+  }
+  saveSSH(record:SSHRecord,name:string,connection:SSHGateway,existing?:string){
+    if(!isSSHRecord(record)||connection.login!==record.ssh)throw Error('Check this SSH account again.')
+    const login=record.ssh
+    if(existing){
+      const prior=this.sshRecord(existing)
+      if(!prior||prior.fingerprint!==login.fingerprint||prior.host!==login.host||prior.port!==login.port||
+         prior.dashboard!==login.dashboard||prior.user!==login.user)throw Error('Select the original SSH account.')
+    }
+    const id=existing||randomUUID()
+    const label=name.trim().slice(0,64)||(existing&&this.name(id))||login.host
+    this.save({active:id,accounts:[{id,name:label,credentials:record},...this.read().accounts.filter(a=>a.id!==id)]})
+    this.release(id)
+    this.links.set(id,connection)
+    return id
+  }
+  isOpenClaw(id: string) {
+    return !!id && this.read().accounts.some(account => account.id === id && 'device' in account.credentials)
+  }
+  openClaw(id: string) {
+    const credentials = this.find(id).credentials
+    if (!('device' in credentials)) throw Error('Choose an OpenClaw gateway.')
+    return credentials
+  }
+  // Adding another device on an existing endpoint must never inherit its
+  // chats or approvals. Only an explicit sign-in for that saved device can.
+  addOpenClaw(base: string, device: OpenClawCredentials, name: string, existing?: string) {
+    if (openClawAddress(base) !== base || !isDeviceGrant(device)) throw Error('Incomplete OpenClaw sign-in.')
+    if (existing) {
+      const previous = this.openClaw(existing)
+      if (previous.base !== base || previous.device.privateKey !== device.privateKey || (previous.device.tlsFingerprint && previous.device.tlsFingerprint !== device.tlsFingerprint))
+        throw Error('The OpenClaw gateway changed. Add a new gateway instead.')
+    }
+    const id = existing || randomUUID()
+    const label = name.trim().slice(0, 64) || (existing && this.name(existing)) || new URL(base).hostname
+    const entry = {id, name: label, credentials: {base,device}}
+    this.save({active:id,accounts:[entry,...this.read().accounts.filter(a=>a.id!==id)]})
+    return id
+  }
+  rotateOpenClaw(id: string, previous: ClawAccount, device: OpenClawCredentials) {
+    if (this.openClaw(id) !== previous || (device.management&&!previous.device.management) || previous.device.privateKey !== device.privateKey || previous.device.tlsFingerprint !== device.tlsFingerprint || !isDeviceGrant(device))
+      throw Error('The sign-in changed. Reconnect.')
+    const credentials = {base:previous.base,device}
+    const index = this.read()
+    this.save({...index,accounts:index.accounts.map(a=>a.id===id?{...a,credentials}:a)})
+    return credentials
+  }
+  rename(id:string,name:string) {
+    const account=this.find(id)
+    const label=(typeof name==='string' && name.trim())||''
+    if(!label || label.length>64 || /[\u0000-\u001f\u007f]/.test(label)) throw Error('Use a gateway name between 1 and 64 characters.')
+    this.save({...this.read(),accounts:this.read().accounts.map(a=>a===account?{...a,name:label}:a)})
+  }
+  remove(id: string) {
+    this.find(id)
+    const { accounts, active } = this.read()
+    this.save({ active: active === id ? '' : active, accounts: accounts.filter((a) => a.id !== id) })
+    this.dropSession(id)
+    this.release(id)
+  }
+  session(id: string):ReturnType<typeof createRemoteSession> & {ssh?:SSHGateway} {
+    const cached = this.sessions.get(id)
+    if (cached) return cached
+    const original = this.find(id).credentials
+    if ('device' in original) throw Error('This action requires a Hermes gateway.')
+    if('ssh' in original){
+      const ssh=this.ssh(id)!
+      return {authenticatedFetch:ssh.authenticatedFetch,access:undefined,ssh}
+    }
+    const lifetime = new AbortController()
+    const client = { ...createRemoteSession(original, async (credentials) => {
+      // A refresh that races with sign-out or a new sign-in cannot resurrect
+      // the old grant. Always use the latest index when another gateway rotates.
+      if (
+        this.sessions.get(id) !== client ||
+        credentials.base !== original.base ||
+        credentials.userId !== original.userId ||
+        credentials.provider !== original.provider
+      )
+        throw new Error('The sign-in changed. Reconnect.')
+      const index = this.read()
+      this.save({ ...index, accounts: index.accounts.map((a) => (a.id === id ? { ...a, credentials } : a)) })
+    }, lifetime.signal), revoke: () => lifetime.abort() }
+    this.sessions.set(id, client)
+    return client
+  }
+  base(id: string) {
+    return this.find(id).credentials.base
+  }
+}

@@ -1,0 +1,101 @@
+--- a/App/Debug/AllGatewaysDemo.swift
++++ b/App/Debug/AllGatewaysDemo.swift
+@@ -68,14 +68,15 @@
+         for id in [studioAccount.id, cloudAccount.id, homeAccount.id] {
+             GatewayGroupPrefs.setCollapsed(id, false)
+         }
+-        AllGatewaysMode.isOn = true
++        let linking = ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedBots")
++        AllGatewaysMode.isOn = !linking
+ 
+         // Mark the Cloud gateway as sleeping so we demonstrate the no-auto-wake guardrail with cached bots.
+         CloudSleepTracker.shared.reset()
+         CloudSleepTracker.shared.markSleeping(cloudAccount.baseURL)
+ 
+         let now = Date().timeIntervalSince1970
+-        let fixtures: [String: DemoGatewayFixture] = [
++        var fixtures: [String: DemoGatewayFixture] = [
+             studioAccount.id: DemoGatewayFixture(
+                 account: studioAccount,
+                 profiles: [
+@@ -179,9 +180,28 @@
+             RosterDisk.write(cacheFile, to: RosterDisk.url(AppModel.listsCacheDirectory, RosterDisk.rosterKind, cloudAccount))
+         }
+ 
++        if linking, let lab = openClawStored.gatewayAccount {
++            fixtures[lab.id] = DemoGatewayFixture(
++                account: lab,
++                profiles: [
++                    makeProfile(name: "main", displayName: "Nova", role: "Editor", pinned: true,
++                                sessionId: "agent:main:main", preview: "Ready for review.", lastActive: now, messageCount: 1),
++                    makeProfile(name: "maple", displayName: "Maple", role: "Artist", pinned: false,
++                                sessionId: "agent:maple:main", preview: "Sketch is ready.", lastActive: now, messageCount: 1),
++                ], activeProfiles: [],
++                transcripts: ["agent:main:main": [("assistant", "Ready for review.")],
++                              "agent:maple:main": [("assistant", "Sketch is ready.")]]
++            )
++            for account in [homeAccount, lab] {
++                guard let fixture = fixtures[account.id] else { continue }
++                let roster = RosterCacheFile(at: now, profiles: fixture.profiles)
++                RosterDisk.write(roster, to: RosterDisk.url(AppModel.listsCacheDirectory, RosterDisk.rosterKind, account))
++            }
++        }
++        let clients = fixtures
+         let signIn = SignInService(store: store)
+         signIn.debugClientFactory = { (account: GatewayAccount) -> (any GatewayClient)? in
+-            guard let fixture = fixtures[account.id] else { return nil }
++            guard let fixture = clients[account.id] else { return nil }
+             return DemoMultiGatewayClient(fixture: fixture)
+         }
+ 
+@@ -346,6 +346,7 @@
+     private struct State: Sendable {
+         var connection: ConnectionState = .ready
+         var shutDown = false
++        var triageSent = false
+         var events: [UUID: AsyncStream<GatewayEvent>.Continuation] = [:]
+         var states: [UUID: AsyncStream<ConnectionState>.Continuation] = [:]
+     }
+@@ -364,11 +365,15 @@
+     var latestReady: JSONValue? { ["heartbeat": true, "change_events": true] }
+ 
+     func rest(_ method: String, _ path: String, query: [URLQueryItem], body: Data?) async throws -> Data {
+-        if path.contains("/api/sessions/") && path.hasSuffix("/history") {
++        if path.contains("/api/sessions/") && (path.hasSuffix("/history") || path.hasSuffix("/messages")) {
+             let comps = path.split(separator: "/")
+             if let idx = comps.firstIndex(of: "sessions"), idx + 1 < comps.count {
+-                let sid = String(comps[idx + 1])
+-                let rows = historyRows(for: sid)
++                let sid = String(comps[idx + 1]).removingPercentEncoding ?? ""
++                var rows = historyRows(for: sid)
++                if sid == "home-ivy-s1", state.withLock({ $0.triageSent }) {
++                    rows.append(["id": 3, "role": "user", "content": "Check triage"])
++                    rows.append(["id": 4, "role": "assistant", "content": "Triage checked on Home Server."])
++                }
+                 let obj: [String: Any] = ["messages": rows, "count": rows.count, "has_more": false]
+                 if let data = try? JSONSerialization.data(withJSONObject: obj) { return data }
+             }
+@@ -406,6 +431,23 @@
+                     "profile": .string(profile),
+                 ]),
+             ])
++        case "prompt.submit" where ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedBots"):
++            let id = params["session_id"]?.string ?? ""
++            guard fixture.account.label == "Home Server", id == "rt-home-ivy-s1",
++                  params["text"]?.string == "Check triage" else {
++                throw RPCError(code: -1, message: "Wrong linked chat")
++            }
++            state.withLock { $0.triageSent = true }
++            let streams = state.withLock { Array($0.events.values) }
++            for stream in streams {
++                stream.yield(GatewayEvent(type: "message.start", sessionId: id, seq: nil, payload: [:]))
++                stream.yield(GatewayEvent(
++                    type: "message.complete", sessionId: id, seq: nil,
++                    payload: ["text": "Triage checked on Home Server.", "status": "complete"]
++                ))
++            }
++            return ["status": "started"]
++
+         case "session.history":
+             let sid = params["session_id"]?.string ?? ""
+             let msgs = historyJSONValues(for: sid)

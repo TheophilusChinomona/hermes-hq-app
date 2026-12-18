@@ -1,0 +1,448 @@
+import { searchText } from '../shared/searchText'
+import { readDraftTitle } from '../draftTitle'
+import { MutedBot } from './BotMute'
+import { placeTone } from '../icons/catalog'
+import {orderedGroups,useSessionFilters,sessionFolder,sessionOrder,statusOf,details,metrics} from './SessionView'
+import {useChatMenu} from './SessionMenu'
+import { ChatColor } from './SessionMarks'
+import {archivedPage,sessionIndex} from '../sessionPage'
+import {projectInRecent} from '../shared/projectChats'
+import {primaryChat,visibleSource,outsideChat,mergeSession,runKind,sessionOrderKey} from '../shared/sessionVisibility'
+import { useEffect, useId, useMemo, useState } from 'react'
+import {
+  ArchiveRestore,
+  Ellipsis,
+  History,
+  Mail,
+  MessageCircle,
+  Pin,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react'
+import { cleanPreviewText } from '../hq/bot-preview'
+import { record, errorText, keyFor, millis, storedId, sessionCount } from '../shared/identity'
+import { short } from '../shared/messages'
+import type { Bot, Thread } from '../shared/types'
+import { get, selectBot, startDraft, toast, useHQ } from '../store'
+import {
+  changeSession,
+  hasSessionDraft,
+  markAllRead,
+  sessionMarks,
+  type SessionRow,
+  type SideAction,
+} from '../sessionActions'
+import { useSessionChanges } from '../sessionChanges'
+import { Button, Feedback, Row, Section, Select, useResource } from './ui'
+import {useAttention,shortcutAction} from './BotChats'
+import {AllChats,ChatProjects,sessionDetail} from './ChatDirectory'
+import './sessions.css'
+
+const filters = {
+  all: 'All chats',
+  attention: 'Needs you',
+  pinned: 'Pinned',
+  unread: 'Unread',
+  running: 'Running',
+  drafts: 'Drafts',
+  external: 'Other apps',
+  runs: 'Runs',
+  scheduled: 'Scheduled runs',
+  oneOff: 'One-off runs',
+  background: 'Background runs',
+  recent: 'Last 7 days',
+  older: 'Earlier',
+  archived: 'Archived',
+}
+type Filter = keyof typeof filters
+type PageRequest = { query: string; filter: Filter; cursor?: string; previous: SessionRow[] }
+
+function sourceLabel(source: string | null) {
+  if (!source) return ''
+  if (source === 'gui') return 'Desktop'
+  if (source === 'cli' || source === 'tui') return 'Terminal'
+  return source.charAt(0).toUpperCase() + source.slice(1)
+}
+
+export function OtherSessions({bot,t}:{bot:Bot;t:Thread}){
+  const claw = useHQ(s=>s.host?.engine==='openclaw')
+  const hidden=useHQ(s=>s.prefs.hideSessionProjects)
+  const [choice,pick]=useState('bot')
+  const scope=choice==='projects'&&(claw||hidden)?'bot':choice
+  const heading=<div className="session-scope segment-strip" role="group" aria-label="Session list">
+    {([['bot',bot.name],['all','All Bots'],['projects','Projects']] as const).filter(([id])=>(!claw&&!hidden)||id!=='projects').map(([id,label])=><button
+      key={id} className="ellipsis" aria-pressed={scope===id} onClick={()=>pick(id)}>{label}</button>)}
+  </div>
+  return <>{heading}{scope==='bot'?<SingleBot key={bot.id} bot={bot} t={t}/>:scope==='projects'?<ChatProjects bot={bot}/>:<AllChats/>}</>
+}
+function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
+  const claw = useHQ(s=>s.host?.engine==='openclaw')
+  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const p=useHQ(s=>s.prefs.sessionPrefs)
+  const sources=useHQ(s=>s.prefs.sessionSources)
+  const flat=useHQ(s=>s.prefs.flatSessions)
+  const membership=useHQ(s=>s.prefs.projectMembership)
+  const includeProjects=useHQ(s=>s.prefs.projectsInRecent!==false)
+  const show=details(p)
+  const groupId = useId()
+  const [query, type] = useState('')
+  const [page, load] = useState<PageRequest>({ query: '', previous: [], filter: 'all' })
+  const [failure, fail] = useState<string>()
+  const [marking, mark] = useState(false)
+  const { pending, busy: edits, version } = useSessionChanges()
+  const readOnly = useHQ((s)=>s.host?.readOnly)
+  const main = useHQ((s) => s.key === keyFor(bot.id))
+  const threads = useHQ((s) => s.threads)
+  const needs=useAttention(bot.id)
+  const activeKey = useHQ((s) => s.key)
+  const language = useHQ((s) => s.prefs.language)
+  const timezone = useHQ((s) => s.prefs.timezone)
+  const date = useMemo(
+    () =>
+      new Intl.DateTimeFormat(language || undefined, {
+        timeZone: timezone || undefined,
+        dateStyle: 'medium',
+      }),
+    [language, timezone],
+  )
+  const q = query.trim()
+  const filter = page.filter
+  const unsent = keyFor(bot.id, 'draft-new')
+  const showDraft =
+    filter === 'drafts' && activeKey !== unsent && !q && hasSessionDraft(unsent, threads[unsent])
+  const archived = filter === 'archived'
+  const includeArchive=filter==='all'&&!!sources?.archive
+  const [archiveLimit,setArchiveLimit]=useState(1)
+  const extra=useResource(async()=>{
+    if(!includeArchive)return
+    const rows:SessionRow[]=[]
+    let cursor:string|undefined
+    for(let i=0;i<archiveLimit;i++){
+      const response=await archivedPage(bot.id,page.query,cursor,sources?.runs)
+      if(response.partial)return {...response,rows:response.sessions,query:page.query,cursor:undefined}
+      rows.push(...response.sessions)
+      cursor=response.next_cursor||undefined
+      if(!cursor)break
+    }
+    return {rows,cursor,query:page.query,partial:false}
+  },[bot.id,includeArchive,archiveLimit,page.query,version,sources?.runs])
+  const extraRows=includeArchive&&extra.value?.query===page.query?extra.value?.rows:undefined
+  const searching = q !== page.query
+  useEffect(() => {
+    if (!searching) return
+    const timer = setTimeout(() => load({ query: q, previous: [], filter }), q ? 220 : 0)
+    return () => clearTimeout(timer)
+  }, [q, searching, filter])
+  // Offsets and cursors may no longer describe the same rows after a write.
+  useEffect(() => {
+    load((p) => (p.cursor ? { ...p, previous: [], cursor: undefined } : p))
+  }, [version])
+
+  // Keep the docked list in place while refreshing it for the adjacent chat.
+  const live = useResource(
+    async () => (archived ? undefined : window.hq.call('sessions', { profile: bot.id, scope: 'live' })),
+    [bot.id, archived, version, activeKey],
+    mac,
+  )
+  const stored = useResource(async () => {
+    const scope = filter === 'archived' || filter === 'unread' || filter === 'pinned' ? filter : undefined
+    const result = await sessionIndex({
+      profile: bot.id,
+      scope,
+      query: page.query || undefined,
+      cursor: page.cursor,
+    }, filter==='all'?sources?.runs:['runs','scheduled','oneOff','background'].includes(filter))
+    return { ...result, page }
+  }, [bot.id, page, version, activeKey,sources?.runs], mac)
+  const result = stored.value?.page === page ? stored.value : undefined
+  const cursor = result?.next_cursor
+  const busy = live.loading || stored.loading || searching || marking
+  const sourceRows = useMemo(() => {
+    const match = searchText(q)
+    const history: SessionRow[] = searching ? [] : [...page.previous, ...(result?.sessions ?? [])]
+    const byId = new Map(history.map((row) => [storedId(row), row]))
+    const open = (archived ? [] : (live.value?.sessions ?? [])).filter(
+      (row) =>
+        !match ||
+        [row.title, row.root_title, row.id, row.session_id, row.resolved_id].some((s) =>
+          s && searchText(s).includes(match),
+        ),
+    )
+    // A compressed chat can appear under both its original ID and its current continuation.
+    const seen = new Set([t.sid, t.requested, main ? bot.session : undefined])
+    const marks = sessionMarks(bot.id)
+    const week = Date.now() - 7 * 24 * 60 * 60 * 1000
+    return [...open, ...history, ...(!searching&&extraRows||[])]
+      .flatMap((source) => {
+        const sid = storedId(source)
+        const ids = [source.id, source.session_id, sid]
+        const duplicate = ids.some((id) => id && seen.has(id))
+        for (const id of ids) seen.add(id)
+        if (!sid || duplicate || pending.some((x) => x.profile === bot.id && ids.includes(x.sid))) return []
+        const fromArchive=archived||!!extraRows?.includes(source)
+        const storedRow = byId.get(sid)
+        const row: SessionRow = {...mergeSession<SessionRow>(storedRow,source)}
+        const isMain = primaryChat(row, bot.session, threads[keyFor(bot.id)]?.sid)
+        const threadKey = keyFor(bot.id, isMain ? undefined : sid)
+        const thread = threads[threadKey]
+        const attention = !!thread?.prompts.length||needs.has(threadKey)
+        const draft = hasSessionDraft(threadKey, thread)
+        const run = runKind(row)??runKind({id:sid,source:thread?.source||marks[sid]?.source})
+        if(filter==='all'){
+          if(run?!sources?.runs:!visibleSource(row,sources))return []
+        }else if(filter==='runs'?!run:run!==(['scheduled','oneOff','background'].includes(filter)?filter:undefined))return []
+        const external=outsideChat(row)
+        row.running = !!(row.running || thread?.running || thread?.submitting)
+        row.unread = storedRow?.unread ?? row.unread ?? marks[sid]?.unread ?? false
+        row.pinned = row.pinned ?? marks[sid]?.pinned
+        if(!q&&!isMain&&!draft&&!attention&&!row.running&&['all','recent','older'].includes(filter)&&
+          !projectInRecent(row,record(p.projectKeep),includeProjects,membership?.[JSON.stringify([bot.id,sid])]))return []
+        const time = millis(row.last_active_at || row.started_at)
+        if (
+          (filter === 'attention' && !attention) ||
+          (filter === 'drafts' && !draft) ||
+          (filter === 'external' && !external) ||
+          (filter === 'running' && !row.running) ||
+          (filter === 'unread' && !row.unread) ||
+          (filter === 'pinned' && !row.pinned) ||
+          (filter === 'recent' && time < week) ||
+          (filter === 'older' && time >= week)
+        )
+          return []
+        return [{ sid, row, time, isMain, draft, attention, fromArchive }]
+      })
+      .sort(p.sortBy?sessionOrder(p,bot.id):(a, b) => Number(!!b.row.pinned) - Number(!!a.row.pinned) || b.time - a.time)
+  }, [
+    q,
+    p,
+    includeProjects,membership,
+    sources,extraRows,
+    live.value,
+    searching,
+    page.previous,
+    result,
+    t.sid,
+    t.requested,
+    main,
+    bot.session,
+    bot.id,
+    archived,
+    filter,
+    pending,
+    threads,
+    needs,
+  ])
+  const {filtered:sessions,control,count}=useSessionFilters(sourceRows,busy)
+  const groups = new Map<string, typeof sessions>()
+  const now = Date.now()
+  const today = date.format(now)
+  for (const entry of sessions) {
+    const label = flat?'':p.sortBy&&(!p.groupBy||p.groupBy==='date')?'Recent':p.groupBy==='status'?statusOf(entry):p.groupBy==='project'?sessionFolder(entry.row):
+      p.groupBy==='bot'?bot.id:entry.row.pinned
+      ? 'Pinned'
+      : entry.time && date.format(entry.time) === today
+        ? 'Today'
+        : entry.time >= now - 7 * 24 * 60 * 60 * 1000
+          ? 'Last 7 days'
+          : 'Earlier'
+    if (!groups.has(label)) groups.set(label, [])
+    groups.get(label)!.push(entry)
+  }
+  const eligible = sessions.filter((s) => !s.isMain && !s.row.running).map((s) => s.row)
+  const clearUnread = async () => {
+    mark(true)
+    fail(undefined)
+    try {
+      await markAllRead(bot.id, eligible, cursor)
+    } catch (e) {
+      fail(errorText(e))
+    } finally {
+      mark(false)
+    }
+  }
+  const run = async (row: SessionRow, action: SideAction) => {
+    fail(undefined)
+    try {
+      await changeSession(bot.id, row, action)
+      return true
+    } catch (e) {
+      fail(errorText(e))
+      return false
+    }
+  }
+  const menu=useChatMenu(run)
+  const refresh = () => {
+    fail(undefined)
+    live.reload()
+    extra.reload()
+    load({ query: q, previous: [], filter })
+  }
+  return (
+    <div className="library other-sessions">
+      <div className="library-search">
+        <label className="search-field">
+          <Search size={16} />
+          <input
+            type="search"
+            data-focus={window.matchMedia('(pointer: fine)').matches ? true : undefined}
+            aria-label="Search sessions"
+            placeholder="Search sessions"
+            maxLength={200}
+            value={query}
+            onChange={(e) => type(e.target.value)}
+          />
+          {query && <Button label="Clear search" icon={X} plain size={15} onClick={() => type('')} />}
+        </label>
+        <Button data-page-refresh label="Refresh sessions" icon={RefreshCw} size={16} plain disabled={busy} onClick={refresh} />
+      </div>
+      <div className="session-filters">
+        {!readOnly && !count && filter === 'unread' && !q && eligible.length ? (
+          <button className="secondary" disabled={busy || !!edits.length} onClick={() => void clearUnread()}>
+            Mark all read
+          </button>
+        ) : (
+          <span>{archived ? 'Archive' : 'Other sessions'}</span>
+        )}
+        {control}
+        <Select
+          label="Filter sessions"
+          value={filter}
+          options={Object.entries(filters)}
+          change={(value) => {
+            fail(undefined)
+            load({ query: q, previous: [], filter: value as Filter })
+          }}
+        />
+      </div>
+      {(result?.partial||includeArchive&&extra.value?.partial) && (
+        <div className="session-index-note" role="status">
+          The full index is unavailable. Showing changes saved on this Mac.
+        </div>
+      )}
+      {failure && <Feedback loading={false} error={failure} reload={refresh} />}
+      {showDraft && (
+        <Section>
+          <Row icon={MessageCircle} detail="Draft" action={() => startDraft(bot.id)}>
+            {readDraftTitle(unsent) || 'New chat'}
+          </Row>
+        </Section>
+      )}
+      {orderedGroups(groups,p).map(({id:label,entries,action}) => (
+        <Section key={label} action={action} title={groups.size > 1 ? label : undefined}>
+          {entries.map(({ sid, row, time, isMain, draft, attention,fromArchive }) => {
+            const title =
+              row.title ||
+              row.root_title ||
+              short(cleanPreviewText(row.preview || row.last_reply)) ||
+              'Untitled chat'
+            const detail = [
+              fromArchive && 'Archived',
+              attention && 'Needs you',
+              draft && 'Draft',
+              row.unread && 'Unread',
+              row.pinned && 'Pinned',
+              row.running && 'Running',
+              isMain ? 'Main chat' : !row.running && sourceLabel(row.source),
+              sessionCount(row, claw),
+              metrics(row,p),
+              !show.includes('updated')?'':time && date.format(time) === today
+                ? 'Today'
+                : time
+                  ? date.format(time).replaceAll(' ', '\u00a0')
+                  : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+            const editing = edits.includes(keyFor(bot.id, sid))
+            const visit = async () => {
+              if (!readOnly && !isMain && row.unread && !row.running) await changeSession(bot.id, row, 'read').catch(toast)
+              if (get().key !== activeKey) return
+              // The chosen chat is excluded from the list. Leave the rest of the Bot's chats in reach.
+              if (mac) type('')
+              await selectBot(bot.id, isMain ? undefined : sid, false, row)
+            }
+            const label = groupId + '-session-' + encodeURIComponent(sid)
+            return (
+              <div className="session-pair" key={sid}>
+                <Row
+                  onContextMenu={isMain?undefined:e=>menu.open(e,bot,row,shortcutAction(bot,sid),fromArchive,entries.map(item=>sessionOrderKey(bot.id,item.row.id)))}
+                  icon={row.pinned ? Pin : row.unread ? Mail : MessageCircle}
+                  detail={show.includes('preview')?sessionDetail(row, title, detail):detail}
+                  action={
+                    fromArchive
+                      ? undefined
+                      : () => {
+                          if (!editing) void visit()
+                        }
+                  }
+                  right={isMain ? undefined : <></>}
+                >
+                  <span className="ellipsis" title={title} id={label}>
+                    <MutedBot profile={bot.id}/><ChatColor id={row.id}/>{title}
+                  </span>
+                </Row>
+                {!isMain &&
+                  (fromArchive ? (
+                    <Button
+                      icon={ArchiveRestore}
+                      plain
+                      label="Restore chat"
+                      aria-describedby={label}
+                      disabled={readOnly || editing || row.running}
+                      onClick={() => void run(row, 'restore')}
+                    />
+                  ) : (
+                    <Button
+                      icon={Ellipsis}
+                      plain
+                      label="Session actions"
+                      aria-describedby={label}
+                      aria-haspopup="menu"
+                      disabled={readOnly || editing || row.running}
+                      onClick={(e) => menu.open(e,bot,row,shortcutAction(bot,sid),false,entries.map(item=>sessionOrderKey(bot.id,item.row.id)))}
+                    />
+                  ))}
+              </div>
+            )
+          })}
+        </Section>
+      ))}
+      {includeArchive&&<Feedback {...extra}/>}
+      {includeArchive&&extra.value?.cursor&&<button className="earlier" onClick={()=>setArchiveLimit(n=>n+1)}>Load more archived chats</button>}
+      {live.error && (
+        <Feedback loading={false} error={'Live sessions unavailable. ' + live.error} reload={live.reload} />
+      )}
+      <Feedback
+        loading={busy}
+        error={stored.error && 'Saved sessions unavailable. ' + stored.error}
+        reload={stored.reload}
+      />
+      {!busy && !live.error && !stored.error && !sessions.length && !cursor && !showDraft && (
+        <div className="library-empty" role="status">
+          <History size={28} data-hq-tone={placeTone('sessions')} />
+          <h3>
+            {q ? 'No matching sessions' : filter === 'all' ? 'No other sessions' : 'No chats in this view'}
+          </h3>
+          <p>
+            {q
+              ? 'Try a different title or session ID.'
+              : filter === 'all'
+                ? 'Choose + → New chat to start another conversation.'
+                : 'Choose All chats to see other sessions.'}
+          </p>
+        </div>
+      )}
+      {cursor && !searching && (
+        <button
+          className="earlier"
+          disabled={stored.loading}
+          onClick={() => load({ query: q, filter, cursor, previous: [...page.previous, ...result.sessions] })}
+        >
+          Load more sessions
+        </button>
+      )}
+      {menu.view}
+    </div>
+  )
+}

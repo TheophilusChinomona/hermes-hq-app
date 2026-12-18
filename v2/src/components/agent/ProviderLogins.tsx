@@ -1,0 +1,315 @@
+import { useEffect, useRef, useState } from 'react'
+import { Feedback, Row, Section, Select, useResource } from '../ui'
+import { useAction } from './Workspace'
+import type { Ops } from '../../shared/types'
+type Query = Ops['providerSignIn'][0]
+type Response = Ops['providerSignIn'][1]
+type Card = NonNullable<Response['cards']>[number]
+type Login = NonNullable<Response['login']>
+type Review = { card: Card; action: 'start' | 'disconnect' | 'sign_out' }
+export function ProviderLogins({
+  profile,
+  disabled,
+  pending,
+  refresh,
+}: {
+  profile: string
+  disabled: boolean
+  pending: (dirty: boolean) => void
+  refresh: () => void
+}) {
+  const accounts = useResource(() => window.hq.call('providerSignIn', { profile, action: 'list' }), [profile])
+  const [login, show] = useState<Login>()
+  const [review, ask] = useState<Review>()
+  const [code, type] = useState('')
+  const [notice, tell] = useState('')
+  const [failed, fail] = useState(false)
+  const [tick, pulse] = useState(0)
+  const action = useAction()
+  const current = useRef<{ live: boolean; ticket?: string }>({ live: true })
+  useEffect(() => {
+    const state = current.current
+    state.live = true
+    return () => {
+      state.live = false
+      if (state.ticket)
+        void window.hq
+          .call('providerSignIn', { profile, action: 'cancel', ticket: state.ticket })
+          .catch(() => {})
+    }
+  }, [profile])
+  const dirty = !!(login || review)
+  useEffect(() => {
+    pending(dirty)
+  }, [pending, dirty])
+  const run = (q: Query) =>
+    action.run(async () => {
+      tell('')
+      try {
+        const result = await window.hq.call('providerSignIn', q)
+        if (!current.current.live) {
+          if (q.action === 'start' && result.login)
+            void window.hq
+              .call('providerSignIn', { profile, action: 'cancel', ticket: result.login.ticket })
+              .catch(() => {})
+          return
+        }
+        fail(false)
+        if (q.action === 'manage') return
+        current.current.ticket = result.login?.ticket
+        show(result.login)
+        ask(undefined)
+        if (q.action === 'submit' || !result.login) type('')
+        if (result.message) tell(result.message)
+        if (!result.login) {
+          accounts.reload()
+          refresh()
+        }
+      } catch (e) {
+        if ('ticket' in q) {
+          if (q.action === 'submit') type('')
+          fail(true)
+          if (q.action === 'cancel' || (login && Date.now() >= login.expires)) {
+            current.current.ticket = undefined
+            show(undefined)
+            type('')
+            accounts.reload()
+          }
+        }
+        throw e
+      } finally {
+        pulse((n) => n + 1)
+      }
+    })
+  useEffect(() => {
+    if (!login || failed || disabled || action.busy) return
+    const timer = setTimeout(() => void run({ profile, action: 'poll', ticket: login.ticket }), 3500)
+    return () => clearTimeout(timer)
+  }, [profile, login, tick, failed, disabled, action.busy])
+  return (
+    <Section title="Provider sign-ins">
+      <Feedback {...accounts} />
+      {notice && (
+        <p role="status" className="agent-banner">
+          {notice}
+        </p>
+      )}
+      {action.feedback}
+      {accounts.value?.cards?.length === 0 && (
+        <p className="agent-empty">This gateway has no sign-in providers.</p>
+      )}
+      {accounts.value?.cards
+        ?.filter((c) => !dirty || c.id === (login?.provider ?? review?.card.id))
+        .map((card) => (
+          <details key={card.id} className="agent-disclosure" open={dirty || undefined}>
+            <summary>
+              {card.name}
+              <small>
+                {card.inherited
+                  ? 'Inherited from default'
+                  : card.connected
+                    ? 'Signed in'
+                    : card.flow === 'external'
+                      ? 'External sign-in'
+                      : 'Signed out'}
+              </small>
+            </summary>
+            <fieldset className="agent-form" disabled={action.busy || disabled}>
+              {card.detail && <p>{card.detail}</p>}
+              {card.hint && <p>{card.hint}</p>}
+              {login ? (
+                <>
+                  <p>
+                    {login.host
+                      ? 'Finish signing in with ' + card.name + '.'
+                      : 'Waiting for the sign-in page…'}{' '}
+                    This request expires at {new Date(login.expires).toLocaleTimeString()}.
+                  </p>
+                  {login.code && (
+                    <Row detail="Enter this code on the provider’s website.">
+                      <code>{login.code}</code>
+                    </Row>
+                  )}
+                  {login.host && (
+                    <button
+                      className="primary"
+                      onClick={() =>
+                        void run({ profile, action: 'open', ticket: login.ticket, host: login.host! })
+                      }
+                    >
+                      Open {login.host}
+                    </button>
+                  )}
+                  {login.canPaste && (
+                    <>
+                      <label>
+                        Authorization code or callback URL
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          className="field"
+                          value={code}
+                          maxLength={8192}
+                          onChange={(e) => type(e.target.value)}
+                        />
+                      </label>
+                      <button
+                        className="secondary"
+                        disabled={!code.trim()}
+                        onClick={() => void run({ profile, action: 'submit', ticket: login.ticket, code })}
+                      >
+                        Submit code
+                      </button>
+                    </>
+                  )}
+                  <button
+                    className="secondary"
+                    onClick={() => void run({ profile, action: 'poll', ticket: login.ticket })}
+                  >
+                    Check sign-in
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() => void run({ profile, action: 'cancel', ticket: login.ticket })}
+                  >
+                    Cancel sign-in
+                  </button>
+                </>
+              ) : review ? (
+                <>
+                  <p>
+                    {review.action === 'start'
+                      ? 'A new sign-in may replace this Bot’s current account.'
+                      : review.action === 'disconnect'
+                        ? 'Remove this sign-in from Hermes and revoke the provider grant? Other Bots using the grant may lose access.'
+                        : 'Remove this sign-in from Hermes? The provider grant may remain active.'}{' '}
+                    This affects {card.name} for @{profile}.
+                  </p>
+                  <button
+                    className="primary"
+                    onClick={() =>
+                      void run({ action: review.action, provider: card.id, profile, version: card.version })
+                    }
+                  >
+                    {review.action === 'start'
+                      ? 'Continue sign-in'
+                      : review.action === 'disconnect'
+                        ? 'Revoke access'
+                        : 'Confirm sign out'}
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      ask(undefined)
+                      action.reset()
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <>
+                  {card.command && (
+                    <p>
+                      Run on the Hermes host <code>{card.command}</code>
+                    </p>
+                  )}
+                  {card.flow !== 'external' && (
+                    <button
+                      className="secondary"
+                      onClick={() =>
+                        card.connected
+                          ? ask({ card, action: 'start' })
+                          : void run({ profile, action: 'start', provider: card.id, version: card.version })
+                      }
+                    >
+                      {card.connected ? 'Sign in again' : 'Sign in'}
+                    </button>
+                  )}
+                  {card.canDisconnect && (
+                    <button className="secondary" onClick={() => ask({ card, action: 'sign_out' })}>
+                      Sign out
+                    </button>
+                  )}
+                  {card.canDisconnect && card.split && (
+                    <button className="secondary" onClick={() => ask({ card, action: 'disconnect' })}>
+                      Disconnect
+                    </button>
+                  )}
+                  {card.management && (
+                    <button
+                      className="secondary"
+                      onClick={() =>
+                        void run({ profile, action: 'manage', provider: card.id, version: card.version })
+                      }
+                    >
+                      Visit {card.management}
+                    </button>
+                  )}
+                </>
+              )}
+            </fieldset>
+          </details>
+        ))}
+    </Section>
+  )
+}
+const options: [string, string][] = [
+  ['fill_first', 'Use one until exhausted'],
+  ['round_robin', 'Alternate evenly'],
+  ['least_used', 'Least used first'],
+  ['random', 'Random'],
+]
+export function ProviderRotation({
+  profile,
+  provider,
+  locked,
+}: {
+  profile: string
+  provider: string
+  locked: boolean
+}) {
+  const data = useResource(
+    () => window.hq.call('providerRotation', { profile, provider }),
+    [provider, profile],
+  )
+  const action = useAction()
+  const before = data.value
+  return (
+    <>
+      <Feedback {...data} />
+      {before && (
+        <Row
+          detail={provider}
+          right={
+            locked || action.busy ? (
+              options.find((o) => o[0] === before)?.[1] || before
+            ) : (
+              <Select
+                label={'Account rotation for ' + provider}
+                options={options}
+                value={before}
+                change={(strategy) =>
+                  void action.run(
+                    async () =>
+                      data.reloadWith(
+                        await window.hq.call('providerRotation', {
+                          profile,
+                          provider,
+                          edit: { before, strategy },
+                        }),
+                      ),
+                    'Account rotation saved.',
+                  )
+                }
+              />
+            )
+          }
+        >
+          Account rotation
+        </Row>
+      )}
+      {action.feedback}
+    </>
+  )
+}

@@ -1,0 +1,621 @@
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
+  ChevronRight,
+  Cloud,
+  KeyRound,
+  Network,
+  Copy,
+  Laptop,
+  Link2,
+  RefreshCw,
+  Server,
+  Sparkles,
+  ShieldCheck,
+  Settings2,
+  type LucideIcon,
+} from 'lucide-react'
+import scene from '../../assets/hq-dawn.svg'
+import { isRemote } from '../shared/availability'
+import { openNative } from '../native'
+import { cancelSetup, get, loadRoster, openAgent, set, useHQ } from '../store'
+import { AgentHub } from './Modals'
+import { Button, copy, Dialog, Spinner, useMedia } from './ui'
+import '../welcome.css'
+
+const installationGuide = 'https://hermesagent.com/docs/getting-started/installation'
+
+function Choice({
+  icon: Icon,
+  title,
+  detail,
+  primary,
+  guide,
+  action,
+  disabled,
+}: {
+  icon: LucideIcon
+  title: string
+  detail: string
+  primary?: boolean
+  guide?: boolean
+  action: () => void
+  disabled?: boolean
+}) {
+  const Arrow = primary ? ArrowRight : ChevronRight
+  return (
+    <button
+      className={'welcome-choice' + (primary ? ' primary' : '')}
+      disabled={disabled}
+      data-guide={guide || undefined}
+      onClick={action}
+    >
+      <Icon size={22} />
+      <span>
+        {title}
+        <small>{detail}</small>
+      </span>
+      <Arrow size={18} />
+    </button>
+  )
+}
+
+function Command({ text }: { text: string }) {
+  return (
+    <div className="welcome-command">
+      <code>{text}</code>
+      <Button plain label={'Copy ' + text} icon={Copy} size={16} onClick={() => void copy(text)} />
+    </div>
+  )
+}
+
+function Step({
+  number,
+  title,
+  children,
+  done,
+}: {
+  number: number
+  title: string
+  children?: ReactNode
+  done?: boolean
+}) {
+  return (
+    <li>
+      <span className={done ? 'complete' : undefined} aria-hidden="true">
+        {done ? <Check size={15} /> : number}
+      </span>
+      <div>
+        <h2>{title}</h2>
+        {children}
+      </div>
+    </li>
+  )
+}
+
+type Attempt = 'retry' | 'start' | 'check'
+type Connect = (attempt: Attempt) => void
+
+function LocalGuide({
+  cancel,
+  connect,
+  pending,
+  failed,
+  profile,
+}: {
+  cancel: () => void
+  connect: Connect
+  pending?: Attempt
+  failed?: Attempt
+  profile?: string
+}) {
+  const installation = useHQ((s) => s.installation)
+  const installed = installation === 'installed'
+  const cloud = useHQ((s) => s.host?.platform === 'darwin')
+  const override = installation === 'override'
+  const readOnly = useHQ((s) => s.host?.readOnly)
+  const error = useHQ((s) => s.error)
+  const [linkError, fail] = useState(false)
+  const feedback = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (failed && !pending) feedback.current?.scrollIntoView({ block: 'nearest' })
+  }, [failed, pending])
+  const openGuide = () => {
+    fail(false)
+    void window.hq.call('external', { url: installationGuide }).catch(() => fail(true))
+  }
+  return (
+    <>
+      <button
+        className="welcome-back link"
+        onClick={() => {
+          if (pending) cancel()
+          set({ localGuide: false })
+        }}
+      >
+        <ArrowLeft size={16} /> Back
+      </button>
+      <h1 tabIndex={-1}>Set up this Mac</h1>
+      {!installed && cloud && !readOnly && (
+        <p>
+          Keep your Bot on this Mac or{' '}
+          <button className="link" onClick={() => set({ gatewayOpen: 'cloud' })} disabled={!!pending}>
+            use Hermes Cloud
+          </button>{' '}
+          if you want it available while this Mac sleeps. Hosting may cost money.
+        </p>
+      )}
+      <ol className="welcome-steps">
+        <Step
+          number={1}
+          done={installed}
+          title={
+            installed
+              ? 'Hermes Agent found'
+              : override
+                ? 'Check your Hermes location'
+                : 'Install Hermes Agent'
+          }
+        >
+          {!installed &&
+            (override ? (
+              <p>
+                HQ couldn’t run the command set in <code>HQ_BOT_HERMES</code>. Correct the absolute path or
+                remove the override, then reopen HQ.
+              </p>
+            ) : (
+              <>
+                <p>
+                  Open the guide and copy the macOS command under “Without Hermes Desktop”. Press ⌘ Space,
+                  open Terminal, paste the command and press Return.
+                </p>
+                <button className="link" onClick={openGuide}>
+                  Open installation guide <ArrowUpRight size={15} />
+                </button>
+                {linkError && (
+                  <div role="alert">
+                    <p>HQ couldn’t open your browser. Copy this link instead.</p>
+                    <Command text={installationGuide} />
+                  </div>
+                )}
+              </>
+            ))}
+        </Step>
+        <Step number={2} title="Choose a model">
+          <p>
+            Your model writes the replies. Choose a provider in Hermes, sign in or create an account there,
+            then pick a model. Skip this step if you already have one.
+          </p>
+          {installed &&
+            !readOnly &&
+            (profile ? (
+              <button className="link" onClick={() => openAgent('setup', 'model', profile)}>
+                Set up a model in HQ <ChevronRight size={15} />
+              </button>
+            ) : (
+              <>
+                <p>To choose one now, run this in Terminal.</p>
+                <Command text="hermes --profile default model" />
+              </>
+            ))}
+        </Step>
+        <Step number={3} title="Connect to your Bots">
+          <p>
+            {readOnly
+              ? 'Start Hermes outside HQ, then try again. This window is read-only.'
+              : installed
+                ? 'Start Hermes to load your Bots. HQ checks the model in an empty first chat without sending a message.'
+                : 'When you finish, come back here. HQ will check for Hermes on this Mac.'}
+          </p>
+        </Step>
+      </ol>
+      {failed && !pending && !(installed && failed === 'check') && (
+        <div className="welcome-error" role="alert" ref={feedback}>
+          <p>
+            {installed
+              ? 'HQ couldn’t load your Bots. Check Hermes in Terminal, then try again.'
+              : override
+                ? 'HQ still can’t run the selected command.'
+                : 'HQ couldn’t find Hermes yet. Finish the installation and open Hermes once.'}
+          </p>
+          {installed && (
+            <>
+              <Command text="hermes doctor" />
+              {profile && !readOnly && (
+                <button className="link" onClick={() => openAgent('system', 'maintenance', profile)}>
+                  Diagnose or update Hermes <ChevronRight size={15} />
+                </button>
+              )}
+              <details>
+                <summary>Repair a failed start</summary>
+                <p>
+                  Open Terminal on this Mac. Run Doctor above and address any setup issues it reports. If HQ
+                  needs a newer gateway, review and install the update, then restart Hermes.
+                </p>
+                <Command text="hermes update" />
+                <p>Choose Try again here to reopen your previous Bot. Unsent drafts stay on this Mac.</p>
+              </details>
+            </>
+          )}
+          {error && (
+            <details>
+              <summary>Connection details</summary>
+              <p>{error}</p>
+            </details>
+          )}
+        </div>
+      )}
+      <div className="welcome-actions">
+        <button
+          className="primary"
+          disabled={!!pending}
+          onClick={() => connect(!installed ? 'check' : readOnly ? 'retry' : 'start')}
+        >
+          {pending ? (
+            <>
+              <Spinner />
+              {pending === 'start' ? 'Starting Hermes…' : 'Checking…'}
+            </>
+          ) : (
+            <>
+              {!installed ? 'Check installation' : readOnly ? 'Try again' : 'Start Hermes'}{' '}
+              <ArrowRight size={16} />
+            </>
+          )}
+        </button>
+        {pending ? (
+          <button className="secondary" onClick={cancel}>
+            Cancel connection
+          </button>
+        ) : (
+          installed &&
+          !readOnly && (
+            <button className="secondary" disabled={!!pending} onClick={() => connect('retry')}>
+              Try again
+            </button>
+          )
+        )}
+      </div>
+    </>
+  )
+}
+
+export function Welcome() {
+  const still = useMedia('(prefers-reduced-motion: reduce)')
+  const host = useHQ((s) => s.host)
+  const remote = isRemote(host)
+  const profile = useHQ((s) => (s.localBots.find((b) => b.id === s.active) ?? s.localBots[0])?.id)
+  const local = useHQ((s) => (s.modal === 'agent' ? s.localBots.find((b) => b.id === s.target) : undefined))
+  const status = useHQ((s) => s.status)
+  const error = useHQ((s) => s.error)
+  const guide = useHQ((s) => s.localGuide)
+  const installation = useHQ((s) => s.installation)
+  const installed = installation === 'installed'
+  const [pending, wait] = useState<Attempt>()
+  const [failed, fail] = useState<Attempt>()
+  const advancedButton = useRef<HTMLButtonElement>(null)
+  const [advanced, expand] = useState(false)
+  const [slow, reveal] = useState(false)
+  const [presented, show] = useState(false)
+  const content = useRef<HTMLDivElement>(null)
+  const previous = useRef(guide)
+  const connecting = status === 'connecting'
+  useEffect(() => {
+    if (!connecting) {
+      show(true)
+      return
+    }
+    const timer = setTimeout(() => reveal(true), 1400)
+    return () => clearTimeout(timer)
+  }, [connecting])
+  useLayoutEffect(() => {
+    if (previous.current === guide) return
+    previous.current = guide
+    if (guide) {
+      content.current?.querySelector('h1')?.focus()
+      content.current?.scrollTo(0, 0)
+    } else {
+      const panel = content.current
+      const button =
+        panel?.querySelector<HTMLButtonElement>('[data-guide]') ??
+        panel?.querySelector<HTMLButtonElement>('.welcome-choice.primary')
+      button?.focus()
+    }
+  }, [guide])
+  function setup() {
+    expand(false)
+    fail(undefined)
+    set({ localGuide: true })
+  }
+  const request = useRef(0)
+  function cancel() {
+    ++request.current
+    cancelSetup()
+    fail(undefined)
+    wait(undefined)
+  }
+  async function connect(attempt: Attempt) {
+    if (get().status !== 'offline') return
+    fail(undefined)
+    const n = ++request.current
+    wait(attempt)
+    await loadRoster(attempt === 'start' ? 'start' : 'retry')
+    if (n !== request.current) return
+    if (get().status === 'offline') fail(attempt)
+    wait(undefined)
+  }
+  const login = /sign[ -]?in|expired|authoriz|credential|permission/i.test(error || '')
+  const readOnly = host?.readOnly
+  const busy = !!pending || connecting
+  const initial = connecting && !presented
+  const skipSplash = useHQ((s) => s.prefs.skipIntroSplash)
+  if (skipSplash && initial && !slow && !guide)
+    return (
+      <main className="splash window-drag" role="status" aria-label="Connecting">
+        <Spinner />
+      </main>
+    )
+  const startHere = installed && !readOnly
+  return (
+    <main
+      className="welcome"
+      aria-label="HQ setup"
+      data-state={status}
+      onKeyDown={(event) => {
+        if (advanced && !guide && event.key === 'Escape' && !event.defaultPrevented) {
+          event.preventDefault()
+          expand(false)
+          advancedButton.current?.focus()
+        }
+      }}
+    >
+      <div className="welcome-scene" aria-hidden="true">
+        <img alt="" src={still ? scene : scene + '#hq-face'} draggable={false} />
+      </div>
+      <div className="window-drag" />
+      <div className="welcome-scroll" ref={content}>
+        <div className="welcome-content" key={guide ? 'local' : 'home'}>
+          {!window.hq ? (
+            <>
+              <h1>Open HQ Bot</h1>
+              <p>{error}</p>
+            </>
+          ) : guide ? (
+            <LocalGuide
+              cancel={cancel}
+              connect={connect}
+              pending={pending}
+              failed={failed}
+              profile={profile}
+            />
+          ) : (
+            <>
+              <h1>{remote ? 'Reconnect to ' + host?.gatewayName : 'Welcome to HQ'}</h1>
+              <p>
+                {initial ? (
+                  <span role="status">
+                    <Spinner /> {remote ? 'Connecting to your gateway…' : 'Looking for Hermes on this Mac…'}
+                  </span>
+                ) : remote ? (
+                  login ? (
+                    'Sign in again to open your Bots and chats.'
+                  ) : (
+                    'Check your network and make sure the gateway is running.'
+                  )
+                ) : readOnly ? (
+                  'This window is read-only. Start Hermes outside HQ, then try again.'
+                ) : installed ? (
+                  'HQ found Hermes on this Mac. Start it to open your chats, or connect to a Bot elsewhere.'
+                ) : (
+                  'Your Bot runs on a computer or in the cloud. HQ brings its chats to this Mac.'
+                )}
+              </p>
+              {(!initial || slow) && (
+                <>
+                  <div className="welcome-choices">
+                    {remote ? (
+                      <>
+                        <Choice
+                          primary
+                          icon={login ? Server : RefreshCw}
+                          title={login ? 'Sign in again' : 'Try again'}
+                          detail={
+                            login
+                              ? 'Use the address saved for this gateway.'
+                              : 'Check the connection to your gateway.'
+                          }
+                          disabled={busy}
+                          action={() => (login ? set({ gatewayOpen: 'reauth' }) : void connect('retry'))}
+                        />
+                      </>
+                    ) : (
+                      !initial &&
+                      (startHere || readOnly) && (
+                        <Choice
+                          primary
+                          icon={Laptop}
+                          disabled={busy}
+                          title={startHere ? 'Start Hermes' : 'Try again'}
+                          detail={startHere ? 'Open the Bots on this Mac.' : 'Check for Hermes on this Mac.'}
+                          action={() => void connect(startHere ? 'start' : 'retry')}
+                        />
+                      )
+                    )}
+                    <Choice
+                      primary={!remote && !installed && !readOnly}
+                      icon={Link2}
+                      title="I have an address"
+                      detail="Enter a Hermes link and sign in."
+                      action={() => set({ gatewayOpen: 'add' })}
+                    />
+                    <Choice
+                      icon={Server}
+                      title="Help me connect my Bot"
+                      detail="Find the address on another computer."
+                      action={() => set({ gatewayOpen: 'guide' })}
+                    />
+                    {!remote && !initial && !installed && !readOnly && (
+                      <Choice
+                        guide
+                        icon={Sparkles}
+                        title="I’m starting from scratch"
+                        detail={
+                          host?.platform === 'darwin'
+                            ? 'Set up Hermes on this Mac or in the cloud.'
+                            : 'Install Hermes and choose a model.'
+                        }
+                        action={setup}
+                        disabled={busy}
+                      />
+                    )}
+                  </div>
+                  <div className="welcome-links welcome-methods">
+                    <button className="link" onClick={() => set({ gatewayOpen: 'openclaw' })}>
+                      <Network size={16} /> Connect to OpenClaw
+                    </button>
+                    <button
+                      ref={advancedButton}
+                      className="link"
+                      aria-expanded={advanced}
+                      onClick={() => expand(!advanced)}
+                    >
+                      <Settings2 size={16} /> Advanced setup
+                    </button>
+                  </div>
+                  {advanced && (
+                    <div className="welcome-choices welcome-advanced">
+                      {host?.platform === 'darwin' && (
+                        <>
+                          <Choice
+                            icon={Cloud}
+                            title="Hermes Cloud"
+                            detail="Open or create a hosted Bot with Nous."
+                            action={() => set({ gatewayOpen: 'cloud' })}
+                          />
+                          <Choice
+                            icon={KeyRound}
+                            title="Connect with SSH"
+                            detail="Use a private Hermes dashboard."
+                            action={() => set({ gatewayOpen: 'ssh' })}
+                          />
+                        </>
+                      )}
+                      <Choice
+                        icon={ShieldCheck}
+                        title="Cloudflare Access"
+                        detail="Use an address and a service token."
+                        action={() => set({ gatewayOpen: 'access' })}
+                      />
+                    </div>
+                  )}
+                  {pending ? (
+                    <p role="status">
+                      <Spinner />{' '}
+                      {pending === 'start' ? 'Starting Hermes on this Mac…' : 'Checking the connection…'}
+                    </p>
+                  ) : (
+                    (failed || remote || installation === 'override') &&
+                    !initial && (
+                      <div className="welcome-error" role="alert">
+                        <p>
+                          {installation === 'override'
+                            ? 'Check the Hermes command selected for HQ.'
+                            : failed === 'start'
+                              ? 'Hermes didn’t start. Open setup to check your model and diagnose the connection.'
+                              : failed && installation === 'missing'
+                                ? 'HQ couldn’t find Hermes. Choose “I’m starting from scratch” for installation help.'
+                                : failed
+                                  ? 'HQ still can’t reach the gateway. Check that it’s running and try again.'
+                                  : null}
+                        </p>
+                        {error && (
+                          <details>
+                            <summary>Connection details</summary>
+                            <p>{error}</p>
+                          </details>
+                        )}
+                      </div>
+                    )
+                  )}
+                  <div className="welcome-links">
+                    {connecting && (pending || slow) && (
+                      <button className="link" onClick={cancel}>
+                        Cancel connection
+                      </button>
+                    )}
+                    {remote ? (
+                      <button
+                        className="link"
+                        disabled={busy}
+                        onClick={() => (login ? void connect('retry') : set({ gatewayOpen: 'reauth' }))}
+                      >
+                        {login ? 'Try again' : 'Sign in again'}
+                      </button>
+                    ) : (
+                      !initial && (
+                        <>
+                          {installed && !readOnly && (
+                            <button className="link" data-guide disabled={busy} onClick={setup}>
+                              Set up Hermes
+                            </button>
+                          )}
+                          {!readOnly && (
+                            <button className="link" disabled={busy} onClick={() => void connect('retry')}>
+                              Try again
+                            </button>
+                          )}
+                        </>
+                      )
+                    )}
+                    <button className="link" onClick={() => openNative('gateway')}>
+                      Gateways
+                    </button>
+                    {host?.nativeWorkspace && (
+                      <button className="link" onClick={() => openNative('workspace-gateways')}>
+                        HQ Workspace <ArrowUpRight size={14} />
+                      </button>
+                    )}
+                    {profile && (
+                      <button
+                        className="link"
+                        disabled={busy}
+                        onClick={() => openAgent('settings', undefined, profile)}
+                      >
+                        Open local settings
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </>
+          )}
+          {guide && profile && (
+            <button
+              className="welcome-settings link"
+              disabled={busy}
+              onClick={() => openAgent('settings', undefined, profile)}
+            >
+              <Settings2 size={15} /> Open local settings
+            </button>
+          )}
+        </div>
+      </div>
+      {local && (
+        <Suspense
+          fallback={
+            <Dialog label="Hermes Agent" className="agent-dialog">
+              <div className="progress">
+                <Spinner />
+              </div>
+            </Dialog>
+          }
+        >
+          <AgentHub key={local.id} bot={local} local />
+        </Suspense>
+      )}
+    </main>
+  )
+}

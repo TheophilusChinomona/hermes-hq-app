@@ -1,0 +1,284 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { ArrowLeft, ArrowRight, ArrowUp, RotateCw, X } from 'lucide-react'
+import type { LiveAction, LiveView } from '../../shared/clawLive'
+import type { ShellPhase } from '../../shared/shells'
+import { errorText } from '../../shared/identity'
+import { Button, Spinner } from '../ui'
+import { command, type SurfaceProps } from './liveCommand'
+
+const shortcuts = [
+  'Tab',
+  'Shift+Tab',
+  'Escape',
+  'Enter',
+  'Backspace',
+  'Delete',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+]
+
+function remoteKey(e: KeyboardEvent): LiveAction | undefined {
+  if (e.nativeEvent.isComposing || (e.key === 'Tab' && e.shiftKey) || e.metaKey) return
+  if (!e.ctrlKey && !e.altKey && Array.from(e.key).length === 1) return { action: 'type', value: e.key }
+  if (!shortcuts.includes(e.key) && !/^(?:[a-z0-9]|F[1-9]|F1[0-2])$/i.test(e.key)) return
+  const mods = [e.ctrlKey ? 'Control' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '']
+  return { action: 'press', value: [...mods, e.key].filter(Boolean).join('+') }
+}
+export function ClawBrowser({
+  page,
+  profile,
+  view,
+}: SurfaceProps & { view: Extract<LiveView, { kind: 'browser' }> }) {
+  const [phase, setPhase] = useState<ShellPhase>('connecting')
+  const [note, status] = useState('Connecting to the browser…')
+  const [error, fail] = useState('')
+  const [address, setAddress] = useState(view.url)
+  const [draft, edit] = useState<string>()
+  const [value, type] = useState('')
+  const [image, show] = useState<{ src: string; bytes: number; fallback: boolean }>()
+  const [loaded, load] = useState(false)
+  const stage = useRef<HTMLImageElement>(null)
+  const ready = loaded && phase === 'connected'
+  const control = ready && view.control
+  const submit = (input: LiveAction) => command({ page, profile, view }, input)
+  const send = (input: LiveAction) => {
+    fail('')
+    void submit(input).catch((e) => fail(errorText(e)))
+  }
+  useEffect(() => {
+    let last = '',
+      previous = ''
+    const clear = () => {
+      if (previous) URL.revokeObjectURL(previous)
+      if (last) URL.revokeObjectURL(last)
+      last = previous = ''
+      load(false)
+      show(undefined)
+    }
+    const off = window.hq.clawLiveListen((packet) => {
+      if (packet.page !== page) return
+      const d = packet.data
+      if (d.kind === 'status') {
+        if (d.phase !== 'connected') clear()
+        status(d.message)
+        setPhase(d.phase)
+      }
+      if (d.kind === 'frame') {
+        if (previous) URL.revokeObjectURL(previous)
+        previous = last
+        last = URL.createObjectURL(
+          new Blob([new Uint8Array(d.data)], { type: d.data[0] === 255 ? 'image/jpeg' : 'image/png' }),
+        )
+        setAddress(d.url)
+        show({ src: last, bytes: d.data.byteLength, fallback: d.fallback })
+      }
+    })
+    send({ action: 'start' })
+    return () => {
+      off()
+      clear()
+    }
+  }, [page, profile])
+  useEffect(() => {
+    const target = stage.current
+    if (!control || !target) return
+    let x = 0,
+      y = 0,
+      timer: ReturnType<typeof setTimeout> | undefined
+    const scroll = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return
+      e.preventDefault()
+      const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? target.height : 1
+      x += e.deltaX * scale
+      y += e.deltaY * scale
+      timer ??= setTimeout(() => {
+        const limit = (n: number) => Math.max(-8192, Math.min(n, 8192))
+        send({ action: 'wheel', x: limit(x), y: limit(y) })
+        x = y = 0
+        timer = undefined
+      }, 64)
+    }
+    target.addEventListener('wheel', scroll, { passive: false })
+    return () => {
+      clearTimeout(timer)
+      target.removeEventListener('wheel', scroll)
+    }
+  }, [page, control])
+  return (
+    <div className="claw-browser">
+      {view.control && (
+        <form
+          className="claw-browser-row"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!control) return
+            const url = draft ?? address
+            void submit({ action: 'navigate', value: url })
+              .then(() => {
+                fail('')
+                edit(undefined)
+              })
+              .catch((e) => fail(errorText(e)))
+          }}
+        >
+          <Button
+            plain
+            icon={ArrowLeft}
+            label="Go back"
+            size={16}
+            disabled={!control}
+            onClick={() => send({ action: 'back' })}
+          />
+          <Button
+            plain
+            icon={ArrowRight}
+            label="Go forward"
+            size={16}
+            disabled={!control}
+            onClick={() => send({ action: 'forward' })}
+          />
+          <Button
+            plain
+            icon={RotateCw}
+            label="Reload page"
+            size={16}
+            disabled={!control}
+            onClick={() => send({ action: 'reload' })}
+          />
+          <Button
+            plain
+            icon={X}
+            label="Stop loading"
+            size={16}
+            disabled={!control}
+            onClick={() => send({ action: 'stopLoading' })}
+          />
+          <input
+            aria-label="Tab address"
+            value={draft ?? address}
+            autoCapitalize="none"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={8192}
+            onChange={(e) => edit(e.target.value)}
+            onFocus={(e) => e.target.select()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                edit(undefined)
+                e.currentTarget.blur()
+              }
+            }}
+          />
+          <Button plain label="Go to address" icon={ArrowUp} size={16} disabled={!control} type="submit" />
+        </form>
+      )}
+      <div className="claw-browser-row">
+        <strong className="ellipsis" title={address}>
+          {view.name}
+        </strong>
+        <span role="status">{note}</span>
+        {image?.fallback && (
+          <button className="secondary" onClick={() => send({ action: 'snapshot' })}>
+            Refresh image
+          </button>
+        )}
+        {(image?.fallback || phase === 'stopped') && (
+          <button className="secondary" onClick={() => send({ action: 'retry' })}>
+            Reconnect
+          </button>
+        )}
+      </div>
+      {phase === 'connecting' && <Spinner />}
+      {image && (
+        <div className="claw-browser-stage">
+          <img
+            ref={stage}
+            draggable={false}
+            src={image.src}
+            alt="Gateway browser tab"
+            tabIndex={control ? 0 : undefined}
+            aria-label={control ? 'Remote browser. Shift Tab to leave.' : undefined}
+            onLoad={(e) => {
+              if (e.currentTarget.src === image.src) {
+                load(true)
+                send({ action: 'ack', bytes: image.bytes })
+              }
+            }}
+            onError={() => {
+              load(false)
+              fail('Unable to display this image.')
+              void submit({ action: 'ack', bytes: image.bytes, invalid: true }).catch(() => {})
+            }}
+            onClick={(e) => {
+              if (!control) return
+              e.currentTarget.focus()
+              const r = e.currentTarget.getBoundingClientRect()
+              send({ action: 'click', x: (e.clientX - r.x) / r.width, y: (e.clientY - r.y) / r.height })
+            }}
+            onKeyDown={(e) => {
+              if (!control) return
+              const key = remoteKey(e)
+              if (!key) return
+              e.preventDefault()
+              e.stopPropagation()
+              send(key)
+            }}
+          />
+        </div>
+      )}
+      {view.control && (
+        <form
+          className="claw-browser-row"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!value || !control) return
+            void submit({ action: 'type', value })
+              .then(() => {
+                fail('')
+                type((v) => (v === value ? '' : v))
+              })
+              .catch((e) => fail(errorText(e)))
+          }}
+        >
+          <input
+            aria-label="Text for browser"
+            placeholder="Type on page"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            value={value}
+            maxLength={16000}
+            disabled={!control}
+            onChange={(e) => type(e.target.value)}
+          />
+          <button className="secondary" disabled={!control || !value}>
+            Send text
+          </button>
+          <select
+            aria-label="Send browser key"
+            value=""
+            disabled={!control}
+            onChange={(e) => send({ action: 'press', value: e.target.value })}
+          >
+            <option disabled value="">
+              Keys
+            </option>
+            {shortcuts.map((key) => (
+              <option key={key} value={key}>
+                {key}
+              </option>
+            ))}
+          </select>
+        </form>
+      )}
+      {error && <span role="alert">{error}</span>}
+    </div>
+  )
+}

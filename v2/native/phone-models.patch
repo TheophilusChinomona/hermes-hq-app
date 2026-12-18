@@ -1,0 +1,743 @@
+--- a/App/Chat/Menus/ModelCardSheet.swift
++++ b/App/Chat/Menus/ModelCardSheet.swift
+@@ -48,7 +48,7 @@
+ 
+     override func loadView() {
+         view = panel
+-        panel.backgroundColor = .clear
++        panel.backgroundColor = panel.phoneControls ? HQPalette.page : .clear
+     }
+ 
+     override func viewDidLoad() {
+--- a/App/Chat/Menus/ModelPanel.swift
++++ b/App/Chat/Menus/ModelPanel.swift
+@@ -94,6 +94,17 @@
+     /// Thinking's own card on the sheet, with its stars.
+     private let thinkingCard = ThinkingCard()
+ 
++    /// On phones the model and the effort dial belong to this chat. The
++    /// approvals below keep their own scope, including the bot-wide mode.
++    var phoneControls: Bool { PhoneDock.enabled && style == .sheet }
++    private let phoneTitle = FitLabel()
++    private let phoneScope = FitLabel()
++    private let phoneMark = UIImageView()
++    private let phoneRule = UIView()
++    private var statusInModel: Bool {
++        phoneControls && factStrip.facts.count == 1 && factStrip.facts.first?.title == "Status"
++    }
++
+     private let actions: ModelPanelActions
+     private weak var chip: ModelChip?
+     private var state: ModelPanelState
+@@ -379,6 +390,26 @@
+             closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .primaryActionTriggered)
+             content.addSubview(closeButton)
+             content.addSubview(thinkingCard)
++            if phoneControls {
++                nameLabel.textAlignment = .natural
++                makerLabel.textAlignment = .natural
++                phoneTitle.text = "Model & thinking"
++                phoneTitle.maxLines = 2
++                phoneTitle.accessibilityTraits = .header
++                phoneScope.text = actions.bot.map { "This chat · \($0.name)" } ?? "This chat"
++                phoneScope.maxLines = 2
++                phoneRule.backgroundColor = HQPalette.separator
++                phoneMark.contentMode = .center
++                phoneMark.isAccessibilityElement = false
++                for view in [phoneTitle, phoneScope, phoneMark, phoneRule] as [UIView] {
++                    content.addSubview(view)
++                }
++                for plate in [thinkingCard, settings, execSettings, contextCard] as [UIView] {
++                    plate.backgroundColor = HQPalette.groupedCard
++                    plate.layer.cornerRadius = dp(18)
++                }
++                for row in settings.rows + execSettings.rows { row.quietIcon = true }
++            }
+         }
+         for view in [nameLabel, tagPill, makerLabel, switchChevrons, switchSpinner, switchButton, offlineLabel, face, contextCard, factStrip, thinking, settings] as [UIView] {
+             content.addSubview(view)
+@@ -409,6 +440,10 @@
+ 
+     private func restyle() {
+         // Words on the glass itself take the primary ink (label 2 measured 3.2:1 over the blurred chat).
++        phoneTitle.font = Self.font(.title3, .semibold)
++        phoneTitle.textColor = ChatPalette.label
++        phoneScope.font = Self.font(.subheadline, .regular)
++        phoneScope.textColor = ChatPalette.label2
+         nameLabel.font = Self.font(nameStyle, .hqBold)
+         nameLabel.textColor = ChatPalette.label
+         makerLabel.font = Self.font(style == .sheet ? .footnote : .subheadline, .medium)
+@@ -455,7 +490,10 @@
+             contextCard.context = ModelPanelModel.context(next.facts)
+             contextCard.isHidden = contextCard.context == nil
+             factStrip.facts = ModelPanelModel.cardFacts(next.facts)
+-            factStrip.isHidden = factStrip.facts.isEmpty
++            factStrip.isHidden = factStrip.facts.isEmpty || statusInModel
++            if statusInModel, let status = factStrip.facts.first {
++                switchButton.accessibilityLabel = [switchButton.accessibilityLabel, status.value].compactMap { $0 }.joined(separator: ", ")
++            }
+         }
+         if animated && modelChanged {
+             UIView.transition(with: content, duration: HQMotion.fade, options: [.transitionCrossDissolve, .allowUserInteraction], animations: changes)   // motion-ok: a cross-fade
+@@ -482,6 +520,11 @@
+         blocks = style == .sheet
+             ? [[closeButton, nameLabel, makerLabel, switchChevrons, offlineLabel, face], [thinkingCard, thinking], [contextCard], [factStrip], [settings, execSettings, execError]]
+             : [[nameLabel, tagPill, makerLabel, switchChevrons, offlineLabel, face], [contextCard], [factStrip], [thinking], [settings, execSettings, execError]]
++        if phoneControls {
++            blocks = [[closeButton, face, phoneTitle, phoneScope, offlineLabel],
++                      [thinkingCard, phoneRule, phoneMark, nameLabel, makerLabel, switchChevrons, thinking],
++                      [settings, execSettings, execError], [contextCard, factStrip]]
++        }
+         setNeedsLayout()
+     }
+ 
+@@ -761,9 +804,77 @@
+         return y
+     }
+ 
++    /// Keep the first two changes in one surface. Reuse the native adjustable
++    /// dial, switch menu and face so drag feedback and keyboard actions survive.
++    private func phoneLayout(width: CGFloat) -> CGFloat {
++        let margin = dp(20), inset = dp(16)
++        let inner = max(dp(100), width - margin * 2)
++        let side = PanelFace.side
++        let headerWidth = max(1, inner - side - SheetCloseDisc.side - dp(24))
++        let titleH = phoneTitle.fittedHeight(width: headerWidth)
++        let scopeH = phoneScope.fittedHeight(width: headerWidth)
++        let wordsH = titleH + dp(2) + scopeH
++        let headerH = max(side, wordsH)
++        let top = margin
++        let center = top + headerH / 2
++        let back = onBack != nil
++        face.frame = CGRect(x: back ? width - margin - side : margin, y: center - side / 2, width: side, height: side)
++        let closeX = back ? margin : width - margin - SheetCloseDisc.side
++        closeButton.frame = CGRect(x: closeX, y: center - SheetCloseDisc.side / 2,
++                                   width: SheetCloseDisc.side, height: SheetCloseDisc.side)
++        let start = margin + (back ? SheetCloseDisc.side : side) + dp(12)
++        phoneTitle.frame = CGRect(x: start, y: center - wordsH / 2, width: headerWidth, height: titleH)
++        phoneScope.frame = CGRect(x: start, y: phoneTitle.frame.maxY + dp(2), width: headerWidth, height: scopeH)
++        var y = top + headerH + inset
++        if !offlineLabel.isHidden {
++            offlineLabel.maxLines = 3
++            let height = offlineLabel.fittedHeight(width: inner)
++            offlineLabel.frame = CGRect(x: margin, y: y, width: inner, height: height)
++            y += height + dp(12)
++        }
++        tagPill.isHidden = true
++        nameLabel.attributedText = nameText(tagInline: true)
++        nameLabel.maxLines = Self.accessibilityType ? 4 : 2
++        makerLabel.maxLines = Self.accessibilityType ? 3 : 2
++        let status = statusInModel ? factStrip.facts.first?.value : nil
++        makerLabel.text = [state.provider, status].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
++        let modelX = margin + inset
++        let logoSide = dp(24)
++        let lineX = modelX + logoSide + dp(12)
++        let lineW = max(1, width - modelX - lineX - dp(26))
++        let nameH = nameLabel.fittedHeight(width: lineW)
++        let makerH = makerLabel.fittedHeight(width: lineW)
++        let modelH = nameH + makerH + dp(30)
++        phoneMark.image = ProviderLogo.image(provider: state.provider, modelId: state.name, size: logoSide, traits: traitCollection)
++        phoneMark.frame = CGRect(x: modelX, y: y, width: logoSide, height: modelH)
++        nameLabel.frame = CGRect(x: lineX, y: y + dp(14), width: lineW, height: nameH)
++        makerLabel.frame = CGRect(x: lineX, y: nameLabel.frame.maxY + dp(2), width: lineW, height: makerH)
++        switchChevrons.frame = CGRect(x: width - modelX - dp(18), y: y, width: dp(18), height: modelH)
++        switchSpinner.center = CGPoint(x: switchChevrons.frame.midX, y: switchChevrons.frame.midY)
++        switchButton.frame = CGRect(x: margin, y: y, width: inner, height: modelH)
++        let dialWidth = inner - 2 * inset
++        phoneRule.frame = CGRect(x: modelX, y: y + modelH, width: dialWidth, height: 1 / max(1, traitCollection.displayScale))
++        thinking.frame = CGRect(x: modelX, y: y + modelH + dp(14), width: dialWidth,
++                                height: thinking.preferredHeight(width: dialWidth))
++        thinkingCard.frame = CGRect(x: margin, y: y, width: inner, height: thinking.frame.maxY - y + dp(16))
++        y = thinkingCard.frame.maxY + Self.blockGap
++        if !execSettings.isHidden {
++            y += layoutExec(x: margin, y: y, width: inner) + Self.blockGap
++        }
++        for region in [settings, contextCard, factStrip] as [UIView] where !region.isHidden {
++            let height = region === contextCard ? contextCard.preferredHeight(width: inner)
++                : region.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude)).height
++            region.frame = CGRect(x: margin, y: y, width: inner, height: height)
++            y += height + Self.blockGap
++        }
++        content.frame = CGRect(x: 0, y: 0, width: width, height: y)
++        return y
++    }
++
+     /// [model-sheet] The sheet's page, top down: the close disc, the name (the Switch Model button) and the face on one
+     /// line; Thinking on its card; the facts as tiles; the rows. Returns its height, which the sheet fits.
+     private func layoutSheet(width: CGFloat) -> CGFloat {
++        if phoneControls { return phoneLayout(width: width) }
+         let pad = Self.pad
+         let inner = width - 2 * pad
+         let side = PanelFace.side
+@@ -2793,6 +2901,7 @@
+ /// the switch or opens the menu. A note under the name says how far the row reaches ("This chat only"). Where the name
+ /// and the end don't fit on one line (the largest text sizes) the value goes under the name.
+ final class PanelRow: UIButton {
++    var quietIcon = false { didSet { recolor() } }
+     enum End { case toggle, menu }
+     /// Fast on: the switch on.
+     var lit = false { didSet { if lit != oldValue { toggle?.setOn(lit, animated: window != nil && !HQMotion.reduced) } } }
+@@ -2895,9 +3004,9 @@
+     }
+ 
+     private func recolor() {
+-        icon.image = UIImage(systemName: symbol)
+-        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: ModelPanelView.font(.body, .semibold))
+-        icon.tintColor = warning ? ChatPalette.orange : ChatPalette.tint
++        icon.image = UIImage(systemName: quietIcon && !warning ? symbol.replacingOccurrences(of: ".fill", with: "") : symbol)
++        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: ModelPanelView.font(.body, quietIcon ? .medium : .semibold))
++        icon.tintColor = warning ? ChatPalette.orange : (quietIcon ? ChatPalette.label : ChatPalette.tint)
+         nameWords.font = ModelPanelView.font(.body, .regular)
+         nameWords.textColor = ChatPalette.label
+         noteWords.font = ModelPanelView.font(.footnote, .regular)
+--- a/App/Chat/Menus/ModelSheetViewController.swift
++++ b/App/Chat/Menus/ModelSheetViewController.swift
+@@ -14,6 +14,8 @@
+     private var initialQuery: String?
+     /// [model-scope] What a pick changes, under the search field (`ModelPanelModel.switchScope`).
+     private let scope: String
++    private let phoneSubtitle: String?
++    private var phoneCatalog: Bool { phoneSubtitle != nil }
+ 
+     /// `failed`: the details Show Details opens, and the line under the title (`ModelLoad.words`; nil = title alone).
+     private enum State: Equatable { case loading, failed(String, words: String?), loaded }
+@@ -65,6 +67,8 @@
+         self.context = context
+         self.initialQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines)
+         self.scope = ModelPanelModel.switchScope(bot: bot)
++        phoneSubtitle = PhoneDock.enabled
++            ? (bot.map { "This chat · \($0)" } ?? "This chat") : nil
+         self.onPick = onPick
+         super.init(nibName: nil, bundle: nil)
+     }
+@@ -73,12 +77,19 @@
+ 
+     /// `bot`: the chat's bot's name, for where its own default is changed.
+     static func make(context: ModelMenuContext, query: String? = nil, bot: String? = nil, onPick: @escaping (ModelChoice) -> Void) -> UINavigationController {
+-        MenusSheet.wrap(ModelSheetViewController(context: context, query: query, bot: bot, onPick: onPick), title: "Models")
++        let catalog = ModelSheetViewController(context: context, query: query, bot: bot, onPick: onPick)
++        let navigation = MenusSheet.wrap(catalog, title: "Models")
++        if catalog.phoneCatalog {
++            // Start with enough space to compare providers. Retain the medium detent.
++            navigation.sheetPresentationController?.selectedDetentIdentifier = .large
++            catalog.navigationItem.subtitle = catalog.phoneSubtitle
++        }
++        return navigation
+     }
+ 
+     override func viewDidLoad() {
+         super.viewDidLoad()
+-        view.backgroundColor = HQPalette.sheetPage
++        view.backgroundColor = phoneCatalog ? HQPalette.page : HQPalette.sheetPage
+         tableView.dataSource = self
+         tableView.delegate = self
+         tableView.translatesAutoresizingMaskIntoConstraints = false
+@@ -90,7 +101,11 @@
+             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+         ])
+         view.accessibilityIdentifier = "models.sheet"
+-        tableView.backgroundColor = HQPalette.sheetPage
++        tableView.backgroundColor = phoneCatalog ? HQPalette.page : HQPalette.sheetPage
++        if phoneCatalog {
++            tableView.separatorStyle = .none
++            tableView.sectionHeaderTopPadding = dp(4)
++        }
+         tableView.register(ModelRowCell.self, forCellReuseIdentifier: ModelRowCell.reuse)
+         tableView.register(MenusSkeletonCell.self, forCellReuseIdentifier: MenusSkeletonCell.reuse)
+         tableView.register(MenusSectionHeader.self, forHeaderFooterViewReuseIdentifier: MenusSectionHeader.reuse)
+@@ -99,7 +114,8 @@
+         tableView.rowHeight = UITableView.automaticDimension
+         tableView.keyboardDismissMode = .onDrag
+         navigationItem.rightBarButtonItem = refreshItem
+-        let search = MenusSheet.searchController(placeholder: "Search Models", autocorrect: true, delegate: self)
++        let search = MenusSheet.searchController(placeholder: phoneCatalog ? "Search models or providers" : "Search Models",
++                                                 autocorrect: !phoneCatalog, delegate: self)
+         navigationItem.searchController = search
+         navigationItem.hidesSearchBarWhenScrolling = false
+         navigationItem.preferredSearchBarPlacement = .stacked
+@@ -554,6 +570,7 @@
+ 
+     // [glass] Rows keep a solid card while the sheet sits on glass.
+     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
++        if phoneCatalog, cell is ModelRowCell { return }
+         cell.hqSolidOnGlass()
+     }
+ 
+@@ -568,6 +585,7 @@
+         let current = context.current()
+         let cell = tableView.dequeueReusableCell(withIdentifier: ModelRowCell.reuse, for: indexPath) as! ModelRowCell
+         let chip = PlanUsageMultiplier.chip(context.options?.row(matching: model.provider), model: model.id)
++        cell.phoneCatalog = phoneCatalog
+         cell.configure(model, subtitle: section.provider.isEmpty ? (model.providerName ?? model.provider) : nil,
+                        fact: fact(for: model), usageChip: chip, rowWidth: rowWidth,
+                        selected: model.id == current.id && model.provider == current.provider,
+@@ -772,6 +790,17 @@
+     private let fact = UILabel()
+     private let check = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(textStyle: .body, scale: .medium)))
+     private let star = UIButton(type: .system).hqPad()
++    var phoneCatalog = false
++    private var currentRow = false
++    private var phoneModel: ModelChoice?
++    private var minimum: NSLayoutConstraint!
++
++    private func refreshMark() {
++        guard let model = phoneModel else { return }
++        check.image = currentRow
++            ? UIImage(systemName: "checkmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: dp(19), weight: .medium))
++            : ProviderLogo.image(provider: model.provider, modelId: model.id, size: dp(19), traits: traitCollection)
++    }
+ 
+     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+         super.init(style: style, reuseIdentifier: reuseIdentifier)
+@@ -800,7 +829,10 @@
+             v.translatesAutoresizingMaskIntoConstraints = false
+             contentView.addSubview(v)
+         }
+-        // 9 pt top and bottom: a one-line row is 40 pt, and titles still wrap at the larger text sizes.
++        minimum = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: dp(40))
++        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self]) { (cell: ModelRowCell, _) in
++            cell.refreshMark()
++        }
+         NSLayoutConstraint.activate([
+             labels.topAnchor.constraint(equalTo: contentView.topAnchor, constant: dp(10)),
+             labels.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -dp(10)),
+@@ -816,7 +848,7 @@
+             star.widthAnchor.constraint(greaterThanOrEqualToConstant: dp(44)),
+             // The star keeps its 44 pt reach in a 40 pt row: it may stand 2 pt past the row above and below.
+             star.heightAnchor.constraint(greaterThanOrEqualToConstant: dp(44)),
+-            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: dp(40)),
++            minimum,
+         ])
+         check.contentMode = .center
+         hqSolidOnGlass()
+@@ -879,7 +911,23 @@
+         title.textColor = offline ? ChatPalette.label2 : ChatPalette.label
+         subtitle.text = text
+         subtitle.isHidden = text == nil
+-        check.isHidden = !selected
++        check.isHidden = !selected && !phoneCatalog
++        if phoneCatalog {
++            currentRow = selected
++            phoneModel = model
++            minimum.constant = dp(52)
++            refreshMark()
++            configurationUpdateHandler = { cell, state in
++                guard let row = cell as? ModelRowCell else { return }
++                var surface = UIBackgroundConfiguration.listCell().updated(for: state)
++                if !state.isHighlighted && !state.isSelected {
++                    surface.backgroundColor = row.currentRow ? HQPalette.accentSoft : HQPalette.groupedCard
++                }
++                cell.backgroundConfiguration = surface
++                cell.hqClearEdgeOnGlass()
++            }
++            setNeedsUpdateConfiguration()
++        }
+         updateFavorite(favorite, model: model)
+         selectionStyle = offline ? .none : .default
+         isAccessibilityElement = false
+--- a/App/Settings/Config/ModelPages.swift
++++ b/App/Settings/Config/ModelPages.swift
+@@ -95,6 +95,56 @@
+             ?? raw.first { DelegationMode.isCodexProvider($0.slug) }
+         guard let row, !row.capabilities.isEmpty else { return nil }
+         return row.capabilities[model]?.daybreak == true
++    }
++}
++
++// The three phone model lists share the same quiet surfaces. Keep the existing
++// settings form, including its keyboard and unsaved-value behavior, elsewhere.
++extension View {
++    @ViewBuilder func hqModelList(phone: Bool) -> some View {
++        if phone {
++            self
++                .listSectionSpacing(dp(16))
++                .scrollContentBackground(.hidden)
++                .scrollDismissesKeyboard(.interactively)
++                .background(Color.hqPage.ignoresSafeArea())
++        } else {
++            self
++        }
++    }
++}
++
++private struct PhoneModelLabel: View {
++    let slug: String
++    let modelID: String
++    let title: String
++    let detail: String
++    var selected = false
++    var opens = false
++
++    var body: some View {
++        HStack(spacing: dp(12)) {
++            ProviderLogoView(provider: slug, modelId: modelID, size: dp(22))
++            VStack(alignment: .leading, spacing: dp(2)) {
++                Text(title)
++                    .font(Font.hq(.body, weight: selected || opens ? .semibold : .regular))
++                    .foregroundStyle(Color.hqLabel)
++                if !detail.isEmpty {
++                    Text(detail).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
++                        .fixedSize(horizontal: false, vertical: true)
++                }
++            }
++            Spacer(minLength: dp(4))
++            if opens {
++                Image(systemName: "chevron.forward").font(Font.hq(.footnote, weight: .semibold))
++                    .foregroundStyle(Color.hqLabel2).accessibilityHidden(true)
++            } else if selected {
++                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.hqTint).accessibilityHidden(true)
++            }
++        }
++        .padding(.vertical, dp(4))
++        .contentShape(Rectangle())
++        .accessibilityElement(children: .combine)
+     }
+ }
+ 
+@@ -181,10 +231,13 @@
+                         .accessibilityIdentifier("model-chooser.empty")
+                 }
+             } else {
+-                choices
++                if PhoneDock.enabled { phoneChoices } else { choices }
+             }
+         }.hqMacSettingsRowInsets() }
+-        .settingsList().hqMacSettingsRows()
++        .hqModelList(phone: PhoneDock.enabled).settingsList().hqMacSettingsRows()
++        .safeAreaInset(edge: .bottom, spacing: 0) {
++            if PhoneDock.enabled, !availableRows.isEmpty { phoneSearch }
++        }
+         .onAppear { syncDefaultProvider() }
+         .onChange(of: catalog.loaded) { _, loaded in if loaded { syncDefaultProvider() } }
+         .onChange(of: provider) { old, now in
+@@ -193,6 +246,139 @@
+             custom = ""
+         }
+         .task { if catalog.providers.isEmpty { await catalog.load() } }
++    }
++
++    private var phoneSearch: some View {
++        HStack(spacing: dp(10)) {
++            Image(systemName: "magnifyingglass").foregroundStyle(Color.hqLabel2).accessibilityHidden(true)
++            TextField("Search all providers", text: $query)
++                .accessibilityLabel("Search models or providers")
++                .textInputAutocapitalization(.never)
++                .autocorrectionDisabled()
++                .submitLabel(.search)
++                .accessibilityIdentifier("model-chooser.search")
++            if !query.isEmpty {
++                Button { query = "" } label: {
++                    Image(systemName: "xmark.circle.fill").foregroundStyle(Color.hqLabel2)
++                        .frame(width: dp(44), height: dp(44))
++                }
++                .accessibilityLabel("Clear model search")
++            }
++        }
++        .padding(.leading, dp(16))
++        .padding(.trailing, query.isEmpty ? dp(16) : dp(4))
++        .frame(minHeight: dp(48))
++        .background(Color.hqGroupedCard, in: Capsule())
++        .padding(.horizontal, dp(20))
++        .padding(.vertical, dp(8))
++        .background(Color.hqPage)
++    }
++
++    /// Browse one provider, then search across the allowed catalog without
++    /// switching provider or dropping a hand-entered model ID.
++    private struct PhoneGroup: Identifiable {
++        let row: ModelProviderOption
++        let models: [String]
++        var id: String { row.slug }
++    }
++
++    private var phoneResults: [PhoneGroup] {
++        let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
++        return availableRows.compactMap { row in
++            guard !words.isEmpty || row.slug == provider else { return nil }
++            var ids = row.models
++            if row.slug.caseInsensitiveCompare(currentProvider) == .orderedSame,
++               !currentModel.isEmpty, !ids.contains(currentModel) {
++                ids.insert(currentModel, at: 0)
++            }
++            if !words.isEmpty {
++                ids = ids.filter { id in
++                    let text = "\(row.slug) \(row.name) \(id) \(catalog.modelName(row.slug, id))".lowercased()
++                    return words.allSatisfy { text.contains($0) }
++                }
++            }
++            return ids.isEmpty ? nil : PhoneGroup(row: row, models: ids)
++        }
++    }
++
++    @ViewBuilder private var phoneChoices: some View {
++        let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
++        let results = phoneResults
++        Section {
++            Picker("Provider", selection: $provider) {
++                if provider.isEmpty || catalog.provider(provider) == nil {
++                    Text(provider.isEmpty ? "Choose" : catalog.providerName(provider)).tag(provider)
++                }
++                ForEach(availableRows) { row in
++                    Text(row.isReady ? row.name : "\(row.name) (Not Set Up)").tag(row.slug)
++                }
++            }
++            .hqMenuPicker()
++            .accessibilityIdentifier("model-chooser.provider")
++            .listRowBackground(Color.hqGroupedCard)
++        } footer: {
++            if let note {
++                Text(note).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
++                    .accessibilityIdentifier("model-chooser.note")
++            }
++        }
++        if results.isEmpty && searching {
++            Section {
++                Text("No matching models").foregroundStyle(Color.hqLabel2)
++                    .listRowBackground(Color.hqGroupedCard)
++            }
++        }
++        ForEach(results) { group in
++            Section {
++                ForEach(group.models, id: \.self) { model in
++                    phoneOption(group.row, model: model)
++                }
++            } header: {
++                HQSectionLabel { Text(searching ? group.row.name : "Models") }
++            } footer: {
++                if searching, !group.row.isReady {
++                    Text("\(group.row.name) isn’t set up. Open Settings › Providers to connect it.")
++                }
++            }
++        }
++        if !searching && !provider.isEmpty {
++            Section {
++                TextField("Model name", text: $custom)
++                    .textInputAutocapitalization(.never)
++                    .autocorrectionDisabled()
++                    .onSubmit { useCustom() }
++                    .accessibilityIdentifier("model-chooser.custom")
++                Button("Use This Model") { useCustom() }
++                    .disabled(custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
++            } header: {
++                HQSectionLabel { Text("Custom model") }
++            } footer: {
++                if let row = catalog.provider(provider), !row.isReady {
++                    Text("\(row.name) isn’t set up. Open Settings › Providers to connect it.")
++                }
++            }
++            .listRowBackground(Color.hqGroupedCard)
++        }
++    }
++
++    private func useCustom() {
++        let id = custom.trimmingCharacters(in: .whitespacesAndNewlines)
++        if !provider.isEmpty && !id.isEmpty { pick(provider, id) }
++    }
++
++    private func phoneOption(_ row: ModelProviderOption, model: String) -> some View {
++        let selected = isSelected(provider: row.slug, model: model)
++        let name = catalog.modelName(row.slug, model)
++        return Button {
++            Haptics.play(.selection)
++            pick(row.slug, model)
++        } label: {
++            PhoneModelLabel(slug: row.slug, modelID: model, title: name,
++                            detail: name == model ? "" : model, selected: selected)
++        }
++        .listRowBackground(selected ? Color(uiColor: HQPalette.accentSoft) : Color.hqGroupedCard)
++        .accessibilityAddTraits(selected ? .isSelected : [])
++        .accessibilityIdentifier("model-option.\(model)")
+     }
+ 
+     @ViewBuilder private var choices: some View {
+@@ -326,6 +512,16 @@
+                     // as a sheet, not a list row that pushes a page.
+                     MacFormRow(label: "Model") { MacChooserButton(label: "Model", value: modelValue, action: openChooser) }
+                         .accessibilityIdentifier("main-model.model")
++                } else if PhoneDock.enabled {
++                    Button(action: openChooser) {
++                        PhoneModelLabel(slug: catalog.mainProvider, modelID: catalog.mainModel,
++                                        title: catalog.mainModel.isEmpty ? modelValue : catalog.modelName(catalog.mainProvider, catalog.mainModel),
++                                        detail: catalog.mainProvider.isEmpty ? "" : catalog.providerName(catalog.mainProvider),
++                                        opens: true)
++                    }
++                    .disabled(applying)
++                    .listRowBackground(Color.hqGroupedCard)
++                    .accessibilityIdentifier("main-model.model")
+                 } else {
+                     ValueRow(title: "Model", value: modelValue) {
+                         openChooser()
+@@ -365,6 +561,8 @@
+                         // [mac] Stress test 2026-10-28 #51 (review): a pop-up in place, not a page for one choice.
+                         MacConfigFieldRow(field: field, store: store, router: router, showsHelp: false)
+                             .accessibilityIdentifier("main-model.reasoning")
++                    } else if PhoneDock.enabled {
++                        phoneDefaults
+                     } else {
+                         NavigationChoiceRow(title: "Reasoning Effort",
+                                             value: ConfigRenderer.optionLabel(key: "agent.reasoning_effort", ConfigCopy.reasoningEffort(store.value("agent.reasoning_effort")))) {
+@@ -372,13 +570,10 @@
+                         }
+                         .accessibilityIdentifier("main-model.reasoning")
+                     }
+-                    SwitchRow(title: "Fast Mode", isOn: Binding(
+-                        get: { ConfigCopy.isFastTier(store.value("agent.service_tier")) },
+-                        set: { on in
+-                            Haptics.play(.selection)
+-                            store.set("agent.service_tier", .string(on ? "fast" : "normal"))
+-                        }))
+-                        .accessibilityIdentifier("main-model.fast")
++                    if !PhoneDock.enabled {
++                        SwitchRow(title: "Fast Mode", isOn: fastMode)
++                            .accessibilityIdentifier("main-model.fast")
++                    }
+                 } header: { HQSectionLabel {
+                     Text("Defaults")
+                 } } footer: { HQSectionFooter {
+@@ -389,7 +584,7 @@
+             ConfigFieldsContent(page: ConfigCatalog.page("model.main")!, store: store, router: router,
+                                 excluding: ["agent.reasoning_effort", "agent.service_tier", "model"], showsLoadState: true)
+         }.hqMacSettingsRowInsets() }
+-        .settingsList().hqMacSettingsRows()
++        .hqModelList(phone: PhoneDock.enabled).settingsList().hqMacSettingsRows()
+         // Two cards can show at once (this page's own and the store's): each failure scrolls to its own card.
+         .saveFailureFeedback(applyError, anchor: Self.applyFailureAnchor)
+         .saveFailureFeedback(store.failure?.text)
+@@ -402,6 +597,48 @@
+             await store.load(force: true)
+         }
+         .accessibilityIdentifier("main-model.list")
++    }
++
++    private var fastMode: Binding<Bool> {
++        Binding(get: { ConfigCopy.isFastTier(store.value("agent.service_tier")) },
++                set: { on in
++                    Haptics.play(.selection)
++                    store.set("agent.service_tier", .string(on ? "fast" : "normal"))
++                })
++    }
++
++    @ViewBuilder private var phoneDefaults: some View {
++        let level = ConfigCopy.reasoningEffort(store.value("agent.reasoning_effort"))
++        Button {
++            ConfigScreens.openField("agent.reasoning_effort", store: store, router: router)
++        } label: {
++            HStack(spacing: dp(12)) {
++                Image(systemName: "brain").frame(width: dp(22)).accessibilityHidden(true)
++                VStack(alignment: .leading, spacing: dp(2)) {
++                    Text("Reasoning Effort").font(Font.hq(.body))
++                    Text(ConfigRenderer.optionLabel(key: "agent.reasoning_effort", level))
++                        .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                }
++                Spacer()
++                Image(systemName: "chevron.forward").font(Font.hq(.footnote, weight: .semibold))
++                    .foregroundStyle(Color.hqLabel2).accessibilityHidden(true)
++            }
++            .foregroundStyle(Color.hqLabel)
++            .padding(.vertical, dp(4))
++            .contentShape(Rectangle())
++        }
++        .listRowBackground(Color.hqGroupedCard)
++        .accessibilityIdentifier("main-model.reasoning")
++        Toggle(isOn: fastMode) {
++            HStack(spacing: dp(12)) {
++                Image(systemName: "bolt").frame(width: dp(22)).accessibilityHidden(true)
++                Text("Fast Mode")
++            }
++            .foregroundStyle(Color.hqLabel)
++        }
++        .disabled(store.readOnly)
++        .listRowBackground(Color.hqGroupedCard)
++        .accessibilityIdentifier("main-model.fast")
+     }
+ 
+     /// The gateway's own profile's bot (the default one), and whether there are others.
+--- a/App/Settings/Config/ConfigPages.swift
++++ b/App/Settings/Config/ConfigPages.swift
+@@ -541,7 +541,45 @@
+ 
+ // MARK: - A field's editor
+ 
++/// Keep the names and meanings aligned with the per-chat thinking dial. The
++/// settings editor still owns saving, scope, errors, reset and read-only mode.
++private struct PhoneEffortLabel: View {
++    let option: String
++    let selected: Bool
++
++    var body: some View {
++        HStack(spacing: dp(12)) {
++            if let level = ConfigCopy.reasoningEfforts.firstIndex(of: option) {
++                HStack(alignment: .bottom, spacing: dp(2)) {
++                    ForEach(0..<7, id: \.self) { bar in
++                        Capsule().fill(bar < level ? (selected ? Color.hqTint : Color.hqLabel)
++                                                     : Color(uiColor: HQPalette.fill3))
++                            .frame(width: dp(3), height: dp(CGFloat(5 + 2 * bar)))
++                    }
++                }.accessibilityHidden(true)
++            }
++            VStack(alignment: .leading, spacing: dp(2)) {
++                Text(ConfigRenderer.optionLabel(key: "agent.reasoning_effort", option))
++                    .font(Font.hq(.body, weight: selected ? .semibold : .regular))
++                    .foregroundStyle(Color.hqLabel)
++                if ConfigCopy.reasoningEfforts.contains(option) {
++                    Text(ModelPanelModel.effortLine(option))
++                        .font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
++                }
++            }
++            Spacer()
++            if selected {
++                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.hqTint).accessibilityHidden(true)
++            }
++        }
++        .padding(.vertical, dp(2))
++        .contentShape(Rectangle())
++        .accessibilityElement(children: .combine)
++    }
++}
++
+ struct ConfigFieldEditor: View {
++    private var phoneEffort: Bool { PhoneDock.enabled && key == "agent.reasoning_effort" }
+     let key: String
+     let store: GatewayConfigStore
+     @State private var text = ""
+@@ -578,7 +616,7 @@
+                 }
+             }
+         }.hqMacSettingsRowInsets() }
+-        .settingsList().hqMacSettingsRows()
++        .hqModelList(phone: phoneEffort).settingsList().hqMacSettingsRows()
+         .saveFailureFeedback(store.failure?.text)
+         #if !targetEnvironment(macCatalyst)
+         .preferenceDraftEscape(while: focused && dirtyPreference) { discardEdit() }
+@@ -781,10 +819,13 @@
+                     .accessibilityIdentifier("config-editor.search")
+             }
+         }
+-        let current = key == "delegation.reasoning_effort"
++        let raw = key == "delegation.reasoning_effort"
+             ? DelegationMode.normalizedReasoningEffort(field.value)
+             : ConfigText.text(field.value)
+-        let shown = query.isEmpty ? options : options.filter {
++        let current = phoneEffort ? ConfigCopy.reasoningEffort(field.value) : raw
++        let allowed = phoneEffort && options.contains(current) && current != raw
++            ? options.filter { $0 != raw } : options
++        let shown = query.isEmpty ? allowed : allowed.filter {
+             ConfigRenderer.optionLabel(key: key, $0).localizedCaseInsensitiveContains(query) || $0.localizedCaseInsensitiveContains(query)
+         }
+         Section {
+@@ -796,9 +837,14 @@
+                     text = option
+                 } label: {
+                     // [mac] Stress test 2026-10-28 #51: a radio group on the Mac (HQOptionRowLabel).
+-                    HQOptionRowLabel(title: ConfigRenderer.optionLabel(key: key, option), selected: option == current)
++                    if phoneEffort {
++                        PhoneEffortLabel(option: option, selected: option == current)
++                    } else {
++                        HQOptionRowLabel(title: ConfigRenderer.optionLabel(key: key, option), selected: option == current)
++                    }
+                 }
+                 .disabled(store.readOnly)
++                .listRowBackground(phoneEffort ? (option == current ? Color(uiColor: HQPalette.accentSoft) : Color.hqGroupedCard) : nil)
+                 .accessibilityAddTraits(option == current ? .isSelected : [])
+                 .accessibilityIdentifier("config-option.\(option.isEmpty ? "none" : option)")
+                 .hqRadioRow()   // [mac] Stress test 2026-10-28 #51 (round 6)

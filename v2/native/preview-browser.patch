@@ -1,0 +1,269 @@
+--- a/HermesKit/Net/NousSignIn.swift
++++ b/HermesKit/Net/NousSignIn.swift
+@@ -3,6 +3,7 @@
+ // redirect caught on 127.0.0.1 (never a URL scheme another app could claim), state compared in constant time.
+ 
+ import Foundation
++import AuthenticationServices
+ import ObjectiveC
+ import UIKit
+ 
+@@ -30,6 +31,7 @@
+ /// the simulator (verification round 2 measured a minimal app at 0.42 s, and the same app linking AuthenticationServices
+ /// at 1.72 s).
+ @MainActor final class WebAuthBrowser: NSObject, NousBrowser {
++    private(set) var presentationFailed = false
+     private var session: NSObject?
+     private var cloudflare: CloudflareSignInController?
+     private weak var window: UIWindow?
+@@ -59,18 +61,30 @@
+         guard window != nil || UIApplication.shared.connectedScenes.contains(where: { $0 is UIWindowScene }) else { return false }
+         // Explicitly @Sendable (not main-actor): AuthenticationServices doesn't say which queue runs the handler, so a
+         // main-actor closure would trip Swift 6's isolation check when it runs elsewhere. It hops to the main actor.
+-        let handler: @convention(block) @Sendable (NSURL?, NSError?) -> Void = { _, error in
+-            guard error != nil else { return }
+-            Task { @MainActor in userCancelled() }
++        let handler: @convention(block) @Sendable (NSURL?, NSError?) -> Void = { [weak self] _, error in
++            guard let error else { return }
++            let cancelled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
++            let code = error.code
++            Task { @MainActor in
++                guard let self, self.session != nil else { return }
++                self.presentationFailed = !cancelled
++                if !cancelled { AppLog.note("auth", "sign-in window failed (\(code))") }
++                userCancelled()
++            }
+         }
+         guard let session = WebAuthRuntime.makeSession(url: url, customScheme: AppIdentity.current.urlScheme, handler: handler) else { return false }
+         session.setValue(provider, forKey: "presentationContextProvider")
+         // Safari's cookies are shared, so a phone already signed in to Nous Portal isn't asked again. A private sheet
+         // keeps none, so Nous asks who you are.
+         session.setValue(isPrivate, forKey: "prefersEphemeralWebBrowserSession")
+-        AppLog.trace("auth", "sign-in sheet opened (\(isPrivate ? "private" : "shared"))")
+         self.session = session
+-        return WebAuthRuntime.start(session)
++        guard WebAuthRuntime.start(session) else {
++            self.session = nil
++            AppLog.note("auth", "sign-in window did not start")
++            return false
++        }
++        AppLog.trace("auth", "sign-in window requested (\(isPrivate ? "private" : "shared"))")
++        return true
+     }
+ 
+     /// [cf-access] The system sheet cannot carry a service token past its first request. Fail closed when there is
+@@ -274,6 +288,11 @@
+             relay.cancel(id)
+         }
+         if !flag.closedByRelay { browser.close() }
++        // A synchronous cancel may close the relay before its waiting task is scheduled.
++        if let preview = browser as? PreviewBrowser {
++            if preview.failedToOpen { throw GatewayFailure.nousFailed }
++            if preview.wasCancelled { throw GatewayFailure.nousCancelled }
++        }
+         if let error = callback.error {
+             if error == "cancelled" { throw GatewayFailure.nousCancelled }
+             throw error.hasPrefix("timeout") ? GatewayFailure.timeout : GatewayFailure.nousFailed
+--- a/App/SignIn/SignInDriving.swift
++++ b/App/SignIn/SignInDriving.swift
+@@ -17,6 +17,7 @@
+     /// account's label, never sent to the gateway.
+     func signInWithPassword(address: String, username: String, password: String, label: String?) async throws
+     func signInWithNous(address: String, label: String?) async throws
++    func signInWithNous(address: String, label: String?, preview: PreviewBrowser) async throws
+     /// After a sign-in succeeded: is this Hermes new enough (§5.14)? One read of its status; `.unknown` never blocks.
+     func compatibility() async -> GatewayCompatibility
+ 
+@@ -42,6 +43,9 @@
+ }
+ 
+ extension SignInDriving {
++    func signInWithNous(address: String, label: String?, preview: PreviewBrowser) async throws {
++        try await signInWithNous(address: address, label: label)
++    }
+     func signInWithPassword(address: String, username: String, password: String, label: String?) async throws {
+         try await signInWithPassword(address: address, username: username, password: password)
+     }
+@@ -331,7 +335,7 @@
+ 
+     static func footnote(_ ways: SignInWays?) -> String {
+         ways == .nous
+-            ? "Nous handles the sign-in in a secure sheet; HQ never sees your Nous password. Your session stays in \(DeviceWord.system) Keychain to reconnect."
++            ? "Nous handles sign-in. The browser option uses your default browser’s account. HQ saves your session in Keychain when available."
+             : "HQ keeps your session in \(DeviceWord.system) Keychain to reconnect. Your password is never stored."
+     }
+ }
+--- a/App/SignIn/SignInServiceDriver.swift
++++ b/App/SignIn/SignInServiceDriver.swift
+@@ -36,6 +36,17 @@
+             signedIn = try await service.signInWithPassword(address: address, username: username, password: password, label: label,
+                                                                access: access)
+         } catch {
++            throw Self.signInError(error)
++        }
++    }
++
++    func signInWithNous(address: String, label: String?, preview: PreviewBrowser) async throws {
++        // Only the existing Access controller may send service headers.
++        if access != nil { return try await signInWithNous(address: address, label: label) }
++        do {
++            signedIn = try await service.signInWithNous(address: address, browser: preview, label: label)
++        } catch {
++            if preview.failedToOpen { throw SignInError("browser-open", detail: preview.failureMessage) }
+             throw Self.signInError(error)
+         }
+     }
+--- a/App/Gateways/AddGatewayFlow.swift
++++ b/App/Gateways/AddGatewayFlow.swift
+@@ -102,6 +102,11 @@
+         onSaved?()
+     }
+ 
++    func signInWithNous(address: String, label: String?, preview: PreviewBrowser) async throws {
++        try await base.signInWithNous(address: address, label: label, preview: preview)
++        onSaved?()
++    }
++
+     func signInWithNous(address: String, label: String?) async throws {
+         try await base.signInWithNous(address: address, label: label)
+         onSaved?()
+--- a/App/SignIn/SignInView.swift
++++ b/App/SignIn/SignInView.swift
+@@ -444,7 +444,13 @@
+         return SignInCopy.footnote(ways, ownLogin: ownLoginTitle != nil)
+     }
+ 
+-    func signInWithNous() {
++    private(set) var previewBrowser: PreviewBrowser?
++    var canUseBrowser: Bool {
++        ownLoginTitle == nil && access == nil && !behindAccess &&
++            URL(string: SignInAddress.normalize(address))?.scheme == "https"
++    }
++
++    func signInWithNous(inBrowser: Bool = false) {
+         guard busy == nil else { return }
+         error = nil; notice = nil; addressInvalid = false
+         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+@@ -453,8 +459,13 @@
+             error = "Enter the address, then \(DeviceWord.tap) \(browserTitle)."
+             return
+         }
++        guard !inBrowser || canUseBrowser else { return }
++        let preview = PreviewBrowser(external: inBrowser)
++        previewBrowser = preview
+         busy = .nous
+-        run(method: "nous") { [driver, label] in try await driver.signInWithNous(address: SignInAddress.normalize(text), label: label) }
++        run(method: "nous") { [driver, label] in
++            try await driver.signInWithNous(address: SignInAddress.normalize(text), label: label, preview: preview)
++        }
+     }
+ 
+     /// [nous-different-account] Sign in with Nous in a private sheet: Safari's saved Nous login can't pick the account.
+@@ -685,7 +696,8 @@
+                 let code = SignInCopy.code(for: error)
+                 self.busy = nil
+                 if code == "nous-cancelled" {
+-                    AppLog.trace("signin", "sign-in (\(method)) cancelled by the user")
++                    AppLog.trace("signin", "sign-in (\(method)) cancelled")
++                    if method == "nous" { self.notice = "Sign-in closed. You can try again." }
+                     return
+                 }
+                 if method == "openclaw" {
+@@ -1160,7 +1172,12 @@
+                     .controlSize(.large)
+                     .disabled(model.busy != nil)
+                     .accessibilityIdentifier("sign-in-nous")
+-                    if model.ownLoginTitle == nil {   // [own-login] a Nous matter: their own sign-in page picks the account
++                    PreviewBrowserControls(browser: model.previewBrowser,
++                        canOpen: model.busy == nil && model.canUseBrowser) {
++                            focus = nil
++                            model.signInWithNous(inBrowser: true)
++                        }
++                    if model.ownLoginTitle == nil && model.busy != .nous {
+                         NousOtherAccountLink(id: "sign-in-nous-other") { focus = nil; model.signInWithOtherNousAccount() }
+                             .disabled(model.busy != nil)
+                     }
+--- a/App/Gateways/CloudGatewayFlow.swift
++++ b/App/Gateways/CloudGatewayFlow.swift
+@@ -495,19 +495,29 @@
+         }
+     }
+ 
+-    func signIn() {
++    private(set) var previewBrowser: PreviewBrowser?
++    private var useBrowser = false
++
++    func signIn() { beginSignIn(inBrowser: false) }
++    func signInViaBrowser() { beginSignIn(inBrowser: true) }
++
++    private func beginSignIn(inBrowser: Bool) {
+         guard phase == .start else { return }
++        useBrowser = inBrowser
++        let browser = PreviewBrowser(external: inBrowser)
++        previewBrowser = browser
+         set(.signingIn)
+         failure = ""
+         work = Task {
+             do {
+-                try await PortalSignIn.run(browser: WebAuthBrowser(anchor: Self.keyWindow, isPrivate: NousSheetLogin.isPrivate))
++                try await PortalSignIn.run(browser: browser)
+                 AppLog.trace("cloud", "portal signed in")
+                 signedIn = true
+                 Haptics.play(.success)
+                 load()
+             } catch {
+                 if case GatewayFailure.nousCancelled = error { set(.start); return }
++                if browser.failedToOpen { failure = browser.failureMessage; set(.start); return }
+                 AppLog.trace("cloud", "portal sign-in failed: \(Self.words(error))")
+                 Haptics.play(.error)
+                 failure = Self.words(error)
+@@ -762,7 +772,9 @@
+         var attempt = 0
+         while true {
+             do {
+-                try await driver.signInWithNous(address: url.absoluteString, label: agent.name)
++                let browser = PreviewBrowser(external: useBrowser)
++                previewBrowser = browser
++                try await driver.signInWithNous(address: url.absoluteString, label: agent.name, preview: browser)
+                 break
+             } catch let error as SignInError where ["unreachable", "timeout", "gateway-error", "not-hermes", "unavailable"].contains(error.code) && attempt < 6 {
+                 attempt += 1
+@@ -815,6 +827,8 @@
+         switch error {
+         case let error as PortalError: return error.message.isEmpty ? "Nous Portal had a problem. Try again." : error.message
+         case let error as CloudToolError: return error.message
++        case let error as SignInError where error.code == "keychain-unavailable":
++            return PreviewSignIn.message(issue: AccountVault.app.previewIssue)
+         case let error as SignInError: return SignInCopy.message(for: error)
+         case let error as GatewayFailure: return error.message
+         default: return "Something went wrong. Try again."
+--- a/App/Gateways/CloudGatewayPanel.swift
++++ b/App/Gateways/CloudGatewayPanel.swift
+@@ -172,6 +172,8 @@
+             .hqInkLabel()   // [paper-ink]
+             .disabled(model.phase == .signingIn)
+             .accessibilityIdentifier("gateway.cloud.sign-in")
++            PreviewBrowserControls(browser: model.previewBrowser,
++                canOpen: model.phase == .start) { model.signInViaBrowser() }
+             NousOtherAccountLink(id: "gateway.cloud.other-account", action: model.useOtherAccount)
+                 .disabled(model.phase == .signingIn)
+         }
+--- a/App/Gateways/CloudGatewayScreens.swift
++++ b/App/Gateways/CloudGatewayScreens.swift
+@@ -91,6 +91,8 @@
+                     .multilineTextAlignment(.center)
+                     .fixedSize(horizontal: false, vertical: true)
+                     .accessibilityIdentifier("cloud-gateway.note")
++                PreviewBrowserControls(browser: model.previewBrowser,
++                    canOpen: model.phase == .start) { model.signInViaBrowser() }
+                 NousOtherAccountLink(id: "cloud-gateway.other-account", action: model.useOtherAccount)
+                     .disabled(model.phase == .signingIn)
+             }
+@@ -624,6 +626,7 @@
+             }
+             .cloudCard()
+             .padding(.top, dp(24))
++            if signing { PreviewBrowserControls(browser: model.previewBrowser, canOpen: false) {} }
+             TimelineView(.periodic(from: .now, by: 1)) { context in
+                 Text("\(CloudCopy.elapsed(max(0, Int(context.date.timeIntervalSince(model.workStarted))))) so far")
+                     .font(Font.hq(.footnote))

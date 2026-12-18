@@ -1,0 +1,37 @@
+.thread-marker {
+ display:flex;
+ align-items:flex-start;
+ flex-direction:column;
+ gap:3px;
+ max-width:95%;
+ padding:5px 9px;
+ border-radius:var(--radius-small);
+ font-size:var(--type-caption);
+ color:var(--muted);
+ text-align:start;
+}
+.thread-marker:hover {background:var(--hover)}
+.thread-marker.expanded {
+ border-inline-start:2px solid var(--accent-ink);
+ border-start-start-radius:0;
+ border-end-start-radius:0;
+ margin-block:4px;
+}
+.thread-marker > span {display:flex;align-items:center;gap:6px;max-width:100%}
+.thread-marker strong {font-weight:500;color:var(--text)}
+.thread-marker .thread-summary {padding-inline-start:19px}
+.thread-marker small {white-space:nowrap;font-size:var(--type-meta)}
+.thread-marker[aria-expanded='true'] {background:var(--active)}
+.thread-route {
+ display:flex;
+ align-items:center;
+ gap:var(--gap-compact);
+ justify-content:space-between;
+ font-size:var(--type-caption);
+ color:var(--muted);
+ padding-inline:10px;
+ padding-block:3px;
+}
+.thread-route button {min-height:var(--control-compact);color:var(--blue);font-size:inherit;flex:none}
+.thread-route button:hover {text-decoration:underline}
+.queue .queue-to-thread {min-height:var(--control-compact);color:var(--blue);font-size:var(--type-caption)}

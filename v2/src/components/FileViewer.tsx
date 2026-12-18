@@ -1,0 +1,212 @@
+import {DetachButton,useUtilityEdits} from '../utilityWindows'
+import {useEffect,useLayoutEffect,useRef,useState} from 'react'
+import {ChevronLeft,ChevronRight,File,FolderOpen,Download,Share,MessagesSquare} from 'lucide-react'
+import type {Attachment,FilePreview,FolderRef} from '../shared/types'
+import {errorText} from '../shared/identity'
+import {isOpenClaw,isRemote} from '../shared/availability'
+import {blank,type PhotoEdits} from '../shared/photoMarkup'
+import {addFiles,get,modal,navigate,openWebLink,selectBot,setDraft,startDraft,toast,useHQ} from '../store'
+import {Button,Dialog,Feedback,copy} from './ui'
+import {formatBytes} from './Message'
+import {NoteReader} from './NoteReader'
+import {TablePreview,WorkbookPreview} from './TablePreview'
+import {PhotoMarkup} from './PhotoMarkup'
+import {MediaPlayer,releasePreview} from './MediaPlayer'
+import {inspectAttachment} from './inspectAttachment'
+import {PinControl,HideArtifact} from './ArtifactPins'
+import {GeneratedPage,type PagePoint} from './GeneratedPage'
+import './fileViewer.css'
+
+type Input=Attachment & {folderRef?:FolderRef}
+type Source=ReturnType<typeof get>['fileSource']
+type Opened=FilePreview&{path?:string}
+const edited = (photo?: PhotoEdits) => !!(photo?.marks.length || photo?.note.trim())
+
+function usePreview(file:Input,pin:NonNullable<Source>['pin']){
+  const [tick,bump]=useState(0)
+  const [result,show]=useState<{file:Input;tick:number;value?:Opened;error?:string}>()
+  useEffect(()=>{
+    let active=true,preview:Opened|undefined
+    inspectAttachment(file,pin).then(value=>{
+      if(!active)return releasePreview(value)
+      preview=value
+      show({file,tick,value})
+    },e=>{if(active)show({file,tick,error:errorText(e)})})
+    return ()=>{active=false;releasePreview(preview)}
+  },[file,pin,tick])
+  const pending=result?.file!==file||result.tick!==tick
+  return {loading:pending,value:pending?undefined:result.value,error:pending?undefined:result.error,reload:()=>bump(v=>v+1)}
+}
+
+export function FileViewer(){
+  const first=useHQ(s=>s.preview)!
+  const viewer=useHQ(s=>s.viewer)!
+  const origin=useHQ(s=>s.fileSource)
+  const {key,profile,photos}=viewer
+  const thread=useHQ(s=>s.threads[key])
+  const [sourceSid,chooseSource]=useState(origin?.sid)
+  const [displace,chooseDisplace]=useState(false)
+  const inReply=useHQ(s=>!!s.reply)
+  const otherBot=useHQ(s=>s.bots.find(b=>b.id===profile&&!b.members))
+  const remote=useHQ(s=>isRemote(s.host))
+  const claw=useHQ(s=>isOpenClaw(s.host))
+  const readOnly=useHQ(s=>s.host?.readOnly)
+  const [index,page]=useState(()=>first.mime.startsWith('image/')?photos.findIndex(f=>f===first||f.id===first.id):-1)
+  const file:Input=photos[index]??first
+  const gallery=index>=0&&photos.length>1
+  const pin=origin?.pin
+  const link=file.mime==='text/uri-list'
+  const [question,write]=useState('')
+  const questionForm=useRef<HTMLFormElement>(null)
+  const [changingPage,changePage]=useState(false)
+  const [point,select]=useState<PagePoint>()
+  const [notes,mark]=useState<Record<number,PhotoEdits>>({})
+  const [discard,askDiscard]=useState(false)
+  const edits=notes[index]??blank
+  const currentGallery = useRef({ index, notes })
+  currentGallery.current = { index, notes }
+  const draftChanged=Object.values(notes).some(edited)||!!question.trim()
+  useLayoutEffect(()=>{
+    // Context and revision controls can reflow when the first character is typed.
+    const form=questionForm.current
+    if(form?.contains(document.activeElement))form.scrollIntoView({block:'nearest'})
+  },[draftChanged])
+  const resource=usePreview(file,pin)
+  const [linked,readNote]=useState<Opened>()
+  const [exporting,save]=useState(false)
+  useUtilityEdits(draftChanged||exporting)
+  const apple=useHQ(s=>s.host?.platform==='darwin')
+  const v=linked??resource.value
+  const isNote=resource.value?.type==='text'&&/\.(?:md|markdown|mdx)$/i.test(file.name)
+  async function transfer(share=false){
+    const token=v?.sourceId
+    if(!token||exporting)return
+    save(true)
+    try{
+      if(await window.hq.call('fileExport',{token,share})&&!share)toast('Saved a copy.')
+    }catch(e){toast(e)}finally{save(false)}
+  }
+  const path=v?.path||file.path
+  const generated=v?.type==='text'&&/\.html?$/i.test(file.name)
+  const canDraft=!!thread&&thread.profile===profile&&thread.sid===viewer.sid&&!thread.readonly&&!thread.archived&&!thread.submitting&&
+    !thread.prompts.length&&!readOnly&&!thread.loading&&!get().workEdit&&
+    (!profile.startsWith('room:')||!!thread.roomFiles)
+  const newDraft=!window.hq?.utility&&thread?.profile!==profile&&!!otherBot&&!readOnly&&!inReply
+  const canAsk=(canDraft||newDraft)&&!file.roomFile&&!profile.startsWith('room:')&&!link
+  function eligible(){
+    const s=get(),t=s.threads[key]
+    if(s.modal!=='file'||s.viewer!==viewer||!t||t.sid!==viewer.sid||t.profile!==profile||t.readonly||t.archived||t.submitting||
+      t.loading||t.prompts.length||s.workEdit||s.host?.readOnly)throw Error('Return to the original chat before editing its draft.')
+    return t
+  }
+  function finish(note:string,keepOpen=false){
+    const t=eligible()
+    setDraft([t.draft,note].filter(Boolean).join('\n\n'),key)
+    if(!keepOpen)navigate('chat')
+  }
+  async function attach(name:string,data:ArrayBuffer,note:string){
+    eligible()
+    const copy=await window.hq.call('stage',{name,mime:'image/png',data})
+    eligible()
+    if(currentGallery.current.index!==index||currentGallery.current.notes!==notes)
+      throw Error('The photo changed. Review the edits and add the copy again.')
+    await addFiles([copy],key)
+    if(!get().threads[key]?.files.some(f=>f.id===copy.id))return
+    // Attaching one photo must not implicitly discard or attach its neighbors.
+    const next=photos.findIndex((_,i)=>i!==index&&edited(notes[i]))
+    finish(gallery?JSON.stringify(copy.name)+'\n'+note:note,next>=0)
+    if(next>=0){
+      mark(old=>({...old,[index]:blank}))
+      askDiscard(false)
+      page(next)
+      toast('Copy added to the draft. Review the remaining edits.')
+    }
+  }
+  function ask(){
+    if(!canAsk||changingPage||!question.trim()||!path)return
+    // OpenClaw receives the attachment name and bytes, never its local path.
+    const context=(generated?'Page':'File')+(claw?'':remote?' on the gateway':' on this Mac')
+    const reference=claw?(linked?.name||file.name).split(/[\\/]/).at(-1):path
+    const info=[context+' — '+JSON.stringify(reference),remote&&!claw&&(origin?.sid||viewer.sid)?'Source chat — '+JSON.stringify(origin?.sid||viewer.sid):'',point?.version?'Version '+point.version:'',
+      point?.selector?'Selected element — '+JSON.stringify(point.selector):'',
+      point?.text?'Page text — '+JSON.stringify(point.text):'',
+      point?.position?'Point on the page — '+point.position:''].filter(Boolean).join('\n')
+    const note=question.trim()+'\n\n'+info
+    try{
+      if(newDraft){
+        if(get().reply||get().host?.readOnly||get().viewer!==viewer)throw Error('Return to this Bot before editing a draft.')
+        startDraft(profile,note)
+      }else finish(note)
+    }catch(e){toast(e)}
+  }
+  useEffect(()=>{
+    if(!gallery)return
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.defaultPrevented||event.metaKey||event.altKey||event.ctrlKey||(event.target as Element)?.matches('input,select,textarea,canvas'))return
+      if(event.key==='ArrowLeft'||event.key==='ArrowRight'){
+        event.preventDefault()
+        page(i=>Math.min(photos.length-1,Math.max(0,i+(event.key==='ArrowLeft'?-1:1))))
+      }
+    }
+    window.addEventListener('keydown',keydown)
+    return ()=>window.removeEventListener('keydown',keydown)
+  },[gallery,photos.length])
+  const leave=()=>{if(displace&&origin&&sourceSid)void selectBot(origin.profile,sourceSid);else modal()}
+  return <Dialog label={linked?.name||file.name} className="file-dialog" header onClose={()=>{chooseDisplace(false);draftChanged?askDiscard(true):modal()}}
+    footer={discard?<div className="file-tools" role="alert"><span>Discard unsaved edits?</span>
+      <button className="secondary" onClick={()=>askDiscard(false)}>Keep editing</button>
+      <button className="secondary danger" onClick={leave}>Discard</button>
+    </div>:path?<><span className="file-path ellipsis muted" title={path}>{path}</span>
+      <button className="secondary" onClick={()=>void copy(path)}>{link?'Copy link':'Copy path'}</button>
+      {v&&v.size>0&&<small>{formatBytes(v.size)}</small>}
+      {!linked&&!link&&!remote&&!pin&&<button className="secondary" onClick={()=>void(file.folderRef?window.hq.call('folderReveal',file.folderRef):window.hq.call('showFile',{path})).catch(toast)}>
+        <FolderOpen size={15}/>Show in Finder</button>}
+    </>:undefined}>
+    <div className="dialog-body">
+      <div className="viewer-head">
+      {!linked&&<DetachButton profile={profile} disabled={draftChanged||exporting} view={{kind:'file',preview:file,viewer,fileSource:origin}}/>}
+      {gallery&&<div className="file-tools">
+        <Button icon={ChevronLeft} plain label="Previous photo" disabled={!index} onClick={()=>page(index-1)}/>
+        <span role="status">{index+1} of {photos.length}</span>
+        <Button icon={ChevronRight} plain label="Next photo" disabled={index+1===photos.length} onClick={()=>page(index+1)}/>
+      </div>}
+      {v?.sourceId&&v.type!=='image'&&<div className="file-tools file-transfers">
+        <Button plain label="Save a copy" icon={Download} disabled={exporting} onClick={()=>void transfer()}/>
+        {apple&&<Button plain label="Share file" icon={Share} disabled={exporting} onClick={()=>void transfer(true)}/>}
+      </div>}
+      {(origin||!claw&&path&&!file.roomFile&&!file.folderRef&&!readOnly)&&<div className="file-source">
+        {origin&&origin.sources&&origin.sources.length>1&&<select className="field" aria-label="Source chat" value={sourceSid} onChange={e=>chooseSource(e.target.value)}>
+          {origin.sources.map(s=><option value={s.sid} key={s.sid}>{s.title}</option>)}
+        </select>}
+        {origin&&sourceSid&&!file.roomFile&&<button type="button" className="secondary open-source-chat" title="Open source chat" aria-label="Open source chat" onClick={()=>{
+          if(draftChanged){chooseDisplace(true);askDiscard(true)}
+          else void selectBot(origin.profile,sourceSid)
+        }}><MessagesSquare size={15}/><span>Open source chat</span></button>}
+        {!claw&&origin&&!linked&&<HideArtifact source={origin} dirty={draftChanged}/>}
+        {!linked&&!file.taskFile&&!file.roomFile&&!file.folderRef&&!draftChanged&&<PinControl key={file.id} profile={profile} file={file} thread={thread} sid={origin?.sid} pin={pin}/>}
+      </div>}
+      </div>
+      <Feedback {...resource}/>
+      {v?.truncated&&<p className="hint">Preview shortened. Save a copy for the complete file.</p>}
+      {v?.type==='image'&&v.data&&<PhotoMarkup key={file.id} source={v.data} name={file.name} edits={edits}
+        update={next=>mark(old=>({...old,[index]:next}))} attach={canDraft?attach:undefined}/>}
+      {(v?.type==='video'||v?.type==='audio')&&<MediaPlayer file={file} preview={v}/>}
+      {v?.type==='workbook'&&v.data&&<WorkbookPreview data={v.data}/>}
+      {isNote&&resource.value&&<NoteReader root={resource.value} dirty={draftChanged} changed={readNote}
+        busy={changingPage} wait={changePage}/>}
+      {!isNote&&v?.type==='text'&&(generated?
+        <GeneratedPage file={file} source={v.data||''} profile={profile} select={select} point={point} pin={pin}
+          dirty={!!question.trim()} busy={changingPage} wait={changePage}
+          reload={resource.reload} enabled={canAsk} sourceId={v.sourceId} versions={!claw&&(!remote||!!v.sourceId)&&!file.folderRef&&!file.roomFile&&!!path}/>:
+        <TablePreview name={file.name} text={v.data||''}/>)}
+      {canAsk&&path&&v&&v.type!=='image'&&<form className="file-question" ref={questionForm} onSubmit={e=>{e.preventDefault();ask()}}>
+        <label>{generated?(point?.selector?'Comment on selection':'Ask about this page'):'Ask about this file'}
+          <input className="field" disabled={changingPage} placeholder={newDraft?'Ask '+otherBot.name+' in a new draft':'Add a question to the current chat'} onFocus={()=>questionForm.current?.scrollIntoView({block:'nearest'})} value={question} onChange={e=>write(e.target.value)}/>
+        </label>
+        <button className="secondary" disabled={changingPage||!question.trim()}>{newDraft?'Add to '+otherBot.name+' draft':'Add to draft'}</button>
+      </form>}
+      {link&&path&&<button className="secondary" onClick={()=>openWebLink(path)}>Open link</button>}
+      {!link&&v?.type==='other'&&<div className="unsupported"><File size={48}/><span>{remote?'Preview unavailable. Save a copy to open this item.':'Preview unavailable. Open this item in Finder.'}</span></div>}
+    </div>
+  </Dialog>
+}

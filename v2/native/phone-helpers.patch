@@ -1,0 +1,535 @@
+--- a/App/Chat/UpdatesSheet.swift
++++ b/App/Chat/UpdatesSheet.swift
+@@ -2,7 +2,8 @@
+ 
+ /// A request's helpers, including earlier batches. Reports and delegate calls stay one tap away in the same sheet.
+ final class HelperStatusSheetViewController: UIViewController {
+-    let body = SubagentsBody(panel: true)
++    let body = SubagentsBody(panel: true, externalBack: true)
++    private let toolbar = UIStackView()
+     var onVisibilityChange: (() -> Void)?
+     var onLayout: (() -> Void)?
+     private(set) var isVisible = false
+@@ -26,10 +27,33 @@
+         scroll.translatesAutoresizingMaskIntoConstraints = false
+         body.translatesAutoresizingMaskIntoConstraints = false
+         body.accessibilityIdentifier = "chat.helpers.details"
+-        reportsButton.setTitle("Reports & Steps", for: .normal)
+-        reportsButton.titleLabel?.font = HQFont.preferred(.body)
+-        reportsButton.titleLabel?.adjustsFontForContentSizeCategory = true
+-        reportsButton.contentHorizontalAlignment = .leading
++        // Keep navigation reachable even when the assignment or output is long.
++        var look = UIButton.Configuration.plain()
++        look.title = "Reports & Steps"
++        look.image = UIImage(systemName: "list.bullet.rectangle")
++        look.imagePadding = dp(6)
++        look.baseForegroundColor = ChatPalette.label
++        look.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
++            var next = attributes
++            next.font = ShelfText.footnoteBold
++            return next
++        }
++        reportsButton.configuration = look
++        reportsButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
++        toolbar.translatesAutoresizingMaskIntoConstraints = false
++        toolbar.alignment = .fill
++        toolbar.backgroundColor = ChatPalette.fill4
++        toolbar.layer.cornerCurve = .continuous
++        toolbar.layer.cornerRadius = dp(14)
++        toolbar.addArrangedSubview(body.back)
++        let space = UIView()
++        space.setContentHuggingPriority(.defaultLow, for: .horizontal)
++        toolbar.addArrangedSubview(space)
++        toolbar.addArrangedSubview(reportsButton)
++        toolbar.accessibilityIdentifier = "chat.helpers.navigation"
++        view.addSubview(toolbar)
++        scroll.keyboardDismissMode = .interactive
++        body.onEditingChange = { [weak self] in self?.revealField() }
+         reportsButton.accessibilityIdentifier = "chat.helpers.reports"
+         reportsButton.addAction(UIAction { [weak self] _ in
+             guard let self else { return }
+@@ -38,26 +62,48 @@
+         }, for: .touchUpInside)
+         reportsButton.translatesAutoresizingMaskIntoConstraints = false
+         view.addSubview(scroll)
+-        scroll.addSubview(reportsButton)
+         scroll.addSubview(body)
+         NSLayoutConstraint.activate([
+-            scroll.topAnchor.constraint(equalTo: view.topAnchor),
++            toolbar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: dp(4)),
++            toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: dp(16)),
++            toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -dp(16)),
++            reportsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: dp(44)),
++            scroll.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: dp(8)),
+             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+-            reportsButton.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: dp(8)),
+-            reportsButton.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: dp(16)),
+-            reportsButton.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -dp(16)),
+-            reportsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: dp(44)),
+-            body.topAnchor.constraint(equalTo: reportsButton.bottomAnchor, constant: dp(8)),
++            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
++            body.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+             body.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: dp(16)),
+             body.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -dp(16)),
+             body.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -dp(12)),
+         ])
+     }
+ 
++    private var previousHeight: CGFloat = 0
++    private func revealField() {
++        guard body.isEditingSteer, let rect = body.steerRowFrame(in: scroll) else { return }
++        scroll.scrollRectToVisible(rect.insetBy(dx: 0, dy: -8), animated: false)
++    }
++
++    func showSelection(_ selected: Bool) {
++        body.back.isHidden = !selected
++        toolbar.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory || view.bounds.width < 360 ? .vertical : .horizontal
++        let empty = !selected && reportsButton.isHidden
++        toolbar.isHidden = empty
++        toolbar.arrangedSubviews[1].isHidden = !selected || reportsButton.isHidden || toolbar.axis == .vertical
++        if empty { toolbar.axis = .horizontal }
++    }
++
++    func resetScroll() {
++        scroll.setContentOffset(.zero, animated: false)
++    }
++
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
++        if previousHeight != scroll.bounds.height {
++            previousHeight = scroll.bounds.height
++            revealField()
++        }
+         if abs(lastWidth - body.bounds.width) > 0.5 {
+             lastWidth = body.bounds.width
+             onLayout?()
+--- a/App/Chat/Activity/ChatActivityController.swift
++++ b/App/Chat/Activity/ChatActivityController.swift
+@@ -71,9 +71,14 @@
+         let body = BackgroundTasksBody()
+         body.onSelect = { [weak self] id in
+             guard let self else { return }
++            // Show All and Show Less also call onSelect with the current id. Keep the reader's place.
++            let opening = id != nil && id != self.selectedBackground
++            if opening, self.shelfWidth < BackgroundTasksBody.wideWidth {
++                self.chat?.composer.endEditing(true)
++            }
+             self.selectedBackground = id
+             self.updateShelf(animated: true)
+-            if id != nil { DispatchQueue.main.async { [weak self] in self?.revealSelectedBackground() } }
++            if opening { DispatchQueue.main.async { [weak self] in self?.revealSelectedBackground() } }
+         }
+         body.onStop = { [weak self] id in self?.stopBackground(id) }
+         return body
+@@ -1022,7 +1027,7 @@
+             }
+             let piece = ShelfPieceView(kind: kind, body: body)
+             piece.onToggle = { [weak self] in self?.toggle(kind) }
+-            piece.header.accessibilityIdentifier = "chat.shelf.\(kind)"
++            piece.header.accessibilityIdentifier = "chat.shelf.\(kind.shelfIdentifier)"
+             if kind == .goal {
+                 piece.header.showsMore = true
+                 piece.header.showsLeadingDot = true
+@@ -1462,20 +1467,18 @@
+         min(160, (HQFont.preferred(.body).lineHeight * 3).rounded(.up) + 16)
+     }
+ 
+-    /// 40 % of the chat's visible height; 60 % with a child's detail open and the keyboard down (§4.1). The Steer field
+-    /// focused counts as the keyboard up, except on the Mac, which has no keyboard to come up: there the card kept
+-    /// folding to 40 % under the pointer the moment its Steer field was clicked (stress test 2026-10-31).
++    /// A selected task can use the room above the composer. The shelf still fits short content
++    /// and reserves the transcript strip via shelfRoom(), including when the keyboard returns.
+     private func maxCardHeight() -> CGFloat {
+         guard let chat, let view = chat.view else { return 200 }
+         let top = view.safeAreaInsets.top + ChatMetrics.statusLineHeight
+         let visible = max(200, chat.composer.frame.minY - top)
++        if openPieces.contains(.background), selectedBackground != nil { return visible }
++
+         let keyboardUp = view.keyboardLayoutGuide.layoutFrame.height > view.safeAreaInsets.bottom + dp(20)
+             || (subagentsBody.isEditingSteer && !DeviceWord.isMac)
+-        let detailOpen = (openPieces.contains(.subagents) && selectedSubagent != nil)
+-            || (openPieces.contains(.background) && selectedBackground != nil)
+-        // Wide (the Mac, iPad) has the room: the list and its page take up to 70 %.
+-        let open: CGFloat = shelfWidth >= SubagentsBody.wideWidth ? 0.7 : 0.6
+-        return (visible * (detailOpen && !keyboardUp ? open : 0.4)).rounded()
++        let helperOpen = openPieces.contains(.subagents) && selectedSubagent != nil
++        return (visible * (helperOpen && !keyboardUp ? 0.7 : 0.4)).rounded()
+     }
+ 
+     /// Every layout pass of the chat (the keyboard's included): an opened card's cap follows the room left, in the same
+@@ -1642,9 +1645,18 @@
+         helperStatusSheet = page
+         helperRequestID = requestID
+         helperSheetSelected = nil
+-        page.body.onSelect = { [weak self] id in
++        page.body.onSelect = { [weak self, weak page] id in
+             guard let self else { return }
+-            if id != self.helperSheetSelected { self.acknowledgeHelperFailure(self.helperSheetSelected) }
++            if id != self.helperSheetSelected {
++                self.acknowledgeHelperFailure(self.helperSheetSelected)
++                page?.resetScroll()
++                // The list stays compact. Show the assignment and steps together on selection.
++                if id != nil, let sheet = page?.navigationController?.sheetPresentationController,
++                   sheet.selectedDetentIdentifier != .large {
++                    if HQMotion.reduced { sheet.selectedDetentIdentifier = .large }
++                    else { sheet.animateChanges { sheet.selectedDetentIdentifier = .large } }
++                }
++            }
+             self.helperSheetSelected = id
+             self.refreshHelperStatusSheet()
+             self.reportVisibility()
+@@ -1678,6 +1690,7 @@
+         let tail = selected.flatMap { provider?.activity.tails[$0] ?? retainedHelperTails[$0] }
+         let width = max(240, page.view.bounds.width - dp(32))
+         page.update(title: group.title, reports: group.opened)
++        page.showSelection(selected != nil)
+         page.body.update(children: group.helpers, selected: selected, tail: tail, draft: draft, feedback: feedback,
+                          busy: busy, wide: false, width: width, now: Date().timeIntervalSince1970)
+         // Cached or reconstructed rows have no controllable live gateway child. Their reports remain available.
+--- a/App/Chat/Activity/SubagentBodies.swift
++++ b/App/Chat/Activity/SubagentBodies.swift
+@@ -23,7 +23,7 @@
+ 
+     private let stack = UIStackView()
+     private let list = UIStackView()
+-    private let back = SubagentBackRow()
++    let back = SubagentBackRow()
+     private let split = UIStackView()
+     private let divider = UIView()
+     private let pageColumn = UIStackView()
+@@ -42,7 +42,10 @@
+     private var summary: UIView?
+     private var summaryText = ""
+ 
+-    init(panel: Bool = false) {
++    private let externalBack: Bool
++
++    init(panel: Bool = false, externalBack: Bool = false) {
++        self.externalBack = externalBack
+         self.panel = panel
+         super.init(frame: .zero)
+         stack.axis = .vertical
+@@ -72,6 +75,10 @@
+         placeholder.text = "Choose a helper to see its steps."
+         placeholder.textAlignment = .center
+         back.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
++        detail.onResize = { [weak self] in
++            guard let self, let selected = self.selected else { return }
++            self.onSelect?(selected)
++        }
+         detail.field.delegate = self
+         detail.field.addTarget(self, action: #selector(draftChanged), for: .editingChanged)
+         detail.field.addAction(UIAction { [weak self] _ in self?.onEditingChange?() }, for: [.editingDidBegin, .editingDidEnd])
+@@ -110,6 +117,7 @@
+         let expanded = sel.map { expandedOutput.contains($0) } ?? false
+         var h = Hasher()
+         h.combine(children); h.combine(sel); h.combine(tail); h.combine(feedback?.text); h.combine(busy); h.combine(wide)
++        h.combine(detail.showsFullGoal)
+         h.combine(expanded); h.combine(draft.isEmpty)
+         revision.note(h.finalize())
+         self.selected = sel
+@@ -149,7 +157,12 @@
+             wantedStack = [split]
+         } else {
+             listWidth?.isActive = false
+-            wantedStack = sel == nil ? [countLine(children), list].compactMap { $0 } : [back, detail]
++            if externalBack {
++                // The phone sheet already has a live summary and a pinned back button.
++                wantedStack = sel == nil ? [list] : [detail]
++            } else {
++                wantedStack = sel == nil ? [countLine(children), list].compactMap { $0 } : [back, detail]
++            }
+         }
+         if stack.arrangedSubviews != wantedStack { arrange(stack, wantedStack) }
+         back.set(count: children.count, live: children.filter(\.isLive).count)
+@@ -355,7 +368,8 @@
+                 rule.heightAnchor.constraint(equalToConstant: HQShape.pixel(traitCollection.displayScale)),
+             ])
+         }
+-        timer.font = HQFont.monoDigitFace(ofSize: ShelfText.footnote.pointSize, weight: .regular)
++        title.font = HQFont.style(.subheadline, weight: .semibold)
++        timer.font = HQFont.monoDigitFace(ofSize: ShelfText.caption.pointSize, weight: .medium)
+         timer.textColor = ChatPalette.label2
+         timer.textAlignment = .right
+         subtitle.lineBreakMode = .byTruncatingTail
+@@ -363,7 +377,10 @@
+         mark.contentMode = .center
+         chevron.tintColor = ChatPalette.label2
+         chevron.contentMode = .center
+-        for v: UIView in [spinner, mark, title, subtitle, timer, chevron] {
++        let badge = UIView()
++        badge.backgroundColor = ChatPalette.fill4
++        badge.layer.cornerRadius = dp(14)
++        for v: UIView in [badge, spinner, mark, title, subtitle, timer, chevron] {
+             v.translatesAutoresizingMaskIntoConstraints = false
+             v.isUserInteractionEnabled = false
+             addSubview(v)
+@@ -374,13 +391,17 @@
+         let side: CGFloat = panel ? InspectorLook.margin : 10
+         NSLayoutConstraint.activate([
+             heightAnchor.constraint(greaterThanOrEqualToConstant: panel ? 40 : 44),
+-            spinner.leadingAnchor.constraint(equalTo: leadingAnchor, constant: side),
++            badge.widthAnchor.constraint(equalToConstant: dp(28)),
++            badge.heightAnchor.constraint(equalTo: badge.widthAnchor),
++            badge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: side),
++            badge.centerYAnchor.constraint(equalTo: mark.centerYAnchor),
++            spinner.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+             spinner.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
+             spinner.widthAnchor.constraint(equalToConstant: dp(16)),
+             mark.centerXAnchor.constraint(equalTo: spinner.centerXAnchor),
+             mark.centerYAnchor.constraint(equalTo: title.firstBaselineAnchor, constant: -ShelfText.footnote.capHeight / 2),
+-            title.leadingAnchor.constraint(equalTo: spinner.trailingAnchor, constant: dp(10)),
+-            title.topAnchor.constraint(equalTo: topAnchor, constant: panel ? dp(8) : dp(12)),
++            title.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: dp(10)),
++            title.topAnchor.constraint(equalTo: topAnchor, constant: dp(12)),
+             title.trailingAnchor.constraint(equalTo: timer.leadingAnchor, constant: -dp(8)),
+             timer.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -dp(6)),
+             timer.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
+@@ -391,7 +412,7 @@
+             subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+             subtitle.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -dp(6)),
+             subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: panel ? dp(1) : dp(4)),
+-            subtitle.bottomAnchor.constraint(equalTo: bottomAnchor, constant: panel ? dp(-8) : dp(-12)),
++            subtitle.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -dp(12)),
+         ])
+         isAccessibilityElement = true
+         accessibilityTraits = .button
+@@ -405,7 +426,7 @@
+         layer.cornerRadius = panel ? 0 : HQShape.radius(12, .card)
+         backgroundColor = picked ? ChatPalette.fill4 : .clear
+         if title.text != child.goal { title.text = child.goal }
+-        title.numberOfLines = panel ? 1 : ShelfText.isLarge ? 0 : 2
++        title.numberOfLines = ShelfText.isLarge ? 0 : 2
+         let line: String = {
+             if !child.isLive, let s = child.summary, !s.isEmpty { return s }
+             return child.stream.last?.text ?? (child.status == .queued ? "Queued" : "Waiting for activity")
+@@ -488,7 +509,11 @@
+     let stop = UIButton(type: .custom).hqPad()
+     let outputToggle = UIButton(type: .system).hqPad()
+     private let goal = ShelfText.label(ShelfText.subheadline)
+-    private let status = ShelfText.label(ShelfText.footnote, lines: ShelfText.isLarge ? 0 : 1)
++    private let status = ShelfText.label(ShelfText.footnote)
++    private let metadata = ShelfText.label(ShelfText.footnote, color: ChatPalette.label2)
++    private let fold = UIButton(type: .system).hqPad()
++    private var expandedGoal = false
++    var onResize: (() -> Void)?
+     private let timer = UILabel()
+     private let resultBox = UIView()
+     private let resultText = ShelfText.label(ShelfText.footnote)
+@@ -508,7 +533,8 @@
+     static let foldedOutputLines = 12
+ 
+     private static func header(_ text: String) -> UILabel {
+-        let l = ShelfText.label(ShelfText.footnoteBold, color: ChatPalette.label2, lines: 1)
++        let l = ShelfText.label(ShelfText.subheadline, color: ChatPalette.label)
++        l.font = HQFont.style(.subheadline, weight: .semibold)
+         l.text = text
+         l.accessibilityTraits = .header
+         return l
+@@ -538,8 +564,23 @@
+         let statusRow = UIStackView(arrangedSubviews: [status, timer])
+         statusRow.spacing = dp(8)
+         statusRow.alignment = .firstBaseline
++        column.addArrangedSubview(statusRow)
+         column.addArrangedSubview(goal)
+-        column.addArrangedSubview(statusRow)
++        column.addArrangedSubview(fold)
++        column.addArrangedSubview(metadata)
++        fold.titleLabel?.font = ShelfText.footnoteBold
++        fold.contentHorizontalAlignment = .leading
++        fold.tintColor = ChatPalette.tint
++        fold.accessibilityIdentifier = "chat.helper.assignment"
++        let foldHeight = fold.heightAnchor.constraint(greaterThanOrEqualToConstant: dp(44))
++        foldHeight.priority = .defaultHigh
++        foldHeight.isActive = true
++        fold.addAction(UIAction { [weak self] _ in
++            guard let self else { return }
++            self.expandedGoal.toggle()
++            self.onResize?()
++        }, for: .touchUpInside)
++        column.setCustomSpacing(dp(12), after: metadata)
+         column.setCustomSpacing(dp(12), after: statusRow)
+         // The result, once it finished.
+         resultBox.backgroundColor = ChatPalette.fill4
+@@ -651,7 +692,7 @@
+         field.heightAnchor.constraint(greaterThanOrEqualToConstant: dp(44)).isActive = true
+         refreshFocus()
+         // Right under the status, in reach while it runs (at the foot it went out of sight in the capped card).
+-        let at = column.arrangedSubviews.firstIndex(of: statusRow)! + 1
++        let at = column.arrangedSubviews.firstIndex(of: metadata)! + 1
+         column.insertArrangedSubview(steerRow, at: at)
+         feedback.accessibilityIdentifier = "chat.subagent.feedback"
+         column.insertArrangedSubview(feedback, at: at + 1)
+@@ -699,8 +740,14 @@
+ 
+     func update(_ child: SubagentProgress, tail: SubagentTail?, draft: String, feedback text: SubagentsBody.Feedback?,
+                 busy: Bool, expanded: Bool, now: Double) {
++        if self.child?.id != child.id { expandedGoal = false }
+         self.child = child
+         self.busy = busy
++        let long = child.goal.count > 140 || child.goal.filter { $0 == "\n" }.count > 2
++        goal.numberOfLines = long && !expandedGoal ? 3 : 0
++        goal.lineBreakMode = .byTruncatingTail
++        fold.isHidden = !long
++        fold.setTitle(expandedGoal ? "Show less" : "Full assignment", for: .normal)
+         applyLook()
+         if !field.isFirstResponder, field.text != draft { field.text = draft }
+         refreshSend()
+@@ -760,6 +807,8 @@
+         if timer.text != text { timer.text = text }
+     }
+ 
++    var showsFullGoal: Bool { expandedGoal }
++
+     private func statusLine(_ child: SubagentProgress) -> NSAttributedString {
+         let color = SubagentLook.color(child.status)
+         let s = NSMutableAttributedString(string: "● ", attributes: [.foregroundColor: color, .font: ShelfText.footnote])
+@@ -777,10 +826,8 @@
+         let parts = [route, modelPart,
+                      tools > 0 ? (tools == 1 ? "1 tool" : "\(ActivityJSON.jsNumber(tools)) tools") : "",
+                      tokens > 0 ? "\(SubagentRules.compactNumber(tokens)) tok" : ""].filter { !$0.isEmpty }
+-        if !parts.isEmpty {
+-            s.append(NSAttributedString(string: " · " + parts.joined(separator: " · "),
+-                                        attributes: [.foregroundColor: ChatPalette.label2, .font: ShelfText.footnote]))
+-        }
++        metadata.text = parts.joined(separator: "  ·  ")
++        metadata.isHidden = parts.isEmpty
+         return s
+     }
+ 
+@@ -819,8 +866,8 @@
+             rail.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: dp(4)),
+             rail.bottomAnchor.constraint(equalTo: bottomAnchor),
+             text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: dp(8)),
+-            text.topAnchor.constraint(equalTo: topAnchor, constant: dp(6)),
+-            text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -dp(6)),
++            text.topAnchor.constraint(equalTo: topAnchor, constant: dp(8)),
++            text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -dp(8)),
+             text.trailingAnchor.constraint(equalTo: time.leadingAnchor, constant: -dp(8)),
+             time.trailingAnchor.constraint(equalTo: trailingAnchor),
+             time.firstBaselineAnchor.constraint(equalTo: text.firstBaselineAnchor),
+@@ -832,8 +879,8 @@
+     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+ 
+     func update(_ entry: SubagentStreamEntry, newest: Bool, offset: Int) {
+-        icon.image = SubagentLook.image(SubagentLook.symbol(entry), size: HQFont.symbolSize(11, like: .footnote, cap: 18))
+-        icon.tintColor = entry.isError ? ChatPalette.red : newest ? GlyphFrames.purple : ChatPalette.label2
++        icon.image = SubagentLook.image(SubagentLook.symbol(entry), size: HQFont.symbolSize(13, like: .footnote, cap: 20))
++        icon.tintColor = entry.isError ? ChatPalette.red : newest ? ChatPalette.tint : ChatPalette.label2
+         if text.text != entry.text { text.text = entry.text }
+         text.textColor = entry.isError ? ChatPalette.red : newest ? ChatPalette.label : ChatPalette.label2
+         let t = SubagentRules.formatElapsed(offset)
+@@ -875,7 +922,7 @@
+     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+ 
+     func update(path: String, written: Bool) {
+-        icon.image = SubagentLook.image(written ? "pencil" : "doc.text", size: HQFont.symbolSize(11, like: .footnote, cap: 18))
++        icon.image = SubagentLook.image(written ? "pencil" : "doc.text", size: HQFont.symbolSize(13, like: .footnote, cap: 20))
+         let name = (path as NSString).lastPathComponent
+         let folder = (path as NSString).deletingLastPathComponent
+         let s = NSMutableAttributedString(string: name, attributes: [.font: ShelfText.footnoteBold, .foregroundColor: ChatPalette.label])
+--- a/App/Chat/Activity/ActivityShelfView.swift
++++ b/App/Chat/Activity/ActivityShelfView.swift
+@@ -1,4 +1,15 @@
+ import UIKit
++
++extension ShelfPieceKind {
++    // Release builds strip Swift case names. Keep the header and scroll view identifiers in sync.
++    var shelfIdentifier: String {
++        switch self {
++        case .subagents: "subagents"
++        case .background: "background"
++        default: String(describing: self)
++        }
++    }
++}
+ 
+ /// One glass surface: a 34 pt pill in a 44 pt touch target, a compact category overview, or one existing detail.
+ /// The overview scroller is a sibling of detail cards, never an ancestor of their body scrollers.
+@@ -59,11 +70,10 @@
+ 
+     override init(frame: CGRect) {
+         super.init(frame: frame)
+-        if DeviceWord.isMac {
+-            backing.isUserInteractionEnabled = false
+-            backing.backgroundColor = ChatPalette.page
+-            addSubview(backing)
+-        }
++        // Keep chat bubbles from tinting the expanded activity and obscuring its steps.
++        backing.isUserInteractionEnabled = false
++        backing.backgroundColor = ChatPalette.page
++        addSubview(backing)
+         addSubview(glass)
+         callNotice.backgroundColor = HQPalette.solidSheetCard
+         callNotice.isUserInteractionEnabled = false
+@@ -136,7 +146,7 @@
+     isolated deinit { if let themeWatch { NotificationCenter.default.removeObserver(themeWatch) } }
+ 
+     /// A nil radius makes the folded glass a capsule at any text size. Painting and highlighting use the same corners.
+-    private var panelRadius: CGFloat? { Theme.isDesktop ? DesktopRows.radius : expanded ? 18 : nil }
++    private var panelRadius: CGFloat? { Theme.isDesktop ? DesktopRows.radius : expanded ? 22 : nil }
+     private var panelCorners: UICornerConfiguration { panelRadius.map { .corners(radius: .fixed($0)) } ?? .capsule() }
+ 
+     /// The shape drawn under the summary header, in its space (`PointerEffects.outline`).
+@@ -321,10 +331,9 @@
+             }
+             collapseAll.frame = CGRect(x: x + actualW - 10 - 44, y: (headerH - 44) / 2, width: dp(44), height: dp(44))
+         }
+-        if backing.superview != nil {
+-            backing.frame = glass.frame
+-            backing.cornerConfiguration = panelCorners
+-        }
++        backing.isHidden = glass.isHidden || (!DeviceWord.isMac && !expanded)
++        backing.frame = glass.frame
++        backing.cornerConfiguration = panelCorners
+         if styledExpanded != expanded {
+             styledExpanded = expanded
+             if glass.effect is UIGlassEffect {
+@@ -434,7 +443,7 @@
+         addSubview(header.more)
+         scroll.alwaysBounceVertical = false
+         scroll.showsVerticalScrollIndicator = false
+-        scroll.accessibilityIdentifier = "chat.shelf.detail.\(kind)"
++        scroll.accessibilityIdentifier = "chat.shelf.detail.\(kind.shelfIdentifier)"
+         scroll.isHidden = true
+         scroll.accessibilityElementsHidden = true
+         scroll.alpha = 0
+@@ -670,7 +679,7 @@
+ 
+     fileprivate func updateFonts() {
+         let size = min(HQFont.preferred(.subheadline, compatibleWith: traitCollection).pointSize, 22)
+-        let nextFont = HQFont.face(ofSize: size, weight: callBadge ? .semibold : .regular)
++        let nextFont = HQFont.face(ofSize: size, weight: callBadge || open || isRow ? .semibold : .regular)
+         if label.font != nextFont {
+             label.font = nextFont
+             labelToken &+= 1
+@@ -797,7 +806,7 @@
+         let labelH = wrapsNow ? ceil(label.sizeThatFits(CGSize(width: wordsW, height: .greatestFiniteMagnitude)).height) : ceil(label.font.lineHeight)
+         label.frame = CGRect(x: x, y: (h - labelH) / 2, width: wordsW, height: labelH)
+         // Sand luminous text-mask shimmer on live running steps (`--sand-shimmer`).
+-        Shimmer.set(spinner != nil && window != nil && !isHidden, on: label, font: label.font, contentToken: labelToken)
++        Shimmer.set(!isRow && spinner != nil && window != nil && !isHidden, on: label, font: label.font, contentToken: labelToken)
+         guard chevronStyle != .back, chevronStyle != .hidden else { return }
+         if valueLabel.isHidden && !isRow {
+             chevron.frame = CGRect(x: label.frame.maxX + dp(6), y: (h - 16) / 2, width: chevW - 4, height: dp(16))
+@@ -815,7 +824,7 @@
+ 
+     override func didMoveToWindow() {
+         super.didMoveToWindow()
+-        Shimmer.set(spinner != nil && window != nil && !isHidden, on: label, font: label.font, contentToken: labelToken)
++        Shimmer.set(!isRow && spinner != nil && window != nil && !isHidden, on: label, font: label.font, contentToken: labelToken)
+     }
+ 
+     override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.6 : 1 } }
+--- a/App/Chat/Activity/BackgroundTasksBody.swift
++++ b/App/Chat/Activity/BackgroundTasksBody.swift
+@@ -513,6 +513,7 @@
+         let b = UIButton(type: .system).hqPad()
+         var c = UIButton.Configuration.plain()
+         c.title = "Copy"
++        c.titleLineBreakMode = .byClipping
+         c.baseForegroundColor = ChatPalette.tintText
+         c.contentInsets = NSDirectionalEdgeInsets(top: dp(4), leading: dp(8), bottom: dp(4), trailing: dp(2))
+         c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in

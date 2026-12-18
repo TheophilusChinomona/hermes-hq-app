@@ -1,0 +1,64 @@
+.inline-attachment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-compact);
+  max-width: 100%;
+}
+.inline-attachment-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  max-width: 100%;
+  min-width: 0;
+}
+.inline-attachment .inline-attachment-bar .file-chip {
+  min-width: 0;
+  flex-shrink: 1;
+  margin-inline-end: 0;
+}
+.inline-attachment-bar > button.icon-button {
+  flex: none;
+  color: inherit;
+}
+.inline-attachment-content {
+  width: min(360px, 55vw);
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inline-attachment-content :is(iframe, video, img) {
+  display: block;
+  width: 100%;
+  max-height: min(400px, 46vh);
+  border-radius: var(--radius-field);
+  object-fit: contain;
+}
+.inline-attachment-content iframe {
+  padding: var(--gap-standard);
+  height: clamp(152px, 32vh, 230px);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.inline-attachment-content .recording-preview {
+  display: grid;
+  gap: var(--gap-compact);
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+.inline-attachment-content audio {
+  max-width: 100%;
+  width: 100%;
+}
+.inline-attachment-content .recording-preview button {
+  color: var(--text);
+  background: var(--surface);
+}
+.result-card .image-pending {
+  display: grid;
+  place-items: center;
+  max-width: 100%;
+  width: min(320px, 58vw);
+  max-height: min(400px, 46vh);
+  background: var(--shade-soft);
+  border-radius: var(--radius-field);
+}

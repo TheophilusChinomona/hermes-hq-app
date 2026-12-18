@@ -1,0 +1,91 @@
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -82,7 +82,7 @@
+     /// a badge unpins, and Done (in the Pinned header) ends it. A hold lifts a tile to move it, without a menu.
+     private var editingTiles = false {
+         didSet {
+-            guard editingTiles != oldValue, let input = searchCapsule?.bottomSearch else { return }
++            guard editingTiles != oldValue, let input = pageInput else { return }
+             if editingTiles { input.endInput() }
+             input.isHidden = editingTiles
+             view.setNeedsLayout()
+@@ -151,6 +151,8 @@
+     private var notices: PageNoticeHost!
+     private let scopeItem = ScopeBarItem()
+     /// [morepages] Search behind the bar's magnifier (3x-morepages §5).
++    private var tileInput: PhonePageInput?
++    private var pageInput: PhonePageInput? { tileInput ?? searchCapsule?.bottomSearch }
+     private var searchCapsule: PageBarCapsule?
+     private var scopeObserver: UUID?
+     private var query = ""
+@@ -308,7 +310,14 @@
+         collectionView.hqInstallRefresh(refresh)
+         searchCapsule = PageBarCapsule.search(on: self, page: pinnedOnly ? "pinned" : "artifacts",
+                                               placeholder: pinnedOnly ? "Search Tiles" : "Search Artifacts", updater: self)   // [morepages] §5
+-        if !DeviceWord.isMac, fixedProfile == nil {
++        if pinnedOnly, !DeviceWord.isMac, fixedProfile == nil, services?.readOnlyGateway == false {
++            let input = PhonePageInput(id: "tiles.capture", placeholder: "Describe a new tile",
++                                       action: "Add Tile", addLabel: "Add Tile")
++            input.onSubmit = { [weak self] _ in self?.newTile() }
++            input.onAdd = { [weak self] in self?.newTile() }
++            input.install(in: self)
++            tileInput = input
++        } else if !DeviceWord.isMac, fixedProfile == nil {
+             let input = PhonePageInput(id: pinnedOnly ? "tiles.search" : "artifacts.search",
+                                        placeholder: pinnedOnly ? "Find a tile" : "Find an artifact",
+                                        action: pinnedOnly ? "Open first matching tile" : "Open first matching artifact",
+@@ -473,7 +482,7 @@
+ 
+     override func viewWillDisappear(_ animated: Bool) {
+         super.viewWillDisappear(animated)
+-        searchCapsule?.bottomSearch?.endInput()
++        pageInput?.endInput()
+         prewarmTask?.cancel()
+         prewarmTask = nil
+         if pinnedOnly { navigationController?.interactiveContentPopGestureRecognizer?.isEnabled = true }
+@@ -1884,10 +1893,12 @@
+ 
+     /// [dashboard] New Tile: the sheet, then the bot makes the tile in a new chat while the Dashboard stays.
+     func newTile() {
+-        guard let services else { return }
++        guard let services, !services.readOnlyGateway, !editingTiles, presentedViewController == nil else { return }
++        let description = tileInput?.trimmed ?? ""
++        tileInput?.endInput()
+         PagesHaptics.selection()
+         let bot = fixedProfile ?? (currentScope == PagesScope.all ? nil : currentScope)
+-        let sheet = NewTileSheet.make(services: services, bot: bot, pages: pins.pages, currentPage: pins.currentPage, board: self) { [weak self] req in
++        let sheet = NewTileSheet.make(services: services, bot: bot, pages: pins.pages, currentPage: pins.currentPage, board: self, description: description) { [weak self] req in
+             guard let self, let services = self.services else { return }
+             if req.format != "scheduled" {
+                 self.createDashboard(req)
+@@ -1899,6 +1910,7 @@
+                             accountId: self.store.account.id, chat: chat, from: self)
+         }
+         present(sheet, animated: true)
++        tileInput?.text = ""
+     }
+ 
+     /// [tiles] Change… (owner 2026-11-03: "change a tile by asking"): what to change, then the tile's bot changes its page
+@@ -2647,7 +2659,7 @@
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
+         layoutCollectionView()
+-        searchCapsule?.bottomSearch?.updateInsets(of: collectionView)
++        pageInput?.updateInsets(of: collectionView)
+         if pinnedOnly { pagesHeader.layout() }
+         if barFilterHost, dataSource != nil { placeBarFilter() }
+         // [mac-tiles] The window (or the list beside a chat) changed width: the tiles' pages follow their new cell. The
+--- a/App/Pages/Artifacts/NewTile.swift
++++ b/App/Pages/Artifacts/NewTile.swift
+@@ -107,9 +107,10 @@
+ enum NewTileSheet {
+     static func make(services: PagesServices, bot: String?, pages: [DashboardPage] = [.main],
+                      currentPage: String = DashboardPage.mainId,
+-                     board: ArtifactsViewController? = nil,
++                     board: ArtifactsViewController? = nil, description: String = "",
+                      onMake: @escaping (NewTileRequest) -> Void) -> UIViewController {
+         let model = NewTileModel(services: services, bot: bot, pages: pages, currentPage: currentPage)
++        model.what = description
+         model.board = board
+         model.onMake = onMake
+         let host = NewTileHostController(model: model)

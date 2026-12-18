@@ -1,0 +1,252 @@
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -66,8 +66,8 @@
+     private var directory = false
+     private var allTasksView = false
+     private var isOverviewRoot: Bool { taskHome && directory }
+-    private let viewRail = UIScrollView()
+-    private let destinations = UIStackView()
++    private let viewPicker = workViewPicker(id: "tasks.view", hint: "Choose a task view or list")
++    private let viewBar = UIStackView()
+     private lazy var captureRow = store.readOnlyGateway
+         ? PhonePageInput(id: "tasks.search", placeholder: "Search tasks", action: "Open first result", search: true)
+         : PhonePageInput(id: "tasks.capture", placeholder: "Add a task", action: "Save task", addLabel: "New task options")
+@@ -76,12 +76,80 @@
+     private var keepDateWords = false
+     private var quickRead = TodoQuickRead()
+     private var savingTask = false
+-    private var railKey = [String]()
++    private var waitingOnly = false
++    private lazy var daySummary = summaryContent(total: 0, done: 0, waiting: 0).makeContentView()
++
++    // Count the rows in Today before narrowing the list. A question can belong
++    // to a dated group as well as an undated task, so use the task's state.
++    private func focusToday(_ groups: [TodoGroup], now: Date) -> [TodoGroup] {
++        guard taskHome, current == .today, !directory, !searching, store.hasList, !store.needsAddOn else {
++            daySummary.isHidden = true
++            waitingOnly = false
++            return groups
++        }
++        let tasks = groups.flatMap(\.tasks)
++        let done = tasks.filter(\.isDone).count
++        let waiting = tasks.filter { !$0.isDone && TodoViews.waitsOnYou($0, now: now) }
++        if waiting.isEmpty { waitingOnly = false }
++        daySummary.isHidden = tasks.isEmpty || selecting
++        daySummary.configuration = summaryContent(total: tasks.count, done: done, waiting: waiting.count)
++        return waitingOnly ? [TodoGroup(kind: .waiting, tasks: waiting)] : groups
++    }
++
++    private func summaryContent(total: Int, done: Int, waiting: Int) -> any UIContentConfiguration {
++        let focused = waitingOnly
++        return UIHostingConfiguration { [weak self] in
++            HStack(spacing: 8) {
++                ViewThatFits(in: .horizontal) {
++                    HStack(spacing: 8) {
++                        ProgressView(value: Double(done), total: Double(max(1, total)))
++                            .frame(width: 64).accessibilityHidden(true)
++                        Text("\(total - done) open · \(done) done")
++                    }
++                    Text("\(total - done) open · \(done) done")
++                }
++                .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                .fixedSize(horizontal: false, vertical: true)
++                .accessibilityElement(children: .combine)
++                .accessibilityLabel("\(total - done) open · \(done) done")
++                .accessibilityIdentifier("tasks.today.progress")
++                Spacer(minLength: 0)
++                if waiting > 0 {
++                    Button {
++                        guard let self else { return }
++                        self.waitingOnly.toggle()
++                        PagesHaptics.selection()
++                        self.reload(animated: false)
++                        self.collectionView.setContentOffset(CGPoint(x: 0, y: -self.collectionView.adjustedContentInset.top), animated: false)
++                    } label: {
++                        Label(focused ? "Show all" : "\(waiting) waiting",
++                              systemImage: focused ? "xmark.circle.fill" : "bubble.left")
++                            .font(Font.hq(.subheadline, weight: .medium))
++                            .fixedSize(horizontal: false, vertical: true)
++                            .frame(minHeight: 44).contentShape(Rectangle())
++                    }
++                    .buttonStyle(.plain).foregroundStyle(Color.hqTintText)
++                    .accessibilityLabel(focused ? "Show all of Today" : "Show \(waiting) tasks waiting on you")
++                    .accessibilityIdentifier("tasks.today.waiting")
++                }
++            }
++            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
++        }.margins(.all, 0)
++    }
+ 
+     private func installWorkspace() {
+-        let stack = UIStackView(arrangedSubviews: [viewRail, collectionView])
++        viewBar.addArrangedSubview(viewPicker)
++        viewBar.addArrangedSubview(daySummary)
++        viewBar.alignment = .center
++        viewBar.spacing = 12
++        viewBar.isLayoutMarginsRelativeArrangement = true
++        viewBar.directionalLayoutMargins = .init(top: 0, leading: 20, bottom: 0, trailing: 20)
++        viewPicker.setContentHuggingPriority(.defaultHigh, for: .horizontal)
++        viewPicker.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
++        daySummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        let stack = UIStackView(arrangedSubviews: [viewBar, collectionView])
+         stack.axis = .vertical
+-        stack.setCustomSpacing(8, after: viewRail)
++        daySummary.isHidden = true
+         stack.translatesAutoresizingMaskIntoConstraints = false
+         view.addSubview(stack)
+         if captureRow.search {
+@@ -96,34 +164,23 @@
+         }
+         captureRow.install(in: self)
+         let fullHeight = stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+-        viewRail.showsHorizontalScrollIndicator = false
+-        destinations.spacing = 4
+-        destinations.translatesAutoresizingMaskIntoConstraints = false
+-        viewRail.addSubview(destinations)
+         let safe = view.safeAreaLayoutGuide
+-        let content = viewRail.contentLayoutGuide
+         NSLayoutConstraint.activate([
+             stack.topAnchor.constraint(equalTo: safe.topAnchor),
+             stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+             stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+-            fullHeight,
+-            viewRail.heightAnchor.constraint(equalToConstant: 48),
+-            destinations.heightAnchor.constraint(equalTo: viewRail.frameLayoutGuide.heightAnchor),
+-            destinations.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+-            destinations.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+-            destinations.topAnchor.constraint(equalTo: content.topAnchor),
+-            destinations.bottomAnchor.constraint(equalTo: content.bottomAnchor)
++            fullHeight
+         ])
+     }
+ 
+     private func updateWorkspace() {
+         guard taskHome else { return }
+-        viewRail.isHidden = selecting || searching
++        viewBar.isHidden = selecting || searching
+         let scoped = scope.effective(bots: bots)
+         if captureRow.search {
+             captureRow.isHidden = selecting || !store.hasList || store.needsAddOn
+         } else {
+-            captureRow.isHidden = viewRail.isHidden || !store.hasList || store.readOnlyGateway || store.needsAddOn ||
++            captureRow.isHidden = viewBar.isHidden || !store.hasList || store.readOnlyGateway || store.needsAddOn ||
+                 isOverviewRoot || current == .goals || current == .suggested || current == .bots ||
+                 (scoped != PagesScope.all && scoped != PagesScope.me)
+             captureRow.placeholder = currentList.map { "Add to \(listName($0) ?? "list")" } ??
+@@ -131,50 +188,46 @@
+             captureRow.textView.accessibilityLabel = captureRow.placeholder
+         }
+         if captureRow.isHidden { captureRow.endInput() }
+-        var choices: [TodoView] = [.today, .upcoming, .inbox]
+-        if store.goalsSupported || store.goalsNeedAddOn { choices.append(.goals) }
+-        choices += store.sections.map { .list($0.id) }
+-        if store.ideasCount != nil { choices.append(.suggested) }
+-        if TodoViews.showsBots(store.tasks) { choices.append(.bots) }
+-        let titles = choices.map { TasksNavigationLayout.title(for: $0, sections: store.sections) }
+-        let key = [current.key, String(directory), String(allTasksView)] + choices.map { $0.key } + titles
+-        guard key != railKey else { return }
+-        railKey = key
+-        destinations.arrangedSubviews.forEach { $0.removeFromSuperview() }
+-        func add(_ name: String, _ selected: Bool, _ action: @escaping () -> Void) {
+-            var config = selected ? UIButton.Configuration.tinted() : .plain()
+-            config.title = name
+-            config.cornerStyle = .capsule
+-            config.baseForegroundColor = selected ? view.tintColor : HQPalette.label2
+-            config.contentInsets = .init(top: 7, leading: 10, bottom: 7, trailing: 10)
+-            let button = UIButton(configuration: config, primaryAction: UIAction(title: name) { _ in action() })
+-            if selected { button.accessibilityTraits.insert(.selected) }
+-            destinations.addArrangedSubview(button)
+-        }
+-        for (choice, label) in zip(choices, titles) {
+-            add(label, !directory && !allTasksView && choice == current) { [weak self] in
++        viewPicker.configuration?.title = directory ? "All Lists" : allTasksView ? "All Tasks" :
++            TasksNavigationLayout.title(for: current, sections: store.sections)
++        func destination(_ choice: TodoView) -> UIAction {
++            let name = TasksNavigationLayout.title(for: choice, sections: store.sections)
++            let symbol = TasksNavigationLayout.symbol(for: choice, sections: store.sections)
++            let selected = !directory && !allTasksView && choice == current
++            return UIAction(title: name, image: UIImage(systemName: symbol), state: selected ? .on : .off) { [weak self] _ in
+                 guard let self else { return }
+                 self.directory = false
++                self.waitingOnly = false
+                 self.allTasksView = false
+                 if choice == self.current { self.reload(animated: false) }
+                 self.show(choice)
+             }
+         }
+-        add("All Tasks", allTasksView) { [weak self] in
++        var views: [UIAction] = [destination(.today), destination(.upcoming), destination(.inbox)]
++        if TodoViews.showsBots(store.tasks) { views.append(destination(.bots)) }
++        views.append(UIAction(title: "All Tasks", image: UIImage(systemName: "checklist"), state: allTasksView ? .on : .off) { [weak self] _ in
+             guard let self else { return }
+             self.directory = false
+             self.current = .inbox
+             self.pickedDay = nil
+             self.allTasksView = true
+             self.reload(animated: false)
+-        }
+-        add("All Lists", directory) { [weak self] in
++        })
++        views.append(UIAction(title: "Logbook", image: UIImage(systemName: "book.closed")) { [weak self] _ in
++            self?.openLogbook()
++        })
++        var lists = store.sections.map { destination(.list($0.id)) }
++        lists.append(UIAction(title: "All Lists", image: UIImage(systemName: "list.bullet"), state: directory ? .on : .off) { [weak self] _ in
+             self?.directory = true
+             self?.allTasksView = false
+             self?.readIdeas()
+             self?.reload(animated: false)
+-        }
+-        add("Logbook", false) { [weak self] in self?.openLogbook() }
++        })
++        var planning: [UIAction] = []
++        if store.goalsSupported || store.goalsNeedAddOn { planning.append(destination(.goals)) }
++        if store.ideasCount != nil { planning.append(destination(.suggested)) }
++        let groups = [views, lists, planning].filter { !$0.isEmpty }
++        viewPicker.menu = UIMenu(children: groups.map { UIMenu(options: .displayInline, children: $0) })
+     }
+ 
+     // Share New Task’s local date vocabulary. Only extract fields this row
+@@ -304,6 +357,7 @@
+             self.savingTask = false
+             self.captureRow.available = true
+             guard let made else { self.notices.show("Couldn’t save. Your draft is still here."); return }
++            self.waitingOnly = false
+             if self.captureRow.trimmed == text, self.quickRead == read { self.captureRow.text = "" }
+             self.reload(animated: true)
+             let label = TodoIDs.isLocal(made.id) ? "Task queued" : "Added “\(made.title)”"
+@@ -1413,6 +1467,7 @@
+             made = TodoViews.dayGroups(visible, day: pickedDay, sections: store.sections, bots: bots.map(\.id), now: now,
+                                        sort: store.settings.sort)
+         }
++        made = focusToday(made, now: now)
+         groups = made.map { ($0.kind, $0.tasks.map(\.id)) }
+         mores = [:]
+         for group in made where group.more > 0 { if case .next(let id) = group.kind { mores[id] = group.more } }
+@@ -1426,7 +1481,7 @@
+             default: return false
+             }
+         }
+-        let waiting = store.listsSupported && !searching && !selecting ? TodoLists.waiting(store.offers).filter(offersHere) : []
++        let waiting = !waitingOnly && store.listsSupported && !searching && !selecting ? TodoLists.waiting(store.offers).filter(offersHere) : []
+         let previousOffers = offerCards
+         offerCards = Dictionary(waiting.map { offer in
+             (offer.id, TaskOfferCardModel(offer: offer, title: TodoLists.offerTitle(offer, botName: name),
+@@ -1437,7 +1492,7 @@
+         // stays only while its answer is on the way, then leaves (its Undo moves to a notice; owner 2026-11-23).
+         let previousGoalOffers = goalOfferCards
+         var goalOffer: TodoOffer?
+-        if !showingOverview, current == .today, store.goalBotsSupported, !searching, !selecting {
++        if !waitingOnly, !showingOverview, current == .today, store.goalBotsSupported, !searching, !selecting {
+             if let kept = goalOfferKept, let offer = store.offers.first(where: { $0.id == kept }) ?? TodoOfferStates.live(kept).offer,
+                !offer.isWaiting || answering.contains(kept) {
+                 goalOffer = offer
+@@ -1513,7 +1568,7 @@
+             }
+             // [goals] Step 2: the Goals shelf (its active goals, your order) leads Today; [goals step 3] a waiting offer (a
+             // list's, then one goal's, as the check-in on board 4) stands over it.
+-            if GoalShelf.shows(view: current, searching: searching, scope: scoped, goalsSupported: store.goalsSupported, goals: store.goals) {
++            if !waitingOnly, GoalShelf.shows(view: current, searching: searching, scope: scoped, goalsSupported: store.goalsSupported, goals: store.goals) {
+                 shelfCards = GoalShelf.cards(store.goals, tasks: all, now: now, bots: store.goalBotsSupported, offers: store.offers,
+                                              keptHere: GoalKeptHere.all)
+                 snapshot.appendSections([.shelf])

@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { Composio } from '../electron/composio'
+import { ComposioApi, sessionId, serviceLink, type Project } from '../electron/composioApi'
+import { ComposioGateway } from '../electron/composioGateway'
+import { allowsRead } from '../src/shared/readOnly'
+import { filterApps, suggestions } from '../src/components/composioCatalog'
+const secret = 'EXAMPLE_ONLY_COMPOSIO'
+const url = 'https://backend.composio.dev/tool_router/v3/trs_one/mcp'
+const p: Project = {
+  key: secret,
+  label: 'Example',
+  multi: true,
+  url,
+  userId: 'user',
+  sessionId: 'trs_one',
+  allBots: false,
+  identity: 'one',
+}
+test('Composio refuses untrusted API links and a mismatched project session', async () => {
+  for (const address of [
+    'https://evilcomposio.dev/test',
+    'https://host:pass@composio.dev',
+    'http://backend.composio.dev',
+    'https://composio.dev.example.com/abc',
+  ])
+    assert.throws(() => serviceLink(address))
+  assert.equal(sessionId(url), 'trs_one')
+  assert.equal(sessionId(url + '?key=private'), undefined)
+  const api = new ComposioApi(async (input, init) => {
+    assert.equal(String(input), 'https://backend.composio.dev/api/v3.1/tool_router/session/trs_one')
+    assert.equal(init?.redirect, 'error')
+    return Response.json({ session_id: 'trs_one', mcp: { url }, config: { user_id: 'other' } })
+  })
+  await assert.rejects(api.verify(secret, p), /does not match/)
+  assert.ok(!allowsRead('composio', { action: 'access' }))
+})
+test('Composio can find every bundled entry by initial and search beyond the eight suggestions', () => {
+  const apps = suggestions('', false)
+  const popular = suggestions('', true)
+  assert.equal(popular.length, 8)
+  assert.ok(popular.every((app) => !!app.name && !!app.description))
+  assert.ok(apps.length > 2000)
+  const grouped = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ#'].flatMap((letter) =>
+    filterApps(apps, 'All apps', letter, 'asc'),
+  )
+  assert.equal(grouped.length, apps.length)
+  assert.equal(new Set(grouped.map((app) => app.slug)).size, apps.length)
+  assert.equal(suggestions('  zOtErO ', false)[0].slug, 'zotero')
+  assert.equal(suggestions('zoho_calendar', false)[0].name, 'Zoho Calendar')
+  assert.equal(suggestions('shared folders', false)[0].slug, 'googledrive')
+  assert.deepEqual(suggestions('made-up-company-no-match', false), [])
+})
+
+test('Composio combines connection filters with alphabetical order without changing the original order', () => {
+  const [a, b, c] = suggestions('', true)
+  const apps = [
+    { ...a, name: 'Export 10', status: 'EXPIRED' },
+    { ...b, name: 'Export 2', status: 'ACTIVE' },
+    { ...c, name: 'Free', noAuth: true },
+  ]
+  assert.deepEqual(filterApps(apps, 'Connected', 'E', 'asc'), [apps[1], apps[0]])
+  assert.deepEqual(filterApps(apps, 'All apps', '', 'desc'), [apps[2], apps[0], apps[1]])
+  assert.deepEqual(filterApps(apps, 'No sign-in', '', ''), [apps[2]])
+  assert.deepEqual(filterApps(apps, 'Not connected', 'E', ''), [])
+  assert.deepEqual(filterApps(apps, 'All apps', '', ''), apps)
+})
+
+function example(catalog?: (query: URLSearchParams) => Response) {
+  const data = {
+    value: undefined as Project | undefined,
+    record: null as unknown,
+    version: 0,
+    failed: false,
+    all: ['default', 'ivy'],
+    approve: 0,
+  }
+  const env = new Map<string, string>(),
+    servers = new Map<string, Record<string, unknown>>(),
+    calls: string[] = []
+  const gateway = new ComposioGateway(
+    async (profile, method, q) => {
+      calls.push(method)
+      if (method === 'profiles.list')
+        return {
+          profiles: data.all.map((name) => ({
+            name,
+            ui_meta: { 'dispatch-composio': data.record },
+            ui_meta_revisions: { 'dispatch-composio': data.version },
+          })),
+        }
+      if (method === 'profiles.configure') {
+        assert.equal(
+          (q.ui_meta_expected_revisions as Record<string, number>)['dispatch-composio'],
+          data.version,
+        )
+        assert.doesNotMatch(JSON.stringify(q), /EXAMPLE_ONLY/)
+        data.record = (q.ui_meta as Record<string, unknown>)['dispatch-composio']
+        data.version++
+        return { applied: { ui_meta: true } }
+      }
+      if (method === 'mcp.servers.list')
+        return { servers: servers.has(profile) ? [servers.get(profile)] : [] }
+      if (method === 'mcp.servers.add') {
+        assert.deepEqual(q.config, { url, headers: { 'x-api-key': '${COMPOSIO_API_KEY}' } })
+        if (data.failed) return { ok: false }
+        servers.set(profile, { name: 'composio', url, enabled: true, source: 'config' })
+        return { ok: true }
+      }
+      if (method === 'mcp.servers.remove') {
+        servers.delete(profile)
+        return { ok: true, removed: true }
+      }
+      if (method === 'reload.mcp') return { ok: true }
+      throw Error('Unknown operation')
+    },
+    async (q) => {
+      if (q.method === 'PUT') {
+        env.set(q.profile, (q.body as { value: string }).value)
+        return { ok: true }
+      }
+      if (q.method === 'DELETE') {
+        env.delete(q.profile)
+        return { ok: true }
+      }
+      if (q.path === '/api/env/reveal') return { value: env.get(q.profile) }
+      return { COMPOSIO_API_KEY: { is_set: env.has(q.profile) } }
+    },
+    (id) => id,
+  )
+  const api = new ComposioApi(async (_raw, init) => {
+    assert.equal(new Headers(init?.headers).get('x-api-key'), secret)
+    const endpoint = new URL(String(_raw))
+    if (catalog && endpoint.pathname.endsWith('/toolkits')) return catalog(endpoint.searchParams)
+    if (init?.method === 'POST')
+      return Response.json({
+        session_id: 'trs_one',
+        mcp: { url },
+        config: { user_id: JSON.parse(String(init.body)).user_id },
+      })
+    return Response.json({
+      session_id: 'trs_one',
+      mcp: { url },
+      config: { user_id: (data.record as Project).userId },
+    })
+  })
+  const service = new Composio(
+    gateway,
+    api,
+    {
+      read: () => data.value,
+      write: (v) => {
+        data.value = v
+      },
+      clear: () => {
+        data.value = undefined
+      },
+      check: () => {},
+    },
+    async () => {
+      data.approve++
+    },
+    async () => {},
+    () => true,
+  )
+  const state = async () => (await service.run({ action: 'status' })).state!
+  const connect = async () => {
+    await service.run({ action: 'setup', label: 'Example', key: secret, revision: (await state()).revision })
+    return state()
+  }
+  const access = async (changes: Record<string, boolean>, all = false) =>
+    service.run({ action: 'access', revision: (await state()).revision, changes, all })
+  return { calls, servers, env, connect, state, access, data, service }
+}
+test('Composio scans in bounded batches and preserves query and connection scope on every page', async () => {
+  const visited: string[] = []
+  const { connect, service } = example((q) => {
+    assert.equal(q.get('search'), 'Drive')
+    assert.equal(q.get('is_connected'), 'true')
+    const cursor = q.get('cursor') || '0'
+    visited.push(cursor)
+    return Response.json({ items: [{ slug: 'drive' + cursor }], next_cursor: String(Number(cursor) + 1) })
+  })
+  const { revision } = await connect()
+  const { catalog } = await service.run({
+    action: 'catalog',
+    revision,
+    search: 'Drive',
+    connected: true,
+    scan: true,
+  })
+  assert.deepEqual(visited, ['0', '1', '2', '3', '4'])
+  assert.equal(catalog?.next, '5')
+  assert.equal(catalog?.results.length, 5)
+})
+test('Composio stops a scan when the service repeats a cursor', async () => {
+  const { connect, service } = example(() => Response.json({ items: [], next_cursor: 'again' }))
+  const { revision } = await connect()
+  await assert.rejects(service.run({ action: 'catalog', revision, scan: true }), /repeated a page/)
+})
+test('Composio shares only the v1 session record, grants Bot access separately, imports with approval and revokes cleanly', async () => {
+  const { data, env, servers, service, state, connect, access } = example()
+  const view = await connect()
+  assert.equal(view.linked, true)
+  assert.deepEqual(Object.keys(data.record as object).sort(), ['allBots', 'sessionId', 'userId'])
+  assert.doesNotMatch(JSON.stringify(view), /EXAMPLE_ONLY|trs_one/)
+  assert.equal(servers.size, 0)
+  await access({ ivy: true })
+  assert.deepEqual([...env.keys()], ['ivy'])
+  await service.run({ action: 'forget', revision: (await state()).revision })
+  assert.equal((await state()).linked, false)
+  await service.run({
+    action: 'setup',
+    profile: 'ivy',
+    label: 'Restored',
+    revision: (await state()).revision,
+  })
+  assert.equal(data.approve, 1)
+  await assert.rejects(service.run({ action: 'unlink', revision: (await state()).revision }), /Revoke/)
+  await access({ ivy: false })
+  assert.equal(env.size, 0)
+  assert.equal(servers.size, 0)
+  await service.run({ action: 'unlink', revision: (await state()).revision })
+  assert.equal(data.record, null)
+  assert.equal(data.value, undefined)
+})
+test('unchanged owner and grant revisions are required, unrelated keys stay untouched and failed adds roll back', async () => {
+  const { data, servers, env, service, connect, access } = example()
+  const { revision } = await connect()
+  servers.set('ivy', { name: 'composio', url: 'https://private.example.test', source: 'config' })
+  await assert.rejects(
+    service.run({ action: 'access', changes: { ivy: true }, all: false, revision }),
+    /changed/,
+  )
+  servers.clear()
+  env.set('ivy', 'another')
+  await assert.rejects(access({ ivy: true }), /already/)
+  assert.equal(env.get('ivy'), 'another')
+  env.clear()
+  data.failed = true
+  await assert.rejects(access({ ivy: true }), /not confirmed/)
+  assert.equal(env.size, 0)
+  data.failed = false
+  await access({ ivy: true })
+  env.set('ivy', 'replaced')
+  await assert.rejects(access({ ivy: false }), /different project/)
+  assert.equal(env.get('ivy'), 'replaced')
+})
+test('future Bots get no access until all Bots are explicitly included', async () => {
+  const { data, service, connect, access, env } = example()
+  await connect()
+  data.all.push('camel')
+  await service.reconcile()
+  assert.equal(env.size, 0)
+  await assert.rejects(access({ ivy: true }, true), /every current/)
+  await access({ ivy: true, default: true, camel: true }, true)
+  data.all.push('fox')
+  await service.reconcile()
+  assert.equal(env.get('fox'), secret)
+  await access({ ivy: false }, false)
+  data.all.push('owl')
+  await service.reconcile()
+  assert.equal(env.has('owl'), false)
+})

@@ -1,0 +1,388 @@
+--- a/App/Chat/Cells/TintedBubbles.swift
++++ b/App/Chat/Cells/TintedBubbles.swift
+@@ -261,7 +261,11 @@
+         let (lightness, a0, b0) = solid.oklab
+         let lighter = lightness > 0.6 ? shade / 2 : shade
+         return seen.map { lab in
+-            let step = (lab.0 - middle) * (lab.0 > middle ? lighter : shade)
++            // At white (Haze replies), sRGB has no room for the wallpaper's hue. Reserve up to
++            // five points of OKLab lightness for colour, tapering to zero on neutral pixels.
++            let headroom = min(0.05, colour * hypot(lab.1, lab.2))
++            let shift = (lab.0 - middle) * (lab.0 > middle ? lighter : shade)
++            let step = min(shift, 1 - headroom - lightness)
+             return most({ part in inGamut(lightness + part * step, a0, b0, colour * part * lab.1, colour * part * lab.2) }, else: solid)
+         }
+     }
+--- a/Tests/Theme/ThemeTests.swift
++++ b/Tests/Theme/ThemeTests.swift
+@@ -1804,6 +1804,25 @@
+         #expect(moved.0 * ap + moved.1 * bp > 0, "moved away from the picture's hue")
+     }
+ 
++    @Test func hazeRepliesPickUpTheWallpaperEvenWithoutShadows() {
++        let t = ThemeResolver.resolve(ThemeState(skinID: "factory-dark")).light
++        #expect(t.botBubble == .white)
++        // A flat picture isolates hue from the light and shade of a multi-colour image.
++        func reply(_ pixel: RGBA, dim: Double = 0.3) -> RGBA {
++            TintedBubbles.paint(pixels: [pixel], bubble: t.botBubble, page: t.page, dim: dim,
++                                text: t.label, time: t.label2, colour: TintedBubbles.replyColour,
++                                shade: TintedBubbles.shade, target: TintedBubbles.wordsTarget)[0]
++        }
++        let warm = reply(RGBA(hex: 0xFFA8AC)), cool = reply(RGBA(hex: 0x89B9FF))
++        #expect(warm.r - warm.b > 0.05)
++        #expect(cool.b - cool.r > 0.05)
++        #expect(reply(RGBA(hex: 0x888888), dim: 0).hexString == t.botBubble.hexString)
++        for fill in [warm, cool] {
++            #expect(t.label.over(fill).contrast(with: fill) >= 4.5)
++            #expect(t.label2.over(fill).contrast(with: fill) >= 3)
++        }
++    }
++
+     /// [tinted-dark] Owner 2026-11-15 (a Dark Nous chat on build 1030, beside Sessions on Soft Cards): "Shouldn't it be
+     /// more like this? At least in dark mode". A Dark reply over a bright pink is a card: the page's colour with
+     /// `cardShow` of the picture through it (less where the words need it), and darker than the picture.
+--- a/HermesKit/Theme/ThemeTokens.swift
++++ b/HermesKit/Theme/ThemeTokens.swift
+@@ -146,6 +146,17 @@
+     var controlHover: RGBA { fill2 }
+     /// Pressed/active control surface.
+     var controlActive: RGBA { cellPressed }
++    mutating func applyNousDarkCanvas() {
++        page = .black
++        grouped = .black
++        sidebar = .black
++        fill2OnPage = fill2.over(page)
++    }
++    /// Darken the selected pill under white text. Black text needs the original bright tint.
++    var darkPillTint: RGBA {
++        guard onTint == .white else { return tint }
++        return ThemeMath.readable(tint.mix(70, .black), text: .black, on: onTint)
++    }
+     /// Soft tinted washes for semantic badges, banners, and status pills.
+     var accentSoft: RGBA { tint.alpha(page.labL < 50 ? 0.18 : 0.12) }
+     var successSoft: RGBA { green.alpha(page.labL < 50 ? 0.18 : 0.12) }
+@@ -477,6 +482,9 @@
+             t.meText = meInk
+             t.meTime = meInk.alpha(dark ? 0.88 : 0.85)
+         }
++        // These controls are created before the skin is applied. Use its readable ink on the field.
++        t.caret = t.tintText
++        t.composerGlyph = t.label2
+         t.statusWorking = dark ? t.label : t.tintText
+         t.fill2OnPage = t.fill2.over(t.page)
+         t.sidebar = t.grouped
+--- a/App/Theme/ThemeTrait.swift
++++ b/App/Theme/ThemeTrait.swift
+@@ -67,6 +67,8 @@
+     private static let cache = OSAllocatedUnfairLock(initialState: [Key: ThemeTokens]())
+ 
+     static func tokens(generation: Int, dark: Bool, high: Bool, colour: MessageColour) -> ThemeTokens {
++        // A view outside a window has generation zero. Its chat still follows the current palette.
++        let generation = generation == 0 ? ThemeTable.generation : generation
+         let key = Key(generation: generation, dark: dark, high: high, colour: colour)
+         if let hit = cache.withLock({ $0[key] }) { return hit }
+         let set = ThemeTable.set(generation: generation)
+@@ -99,8 +101,19 @@
+             // Look draws its High Contrast mixes (ThemeContrast). A picked skin keeps its own (the Theme page says so).
+             let high = traits.accessibilityContrast == .high || HQAccessibility.overrides.contrast
+             // [bot-colour] In a chat with a colour of its own, your messages are that colour.
+-            if painted, let colour = ChatColourTrait.colour(traits[ChatColourTrait.self]) {
+-                return ChatColours.tokens(generation: traits[ThemeGenerationTrait.self], dark: dark, high: high, colour: colour)[keyPath: token].uiColor
++            if painted {
++                let generation = traits[ThemeGenerationTrait.self]
++                var colour = ChatColourTrait.colour(traits[ChatColourTrait.self])
++                // The static increased palette predates the saved message colour. Apply that choice
++                // on top of it, just as we do for a per-chat override. Per-chat choices still win.
++                if colour == nil && high {
++                    colour = ThemeTable.withSet(generation: generation) { set in
++                        set.isStandardLook ? set.state.appliedMessageColour : nil
++                    }
++                }
++                if let colour {
++                    return ChatColours.tokens(generation: generation, dark: dark, high: high, colour: colour)[keyPath: token].uiColor
++                }
+             }
+             // [perf] Only the one RGBA leaves the lock, not a copy of the whole set per resolve (nil: the standard
+             // look under Increase Contrast, read outside the lock).
+@@ -125,6 +138,8 @@
+         tokens.label3 = ink.alpha(0.6)
+         tokens.tint = pick(RGBA(hex: 0x0040DD), RGBA(hex: 0x6BB0FF))
+         tokens.tintText = pick(RGBA(hex: 0x0033B8), RGBA(hex: 0x6BB0FF))
++        tokens.caret = tokens.tintText
++        tokens.composerGlyph = tokens.label2
+         // Opaque, and 3:1 against the page and a card (darker than the system's #C6C6C8, which measures 1.7:1 on
+         // this skin's near-white page).
+         tokens.separator = pick(RGBA(hex: 0x85858A), RGBA(hex: 0x6C6C70))
+--- a/App/Settings/Theme/ThemeCardPreview.swift
++++ b/App/Settings/Theme/ThemeCardPreview.swift
+@@ -14,7 +14,9 @@
+         let increased = contrast == .increased || HQAccessibility.overrides.contrast
+         func tokens(dark: Bool) -> ThemeTokens {
+             if increased && set.isStandardLook {
+-                return dark ? ThemedColor.increasedDark : ThemedColor.increasedLight
++                var colors = dark ? ThemedColor.increasedDark : ThemedColor.increasedLight
++                ThemeResolver.paintMessage(&colors, state.appliedMessageColour, dark: dark)
++                return colors
+             }
+             return set.tokens(dark: dark, increaseContrast: increased)
+         }
+--- a/App/Mac/MacBotsRail.swift
++++ b/App/Mac/MacBotsRail.swift
+@@ -570,8 +570,12 @@
+             var colour: MessageColour?
+             if let bot = item.bot { colour = BotChatColour.colour(profile: bot.id, head: bot.head) }
+             _ = ChatColourTrait.set(colour, on: &traitOverrides)
+-            // The places' own mark (`MacSelection`): one kind of selection down the whole sidebar.
+-            backgroundColor = MacSelection.fill(selected: isMarked, pressed: isHighlighted, in: .sidebar) ?? (hovered ? MacSidebar.rowHover : .clear)
++            let selectionColour = colour ?? Theme.shared.state.appliedMessageColour
++            if isMarked, MacSelection.emphasized(.sidebar), ChatColourTrait.code(selectionColour) != 0 {
++                backgroundColor = MacSelection.accent
++            } else {
++                backgroundColor = MacSelection.fill(selected: isMarked, pressed: isHighlighted, in: .sidebar) ?? (hovered ? MacSidebar.rowHover : .clear)
++            }
+             layer.cornerRadius = MacSelection.radius
+             // [type-mac-light] Resting bot names stay regular; selected and unread both step up calmly to medium (matching Sessions).
+             name.font = MacSidebar.font(MacBotsRail.nameSize, weight: (unread || isMarked) ? MacSidebar.scheme.markedWeight : .regular)
+--- a/App/Mac/MacSelection.swift
++++ b/App/Mac/MacSelection.swift
+@@ -109,7 +109,7 @@
+         if set.isPortalDesktop, tokens.rowAccent == nil {
+             return HQPalette.label.resolvedColor(with: traits).withAlphaComponent(PortalChrome.rowSelected)
+         }
+-        if set.isDefaultSkin, tokens.rowAccent == nil {
++        if set.isDefaultSkin, tokens.rowAccent == nil, traits[ChatColourTrait.self] == 0 {
+             return HQPalette.label.resolvedColor(with: traits).withAlphaComponent(dark ? 0.095 : 0.08)
+         }
+         let tint = HQPalette.chosenRow.resolvedColor(with: traits)
+--- a/App/Root/HQPalette.swift
++++ b/App/Root/HQPalette.swift
+@@ -763,6 +763,7 @@
+     static var hqLabel2: Color { themed(\.label2) }
+     static var hqLabel3: Color { themed(\.label3) }
+     static var hqTint: Color { themed(\.tint) }
++    static var hqDarkPillTint: Color { themed(\.darkPillTint) }
+     /// [portal] `HQPalette.tintFill` and the ink on it.
+     static var hqTintFill: Color { themed(\.tintFill) }
+     static var hqOnTintFill: Color { themed(\.onTintFill) }
+--- a/App/Theme/DesktopLayout.swift
++++ b/App/Theme/DesktopLayout.swift
+@@ -472,7 +472,7 @@
+             // `hqFlatPicks`: the same pill, drawn solid. [paper-pills] A flat-pill skin's accent as it is (no glass lifts
+             // it in the dark); a picked card (New Job's bots and templates, ink words) keeps the page's card and its ring.
+             let paper = Theme.paperPills
+-            let ink = prominent && scheme == .dark && paper == nil ? Color.hqTint.mix(with: .black, by: 0.3) : Color.hqTint
++            let ink = prominent && scheme == .dark && paper == nil ? Color.hqDarkPillTint : Color.hqTint
+             if paper == .solid || paper == .soft {
+                 // [paper-pills] No outlines: an unpicked pill is its words alone; the picked one the solid ink, or a soft
+                 // grey pill. A picked card (New Job's bots and templates) keeps a ring, as its words are the ink.
+@@ -491,7 +491,7 @@
+         } else {
+             // In the dark the glass lifts the tint, and white words on a chosen chip read 3.3:1; a third darker, 7.5:1.
+             // [paper-glass] Not in an ink skin: Paper's dark accent is ivory under dark words, and darkened it went a muddy grey.
+-            let ink = prominent && scheme == .dark && Theme.inkIcons == nil ? Color.hqTint.mix(with: .black, by: 0.3) : Color.hqTint
++            let ink = prominent && scheme == .dark && Theme.inkIcons == nil ? Color.hqDarkPillTint : Color.hqTint
+             let tint: Color? = selected ? (prominent ? ink : Color.hqTint.opacity(0.18)) : glassTint
+             // The ring rides on the content, under the glass's own layer: an overlay after it vanished in a container.
+             content.overlay(shape.strokeBorder(Color.hqTint, lineWidth: selected && !prominent ? 2 : 0))
+--- a/App/Sessions/SessionsHeaderView.swift
++++ b/App/Sessions/SessionsHeaderView.swift
+@@ -1833,10 +1833,10 @@
+                     return Color(uiColor: HQPalette.iconTile)
+                 }
+                 if glass && dark && Theme.inkIcons == nil {
+-                    return Color.hqTint.mix(with: .black, by: 0.3)
++                    return Color.hqDarkPillTint
+                 }
+                 if !Theme.isDesktop && (flatPicks || Theme.flatPills) && dark && paper == nil {
+-                    return Color.hqTint.mix(with: .black, by: 0.3)
++                    return Color.hqDarkPillTint
+                 }
+                 return Color.hqTint
+             }()
+--- a/HermesKit/Theme/ThemeTokens.swift
++++ b/HermesKit/Theme/ThemeTokens.swift
+@@ -230,4 +230,5 @@
+             let dark = skin.id == SkinCatalog.defaultID && !state.desktopLook ? wantsDark : seeds.rendersDark
+             var t = state.desktopLook ? desktop(seeds, dark: dark, contrast: contrast, skinID: skin.id, side: state.side) : ios(skin, seeds, dark: dark)
++            if dark && skin.id == SkinCatalog.defaultID { t.applyNousDarkCanvas() }
+             if !state.desktopLook && !dark { t.resolveAskSurface() }
+             paintMessage(&t, state.appliedMessageColour, dark: dark)
+--- a/App/Theme/ThemeTrait.swift
++++ b/App/Theme/ThemeTrait.swift
+@@ -120,4 +120,5 @@
+         func pick(_ light: RGBA, _ darkValue: RGBA) -> RGBA { dark ? darkValue : light }
+         var tokens = ThemeResolver.base(dark: dark)
++        if dark { tokens.applyNousDarkCanvas() }
+         let ink = pick(RGBA(hex: 0x000000), RGBA(hex: 0xFFFFFF))
+         tokens.label = ink
+@@ -190,4 +191,5 @@
+     static func paintsGroupedPage(_ traits: UITraitCollection) -> Bool {
+         let set = ThemeTable.set(generation: traits[ThemeGenerationTrait.self])
++        if set.isStandardLook && traits.userInterfaceStyle == .dark { return true }
+         return !set.groupedPageIsSystem || macDarkGrouped(set, traits) != nil
+     }
+--- a/App/Mac/MacGlassShell.swift
++++ b/App/Mac/MacGlassShell.swift
+@@ -286,5 +286,5 @@
+         let high = traits.accessibilityContrast == .high || HQAccessibility.overrides.contrast
+         let page = set.tokens(dark: dark, increaseContrast: high).page.uiColor
+-        if set.isPortalDesktop { return page }
++        if set.isPortalDesktop || set.isStandardLook { return page }
+         if set.isDefaultSkin {
+             return dark ? UIColor(white: 22 / 255, alpha: 1) : .white
+@@ -301,5 +301,5 @@
+         let dark = traits.userInterfaceStyle == .dark
+         let set = ThemeTable.set(generation: traits[ThemeGenerationTrait.self])
+-        if !isTransparencyEnabled {
++        if !isTransparencyEnabled || (dark && set.state.skinID == SkinCatalog.defaultID) {
+             let high = traits.accessibilityContrast == .high || HQAccessibility.overrides.contrast
+             return set.tokens(dark: dark, increaseContrast: high).page.uiColor
+--- a/App/Root/HQPalette.swift
++++ b/App/Root/HQPalette.swift
+@@ -54,4 +54,7 @@
+         if traits[MacGlassCanvasTrait.self], MacGlassShell.isTransparencyEnabled {
+             let dark = traits.userInterfaceStyle == .dark
++            if dark && ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self], { $0.state.skinID == SkinCatalog.defaultID }) {
++                return groupedPage.resolvedColor(with: traits)
++            }
+             return dark ? UIColor(white: 1, alpha: 0.04) : UIColor(white: 0, alpha: 0.04)
+         }
+--- a/HermesKit/Theme/Skin.swift
++++ b/HermesKit/Theme/Skin.swift
+@@ -90,5 +90,5 @@
+ 
+     private static let meta: [(String, String, String, String?)] = [
+-        ("nous", "Nous", "Neutral greys with Nous blue", nil),   // UX study #70: was "GitHub chrome, Nous blue accent"
++        ("nous", "HQ", "Neutral grays with blue accents", nil),
+         // [portal] The redesigned desktop app's own skin. In the Hermes Look, Nous (that look's default) draws as it does.
+         // Its typeface comes with Portal (`ThemeState.effectiveSansFamily`), so in the Native Look it is the system's.
+--- a/HermesKit/Theme/ThemeState.swift
++++ b/HermesKit/Theme/ThemeState.swift
+@@ -432,4 +432,9 @@
+         state.skinID = SkinCatalog.resolved(stored: defaults.object(forKey: Self.skinKey(for: state.side)) as? String, on: state.side).id
+         state.desktopLook = lookAllowed && flag(Key.desktopLook)
++        // The old layout temporarily replaced iOS System. Restore the original choice on
++        // every load, including a sync from an older device, without rewriting its settings.
++        if !lookAllowed && state.side == .hermes && flag(Key.desktopLook) {
++            state.skinID = Self.hermesSkin(state.skinID, desktopLook: false, skinBeforeLook: defaults.string(forKey: Key.skinBeforeLook))
++        }
+         state.highContrast = flag(Key.highContrast)
+         let stored = defaults.object(forKey: Key.uiScale)
+@@ -595,7 +600,6 @@
+ }
+ 
+-/// What of the theme layer people can reach. DECISION: on 2026-10-13 the owner asked to see the Desktop Look (with
+-/// High Contrast and UI Scale) in TestFlight now, as an early version, while its layout pass is built.
++/// HQ uses the native layout on both services. Keep the legacy keys compatible with older clients.
+ nonisolated enum ThemeFeature {
+-    static var desktopLook: Bool { true }
++    static let desktopLook = false
+ }
+--- a/App/Debug/ThemeDebugHooks.swift
++++ b/App/Debug/ThemeDebugHooks.swift
+@@ -71,5 +71,5 @@
+     static func applyBeforeLaunch() {
+         let defaults = UserDefaults.standard
+-        let store = ThemeStore()
++        let store = ThemeStore(lookAllowed: ThemeFeature.desktopLook)
+         // Hosting the unit tests: they start from the standard look whatever a UI test left stored on this simulator
+         // (repair round 1: a stored Midnight made settledCodeIsHighlightedWithTheGitHubColours read Midnight's ink).
+--- a/App/Settings/Theme/ThemeSettingsView.swift
++++ b/App/Settings/Theme/ThemeSettingsView.swift
+@@ -56,16 +56,16 @@
+     static let contrastNote = "High Contrast deepens borders, boxes, and secondary text."
+     /// [density] Both looks on the iPhone and iPad too (it was the Desktop Look's only, the iOS look staying at 100 %).
+-    static var scaleNote: String { DeviceWord.isMac ? macScaleNote : "Makes text, faces and rows larger or smaller, in both looks, on top of the text size set in \(DeviceWord.settingsApp). \(DeviceWord.onlyHere)" }
++    static var scaleNote: String { DeviceWord.isMac ? macScaleNote : "Makes text, faces and rows larger or smaller, on top of the text size set in \(DeviceWord.settingsApp). \(DeviceWord.onlyHere)" }
+     /// Concise note for Appearance › Text Size (device scope lives once in Appearance's bottom footer).
+     static var conciseScaleNote: String {
+         DeviceWord.isMac
+-            ? "Makes text, faces and rows larger or smaller, in both looks. View › Make Text Bigger (⌘+) and Make Text Smaller (⌘−) change it too."
+-            : "Makes text, faces and rows larger or smaller, in both looks, on top of the text size set in \(DeviceWord.settingsApp)."
++            ? "Makes text, faces and rows larger or smaller. View › Make Text Bigger (⌘+) and Make Text Smaller (⌘−) change it too."
++            : "Makes text, faces and rows larger or smaller, on top of the text size set in \(DeviceWord.settingsApp)."
+     }
+     /// [density] The iOS look's Density and UI Scale share one group, so its footer names each.
+     static var densityNote: String {
+         let scale = DeviceWord.isMac
+-            ? "UI Scale makes text, faces and rows larger or smaller, in both looks. View › Make Text Bigger (⌘+) and Make Text Smaller (⌘−) change it too. Set on this Mac only."
+-            : "UI Scale makes text, faces and rows larger or smaller, in both looks, on top of the text size set in \(DeviceWord.settingsApp). \(DeviceWord.onlyHere)"
++            ? "UI Scale makes text, faces and rows larger or smaller. View › Make Text Bigger (⌘+) and Make Text Smaller (⌘−) change it too. Set on this Mac only."
++            : "UI Scale makes text, faces and rows larger or smaller, on top of the text size set in \(DeviceWord.settingsApp). \(DeviceWord.onlyHere)"
+         // [mac] The Mac's bots are in the sidebar, and its rows have one line of preview whatever the density.
+         let compact = DeviceWord.isMac
+@@ -74,6 +74,6 @@
+         return "\(compact) \(scale)"
+     }
+-    /// [mac] The Mac has no text size setting for this app, so UI Scale is its text size, in both looks.
+-    static let macScaleNote = "Makes text, faces and rows larger or smaller, in both looks. View › Make Text Bigger (⌘+) and Make Text Smaller (⌘−) change it too. Set on this Mac only."
++    /// [mac] The Mac has no text size setting for this app, so UI Scale is its text size.
++    static let macScaleNote = "Makes text, faces and rows larger or smaller. View › Make Text Bigger (⌘+) and Make Text Smaller (⌘−) change it too. Set on this Mac only."
+     static func gridNote(_ side: ThemeSide) -> String {
+         let source = side == .hermes ? "Hermes desktop and HQ themes" : "OpenClaw Control UI themes"
+@@ -241,6 +241,6 @@
+     static var note: String {
+         GlassBubbles.offered
+-            ? "How round the corners of messages in chats are, and how they’re filled: Solid, Liquid Glass in your theme’s colors, or Tinted with the colors of your Chat Background. 12 pt is the standard. With Reduce Transparency on, messages stay solid. The \(ThemeSide.current.lookName) has its own Corners, here once it is on. \(DeviceWord.onlyHere)"
+-            : "How round the corners of messages in chats are, and whether they’re Tinted with the colors of your Chat Background. 12 pt is the standard. With Reduce Transparency on, messages stay solid. The \(ThemeSide.current.lookName) has its own Corners, here once it is on. \(DeviceWord.onlyHere)"
++            ? "How round the corners of messages in chats are, and how they’re filled: Solid, Liquid Glass in your theme’s colors, or Tinted with the colors of your Chat Background. 12 pt is the standard. With Reduce Transparency on, messages stay solid. \(DeviceWord.onlyHere)"
++            : "How round the corners of messages in chats are, and whether they’re Tinted with the colors of your Chat Background. 12 pt is the standard. With Reduce Transparency on, messages stay solid. \(DeviceWord.onlyHere)"
+     }
+     /// [bubbles-note] One-line summary of each bubble style.
+--- a/App/Settings/Theme/BackgroundSettingsView.swift
++++ b/App/Settings/Theme/BackgroundSettingsView.swift
+@@ -39,5 +39,5 @@
+     }
+ 
+-    static var rowsNote: String { "A picture behind the app’s pages, and one behind chats, or the same for both. The \(ThemeSide.current.lookName) keeps its plain pages. \(DeviceWord.onlyHere)" }
++    static var rowsNote: String { "A picture behind the app’s pages, and one behind chats, or the same for both. \(DeviceWord.onlyHere)" }
+     static var appNote: String { "Behind Sessions, Bots, Jobs, More, Settings and the pages they open. Wash blends the page color over it so rows stay readable. \(DeviceWord.onlyHere)" }
+     static var chatNote: String { "Behind every chat. Wash blends the page color over it so text and dividers stay readable. \(DeviceWord.onlyHere)" }
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -93,5 +93,5 @@
+     /// was typed. The Desktop Look's row is only there where its controls are shown.
+     /// [macpass-settings2] And each skin's own name ("rose pine", "midnight" found nothing).
+-    static let themeKeywords = ["theme", "skin", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine",
++    static let themeKeywords = ["theme", "skin", "nous", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine",
+                                 "high contrast", "light owl", "factory dark", "factory light"]
+         + SkinCatalog.all.map { $0.label.lowercased() }
+--- a/App/Debug/HQDesignCatalogView.swift
++++ b/App/Debug/HQDesignCatalogView.swift
+@@ -62,12 +62,4 @@
+             }
+             .hqMenuPicker()
+-            Toggle(theme.state.side.lookName, isOn: Binding(
+-                get: { theme.state.desktopLook },
+-                set: { theme.setDesktopLook($0) }
+-            ))
+-            Toggle("High Contrast", isOn: Binding(
+-                get: { theme.state.highContrast },
+-                set: { theme.setHighContrast($0) }
+-            ))
+             Picker("Skin", selection: Binding(
+                 get: { theme.state.skinID },
+--- a/Tests/Theme/OpenClawThemeTests.swift
++++ b/Tests/Theme/OpenClawThemeTests.swift
+@@ -138,15 +138,12 @@
+     }
+ 
+-    @Test func theLookIsNamedForTheSide() {
+-        #expect(ThemeSide.hermes.lookName == "Hermes Look" && ThemeSide.hermes.lookShortName == "Hermes")
+-        #expect(ThemeSide.openClaw.lookName == "OpenClaw Look" && ThemeSide.openClaw.lookShortName == "OpenClaw")
+-        #expect(ThemeSide(openClaw: true) == .openClaw && ThemeSide(openClaw: false) == .hermes)
+-
++    @Test func nativeAppearanceSearchKeepsBothThemeCatalogs() {
+         let hermes = SettingsSearch.appRows(for: .hermes)
+         let openClaw = SettingsSearch.appRows(for: .openClaw)
+-        if ThemeFeature.desktopLook {
+-            #expect(hermes.first { $0.id == "app:desktop-look" }?.label == "Hermes Look")
+-            #expect(openClaw.first { $0.id == "app:desktop-look" }?.label == "OpenClaw Look")
+-            #expect(SettingsSearch.results("openclaw look", in: openClaw).map(\.id).contains("app:high-contrast"))
++        for row in hermes + openClaw {
++            #expect(!["app:desktop-look", "app:high-contrast", "app:desktop-radius"].contains(row.id))
++        }
++        for query in ["HQ", "Nous"] {
++            #expect(SettingsSearch.results(query, in: hermes).contains { $0.id == "app:theme" })
+         }
+         let themeWords = openClaw.first { $0.id == "app:theme" }?.keywords ?? []

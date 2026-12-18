@@ -1,0 +1,79 @@
+import { useEffect, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
+import { waitClock, waitingText } from '../shared/chat-steps'
+import type { Bot, Message, Thread } from '../shared/types'
+import { useHQ } from '../store'
+import { ToolGroup } from './Message'
+
+function useElapsed(since?: number) {
+  const [start] = useState(Date.now)
+  const from = since ?? start
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return Math.max(0, Math.floor((now - from) / 1000))
+}
+
+type Props = { bot: Bot; t: Thread; calls: Message[]; onOpen?: () => void }
+
+export function TypingRow({ bot, t, calls, onOpen }: Props) {
+  if (!t.running || t.streamId || t.prompts.length) return null
+  return <Waiting key={t.turn?.id} bot={bot} t={t} calls={calls} onOpen={onOpen} />
+}
+
+function Waiting({ bot, t, calls, onOpen }: Props) {
+  const layout = useHQ((s) => s.prefs.toolLayout)
+  const seconds = useElapsed(t.turn?.since)
+  const clock = waitClock(seconds)
+  const label =
+    t.activity === 'Stopping…'
+      ? t.activity
+      : bot.members
+        ? 'Thinking…'
+        : t.compacting?'Summarizing earlier messages…':t.waitingReason||waitingText(bot.name, calls, seconds)
+  const content = (
+    <>
+      <span className="typing-dots" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
+      <span className="ellipsis" role="status" title={t.waitingReason}>
+        {label}
+      </span>
+      {clock && (
+        <span className="typing-clock" aria-hidden="true">
+          · {clock}
+        </span>
+      )}
+    </>
+  )
+  if (!calls.length) return <div className="working-indicator">{content}</div>
+  if (layout === 'rows' || layout === 'bubbles') {
+    return (
+      <div className={'live-tool-list ' + layout}>
+        {calls.map((m) => (
+          <ToolGroup key={m.id} rows={[m]} live />
+        ))}
+        {onOpen ? (
+          <button type="button" className="working-indicator" title="View tool calls" onClick={onOpen}>
+            {content}
+            <ChevronRight size={14} />
+          </button>
+        ) : (
+          <div className="working-indicator">{content}</div>
+        )}
+      </div>
+    )
+  }
+  // A thread occupies the inspector. Keep its steps in that same conversation.
+  if (!onOpen) return <ToolGroup rows={calls} indicator={content} />
+  return (
+    <button type="button" className="working-indicator" title="View tool calls" onClick={onOpen}>
+      {content}
+      <ChevronRight size={14} aria-hidden="true" />
+    </button>
+  )
+}

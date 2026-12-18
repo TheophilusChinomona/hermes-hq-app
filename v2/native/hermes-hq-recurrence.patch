@@ -1,0 +1,88 @@
+diff --git a/hermes-hq-push/tasks.py b/hermes-hq-push/tasks.py
+index 8c8d262..4544306 100644
+--- a/hermes-hq-push/tasks.py
++++ b/hermes-hq-push/tasks.py
+@@ -557,6 +557,63 @@ def roll_forward(due, repeat: str, now: Callable[[], float] = time.time) -> str
+     return nxt.isoformat() if has_time else nxt.strftime("%Y-%m-%d")
+ 
+ 
++def _calendar_roll(task: dict, now: Callable[[], float]) -> str | None:
++    """Honor the named calendar saved by the editor. Never infer a zone from a UTC offset."""
++    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
++    due, repeat = task.get("due"), task["repeat"]
++    following = roll_forward(due, repeat, now)
++    source = task.get("source")
++    saved = source.get("hq_recurrence") if isinstance(source, dict) else None
++    if not isinstance(saved, dict) or saved.get("repeat") != repeat or repeat not in REPEATS:
++        return following
++    zone, rev, start = saved.get("zone"), saved.get("rev"), saved.get("due")
++    if (not isinstance(zone, str) or not 0 < len(zone) <= 100 or zone in ("localtime", "posixrules")
++            or type(rev) is not int or not 0 < rev <= task["rev"]
++            or not isinstance(start, str) or not isinstance(due, str) or not following):
++        return following
++    try:
++        local = ZoneInfo(zone)
++        first = datetime.fromisoformat(start)
++        if not first.tzinfo or first.astimezone(local).replace(tzinfo=None) != first.replace(tzinfo=None):
++            return following
++        # Before the upgrade, a different writer could have advanced this
++        # anchor at a fixed offset. Require an intact chain of actual completions.
++        if due != start:
++            later, pending = None, {}
++            initial = roll_forward(start, repeat)
++            for entry in reversed(task.get("log") or []):
++                if not isinstance(entry, dict):
++                    return following
++                text, at, by = entry.get("text"), entry.get("at"), entry.get("by")
++                if not all(isinstance(v, str) and v for v in (text, at, by)):
++                    continue
++                if text.startswith("repeats: due "):
++                    pending.setdefault((at, by), text[len("repeats: due "):])
++                elif text == "Done" and (at, by) in pending:
++                    current = pending.pop((at, by))
++                    if (current != due if later is None else roll_forward(current, repeat) != later):
++                        return following
++                    if current == initial:
++                        break
++                    later = current
++            else:
++                return following
++        nxt = datetime.fromisoformat(following)
++        if not nxt.tzinfo or nxt.time() != first.time() or nxt.date() <= first.date():
++            return following
++        if nxt.astimezone(local).replace(tzinfo=None) != nxt.replace(tzinfo=None):
++            # Keep a valid occurrence of a repeated hour. For a gap retain
++            # the nominal clock with the pre-jump offset for the next roll.
++            nxt = nxt.replace(tzinfo=local, fold=0)
++        value = nxt.isoformat()
++        if datetime.fromisoformat(value).astimezone(local).replace(tzinfo=None) == nxt.replace(tzinfo=None):
++            task["source"] = {**source, "hq_recurrence": {
++                **saved, "due": value, "rev": task["rev"] + 1}}
++        return value
++    except (ValueError, ZoneInfoNotFoundError, OverflowError, OSError):
++        return following
++
++
+ _FILLER = {"a", "an", "the", "to", "my", "our", "for", "of", "and", "on", "in", "at", "with", "some", "this",
+            "that", "it", "me", "up"}
+ 
+@@ -1618,6 +1675,10 @@ class Store:
+             updated["offer"] = dict(updated["offer"], kept=True)
+         if updated.get("who") == "bot":
+             updated["repeat"] = None   # bot work that repeats stays a Job
++        if (updated.get("due") != task.get("due") or updated.get("repeat") != task.get("repeat")):
++            # An older client does not send a verified calendar on reschedule.
++            if isinstance(updated.get("source"), dict) and "hq_recurrence" in updated["source"]:
++                updated["source"] = {k: v for k, v in updated["source"].items() if k != "hq_recurrence"}
+         log_entries = list(updated.get("log") or [])
+         status = patch.get("status")
+         if status and status != task["status"]:
+@@ -1640,7 +1701,7 @@ class Store:
+         if updated["status"] == "done" and updated["who"] in ("me", "together") and updated.get("repeat"):
+             # 0.9.53: a task they share with a bot repeats too. It opens again with every step unticked (the bot's
+             # as well: its part is to do again), its status line cleared, and a start day moved on with its date.
+-            next_due = roll_forward(updated.get("due"), updated["repeat"], self.clock)
++            next_due = _calendar_roll(updated, self.clock)
+             old_due, old_start = _parse_due(updated.get("due")), _parse_due(updated.get("starts"))
+             new_due = _parse_due(next_due)
+             if old_due and old_start and new_due:

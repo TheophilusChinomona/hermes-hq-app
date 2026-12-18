@@ -1,0 +1,107 @@
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -211,7 +211,6 @@
+     func inspectorMenu() -> UIMenu? {
+         guard offersInspector else { return nil }
+         var entries: [UIMenuElement] = [
+-            UIAction(title: "Chat Info", image: UIImage(systemName: "info.circle")) { [weak self] _ in self?.perform(.info) },
+             UIAction(title: "Tool Calls", image: UIImage(systemName: "wrench.and.screwdriver")) { [weak self] _ in
+                 self?.screen?.activity.openStepsSheet(forMessage: nil)
+             }
+@@ -227,6 +226,21 @@
+         entries.append(UIAction(title: "Browser", image: UIImage(systemName: "safari")) { [weak self] _ in self?.browse(nil) })
+         return UIMenu(title: "Inspector", image: UIImage(systemName: "sidebar.right"),
+                       identifier: UIMenu.Identifier("chat.inspector"), children: entries)
++    }
++
++    private func useInDraft(_ words: String) {
++        guard let screen, screen.menus === self, screen.sendOverride == nil else { return }
++        let insert = { [weak self, weak screen] in
++            guard let self, let screen, screen.menus === self, screen.sendOverride == nil else { return }
++            let draft = screen.composer.text
++            screen.composer.text = draft + (draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n") + words
++            screen.focusComposer()
++        }
++        if screen.composer.text.isEmpty { insert(); return }
++        let alert = UIAlertController(title: "Insert into draft?", message: "Add this message after your current text.", preferredStyle: .alert)
++        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: "Insert", style: .default) { _ in insert() })
++        MenusSheet.top(screen)?.present(alert, animated: true)
+     }
+ 
+     private func openLibrary() {
+@@ -273,11 +287,7 @@
+             UIMenu(title: "", options: .displayInline, preferredElementSize: .medium, children: menu.tiles.map(menuAction)),
+         ]
+         out += bySlot[.model] ?? []
+-        if PhoneDock.enabled, let inspector = inspectorMenu() { out.append(inspector) }
+-        out += bySlot[.openClaw] ?? []   // [openclaw-from] Side Chat, and the chat a side chat came from
+-        var actions = menu.chat.filter { $0.id != .archive }.map(menuAction)
+-        if session is ChatSessionActions, let rename = menu.rename { actions.append(menuAction(rename)) }
+-        if !actions.isEmpty { out.append(UIMenu(title: "", options: .displayInline, children: actions)) }
++        out += bySlot[.openClaw] ?? []
+         // Always offer the bot's full chat list in a bot chat, regardless of whether the top strip is turned on.
+         if let botChats = botChatsEntry() {
+             let chats = UIAction(title: botChats.item.title,
+@@ -288,21 +298,27 @@
+             chats.accessibilityIdentifier = "chat.more.bot-chats"
+             out.append(chats)
+         }
+-        var workspace: [UIMenuElement] = menu.workspace.map(menuAction)
++        if PhoneDock.enabled, let inspector = inspectorMenu() { out.append(inspector) }
++        // Both the phone submenu and the iPad toolbar expose these same actions.
++        var workspace: [UIMenuElement] = menu.workspace.filter {
++            !offersInspector || ($0.id != .files && $0.id != .changes)
++        }.map(menuAction)
+         workspace += bySlot[.tools] ?? []
+         if !workspace.isEmpty {
+             out.append(UIMenu(title: "Workspace", image: UIImage(systemName: "folder"), children: workspace))
+         }
+-        var controls = bySlot[.readAloud] ?? []
+-        controls += bySlot[.browser] ?? []
++        var controls = bySlot[.browser] ?? []
+         controls += bySlot[.screen] ?? []
++        controls += bySlot[.readAloud] ?? []
+         controls += bySlot[.phone] ?? []
+         if !controls.isEmpty { out.append(UIMenu(title: "", options: .displayInline, children: controls)) }
++        out += slotItems[.more]?() ?? []
++        var actions = menu.chat.filter { $0.id != .archive }.map(menuAction)
++        if session is ChatSessionActions, let rename = menu.rename { actions.append(menuAction(rename)) }
++        if !actions.isEmpty { out.append(UIMenu(title: "", options: .displayInline, children: actions)) }
+         var end = menu.chat.filter { $0.id == .archive }.map(menuAction)
+         if let delete = menu.delete { end.append(menuAction(delete)) }
+         if !end.isEmpty { out.append(UIMenu(title: "", options: .displayInline, children: end)) }
+-        // [activity] DEBUG items other streams add here (Tool Calls) stay in the ⋯ itself, after More.
+-        out += slotItems[.more]?() ?? []
+         return out
+     }
+     #endif
+@@ -1513,6 +1529,17 @@
+         }
+         // Your message into ⋯ › Prompts (before Delete and the other red rows).
+         let words = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
++        #if !targetEnvironment(macCatalyst)
++        if you, !message.isPending, !words.isEmpty, screen?.sendOverride == nil,
++           !CardWire.isAnswer(ChatTranscript.messageText(message)) {
++            let reuse = UIAction(title: "Use in Draft…", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
++                self?.useInDraft(markdown)
++            }
++            reuse.accessibilityIdentifier = "message.useInDraft"
++            let at = children.firstIndex { ($0 as? UIAction)?.attributes.contains(.destructive) == true } ?? children.count
++            children.insert(reuse, at: at)
++        }
++        #endif
+         if you, !words.isEmpty {
+             let saved = PromptLibrary.shared.contains(text: words)
+             let save = UIAction(title: saved ? "Saved to Prompts" : "Save as Prompt", image: UIImage(systemName: "text.book.closed"),
+@@ -1528,5 +1555,10 @@
+         // "<sender> · <when>" (the model joins it only when a reply's own model differs from the chat's; the transcript
+         // this app reads doesn't carry a reply's model).
+         let title = MessageMenuModel.title(sender: sender, model: nil, currentModel: nil, when: ChatTranscript.when(message.timestamp))
++        let destructive = children.filter { ($0 as? UIAction)?.attributes.contains(.destructive) == true }
++        if !destructive.isEmpty {
++            children.removeAll { ($0 as? UIAction)?.attributes.contains(.destructive) == true }
++            children.append(UIMenu(options: .displayInline, children: destructive))
++        }
+         return UIMenu(title: title, children: children)
+     }

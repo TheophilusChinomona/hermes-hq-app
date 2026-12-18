@@ -1,0 +1,180 @@
+import SwiftUI
+
+struct ComposioFilters: Hashable {
+    enum Order: String, CaseIterable {
+        case standard = "Popular", ascending = "Name A–Z", descending = "Name Z–A"
+    }
+    enum Scope: String, CaseIterable {
+        case all = "All apps", connected = "Connected", unconnected = "Not connected", noAuth = "No sign-in"
+    }
+
+    var order = Order.standard
+    var scope = Scope.all
+    var letter = ""
+    static let initials = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ#").map(String.init)
+
+    private func initial(_ name: String) -> String {
+        let first = name.prefix(1).folding(options: .diacriticInsensitive, locale: .current).uppercased()
+        return Self.initials.contains(first) ? first : "#"
+    }
+
+    func apply(to apps: [ComposioToolkit]) -> [ComposioToolkit] {
+        let matches = apps.filter { app in
+            guard letter.isEmpty || initial(app.name) == letter else { return false }
+            switch scope {
+            case .all: return true
+            case .connected: return app.connected
+            case .unconnected: return !app.connected
+            case .noAuth: return app.noAuth
+            }
+        }
+        guard order != .standard else { return matches }
+        return matches.sorted { left, right in
+            let comparison = left.name.localizedStandardCompare(right.name)
+            if comparison == .orderedSame { return left.slug < right.slug }
+            return comparison == (order == .ascending ? .orderedAscending : .orderedDescending)
+        }
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    // This bundled index only suggests names. Project data comes from the verified session.
+    private static let directory: [ComposioToolkit] = {
+        let featured = ComposioCatalog.featured
+        guard let url = Bundle.main.url(forResource: "composioDirectory", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let names = try? JSONDecoder().decode([String: String].self, from: data) else { return featured }
+        let known = Set(featured.map(\.slug))
+        return featured + names.compactMap { slug, name -> ComposioToolkit? in
+            guard !known.contains(slug) else { return nil }
+            return ComposioToolkit(slug: slug, name: name, logo: "", description: "", noAuth: false, account: nil)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }()
+
+    func suggestions(for query: String) -> [ComposioToolkit] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty && self == Self() { return ComposioCatalog.featured }
+        let matches = Self.directory.filter {
+            text.isEmpty || $0.name.localizedStandardContains(text) || $0.slug.localizedStandardContains(text)
+                || $0.description.localizedStandardContains(text)
+        }
+        return apply(to: matches)
+    }
+    #endif
+}
+
+struct ComposioFilterBar: View {
+    @Binding var filters: ComposioFilters
+    var linked: Bool
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: dp(16)) {
+                if linked { scope }
+                initial
+                order
+            }.fixedSize(horizontal: true, vertical: false)
+            Menu {
+                if linked { scope }
+                initial
+                order
+                Button("Reset filters") { filters = ComposioFilters() }
+            } label: {
+                Label("Filter and Sort", systemImage: "line.3.horizontal.decrease.circle")
+                    .frame(minHeight: 44)
+            }
+        }
+        .font(Font.hq(.subheadline, weight: .medium))
+        .foregroundStyle(Color.hqTint)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, dp(20))
+    }
+
+    private var scope: some View {
+        Menu {
+            Picker("Filter apps", selection: $filters.scope) {
+                ForEach(ComposioFilters.Scope.allCases, id: \.self) { Text($0.rawValue) }
+            }
+        } label: { caption(filters.scope.rawValue) }
+        .accessibilityIdentifier("connect-apps.filter")
+    }
+
+    private var initial: some View {
+        Menu {
+            Picker("First letter", selection: $filters.letter) {
+                Text("Any letter").tag("")
+                ForEach(ComposioFilters.initials, id: \.self) { Text($0) }
+            }
+        } label: { caption(filters.letter.isEmpty ? "Any letter" : filters.letter) }
+        .accessibilityIdentifier("connect-apps.initial")
+    }
+
+    private var order: some View {
+        Menu {
+            Picker("Sort apps", selection: $filters.order) {
+                ForEach(ComposioFilters.Order.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            if filters != ComposioFilters() {
+                Button("Reset filters") { filters = ComposioFilters() }
+            }
+        } label: { caption(filters.order == .standard ? "Sort" : filters.order.rawValue) }
+        .accessibilityIdentifier("connect-apps.sort")
+    }
+
+    private func caption(_ title: String) -> some View {
+        HStack(spacing: dp(4)) {
+            Text(title)
+            Image(systemName: "chevron.down").imageScale(.small).accessibilityHidden(true)
+        }.frame(minHeight: 44).contentShape(Rectangle())
+    }
+}
+
+/// The project search and All Apps have independent state. A change of order or initial
+/// reuses the same pages. An obsolete search cannot contribute rows to a newer one.
+@MainActor @Observable
+final class ComposioPages {
+    struct Request: Equatable {
+        let session: String
+        let search: String
+        let connected: Bool
+        let revision: Int
+    }
+
+    private(set) var request: Request?
+    private(set) var items: [ComposioToolkit] = []
+    private(set) var error: String?
+    private(set) var complete = false
+    private var cursor = ""
+    private var visited = Set<String>()
+    private var seen = Set<String>()
+
+    func load(_ target: Request?, client: ComposioClient) async {
+        guard let target, !Task.isCancelled else { return }
+        error = nil
+        if request != target {
+            request = target
+            items = []
+            cursor = ""
+            visited = []
+            seen = []
+            complete = false
+            if !target.search.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+        }
+        while !complete && !Task.isCancelled && request == target {
+            do {
+                let page = try await client.toolkits(session: target.session, search: target.search, cursor: cursor,
+                                                     limit: 50, connectedOnly: target.connected)
+                guard !Task.isCancelled, request == target else { return }
+                items.append(contentsOf: page.items.filter { seen.insert($0.slug).inserted })
+                if !page.next.isEmpty && !visited.insert(page.next).inserted {
+                    error = "Composio repeated a page. Refresh the list to try again."
+                    return
+                }
+                cursor = page.next
+                complete = cursor.isEmpty
+            } catch {
+                if !Task.isCancelled && request == target { self.error = error.message }
+                return
+            }
+        }
+    }
+}

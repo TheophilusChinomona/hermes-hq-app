@@ -1,0 +1,206 @@
+import {test,expect,jasper,type Fixture} from './support/fixture'
+import type {Page} from '@playwright/test'
+
+const room_id='fixture-book'
+const row=(page:Page)=>page.getByTitle('Book club',{exact:true})
+const members=[{profile:'default',member_id:'seat-a',handle:'hermes',display_name:'HQ'},
+ {profile:'jasper',member_id:'seat-b',handle:'jasper',display_name:'Jasper'}]
+function approval(id:string){
+ return {kind:'approval',task_id:'task-'+id,member_id:'seat-b',execution_generation:3,
+ approval:{prompt_id:id,description:'Read the sample '+id+'?',command:'Read notes '+id,choices:['once','deny']}}
+}
+async function seed(page:Page,server:Fixture,actions:unknown[]=[]){
+ await jasper(page)
+ const room={room_id,members,name:'Book club',revision:2,latest_seq:0,updated_at:Date.now()/1000-40}
+ const driver={routing_modes:['everyone','auto','lead'],pending_actions:actions,working:false,blocked:false}
+ server.rooms.push(room)
+ server.roomLogs.set(room_id,[])
+ server.roomDrivers.set(room_id,driver)
+ const refresh=()=>server.send('default','','groups.changed',{room_ids:[room_id]})
+ refresh()
+ await expect(row(page)).toBeVisible({timeout:30000})
+ return {room,driver,refresh}
+}
+async function menu(page:Page,name:string){
+ await row(page).click({button:'right'})
+ await page.getByRole('menuitem',{name,exact:true}).click()
+}
+test('group approval follows the exact request, notices changes, handles remote settlement and continues a bounded discussion once', async({hq:{page,server,resize}})=>{
+ const {room,driver,refresh}=await seed(page,server,[approval('one'),approval('two')])
+ await row(page).click()
+ const prompt=page.getByRole('group',{name:'Group requests'})
+ const click=(name:string)=>prompt.getByRole('button',{name,exact:true}).click()
+ await expect(prompt).toContainText('Read notes one')
+ await page.locator('#composer').fill('Keep this draft')
+ await resize(520,500)
+ await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'})
+ await click('Next request · 2')
+ await expect(prompt).toContainText('Read notes two')
+ await page.screenshot({path:'test-results/room-review.png',scale:'css'})
+ await click('Allow once')
+ await expect.poll(()=>server.calls.filter(c=>c.method==='groups.approve')).toMatchObject([
+   {profile:'default',params:{room_id,task_id:'task-two',member_id:'seat-b',execution_generation:3,request_id:'two',choice:'once'}}
+ ])
+ await expect(prompt).toContainText('Read notes one')
+ driver.pending_actions=[approval('new')]
+ await click('Deny')
+ await expect(prompt).toContainText('Read notes new')
+ expect(server.calls.filter(c=>c.method==='groups.approve')).toHaveLength(1)
+ driver.pending_actions=[]
+ room.latest_seq=1
+ server.roomLogs.get(room_id)!.push({kind:'room.activity',actor:{kind:'gateway',id:'worker'},payload:{status:'bounded',discussion_event_id:'chapter'},event_id:'hold',seq:1,created_at:Date.now()/1000})
+ refresh()
+ await expect(prompt.getByRole('button',{name:'Continue discussion'})).toBeVisible({timeout:30000})
+ await click('Continue discussion')
+ await expect(prompt).toHaveCount(0)
+ expect(server.calls.filter(c=>c.method==='groups.continue')).toMatchObject([{params:{room_id,discussion_event_id:'chapter'}}])
+ await expect(page.locator('#composer')).toHaveValue('Keep this draft')
+})
+test('review group context, member-wide policy and disband conditions without switching the active conversation',async({hq:{page,server,resize}})=>{
+ const {room}=await seed(page,server)
+ await page.locator('#composer').fill('Other conversation')
+ await menu(page,'Group info')
+ const dialog=page.getByRole('dialog',{name:'Group info'})
+ const save=dialog.getByRole('button',{name:'Save group info'})
+ await resize(520,500)
+ await page.emulateMedia({colorScheme:'light',reducedMotion:'reduce'})
+ await dialog.getByLabel('Purpose').fill('  Review    chapter  two ')
+ await dialog.getByLabel('Shared notes').fill('🎨'.repeat(1025))
+ await expect(save).toBeDisabled()
+ await dialog.getByLabel('Shared notes').fill('Check the sketches.')
+ await dialog.getByLabel('Who replies').selectOption('lead')
+ await dialog.getByLabel('Lead Bot').selectOption('seat-b')
+ await dialog.screenshot({path:'test-results/group-info.png',scale:'css'})
+ await save.press('Enter')
+ await expect.poll(()=>server.roomContexts.get(room_id)).toMatchObject({purpose:'Review chapter two',notes:'Check the sketches.',routing:'lead',lead_member_id:'seat-b'})
+ await dialog.locator('summary').filter({hasText:'@jasper'}).click()
+ await dialog.getByLabel('Approvals for Jasper').selectOption('smart')
+ await expect(dialog).toContainText('every chat with Jasper')
+ expect(server.calls.filter(c=>c.method==='config.set')).toHaveLength(0)
+ await dialog.getByRole('button',{name:'Apply to Jasper'}).press('Enter')
+ await expect.poll(()=>server.groupModes.get('jasper')).toBe('smart')
+ expect(server.groupModes.has('default')).toBe(false)
+ await dialog.locator('summary').filter({hasText:'Disband group'}).click()
+ const close=dialog.getByRole('button',{name:'Disband group',exact:true})
+ await expect(close).toBeDisabled()
+ await dialog.getByLabel('Type Book club to confirm').fill('Book club')
+ room.revision++
+ await close.click()
+ await expect(dialog).toContainText('This group changed')
+ expect(server.calls.filter(c=>c.method==='groups.disband')).toHaveLength(0)
+ await dialog.getByRole('button',{name:'Reload group info'}).click()
+ await expect(dialog.getByRole('alert')).toHaveCount(0)
+ await dialog.locator('summary').filter({hasText:'Disband group'}).click()
+ await expect(dialog.getByLabel('Type Book club to confirm')).toHaveValue('')
+ await expect(close).toBeDisabled()
+ await dialog.getByLabel('Type Book club to confirm').fill('Book club')
+ await close.click()
+ await expect(dialog).toHaveCount(0)
+ await expect(page.locator('#composer')).toHaveValue('Other conversation')
+ expect(server.calls.filter(c=>c.method==='groups.disband')).toHaveLength(1)
+ await expect.poll(()=>server.rooms).toHaveLength(0)
+})
+test('group pins and sections survive gateway refresh and restart, a draft prevents disbanding',async({hq:{page,server}})=>{
+ const {refresh}=await seed(page,server)
+ await menu(page,'Pin group')
+ const pin=page.locator('.pin-grid').getByTitle('Book club',{exact:true})
+ await expect(pin).toBeVisible()
+ refresh()
+ await pin.click()
+ await page.locator('#composer').fill('Group draft')
+ await page.reload()
+ await expect(pin).toBeVisible({timeout:30000})
+ await expect(page.locator('#composer')).toHaveValue('Group draft')
+ await menu(page,'Group info')
+ const dialog=page.getByRole('dialog',{name:'Group info'})
+ await dialog.locator('summary').filter({hasText:'Disband group'}).click()
+ await expect(dialog).toContainText('clear the group draft first')
+ await expect(dialog.getByRole('button',{name:'Disband group',exact:true})).toHaveCount(0)
+ await page.keyboard.press('Escape')
+ await pin.click({button:'right'})
+ await page.getByRole('menuitem',{name:'Move to section',exact:true}).press('ArrowRight')
+ await page.getByRole('menuitem',{name:'New section',exact:true}).click()
+ await page.locator('dialog input').fill('Club projects')
+ await page.locator('dialog .primary').click()
+ await expect(pin).toHaveCount(0)
+ await page.reload()
+ await expect(page.locator('.sidebar')).toContainText('Club projects',{timeout:30000})
+ await expect(row(page)).toBeVisible()
+ expect(server.calls.some(c=>c.method==='profiles.configure'&&c.params.name?.startsWith('room:'))).toBe(false)
+})
+
+test('a group is discoverable from a member, feedback is local and only one stop reaches the gateway', async({hq:{page,server,resize}})=>{
+ await resize(1400,850)
+ const {room,driver,refresh}=await seed(page,server)
+ server.roomLogs.get(room_id)!.push({kind:'turn.settled',event_id:'passed',seq:1,created_at:Date.now()/1000,actor:{kind:'gateway',id:'service'},payload:{member_id:'seat-b',passed:true}})
+ room.latest_seq=1
+ refresh()
+ await page.locator('.inspector').getByRole('button',{name:'Book club'}).click()
+ const dialog=page.getByRole('dialog',{name:'Group info'})
+ await dialog.locator('summary').filter({hasText:'Activity'}).click()
+ await expect(dialog).toContainText('Jasper passed')
+ await dialog.locator('summary').filter({hasText:'Name and photo'}).click()
+ const image=await page.evaluate(()=>{
+   const c=document.createElement('canvas')
+   c.width=20;c.height=25
+   c.getContext('2d')!.fillRect(0,0,20,20)
+   return c.toDataURL().split(',')[1]
+ })
+ await dialog.locator('input[type=file]').setInputFiles({name:'Studio.png',mimeType:'image/png',buffer:Buffer.from(image,'base64')})
+ await expect(dialog.locator('img.face.photo')).toHaveCount(1)
+ await dialog.getByRole('button',{name:'Save name and photo'}).click()
+ await expect(row(page).locator('img.face.photo')).toHaveCount(1)
+ expect(server.avatars.size).toBe(0)
+ expect(JSON.stringify(server.calls)).not.toContain('base64,')
+ await dialog.getByRole('button',{name:'Open chat'}).click()
+ await page.reload()
+ await expect(row(page).locator('img.face.photo')).toHaveCount(1,{timeout:30000})
+ const input=page.locator('#composer')
+ await input.pressSequentially('@jas')
+ await expect(page.getByRole('option',{name:/Jasper/})).toBeVisible()
+ await input.press('Tab')
+ await expect(input).toHaveValue('@jasper ')
+ await input.pressSequentially('Share notes')
+ await input.press('Enter')
+ await expect.poll(()=>server.calls.find(c=>c.method==='groups.send')?.params.payload.text).toBe('@jasper Share notes')
+ driver.working=true
+ refresh()
+ const stop=page.getByRole('button',{name:'Stop reply'})
+ await expect(stop).toBeVisible({timeout:30000})
+ await stop.evaluate(b=>{(b as HTMLElement).click();(b as HTMLElement).click()})
+ await expect(stop).toHaveCount(0,{timeout:20000})
+ expect(server.calls.filter(c=>c.method==='groups.stop')).toMatchObject([{profile:'default',params:{room_id}}])
+})
+
+test('timed and permanent room mutes survive reload without muting a member or discarding the draft',async({hq:{page,server}})=>{
+  await seed(page,server)
+  await page.locator('#composer').fill('Member draft')
+  const item=(name:string)=>page.getByRole('menuitem',{name,exact:true})
+  const mute=async(label:string,choice:string)=>{
+    await row(page).click({button:'right'})
+    await item(label).press('ArrowRight')
+    await item(choice).press('Enter')
+  }
+  const room='room:'+room_id
+  const prefs=()=>page.evaluate(()=>{
+    const p=JSON.parse(localStorage.getItem('hq.settings')||'{}')
+    return { muted:p.muted??[], timed:p.muteUntil??{} }
+  })
+  const start=Date.now()
+  await mute('Mute group','Eight hours')
+  await expect.poll(async()=> (await prefs()).timed[room]).toBeGreaterThanOrEqual(start+8*3600000-1000)
+  expect((await prefs()).timed[room]).toBeLessThanOrEqual(Date.now()+8*3600000+1000)
+  await page.reload()
+  await expect(row(page)).toBeVisible()
+  await page.getByTitle('Jasper',{exact:true}).click({button:'right'})
+  await expect(item('Mute Bot')).toBeVisible()
+  await expect(item('Unmute')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await mute('Change mute duration','Until I unmute')
+  await expect.poll(async()=> (await prefs()).muted).toContain(room)
+  expect((await prefs()).timed).not.toHaveProperty(room)
+  await page.reload()
+  await menu(page,'Unmute')
+  await expect.poll(async()=> (await prefs()).muted).not.toContain(room)
+  await expect(page.locator('#composer')).toHaveValue('Member draft')
+})

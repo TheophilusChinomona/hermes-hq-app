@@ -1,0 +1,1388 @@
+import {itemMetadata,sourceMetadata} from './vault'
+import {EditCache,displayExtras} from '../src/shared/changedFiles'
+import {activityPayload} from '../src/shared/providerActivity'
+import {ToolOutputs} from './toolOutputs'
+import {ConversationModes,correctReply,questionGuidance} from './conversationModes'
+import {conversationText} from '../src/shared/busyMode'
+import { primaryChat } from '../src/shared/sessionVisibility'
+import { readTranscriptPage } from './transcriptPage'
+import { projectDirectory, projectKey } from '../src/shared/projectChats'
+import {ThreadSeeds,startSideThread} from './threadSessions'
+import {seededInput} from '../src/shared/threads'
+import { chatReports, controlActions } from '../src/shared/agent'
+import { CommandHistory } from './commandHistory'
+import { accessMessage, approvalRequest } from '../src/shared/hermesCommands'
+import { HermesCommands } from './hermesCommands'
+import type * as W from '../vendor/hermes/gateway-contract.generated'
+import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
+import type { GatewayEvent } from '../vendor/hermes/gateway-events'
+import {isLocalModelAPI, savedURL} from '../src/shared/browser'
+import type { ServerRequest } from '../vendor/hermes/json-rpc-channel'
+import {reachability} from './gatewayReachability'
+import { bootstrap, clientFor, validProfile } from './connection'
+import { Profiles } from './profiles'
+import { Files } from './files'
+import { chatFileLimitMessage, maxChatFiles } from '../src/shared/attachmentLimit'
+import type { Upload } from './uploads'
+import {chatTitle, checkListed} from '../src/shared/sessionReview'
+import { actionPayload, checkSessionEdit, filteredSessions } from './sessionHistory'
+import { presentQuestion, clarifyLocks,promptDeadline, promptReview } from '../src/shared/questions'
+import {
+  allowedMethods,
+  type Bot,
+  type Chat,
+  type DesktopEvent,
+  type Ops,
+  type Outgoing,
+  type Page,
+  type Question,
+  type Receipt,
+  type RpcName,
+} from '../src/shared/types'
+import { errorText, hash, keyFor, millis, record, string, storedId } from '../src/shared/identity'
+import { extractFiles, questionOf, short, toMessages, plain } from '../src/shared/messages'
+import { cleanPreviewText } from '../src/hq/bot-preview'
+import { lastShownMessage } from '../src/shared/chatPreview'
+import { displayText, hiddenBody, hiddenMessage } from '../src/shared/displayContent'
+import { visibleRow } from '../src/shared/timeline'
+import { DisplayHistory } from './displayHistory'
+import { compressionReceipt } from './compression'
+
+const TITLE = 'Bot Chat'
+const HISTORY_PAGE_SIZE = 90
+const chatEvents = new Set([
+  'message.start',
+  'message.delta',
+  'message.interim',
+  'notice',
+  'notification.show',
+  'notification.clear',
+  'plugin.card',
+  'reasoning.available',
+  'thinking.delta',
+  'reasoning.delta',
+  'status.update',
+  'tool.generating',
+  'tool.output_risk',
+  'message.complete',
+  'tool.start',
+  'tool.progress',
+  'tool.complete',
+  'session.title',
+  'todo.updated',
+  'subagent.spawn_requested',
+  'subagent.start',
+  'subagent.tool',
+  'subagent.progress',
+  'subagent.complete',
+  'message.reaction',
+  'approval.request',
+  'clarify.request',
+  'approval.settled',
+  'clarify.settled',
+  'request.cancel',
+  'session.info',
+  'error',
+  'session.replay_gap',
+])
+const ref = (profile: string, sid: string, id: string) => JSON.stringify([profile, sid, id])
+
+import { readControls,changeModel } from './chatModel'
+// The host is supplied by the gateway. Display a single unambiguous DNS
+// name, never a page title, userinfo, path, query or lookalike URL.
+function vaultHost(site: unknown, origin: unknown) {
+  const parse = (input: unknown) => {
+    if (typeof input !== 'string' || input.length > 262 ||
+        !/^(?:https:\/\/)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/?$/i.test(input)) return
+    return input.replace(/^https:\/\//i, '').replace(/\/$/, '').toLowerCase()
+  }
+  const host = parse(site || origin)
+  return host && (!origin || parse(origin) === host) ? host : undefined
+}
+
+function sessionCreationError(error: unknown) {
+  if (/does not support these session options:.*\bcwd(?:_explicit)?\b/i.test(String(error)))
+    return new Error('This gateway doesn’t support working folders. Your message was not sent. Update Hermes or clear the default folder in Typing & shortcuts.')
+  return error
+}
+export class Hermes {
+  defaultFolder?: (profile:string)=>Promise<string>
+  private async newChatFolder(profile:string){
+    const cwd=await this.defaultFolder?.(profile)
+    return cwd?{cwd,cwd_explicit:true}:{}
+  }
+  private groupOwner?: GatewayClient
+  private clients = new Map<string, GatewayClient>()
+  // A transport can reconnect without the wrapper object changing. Guard
+  // delayed reads and sends against both a new account and a new socket.
+  private connections = new WeakMap<GatewayClient, symbol>()
+  private currentConnection(profile: string, client: GatewayClient) {
+    const connection = this.connections.get(client)
+    return () => this.clients.get(profile) === client && this.connections.get(client) === connection
+  }
+  threadSeeds=new ThreadSeeds()
+  outputs=new ToolOutputs()
+  shots?:import('./screenShots').ScreenShots
+  conversation=new ConversationModes()
+  commandHistory=new CommandHistory()
+  readonly commands=new HermesCommands({
+    client: profile => this.client(profile),
+    current: (profile,sid,client) => this.clients.get(profile) === client && this.hasChat(profile,sid),
+    snapshot: (profile,sid) => this.subscribe(profile,sid),
+    history: () => this.commandHistory,
+  })
+  private editCache=new EditCache()
+  readonly displayHistory = new DisplayHistory(HISTORY_PAGE_SIZE)
+  private workspaces = new Map<string, string>()
+  private compressions = new Set<string>()
+  private compressionPlans = new Map<string, {focus:string;revision:number;generation:number;current:() => boolean}>()
+  private subscriptions = new Map<string, string>()
+  private requests = new Map<string, { frame: ServerRequest; question: Question }>()
+  private promptDeadlines = new Map<string, number>()
+  private deadline(profile: string, sid: string, id: string, p: Record<string, unknown>) {
+    const key = ref(profile, sid, id)
+    const at = Math.min(this.promptDeadlines.get(key) ?? Infinity, promptDeadline(p) ?? Infinity)
+    if (!Number.isFinite(at)) return
+    this.promptDeadlines.set(key, at)
+    return at
+  }
+  private pendingQuestion(profile: string, sid: string, p: W.CanonicalPendingPrompt) {
+    return { ...questionOf(p), expiresAt: this.deadline(profile, sid, p.prompt_id, record(p)) }
+  }
+  private creating = new Map<string, Promise<string>>()
+  private previewCache = new Map<string, { stamp: string; preview: Partial<Bot> }>()
+  private finishedProcesses = new Map<string, string>()
+  profiles = new Profiles(() => this.client('default'))
+  constructor(
+    readonly files: Files,
+    private emit: (ev: DesktopEvent) => void,
+    private makeClient = clientFor,
+    private browser?:{preview:(profile:string,frame:ServerRequest)=>Promise<void>;revoke:(profile?:string)=>void},
+  ) {}
+  forgetProfile(profile:string){
+    this.commandHistory.disconnect(profile)
+    this.creating.delete(profile)
+    this.commands.clear(profile)
+    this.displayHistory.forget(profile)
+    for (const key of this.workspaces.keys()) if (key.startsWith(profile+'::')) this.workspaces.delete(key)
+    for (const [key, owner] of this.finishedProcesses) if (owner === profile) this.finishedProcesses.delete(key)
+    this.shots?.forget(profile)
+    this.outputs.forget(profile)
+    this.conversation.detach(profile)
+    const old=this.clients.get(profile)
+    this.clients.delete(profile)
+    old?.kill()
+    this.editCache.clear(profile)
+    for(const key of this.subscriptions.keys())if(key.startsWith(profile+'::'))this.subscriptions.delete(key)
+    for(const key of this.requests.keys())if(JSON.parse(key)[0]===profile)this.requests.delete(key)
+    for(const key of this.promptDeadlines.keys())if(JSON.parse(key)[0]===profile)this.promptDeadlines.delete(key)
+    this.previewCache.delete(profile)
+    this.profiles.rows.delete(profile)
+    this.profiles.local.delete(profile)
+  }
+  close() {
+    this.commands.clear()
+    this.commandHistory.disconnect()
+    this.finishedProcesses.clear()
+    this.browser?.revoke()
+    this.conversation.detach()
+    this.shots?.forget()
+    this.outputs.forget()
+    this.groupOwner?.kill()
+    this.groupOwner = undefined
+    this.clients.forEach((c) => c.kill())
+    this.clients.clear()
+    this.subscriptions.clear()
+    this.displayHistory.forget()
+    this.workspaces.clear()
+    this.compressionPlans.clear()
+    this.editCache.clear()
+    this.requests.clear()
+    this.promptDeadlines.clear()
+    this.creating.clear()
+    this.previewCache.clear()
+  }
+  wakeReads() {
+    for (const client of this.clients.values())reachability(client).wake()
+  }
+  client(profile: string, start = false) {
+    if (!validProfile(profile) || (profile !== 'default' && !this.profiles.rows.has(profile)))
+      throw new Error('Unknown Hermes profile.')
+    const prior = this.clients.get(profile)
+    if (prior) return prior
+    const c = this.makeClient(profile, start)
+    this.clients.set(profile, c)
+    c.on('event', (e: GatewayEvent) => {
+      if (this.clients.get(profile) !== c) return
+      if (e.type === 'gateway.ready')reachability(c).socket(true)
+      if (e.type === 'gateway.reconnecting')reachability(c).reconnect()
+      if (e.type === 'gateway.start_timeout')reachability(c).socket(false)
+      this.onEvent(profile, e)
+    })
+    c.on('request', (r: ServerRequest) => {
+      if (this.clients.get(profile) === c) this.onRequest(profile, r)
+    })
+    c.on('exit', () => this.offline(profile, c))
+    c.start()
+    c.drain()
+    return c
+  }
+  private offline(profile: string, c: GatewayClient) {
+    if (this.clients.get(profile) !== c) return
+    this.connections.set(c, Symbol())
+    this.creating.delete(profile)
+    this.commandHistory.disconnect(profile)
+    this.commands.clear(profile)
+    this.displayHistory.forget(profile)
+    reachability(c).socket(false)
+    this.conversation.detach(profile)
+    for (const k of this.subscriptions.keys()) if (k.startsWith(profile + '::')) this.subscriptions.delete(k)
+    for (const k of this.requests.keys()) if (JSON.parse(k)[0] === profile) this.requests.delete(k)
+    this.browser?.revoke(profile)
+    this.emit({ kind: 'connection', profile, state: 'offline' })
+  }
+  private async processClosed(profile: string, sid: string, id: string) {
+    const client = this.clients.get(profile)
+    const key = JSON.stringify([profile, sid, id])
+    if (!client || !id || id.length > 512 || this.finishedProcesses.has(key)) return
+    this.finishedProcesses.set(key, profile)
+    if (this.finishedProcesses.size > 512) this.finishedProcesses.delete(this.finishedProcesses.keys().next().value!)
+    try {
+      const { processes } = await client.request<W.ProcessListResult>('process.list', { session_id: sid }, 15000)
+      if (client !== this.clients.get(profile)) return
+      const row = processes?.find((p) => p.session_id === id)
+      if (!row || (!Number.isInteger(row.exit_code) && !/^(failed|exited|completed|finished|killed|stopped|error|done)$/i.test(row.status ?? ''))) {
+        this.finishedProcesses.delete(key)
+        return
+      }
+      const failed = !!row.exit_code || /^(failed|killed|error)$/i.test(row.status ?? '')
+      // The command and its output may contain secrets. Only the status can leave the service.
+      this.emit({ kind:'chat', profile, sid, type:'process.finished', payload:{ process_id:id, failed } })
+    } catch {
+      if (client === this.clients.get(profile)) this.finishedProcesses.delete(key)
+    }
+  }
+  private onEvent(profile: string, e: GatewayEvent) {
+    const { type, session_id: sid } = e
+    if(type==='gateway.ready')this.outputs.ready(profile,record(e.payload).performance)
+    if (type === 'gateway.ready' || type === 'gateway.reconnecting' || type === 'gateway.start_timeout') {
+      if (type !== 'gateway.ready') {
+        const client = this.clients.get(profile)
+        if (client) this.connections.set(client, Symbol())
+        this.creating.delete(profile)
+        this.commandHistory.disconnect(profile)
+        this.commands.clear(profile)
+        this.displayHistory.forget(profile)
+        this.browser?.revoke(profile)
+        // A server request belongs to the socket that delivered it. The next
+        // connection will issue fresh frames for any still-open requests.
+        for (const key of this.requests.keys()) if (JSON.parse(key)[0] === profile) this.requests.delete(key)
+      }
+      this.emit({
+        kind: 'connection',
+        profile,
+        state:
+          type === 'gateway.ready' ? 'online' : type === 'gateway.reconnecting' ? 'reconnecting' : 'offline',
+      })
+      return
+    }
+    const p = activityPayload(type,record(e.payload))
+    if (type === 'btw.complete' || type === 'background.complete') {
+      try { this.commandHistory.complete(profile, type === 'btw.complete' ? 'btw' : 'bg', string(p.task_id), string(p.text)) }
+      catch { this.emit({kind:'noticeError',detail:'Unlock secure storage to restore side answers.'}) }
+      return
+    }
+    if (type === 'terminal.close' && sid && !e.replayed) {
+      void this.processClosed(profile, sid, string(p.process_id).trim())
+      return
+    }
+    // Newer gateways also invalidate the model catalog when accounts change.
+    const catalogEvent: string = type
+    if (catalogEvent === 'model_catalog.changed' || catalogEvent === 'accounts.changed')
+      return this.emit({ kind: 'usageChanged', profile, accounts: catalogEvent === 'accounts.changed' })
+    if(sid&&!e.replayed&&(type==='preview.open'||type==='preview.close')){
+      const raw=string(p.url).trim()
+      const url=raw?savedURL(raw):undefined
+      if(!url&&(raw||type==='preview.open'))return
+      if(type==='preview.open' && url && isLocalModelAPI(url))return
+      this.emit({kind:'preview',sid,profile,url:url??'',label:string(p.label).trim().slice(0,100),close:type==='preview.close'})
+      return
+    }
+    if (type.startsWith('voice.')) {
+      this.emit({ kind: 'voice', profile, type, text: string(p.text || p.state || p.error) })
+      return
+    }
+    if (type === 'cron.changed') return this.emit({ kind: 'refresh', profile, jobs: true })
+    if (type === 'groups.changed' || type === 'sessions.changed') {
+      this.emit({ kind: 'refresh', profile, rooms: type === 'groups.changed' })
+      return
+    }
+    if (!sid || !chatEvents.has(type)) return
+    if (type.startsWith('tool.') && hiddenBody(p)) return
+    if(type==='tool.complete'){
+      const extra=displayExtras(string(p.name),p)
+      if(!p.is_error){
+        this.editCache.capture(profile,sid,string(p.tool_id)||string(p.tool_call_id),string(p.name),extra)
+        if(extra.imagePath)this.files.track([{id:'live',role:'tool',time:0,text:'',imagePath:extra.imagePath}],undefined,profile,sid)
+      }
+      p.screen_capture=this.shots?.capture(profile,sid,p)
+      p.output_token=this.outputs.capture(profile,sid,p,plain(p.result_text||p.result||p.summary))
+    }
+    if(type==='message.start'&&e.admission_id)this.conversation.started(profile,sid,e.admission_id)
+    if (type === 'approval.request' || type === 'clarify.request') {
+      const at = this.deadline(profile, sid, string(p.prompt_id || p.request_id), p)
+      if (at) p.deadline_at = at
+    }
+    if (type === 'approval.settled' || type === 'clarify.settled' || type === 'request.cancel')
+      this.promptDeadlines.delete(ref(profile, sid, string(p.prompt_id ?? p.request_id ?? p.id)))
+    if (type === 'request.cancel') this.requests.delete(ref(profile, sid, string(p.id)))
+    if (type === 'message.complete') this.previewCache.delete(profile)
+    if ((type === 'message.complete' || type === 'message.interim') && !hiddenMessage(p, type === 'message.interim')) {
+      const shown = visibleRow({ ...p, role: 'assistant' }, displayText(p))
+      if (shown?.role === 'assistant')
+        this.files.track([{ id: 'live', role: 'assistant', time: 0, ...extractFiles(shown.text) }], undefined, profile, sid)
+    }
+    const payload =
+      type === 'session.info'
+        ? {
+            running: p.running,
+            revision: p.revision,
+            model: p.model,
+            reasoning_effort: p.reasoning_effort,
+            service_tier: p.service_tier,
+            approval_mode: p.approval_mode,
+            yolo: p.yolo,
+            context_length: p.context_length,
+            provider: p.provider,
+            pending: p.pending_submissions ?? p.pending,
+            queue_held: p.queue_held,
+          }
+        : p
+    this.emit({
+      kind: 'chat',
+      profile,
+      sid,
+      type,
+      payload,
+      seq: e.seq,
+      epoch: e.replay_epoch,
+      run: e.admission_id,
+      generation:
+        e.execution_generation ??
+        (typeof p.execution_generation === 'number' ? p.execution_generation : undefined),
+    })
+  }
+  private onRequest(profile: string, frame: ServerRequest) {
+    const { id, method, params: p } = frame
+    const sid = p.session_id
+    if(this.browser&&(method==='preview.read'||method==='preview.act')){
+      void this.browser.preview(profile,frame).catch(()=>frame.fail(-32603,'The page could not be shared.'))
+      return
+    }
+    if (
+      !sid ||
+      !['approval', 'clarify', 'secret', 'sudo', 'connection', 'vault.code', 'vault.unlock_prompt','vault.save_login'].includes(
+        method,
+      )
+    ) {
+      frame.fail(-32601, 'This request is unavailable in HQ Bot.')
+      return
+    }
+    const question = presentQuestion({
+      id,
+      ...((method==='vault.code' || method==='vault.save_login') ? {vaultHost:vaultHost(p.site,p.origin)} : {}),
+      ...(method==='vault.code'? {protectedKind:'code' as const,site:string(p.site)} :
+         method==='vault.unlock_prompt'? {protectedKind:'unlock' as const,site:string(p.display_name)} :
+         method==='vault.save_login'? {protectedKind:'save' as const,site:string(p.site || p.origin)} :
+         method==='secret'?{protectedKind:'password' as const,site:string(p.env_var)}:{}),
+      recommended:string(p.recommended??p.recommended_choice)||undefined,
+      locked:method==='clarify'?clarifyLocks(p.answers):undefined,
+      type: method.startsWith('vault.') ? 'secret' : (method as Question['type']),
+      generation: 0,
+      rpc: true,
+      frame: crypto.randomUUID(),
+      expiresAt: this.deadline(profile, sid, id, p),
+      reasonAllowed: method === 'approval' && (p.kind === 'access' || p.kind === 'network'),
+      context:
+        method === 'approval'
+          ? JSON.stringify([p.request_id, p.kind, p.path, p.access, p.host, p.risk, p.tool_name])
+          : undefined,
+      title:
+        (method==='vault.code'?'Enter verification code':method==='vault.save_login'?'Save login in vault?':
+         method==='vault.unlock_prompt'?'Unlock vault':'') ||
+        string(p.question || p.description || p.prompt || p.label) ||
+        (method === 'approval' ? 'Allow this action?' : 'Hermes needs your input'),
+      detail:
+        method === 'approval'
+          ? [p.command, p.path, p.access, p.host, p.risk]
+              .map((v) => string(v))
+              .filter(Boolean)
+              .join('\n')
+          : string(p.command || p.reason || p.hint || p.origin),
+      choices: Array.isArray(p.choices) ? p.choices : undefined,
+      questions: Array.isArray(p.questions) ? p.questions : undefined,
+      targets: Array.isArray(p.targets) ? p.targets : undefined,
+    }, p)
+    this.requests.set(ref(profile, sid, id), { frame, question })
+    this.emit({ kind: 'request', profile, sid, request: question })
+  }
+  protectedPrompt(a: Ops['answer'][0]) {
+    const q = this.requests.get(ref(a.profile, a.sid, a.id))?.question
+    if (!q?.rpc || !q.vaultHost || !a.rpc || a.type !== 'secret' || q.type !== 'secret' ||
+        a.value !== '' || a.dismiss || a.lock || a.answers || a.reason || q.questions || q.choices?.length ||
+        !a.frame || q.frame !== a.frame || a.generation !== q.generation || a.review !== promptReview(q) ||
+        (q.protectedKind !== 'code' && q.protectedKind !== 'save') ||
+        (q.expiresAt && q.expiresAt <= Date.now()))
+      throw Error('Review the current vault request before entering a response.')
+    return { site: q.vaultHost, field: q.protectedKind, expires: Math.min(q.expiresAt ?? Infinity, Date.now() + 180_000) }
+  }
+  private deciding=new Set<string>()
+  async answer(a: Ops['answer'][0]) {
+    const key=ref(a.profile,a.sid,a.id)
+    if(this.deciding.has(key))throw Error('A response is already being checked.')
+    this.deciding.add(key)
+    try {return await this.respond(a)}finally{this.deciding.delete(key)}
+  }
+  private async respond(a: Ops['answer'][0]):Promise<{question:Question;remaining?:string[]}> {
+    if (a.dismiss && (a.dismiss !== true || a.type !== 'clarify' || a.value !== '' || a.answers || a.lock || a.reason))
+      throw Error('Only an unanswered question can be dismissed.')
+    const client = this.client(a.profile)
+    const check = (q: Question) => {
+      if (
+        q.type !== a.type ||
+        q.id !== a.id ||
+        q.generation !== a.generation ||
+        promptReview(q) !== a.review ||
+        q.frame !== a.frame
+      )
+        throw new Error('This request changed. Review the current request before responding.')
+      if (q.expiresAt && q.expiresAt <= Date.now()) throw new Error('This request expired. Refresh the chat.')
+      if (q.type === 'approval' && !(q.choices?.length ? q.choices : ['once', 'deny']).includes(a.value))
+        throw new Error('Choose an available decision.')
+      if (
+        a.reason &&
+        (!q.reasonAllowed || a.value !== 'deny' || typeof a.reason !== 'string' || a.reason.length > 1000)
+      )
+        throw new Error('This decision does not support that reason.')
+    }
+    if (a.rpc) {
+      const key = ref(a.profile, a.sid, a.id)
+      const target = this.requests.get(key)
+      if (!target || target.question.type !== a.type) throw new Error('This request is no longer pending.')
+      check(target.question)
+      const q=target.question
+      if(a.lock){
+        const {qid,answer}=a.lock
+        if(q.type!=='clarify'|| !q.questions?.some(item=>item.qid===qid) || Object.hasOwn(q.locked??{},qid) ||
+          (answer!==null && (typeof answer!=='string' || !answer.trim()))) throw Error('Review this question again.')
+        const result=await client.request<W.ClarifyLockResult>('clarify.lock',{request_id:a.id,question_id:qid,answer})
+        if(result.status!=='ok' || this.requests.get(key)!==target)throw Error('This question has expired or changed.')
+        q.locked={...q.locked,[qid]:answer}
+        const remaining=result.remaining??q.questions.filter(item=>!Object.hasOwn(q.locked!,item.qid)).map(item=>item.qid)
+        if(!remaining.length){this.requests.delete(key);this.promptDeadlines.delete(key)}
+        return {question:q,remaining}
+      }
+      if(q.type==='connection' && !['approve','skip'].includes(a.value)) throw Error('Review this connection again.')
+      // A closing frame without answers cancels only the remaining questions.
+      // Hermes keeps any answers already locked on the request.
+      const result = a.dismiss ? {}
+        : a.type === 'approval'
+          ? { choice: a.value, ...(a.reason?.trim() ? { reason: a.reason.trim() } : {}) }
+          : a.type === 'clarify'
+            ? { answers: Object.fromEntries((q.questions??[]).map(item=>[item.qid,
+               Object.hasOwn(q.locked??{},item.qid)?q.locked![item.qid]:a.answers?.[item.qid]??null])) }
+            : a.type === 'connection'
+              ? {
+                  settled_by: 'continue',
+                  targets: (target.question.targets ?? []).map((t) => ({
+                    name: t.name,
+                    status: a.value === 'approve' ? 'approved' : 'skipped',
+                  })),
+                }
+              : { value: a.value || (q.protectedKind && q.protectedKind!=='password' ? '' : null) }
+      if (target.frame.respond(result) === false) throw new Error('Reconnect to Hermes before answering.')
+      this.requests.delete(key)
+      this.promptDeadlines.delete(key)
+      return {question:q}
+    }
+    // The canonical wire accepts only four fields. Verify the full displayed
+    // prompt against the owner immediately before its generation-fenced answer.
+    if (!this.hasChat(a.profile, a.sid)) throw new Error('Reconnect and review the request first.')
+    const snapshot = await this.subscribe(a.profile, a.sid)
+    const pending = snapshot.prompts?.find((q) => q.prompt_id === a.id && q.kind === a.type)
+    if (
+      !pending ||
+      snapshot.session_id !== a.sid ||
+      snapshot.execution_generation !== a.generation ||
+      this.clients.get(a.profile) !== client ||
+      (snapshot.info.profile_name && snapshot.info.profile_name !== a.profile)
+    )
+      throw new Error('This request is no longer pending.')
+    const question=this.pendingQuestion(a.profile,a.sid,pending)
+    check(question)
+    if(a.lock)throw Error('This gateway needs the whole answer.')
+    const payload = { session_id: a.sid, prompt_id: a.id, execution_generation: a.generation }
+    const result =
+      a.type === 'approval'
+        ? await client.request<W.PromptResponseResult>('approval.respond', { ...payload, choice: a.value })
+        : await client.request<W.PromptResponseResult>('clarify.respond', { ...payload, answer: a.value })
+    if (result.status !== 'resolved' || result.prompt_id !== a.id)
+      throw new Error('This request was already resolved or expired.')
+    this.promptDeadlines.delete(ref(a.profile, a.sid, a.id))
+    return {question}
+  }
+  async rpc(profile: string, method: RpcName, params: Record<string, unknown>) {
+    if (!allowedMethods.includes(method)) throw new Error('This Hermes action is unavailable.')
+    if ('profile' in params) throw new Error('Profile selection must match the active connection.')
+    if (method === 'commands.catalog' || method === 'complete.slash') {
+      const sid = params.session_id
+      if (sid != null && (typeof sid !== 'string' || !this.hasChat(profile, sid)))
+        throw Error('Open this conversation to browse commands.')
+      const scope = sid ? {session_id: sid} : {profile}
+      if (method === 'commands.catalog') return this.client(profile).request(method, scope)
+      const text = string(params.text)
+      if (!/^\/[\w.:-]+[ \t][^\r\n]*$/.test(text) || text.length > 2048) throw Error('Choose a command to complete.')
+      return this.client(profile).request(method, {...scope, text})
+    }
+    if(method==='vault.list'||method==='vault.sources'){
+      const response=record(await this.client(profile).request(method,{profile}))
+      return method==='vault.list'?{items:itemMetadata(response.items??[])}:{sources:sourceMetadata(response.sources??[])}
+    }
+    if(method==='skills.manage'){
+      const {action,query,page}=params
+      if(action==='browse'&&Number.isSafeInteger(page)&&Number(page)>0)
+        return this.client(profile).request(method,{profile,action,page,page_size:20},60000)
+      if((action==='inspect'||action==='search'||action==='install')&&typeof query==='string'&&
+        query.trim()&&query.length<=1024&&!/[\x00-\x1f]/.test(query))
+        return this.client(profile).request(method,{profile,action,query},60000)
+      if(action!=='browse'&&action!=='inspect'&&action!=='search'&&action!=='install')
+        throw Error('This Marketplace action is unavailable.')
+      throw Error('Choose a skill from Marketplace.')
+    }
+    if(method==='delegation.status')return this.client(profile).request(method,{profile})
+    if(method==='session.foreign.list'){
+      const {source,offset=0}=params
+      if(source!==undefined&&source!=='claude'&&source!=='codex'||!Number.isSafeInteger(offset)||Number(offset)<0)
+        throw Error('Choose a valid coding session source and page.')
+      return this.client(profile).request(method,{profile,source,offset,limit:50},60000)
+    }
+    if(method==='session.foreign.preview'||method==='session.foreign.import'){
+      const id=string(params.id)
+      if(!id||id.length>4096||/[\x00-\x1F]/.test(id))throw Error('Choose a session from the gateway.')
+      return this.client(profile).request(method,{profile,id},60000)
+    }
+    if (method === 'setup.runtime_check') return this.client(profile).request(method, {})
+    if (['groups.capabilities', 'groups.create', 'groups.members.update'].includes(method)) {
+      if (profile !== 'default') throw new Error('Choose the primary gateway for groups.')
+      if (method !== 'groups.capabilities') {
+        const members = params.members
+        if (
+          !Array.isArray(members) ||
+          members.length < 2 ||
+          members.length > 6 ||
+          new Set(members.map((m) => m?.profile)).size !== members.length ||
+          members.some(
+            (m) =>
+              !this.profiles.rows.has(m?.profile) ||
+              m.target?.kind !== 'local' ||
+              m.target?.profile !== m.profile,
+          )
+        ) {
+          throw new Error('Choose two to six different Bots from this Mac.')
+        }
+      }
+      if (this.makeClient === clientFor && bootstrap('default')) {
+        if (!this.groupOwner) {
+          this.groupOwner = clientFor('default', false, true)
+          this.groupOwner.start()
+          this.groupOwner.drain()
+        }
+        return this.groupOwner.request(method, params)
+      }
+    }
+    if (method === 'projects.create') {
+      const folders = params.folders ?? []
+      if (!Array.isArray(folders) || folders.length > 64) throw new Error('Choose the project folders again.')
+      params = {
+        name: params.name,
+        description: params.description,
+        folders: folders.map((path) => this.files.chosenDirectory(path)),
+        use: params.use === true,
+      }
+    }
+    if (method === 'projects.add_folder') this.files.chosenDirectory(params.path)
+    if(method==='message.react'){
+      const {session_id,row_id,newest_role,emoji,author}=params
+      if(!this.hasChat(profile,string(session_id))||author!=='user'||
+        (emoji!==null&&(typeof emoji!=='string'||!emoji||emoji.length>256))||
+        (row_id!=null?(!Number.isSafeInteger(row_id)||Number(row_id)<=0||newest_role!=null):!['user','assistant'].includes(string(newest_role))))
+        throw Error('Choose a message from the open chat.')
+      return this.client(profile).request(method,{session_id,emoji,author,...(row_id!=null?{row_id}:{newest_role})})
+    }
+    if (['process.kill', 'subagent.interrupt', 'subagent.steer'].includes(method)) {
+      if (!this.subscriptions.has(keyFor(profile, string(params.session_id))))
+        throw new Error('Open the matching conversation first.')
+    }
+    if(method==='bot_delivery.list'){
+      const rows=await this.client(profile).request<W.BotDeliveryListResult>(method,{},10000)
+      if(rows.sender!==profile||!Array.isArray(rows.deliveries))throw Error('Could not verify the sending Bot.')
+      return rows
+    }
+    if (method.startsWith('display.')) {
+      // Scope even when several profiles use a shared primary gateway.
+      return this.client(profile).request(method, { profile })
+    }
+    if (
+      method === 'cron.manage' &&
+      !['list', 'add', 'pause', 'resume', 'remove'].includes(string(params.action))
+    )
+      throw new Error('Unsupported routine action.')
+    if (method === 'profiles.get_asset' && params.asset !== 'avatar')
+      throw new Error('Only profile images are supported.')
+    if (method === 'profiles.describe' || method === 'profiles.get_asset') {
+      if (params.name !== profile) throw new Error('Profile mismatch.')
+      return this.client('default').request(method, params)
+    }
+    return this.client(profile).request(method, params)
+  }
+  async roster({ restart, start }: Ops['roster'][0]) {
+    if (restart || start) this.close()
+    this.client('default', start)
+    return this.profiles.list()
+  }
+  // The precise title lookup is separate from the searchable session picker.
+  // A failed read never means "no chat": only a confirmed absence may create one.
+  async mainSession(profile:string){
+    return storedId(await this.registry(profile))
+  }
+  private async registry(profile: string) {
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    const { sessions, next_cursor } = await client.request<W.CanonicalListResult>('session.list', {
+      title: TITLE,
+      include_hidden: true,
+      limit: 200,
+    })
+    if (!current()) throw Error('The connection changed. Reopen this chat.')
+    if (!Array.isArray(sessions)) throw new Error('Could not check the main conversation.')
+    const canonical = this.profiles.rows.get(profile)?.canonical_session
+    if (!sessions.length && !next_cursor && !canonical) return
+    const candidates = sessions.filter(row => primaryChat(row) && primaryChat(row, canonical?.id, canonical?.resolved_id))
+    // Repeated title hits can be aliases of the same stored conversation.
+    // Never attach to the first of two unrelated matches, or create a second
+    // primary chat after an incomplete response.
+    const selected = storedId(candidates[0])
+    if (!selected || candidates.some(row => storedId(row) !== selected) || (next_cursor && !canonical))
+      throw new Error('Hermes could not confirm this bot’s main conversation. Try refreshing.')
+    return candidates[0]
+  }
+  async sessions({ profile, scope, query, cursor }: Ops['sessions'][0]) {
+    if (scope === 'archived' || scope === 'pinned' || scope === 'unread')
+      return filteredSessions(this.profiles, { profile, scope, query, cursor })
+    // Live sessions have a separate, unpaged picker. Only stored history accepts a query or cursor.
+    if (scope === 'live')
+      return this.client(profile).request<W.CanonicalListResult>('session.list', {
+        scope,
+        picker: true,
+        limit: 200,
+      })
+    return this.client(profile).request<W.CanonicalListResult>('session.list', {
+      scope: 'stored',
+      picker: true,
+      limit: 50,
+      ...(query ? { query } : {}),
+      ...(cursor ? { cursor } : {}),
+    })
+  }
+  async sessionAction(q: Ops['sessionAction'][0]): Promise<Ops['sessionAction'][1]> {
+    const { action, profile, sid } = q
+    if (typeof sid !== 'string' || !sid.trim() || sid.length > 200 || sid === 'draft-new')
+      throw new Error('Choose a saved conversation.')
+    const key = keyFor(profile, sid)
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    if (action === 'rewind' && !this.subscriptions.has(key))
+      throw new Error('Open the matching conversation first.')
+    const primary = action === 'rewind' ? undefined : await this.registry(profile)
+    if (action !== 'rewind' && action !== 'restore') {
+      // Never promote a hidden task-owned chat to an ordinary side chat. Check
+      // visibility again after the Undo interval, even for a cached picker row.
+      const candidates = await this.sessions({ profile, query: sid })
+      let listed=candidates.sessions.find(row=>storedId(row)===sid)
+      if(!listed){
+        const live=await this.sessions({profile,scope:'live'})
+        listed=live.sessions.find(row=>storedId(row)===sid)
+      }
+      if(!listed)throw new Error('This chat is hidden or no longer available. Refresh the list.')
+      checkListed(q.listed,listed)
+    }
+    const snap = await this.subscribe(profile, sid)
+    const change = actionPayload(q, snap, primary)
+    if (!current()) throw new Error('The gateway changed. Refresh the conversation.')
+    if (!change) return { revision: snap.revision, generation: snap.execution_generation }
+    const result = await client.request<W.SessionMutateResult>('session.mutate', {
+      session_id: sid,
+      request_id: crypto.randomUUID(),
+      expected_generation: snap.execution_generation,
+      expected_revision: snap.revision,
+      ...change,
+    })
+    if (
+      !current() || result.session_id !== sid ||
+      !Number.isSafeInteger(result.revision) ||
+      (result.operation && result.operation !== change.operation)
+    )
+      throw new Error('Hermes could not confirm this change. Refresh the conversation.')
+    if (action === 'delete') {
+      this.commandHistory.forget(profile,sid)
+      this.displayHistory.forget(profile,sid)
+      this.subscriptions.delete(key)
+      this.workspaces.delete(key)
+      this.shots?.forget(profile,sid)
+      this.editCache.clear(profile,sid)
+    }
+    if (action === 'rewind') this.previewCache.delete(profile)
+    const generation = result.execution_generation
+    return {
+      revision: result.revision!,
+      generation:
+        typeof generation === 'number' && Number.isSafeInteger(generation)
+          ? generation
+          : snap.execution_generation,
+    }
+  }
+  async preview(profile: string): Promise<Partial<Bot>> {
+    const row = await this.registry(profile),
+      sid = storedId(row)
+    if (!sid || !row) return {}
+    const stamp = JSON.stringify([sid, row.message_count, row.last_active_at, row.running,
+      hash(string(row.preview)), hash(string(row.last_reply))])
+    const saved = this.previewCache.get(profile)
+    if (saved?.stamp === stamp) return saved.preview
+    let page = await this.page(profile, sid, undefined, 18)
+    let rows = page.rows
+    let last = lastShownMessage(rows)
+    // A short page can start mid-turn. Recover the triggering message before
+    // deciding whether a long reply was addressed to another Bot.
+    for (let i = 0; i < 2 && page.next; i++) {
+      if (last && rows.slice(0, rows.indexOf(last)).some(m => m.role === 'user' || m.author || m.update)) break
+      page = await this.page(profile, sid, page.next, 55)
+      rows = [...page.rows, ...rows]
+      last = lastShownMessage(rows)
+    }
+    const preview = {
+      session: sid,
+      preview: short(cleanPreviewText(last?.text), 200),
+      lastActive: Math.max(rows.at(-1)?.time ?? 0, millis(row.last_active_at)),
+    }
+    this.previewCache.set(profile, { stamp, preview })
+    return preview
+  }
+  async page(profile: string, sid: string, cursor?: string, limit = HISTORY_PAGE_SIZE): Promise<Page> {
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    const source = await readTranscriptPage(client, sid, limit, cursor)
+    if (!current()) throw Error('The connection changed. Reopen the chat.')
+    if (source.available === false) throw Error('These messages are unavailable. Reopen the chat to try again.')
+    if (source.session_id && source.session_id !== sid) throw Error('These messages belong to a different chat.')
+    const rows = toMessages(source.rows,(row,text)=>this.outputs.capture(profile,sid,row,text),row=>this.shots?.capture(profile,sid,row))
+    this.editCache.apply(profile,sid,rows)
+    this.files.track(rows, this.workspaces.get(keyFor(profile, sid)),profile,sid)
+    if (limit === HISTORY_PAGE_SIZE) await this.files.thumbnails(rows, this.profiles.rows.get(profile)?.path)
+    return { rows, next: source.next_cursor ?? undefined, reset: source.reset }
+  }
+  // Only an explicit continuation of an attached conversation can request
+  // missing outcomes. Previews, search and delivery checks stay page-only.
+  async history({profile,sid,cursor}:Ops['history'][0]) {
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    const page = await this.page(profile,sid,cursor)
+    if (cursor && this.hasChat(profile,sid) && current())
+      await this.displayHistory.earlier(profile,sid,cursor,page,omit_messages =>
+        client.request<W.CanonicalSnapshot>('session.resume',{session_id:sid,omit_messages}))
+    if (!current()) throw Error('The connection changed. Reopen the chat.')
+    return page
+  }
+  // App-run groups need the exact conversation and outstanding requests.
+  // No transcript rows or attachment grants from this hidden session are
+  // published directly to the renderer.
+  async groupSnapshot(profile:string,sid:string){
+    const client=this.client(profile)
+    const snap=await client.request<W.CanonicalSnapshot>('session.resume',{session_id:sid})
+    if(snap.session_id!==sid||snap.info?.profile_name&&snap.info.profile_name!==profile||this.clients.get(profile)!==client)
+      throw Error('This member session changed. Reopen the group.')
+    this.subscriptions.set(keyFor(profile,sid),snap.subscription_id)
+    const open=snap.open_requests?new Set(snap.open_requests.map(r=>r.id)):undefined
+    const live=[...this.requests].flatMap(([key,r])=>
+      key===ref(profile,sid,r.frame.id)&&(!open||open.has(r.frame.id))?[r.question]:[])
+    return {...snap,questions:[...(snap.prompts??[]).map(p=>this.pendingQuestion(profile,sid,p)),...live]}
+  }
+  // All three entry points (first turn, new chat, resume) establish the same
+  // scope for commands, file completion and retained transcript identities.
+  private attachSession(profile: string, snap: W.CanonicalSnapshot) {
+    const sid = snap.session_id
+    if (!sid || snap.info?.profile_name && snap.info.profile_name !== profile)
+      throw Error('The conversation changed. Reopen it before continuing.')
+    const key = keyFor(profile, sid)
+    this.conversation.attach(profile, snap)
+    this.commandHistory.attach(profile, sid, snap.stored_session_id)
+    this.subscriptions.set(key, snap.subscription_id)
+    if (snap.info?.cwd) this.workspaces.set(key, snap.info.cwd)
+    else this.workspaces.delete(key)
+  }
+  private async subscribe(profile: string, sid: string) {
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    const snap = await client.request<W.CanonicalSnapshot>('session.resume', {
+      session_id: sid,
+      omit_messages: true,
+    })
+    if (snap.session_id !== sid || !current())
+      throw Error('The conversation changed. Reopen it before continuing.')
+    this.attachSession(profile, snap)
+    return snap
+  }
+  async open({ profile, sid: explicit, connect }: Ops['open'][0]): Promise<Chat> {
+    if (connect) {
+      const old = this.clients.get(profile)
+      if (old) {
+        this.offline(profile, old)
+        this.clients.delete(profile)
+        old.kill()
+      }
+      this.client(profile, connect === 'start')
+    }
+    const sid = explicit || storedId(await this.registry(profile))
+    const base = { running: false, generation: 0, prompts: [], queued: [], rows: [] }
+    if (!sid) return base
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    const hold = client.holdAttach(sid)
+    let snapshot: W.CanonicalSnapshot | undefined
+    try {
+      const [read, attach] = await Promise.allSettled([this.page(profile, sid), this.subscribe(profile, sid)])
+      if (!current()) throw Error('The connection changed. Reopen the chat.')
+      if (read.status === 'rejected') throw read.reason
+      if (attach.status === 'rejected')
+        return {
+          ...base,
+          ...read.value,
+          sid,
+          readonly: 'This conversation is available to read only. ' + (attach.reason as Error).message,
+        }
+      snapshot = attach.value
+      const { session_id, info, prompts = [], pending = [] } = snapshot
+      if (session_id !== sid || (info.profile_name && info.profile_name !== profile))
+        throw Error('The conversation changed. Reopen it before continuing.')
+      // Retain the first attach fence so events during the optional read
+      // are replayed. Discard any result from another snapshot or page.
+      await this.displayHistory.open(profile,read.value,snapshot,omit_messages =>
+        client.request<W.CanonicalSnapshot>('session.resume',{session_id:sid,omit_messages}))
+      if (!current()) throw Error('The connection changed. Reopen the chat.')
+      this.files.track(read.value.rows, info.cwd ?? undefined,profile,sid)
+      if (Array.isArray(snapshot.open_requests)) {
+        const open = new Set(snapshot.open_requests.map((row) => row.id))
+        for (const [key, { frame }] of this.requests)
+          if (key === ref(profile, session_id, frame.id) && !open.has(frame.id)) this.requests.delete(key)
+      }
+      const requests = [...this.requests]
+        .filter(([key, r]) => key === ref(profile, session_id, r.frame.id))
+        .map(([, r]) => r.question)
+      return {
+        ...read.value,
+        sid: session_id,
+        title: info.title ?? undefined,
+        running: snapshot.running,
+        revision: snapshot.revision,
+        model: info.model || undefined,
+        provider: info.provider || undefined,
+        usage: info.usage,
+        todos: snapshot.todo_state ?? undefined,
+        todoRun:string(record(snapshot.todo_state).admission_id)||undefined,
+        source: info.source ?? undefined,
+        cwd: info.cwd ?? undefined,
+        reasoning: info.reasoning_effort ?? undefined,
+        tier: info.service_tier ?? undefined,
+        approvalMode: info.approval_mode ?? undefined,
+        fullAccess: info.yolo ?? undefined,
+        contextLength: info.context_length ?? undefined,
+        storedId:snapshot.stored_session_id||undefined,
+        modelSession: info.desktop_protocol==='hermes-gateway-v1',
+        autoGuidance: this.conversation.supportsAuto(profile,sid),
+        repoBranch:info.branch??undefined,
+        projectId:string(record(info.project).id)||string(record(info).project_id)||undefined,
+        projectName:string(record(info.project).name)||string(record(info.project).label)||undefined,
+        archived: info.archived ?? false,
+        seq: snapshot.last_sequence,
+        epoch: snapshot.replay_epoch,
+        generation: snapshot.execution_generation,
+        held: snapshot.queue_held ?? false,
+        queued: pending.filter((p) => p.status === 'queued' && p.display_kind !== 'hidden'),
+        prompts: [...prompts.map((p) => this.pendingQuestion(profile, session_id, p)), ...requests],
+      }
+    } finally {
+      client.settleAttach(hold, snapshot)
+    }
+  }
+  chatDirectory(profile: string, sid: string) {
+    return this.hasChat(profile, sid) ? this.workspaces.get(keyFor(profile, sid)) : undefined
+  }
+  hasChat(profile: string, sid: string) {
+    return this.subscriptions.has(keyFor(profile, sid))
+  }
+  async providerKey(q: Ops['providerKey'][0]) {
+    if (
+      !this.profiles.rows.has(q.profile) ||
+      typeof q.slug !== 'string' ||
+      !/^[a-z0-9][\w.-]{0,100}$/i.test(q.slug)
+    )
+      throw new Error('Choose a registered provider.')
+    const client = this.client(q.profile)
+    if (q.action === 'save') {
+      if (
+        typeof q.apiKey !== 'string' ||
+        !q.apiKey.trim() ||
+        q.apiKey.length > 16384 ||
+        /[\x00-\x1f]/.test(q.apiKey)
+      )
+        throw new Error('Enter a valid API key.')
+      // Never forward credential-bearing parameters, gateway errors or provider payloads to the window.
+      try {
+        const result = await client.request<W.ModelSaveKeyResult>(
+          'model.save_key',
+          { slug: q.slug, api_key: q.apiKey.trim() },
+          60000,
+        )
+        if (result.provider.slug !== q.slug || result.provider.authenticated !== true) throw new Error()
+      } catch {
+        throw new Error('Hermes could not confirm the key. Check the provider and its setup requirements.')
+      }
+    } else if (q.action === 'disconnect' && q.confirm === q.slug) {
+      try {
+        const result = await client.request<W.ModelDisconnectResult>('model.disconnect', { slug: q.slug })
+        if (!result.disconnected || result.slug !== q.slug) throw new Error()
+      } catch {
+        throw new Error('Hermes could not confirm disconnection. Check the provider in interactive setup.')
+      }
+    } else throw new Error('Confirm the provider to disconnect.')
+  }
+  async sessionControl(q: Ops['sessionControl'][0]) {
+    const { profile, sid, action, revision, args } = q
+    if (!this.hasChat(profile, sid) || !controlActions.includes(action))
+      throw new Error('Choose an available action in the open chat.')
+    const client = this.client(profile)
+    const { control } = await client.request<W.SessionControlReadResult>('session.control.read', {
+      session_id: sid,
+    })
+    if (!revision || control.revision !== revision)
+      throw new Error('Activity changed. Refresh before continuing.')
+    const payload: W.SessionControlArgs = {}
+    if (action === 'subgoal.add') {
+      if (typeof args?.text !== 'string' || !args.text.trim() || args.text.length > 4000)
+        throw new Error('Enter a subgoal.')
+      payload.text = args.text.trim()
+    } else if (action === 'subgoal.remove') {
+      const index = args?.index
+      if (!index || !Number.isInteger(index) || index < 1 || index > (control.goal?.subgoals.length || 0))
+        throw new Error('Choose a subgoal from the list.')
+      payload.index = index
+    }
+    const result = await client.request<W.SessionControlResult>('session.control', {
+      session_id: sid,
+      action,
+      args: payload,
+    })
+    return {
+      control: result.control,
+      output: string(result.dispatch.output || result.dispatch.notice || result.dispatch.display),
+    }
+  }
+  async chatReport({ profile, sid, name }: Ops['chatReport'][0]) {
+    if (!sid || !this.subscriptions.has(keyFor(profile, sid)))
+      throw new Error('Open this conversation first.')
+    if (!chatReports.some((command) => command === name))
+      throw new Error('Use the interactive Hermes client for that command.')
+    const result = await this.commands.run({profile,sid,name,command:'/'+name})
+    if (result.kind !== 'output') throw Error('Review this command before continuing.')
+    return result.text
+  }
+  async modelControls({profile,sid}:Ops['modelControls'][0]){
+    if(!sid||!this.hasChat(profile,sid))throw Error('Open the conversation to see its settings.')
+    return readControls(this.client(profile),sid)
+  }
+  async modelChange(q:Ops['modelChange'][0]){
+    if(!q.sid||!this.hasChat(q.profile,q.sid))throw Error('Open the chat before changing settings.')
+    const client=this.client(q.profile)
+    if (q.action === 'access' && q.command !== undefined) {
+      const arg = await this.commands.verifyAccess(q.profile,q.sid,q.command)
+      if (!q.reviewed || q.on===q.expected || arg && (arg==='on')!==q.on)
+        throw Error('Review the full access change again.')
+    }
+    const snapshot=await this.subscribe(q.profile,q.sid)
+    if(this.clients.get(q.profile)!==client)throw Error('The connection changed. Review the chat again.')
+    return changeModel(client,snapshot,q)
+  }
+  async moveProjectChat(q:Ops['moveProjectChat'][0]){
+    const {profile,sid,project,name,directory,generation,revision}=q
+    const client=this.client(profile)
+    if(!Number.isSafeInteger(generation)||!Number.isSafeInteger(revision)||typeof name!=='string'||!directory||typeof directory!=='string')
+      throw Error('Review the project and chat first.')
+    const item=await this.project(profile,project,name)
+    if(item.primary_path!==directory||client!==this.clients.get(profile))
+      throw Error('This project folder changed. Review the project again.')
+    await this.sessionChange({profile,sid,action:'workspace',directory,generation,revision},item.primary_path)
+  }
+  async sessionChange(q: Ops['sessionChange'][0],verifiedFolder?:string): Promise<Ops['sessionChange'][1]> {
+    if (q.action !== 'compress') return this.mutate(q,verifiedFolder)
+    const {profile,sid}=q
+    const key=keyFor(profile,sid)
+    if (this.compressions.has(key)) throw Error('Compression is already running in this chat.')
+    this.compressions.add(key)
+    try {return await this.mutate(q,verifiedFolder)}
+    finally {this.compressions.delete(key)}
+  }
+  private async mutate(q: Ops['sessionChange'][0],verifiedFolder?:string): Promise<Ops['sessionChange'][1]> {
+    const { profile, sid, action } = q
+    if (!sid || !this.subscriptions.has(keyFor(profile, sid)))
+      throw new Error('Open this conversation first.')
+    let payload: Record<string, unknown>
+    if (
+      action === 'reasoning' &&
+      ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(q.effort)
+    )
+      payload = { effort: q.effort || null }
+    else if (action === 'workspace') payload = { cwd: verifiedFolder??this.files.chosenDirectory(q.directory) }
+    else if (
+      action === 'compress' &&
+      typeof q.preview === 'boolean' &&
+      typeof q.focus === 'string' &&
+      q.focus.length < 1000
+    )
+      payload = { preview: q.preview, focus: q.focus.trim() }
+    else throw new Error('Unsupported conversation change.')
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    const snap = await this.subscribe(profile, sid)
+    if (!current()) throw Error('Reconnect and review this conversation again.')
+    if (action==='workspace' && q.revision!==undefined && (q.revision!==snap.revision ||
+      q.generation!==snap.execution_generation || snap.info.archived || snap.pending?.length ||
+      snap.prompts?.length || snap.open_requests?.length))
+      throw Error('This conversation changed. Review it before moving it.')
+    if (snap.running || snap.session_id !== sid)
+      throw new Error('Wait for the current turn to finish and refresh this conversation.')
+    if (
+      action === 'compress' &&
+      !q.preview &&
+      (q.revision !== snap.revision || q.generation !== snap.execution_generation)
+    )
+      throw new Error('The conversation has changed. Preview compression again.')
+    const key = keyFor(profile,sid)
+    let entry:string|undefined
+    if (q.action==='compress') {
+      const plan = this.compressionPlans.get(key)
+      this.compressionPlans.delete(key)
+      if (snap.info.archived || snap.pending?.length || snap.prompts?.length || snap.open_requests?.length)
+        throw Error('Wait until the chat is ready before compressing.')
+      if (!q.preview) {
+        if (!plan || !plan.current() || plan.revision!==q.revision || plan.generation!==q.generation || plan.focus!==q.focus.trim())
+          throw Error('The plan changed. Preview compression again.')
+        entry=this.commandHistory.start(profile,sid,('/compress '+plan.focus).trim(),'compress')
+      }
+    }
+    let result:W.SessionMutateResult
+    let receipt: ReturnType<typeof compressionReceipt> | undefined
+    try {
+      result = await client.request<W.SessionMutateResult>(
+      'session.mutate',
+      {
+        operation: action,
+        session_id: sid,
+        request_id: crypto.randomUUID(),
+        expected_generation: snap.execution_generation,
+        expected_revision: snap.revision,
+        payload,
+      },
+      action === 'compress' ? 180000 : 45000,
+      )
+      if (!current() || !this.hasChat(profile, sid)) throw Error('The connection changed. Reopen this chat.')
+      if (q.action === 'compress' && q.preview) {
+        if (result.session_id !== sid || (result.operation && result.operation !== 'compress') ||
+            result.status !== 'preview' || !Array.isArray(result.lines) || !result.lines.some(s => string(s).trim()))
+          throw Error('Hermes could not prepare a compression preview.')
+        this.compressionPlans.set(key,{current,revision:snap.revision,generation:snap.execution_generation,focus:q.focus.trim()})
+        if (this.compressionPlans.size>64) this.compressionPlans.delete(this.compressionPlans.keys().next().value!)
+      }
+      if (entry) {
+        receipt = compressionReceipt(result, sid, snap.revision)
+        this.commandHistory.finish(entry, receipt.notice)
+      }
+    } catch (error) {
+      if (entry) this.commandHistory.finish(entry,errorText(error),/timeout|timed out|socket|connection/i.test(String(error))?'lost':'failed')
+      throw error
+    }
+    if (action === 'workspace') this.workspaces.set(keyFor(profile, sid), q.directory)
+    return {
+      revision: snap.revision,
+      generation: snap.execution_generation,
+      status: string(result.status),
+      ...receipt,
+      lines: Array.isArray(result.lines) ? result.lines.filter((l) => typeof l === 'string') : [],
+    }
+  }
+  // Capture the parent's authoritative revision before branching or renaming.
+  async branch(q: Ops['branch'][0]): Promise<Ops['branch'][1]> {
+    const { profile, parent, row, id, title } = q
+    if (!parent || !id || (row === undefined ? q.kind !== 'chat' : !Number.isSafeInteger(row) || row < 1))
+      throw new Error('Choose a saved message to start a thread.')
+    if (!this.hasChat(profile, parent))
+      throw new Error('Open this conversation to branch it.')
+    const snapshot = await this.subscribe(profile, parent)
+    if(q.kind!=='chat'&&(snapshot.running||q.independent||snapshot.pending?.length))
+      return startSideThread(this,this.threadSeeds,q,snapshot)
+    if (snapshot.running) throw new Error('Wait for this reply to finish before branching this chat.')
+    if (
+      q.kind === 'chat' &&
+      (snapshot.session_id !== parent ||
+        snapshot.info.archived ||
+        snapshot.pending?.length ||
+        snapshot.prompts?.length ||
+        snapshot.open_requests?.length ||
+        (snapshot.info.profile_name && snapshot.info.profile_name !== profile) ||
+        snapshot.revision !== q.revision ||
+        snapshot.execution_generation !== q.generation)
+    )
+      throw new Error('This conversation changed. Refresh and review the branch point.')
+    const receipt = await this.client(profile).request<W.SessionMutateResult>('session.mutate', {
+      operation: 'branch',
+      session_id: snapshot.session_id,
+      request_id: id,
+      expected_generation: snapshot.execution_generation,
+      expected_revision: snapshot.revision,
+      payload: {
+        ...(row === undefined ? {} : { through_message_id: row }),
+        title: (q.kind === 'chat' ? 'Branch · ' : 'Thread · ') + short(title, 72),
+      },
+    })
+    const sid = string(receipt.branched_session_id)
+    if (!sid || sid === parent || sid === snapshot.session_id)
+      throw new Error('Hermes couldn’t confirm a separate thread.')
+    const tail = await this.page(profile, sid, undefined, 12).catch(() => null)
+    return { sid, cut: tail?.rows.at(-1)?.id }
+  }
+  async rename({ profile, sid, title, listed }: Ops['rename'][0]) {
+    title = chatTitle(title)
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    const primary = await this.registry(profile)
+    if (listed) {
+      const page = await this.sessions({ profile, query: sid })
+      const row = page.sessions.find((item) => storedId(item) === sid)
+        ?? (await this.sessions({ profile, scope: 'live' })).sessions.find((item) => storedId(item) === sid)
+      if (!row) throw Error('This chat is hidden or no longer available. Refresh the list.')
+      checkListed(listed, row)
+    }
+    const snapshot = await this.subscribe(profile, sid)
+    checkSessionEdit({ profile, sid, listed }, snapshot)
+    if ([primary?.id, primary?.session_id, storedId(primary)].includes(sid) || snapshot.info.title === TITLE)
+      throw new Error('Rename the Bot to change its main chat title.')
+    if (!current() || snapshot.info.archived || (listed?.title && snapshot.info.title && snapshot.info.title !== listed.title))
+      throw Error('The conversation changed. Refresh and review it before trying again.')
+    return this.writeTitle(client, current, snapshot, title)
+  }
+  private async writeTitle(client: GatewayClient, current: () => boolean, snapshot: W.CanonicalSnapshot, title: string) {
+    const sid = snapshot.session_id
+    const result = await client.request<W.SessionMutateResult>('session.mutate', {
+      operation: 'rename',
+      session_id: sid,
+      request_id: crypto.randomUUID(),
+      expected_revision: snapshot.revision,
+      expected_generation: snapshot.execution_generation,
+      payload: { title },
+    })
+    if (!current() || result.session_id !== sid || !Number.isSafeInteger(result.revision) ||
+        (result.operation && result.operation !== 'rename'))
+      throw Error('Hermes could not confirm the new chat title. Refresh the conversation.')
+    return string(result.title) || title
+  }
+  private async firstSession(profile: string) {
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    const check = () => {
+      if (!current()) throw Error('The gateway changed. Review the draft before sending.')
+    }
+    const known = storedId(await this.registry(profile))
+    check()
+    if (known) return (await this.subscribe(profile, known)).session_id
+    const location = await this.newChatFolder(profile)
+    check()
+    let snapshot: W.CanonicalSnapshot
+    try {
+      snapshot = await client.request<W.CanonicalSnapshot>('session.create', {
+        title: TITLE,
+        follow_profile_config: true,
+        ...location,
+      })
+    } catch (err) {
+      check()
+      const winner = storedId(await this.registry(profile))
+      check()
+      if (winner) return (await this.subscribe(profile, winner)).session_id
+      throw sessionCreationError(err)
+    }
+    check()
+    this.attachSession(profile, snapshot)
+    return snapshot.session_id
+  }
+  private async ensure(profile: string, sid?: string) {
+    if (sid)
+      return this.subscriptions.has(keyFor(profile, sid))
+        ? sid
+        : (await this.subscribe(profile, sid)).session_id
+    const prior = this.creating.get(profile)
+    if (prior) return prior
+    const task = this.firstSession(profile)
+    this.creating.set(profile, task)
+    try {
+      return await task
+    } finally {
+      if (this.creating.get(profile) === task) this.creating.delete(profile)
+    }
+  }
+  async project(profile:string,id:string,name?:string){
+    if(!id||typeof id!=='string'||id.length>512)throw Error('Choose a project before starting the chat.')
+    const list=await this.client(profile).request<{projects:W.ProjectInfo[]}>('projects.list',{})
+    const matches = list.projects.filter(p => p.id === id && !p.archived)
+    const item = matches[0]
+    if(matches.length !== 1 || !item || name!==undefined&&item.name!==name)throw Error('The project changed. Open Projects and review it before sending.')
+    return item
+  }
+  async send(input: Outgoing, assigned?: (sid: string, submitted?:string) => void, upload?: Upload): Promise<Receipt> {
+    const { profile, id, files, text, model } = input
+    if (approvalRequest(text)) throw Error(accessMessage)
+    if (files.length > maxChatFiles) throw Error(chatFileLimitMessage)
+    if (!text.trim() && !files.length) throw new Error('Write a message or add a file.')
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    const project = input.project && await this.project(profile, input.project.id, input.project.name)
+    const root = project && projectKey(project, profile)
+    if (project && ((!input.fresh && !input.sid) || (input.project?.key !== undefined && input.project.key !== root)))
+      throw Error('This project folder changed. Review the project before sending.')
+    // project_id records membership but does not set the working directory.
+    // Take the directory only from the selected Bot's fresh project catalog.
+    const directory = project && projectDirectory(project)
+    const checkProject = (snapshot: W.CanonicalSnapshot) => {
+      if (!project) return
+      const info = snapshot.info
+      const confirmed = info?.cwd && (info.cwd.replace(/\/+$/, '') || '/')
+      if ((info?.project && info.project.id !== project.id) || (directory && confirmed !== directory))
+        throw Error('Hermes could not confirm the project folder. Your message was not sent.')
+    }
+    if (!current()) throw Error('The gateway changed. Review the draft before sending.')
+    let sid: string
+    if (input.fresh && !input.sid) {
+      const title = input.draftTitle === undefined ? undefined : chatTitle(input.draftTitle)
+      const location = project
+        ? { project_id: project.id, ...(directory ? { cwd: directory, cwd_explicit: true } : {}) }
+        : await this.newChatFolder(profile)
+      if (!current()) throw Error('The gateway changed. Review the draft before sending.')
+      upload?.signal.throwIfAborted()
+      let fresh:W.CanonicalSnapshot
+      try{
+        fresh=await client.request<W.CanonicalSnapshot>('session.create',{request_id:id,...location})
+      }catch(e){
+        if(project&&/does not support these session options:.*project_id/i.test(String(e)))
+          throw Error('This gateway doesn’t support project chats. Your draft is saved. Update Hermes before sending.')
+        throw sessionCreationError(e)
+      }
+      sid = fresh.session_id
+      if (!current()) throw Error('The gateway changed. Review the draft before sending.')
+      checkProject(fresh)
+      // Creating by title can reopen an existing chat. Name only the session
+      // created for this send, before granting it files or submitting a prompt.
+      if (title) {
+        if (!sid || (fresh.stored_session_id && fresh.stored_session_id !== sid) || !fresh.info ||
+            fresh.info.archived || fresh.info.title === TITLE)
+          throw Error('Hermes could not confirm an empty chat. Your message was not sent.')
+        // A retry may already have saved the name before losing the reply.
+        if (fresh.info.title !== title) {
+          if (fresh.message_count !== 0 || fresh.messages?.length)
+            throw Error('The chat already has messages. Review it before sending.')
+          checkSessionEdit({ profile, sid }, fresh)
+          upload?.signal.throwIfAborted()
+          await this.writeTitle(client, current, fresh, title)
+        }
+      }
+      this.attachSession(profile, fresh)
+    } else if (project && input.sid) {
+      const snapshot = await this.subscribe(profile, input.sid)
+      checkProject(snapshot)
+      sid = snapshot.session_id
+    } else sid = await this.ensure(profile, input.sid)
+    if (!current()) throw Error('The gateway changed. Review the draft before sending.')
+    upload?.signal.throwIfAborted()
+    assigned?.(sid)
+    if (input.command && files.length) throw new Error('Send attachments separately from chat commands.')
+    const apiText = input.command ? await this.commands.expand(profile, sid, text, id, input.commandToken) : undefined
+    const { images, refs,memo,context } = await this.files.attach(client, sid, files, id, profile, upload?.signal)
+    upload?.commit()
+    if (!current()) throw Error('The gateway changed. Review the draft before sending.')
+    const visible=[memo,text,...refs].filter(Boolean).join('\n')||'Please review the attached image.'
+    const seed=input.seedThread?this.threadSeeds.take(profile,sid):undefined
+    if(input.seedThread&&!seed)throw Error('The starting context could not be recovered. Reopen the main chat and start a new thread.')
+    const note=input.threadNote
+    if(note&&(!note.startsWith('[Side thread context —')||note.length>2400||input.command||input.fresh))throw Error('Refresh the chat before returning to this conversation.')
+    const typed=this.conversation.eligible(profile,sid,input)
+    if(input.steerGeneration!==undefined){
+      if(!typed||!input.queued||!input.sid||input.mode==='queue'||!Number.isSafeInteger(input.steerGeneration)||input.steerGeneration<1)
+        throw Error('This reply changed. Review the message before sending again.')
+      assigned?.(sid,visible)
+      const result=await correctReply(client,sid,visible,input.steerGeneration,
+        ()=>this.clients.get(profile)===client&&this.conversation.eligible(profile,sid,input))
+      if(result)return result
+    }
+    const guidance=typed&&input.mode==='auto'?this.conversation.prompt(profile,sid,visible):undefined
+    // Hermes only offers Edit and Send now on plain queued text. Both clarify_batch
+    // and generated api_text would turn that text into a non-replaceable CLI turn.
+    const plainQueue = input.queued && !guidance && !model && !files.length && !input.command &&
+      !seed && !note && !input.cardSource && !input.roomThread && conversationText(visible)
+    const batch = client.clarifyBatch && !input.voice && !plainQueue
+    const request=guidance?.text ?? (batch ? questionGuidance(input) : undefined) ?? seededInput((apiText||visible)+(note?'\n\n'+note:''),seed)
+    const modelInput=context ? request+'\n\n--- Attached Context ---\n\n'+context : request
+    if(context && Buffer.byteLength(modelInput)>1_000_000)throw Error('Send a shorter message or a smaller set of changes.')
+    const payload: W.CanonicalSubmitParams = {
+      session_id: sid,
+      input_id: id,
+      text: visible,
+      ...(batch ? { clarify_batch: true } : {}),
+      ...(modelInput!==visible ? { api_text: modelInput } : {}),
+      ...(input.queued ? { queued: true } : {}),
+      ...(model ? { model_override: model } : {}),
+      ...(input.voice ? { voice_turn: true } : {}),
+      ...(input.voice&&typeof input.voiceContext==='string'?{surface:'voice-live',voice_context:input.voiceContext.slice(-6000)}:{}),
+      ...(images.length ? { attachments: images } : {}),
+    }
+    if(this.clients.get(profile)!==client)throw Error('The gateway changed. Review your message before sending again.')
+    assigned?.(sid,visible)
+    let receipt:W.CanonicalSubmitResult
+    try {
+      receipt=await client.request<W.CanonicalSubmitResult>('prompt.submit',{...payload})
+    }catch(error){
+      // Preserve the assigned session across a lost response. Recreating a
+      // fresh session on Retry would lose the gateway's input-id protection.
+      if(/time.*out|connection|closed|network|socket|disconnected|transport/i.test(String(error)))
+        return {sid,status:'unknown',run:''}
+      throw error
+    }
+    if ('voice_stopped' in receipt) return { sid, status: 'terminal', run: id }
+    if (receipt.ref.session_id !== sid) throw new Error('The gateway returned an unexpected session.')
+    if(guidance)this.conversation.submitted(profile,sid,guidance.scope,receipt.status,receipt.admission_id)
+    if(seed&&receipt.status!=='unknown')this.threadSeeds.clear(profile,sid)
+    return {
+      sid,
+      status: receipt.status,
+      run: receipt.admission_id,
+      generation: receipt.execution_generation ?? undefined,
+      ...(!input.sid?{cwd:this.chatDirectory(profile,sid),modelSession:this.conversation.supported(profile,sid),autoGuidance:this.conversation.supportsAuto(profile,sid)}:{}),
+    }
+  }
+}

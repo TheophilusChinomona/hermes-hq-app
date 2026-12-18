@@ -1,0 +1,519 @@
+.shell.rail-hidden { --nav-width: 0px; }
+.rail-hidden > .workspace-rail { display: none; }
+.place-bar .icon-button[data-place-key]::after {
+ content:attr(data-place-key);
+ position:absolute;
+ inset-block-end:0;
+ inset-inline-end:0;
+ min-width:15px;
+ line-height:15px;
+ border-radius:5px;
+ color:var(--pane);
+ background:var(--text);
+ font-size:var(--type-caption);
+ font-variant-numeric:tabular-nums;
+}
+.workspace-rail {
+  position: relative;
+  z-index: 6;
+  width: var(--nav-width);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 52px 1px 16px 0;
+  gap: 14px;
+  background: var(--rail);
+}
+/* Without a Mac title bar, Chat meets the rail directly. */
+.bots-overlay:not(.drawer-visible) .workspace-rail:has(+ .chat-layout:not([inert])) {
+  background: var(--pane);
+}
+.workspace-rail:has(+ .chat-layout:not([inert]))::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: var(--header-height) 0 0;
+  border-right: 1px solid var(--stroke);
+  background: var(--rail);
+  pointer-events: none;
+}
+.place-bar {
+  -webkit-app-region: no-drag;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  align-items: center;
+  padding: 4px 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  margin-bottom: auto;
+}
+.workspace-rail .icon-button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 11px;
+}
+.place-bar .icon-button,
+.workspace-rail > .icon-button {
+  position: relative;
+  width: 38px;
+  height: 38px;
+}
+/* Share the available height when many destinations are pinned. */
+.place-bar .icon-button {
+  flex-shrink: 1;
+  min-height: var(--control-compact);
+}
+/* Let the pins tighten up when the usage capsule shares the rail. */
+.workspace-rail:has(> .rail-limits) .place-bar .icon-button {
+  min-height: 24px;
+}
+.workspace-rail .icon-button:hover:not(:disabled),
+.workspace-rail .icon-button:focus-visible,
+.workspace-rail .more-places[aria-expanded='true'] {
+  color: var(--text);
+  background: var(--hover);
+}
+.place-bar .icon-button[aria-current] {
+  color: var(--text);
+  background: var(--active);
+}
+.place-bar .icon-button[aria-current] svg {
+  opacity: 1;
+  stroke-width: 2;
+}
+/* Keep the selected drawing in sync with both tab switches and the More popover. */
+[data-hq-icon] [data-solid="true"],
+.place-bar :is([aria-current], .more-places[aria-expanded='true']) [data-solid="false"] {
+  display: none;
+}
+.place-bar :is([aria-current], .more-places[aria-expanded='true']) [data-solid="true"] {
+  display: inline;
+}
+.place-bar .icon-button[aria-current]::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  width: 3px;
+  height: 18px;
+  border-radius: 0 4px 4px 0;
+  background: var(--text);
+  transition:
+    transform var(--motion-panel) var(--ease-snap),
+    opacity var(--motion-fade) var(--ease-out);
+}
+@starting-style {
+  .place-bar .icon-button[aria-current]::before {
+    transform: scaleY(0.3);
+    opacity: 0;
+  }
+}
+.more-places {
+  anchor-name: --more-button;
+}
+#workspace-more {
+  position: fixed;
+  position-anchor: --more-button;
+  inset: clamp(8px, calc(anchor(center) - 76px), max(8px, 100dvh - 740px)) auto 8px calc(var(--nav-width) + 6px);
+  margin: 0;
+  width: min(304px, calc(100dvw - var(--nav-width) - 14px));
+  height: auto;
+  max-height: max-content;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--group-canvas);
+  color: var(--text);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  border-radius: var(--radius-workspace);
+  padding: var(--gap-standard);
+  -webkit-app-region: no-drag;
+  transform-origin: left center;
+  opacity: 0;
+  transform: translateX(-6px) scale(0.98);
+  transition:
+    opacity var(--motion-menu) var(--ease-out),
+    transform var(--motion-menu) var(--ease-snap),
+    overlay var(--motion-menu) allow-discrete,
+    display var(--motion-menu) allow-discrete;
+}
+#workspace-more:popover-open {
+  opacity: 1;
+  transform: none;
+}
+@starting-style {
+  #workspace-more:popover-open {
+    opacity: 0;
+    transform: translateX(-6px) scale(0.98);
+  }
+}
+#workspace-more header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 10px 10px;
+  font-size: var(--type-caption);
+  color: var(--muted);
+  gap: 3px;
+}
+#workspace-more header > button {
+  flex: none;
+  color: var(--text);
+  padding: 2px 4px;
+}
+#workspace-more header button:hover:enabled {
+  text-decoration: underline;
+}
+.place-option {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: var(--row-height);
+}
+.place-option > button:first-child {
+  flex: 1;
+  height: var(--control-size);
+  justify-content: flex-start;
+  padding-inline: 10px;
+  gap: 12px;
+  font-size: var(--type-control);
+}
+/* Only destination artwork carries its tint. Rail, toolbar and pin controls inherit their state. */
+.place-option > button:first-child:enabled > [data-hq-icon],
+.connect-apps-dialog .row > [data-hq-icon],
+.settings-dialog .settings-gateway > [data-hq-icon],
+.search-dialog .result > [data-hq-icon]:not([data-hq-icon='pin'], .setting-mark),
+.menu button > [data-hq-icon]:not(.setting-mark, [data-hq-icon='pin'], [data-hq-icon='search'], [data-hq-icon='share']),
+.pin-editor li:not([data-unavailable]) > [data-hq-icon],
+.empty-state > [data-hq-icon] {
+  color: var(--hq-ink);
+}
+.place-option > button:first-child:hover,
+.place-option > button[aria-current] {
+  background: var(--hover);
+}
+.place-option > button:first-child:active:not(:disabled) {
+  transform: none;
+}
+.place-option .place-pin {
+  margin-inline-end: 4px;
+  border-radius: var(--radius-small);
+}
+.place-pin[aria-pressed='true'] [data-solid="false"] {
+  display: none;
+}
+.place-pin[aria-pressed='true'] [data-solid="true"] {
+  display: inline;
+}
+.place-option .place-pin[aria-pressed='true'] {
+  color: var(--text);
+  background: transparent;
+}
+#workspace-more section ~ section {
+  margin-top: 14px;
+}
+#workspace-more h3 {
+  margin: 0 12px 6px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-weight: 550;
+}
+#workspace-more .place-option > button:first-child {
+  border-radius: var(--radius-field);
+  padding-inline: 9px;
+  font-weight: 500;
+}
+#workspace-more .place-option .place-pin:hover {
+  background: var(--hover);
+}
+.more-updates .place-option > button {
+  min-width: 0;
+}
+.more-updates small {
+  margin-inline-start: auto;
+  font-size: var(--type-caption);
+  font-weight: 400;
+}
+.more-updates [role='status'] {
+  padding: var(--inset-row);
+  color: var(--muted);
+  font-size: var(--type-control);
+}
+@media (max-height: 520px) {
+  #workspace-more .place-option,
+  #workspace-more .place-option > button:first-child {
+    height: var(--control-compact);
+  }
+}
+.work-page {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  background: var(--rail);
+  padding: 0 var(--gap-compact) var(--gap-compact) 0;
+  --work-inset: clamp(20px, 3vw, 32px);
+}
+.work-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: none;
+  height: var(--header-height);
+  padding-inline: 48px var(--work-inset);
+}
+/* On Mac the window tabs sit above a single frame, including every docked pane
+   and the page header. The covered chat keeps identical bounds behind work. */
+.mac-shell > :is(.chat-layout, .work-page) {
+  position: relative;
+  margin: var(--window-bar-height) var(--gap-compact) var(--gap-compact) 0;
+  padding: 0;
+}
+.mac-shell > .chat-layout[inert] {
+  position: absolute;
+}
+.mac-shell > :is(.chat-layout, .work-page),
+.shell:not(.mac-shell) .work-canvas {
+  overflow: clip;
+  background: var(--pane);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-group);
+}
+.mac-shell .work-header {
+  padding-left: var(--work-inset);
+}
+.work-canvas {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.page-heading {
+  min-width: min-content;
+  margin-right: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  max-width: 45%;
+}
+.work-header:has(.page-scope) {
+  container: shared-header / inline-size;
+}
+.work-header .page-heading:has(.page-scope) {
+  grid-template-columns: minmax(0, auto) auto;
+  column-gap: 4px;
+  max-width: 32%;
+  min-width: 48px;
+}
+.page-heading:has(.page-scope) h2 {
+  grid-column: 1 / -1;
+}
+.page-heading .page-scope {
+  font-size: var(--type-caption);
+  line-height: 1.4;
+  color: var(--muted);
+  white-space: nowrap;
+}
+@container shared-header (max-width: 780px) {
+  .page-heading .page-scope {
+    display: none;
+  }
+  .work-header .page-heading:has(.page-scope) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.page-heading h2 {
+  color: var(--text);
+  font-size: var(--type-heading);
+  font-weight: 650;
+  letter-spacing: -0.35px;
+  white-space: nowrap;
+}
+.page-heading > span,
+.page-heading button {
+  max-width: 100%;
+  min-width: 0;
+  font-size: var(--type-caption);
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.page-heading button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  -webkit-app-region: no-drag;
+}
+.page-heading button:hover {
+  color: var(--text);
+}
+.page-heading button svg {
+  flex: none;
+}
+.work-profile {
+  display: inline-flex;
+  gap: var(--gap-compact);
+  align-items: center;
+  font-size: var(--type-control);
+  font-weight: 500;
+  max-width: 45%;
+  height: var(--control-size);
+  padding: 0 12px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  position: relative;
+  -webkit-app-region: no-drag;
+  transition:
+    background-color var(--motion-press) var(--ease-out),
+    border-color var(--motion-press) var(--ease-out);
+}
+label.work-profile:hover {
+  background: var(--hover);
+}
+.work-profile:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.work-profile select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.work-page .work-scroll {
+  padding: 24px var(--work-inset) 32px;
+  min-height: 0;
+  animation: enter-up var(--motion-fade) var(--ease-out);
+}
+.work-page .work-body {
+  width: 100%;
+  margin-inline: auto;
+  max-width: 840px;
+}
+.work-body:is(.work-jobs, .work-files, .work-tiles, .work-tasks) {
+  max-width: 1080px;
+}
+.work-body.work-board {
+  max-width: none;
+}
+.work-page .work-body .box {
+  border-color: var(--line);
+}
+.work-discard {
+  width: 396px;
+}
+@media (max-width: 759px) {
+  .work-header {
+    gap: 10px;
+  }
+  .work-page .work-scroll {
+    padding-top: 16px;
+  }
+}
+
+.workspace-rail > .icon-button[data-updates]::after {
+  content: attr(data-updates);
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  min-width: 16px;
+  padding: 0 4px;
+  color: var(--rail);
+  background: var(--danger);
+  border-radius: 10px;
+  font-size: var(--type-caption);
+  line-height: 16px;
+  font-weight: 650;
+  box-shadow: 0 0 0 2px var(--rail);
+}
+.place-bar .unread-chats::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  background: var(--blue);
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  border: 2px solid var(--rail);
+  border-radius: 50%;
+}
+@media (max-height: 625px) {
+  .workspace-rail {
+    padding-block: 44px 10px;
+    gap: 10px;
+  }
+  .place-bar {
+    gap: 2px;
+  }
+  .place-bar .icon-button {
+    height: var(--control-size);
+  }
+  .workspace-rail:has(.rail-limits):has(.rail-pins > :nth-child(8)) {
+    gap: 4px;
+    /* Fit all 12 pins plus Chat and More at the minimum window height. */
+    padding-bottom: 8px;
+  }
+  .workspace-rail:has(.rail-limits):has(.rail-pins > :nth-child(8)) > .icon-button {
+    height: var(--control-compact);
+  }
+}
+@media (max-height: 520px) {
+  .place-bar:has(.rail-pins > :nth-child(9)) {
+    gap: 0;
+  }
+}
+
+#workspace-more:has(.native-places-heading) {
+  inset-block-start: clamp(8px, calc(anchor(center) - 76px), max(8px, 100dvh - 930px));
+}
+
+.rail-pins {
+  display: contents;
+}
+/* On a short Mac window the capsule can leave too little room even for
+   the standard pins. Scroll just those pins so More stays in view. */
+.mac-shell .place-bar:has(+ .rail-limits) .rail-pins,
+.scroll-pins {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  align-items: center;
+  width: 100%;
+  min-height: 0;
+  scrollbar-width: none;
+}
+.scroll-pins .icon-button {
+  flex-shrink: 0;
+}
+.place-bar:has(.scroll-pins) > button {
+  flex: none;
+}
+
+/* Separate Mac windows already have a native title bar. */
+.utility-shell {
+  display: flex;
+  height: 100%;
+  align-items: stretch;
+  justify-content: center;
+  background: var(--pane);
+}
+.utility-shell .work-page { padding: 0 }
+.utility-shell .work-header { padding-inline: var(--work-inset) }
+html[data-utility="screen"] .dialog.screen-dialog,
+html[data-utility="watchBrowser"] .dialog.screen-dialog,
+html[data-utility="settings"] .dialog.settings-dialog,
+html[data-utility="file"] .dialog.file-dialog {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  border-radius: 0;
+  border: 0;
+}

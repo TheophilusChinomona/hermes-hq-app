@@ -1,0 +1,1584 @@
+--- a/App/AppDelegate.swift
++++ b/App/AppDelegate.swift
+@@ -305,6 +305,10 @@
+         #else
+         let model = AppModel()
+         #endif
++        TabOrder.preservePreviousLayout(
++            for: model.signIn.store.accounts.filter { !$0.isOpenClaw }.map(\.id),
++            returningUser: OnboardingGate.signedInBefore
++        )
+         self.model = model
+         HermesUpdateCenter.app = model   // [update-flow] the onboarding screen's Update Hermes, before the tabs exist
+         M2Wiring.install(model: model)                 // integration: the streams' hooks (App/Integration/M2Wiring.swift)
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -2096,7 +2096,7 @@
+ 
+     /// Rebuilt on every open by PageBarCapsule. All Chats is the gateway drawer,
+     /// so it must still work with a hidden or differently filtered Sessions tab.
+-    private func phoneActions() -> [UIMenuElement] {
++    func phoneActions() -> [UIMenuElement] {
+         var items: [UIMenuElement] = []
+         if usesChatDrawer {
+             let chats = UIAction(title: "All Chats", image: UIImage(systemName: "bubble.left.and.bubble.right")) { [weak self] _ in
+--- a/App/Chat/Attachments/ComposerPlusMenu.swift
++++ b/App/Chat/Attachments/ComposerPlusMenu.swift
+@@ -443,21 +443,25 @@
+             }
+         }
+         func previewEffort(_ level: String) {
+-            guard var card = modelCard else { return }
++            guard var card = modelCard, !card.offline, card.efforts.contains(level) else { return }
+             card.effort = level
+             card.thinkingLabel = (!card.efforts.isEmpty && !level.isEmpty && level != "none")
+                 ? ModelNames.effortLabel(level) : nil
+             modelCard = card
+         }
+         func commitEffort(_ level: String) {
++            guard let card = modelCard, !card.offline, card.efforts.contains(level) else { return }
+             previewEffort(level)
+             guard level != committedEffort, let onSetEffort else { return }
+             committedEffort = level
+             effortGeneration += 1
+             let generation = effortGeneration
+             Task { @MainActor [weak self] in
++                guard let self, self.effortGeneration == generation, let active = self.modelCard,
++                      !active.offline, active.profile == card.profile, active.providerSlug == card.providerSlug,
++                      active.modelId == card.modelId else { return }
+                 await onSetEffort(level)
+-                guard let self, self.effortGeneration == generation else { return }
++                guard self.effortGeneration == generation else { return }
+                 self.refreshModelCard()
+             }
+         }
+@@ -525,6 +529,7 @@
+         let compact: Bool
+         let bridge: Bridge
+         let onPhoto: ([NSItemProvider]) -> Void
++        private let confirmationIdiom: UIUserInterfaceIdiom
+         @State var selection: PhotoSelection
+         @State private var selectedProviders: [NSItemProvider] = []
+         @State private var attaching = false
+@@ -532,7 +537,9 @@
+ 
+         init(tiles: [UIMenuElement], rows: [UIMenuElement], canAttach: Bool, compact: Bool,
+              bridge: Bridge, onPhoto: @escaping ([NSItemProvider]) -> Void,
+-             selection: PhotoSelection, selectedProviders: [NSItemProvider] = []) {
++             selection: PhotoSelection, selectedProviders: [NSItemProvider] = [],
++             confirmationIdiom: UIUserInterfaceIdiom = UIDevice.current.userInterfaceIdiom) {
++            self.confirmationIdiom = confirmationIdiom
+             self.tiles = tiles
+             self.rows = rows
+             self.canAttach = canAttach
+@@ -565,7 +572,7 @@
+ 
+         var body: some View {
+             Group {
+-                if Self.usesScrollingConfirmation(for: UIDevice.current.userInterfaceIdiom) {
++                if Self.usesScrollingConfirmation(for: confirmationIdiom) {
+                     VStack(spacing: 0) {
+                         ScrollView {
+                             sheetContent
+@@ -776,6 +783,7 @@
+                         onCommit: { level in bridge.commitEffort(level) },
+                         onDrive: { frame, beat, bar in bridge.driveMoved(frame, beat, from: bar) }
+                     )
++                    .disabled(model.offline)
+                     .padding(.horizontal, dp(14))
+                     .padding(.top, dp(12))
+                     .padding(.bottom, dp(14))
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -2954,12 +2954,12 @@
+             tipHeader()
+             #else
+             if PhoneDock.enabled, menus?.offersInspector == true {
+-                navigationItem.rightBarButtonItems = [item]
++                navigationItem.rightBarButtonItems = items
+             } else if let inspector = menus?.inspectorMenu() {
+                 let button = UIBarButtonItem(image: UIImage(systemName: "sidebar.right"), menu: inspector)
+                 button.accessibilityLabel = "Inspector"
+                 button.accessibilityIdentifier = "chat.inspector"
+-                navigationItem.rightBarButtonItems = [item, button] + ocTrailing
++                navigationItem.rightBarButtonItems = items + [button] + ocTrailing
+             } else {
+                 navigationItem.rightBarButtonItems = items + ocTrailing
+             }
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -272,8 +272,8 @@
+         var out: [UIMenuElement] = [
+             UIMenu(title: "", options: .displayInline, preferredElementSize: .medium, children: menu.tiles.map(menuAction)),
+         ]
++        out += bySlot[.model] ?? []
+         if PhoneDock.enabled, let inspector = inspectorMenu() { out.append(inspector) }
+-        out += bySlot[.model] ?? []
+         out += bySlot[.openClaw] ?? []   // [openclaw-from] Side Chat, and the chat a side chat came from
+         var actions = menu.chat.filter { $0.id != .archive }.map(menuAction)
+         if session is ChatSessionActions, let rename = menu.rename { actions.append(menuAction(rename)) }
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -215,7 +215,9 @@
+         }
+     }
+     private var usesGroupedPage: Bool {
+-        !DeviceWord.isMac
++        // The tab owns a grouped workspace. A pushed list keeps the page
++        // color for Today and switches to grouped cards for Goals and Ideas.
++        taskHome || (!DeviceWord.isMac && !searching && (current == .goals || current == .suggested))
+     }
+     private var collectionView: UICollectionView!
+     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
+--- a/App/Resources/Assets.xcassets/LaunchBackground.colorset/Contents.json
++++ b/App/Resources/Assets.xcassets/LaunchBackground.colorset/Contents.json
+@@ -11,7 +11,7 @@
+       "appearances" : [ { "appearance" : "luminosity", "value" : "dark" } ],
+       "color" : {
+         "color-space" : "srgb",
+-        "components" : { "alpha" : "1.000", "blue" : "0x16", "green" : "0x16", "red" : "0x16" }
++        "components" : { "alpha" : "1.000", "blue" : "0x00", "green" : "0x00", "red" : "0x00" }
+       },
+       "idiom" : "universal"
+     }
+--- a/App/Root/HQPalette.swift
++++ b/App/Root/HQPalette.swift
+@@ -648,9 +648,9 @@
+         // rest the bar wore the soft edge's band with a hard line under the pills, and both went the moment the list
+         // was pulled. Soft Cards starts the list a fraction of a point lower (`BackdropCards.setTopRoom`: 1.7 pt on
+         // Tasks), the list rests on a whole pixel (1.667), and that 0.03 pt read as rows under the bar. Under half a
+-        // point is rest.
++        // point is rest. A 2× display can round that offset to exactly half a point.
+         let past = list.contentOffset.y + list.adjustedContentInset.top
+-        let scrolledUnder = past < Self.restSlack ? min(past, 0) : past
++        let scrolledUnder = past <= Self.restSlack ? min(past, 0) : past
+         // Owner 2026-11-03: at rest the system's edge still fades out a band past the header, and it blurred Artifacts'
+         // All / Images / Files / Links picker, the list's first row, right under the title. The host never scrolls, so
+         // the system can't tell that nothing is under the bar yet: the edge shows once rows are, as a chat's does.
+--- a/App/Root/MainTabController.swift
++++ b/App/Root/MainTabController.swift
+@@ -566,6 +566,16 @@
+         applyTabBarAppearance()
+         NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange), name: Theme.didChange, object: nil)
+         NotificationCenter.default.addObserver(self, selector: #selector(handleOpenClawSideChat(_:)), name: .hqOpenClawOpenSideChat, object: nil)
++        // On iPad UIKit can detach the compact tab bar when the top bar is
++        // visible. Keep its colors in sync for transitions to compact width.
++        if traitCollection.userInterfaceIdiom == .pad {
++            registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self]) { (tabs: MainTabController, _) in
++                let bar = tabs.tabBar
++                bar.overrideUserInterfaceStyle = bar.window == nil ? tabs.traitCollection.userInterfaceStyle : .unspecified
++                bar.updateTraitsIfNeeded()
++                tabs.applyTabBarAppearance()
++            }
++        }
+         // The controller sees an appearance change before the bar inherits it. Resolve the tints when the bar updates.
+         tabBar.registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self, UITraitAccessibilityContrast.self]) { [weak self] (_: UITabBar, _) in
+             self?.applyTabBarAppearance()
+--- a/App/Settings/TabOrderPage.swift
++++ b/App/Settings/TabOrderPage.swift
+@@ -25,6 +25,7 @@
+     @State private var kanban: KanbanTabOverride?
+     /// [jobs-badge] When the Jobs tab's count clears.
+     @State private var jobsBadge = JobsBadgePref.clear
++    @AppStorage(PhoneDock.countsKey) private var alwaysShowCounts = false
+     /// [kanban-tab-one] The row a search result marks, as the Settings root marks its own (UX study #108).
+     @State private var revealed: String?
+     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = dp(28)
+@@ -93,6 +94,16 @@
+                 #else
+                 kanbanSection
+                 jobsBadgeSection
++                if PhoneDock.enabled {
++                    Section {
++                        Toggle("Always Show Counts", isOn: $alwaysShowCounts)
++                            .onChange(of: alwaysShowCounts) {
++                                NotificationCenter.default.post(name: PhoneDock.countsChanged, object: nil)
++                            }
++                    } footer: { HQSectionFooter {
++                        Text("Show numbers instead of blue dots on tabs. Orange requests always show a count.")
++                    } }
++                }
+                 #endif
+                 if !more.isEmpty || DeviceWord.isMac {
+                     Section {
+@@ -372,7 +383,11 @@
+                     }
+             }
+         } footer: { HQSectionFooter {
+-            Text(SettingsWords.jobsBadgeFooter(jobsBadge)).accessibilityIdentifier("tab-order.jobs-badge-footer")
++            let phoneFooter = jobsBadge == .whenSeen
++                ? "Jobs shows failed or late runs and errors until you open it. New problems bring the badge back. Paused jobs never count."
++                : "Jobs shows failed or late runs and errors until they clear. You can dismiss a failed run in Jobs. Paused jobs never count."
++            Text(PhoneDock.enabled ? phoneFooter : SettingsWords.jobsBadgeFooter(jobsBadge))
++                .accessibilityIdentifier("tab-order.jobs-badge-footer")
+         } }
+     }
+ 
+--- a/App/Theme/DesktopTabBar.swift
++++ b/App/Theme/DesktopTabBar.swift
+@@ -157,7 +157,7 @@
+     /// The bar is in the view tree standing in for the system bar.
+     var isDocked: Bool { superview != nil }
+ 
+-    init(host: UITabBarController) {
++    init(host: UITabBarController, usePhoneDock: Bool = PhoneDock.enabled) {
+         self.host = host
+         super.init(frame: .zero)
+         accessibilityIdentifier = "desktop-tab-bar"
+@@ -186,7 +186,7 @@
+             topHairline.leadingAnchor.constraint(equalTo: leadingAnchor), topHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
+             topHairline.topAnchor.constraint(equalTo: topAnchor), topHairline.heightAnchor.constraint(equalToConstant: HQShape.hairline),
+         ])
+-        if PhoneDock.enabled {
++        if usePhoneDock {
+             desktopFrost.isHidden = true
+             stack.isHidden = true
+             topHairline.isHidden = true
+--- a/HermesKit/Model/SessionListPipeline.swift
++++ b/HermesKit/Model/SessionListPipeline.swift
+@@ -465,7 +465,7 @@
+         let lifts = !isFlat(prefs) && prefs.statusFilter.isEmpty && !isFresh(prefs)
+         // [sessions-triage] Group By Recent lifts Needs You first and Working second (even if pinned or older, with
+         // zero duplication below), so urgent input requests and running agents never get buried under Pinned/Yesterday.
+-        let triages = !input.phoneSessions && isFresh(prefs) && prefs.statusFilter.isEmpty
++        let triages = isFresh(prefs) && prefs.statusFilter.isEmpty
+         let triageNeeds = triages ? ranked(sort(rows.filter { !$0.archived && asks($0) }, by: .updated)) : []
+         let triageNeedsKeys = Set(triageNeeds.map(key))
+         let triageWorking = triages ? ranked(sort(rows.filter {
+@@ -482,9 +482,7 @@
+         let keepsNew = prefs.groupBy == .project
+         let rest = sorted.filter { !$0.pinned && (keepsNew || !lifted.contains(key($0))) }
+         // [project-keep] Every list below but a project's own leaves the kept projects' chats out.
+-        let listedRest = kept.isEmpty ? rest : rest.filter {
+-            !keptAway($0) || (input.phoneSessions && isFresh(prefs) && asks($0))
+-        }
++        let listedRest = kept.isEmpty ? rest : rest.filter { !keptAway($0) }
+         var out: [SessionGroup] = []
+         if !triageNeeds.isEmpty { out.append(SessionGroup(id: triageNeedsId, title: "Needs You", sessions: triageNeeds)) }
+         if !triageWorking.isEmpty { out.append(SessionGroup(id: triageWorkingId, title: "Working", sessions: triageWorking)) }
+--- a/HermesKit/Settings/TabOrder.swift
++++ b/HermesKit/Settings/TabOrder.swift
+@@ -163,6 +163,21 @@
+         return HQTab.movable.map(TabChoice.main)
+     }
+ 
++    /// The old four-tab default was represented by the absence of a saved
++    /// value. Materialize it once for existing Hermes accounts before restore.
++    /// A reset, a new gateway or an explicit global order must always win.
++    static func preservePreviousLayout(for accountIds: [String], returningUser: Bool,
++                                       in defaults: UserDefaults = .standard) {
++        let migration = "hq.phoneTabDefaults.v2"
++        guard DeviceWord.name == "iPhone", !defaults.bool(forKey: migration) else { return }
++        if returningUser, defaults.object(forKey: key) == nil {
++            for id in accountIds where !id.isEmpty && defaults.object(forKey: key(for: id)) == nil {
++                set(HQTab.movable.map(TabChoice.main), for: id, in: defaults)
++            }
++        }
++        defaults.set(true, forKey: migration)
++    }
++
+     static func key(for accountId: String) -> String { accountPrefix + accountId }
+ 
+     /// The tabs the bar shows when no gateway is specified (the legacy global key).
+--- a/HermesKit/Theme/ThemeTokens.swift
++++ b/HermesKit/Theme/ThemeTokens.swift
+@@ -299,7 +299,7 @@
+             decisionEdge: decisionEdge,
+             decisionTagBg: decisionTagBg,
+             decisionTagFg: decisionTagFg,
+-            meBubble: pick(RGBA(hex: 0x1476DD), RGBA(hex: 0x116DD2)), meText: .white,
++            meBubble: pick(RGBA(hex: 0x126FD4), RGBA(hex: 0x116DD2)), meText: .white,
+             meTime: pick(RGBA.white.alpha(0.85), RGBA.white.alpha(0.88)),
+             codeFill: codeFill,
+             codeFillOnBubble: dark ? codeFill : codeFill.over(botBubble),
+@@ -575,9 +575,9 @@
+     }
+ 
+     /// [bot-colour] A near-black message colour (an ink face) in dark mode: `#3E3E3E` pure neutral charcoal on default
+-    /// dark (matching Sand's 18% ink over `#161616`), and a hue-matched step above the reply bubble on every other skin.
++    /// dark, and a hue-matched step above the reply bubble on every other skin.
+     static func darkInkBubble(_ t: ThemeTokens) -> RGBA {
+-        if t.page == RGBA(hex: 0x161616), t.botBubble == RGBA(hex: 0x1F1F1F) {
++        if t.page == .black, t.botBubble == RGBA(hex: 0x202020) {
+             return RGBA(hex: 0x3E3E3E)
+         }
+         let page = t.page.over(.white)
+--- a/HermesKit/WhatsNew/WhatsNewRelease.swift
++++ b/HermesKit/WhatsNew/WhatsNewRelease.swift
+@@ -29,11 +29,32 @@
+     var features: [WhatsNewFeature]
+ 
+     static let current = WhatsNewRelease(
+-        id: "1.0.6",
+-        versionLabel: "1.0.6",
++        id: "2.0",
++        versionLabel: "2.0",
+         title: "What’s New",
+-        subtitle: "Our biggest update yet, shaped by the HQ community.",
++        subtitle: "Keep a conversation open while you check work across your Bots.",
+         features: [
++            WhatsNewFeature(
++                id: "phone-dock",
++                symbol: "rectangle.bottomthird.inset.filled",
++                accent: .tint,
++                title: "Keep your shortcuts close",
++                detail: "On iPhone, switch tabs below the composer. Edit Tabs in More keeps your preferred tools within a tap."
++            ),
++            WhatsNewFeature(
++                id: "session-views",
++                symbol: "bubble.left.and.bubble.right",
++                accent: .emerald,
++                title: "Chats and projects",
++                detail: "Switch between chats and projects in Sessions. Keep your search, filters and drafts when you move."
++            ),
++            WhatsNewFeature(
++                id: "work-in-chat",
++                symbol: "person.2",
++                accent: .amber,
++                title: "Follow your helpers",
++                detail: "Read reports, see steps and guide a helper without leaving the conversation."
++            ),
+             WhatsNewFeature(
+                 id: "favorites-2",
+                 symbol: "square.grid.2x2.fill",
+--- a/Tests/Attachments/PhotoSelectionTests.swift
++++ b/Tests/Attachments/PhotoSelectionTests.swift
+@@ -98,7 +98,8 @@
+                     let rows = (0..<5).map { index in UIAction(title: "Demo action \(index)") { _ in } }
+                     let host = UIHostingController(rootView: ComposerContextSheet.Content(
+                         tiles: [], rows: rows, canAttach: true, compact: true, bridge: bridge, onPhoto: { _ in },
+-                        selection: selection, selectedProviders: (0..<count).map { _ in NSItemProvider() }))
++                        selection: selection, selectedProviders: (0..<count).map { _ in NSItemProvider() },
++                        confirmationIdiom: .phone))
+                     bridge.controller = host
+                     container.addChild(host)
+                     container.view.addSubview(host.view)
+@@ -106,7 +107,14 @@
+                     host.traitOverrides.preferredContentSizeCategory = category
+                     host.additionalSafeAreaInsets.bottom = bottomInset
+                     host.view.frame = CGRect(origin: .zero, size: size)
+-                    try await Task.sleep(for: .milliseconds(150))
++                    // Wait for the SwiftUI view to mount and publish layout.
++                    for _ in 0..<100 {
++                        try await Task.sleep(for: .milliseconds(25))
++                        host.view.layoutIfNeeded()
++                        if let content = descendant(UIScrollView.self, in: host.view),
++                           content.bounds.height > 100, bridge.contentHeight > 0,
++                           count == 0 || bridge.attachmentHeight >= 60 { break }
++                    }
+                     host.view.layoutIfNeeded()
+ 
+                     let scroll = try #require(descendant(UIScrollView.self, in: host.view))
+--- a/Tests/BotsList/BotsPlusTests.swift
++++ b/Tests/BotsList/BotsPlusTests.swift
+@@ -64,7 +64,7 @@
+ 
+     private func barItems(_ list: BotsViewController) throws -> (plus: UIBarButtonItem, search: UIBarButtonItem, all: [UIBarButtonItem]) {
+         let items = list.navigationItem.rightBarButtonItems ?? []
+-        let plus = try #require(items.first { $0.accessibilityIdentifier == "bots.compose" })
++        let plus = try #require(items.first { $0.accessibilityIdentifier == (PhoneDock.enabled ? "bots.actions" : "bots.compose") })
+         let search = try #require(items.first { $0.accessibilityIdentifier == "bots.search" })
+         return (plus, search, items)
+     }
+@@ -73,15 +73,26 @@
+         let list = BotsViewController(services: Services()) { _ in UIViewController() }
+         list.loadViewIfNeeded()
+         let (plus, search, items) = try barItems(list)
+-        #expect(draws(plus.image, "plus"), "a +, not the pencil: \(String(describing: plus.image))")
++        #expect(draws(plus.image, PhoneDock.enabled ? "ellipsis" : "plus"))
+         #expect(!draws(plus.image, "square.and.pencil"))
+         #expect(plus.menu != nil && plus.primaryAction == nil, "it opens the create menu")
+-        #expect(plus.accessibilityLabel == "New Bot or Section", "VoiceOver names what it makes")
+-        #expect(list.createLabel == plus.accessibilityLabel, "the Mac rail's + takes the same words")
+-        // Where the pencil was: Filter · Search · + (the bar lays trailing items out from the edge inward).
+         #expect(items.first === plus)
+         #expect(items.dropFirst().first === search)
+-        #expect(items.dropFirst(2).first?.customView?.accessibilityIdentifier == "bots.filter")
++        #expect(list.createLabel == "New Bot or Section")
++        if PhoneDock.enabled {
++            #expect(plus.accessibilityLabel == "Bot actions")
++            #expect(items.count == 2)
++            let actions = list.phoneActions()
++            let group = try #require(actions.first as? UIMenu)
++            let filters = try #require(group.children.first(where: { $0.title == "Filter and Sort" }) as? UIMenu)
++            #expect(!filters.children.isEmpty)
++            let creation = actions.dropFirst().flatMap { ($0 as? UIMenu)?.children ?? [$0] }
++            #expect(creation.contains { $0.title == "New Bot" && $0 is UIAction })
++            #expect(creation.contains { $0.title == "New Section…" && $0 is UIAction })
++        } else {
++            #expect(plus.accessibilityLabel == list.createLabel)
++            #expect(items.dropFirst(2).first?.customView?.accessibilityIdentifier == "bots.filter")
++        }
+     }
+ 
+     /// The + is a plain bar item, as the magnifier beside it is, so each look draws the two alike: the bar's own glyph
+@@ -96,14 +107,14 @@
+         ThemeTable.$testSet.withValue(look(true)) {
+             DesktopBars.flattenButtons(of: list.navigationItem, desktop: true, traits: traits)
+             let small = UIImage.SymbolConfiguration(pointSize: DesktopBars.glyphSize, weight: .regular)
+-            #expect(draws(plus.image, "plus", small), "\(String(describing: plus.image))")
++            #expect(draws(plus.image, PhoneDock.enabled ? "ellipsis" : "plus", small), "\(String(describing: plus.image))")
+             #expect(draws(search.image, "magnifyingglass", small), "\(String(describing: search.image))")
+             #expect(plus.tintColor === HQPalette.label2 && search.tintColor === HQPalette.label2, "the same grey")
+             #expect(plus.hidesSharedBackground && search.hidesSharedBackground, "no glass")
+         }
+         ThemeTable.$testSet.withValue(look(false)) {
+             DesktopBars.flattenButtons(of: list.navigationItem, desktop: false, traits: traits)
+-            #expect(draws(plus.image, "plus"), "the look off puts the bar's own + back")
++            #expect(draws(plus.image, PhoneDock.enabled ? "ellipsis" : "plus"))
+             #expect(plus.tintColor == nil && !plus.hidesSharedBackground)
+         }
+     }
+--- a/Tests/Composer/ComposerStyleTests.swift
++++ b/Tests/Composer/ComposerStyleTests.swift
+@@ -253,7 +253,11 @@
+         // Simulate a model change before popping back to +; the card refreshes automatically.
+         currentCard = updatedCard
+         back.sendActions(for: .touchUpInside)
+-        try await Task.sleep(for: .milliseconds(500))
++        for _ in 0..<120 {
++            if closedCount > 0, navigation.topViewController === context,
++               context.bridge.modelCard == updatedCard { break }
++            try await Task.sleep(for: .milliseconds(25))
++        }
+ 
+         #expect(navigation.topViewController === context)
+         #expect(navigation.sheetPresentationController?.selectedDetentIdentifier?.rawValue == "context-fit")
+@@ -685,8 +689,22 @@
+         var offlineCard = cardWithEfforts
+         offlineCard.offline = true
+         sheet.bridge.modelCard = offlineCard
+-        try await Task.sleep(for: .milliseconds(150))
+-        #expect(!bar.isEnabled)
++        // SwiftUI applies the model change on a later layout pass. Require the
++        // mounted control to reflect it, even if the representable was rebuilt.
++        #expect(await waitUntil { findThinkingBar(in: sheet.view)?.isEnabled == false })
++        let offlineBar = try #require(findThinkingBar(in: sheet.view))
++        #expect(!offlineBar.isEnabled)
++        offlineBar.accessibilityIncrement()
++        sheet.bridge.commitEffort("low")
++        await Task.yield()
++        #expect(sheet.bridge.modelCard == offlineCard)
++        #expect(committed == ["high"])
++
++        sheet.bridge.modelCard = cardWithEfforts
++        #expect(await waitUntil { findThinkingBar(in: sheet.view)?.isEnabled == true })
++        let onlineBar = try #require(findThinkingBar(in: sheet.view))
++        onlineBar.accessibilityDecrement()
++        #expect(await waitUntil { committed == ["high", "low"] })
+     }
+ 
+     @Test func plusSheetExpandsBeyondDefaultDetentWithPasteRowLongModelInfoAndThinkingSlider() async throws {
+--- a/Tests/Kit/PopupCloseRegressionTests.swift
++++ b/Tests/Kit/PopupCloseRegressionTests.swift
+@@ -138,7 +138,8 @@
+         let bar = try barGlyphSize()
+         for width: CGFloat in [320, 402, 440] {
+             let (panel, _) = ModelPanelView.debugSheet(ModelPanelModel.debugSample, width: width)
+-            #expect(panel.debugSheetPieces.close == barClose, "at \(width): \(panel.debugSheetPieces.close)")
++            let expected = panel.phoneControls ? CGRect(x: width - 64, y: 22, width: 44, height: 44) : barClose
++            #expect(panel.debugSheetPieces.close == expected, "at \(width): \(panel.debugSheetPieces.close)")
+             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 874))
+             window.addSubview(panel)
+             window.isHidden = false
+--- a/Tests/Kit/SheetCloseDiscTests.swift
++++ b/Tests/Kit/SheetCloseDiscTests.swift
+@@ -70,7 +70,8 @@
+         for width: CGFloat in [320, 375, 402, 440] {
+             let (panel, _) = ModelPanelView.debugSheet(ModelPanelModel.debugSample, width: width)
+             let close = panel.debugSheetPieces.close
+-            #expect(close == SheetCloseDisc.frame(width: width), "at \(width): \(close)")
++            let expected = panel.phoneControls ? CGRect(x: width - 64, y: 22, width: 44, height: 44) : SheetCloseDisc.frame(width: width)
++            #expect(close == expected, "at \(width): \(close)")
+             #expect(panel.debugCloseButton is SheetCloseButton, "the shared disc, not a button of its own")
+         }
+     }
+--- a/Tests/MacPolish9Tests.swift
++++ b/Tests/MacPolish9Tests.swift
+@@ -60,7 +60,7 @@
+ 
+     @Test func iPhoneKeepsItsDeviceAccessWords() {
+         let app = AppIdentity.current.displayName
+-        #expect(DeviceAccessKindView.lockedFooter == "With While Locked on, a bot can ask while \(app) is closed or this iPhone is locked. iOS asks you to allow Location “Always”, and now and then reminds you that \(app) used it in the background.")
++        #expect(DeviceAccessKindView.lockedFooter == "With While Locked on, a bot can ask while \(app) is closed or this \(DeviceWord.name) is locked. iOS asks you to allow Location “Always”, and now and then reminds you that \(app) used it in the background.")
+         #expect(DeviceAccess.Kind.drafts.footer.hasSuffix("nothing is sent until you tap Send."))
+         #expect(DeviceAccessConsent.message(.drafts).contains("nothing is sent until you tap Send"))
+     }
+--- a/Tests/Menus/ChatActionsTests.swift
++++ b/Tests/Menus/ChatActionsTests.swift
+@@ -68,29 +68,29 @@
+ 
+     // MARK: [menu-tidy] The iPhone's ⋯ by use (owner 2026-11-15)
+ 
+-    @Test func compactSessionPutsArchiveOnATile() {
++    @Test func compactSessionPutsArchiveInChatRows() {
+         let m = ChatMenuModel.compact(ChatMenuState())
+-        #expect(ids(m.tiles) == [.find, .pin, .archive])
++        #expect(ids(m.tiles) == [.share, .find, .info])
+         #expect(m.rename?.id == .rename)
+-        #expect(ids(m.chat) == [.unread, .share, .info])
++        #expect(ids(m.chat) == [.pin, .unread, .archive])
+         #expect(ids(m.workspace) == [.files, .changes, .branch, .export])
+         #expect(m.delete?.destructive == true && m.delete?.title == "Delete Chat")
+-        #expect(ChatMenuModel.compact(ChatMenuState(pinned: true, archived: true)).tiles.map(\.title) == ["Find", "Unpin", "Unarchive"])
+-    }
+-
+-    @Test func compactBotChatFillsTheArchiveTileWithShare() {
++        #expect(ChatMenuModel.compact(ChatMenuState(pinned: true, archived: true)).chat.map(\.title) == ["Unpin", "Mark as Unread", "Unarchive"])
++    }
++
++    @Test func compactBotChatHasShareAndNoArchive() {
+         let m = ChatMenuModel.compact(ChatMenuState(botChat: true))
+-        #expect(ids(m.tiles) == [.find, .pin, .share])
++        #expect(ids(m.tiles) == [.share, .find, .info])
+         #expect(m.rename == nil && m.delete == nil)
+-        #expect(ids(m.chat) == [.unread, .info])
++        #expect(ids(m.chat) == [.pin, .unread])
+     }
+ 
+     @Test func compactTaskAndEmptyAndDemoChats() {
+-        #expect(ids(ChatMenuModel.compact(ChatMenuState(taskChat: true)).tiles) == [.find, .share, .info])
++        #expect(ids(ChatMenuModel.compact(ChatMenuState(taskChat: true)).tiles) == [.share, .find, .info])
+         #expect(ChatMenuModel.compact(ChatMenuState(taskChat: true)).delete == nil)
+         let empty = ChatMenuModel.compact(ChatMenuState(empty: true))
+-        #expect(ids(empty.tiles) == [.pin, .archive, .info])
+-        #expect(empty.chat.isEmpty)
++        #expect(ids(empty.tiles) == [.info])
++        #expect(ids(empty.chat) == [.pin, .archive])
+         let demo = ChatMenuModel.compact(ChatMenuState(), listActions: false)
+         #expect(ids(demo.tiles) == [.share, .info])
+         #expect(demo.chat.isEmpty && demo.workspace.isEmpty && demo.delete == nil)
+--- a/Tests/Menus/ModelPanelSheetTests.swift
++++ b/Tests/Menus/ModelPanelSheetTests.swift
+@@ -22,7 +22,14 @@
+             }
+             #expect(own.close.minX >= 16 && own.close.width >= 44 && own.close.height >= 44, "the close disc is a full tap target")
+             #expect(face.maxX <= width - 16 + 0.5)
+-            #expect(name.minX >= own.close.maxX && name.maxX <= face.minX, "the name sits between the disc and the face at \(width)")
++            if panel.phoneControls {
++                #expect(abs(face.minX - 20) < 0.5 && abs(own.close.maxX - (width - 20)) < 0.5)
++                #expect(own.switchButton.contains(name))
++                #expect(own.switchButton.minY >= own.close.maxY && own.switchButton.maxY <= own.thinking.minY)
++                #expect(own.thinkingCard.contains(own.switchButton))
++            } else {
++                #expect(name.minX >= own.close.maxX && name.maxX <= face.minX)
++            }
+             #expect(abs(own.close.midY - face.midY) < 1, "one line")
+             #expect(own.thinkingCard.minY >= max(own.close.maxY, face.maxY), "Thinking's card is under the header")
+             #expect(own.thinkingCard.contains(own.thinking), "the bar sits on its card")
+@@ -33,8 +40,13 @@
+             } else {
+                 Issue.record("no context card at \(width)")
+             }
+-            #expect(facts.minY >= own.thinkingCard.maxY && settings.minY >= facts.maxY, "then the facts, then the rows")
+-            #expect(settings.maxY <= height && height < 620, "the page is the sheet's height (\(height) at \(width))")
++            if panel.phoneControls {
++                #expect(settings.minY >= own.thinkingCard.maxY)
++                #expect((pieces["context"]?.minY ?? 0) >= settings.maxY)
++            } else {
++                #expect(facts.minY >= own.thinkingCard.maxY && settings.minY >= facts.maxY)
++            }
++            #expect(max(settings.maxY, facts.maxY) <= height && height < 620, "the page fits (\(height) at \(width))")
+             for frame in [own.thinkingCard, facts, settings] {
+                 #expect(frame.minX >= 16 - 0.5 && frame.maxX <= width - 16 + 0.5, "inside the sheet's margins at \(width)")
+             }
+@@ -74,7 +86,11 @@
+                     #expect(piece.view.frame.maxY <= height + 0.5, "\(piece.name) above the page's foot (\(name), \(width))")
+                 }
+                 if let nameFrame = pieces.first(where: { $0.name == "name" })?.view.frame {
+-                    #expect(nameFrame.minX >= own.close.maxX - 0.5, "the name clears the close disc (\(name), \(width))")
++                    if panel.phoneControls {
++                        #expect(nameFrame.minY >= own.close.maxY && own.switchButton.contains(nameFrame))
++                    } else {
++                        #expect(nameFrame.minX >= own.close.maxX - 0.5)
++                    }
+                 }
+             }
+         }
+--- a/Tests/Menus/ModelRowFactTests.swift
++++ b/Tests/Menus/ModelRowFactTests.swift
+@@ -179,7 +179,9 @@
+                              models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"],
+                              aliases: [], capabilities: [:]),
+             ModelProviderRow(slug: "cursor", name: "Cursor Subscription",
+-                             models: ["composer-2.5", "opus-5.5", "sonnet-5.5", "grok-4.7", "gemini-4-neon", "extra-1", "extra-2"],
++                             models: ["composer-2.5", "opus-5.5", "sonnet-5.5", "grok-4.7", "gemini-4-neon", "extra-1", "extra-2"]
++                                 // Keep the test's 140 pt scroll inside the content on an iPad as well.
++                                 + (1...24).map { "extra-wide-\($0)" },
+                              aliases: [], capabilities: [:]),
+         ], model: "gpt-6.2-sol", provider: "openai-codex")
+         cache.store(options, for: ctx.key)
+@@ -204,6 +206,8 @@
+         MenusSheet.expand(sheet)
+         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+ 
++        #expect(sheet.tableView.contentSize.height + sheet.tableView.adjustedContentInset.bottom
++                >= sheet.tableView.bounds.height + 140, "the fixture has a real scroll range")
+         sheet.tableView.contentOffset.y = 140
+         sheet.tableView.layoutIfNeeded()
+         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+@@ -229,8 +233,10 @@
+             let img = renderer.image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+             let marginPx = samplePixel(in: img, at: CGPoint(x: 4, y: window.bounds.height * 0.5))
+             for cell in sheet.tableView.visibleCells {
+-                #expect(cell.backgroundConfiguration?.backgroundColor === HQPalette.sheetCard,
+-                        "\(step): \(cell.accessibilityIdentifier ?? "") should keep HQPalette.sheetCard")
++                let current = cell.accessibilityIdentifier == "models.row.openai-codex::gpt-6.2-sol"
++                let phoneRow = (cell as? ModelRowCell)?.phoneCatalog == true
++                let expected = phoneRow ? (current ? HQPalette.accentSoft : HQPalette.groupedCard) : HQPalette.sheetCard
++                #expect(cell.backgroundConfiguration?.backgroundColor === expected, "\(step) \(cell.accessibilityIdentifier ?? "")")
+                 let rectInWin = cell.convert(cell.bounds, to: window)
+                 guard rectInWin.midY > 200 && rectInWin.midY < window.bounds.height - 20 else { continue }
+                 let cellPx = samplePixel(in: img, at: CGPoint(x: rectInWin.minX + 180, y: rectInWin.minY + 6))
+--- a/Tests/Offline/OfflineCopyTests.swift
++++ b/Tests/Offline/OfflineCopyTests.swift
+@@ -9,14 +9,14 @@
+         let rows: [(String, String, String)] = [
+             ("tailscale-off", "Turn On Tailscale", "Turn on Tailscale to reach the computer running Hermes. HQ reconnects as soon as it’s on."),
+             ("timeout", "Hermes Isn’t Answering", "The computer running Hermes may be asleep or on another network. HQ keeps trying."),
+-            ("tls", "Can’t Verify Hermes", "iPhone doesn’t trust the HTTPS certificate of the computer running Hermes. HQ keeps trying; if this continues, sign in with a trusted address."),
++            ("tls", "Can’t Verify Hermes", "\(DeviceWord.name) doesn’t trust the HTTPS certificate of the computer running Hermes. HQ keeps trying; if this continues, sign in with a trusted address."),
+             ("gateway-outdated", "Update Hermes", "The computer running Hermes has a version of Hermes that’s too old for HQ. Update Hermes there; HQ keeps trying."),
+             ("rate-limited", "Hermes Is Busy", "It is limiting sign-ins right now. HQ will try again shortly."),
+             ("host-rejected", "Hermes Isn’t Accepting This Address", "Hermes no longer accepts connections at the saved address. On the computer running Hermes, check HERMES_DASHBOARD_PUBLIC_URL in ~/.hermes/.env; HQ keeps trying."),
+             ("not-hermes", "Can’t Reach Hermes", "The saved address answered, but not as Hermes. HQ keeps trying; check the computer running Hermes, or sign in with its current address."),
+-            ("keychain-locked", "Unlock Your iPhone", "Your saved sign-in is protected until iPhone is unlocked. HQ reconnects as soon as it is."),
+-            ("keychain-unavailable", "Can’t Open Your Saved Sign-In", "iPhone couldn’t open it just now. HQ keeps trying. Your local drafts are being kept."),
+-            ("keychain-unreadable", "Can’t Read Your Saved Sign-In", "Sign in again to continue. Drafts on this iPhone are kept aside, not moved to the account you sign in with."),
++            ("keychain-locked", "Unlock Your \(DeviceWord.name)", "Your saved sign-in is protected until \(DeviceWord.name) is unlocked. HQ reconnects as soon as it is."),
++            ("keychain-unavailable", "Can’t Open Your Saved Sign-In", "\(DeviceWord.name) couldn’t open it just now. HQ keeps trying. Your local drafts are being kept."),
++            ("keychain-unreadable", "Can’t Read Your Saved Sign-In", "Sign in again to continue. Drafts on this \(DeviceWord.name) are kept aside, not moved to the account you sign in with."),
+         ]
+         for (reason, title, recovery) in rows {
+             for hasAddress in [true, false] {
+@@ -57,7 +57,7 @@
+         for hasAddress in [true, false] {
+             let screen = OfflineCopy.screen(reason: GatewayFailure.offline.code, hasAddress: hasAddress)
+             #expect(screen.title == "You’re Offline")
+-            #expect(screen.recovery == "iPhone isn’t connected to the internet. HQ reconnects as soon as it is.")
++            #expect(screen.recovery == "\(DeviceWord.name) isn’t connected to the internet. HQ reconnects as soon as it is.")
+         }
+         let model = OfflineScreenModel()
+         model.reason = GatewayFailure.offline.code
+@@ -91,9 +91,9 @@
+     @Test func theSessionEndedNoticeNamesItsGateway() {
+         #expect(OfflineNotices.signInAgainTitle == "Sign In Again" && OfflineNotices.signInAgainAction == OfflineCopy.signInAgain)
+         #expect(OfflineNotices.signInAgainMessage(gateway: "Studio")
+-                == "Studio ended this iPhone’s session. Sign in again to reconnect; your drafts are kept.")
+-        #expect(OfflineNotices.signInAgainMessage(gateway: "  ").hasPrefix("Your gateway ended this iPhone’s session."))
+-        #expect(OfflineNotices.signInAgainMessage(gateway: nil).hasPrefix("Your gateway ended this iPhone’s session."))
++                == "Studio ended this \(DeviceWord.name)’s session. Sign in again to reconnect; your drafts are kept.")
++        #expect(OfflineNotices.signInAgainMessage(gateway: "  ").hasPrefix("Your gateway ended this \(DeviceWord.name)’s session."))
++        #expect(OfflineNotices.signInAgainMessage(gateway: nil).hasPrefix("Your gateway ended this \(DeviceWord.name)’s session."))
+         #expect(OfflineCopy.signInAgainTitle == "Sign In Again?")
+     }
+ 
+--- a/Tests/Offline/RecoveryTests.swift
++++ b/Tests/Offline/RecoveryTests.swift
+@@ -493,7 +493,7 @@
+         #expect(rgb(asset, .light) == rgb(HQPalette.page, .light))
+         #expect(rgb(asset, .dark) == rgb(HQPalette.page, .dark))
+         #expect(rgb(asset, .light) == [0xFF, 0xFF, 0xFF, 255])
+-        #expect(rgb(asset, .dark) == [0x16, 0x16, 0x16, 255])
++        #expect(rgb(asset, .dark) == [0, 0, 0, 255])
+     }
+ 
+     @Test func theLaunchScreenIsDeclaredWithTheAssets() throws {
+--- a/Tests/Onboarding/OnboardingCopyTests.swift
++++ b/Tests/Onboarding/OnboardingCopyTests.swift
+@@ -11,6 +11,15 @@
+ 
+ /// Every string a screen shows, as plain words, by the web's step name.
+ enum NativeGuideStrings {
++    // The reference web fixture was captured on iPhone. Substitute only
++    // local device words. Shared Hermes prompts still say "the iPhone app".
++    static func deviceText(_ line: String) -> String {
++        line.replacingOccurrences(of: "this iPhone", with: "this \(DeviceWord.name)")
++            .replacingOccurrences(of: "your iPhone", with: "your \(DeviceWord.name)")
++            .replacingOccurrences(of: "Hermes turns your phone away",
++                                  with: DeviceWord.name == "iPhone" ? "Hermes turns your phone away" : "Hermes turns your \(DeviceWord.name) away")
++    }
++    static var sections: [String: String] { WebGuideStrings.sections.mapValues(deviceText) }
+     static func normalized(_ text: String) -> String {
+         text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\u{00A0}" }).joined(separator: " ")
+     }
+@@ -46,7 +55,7 @@
+     @Test func everyScreenSaysTheWebsWords() {
+         #expect(Set(NativeGuideStrings.all.keys) == Set(WebGuideStrings.sections.keys), "the same twelve screens")
+         for (step, strings) in NativeGuideStrings.all {
+-            let web = WebGuideStrings.sections[step] ?? ""
++            let web = NativeGuideStrings.sections[step] ?? ""
+             // Letter case may differ: the native buttons are in title case (UX study #79), the web's are not all.
+             for string in strings {
+                 #expect(web.range(of: string, options: .caseInsensitive) != nil, "\(step): the web does not say “\(string)”")
+@@ -57,7 +66,7 @@
+     /// The other direction: nothing the web says on a screen is missing natively (its words, in order, are all covered
+     /// by native strings; only the web's own "Back" label is not, by DECISION D3).
+     @Test func nothingTheWebSaysIsMissing() {
+-        for (step, web) in WebGuideStrings.sections {
++        for (step, web) in NativeGuideStrings.sections {
+             var rest = web
+             for string in (NativeGuideStrings.all[step] ?? []).sorted(by: { $0.count > $1.count }) {
+                 rest = rest.replacingOccurrences(of: string, with: " ", options: .caseInsensitive)
+@@ -74,7 +83,7 @@
+         #expect(OnboardingCopy.connectCommand == WebGuideStrings.connectCommand)
+         #expect(OnboardingCopy.connectPage == WebGuideStrings.connectPage)
+         #expect(OnboardingCopy.hermesConnectPrompt == WebGuideStrings.hermesConnectPrompt)
+-        #expect(OnboardingCopy.setupStepsText == WebGuideStrings.setupStepsText)
++        #expect(OnboardingCopy.setupStepsText == NativeGuideStrings.deviceText(WebGuideStrings.setupStepsText))
+         #expect(OnboardingCopy.setupStepsText.hasSuffix("web-dashboard\n"), "the trailing newline is the web's")
+         #expect(OnboardingCopy.hermesSetupPrompt == WebGuideStrings.hermesSetupPrompt)
+         #expect(OnboardingCopy.Setup.serve == WebGuideStrings.setupCommands["serve"])
+@@ -106,7 +115,7 @@
+                                                             .prompt: "prompt", .steps: "steps"]
+         #expect(WebGuideStrings.copies.count == OnboardingCopy.FeedbackKind.allCases.count)
+         for kind in OnboardingCopy.FeedbackKind.allCases {
+-            let web = WebGuideStrings.copies[names[kind]!] ?? []
++            let web = (WebGuideStrings.copies[names[kind]!] ?? []).map(NativeGuideStrings.deviceText)
+             #expect(web == [kind.text, kind.copied, kind.couldNotCopy], "\(kind)")
+         }
+         #expect(OnboardingCopy.couldNotShare == "Couldn’t open sharing. Tap Copy instead.")
+@@ -171,7 +180,7 @@
+ struct TailscaleCopyTests {
+     @Test func everySentenceIsWhereTheWebHasIt() {
+         func has(_ step: String, _ sentence: String) -> Bool {
+-            (NativeGuideStrings.all[step] ?? []).contains { $0.contains(sentence) } && (WebGuideStrings.sections[step] ?? "").contains(sentence)
++            (NativeGuideStrings.all[step] ?? []).contains { $0.contains(NativeGuideStrings.deviceText(sentence)) } && (WebGuideStrings.sections[step] ?? "").contains(sentence)
+         }
+         #expect(has("where", "Uses Tailscale, a free app, on that computer and this iPhone, with a password."))                       // T1
+         #expect(has("hermes", "both free: Nous, so only you can get in, and Tailscale, which gives that computer an address your iPhone can reach from anywhere."))   // T2
+@@ -187,7 +196,7 @@
+         #expect(SignInCopy.messages["unreachable"]!.hasSuffix("If you use Tailscale, check that it’s on here too."))                  // T12
+         #expect(SignInCopy.messages["timeout"]!.hasSuffix("and that Tailscale is on if you use it."))                                 // T13
+         #expect(SignInCopy.messages["tailscale-off"] == "Turn on Tailscale to reach your Hermes, then try again.")                   // T14
+-        #expect(SignInCopy.messages["tailscale-ip"] == "iPhone allows plain http:// to a Tailscale machine only by its name. Use the Tailscale name of the computer running Hermes (in the Tailscale app, like mac-mini.tailnet-name.ts.net) instead of its 100.x address, or use https://.")   // T15
++        #expect(SignInCopy.messages["tailscale-ip"] == "\(DeviceWord.name) allows plain http:// to a Tailscale machine only by its name. Use the Tailscale name of the computer running Hermes (in the Tailscale app, like mac-mini.tailnet-name.ts.net) instead of its 100.x address, or use https://.")   // T15
+     }
+ 
+     /// "This iPhone already uses Tailscale" (native only): the same setup with `--private`, and no line saying the phone
+@@ -323,7 +332,7 @@
+         #expect(w.heading == "Which computer runs Hermes?" && w.heading != OnboardingCopy.Start.heading)
+         #expect(w.choices(onMac: false).map(\.step) == [.mac1, .linux1, .other1])
+         for choice in w.choices(onMac: false) {
+-            #expect((WebGuideStrings.sections["where"] ?? "").contains(choice.title + choice.text), "\(choice.title)")
++            #expect((NativeGuideStrings.sections["where"] ?? "").contains(choice.title + choice.text), "\(choice.title)")
+         }
+     }
+ 
+--- a/Tests/OpenClawWorkspaceTests.swift
++++ b/Tests/OpenClawWorkspaceTests.swift
+@@ -114,7 +114,10 @@
+         tabs.view.layoutIfNeeded()
+ 
+         // Native tab bar stays intact, with HQ's real SessionsViewController as "Chats" (tag 1) and no separate Bots tab (tag 0).
+-        #expect(tabs.isTabBarHidden == false)
++        #expect(tabs.isTabBarHidden == (DesktopTabBar.wanted(openClaw: true) != nil))
++        if PhoneDock.enabled {
++            #expect(tabs.view.subviews.contains { $0 is DesktopTabBar && !$0.isHidden })
++        }
+         let tags = (tabs.viewControllers ?? []).map(\.tabBarItem.tag)
+         #expect(!tags.contains(0))
+         #expect(tags.contains(1))
+--- a/Tests/Pages/More/MorePinningTests.swift
++++ b/Tests/Pages/More/MorePinningTests.swift
+@@ -15,7 +15,11 @@
+     }
+ 
+     @Test func filesKeepsItsTagAndRequiresAChoiceOnAFullBar() throws {
+-        let pin = try #require(plan("files"))
++        let pin = try #require(plan("files", saved: HQTab.movable.map(TabChoice.main)))
++        if DeviceWord.name == "iPhone" {
++            #expect(plan("files")?.adding() == [.main(.bots), .main(.sessions), .main(.jobs), .page("files")])
++            #expect(plan("kanban")?.adding() == HQTab.movable.map(TabChoice.main))
++        }
+         #expect(pin.target.tag == 100)
+         #expect(pin.adding() == nil)
+         let next = try #require(pin.adding(replacing: .main(.jobs)))
+@@ -47,7 +51,7 @@
+         #expect(plan("files", dimmed: true) == nil)
+         #expect(plan("settings", card: true) == nil)
+         for id in ["discord-invite", "gateway", "more", "favorites", "unregistered", "jobs", "kanban", "bots"] {
+-            #expect(plan(id) == nil)
++            #expect(plan(id, saved: HQTab.movable.map(TabChoice.main)) == nil)
+         }
+     }
+ 
+--- a/Tests/Pages/More/MoreWorkspaceRootTests.swift
++++ b/Tests/Pages/More/MoreWorkspaceRootTests.swift
+@@ -223,8 +223,8 @@
+     }
+ 
+     @Test func openFailureSaysTooLargeForA413() {
+-        #expect(MoreWorkspace.openFailure(HTTPError(status: 413, body: #"{"detail":"File too large"}"#)) == "This file is too large to open on this iPhone.")
+-        #expect(MoreWorkspace.openFailure(GatewayFailure.responseTooLarge) == "This file is too large to open on this iPhone.")
++        #expect(MoreWorkspace.openFailure(HTTPError(status: 413, body: #"{"detail":"File too large"}"#)) == "This file is too large to open on this \(DeviceWord.name).")
++        #expect(MoreWorkspace.openFailure(GatewayFailure.responseTooLarge) == "This file is too large to open on this \(DeviceWord.name).")
+         #expect(MoreWorkspace.openFailure(HTTPError(status: 404, body: #"{"detail":"File not found"}"#)) == "File not found")
+     }
+ }
+--- a/Tests/Root/TabBadgeLayoutTests.swift
++++ b/Tests/Root/TabBadgeLayoutTests.swift
+@@ -175,7 +175,7 @@
+             tabs.selectedIndex = 2
+             tabs.loadViewIfNeeded()
+             tabs.view.frame = CGRect(x: 0, y: 0, width: width, height: 852)
+-            let bar = DesktopTabBar(host: tabs)
++            let bar = DesktopTabBar(host: tabs, usePhoneDock: false)
+             bar.sync(wanted: .glass)
+ 
+             for text in ["1", "12", "99+"] {
+@@ -231,7 +231,7 @@
+         }
+         tabs.loadViewIfNeeded()
+         tabs.view.frame = CGRect(x: 0, y: 0, width: 375, height: 812)
+-        let bar = DesktopTabBar(host: tabs)
++        let bar = DesktopTabBar(host: tabs, usePhoneDock: false)
+         bar.sync(wanted: .desktop)
+         tabs.viewControllers?[1].tabBarItem.badgeValue = "99+"
+         tabs.viewControllers?[4].tabBarItem.badgeValue = "99+"
+@@ -248,6 +248,56 @@
+         }
+     }
+ 
++    @Test func phoneDotsRespectCountsAndKeepAnnouncementsCurrent() throws {
++        let defaults = UserDefaults.standard
++        let saved = defaults.object(forKey: PhoneDock.countsKey)
++        defer { defaults.set(saved, forKey: PhoneDock.countsKey) }
++        for direction: UISemanticContentAttribute in [.forceLeftToRight, .forceRightToLeft] {
++            let host = UITabBarController()
++            host.viewControllers = (0..<5).map { index in
++                let vc = UIViewController()
++                vc.tabBarItem = UITabBarItem(title: "Tab \(index)", image: UIImage(systemName: "bubble"), tag: index)
++                return vc
++            }
++            defaults.set(false, forKey: PhoneDock.countsKey)
++            let item = try #require(host.viewControllers?[HQTab.jobs.rawValue].tabBarItem)
++            let dock = PhoneDock(host: host)
++            dock.semanticContentAttribute = direction
++            dock.frame = CGRect(x: 0, y: 0, width: 320, height: 64)
++            dock.rebuild()
++            let button = dock.subviews.compactMap { $0 as? UIButton }[HQTab.jobs.rawValue]
++            let dot = try #require(button.subviews.compactMap { $0 as? UILabel }.first { $0.accessibilityIdentifier == "hq-tab-badge" })
++            item.badgeValue = "2"
++            item.accessibilityValue = "2 need attention"
++            dock.layoutIfNeeded()
++            button.layoutIfNeeded()
++            #expect(!dot.isHidden && dot.text == nil && dot.bounds.size == CGSize(width: 8, height: 8))
++            #expect(button.accessibilityValue == "2 need attention")
++            defaults.set(true, forKey: PhoneDock.countsKey)
++            NotificationCenter.default.post(name: PhoneDock.countsChanged, object: nil)
++            #expect(dot.text == "2")
++            item.badgeValue = "121"
++            item.accessibilityValue = "121 unread replies"
++            dock.layoutIfNeeded()
++            button.layoutIfNeeded()
++            let label = try #require(findLabel(withText: "99+", in: button))
++            #expect(button.bounds.insetBy(dx: 3.9, dy: 0).contains(label.frame))
++            #expect(button.accessibilityValue == "121 unread replies")
++            item.accessibilityValue = "121 connections need attention"
++            #expect(button.accessibilityValue == "121 connections need attention")
++            defaults.set(false, forKey: PhoneDock.countsKey)
++            item.badgeColor = HQPalette.orange
++            item.badgeValue = "1"
++            #expect(label.text == "1")
++            #expect(label.layer.borderWidth > 0)
++            item.badgeColor = nil
++            #expect(label.layer.borderWidth == 0)
++            item.badgeValue = nil
++            item.accessibilityValue = nil
++            #expect(label.isHidden && button.accessibilityValue == nil)
++        }
++    }
++
+     private func allControls(in view: UIView) -> [UIControl] {
+         ((view as? UIControl).map { [$0] } ?? []) + view.subviews.flatMap(allControls(in:))
+     }
+--- a/Tests/Root/TabChromeTests.swift
++++ b/Tests/Root/TabChromeTests.swift
+@@ -54,7 +54,6 @@
+             UserDefaults.standard.set(["bots", choice.key], forKey: TabOrder.key)
+             let tabs = tabs()
+             tabs.loadViewIfNeeded()
+-            let overlay = try #require(tabs.badgeOverlay)
+             func page(tag: Int, title: String) -> UIViewController {
+                 let page = UIViewController()
+                 page.tabBarItem = UITabBarItem(title: title, image: UIImage(systemName: "circle"), tag: tag)
+@@ -68,6 +67,17 @@
+             #expect(tabs.tabBar.items?.contains { $0 === candidate.tabBarItem } == true, "\(choice.key) is on the tested bar")
+             for (index, controller) in controllers.enumerated() { controller.tabBarItem.badgeValue = String(index + 2) }
+             let counts = controllers.map { $0.tabBarItem.badgeValue }
++            if UIDevice.current.userInterfaceIdiom == .pad {
++                #expect(tabs.badgeOverlay == nil, "iPad keeps UIKit as its only badge renderer")
++                for index in controllers.indices {
++                    tabs.selectedIndex = index
++                    tabs.badgeChanged()
++                    #expect(controllers.map { $0.tabBarItem.badgeValue } == counts)
++                    #expect(tabs.tabBar.standardAppearance.inlineLayoutAppearance.normal.badgeBackgroundColor != UIColor.clear)
++                }
++                continue
++            }
++            let overlay = try #require(tabs.badgeOverlay)
+             for style in [UIUserInterfaceStyle.light, .dark] {
+                 tabs.traitOverrides.userInterfaceStyle = style
+                 for index in controllers.indices {
+@@ -96,8 +106,19 @@
+     @Test func overlaySuppressesSystemBadgesInEveryBarAppearance() throws {
+         let tabs = tabs()
+         tabs.loadViewIfNeeded()
++        tabs.controller(for: .sessions)?.tabBarItem.badgeValue = "2"
++        if UIDevice.current.userInterfaceIdiom == .pad {
++            #expect(tabs.badgeOverlay == nil)
++            #expect(tabs.controller(for: .sessions)?.tabBarItem.badgeValue == "2")
++            for layout in [tabs.tabBar.standardAppearance.stackedLayoutAppearance,
++                           tabs.tabBar.standardAppearance.inlineLayoutAppearance,
++                           tabs.tabBar.standardAppearance.compactInlineLayoutAppearance] {
++                #expect(layout.normal.badgeBackgroundColor != UIColor.clear)
++                #expect(layout.selected.badgeBackgroundColor != UIColor.clear)
++            }
++            return
++        }
+         let overlay = try #require(tabs.badgeOverlay)
+-        tabs.controller(for: .sessions)?.tabBarItem.badgeValue = "2"
+         // A nil scroll-edge appearance asks UIKit for its default, not the customized standard appearance.
+         tabs.tabBar.scrollEdgeAppearance = nil
+         overlay.onChange?(true)
+--- a/Tests/Sessions/LostSendsChatTests.swift
++++ b/Tests/Sessions/LostSendsChatTests.swift
+@@ -42,14 +42,14 @@
+         #expect(await waitUntil { h.lastUser?.error == LiveChatSession.unconfirmedMark })
+         let account = h.client.account.id
+         let kept = store.entries(accountId: account, profile: "default", chatId: h.stored)
+-        #expect(kept.map(\.text) == ["call the plumber"] && kept.first?.id == h.lastUser?.id && kept.first?.after == 11)
++        #expect(kept.map(\.text) == ["  call the plumber "] && kept.first?.id == h.lastUser?.id && kept.first?.after == 11)
+         #expect(changes == 1)
+ 
+         // The chat is opened again (another screen, or the next launch): the bubble is back, marked, once.
+         let (h2, s2) = try harness(store, rows: rows)
+         #expect(await h2.open())
+         let back = s2.messages.filter { $0.role == .user && $0.error == LiveChatSession.unconfirmedMark }
+-        #expect(back.map(\.plainText) == ["call the plumber"] && s2.messages.last?.id == back.first?.id)
++        #expect(back.map(\.plainText) == ["  call the plumber "] && s2.messages.last?.id == back.first?.id)
+         #expect(back.first?.id.hasPrefix("local-user-lost-") == true && back.first?.isLocal == true)
+         #expect(store.entries(accountId: account, profile: "default", chatId: h.stored).map(\.id) == back.map(\.id))
+         s2.refresh()
+--- a/Tests/Sessions/LostSendsTests.swift
++++ b/Tests/Sessions/LostSendsTests.swift
+@@ -15,7 +15,7 @@
+         store.note(accountId: "acct", profile: "default", chatId: "s1", entry: entry("local-1", "  send the quote  "))
+         store.note(accountId: "acct", profile: "default", chatId: "s1", entry: entry("local-2", "second"))
+         store.note(accountId: "acct", profile: "research", chatId: "s1", entry: entry("local-1", "the twin's"))      // a twin chat is its own
+-        #expect(store.first(accountId: "acct", profile: "default", chatId: "s1")?.text == "send the quote")
++        #expect(store.first(accountId: "acct", profile: "default", chatId: "s1")?.text == "  send the quote  ")
+         #expect(store.entries(accountId: "acct", profile: "default", chatId: "s1").map(\.id) == ["local-1", "local-2"])
+         #expect(store.first(accountId: "acct", profile: "research", chatId: "s1")?.text == "the twin's")
+         #expect(store.first(accountId: "other", profile: "default", chatId: "s1") == nil)
+@@ -99,7 +99,11 @@
+         for i in 0..<30 { store.note(accountId: "acct", profile: "p", chatId: "s", entry: entry("m\(i)", "words \(i)", at: Double(i))) }
+         store.note(accountId: "acct", profile: "p", chatId: "s", entry: entry("long", String(repeating: "x", count: 5_000)))
+         let kept = store.entries(accountId: "acct", profile: "p", chatId: "s")
+-        #expect(kept.count == LostSends.maxEntries && kept.first?.id == "m11" && kept.last?.text.count == LostSends.maxCharacters)
++        #expect(kept.count == LostSends.maxEntries && kept.first?.id == "m11" && kept.last?.text == String(repeating: "x", count: 5_000))
++        store.flush()
++        let loaded = LostSends(base: base).entries(accountId: "acct", profile: "p", chatId: "s")
++        #expect(loaded.last?.text == kept.last?.text)
++        #expect(loaded.count == LostSends.maxEntries)
+         // A torn or newer file reads as nothing, and the next change writes a good one.
+         let file = LostSends.file(accountId: "torn", base: base)
+         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+--- a/Tests/Settings/TabOrderTests.swift
++++ b/Tests/Settings/TabOrderTests.swift
+@@ -16,7 +16,13 @@
+     private let settings = TabChoice.page("settings")
+ 
+     @Test func defaultTabsWhenNothingIsStored() {
+-        #expect(TabOrder.tabs(in: defaults()) == [.main(.bots), .main(.sessions), .main(.jobs), .main(.workspace)])
++        let fresh: [TabChoice] = [.main(.bots), .main(.sessions), .main(.jobs)]
++        let full = fresh + [.main(.workspace)]
++        let storage = defaults()
++        #expect(TabOrder.tabs(in: storage) == (DeviceWord.name == "iPhone" ? fresh : full))
++        TabOrder.preservePreviousLayout(for: ["existing"], returningUser: true, in: storage)
++        #expect(TabOrder.tabs(for: "existing", in: storage) == full)
++        #expect(TabOrder.tabs(for: "new", in: storage) == (DeviceWord.name == "iPhone" ? fresh : full))
+     }
+ 
+     @Test func storesAMoveAndReadsItBack() {
+@@ -75,7 +81,7 @@
+     }
+ 
+     @Test func fullBarReplacesInPlaceAndNeverLosesTheLastChatList() throws {
+-        let tabs = try #require(TabOrder.replacing(.main(.bots), with: settings, in: TabOrder.defaultTabs))
++        let tabs = try #require(TabOrder.replacing(.main(.bots), with: settings, in: HQTab.movable.map(TabChoice.main)))
+         #expect(tabs == [settings, .main(.sessions), .main(.jobs), .main(.workspace)])
+         #expect(TabOrder.replacing(.main(.sessions), with: files, in: tabs) == nil)
+         #expect(TabOrder.replacing(.main(.sessions), with: .main(.bots), in: tabs)
+--- a/Tests/Talk/PhoneVoiceTests.swift
++++ b/Tests/Talk/PhoneVoiceTests.swift
+@@ -131,7 +131,7 @@
+         #expect(log.contains("computer voice failed: TTS chunk 1 failed (edge)"), "\(log)")
+         #expect(log.contains("403"))
+         #expect(!log.contains("bing.com") && !log.contains("TrustedClientToken") && !log.contains("6A5AA1D4"), "\(log)")
+-        #expect(log.contains("reading with the iPhone voice"))
++        #expect(log.contains("reading with the \(DeviceWord.name) voice"))
+     }
+ 
+     @Test func theIPhoneVoiceStartsWhereTheComputerStopped() async {
+@@ -195,7 +195,7 @@
+         #expect(await read(rig, "Next reply.", client: client) == .done)
+         #expect(rig.speaker.gatewayTries == 2)
+         #expect(rig.output.clips == 1)
+-        #expect(rig.renderers.spoken.count == 2)   // nothing more read by the iPhone
++        #expect(rig.renderers.spoken.count == 2)   // nothing more read by the \(DeviceWord.name)
+     }
+ 
+     @Test func whenTheIPhoneVoiceCannotPlayEitherThePlaybackFailureIsSaidNotAFormat() async {
+@@ -291,7 +291,7 @@
+         defaults.set("nonsense", forKey: PhoneVoiceChoice.key)
+         #expect(PhoneVoiceChoice.current(defaults) == .computer)
+         #expect(PhoneVoiceChoice.computer.title == "Computer’s Voice")
+-        #expect(PhoneVoiceChoice.phone.title == "iPhone Voice")
++        #expect(PhoneVoiceChoice.phone.title == "\(DeviceWord.name) Voice")
+         // It is not a gateway setting: the Text to Speech page's keys stay the gateway's.
+         #expect(!VoiceSettingsCatalog.textToSpeechKeys.contains { $0.contains("iphone") })
+     }
+@@ -313,8 +313,8 @@
+ 
+     @Test func theNoticeIsPlainWordsWithAFixAction() {
+         let text = PhoneVoiceWords.notice(botName: "Inbox")
+-        #expect(text == "Inbox’s voice isn’t working, so the iPhone’s voice is reading.")
+-        #expect(PhoneVoiceWords.notice(botName: " ") == "Your bot’s voice isn’t working, so the iPhone’s voice is reading.")
++        #expect(text == "Inbox’s voice isn’t working, so the \(DeviceWord.name)’s voice is reading.")
++        #expect(PhoneVoiceWords.notice(botName: " ") == "Your bot’s voice isn’t working, so the \(DeviceWord.name)’s voice is reading.")
+         #expect(PhoneVoiceWords.fix == "Fix…")
+         for words in [text, PhoneVoiceWords.fix, PhoneVoiceChoice.footer(), PhoneVoiceChoice.phone.title] {
+             #expect(!words.lowercased().contains("dispatch") && !words.contains("GPT") && !words.lowercased().contains("wake"))
+--- a/Tests/Talk/TalkMenusTests.swift
++++ b/Tests/Talk/TalkMenusTests.swift
+@@ -113,8 +113,8 @@
+     @Test func theIntroSaysTalkGoesOnInTheBackground() {
+         let intro = TalkIntroSheet.rows(.intro, name: "Ivy", app: "HQ", sendOnRelease: true)
+         #expect(intro.count == 4)
+-        #expect(intro[3] == .init(symbol: "iphone", title: "Keeps Going in the Background",
+-                                  body: "Lock your iPhone or switch apps and the conversation carries on. Quitting HQ ends it."))
++        #expect(intro[3] == .init(symbol: DeviceWord.name == "iPad" ? "ipad" : "iphone", title: "Keeps Going in the Background",
++                                  body: "Lock your \(DeviceWord.name) or switch apps and the conversation carries on. Quitting HQ ends it."))
+         let info = TalkIntroSheet.rows(.info, name: "Ivy", app: "HQ", sendOnRelease: true)
+         #expect(info.last?.body.hasPrefix("A call, Siri or 2 minutes of silence pauses the conversation.") == true)
+         #expect(!(intro + info).contains { $0.body.contains("stops if") || $0.body.contains("leaving") })
+--- a/Tests/Theme/MacTabBarTests.swift
++++ b/Tests/Theme/MacTabBarTests.swift
+@@ -15,7 +15,7 @@
+         #expect(DesktopTabBar.style(desktopLook: true, mac: true) == .sidebar)
+         #expect(DesktopTabBar.Style.sidebar.height == 0)
+         #expect(!DesktopTabBar.onMac)                                                  // the tests run on the iPhone
+-        #expect(DesktopTabBar.wanted == (Theme.isDesktop ? .desktop : nil))
++        #expect(DesktopTabBar.wanted == (PhoneDock.enabled || Theme.isDesktop ? .desktop : nil))
+     }
+ 
+     /// [openclaw-look] The OpenClaw Look's floating capsule comes from each bar's own host, never a flag another tab
+@@ -24,13 +24,34 @@
+         #expect(DesktopTabBar.wanted(openClaw: false) == DesktopTabBar.wanted)
+         #expect(DesktopTabBar.openClawPhone(openClaw: false) == false)
+         #expect(DesktopTabBar.openClawPhone(openClaw: true) == Theme.isDesktop)
+-        #expect(DesktopTabBar.wanted(openClaw: true) == (Theme.isDesktop ? .glass : DesktopTabBar.wanted))
++        #expect(DesktopTabBar.wanted(openClaw: true) == (!PhoneDock.enabled && Theme.isDesktop ? .glass : DesktopTabBar.wanted))
+         // The mockup's 86 pt tabs, 2 pt apart, 4 pt inside the capsule, at most the room there is.
+         #expect(DesktopTabBar.openClawCapsuleWidth(room: 400, count: 3) == 3 * 86 + 2 * 2 + DesktopTabBar.Glass.inset * 2)
+         #expect(DesktopTabBar.openClawCapsuleWidth(room: 200, count: 3) == 200)
+         // A plain host (no OpenClaw account) draws the Mac's capsule whatever the look.
+         let bar = DesktopTabBar(host: UITabBarController())
+         #expect(!bar.clawPhone)
++    }
++
++    @Test func phoneDockReservesItsOwnHeightAndTracksTheSelectedController() {
++        let tabs = host()
++        tabs.viewControllers?[1].tabBarItem.badgeValue = "3"
++        let bar = DesktopTabBar(host: tabs, usePhoneDock: true)
++        bar.sync(wanted: .desktop)
++        tabs.view.layoutIfNeeded()
++        let dock = buttons(bar)
++        #expect(dock.count == 5)
++        #expect(tabs.isTabBarHidden)
++        #expect(tabs.viewControllers?.allSatisfy { $0.additionalSafeAreaInsets.bottom == bar.roomHeight } == true)
++        #expect(dock.first?.accessibilityTraits.contains(.selected) == true)
++        #expect(dock.first(where: { $0.accessibilityIdentifier == "tab-sessions" })?.accessibilityValue == "3 new")
++        tabs.selectedIndex = 2
++        bar.selectionChanged()
++        #expect(dock.first?.accessibilityTraits.contains(.selected) == false)
++        #expect(dock.first(where: { $0.accessibilityIdentifier == "tab-jobs" })?.accessibilityTraits.contains(.selected) == true)
++        #expect(PhoneDock.room(above: 0) == 56 && PhoneDock.room(above: 34) == 40)
++        bar.sync(wanted: nil)
++        #expect(tabs.viewControllers?.allSatisfy { $0.additionalSafeAreaInsets.bottom == 0 } == true)
+     }
+ 
+     @Test func roomChildrenKeepClear() {
+@@ -110,7 +131,7 @@
+     @Test func theGlassBarStandsInForTheSystemsAndMovesBetweenLooks() {
+         let tabs = host()
+         tabs.viewControllers?[1].tabBarItem.badgeValue = "3"
+-        let bar = DesktopTabBar(host: tabs)
++        let bar = DesktopTabBar(host: tabs, usePhoneDock: false)
+         bar.sync(wanted: .glass)
+         tabs.view.layoutIfNeeded()
+         #expect(bar.superview === tabs.view)
+@@ -171,7 +192,7 @@
+     /// [mac] The sidebar takes the tabs: no bar of the app's own over the list, no system bar, no room kept for one.
+     @Test func theSidebarLeavesTheListColumnBare() {
+         let tabs = host()
+-        let bar = DesktopTabBar(host: tabs)
++        let bar = DesktopTabBar(host: tabs, usePhoneDock: false)
+         bar.sync(wanted: .glass)
+         #expect(bar.superview === tabs.view)
+         bar.sync(wanted: .sidebar)
+@@ -189,7 +210,7 @@
+ 
+     @Test func aNewSetOfTabsRebuildsTheBar() {
+         let tabs = host()
+-        let bar = DesktopTabBar(host: tabs)
++        let bar = DesktopTabBar(host: tabs, usePhoneDock: false)
+         bar.sync(wanted: .glass)
+         tabs.viewControllers = Array(tabs.viewControllers!.prefix(3)) + [UINavigationController(rootViewController: UIViewController())]
+         bar.sync(wanted: .glass)
+@@ -199,7 +220,7 @@
+ 
+     @Test func theUndoPillSitsOverTheGlassBar() {
+         let tabs = host()
+-        let bar = DesktopTabBar(host: tabs)
++        let bar = DesktopTabBar(host: tabs, usePhoneDock: false)
+         bar.sync(wanted: .glass)
+         let pill = UndoPill.show(label: "Deleted “Garden plan”", in: tabs.viewControllers?.first) {}
+         tabs.view.layoutIfNeeded()
+@@ -211,7 +232,7 @@
+     /// the Desktop Look's glass sweep; glass mode hides that backing.
+     @Test func theDockedBarUsesTranslucentFrostBacking() throws {
+         let tabs = host()
+-        let bar = DesktopTabBar(host: tabs)
++        let bar = DesktopTabBar(host: tabs, usePhoneDock: false)
+         bar.sync(wanted: .desktop)
+         tabs.view.layoutIfNeeded()
+         #expect((bar.backgroundColor ?? .clear).cgColor.alpha == 0, "bar root stays clear so rows blur behind it")
+@@ -229,7 +250,7 @@
+ 
+     @Test func desktopBarColorsSelectedTabWithoutBackgroundPill() {
+         let tabs = host()
+-        let bar = DesktopTabBar(host: tabs)
++        let bar = DesktopTabBar(host: tabs, usePhoneDock: false)
+         bar.sync(wanted: .desktop)
+         tabs.view.layoutIfNeeded()
+         let tabButtons = buttons(bar)
+--- a/Tests/Theme/ThemeChromeSheetTests.swift
++++ b/Tests/Theme/ThemeChromeSheetTests.swift
+@@ -7,10 +7,11 @@
+ @testable import HermesHQNative
+ 
+ @MainActor @Suite(.serialized) struct ThemeChromeSheetTests {
+-    @Test func aPhoneSheetKeeps8PointsOnTopAndFollowsTheScreenAtTheBottom() async throws {
+-        try #require(UIDevice.current.userInterfaceIdiom == .phone, "a phone simulator")
++    @Test func aBottomSheetKeeps8PointsOnTopAndFollowsTheScreenAtTheBottom() async throws {
+         let window = UIWindow(frame: UIScreen.main.bounds)
+         let root = UIViewController()
++        // Exercise the actual bottom sheet path on an iPad in a compact window as well.
++        root.traitOverrides.horizontalSizeClass = .compact
+         window.rootViewController = root
+         window.makeKeyAndVisible()
+         defer { window.isHidden = true }
+--- a/Tests/Theme/ThemeTests.swift
++++ b/Tests/Theme/ThemeTests.swift
+@@ -265,11 +265,11 @@
+         let set = ThemeResolver.resolve(.default)
+         #expect(set.forcedDark == nil)
+         let light = set.light, dark = set.dark
+-        #expect(light.page == RGBA(hex: 0xFFFFFF) && dark.page == RGBA(hex: 0x161616))
++        #expect(light.page == RGBA(hex: 0xFFFFFF) && dark.page == .black)
+         #expect(light.label == RGBA(hex: 0x1C1C1C) && dark.label == RGBA(hex: 0xF5F5F5))
+         #expect(light.label2 == RGBA(hex: 0x1C1C1C, alpha: 0.68) && dark.label2 == RGBA(hex: 0xF5F5F5, alpha: 0.66))
+         #expect(light.label3 == RGBA(hex: 0x1C1C1C, alpha: 0.50) && dark.label3 == RGBA(hex: 0xF5F5F5, alpha: 0.48))
+-        #expect(light.tint == RGBA(hex: 0x126FD4) && dark.tint == RGBA(hex: 0x4D9BFF))
++        #expect(light.tint == RGBA(hex: 0x1476DD) && dark.tint == RGBA(hex: 0x4D9BFF))
+         #expect(light.tintText == RGBA(hex: 0x0B6DD3) && dark.tintText == RGBA(hex: 0x4D9BFF))
+         #expect(light.onTint == .white && dark.onTint == .white)
+         #expect(light.separator == RGBA(hex: 0x1C1C1C, alpha: 0.12) && dark.separator == RGBA(hex: 0xF5F5F5, alpha: 0.10))
+@@ -282,8 +282,8 @@
+         #expect(light.fill3 == RGBA(hex: 0x1C1C1C, alpha: 0.07) && dark.fill3 == RGBA(hex: 0xF5F5F5, alpha: 0.08))
+         #expect(light.fill4 == RGBA(hex: 0x1C1C1C, alpha: 0.04) && dark.fill4 == RGBA(hex: 0xF5F5F5, alpha: 0.04))
+         #expect(light.cellPressed == RGBA(hex: 0xE5E5E5) && dark.cellPressed == RGBA(hex: 0x292929))
+-        #expect(light.groupedCard == RGBA(hex: 0xF5F5F5) && dark.groupedCard == RGBA(hex: 0x1F1F1F))
+-        #expect(light.lifted == RGBA(hex: 0xFFFFFF) && dark.lifted == RGBA(hex: 0x1F1F1F))
++        #expect(light.groupedCard == RGBA(hex: 0xF5F5F5) && dark.groupedCard == RGBA(hex: 0x202020))
++        #expect(light.lifted == RGBA(hex: 0xFFFFFF) && dark.lifted == RGBA(hex: 0x202020))
+         #expect(light.searchFill == RGBA(hex: 0x1C1C1C, alpha: 0.06) && dark.searchFill == RGBA(hex: 0xF5F5F5, alpha: 0.06))
+         for (mode, tokens) in [("light", light), ("dark", dark)] {
+             let page = tokens.page.over(.white)
+@@ -295,14 +295,14 @@
+         }
+         #expect(light.alertRed == RGBA(hex: 0xE72E3B) && dark.alertRed == RGBA(hex: 0xFF6463))
+         #expect(light.muted == RGBA(hex: 0x7A7A7A) && dark.muted == RGBA(hex: 0x8C8C8C))
+-        #expect(light.botBubble == RGBA(hex: 0xF2F2F2) && dark.botBubble == RGBA(hex: 0x1F1F1F))
++        #expect(light.botBubble == RGBA(hex: 0xF2F2F2) && dark.botBubble == RGBA(hex: 0x202020))
+         #expect(light.meBubble == RGBA(hex: 0x126FD4) && dark.meBubble == RGBA(hex: 0x116DD2))
+         #expect(light.meText == .white && dark.meText == .white)
+         #expect(light.meTime == RGBA.white.alpha(0.85) && dark.meTime == RGBA.white.alpha(0.88))
+         #expect(light.codeFill == RGBA(hex: 0x1C1C1C, alpha: 0.04) && dark.codeFill == RGBA(hex: 0x1A1A1A))
+         #expect(light.codeFillOnBubble == light.codeFill.over(light.botBubble) && dark.codeFillOnBubble == RGBA(hex: 0x1A1A1A))
+         #expect(light.codeText == RGBA(hex: 0x1C1C1C) && dark.codeText == RGBA(hex: 0xC8C8C8))
+-        #expect(light.grouped == RGBA(hex: 0xF5F5F5) && dark.grouped == RGBA(hex: 0x0E0E0E))
++        #expect(light.grouped == RGBA(hex: 0xF5F5F5) && dark.grouped == .black)
+         #expect(light.statusWorking == RGBA(hex: 0x0B6DD3) && dark.statusWorking == RGBA(hex: 0xF5F5F5))
+     }
+ 
+@@ -329,8 +329,8 @@
+             colour.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+             return String(format: "%02X%02X%02X/%.2f", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()), a)
+         }
+-        #expect(hex(HQPalette.page, light) == "FFFFFF/1.00" && hex(HQPalette.page, dark) == "161616/1.00")
+-        #expect(hex(HQPalette.tint, light) == "126FD4/1.00" && hex(ChatPalette.tint, dark) == "4D9BFF/1.00")
++        #expect(hex(HQPalette.page, light) == "FFFFFF/1.00" && hex(HQPalette.page, dark) == "000000/1.00")
++        #expect(hex(HQPalette.tint, light) == "1476DD/1.00" && hex(ChatPalette.tint, dark) == "4D9BFF/1.00")
+         #expect(hex(ChatPalette.meBubble, dark) == "116DD2/1.00" && hex(ChatPalette.botBubble, light) == "F2F2F2/1.00")
+         #expect(hex(HQPalette.label2, light) == "1C1C1C/0.68")
+     }
+@@ -357,7 +357,7 @@
+         #expect(HQFont.monoDigit(ofSize: 12, weight: .semibold) == UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+         #expect(HQFont.scaled(36) == 36)
+         #expect(ChatMetrics.bubbleRadius == 18 && ChatMetrics.codeRadius == 10)
+-        #expect(ChatMetrics.insetCardRadius == 14 && ChatMetrics.fieldRadius == 18)
++        #expect(ChatMetrics.insetCardRadius == 14 && ChatMetrics.fieldRadius == 9)
+         #expect(HQShape.gutter(16) == 16 && HQShape.radius(14, .card) == 14)
+         #expect(ThemeTable.layoutTag == "", "layout cache keys are what they always were")
+     }
+@@ -1051,8 +1051,8 @@
+     @Test func wordsByStatus() {
+         #expect(DesktopThemeInstall.failureWords(0) == "The computer running Hermes didn’t answer. Check that it’s on and connected, then try again.")
+         #expect(DesktopThemeInstall.failureWords(401) == DesktopThemeInstall.failureWords(403))
+-        #expect(DesktopThemeInstall.failureWords(401) == "This iPhone isn’t signed in to Hermes anymore. Sign in again in Settings › Gateway.")
+-        #expect(DesktopThemeInstall.failureWords(404) == "This Hermes is too old to take files from the iPhone. Update Hermes on \(HostWord.updateTarget), then try again.")
++        #expect(DesktopThemeInstall.failureWords(401) == "This \(DeviceWord.name) isn’t signed in to Hermes anymore. Sign in again in Settings › Gateway.")
++        #expect(DesktopThemeInstall.failureWords(404) == "This Hermes is too old to take files from the \(DeviceWord.name). Update Hermes on \(HostWord.updateTarget), then try again.")
+         #expect(DesktopThemeInstall.failureWords(500) == "Its Hermes refused the file (HTTP 500).")
+         #expect(DesktopThemeInstall.failureWords(409) == "Its Hermes refused the file (HTTP 409).")
+         for text in [DesktopThemeInstall.addedNote, DesktopThemeInstall.elsewhereNote, DesktopThemeInstall.copiedNote, DesktopThemeInstall.copyFailedNote,
+@@ -1335,27 +1335,36 @@
+         }
+     }
+ 
+-    /// The standard look and the iOS System skin: exactly iOS's colour, in light and dark, on a page and in a sheet.
+-    @MainActor @Test func theStandardGroupedPageIsExactlyTheSystems() {
++    /// The V2 canvas is black in dark mode. System cards retain their raised colors at both levels.
++    @MainActor @Test func theStandardGroupedPageAndCardsFollowTheCanvas() {
+         for id in [SkinCatalog.defaultID, SkinCatalog.iosID] {
+             ThemeTable.$testSet.withValue(ThemeResolver.resolve(ThemeState(skinID: id))) {
+                 for traits in looks {
+-                    #expect(hex(HQPalette.groupedPage, traits) == hex(.systemGroupedBackground, traits), "\(id)")
++                    let page: UIColor = traits.userInterfaceStyle == .dark ? .black : .systemGroupedBackground
++                    #expect(hex(HQPalette.groupedPage, traits) == hex(page, traits), "\(id)")
++                    if id == SkinCatalog.defaultID && traits.userInterfaceStyle == .dark {
++                        #expect(hex(HQPalette.botList, traits) == hex(.black, traits))
++                    }
++                    #expect(hex(HQPalette.card, traits) == hex(.secondarySystemGroupedBackground, traits), "\(id)")
+                 }
+             }
+         }
+     }
+ 
+-    /// Every other skin: its own grouped colour, never iOS's grey or black, the same on a page and in a sheet.
++    /// Named Native themes paint the same surfaces as their previews, even in dark mode.
+     @MainActor @Test func aPickedSkinPaintsTheGroupedPage() {
+-        for skin in SkinCatalog.all where skin.id != SkinCatalog.defaultID && skin.id != SkinCatalog.iosID {
+-            let set = ThemeResolver.resolve(ThemeState(skinID: skin.id))
++        for skin in SkinCatalog.all + SkinCatalog.openClaw where skin.id != SkinCatalog.defaultID && skin.id != SkinCatalog.iosID {
++            let set = ThemeResolver.resolve(ThemeState(skinID: skin.id, side: SkinCatalog.side(of: skin.id)!))
+             ThemeTable.$testSet.withValue(set) {
+                 for traits in looks {
+                     let dark = traits.userInterfaceStyle == .dark
+                     let got = hex(HQPalette.groupedPage, traits)
+-                    #expect(got == hex(set.tokens(dark: dark).grouped.uiColor, traits), "\(skin.id)")
+-                    #expect(got != hex(.systemGroupedBackground, traits), "\(skin.id) still shows iOS's grouped page")
++                    let tokens = set.tokens(dark: dark)
++                    #expect(got == hex(tokens.grouped.uiColor, traits), "\(skin.id)")
++                    #expect(hex(HQPalette.page, traits) == hex(tokens.page.uiColor, traits), "\(skin.id)")
++                    #expect(hex(ChatPalette.sidebar, traits) == hex(tokens.sidebar.uiColor, traits), "\(skin.id)")
++                    #expect(hex(HQPalette.card, traits) == hex(tokens.groupedCard.uiColor, traits), "\(skin.id)")
++                    if !dark { #expect(got != hex(.systemGroupedBackground, traits), "\(skin.id) still shows iOS's grouped page") }
+                 }
+             }
+         }
+--- a/Tests/WhatsNew/WhatsNewTests.swift
++++ b/Tests/WhatsNew/WhatsNewTests.swift
+@@ -157,7 +157,9 @@
+ @Suite struct WhatsNewCatalogTests {
+     @Test func currentReleaseAndFeaturedReviewsAreWellFormed() {
+         let release = WhatsNewRelease.current
+-        #expect(release.id == "1.0.6")
++        #expect(release.id == "2.0")
++        #expect(release.versionLabel == release.id)
++        #expect(Set(release.features.map(\.id)).count == release.features.count)
+         #expect(release.features.count >= 4)
+         for feature in release.features {
+             #expect(!feature.title.isEmpty)
+--- a/Tests/Composer/AnsweringBannerFitTests.swift
++++ b/Tests/Composer/AnsweringBannerFitTests.swift
+@@ -41,7 +41,9 @@
+     @Test(arguments: [320.0, 393.0, 402.0, 440.0])
+     func aWrappedQuestionStandsAboveTheField(width: CGFloat) throws {
+         let (window, composer) = make(width: width)
+-        let banner = answering("Send Isaac the short reply asking for times for the Salesforce scoping call?")
++        // Two footnote lines can fit inside the 44 pt Cancel target on a wide phone.
++        // Require a genuinely taller strip even at the widest supported test width.
++        let banner = answering("Send Isaac the short reply asking for times for the Salesforce scoping call and include the other available times next week in case he needs to reschedule?")
+         composer.editBanner = banner
+         settle(composer, in: window)
+         #expect(banner.frame.height > 44, "the question wraps at this width")
+--- a/Tests/VerificationRoundOneScreenTests.swift
++++ b/Tests/VerificationRoundOneScreenTests.swift
+@@ -165,10 +165,11 @@
+         let list = BotsViewController(services: services) { _ in UIViewController() }
+         list.loadViewIfNeeded()
+         list.reload(animated: false)
+-        #expect(list.contentUnavailableConfiguration == nil)
++        // Mobile uses the collection background. Check the same state as the split pane.
++        #expect(!list.paneListIsEmpty)
+         #expect(list.collectionView.numberOfSections == 1 && list.collectionView.numberOfItems(inSection: 0) == 5)   // skeletons
+         services.loaded = true
+         list.reload(animated: false)
+-        #expect(list.contentUnavailableConfiguration != nil)        // now it is really empty
++        #expect(list.paneListIsEmpty)        // now it is really empty
+     }
+ }
+--- a/Tests/Settings/DelegationRoutingTests.swift
++++ b/Tests/Settings/DelegationRoutingTests.swift
+@@ -990,6 +990,8 @@
+         let serverBackend = Mutex("default")
+         let failFirstPut = Mutex(true)
+         let loadCount = Mutex(0)
++        let finishFirstPut = TestGate()
++        let finishStaleLoad = TestGate()
+ 
+         let client = PagesFakeClient { request in
+             switch (request.method, request.path) {
+@@ -1001,9 +1003,10 @@
+                 return .object([:])
+             case ("GET", "/api/delegation/routing"):
++                let snapshot = serverBackend.withLock { $0 }
+                 let n = loadCount.withLock { $0 += 1; return $0 }
+-                if n == 2 { try await Task.sleep(for: .milliseconds(50)) }
++                if n == 2 { await finishStaleLoad.wait() }
+                 return [
+-                    "configured": .string(serverBackend.withLock { $0 }),
++                    "configured": .string(snapshot),
+                     "blocked_reason": .null,
+                     "backends": [
+                         ["name": "default", "label": "Default", "available": true, "builtin": true],
+@@ -1015,11 +1018,13 @@
+                     "profiles": ["default"],
+                 ]
+             case ("PUT", "/api/delegation/backend"):
+-                try await Task.sleep(for: .milliseconds(30))
+                 let shouldFail = failFirstPut.withLock { v -> Bool in
+                     let cur = v; v = false; return cur
+                 }
+-                if shouldFail { throw httpError(500, "Transient error") }
++                if shouldFail {
++                    await finishFirstPut.wait()
++                    throw httpError(500, "Transient error")
++                }
+                 let chosen = DelegationMode.normalized(request.body?["backend"]?.string)
+                 serverBackend.withLock { $0 = chosen }
+                 return ["ok": true, "backend": .string(chosen)]
+@@ -1035,20 +1040,29 @@
+         #expect(model.state?.configured == "default")
+ 
+         // First write fails while a second write is already queued behind it: the second write wins cleanly!
+-        async let first = model.chooseBackend("model_map")
+-        async let second = model.chooseBackend("profile_routes")
+-        let (ok1, ok2) = await (first, second)
++        // Parallel child tasks may start in either order. Wait for the first request,
++        // then hold its response until the second optimistic edit is visible.
++        let first = Task { await model.chooseBackend("model_map") }
++        #expect(await waitUntil { !failFirstPut.withLock { $0 } })
++        let second = Task { await model.chooseBackend("profile_routes") }
++        #expect(await waitUntil { model.state?.configured == "profile_routes" })
++        finishFirstPut.release()
++        let (ok1, ok2) = await (first.value, second.value)
+         #expect(!ok1)
+         #expect(ok2)
+         #expect(model.state?.configured == "profile_routes", "newer write survived earlier write's failure")
+ 
+         // Forced reload while another load is already in flight must NOT be dropped.
+         serverBackend.withLock { $0 = "default" }
+-        async let slowLoad: Void = model.load(force: true)
+-        try? await Task.sleep(for: .milliseconds(10))
++        let slowLoad = Task { await model.load(force: true) }
++        #expect(await waitUntil { loadCount.withLock { $0 } == 2 })
+         serverBackend.withLock { $0 = "model_map" }
+-        await model.load(force: true)
+-        await slowLoad
++        // Enter load on this actor before releasing the stale response.
++        let forced = Task.immediate { @MainActor in await model.load(force: true) }
++        finishStaleLoad.release()
++        await slowLoad.value
++        await forced.value
++        #expect(loadCount.withLock { $0 } == 3)
+         #expect(model.state?.configured == "model_map", "forced load waited and read fresh server state")
+     }
+ 
+--- a/Tests/VerificationRoundTwoScreenTests.swift
++++ b/Tests/VerificationRoundTwoScreenTests.swift
+@@ -200,6 +200,11 @@
+         #expect(WebAuthRuntime.start(session))           // the system consent alert comes up…
+         try await Task.sleep(for: .milliseconds(ProcessInfo.processInfo.environment["HQN_SHEET_HOLD_MS"].flatMap(Int.init) ?? 300))
+         WebAuthRuntime.cancel(session)                    // …and goes, as the loopback relay closes it
++        // Cancelling the first system sheet returns before its scene becomes
++        // active again. A second presentation during dismissal can be refused.
++        try #require(await waitUntil(timeout: .seconds(5)) {
++            scene.activationState == .foregroundActive && window.rootViewController?.presentedViewController == nil
++        })
+         // The browser wrapper drives the same calls.
+         let browser = WebAuthBrowser(anchor: window)
+         let opened = browser.open(url, userCancelled: {})
+--- a/Tests/Pages/LiveTilesLifecycleTests.swift
++++ b/Tests/Pages/LiveTilesLifecycleTests.swift
+@@ -239,8 +239,9 @@
+         #expect(!live.recoverVisible())
+         fixture.active = true
+         #expect(live.recoverVisible())
+-        for _ in 0..<100 where realWeb.alpha == 0 { try await Task.sleep(for: .milliseconds(50)) }
+-        #expect(realWeb.alpha == 1)
++        // The first simulator WebContent process can take over ten seconds
++        // to launch. Wait for visibility, then verify the real document below.
++        #expect(await waitUntil(timeout: .seconds(20)) { realWeb.alpha == 1 })
+         #expect(try await realWeb.evaluateJavaScript("document.readyState") as? String == "complete")
+         #expect(try await realWeb.evaluateJavaScript("document.body.textContent") as? String == "Demo ready")
+         live.watch(false)
+--- a/Tests/NetIntegrationTests.swift
++++ b/Tests/NetIntegrationTests.swift
+@@ -34,7 +34,9 @@
+         // profiles.list returns the bots.
+         let profiles = try await client.call("profiles.list", [:])
+         let names = profiles["profiles"]?.array?.compactMap { $0["name"]?.string } ?? []
+-        #expect(names.contains("default") && names.contains("ivy"))
++        // The performance fixture inherits the default and Sam profiles from
++        // action-voice. Ivy belongs to the separate Talk gateway.
++        #expect(names.contains("default") && names.contains("sam"))
+ 
+         // REST with the session.
+         let sessions = try JSONValue.parseFast(try await client.get("/api/sessions", [URLQueryItem(name: "profile", value: "default")]))
+--- a/Tests/LiveDemoGatewayTests.swift
++++ b/Tests/LiveDemoGatewayTests.swift
+@@ -165,6 +165,10 @@
+         #expect(await BotsTest.waitUntil(.seconds(10)) { store.phase == .full })
+         let loaded = ContinuousClock.now - started
+         #expect(store.bots.count == 9)
++        // No saved order yet. The demonstration's last-message times are
++        // 09:37, 09:11 and 00:09, independent of the IDs in its session list.
++        #expect(store.layout.tiles.map(\.name) == ["Deploys", "Research", "Hermes"])
++        store.setTileOrder(["default", "deploys", "research"])
+         #expect(store.layout.tiles.map(\.name) == ["Hermes", "Deploys", "Research"])
+         #expect(store.layout.sections.map(\.name) == ["Work", "Home"])
+         let deploys = try #require(store.bot(named: "deploys"))
+@@ -178,6 +182,7 @@
+         let cached = BotStore(client: client, account: client.account, cacheDirectory: dir, autoStart: false)
+         let paint = ContinuousClock.now - paintStart
+         #expect(cached.bots.map(\.id) == store.bots.map(\.id))
++        #expect(cached.layout.tiles.map(\.name) == ["Hermes", "Deploys", "Research"])
+         print("LIVE demo roster: full load \(loaded); cached paint in init \(paint)")
+     }
+ 
+--- a/Tests/Talk/VoiceGatewayLiveTests.swift
++++ b/Tests/Talk/VoiceGatewayLiveTests.swift
+@@ -474,13 +474,30 @@
+         let client = try await signIn()
+         defer { finish(client) }
+         let (speaker, output) = speaker()
+-        let session = speaker.open(messageId: "m1", profile: "ivy", client: client, owner: .conversation, host: nil)
++        // Diagnostics must report the gateway failure even when the phone
++        // has a working voice of its own.
++        let session = speaker.open(messageId: "m1", profile: "ivy", client: client, owner: .diagnostics, host: nil)
+         session.append("A long reply that will not be finished because the socket goes away in the middle of it.")
+         session.finish()
+         let outcome = await session.outcome
+         guard case .failed(_, let fatal) = outcome else { Issue.record("a dropped stream must fail, got \(outcome)"); return }
+         #expect(!fatal)
+         #expect(output.scheduledBytes > 0)
++        #expect(speaker.state == .idle)
++
++        // Conversation playback is allowed to switch voices. A complete
++        // sentence already carried by the stream must not be spoken twice.
++        try await control(["streamMode": "drop", "streamDropAfterMs": 650, "streamPace": 0.2])
++        speaker.fallback = PhoneVoiceFallback()
++        speaker.choice = { .computer }
++        let phone = FixturePhoneSpeechRenderer()
++        speaker.makePhoneRenderer = { phone }
++        let reply = speaker.open(messageId: "m2", profile: "ivy", client: client, owner: .conversation, host: nil)
++        let tail = "The phone should finish the remainder of this long reply when the stream drops."
++        reply.append("Ready. " + tail)
++        reply.finish()
++        #expect(await reply.outcome == .done)
++        #expect(phone.spoken == [tail])
+         #expect(speaker.state == .idle)
+     }
+ 
+--- a/scripts/fixtures/questions-gateway.py
++++ b/scripts/fixtures/questions-gateway.py
+@@ -39,7 +39,7 @@
+                               'terminal and tour are out of reach. Ask the user to open this chat in the Desktop app, then retry.'})
+ 
+ STRICT = {
+-    'client.capabilities': {'server_requests'},
++    'client.capabilities': {'server_requests', 'client'},
+     'clarify.lock': {'request_id', 'question_id', 'answer', 'profile'},
+     'approval.respond': {'session_id', 'profile', 'choice', 'all', 'request_id'},
+     'approval.pending': {'session_id', 'profile'},
+@@ -584,7 +584,9 @@
+             if CONFIG['capabilities'] == '-32601':
+                 answer['error'] = {'code': -32601, 'message': 'unknown method: client.capabilities'}
+             else:
+-                sock.advertised = bool(params.get('server_requests'))
++                # A later client identity update can omit the negotiated capabilities.
++                if 'server_requests' in params:
++                    sock.advertised = bool(params['server_requests'])
+                 answer['result'] = {'server_requests': ['approval', 'clarify', 'display.install.sudo', 'preview.act', 'preview.read',
+                                                         'secret', 'setup_choose', 'sudo', 'terminal.read', 'tour', 'vault.code',
+                                                         'vault.save_login', 'vault.unlock_prompt', 'window.read'],
+--- a/scripts/fixtures/screen-gateway.py
++++ b/scripts/fixtures/screen-gateway.py
+@@ -54,7 +54,7 @@
+ import base64, hashlib, importlib.util, json, os, pathlib, secrets, socket, struct, sys, threading, time, zlib
+ from urllib.parse import urlparse, parse_qs
+ 
+-REF = pathlib.Path('/Users/me/Projects/hermes-hq-native-ref238/scripts')
++REF = pathlib.Path(os.environ.get('HQN_REF', '/Users/me/Projects/hermes-hq-native-ref238')) / 'scripts'
+ _spec = importlib.util.spec_from_file_location('hqn_screen_perf', REF / 'performance-fixture-gateway.py')
+ perf = importlib.util.module_from_spec(_spec)
+ _spec.loader.exec_module(perf)
+--- a/Tests/Diagnostics/LogUploaderTests.swift
++++ b/Tests/Diagnostics/LogUploaderTests.swift
+@@ -49,10 +49,17 @@
+     private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+ 
+     /// Another thread holds the outbox files for `seconds`, as a write the disk is slow with does; returns once it holds them.
+-    private static func slowWrite(_ uploader: LogUploader, seconds: TimeInterval) {
+-        let holding = DispatchSemaphore(value: 0)
+-        Thread.detachNewThread { uploader.whileWritingFiles { holding.signal(); Thread.sleep(forTimeInterval: seconds) } }
+-        holding.wait()
++    private static func slowWrite(_ uploader: LogUploader, seconds: TimeInterval) async {
++        // Suspend the test until the file lock is held. Blocking the main actor here
++        // introduces a priority inversion before the responsiveness check even starts.
++        await withCheckedContinuation { (holding: CheckedContinuation<Void, Never>) in
++            Thread.detachNewThread {
++                uploader.whileWritingFiles {
++                    holding.resume()
++                    Thread.sleep(forTimeInterval: seconds)
++                }
++            }
++        }
+     }
+ 
+     @Test func aHoldKeepsTheLinesUntilItEndsAndAForcedKickIgnoresIt() async throws {
+@@ -160,7 +167,7 @@
+     @MainActor @Test func theMainThreadDoesNotWaitOnASlowOutboxWrite() async throws {
+         let sink = Sink()
+         let uploader = try uploader(sink)
+-        Self.slowWrite(uploader, seconds: 1)
++        await Self.slowWrite(uploader, seconds: 1)
+         let start = Date()
+         uploader.hold(until: Date().addingTimeInterval(60))
+         uploader.setSender(sink.sender, account: "http://a|me")

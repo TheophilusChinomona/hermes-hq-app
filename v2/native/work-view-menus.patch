@@ -1,0 +1,266 @@
+--- a/App/Pages/Jobs/JobsViewController.swift
++++ b/App/Pages/Jobs/JobsViewController.swift
+@@ -217,7 +217,23 @@
+         hqPlaceMacEmptyTitle()   // [mac] Stress test 2026-10-28 round 7: the title level with the detail placeholder's
+     }
+ 
+-    private let statePicker = HQSegmentedControl(items: ["All", "Issues", "Active", "Paused", "Done"])
++    private enum JobFilter: String, CaseIterable {
++        case all = "All jobs", issues = "Issues", active = "Active", paused = "Paused", done = "Done"
++    }
++    private var jobFilter = JobFilter.all
++    private let statePicker = workViewPicker(id: "jobs.states", hint: "Filter jobs by status")
++
++    private func updateStatePicker() {
++        statePicker.configuration?.title = jobFilter.rawValue
++        statePicker.menu = UIMenu(children: JobFilter.allCases.map { choice in
++            UIAction(title: choice.rawValue, state: jobFilter == choice ? .on : .off) { [weak self] _ in
++                guard let self else { return }
++                jobFilter = choice
++                updateStatePicker()
++                reload(animated: false)
++            }
++        })
++    }
+ 
+     private func installStates() {
+         let input: PhonePageInput
+@@ -243,18 +259,16 @@
+         }
+         input.install(in: self)
+         capture = input
+-        statePicker.selectedSegmentIndex = 0
+-        statePicker.accessibilityIdentifier = "jobs.states"
+-        statePicker.addAction(UIAction { [weak self] _ in self?.reload(animated: false) }, for: .valueChanged)
++        updateStatePicker()
+         view.addSubview(statePicker)
+         statePicker.translatesAutoresizingMaskIntoConstraints = false
+         collectionView.translatesAutoresizingMaskIntoConstraints = false
+         let safe = view.safeAreaLayoutGuide
+         NSLayoutConstraint.activate([
+-            statePicker.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
+-            statePicker.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+-            statePicker.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+-            collectionView.topAnchor.constraint(equalTo: statePicker.bottomAnchor, constant: 8),
++            statePicker.topAnchor.constraint(equalTo: safe.topAnchor),
++            statePicker.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 20),
++            statePicker.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -20),
++            collectionView.topAnchor.constraint(equalTo: statePicker.bottomAnchor),
+             collectionView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+             collectionView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+             collectionView.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+@@ -516,14 +530,13 @@
+         let now = Date()
+         let words = query.pgTrim.lowercased()
+         let all = store.jobs
+-        let state = statePicker.selectedSegmentIndex
+         let filtered = all.filter { job in
+-            switch state {
+-            case 1: return store.attention(job, now: now).section == .needsAttention
+-            case 2: return [.running, .scheduled].contains(store.attention(job, now: now).section)
+-            case 3: return store.attention(job, now: now).section == .paused
+-            case 4: return store.attention(job, now: now).section == .completed
+-            default: return true
++            switch jobFilter {
++            case .issues: return store.attention(job, now: now).section == .needsAttention
++            case .active: return [.running, .scheduled].contains(store.attention(job, now: now).section)
++            case .paused: return store.attention(job, now: now).section == .paused
++            case .done: return store.attention(job, now: now).section == .completed
++            case .all: return true
+             }
+         }
+         let visible = words.isEmpty ? filtered : filtered.filter { job in
+@@ -552,14 +565,14 @@
+         sections = JobWords.Section.allCases.compactMap { section in grouped[section].map { (section, $0) } }
+         // [jobs-badge] On screen, everything under Needs Attention has been seen (the tab's "When Seen" count), a search
+         // or not: the list is the place the badge sends the person to.
+-        if observing && (state <= 1) && words.isEmpty { store.markAttentionSeen(now: now) }
++        if observing && (jobFilter == .all || jobFilter == .issues) && words.isEmpty { store.markAttentionSeen(now: now) }
+         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+         if !store.hasList && store.loading && skeleton.isShown {
+             snapshot.appendSections([.skeleton])
+             snapshot.appendItems([slowClock.slow ? .slow : .skeleton(0)], toSection: .skeleton)
+         }
+         slowClock.update(loading: !store.hasList && store.loading)
+-        let open = completedOpen || !words.isEmpty || state == 4
++        let open = completedOpen || !words.isEmpty || jobFilter == .done
+         for (section, keys) in sections {
+             snapshot.appendSections([.group(section)])
+             if section == .completed && !open {
+@@ -573,7 +586,7 @@
+             snapshot.appendItems([.count(count)], toSection: .count)
+         }
+         // [jobs] Blueprints follow the jobs (and the search); with no jobs the "No Jobs" words sit above them.
+-        let blueprints = store.hasList && state <= 0 ? store.blueprints.filter { JobBlueprints.matches($0, words) } : []
++        let blueprints = store.hasList && jobFilter == .all ? store.blueprints.filter { JobBlueprints.matches($0, words) } : []
+         if !blueprints.isEmpty {
+             if visible.isEmpty && words.isEmpty {
+                 snapshot.appendSections([.empty])
+@@ -679,8 +692,8 @@
+     }
+ 
+     private func updateEmptyState(visibleCount: Int) {
+-        if statePicker.selectedSegmentIndex > 0, visibleCount == 0, store.hasList, query.pgTrim.isEmpty {
+-            emptyConfiguration = PageStates.empty(symbol: "line.3.horizontal.decrease", title: "No matching jobs", text: "Choose All to see every schedule.")
++        if jobFilter != .all, visibleCount == 0, store.hasList, query.pgTrim.isEmpty {
++            emptyConfiguration = PageStates.empty(symbol: "line.3.horizontal.decrease", title: "No matching jobs", text: "Choose All jobs to see every schedule.")
+             return
+         }
+         switch PageStates.listState(hasList: store.hasList, loading: store.loading, error: store.loadError,
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -1346,7 +1346,7 @@
+         DeviceWord.isMac ? .hqDisclosure() : .disclosureIndicator(options: .init(tintColor: HQPalette.tint))
+     }
+ 
+-    /// All · Images · Files · Links; segments size to their labels, two by two at accessibility sizes.
++    /// Keep the selected type at the leading edge of the list.
+     private func makeFilterBar(in cell: UICollectionViewListCell) -> ArtifactFilterBar {
+         let bar = ArtifactFilterBar { [weak self] index in self?.pickSegment(index) }
+         bar.translatesAutoresizingMaskIntoConstraints = false
+@@ -3754,130 +3754,38 @@
+     }
+ }
+ 
+-/// The segments, whole at every text size (`MEM/segmented-labels-whole.md`): one row whose segments size to their
+-/// labels, two rows of two at accessibility sizes. Labels follow Dynamic Type.
+ final class ArtifactFilterBar: UIView {
+-    private static let titles = ["All", "Images", "Files", "Links"]
+-    private let stack = UIStackView()
+-    private var controls: [UISegmentedControl] = []
+-    private var selected = 0
++    private let picker = workViewPicker(id: "artifacts.filter", hint: "Filter by type")
++    private let types = ["All types", "Images", "Files", "Links"]
+     private let changed: (Int) -> Void
+-    /// The Desktop Look's outlined strip in place of the controls (UISegmentedControl draws iOS 26's pill whatever
+-    /// it is given, which the look must not show).
+-    private var strip: UIView?
+-    private var stripHost: UIViewController?
+-    private let stripChoice = ArtifactFilterChoice()
+-    private var themeObserver: NSObjectProtocol?
+-
+-    isolated deinit {
+-        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+-    }
+ 
+     init(changed: @escaping (Int) -> Void) {
+         self.changed = changed
+         super.init(frame: .zero)
+-        stack.axis = .vertical
+-        stack.spacing = dp(8)
+-        stack.translatesAutoresizingMaskIntoConstraints = false
+-        addSubview(stack)
++        addSubview(picker)
++        picker.translatesAutoresizingMaskIntoConstraints = false
+         NSLayoutConstraint.activate([
+-            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+-            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
++            picker.topAnchor.constraint(equalTo: topAnchor),
++            picker.bottomAnchor.constraint(equalTo: bottomAnchor),
++            picker.leadingAnchor.constraint(equalTo: leadingAnchor),
++            picker.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor)
+         ])
+-        build()
+-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (bar: ArtifactFilterBar, previous) in
+-            // Rebuilt on every size change: the titles' font is read when the segments are made.
+-            if previous.preferredContentSizeCategory != bar.traitCollection.preferredContentSizeCategory { bar.build() }
+-        }
+-        themeObserver = NotificationCenter.default.addObserver(forName: Theme.didChange, object: nil, queue: .main) { [weak self] _ in
+-            MainActor.assumeIsolated { self?.build() }
+-        }
+     }
+ 
+     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+ 
+-    private func build() {
+-        controls.forEach { $0.removeFromSuperview() }
+-        controls = []
+-        strip?.removeFromSuperview()
+-        strip = nil
+-        stripHost = nil
+-        // [mac-ui-audit 2026-12-04] The Mac draws the strip in both looks: on the see-through card iOS 26's segmented
+-        // control drew its chosen pill near black (#070B12 on a #2A2C30 track; the pill is a backdrop, and behind a
+-        // half-clear card it finds nothing), so "All" looked sunk in rather than chosen.
+-        if Theme.isDesktop || DeviceWord.isMac {
+-            stripChoice.index = selected
+-            let host = UIHostingController(rootView: ArtifactFilterStrip(titles: Self.titles, choice: stripChoice) { [weak self] index in
+-                guard let self else { return }
+-                self.selected = index
+-                self.changed(index)
+-            })
+-            host.view.backgroundColor = .clear
+-            host.sizingOptions = .intrinsicContentSize
+-            host.view.accessibilityIdentifier = "artifacts.filter"
+-            #if targetEnvironment(macCatalyst)
+-            MacTitleBarClick.markInteractive(host.view)
+-            #endif
+-            stack.addArrangedSubview(host.view)
+-            strip = host.view
+-            stripHost = host
+-            return
+-        }
+-        let rows = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? [[0, 1], [2, 3]] : [[0, 1, 2, 3]]
+-        controls = rows.enumerated().map { number, indices in
+-            let control = HQSegmentedControl(items: indices.map { Self.titles[$0] })
+-            control.autoWidths = false
+-            // [mac] Stress test 2026-10-28 #68: segments sized by content drew the selected thumb narrower than its
+-            // segment on the Mac's control. The Mac never runs out of room for four short words: equal segments.
+-            control.apportionsSegmentWidthsByContent = !DeviceWord.isMac
+-            // [a11y] Two segments share the row at accessibility sizes, so their text stops growing at AX2: larger
+-            // than that "Images" no longer fits its half of the row and was cut off (stress round 1, AX5).
+-            let category = traitCollection.preferredContentSizeCategory
+-            let capped = UITraitCollection(preferredContentSizeCategory: category > .accessibilityLarge ? .accessibilityLarge : category)
+-            let font = HQFont.preferred(.subheadline, compatibleWith: capped)
+-            control.maximumContentSizeCategory = .accessibilityLarge
+-            // The control keeps its 32 pt height whatever the font: taller text needs a taller control.
+-            control.heightAnchor.constraint(greaterThanOrEqualToConstant: ceil(font.lineHeight) + MacIdiom.pt(14)).isActive = true
+-            control.setTitleTextAttributes([.font: font], for: .normal)
+-            control.setTitleTextAttributes([.font: DeviceWord.isMac ? font : font.pagesWeight(.semibold)], for: .selected)   // [type] Mac: the thumb shows the choice
+-            control.accessibilityIdentifier = rows.count == 1 ? "artifacts.filter" : "artifacts.filter.\(number + 1)"
+-            control.addAction(UIAction { [weak self, weak control] _ in
+-                guard let self, let control, control.selectedSegmentIndex >= 0 else { return }
+-                let index = indices[control.selectedSegmentIndex]
+-                self.select(index)
+-                self.changed(index)
+-            }, for: .valueChanged)
+-            stack.addArrangedSubview(control)
+-            return control
+-        }
+-        select(selected)
+-    }
+-
+     func select(_ index: Int) {
+-        selected = index
+-        stripChoice.index = index
+-        let rows = controls.count == 1 ? [[0, 1, 2, 3]] : [[0, 1], [2, 3]]
+-        for (control, indices) in zip(controls, rows) {
+-            control.selectedSegmentIndex = indices.firstIndex(of: index) ?? UISegmentedControl.noSegment
+-        }
++        picker.configuration?.title = types[index]
++        picker.menu = UIMenu(children: types.enumerated().map { position, title in
++            UIAction(title: title, state: position == index ? .on : .off) { [weak self] _ in
++                self?.select(position)
++                self?.changed(position)
++            }
++        })
+     }
+ }
+ 
+ @Observable final class ArtifactFilterChoice { var index = 0 }
+-
+-/// [ui-hunt] The Desktop Look's filter: the desktop's outlined strip, whole labels.
+-private struct ArtifactFilterStrip: View {
+-    let titles: [String]
+-    @Bindable var choice: ArtifactFilterChoice
+-    let changed: (Int) -> Void
+-
+-    var body: some View {
+-        DesktopSegmentStrip(options: titles.enumerated().map { ($0.element, $0.offset) },
+-                            selection: Binding(get: { choice.index }, set: { choice.index = $0; changed($0) }),
+-                            ticks: false)   // `pickSegment` plays the tick
+-            .accessibilityElement(children: .contain)
+-    }
+-}
+ 
+ #if DEBUG
+ extension ArtifactsViewController {

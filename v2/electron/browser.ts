@@ -1,0 +1,449 @@
+import {SSHPreview} from './sshPreview'
+import {sshPreviewTarget} from '../src/shared/ssh'
+import type {SSHGateway} from './sshGateway'
+import {BrowserLogins} from './browserLogin'
+import type {GatewayClient} from '../vendor/hermes/node/gateway-client'
+import type {LoginTarget} from '../src/shared/browser'
+import { randomUUID,createHash } from 'node:crypto'
+import type {ServerRequest} from '../vendor/hermes/json-rpc-channel'
+import {pageRequest,pageScript} from './browserPage'
+import {dialog, BaseWindow, session, WebContentsView, type BrowserWindow, type Session } from 'electron'
+import {join} from 'node:path'
+import type { PageOwner } from '../src/shared/browser'
+import { savedURL, browserBounds, browserURL, type BrowserCommand, type BrowserEvent } from '../src/shared/browser'
+
+type Tab = {find?:{request:number; ticket:string};preview?:SSHPreview;document:number;token?:string;sharing?:boolean;version:number; id: string; scope: string; view: WebContentsView; detached?:BaseWindow }
+
+// Persistent sign-ins are isolated by gateway and profile. A private workspace
+// gets a memory-only session. Neither has the app preload or its permissions.
+const configured = new WeakSet<Session>()
+function chatSession(scope: string, directory?:string) {
+  const name = createHash('sha256').update(scope).digest('hex')
+  const isolated = directory?session.fromPath(directory):session.fromPartition('hq-browser-' + name)
+  if (!configured.has(isolated)) {
+    isolated.setPermissionCheckHandler(() => false)
+    isolated.setPermissionRequestHandler((_web, _permission, done) => done(false))
+    isolated.setDevicePermissionHandler(() => false)
+    isolated.setDisplayMediaRequestHandler((_request, done) => done(null))
+    isolated.on('will-download', (event) => event.preventDefault())
+    configured.add(isolated)
+  }
+  return isolated
+}
+
+export class ChatBrowser {
+  private scopes=new Map<string,{owner:PageOwner;folder?:string;savedFolder:string}>()
+  register(scope:string,owner:PageOwner,root:string,identity:string,signIns:boolean){
+    if(!scope||scope.length>100||this.scopes.has(scope))throw Error('Choose a new browser workspace.')
+    const savedFolder=join(root,'browser-data',identity)
+    this.scopes.set(scope,{owner,savedFolder,folder:signIns?savedFolder:undefined})
+  }
+  private tabs = new Map<string, Tab>()
+  private active?: Tab
+
+  constructor(
+    private getWindow: () => BrowserWindow | null,
+    private emit: (event: BrowserEvent) => void,
+    private account = '',
+    private ssh?:()=>SSHGateway,
+  ) {}
+
+  private create(id: string, scope: string, initial: string) {
+    const privateApp=this.ssh&&sshPreviewTarget(initial)
+    let error:string|undefined
+    let url=initial
+    const preview=privateApp&&this.ssh?new SSHPreview(this.ssh(),initial,()=>{
+      if(this.tabs.get(id)!==tab)return
+      error='This private preview closed. Enter the address again after reconnecting to SSH.'
+      this.hide(tab)
+      update()
+    }):undefined
+    const view = new WebContentsView({
+      webPreferences: {
+        session: preview?chatSession(randomUUID()):chatSession(JSON.stringify([this.account, scope]),this.scopes.get(scope)?.folder),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webviewTag: false,
+        disableDialogs: true,
+      },
+    })
+    const tab:Tab = { preview,document:0,version:0, id, scope, view }
+    this.tabs.set(id, tab)
+    const web = view.webContents
+    if(preview)preview.bind(web.session,web.id)
+    const displayURL=(raw:string)=>preview?preview.original(raw):browserURL(raw)
+    web.setAudioMuted(true)
+    web.on('will-frame-navigate', (event) => {
+      if (event.isMainFrame && !displayURL(event.url)) event.preventDefault()
+    })
+    web.on('will-redirect', (event) => {
+      if (event.isMainFrame && !displayURL(event.url)) event.preventDefault()
+    })
+    web.on('will-prevent-unload', (event) => event.preventDefault())
+
+    // Allow one link per recent user gesture, only in the visible tab. Never
+    // create an independent native window or forward a form submission as a GET.
+    let gesture = 0
+    web.on('input-event', (_event, input) => {
+      if (['mouseUp', 'gestureTap', 'keyDown', 'rawKeyDown'].includes(input.type)) gesture = Date.now()
+    })
+    web.setWindowOpenHandler((request) => {
+      const open = displayURL(request.url)
+      if (open && !request.postBody && this.active === tab && Date.now() - gesture < 1000) {
+        gesture = 0
+        this.emit({ kind: 'browser', id, open })
+      }
+      return { action: 'deny' }
+    })
+    web.on('before-input-event', (event, key) => {
+      if (this.active !== tab || key.type !== 'keyDown' || key.isComposing || key.alt) return
+      const name = key.key.toLowerCase()
+      const primary = process.platform === 'darwin' ? key.meta && !key.control : key.control && !key.meta
+      if (primary && (name === 'g' || (!key.shift && (name === 'f' || name === 'r')))) {
+        event.preventDefault()
+        if (name !== 'r') this.getWindow()?.webContents.focus()
+        this.emit({
+          kind: 'browser', id,
+          shortcut: name === 'f' ? 'find' : name === 'r' ? 'refresh' : key.shift ? 'previous' : 'next',
+        })
+        return
+      }
+      if (key.shift) return
+      const address = (key.meta || key.control) && name === 'l'
+      if (!address && (key.key !== 'Escape' || key.meta || key.control)) return
+      event.preventDefault()
+      this.getWindow()?.webContents.focus()
+      this.emit(address ? { kind: 'browser', id, address: true } : { kind: 'browser', id, escape: true })
+    })
+
+    web.on('found-in-page', (_event, result) => {
+      if (!result.finalUpdate || !tab.find || tab.find.request !== result.requestId ||
+          this.tabs.get(id) !== tab || tab.detached) return
+      this.emit({ kind: 'browser', id, match: {
+        ticket: tab.find.ticket, ordinal: result.activeMatchOrdinal, count: result.matches,
+      } })
+    })
+
+    const update = () => {
+      if (this.tabs.get(id) !== tab || web.isDestroyed()) return
+      const history = web.navigationHistory
+      this.emit({
+        kind: 'browser',
+        id,
+        state: {
+          url,
+          ...(preview?{privateApp:true}:{privateApp:false}),
+          title: error ? '' : web.getTitle(),
+          detached:!!tab.detached,
+          sharing:!!tab.sharing,
+          document:tab.token?tab.document:undefined,
+          loading: !error && web.isLoadingMainFrame(),
+          back: history.canGoBack(),
+          forward: history.canGoForward(),
+          error,
+        },
+      })
+    }
+    web.on('did-start-navigation', (event) => {
+      if (!event.isMainFrame) return
+      tab.version++
+      tab.document++
+      tab.find=undefined
+      tab.token=undefined
+      this.share(tab,false)
+      error = undefined
+      update()
+    })
+    const committed = () => {
+      url = displayURL(web.getURL()) ?? url
+      update()
+    }
+    const markDocument=()=>{
+      const token=randomUUID(),version=tab.document
+      void web.executeJavaScriptInIsolatedWorld(4803,[{code:'globalThis.hqLoginDocument='+JSON.stringify(token)}]).then(()=>{
+        if(tab.document===version&&!web.isDestroyed()){tab.token=token;update()}
+      }).catch(()=>{})
+    }
+    web.on('dom-ready',markDocument)
+    web.on('did-navigate-in-page',(_e,_url,main)=>{if(main)markDocument()})
+    web.on('did-navigate', committed)
+    web.on('did-navigate-in-page', committed)
+    web.on('page-title-updated', update)
+    web.on('did-stop-loading', update)
+    web.on('did-fail-load', (_event, code, _message, target, main) => {
+      if (!main || code === -3) return // ERR_ABORTED, e.g. Stop or superseded navigation
+      url = displayURL(target) ?? url
+      error = 'Couldn’t load this page. Check the address and try again.'
+      update()
+    })
+    web.on('render-process-gone', () => {
+      this.share(tab,false)
+      error = 'This tab stopped responding. Reload the page to try again.'
+      update()
+    })
+    web.once('destroyed', () => {
+      preview?.close()
+      if (this.tabs.get(id) === tab) this.tabs.delete(id)
+      if (this.active === tab) this.active = undefined
+    })
+    return tab
+  }
+
+  private hide(tab: Tab) {
+    if (this.active !== tab) return
+    const win = this.getWindow()
+    if (win && !win.isDestroyed()) win.contentView.removeChildView(tab.view)
+    tab.view.webContents.setAudioMuted(true)
+    this.active = undefined
+  }
+
+  private logins=new BrowserLogins()
+  async login(target:LoginTarget&{handle:string},connect:(profile:string)=>GatewayClient){
+    const tab=this.tabs.get(target.id)
+    const owner=tab&&this.scopes.get(tab.scope)?.owner
+    if(!tab||!owner||owner.profile.startsWith('room:')||!tab.token||this.busy.has(tab))throw Error('Open this page again before choosing a login.')
+    const token=tab.token,web=tab.view.webContents
+    const win=this.getWindow()
+    const valid=()=>!!win&&!win.isDestroyed()&&win.isVisible()&&!win.isMinimized()&&tab===this.active&&!tab.detached&&!tab.sharing&&
+      !web.isDestroyed()&&!web.isLoadingMainFrame()&&tab.token===token&&tab.document===target.document&&
+      web.getURL().startsWith('https://')&&new URL(web.getURL()).origin===target.origin
+    this.busy.add(tab)
+    try{
+      return await this.logins.fill(connect(owner.profile),{profile:owner.profile,valid,execute:code=>{
+        if(!valid())throw Error()
+        const check='globalThis.hqLoginDocument==='+JSON.stringify(token)+'&&location.origin==='+JSON.stringify(target.origin)
+        return web.executeJavaScriptInIsolatedWorld(4803,[{code:'('+check+')?('+code+'):null'}])
+      }},target.origin,target.handle)
+    }finally{this.busy.delete(tab)}
+  }
+  private busy = new Set<Tab>()
+  private share(tab:Tab,enabled:boolean){
+    if(!!tab.sharing===enabled)return
+    tab.sharing=enabled
+    tab.version++
+    this.emit({kind:'browser',id:tab.id,sharing:enabled})
+  }
+  revokeLogin(profile?:string){this.logins.revoke(profile)}
+  revoke(profile?:string){
+    this.logins.revoke(profile)
+    for(const tab of this.tabs.values()){
+      if(!profile||this.scopes.get(tab.scope)?.owner.profile===profile)this.share(tab,false)
+    }
+  }
+  async preview(profile:string,frame:ServerRequest){
+    if(frame.method==='preview.act'&&frame.params.action==='vault')return this.logins.handle(profile,frame)
+    const tab=this.active
+    const owner=tab&&this.scopes.get(tab.scope)?.owner
+    const session=frame.params.session_id
+    if(!tab||!session||owner?.sid!==session||owner.profile!==profile){
+      const msg='This window does not show a page in that chat.'
+      if(frame.decline)frame.decline(msg)
+      else frame.fail(-32601,msg)
+      return
+    }
+    const respond=(value:unknown)=>frame.respond({value:JSON.stringify(value)})
+    const fail=(error:string)=>respond({success:false,error})
+    const action=pageRequest(frame.method,frame.params)
+    const web=tab.view.webContents,win=this.getWindow()
+    if(!action||frame.replayed){fail('Choose a supported action on the current page.');return}
+    if(!win||!tab.sharing||this.busy.has(tab)||web.isDestroyed()){fail('Ask the user to share the visible page first.');return}
+    const version=tab.version
+    const url=web.getURL()
+    const live=()=>this.active===tab&&tab.sharing&&tab.version===version&&
+      this.getWindow()===win&&!win.isDestroyed()&&win.isVisible()&&!win.isMinimized()&&
+      !web.isDestroyed()&&!web.isLoadingMainFrame()&&web.getURL()===url&&!!savedURL(url)
+    if(!live()){fail('This page is unavailable.');return}
+    const q=action
+    this.busy.add(tab)
+    try{
+      if(['click','type','press','hover','back','forward','reload'].includes(q.action)){
+        const start=Date.now()
+        const target=q.ref||q.selector||''
+        const detail=(q.action==='type'?'Type “'+q.text+'”'+(q.submit?' and submit':''):
+          q.action==='press'?'Press '+q.key:q.action)+(target?' on '+target:'')
+        const {response}=await dialog.showMessageBox(win,{type:'question',defaultId:0,cancelId:0,buttons:['Cancel','Allow once'],
+          message:'Allow this Bot to interact with '+new URL(url).host+'?',detail:detail+'\n\nThis may change the page or send information to this site.',noLink:true})
+        if(response!==1||Date.now()-start>40000||!live()){fail('The action was canceled or expired.');return}
+      }
+      if(q.action==='back'||q.action==='forward'||q.action==='reload'){
+        const nav=web.navigationHistory
+        if(q.action==='back'&&nav.canGoBack())nav.goBack()
+        else if(q.action==='forward'&&nav.canGoForward())nav.goForward()
+        else if(q.action==='reload')web.reload()
+        else {fail('There is no page in that direction.');return}
+        this.share(tab,false)
+        respond({success:true,acted:q.action})
+        return
+      }
+      const value=await web.executeJavaScriptInIsolatedWorld(4802,[{code:pageScript(q,url)}])
+      if(!live()){fail('The visible page changed.');return}
+      respond(value)
+    }catch{fail('Unable to complete this action on the current page.')}
+    finally{this.busy.delete(tab)}
+  }
+
+  async forget(profile:string,root:string,identity:string){
+    const id=randomUUID()
+    this.register(id,{profile},root,identity,true)
+    try{await this.clearData(id)}
+    finally{for(const [key,s] of this.scopes)if(s.owner.profile===profile)this.scopes.delete(key)}
+  }
+  private async clearData(scope:string){
+    const root=this.scopes.get(scope)
+    if(!root)return
+    const sessions=new Set<Session>()
+    for(const [key,settings] of this.scopes){
+      if(settings.owner.profile!==root.owner.profile)continue
+      sessions.add(chatSession(JSON.stringify([this.account,key]),settings.folder))
+      for(const tab of this.tabs.values())if(tab.scope===key)this.command({action:'close',id:tab.id})
+    }
+    sessions.add(chatSession('',root.savedFolder))
+    await Promise.all([...sessions].map(async site=>{
+      await site.clearData()
+      await site.clearCache()
+      await site.clearAuthCache()
+      await site.closeAllConnections()
+    }))
+  }
+
+  command(q: BrowserCommand):void|Promise<void> {
+    const { id } = q
+    const tab = this.tabs.get(id)
+    if(q.action==='clearData')return this.clearData(id)
+    if(q.action==='bind'){
+      const owner=this.scopes.get(id)?.owner
+      if(owner&&!owner.sid&&q.sid&&typeof q.sid==='string')owner.sid=q.sid
+      return
+    }
+    if (q.action === 'go') {
+      const url = browserURL(q.url)
+      if (!url) throw new Error('Enter an HTTP or HTTPS address without a username or password.')
+      if (!q.scope || (tab && tab.scope !== q.scope)) throw new Error('This tab belongs to another chat.')
+      const local=/^(?:127\.|0\.|localhost$|\[::1\]$)/i.test(new URL(url).hostname)
+      const targetOrigin=this.ssh&&sshPreviewTarget(url)?.origin
+      if(this.ssh&&local&&!targetOrigin)throw Error('Use an HTTP development URL with an explicit port.')
+      let reuse=tab
+      let bounds
+      if(tab&&(tab.preview?.origin!==targetOrigin||tab.preview?.closed)){
+        if(tab.detached)throw Error('Return this page to the chat first.')
+        if(this.active===tab)bounds=tab.view.getBounds()
+        this.command({action:'close',id})
+        reuse=undefined
+      }
+      const target = reuse ?? this.create(id, q.scope, url)
+      if(bounds){
+        const owner=this.getWindow()
+        if(owner&&!owner.isDestroyed()){
+          target.view.setBounds(bounds)
+          owner.contentView.addChildView(target.view)
+          target.view.webContents.setAudioMuted(false)
+          this.active=target
+        }
+      }
+      if(target.preview)return target.preview.address(url).then(address=>{
+        if(this.tabs.get(id)===target&&!target.preview?.closed)void target.view.webContents.loadURL(address).catch(()=>{})
+      })
+      // did-fail-load reports load failures, including in-page links and redirects.
+      void target.view.webContents.loadURL(url).catch(() => {})
+      return
+    }
+    if (!tab) return
+    const web = tab.view.webContents
+    switch (q.action) {
+      case 'find': {
+        if (tab.detached || !tab.token || tab.document !== q.document || this.active !== tab ||
+            typeof q.query !== 'string' || !q.query || q.query.length > 1024 ||
+            typeof q.ticket !== 'string' || !q.ticket || q.ticket.length > 64) return
+        const request = web.findInPage(q.query, {
+          forward: q.step !== 'previous',
+          findNext: !q.step || !tab.find,
+        })
+        tab.find = { request, ticket: q.ticket }
+        break
+      }
+      case 'stopFind':
+        if (tab.find && tab.find.ticket === q.ticket) {
+          tab.find = undefined
+          web.stopFindInPage('clearSelection')
+        }
+        break
+      case 'share':{
+        const owner=this.scopes.get(tab.scope)?.owner
+        if(q.enabled&&(tab.preview||!owner?.sid||tab.detached||web.isLoadingMainFrame()||web.getURL()!==q.url||!savedURL(q.url)||
+           this.active&&this.active!==tab))throw Error('Choose the current page of an open chat to share.')
+        this.share(tab,q.enabled===true)
+        break
+      }
+      case 'show': {
+        const win = this.getWindow()
+        if (!win || win.isDestroyed() || tab.detached) return
+        const bounds = browserBounds(q.bounds, win.webContents.getZoomFactor(), win.getContentBounds())
+        if (this.active && this.active !== tab) this.hide(this.active)
+        if (!bounds) return this.hide(tab)
+        tab.view.setBounds(bounds)
+        if (this.active !== tab) {
+          win.contentView.addChildView(tab.view)
+          this.active = tab
+          web.setAudioMuted(false)
+        }
+        break
+      }
+      case 'detach': {
+        const parent=this.getWindow()
+        if(tab.detached||!parent||parent.isDestroyed()||this.active&&this.active!==tab)return
+        this.share(tab,false)
+        this.hide(tab)
+        const display=new BaseWindow({width:1000,height:760,minWidth:380,minHeight:260,title:'Browser · '+(tab.preview?new URL(tab.preview.origin).host:browserURL(web.getURL())?new URL(web.getURL()).host:'HQ Bot')})
+        tab.detached=display
+        display.contentView.addChildView(tab.view)
+        const fit=()=>{const {width,height}=display.getContentBounds();tab.view.setBounds({x:0,y:0,width,height})}
+        fit()
+        display.on('resize',fit)
+        web.setAudioMuted(false)
+        const title=()=>{if(!display.isDestroyed())display.setTitle('Browser · '+(tab.preview?new URL(tab.preview.origin).host:browserURL(web.getURL())?new URL(web.getURL()).host:'HQ Bot'))}
+        web.on('did-navigate',title)
+        display.on('close',()=>{
+          display.contentView.removeChildView(tab.view)
+          tab.detached=undefined
+          if(!web.isDestroyed()){web.off('did-navigate',title);web.setAudioMuted(true)}
+          this.emit({kind:'browser',id,detached:false})
+        })
+        this.emit({kind:'browser',id,detached:true})
+        break
+      }
+      case 'return':tab.detached?.close();break
+      case 'hide':
+        this.hide(tab)
+        break
+      case 'close':
+        tab.preview?.close()
+        tab.detached?.close()
+        this.hide(tab)
+        this.tabs.delete(id)
+        web.close()
+        break
+      case 'focus':
+        if (this.active === tab) web.focus()
+        break
+      case 'back':
+        if (web.navigationHistory.canGoBack()) web.navigationHistory.goBack()
+        break
+      case 'forward':
+        if (web.navigationHistory.canGoForward()) web.navigationHistory.goForward()
+        break
+      case 'reload':
+        web.reload()
+        break
+      case 'stop':
+        web.stop()
+        break
+    }
+  }
+
+  close() {
+    this.logins.revoke()
+    this.scopes.clear()
+    for (const id of this.tabs.keys()) this.command({ action: 'close', id })
+  }
+}

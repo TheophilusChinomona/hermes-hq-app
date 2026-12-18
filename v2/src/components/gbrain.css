@@ -1,0 +1,90 @@
+.gb {
+  min-width: 0;
+}
+.gb-bar,
+.gb-search,
+.gb-warning {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-compact);
+}
+.gb-spacer {
+  flex: 1;
+}
+.gb-search {
+  margin: 14px 0;
+}
+.gb-search .search-field {
+  flex: 1;
+  min-width: 140px;
+}
+.gb-search input {
+  min-width: 0;
+}
+.gb-bar .secondary,
+.gb-search .secondary,
+.gb-scope {
+  font-size: var(--type-control);
+}
+.gb-scope {
+  min-height: var(--action-height);
+  padding: 6px 12px;
+  border-radius: var(--radius-field);
+  color: var(--muted);
+}
+.gb-scope:hover {
+  background: var(--hover);
+}
+.gb-scope[aria-pressed='true'] {
+  color: var(--text);
+  font-weight: 550;
+  background: var(--active);
+}
+.gb .box > .row + .row {
+  border-top: 1px solid var(--line);
+}
+.gb .row-body > span {
+  font-size: var(--type-body);
+}
+.gb .row-body strong {
+  font-weight: 550;
+}
+.gb .row > .lucide:first-child {
+  color: var(--accent-ink);
+}
+.gb-text,
+.gb-reader .markdown {
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.gb-text {
+  white-space: pre-wrap;
+}
+.gb-reader h2 {
+  margin: 18px 0 4px;
+  font-size: var(--type-title);
+  overflow-wrap: anywhere;
+}
+.gb-reader .markdown {
+  margin: 16px 0;
+  line-height: 1.6;
+  overflow-x: auto;
+}
+.gb-snippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 4px;
+}
+.gb-empty,
+.gb-warning {
+  margin-top: 18px;
+}
+.gb-warning {
+  font-size: var(--type-control);
+}
+.gb-warning p {
+  flex: 1 1 210px;
+}

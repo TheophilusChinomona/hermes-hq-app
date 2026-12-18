@@ -1,0 +1,1406 @@
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -1680,7 +1680,11 @@
+     private func updateEmptyState(bots: [Bot]) {
+         var config: UIContentUnavailableConfiguration?
+         let noResults = sections.first.map { $0.bots.isEmpty && $0.rooms.isEmpty } ?? true   // [groups] rooms count too
+-        bar.bottomSearch?.available = !query.isEmpty && !noResults
++        if let search = bar.bottomSearch {
++            let path = firstSearchResult
++            search.available = path != nil
++            search.resultHighlight.show(path, in: collectionView)
++        }
+         if !query.isEmpty, noResults {
+             config = UIContentUnavailableConfiguration.search().hqScaled()   // [rest-hands 2026-11-17] as every other state
+         } else if kind == .groups, activity == .all, roomsByID.isEmpty {
+@@ -2447,6 +2451,10 @@
+         services.prefetchChat(for: bot)
+     }
+ 
++    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
++        bar?.bottomSearch?.resultHighlight.willDisplay(cell, at: indexPath)
++    }
++
+     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+         switch dataSource.itemIdentifier(for: indexPath) {
+         case .row(let id), .tile(let id): open(id)
+@@ -2822,12 +2830,16 @@
+     // MARK: - Search
+ 
+     /// Use the same filtered order and gateway routing as tapping a result, skipping any filter token.
+-    private func openFirstMatch() {
+-        guard !query.isEmpty, !opening else { return }
++    private var firstSearchResult: IndexPath? {
++        guard !query.isEmpty else { return nil }
+         let snapshot = dataSource.snapshot()
+         guard snapshot.indexOfSection(.list(.results)) != nil,
+-              let first = snapshot.itemIdentifiers(inSection: .list(.results)).first,
+-              let path = dataSource.indexPath(for: first) else { return }
++              let first = snapshot.itemIdentifiers(inSection: .list(.results)).first else { return nil }
++        return dataSource.indexPath(for: first)
++    }
++
++    private func openFirstMatch() {
++        guard !opening, let path = firstSearchResult else { return }
+         collectionView(collectionView, didSelectItemAt: path)
+     }
+ 
+--- a/App/Chat/ComposerView.swift
++++ b/App/Chat/ComposerView.swift
+@@ -17,7 +17,12 @@
+ 
+     var onSend: ((String) -> Void)?
+     /// A list can reuse the composer without inheriting the chat's Send semantics.
+-    var pageAction: (id: String, label: String)? { didSet { updatePrimary(animated: false) } }
++    var pageAction: (id: String, label: String, symbol: String)? {
++        didSet {
++            primaryButton.pageSymbol = pageAction?.symbol
++            updatePrimary(animated: false)
++        }
++    }
+     /// Quotes live only in the persisted, editable Markdown draft; never regroup or deduplicate them.
+     func addSelectionQuote(_ fragment: String, focus: Bool = true) {
+         guard viewOnlyReason == nil else { return }
+@@ -2637,6 +2642,24 @@
+     /// hand-drawn bars read as crude blobs).
+     private let symbol = CALayer()
+     private let symbolMask = CALayer()
++    // Page actions keep the exact geometry, press feedback and theme colours of Send.
++    private var pageIcon: UIImageView?
++    var pageSymbol: String? {
++        didSet {
++            pageIcon?.removeFromSuperview()
++            pageIcon = nil
++            if let pageSymbol {
++                let config = UIImage.SymbolConfiguration(pointSize: dp(17), weight: .semibold)
++                let icon = UIImageView(image: UIImage(systemName: pageSymbol, withConfiguration: config))
++                icon.contentMode = .center
++                addSubview(icon)
++                pageIcon = icon
++            }
++            glyph.isHidden = pageIcon?.image != nil
++            applyTalkExtras()
++            setNeedsLayout()
++        }
++    }
+     private(set) var kind: ComposerView.Primary = .disabled
+     private(set) var showsSaveCheck = false
+     // [talk] Talk's name, its hold menu and VoiceOver's way to it (docs/spec/3x-talk.md §5.1).
+@@ -2662,7 +2685,7 @@
+         if showsLargeContentViewer, largeContentViewer.view == nil { addInteraction(largeContentViewer) }
+         if !showsLargeContentViewer, largeContentViewer.view != nil { removeInteraction(largeContentViewer) }
+         largeContentTitle = accessibilityLabel
+-        largeContentImage = UIImage(systemName: showsSaveCheck ? "checkmark" : Self.largeSymbol(kind))
++        largeContentImage = pageIcon?.image ?? UIImage(systemName: showsSaveCheck ? "checkmark" : Self.largeSymbol(kind))
+         if kind == .talk && onOptions != nil {
+             accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Voice options") { [weak self] _ in self?.onOptions?(); return true }]
+         } else if kind == .send && offersSendOptions, let menu = sendMenuProvider?() {
+@@ -2875,6 +2898,7 @@
+         circle.frame = bounds
+         circle.path = primaryShapePath.cgPath
+         glyph.frame = bounds
++        pageIcon?.frame = bounds
+         let s = bounds.width
+         // The 36 pt circle's glyphs (owner 2026-10-24: "too small"); the Desktop Look's 28 pt circle keeps the smaller ones.
+         let desk = ComposerView.oneBox
+@@ -2943,6 +2967,11 @@
+     }
+ 
+     private func applyColors() {
++        defer {
++            if let pageIcon, let color = glyph.strokeColor ?? glyph.fillColor {
++                pageIcon.tintColor = UIColor(cgColor: color)
++            }
++        }
+         let t = traitCollection
+         CATransaction.begin(); CATransaction.setDisableActions(true)
+         disc.isHidden = ComposerView.oneBox || paperSolidTalk || compactMonochrome
+--- a/App/Kit/HQToast.swift
++++ b/App/Kit/HQToast.swift
+@@ -357,7 +357,8 @@
+             return (split.detail, pane, (split.detail.topViewController as? ChatViewController)?.composer)
+         }
+         #endif
+-        return (host, view, nil)
++        let input = origin?.viewIfLoaded?.subviews.first { $0 is PhonePageInput && !$0.isHidden }
++        return (host, view, input)
+     }
+ 
+     /// The chat the toast was asked from, or the one in front on the host's stack (or its selected tab's).
+--- a/App/Kit/PageBarCapsule.swift
++++ b/App/Kit/PageBarCapsule.swift
+@@ -399,3 +399,60 @@
+         return CGSize(width: glyph.width + 2 * side, height: dp(36))
+     }
+ }
++
++/// One movable marker per search. Leave the collection's real selection alone:
++/// on iPad it indicates the detail already open in the neighbouring pane.
++@MainActor final class PageResultHighlight: UIView {
++    private var target: IndexPath?
++    private static let hint = "First result. Press Return to open."
++
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        isUserInteractionEnabled = false
++        accessibilityElementsHidden = true
++        autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        layer.cornerCurve = .continuous
++        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self,
++                                 UITraitAccessibilityContrast.self]) { (view: PageResultHighlight, _) in view.paint() }
++    }
++
++    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
++
++    private func paint() {
++        let strong = traitCollection.accessibilityContrast == .high
++        let color = HQPalette.tint.resolvedColor(with: traitCollection)
++        backgroundColor = color.withAlphaComponent(strong ? 0.12 : 0.07)
++        layer.borderColor = color.withAlphaComponent(strong ? 1 : 0.5).cgColor
++        layer.borderWidth = HQShape.line(strong ? 2 : 1)
++        layer.cornerRadius = HQShape.radius(14, .card)
++    }
++
++    /// An unchanged item can move into first place without being reconfigured.
++    func show(_ path: IndexPath?, in list: UICollectionView) {
++        target = path
++        if let path, let cell = list.cellForItem(at: path) {
++            willDisplay(cell, at: path)
++        } else {
++            detach()
++        }
++    }
++
++    func willDisplay(_ cell: UICollectionViewCell, at path: IndexPath) {
++        guard path == target else {
++            if superview === cell { detach() }
++            return
++        }
++        if superview !== cell {
++            detach()
++            cell.addSubview(self)
++        }
++        if cell.accessibilityHint == nil { cell.accessibilityHint = Self.hint }
++        frame = cell.bounds.insetBy(dx: 2, dy: 1)
++        paint()
++    }
++
++    private func detach() {
++        if superview?.accessibilityHint == Self.hint { superview?.accessibilityHint = nil }
++        removeFromSuperview()
++    }
++}
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -182,7 +182,11 @@
+ 
+     /// The bar's trailing items: the scope menu (none for one fixed bot), search, and `extra`.
+     private func updateBarItems(extra given: [UIBarButtonItem] = []) {
+-        searchCapsule?.bottomSearch?.available = firstSearchResult != nil
++        if let search = searchCapsule?.bottomSearch {
++            let path = editingTiles ? nil : firstSearchResult
++            search.available = path != nil
++            search.resultHighlight.show(path, in: collectionView)
++        }
+         let extra = given
+         // [Mac AAA 2026-11-17] Edit Tiles on the Mac: Done alone in the bar, as with no tiles (Home Screen's edit): the
+         // filter, the view switch, + and search have nothing to do until it ends.
+@@ -283,7 +287,7 @@
+                                               placeholder: pinnedOnly ? "Search Tiles" : "Search Artifacts", updater: self)   // [morepages] §5
+         if !DeviceWord.isMac, fixedProfile == nil {
+             let input = PhonePageInput(id: pinnedOnly ? "tiles.search" : "artifacts.search",
+-                                       placeholder: pinnedOnly ? "Search tiles" : "Search artifacts",
++                                       placeholder: pinnedOnly ? "Find a tile" : "Find an artifact",
+                                        action: pinnedOnly ? "Open first matching tile" : "Open first matching artifact",
+                                        search: true)
+             input.onChange = { [weak self] text in self?.applySearch(text) }
+@@ -2784,6 +2788,7 @@
+     }
+ 
+     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
++        searchCapsule?.bottomSearch?.resultHighlight.willDisplay(cell, at: indexPath)
+         if case .loadMore? = dataSource.itemIdentifier(for: indexPath) {
+             fileLimit += 100
+             DispatchQueue.main.async { [weak self] in self?.reload(animated: false) }
+--- a/App/Pages/Jobs/JobActions.swift
++++ b/App/Pages/Jobs/JobActions.swift
+@@ -187,7 +187,7 @@
+     }
+ 
+     /// One editor at a time, never over another sheet or alert.
+-    private func present(_ model: JobEditorModel, from controller: UIViewController, afterCreate: (() -> Void)? = nil) {
++    private func present(_ model: JobEditorModel, from controller: UIViewController, afterCreate: ((CronJob?) -> Bool)? = nil) {
+         let presenter = Self.topmost(controller)
+         guard openEditor?.presentingViewController == nil, !(presenter is UIAlertController), !presenter.isBeingDismissed else { return }
+         let host = Self.resultHost(for: controller)
+@@ -195,9 +195,12 @@
+         let sheet = JobEditorSheet.make(model: model, head: { PagesNames.head($0, bots: bots) }) { [weak self] outcome in
+             switch outcome {
+             case .created(let key):
+-                PagesHaptics.success()
+-                PagesHUD.show("Job Created", symbol: "checkmark", from: host)
+-                afterCreate?()
++                // A run requested at creation cannot be undone. Also keep the
++                // normal confirmation if the gateway supplied no new job ID.
++                if afterCreate?(model.form.runNow ? nil : model.created) != true {
++                    PagesHaptics.success()
++                    PagesHUD.show("Job Created", symbol: "checkmark", from: host)
++                }
+                 self?.onCreated?(key)
+                 // Run Once Now: the first run starts at once, with Run Now's own answers (Run Started, a refusal). The
+                 // gateway's answer stands in when the list read after it lacks the job (audit 863: another bot than the
+@@ -224,13 +227,13 @@
+ 
+     /// New Job, for the page's bot (the first bot under All Bots), optionally starting from a blueprint.
+     func newJob(from controller: UIViewController, blueprint: Blueprint? = nil, prompt: String = "",
+-                afterCreate: (() -> Void)? = nil) {
++                schedule: String? = nil, afterCreate: ((CronJob?) -> Bool)? = nil) {
+         if store.readOnlyGateway { refusedNotice(controller); return }
+         let bots = editorBots()
+         let scope = currentScope?() ?? store.scope
+         let profile = blueprint != nil ? store.listProfile : (scope == PagesScope.all ? (bots.first?.id ?? "default") : scope)
+         present(JobEditorModel(store: store, mode: .create, bots: bots, profile: profile,
+-                               blueprint: blueprint, prompt: prompt), from: controller, afterCreate: afterCreate)
++                               blueprint: blueprint, prompt: prompt, schedule: schedule), from: controller, afterCreate: afterCreate)
+     }
+ 
+     func edit(_ job: CronJob, from controller: UIViewController) {
+--- a/App/Pages/Jobs/JobsViewController.swift
++++ b/App/Pages/Jobs/JobsViewController.swift
+@@ -53,23 +53,106 @@
+     private var scopeObserver: UUID?
+     private var capture: PhonePageInput?
+     private var draftScope: String?
+-    private var prompts: [String: String] = [:]
++    private var draft = JobInputDraft()
++    private var drafts: [String: JobInputDraft] = [:]
+ 
+     private func composeJob() {
+         capture?.endInput()
+-        let prompt = capture?.trimmed ?? ""
++        let original = draft
+         let owner = draftScope
+-        actions.newJob(from: self, prompt: prompt) { [weak self] in
+-            guard let self, !prompt.isEmpty, let owner else { return }
+-            if owner == draftScope, capture?.trimmed == prompt { capture?.text = "" }
+-            else if prompts[owner]?.pgTrim == prompt { prompts[owner] = nil }
+-        }
++        actions.newJob(from: self, prompt: original.prompt, schedule: original.schedule) { [weak self] made in
++            guard let self, let owner, let capture else { return false }
++            if owner == draftScope, draft == original {
++                draft = JobInputDraft()
++                capture.text = ""
++            } else if drafts[owner] == original { drafts[owner] = nil }
++            guard let made, capture.window != nil else { return false }
++            capture.created("Job scheduled") { [weak self] in
++                self?.undoCreation(made, original: original, owner: owner)
++            }
++            return true
++        }
++    }
++
++    private func undoCreation(_ job: CronJob, original: JobInputDraft, owner: String) {
++        // Only the profile-qualified ID returned by this create is eligible.
++        // Refuse an intervening edit or a run that has already started.
++        Task {
++            guard case .some(.some(let current)) = await store.reload(job) else {
++                notices.show("Couldn’t verify the job. Check Jobs before trying again.")
++                return
++            }
++            guard current == job, !store.isBusy(job), !store.showsRunning(job),
++                  !JobWords.isRunning(current), current.lastRunAt == nil else {
++                notices.show("The job changed or started running. Check it before deleting.")
++                return
++            }
++            switch await store.delete(job) {
++            case .done:
++                actions.onDeleted?(job)
++                if owner == draftScope, draft == JobInputDraft() {
++                    draft = original
++                    capture?.text = original.text
++                } else if owner != draftScope, drafts[owner] == nil { drafts[owner] = original }
++            case .refused: notices.show(JobsStore.readOnlyNotice)
++            case .failed(let reason): notices.show("Couldn’t undo. \(reason)")
++            }
++        }
++    }
++
++    private var uses24Hour: Bool {
++        !(DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current) ?? "").contains("a")
++    }
++
++    private func showSchedule() {
++        guard let schedule = draft.schedule else { capture?.showChips([]); return }
++        let frequency = JobSchedule.frequency(for: schedule)
++        let title = JobSchedule.summary(frequency, expr: schedule, uses24Hour: uses24Hour)
++        capture?.showChips([.init(id: "schedule", title: title, symbol: "calendar", menu: scheduleMenu())])
++    }
++
++    private func setSchedule(_ expression: String?) {
++        draft.chosenSchedule = expression
++        draft.keepWords = expression == nil && draft.suggestion != nil
++        showSchedule()
++    }
++
++    private func scheduleMenu() -> UIMenu {
++        let current = draft.schedule
++        let frequency = current.map { JobSchedule.frequency(for: $0) }
++        var options: [UIMenuElement] = JobFrequency.allCases.filter { $0 != .custom }.map { preset in
++            UIAction(title: preset.title, state: frequency == preset ? .on : .off) { [weak self] _ in
++                self?.setSchedule(JobSchedule.expression(for: preset, keeping: current ?? ""))
++            }
++        }
++        if let current, let frequency, frequency.isTimed, frequency != .hourly {
++            let fields = JobSchedule.fields(current)
++            let timeChoices = [6, 8, 9, 12, 15, 17, 20].map { hour in
++                UIAction(title: JobSchedule.clock(hour, 0, uses24Hour: uses24Hour),
++                         state: fields.hour == hour && fields.minute == 0 ? .on : .off) { [weak self] _ in
++                    var next = fields
++                    next.hour = hour
++                    next.minute = 0
++                    self?.setSchedule(JobSchedule.compose(frequency, next))
++                }
++            }
++            options.append(UIMenu(title: "Time", image: UIImage(systemName: "clock"), children: timeChoices))
++        }
++        if current != nil {
++            let title = draft.suggestion == nil ? "Clear Schedule" : "Keep Words in Prompt"
++            options.append(UIAction(title: title, image: UIImage(systemName: "xmark")) { [weak self] _ in
++                self?.setSchedule(nil)
++            })
++        }
++        return UIMenu(title: "Set Schedule", image: UIImage(systemName: "calendar"), children: options)
+     }
+ 
+     private func updateCapture() {
+         guard let capture else { return }
+         if capture.search {
+             let job = dataSource.snapshot().itemIdentifiers.first { if case .job = $0 { return true }; return false }
++            let path = capture.trimmed.isEmpty ? nil : job.flatMap { dataSource.indexPath(for: $0) }
++            capture.resultHighlight.show(path, in: collectionView)
+             capture.firstMatch(job) { [weak self] item in
+                 if case .job(let key) = item { self?.openDetail(key) }
+             }
+@@ -78,8 +161,9 @@
+         let current = scope.effective(bots: services?.bots ?? [])
+         if let draftScope, draftScope != current {
+             capture.endInput()
+-            prompts[draftScope] = capture.text
+-            capture.text = prompts.removeValue(forKey: current) ?? ""
++            drafts[draftScope] = draft
++            draft = drafts.removeValue(forKey: current) ?? JobInputDraft()
++            capture.text = draft.text
+         }
+         draftScope = current
+         capture.available = !store.readOnlyGateway
+@@ -129,7 +213,7 @@
+ 
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
+-        capture?.followPosition()
++        capture?.updateInsets(of: collectionView)
+         hqPlaceMacEmptyTitle()   // [mac] Stress test 2026-10-28 round 7: the title level with the detail placeholder's
+     }
+ 
+@@ -143,9 +227,19 @@
+             input.onChange = { [weak self] in self?.applySearch($0) }
+         } else {
+             input = PhonePageInput(id: "jobs.capture", placeholder: "Describe a new job",
+-                                   action: "Review new job")
++                                   action: "Review new job", addLabel: "New job options")
+             input.onSubmit = { [weak self] _ in self?.composeJob() }
+-            input.onAdd = { [weak self] in self?.composeJob() }
++            input.onChange = { [weak self] text in
++                self?.draft.update(text)
++                self?.showSchedule()
++            }
++            input.optionsMenu = { [weak self] in
++                guard let self else { return UIMenu(children: []) }
++                let review = UIAction(title: "Review Job…", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
++                    self?.composeJob()
++                }
++                return UIMenu(children: [scheduleMenu(), review])
++            }
+         }
+         input.install(in: self)
+         capture = input
+@@ -163,7 +257,7 @@
+             collectionView.topAnchor.constraint(equalTo: statePicker.bottomAnchor, constant: 8),
+             collectionView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+             collectionView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+-            collectionView.bottomAnchor.constraint(equalTo: capture?.topAnchor ?? safe.bottomAnchor)
++            collectionView.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+         ])
+     }
+ 
+@@ -711,6 +805,10 @@
+         return store.job(key: key)
+     }
+ 
++    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
++        searchCapsule?.bottomSearch?.resultHighlight.willDisplay(cell, at: indexPath)
++    }
++
+     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+         switch dataSource.itemIdentifier(for: indexPath) {
+         case .showCompleted?:
+--- a/App/Pages/Kanban/KanbanBoardView.swift
++++ b/App/Pages/Kanban/KanbanBoardView.swift
+@@ -36,6 +36,9 @@
+ 
+     private let scroll = UIScrollView()
+     private var columns: [KanbanBoardColumnView] = []
++    var inputTop: CGFloat = .greatestFiniteMagnitude {
++        didSet { if inputTop != oldValue { setNeedsLayout() } }
++    }
+ 
+     static let gap: CGFloat = MacSpacing.lg
+     static let topGap: CGFloat = MacIdiom.pt(8)
+@@ -83,6 +86,7 @@
+         for (index, column) in columns.enumerated() {
+             let x = Self.margin + CGFloat(index) * (width + Self.gap)
+             column.frame = CGRect(x: rightToLeft ? total - x - width : x, y: Self.topGap, width: width, height: height)
++            column.reserveBottom(max(0, column.frame.maxY - inputTop))
+         }
+         let size = CGSize(width: max(total, bounds.width), height: bounds.height)
+         if scroll.contentSize != size { scroll.contentSize = size }
+@@ -278,6 +282,13 @@
+     override func layoutSubviews() {
+         super.layoutSubviews()
+         panel.frame = bounds
++    }
++
++    /// Cards scroll behind the glass while the last card can rest above the input.
++    func reserveBottom(_ amount: CGFloat) {
++        guard abs(list.contentInset.bottom - amount) > 0.5 else { return }
++        list.contentInset.bottom = amount
++        list.verticalScrollIndicatorInsets.bottom = amount
+     }
+ 
+     private final class PillView: UIView {
+--- a/App/Pages/Kanban/KanbanViewController.swift
++++ b/App/Pages/Kanban/KanbanViewController.swift
+@@ -50,7 +50,8 @@
+     private let owners = UIButton(type: .system)
+     private var compactList = false
+     private var capture: PhonePageInput?
+-    private var titleDrafts: [String: String] = [:]
++    private var draft = KanbanCardDraft()
++    private var drafts: [String: KanbanCardDraft] = [:]
+ 
+     private func installFilters() {
+         let input: PhonePageInput
+@@ -59,10 +60,14 @@
+                                    action: "Open first result", search: true)
+             input.onChange = { [weak self] in self?.applySearch($0) }
+         } else {
+-            input = PhonePageInput(id: "kanban.capture", placeholder: "New task title",
+-                                   action: "Review new task")
++            input = PhonePageInput(id: "kanban.capture", placeholder: "Add to this board",
++                                   action: "Review new card", addLabel: "New card options")
+             input.onSubmit = { [weak self] _ in self?.newTask() }
+-            input.onAdd = { [weak self] in self?.newTask() }
++            input.onChange = { [weak self] text in
++                self?.draft.update(text)
++                self?.updateDraftChips()
++            }
++            input.optionsMenu = { [weak self] in self?.cardOptions() ?? UIMenu(children: []) }
+         }
+         input.install(in: self)
+         capture = input
+@@ -110,7 +115,7 @@
+             collectionView.topAnchor.constraint(equalTo: bar.bottomAnchor),
+             collectionView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+             collectionView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+-            collectionView.bottomAnchor.constraint(equalTo: capture?.topAnchor ?? safe.bottomAnchor)
++            collectionView.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+         ])
+     }
+     private func filteredBoard(_ board: KanbanBoard) -> KanbanBoard {
+@@ -138,6 +143,7 @@
+         return filtered
+     }
+     private var boardView: KanbanBoardView?
++    private var firstBoardMatch: String?
+     private var barBoardTitle: UILabel?
+     private var barBoardButton: UIButton?
+     /// [kanban-boards] The boards page while it is open: it follows renames and deletes.
+@@ -284,7 +290,10 @@
+ 
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
+-        capture?.followPosition()
++        if let capture {
++            capture.updateInsets(of: collectionView, surface: collectionView.isHidden ? boardView : nil)
++            if let boardView { boardView.inputTop = capture.convert(capture.bounds, to: boardView).minY }
++        }
+         if chipToReveal != nil { revealChosenChip(animated: false) }
+         if let row = chipRowScrollView() {   // item 20
+             // Owner 2026-11-17 (a screenshot of the board on Soft Cards): the chips ran on past the card to the
+@@ -630,12 +639,12 @@
+         let board = KanbanBoardView()
+         board.translatesAutoresizingMaskIntoConstraints = false
+         board.isHidden = true
+-        view.addSubview(board)
++        if let capture { view.insertSubview(board, belowSubview: capture) } else { view.addSubview(board) }
+         NSLayoutConstraint.activate([
+             board.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: DeviceWord.isMac ? 0 : 48),
+             board.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+             board.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+-            board.bottomAnchor.constraint(equalTo: capture?.topAnchor ?? view.safeAreaLayoutGuide.bottomAnchor),
++            board.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+         ])
+         board.row = { [weak self] id in self?.rowModels[id] }
+         board.statusOf = { [weak self] id in self?.tasks[id]?.status }
+@@ -676,8 +685,11 @@
+         tasks = nextTasks
+         rowModels = nextRows
+         groups = []
+-        searchCapsule?.bottomSearch?.firstMatch(columns.lazy.compactMap { $0.ids.first }.first) { [weak self] in
+-            self?.openTask($0)
++        if let search = searchCapsule?.bottomSearch {
++            let first = columns.lazy.compactMap { $0.ids.first }.first
++            firstBoardMatch = search.trimmed.isEmpty ? nil : first
++            search.resultHighlight.show(nil, in: collectionView)
++            search.firstMatch(first) { [weak self] in self?.openTask($0) }
+         }
+         let noCards = nextTasks.isEmpty
+         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+@@ -694,7 +706,7 @@
+         collectionView.isHidden = showsBoard
+         boardView.isHidden = !showsBoard
+         boardView.apply(showsBoard ? columns : [], changed: changed, animated: animated)
+-        boardView.selected = onShowTask
++        boardView.selected = firstBoardMatch ?? onShowTask
+         let signature = "\(Theme.shared.generation)|\(store.boardTitle)|\(store.boardKey)|\(store.boards?.boards.map { "\($0.slug):\($0.total ?? -1)" } ?? [])"
+         if signature != boardSignature, let barBoardButton {
+             boardSignature = signature
+@@ -901,10 +913,12 @@
+             // An empty key is the gateway's current board before its slug arrives.
+             if let lastBoard, !lastBoard.isEmpty, lastBoard != store.boardKey {
+                 capture.endInput()
+-                titleDrafts[lastBoard] = capture.text
+-                capture.text = titleDrafts.removeValue(forKey: store.boardKey) ?? ""
++                drafts[lastBoard] = draft
++                draft = drafts.removeValue(forKey: store.boardKey) ?? KanbanCardDraft()
++                capture.text = draft.title
+             }
+             capture.available = store.board != nil && !store.readOnlyGateway
++            updateDraftChips()
+         }
+         boardList?.update(boards: store.boards?.boards ?? [], current: store.boardKey)   // [kanban-boards]
+         let names = store.board?.columns.map(\.name) ?? KanbanModel.statusOrder
+@@ -957,7 +971,6 @@
+                 snapshot.appendItems(group.ids.map { .task($0) }, toSection: .group(group.key))
+             }
+         }
+-        searchCapsule?.bottomSearch?.firstMatch(groups.first?.ids.first) { [weak self] in self?.openTask($0) }
+         let board = "\(Theme.shared.generation)|\(store.boardTitle)|\(store.boardKey)|\(store.boards?.boards.map { "\($0.slug):\($0.total ?? -1)" } ?? [])"
+         var nextChips: [String: String] = [:]
+         for status in order { nextChips[status] = "\(counts[status] ?? 0)|\(status == chosen)" }
+@@ -978,6 +991,13 @@
+         lastChosen = chosen
+         lastBoard = store.boardKey
+         dataSource.apply(snapshot, animatingDifferences: animated && !scrollToTop && !HQMotion.reduced)
++        if let search = searchCapsule?.bottomSearch {
++            firstBoardMatch = nil
++            let first = groups.first?.ids.first
++            let path = search.trimmed.isEmpty ? nil : first.flatMap { dataSource.indexPath(for: .task($0)) }
++            search.resultHighlight.show(path, in: collectionView)
++            search.firstMatch(first) { [weak self] in self?.openTask($0) }
++        }
+         notePaneListEmpty(groups.isEmpty || shown == nil)   // [mac] #57
+         refreshHeaders()
+         if scrollToTop { collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false) }
+@@ -1042,7 +1062,7 @@
+     func markOnShow(_ id: String?, keepsSelection: Bool) {
+         paneKeepsSelection = keepsSelection
+         onShowTask = keepsSelection ? id : nil
+-        boardView?.selected = onShowTask   // [mac-tools]
++        boardView?.selected = firstBoardMatch ?? onShowTask   // [mac-tools]
+         guard isViewLoaded, dataSource != nil else { return }
+         let path = onShowTask.flatMap { dataSource.indexPath(for: .task($0)) }
+         for selected in collectionView.indexPathsForSelectedItems ?? [] where selected != path {
+@@ -1093,6 +1113,10 @@
+     func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
+         guard DeviceWord.isMac else { return true }
+         return self.collectionView(collectionView, shouldSelectItemAt: indexPath)
++    }
++
++    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
++        searchCapsule?.bottomSearch?.resultHighlight.willDisplay(cell, at: indexPath)
+     }
+ 
+     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+@@ -1123,6 +1147,88 @@
+         present(sheet, animated: true)
+     }
+ 
++    // MARK: New card
++
++    private var cardPeople: [(id: String, name: String)] {
++        let bots = services?.bots ?? []
++        var seen = Set<String>()
++        return ([store.resolvedDefault] + store.profiles.map(\.name)).compactMap { id in
++            guard !id.isEmpty, seen.insert(id).inserted else { return nil }
++            return (id, PagesNames.botName(id, bots: bots))
++        }
++    }
++
++    /// On explicit edits, move recognized words out of the field and into
++    /// the chips. A changed chip must never contradict the title on screen.
++    private func setDraft(_ next: KanbanCardDraft, board: String) {
++        guard lastBoard == board, store.boardKey == board, !store.readOnlyGateway else { return }
++        draft = next
++        if capture?.text != next.title { capture?.text = next.title } else { updateDraftChips() }
++    }
++
++    private func keepTitleOption(_ card: KanbanCardDraft) -> [UIMenuElement] {
++        guard card.title != draft.title.pgTrim else { return [] }
++        let board = store.boardKey
++        return [UIAction(title: "Keep All Words in Title", image: UIImage(systemName: "text.quote")) { [weak self] _ in
++            guard let self else { return }
++            var next = draft
++            next.keepWords = true
++            setDraft(next, board: board)
++        }]
++    }
++
++    private func assigneeMenu(_ card: KanbanCardDraft) -> UIMenu {
++        let board = store.boardKey
++        let choices = cardPeople + [(id: "", name: "No One Yet")]
++        let assigned = card.assignee ?? store.resolvedDefault
++        let actions: [UIMenuElement] = choices.map { person in
++            UIAction(title: person.name, state: person.id == assigned ? .on : .off) { [weak self] _ in
++                var next = card
++                next.assignee = person.id
++                self?.setDraft(next, board: board)
++            }
++        }
++        return UIMenu(title: "Assign To", image: UIImage(systemName: "person"), children: actions + keepTitleOption(card))
++    }
++
++    private func priorityMenu(_ card: KanbanCardDraft) -> UIMenu {
++        let board = store.boardKey
++        let labels = [0: "None", 1: "Low priority", 2: "Medium priority", 3: "High priority", 5: "Urgent"]
++        let values = Set([0, 1, 2, 3, 5, 10, card.priority ?? 0]).sorted()
++        let actions: [UIMenuElement] = values.map { value in
++            UIAction(title: labels[value] ?? "Priority \(value)", state: (card.priority ?? 0) == value ? .on : .off) { [weak self] _ in
++                var next = card
++                next.priority = value > 0 ? value : nil
++                self?.setDraft(next, board: board)
++            }
++        }
++        return UIMenu(title: "Priority", image: UIImage(systemName: "flag"), children: actions + keepTitleOption(card))
++    }
++
++    private func cardOptions() -> UIMenu {
++        let card = draft.recognized(people: cardPeople)
++        return UIMenu(children: [
++            assigneeMenu(card), priorityMenu(card),
++            UIAction(title: "New Card…", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in self?.newTask() }
++        ])
++    }
++
++    private func updateDraftChips() {
++        guard let capture, !capture.search else { return }
++        let card = draft.recognized(people: cardPeople)
++        var chips: [PhonePageInput.Chip] = []
++        if let who = card.assignee {
++            let name = who.isEmpty ? "No One Yet" : PagesNames.botName(who, bots: services?.bots ?? [])
++            chips.append(.init(id: "assignee", title: name, symbol: "person", menu: assigneeMenu(card)))
++        }
++        if let value = card.priority {
++            let labels = [0: "None", 1: "Low", 2: "Medium", 3: "High", 5: "Urgent"]
++            chips.append(.init(id: "priority", title: labels[value] ?? "Priority \(value)",
++                               symbol: "flag", menu: priorityMenu(card)))
++        }
++        capture.showChips(chips)
++    }
++
+     func newTask() {
+         guard let services else { return }
+         if store.readOnlyGateway { KanbanFeedback.readOnly(from: self); return }
+@@ -1130,16 +1236,27 @@
+         guard presenter.presentedViewController == nil else { return }
+         if capture != nil, lastBoard != store.boardKey { reload(animated: false); return }
+         let board = store.boardKey
+-        let draft = capture?.trimmed ?? ""
++        let original = draft
++        let card = draft.recognized(people: cardPeople)
+         capture?.endInput()
+-        let sheet = NewTaskSheet.make(store: store, services: services, startIn: "blocked", title: draft) { [weak self] warning in
++        let sheet = NewTaskSheet.make(store: store, services: services, startIn: "blocked", draft: card) { [weak self] result in
+             guard let self else { return }
+-            if lastBoard == board, capture?.trimmed == draft {
++            if lastBoard == board, draft == original {
++                draft = KanbanCardDraft()
+                 capture?.text = ""
+-            } else if titleDrafts[board]?.pgTrim == draft {
+-                titleDrafts[board] = nil
+-            }
+-            if let warning { notices.show(warning, seconds: 5) }
++            } else if drafts[board] == original {
++                drafts[board] = nil
++            }
++            if let warning = result.warning {
++                notices.show(warning, seconds: 5)
++            } else if let capture, let task = result.task, !board.isEmpty, ["blocked", "triage"].contains(task.status) {
++                capture.created("Card added") { [store] in
++                    Task { await store.undoCreation(task, board: board) }
++                }
++            } else {
++                PagesHaptics.success()
++                notices.show(result.task?.status == "ready" ? "Card queued" : "Card added")
++            }
+             reload(animated: true)
+         }
+         presenter.present(sheet, animated: true)
+--- a/App/Pages/Kanban/NewTaskSheet.swift
++++ b/App/Pages/Kanban/NewTaskSheet.swift
+@@ -21,7 +21,7 @@
+     var goal = false
+     var saving = false
+     var failure: String?
+-    @ObservationIgnored var onCreated: ((String?) -> Void)?
++    @ObservationIgnored var onCreated: ((KanbanAPI.Created) -> Void)?
+     @ObservationIgnored weak var controller: UIViewController?
+ 
+     init(store: KanbanStore, services: PagesServices, startIn: String, title: String = "") {
+@@ -55,12 +55,15 @@
+         let skillList = skills.split(separator: ",").map { String($0).pgTrim }.filter { !$0.isEmpty }
+         Task {
+             do {
+-                let warning = try await store.create(title: title, body: details, assignee: who.isEmpty ? nil : who,
++                let created = try await store.create(title: title, body: details, assignee: who.isEmpty ? nil : who,
+                                                      priority: priority, skills: skillList, start: start, goalMode: goal)
+-                PagesHaptics.success()
+                 saving = false
+-                controller?.dismiss(animated: true)
+-                onCreated?(warning)
++                let completion = onCreated
++                if let controller {
++                    controller.dismiss(animated: true) { completion?(created) }
++                } else {
++                    completion?(created)
++                }
+             } catch {
+                 PagesHaptics.error()
+                 saving = false
+@@ -92,9 +95,12 @@
+ }
+ 
+ enum NewTaskSheet {
+-    static func make(store: KanbanStore, services: PagesServices, startIn: String, title: String = "",
+-                     onCreated: @escaping (String?) -> Void) -> UIViewController {
+-        let model = NewTaskModel(store: store, services: services, startIn: startIn, title: title)
++    static func make(store: KanbanStore, services: PagesServices, startIn: String, draft: KanbanCardDraft,
++                     onCreated: @escaping (KanbanAPI.Created) -> Void) -> UIViewController {
++        let model = NewTaskModel(store: store, services: services, startIn: startIn, title: draft.title)
++        if let person = draft.assignee { model.who = model.people.contains(person) ? person : "" }
++        model.priority = draft.priority ?? 0
++        model.more = draft.priority != nil
+         model.onCreated = onCreated
+         let host = NewTaskHostController(model: model)
+         // Verify round 2: the one sheet bar every other sheet has (✕ leading, inline title, no grabber, opaque page).
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -31,7 +31,7 @@
+         if !DeviceWord.isMac {
+             self.menu = menu
+             menu.keyboardDismissMode = .onDrag
+-            let bar = PhonePageInput(id: "more.search", placeholder: "Search", action: "Open first result", search: true)
++            let bar = PhonePageInput(id: "more.search", placeholder: "Search anything", action: "Open first result", search: true)
+             bar.textView.accessibilityLabel = MoreSearch.placeholder
+             phoneBar = bar
+             bar.install(in: host)
+@@ -262,6 +262,7 @@
+         flight = MoreSearch.Flight()
+         revision = nil
+         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
++        phoneBar?.resultHighlight.show(nil, in: list)
+         guard !trimmed.isEmpty, MorePages.context != nil else {
+             groups = []
+             list.isHidden = true
+@@ -292,6 +293,10 @@
+         }
+         snapshot.reconfigureItems(snapshot.itemIdentifiers)
+         dataSource.apply(snapshot, animatingDifferences: false)
++        if let first = MoreSearch.first(groups) {
++            let id = first.kind.rawValue + "/" + first.item.id
++            phoneBar?.resultHighlight.show(dataSource.indexPath(for: id), in: list)
++        }
+         list.isHidden = false
+         menu?.isHidden = true
+         if groups.isEmpty {
+@@ -455,6 +460,10 @@
+ 
+     // MARK: Opening
+ 
++    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
++        phoneBar?.resultHighlight.willDisplay(cell, at: indexPath)
++    }
++
+     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+         collectionView.deselectItem(at: indexPath, animated: true)
+         guard pending == nil, let id = dataSource.itemIdentifier(for: indexPath) else { return }
+--- a/App/Pages/Tasks/NewTodoSheet.swift
++++ b/App/Pages/Tasks/NewTodoSheet.swift
+@@ -242,10 +242,18 @@
+ 
+ enum NewTodoSheet {
+     static func make(store: TasksStore, bots: [Bot], preferredBot: String?, section: String? = nil, dueDay: Date? = nil,
+-                     title: String = "", onCreated: @escaping (TodoTask?) -> Void) -> UIViewController {
++                     title: String = "", details: TodoQuickRead = .init(), keepDateWords: Bool = false,
++                     onCreated: @escaping (TodoTask?) -> Void) -> UIViewController {
+         let model = NewTodoModel(store: store, bots: bots, preferredBot: preferredBot, section: section, dueDay: dueDay)
+         model.initialTitle = title
+         model.title = title
++        if let due = details.due {
++            model.hasDue = true
++            model.due = due
++            model.hasTime = details.hasTime
++        }
++        model.manualDue = keepDateWords || details.due != nil
++        model.repeatRule = details.repeatRule
+         model.onCreated = onCreated
+         let host = NewTodoHost(model: model)
+         let roomy = UISheetPresentationController.Detent.custom(identifier: .init("tasks.new.roomy")) { context in
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -71,7 +71,10 @@
+     private lazy var captureRow = store.readOnlyGateway
+         ? PhonePageInput(id: "tasks.search", placeholder: "Search tasks", action: "Open first result", search: true)
+         : PhonePageInput(id: "tasks.capture", placeholder: "Add a task", action: "Save task", addLabel: "New task options")
+-    private var captureBottom: NSLayoutConstraint!
++    private var quickDue: TodoDue?
++    private var quickRepeat: String?
++    private var keepDateWords = false
++    private var quickRead = TodoQuickRead()
+     private var savingTask = false
+     private var railKey = [String]()
+ 
+@@ -86,13 +89,13 @@
+         } else {
+             captureRow.textView.accessibilityIdentifier = "tasks.capture"
+             captureRow.textView.returnKeyType = .done
+-            captureRow.onAdd = { [weak self] in self?.newTask() }
++            captureRow.keepsKeyboardOnSubmit = true
++            captureRow.optionsMenu = { [weak self] in self?.taskMenu() ?? UIMenu(children: []) }
++            captureRow.onChange = { [weak self] _ in self?.readTask() }
+             captureRow.onSubmit = { [weak self] _ in self?.saveQuickTask() }
+         }
+         captureRow.install(in: self)
+-        captureBottom = stack.bottomAnchor.constraint(equalTo: captureRow.topAnchor)
+         let fullHeight = stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+-        fullHeight.priority = .defaultLow
+         viewRail.showsHorizontalScrollIndicator = false
+         destinations.spacing = 4
+         destinations.translatesAutoresizingMaskIntoConstraints = false
+@@ -128,7 +131,6 @@
+             captureRow.textView.accessibilityLabel = captureRow.placeholder
+         }
+         if captureRow.isHidden { captureRow.endInput() }
+-        captureBottom.isActive = !captureRow.isHidden
+         var choices: [TodoView] = [.today, .upcoming, .inbox]
+         if store.goalsSupported || store.goalsNeedAddOn { choices.append(.goals) }
+         choices += store.sections.map { .list($0.id) }
+@@ -175,13 +177,126 @@
+         add("Logbook", false) { [weak self] in self?.openLogbook() }
+     }
+ 
++    // Share New Task’s local date vocabulary. Only extract fields this row
++    // can show and edit. The raw draft stays intact until the user edits a chip.
++    private func readTask() {
++        let draft = captureRow.trimmed
++        if draft.isEmpty {
++            quickDue = nil
++            quickRepeat = nil
++            keepDateWords = false
++        }
++        readTaskDetails()
++    }
++
++    private func readTaskDetails() {
++        quickRead = TodoQuickParse.read(captureRow.trimmed, now: Date(), dates: !keepDateWords, metadata: false)
++        if quickRead.due == nil, let quickDue {
++            quickRead.due = quickDue.date
++            quickRead.hasTime = quickDue.hasTime
++        }
++        quickRead.repeatRule = quickRead.repeatRule ?? quickRepeat
++        var chips: [PhonePageInput.Chip] = []
++        if let date = quickRead.due {
++            let label = TodoWords.newTaskDue(date, hasTime: quickRead.hasTime, now: Date())
++            chips.append(.init(id: "due", title: label, symbol: "calendar", menu: dueMenu()))
++        }
++        if let rule = quickRead.repeatRule {
++            chips.append(.init(id: "repeat", title: TodoWords.repeatLabel(rule), symbol: "repeat", menu: repeatMenu()))
++        }
++        captureRow.showChips(chips)
++    }
++
++    private func setDetails(_ date: Date?, timed: Bool, rule: String?) {
++        let title = quickRead.title
++        quickDue = date.map { TodoDue(date: $0, hasTime: timed) }
++        quickRepeat = rule
++        // Once edited, remove only the words that supplied those details.
++        if quickRead.dateWords != nil {
++            captureRow.text = title
++        } else {
++            readTaskDetails()
++        }
++    }
++
++    private func dueMenu() -> UIMenu {
++        let calendar = Calendar.current
++        var items: [UIMenuElement] = ["Today", "Tomorrow"].enumerated().map { offset, name in
++            UIAction(title: name) { [weak self] _ in
++                guard let self, let day = calendar.date(byAdding: .day, value: offset, to: Date()) else { return }
++                var due = day
++                if self.quickRead.hasTime, let time = self.quickRead.due {
++                    due = calendar.date(bySettingHour: calendar.component(.hour, from: time),
++                                        minute: calendar.component(.minute, from: time), second: 0, of: day) ?? day
++                }
++                self.setDetails(due, timed: self.quickRead.hasTime, rule: self.quickRead.repeatRule)
++            }
++        }
++        items.append(UIAction(title: "Choose Date and Time…", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
++            guard let self else { return }
++            let picker = TodoDatePicker.make(date: self.quickRead.due ?? self.newTaskDay, hasTime: self.quickRead.hasTime,
++                                             rings: true) { [weak self] date, timed in
++                guard let self else { return }
++                self.setDetails(date, timed: timed, rule: self.quickRead.repeatRule)
++            }
++            self.present(picker, animated: true)
++        })
++        if quickRead.due != nil {
++            items.append(UIAction(title: newTaskDay == nil ? "Remove Date" : "Use List Default",
++                                  image: UIImage(systemName: "xmark")) { [weak self] _ in
++                self?.setDetails(nil, timed: false, rule: nil)
++            })
++        }
++        if quickRead.dateWords != nil {
++            items.append(UIAction(title: "Keep Words in Title", image: UIImage(systemName: "textformat")) { [weak self] _ in
++                self?.keepDateWords = true
++                self?.quickDue = nil
++                self?.quickRepeat = nil
++                self?.readTask()
++            })
++        }
++        return UIMenu(title: "Due Date", image: UIImage(systemName: "calendar"), children: items)
++    }
++
++    private func repeatMenu() -> UIMenu {
++        var items = TodoWords.repeatRules.map { rule in
++            UIAction(title: TodoWords.repeatLabel(rule), state: quickRead.repeatRule == rule ? .on : .off) { [weak self] _ in
++                guard let self else { return }
++                self.setDetails(self.quickRead.due ?? self.newTaskDay ?? Date(), timed: self.quickRead.hasTime, rule: rule)
++            }
++        }
++        if quickRead.repeatRule != nil {
++            items.append(UIAction(title: "Don’t Repeat") { [weak self] _ in
++                guard let self else { return }
++                self.setDetails(self.quickRead.due, timed: self.quickRead.hasTime, rule: nil)
++            })
++        }
++        return UIMenu(title: "Repeat", image: UIImage(systemName: "repeat"), children: items)
++    }
++
++    private func taskMenu() -> UIMenu {
++        var items: [UIMenuElement] = [dueMenu(), repeatMenu()]
++        if keepDateWords {
++            items.append(UIAction(title: "Recognize Dates") { [weak self] _ in
++                self?.keepDateWords = false
++                self?.readTask()
++            })
++        }
++        items.append(UIAction(title: "Task Details…", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
++            self?.newTask()
++        })
++        return UIMenu(children: items)
++    }
++
+     private func saveQuickTask() {
+         let text = captureRow.trimmed
+         guard !text.isEmpty, !savingTask, !captureRow.isHidden, !store.readOnlyGateway else { return }
+         savingTask = true
+         captureRow.available = false
+-        let due = newTaskDay.map { TodoDates.wire($0, hasTime: false) }
+-        var fields = TodoWire.newTask(title: text, who: .me, bot: nil, due: due, repeatRule: nil, prep: false)
++        let read = quickRead
++        let due = (read.due ?? newTaskDay).map { TodoDates.wire($0, hasTime: read.hasTime) }
++        let title = read.dateWords == nil ? text : read.title
++        var fields = TodoWire.newTask(title: title, who: .me, bot: nil, due: due, repeatRule: read.repeatRule, prep: false)
+         if let section = currentList { fields["section"] = .string(section) }
+         Task { [weak self, store] in
+             let made = await store.add(fields)
+@@ -189,11 +304,39 @@
+             self.savingTask = false
+             self.captureRow.available = true
+             guard let made else { self.notices.show("Couldn’t save. Your draft is still here."); return }
+-            if self.captureRow.trimmed == text { self.captureRow.text = "" }
++            if self.captureRow.trimmed == text, self.quickRead == read { self.captureRow.text = "" }
+             self.reload(animated: true)
+-            self.notices.show("Added “\(made.title)”")
+-        }
+-    }
++            let label = TodoIDs.isLocal(made.id) ? "Task queued" : "Added “\(made.title)”"
++            self.captureRow.created(label) { [weak self] in
++                Task { await self?.undoTask(made) }
++            }
++        }
++    }
++
++    private func undoTask(_ saved: TodoTask) async {
++        // A queued task only exists in this store. For a synced task also
++        // check the server revision before using the normal delete path.
++        if !TodoIDs.isLocal(saved.id) {
++            guard let tasks = try? await store.api.list(since: nil).tasks else {
++                notices.show("Couldn’t check the task. It’s still saved.")
++                return
++            }
++            guard tasks.first(where: { $0.id == saved.id }) == saved else {
++                notices.show("The task changed. Open it to review.")
++                return
++            }
++        }
++        guard !store.readOnlyGateway, store.task(saved.id) == saved else {
++            notices.show("The task changed. Open it to review.")
++            return
++        }
++        if await store.delete(saved.id) {
++            reload(animated: true)
++        } else {
++            notices.show("Couldn’t undo. The task is still saved.")
++        }
++    }
++
+     // A pushed list can switch to Goals in place. PageBackdrop saves the original color, so
+     // keep it dynamic when switching views or restoring the page after a wallpaper change.
+     private nonisolated struct GroupedPage: UITraitDefinition {
+@@ -429,7 +572,7 @@
+ 
+     override func viewDidLayoutSubviews() {
+         super.viewDidLayoutSubviews()
+-        if taskHome { captureRow.followPosition() }
++        if taskHome { captureRow.updateInsets(of: collectionView) }
+         layoutSidebarAndContent()
+         hqPlaceMacEmptyTitle()
+         fitWide()
+@@ -1460,6 +1603,8 @@
+             let first = snapshot.itemIdentifiers.first {
+                 switch $0 { case .task, .goal: true; default: false }
+             }
++            let path = search.trimmed.isEmpty ? nil : first.flatMap { dataSource.indexPath(for: $0) }
++            search.resultHighlight.show(path, in: collectionView)
+             search.firstMatch(first) { [weak self] item in
+                 guard let self, let path = dataSource.indexPath(for: item) else { return }
+                 collectionView(collectionView, didSelectItemAt: path)
+@@ -2226,12 +2371,16 @@
+         let scoped = scope.effective(bots: bots)
+         let preferred = bot.flatMap { id in bots.contains { $0.id == id } ? id : nil }
+             ?? (scoped == PagesScope.all || scoped == PagesScope.me ? nil : scoped)
+-        let draft = taskHome && bot == nil && !captureRow.isHidden ? captureRow.trimmed : ""
++        let fromRow = taskHome && bot == nil && !captureRow.isHidden && !captureRow.search
++        let draft = fromRow ? captureRow.trimmed : ""
++        let read = fromRow ? quickRead : TodoQuickRead()
+         if taskHome { captureRow.endInput() }
+         let sheet = NewTodoSheet.make(store: store, bots: bots, preferredBot: preferred,
+-                                      section: currentList, dueDay: newTaskDay, title: draft) { [weak self] task in
++                                      section: currentList, dueDay: newTaskDay,
++                                      title: read.dateWords == nil ? draft : read.title, details: read,
++                                      keepDateWords: fromRow && keepDateWords) { [weak self] task in
+             guard let self, let task else { return }
+-            if !draft.isEmpty, self.captureRow.trimmed == draft { self.captureRow.text = "" }
++            if fromRow, self.captureRow.trimmed == draft, self.quickRead == read { self.captureRow.text = "" }
+             self.reload(animated: true)
+             // Saving opens the task. Only an explicit send may start work.
+             if task.helper != nil {
+@@ -3198,6 +3347,10 @@
+     private func keep(_ id: String) {
+         PagesHaptics.success()
+         Task { if await !store.keep(id) { PagesHaptics.error() } }
++    }
++
++    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
++        searchCapsule?.bottomSearch?.resultHighlight.willDisplay(cell, at: indexPath)
+     }
+ 
+     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -2412,7 +2412,11 @@
+             refreshVisibleHeaders()
+         }
+         unfoldGroup = nil
+-        phoneTools?.available = searching && snapshot.itemIdentifiers.contains(where: isSearchResult)
++        if let phoneTools {
++            let path = firstSearchResult
++            phoneTools.available = path != nil
++            phoneTools.resultHighlight.show(path, in: collectionView)
++        }
+         // A row starts or stops working: its neighbours' hairlines are asked again.
+         let rings = Set(snapshot.itemIdentifiers.filter { id in
+             sessionsByID[id].map { SessionRowView.showsArc($0, busy: busy.contains(Self.realKey(id))) } ?? false
+@@ -2751,6 +2755,7 @@
+     static func key(_ session: SessionSummary) -> String { session.profile + "\u{1F}" + session.id }
+ 
+     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
++        phoneTools?.resultHighlight.willDisplay(cell, at: indexPath)
+         guard let store, !searching else { return }
+         let keys = (collectionView.indexPathsForVisibleItems + [indexPath]).compactMap { path -> String? in
+             guard let key = dataSource.itemIdentifier(for: path), let row = sessionsByID[key] else { return nil }
+@@ -2949,9 +2954,13 @@
+         matchingProjects[id] != nil || (sessionsByID[id] != nil && !busy.contains(Self.realKey(id)))
+     }
+ 
++    private var firstSearchResult: IndexPath? {
++        guard searching, let id = dataSource.snapshot().itemIdentifiers.first(where: isSearchResult) else { return nil }
++        return dataSource.indexPath(for: id)
++    }
++
+     private func openFirstMatch(_ text: String) {
+-        guard searching, text == query, let id = dataSource.snapshot().itemIdentifiers.first(where: isSearchResult),
+-              let path = dataSource.indexPath(for: id) else { return }
++        guard text == query, let path = firstSearchResult else { return }
+         collectionView(collectionView, didSelectItemAt: path)
+     }
+ 
+--- a/HermesKit/Pages/JobEditor.swift
++++ b/HermesKit/Pages/JobEditor.swift
+@@ -71,7 +71,7 @@
+     nonisolated(unsafe) static var liveCount = 0
+ 
+     init(store: JobsStore, mode: Mode, bots: [(id: String, name: String)], profile: String,
+-         blueprint: Blueprint? = nil, prompt: String = "") {
++         blueprint: Blueprint? = nil, prompt: String = "", schedule: String? = nil) {
+         self.store = store
+         self.mode = mode
+         self.bots = bots
+@@ -79,7 +79,13 @@
+         if case .edit(let job) = mode { form = Self.form(for: job) }
+         // A prompt from the Jobs page is the starting value, so closing
+         // without editing returns to the draft without a discard alert.
+-        if case .create = mode, blueprint == nil { form.prompt = prompt }
++        if case .create = mode, blueprint == nil {
++            form.prompt = prompt
++            if let schedule {
++                form.schedule = schedule
++                form.frequency = JobSchedule.frequency(for: schedule)
++            }
++        }
+         if case .create = mode, let blueprint {
+             form.blueprintKey = blueprint.key
+             form.slots = Self.seededSlots(blueprint)
+--- a/HermesKit/Pages/JobSchedule.swift
++++ b/HermesKit/Pages/JobSchedule.swift
+@@ -73,10 +73,78 @@
+     }
+ }
+ 
++/// The schedule menu can override or dismiss a detected phrase. Changing
++/// the prompt alone retains that decision until the recurrence itself changes.
++nonisolated struct JobInputDraft: Equatable {
++    var text = ""
++    var chosenSchedule: String?
++    var keepWords = false
++
++    var suggestion: (prompt: String, expression: String)? { JobSchedule.suggestion(in: text.pgTrim) }
++    var schedule: String? { keepWords ? nil : chosenSchedule ?? suggestion?.expression }
++    var prompt: String { keepWords ? text.pgTrim : suggestion?.prompt ?? text.pgTrim }
++
++    mutating func update(_ next: String) {
++        guard text != next else { return }
++        let previous = suggestion?.expression
++        text = next
++        if text.pgTrim.isEmpty || previous != suggestion?.expression {
++            chosenSchedule = nil
++            keepWords = false
++        }
++    }
++}
++
+ nonisolated enum JobSchedule {
+     static let clockNote = "Times follow the clock on \(HostWord.phrase)."
+     static let customPlaceholder = "0 9 * * * or weekdays at 9am"
+     static let customHint = "Cron expression, or phrases like \"every hour\" or \"weekdays at 9am\"."
++
++    /// Only a complete trailing recurrence is a suggestion. The editor still
++    /// reviews the resulting cron line, in the gateway's clock, before Save.
++    static func suggestion(in text: String) -> (prompt: String, expression: String)? {
++        let suffix = String(text.suffix(120))
++        let pattern = RX.c(
++            #"(?:,?\s+)(every\s+(?:day|morning|afternoon|evening|night|weekday|weekend|week|month|hour|15\s+minutes|sunday|monday|tuesday|wednesday|thursday|friday|saturday)|daily|weekdays|weekends|weekly|monthly|hourly)"#
++            + #"(?:\s+at\s+([0-9]{1,2})(?::([0-9]{2}))?(?:\s*([ap])\.?m\.?)?)?[.!]?$"#,
++            .caseInsensitive)
++        guard let match = pattern.all(suffix).first, let words = match[1],
++              let range = Range(match.range, in: suffix) else { return nil }
++        let prompt = String(text.dropLast(suffix[range].count)).pgTrim
++        guard !prompt.isEmpty else { return nil }
++        let unit = words.lowercased().split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
++        var fields = JobTimeFields()
++        let frequency: JobFrequency
++        switch unit {
++        case "hour", "hourly", "minutes":
++            guard match[2] == nil else { return nil }
++            return (prompt, unit == "minutes" ? JobSchedule.compose(.every15, fields) : JobSchedule.compose(.hourly, fields))
++        case "weekday", "weekdays": frequency = .weekdays
++        case "weekend", "weekends": frequency = .weekly; fields.weekdays = [0, 6]
++        case "week", "weekly": frequency = .weekly
++        case "month", "monthly": frequency = .monthly
++        case "day", "daily", "morning": frequency = .daily
++        case "afternoon": frequency = .daily; fields.hour = 15
++        case "evening", "night": frequency = .daily; fields.hour = 20
++        default:
++            guard let day = JobWords.days.firstIndex(where: { $0.lowercased() == unit }) else { return nil }
++            frequency = .weekly
++            fields.weekday = day
++        }
++        if let clock = match[2], var hour = Int(clock) {
++            let minute = Int(match[3] ?? "0") ?? 0
++            guard hour < 24, minute < 60 else { return nil }
++            if let marker = match[4] {
++                guard (1...12).contains(hour) else { return nil }
++                hour = hour % 12 + (marker.lowercased() == "p" ? 12 : 0)
++            } else if ["afternoon", "evening", "night"].contains(unit), (1...11).contains(hour) {
++                hour += 12
++            }
++            fields.hour = hour
++            fields.minute = minute
++        }
++        return (prompt, compose(frequency, fields))
++    }
+ 
+     private static func normalized(_ expr: String) -> String {
+         expr.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+--- a/HermesKit/Pages/KanbanModel.swift
++++ b/HermesKit/Pages/KanbanModel.swift
+@@ -3,6 +3,47 @@
+ // `drawer.tsx` `eventText`). Pure functions on value snapshots.
+ 
+ import Foundation
++
++/// The text stays unmodified until a menu choice or review. Only trailing
++/// instructions with a known, unambiguous target can leave the card title.
++nonisolated struct KanbanCardDraft: Equatable {
++    var title = ""
++    var assignee: String?
++    var priority: Int?
++    var keepWords = false
++
++    mutating func update(_ text: String) {
++        guard text != title else { return }
++        if text.isEmpty { self = Self(); return }
++        title = text
++        keepWords = false
++    }
++
++    func recognized(people: [(id: String, name: String)]) -> Self {
++        var parsed = self
++        parsed.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard !keepWords else { return parsed }
++        var tookPriority = false, tookAssignee = false
++        // Support either order, including dictation without commas.
++        for _ in 0..<2 {
++            let tail = parsed.title.suffix(256)
++            if !tookPriority, let match = tail.firstMatch(of: #/(?i)[,\s]+(?:(low|medium|normal|high|urgent)[ -]+priority|priority\s+([0-9]{1,4}))[.!]?\z/#) {
++                let levels = ["low": 1, "normal": 2, "medium": 2, "high": 3, "urgent": 5]
++                parsed.priority = match.1.flatMap { levels[$0.lowercased()] } ?? match.2.flatMap { Int($0) }
++                parsed.title.removeSubrange(match.range)
++                tookPriority = true
++            } else if !tookAssignee, let match = tail.firstMatch(of: #/(?i)[,\s]+(?:assign(?:ed)?\s+to\s+@?|@)([^,\n]+?)[.!]?\z/#) {
++                let name = match.1.lowercased()
++                let hits = people.filter { $0.id.lowercased() == name || $0.name.lowercased() == name }
++                guard hits.count == 1 else { break }
++                parsed.assignee = hits[0].id
++                parsed.title.removeSubrange(match.range)
++                tookAssignee = true
++            } else { break }
++        }
++        return parsed
++    }
++}
+ 
+ nonisolated enum KanbanModel {
+     /// Chips in workflow order, except Blocked: it is often waiting on you, so it leads.
+--- a/HermesKit/Pages/KanbanStore.swift
++++ b/HermesKit/Pages/KanbanStore.swift
+@@ -739,9 +739,9 @@
+         }
+     }
+ 
+-    /// New Task (§4.7). Throws the gateway's reason; returns a warning to show, if any.
++    /// Keep the gateway's receipt, including the final status after the Blocked transition.
+     func create(title: String, body: String, assignee: String?, priority: Int, skills: [String], start: String,
+-                goalMode: Bool) async throws -> String? {
++                goalMode: Bool) async throws -> KanbanAPI.Created {
+         if readOnlyGateway {
+             AppLog.note("config", "kanban create task refused: gateway is read-only")
+             throw PagesMessageError(JobsStore.readOnlyNotice)
+@@ -752,32 +752,60 @@
+         if !details.isEmpty { fields["body"] = .string(details) }
+         if let assignee, !assignee.isEmpty { fields["assignee"] = .string(assignee) }
+         if !skills.isEmpty { fields["skills"] = .array(skills.map { .string($0) }) }
+-        let started = slug
++        let started = boardKey
+         let startTime = ContinuousClock.now
+         do {
+-            let created = try await api.create(.object(fields), board: started)
++            var created = try await api.create(.object(fields), board: started)
+             // Create Blocked through Triage. Never pass through Ready or re-submit a successful POST.
+-            var status = created.task?.status
+             var warnings = [created.warning].compactMap { $0 }
+             if start == "blocked", let task = created.task, task.status != start {
+                 do {
+-                    status = try await api.patch(task.id, ["status": .string("blocked")], board: started)?.status
++                    let blocked = try await api.patch(task.id, ["status": .string("blocked")], board: started)
++                    created.task = blocked?.id == task.id ? blocked : nil
+                 } catch {
+                     warnings.append("Couldn’t block the saved task. \(PagesREST.reason(error))")
+                 }
+             }
++            let status = created.task?.status
+             if status != start {
+                 warnings.append("Task saved. Check its status on the board before continuing.")
+             }
+-            if started == slug, let status { pickedStatus[boardKey] = status }
++            if started == boardKey, let status { pickedStatus[boardKey] = status }
+             Task { await readBoard() }
+             Task { await readBoards() }
+             AppLog.trace("config", "kanban create task \(AppLog.tag(created.task?.id)) ok in \(AppLog.ms(since: startTime)) ms, warning \(created.warning != nil)")
+-            return warnings.isEmpty ? nil : warnings.joined(separator: " ")
++            created.warning = warnings.isEmpty ? nil : warnings.joined(separator: " ")
++            return created
+         } catch {
+             AppLog.note("config", "kanban create task failed after \(AppLog.ms(since: startTime)) ms: \(PagesREST.reason(error))")
+             throw error
+         }
++    }
++
++    /// Undo is a recoverable archive. A card already picked up, edited or
++    /// linked by another client stays on the board.
++    func undoCreation(_ saved: KanbanTask, board target: String) async {
++        guard !refused(), !target.isEmpty, ["blocked", "triage"].contains(saved.status) else { return }
++        do {
++            let detail = try await api.task(saved.id, board: target)
++            let now = detail.task
++            guard !refused() else { return }
++            guard now.id == saved.id, now.createdAt == saved.createdAt, now.status == saved.status,
++                  now.title == saved.title, now.body == saved.body, now.assignee == saved.assignee,
++                  now.priority == saved.priority, now.startedAt == nil, detail.runs.isEmpty,
++                  detail.comments.isEmpty, detail.attachments?.isEmpty != false,
++                  detail.parents.isEmpty, detail.children.isEmpty else {
++                onNotice?("The card changed. It’s still on the board.")
++                return
++            }
++            let archived = try await api.patch(saved.id, ["status": .string("archived")], board: target)
++            if archived?.status == "archived" { onWriteSucceeded?() }
++            else { onNotice?("Check the board. Undo couldn’t be confirmed.") }
++        } catch {
++            onWriteFailed?("Couldn’t undo adding the card. \(PagesREST.reason(error))")
++        }
++        if target == boardKey { await readBoard() }
++        await readBoards()
+     }
+ 
+     // MARK: Board writes ([kanban-boards] owner 2026-11-22)

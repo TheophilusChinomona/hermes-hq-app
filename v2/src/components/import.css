@@ -1,0 +1,27 @@
+.hq-import .field {
+  width: 100%;
+}
+.hq-import :is(.row-body, .import-reader, .hint) {
+  overflow-wrap: anywhere;
+}
+.hq-import .import-reader {
+  display: grid;
+  gap: 14px;
+  margin-block: 14px;
+}
+.hq-import .import-reader article {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 12px;
+}
+.hq-import .import-reader p {
+  white-space: pre-wrap;
+  margin: 5px 0;
+}
+.hq-import .dialog-footer {
+  flex-wrap: wrap;
+}
+.hq-import .dialog-footer button {
+  height: auto;
+  min-height: 30px;
+  white-space: normal;
+}

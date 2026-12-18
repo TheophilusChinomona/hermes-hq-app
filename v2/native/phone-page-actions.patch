@@ -1,0 +1,569 @@
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -339,7 +339,6 @@
+         if phone { bar.composeItem?.accessibilityIdentifier = "bots.actions" }
+         if !DeviceWord.isMac {
+             let input = BotChatInput(services: services)
+-            input.start = { [weak self] bot in self?.openPrimaryChat(with: bot) }
+             input.onChange = { [weak self] _ in self?.updateQuery() }
+             input.onSubmit = { [weak self] _ in self?.openFirstMatch() }
+             input.install(in: self)
+@@ -2025,34 +2024,6 @@
+         push(starter.newChat(for: bot, folder: nil))
+     }
+ 
+-    private func openPrimaryChat(with bot: Bot) {
+-        guard !opening, let navigation = navigationController, navigation.topViewController === self,
+-              viewIfLoaded?.window != nil, MainChatBot.canStart(in: services),
+-              let input = bar.bottomSearch as? BotChatInput else { return }
+-        let split = (tabBarController as? MainTabController)?.split
+-        if let current = split?.detailScreens.last as? ChatViewController,
+-           let live = current.session as? LiveChatSession, live.account.id == services.account?.id,
+-           live.profile == bot.id, live.menus.isBotChat,
+-           bot.canonicalSessionId == nil || live.storedSessionId == bot.canonicalSessionId {
+-            current.focusComposer()
+-            return
+-        }
+-        guard let chat = makeChat(services.chat(for: bot)) as? ChatViewController else { return }
+-        Haptics.play(.soft)
+-        ChatViewController.dropHeldPush()
+-        chat.hidesBottomBarWhenPushed = true
+-        chat.navigationItem.largeTitleDisplayMode = .never
+-        chat.focusesOnAppear = true
+-        opening = true
+-        defer { opening = false }
+-        if split?.isDouble == true {
+-            // PaneRouter keeps the list visible and crossfades only the detail.
+-            navigation.pushViewController(chat, animated: true)
+-        } else {
+-            input.open(chat, in: navigation)
+-        }
+-    }
+-
+     /// Pushes a chat for `model` over the list (Bot Info's recent chats and New Chat).
+     func push(_ model: any ChatSessionModel) {
+         ChatViewController.dropHeldPush()   // [mac-feel]
+diff --git a/App/Pages/Artifacts/ArtifactsViewController.swift b/App/Pages/Artifacts/ArtifactsViewController.swift
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -84,8 +84,9 @@
+     private var editingTiles = false {
+         didSet {
+             guard editingTiles != oldValue, let input = pageInput else { return }
+-            if editingTiles { input.endInput() }
++            if editingTiles { input.visibleField.endInput() }
+             input.hiddenByPage = editingTiles
++            input.searchField?.hiddenByPage = editingTiles
+             view.setNeedsLayout()
+         }
+     }
+@@ -308,17 +309,17 @@
+             input.install(in: self)
+             input.connectAddButton(newTileItem)
+             tileInput = input
+-        } else if !DeviceWord.isMac, fixedProfile == nil {
+-            let input = PhonePageInput(id: pinnedOnly ? "tiles.search" : "artifacts.search",
+-                                       placeholder: pinnedOnly ? "Find a tile" : "Find an artifact",
+-                                       action: pinnedOnly ? "Open first matching tile" : "Open first matching artifact",
+-                                       search: true)
++        }
++        if !DeviceWord.isMac, fixedProfile == nil {
++            let input = BotChatInput(page: pinnedOnly ? .tiles : .artifacts,
++                                     placeholder: pinnedOnly ? "Find a tile" : "Find an artifact",
++                                     action: pinnedOnly ? "Open first matching tile" : "Open first matching artifact")
+             input.onChange = { [weak self] text in self?.applySearch(text) }
+             input.onSubmit = { [weak self] text in
+                 guard let self, !self.editingTiles, self.query.pgTrim == text, let path = self.firstSearchResult else { return }
+                 self.collectionView(self.collectionView, didSelectItemAt: path)
+             }
+-            input.install(in: self)
++            if let tileInput { tileInput.installSearch(input, in: self) } else { input.install(in: self) }
+             searchCapsule?.bottomSearch = input
+         }
+         configureDataSource()
+@@ -473,7 +474,7 @@
+ 
+     override func viewWillDisappear(_ animated: Bool) {
+         super.viewWillDisappear(animated)
+-        pageInput?.endInput()
++        pageInput?.visibleField.endInput()
+         prewarmTask?.cancel()
+         prewarmTask = nil
+         if pinnedOnly { navigationController?.interactiveContentPopGestureRecognizer?.isEnabled = true }
+diff --git a/App/Pages/Jobs/JobsViewController.swift b/App/Pages/Jobs/JobsViewController.swift
+--- a/App/Pages/Jobs/JobsViewController.swift
++++ b/App/Pages/Jobs/JobsViewController.swift
+@@ -149,15 +149,15 @@
+ 
+     private func updateCapture() {
+         guard let capture else { return }
+-        if capture.search {
++        if let search = capture.searchField {
+             let job = dataSource.snapshot().itemIdentifiers.first { if case .job = $0 { return true }; return false }
+-            let path = capture.trimmed.isEmpty ? nil : job.flatMap { dataSource.indexPath(for: $0) }
+-            capture.resultHighlight.show(path, in: collectionView)
+-            capture.firstMatch(job) { [weak self] item in
++            let path = search.trimmed.isEmpty ? nil : job.flatMap { dataSource.indexPath(for: $0) }
++            search.resultHighlight.show(path, in: collectionView)
++            search.firstMatch(job) { [weak self] item in
+                 if case .job(let key) = item { self?.openDetail(key) }
+             }
+-            return
+-        }
++        }
++        guard !capture.search else { return }
+         let current = scope.effective(bots: services?.bots ?? [])
+         if let draftScope, draftScope != current {
+             capture.endInput()
+@@ -265,11 +265,11 @@
+     }
+ 
+     private func installStates() {
++        let search = BotChatInput(page: .jobs, placeholder: "Search jobs")
++        search.onChange = { [weak self] in self?.applySearch($0) }
+         let input: PhonePageInput
+         if store.readOnlyGateway {
+-            input = PhonePageInput(id: "jobs.search", placeholder: "Search jobs",
+-                                   action: "Open first result", search: true)
+-            input.onChange = { [weak self] in self?.applySearch($0) }
++            input = search
+         } else {
+             input = PhonePageInput(id: "jobs.capture", placeholder: "Describe a new job",
+                                    action: "Review new job", addLabel: "New job options")
+@@ -287,6 +287,7 @@
+             }
+         }
+         input.install(in: self)
++        if !input.search { input.installSearch(search, in: self) }
+         input.connectAddButton(addItem)
+         capture = input
+         statePicker.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] complete in
+@@ -335,7 +336,7 @@
+         refresh.addAction(UIAction { [weak self] _ in self?.pulledToRefresh() }, for: .valueChanged)
+         collectionView.hqInstallRefresh(refresh)
+         searchCapsule = PageBarCapsule.search(on: self, page: "jobs", placeholder: "Search Jobs", updater: self)   // [morepages] §5
+-        if capture?.search == true { searchCapsule?.bottomSearch = capture }
++        searchCapsule?.bottomSearch = capture?.searchField
+         configureDataSource()
+         claimStore()
+         slowClock.onSlow = { [weak self] in self?.setNeedsReload() }   // UX study #206
+diff --git a/App/Pages/Kanban/KanbanViewController.swift b/App/Pages/Kanban/KanbanViewController.swift
+--- a/App/Pages/Kanban/KanbanViewController.swift
++++ b/App/Pages/Kanban/KanbanViewController.swift
+@@ -54,11 +54,11 @@
+     private var drafts: [String: KanbanCardDraft] = [:]
+ 
+     private func installFilters() {
++        let search = BotChatInput(page: .kanban, placeholder: "Search board")
++        search.onChange = { [weak self] in self?.applySearch($0) }
+         let input: PhonePageInput
+         if store.readOnlyGateway {
+-            input = PhonePageInput(id: "kanban.search", placeholder: "Search tasks",
+-                                   action: "Open first result", search: true)
+-            input.onChange = { [weak self] in self?.applySearch($0) }
++            input = search
+         } else {
+             input = PhonePageInput(id: "kanban.capture", placeholder: "Add to this board",
+                                    action: "Review new card", addLabel: "New card options")
+@@ -70,6 +70,7 @@
+             input.optionsMenu = { [weak self] in self?.cardOptions() ?? UIMenu(children: []) }
+         }
+         input.install(in: self)
++        if !input.search { input.installSearch(search, in: self) }
+         capture = input
+         var face = UIButton.Configuration.plain()
+         face.imagePlacement = .trailing
+@@ -216,7 +217,7 @@
+         collectionView.hqInstallRefresh(refresh)
+         let capsule = PageBarCapsule.search(on: self, page: "kanban", placeholder: "Search Tasks", updater: self)   // [morepages] §5
+         searchCapsule = capsule
+-        if capture?.search == true { searchCapsule?.bottomSearch = capture }
++        searchCapsule?.bottomSearch = capture?.searchField
+         let about = UIBarButtonItem(image: UIImage(systemName: "info.circle"), primaryAction: UIAction { [weak self] _ in self?.showAbout() })
+         about.accessibilityLabel = "How Kanban Works"
+         let add = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in self?.newTask() })
+@@ -293,7 +294,8 @@
+         if let capture {
+             capture.updateInsets(of: collectionView, surface: collectionView.isHidden ? boardView : nil)
+             if let boardView {
+-                boardView.inputTop = capture.isHidden ? .greatestFiniteMagnitude : capture.convert(capture.bounds, to: boardView).minY
++                let field = capture.visibleField
++                boardView.inputTop = field.isHidden ? .greatestFiniteMagnitude : field.convert(field.bounds, to: boardView).minY
+             }
+         }
+         if chipToReveal != nil { revealChosenChip(animated: false) }
+diff --git a/App/Pages/More/MoreSearchUI.swift b/App/Pages/More/MoreSearchUI.swift
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -31,7 +31,7 @@
+         if !DeviceWord.isMac {
+             self.menu = menu
+             menu.keyboardDismissMode = .onDrag
+-            let bar = PhonePageInput(id: "more.search", placeholder: "Search anything", action: "Open first result", search: true)
++            let bar = BotChatInput(page: .more, placeholder: "Search anything")
+             bar.textView.accessibilityLabel = MoreSearch.placeholder
+             phoneBar = bar
+             bar.install(in: host)
+diff --git a/App/Pages/MoreViewController.swift b/App/Pages/MoreViewController.swift
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -372,7 +372,7 @@
+     #if !targetEnvironment(macCatalyst)
+     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+         // Only a deliberate pull past the top opens search, never a scrolling bounce.
+-        guard scrollView === collectionView, !PageInputPreference.showsInputs,
++        guard scrollView === collectionView, QuickActionPage.more.resting() != .search,
+               scrollView.contentOffset.y + scrollView.adjustedContentInset.top <= -64 else { return }
+         searchUI?.openSearch()
+     }
+diff --git a/App/Pages/Tasks/TasksViewController.swift b/App/Pages/Tasks/TasksViewController.swift
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -68,8 +68,9 @@
+     private var allTasksView = false
+     private var isOverviewRoot: Bool { taskHome && directory }
+     private let viewPicker = workViewPicker(id: "tasks.view", hint: "Choose a view, filter or organize tasks")
+-    private lazy var captureRow = store.readOnlyGateway
+-        ? PhonePageInput(id: "tasks.search", placeholder: "Search tasks", action: "Open first result", search: true)
++    private lazy var taskSearch = BotChatInput(page: .tasks, placeholder: "Search tasks")
++    private lazy var captureRow: PhonePageInput = store.readOnlyGateway
++        ? taskSearch
+         : PhonePageInput(id: "tasks.capture", placeholder: "Add a task", action: "Save task", addLabel: "New task options")
+     private var quickDue: TodoDue?
+     private var quickRepeat: String?
+@@ -160,9 +161,8 @@
+             fullHeight
+         ])
+         guard taskHome else { return }
+-        if captureRow.search {
+-            captureRow.onChange = { [weak self] in self?.applySearch($0) }
+-        } else {
++        taskSearch.onChange = { [weak self] in self?.applySearch($0) }
++        if !captureRow.search {
+             captureRow.textView.accessibilityIdentifier = "tasks.capture"
+             captureRow.textView.returnKeyType = .done
+             captureRow.keepsKeyboardOnSubmit = true
+@@ -171,6 +171,7 @@
+             captureRow.onSubmit = { [weak self] _ in self?.saveQuickTask() }
+         }
+         captureRow.install(in: self)
++        if !captureRow.search { captureRow.installSearch(taskSearch, in: self) }
+         captureRow.connectAddButton(addItem)
+     }
+ 
+@@ -186,10 +187,9 @@
+             return
+         }
+         let scoped = scope.effective(bots: bots)
+-        if captureRow.search {
+-            captureRow.hiddenByPage = selecting || !store.hasList || store.needsAddOn
+-        } else {
+-            captureRow.hiddenByPage = hidesPicker || !store.hasList || store.readOnlyGateway || store.needsAddOn ||
++        taskSearch.hiddenByPage = selecting || !store.hasList || store.needsAddOn
++        if !captureRow.search {
++            captureRow.hiddenByPage = taskSearch.hiddenByPage || store.readOnlyGateway ||
+                 isOverviewRoot || current == .goals || current == .suggested || current == .bots ||
+                 (scoped != PagesScope.all && scoped != PagesScope.me)
+             captureRow.placeholder = currentList.map { "Add to \(listName($0) ?? "list")" } ??
+@@ -864,7 +864,7 @@
+         refresh.addAction(UIAction { [weak self] _ in self?.pulledToRefresh() }, for: .valueChanged)
+         collectionView.hqInstallRefresh(refresh)
+         searchCapsule = PageBarCapsule.search(on: self, page: "tasks", placeholder: "Search Tasks", updater: self)
+-        if taskHome && captureRow.search { searchCapsule?.bottomSearch = captureRow }
++        if taskHome { searchCapsule?.bottomSearch = taskSearch }
+         configureDataSource()
+         claimStore()
+         scopeObserver = scope.observe { [weak self] _ in self?.filtersChanged(animated: false) }
+diff --git a/App/Settings/Appearance/AppearancePage.swift b/App/Settings/Appearance/AppearancePage.swift
+--- a/App/Settings/Appearance/AppearancePage.swift
++++ b/App/Settings/Appearance/AppearancePage.swift
+@@ -103,7 +103,6 @@
+     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+     #endif
+     @Environment(\.colorSchemeContrast) private var systemContrast
+-    @AppStorage(PageInputPreference.key) private var showsPageInputs = PageInputPreference.defaultShowsInputs
+     @State private var confirmReset = false
+ 
+     private var increaseContrast: Bool { systemContrast == .increased || HQAccessibility.overrides.contrast }
+@@ -115,6 +114,7 @@
+         look(state)
+         size(state)
+         layout
++        PageActionSettings(services: model.services, revealed: revealed)
+         backgrounds(state)
+         chats(state)
+         lists(state)
+@@ -444,19 +444,7 @@
+                 SettingsNavigator.openRoot("tab-order", router: router)
+             }
+             .accessibilityIdentifier("settings.tab-order")
+-            Toggle(isOn: $showsPageInputs) {
+-                HStack {
+-                    SettingsRowLabel(title: SettingsSearch.pageInputLabel, systemImage: "rectangle.bottomthird.inset.filled")
+-                }
+-            }
+-            .accessibilityIdentifier("settings.page-input")
+-            .revealRow(AppearanceRows.pageInput, revealed)
+-            .onChange(of: showsPageInputs) {
+-                NotificationCenter.default.post(name: PageInputPreference.didChange, object: nil)
+-            }
+-        } header: { header(.layout) } footer: { HQSectionFooter {
+-            Text("Use this field for search and quick entry outside chats. The chat message field is always visible.")
+-        } }
++        } header: { header(.layout) }
+     }
+ 
+     /// [app-icons] Only an iPhone or iPad that can't change its icon goes without the row.
+diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/SettingsSearch.swift
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -110,7 +110,7 @@
+     static let workingRingLabel = "Working Ring"
+     static let workingRingNote = "Working Ring is the moving line around a bot or chat while it works. Off, its working dots and “Working…” still show."
+     static let sendWhileBusyLabel = "Send While Replying"   // [send-while-busy]
+-    static let pageInputLabel = "Show Bottom Text Field"
++    static let pageInputLabel = "Show Quick Action Field"
+     static let composerStyleLabel = "Message Bar"           // [compact-composer]
+     static let swipeLeftLabel = "Swipe Left in a Bot's Chat"   // [swipe-left]
+     static let quickThinkingSwipeLabel = "Quick Swipe to Thinking"
+@@ -217,7 +217,8 @@
+         .init(id: "app:send-while-busy", label: sendWhileBusyLabel, context: "Chat", keywords: busySendKeywords(allowAuto: true), target: .root("row:send-while-busy")),   // [send-while-busy]
+         .init(id: "app:swipe-left", label: swipeLeftLabel, context: "Chat", keywords: ["swipe", "swipe left", "edge", "right edge", "gesture", "drawer", "chats", "side question", "btw", "threads", "browser", "off", "tab"], target: .root("row:swipe-left")),   // [swipe-left]
+         .init(id: "app:page-input", label: pageInputLabel, context: "Appearance",
+-              keywords: ["show input outside chats", "bottom text input", "page input", "hide composer", "quick add",
++              keywords: ["show input outside chats", "show bottom text field", "bottom text input", "page input",
++                         "quick actions by page", "quick action text field", "page shortcut", "hide composer", "quick add",
+                          "above the tab bar", "nav bar", "navigation bar", "text box", "search field", "message bar", "edit tabs"],
+               target: .root("row:page-input")),
+         .init(id: "app:composer-style", label: composerStyleLabel, context: "Appearance", keywords: ["composer", "input", "message bar", "text box", "compact", "classic", "single row", "two row", "model selector", "plus menu", ChatRowNotes.composerStyle()], target: .root("row:composer-style")),   // [compact-composer]
+diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectAppsViews.swift
+--- a/App/ConnectApps/ConnectAppsViews.swift
++++ b/App/ConnectApps/ConnectAppsViews.swift
+@@ -66,16 +66,94 @@
+     }
+ }
+ 
+-final class ConnectAppsController: UIHostingController<HQScaledRoot<ConnectAppsRootView>> {
++/// Keep the directory's native SwiftUI search on the navigation item of the pushed page.
++private final class ConnectListContent<Content: View>: UIHostingController<Content> {
++    override var navigationItem: UINavigationItem { parent?.navigationItem ?? super.navigationItem }
++}
++
++/// The list and the field are siblings. UIKit can hit-test the field independently
++/// of SwiftUI and the dock can see whether its page has a visible input.
++class ConnectSearchHost<Content: View>: UIViewController, KeySearchable {
++    let listHost: UIHostingController<Content>
++    private let appSearch: BotChatInput
++
++    init(services: any AppServices, ready: Bool = true, content: (BotChatInput) -> Content) {
++        let input = BotChatInput(page: .connectApps, placeholder: "Search Apps", action: "Open first app", services: services)
++        input.hiddenByPage = !ready
++        input.available = false
++        appSearch = input
++        listHost = ConnectListContent(rootView: content(input))
++        super.init(nibName: nil, bundle: nil)
++    }
++
++    @MainActor required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        addChild(listHost)
++        listHost.view.frame = view.bounds
++        listHost.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        view.addSubview(listHost.view)
++        listHost.didMove(toParent: self)
++    }
++
++    override func viewDidLayoutSubviews() {
++        super.viewDidLayoutSubviews()
++        guard !appSearch.hiddenByPage else { return }
++        // Only a linked list owns an input. Setup can have its own search and form fields.
++        if appSearch.host == nil { appSearch.install(in: self, searchButton: true) }
++        if let list = TabRetap.mainScrollView(in: listHost.view) {
++            appSearch.updateInsets(of: list)
++        }
++    }
++
++    func openSearchFromKeyboard() {
++        if !appSearch.hiddenByPage {
++            appSearch.openSearch()
++        } else if let search = navigationItem.searchController {
++            // Before setup the popular-app directory has its own local search.
++            search.isActive = true
++            DispatchQueue.main.async { PageBarCapsule.focus(search.searchBar, tries: 10) }
++        }
++    }
++}
++
++private extension View {
++    func catalogSearch(_ input: BotChatInput, query: Binding<String>, first: ComposioToolkit?,
++                       model: ComposioModel, push: @escaping (UIViewController) -> Void) -> some View {
++        onAppear { [weak input] in
++            input?.onChange = { [weak input] text in
++                guard query.wrappedValue != text else { return }
++                if query.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines) != text.trimmingCharacters(in: .whitespacesAndNewlines) {
++                    input?.available = false
++                }
++                query.wrappedValue = text
++            }
++        }
++        .onChange(of: query.wrappedValue, initial: true) {
++            input.showSearchResults(for: query.wrappedValue)
++        }
++        .onChange(of: first, initial: true) {
++            input.firstMatch(first) { app in
++                push(ConnectAppController(model: model, toolkit: app, push: push))
++            }
++        }
++    }
++}
++
++final class ConnectAppsController: ConnectSearchHost<HQScaledRoot<ConnectAppsRootView>> {
+     let model: ComposioModel
+ 
+     init(services: any AppServices, browseFirst: Bool = false) {
+-        model = ComposioModel(services: services, browseFirst: browseFirst)
+-        super.init(rootView: HQScaledRoot(ConnectAppsRootView(model: model)))
++        let model = ComposioModel(services: services, browseFirst: browseFirst)
++        self.model = model
++        super.init(services: services, ready: false) { input in
++            HQScaledRoot(ConnectAppsRootView(model: model, input: input))
++        }
+         title = ComposioRow.title
+         navigationItem.largeTitleDisplayMode = .never
+         model.presenter = self
+-        rootView.push = { [weak self] controller in
++        listHost.rootView.push = { [weak self] controller in
+             controller.navigationItem.largeTitleDisplayMode = .never
+             self?.navigationController?.pushViewController(controller, animated: true)
+         }
+@@ -145,6 +223,7 @@
+ 
+ struct ConnectAppsRootView: View {
+     @Bindable var model: ComposioModel
++    let input: BotChatInput
+     var push: (UIViewController) -> Void = { _ in }
+     private struct Setup: Identifiable {
+         let app: String?
+@@ -163,7 +242,7 @@
+             case .setup:
+                 ConnectAppsSetupView(model: model)
+             case .ready:
+-                ConnectAppsHomeView(model: model, push: push)
++                ConnectAppsHomeView(model: model, input: input, push: push)
+             case .failed(let reason):
+                 // The real reason as the body, as on the other More pages; the connection advice only for a network
+                 // failure (ComposioModel.start) (UX study #103).
+@@ -187,7 +266,13 @@
+             }
+             .interactiveDismissDisabled(model.settingUp)
+         }
+-        .onChange(of: model.phase) {
++        .onChange(of: model.phase, initial: true) {
++            input.hiddenByPage = model.phase != .ready
++            model.presenter?.viewIfLoaded?.setNeedsLayout()
++            if model.phase == .setup {
++                input.cancelSearch()
++                model.query = ""
++            }
+             guard model.browseFirst else { return }
+             if model.phase == .setup, model.setupNotice != nil { setup = Setup(app: nil) }
+             if model.phase == .ready {
+@@ -201,10 +286,13 @@
+ 
+ private struct ConnectAppsDirectory: View {
+     var connect: (ComposioToolkit?) -> Void
++    @State private var searching = false
+     @State private var query = ""
++    @State private var filters = ComposioFilters()
+ 
+     var body: some View {
+-        let apps = ComposioCatalog.featuredApps(matching: query)
++        let apps = filters.suggestions(for: query)
++        let popular = filters == ComposioFilters() && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+         List {
+             Section {
+                 Button { connect(nil) } label: {
+@@ -219,14 +307,14 @@
+                     ConnectAppRow(toolkit: app, style: .featured) { connect($0) }
+                 }
+                 if apps.isEmpty {
+-                    Text("No matching popular apps.").foregroundStyle(Color.hqLabel2)
+-                    Button("Clear search") { query = "" }
+-                }
+-            } header: { HQSectionLabel { Text("Popular apps") } }
++                    Text("No matching apps.").foregroundStyle(Color.hqLabel2)
++                    Button("Clear search and filters") { query = ""; filters = ComposioFilters() }
++                }
++            } header: { HQSectionLabel { Text(popular ? "Popular apps" : "Directory · \(apps.count)") } }
+             Section {
+                 Button { LinkOpener.openOutside(URL(string: "https://composio.dev/toolkits")!) } label: {
+                     HStack {
+-                        Text("Browse all apps")
++                        Text("Composio website")
+                         Spacer()
+                         Image(systemName: "arrow.up.right").accessibilityHidden(true)
+                     }
+@@ -239,9 +327,27 @@
+         }
+         .hqGroupedPage()
+         .listStyle(.insetGrouped)
+-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search popular apps")
++        .accessibilityIdentifier("connect-apps.directory")
++        .id(filters)
++        .safeAreaInset(edge: .top, spacing: 0) {
++            HStack(spacing: 0) {
++                ComposioFilterBar(filters: $filters, linked: false)
++                // The iPad tab pane uses compact traits but has no system Close button during search.
++                if UIDevice.current.userInterfaceIdiom == .pad && searching {
++                    Button("Cancel") {
++                        query = ""
++                        searching = false
++                    }
++                    .frame(minHeight: 44)
++                    .padding(.trailing, dp(20))
++                    .accessibilityIdentifier("connect-apps.cancel-search")
++                }
++            }
++            .background(Color.hqGroupedPage)
++        }
++        .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always),
++                    prompt: "Search all apps")
+         .scrollDismissesKeyboard(.interactively)
+-        .accessibilityIdentifier("connect-apps.directory")
+     }
+ }
+ 
+@@ -471,6 +577,7 @@
+ 
+ struct ConnectAppsHomeView: View {
+     @Bindable var model: ComposioModel
++    let input: BotChatInput
+     let push: (UIViewController) -> Void
+ 
+     var allApps = false
+@@ -500,8 +607,10 @@
+                         .buttonStyle(.plain)
+                         .accessibilityIdentifier("connect-apps.bots-row")
+                     Button {
+-                        let list = ConnectAppsHomeView(model: model, push: push, allApps: true)
+-                        push(SearchPageHost(rootView: list).titled("All Apps"))
++                        let page = ConnectSearchHost(services: model.services) { field in
++                            ConnectAppsHomeView(model: model, input: field, push: push, allApps: true)
++                        }
++                        push(page.titled("All Apps"))
+                     } label: {
+                         ConnectorWayRow(title: "Browse all apps", detail: "Find an app and connect an account", symbol: "square.grid.2x2")
+                     }
+@@ -537,7 +646,8 @@
+         .safeAreaInset(edge: .top, spacing: 0) {
+             ComposioFilterBar(filters: $filters, linked: true).background(Color.hqGroupedPage)
+         }
+-        .searchable(text: query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Apps")
++        .catalogSearch(input, query: query, first: search.isEmpty || !pages.complete ? nil : shown.first,
++                       model: model, push: push)
+         .task(id: Load(request: request, retry: retry)) { await pages.load(request, client: model.client) }
+         .refreshable {
+             model.catalogRevision += 1

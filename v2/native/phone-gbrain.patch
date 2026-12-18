@@ -1,0 +1,293 @@
+--- a/App/Capabilities/PluginPages/GBrainHome.swift
++++ b/App/Capabilities/PluginPages/GBrainHome.swift
+@@ -1,5 +1,5 @@
+ // More → GBrain. The destination and tab stay put while the selected bot's plugin changes.
+-// The installed page still runs inside the normal, profile-bound dashboard sandbox.
++// Advanced Setup keeps the installed page in its profile-bound dashboard sandbox.
+ 
+ import SwiftUI
+ import UIKit
+@@ -14,6 +14,7 @@
+     let installer: PluginInstallState
+     private(set) var phase: Phase = .loading
+     private(set) var enabling = false
++    private(set) var revision = 0
+     private let gateway: String?
+     private let gatewayReadOnly: Bool
+ 
+@@ -60,6 +61,7 @@
+             guard current, !Task.isCancelled else { return }
+             capabilities.dashboardPages = pages
+             PluginPagesMore.note(pages, profile: profile, account: gateway)
++            revision += 1
+             phase = pages.first { $0.name == PluginCatalogEntry.gbrainPluginName }.map(Phase.ready) ?? .restart
+         } catch {
+             guard current, !Task.isCancelled else { return }
+@@ -149,7 +151,7 @@
+     }
+ 
+     func reconnected() {
+-        guard viewIfLoaded?.window != nil, !(content is PluginWebPageController) else { return }
++        guard viewIfLoaded?.window != nil else { return }
+         openVisibleBot()
+     }
+ 
+@@ -179,8 +181,17 @@
+     }
+ 
+     private func showStart(_ next: GBrainHomeModel) {
++        let api = GBrainAPI(context: context, profile: next.profile, readOnly: next.readOnly) { [weak self, weak next] in
++            guard let self, let next, self.model === next, case .ready = next.phase else { return false }
++            return next.current
++        }
+         show(MorePageController(title: "GBrain", identifier: "gbrain.home",
+-                                GBrainStartView(model: next, retry: { [weak self] in self?.refresh() },
++                                GBrainStartView(model: next, api: api,
++                                                advanced: { [weak self] in self?.showAdvanced() },
++                                                open: { [weak self] page in
++                                                    GBrainDetail.push(page, api: api, in: self?.navigationController)
++                                                },
++                                                retry: { [weak self] in self?.refresh() },
+                                                 enable: { [weak self] in self?.refresh(turnOn: true) },
+                                                 guide: { [weak self] in
+                                                     guard let self, let url = URL(string: "https://github.com/garrytan/gbrain#self-hosted") else { return }
+@@ -195,21 +206,17 @@
+         readTask = Task { [weak self] in
+             if turnOn { await model.turnOn() } else { await model.read() }
+             guard let self, !Task.isCancelled, self.model === model, model.current else { return }
+-            if case .ready(let page) = model.phase {
+-                if (self.content as? PluginWebPageController)?.page != page {
+-                    self.show(PluginWebPageController(page: page, profile: model.profile, botName: model.botName,
+-                                                     client: self.context.client, services: self.context.services as? AppModel,
+-                                                     readOnly: model.readOnly))
+-                }
+-            } else if self.content is PluginWebPageController {
+-                if case .failed(let reason) = model.phase {
+-                    (self.content as? PluginWebPageController)?.noteTrouble(reason)
+-                    return
+-                }
+-                self.showStart(model)
+-            }
+             self.updateBar()
+         }
++    }
++
++    func showAdvanced() {
++        guard let model, model.current, case .ready(let page) = model.phase,
++              context.pages.gateway === context.client, bots.contains(where: { $0.id == model.profile }) else { return }
++        let setup = PluginWebPageController(page: page, profile: model.profile, botName: model.botName,
++                                            client: context.client, services: context.services as? AppModel,
++                                            readOnly: context.readOnly || model.readOnly)
++        navigationController?.pushViewController(setup, animated: true)
+     }
+ 
+     private func show(_ child: UIViewController) {
+@@ -237,7 +244,6 @@
+     private func updateBar() {
+         guard let model else { return }
+         resetBar()
+-        navigationItem.rightBarButtonItems = (content as? PluginWebPageController)?.navigationItem.rightBarButtonItems
+         if bots.count > 1 {
+             let choices = bots.map { bot in
+                 UIAction(title: bot.name, state: bot.id == model.profile ? .on : .off) { [weak self] _ in
+@@ -254,19 +260,24 @@
+     }
+ 
+     var keyRefresh: (() -> Void)? {
+-        (content as? PluginWebPageController)?.keyRefresh ?? { [weak self] in self?.refresh() }
++        { [weak self] in self?.refresh() }
+     }
+ }
+ 
+ private struct GBrainStartView: View {
+     var model: GBrainHomeModel
++    var api: GBrainAPI
++    var advanced: () -> Void
++    var open: (GBrainAPI.Page) -> Void
+     var retry: () -> Void
+     var enable: () -> Void
+     var guide: () -> Void
+ 
+     var body: some View {
+         switch model.phase {
+-        case .loading, .ready:
++        case .ready:
++            GBrainReader(api: api, revision: model.revision, advanced: advanced, open: open)
++        case .loading:
+             MoreSkeleton(rows: 3, label: "Checking GBrain…", retry: retry)
+         case .failed(let reason):
+             MoreErrorState(title: "Couldn’t Open GBrain", reason: reason, page: "GBrain", unavailableSymbol: "brain", retry: retry)
+--- a/App/Chat/Attachments/ChatAttachmentsController.swift
++++ b/App/Chat/Attachments/ChatAttachmentsController.swift
+@@ -139,6 +139,10 @@
+         plusMenu.register(.paste) { [weak self] in
+             guard let self else { return [] }
+             return ComposerPlusMenu.paste(enabled: self.count < AttachmentStaging.maxPerMessage) { [weak self] in self?.pasteFromBoard() }
++        }
++        plusMenu.register(.more) { [weak self] in
++            guard let action = self?.screen?.menus?.askGBrainAction() else { return [] }
++            return [action]
+         }
+         plusMenu.register(.link) { [weak self] in
+             let item = UIAction(title: "Link…", image: UIImage(systemName: "link")) { [weak self] _ in self?.presentLinkDialog() }
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -228,10 +228,10 @@
+                       identifier: UIMenu.Identifier("chat.inspector"), children: entries)
+     }
+ 
+-    private func useInDraft(_ words: String) {
++    func useInDraft(_ words: String, canInsert: @escaping () -> Bool = { true }) {
+         guard let screen, screen.menus === self, screen.sendOverride == nil else { return }
+         let insert = { [weak self, weak screen] in
+-            guard let self, let screen, screen.menus === self, screen.sendOverride == nil else { return }
++            guard let self, let screen, screen.menus === self, screen.sendOverride == nil, canInsert() else { return }
+             let draft = screen.composer.text
+             screen.composer.text = draft + (draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n") + words
+             screen.focusComposer()
+@@ -1530,6 +1530,10 @@
+         // Your message into ⋯ › Prompts (before Delete and the other red rows).
+         let words = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+         #if !targetEnvironment(macCatalyst)
++        if delivery == nil, let save = saveGBrainAction(message, words: words) {
++            let at = children.firstIndex { ($0 as? UIAction)?.attributes.contains(.destructive) == true } ?? children.count
++            children.insert(save, at: at)
++        }
+         if you, !message.isPending, !words.isEmpty, screen?.sendOverride == nil,
+            !CardWire.isAnswer(ChatTranscript.messageText(message)) {
+             let reuse = UIAction(title: "Use in Draft…", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -7007,5 +7007,9 @@
+     func chatCellOpen(url: URL) {
++        if url.absoluteString.hasPrefix("#gbrain/") {
++            menus?.openGBrainSource(url)
++            return
++        }
+         if PhoneCallChat.open(url, from: self) { return }                                         // [phone-calls] an agent's call proposal
+         if openMediaLink(url) { return }                                                          // [attachments] `#media:` links
+         if openFileLink(url) { return }                                                           // a path in backticks: Files
+         LinkOpener.open(url, from: self)   // [transcript] in-app Safari; a gateway-loopback page says why it can't open
+--- a/Tests/Capabilities/GBrainHomeTests.swift
++++ b/Tests/Capabilities/GBrainHomeTests.swift
+@@ -10,7 +10,7 @@
+     var gateway: (any GatewayClient)? { client }
+     var bots = [Bot(id: "ivy", name: "Ivy", role: nil, preview: nil, lastActive: nil, isWorking: false,
+                     unread: false, pinned: false, pinOrder: nil, sectionName: nil, hidden: false, canonicalSessionId: nil, head: nil)]
+-    var readOnlyGateway: Bool { false }
++    var readOnlyGateway = false
+     func chat(for session: SessionSummary) -> ChatSessionModel { fatalError("No chat in this test") }
+     var onSignOutPages: (() -> Void)?
+ }
+@@ -72,6 +72,12 @@
+         client.on("plugins.manage") { _ in Self.enabled }
+         client.onREST { _, path, _, _ in
+             if path == "/api/dashboard/plugins" { return Data(Self.dashboard.utf8) }
++            if path.hasSuffix("/status") {
++                return Data(#"{"installed":true,"ready":true,"stats":{"total_pages":2}}"#.utf8)
++            }
++            if path.hasSuffix("/pages") {
++                return Data(#"{"ok":true,"pages":[{"title":"Planning","slug":"projects/planning"}]}"#.utf8)
++            }
+             if path.hasSuffix("/dist/index.js") {
+                 let script = """
+                 const sdk = window.__HERMES_PLUGIN_SDK__;
+@@ -91,9 +97,14 @@
+             return Data()
+         }
+         home.reconnected()
+-        let ready = await eventually(.seconds(15)) { (home.children.first as? PluginWebPageController)?.state.phase == .ready }
++        let browsed = await eventually { client.restCalls.contains { $0.path.hasSuffix("/pages") && $0.query.contains(URLQueryItem(name: "profile", value: "ivy")) } }
++        #expect(browsed)
++        #expect(nav.topViewController === home && nav.viewControllers.count == 2)
++        #expect(!client.restCalls.contains { $0.path.hasSuffix("/dist/index.js") })
++        home.showAdvanced()
++        let ready = await eventually(.seconds(15)) { (nav.topViewController as? PluginWebPageController)?.state.phase == .ready }
+         #expect(ready)
+-        let reader = try #require(home.children.first as? PluginWebPageController)
++        let reader = try #require(nav.topViewController as? PluginWebPageController)
+         let web = try #require(reader.view.subviews.compactMap { $0 as? WKWebView }.first)
+         var displayed = false
+         for _ in 0..<50 {
+@@ -105,10 +116,80 @@
+         }
+         #expect(displayed, "The selected bot's page title should reach the reader through the HQ bridge.")
+         #expect(reader.profile == "ivy" && reader.botName == "Ivy")
+-        #expect(home.navigationItem.rightBarButtonItems?.first?.accessibilityIdentifier == "plugin-web-page.reload")
++        #expect(reader.navigationItem.rightBarButtonItems?.first?.accessibilityIdentifier == "plugin-web-page.reload")
++        nav.popViewController(animated: false)
++        #expect(nav.topViewController === home)
+         #expect(nav.viewControllers.count == 2)
+         nav.popViewController(animated: false)
+         #expect(nav.topViewController === parent)
++    }
++
++    @Test func nativeLookupAndReviewedWritesStayWithTheVisibleBot() async throws {
++        let pages = GBrainPages()
++        let client = pages.client
++        let services = CapabilitiesFakeServices(CapabilitiesStore(client: client))
++        services.bots = pages.bots
++        let context = MorePages.Context(services: services, pages: pages, client: client, account: client.account,
++                                        makeChat: { _ in UIViewController() })
++        let api = GBrainAPI(context: context, profile: "ivy")
++        client.onREST { method, path, _, _ in
++            if path.hasSuffix("/status") {
++                return Data(#"{"installed":true,"ready":true,"supports_private_facts":true,"supports_fact_corrections":true,"settings":{"enabled":true,"allow_writes":false}}"#.utf8)
++            }
++            if path.hasSuffix("/settings"), method == "PATCH" {
++                return Data(#"{"settings":{"auto_recall":true}}"#.utf8)
++            }
++            if path.hasSuffix("/facts/7"), method == "PATCH" {
++                return Data(#"{"ok":true}"#.utf8)
++            }
++            if path.hasSuffix("/ask") {
++                return Data(#"{"ok":true,"results":[{"title":"Review","slug":"team/review","source_id":"studio"}],"facts":[{"fact":"Secret","visibility":"private"},{"fact":"Unknown"},{"fact":"Friday","visibility":"world"}]}"#.utf8)
++            }
++            if path.hasSuffix("/pages/team/review") {
++                return Data(#"{"ok":true,"title":"Review","compiled_truth":"Friday","neighbors":[{"slug":"team/minutes"}],"backlinks":["studio"],"timeline":[{"date":"Monday","event":"Planned"}]}"#.utf8)
++            }
++            if path.hasSuffix("/facts"), method == "POST" { return Data(#"{"ok":true}"#.utf8) }
++            throw HTTPError(status: 404, body: nil)
++        }
++        let answer = try await api.lookup(.ask, query: "Review & plans")
++        #expect(answer.facts.map(\.text) == ["Friday"])
++        #expect(client.restCalls.map(\.path) == ["/api/plugins/hermes-hq-gbrain/ask"])
++        let source = try #require(answer.pages.first)
++        let detail = try await api.detail(source, brief: true)
++        #expect(client.restCalls.last?.query.contains(URLQueryItem(name: "source_id", value: "studio")) == true)
++        #expect(detail.links.first?.slug == "team/minutes" && detail.backlinks.first?.slug == "studio")
++        #expect(detail.timeline.first?.text == "Planned")
++        #expect(GBrainAPI.Page(["slug": "team/../settings"]) == nil)
++        let citation = try #require(URL(string: "#gbrain/team/review?source_id=studio"))
++        #expect(GBrainAPI.Page(citation: citation)?.source == "studio")
++        let invalid = try #require(URL(string: "#gbrain/team/review?profile=other"))
++        #expect(GBrainAPI.Page(citation: invalid) == nil)
++        try await api.setRecall(true)
++        let saved = try #require(GBrainAPI.Fact(["fact": "Monday", "source_id": "studio", "visibility": "private", "id": "7"]))
++        await #expect(throws: GBrainAPI.Problem.self) { try await api.save("Friday", visibility: .shared, replacing: saved) }
++        try await api.save("Friday", visibility: .private, replacing: saved)
++        #expect(client.restCalls.last?.path.hasSuffix("/facts/7") == true)
++        #expect(client.restCalls.filter { $0.method == "PATCH" }.count == 2)
++        for visibility in [GBrainAPI.Visibility.private, .shared] {
++            try await api.save("  Edited  ", visibility: visibility)
++            let bytes = try #require(client.restCalls.last?.body)
++            let payload = try JSONValue.parse(bytes)
++            #expect(payload == ["fact": "Edited", "visibility": .string(visibility.rawValue), "provenance": "Hermes HQ"])
++        }
++        #expect(client.restCalls.allSatisfy { $0.query.contains(URLQueryItem(name: "profile", value: "ivy")) })
++        let facts = try GBrainAPI.Results(["results": [["slug": "other"]], "facts": [["fact": "Note", "visibility": "private"]]], collection: .facts)
++        #expect(facts.pages.isEmpty && facts.facts.first?.visibility == .private)
++        client.onREST { _, _, _, _ in throw HTTPError(status: 404, body: nil) }
++        let before = client.restCalls.count
++        await #expect(throws: GBrainAPI.Problem.self) { try await api.lookup(.ask, query: "No scoped lookup") }
++        #expect(client.restCalls.count == before + 1 && client.restCalls.last?.path.hasSuffix("/ask") == true)
++        client.onREST { _, _, _, _ in Data(#"{"installed":true,"ready":true}"#.utf8) }
++        await #expect(throws: GBrainAPI.Problem.self) { try await api.save("No privacy support", visibility: .shared) }
++        pages.readOnlyGateway = true
++        await #expect(throws: GBrainAPI.Problem.self) { try await api.save("Read only", visibility: .private) }
++        #expect(client.restCalls.filter { $0.method == "POST" }.count == 2)
++        pages.bots = []
++        #expect(!api.current)
+     }
+ 
+     @Test func firstUseAndDisabledAreDifferentDecisions() async {

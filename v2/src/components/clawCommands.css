@@ -1,0 +1,30 @@
+.claw-command-list {
+  z-index: 3;
+  width: min(450px, 100%);
+  max-height: min(280px, 33vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.claw-command-list button {
+  gap: var(--gap-compact);
+  align-items: baseline;
+  text-align: left;
+  font-size: var(--type-control);
+}
+.claw-command-list strong {
+  max-width: 55%;
+  flex-shrink: 0;
+}
+.claw-command-list small {
+  color: var(--muted);
+  font-size: var(--type-control);
+}
+.claw-catalog {
+  padding: 12px 16px 18px;
+  overflow: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.claw-catalog .section + .section {
+  margin-top: 16px;
+}

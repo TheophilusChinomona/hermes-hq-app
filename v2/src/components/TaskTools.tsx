@@ -1,0 +1,836 @@
+import { useEffect, useState } from 'react'
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Clipboard, Share } from 'lucide-react'
+import { get, selectBot, setDraft, shareText, toast, useHQ } from '../store'
+import { TaskAttachments } from './TaskAttachments'
+import { errorText } from '../shared/identity'
+import type { Bot } from '../shared/types'
+import type { HQTask, TaskDocumentInput, TaskFields, TaskList } from '../shared/tasks'
+import {
+  taskColors,
+  type TaskChange,
+  type TaskOffer,
+  type TaskSection,
+  type TaskPreferences,
+} from '../shared/taskActions'
+import { taskDay } from '../shared/taskViews'
+import { offsetDate, type Calendar } from '../shared/taskSchedule'
+import { Button, copy, Feedback, Row, Section, useResource } from './ui'
+
+export type ApplyTaskChange = (change: TaskChange, message: string) => Promise<boolean>
+export type SubpageProps = {
+  list: TaskList
+  bots: Bot[]
+  busy: boolean
+  back: () => void
+  apply: ApplyTaskChange
+  protect: (key?: string) => void
+}
+export function TaskDates({
+  value,
+  list,
+  dates,
+  change,
+}: {
+  value: Omit<TaskFields, 'status'>
+  list: TaskList
+  dates: Calendar
+  change: (f: TaskFields) => void
+}) {
+  const day = dates.day(value.due)
+  const time = dates.time(value.due)
+  const goal = list.settings?.goals && list.goals?.find((g) => g.id === value.goal)
+  function schedule(day: string, time: string) {
+    try {
+      change(day ? { due: dates.stamp(day, time) } : { due: null, alert: null })
+    } catch (e) {
+      toast(e)
+    }
+  }
+  const minutes = [0, 5, 15, 30, 60, 120, 1440]
+  if (value.alert && !minutes.includes(value.alert)) minutes.push(value.alert)
+  return (
+    <>
+      {list.fields && (
+        <label>
+          Start date
+          <input
+            type="date"
+            className="field"
+            value={value.starts || ''}
+            onChange={(e) => change({ starts: e.target.value || null })}
+          />
+        </label>
+      )}
+      <label>
+        Due date
+        <input type="date" className="field" value={day} onChange={(e) => schedule(e.target.value, time)} />
+      </label>
+      <label>
+        Due time
+        <input
+          type="time"
+          className="field"
+          value={time}
+          disabled={!day}
+          onChange={(e) => schedule(day, e.target.value)}
+        />
+      </label>
+      {list.fields && (
+        <label>
+          Reminder
+          <select
+            className="field"
+            disabled={!day || value.who === 'bot'}
+            value={value.alert || 0}
+            onChange={(e) => change({ alert: Number(e.target.value) || null })}
+          >
+            {minutes.map((n) => (
+              <option key={n} value={n}>
+                {!n
+                  ? time
+                    ? 'At due time'
+                    : 'At 9 AM'
+                  : n % 1440 === 0
+                    ? n / 1440 + (n === 1440 ? ' day before' : ' days before')
+                    : n % 60 === 0
+                      ? n / 60 + ' hr before'
+                      : n + ' min before'}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {!!list.repeats?.length && (
+        <label>
+          Repeat
+          <select
+            className="field"
+            disabled={value.who === 'bot'}
+            value={value.repeat || ''}
+            onChange={(e) => change({ repeat: e.target.value || null })}
+          >
+            <option value="">Never</option>
+            {value.repeat && !list.repeats.includes(value.repeat) && (
+              <option value={value.repeat}>{value.repeat}</option>
+            )}
+            {list.repeats.map((key) => (
+              <option key={key} value={key}>
+                {key[0].toUpperCase() + key.slice(1)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {list.settings?.goals && !!list.goals?.length && (
+        <label>
+          Goal
+          <select
+            className="field"
+            value={value.goal || ''}
+            onChange={(e) => change({ goal: e.target.value || null, milestone: null })}
+          >
+            <option value="">No goal</option>
+            {list.goals.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.title}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {goal && !!goal.milestones.length && (
+        <label>
+          Milestone
+          <select
+            className="field"
+            value={value.milestone || ''}
+            onChange={(e) => change({ milestone: e.target.value || null })}
+          >
+            <option value="">No milestone</option>
+            {goal.milestones.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.title}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+    </>
+  )
+}
+
+export function move<T>(list: T[], index: number, delta: number) {
+  const copy = list.slice()
+  const [item] = copy.splice(index, 1)
+  copy.splice(index + delta, 0, item)
+  return copy
+}
+export function Reorder({
+  label,
+  index,
+  count,
+  onMove,
+}: {
+  label: string
+  index: number
+  count: number
+  onMove: (delta: number) => void
+}) {
+  if (count < 2) return null
+  return (
+    <>
+      <Button
+        label={'Move ' + label + ' up'}
+        plain
+        size={15}
+        icon={ArrowUp}
+        disabled={index === 0}
+        onClick={() => onMove(-1)}
+      />
+      <Button
+        label={'Move ' + label + ' down'}
+        plain
+        size={15}
+        icon={ArrowDown}
+        disabled={index === count - 1}
+        onClick={() => onMove(1)}
+      />
+    </>
+  )
+}
+export function TaskWeek({
+  dates,
+  chosen,
+  select,
+  tasks,
+}: {
+  dates: Calendar
+  chosen: string
+  select: (day: string) => void
+  tasks: HQTask[]
+}) {
+  const counts = new Map<string, number>()
+  for (const task of tasks) {
+    const key = taskDay(task, dates)
+    if (key) counts.set(key, (counts.get(key) || 0) + 1)
+  }
+  const anchor = chosen || dates.today
+  const monday = offsetDate(anchor, -((new Date(anchor).getUTCDay() + 6) % 7))
+  return (
+    <div className="task-week">
+      <div className="task-inline">
+        <Button
+          label="Previous week"
+          plain
+          icon={ChevronLeft}
+          onClick={() => select(offsetDate(anchor, -7))}
+        />
+        <span>
+          {dates.label(monday)} – {dates.label(offsetDate(monday, 6))}
+        </span>
+        <Button label="Next week" icon={ChevronRight} plain onClick={() => select(offsetDate(anchor, 7))} />
+        <button type="button" onClick={() => select(dates.today)}>
+          Jump to today
+        </button>
+        {chosen && (
+          <button type="button" onClick={() => select('')}>
+            All upcoming
+          </button>
+        )}
+      </div>
+      <div role="group" aria-label="Week">
+        {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((name, i) => {
+          const day = offsetDate(monday, i)
+          const total = counts.get(day) || 0
+          return (
+            <button
+              key={day}
+              aria-label={name + ' ' + day + ', ' + total + (total === 1 ? ' task' : ' tasks')}
+              aria-pressed={chosen === day}
+              onClick={() => select(day)}
+            >
+              <small>{name}</small>
+              <b>{day.slice(-2)}</b>
+              <small>{total || '–'}</small>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+export function TaskResults({
+  files, document, linkDraft, setLink,
+  task,
+  profile,
+  disabled,
+}: {
+  task: HQTask
+  profile: string
+  disabled: boolean
+  files:boolean
+  document:(request:TaskDocumentInput)=>Promise<boolean>
+  linkDraft:string
+  setLink:(value:string)=>void
+}) {
+  const page = useResource(
+    () => window.hq.call('taskPage', { profile, id: task.id }),
+    [profile, task.id, task.rev],
+  )
+  const data = page.value
+  const chat = task.chat
+  const target = useHQBot(chat?.profile)
+  const readOnly=useHQ(s=>s.host?.readOnly)
+  const prepare=async(note:string)=>{
+    if(!chat || !target || disabled || linkDraft || readOnly)return
+    if(window.hq.utility){
+      await window.hq.windowAction({action:'focusOwner',intent:{type:'chat',profile:chat.profile,sid:chat.session_id,note}})
+      return
+    }
+    await selectBot(chat.profile,chat.session_id)
+    const {key,threads}=get()
+    const current=threads[key]
+    if(!current||current.profile!==chat.profile||current.sid!==chat.session_id||current.error||current.readonly||current.archived)return
+    if(current.draft||current.quoted||current.files.length||current.submitting)
+      return toast('Your draft is still here. Review it before replying.')
+    setDraft(note,key)
+  }
+  const revise=(title?:string)=>void prepare(
+    'Please revise “'+(title||task.title)+'” (task '+task.id+').\n\nRequested changes\n',
+  ).catch(toast)
+  const text = [
+    task.title,
+    task.notes,
+    task.status_note,
+    data?.summary,
+    data?.next,
+    ...(data?.blocks.flatMap((b) => [
+      b.title,
+      b.text,
+      ...b.numbers.map((n) => [n.label, n.value, n.note].filter(Boolean).join(' ')),
+      b.table?.columns.join('\t'),
+      ...(b.table?.rows.map((row) => row.join('\t')) || []),
+    ]) || []),
+    ...(task.made?.map(m => m.kind === 'file' || m.title === m.ref ? m.title : m.title + ' ' + m.ref) || []),
+  ]
+    .filter(Boolean)
+    .join('\n')
+  return (
+    <>
+      {chat && (
+        <div className="task-inline">
+          <button
+            type="button"
+            className="secondary"
+            disabled={disabled || !target}
+            onClick={() => void selectBot(chat.profile, chat.session_id)}
+          >
+            Continue task chat
+          </button>
+          {!readOnly && <button type="button" className="secondary" disabled={disabled || !!linkDraft || !target} onClick={()=>revise()}>
+            Request changes
+          </button>}
+          {!readOnly && task.status==='needs_you' && task.choices?.map(choice=>
+            <button type="button" key={choice} className="secondary" disabled={disabled || !!linkDraft || !target}
+              title="Prepare this reply in the task chat" onClick={()=>void prepare(choice).catch(toast)}>{choice}</button>)}
+        </div>
+      )}
+      <details className="task-panel">
+        <summary>Task page and deliverables</summary>
+        <TaskAttachments task={task} profile={profile} files={files} disabled={disabled} document={document}
+          linkDraft={linkDraft} setLink={setLink} revise={chat&&target&&!readOnly?revise:undefined}/>
+        {page.error || page.loading ? (
+          <Feedback {...page} />
+        ) : (
+          <>
+            <div className="task-inline">
+              <button type="button" className="secondary" onClick={() => void copy(text)}>
+                <Clipboard size={14} /> Copy result
+              </button>
+              <button type="button" className="secondary" onClick={()=>void shareText(text).catch(toast)}>
+                <Share size={14}/> Share result
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() =>
+                  void window.hq.call('export', { name: 'Task result.txt', content: text }).catch(toast)
+                }
+              >
+                Export result
+              </button>
+            </div>
+            {data?.summary && <p>{data.summary}</p>}
+            {data?.next && <p>Next · {data.next}</p>}
+            {data?.blocks.map((b, i) => (
+              <section key={i}>
+                <h4>{b.title}</h4>
+                <p>{b.text}</p>
+                {b.numbers.map((n, j) => (
+                  <p key={j}>
+                    {n.label} · {n.value} {n.note}
+                  </p>
+                ))}
+                {b.table && (
+                  <div className="task-table">
+                    <table>
+                      <thead>
+                        <tr>
+                          {b.table.columns.map((c, j) => (
+                            <th key={j}>{c}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {b.table.rows.map((row, j) => (
+                          <tr key={j}>
+                            {row.map((v, k) => (
+                              <td key={k}>{v}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            ))}
+            {!data?.summary && !data?.next && !data?.blocks.length && !task.made?.length && (
+              <p>No deliverables yet.</p>
+            )}
+          </>
+        )}
+      </details>
+      <details className="task-panel">
+        <summary>Task history</summary>
+        {task.created_at && <Row detail={new Date(task.created_at).toLocaleString()}>Created</Row>}
+        {task.log
+          ?.slice()
+          .reverse()
+          .map((item, i) => (
+            <Row key={i} detail={item.by + ' · ' + new Date(item.at).toLocaleString()}>
+              {item.text}
+            </Row>
+          ))}
+        {!task.log?.length && !task.created_at && <p>No changes recorded yet.</p>}
+      </details>
+    </>
+  )
+}
+function useHQBot(id?: string) {
+  return useHQ((s) => s.bots.find((b) => !b.members && b.id === id))
+}
+
+export function TaskSettings({ list, apply, protect, busy, back, reminders }: SubpageProps & { reminders?: () => void }) {
+  const [before] = useState(list.settings!)
+  const [fields, stage] = useState<Partial<TaskPreferences>>({})
+  function change(update: Partial<TaskPreferences>) {
+    stage((prev) => {
+      const next = { ...prev, ...update }
+      for (const k of Object.keys(next) as (keyof TaskPreferences)[])
+        if (next[k] === before[k]) delete next[k]
+      return next
+    })
+  }
+  const value = { ...before, ...fields },
+    dirty = Object.keys(fields).length > 0
+  useProtect(dirty, protect, 'task settings')
+  return (
+    <form
+      className="task-form expanded"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (dirty && (await apply({ kind: 'preferences', before, fields }, 'Task settings saved'))) back()
+      }}
+    >
+      <h3>Task settings</h3>
+      {reminders && (
+        <div className="task-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={reminders}>
+            Import from Apple Reminders
+          </button>
+        </div>
+      )}
+      <p>
+        Applies to all Bots on this gateway. Turning Tasks off keeps your lists and stops background
+        preparation.
+      </p>
+      <fieldset className="task-fields" disabled={busy}>
+        <label>
+          <input
+            type="checkbox"
+            checked={value.enabled}
+            onChange={(e) => change({ enabled: e.target.checked })}
+          />{' '}
+          Enable Tasks
+        </label>
+        {list.goals && (
+          <label>
+            <input
+              type="checkbox"
+              checked={value.goals}
+              onChange={(e) => change({ goals: e.target.checked })}
+            />{' '}
+            Enable Goals
+          </label>
+        )}
+        <label>
+          Capture from chat
+          <select
+            className="field"
+            value={value.capture}
+            onChange={(e) => change({ capture: e.target.value as TaskPreferences['capture'] })}
+          >
+            <option value="ask">Ask first</option>
+            <option value="auto">Automatically</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+        <label>
+          Preparation runs per day
+          <input
+            type="number"
+            className="field"
+            required
+            min={0}
+            max={100}
+            value={value.prep_per_day}
+            onChange={(e) => change({ prep_per_day: e.target.valueAsNumber })}
+          />
+        </label>
+        <label>
+          Preparation interval in hours
+          <input
+            type="number"
+            className="field"
+            required
+            min={1}
+            max={24}
+            value={value.prep_every_hours}
+            onChange={(e) => change({ prep_every_hours: e.target.valueAsNumber })}
+          />
+        </label>
+        <label>
+          Quiet hours start
+          <input
+            className="field"
+            required
+            type="time"
+            value={value.quiet_start}
+            onChange={(e) => change({ quiet_start: e.target.value })}
+          />
+        </label>
+        <label>
+          Quiet hours end
+          <input
+            className="field"
+            required
+            type="time"
+            value={value.quiet_end}
+            onChange={(e) => change({ quiet_end: e.target.value })}
+          />
+        </label>
+        {list.ideas && (
+          <>
+            <label className="task-notes">
+              <input
+                type="checkbox"
+                checked={value.ideas}
+                onChange={(e) => change({ ideas: e.target.checked })}
+              />{' '}
+              Suggest tasks daily using the Bots and sources configured in HQ. By default this reads recent
+              chats and memory and may use model credits.
+            </label>
+            {value.ideas && (
+              <>
+                <label>
+                  Suggestion time
+                  <input
+                    className="field"
+                    type="time"
+                    required
+                    value={value.ideas_at}
+                    onChange={(e) => change({ ideas_at: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Suggestions per day
+                  <input
+                    className="field"
+                    type="number"
+                    min={1}
+                    max={5}
+                    required
+                    value={value.ideas_max}
+                    onChange={(e) => change({ ideas_max: e.target.valueAsNumber })}
+                  />
+                </label>
+              </>
+            )}
+          </>
+        )}
+      </fieldset>
+      <div className="task-actions">
+        <button type="button" className="secondary" onClick={back}>
+          Cancel
+        </button>
+        <button className="primary" disabled={busy || !dirty}>
+          Save settings
+        </button>
+      </div>
+    </form>
+  )
+}
+
+export function useProtect(dirty: boolean, protect: SubpageProps['protect'], name: string) {
+  useEffect(() => {
+    if (dirty) {
+      protect(name)
+      return () => protect()
+    }
+  }, [dirty, protect, name])
+}
+export function TaskLists({
+  section,
+  rev,
+  busy,
+  back,
+  protect,
+  apply,
+}: { section: TaskSection; rev: number } & Omit<SubpageProps, 'list' | 'bots'>) {
+  const [value, change] = useState(section)
+  const [remove, confirm] = useState(false)
+  const dirty = value !== section
+  useProtect(dirty, protect, 'list')
+  return (
+    <form
+      className="task-form expanded"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (
+          await apply(
+            { kind: 'section', section: value, rev, remove },
+            remove ? 'List deleted' : 'List saved',
+          )
+        )
+          back()
+      }}
+    >
+      <h3>Edit list</h3>
+      <fieldset className="task-fields" disabled={busy || remove}>
+        <label>
+          List name
+          <input
+            className="field"
+            required
+            maxLength={60}
+            value={value.name}
+            onChange={(e) => change({ ...value, name: e.target.value })}
+          />
+        </label>
+        <label>
+          List color
+          <select
+            className="field"
+            value={value.color || ''}
+            onChange={(e) => change({ ...value, color: e.target.value })}
+          >
+            <option value="">Default</option>
+            {taskColors.map((c) => (
+              <option key={c} value={c}>
+                {c[0].toUpperCase() + c.slice(1)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={value.today !== false}
+            onChange={(e) => change({ ...value, today: e.target.checked })}
+          />{' '}
+          Show next tasks in Today
+        </label>
+      </fieldset>
+      {remove && <p>Delete “{section.name}”? Tasks stay in your workspace without a list.</p>}
+      <div className="task-actions">
+        {!remove && (
+          <button type="button" className="danger" disabled={busy} onClick={() => confirm(true)}>
+            Delete list
+          </button>
+        )}
+        <button className="secondary" type="button" onClick={() => (remove ? confirm(false) : back())}>
+          Cancel
+        </button>
+        <button className="primary" disabled={busy || (!remove && (!dirty || !value.name.trim()))}>
+          {remove ? 'Confirm deletion' : 'Save list'}
+        </button>
+      </div>
+    </form>
+  )
+}
+export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
+  const name = (id: string) => bots.find((b) => b.id === id)?.name || id
+  const [undo, confirm] = useState('')
+  const [checking, check] = useState(false)
+  const [failure, fail] = useState<{ id: string; message: string }>()
+  const busy = saving || checking
+  async function answer(
+    button: HTMLButtonElement,
+    offer: TaskOffer,
+    action: 'accept' | 'decline' | 'undo',
+    message: string,
+  ) {
+    if (busy) return
+    const change: TaskChange = { kind: 'offer', id: offer.id, action }
+    if (offer.kind === 'list') return apply(change, message)
+    // A check-in can stay open while another client disables Goals. Match
+    // the proposal again before acting, just as we do for a card in chat.
+    fail(undefined)
+    check(true)
+    try {
+      const latest = await window.hq.call('tasks', { profile: 'default' })
+      if (!button.isConnected) return
+      if (latest.enabled === false) throw Error('Tasks is turned off in HQ.')
+      if (latest.settings?.goals === false) throw Error('Goals is turned off in HQ.')
+      const current = latest.offers?.find((o) => o.id === offer.id)
+      if (!current || JSON.stringify(current) !== JSON.stringify(offer))
+        throw Error('This proposal changed in HQ. Refresh Tasks and review it again.')
+      await apply(change, message)
+    } catch (error) {
+      fail({ id: offer.id, message: errorText(error) })
+    } finally {
+      check(false)
+    }
+  }
+  if (list.enabled === false) return <p className="tasks-empty">Tasks is turned off in HQ.</p>
+  return (
+    <>
+      <Section title="Suggested tasks">
+        {list.ideas?.length ? (
+          list.ideas.map((i) => (
+            <Row
+              key={i.id}
+              detail={
+                <>
+                  {[i.why, i.help, name(i.bot)].filter(Boolean).join(' · ')}
+                  <span className="task-inline">
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        void apply({ kind: 'idea', id: i.id, action: 'dismiss' }, 'Suggestion dismissed')
+                      }
+                    >
+                      Dismiss
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() => void apply({ kind: 'idea', id: i.id, action: 'add' }, 'Task saved')}
+                    >
+                      Add task
+                    </button>
+                    {i.who !== 'me' && (
+                      <button
+                        disabled={busy}
+                        onClick={() => void apply({ kind: 'idea', id: i.id, action: 'start' }, 'Task saved')}
+                      >
+                        Add and start
+                      </button>
+                    )}
+                  </span>
+                </>
+              }
+            >
+              {i.title}
+            </Row>
+          ))
+        ) : (
+          <Row>
+            {list.settings?.ideas ? 'No new suggestions.' : 'Enable daily suggestions in Task settings.'}
+          </Row>
+        )}
+      </Section>
+      <Section title="Proposals from Bots">
+        {list.offers?.length ? (
+          list.offers.map((o) => (
+            <Row
+              key={o.id}
+              detail={
+                <>
+                  {[name(o.bot), o.summary, o.why, ...o.milestones, ...o.tasks].filter(Boolean).join(' · ')}
+                  {failure?.id === o.id && <span role="alert"> {failure.message}</span>}
+                  <span className="task-inline">
+                    {o.state === 'new' ? (
+                      <>
+                        <button
+                          className="secondary"
+                          disabled={busy}
+                          onClick={(e) => void answer(e.currentTarget, o, 'decline', 'Proposal declined')}
+                        >
+                          Decline
+                        </button>
+                        <button
+                          className="primary"
+                          disabled={busy}
+                          onClick={(e) => void answer(e.currentTarget, o, 'accept', 'Proposal accepted')}
+                        >
+                          Accept proposal
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {o.move && (
+                          <>
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                void apply({ kind: 'offer', id: o.id, action: 'move' }, 'Tasks moved')
+                              }
+                            >
+                              Move existing tasks
+                            </button>
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                void apply({ kind: 'offer', id: o.id, action: 'leave' }, 'Tasks kept')
+                              }
+                            >
+                              Leave in place
+                            </button>
+                          </>
+                        )}
+                        {undo === o.id ? (
+                          <>
+                            <span>Remove unchanged items added by this proposal?</span>
+                            <button onClick={() => confirm('')}>Keep</button>
+                            <button
+                              className="danger"
+                              disabled={busy}
+                              onClick={(e) => void answer(e.currentTarget, o, 'undo', 'Acceptance undone')}
+                            >
+                              Undo acceptance
+                            </button>
+                          </>
+                        ) : (
+                          <button disabled={busy} onClick={() => confirm(o.id)}>
+                            Undo accepted proposal
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </span>
+                </>
+              }
+            >
+              {o.title || list.goals?.find((g) => g.id === o.goal)?.title || o.kind} ·{' '}
+              {o.kind === 'checkin' ? 'Check-in' : o.kind}
+            </Row>
+          ))
+        ) : (
+          <Row>No pending proposals.</Row>
+        )}
+      </Section>
+    </>
+  )
+}

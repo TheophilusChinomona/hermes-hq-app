@@ -1,0 +1,286 @@
+"""Build HQ's native Mac tools alongside HQ Bot from a clean public source archive."""
+import argparse
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent.parent
+BUILD = BASE / 'release/workspace'
+REV = '96104dafcd1227c34a49a52be01d16fe55af7d4c'
+ARCHIVE_REPO = BASE.parent if (BASE.parent / '.git').exists() else Path.home() / 'Projects/hermes-hq-app'
+SOURCE = Path(os.getenv('HQ_WORKSPACE_SOURCE', ARCHIVE_REPO)).expanduser().resolve()
+NAME = 'HQ Workspace'
+FACE_PATCHES = [BASE / 'native' / patch for patch in
+                ('phone-faces.patch', 'hq-face-model.patch', 'hq-face-art.patch', 'hq-face-badges.patch')]
+
+
+def run(*command, cwd=None):
+    # Apply patch paths relative to the extracted archive under v2, even
+    # when Git would otherwise discover the enclosing native repository.
+    env = None
+    if command[:2] == ('git', 'apply') and cwd == BASE:
+        env = {**os.environ, 'GIT_CEILING_DIRECTORIES': str(BASE.parent)}
+    subprocess.run(command, cwd=cwd, check=True, env=env)
+
+
+def check_phone_template(src):
+    """Keep the public source's non-routable phone and callback endpoints."""
+    client = (src / 'App/PhoneCalls/samplehostClient.swift').read_text()
+    for required in ('https://api.samplehost.invalid/v2', 'https://voice-events.invalid/hermes-hq',
+                     'https://ask-owner.invalid/hermes-hq', 'HQ_SAMPLEHOST_BASE_URL'):
+        if required not in client:
+            raise ValueError('Review the phone provider template in the pinned archive.')
+
+
+def assemble(src, mobile):
+    archive = src / 'source.tar'
+    run('git', '-C', SOURCE, 'archive', '--format=tar', '-o', archive, REV)
+    run('/usr/bin/tar', '-xf', archive, cwd=src)
+    archive.unlink()
+    entries = json.loads((BASE / 'native/places.json').read_text())
+    places = [key for group in entries.values() for key in group]
+    assert len(set(places)) == len(places)
+    template = (BASE / 'native/WorkspaceRoute.swift').read_text()
+    (src / 'App/WorkspaceRoute.swift').write_text(template.replace('[/* HQ_BOT_PLACES */]', json.dumps(places)))
+    app = src / 'App/AppDelegate.swift'
+    source = app.read_text()
+    anchor = 'private func open(_ url: URL) {'
+    assert source.count(anchor) == 1
+    app.write_text(source.replace(anchor, anchor + '\n        #if targetEnvironment(macCatalyst)\n'
+                                           '        if WorkspaceRoute.handle(url) { return }\n        #endif'))
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/preview-models.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/project-icons.patch', cwd=BASE)
+    run('node', '--import', 'tsx', BASE / 'scripts/project-icons.mjs', src, cwd=BASE)
+    # Only borrow the extension dependencies, never the original account identity.
+    if mobile:
+        # Patch only the disposable archive. Run from the project root because
+        # git apply in a subdirectory silently skips files outside its prefix.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/phone-tabs.patch', BASE / 'native/phone-dock.patch',
+            BASE / 'native/phone-bots.patch', BASE / 'native/phone-sessions.patch',
+            BASE / 'native/phone-bot-info.patch', *FACE_PATCHES,
+            BASE / 'native/phone-models.patch', cwd=BASE)
+        from face_art import generate
+        generate(src / 'App/Heads/HQFaceArt.swift')
+        shutil.copy2(BASE / 'native/PhoneDock.swift', src / 'App/Root/PhoneDock.swift')
+        shutil.copy2(BASE / 'native/WorkViewPicker.swift', src / 'App/Kit/WorkViewPicker.swift')
+        shutil.copy2(BASE / 'native/PhonePageInput.swift', src / 'App/Kit/PhonePageInput.swift')
+        shutil.copy2(BASE / 'native/PhoneSessions.swift', src / 'App/Sessions/PhoneSessions.swift')
+        shutil.copy2(BASE / 'native/PhoneBotInfo.swift', src / 'App/BotInfo/PhoneBotInfo.swift')
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/mobile-workspace.patch', BASE / 'native/phone-helpers.patch', cwd=BASE)
+        overlay = src / 'project-original.yml'
+        spec = overlay.read_text()
+        assert 'HQ_IDENTITY_CHOICE: original' in spec
+        overlay.write_text(spec.replace('HQ_IDENTITY_CHOICE: original', 'HQ_IDENTITY_CHOICE: native'))
+        # Xcode embeds simulated entitlements in the Mach-O at link time.
+        # Use only private simulator groups. No production team, provisioned
+        # service or existing application group is involved in this preview.
+        prefix = 'HQBOTLOCAL.com.hqbot.mobile.preview'
+        # Keep the archived signing contracts available for inspection. Only
+        # the simulator targets read these separate, unprovisioned groups.
+        preview = src / 'HQBotSimulator'
+        preview.mkdir()
+        project_spec = src / 'project.yml'
+        configuration = project_spec.read_text()
+        for path, extension, groups in (
+            ('App/Identity/HermesHQ-native.entitlements', '', ('', '.push', '.share', '.widgets')),
+            ('NotificationService/NotificationService.entitlements', '.notifications', ('.push',)),
+            ('ShareExtension/ShareExtension.entitlements', '.share', ('.share',)),
+            ('TalkActivityWidget/HermesHQTalkActivity.entitlements', '.talk', ('.widgets', '.push')),
+        ):
+            template = path.replace('HermesHQ-native.', 'HermesHQ-$(HQ_IDENTITY).')
+            setting = 'CODE_SIGN_ENTITLEMENTS: ' + template
+            if configuration.count(setting) != 1:
+                raise ValueError('Review the signing settings for ' + path)
+            target = preview / Path(path).name
+            configuration = configuration.replace(
+                setting, 'CODE_SIGN_ENTITLEMENTS: ' + str(target.relative_to(src)))
+            target.write_bytes(plistlib.dumps({
+                'application-identifier': prefix + extension,
+                'keychain-access-groups': [prefix + group for group in groups],
+            }))
+        project_spec.write_text(configuration)
+    # The public archive pins “HQ” in English. Let the bundle display name
+    # supplied by this build win everywhere, including localized memo notices.
+    labels = src / 'App/Resources/en.lproj/InfoPlist.strings'
+    lines = labels.read_text().splitlines(keepends=True)
+    labels.write_text(''.join(line for line in lines
+                              if not line.startswith(('"CFBundleDisplayName"', '"CFBundleName"'))))
+    shutil.copy2(BASE / 'native/AutoPrompt.swift', src / 'HermesKit/Chat/AutoPrompt.swift')
+    shutil.copy2(BASE / 'tests/ios-models/AutoPromptTests.swift', src / 'Tests/Chat/AutoPromptTests.swift')
+    fixes = [BASE / 'native/auto-prompt.patch', BASE / 'native/common-parity.patch', BASE / 'native/connections.patch', BASE / 'native/native-themes.patch',
+             BASE / 'native/soft-cards.patch', BASE / 'native/appearance-reset.patch', BASE / 'native/mac-appearance.patch']
+    if mobile:
+        fixes.extend([BASE / 'native/mobile-parity.patch', BASE / 'native/phone-page-input.patch',
+                      BASE / 'native/phone-quick-actions.patch', BASE / 'native/ios-more.patch',
+                      BASE / 'native/phone-icons.patch'])
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), *fixes, cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-composio.patch', cwd=BASE)
+    shutil.copy2(BASE / 'native/ComposioBrowser.swift', src / 'App/ConnectApps/ComposioBrowser.swift')
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/hq-shared-themes.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-navigation.patch', BASE / 'native/tasks-today.patch',
+            BASE / 'native/work-view-menus.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/task-planner.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/HQNavigation.swift', src / 'App/Root/HQNavigation.swift')
+        run('node', '--import', 'tsx', BASE / 'scripts/ios-navigation.mjs', src, cwd=BASE)
+        run('node', BASE / 'scripts/ios-icons.mjs', src)
+        run('python3', 'scripts/check-default-icon.py', cwd=src)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/dashboard.patch', cwd=BASE)
+        run('node', 'scripts/dashboard-ios.mjs', '--install', src, cwd=BASE)
+    # One first run for the phone, tablet and Catalyst companion. Apply it
+    # after the platform overlays, before XcodeGen indexes the asset catalog.
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/onboarding.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/openclaw-hq.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-question-dismissals.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/question-context.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/queue-cancellation.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-approval-resume.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-chat-title.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-main-bot.patch', BASE / 'native/phone-bot-roster.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/work-toolbars.patch', BASE / 'native/quick-thinking.patch',
+            BASE / 'native/model-browser.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/tile-input.patch', BASE / 'native/chat-actions.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-page-input-preference.patch',
+            BASE / 'native/phone-page-input-viewers.patch', BASE / 'native/phone-more-usage.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-marketplace.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-soft-edge.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-feature-colors.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-more-updates.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/MoreUpdates.swift', src / 'App/Pages/MoreUpdates.swift')
+        shutil.copy2(BASE / 'native/MoreUsage.swift', src / 'App/Pages/MoreUsage.swift')
+        shutil.copy2(BASE / 'native/BotChatInput.swift', src / 'App/Bots/BotChatInput.swift')
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-gbrain.patch',
+            BASE / 'native/phone-appearance.patch', cwd=BASE)
+        for name in ('GBrainAPI.swift', 'GBrainChat.swift', 'GBrainReader.swift'):
+            shutil.copy2(BASE / 'native' / name, src / 'App/Capabilities/PluginPages' / name)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-page-actions.patch', cwd=BASE)
+        shutil.copy2(BASE / 'src/shared/composioDirectory.json', src / 'App/Resources/composioDirectory.json')
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-openclaw.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/PageQuickAction.swift', src / 'App/Kit/PageQuickAction.swift')
+        shutil.copy2(BASE / 'native/PageActionSettings.swift', src / 'App/Settings/Appearance/PageActionSettings.swift')
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-linked-bots.patch',
+            BASE / 'native/phone-linked-bots-demo.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/LinkedBots.swift', src / 'App/Bots/LinkedBots.swift')
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-session-draft.patch',
+            BASE / 'native/phone-usage-placement.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/SessionDraft.swift', src / 'App/Sessions/SessionDraft.swift')
+    shutil.copy2(BASE / 'native/SetupGuide.swift', src / 'App/Onboarding/WelcomeView.swift')
+    run('node', BASE / 'scripts/setup-art.mjs', src, cwd=BASE)
+    check_phone_template(src)
+    run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
+        'xcodegen', 'generate', '-q', cwd=src)
+    project = src / 'HermesHQNative.xcodeproj'
+    resolved = project / 'project.xcworkspace/xcshareddata/swiftpm'
+    resolved.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src / 'Package.resolved', resolved)
+    return project
+
+
+def simulator(src, project, destination=None, *, debug=False):
+    # Keep the stock phone and tablet targets, widgets, share and notification
+    # extensions intact. The Mac-only deep link handler is compiled out here.
+    configuration = 'Debug' if debug else 'Release'
+    run('nice', '-n', '10', 'xcodebuild', '-project', project, '-scheme', 'HermesHQNative',
+        '-destination', 'generic/platform=iOS Simulator', '-configuration', configuration,
+        '-derivedDataPath', BUILD / 'ios-derived', '-onlyUsePackageVersionsFromResolvedFile',
+        '-jobs', '7', '-quiet', 'CODE_SIGNING_ALLOWED=YES', 'AD_HOC_CODE_SIGNING_ALLOWED=YES',
+        'DEVELOPMENT_TEAM=', 'CODE_SIGN_IDENTITY=-', 'CODE_SIGN_STYLE=Manual',
+        'COMPILER_INDEX_STORE_ENABLE=NO',
+        'SWIFT_COMPILATION_MODE=incremental', 'SWIFT_OPTIMIZATION_LEVEL=-Onone',
+        'DEBUG_INFORMATION_FORMAT=dwarf', 'ARCHS=arm64', 'MARKETING_VERSION=2.0',
+        'HQ_APP_BUNDLE_ID=com.hqbot.mobile.preview',
+        'HQ_KEYCHAIN_SERVICE=com.hqbot.mobile.preview', 'HQ_URL_SCHEME=hqbot-mobile-preview',
+        'HQ_URL_NAME=com.hqbot.mobile.preview', 'HQ_BUNDLE_DISPLAY_NAME=HQ Bot', 'build', cwd=src)
+    product = BUILD / f'ios-derived/Build/Products/{configuration}-iphonesimulator/HermesHQNative.app'
+    bundle = src / 'HQ Bot.app'
+    run('/usr/bin/ditto', product, bundle)
+    extensions = {p.stem for p in (bundle / 'PlugIns').glob('*.appex')}
+    assert extensions >= {'HermesHQNotifications', 'HermesHQShare', 'HermesHQTalkActivity'}, extensions
+    # A picker preview can load even when iOS cannot switch to its icon.
+    alternates = {p.stem for p in (src / 'App/Resources/AppIcons').glob('*.icon')}
+    info = plistlib.loads((bundle / 'Info.plist').read_bytes())
+    for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
+        icons = info[key]
+        assert icons['CFBundlePrimaryIcon']['CFBundleIconName'] == 'AppIcon'
+        assert set(icons['CFBundleAlternateIcons']) == alternates, key
+    shutil.copy2(src / 'LICENSE', bundle / 'HQ-LICENSE.txt')
+    run('codesign', '-s', '-', '--force', '--preserve-metadata=entitlements', '--timestamp=none', bundle)
+    sections = subprocess.check_output(['otool', '-l', bundle / 'HermesHQNative'], text=True)
+    assert '__entitlements' in sections, 'The iOS simulator requires embedded local Keychain entitlements.'
+    run('codesign', '--verify', '--deep', '--strict', bundle)
+    dest = (destination or BASE / 'release/ios-simulator') / bundle.name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        shutil.rmtree(dest)
+    bundle.rename(dest)
+    print('Built simulator preview', dest)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--local-v2', action='store_true', help='Use a separate Mac app identity for local v2 checks')
+    parser.add_argument('--ios-simulator', action='store_true')
+    parser.add_argument('--debug-simulator', action='store_true', help='Build the simulator with local fixture hooks')
+    args = parser.parse_args()
+    if args.local_v2 and args.ios_simulator:
+        parser.error('--local-v2 is a Mac build')
+    if args.debug_simulator and not args.ios_simulator:
+        parser.error('--debug-simulator requires --ios-simulator')
+    BUILD.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+        src = Path(tmp)
+        project = assemble(src, args.ios_simulator)
+        if args.ios_simulator:
+            if args.debug_simulator:
+                return simulator(src, project, BASE / 'release/ios-debug', debug=True)
+            return simulator(src, project)
+        name = 'HQ Bot 2 Local Workspace' if args.local_v2 else NAME
+        identity = 'com.hqbot.local2.mac.workspace' if args.local_v2 else 'com.hqbot.desktop.workspace'
+        scheme = 'hqbot-local2-workspace' if args.local_v2 else 'hqbot-workspace'
+        if args.local_v2:
+            route = src / 'App/WorkspaceRoute.swift'
+            template = route.read_text()
+            if template.count('"hqbot-workspace"') != 1:
+                raise RuntimeError('Check the Workspace route before packaging this build.')
+            route.write_text(template.replace('"hqbot-workspace"', f'"{scheme}"'))
+        dd = BUILD / ('derived-local-v2' if args.local_v2 else 'derived')
+        # No provisioned identifiers, user credentials or distribution signing.
+        run('nice', '-n', '10', 'xcodebuild', '-project', project, '-scheme', 'HermesHQNative',
+            '-destination', 'platform=macOS,variant=Mac Catalyst', '-configuration', 'Release',
+            '-derivedDataPath', dd, '-onlyUsePackageVersionsFromResolvedFile',
+            '-jobs', '6', '-quiet', 'CODE_SIGNING_ALLOWED=NO', 'COMPILER_INDEX_STORE_ENABLE=NO',
+            'SWIFT_COMPILATION_MODE=incremental', 'SWIFT_OPTIMIZATION_LEVEL=-Onone',
+            'DEBUG_INFORMATION_FORMAT=dwarf', 'HQ_APP_BUNDLE_ID=' + identity,
+            'HQ_KEYCHAIN_SERVICE=' + identity, 'HQ_URL_SCHEME=' + scheme,
+            'HQ_URL_NAME=' + identity, 'HQ_BUNDLE_DISPLAY_NAME=' + name,
+            'build', cwd=src)
+        product = dd / 'Build/Products/Release-maccatalyst/HQ.app'
+        bundle = src / (name + '.app')
+        run('/usr/bin/ditto', product, bundle)
+        resources = bundle / 'Contents/Resources'
+        shutil.copy2(src / 'LICENSE', resources / 'HQ-LICENSE.txt')
+        declarations = json.loads((BASE / 'native/places.json').read_text())
+        (resources / 'workspace-routes.json').write_text(json.dumps(declarations))
+        entitlements = plistlib.loads((src / 'App/Identity/HermesHQ-native-mac.entitlements').read_bytes())
+        local = src / 'Local.entitlements'
+        local.write_bytes(plistlib.dumps({k:v for k,v in entitlements.items() if k.startswith('com.apple.security.')}))
+        for framework in (bundle / 'Contents/Frameworks').glob('*.framework'):
+            run('codesign', '-s', '-', '--force', '--timestamp=none', framework)
+        run('codesign', '-s', '-', '--force', '--timestamp=none', '--entitlements', local, bundle)
+        run('codesign', '--verify', '--deep', '--strict', bundle)
+        dest = BUILD / bundle.name
+        if dest.exists():
+            shutil.rmtree(dest)
+        bundle.rename(dest)
+        print('Built', dest)
+
+
+if __name__ == '__main__':
+    main()

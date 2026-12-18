@@ -1,0 +1,125 @@
+diff --git a/App/Bots/BotRowViews.swift b/App/Bots/BotRowViews.swift
+--- a/App/Bots/BotRowViews.swift
++++ b/App/Bots/BotRowViews.swift
+@@ -349,16 +349,16 @@
+ /// The iOS/Native bot row's geometry; scales with UI Scale on Mac (`MacGlyph.chromeScale`) so faces and heights don't freeze while text grows.
+ @MainActor enum BotRowMetrics {
+     private static var macFactor: CGFloat { DeviceWord.isMac ? MacGlyph.chromeScale : 1 }
+-    static var face: CGFloat { (Density.ios(50, 34) * macFactor).rounded() }
+-    static var gap: CGFloat { Density.ios(12, 10) }
++    static var face: CGFloat { (Density.ios(48, 36) * macFactor).rounded() }
++    static var gap: CGFloat { Density.ios(13, 11) }
+     static var leading: CGFloat { ListGutter.side }
+-    static var padV: CGFloat { Density.ios(10, 6) }
+-    static var minHeight: CGFloat { (Density.ios(74, 50) * macFactor).rounded() }
++    static var padV: CGFloat { Density.ios(12, 9) }
++    static var minHeight: CGFloat { (Density.ios(76, 56) * macFactor).rounded() }
+     /// Where the separator starts: under the text.
+     static var textLeading: CGFloat { leading + face + gap }
+ }
+ 
+-/// One bot row: 50 pt head, name + time, two-line preview, unread circle at the trailing edge. [botsminimal] No ⋯: a
++/// One bot row: head, name + time, single-line preview, unread circle at the trailing edge. [botsminimal] No ⋯: a
+ /// long press holds the row's menu (owner, 2026-10-27).
+ struct BotRowView: View {
+     var bot: Bot
+@@ -377,9 +377,10 @@
+     private var glyph: CGFloat { DeviceWord.isMac ? MacGlyph.accessorySize : rawGlyph }
+ 
+     private var large: Bool { typeSize.isAccessibilitySize }
+-    /// [mac-polish-1209] The name's weight. On the Mac a resting row is regular and an unread or working one medium
+-    /// (every row was semibold, so nothing stood out); the iPhone keeps semibold.
+-    private var nameWeight: Font.Weight { DeviceWord.isMac ? (bot.unread || bot.isWorking ? .medium : .regular) : .semibold }
++    private var nameWeight: Font.Weight {
++        if DeviceWord.isMac { return bot.unread || bot.isWorking ? .medium : .regular }
++        return bot.unread ? .semibold : .medium
++    }
+     /// The live mute, so VoiceOver reads a timed one's end ("Muted until 6:30 PM").
+     private var muteForVoiceOver: BotMute? { muted ? BotMuteCenter.shared.mute(of: bot.id) : nil }
+ 
+@@ -470,7 +471,7 @@
+             HStack(alignment: large ? .top : .center, spacing: BotRowMetrics.gap) {
+                 BotAvatar(bot: bot, size: BotRowMetrics.face, accountId: accountId)
+                     .padding(.top, large ? dp(4) : 0)
+-                VStack(alignment: .leading, spacing: Density.compact ? dp(1) : dp(4)) {
++                VStack(alignment: .leading, spacing: Density.compact ? dp(2) : dp(4)) {
+                     topLine
+                     bottomLine
+                     // [a11y] At accessibility sizes the pin, bell and unread dot sit on the time's line, so the
+@@ -544,9 +545,8 @@
+             previewText(line, in: Density.compact ? .footnote : .subheadline)
+                 .font(Font.hq(Density.compact ? .footnote : .subheadline))
+                 .foregroundStyle(line.tone == .tint ? Color.hqTint : line.tone == .attention ? Color.hqOrange : Color.hqLabel2)
+-                // [mac] Stress test 2026-10-28: one line in both looks. [toolnow] A step's line too: the row keeps its
+-                // height as the steps change.
+-                .lineLimit(large ? 3 : DeviceWord.isMac || Density.compact || (bot.step != nil && BotList.rowStatus(bot) == .working) ? 1 : 2)
++                // Keep previews steady as steps change, with extra room at accessibility sizes.
++                .lineLimit(large ? 3 : 1)
+                 .frame(maxWidth: .infinity, alignment: .leading)
+             if !large { marks(topPadded: true) }
+         }
+@@ -568,7 +568,7 @@
+                 .padding(.top, topPadded ? max(0, (previewLine - min(glyph, 26)) / 2) : 0)
+         }
+         if BotList.showsUnread(bot) {
+-            let dot = Density.ios(16, 10)   // [density] the one-line preview's size in Compact
++            let dot = Density.ios(10, 9)   // [density] the one-line preview's size in Compact
+             Circle()
+                 .fill(muted ? Color.hqLabel3 : Color.hqTint)
+                 .frame(width: dot, height: dot)
+@@ -589,9 +589,8 @@
+     var accountId: String? = nil
+     /// [all-gateways] Optional gateway subtitle under the name when pinned bots span multiple gateways.
+     var gatewayTag: String? = nil
+-    /// [compact] 60 pt (was 72): the pinned row was the tallest thing on the Bots tab (owner 2026-10-17: too big).
+     /// On Mac, compact 42 pt heads keep 4 pinned bots cleanly aligned in a single horizontal strip.
+-    static var face: CGFloat { DeviceWord.isMac ? HQFont.scaled(42) : Density.ios(60, 44) }
++    static var face: CGFloat { DeviceWord.isMac ? HQFont.scaled(42) : Density.ios(64, 50) }
+     static let gap: CGFloat = MacIdiom.pt(6)
+ 
+     var body: some View {
+@@ -850,7 +849,7 @@
+         // [soft-cards] On a card the name stands as far under the card's top as the last row's words over its foot:
+         // no room above for parting it from the group before (the card's own edge does that).
+         .frame(minHeight: BackdropCards.live ? Density.ios(34, 28) : Density.ios(44, 34))   // [density]
+-        .padding(.top, BackdropCards.live ? 0 : Density.compact ? dp(4) : dp(8))
++        .padding(.top, BackdropCards.live ? 0 : Density.compact ? dp(8) : dp(12))
+         .contentShape(Rectangle())
+         .onHover { headerHovered = $0 }
+         .modifier(SectionHeaderAccessibility(label: spokenLabel, collapsed: collapsed, actions: actions))
+diff --git a/App/Root/HQPalette.swift b/App/Root/HQPalette.swift
+--- a/App/Root/HQPalette.swift
++++ b/App/Root/HQPalette.swift
+@@ -42,6 +42,15 @@
+         }
+         let share = HQAccessibility.reduceTransparency ? 1 : PortalChrome.panelShare(dark: dark)
+         return ChatPalette.sidebar.resolvedColor(with: traits).withAlphaComponent(share)
++    }
++    // Keep custom skins, backdrops and increased contrast on their own palette.
++    static let botList = UIColor { @Sendable traits in
++        guard traits.accessibilityContrast != .high,
++              ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self], { $0.isStandardLook && !$0.state.highContrast })
++        else { return listPanel.resolvedColor(with: traits) }
++        return traits.userInterfaceStyle == .dark
++            ? page.resolvedColor(with: traits)
++            : UIColor(red: 250/255, green: 249/255, blue: 246/255, alpha: 1)
+     }
+     static let listPanelRows = UIColor { @Sendable traits in
+         ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self], { PortalChrome.paintsPanel($0.state) })
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -287,11 +287,11 @@
+ 
+     override func viewDidLoad() {
+         super.viewDidLoad()
+-        view.backgroundColor = HQPalette.listPanel   // [portal] the desktop's panel on the Mac; `panePage` elsewhere
++        view.backgroundColor = HQPalette.botList
+         if DeviceWord.isMac { PortalGrainView.install(.panel, in: view) }
+         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: makeLayout())
+         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+-        collectionView.backgroundColor = HQPalette.listPanelRows
++        collectionView.backgroundColor = .clear
+         collectionView.delegate = self
+         collectionView.alwaysBounceVertical = true
+         collectionView.keyboardDismissMode = .onDrag

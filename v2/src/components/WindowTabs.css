@@ -1,0 +1,213 @@
+.window-bar {
+  --tab-inset: calc((var(--window-bar-height) - var(--action-height)) / 2);
+  position: absolute;
+  z-index: 5;
+  inset: 0 0 auto;
+  height: var(--window-bar-height);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: calc(var(--sidebar-toggle-x) + var(--control-size) + 4px) 20px;
+}
+@media (min-width: 1050px) {
+  .window-bar {
+    /* Keep a draggable area after the controls when many tabs are open. */
+    padding-inline-end: min(10vw, 120px);
+  }
+}
+.window-bar .icon-button.window-overflow {
+  width: auto;
+  padding-inline: 6px;
+  gap: 3px;
+  border-radius: var(--radius-small);
+  font-size: var(--type-control);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+/* Reserve the same space with or without the badge. Shrinking the track just
+   to display a count would itself change the number of tabs in view. */
+.window-bar .window-overflow:has(span) {
+  min-width: 52px;
+}
+.window-bar .window-overflow:not(:has(span)) {
+  margin-inline-end: calc(52px - var(--control-compact));
+}
+.window-tabs {
+  display: flex;
+  align-self: flex-start;
+  gap: 4px;
+  min-width: 0;
+  /* Cover the shelf hairline under the selection, including both curved ends. */
+  height: calc(100% + 1px);
+  padding: var(--tab-inset) var(--radius-small) 0;
+  scroll-padding-inline: calc(20px + var(--radius-small));
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+  -webkit-app-region: no-drag;
+}
+.window-tabs:empty {
+  display: none;
+}
+.window-tabs[data-more-left] {
+  --fade-left: 20px;
+}
+.window-tabs[data-more-right] {
+  --fade-right: 20px;
+}
+.window-tabs:is([data-more-left], [data-more-right]) {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    currentColor var(--fade-left, 0px),
+    currentColor calc(100% - var(--fade-right, 0px)),
+    transparent
+  );
+}
+.window-tab {
+  position: relative;
+  width: max-content;
+  min-width: 96px;
+  max-width: 256px;
+  touch-action: pan-y;
+}
+.window-tab[data-session] {
+  min-width: 128px;
+}
+.window-tab[data-group-start] {
+  margin-inline-start: 16px;
+}
+.window-tab[data-group-start]::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: -10px;
+  top: 6px;
+  height: 20px;
+  border-inline-start: 1px solid var(--strong);
+}
+.window-tab [role='tab'] {
+  position: relative;
+  height: var(--action-height);
+  width: 100%;
+  justify-content: flex-start;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  font-size: var(--type-control);
+  color: var(--muted);
+}
+.window-tab [role='tab'] svg {
+  flex: none;
+}
+.window-tab [role='tab']:focus-visible {
+  outline-offset: -3px;
+}
+.window-tab:hover [aria-selected='false'] {
+  color: var(--text);
+  background: var(--hover);
+}
+.window-tab [role='tab']:active:not(:disabled) {
+  transform: none;
+}
+.window-tab [role='tab'][aria-selected='true'] {
+  z-index: 1;
+  height: 100%;
+  padding-bottom: calc(var(--tab-inset) + 2px);
+  border-color: var(--line);
+  border-bottom: 0;
+  border-radius: var(--radius-small) var(--radius-small) 0 0;
+  background: var(--pane);
+  color: var(--text);
+  font-weight: 500;
+  transform: none;
+}
+/* Draw each foot as the outside of a rounded corner. Clip the pane-colored
+   shadow to the corner square so it only fills the area below the curve. */
+.window-tab [aria-selected='true']::before,
+.window-tab [aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: calc(var(--radius-small) + 1px);
+  height: calc(var(--radius-small) + 1px);
+  box-sizing: border-box;
+  right: 100%;
+  border: solid var(--line);
+  border-width: 0 1px 1px 0;
+  border-bottom-right-radius: 100%;
+  background: var(--rail);
+  box-shadow: 0 0 0 var(--radius-small) var(--pane);
+  clip-path: inset(0);
+  pointer-events: none;
+}
+.window-tab [aria-selected='true']::after {
+  right: auto;
+  left: 100%;
+  transform: scaleX(-1);
+}
+.window-tab:not(:hover, :has([aria-selected='true']))
+  + .window-tab:not(:hover, [data-group-start], :has([aria-selected='true']))::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -2px;
+  top: 6px;
+  height: 20px;
+  border-left: 1px solid var(--line);
+}
+.window-tab .window-close {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  left: 9px;
+  top: 5px;
+  height: 20px;
+  width: 20px;
+  min-width: 20px;
+  border-radius: 5px;
+  opacity: 0;
+  pointer-events: none;
+}
+.window-tab:hover .window-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+.window-close:hover {
+  background: var(--active);
+}
+.window-tab:hover:has(.window-close) [role='tab'] > svg {
+  visibility: hidden;
+}
+.window-status {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--blue);
+  flex: none;
+}
+.window-status[data-state='Working'] {
+  background: var(--positive);
+}
+.window-status[data-state='Needs you'] {
+  background: var(--usage-warning);
+}
+.window-tabs[data-dragging] .window-tab:not([data-grabbed]) {
+  transition: translate var(--motion-panel) var(--ease-snap);
+}
+.window-tabs[data-dragging] .window-tab::before,
+.window-tabs[data-dragging] .window-tab::after,
+.window-tabs[data-dragging] .window-close {
+  visibility: hidden;
+}
+.window-tab[data-grabbed] {
+  z-index: 2;
+  will-change: translate;
+}
+.window-tab[data-grabbed] [role='tab']:active {
+  cursor: grabbing;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  transform: none;
+}
+.window-tab[data-grabbed]:hover [role='tab'] > svg {
+  visibility: visible;
+}

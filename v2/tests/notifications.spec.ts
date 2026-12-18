@@ -1,0 +1,249 @@
+import {expect,jasper,test} from './support/fixture'
+import { categories } from '../src/shared/notifications'
+import { escapeViewer, openViewer } from './support/viewer'
+import type {Notification as Alert} from 'electron'
+declare global {
+  var savedAlerts:Alert[]
+  var confirmations:string[]
+}
+test('an alert for another session follows the right Bot, clears and cannot replay an approval',async({hq:{app,page,server}})=>{
+  await app.evaluate(({Notification,systemPreferences,dialog})=>{
+    globalThis.savedAlerts=[]
+    globalThis.confirmations=[]
+    Notification.isSupported=()=>true
+    Notification.prototype.show=function(){globalThis.savedAlerts.push(this)}
+    Notification.prototype.close=function(){this.emit('close')}
+    systemPreferences.canPromptTouchID=()=>true
+    systemPreferences.promptTouchID=async explanation=>{globalThis.confirmations.push(explanation)}
+    dialog.showMessageBox=async()=>({response:1,checkboxChecked:false})
+  })
+  await jasper(page)
+  await page.evaluate(()=>{
+    const p=JSON.parse(localStorage.getItem('hq.settings')||'{}')
+    localStorage.setItem('hq.settings',JSON.stringify({...p,approvalActions:true}))
+  })
+  await page.reload()
+  await expect(page.locator('.chat-title')).toContainText('Jasper')
+  const sid='jasper-main'
+  await page.locator('#composer').fill('hold the reply')
+  await page.locator('#composer').press('Enter')
+  await expect.poll(()=>server.active.has(sid)).toBe(true)
+  await page.getByRole('button',{name:'Chat actions'}).click()
+  await page.getByRole('menuitem',{name:'New chat',exact:false}).click()
+  await expect(page.locator('.chat-title .chat-name')).toHaveText('New chat')
+  await page.locator('#composer').fill('Draft for next time')
+  const frame={prompt_id:'approval-1',command:'Review the fixture',choices:['once','deny','session']}
+  server.send('jasper',sid,'approval.request',frame)
+  server.send('jasper',sid,'approval.request',frame)
+  const inspect=()=>app.evaluate(()=>globalThis.savedAlerts.map(a=>[a.title,a.body,...a.actions.map(c=>c.text)]))
+  await expect.poll(inspect).toEqual([['Jasper','Review an approval request','Allow once…','Deny…']])
+  await app.evaluate(()=>globalThis.savedAlerts[0].emit('action',{} as Electron.Event,0))
+  await expect.poll(()=>server.calls.filter(c=>c.method==='approval.respond').length).toBe(1)
+  await app.evaluate(()=>globalThis.savedAlerts[0].emit('action',{} as Electron.Event,1))
+  expect(await app.evaluate(()=>globalThis.confirmations)).toHaveLength(1)
+  await expect(page.locator('#composer')).toHaveValue('Draft for next time')
+  await expect.poll(inspect).toHaveLength(2)
+  expect((await inspect())[1]).toEqual(['Jasper','New reply'])
+  await app.evaluate(()=>globalThis.savedAlerts[1].emit('click'))
+  await expect(page.getByText('Decision received.',{exact:true}).first()).toBeVisible()
+  expect(server.calls.filter(c=>c.method==='approval.respond')).toHaveLength(1)
+})
+test('timed mutes survive reload, support early release and category choices are independent', async({hq:{page,resize}})=>{
+  await jasper(page)
+  const menu=async()=>page.getByTitle('Jasper',{exact:true}).click({button:'right'})
+  await menu()
+  await page.getByRole('menuitem',{name:'Mute Bot'}).click()
+  await page.getByRole('menuitem',{name:'One hour'}).click()
+  await page.reload()
+  await menu()
+  await page.getByRole('menuitem',{name:'Unmute',exact:true}).click()
+  await menu()
+  await expect(page.getByRole('menuitem',{name:'Mute Bot',exact:true})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await resize(520,500)
+  await page.getByRole('button',{name:'Search',exact:true}).click()
+  const search=page.getByRole('combobox').first()
+  await search.fill('Approval requests')
+  await search.press('Enter')
+  const approvals=page.getByRole('switch',{name:'Approval requests'})
+  await expect(approvals).toBeFocused()
+  await approvals.press('Space')
+  await expect(approvals).toHaveAttribute('aria-checked','false')
+  await expect(page.getByRole('switch',{name:'New replies'})).toHaveAttribute('aria-checked','true')
+  await expect(page.getByRole('switch',{name:'Show notification previews'})).toHaveAttribute('aria-checked','false')
+})
+
+test('a withdrawn or expired approval cannot finish through a delayed notification confirmation',async({hq:{app,page,server}})=>{
+  await app.evaluate(({Notification,systemPreferences,dialog})=>{
+    globalThis.savedAlerts=[]
+    Notification.isSupported=()=>true
+    Notification.prototype.show=function(){globalThis.savedAlerts.push(this)}
+    Notification.prototype.close=function(){this.emit('close')}
+    systemPreferences.canPromptTouchID=()=>true
+    dialog.showMessageBox=async()=>({response:1,checkboxChecked:false})
+    systemPreferences.promptTouchID=()=>new Promise<void>(resolve=>{
+      Object.assign(globalThis,{finishAlert:()=>{Object.assign(globalThis,{finishAlert:undefined});resolve()}})
+    })
+  })
+  await jasper(page)
+  await page.evaluate(()=>{
+    const p=JSON.parse(localStorage.getItem('hq.settings')||'{}')
+    localStorage.setItem('hq.settings',JSON.stringify({...p,approvalActions:true}))
+  })
+  await page.reload()
+  await expect(page.locator('.chat-title')).toContainText('Jasper')
+  const sid='jasper-main'
+  await page.locator('#composer').fill('hold the reply')
+  await page.locator('#composer').press('Enter')
+  await expect.poll(()=>server.active.has(sid)).toBe(true)
+  await page.getByRole('button',{name:'Chat actions'}).click()
+  await page.getByRole('menuitem',{name:'New chat',exact:false}).click()
+  await expect(page.locator('.chat-title .chat-name')).toHaveText('New chat')
+  await page.locator('#composer').fill('Unrelated work')
+  const frame={prompt_id:'withdraw',command:'Review proposal.',choices:['once','deny']}
+  server.send('jasper',sid,'approval.request',frame)
+  await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts.length)).toBe(1)
+  await app.evaluate(()=>globalThis.savedAlerts[0].emit('action',{} as Electron.Event,0))
+  await expect.poll(()=>app.evaluate(()=>Reflect.has(globalThis,'finishAlert'))).toBe(true)
+  server.send('jasper',sid,'approval.settled',{prompt_id:'withdraw'})
+  await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts[0].listenerCount('close'))).toBe(0)
+  await app.evaluate(()=>Reflect.get(globalThis,'finishAlert')())
+  server.send('jasper',sid,'approval.request',{...frame,prompt_id:'late',timeout_s:0.65})
+  await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts.length)).toBe(2)
+  await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts[1].listenerCount('close'))).toBe(0)
+  await app.evaluate(()=>globalThis.savedAlerts[1].emit('action',{} as Electron.Event,1))
+  await expect(page.locator('#composer')).toHaveValue('Unrelated work')
+  expect(server.calls.filter(c=>c.method==='approval.respond')).toHaveLength(0)
+})
+
+test('a finished process is resolved on its originating chat once and credit changes are separate from work alerts',async({hq:{app,page,server}})=>{
+  await app.evaluate(({Notification})=>{
+    globalThis.savedAlerts=[]
+    Notification.isSupported=()=>true
+    Notification.prototype.show=function(){globalThis.savedAlerts.push(this)}
+    Notification.prototype.close=function(){this.emit('close')}
+  })
+  const answer=server.answer.bind(server)
+  server.answer=(profile,method,p)=>method==='process.list'?{processes:[
+    {session_id:'not-the-requested-process',status:'exited',exit_code:0},
+    {session_id:'print-80',status:'failed',exit_code:1,command:'HIDDEN-command',output_tail:'HIDDEN-output'},
+    {session_id:'print-81',status:'exited',exit_code:0}
+  ]}:answer(profile,method,p)
+  await jasper(page)
+  const sid='jasper-main'
+  const send=(type:string,payload:Record<string,unknown>)=>server.send('jasper',sid,type,payload)
+  const alerts=()=>app.evaluate(()=>globalThis.savedAlerts.map(a=>[a.title,a.body]))
+  await page.evaluate(()=>{document.hasFocus=()=>true})
+  // The work shelf also reads process.list when a conversation is opened.
+  const requests=()=>server.calls.filter(c=>c.method==='process.list' && c.profile==='jasper' && c.params.session_id===sid)
+  await expect.poll(()=>requests().length).toBeGreaterThan(0)
+  const before=requests().length
+  send('terminal.close',{process_id:'print-81'})
+  await expect.poll(()=>requests().length).toBe(before+1)
+  send('notification.show',{key:'credits.depleted',text:'Private',id:'first'})
+  await expect(page.getByText('Private',{exact:true})).toBeVisible()
+  expect(await alerts()).toEqual([])
+  await page.getByRole('button',{name:'Chat actions'}).click()
+  await page.getByRole('menuitem',{name:/^New chat/}).click()
+  await expect(page.locator('.chat-title .chat-name')).toHaveText('New chat')
+  await page.locator('#composer').fill('Keep my draft')
+  send('terminal.close',{process_id:'print-80'})
+  send('terminal.close',{process_id:'print-80'})
+  await expect.poll(alerts).toEqual([['Jasper','A background process failed.']])
+  expect(requests().length).toBe(before+2)
+  await page.evaluate(()=>{document.hasFocus=()=>false})
+  send('notification.show',{key:'credits.restored',title:'Update',id:'again'})
+  send('notification.show',{key:'credits.restored',title:'Update',id:'again'})
+  send('notification.show',{key:'credits.depleted',title:'Update',id:'second'})
+  await expect.poll(alerts).toEqual([['Jasper','A background process failed.'],['Jasper','Credits restored. Usage can resume.'],['Jasper','Credits depleted. Usage is paused.']])
+  send('notification.clear',{key:'credits.depleted',scope:'account'})
+  await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts[2].listenerCount('close'))).toBe(0)
+  await app.evaluate(()=>globalThis.savedAlerts[0].emit('click',{} as Electron.Event))
+  await expect(page.locator('.chat-title')).toContainText('Jasper')
+  await expect(page.locator('#composer')).toHaveValue('')
+})
+
+test('all eleven notification choices, preview privacy and explicit test alerts remain independent of the draft', async ({ hq:{app,page,resize} }) => {
+  await app.evaluate(({Notification})=>{
+    globalThis.savedAlerts=[]
+    Notification.isSupported=()=>true
+    Notification.prototype.show=function(){globalThis.savedAlerts.push(this)}
+    Notification.prototype.close=function(){this.emit('close')}
+  })
+  await jasper(page)
+  await page.locator('#composer').fill('Private words for a new answer')
+  await resize(520,500)
+  await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'})
+  await page.getByRole('button',{name:'Search',exact:true}).click()
+  const find=page.getByRole('combobox').first()
+  await find.fill('Approval requests')
+  await find.press('Enter')
+  const toggle=(name:string)=>page.getByRole('switch',{name,exact:true})
+  const desktop=toggle('Desktop notifications')
+  if ((await desktop.getAttribute('aria-checked'))==='false') await desktop.press('Space')
+  expect(Object.keys(categories)).toHaveLength(11)
+  const initial=new Map<string,string>()
+  const all=[...Object.values(categories),'Show notification previews']
+  for(const name of all){
+    const control=toggle(name)
+    const value=await control.getAttribute('aria-checked')
+    expect(value).toMatch(/^(true|false)$/)
+    initial.set(name,value!)
+    await control.press('Space')
+    await expect(control).toHaveAttribute('aria-checked',String(value!=='true'))
+  }
+  await desktop.press('Space')
+  for(const name of all) await expect(toggle(name)).toBeDisabled()
+  await expect(page.getByRole('button',{name:'Send a test notification'})).toHaveCount(0)
+  await desktop.press('Space')
+  for(const name of all){
+    await expect(toggle(name)).toHaveAttribute('aria-checked',String(initial.get(name)!=='true'))
+    await toggle(name).press('Space')
+    await expect(toggle(name)).toHaveAttribute('aria-checked',initial.get(name)!)
+  }
+  const send=page.getByRole('button',{name:'Send a test notification'})
+  await send.press('Enter')
+  await send.press('Enter')
+  const sample=['HQ Bot','Desktop notifications are available on this Mac.',0]
+  await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts.map(a=>[a.title,a.body,a.actions.length]))).toEqual([sample,sample])
+  await app.evaluate(()=>globalThis.savedAlerts.at(-1)!.emit('click'))
+  await expect(desktop).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#composer')).toHaveValue('Private words for a new answer')
+})
+
+test('computer notices clear on completion and open a live view only for the original Bot without taking control', async ({hq:{app,page,server}}) => {
+  await app.evaluate(({Notification})=>{
+    globalThis.savedAlerts=[]
+    Notification.isSupported=()=>true
+    Notification.prototype.show=function(){globalThis.savedAlerts.push(this)}
+    Notification.prototype.close=function(){this.emit('close')}
+  })
+  server.display.mode='mac'
+  await jasper(page)
+  const send=(type:string,id:string)=>server.send('jasper','jasper-main',type,{name:'computer_use',tool_id:id,args:{text:'hidden input'}},'work')
+  await page.getByRole('button',{name:'Chat actions'}).click()
+  await page.getByRole('menuitem',{name:/^New chat/}).click()
+  await expect(page.locator('.chat-title .chat-name')).toHaveText('New chat')
+  await page.locator('#composer').fill('Pending message')
+  const alerts=()=>app.evaluate(()=>globalThis.savedAlerts.map(a=>[a.title,a.body]))
+  server.send('jasper','jasper-main','message.start',{},'work')
+  send('tool.start','first')
+  send('tool.start','first')
+  const notice=['Jasper','Computer session started']
+  await expect.poll(alerts).toEqual([notice])
+  send('tool.complete','first')
+  await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts[0].listenerCount('close'))).toBe(0)
+  await app.evaluate(()=>globalThis.savedAlerts[0].emit('click'))
+  send('tool.start','second')
+  await expect.poll(alerts).toEqual([notice,notice])
+  await expect(page.locator('#composer')).toHaveValue('Pending message')
+  expect(server.display.opened).toBe(0)
+  const viewer=await openViewer(app,page,'screen',()=>app.evaluate(()=>globalThis.savedAlerts[1].emit('click')))
+  await expect(viewer.getByRole('button',{name:'Take control'})).toBeEnabled()
+  await expect(page.locator('.chat-title')).toContainText('Jasper')
+  expect(server.display.pointers).toBe(0)
+  expect(server.display.holder).toBe('agent')
+  await escapeViewer(viewer)
+  send('tool.complete','second')
+})

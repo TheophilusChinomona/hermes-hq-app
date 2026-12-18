@@ -1,0 +1,24 @@
+diff --git a/App/Bots/BotRowViews.swift b/App/Bots/BotRowViews.swift
+--- a/App/Bots/BotRowViews.swift
++++ b/App/Bots/BotRowViews.swift
+@@ -19,11 +19,19 @@
+     /// [working-ring] Theme › Working Ring (owner 2026-11-15: where the ring was all that said a bot works, say it).
+     @AppStorage(WorkingRing.key) private var ringOn = false   // [ring-off-default]
+ 
++    /// Give the status badge the corner without changing the saved HQ face.
++    private var portrait: Head {
++        var head = Head.resolve(bot.head, profile: bot.id)
++        if head.theme == .hq, badgeSpot != nil { head.themed?.accentDot = false }
++        return head
++    }
++
+     var body: some View {
+         // [perf] The face's ring shape (a head resolve and a photo lookup) only when the ring is drawn: a row never is.
+         // [working-ring] The working state only: the ring's own gate reads Working Ring, so it follows the switch live.
+         let arc = faceArc && BotList.showsArc(bot, ring: true)
+-        HeadImage(raw: bot.head, profile: bot.id, accountId: accountId, size: size, working: bot.isWorking, moods: true)
++        HeadImage(head: portrait, profile: bot.id, accountId: accountId, size: size, working: bot.isWorking,
++                  phase: HeadView.phase(for: bot.id), moods: true)
+             // [mac-polish-1209] On the Mac the badge's ring is cut out of the face, so the row behind (chosen, hovered,
+             // the panel) shows through; a ring painted in one fixed colour read as a sticker on a chosen row.
+             .modifier(BadgeCutout(spot: DeviceWord.isMac ? badgeSpot : nil))
