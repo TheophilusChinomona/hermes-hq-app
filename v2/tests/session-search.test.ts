@@ -189,3 +189,20 @@ test('a truncated index hit cannot reveal hidden analysis, redacted bodies, tool
   assert.doesNotMatch(JSON.stringify(response),/SECRET|fragment|>>>/)
   assert.equal(heard.filter(id=>id==='broken').length,2)
 })
+
+test('a code name in backticks is found as it was written',()=>{
+  for(const query of ['__init__','__init__.py','init.py'])
+    assert.equal(searchExcerpt('Edit `__init__.py` next.',query),'Edit __init__.py next.')
+  assert.equal(searchExcerpt('Edit `__init__.py` next.','main.py'),'')
+  assert.equal(searchExcerpt('Pass `**kwargs` on.','**kwargs'),'Pass **kwargs on.')
+  assert.equal(searchExcerpt('Keep **both** words.','both'),'Keep both words.')
+})
+
+test('a chat matches its own preview with or without the marks in a code name', () => {
+  const chat = row('main', { preview: 'Edit `__init__.py` next, pass `**kwargs`.' })
+  for (const query of ['__init__.py', 'init.py', '**kwargs', 'pass kwargs']) assert.ok(sessionMatchesText(chat, query), query)
+  assert.equal(sessionMatchesText(chat, 'missing'), false)
+  // OpenClaw rows and archived lists arrive already cleaned.
+  const cleaned = row('main', { preview: 'Edit __init__.py next, then ps aux | grep and handlers[name](event).' })
+  for (const query of ['__init__.py', 'init.py', 'aux | grep', 'handlers[name]']) assert.ok(sessionMatchesText(cleaned, query), query)
+})

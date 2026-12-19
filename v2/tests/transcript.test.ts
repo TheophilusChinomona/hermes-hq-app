@@ -89,3 +89,14 @@ test('export and Share keep the person’s literal reasoning tags and omit assis
     assert.doesNotMatch(saved,/private|scratch|memory-context/)
   }
 })
+
+test('shared text keeps every character of code, file patterns and arithmetic',()=>{
+  const share=(text:string)=>shareMessage({...output,text,files:undefined})
+  assert.equal(share('Edit `__init__.py` next.'),'Edit __init__.py next.')
+  assert.equal(share('Use `*args` and `**kwargs` or `**opts`.'),'Use *args and **kwargs or **opts.')
+  assert.equal(share('Run `ls *.ts *.js` now'),'Run ls *.ts *.js now')
+  assert.equal(share('Link `[a](https://example.test)` and ``a `b` c``'),'Link [a](https://example.test) and a `b` c')
+  assert.equal(share('The area is 2 * 3 * 4 units, or 2 ** 3 ** 1.'),'The area is 2 * 3 * 4 units, or 2 ** 3 ** 1.')
+  assert.equal(share('**Bold `x_y_z`**, *soft*, _quiet_, ~~gone~~ and snake__case__name'),'Bold x_y_z, soft, quiet, gone and snake__case__name')
+  assert.match(transcript([{...output,text:'`__init__.py`',files:undefined}],'Jasper',{format:'html',redact:false}),/__init__\.py/)
+})

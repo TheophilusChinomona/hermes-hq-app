@@ -368,7 +368,7 @@ extension PhoneDock {
         XCTAssertTrue(speechResults.element(boundBy: 1).waitForExistence(timeout: 6))
         shot(appearance + " More grouped search results")
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "speech".count))
-        field.typeText("edit tabs")
+        field.typeText("tabs")
         let result = all["more.result.settings.app:tab-order"].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 6))
         field.typeText("\n")
@@ -380,7 +380,7 @@ extension PhoneDock {
         shot(appearance + " Search result")
         resultClose.tap()
         XCTAssertTrue(result.waitForExistence(timeout: 5))
-        XCTAssertEqual(field.value as? String, "edit tabs")
+        XCTAssertEqual(field.value as? String, "tabs")
     }
 
     @MainActor

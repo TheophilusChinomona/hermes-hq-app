@@ -42,7 +42,6 @@ function probe(p: Page, provider: string, profileId?: string) {
     'Send a test request to ' + (profileId || provider) + '. The provider may charge for usage.',
     { agentId: p.profile, provider, timeoutMs: 15000, ...(profileId ? { profileId } : {}) },
     {
-      grant: 'write',
       done: (result) =>
         [
           parts(result.status, typeof result.latencyMs === 'number' ? result.latencyMs + ' ms' : ''),
@@ -61,6 +60,8 @@ function account(p: Page, r: Data, caps: Data) {
     agentId = p.profile
   const profiles = rows(r.profiles).filter((a) => text(a.profileId)),
     ids = profiles.map((a) => text(a.profileId))
+  // Profiles arrive sorted by name. A saved order is separate, and leaves out sign-ins it skips.
+  const current = Array.isArray(r.profileOrder) ? strings(r.profileOrder).filter((id) => ids.includes(id)) : ids
   const usage = record(r.usage)
   const order = (v: Values) => {
     const selected = lines(v.order)
@@ -91,7 +92,7 @@ function account(p: Page, r: Data, caps: Data) {
             longField(
               'order',
               'Profile IDs',
-              ids.join('\n'),
+              current.join('\n'),
               true,
               'One per line in priority order. Clear to use the provider default.',
             ),
@@ -100,13 +101,13 @@ function account(p: Page, r: Data, caps: Data) {
           order,
         ),
       ...rows(caps.loginOptions)
-        .filter((o) => text(o.authChoice))
+        .filter((o) => label(o, 'id', 'authChoice'))
         .map((option) =>
           wizard(
             p,
-            'Sign in · ' + label(option, 'label', 'authChoice'),
+            'Sign in · ' + label(option, 'label', 'id', 'authChoice'),
             'models.authLogin',
-            { sessionId: randomUUID(), authChoice: option.authChoice, agentId },
+            { sessionId: randomUUID(), authChoice: label(option, 'id', 'authChoice'), agentId },
             'Start a ' + name + ' sign-in on this gateway.',
           ),
         ),
@@ -208,7 +209,10 @@ export async function providers(p: Page) {
               },
             }
           },
-          (v) => (lines(v.fallbacks).length < fallbacks.length ? ['agents.defaults.model.fallbacks'] : []),
+          (v) => {
+            const next = lines(v.fallbacks).map(modelRef)
+            return fallbacks.every((model) => next.includes(model)) ? [] : ['agents.defaults.model.fallbacks']
+          },
         ),
       ),
     ])
@@ -270,7 +274,6 @@ export async function search(p: Page, model: Data = {}) {
             '. Provider charges may apply.',
           (v) => ({ ...scope, query: v.query, ...(!managed ? { providerId: testProvider } : {}) }),
           {
-            grant: 'write',
             done: (r) => ({
               notice: r.status === 'error' ? 'Search failed. Check provider settings.' : 'Search complete.',
               next: screen('Search results', (page) => {

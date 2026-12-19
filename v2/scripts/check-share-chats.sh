@@ -15,6 +15,7 @@ PY
 cd "$work"
 tar -xf source.tar
 git apply --include=ShareKit/ShareModels.swift "$root/native/phone-share-chats.patch"
+git apply --include=ShareKit/ShareModels.swift --include=ShareKit/ShareRules.swift "$root/native/phone-access-regressions.patch"
 cat > main.swift <<'SWIFT'
 import Foundation
 
@@ -53,7 +54,18 @@ let hit = ShareDestination.matching(rows, query: "review @oak")
 precondition(hit.count == 1 && hit[0].bot.session == "design" && hit[0].bot.profile == "oak" && hit[0].bot.key == oak.key)
 precondition(ShareDestination.matching(rows, query: "bot chat ivy").first?.bot == ivy)
 precondition(ShareDestination.matching(rows, query: "missing").isEmpty)
-print("Share destinations passed (legacy, pins, recency, duplicate names and IDs, invalid routes, search, exact Bot and session)")
+let agent = ShareBot(key: ivy.key, name: "Ivy", profile: "ivy", session: "agent:ivy:main")
+let mismatched = ShareBot(key: oak.key, name: "Oak", profile: "oak", session: "agent:ivy:main")
+let wrongKey = ShareBot(key: ivy.key, name: "Oak", profile: "oak", session: "agent:oak:main")
+var mixed = ShareRoster(account: "fictional", url: original.url, username: "test",
+                        limitBytes: 1024, bots: [agent, mismatched, wrongKey, oak], savedAt: 2)
+mixed.pinnedProfiles = ["ivy"]
+mixed.chats = roster.chats
+let restored = try roundTrip(mixed)
+let agents = ShareDestination.directory(restored, openClaw: true)
+precondition(agents.count == 1 && agents[0].bot == agent && agents[0].main && agents[0].pinned && agent.canReceive)
+precondition(ShareDestination.directory(restored).allSatisfy { $0.bot.profile == "oak" && ShareRules.validSession($0.bot.session) })
+print("Share destinations passed (legacy, pins, recency, duplicate names and IDs, invalid routes, search, exact Bot and session, OpenClaw isolation)")
 SWIFT
 swiftc ShareKit/*.swift "$root/native/ShareDestinations.swift" main.swift -o check
 ./check

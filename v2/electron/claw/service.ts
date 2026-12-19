@@ -23,8 +23,13 @@ export class ClawService {
   private pruning?: ReturnType<typeof setTimeout>
   private prune() {
     const now = Date.now()
-    for (const [key, view] of this.pages)
-      if (view.expires <= now && !this.applying.has(view.page.wire.epoch)) this.close(key)
+    for (const { page, expires } of this.pages.values())
+      if (expires <= now && !page.signal.aborted && !this.applying.has(page.wire.epoch)) {
+        // Drop the controls and keep the place, so Refresh can draw it again.
+        page.dispose()
+        page.controls.clear()
+        for (const [key, review] of this.reviews) if (review.page === page.id) this.reviews.delete(key)
+      }
     for (const [key, r] of this.reviews) if (r.expires <= now) this.reviews.delete(key)
     if (!this.pruning && (this.pages.size || this.reviews.size)) {
       this.pruning = setTimeout(() => {
@@ -63,8 +68,9 @@ export class ClawService {
     this.pages.delete(id)
     for (const [key, review] of this.reviews) if (review.page === id) this.reviews.delete(key)
   }
-  closeLive() {
-    for (const current of this.pages.values()) if (current.page.live) current.page.dispose()
+  closeLive(only?: string) {
+    for (const [id, current] of this.pages)
+      if (current.page.live && (only === undefined || id === only)) current.page.dispose()
   }
   async stream({ profile, page: id, input }: import('../../src/shared/clawLive').LiveInput) {
     const current = this.pages.get(id)
@@ -164,7 +170,10 @@ export class ClawService {
       return this.draw(profile, root, 0)
     }
     const current = this.pages.get(q.page)
-    if (!current || current.page.profile !== profile || !current.page.wire.valid()) throw Error(expired)
+    // Reading a place again uses the current connection. Controls and reviews stay bound to the one that drew them.
+    const reading = q.action === 'refresh' || q.action === 'back' || q.action === 'close'
+    if (!current || current.page.profile !== profile || (!reading && !current.page.wire.valid()))
+      throw Error(expired)
     const { page, route, depth } = current
     if (q.action === 'stop') {
       if (this.applying.has(page.wire.epoch)) page.stopRequested = true

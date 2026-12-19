@@ -72,7 +72,12 @@ async function ensureCurrent(p: Page, entries: Data[], names: string[]) {
 }
 function editor(p: Page, existing: Data[], entry?: Data) {
   const name = text(entry?.name)
-  const build = (v: Values) => secretBody({ ...v, name: name || v.name })
+  const restricted = Array.isArray(entry?.allowedHosts) && entry.allowedHosts.length > 0
+  // The store keeps the old hosts when the list is left out. An empty list clears them.
+  const build = (v: Values) => {
+    const body = secretBody({ ...v, name: name || v.name })
+    return restricted && body.kind === 'secret' && !body.allowedHosts ? { ...body, allowedHosts: [] } : body
+  }
   return p.edit(
     entry ? 'Replace value' : 'Add entry',
     'secrets.store.set',

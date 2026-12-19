@@ -1,0 +1,1921 @@
+diff --git a/App/Capabilities/PluginCatalogPages.swift b/App/Capabilities/PluginCatalogPages.swift
+--- a/App/Capabilities/PluginCatalogPages.swift
++++ b/App/Capabilities/PluginCatalogPages.swift
+@@ -24,15 +24,15 @@
+     var pluginCatalogPicks: [PluginCatalogEntry] { PluginCatalogEntry.picks(pluginCatalogAvailable, count: 5) }
+ 
+     /// The notice on the Plugins list after an install (Install from Git and Find Plugins say the same).
+-    func noteInstalled(_ result: PluginResult, name: String) {
+-        var text: String
++    @discardableResult func noteInstalled(_ result: PluginResult, name: String) -> String {
++        var text = "Installed “\(name)”."
+         if !result.missingEnv.isEmpty {
+-            text = "\(name) is installed but needs a key before it can work: \(result.missingEnv.joined(separator: ", ")). Add it now, or the plugin’s tools will fail."
++            text += " Add \(result.missingEnv.joined(separator: ", ")) to use this plugin."
+             pluginNoticeAction = .setUp(plugin: name)
+         } else {
+-            text = "Installed “\(name)”." + (result.needsRestart ? " Restart your gateway to finish." : "")
+             pluginNoticeAction = nil
+         }
++        if result.needsRestart { text += " Restart your gateway to finish." }
+         if !result.warnings.isEmpty {
+             var lines = result.warnings.prefix(5).map { McpEntryMask.phone.text($0) }
+             if result.warnings.count > 5 { lines.append("and \(result.warnings.count - 5) more") }
+@@ -40,6 +40,7 @@
+         }
+         pluginNeedsKeys = false
+         pluginNotice = text
++        return text
+     }
+ }
+ 
+@@ -333,19 +334,27 @@
+                                                                  ref: entry.sha.isEmpty ? nil : entry.sha), profile: profile)
+                     }
+                 }
++                guard parent.profile == profile, parent.store === store else { return }
++                if let reason = PluginInstallState.refusal(result) {
++                    Haptics.play(.error)
++                    self.error = reason
++                    return
++                }
+                 let name = result.name ?? entry.name
+-                parent.noteInstalled(result, name: name)
++                let notice = parent.noteInstalled(result, name: name)
+                 Haptics.play(.success)
+                 await parent.reloadPlugins()
+                 AppLog.trace("plugins", "catalog install \(entry.name) ok in \(AppLog.ms(since: start)) ms, missingEnv=\(result.missingEnv.count), needsRestart=\(result.needsRestart)")
+                 // Straight on to the plugin's own page (its switch and settings), as a catalog connector goes to its page.
+-                if parent.profile == profile, let plugin = parent.plugins?.first(where: { $0.name == name || $0.catalogName == entry.name }),
++                if parent.profile == profile, parent.store === store,
++                   let plugin = parent.plugins?.first(where: { $0.name == name || $0.catalogName == entry.name }),
+                    let host, let navigation = host.navigationController {
+-                    let page = PluginPageController(model: parent, plugin: plugin, router: router)
++                    let controller = PluginPageController(model: parent, plugin: plugin, router: router)
++                    controller.page.notice = notice
+                     var stack = navigation.viewControllers
+                     // The listing alone in the right pane (two panes) stays under the plugin's page, so its Back has
+                     // somewhere to go; over a list it is replaced, as before.
+-                    if let index = stack.firstIndex(of: host), index > 0 { stack[index] = page } else { stack.append(page) }
++                    if let index = stack.firstIndex(of: host), index > 0 { stack[index] = controller } else { stack.append(controller) }
+                     navigation.setViewControllers(stack, animated: true)
+                 }
+             } catch {
+diff --git a/App/Chat/Attachments/FileRowView.swift b/App/Chat/Attachments/FileRowView.swift
+--- a/App/Chat/Attachments/FileRowView.swift
++++ b/App/Chat/Attachments/FileRowView.swift
+@@ -84,7 +84,7 @@
+ 
+     func configure(_ row: FileRowLayout, style: ChatStyle, frame: CGRect) {
+         self.frame = frame
+-        let changed = item?.attachment != row.item.attachment
++        let changed = item?.attachment != row.item.attachment || item?.context != row.item.context
+         item = row.item
+         layout = row
+         if changed { override = nil; resetWork?.cancel() }
+@@ -216,10 +216,10 @@
+     /// A preview download of this file (keyed by its gateway path) shows here whichever row draws the file now, so a
+     /// row reused for another file never shows this one's progress, and scrolling back finds it again.
+     private func observeDownload(_ item: FileItem, changed: Bool) {
+-        guard let path = item.attachment.gatewayPath else { downloadToken = nil; return }
++        guard let path = item.attachment.gatewayPath, let context = item.context else { downloadToken = nil; return }
+         guard changed || downloadToken == nil else { return }
+-        downloadToken = TransferProgressCenter.shared.observe(FilePreviewPresenter.progressKey(path)) { [weak self] fraction in
+-            guard let self, self.item?.attachment.gatewayPath == path else { return }
++        downloadToken = TransferProgressCenter.shared.observe(FilePreviewPresenter.progressKey(path, context: context)) { [weak self] fraction in
++            guard let self, self.item?.attachment.gatewayPath == path, self.item?.context == context else { return }
+             if let fraction {
+                 self.showDownload(fraction)
+             } else if self.isDownloading {
+diff --git a/App/Chat/Attachments/MediaTileView.swift b/App/Chat/Attachments/MediaTileView.swift
+--- a/App/Chat/Attachments/MediaTileView.swift
++++ b/App/Chat/Attachments/MediaTileView.swift
+@@ -146,7 +146,8 @@
+     }
+ 
+     func configure(_ item: MediaItem, frame: CGRect, fits: Bool = false, more: Int = 0, card: CGFloat? = nil) {
+-        let same = self.item?.attachment.source == item.attachment.source && self.item?.rendering == item.rendering
++        let same = self.item?.attachment.source == item.attachment.source && self.item?.context == item.context
++            && self.item?.rendering == item.rendering
+         self.frame = frame
+         setCard(card)
+         setFits(fits)
+@@ -291,7 +292,7 @@
+             glyph.isHidden = !ring.isHidden
+             let work = DispatchWorkItem { [weak self] in
+                 guard let self, self.phase == .loading, self.ring.isHidden,
+-                      self.item?.attachment.source == item.attachment.source else { return }
++                      self.item?.attachment.source == item.attachment.source, self.item?.context == context else { return }
+                 self.glyph.isHidden = true
+                 self.spinner.startAnimating()
+             }
+@@ -306,7 +307,7 @@
+             defer { if !Task.isCancelled { self?.loadInFlight = false } }
+             do {
+                 let loaded = try await MediaLoader.shared.image(item.attachment, context: context, maxPixel: pixel)
+-                guard let self, !Task.isCancelled, self.item?.attachment.source == item.attachment.source else { return }
++                guard let self, !Task.isCancelled, self.item?.attachment.source == item.attachment.source, self.item?.context == context else { return }
+                 self.spinnerWork?.cancel()
+                 self.spinner.stopAnimating()
+                 self.glyph.isHidden = true
+@@ -322,7 +323,7 @@
+                 }
+             } catch is CancellationError {
+             } catch {
+-                guard let self, !Task.isCancelled, self.item?.attachment.source == item.attachment.source else { return }
++                guard let self, !Task.isCancelled, self.item?.attachment.source == item.attachment.source, self.item?.context == context else { return }
+                 self.spinnerWork?.cancel()
+                 self.spinner.stopAnimating()
+                 let mapped = error as? MediaLoadError
+diff --git a/App/Chat/Cells/PageCardView.swift b/App/Chat/Cells/PageCardView.swift
+--- a/App/Chat/Cells/PageCardView.swift
++++ b/App/Chat/Cells/PageCardView.swift
+@@ -142,7 +142,7 @@
+         let same = self.ref == ref && self.context == context && themeKey == nextThemeKey && self.folded == folded && self.building == building
+         self.folded = folded
+         self.building = building
+-        watchOpening(ref)
++        watchOpening(ref, context: context)
+         showName(ref, context: context)
+         openGlyph.image = UIImage(systemName: folded ? "arrow.down" : "arrow.up.left.and.arrow.down.right")
+         for view in [pictureFrame, rule] as [UIView] { view.isHidden = folded }
+@@ -190,8 +190,8 @@
+     }
+ 
+     /// [page-open] Follows the download the presenter runs when this card is tapped (`FilePreviewPresenter`'s key).
+-    private func watchOpening(_ ref: MediaRef) {
+-        let key = ref.attachment.gatewayPath.map { FilePreviewPresenter.progressKey($0) }
++    private func watchOpening(_ ref: MediaRef, context: MediaContext?) {
++        let key = context.flatMap { context in ref.attachment.gatewayPath.map { FilePreviewPresenter.progressKey($0, context: context) } }
+         guard key != openingKey else { return }
+         openingKey = key
+         opening = false
+diff --git a/App/Chat/Cells/VideoCardView.swift b/App/Chat/Cells/VideoCardView.swift
+--- a/App/Chat/Cells/VideoCardView.swift
++++ b/App/Chat/Cells/VideoCardView.swift
+@@ -565,7 +565,7 @@
+         // Cancel low-priority prefetch and download at high priority (up to 512 MB ceiling).
+         posterTask?.cancel()
+         posterTask = nil
+-        let pKey = FilePreviewPresenter.progressKey(path)
++        let pKey = FilePreviewPresenter.progressKey(path, context: context)
+         state = .downloading(0)
+         updateVisuals()
+         progressToken = TransferProgressCenter.shared.observe(pKey) { [weak self] fraction in
+diff --git a/App/Chat/ChatViewController+Attachments.swift b/App/Chat/ChatViewController+Attachments.swift
+--- a/App/Chat/ChatViewController+Attachments.swift
++++ b/App/Chat/ChatViewController+Attachments.swift
+@@ -96,8 +96,8 @@
+     }
+ 
+     /// [mac] Stress test 2026-10-28 #19: a file row dragged out of the chat (to the Finder, Mail, another app): your
+-    /// just-sent file's own copy while it has one, else the gateway file, downloaded when the drop asks for it (the
+-    /// cache first, as Open does). Nil for folders and links.
++    /// just-sent file's own copy while it has one, else the gateway file, refreshed when the drop asks for it.
++    /// Nil for folders and links.
+     func chatCellFileDragProvider(messageId: String, row: FileRowView) -> NSItemProvider? {
+         guard let item = row.item, item.attachment.kind != .folder, item.attachment.kind != .link else { return nil }
+         if case .local(let draftId) = item.attachment.source, let center = attachments?.center, let draft = center.items[draftId],
+@@ -116,7 +116,7 @@
+             Task { @MainActor in
+                 do {
+                     let url = try await MediaLoader.shared.file(path: path, name: name, context: context,
+-                                                                progressKey: FilePreviewPresenter.progressKey(path))
++                                                                progressKey: FilePreviewPresenter.progressKey(path, context: context), fresh: true)
+                     done(url, false, nil)
+                 } catch {
+                     AppLog.note("chatui", "file drag: download failed (\(type(of: error)))")
+diff --git a/App/Chat/Menus/WorkspacePages.swift b/App/Chat/Menus/WorkspacePages.swift
+--- a/App/Chat/Menus/WorkspacePages.swift
++++ b/App/Chat/Menus/WorkspacePages.swift
+@@ -455,7 +455,7 @@
+         // Share hands over the file itself (report.md), not its words.
+         let file: (() async throws -> Any)? = media.map { media in {
+             try await MediaLoader.shared.file(path: entry.path, name: entry.name, context: media,
+-                                              progressKey: FilePreviewPresenter.progressKey(entry.path))
++                                              progressKey: FilePreviewPresenter.progressKey(entry.path, context: media), fresh: true)
+         } }
+         guard Self.isMarkdown(entry.name) else {
+             let page = WorkspaceTextPage(title: entry.name, diff: false, openElsewhere: fallback, loader: read)
+@@ -513,7 +513,7 @@
+             do {
+                 let page = HTMLPageSheet.opens(name: entry.name)
+                 let url = try await MediaLoader.shared.file(path: entry.path, name: entry.name, context: media,
+-                                                            progressKey: FilePreviewPresenter.progressKey(entry.path), fresh: page)
++                                                            progressKey: FilePreviewPresenter.progressKey(entry.path, context: media), fresh: true)
+                 MenusHUD.hide(hud)
+                 guard let host, host.view.window != nil else { return }
+                 if page {
+@@ -653,13 +653,13 @@
+         let out = NSMutableAttributedString()
+         // Bounded: a huge file shows its first 400,000 characters (Share hands over the whole file).
+         let shown = text.count > 400_000 ? String(text.prefix(400_000)) + "\n…" : text
+-        for line in shown.split(separator: "\n", omittingEmptySubsequences: false) {
++        for (line, kind) in UnifiedDiff(shown) {
+             var color = ChatPalette.label
+             var background: UIColor?
+             if diff {
+-                if line.hasPrefix("+++") || line.hasPrefix("---") { color = ChatPalette.label2 }
+-                else if line.hasPrefix("+") { background = ChatPalette.green.withAlphaComponent(0.18) }
+-                else if line.hasPrefix("-") { background = ChatPalette.red.withAlphaComponent(0.18) }
++                if kind == .fileHeader { color = ChatPalette.label2 }
++                else if kind == .added { background = ChatPalette.green.withAlphaComponent(0.18) }
++                else if kind == .removed { background = ChatPalette.red.withAlphaComponent(0.18) }
+                 else if line.hasPrefix("@@") { color = Theme.inkIcons != nil ? HQPalette.label2 : ChatPalette.tintText }   // [paper-ink]
+             }
+             var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+diff --git a/App/Chat/Viewer/FilePreviewPresenter.swift b/App/Chat/Viewer/FilePreviewPresenter.swift
+--- a/App/Chat/Viewer/FilePreviewPresenter.swift
++++ b/App/Chat/Viewer/FilePreviewPresenter.swift
+@@ -2,7 +2,7 @@
+ import QuickLook
+ import AVFoundation
+ 
+-// Opening a file from a chat (docs/spec/1x-attachments.md §10): from the media store at once, else downloaded
++// Opening a file from a chat (docs/spec/1x-attachments.md §10): refresh the gateway copy on each open
+ // (512 MB ceiling) with the row reading "Downloading… 40 %" (a second tap cancels: "Cancelled"); then a Markdown file
+ // formatted (`MarkdownFileSheet`), anything else Quick Look, or the share sheet for a type Quick Look can't show. Errors
+ // say what happened in an alert.
+@@ -10,7 +10,17 @@
+ @MainActor final class FilePreviewPresenter: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+     static let shared = FilePreviewPresenter()
+ 
+-    private var previewURL: URL?
++    private final class OpenFile {
++        let original: URL
++        let preview: MediaStore.Preview?
++        var url: URL { preview?.url ?? original }
++
++        init(_ original: URL, preview: MediaStore.Preview?) {
++            self.original = original
++            self.preview = preview
++        }
++    }
++    private let previews = NSMapTable<QLPreviewController, OpenFile>.weakToStrongObjects()
+     private var downloads: [String: Task<Void, Never>] = [:]
+     private var tokens: [String: TransferProgressCenter.Token] = [:]
+     /// What a file does once it is on the phone: opens, goes to the share sheet, or ([mac-audit] Mac audit J1) to the
+@@ -19,12 +29,14 @@
+     /// What a running download does when it lands (the latest ask wins).
+     private var sharing: [String: Delivery] = [:]
+ 
+-    /// The progress key of a file download.
+-    static func progressKey(_ path: String) -> String { "dl|" + path }
+-
+-    /// The row while it still shows `path` (a reused cell may show another file by the time the download moves on).
+-    private static func showing(_ row: FileRowView?, _ path: String) -> FileRowView? {
+-        guard let row, row.item?.attachment.gatewayPath == path else { return nil }
++    /// UI actions belong to their chat even when the underlying absolute file is shared.
++    static func progressKey(_ path: String, context: MediaContext) -> String {
++        let session = context.storedSessionId ?? ""
++        return "dl|\(session.utf8.count):\(session)" + context.gatewayKey(path)
++    }
++
++    private static func showing(_ row: FileRowView?, _ path: String, _ context: MediaContext) -> FileRowView? {
++        guard let row, row.item?.attachment.gatewayPath == path, row.item?.context == context else { return nil }
+         return row
+     }
+ 
+@@ -44,15 +56,10 @@
+         }
+         guard let path, let context else { return }
+         let safeName = MediaStore.fileName(name, path: path)
+-        let store = MediaLoader.shared.store(for: context.accountId)
+-        if let cached = store.cachedFile(MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path), name: safeName) {
+-            openVideo(url: cached, path: path, name: safeName, context: context, startTime: startTime, from: vc)
+-            return
+-        }
+-        let key = Self.progressKey(path)
++        let key = Self.progressKey(path, context: context)
+         Task { [weak self, weak vc] in
+             do {
+-                let downloaded = try await MediaLoader.shared.file(path: path, name: safeName, context: context, progressKey: key)
++                let downloaded = try await MediaLoader.shared.file(path: path, name: safeName, context: context, progressKey: key, fresh: true)
+                 guard let self, let vc else { return }
+                 self.openVideo(url: downloaded, path: path, name: safeName, context: context, startTime: startTime, from: vc)
+             } catch is CancellationError {
+@@ -68,7 +75,7 @@
+     func open(path: String, name: String, context: MediaContext, from vc: UIViewController, row: FileRowView?,
+               tile: HTMLPageSheet.Tile? = nil) {
+         // [tiles] A page opened from Tiles opens as the tile (its name, its Updates).
+-        tiles[Self.progressKey(path)] = tile
++        tiles[Self.progressKey(path, context: context)] = tile
+         fetch(path: path, name: name, context: context, from: vc, row: row, share: .open)
+     }
+ 
+@@ -90,7 +97,7 @@
+     private func fetch(path: String, name: String, context: MediaContext, from vc: UIViewController, row: FileRowView?,
+                        share: Delivery) {
+         let name = MediaStore.fileName(name, path: path)   // a label without the file's type kept it from opening
+-        let key = Self.progressKey(path)
++        let key = Self.progressKey(path, context: context)
+         if downloads[key] != nil {
+             // Share… while it downloads to open (or the reverse) changes what it does when it lands (review: it cancelled).
+             if sharing[key] != share { sharing[key] = share; return }
+@@ -101,53 +108,65 @@
+             downloads[key] = nil
+             tokens[key] = nil
+             sharing[key] = nil
++            tiles[key] = nil
+             TransferProgressCenter.shared.set(key, nil)
+-            Self.showing(row, path)?.showCancelled()
++            Self.showing(row, path, context)?.showCancelled()
+             AppLog.trace("chatui", "file \(share) cancelled (second tap)")
+             return
+         }
+-        let store = MediaLoader.shared.store(for: context.accountId)
+-        // A page is read again each time it opens (a bot rewrites its page in place); the kept copy if that fails.
+-        let page = share == .open && HTMLPageSheet.opens(name: name)
+-        if !page, let cached = store.cachedFile(MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path), name: name) {
+-            AppLog.trace("chatui", "file \(share) from cache: \(Self.byteSize(cached)) bytes")
+-            deliver(cached, from: vc, anchor: row, share: share, gateway: (path, context))
+-            return
+-        }
+-        row?.showDownload(0)
++        // Any gateway file can be rewritten in place, including when shared straight from a row.
++        Self.showing(row, path, context)?.showDownload(0)
+         // [page-open] Under way from the first moment (before any byte): a page card reads "Opening…" until it lands.
+         TransferProgressCenter.shared.set(key, 0)
+         sharing[key] = share
+         let started = ContinuousClock.now
++        let origin = (vc as? ChatViewController)?.mediaContext
++        let wasVisible = vc.viewIfLoaded?.window != nil
+         AppLog.trace("chatui", "file \(share) downloading")
+         tokens[key] = TransferProgressCenter.shared.observe(key) { [weak row] fraction in
+-            if let fraction { Self.showing(row, path)?.showDownload(fraction) }
++            if let fraction { Self.showing(row, path, context)?.showDownload(fraction) }
+         }
+         downloads[key] = Task { [weak self, weak vc, weak row] in
++            guard let self else { return }
++            defer {
++                // A cancelled row may already have started another transfer.
++                if !Task.isCancelled {
++                    self.downloads[key] = nil
++                    self.tokens[key] = nil
++                    self.sharing[key] = nil
++                    self.tiles[key] = nil
++                    TransferProgressCenter.shared.set(key, nil)
++                    Self.showing(row, path, context)?.showDownload(nil)
++                }
++            }
++            @MainActor func stillShowing(_ screen: UIViewController) -> Bool {
++                !screen.isBeingDismissed && !screen.isMovingFromParent && (!wasVisible || screen.viewIfLoaded?.window != nil)
++                    && (screen as? ChatViewController)?.mediaContext == origin
++            }
+             do {
+-                let url = try await MediaLoader.shared.file(path: path, name: name, context: context, progressKey: key, fresh: page)
+-                TransferProgressCenter.shared.set(key, nil)
+-                guard let self else { return }
+-                self.downloads[key] = nil
+-                self.tokens[key] = nil
+-                let share = self.sharing.removeValue(forKey: key) ?? share
+-                Self.showing(row, path)?.showDownload(nil)
++                let url = try await MediaLoader.shared.file(path: path, name: name, context: context, progressKey: key, fresh: true)
++                let preview: MediaStore.Preview?
++                #if targetEnvironment(macCatalyst)
++                preview = nil   // MacFileWindow owns its document URL independently of the presenter.
++                #else
++                if HTMLPageSheet.opens(url), self.sharing[key] == .open {
++                    preview = nil   // Live pages manage their own updates.
++                } else {
++                    preview = try await MediaLoader.shared.holdPreview(url, context: context)
++                }
++                #endif
++                try Task.checkCancellation()
+                 AppLog.trace("chatui", "file downloaded: \(Self.byteSize(url)) bytes in \(AppLog.ms(since: started)) ms")
+-                if let vc { self.deliver(url, from: vc, anchor: Self.showing(row, path), share: share, gateway: (path, context)) }
++                if let vc, stillShowing(vc) {
++                    self.deliver(url, preview: preview, from: vc, anchor: Self.showing(row, path, context), share: self.sharing[key] ?? share, gateway: (path, context))
++                }
+             } catch is CancellationError {
+-                TransferProgressCenter.shared.set(key, nil)
+             } catch {
+-                TransferProgressCenter.shared.set(key, nil)
+-                guard let self else { return }
+-                self.downloads[key] = nil
+-                self.tokens[key] = nil
+-                self.sharing[key] = nil
+                 if Task.isCancelled { return }
+-                Self.showing(row, path)?.showDownload(nil)
+                 let message = (error as? MediaLoadError)?.fileMessage ?? MediaLoadError.unreachable.fileMessage
+                 let known = (error as? MediaLoadError).map { String(describing: $0) } ?? "\(type(of: error))"
+                 AppLog.note("chatui", "file download failed (\(known)) after \(AppLog.ms(since: started)) ms: \(AppLog.scrub(message))")
+-                if let vc { Self.alert(message, on: vc) }
++                if let vc, stillShowing(vc) { Self.alert(message, on: vc) }
+             }
+         }
+     }
+@@ -157,12 +176,12 @@
+         Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+     }
+ 
+-    private func deliver(_ url: URL, from vc: UIViewController, anchor: UIView?, share: Delivery,
++    private func deliver(_ url: URL, preview: MediaStore.Preview?, from vc: UIViewController, anchor: UIView?, share: Delivery,
+                          gateway: (path: String, context: MediaContext)) {
+         switch share {
+-        case .share: self.share(url, from: vc, anchor: anchor)
++        case .share: self.share(url, from: vc, anchor: anchor, preview: preview)
+         case .save: FileSaver.present(url, from: vc)   // the cached copy stays: only a copy goes where you save it
+-        case .open: present(url, from: vc, anchor: anchor, gateway: gateway)
++        case .open: present(url, from: vc, anchor: anchor, gateway: gateway, preview: preview)
+         }
+     }
+ 
+@@ -181,14 +200,16 @@
+     /// A Markdown file reads formatted (`MarkdownFileSheet`), an HTML page live (`HTMLPageSheet`); anything else Quick
+     /// Look, or the share sheet.
+     private func present(_ url: URL, from vc: UIViewController, anchor: UIView?,
+-                         gateway: (path: String, context: MediaContext)? = nil) {
++                         gateway: (path: String, context: MediaContext)? = nil, preview: MediaStore.Preview? = nil) {
++        let file = OpenFile(url, preview: preview)
++        let url = file.url
+         if MarkdownFileSheet.opens(url) {
+-            MarkdownFileSheet.present(url, from: vc, gateway: gateway)
++            MarkdownFileSheet.present(url, from: vc, gateway: gateway, preview: preview)
+             return
+         }
+         // A page a bot made runs its scripts (Quick Look draws HTML without them).
+         if HTMLPageSheet.opens(url) {
+-            let tile = gateway.flatMap { tiles.removeValue(forKey: Self.progressKey($0.path)) }
++            let tile = gateway.flatMap { tiles.removeValue(forKey: Self.progressKey($0.path, context: $0.context)) }
+             HTMLPageSheet.present(url, source: gateway.map { Self.pageSource($0.path, $0.context, from: vc) }, tile: tile, from: vc)
+             return
+         }
+@@ -202,18 +223,18 @@
+             if previewable {
+                 let quickLook = { [weak self, weak vc] in
+                     guard let self, let vc else { return }
+-                    self.previewURL = url
+                     let preview = QLPreviewController()
++                    self.previews.setObject(file, forKey: preview)
+                     preview.dataSource = self
+                     preview.delegate = self
+                     AppLog.trace("chatui", "file preview opened: \(Self.byteSize(url)) bytes")
+                     vc.present(preview, animated: true)
+                 }
+                 // A photo opens in a viewer it can be flung out of (Quick Look takes no swipe to close).
+-                if LocalPhotoViewer.opens(url) { LocalPhotoViewer.present(url, from: vc, fallback: quickLook) } else { quickLook() }
++                if LocalPhotoViewer.opens(url) { LocalPhotoViewer.present(url, from: vc, preview: preview, fallback: quickLook) } else { quickLook() }
+             } else {
+                 AppLog.trace("chatui", "file preview unsupported, sharing instead: \(Self.byteSize(url)) bytes")
+-                self.share(url, from: vc, anchor: anchor)
++                self.share(url, from: vc, anchor: anchor, preview: preview)
+             }
+         }
+     }
+@@ -248,8 +269,9 @@
+         return (try? await AVURLAsset(url: url).load(.isPlayable)) ?? false
+     }
+ 
+-    func share(_ url: URL, from vc: UIViewController, anchor: UIView?) {
+-        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
++    func share(_ url: URL, from vc: UIViewController, anchor: UIView?, preview: MediaStore.Preview? = nil) {
++        let sheet = UIActivityViewController(activityItems: [preview?.url ?? url], applicationActivities: nil)
++        sheet.completionWithItemsHandler = { _, _, _, _ in withExtendedLifetime(preview) {} }
+         sheet.popoverPresentationController?.sourceView = anchor ?? vc.view
+         if let anchor { sheet.popoverPresentationController?.sourceRect = anchor.bounds }   // [mac-audit] the row, not its corner
+         vc.present(sheet, animated: true)
+@@ -257,16 +279,16 @@
+ 
+     // MARK: Quick Look
+ 
+-    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { previewURL == nil ? 0 : 1 }
++    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { previews.object(forKey: controller) == nil ? 0 : 1 }
+ 
+     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
+-        (previewURL ?? URL(fileURLWithPath: "/")) as NSURL
++        (previews.object(forKey: controller)?.url ?? URL(fileURLWithPath: "/")) as NSURL
+     }
+ 
+     func previewControllerDidDismiss(_ controller: QLPreviewController) {
+         AppLog.trace("chatui", "file preview closed")
+-        if let url = previewURL { MediaLoader.shared.purgeBigPreview(url) }
+-        previewURL = nil
++        if let file = previews.object(forKey: controller) { MediaLoader.shared.purgeBigPreview(file.original) }
++        previews.removeObject(forKey: controller)
+     }
+ }
+ 
+diff --git a/App/Chat/Viewer/HTMLPageSheet.swift b/App/Chat/Viewer/HTMLPageSheet.swift
+--- a/App/Chat/Viewer/HTMLPageSheet.swift
++++ b/App/Chat/Viewer/HTMLPageSheet.swift
+@@ -238,7 +238,7 @@
+     @discardableResult
+     static func openTile(path: String, name: String, context: MediaContext, tile: Tile, from vc: UIViewController) -> HTMLPageSheet {
+         let store = MediaLoader.shared.store(for: context.accountId)
+-        let kept = store.cachedFile(MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path), name: name)
++        let kept = store.cachedFile(context.gatewayKey(path), name: name)
+         let page = show(kept, source: FilePreviewPresenter.pageSource(path, context, from: vc), tile: tile, title: tile.name, from: vc,
+                         key: tile.id.map { "tile:" + $0 } ?? path)
+         page.tileRead = { [weak page] in
+diff --git a/App/Chat/Viewer/LocalPhotoViewer.swift b/App/Chat/Viewer/LocalPhotoViewer.swift
+--- a/App/Chat/Viewer/LocalPhotoViewer.swift
++++ b/App/Chat/Viewer/LocalPhotoViewer.swift
+@@ -8,6 +8,7 @@
+ 
+ final class LocalPhotoViewer: UIViewController, UIScrollViewDelegate {
+     private let url: URL
++    private var preview: MediaStore.Preview?
+     private let taps = PhotoTapPair()
+     private let scroll = UIScrollView()
+     private let imageView = UIImageView()
+@@ -18,13 +19,14 @@
+     static func opens(_ url: URL) -> Bool { MediaKinds.kind(ofName: url.lastPathComponent) == .image }
+ 
+     /// Presents the photo over `presenter`; Quick Look (`fallback`) when it doesn't decode.
+-    static func present(_ url: URL, from presenter: UIViewController, fallback: @escaping @MainActor () -> Void) {
++    static func present(_ url: URL, from presenter: UIViewController, preview: MediaStore.Preview? = nil, fallback: @escaping @MainActor () -> Void) {
+         Task { @MainActor [weak presenter] in
+             // Decoded at about the screen's size and a little over, for zooming (a 40-megapixel photo stays light).
+             let image = await ArtifactThumbs.read(url, maxPixels: 4096)
+             guard let presenter, presenter.view.window != nil else { return }
+             guard let image else { fallback(); return }
+             let viewer = LocalPhotoViewer(url: url, image: image)
++            viewer.preview = preview
+             let nav = UINavigationController(rootViewController: viewer)
+             nav.modalPresentationStyle = .fullScreen
+             nav.modalTransitionStyle = .crossDissolve
+diff --git a/App/Chat/Viewer/MarkdownFileSheet.swift b/App/Chat/Viewer/MarkdownFileSheet.swift
+--- a/App/Chat/Viewer/MarkdownFileSheet.swift
++++ b/App/Chat/Viewer/MarkdownFileSheet.swift
+@@ -15,9 +15,10 @@
+ 
+     /// The note in a sheet (on the Mac, a window of its own). With `gateway` (where the file lives on the bot's computer) its links to other files open
+     /// them: a note on the same sheet, anything else as a file in a chat opens.
+-    static func present(_ url: URL, from vc: UIViewController, gateway: (path: String, context: MediaContext)? = nil) {
++    static func present(_ url: URL, from vc: UIViewController, gateway: (path: String, context: MediaContext)? = nil,
++                        preview: MediaStore.Preview? = nil) {
+         let name = url.lastPathComponent
+-        let page = page(name, file: { url }, gateway: gateway, host: vc)
++        let page = page(name, file: { preview?.url ?? url }, gateway: gateway, host: vc)
+         AppLog.trace("chatui", "markdown file opened formatted")
+         #if targetEnvironment(macCatalyst)
+         // [mac-pages] A window of its own on the Mac, as a page or a spreadsheet: resized, full screen, beside the chat.
+@@ -65,9 +66,13 @@
+                 FilePreviewPresenter.shared.open(path: next, name: nextName, context: context, from: from, row: nil)
+                 return
+             }
+-            let download = {
+-                try await MediaLoader.shared.file(path: next, name: nextName, context: context,
+-                                                  progressKey: FilePreviewPresenter.progressKey(next))
++            var preview: MediaStore.Preview?
++            let download = { @MainActor () async throws -> URL in
++                if let preview { return preview.url }
++                let url = try await MediaLoader.shared.file(path: next, name: nextName, context: context,
++                                                            progressKey: FilePreviewPresenter.progressKey(next, context: context), fresh: true)
++                preview = try await MediaLoader.shared.holdPreview(url, context: context)
++                return preview?.url ?? url
+             }
+             let note = page(nextName, file: download, gateway: (next, context), host: from)
+             note.loadingText = "Loading \(nextName)…"
+diff --git a/App/Chat/Viewer/MediaActions.swift b/App/Chat/Viewer/MediaActions.swift
+--- a/App/Chat/Viewer/MediaActions.swift
++++ b/App/Chat/Viewer/MediaActions.swift
+@@ -71,7 +71,7 @@
+     /// The original's bytes on the phone (loaded or downloaded if needed).
+     static func original(_ item: MediaItem) async throws -> URL {
+         guard let context = item.context else { throw MediaLoadError.unavailable }
+-        return try await MediaLoader.shared.original(item.attachment, context: context)
++        return try await MediaLoader.shared.original(item.attachment, context: context, fresh: true)
+     }
+ 
+     /// What a failed fetch says (the same words as the viewer's "Couldn’t Load the Photo").
+diff --git a/App/Chat/Viewer/MediaViewerController.swift b/App/Chat/Viewer/MediaViewerController.swift
+--- a/App/Chat/Viewer/MediaViewerController.swift
++++ b/App/Chat/Viewer/MediaViewerController.swift
+@@ -225,14 +225,14 @@
+     }
+ 
+     private func share() {
+-        let item = items[index]
+-        Task { await MediaActions.share(item, from: self, anchor: nil, barItem: shareItem) }
++        let source = currentPage?.actionSource ?? .item(items[index])
++        Task { await MediaActions.share(source, from: self, anchor: nil, barItem: shareItem) }
+     }
+ 
+     private func save() {
+-        let item = items[index]
++        let source = currentPage?.actionSource ?? .item(items[index])
+         Task { [weak self] in
+-            let outcome = await MediaActions.save(item)
++            let outcome = await MediaActions.save(source)
+             guard let self else { return }
+             switch outcome {
+             case .saved:
+@@ -280,6 +280,11 @@
+ 
+     var isAtMinimumZoom: Bool { scroll.zoomScale <= scroll.minimumZoomScale + 0.01 }
+     var loadedImage: UIImage? { imageView.image }
++    private var preview: MediaStore.Preview?
++    var actionSource: MediaSource {
++        guard let preview else { return .item(item) }
++        return MediaSource(name: item.attachment.name) { preview.url }
++    }
+ 
+     override func viewDidLoad() {
+         super.viewDidLoad()
+@@ -307,7 +312,7 @@
+             guard let self, self.imageView.image != nil else { return nil }
+             // The viewer (not this page inside the pager) shows "Copied" / "Saved" and the share sheet.
+             let viewer = self.parent?.parent ?? self
+-            return MediaActions.menu(for: self.item, from: viewer, anchor: self.imageView)
++            return MediaActions.menu(for: self.actionSource, from: viewer, anchor: self.imageView)
+         }
+         menu.attach(to: imageView)
+         imageMenu = menu
+@@ -342,11 +347,11 @@
+             self.spinner.startAnimating()
+         }
+         loadTask = Task { [weak self] in
+-            let result: Result<UIImage, Error>
++            let result: Result<MediaLoader.Loaded, Error>
+             do {
+                 let loaded = try await MediaLoader.shared.image(self?.item.attachment ?? MessageAttachment(kind: .image, source: .tooLarge, name: ""),
+-                                                                context: context, maxPixel: target, cache: false)   // [perf] the page holds it
+-                result = .success(loaded.image)
++                                                                context: context, maxPixel: target, cache: false, fresh: true)   // [perf] the page holds it
++                result = .success(loaded)
+             } catch {
+                 result = .failure(error)
+             }
+@@ -354,11 +359,16 @@
+             self.loadTask = nil
+             self.spinner.stopAnimating()
+             switch result {
+-            case .success(let image):
+-                self.show(image)
++            case .success(let loaded):
++                self.preview = loaded.preview
++                self.show(loaded.image)
+                 AppLog.trace("chatui", "media loaded \(self.item.attachment.kind): \(self.item.attachment.byteSize.map(String.init) ?? "?") bytes")
+             case .failure(let error):
+                 if error is CancellationError { return }
++                if let failure = error as? MediaLoadError, failure == .forbidden || failure == .notFound {
++                    self.imageView.image = nil
++                    self.preview = nil
++                }
+                 let known = (error as? MediaLoadError).map { String(describing: $0) } ?? "\(type(of: error))"
+                 AppLog.note("chatui", "media load failed (\(known)): \(self.item.attachment.kind), \(self.imageView.image == nil ? "no preview shown" : "kept the preview")")
+                 // The same words Share uses when the file can't be fetched (it failed silently: a black page, or a
+diff --git a/App/Chat/Viewer/PageSnapshots.swift b/App/Chat/Viewer/PageSnapshots.swift
+--- a/App/Chat/Viewer/PageSnapshots.swift
++++ b/App/Chat/Viewer/PageSnapshots.swift
+@@ -430,7 +430,7 @@
+         }
+         #endif
+         let store = MediaLoader.shared.store(for: context.accountId)
+-        let key = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++        let key = context.gatewayKey(path)
+         let fileName = MediaStore.fileName(name, path: path)
+         return store.cachedFile(key, name: fileName)
+     }
+@@ -584,7 +584,7 @@
+         } catch {
+             AppLog.swallowed("chatui", "page card download", error)
+             if error as? MediaLoadError == .notFound { return .missing }
+-            guard !(error is CancellationError), let url = cachedLocalFile(path: path, name: name, context: context) else {
++            guard error as? MediaLoadError == .unreachable, let url = cachedLocalFile(path: path, name: name, context: context) else {
+                 return .failed
+             }
+             return .kept(url)
+diff --git a/App/Chat/Viewer/VideoThumbnails.swift b/App/Chat/Viewer/VideoThumbnails.swift
+--- a/App/Chat/Viewer/VideoThumbnails.swift
++++ b/App/Chat/Viewer/VideoThumbnails.swift
+@@ -66,7 +66,7 @@
+     }
+ 
+     func cached(path: String, name: String, context: MediaContext) -> VideoPoster? {
+-        let key = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++        let key = context.gatewayKey(path)
+         guard var hit = memory.object(forKey: key as NSString)?.poster else { return nil }
+         if hit.fileURL == nil || !FileManager.default.fileExists(atPath: hit.fileURL!.path) {
+             hit.fileURL = MediaLoader.shared.cachedFile(path: path, name: name, context: context)
+@@ -81,7 +81,7 @@
+     /// Loads poster + metadata for a gateway video. Checks memory, then disk poster cache, then local video file,
+     /// and finally prefetches the video (up to `MediaLoader.videoPrefetchCeiling`) when `prefetch` is true.
+     func load(path: String, name: String, context: MediaContext, prefetch: Bool = true) async throws -> VideoPoster {
+-        let key = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++        let key = context.gatewayKey(path)
+         if let hit = cached(path: path, name: name, context: context) { return hit }
+         let store = MediaLoader.shared.store(for: context.accountId)
+         let localFile = await store.lookupFile(key, name: MediaStore.fileName(name, path: path))
+@@ -112,7 +112,7 @@
+     /// Extracts and caches poster + metadata from an already-downloaded local video file.
+     func extract(from url: URL, path: String, context: MediaContext) async -> VideoPoster {
+         let store = MediaLoader.shared.store(for: context.accountId)
+-        let key = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++        let key = context.gatewayKey(path)
+         return await extractAndStore(from: url, store: store, key: key, account: context.accountId)
+     }
+ 
+diff --git a/App/OpenClaw/Workspace/OpenClawSessionWorkspaceView.swift b/App/OpenClaw/Workspace/OpenClawSessionWorkspaceView.swift
+--- a/App/OpenClaw/Workspace/OpenClawSessionWorkspaceView.swift
++++ b/App/OpenClaw/Workspace/OpenClawSessionWorkspaceView.swift
+@@ -760,19 +760,14 @@
+ 
+     private var tinted: AttributedString {
+         var out = AttributedString()
+-        let lines = (patch ?? "").components(separatedBy: "\n")
+-        for (index, line) in lines.enumerated() {
+-            var piece = AttributedString(index == lines.count - 1 ? line : line + "\n")
+-            if line.hasPrefix("@@") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
+-                piece.foregroundColor = Color.hqLabel2
+-            } else if line.hasPrefix("+++") || line.hasPrefix("---") {
+-                piece.foregroundColor = Color.hqLabel2
+-            } else if line.hasPrefix("+") {
+-                piece.foregroundColor = Color.hqGreen
+-            } else if line.hasPrefix("-") {
+-                piece.foregroundColor = Color.hqRed
+-            } else {
+-                piece.foregroundColor = Color.hqLabel
++        for (index, row) in UnifiedDiff(patch ?? "").enumerated() {
++            let (line, kind) = row
++            var piece = AttributedString((index == 0 ? "" : "\n") + line)
++            switch kind {
++            case .fileHeader, .metadata, .hunk: piece.foregroundColor = Color.hqLabel2
++            case .added: piece.foregroundColor = Color.hqGreen
++            case .removed: piece.foregroundColor = Color.hqRed
++            case .context: piece.foregroundColor = Color.hqLabel
+             }
+             out.append(piece)
+         }
+diff --git a/App/Pages/Artifacts/ArtifactsViewController.swift b/App/Pages/Artifacts/ArtifactsViewController.swift
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -422,6 +422,7 @@
+         if let tileChangedObserver { NotificationCenter.default.removeObserver(tileChangedObserver) }
+         if let tileUpdatesObserver { NotificationCenter.default.removeObserver(tileUpdatesObserver) }
+         if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
++        opening?.task.cancel()
+         cancelDashboardActions()
+         makingTimer?.invalidate()
+         prewarmTask?.cancel()
+@@ -496,6 +497,7 @@
+ 
+     override func viewWillDisappear(_ animated: Bool) {
+         super.viewWillDisappear(animated)
++        cancelOpening()
+         pageInput?.visibleField.endInput()
+         prewarmTask?.cancel()
+         prewarmTask = nil
+@@ -622,6 +624,7 @@
+     /// (`viewWillAppear` sets the scope and starts the pass): an index pass never runs off screen (§5.3).
+     private func scopeChanged() {
+         guard fixedProfile == nil, viewIfLoaded?.window != nil else { return }
++        cancelOpening()
+         store.setScope(currentScope)
+         if !pinnedOnly { store.pageShown() }
+         fileLimit = 100
+@@ -3363,6 +3366,7 @@
+     /// [pins] A pin opens as it is now: a page live (read again, its scripts running), a picture in the viewer,
+     /// anything else as Artifacts opens it.
+     private func open(_ pin: ArtifactPin) {
++        cancelOpening()
+         dashboardOpening?.cancel()
+         if let reading = dashboardReading(pin) { openDashboard(reading); return }
+         openLegacyDashboard(pin)
+@@ -3429,6 +3433,7 @@
+     }
+ 
+     func showInChat(_ record: ArtifactRecord) {
++        cancelOpening()
+         if let showInChatOverride { showInChatOverride(record); return }
+         guard let services, let navigation = navigationController else { return }
+         let session = SessionSummary(id: record.sessionId, profile: record.profile ?? "default", title: record.sessionTitle, preview: nil,
+@@ -3445,6 +3450,7 @@
+     private func share(_ record: ArtifactRecord, from item: UIBarButtonItem?, presenter: UIViewController? = nil, anchor: UIView? = nil) {
+         let host = presenter ?? self
+         if !ArtifactFiles.isGatewayFile(record) {
++            cancelOpening()
+             let sheet = UIActivityViewController(activityItems: [URL(string: record.value) ?? record.value], applicationActivities: nil)
+             Self.point(sheet, item: item, anchor: anchor, in: host)
+             host.present(sheet, animated: true)
+@@ -3476,6 +3482,7 @@
+     }
+ 
+     private func openImage(_ record: ArtifactRecord) {
++        cancelOpening()
+         let list = visibleImages.isEmpty ? [record] : visibleImages
+         let index = list.firstIndex { $0.id == record.id } ?? 0
+         let viewer = ArtifactImageViewer(records: list, index: index, previews: previews, showInChat: { [weak self] record in
+@@ -3492,18 +3499,13 @@
+     func open(_ record: ArtifactRecord) {
+         let opening = ArtifactFiles.opening(record)
+         if opening == .link {
++            cancelOpening()
+             if let url = URL(string: record.value) { LinkOpener.openOutside(url) }
+             return
+         }
+         if opening == .image { openImage(record); return }
+-        guard let account = services?.account else { return }
+-        let client = store.client
+-        startOpening(record) { [weak self] in
+-            let data = try await ArtifactFiles.download(client, record)
+-            guard !Task.isCancelled, let self else { return }
+-            self.store.markAvailable(record.id)
+-            self.finishOpening(record.id)
+-            let url = ArtifactFiles.previewURL(account: account, record: record)
++        let account = store.account, client = store.client
++        startOpening(record) { data, url in
+             if case .text(let markdown, let language) = opening, ArtifactFiles.opensAsText(opening, bytes: data.count) {
+                 let viewer = ArtifactTextViewController(title: record.label, markdown: markdown, language: language) {
+                     // A text that isn't UTF-8 can't be shown here: the viewer offers Open in Quick Look (§5.6).
+@@ -3523,12 +3525,13 @@
+                     }
+                 }
+                 if markdown { ArtifactLinkedNotes.wire(viewer, record: record, client: client, account: account) }   // [morepages]
+-                self.wireAsk(viewer, for: record)
+-                self.showBeside(viewer, for: record)
+-                return
++                return { page, _ in
++                    page.wireAsk(viewer, for: record)
++                    page.showBeside(viewer, for: record)
++                }
+             }
+             try await ArtifactFiles.save(data, to: url)
+-            guard !Task.isCancelled else { return }
++            try Task.checkCancellation()
+             if opening == .html {
+                 // Quick Look draws the page; Source reads its text (D-P8).
+                 let source = String(decoding: data.prefix(ArtifactFiles.textLimit), as: UTF8.self)
+@@ -3541,11 +3544,12 @@
+                 }
+                 viewer.htmlPreview = preview
+                 viewer.shareItem = { url }
+-                self.wireAsk(viewer, for: record)
+-                self.showBeside(viewer, for: record)
+-                return
+-            }
+-            QuickLookPresenter.present(url: url, from: self)
++                return { page, _ in
++                    page.wireAsk(viewer, for: record)
++                    page.showBeside(viewer, for: record)
++                }
++            }
++            return { page, _ in QuickLookPresenter.present(url: url, from: page) }
+         }
+     }
+ 
+@@ -3570,57 +3574,65 @@
+     /// `verb`: what the failure alert says couldn't be done ("Couldn’t Share …"; audit 863: it said Open).
+     private func fetchGatewayFile(_ record: ArtifactRecord, presenter: UIViewController?, verb: String,
+                                   deliver: @escaping (URL, UIViewController) -> Void) {
+-        guard let account = services?.account else { return }
+-        let client = store.client
+         // From the image viewer the notice shows over the viewer (the page is under it).
+-        startOpening(record, noticeFrom: presenter, verb: verb) { [weak self] in
+-            let data = try await ArtifactFiles.download(client, record)
+-            guard !Task.isCancelled, let self else { return }
+-            self.store.markAvailable(record.id)
+-            let url = ArtifactFiles.previewURL(account: account, record: record)
++        startOpening(record, noticeFrom: presenter, verb: verb) { data, url in
+             try await ArtifactFiles.save(data, to: url)
+-            guard !Task.isCancelled else { return }
+-            self.finishOpening(record.id)
+-            deliver(url, presenter ?? self)
+-        }
+-    }
+-
+-    /// Runs `work` for `record` with the row spinner and, after 0.5 s, the "Downloading <name>…" notice with Cancel
+-    /// (cancelled work is never presented). The notice goes as soon as the work ends, fails or is superseded.
++            return { _, host in deliver(url, host) }
++        }
++    }
++
++    private func cancelOpening() {
++        guard let opening else { return }
++        opening.task.cancel()
++        finishOpening(opening.id)
++    }
++
++    private func canPresentFile(from host: UIViewController) -> Bool {
++        guard services?.account?.id == store.account.id, host.viewIfLoaded?.window != nil,
++              !isMovingFromParent, !isBeingDismissed, !host.isBeingDismissed, host.presentedViewController == nil,
++              navigationController == nil || navigationController?.topViewController === self else { return false }
++        return host === self || presentedViewController === host
++    }
++
++    /// Keep ownership through the last disk write. Only the originating screen may present the result or an error.
++    private typealias FileDelivery = @MainActor (ArtifactsViewController, UIViewController) -> Void
++
+     private func startOpening(_ record: ArtifactRecord, noticeFrom: UIViewController? = nil, verb: String = "Open",
+-                              _ work: @escaping () async throws -> Void) {
++                              prepare: @escaping @MainActor (Data, URL) async throws -> FileDelivery) {
++        let client = store.client, account = store.account
++        guard services?.account?.id == account.id else { return }
++        let host = noticeFrom ?? self
+         opening?.task.cancel()
+         dismissDownloadNotice()
+         openingRow = record.id
+         reload(animated: false)
+-        let notice = DispatchWorkItem { [weak self] in
+-            guard let self, self.openingRow == record.id else { return }
++        let notice = DispatchWorkItem { [weak self, weak host] in
++            guard let self, let host, self.openingRow == record.id, self.canPresentFile(from: host) else { return }
+             // UX study #152: the Undo pill's look and hold, with Cancel.
+             self.downloadHUD = UndoPill.show(label: "Downloading \(record.label)…", actionTitle: "Cancel", duration: 60,
+-                                             in: noticeFrom ?? self) { [weak self] in
+-                self?.opening?.task.cancel()
+-                self?.finishOpening(record.id)
+-            }
++                                             in: host) { [weak self] in self?.cancelOpening() }
+         }
+         downloadNotice = notice
+         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: notice)
+-        let task = Task { [weak self] in
++        let task = Task { [weak self, weak host] in
++            defer { if !Task.isCancelled { self?.finishOpening(record.id) } }
+             do {
+-                try await work()
+-                self?.finishOpening(record.id)
++                let data = try await ArtifactFiles.download(client, record)
++                try Task.checkCancellation()
++                let deliver = try await prepare(data, ArtifactFiles.previewURL(account: account, record: record))
++                guard !Task.isCancelled, let self, let host, self.canPresentFile(from: host) else { return }
++                self.store.markAvailable(record.id)
++                self.finishOpening(record.id)
++                deliver(self, host)
+             } catch {
+-                guard let self else { return }
+-                if error is CancellationError || Task.isCancelled {
+-                    // Superseded or cancelled: the newer open owns the spinner and the notice.
+-                    return
+-                }
+-                self.finishOpening(record.id)
++                guard !(error is CancellationError), !Task.isCancelled, let self, let host,
++                      self.canPresentFile(from: host) else { return }
+                 PagesHaptics.error()
+                 if ArtifactFiles.isMissing(error) { self.store.markUnavailable(record.id) }
+                 let alert = UIAlertController(title: "Couldn’t \(verb) \(record.label)", message: ArtifactFiles.failureText(error, image: false),
+                                               preferredStyle: .alert)
+                 alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+-                (self.presentedViewController ?? self).present(alert, animated: true)
++                host.present(alert, animated: true)
+             }
+         }
+         opening = (record.id, task)
+diff --git a/App/Pages/Tasks/NewTodoSheet.swift b/App/Pages/Tasks/NewTodoSheet.swift
+--- a/App/Pages/Tasks/NewTodoSheet.swift
++++ b/App/Pages/Tasks/NewTodoSheet.swift
+@@ -76,11 +76,11 @@
+     }
+ 
+     /// When it's due: the hand-picked date, else the line's, else the day the sheet opened on.
+-    var dueNow: (date: Date, hasTime: Bool)? {
+-        if manualDue { return hasDue ? (due, hasTime) : nil }
++    var dueNow: TodoDue? {
++        if manualDue { return hasDue ? TodoDue(date: due, hasTime: hasTime) : nil }
+         let read = read
+-        if let date = read.due { return (date, read.hasTime) }
+-        return hasDue ? (due, hasTime) : nil
++        if let date = read.due { return TodoDue(date: date, hasTime: read.hasTime) }
++        return hasDue ? TodoDue(date: due, hasTime: hasTime) : nil
+     }
+     var repeatNow: String? { who == .bot ? nil : (repeatRule ?? read.repeatRule) }
+     var priorityNow: Int { fields ? (priority ?? read.priority ?? 0) : 0 }
+@@ -613,14 +613,20 @@
+         .contentShape(Rectangle())
+     }
+ 
++    private func chooseDueDay(_ offset: Int) {
++        let due = model.dueNow
++        let moved = TodoViews.rescheduledDate(onto: TodoViews.quickDay(offset), keepingTimeOf: due)
++        model.setDue(moved.date, hasTime: moved.hasTime)
++    }
++
+     private func dateRow(_ read: TodoQuickRead) -> some View {
+         let now = Date()
+         let due = model.dueNow
+         let words = due.map { TodoWords.newTaskDue($0.date, hasTime: $0.hasTime, now: now) }
+         return Menu {
+-            Button("Today", systemImage: "sun.max") { model.setDue(now, hasTime: false) }
+-            Button("Tomorrow", systemImage: "sunrise") { model.setDue(Calendar.current.date(byAdding: .day, value: 1, to: now), hasTime: false) }
+-            Button("Next Week", systemImage: "calendar") { model.setDue(Calendar.current.date(byAdding: .day, value: 7, to: now), hasTime: false) }
++            Button("Today", systemImage: "sun.max") { chooseDueDay(0) }
++            Button("Tomorrow", systemImage: "sunrise") { chooseDueDay(1) }
++            Button("Next Week", systemImage: "calendar") { chooseDueDay(7) }
+             Button("Choose Date…", systemImage: "calendar.badge.plus") { model.pickDate() }
+             if due != nil { Button("No Date", role: .destructive) { model.setDue(nil, hasTime: false) } }
+         } label: {
+@@ -635,9 +641,9 @@
+         let now = Date()
+         let words = model.starts.map { TodoViews.soon($0, now: now) }
+         return Menu {
+-            Button("Today", systemImage: "sun.max") { model.setStarts(now) }
+-            Button("Tomorrow", systemImage: "sunrise") { model.setStarts(Calendar.current.date(byAdding: .day, value: 1, to: now)) }
+-            Button("Next Week", systemImage: "calendar") { model.setStarts(Calendar.current.date(byAdding: .day, value: 7, to: now)) }
++            Button("Today", systemImage: "sun.max") { model.setStarts(TodoViews.quickDay(0)) }
++            Button("Tomorrow", systemImage: "sunrise") { model.setStarts(TodoViews.quickDay(1)) }
++            Button("Next Week", systemImage: "calendar") { model.setStarts(TodoViews.quickDay(7)) }
+             Button("Choose Date…", systemImage: "calendar.badge.clock") { model.pickStarts() }
+             if model.starts != nil { Button("No Start Date", role: .destructive) { model.setStarts(nil) } }
+         } label: {
+diff --git a/App/Pages/Tasks/TaskPlainView.swift b/App/Pages/Tasks/TaskPlainView.swift
+--- a/App/Pages/Tasks/TaskPlainView.swift
++++ b/App/Pages/Tasks/TaskPlainView.swift
+@@ -200,6 +200,12 @@
+         }
+     }
+ 
++    private func chooseDueDay(_ offset: Int) {
++        let due = TodoDates.due(model.task?.due)
++        let moved = TodoViews.rescheduledDate(onto: TodoViews.quickDay(offset), keepingTimeOf: due)
++        model.setDue(moved.date, hasTime: moved.hasTime)
++    }
++
+     /// When it's due: a menu. Red once it's late, orange on its day.
+     private var dueRow: some View {
+         let now = Date()
+@@ -214,9 +220,9 @@
+         let rings = model.hasFields && due != nil && task.whoKind != .bot
+         let alert = rings && !task.isDone ? task.alert.flatMap { $0 > 0 ? TodoReminder.alertWords($0) : nil } : nil
+         return Menu {
+-            Button("Today") { model.setDue(now, hasTime: false) }
+-            Button("Tomorrow") { model.setDue(Calendar.current.date(byAdding: .day, value: 1, to: now), hasTime: false) }
+-            Button("Next Week") { model.setDue(Calendar.current.date(byAdding: .day, value: 7, to: now), hasTime: false) }
++            Button("Today") { chooseDueDay(0) }
++            Button("Tomorrow") { chooseDueDay(1) }
++            Button("Next Week") { chooseDueDay(7) }
+             Button("Choose Date…") { pickDate() }
+             if rings {
+                 Menu("Alert") {
+@@ -274,10 +280,9 @@
+     }
+ 
+     @ViewBuilder private var startChoices: some View {
+-        let now = Date()
+-        Button("Today") { model.setStart(now) }
+-        Button("Tomorrow") { model.setStart(Calendar.current.date(byAdding: .day, value: 1, to: now)) }
+-        Button("Next Week") { model.setStart(Calendar.current.date(byAdding: .day, value: 7, to: now)) }
++        Button("Today") { model.setStart(TodoViews.quickDay(0)) }
++        Button("Tomorrow") { model.setStart(TodoViews.quickDay(1)) }
++        Button("Next Week") { model.setStart(TodoViews.quickDay(7)) }
+         Button("Choose Date…") { model.pickStart() }
+         if task.starts != nil { Button("No Start Date", role: .destructive) { model.setStart(nil) } }
+     }
+diff --git a/App/Pages/Tasks/TasksViewController.swift b/App/Pages/Tasks/TasksViewController.swift
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -2297,16 +2297,15 @@
+ 
+     private func scheduleChoices(for ids: [String], after: (() -> Void)? = nil) -> [UIMenuElement] {
+         guard !ids.isEmpty else { return [] }
+-        let now = Date()
+         var items: [UIMenuElement] = [
+             UIAction(title: "Today", image: UIImage(systemName: "sun.max")) { [weak self] _ in
+-                self?.scheduleTasks(ids, to: now, preserveTime: true, after: after)
++                self?.scheduleTasks(ids, to: TodoViews.quickDay(0), preserveTime: true, after: after)
+             },
+             UIAction(title: "Tomorrow", image: UIImage(systemName: "sunrise")) { [weak self] _ in
+-                self?.scheduleTasks(ids, to: Calendar.current.date(byAdding: .day, value: 1, to: now), preserveTime: true, after: after)
++                self?.scheduleTasks(ids, to: TodoViews.quickDay(1), preserveTime: true, after: after)
+             },
+             UIAction(title: "Next Week", image: UIImage(systemName: "calendar")) { [weak self] _ in
+-                self?.scheduleTasks(ids, to: Calendar.current.date(byAdding: .day, value: 7, to: now), preserveTime: true, after: after)
++                self?.scheduleTasks(ids, to: TodoViews.quickDay(7), preserveTime: true, after: after)
+             },
+             UIAction(title: "Choose Date…", image: UIImage(systemName: "calendar.badge.plus")) { [weak self] _ in
+                 self?.pickSchedule(for: ids, after: after)
+@@ -2403,15 +2402,14 @@
+     private func showScheduleSheet(for id: String, source: UIView?) {
+         guard !store.readOnlyGateway, let task = store.task(id) else { return }
+         let sheet = UIAlertController(title: "Schedule “\(task.title)”", message: nil, preferredStyle: .actionSheet)
+-        let now = Date()
+         sheet.addAction(UIAlertAction(title: "Today", style: .default) { [weak self] _ in
+-            self?.scheduleTasks([id], to: now, preserveTime: true)
++            self?.scheduleTasks([id], to: TodoViews.quickDay(0), preserveTime: true)
+         })
+         sheet.addAction(UIAlertAction(title: "Tomorrow", style: .default) { [weak self] _ in
+-            self?.scheduleTasks([id], to: Calendar.current.date(byAdding: .day, value: 1, to: now), preserveTime: true)
++            self?.scheduleTasks([id], to: TodoViews.quickDay(1), preserveTime: true)
+         })
+         sheet.addAction(UIAlertAction(title: "Next Week", style: .default) { [weak self] _ in
+-            self?.scheduleTasks([id], to: Calendar.current.date(byAdding: .day, value: 7, to: now), preserveTime: true)
++            self?.scheduleTasks([id], to: TodoViews.quickDay(7), preserveTime: true)
+         })
+         sheet.addAction(UIAlertAction(title: "Choose Date…", style: .default) { [weak self] _ in
+             self?.pickSchedule(for: [id])
+diff --git a/HermesKit/Activity/StepRules.swift b/HermesKit/Activity/StepRules.swift
+--- a/HermesKit/Activity/StepRules.swift
++++ b/HermesKit/Activity/StepRules.swift
+@@ -44,7 +44,6 @@
+     }
+ 
+     private static let ansi = try! NSRegularExpression(pattern: "\u{1B}\\[[0-?]*[ -/]*[@-~]")
+-    private static let headerPrefixes = ["diff --git", "index ", "--- ", "+++ ", "similarity ", "rename ", "new file", "deleted file"]
+ 
+     /// ANSI escapes and a leading "┊ review diff" line stripped, trimmed.
+     static func stripChrome(_ value: String) -> String {
+@@ -55,63 +54,21 @@
+         return text.trimmingCharacters(in: .whitespacesAndNewlines)
+     }
+ 
+-    private static func isArrowHeader(_ line: String) -> Bool {
+-        let t = line.trimmingCharacters(in: .whitespaces)
+-        guard t.contains("→"), let first = t.first, !"+-@".contains(first) else { return false }
+-        return t.range(of: #"^\S.*→\s*\S+$"#, options: .regularExpression) != nil
+-    }
+-
+-    /// The header zone before the first hunk goes (it repeats the path).
+-    static func stripHeaders(_ diff: String) -> [Substring] {
+-        let lines = diff.split(separator: "\n", omittingEmptySubsequences: false)
+-        var start = 0
+-        while start < lines.count {
+-            let line = lines[start]
+-            if line.hasPrefix("@@") { break }
+-            let s = String(line)
+-            if s.trimmingCharacters(in: .whitespaces).isEmpty || isArrowHeader(s) || headerPrefixes.contains(where: { s.hasPrefix($0) }) {
+-                start += 1
+-                continue
++    /// Show only hunk contents when present. A tool can also return a bare edit without a hunk.
++    static func diffLines(_ raw: String) -> [DiffLine] {
++        var out: [DiffLine] = []
++        var sawHunk = false
++        for (line, kind) in UnifiedDiff(ChangedFiles.plain(stripChrome(raw))) {
++            switch kind {
++            case .hunk:
++                if !sawHunk { out.removeAll(keepingCapacity: true) }
++                if !out.isEmpty { out.append(DiffLine(kind: .context, text: "")) }
++                sawHunk = true
++            case .fileHeader, .metadata: continue
++            case .added: out.append(DiffLine(kind: .added, text: String(line.dropFirst())))
++            case .removed: out.append(DiffLine(kind: .removed, text: String(line.dropFirst())))
++            case .context: out.append(DiffLine(kind: .context, text: String(line.dropFirst(line.hasPrefix(" ") ? 1 : 0))))
+             }
+-            break
+-        }
+-        return Array(lines[start...])
+-    }
+-
+-    private static func kind(_ line: Substring) -> DiffKind {
+-        if line.hasPrefix("+") && !line.hasPrefix("+++") { return .added }
+-        if line.hasPrefix("-") && !line.hasPrefix("---") { return .removed }
+-        return .context
+-    }
+-
+-    private static func stripMarker(_ line: Substring) -> String {
+-        if kind(line) != .context || line.hasPrefix(" ") { return String(line.dropFirst()) }
+-        return String(line)
+-    }
+-
+-    /// Lines to draw: hunks' lines with their marker dropped, `@@` headers dropped (a blank line between hunks).
+-    static func diffLines(_ raw: String) -> [DiffLine] {
+-        let lines = stripHeaders(stripChrome(raw))
+-        var hunks: [[DiffLine]] = []
+-        var active = false
+-        for line in lines {
+-            if line.hasPrefix("@@") {
+-                if line.range(of: #"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@"#, options: .regularExpression) != nil {
+-                    hunks.append([])
+-                    active = true
+-                } else {
+-                    active = false
+-                }
+-                continue
+-            }
+-            if !active || line.hasPrefix("\\") { continue }
+-            hunks[hunks.count - 1].append(DiffLine(kind: kind(line), text: stripMarker(line)))
+-        }
+-        if hunks.isEmpty { return lines.map { DiffLine(kind: kind($0), text: stripMarker($0)) } }
+-        var out: [DiffLine] = []
+-        for (i, hunk) in hunks.enumerated() {
+-            if i > 0 && !out.isEmpty { out.append(DiffLine(kind: .context, text: "")) }
+-            out.append(contentsOf: hunk)
+         }
+         return out
+     }
+@@ -130,3 +87,65 @@
+         return String(scalars[start..<end])
+     }
+ }
++
++/// Shared by edit cards, step sheets, workspace changes and review comments. A line inside a
++/// hunk can look exactly like a file header, including both halves of a --- / +++ pair.
++nonisolated struct UnifiedDiff: Sequence, IteratorProtocol {
++    enum Kind: Equatable { case fileHeader, metadata, hunk(old: Int, new: Int), context, added, removed }
++    private static let hunk = try! NSRegularExpression(pattern: #"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"#)
++    private var lines: ArraySlice<Substring>
++    private var oldRemaining = 0
++    private var newRemaining = 0
++    private var expectNewPath = false
++    private var inEdit = false
++
++    init(_ text: String) {
++        lines = text.isEmpty ? [] : text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)[...]
++    }
++
++    mutating func next() -> (Substring, Kind)? {
++        guard let line = lines.popFirst() else { return nil }
++        if line.hasPrefix("\\") { return (line, .metadata) }
++        if line.hasPrefix("@@") {
++            inEdit = true
++            let text = String(line)
++            if let match = Self.hunk.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) {
++                func number(_ index: Int) -> Int? {
++                    Range(match.range(at: index), in: text).flatMap { Int(text[$0]) }
++                }
++                if let old = number(1), let new = number(3) {
++                    oldRemaining = number(2) ?? 1
++                    newRemaining = number(4) ?? 1
++                    return (line, .hunk(old: old, new: new))
++                }
++            }
++            oldRemaining = 0
++            newRemaining = 0
++            return (line, .metadata)
++        }
++        if line.hasPrefix("diff ") || line.hasPrefix("index ") || line.hasPrefix("*** ") || line.hasPrefix("Binary files")
++            || line.hasPrefix("similarity ") || line.hasPrefix("rename ") || line.hasPrefix("new file ") || line.hasPrefix("deleted file ") {
++            inEdit = false
++            oldRemaining = 0
++            newRemaining = 0
++            return (line, .metadata)
++        }
++        if oldRemaining == 0 && newRemaining == 0 {
++            if line.hasPrefix("--- "), lines.first?.hasPrefix("+++ ") == true {
++                expectNewPath = true
++                return (line, .fileHeader)
++            }
++            // Hermes also sends a single destination path for a rendered arrow header.
++            if line.hasPrefix("+++ "), expectNewPath || !inEdit || lines.first?.hasPrefix("@@") == true {
++                expectNewPath = false
++                inEdit = false
++                return (line, .fileHeader)
++            }
++        }
++        let kind: Kind = line.hasPrefix("+") ? .added : line.hasPrefix("-") ? .removed : .context
++        if kind != .added, oldRemaining > 0 { oldRemaining -= 1 }
++        if kind != .removed, newRemaining > 0 { newRemaining -= 1 }
++        if kind != .context { inEdit = true }
++        return (line, kind)
++    }
++}
+diff --git a/HermesKit/Chat/LiveChatSession+Attachments.swift b/HermesKit/Chat/LiveChatSession+Attachments.swift
+--- a/HermesKit/Chat/LiveChatSession+Attachments.swift
++++ b/HermesKit/Chat/LiveChatSession+Attachments.swift
+@@ -330,7 +330,7 @@
+         for a in attachments {
+             let item = center.items[a.id] ?? a
+             guard let path = sent.storedPaths[a.id], let local = center.staging.url(for: item) else { continue }
+-            let key = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++            let key = context.gatewayKey(path)
+             seeds.append((key, a.name, local, a.kind == .image, a.id))
+             if a.kind == .image {
+                 // The decoded pictures the bubble already shows move to the gateway key: the switch finds them at once.
+diff --git a/HermesKit/Chat/Transcript/ChangedFiles.swift b/HermesKit/Chat/Transcript/ChangedFiles.swift
+--- a/HermesKit/Chat/Transcript/ChangedFiles.swift
++++ b/HermesKit/Chat/Transcript/ChangedFiles.swift
+@@ -35,7 +35,12 @@
+             : diff
+         guard stripped.contains("┊") || stripped.contains("→") else { return stripped }
+         var out: [String] = []
++        var inHunk = false
+         stripped.enumerateLines { line, _ in
++            if line.hasPrefix("@@") { inHunk = true }
++            if line.hasPrefix("diff ") { inHunk = false }
++            // Context can itself contain the CLI's separator or an arrow.
++            if inHunk, line.hasPrefix(" ") { out.append(line); return }
+             let t = line.trimmingCharacters(in: .whitespaces)
+             if t.hasPrefix("┊") { return }
+             if let first = t.first, !"+-@ ".contains(first), let arrow = t.range(of: " → "),
+@@ -48,12 +53,12 @@
+         return out.joined(separator: "\n")
+     }
+ 
+-    /// Lines added and removed in a unified diff: lines starting "+" (not "+++") and "-" (not "---").
++    /// Lines added and removed, excluding file headers.
+     static func lineStats(_ diff: String) -> (added: Int, removed: Int) {
+         var added = 0, removed = 0
+-        plain(diff).enumerateLines { line, _ in
+-            if line.hasPrefix("+") { if !line.hasPrefix("+++") { added += 1 } }
+-            else if line.hasPrefix("-") { if !line.hasPrefix("---") { removed += 1 } }
++        for (_, kind) in UnifiedDiff(plain(diff)) {
++            if kind == .added { added += 1 }
++            if kind == .removed { removed += 1 }
+         }
+         return (added, removed)
+     }
+@@ -68,15 +73,13 @@
+         for key in ["path", "file_path", "file", "filepath", "target_file"] {
+             if let value = args[key]?.string?.trimmingCharacters(in: .whitespaces), !value.isEmpty { return value }
+         }
+-        var found: String?
+-        plain(diff).enumerateLines { line, stop in
+-            guard line.hasPrefix("+++ ") else { return }
++        for (line, kind) in UnifiedDiff(plain(diff)) where kind == .fileHeader && line.hasPrefix("+++ ") {
+             var name = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+             if name.hasPrefix("b/") { name = String(name.dropFirst(2)) }
+             if let tab = name.firstIndex(of: "\t") { name = String(name[..<tab]) }
+-            if !name.isEmpty, name != "/dev/null" { found = name; stop = true }
+-        }
+-        return found
++            if !name.isEmpty, name != "/dev/null" { return name }
++        }
++        return nil
+     }
+ 
+     /// One row per file the turn edited, in first-touched order, the +/− of every edit to that file summed. Only
+@@ -136,28 +139,22 @@
+         var out: [PreviewLine] = []
+         var more = false
+         var pendingContext: String?
+-        var lastWasChange = false
+-        let normalised = plain(diff.replacingOccurrences(of: "\r\n", with: "\n"))
+-        for raw in normalised.split(separator: "\n", omittingEmptySubsequences: false) {
+-            let line = String(raw)
+-            if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ")
+-                || line.hasPrefix("@@") || line.hasPrefix("\\") || line.hasPrefix("Binary files") {
+-                pendingContext = nil; lastWasChange = false
++        for (line, kind) in UnifiedDiff(plain(diff)) {
++            switch kind {
++            case .fileHeader, .hunk, .metadata:
++                pendingContext = nil
+                 continue
+-            }
+-            let isAdd = line.hasPrefix("+"), isDel = line.hasPrefix("-")
+-            guard isAdd || isDel else {
+-                pendingContext = line
+-                lastWasChange = false
++            case .context:
++                pendingContext = String(line)
+                 continue
++            case .added, .removed: break
+             }
+             if out.count >= limit { more = true; break }
+-            if !lastWasChange, let context = pendingContext, out.count < limit - 1 {
++            if let context = pendingContext, out.count < limit - 1 {
+                 out.append(PreviewLine(kind: .context, text: " " + context.dropFirst(context.hasPrefix(" ") ? 1 : 0)))
+             }
+             pendingContext = nil
+-            lastWasChange = true
+-            out.append(PreviewLine(kind: isAdd ? .added : .removed, text: (isAdd ? "+" : "−") + line.dropFirst()))
++            out.append(PreviewLine(kind: kind == .added ? .added : .removed, text: (kind == .added ? "+" : "−") + line.dropFirst()))
+         }
+         return (out, more)
+     }
+diff --git a/HermesKit/Media/MediaLoader.swift b/HermesKit/Media/MediaLoader.swift
+--- a/HermesKit/Media/MediaLoader.swift
++++ b/HermesKit/Media/MediaLoader.swift
+@@ -65,6 +65,14 @@
+     }
+ 
+     var debugWaiting: Int { waiters.count }
++}
++
++extension MediaContext {
++    /// All relative transfers, including ones with no stored session yet, have their own
++    /// namespace. A session-less download must never seed another chat's offline fallback.
++    nonisolated func gatewayKey(_ path: String) -> String {
++        MediaStore.gatewayKey(accountId: accountId, profile: profile, path: path, sessionId: storedSessionId ?? "")
++    }
+ }
+ 
+ @MainActor final class MediaLoader {
+@@ -244,7 +252,8 @@
+             decoding[key] = nil
+         }
+         let prefix = "g|\(accountId)|"
+-        seeded = seeded.filter { !$0.hasPrefix(prefix) }
++        let scoped = MediaStore.scopedPrefix(accountId)
++        seeded = seeded.filter { !$0.hasPrefix(prefix) && !$0.hasPrefix(scoped) }
+         store(for: accountId).retire()
+         stores[accountId] = nil
+         InlineMediaStore.shared.purge()
+@@ -263,16 +272,16 @@
+             let started = FlightStarted()
+             flight = Flight(accountId: accountId, task: make(started), started: started)
+             inflight[key] = flight
+-            let task = flight.task, flightId = flight.id
+-            Task { [weak self] in
+-                _ = try? await task.value
+-                if self?.inflight[key]?.id == flightId { self?.inflight[key] = nil }
+-            }
+         }
+         let waiter = UUID()
+         flight.waiters.insert(waiter)
+         let task = flight.task
+-        defer { leave(key, flight: flight, waiter: waiter) }
++        defer {
++            // A waiter only returns after task.value has settled. Retire it before
++            // resuming the caller so a fresh read cannot join a completed download.
++            if inflight[key]?.id == flight.id { inflight[key] = nil }
++            flight.waiters.remove(waiter)
++        }
+         return try await withTaskCancellationHandler {
+             try await task.value
+         } onCancel: {
+@@ -300,7 +309,7 @@
+     var debugInflight: Int { inflight.count }
+     var debugFileFlights: Int { fileFlights.count }
+     func debugFileWaiters(path: String, context: MediaContext) -> Int {
+-        let key = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++        let key = context.gatewayKey(path)
+         return fileFlights[key]?.waiters.count ?? 0
+     }
+     func debugIsSeeded(_ key: String) -> Bool { seeded.contains(key) }
+@@ -310,13 +319,13 @@
+     /// The media key for an attachment in a chat (nil for one with no bytes to show).
+     func key(_ a: MessageAttachment, _ context: MediaContext) -> String? {
+         switch a.source {
+-        case .gateway(let path): return MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++        case .gateway(let path): return context.gatewayKey(path)
+         case .inline(let key): return key
+         case .remote(let url): return MediaStore.remoteKey(url)
+         case .local(let draftId):
+             // Seeded under its gateway path once known; until then the phone copy.
+             if let path = a.uploadedPath {
+-                let gateway = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++                let gateway = context.gatewayKey(path)
+                 if seeded.contains(gateway) { return gateway }
+             }
+             return "l|" + draftId
+@@ -338,23 +347,31 @@
+         /// The original's displayed pixel size (for write-back, spec §8.3).
+         var pixelWidth: Int
+         var pixelHeight: Int
++        /// Held only by an open viewer, never by the thumbnail cache.
++        var preview: MediaStore.Preview? = nil
+     }
+ 
+     /// Loads and decodes `a` at `maxPixel` (display points × scale). Throws `MediaLoadError`.
+     /// `visible`: a tile on screen (or the viewer) — its download goes at high priority; a look-ahead goes low.
+     /// `cache`: false for the viewer's big decodes, which its page keeps itself (one 4096 bitmap would evict the chat's tiles).
+     func image(_ a: MessageAttachment, context: MediaContext, maxPixel: Int, priority: TaskPriority = .userInitiated,
+-               visible: Bool = true, cache: Bool = true) async throws -> Loaded {
++               visible: Bool = true, cache: Bool = true, fresh: Bool = false) async throws -> Loaded {
+         guard let key = key(a, context) else { throw MediaLoadError.tooLarge }
+         let bucket = MediaMemoryCache.bucket(maxPixel)
+         let generation = purgeGeneration(for: context.accountId)
+-        if cache, let hit = MediaMemoryCache.shared.loaded(key, bucket: bucket) { return hit }
+-        let url = try await original(a, context: context, visible: visible)
++        if cache, !fresh, let hit = MediaMemoryCache.shared.loaded(key, bucket: bucket) { return hit }
++        let url = try await original(a, context: context, visible: visible, fresh: fresh)
++        let preview: MediaStore.Preview?
++        if fresh, case .gateway = a.source {
++            preview = try await holdPreview(url, context: context)
++        } else {
++            preview = nil
++        }
+         try Task.checkCancellation()
+         guard purgeGeneration(for: context.accountId) == generation else { throw CancellationError() }
+-        if cache, let hit = MediaMemoryCache.shared.loaded(key, bucket: bucket) { return hit }
+-        let id = DecodeKey(account: context.accountId, key: key, bucket: bucket)
+-        let flight = decoding[id] ?? DecodeFlight(url: url, bucket: bucket, priority: priority)
++        if cache, !fresh, let hit = MediaMemoryCache.shared.loaded(key, bucket: bucket) { return hit }
++        let id = DecodeKey(account: context.accountId, key: preview?.url.path ?? key, bucket: bucket)
++        let flight = decoding[id] ?? DecodeFlight(url: preview?.url ?? url, bucket: bucket, priority: priority)
+         decoding[id] = flight
+         let waiter = UUID()
+         flight.waiters.insert(waiter)
+@@ -367,12 +384,12 @@
+         try Task.checkCancellation()
+         guard purgeGeneration(for: context.accountId) == generation else { throw CancellationError() }
+         let image = UIImage(cgImage: cg)
+-        if cache { MediaMemoryCache.shared.set(image, key: key, bucket: bucket, dimensions: (w, h)) }
+-        return Loaded(image: image, pixelWidth: w, pixelHeight: h)
++        if cache, decoding[id] === flight { MediaMemoryCache.shared.set(image, key: key, bucket: bucket, dimensions: (w, h)) }
++        return Loaded(image: image, pixelWidth: w, pixelHeight: h, preview: preview)
+     }
+ 
+     /// The full original on the phone (the viewer, Save, Share): from the store, the phone copy, or downloaded.
+-    func original(_ a: MessageAttachment, context: MediaContext, visible: Bool = true) async throws -> URL {
++    func original(_ a: MessageAttachment, context: MediaContext, visible: Bool = true, fresh: Bool = false) async throws -> URL {
+         switch a.source {
+         case .tooLarge:
+             throw MediaLoadError.tooLarge
+@@ -384,7 +401,7 @@
+             throw MediaLoadError.notFound
+         case .local(let draftId):
+             if let path = a.uploadedPath,
+-               let seeded = store(for: context.accountId).cachedOriginal(MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)) {
++               let seeded = store(for: context.accountId).cachedOriginal(context.gatewayKey(path)) {
+                 return seeded
+             }
+             if let center = AttachmentCenter.existing(context.accountId), let item = center.items[draftId],
+@@ -394,7 +411,18 @@
+             if let path = a.uploadedPath { return try await gatewayOriginal(path: path, context: context, visible: visible) }
+             throw MediaLoadError.notFound
+         case .gateway(let path):
+-            return try await gatewayOriginal(path: path, context: context, visible: visible)
++            do {
++                return try await gatewayOriginal(path: path, context: context, visible: visible, fresh: fresh)
++            } catch let error as MediaLoadError where error == .notFound || error == .forbidden {
++                if let store = stores[context.accountId] { invalidate(path, context: context, store: store) }
++                throw error
++            } catch MediaLoadError.unreachable where fresh {
++                try Task.checkCancellation()
++                guard let store = stores[context.accountId], let kept = await store.lookupOriginal(context.gatewayKey(path)),
++                      stores[context.accountId] === store else { throw MediaLoadError.unreachable }
++                try Task.checkCancellation()
++                return kept
++            }
+         case .remote(let url):
+             let store = store(for: context.accountId)
+             let key = MediaStore.remoteKey(url)
+@@ -450,22 +478,24 @@
+         return true
+     }
+ 
+-    private func gatewayOriginal(path: String, context: MediaContext, visible: Bool) async throws -> URL {
++    private func gatewayOriginal(path: String, context: MediaContext, visible: Bool, fresh: Bool = false) async throws -> URL {
+         #if DEBUG
+         if context.accountId == MediaContext.demoAccount { return URL(fileURLWithPath: path) }   // -HQDemoPhotos: this Mac's file
+         #endif
+         let store = store(for: context.accountId)
+-        let key = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
+-        let hit = await store.lookupOriginal(key)
+-        try Task.checkCancellation()
+-        guard stores[context.accountId] === store else { throw CancellationError() }
+-        if let hit { return hit }
++        let key = context.gatewayKey(path)
++        if !fresh {
++            let hit = await store.lookupOriginal(key)
++            try Task.checkCancellation()
++            guard stores[context.accountId] === store else { throw CancellationError() }
++            if let hit { return hit }
++        }
+         if inflight[key] == nil, !(AttachmentCenter.existing(context.accountId)?.client is GatewayFileTransfers) {
+             throw MediaLoadError.unavailable
+         }
+         let accountId = context.accountId
+         let purgeGen = purgeGeneration(for: accountId)
+-        return try await join(key, accountId: accountId) { started in
++        let url = try await join(key, accountId: accountId) { started in
+             let client = AttachmentCenter.existing(accountId)?.client as? GatewayFileTransfers
+             let limiter = limiter(for: accountId)
+             let query = Self.downloadQuery(path: path, profile: context.profile, sessionId: context.storedSessionId)
+@@ -509,14 +539,31 @@
+                 return adopted
+             }
+         }
++        guard stores[accountId] === store else { throw CancellationError() }
++        if fresh {
++            MediaMemoryCache.shared.remove(key)
++            for id in decoding.keys where id.account == accountId && id.key == key { decoding[id] = nil }
++        }
++        try Task.checkCancellation()
++        return url
++    }
++
++    func holdPreview(_ url: URL, context: MediaContext) async throws -> MediaStore.Preview? {
++        #if DEBUG
++        if context.accountId == MediaContext.demoAccount { return nil }
++        #endif
++        guard let store = stores[context.accountId] else { throw CancellationError() }
++        let preview = try await store.holdPreview(url)
++        try Task.checkCancellation()
++        guard stores[context.accountId] === store else { throw CancellationError() }
++        return preview
+     }
+ 
+     // MARK: Files (Quick Look, spec §10)
+ 
+     /// The file behind a path, downloaded (512 MB ceiling) into the media store, with progress under `progressKey`.
+-    /// `fresh` downloads again even when a copy is kept (a page a bot rewrites in place), and falls back to the copy
+-    /// when the download fails, unless `keptOnFailure` is false: a caller already showing the copy (an opened tile) wants
+-    /// the failure, to say the copy may be old.
++    /// Explicit opens and shares refresh the file. Only an outage may fall back to the
++    /// kept copy. A refusal, deletion, cancellation or sign-out must reach the caller.
+     func file(path: String, name: String, context: MediaContext, progressKey: String, fresh: Bool = false,
+               keptOnFailure: Bool = true) async throws -> URL {
+         let name = MediaStore.fileName(name, path: path)
+@@ -530,24 +577,43 @@
+         }
+         #endif
+         let store = store(for: context.accountId)
+-        let key = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
+-        let keptFile = await store.lookupFile(key, name: name)
+-        try Task.checkCancellation()
+-        guard stores[context.accountId] === store else { throw CancellationError() }
+-        if fresh, let kept = keptFile {
+-            do {
+-                return try await download(path: path, name: name, context: context, progressKey: progressKey, key: key, store: store)
+-            } catch is CancellationError {
+-                throw CancellationError()
+-            } catch where !keptOnFailure {
+-                throw error
+-            } catch {
+-                AppLog.swallowed("media", "fresh download of a kept file, using the kept copy", error)
+-                return kept
+-            }
+-        }
+-        if let keptFile { return keptFile }
+-        return try await download(path: path, name: name, context: context, progressKey: progressKey, key: key, store: store)
++        let key = context.gatewayKey(path)
++        if !fresh {
++            let kept = await store.lookupFile(key, name: name)
++            try Task.checkCancellation()
++            guard stores[context.accountId] === store else { throw CancellationError() }
++            if let kept { return kept }
++        }
++        do {
++            return try await download(path: path, name: name, context: context, progressKey: progressKey, key: key, store: store)
++        } catch let error as MediaLoadError where error == .notFound || error == .forbidden {
++            invalidate(path, context: context, store: store)
++            throw error
++        } catch MediaLoadError.unreachable where fresh && keptOnFailure {
++            try Task.checkCancellation()
++            var kept = await store.lookupFile(key, name: name)
++            if kept == nil, Self.isRelative(path) {
++                // A copy explicitly supplied for the whole profile is independent of any
++                // session. Neither downloads nor chat uploads write to this key.
++                let profileKey = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++                kept = await store.lookupFile(profileKey, name: name)
++            }
++            try Task.checkCancellation()
++            guard stores[context.accountId] === store else { throw CancellationError() }
++            guard let kept else { throw MediaLoadError.unreachable }
++            return kept
++        }
++    }
++
++    /// A later network outage must not expose a file that was withdrawn or made private.
++    private func invalidate(_ path: String, context: MediaContext, store: MediaStore) {
++        guard stores[context.accountId] === store else { return }
++        let profileKey = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++        for key in Set([context.gatewayKey(path), profileKey]) {
++            MediaMemoryCache.shared.remove(key)
++            for id in decoding.keys where id.account == context.accountId && id.key == key { decoding[id] = nil }
++            store.invalidateGatewayCopy(key)
++        }
+     }
+ 
+     private func download(path: String, name: String, context: MediaContext, progressKey: String, key: String,
+@@ -611,7 +677,7 @@
+         }
+         #endif
+         let store = store(for: context.accountId)
+-        let key = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++        let key = context.gatewayKey(path)
+         return store.cachedFile(key, name: name)
+     }
+ 
+@@ -624,13 +690,13 @@
+         }
+         #endif
+         let store = store(for: context.accountId)
+-        let key = MediaStore.gatewayKey(accountId: context.accountId, profile: context.profile, path: path)
++        let key = context.gatewayKey(path)
+         let hit = await store.lookupFile(key, name: name)
+         try Task.checkCancellation()
+         guard stores[context.accountId] === store else { throw CancellationError() }
+         if let hit { return hit }
+         return try await download(path: path, name: name, context: context,
+-                                  progressKey: progressKey ?? FilePreviewPresenter.progressKey(path),
++                                  progressKey: progressKey ?? FilePreviewPresenter.progressKey(path, context: context),
+                                   key: key, store: store, speculative: true)
+     }
+ 
+@@ -649,13 +715,31 @@
+         if let http = error as? HTTPError {
+             switch http.status {
+             case 404: return .notFound
+-            case 403: return .forbidden
+-            case 400, 409: return .notFound
++            case 400, 409, 410: return .notFound
++            case 408, 429: return .unreachable
++            case 413: return .tooLarge
++            case 400...499: return .forbidden
+             default: return .unreachable
+             }
+         }
+-        if let failure = error as? GatewayFailure, failure == .responseTooLarge { return .tooLarge }
+-        return .unreachable
++        if let failure = error as? GatewayFailure {
++            if failure.isNoAnswer { return .unreachable }
++            if failure.isRejection { return .forbidden }
++            switch failure {
++            case .responseTooLarge: return .tooLarge
++            case .offline, .tailscaleOff, .unavailable, .rateLimited: return .unreachable
++            case .notOwner, .blocked: return .forbidden
++            default: return .unavailable
++            }
++        }
++        if let url = error as? URLError {
++            switch url.code {
++            case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
++                 .timedOut, .dataNotAllowed, .dnsLookupFailed, .internationalRoamingOff: return .unreachable
++            default: return .unavailable
++            }
++        }
++        return .unavailable
+     }
+ 
+     // MARK: Seam for other streams (spec §13.4: activity cards)
+diff --git a/HermesKit/Media/MediaStore.swift b/HermesKit/Media/MediaStore.swift
+--- a/HermesKit/Media/MediaStore.swift
++++ b/HermesKit/Media/MediaStore.swift
+@@ -5,7 +5,7 @@
+ // by content hash in Caches/HQNMedia/<account key>/inline/ (`InlineMediaStore`), so a re-read of the same page writes
+ // nothing new; they count toward the account's 256 MiB and go with it on sign-out.
+ //
+-// Keys: gateway `"g|<account>|<profile>|<path>"`, remote `"r|<url>"`, inline `"i|<sha256>"`.
++// Gateway keys follow the download scope. Remote keys use URLs and inline keys use content hashes.
+ 
+ import Foundation
+ import CryptoKit
+@@ -52,7 +52,17 @@
+ 
+     // MARK: Keys
+ 
+-    static func gatewayKey(accountId: String, profile: String, path: String) -> String { "g|\(accountId)|\(profile)|\(path)" }
++    /// Preserve unambiguous absolute copies. Older relative entries have no verifiable
++    /// working directory, so use a new namespace with length-prefixed components.
++    static func gatewayKey(accountId: String, profile: String, path: String, sessionId: String? = nil) -> String {
++        let relative = MediaLoader.isRelative(path)
++        if !relative, !profile.contains("|"), !path.contains("|") { return "g|\(accountId)|\(profile)|\(path)" }
++        let key = scopedPrefix(accountId) + "\(profile.utf8.count):\(profile)\(path.utf8.count):\(path)"
++        guard relative, let sessionId else { return key }
++        return key + "\(sessionId.utf8.count):\(sessionId)"
++    }
++
++    static func scopedPrefix(_ accountId: String) -> String { "gr|\(accountId.utf8.count):\(accountId)" }
+     static func remoteKey(_ url: URL) -> String { "r|\(url.absoluteString)" }
+ 
+     /// The name a gateway file is kept under: the name it was opened by, with the path's own type when that name lacks
+@@ -113,18 +123,52 @@
+         partialDirectory.appending(path: Self.partialPrefix + Self.hash(key) + "-" + UUID().uuidString)
+     }
+ 
++    /// A preview and its share sheet keep reading the same bytes if another window
++    /// refreshes the cache. The gateway cache replaces its files by atomic rename.
++    nonisolated final class Preview: Sendable {
++        let url: URL
++        fileprivate init(_ url: URL) { self.url = url }
++
++        deinit {
++            let folder = url.deletingLastPathComponent()
++            DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: folder) }
++        }
++    }
++
++    @concurrent func holdPreview(_ file: URL) async throws -> Preview {
++        try Task.checkCancellation()
++        return try writer.withLock {
++            guard !retired else { throw CancellationError() }
++            let directory = root.standardizedFileURL.resolvingSymlinksInPath().pathComponents
++            let source = file.standardizedFileURL.resolvingSymlinksInPath()
++            guard source.pathComponents.starts(with: directory), source.pathComponents.count > directory.count,
++                  try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw MediaLoadError.unavailable }
++            let folder = partialDirectory.appending(path: Self.partialPrefix + "preview-" + UUID().uuidString, directoryHint: .isDirectory)
++            let target = folder.appending(path: file.lastPathComponent)
++            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++            let preview = Preview(target)
++            do {
++                try FileManager.default.linkItem(at: source, to: target)
++            } catch {
++                try FileManager.default.copyItem(at: source, to: target)
++            }
++            return preview
++        }
++    }
++
+     /// Run once when the account's store opens. Only abandoned files older than a
+     /// day qualify. Active transfers stay protected regardless of their timestamp.
+     func removeStalePartials(now: Date = Date()) {
+         writer.lock()
+         defer { writer.unlock() }
+         guard !retired else { return }
+-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
++        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+         guard let files = try? FileManager.default.contentsOfDirectory(at: partialDirectory,
+                                                                       includingPropertiesForKeys: Array(keys)) else { return }
+         for url in files where !url.lastPathComponent.hasPrefix(Self.partialPrefix) {
+-            guard let info = try? url.resourceValues(forKeys: keys), info.isRegularFile == true,
+-                  info.isSymbolicLink != true, let date = info.contentModificationDate,
++            guard let info = try? url.resourceValues(forKeys: keys), info.isSymbolicLink != true,
++                  info.isRegularFile == true || (info.isDirectory == true && url.lastPathComponent.contains("-preview-")),
++                  let date = info.contentModificationDate,
+                   now.timeIntervalSince(date) >= 86_400 else { continue }
+             try? FileManager.default.removeItem(at: url)
+         }
+@@ -167,6 +211,13 @@
+     func fileURL(_ key: String, name: String) -> URL {
+         root.appending(path: "files", directoryHint: .isDirectory).appending(path: Self.hash(key), directoryHint: .isDirectory)
+             .appending(path: AttachmentStaging.safeName(name))
++    }
++
++    func invalidateGatewayCopy(_ key: String) {
++        try? FileManager.default.removeItem(at: originalURL(key))
++        let folder = root.appending(path: "files", directoryHint: .isDirectory)
++            .appending(path: Self.hash(key), directoryHint: .isDirectory)
++        try? FileManager.default.removeItem(at: folder)
+     }
+ 
+     func cachedFile(_ key: String, name: String) -> URL? {
+@@ -434,5 +485,9 @@
+         cache.setObject(Bitmap(image, dimensions: dimensions), forKey: Self.cacheKey(key, bucket), cost: cost)
+     }
+ 
++    func remove(_ key: String) {
++        for bucket in Self.buckets { cache.removeObject(forKey: Self.cacheKey(key, bucket)) }
++    }
++
+     func removeAll() { cache.removeAllObjects() }
+ }
+diff --git a/HermesKit/Model/PullRequestFacts.swift b/HermesKit/Model/PullRequestFacts.swift
+--- a/HermesKit/Model/PullRequestFacts.swift
++++ b/HermesKit/Model/PullRequestFacts.swift
+@@ -30,50 +30,22 @@
+ 
+     /// Parses a unified diff patch into displayable lines with accurate target-file (or removed-line) line numbers.
+     static func parse(_ raw: String) -> [Line] {
+-        let stripped = StepRules.stripHeaders(StepRules.stripChrome(raw))
+         var out: [Line] = []
+-        var nextID = 0
+-        var oldLine = 1
+-        var newLine = 1
+-        var inHunk = false
+-        let hunkRegex = try? NSRegularExpression(pattern: #"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@"#)
+-
+-        for rawLine in stripped {
+-            let s = String(rawLine)
+-            if s.hasPrefix("@@") {
+-                if let hunkRegex,
+-                   let match = hunkRegex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+-                   let r1 = Range(match.range(at: 1), in: s), let r2 = Range(match.range(at: 2), in: s),
+-                   let o = Int(s[r1]), let n = Int(s[r2]) {
+-                    oldLine = o
+-                    newLine = n
+-                    inHunk = true
+-                    out.append(Line(id: nextID, number: nil, kind: .hunk, text: s))
+-                    nextID += 1
+-                }
+-                continue
+-            }
+-            if s.hasPrefix("\\") { continue }
+-            if !inHunk {
+-                // Fallback when a patch has no @@ header.
+-                let kind: Kind = s.hasPrefix("+") && !s.hasPrefix("+++") ? .added : s.hasPrefix("-") && !s.hasPrefix("---") ? .removed : .context
+-                out.append(Line(id: nextID, number: nextID + 1, kind: kind, text: s))
+-                nextID += 1
+-                continue
+-            }
+-            if s.hasPrefix("+") && !s.hasPrefix("+++") {
+-                out.append(Line(id: nextID, number: newLine, kind: .added, text: s))
+-                newLine += 1
+-                nextID += 1
+-            } else if s.hasPrefix("-") && !s.hasPrefix("---") {
+-                out.append(Line(id: nextID, number: oldLine, kind: .removed, text: s))
+-                oldLine += 1
+-                nextID += 1
+-            } else {
+-                out.append(Line(id: nextID, number: newLine, kind: .context, text: s))
+-                oldLine += 1
+-                newLine += 1
+-                nextID += 1
++        var oldLine = 1, newLine = 1
++        for (line, kind) in UnifiedDiff(ChangedFiles.plain(StepRules.stripChrome(raw))) {
++            switch kind {
++            case .fileHeader, .metadata: continue
++            case .hunk(let old, let new):
++                oldLine = old
++                newLine = new
++                out.append(Line(id: out.count, number: nil, kind: .hunk, text: String(line)))
++            case .removed:
++                out.append(Line(id: out.count, number: oldLine, kind: .removed, text: String(line)))
++                if oldLine < Int.max { oldLine += 1 }
++            case .added, .context:
++                out.append(Line(id: out.count, number: newLine, kind: kind == .added ? .added : .context, text: String(line)))
++                if kind == .context, oldLine < Int.max { oldLine += 1 }
++                if newLine < Int.max { newLine += 1 }
+             }
+         }
+         return out
+diff --git a/HermesKit/Pages/Tasks/TodoViews.swift b/HermesKit/Pages/Tasks/TodoViews.swift
+--- a/HermesKit/Pages/Tasks/TodoViews.swift
++++ b/HermesKit/Pages/Tasks/TodoViews.swift
+@@ -674,16 +674,27 @@
+     /// Wire due string when rescheduling `task` onto `day`, keeping its clock time if it already had one.
+     static func rescheduledDue(for task: TodoTask, onto day: Date, preserveTime: Bool = true,
+                                calendar: Calendar = .current) -> String {
+-        if preserveTime, let existing = TodoDates.due(task.due, calendar: calendar), existing.hasTime {
+-            let clock = calendar.dateComponents([.hour, .minute], from: existing.date)
++        let due = preserveTime ? TodoDates.due(task.due, calendar: calendar) : nil
++        let moved = rescheduledDate(onto: day, keepingTimeOf: due, calendar: calendar)
++        return TodoDates.wire(moved.date, hasTime: moved.hasTime, calendar: calendar)
++    }
++
++    /// Resolve a relative choice when tapped, even if the menu has been open overnight.
++    static func quickDay(_ offset: Int, now: Date = Date(), calendar: Calendar = .current) -> Date {
++        calendar.date(byAdding: .day, value: offset, to: now) ?? now
++    }
++
++    static func rescheduledDate(onto day: Date, keepingTimeOf due: TodoDue?, calendar: Calendar = .current) -> TodoDue {
++        if let due, due.hasTime {
++            let clock = calendar.dateComponents([.hour, .minute], from: due.date)
+             var parts = calendar.dateComponents([.year, .month, .day], from: day)
+             parts.hour = clock.hour
+             parts.minute = clock.minute
+             if let combined = calendar.date(from: parts) {
+-                return TodoDates.wire(combined, hasTime: true, calendar: calendar)
+-            }
+-        }
+-        return TodoDates.wire(day, hasTime: false, calendar: calendar)
++                return TodoDue(date: combined, hasTime: true)
++            }
++        }
++        return TodoDue(date: day, hasTime: false)
+     }
+ 
+     /// Unified Completed Logbook groups: Today, Yesterday, This Week, Earlier This Month, then month headings.

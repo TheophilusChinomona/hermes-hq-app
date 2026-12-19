@@ -1,0 +1,61 @@
+--- a/HermesKit/Voice/LiveVoiceSession.swift
++++ b/HermesKit/Voice/LiveVoiceSession.swift
+@@ -96,7 +96,7 @@
+     func start(history: JSONValue, exchange: @escaping @MainActor (String) async throws -> String) async throws {
+         AppLog.trace("voice", "gpt-live transport starting")
+         #if DEBUG
+-        if Self.withoutAudio { return try await connect(exchange: exchange) }
++        if Self.withoutAudio { return try await connect(exchange: exchange, audio: false) }
+         #endif
+         switch AVAudioApplication.shared.recordPermission {
+         case .undetermined:
+@@ -163,7 +163,7 @@
+     }
+ 
+     /// The peer, its microphone track and event channel, the offer for the answer.
+-    private func connect(exchange: @escaping @MainActor (String) async throws -> String) async throws {
++    private func connect(exchange: @escaping @MainActor (String) async throws -> String, audio: Bool = true) async throws {
+         guard !finished else { throw CancellationError() }
+         let core = WebRTCLiveCore()
+         self.core = core
+@@ -190,10 +190,13 @@
+             throw LiveVoiceError.failed("WebRTC could not make a connection.")
+         }
+         core.peer = peer
+-        let source = Self.factory.audioSource(with: constraints)
+-        let track = Self.factory.audioTrack(with: source, trackId: "hq-mic")
+-        self.track = track
+-        peer.add(track, streamIds: ["hq-voice"])
++        // The data-only simulator test must not open an audio device.
++        if audio {
++            let source = Self.factory.audioSource(with: constraints)
++            let track = Self.factory.audioTrack(with: source, trackId: "hq-mic")
++            self.track = track
++            peer.add(track, streamIds: ["hq-voice"])
++        }
+         // The data channel is made before the offer so its m-line is negotiated.
+         guard let channel = peer.dataChannel(forLabel: "oai-events", configuration: RTCDataChannelConfiguration()) else {
+             throw LiveVoiceError.failed("WebRTC could not open the event channel.")
+@@ -203,7 +206,7 @@
+ 
+         // [diagnostics] each step's time: a slow start says which step it was (build 409: 9.7 s, none logged).
+         let began = ContinuousClock.now
+-        let offer = try await core.makeOffer()
++        let offer = try await core.makeOffer(audio: audio)
+         let offered = AppLog.ms(since: began)
+         let gather = await core.gatherIce(timeout: LiveVoiceWire.iceGatherTimeout)
+         let gatheredMs = AppLog.ms(since: began)
+@@ -325,10 +328,10 @@
+         channel.sendData(RTCDataBuffer(data: Data(text.utf8), isBinary: false))
+     }
+ 
+-    func makeOffer() async throws -> String {
++    func makeOffer(audio: Bool = true) async throws -> String {
+         guard let peer else { throw LiveVoiceError.failed("No WebRTC connection.") }
+-        let constraints = RTCMediaConstraints(mandatoryConstraints: [kRTCMediaConstraintsOfferToReceiveAudio: kRTCMediaConstraintsValueTrue],
+-                                              optionalConstraints: nil)
++        let receive = audio ? [kRTCMediaConstraintsOfferToReceiveAudio: kRTCMediaConstraintsValueTrue] : nil
++        let constraints = RTCMediaConstraints(mandatoryConstraints: receive, optionalConstraints: nil)
+         let sdp: String = try await withCheckedThrowingContinuation { continuation in
+             peer.offer(for: constraints) { description, error in
+                 guard let description else {

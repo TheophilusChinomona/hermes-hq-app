@@ -14,9 +14,10 @@ import {
   toggle,
   validKey,
   type Data,
+  type Values,
 } from './fields'
 import { body, row, screen, type Page } from './page'
-import { optionalConfig, patch } from './config'
+import { changedLists, object, optionalConfig, patch, removedKeys, withRemovals } from './config'
 import { jsonValue } from './configEditor'
 import { wizard } from './wizard'
 import { linkWhatsApp } from './whatsapp'
@@ -264,6 +265,12 @@ function configView(channel: string) {
     const value = pretty(current)
     const full =
       value === JSON.stringify(current, null, 2) && !/__openclaw_redacted__|\[redacted\]/i.test(value)
+    const edited = (v: Values) => {
+      const next = jsonValue(v.data)
+      const changes = object(next) ? record(full ? withRemovals(current, next) : next) : {}
+      if (!Object.keys(changes).length) throw Error('Enter a JSON object with fields to update.')
+      return { channels: { [channel]: changes } }
+    }
     page.group(channel, [
       body(
         'Current settings',
@@ -279,28 +286,16 @@ function configView(channel: string) {
               'Settings JSON',
               full ? value : '{}',
               false,
-              'Only supplied fields change. Use null to remove a field. Leave protected values out.',
+              full
+                ? 'Delete a field or use null to remove it. Leave protected values out.'
+                : 'Only supplied fields change. Use null to remove a field. Leave protected values out.',
               128000,
             ),
           ],
-          (v) => {
-            const changes = record(jsonValue(v.data))
-            if (!Object.keys(changes).length) throw Error('Enter a JSON object with fields to update.')
-            return { channels: { [channel]: changes } }
-          },
-          (v) => {
-            const paths: string[] = []
-            const walk = (d: Data, prefix: string) => {
-              for (const [k, v] of Object.entries(d)) {
-                const path = prefix + '.' + k
-                if (Array.isArray(v)) paths.push(path)
-                else if (v && typeof v === 'object') walk(record(v), path)
-              }
-            }
-            walk(record(jsonValue(v.data)), 'channels.' + channel)
-            return paths
-          },
+          edited,
+          (v) => changedLists(base.value, edited(v), false),
           true,
+          (v) => (full ? removedKeys(current, jsonValue(v.data), 'channels.' + channel) : []),
         ),
       ),
     ])

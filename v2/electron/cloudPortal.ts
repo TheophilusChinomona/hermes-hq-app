@@ -181,7 +181,7 @@ export class CloudPortal {
     this.initialized = false
     this.session = undefined
   }
-  private async token(id: string, refused?: string) {
+  private async token(id: string, signal: AbortSignal, refused?: string) {
     this.assert(id)
     const prior = this.current!
     if (
@@ -212,7 +212,16 @@ export class CloudPortal {
         })
       this.rotation = flight
     }
-    return (await this.rotation).access
+    // The shared renewal finishes and is saved even if this caller is cancelled.
+    const rotation = this.rotation
+    return new Promise<string>((done, fail) => {
+      const cancel = () => fail(signal.reason)
+      if (signal.aborted) cancel()
+      signal.addEventListener('abort', cancel, { once: true })
+      rotation
+        .then((grant) => done(grant.access), fail)
+        .finally(() => signal.removeEventListener('abort', cancel))
+    })
   }
   private async post(
     id: string,
@@ -221,7 +230,7 @@ export class CloudPortal {
     signal: AbortSignal,
     refused?: string,
   ): Promise<unknown> {
-    const access = await this.token(id, refused)
+    const access = await this.token(id, signal, refused)
     this.assert(id)
     signal.throwIfAborted()
     const n = ++this.seq

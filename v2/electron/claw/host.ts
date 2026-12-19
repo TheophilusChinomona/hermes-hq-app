@@ -55,14 +55,15 @@ export function clawHost(
       }
       return files
     },
-    view: async (url, title) => {
-      await windows.open(url, title)
+    view: async (url, title, portal) => {
+      await windows.open(url, title, undefined, false, portal)
     },
     html: async (source, title) => {
       await windows.open('', title, source)
     },
     widget: (view) => windows.widget(view),
     download: (url, signal) => windows.download(url, signal),
+    media: (path, signal) => windows.media(path, signal),
     async save(filename, data, valid) {
       const win = current()
       const chosen = await dialog.showSaveDialog(win, {

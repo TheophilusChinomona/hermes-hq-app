@@ -39,3 +39,14 @@ test('OpenClaw device projection excludes tokens and Hermes maintenance is scope
   assert.equal(canOpenAgent(host, 'system', 'files'), true)
   assert.equal(canOpenAgent({ gatewayName: 'Remote' } as HostInfo, 'system', 'maintenance'), true)
 })
+test('the job list says when the gateway turned a job off', async () => {
+  const autoDisabled = { reason: 'schedule-errors', consecutiveErrors: 3 }
+  const jobs = [
+    { id: 'a', name: 'Brief', enabled: false, state: { autoDisabled } },
+    { id: 'b', name: 'Notes', enabled: false, state: {} },
+  ]
+  assert.deepEqual(await clawSection(async () => ({ jobs }), { profile: 'studio', section: 'jobs' }), [
+    { name: 'Brief', detail: 'Paused · Turned off by the gateway after 3 schedule errors' },
+    { name: 'Notes', detail: 'Paused' },
+  ])
+})

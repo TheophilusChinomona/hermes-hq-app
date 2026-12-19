@@ -1,0 +1,179 @@
+--- a/Tests/HeadModelTests.swift
++++ b/Tests/HeadModelTests.swift
+@@ -100,7 +100,7 @@
+         (.cloud, 1.502, -244, -240.4, [508.8, 412.3, 49.7, 104.9, 24.8, 533.6, 464.7], 619.2, 644),
+         (.drop, 1.547, -280.2, -243, [514.7, 487.1, 48.6, 102.6, 24.3, 539, 538.4], 622.7, 647),
+         (.star, 1.692, -354.4, -347.1, [514.3, 438, 42.1, 88.9, 21.1, 535.4, 482.5], 607.9, 629),
+-        (.heart, 1.608, -311.2, -329.9, [502.7, 409.1, 48.6, 102.6, 24.3, 527, 460.4], 610.7, 635),
++        (.heart, 1.378, -193.6, -209.6, [515, 416, 54, 114, 27, 542, 473], 635, 662),
+     ])
+     func formVectors(form: Head.Form, k: Double, tx: Double, ty: Double, eye: [Double], rightX: Double, rightCx: Double) {
+         let layout = HeadGeometry.layout(shape(form), compact: true, darkPage: false)
+--- a/Tests/MatrixHeadTests.swift
++++ b/Tests/MatrixHeadTests.swift
+@@ -460,9 +460,11 @@
+         let saved = read.forSaving
+         #expect(saved.specs == "none" && saved.antenna == "none" && saved.ears == "none" && saved.form == "tall")
+ 
+-        #expect(Head.resolve(nil, profile: "finance") == Head.defaultShapeHead(profile: "finance"))
+-        #expect(Head.defaultHead(profile: "finance") == Head.defaultShapeHead(profile: "finance"))
+-        #expect(HeadRecord.defaultRecord(profile: "finance") == HeadRecord.defaultShapeRecord(profile: "finance"))
++        let hq = HeadRecord.defaultRecord(profile: "finance")
++        #expect(hq.theme == "hq")
++        #expect(Head.resolve(nil, profile: "finance") == Head.defaultHead(profile: "finance"))
++        #expect(Head.defaultHead(profile: "finance") == Head(record: hq))
++        #expect(HeadRecord.parse(hq.stored) == hq)
+         let shapes = HeadRecord.defaultShapeRecord(profile: "finance")
+         let shape = Head.resolve(shapes.stored, profile: "finance")
+         #expect(shape.theme == .shape)
+@@ -539,7 +541,7 @@
+     }
+ 
+     @Test func labelsAndWords() {
+-        #expect(HeadLabels.offeredThemes.first == "shape")
++        #expect(HeadLabels.offeredThemes.prefix(2) == ["hq", "shape"])
+         #expect(HeadLabels.themes["matrix"] == "Matrix")
+         #expect(HeadLabels.summary(HeadRecord.defaultMatrixRecord(profile: "scout")) == "Matrix, Mint, Hex")
+         #expect(HeadRecord.outlines == MatrixDesign.Silhouette.allCases.map(\.rawValue))
+@@ -771,7 +773,10 @@
+         var robot = HeadRecord(), dots = HeadRecord(), orb = HeadRecord(), glyph = HeadRecord()
+         robot.theme = "robot"; dots.theme = "dots"; dots.pattern = "face"; orb.theme = "orb"; orb.eyes = true; glyph.theme = "glyph"
+         #expect(ThemeHeadSVG.restLook(robot, compact: false) > 0)
+-        #expect(ThemeHeadSVG.restLook(dots, compact: false) == 86 && ThemeHeadSVG.restLook(dots, compact: true) == 158)
++        // Dots now has two hand-drawn masks. Applying another translation clips the outer lamps.
++        #expect(ThemeHeadSVG.restLook(dots, compact: false) == 0 && ThemeHeadSVG.restLook(dots, compact: true) == 0)
++        #expect(ThemeHeadSVG.svg(dots).contains("cx=\"152\""))
++        #expect(ThemeHeadSVG.svg(dots, compact: true).contains("cx=\"196\""))
+         #expect(ThemeHeadSVG.restLook(orb, compact: false) > 0)
+         #expect(ThemeHeadSVG.restLook(glyph, compact: false) == 0)
+         orb.eyes = false
+--- a/Tests/Settings/SettingsModelTests.swift
++++ b/Tests/Settings/SettingsModelTests.swift
+@@ -305,10 +305,16 @@
+         #expect(roll.hat == "none")
+         var hashed = SeededRandom(seed: Head.nameHash("research|shape|3"))
+         same(HeadRecord.roll({ hashed.next() }, theme: "shape"), web["rollHash"])
+-        let ideas = HeadRecord.ideas(profile: "ivy", about: "Ivy Plans trips", round: 0)
++        same(HeadRecord.defaultRecord(profile: "finance"), web["hqFinance"])
++        let hqIvy = HeadRecord.ideas(profile: "ivy", about: "Ivy Plans trips", round: 0)
++        let hqInbox = HeadRecord.ideas(profile: "inbox", about: "Inbox Sorts my email", round: 1)
++        #expect(hqIvy.count == 10 && hqInbox.count == 10)
++        for (index, idea) in hqIvy.enumerated() { same(idea, web["hqIvy"]?[index]) }
++        for (index, idea) in hqInbox.enumerated() { same(idea, web["hqInbox"]?[index]) }
++        let ideas = HeadRecord.ideas(profile: "ivy", about: "Ivy Plans trips", round: 0, theme: "shape")
+         #expect(ideas.count == 10)
+         for (index, idea) in ideas.enumerated() { same(idea, web["ideasIvy"]?[index]) }
+-        let inbox = HeadRecord.ideas(profile: "inbox", about: "Inbox Sorts my email", round: 1)
++        let inbox = HeadRecord.ideas(profile: "inbox", about: "Inbox Sorts my email", round: 1, theme: "shape")
+         for (index, idea) in inbox.enumerated() { same(idea, web["ideasInbox"]?[index]) }
+     }
+ 
+--- a/Tests/Pages/ArtifactAskBarTests.swift
++++ b/Tests/Pages/ArtifactAskBarTests.swift
+@@ -84,6 +84,14 @@
+     }
+ 
+     @MainActor @Test func openedArtifactsRespectIPhoneDuoSideSafeArea() throws {
++        let defaults = UserDefaults.standard
++        let previous = defaults.object(forKey: PageInputPreference.key)
++        func inputs(_ value: Any?) {
++            defaults.set(value, forKey: PageInputPreference.key)
++            NotificationCenter.default.post(name: PageInputPreference.didChange, object: nil)
++        }
++        defer { inputs(previous) }
++        inputs(true)
+         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("duo-page-\(UUID().uuidString).html")
+         try "<!doctype html><html><body><h1>Duo</h1></body></html>".write(to: tmp, atomically: true, encoding: .utf8)
+         defer { try? FileManager.default.removeItem(at: tmp) }
+@@ -120,12 +128,20 @@
+         page.view.layoutIfNeeded()
+         #expect(page.view.safeAreaInsets.right >= 84)
+         let pageAsk = try #require(findView("artifact.ask.bar", in: page.view))
++        #expect(!pageAsk.isHidden)
+         #expect(pageAsk.frame.maxX <= usableWidth, "HTMLPageSheet Ask bar stays clear of the Duo's 84 pt side column")
+         let web = try #require(findView("html.page", in: page.view))
+         let webFrame = web.convert(web.bounds, to: page.view)
+         #expect(webFrame.maxX <= usableWidth, "HTMLPageSheet web view stays clear of the Duo's 84 pt side column")
+         #expect(webFrame.maxY <= pageAsk.frame.minY, "HTMLPageSheet web view sits above the Ask bar")
+ 
++        inputs(false)
++        page.view.layoutIfNeeded()
++        let expanded = web.convert(web.bounds, to: page.view)
++        #expect(pageAsk.isHidden && expanded.maxX <= usableWidth)
++        #expect(abs(expanded.maxY - page.view.safeAreaLayoutGuide.layoutFrame.maxY) < 1)
++
++        inputs(true)
+         let textVC = ArtifactTextViewController(title: "plan.md", markdown: true, language: nil) { "# Plan" }
+         textVC.askBotName = "Otto"
+         textVC.askHandler = { _, _ in }
+@@ -138,9 +154,14 @@
+         #expect(textVC.view.safeAreaInsets.right >= 84)
+         let textAsk = try #require(findView("artifact.ask.bar", in: textVC.view))
+         let textBody = try #require(findView("artifact.text.body", in: textVC.view))
++        #expect(!textAsk.isHidden)
+         #expect(textAsk.frame.maxX <= usableWidth, "ArtifactTextViewController Ask bar stays clear of the Duo's 84 pt side column")
+         #expect(textBody.frame.maxX <= usableWidth, "ArtifactTextViewController body stays clear of the Duo's 84 pt side column")
+         #expect(textBody.frame.maxY <= textAsk.frame.minY, "ArtifactTextViewController body sits above the Ask bar")
++        inputs(false)
++        textVC.view.layoutIfNeeded()
++        #expect(textAsk.isHidden && textBody.frame.maxX <= usableWidth)
++        #expect(abs(textBody.frame.maxY - textVC.view.bounds.maxY) < 1)
+     }
+ 
+     @MainActor private func findView(_ id: String, in root: UIView) -> UIView? {
+--- a/Tests/Settings/GatewayCardWrapTests.swift
++++ b/Tests/Settings/GatewayCardWrapTests.swift
+@@ -108,7 +108,10 @@
+         }
+ 
+         var previousScreenY = try #require(list.collectionViewLayout.layoutAttributesForItem(at: firstWorkspacePath)?.frame.minY) - list.contentOffset.y
+-        var offset = startOffset
++        // UIKit can adjust the initial jump while estimated sizes settle. Measure the
++        // first 4 pt step from the same position used for previousScreenY.
++        var offset = list.contentOffset.y
++        try #require(offset > gatewayFrame.maxY)
+         while offset > gatewayFrame.minY - 20 {
+             offset -= 4
+             list.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+@@ -172,6 +175,8 @@
+             softList.layoutIfNeeded()
+         }
+         var softPrevY = try #require(softList.collectionViewLayout.layoutAttributesForItem(at: firstWorkspacePath)?.frame.minY) - softList.contentOffset.y
++        softOffset = softList.contentOffset.y
++        try #require(softOffset > softGateway.maxY)
+         while softOffset > softGateway.minY - 20 {
+             softOffset -= 4
+             softList.setContentOffset(CGPoint(x: 0, y: softOffset), animated: false)
+@@ -204,6 +209,8 @@
+             settingsList.layoutIfNeeded()
+         }
+         var settingsPrevY = try #require(settingsList.collectionViewLayout.layoutAttributesForItem(at: secondSectionFirst)?.frame.minY) - settingsList.contentOffset.y
++        settingsOffset = settingsList.contentOffset.y
++        try #require(settingsOffset > settingsGateway.maxY)
+         while settingsOffset > settingsGateway.minY - 20 {
+             settingsOffset -= 4
+             settingsList.setContentOffset(CGPoint(x: 0, y: settingsOffset), animated: false)
+--- a/Tests/AppIconTests.swift
++++ b/Tests/AppIconTests.swift
+@@ -306,12 +306,19 @@
+ 
+     @Test(.enabled(if: ProcessInfo.processInfo.environment["HQ_WRITE_APP_ICONS"] == "1"))
+     func writeDrawnIcons() throws {
++        let temporary = ProcessInfo.processInfo.environment["HQ_TEMP_ICONS"] == "1"
++        let output = temporary ? FileManager.default.temporaryDirectory.appending(path: UUID().uuidString) : Self.catalog
++        defer { if temporary { try? FileManager.default.removeItem(at: output) } }
+         for choice in Self.drawn {
+-            let folder = Self.set(choice)
++            let folder = output.appending(path: "\(choice.id).appiconset")
+             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+             for variant in AppIconArt.Variant.allCases {
+                 let image = try #require(AppIconArt.image(choice.art, variant: variant))
+-                try Self.png(image).write(to: folder.appending(path: "\(choice.id)\(variant.suffix).png"))
++                let file = folder.appending(path: "\(choice.id)\(variant.suffix).png")
++                try Self.png(image).write(to: file)
++                let source = try #require(CGImageSourceCreateWithURL(file as CFURL, nil))
++                let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
++                #expect(decoded.width == 1024 && decoded.height == 1024)
+             }
+             try Self.contents(choice.id).write(to: folder.appending(path: "Contents.json"), atomically: true, encoding: .utf8)
+         }

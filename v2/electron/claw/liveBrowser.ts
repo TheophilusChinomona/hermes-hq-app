@@ -237,7 +237,10 @@ export function browserSession(p: Page, profile: string, d: Data, control: boole
     try {
       const result = await post('/screenshot')
       if (!valid(g)) return
-      const data = decoded(result.base64 ?? result.data)
+      const path = text(result.path)
+      const data =
+        path && p.host.media ? await p.host.media(path, p.signal) : decoded(result.base64 ?? result.data)
+      if (!valid(g)) return
       const size = imageSize(data)
       if (!size || data.length > 8 * 1024 * 1024) throw Error('Invalid screenshot.')
       send({ kind: 'frame', data: new Uint8Array(data), ...size, url, fallback: true })

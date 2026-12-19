@@ -76,10 +76,50 @@ export function workbookParts(bytes:Uint8Array){
 
 const cached = new Map<string, Intl.NumberFormat>()
 const dates = new Map<string, Intl.DateTimeFormat>()
-function numberValue(value: string, format: string, epoch1904: boolean) {
+// A total such as [h]:mm counts past a day. It is not a time of day.
+function duration(n: number, unit: string, rest: string) {
+  const seconds = Math.round(Math.abs(n) * 86400)
+  const pad = (v: number) => String(v).padStart(2, '0')
+  const minutes = Math.floor(seconds / 60)
+  const parts =
+    unit === 's'
+      ? [String(seconds)]
+      : unit === 'm'
+        ? [String(minutes), ...(/s/i.test(rest) ? [pad(seconds % 60)] : [])]
+        : [
+            String(Math.floor(minutes / 60)),
+            ...(/[ms]/i.test(rest) ? [pad(minutes % 60)] : []),
+            ...(/s/i.test(rest) ? [pad(seconds % 60)] : []),
+          ]
+  return (n < 0 && seconds ? '-' : '') + parts.join(':')
+}
+// Excel writes a currency as a literal, a quoted symbol or a [$€-407] token.
+// Keep its own symbol and side. The locale number in a token is not a digit.
+function currency(section: string) {
+  // Read whole literals in order. A closing quote never opens the next one.
+  const tokens = section.matchAll(/\[\$([^\]-]+)(?:-[^\]]*)?\]|\[[^\]]*\]|"([^"]*)"|\\(.)|[_*].|([$€¥£₹])/g)
+  const found = [...tokens].find((t) => t[1] || /[$€¥£₹]/.test(t[2] ?? t[3] ?? t[4] ?? ''))
+  const label = (found?.[1] ?? found?.[2] ?? found?.[3] ?? found?.[4] ?? '').trim()
+  if (!found || !label) return { before: '', after: '' }
+  const digits = section.replace(/\[[^\]]*\]|"[^"]*"|\\./g, (s) => ' '.repeat(s.length))
+  const digit = digits.search(/[0#?]/)
+  const end = found.index + found[0].length
+  const last = digits.search(/[0#?][^0#?]*$/)
+  const gap = (s: string) => (/\s/.test(s.replace(/\*./g, '')) ? '\u00a0' : '')
+  return found.index < digit
+    ? { before: label + gap(found[0].slice(found[0].lastIndexOf(label) + label.length) + section.slice(end, digit)), after: '' }
+    : { before: '', after: gap(section.slice(Math.min(last, found.index), found.index)) + label }
+}
+export function numberValue(value: string, format: string, epoch1904: boolean) {
   const n = Number(value)
   if (!format || format.length > 255) return value
-  const shape = format.split(';')[0].replace(/"[^"]*"|\\.|_./g, '')
+  const section = format.split(';')[0]
+  const plain = section.replace(/"[^"]*"|\\.|_./g, '')
+  const elapsed = /\[(h+|m+|s+)\]/i.exec(plain)
+  if (elapsed)
+    return duration(n, elapsed[1][0].toLowerCase(), plain.slice(elapsed.index + elapsed[0].length))
+  // Colors, conditions and locale tokens contain letters that are not dates.
+  const shape = plain.replace(/\[[^\]]*\]/g, '')
   const time = /h|s/i.test(shape),
     date = /y|d/i.test(shape) || (!time && /m/i.test(shape))
   if (date || time) {
@@ -100,7 +140,7 @@ function numberValue(value: string, format: string, epoch1904: boolean) {
   }
   if (!/[0#]/.test(shape)) return value
   const decimals = /\.([0#]+)/.exec(shape)?.[1] || ''
-  const money = shape.match(/[$€¥£₹]/)?.[0] || format.match(/"([$€¥£₹])"/)?.[1] || ''
+  const { before, after } = currency(section)
   const options: Intl.NumberFormatOptions = {
     style: shape.includes('%') ? 'percent' : 'decimal',
     maximumFractionDigits: Math.min(15, decimals.length),
@@ -109,7 +149,7 @@ function numberValue(value: string, format: string, epoch1904: boolean) {
   }
   const key = JSON.stringify(options)
   if (!cached.has(key)) cached.set(key, new Intl.NumberFormat(undefined, options))
-  return money + cached.get(key)!.format(n)
+  return (before && n < 0 ? '-' : '') + before + cached.get(key)!.format(before ? Math.abs(n) : n) + after
 }
 function coordinate(cell: Element) {
   const ref = cell.getAttribute('r')

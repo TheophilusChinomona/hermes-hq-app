@@ -25,6 +25,21 @@ test('native and plain edits retain paths, summaries and bounded previews withou
   const patch='*** Begin Patch\n*** Add File: first\n+new\n*** Update File: second\n+another\n*** End Patch'
   assert.deepEqual(splitEdits('',patch).map(v=>v.path),['first','second'])
 })
+test('edited lines that start with -- or ++ are counted, and file headers are not',()=>{
+  const sql='--- a/x.sql\n+++ b/x.sql\n@@ -1,3 +1,3 @@\n--- old comment\n ctx\n-b\n+++i;\n+c\n'
+  const {lines,added,removed}=editLines(sql)
+  assert.deepEqual([added,removed],[2,2])
+  assert.deepEqual(lines.map(v=>v.text),['−-- old comment',' ctx','−b','+++i;','+c'])
+  const twoFiles=sql+'--- a/y.sql\n+++ b/y.sql\n@@ -1 +0,0 @@\n--- gone\n\\ No newline at end of file'
+  assert.deepEqual([editLines(twoFiles).added,editLines(twoFiles).removed],[2,3])
+  const arrows='a/x → b/x\n@@ -1 +1 @@\n-A\n+B\na/y → b/y\n@@ -1 +1 @@\n-C\n+D'
+  assert.deepEqual([editLines(arrows).added,editLines(arrows).removed],[2,2])
+  const uncounted='--- a/x\n+++ b/x\n@@\n-A\n+B\n--- a/y\n+++ /dev/null\n@@\n-C'
+  assert.deepEqual([editLines(uncounted).added,editLines(uncounted).removed],[1,2])
+  const cut='--- a/x\n+++ b/x\n@@ -1,40 +1,40 @@\n-A\n+B\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-C\n+D'
+  assert.deepEqual([editLines(cut).added,editLines(cut).removed],[2,2])
+  assert.equal(editLines('--- old note\n+new').removed,1)
+})
 test('a single per-turn summary follows the answer, totals repeated edits, ignores failures and respects visibility',()=>{
   const rows:Message[]=[{...row,id:'bad',toolFailed:true},row,{...row,id:'edit2',args:'{"path":"agenda.md"}'},
     {...row,id:'edit3'},{id:'done',role:'assistant',text:'Finished.',time:2}]

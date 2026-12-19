@@ -181,9 +181,24 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-session-draft.patch',
             BASE / 'native/phone-usage-placement.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/SessionDraft.swift', src / 'App/Sessions/SessionDraft.swift')
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/phone-job-safety.patch', BASE / 'native/phone-theme-search.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-config-regressions.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-live-regressions.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-chat-regressions.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-access-regressions.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-work-regressions.patch', cwd=BASE)
+        shutil.copytree(BASE / 'tests/ios-regressions', src / 'Tests/HQBotRegression')
     shutil.copy2(BASE / 'native/SetupGuide.swift', src / 'App/Onboarding/WelcomeView.swift')
     run('node', BASE / 'scripts/setup-art.mjs', src, cwd=BASE)
     check_phone_template(src)
+    if mobile:
+        # Apply test overlays after checking the public phone template.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/phone-memo-questions.patch', BASE / 'native/phone-navigation-tests.patch',
+            BASE / 'native/phone-theme-tests.patch', BASE / 'native/phone-layout-face-tests.patch',
+            BASE / 'native/phone-loopback-tests.patch', cwd=BASE)
+        run('node', '--import', 'tsx', BASE / 'tests/ios/faces/native-vectors.mjs', src, cwd=BASE)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
         'xcodegen', 'generate', '-q', cwd=src)
     project = src / 'HermesHQNative.xcodeproj'

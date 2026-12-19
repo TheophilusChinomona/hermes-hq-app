@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   ShareMenu,
   Notification,
   autoUpdater,
@@ -255,7 +256,7 @@ const shortcuts = new MacShortcuts(foreground => {
 })
 const shares = new MacShares(root, gateway => windows.get(gateway)?.emit({ kind: 'macShareReady' }))
 let last = ''
-let phoneQuitConfirmed = false
+let quitConfirmed = false
 let closedMenu:{id:string;state:DesktopMenu}|undefined
 const systemKey='Command+Alt+Control+N'
 function identityFor(id:string){
@@ -449,8 +450,10 @@ let updateMenus=()=>{}
 function dispatch(action: string) {
   const focused=BrowserWindow.getFocusedWindow()
   if(focused){
+    // Players, dashboards, widgets and separate views have no chat to close.
+    const web=focused.webContents
+    if(action==='desk.close'&&![...windows.values()].some(ctx=>ctx.owns(web)&&!ctx.utilities.has(web)))return focused.close()
     for(const [gateway,ctx] of windows)if(ctx.utilities.has(focused.webContents)){
-      if(action==='desk.close')return focused.close()
       if(!action.startsWith('desk.talk')){ctx.show();last=gateway}
       break
     }
@@ -494,7 +497,9 @@ function desktop(id: string) {
     else watcher.close()
   })
   function emit(event: DesktopEvent) {
-    if (event.kind === 'gatewaySwitching') utilities.send(event)
+    if (event.kind === 'gatewaySwitching' || event.kind === 'attachmentLimit' || event.kind === 'hardware' ||
+        event.kind === 'macPushChanged')
+      utilities.send(event)
     if(event.kind==='watch' && utilities.route('watchBrowser','hq:event',event))return
     if(id&&event.kind==='preview'&&event.url){
       const host=new URL(event.url).hostname
@@ -506,7 +511,7 @@ function desktop(id: string) {
     if (id && event.kind === 'connection' && event.profile === 'default') gatewayStage(event.state)
     if (win && !win.isDestroyed()) win.webContents.send('hq:event', event)
   }
-  function releaseTools(closing=false) {
+  function confirmReleaseTools(closing: boolean) {
     if(!live.size || !win || win.isDestroyed()) return true
     const description=[...new Set(live.values())].join(', ')
     const answer=dialog.showMessageBoxSync(win,{
@@ -514,13 +519,20 @@ function desktop(id: string) {
       detail:'This will stop '+description+' in this window. Any unfinished recording will be discarded. Saved drafts stay here.',
       buttons:['Cancel',closing?'End and close':'End and switch'],defaultId:0,cancelId:0,noLink:true
     })
-    if(answer!==1)return false
+    return answer === 1
+  }
+  function stopLiveTools() {
+    if (!live.size) return
     live.clear()
     utilities.closeViewers()
     clawTools?.closeLive()
     screens.close();words.close();void liveVoice.close()
     boardEvents.close();watcher.close()
     emit({kind:'releaseTools'})
+  }
+  function releaseTools(closing=false) {
+    if (!confirmReleaseTools(closing)) return false
+    stopLiveTools()
     return true
   }
   const browser = new ChatBrowser(() => win, emit, id, accounts.sshRecord(id)?()=>accounts.ssh(id)!:undefined)
@@ -535,12 +547,14 @@ function desktop(id: string) {
   const hermes = new Hermes(files,emit,connectionFor(id),browser)
   const claw = accounts.isOpenClaw(id) ? openClawClient(accounts,id,emit,files) : undefined
   const clawTools = claw && clawService(profile => claw.tools(profile), {
-    ...clawHost(() => win, () => accounts.openClaw(id)),
+    // A section open in the separate Settings window saves, copies and uploads from there.
+    ...clawHost(() => utilities.focused() ?? win, () => accounts.openClaw(id)),
     activity(page,kind){
       if(kind)live.set(page,'the OpenClaw '+kind)
       else live.delete(page)
     },
     live(packet){
+      utilities.settings('hq:claw-live',packet)
       if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('hq:claw-live',packet)
     },
     workspace: new SealedFile<Record<string,Record<string,string>>>(dataRoot, safeStorage, 'claw-workspace-view'),
@@ -822,6 +836,11 @@ function desktop(id: string) {
       defaultId: 0, cancelId: 0, noLink: true,
     }) === 1
   }
+  // Quit asks here first. Nothing is shut down until every window agrees.
+  function confirmQuit() {
+    if (!win || win.isDestroyed()) return true
+    return !changingHandle && utilities.canClose(win) && confirmPhoneClose(true) && confirmReleaseTools(true)
+  }
   const liveVoice=new LiveVoice(service,localOwnerRoot,emit)
   const words=new LiveWords(localOwnerRoot,openRecognizer(hermes,app.isPackaged,voiceHost))
   const groupControls=new RoomControls(hermes)
@@ -892,6 +911,7 @@ function desktop(id: string) {
   const terminal = new HermesTerminal(
     hermes.profiles,
     (packet) => {
+      utilities.settings('hq:terminal', packet)
       if (win && !win.isDestroyed() && !win.webContents.isDestroyed())
         win.webContents.send('hq:terminal', packet)
     },
@@ -916,19 +936,23 @@ function desktop(id: string) {
     'hermesHelp',
     'folderReveal',
   ])
+  // Save and Share sheets belong to the window that asked. Read this before the first await.
+  let asking:Electron.WebContents|undefined
+  const askingWindow=()=>asking&&BrowserWindow.fromWebContents(asking)||win
   async function exportFile(name:string,read:()=>Promise<Uint8Array>,share=false,png=false){
-    if(!win||win.isDestroyed())throw Error('Reopen the file first.')
+    const owner=askingWindow()
+    if(!owner||owner.isDestroyed())throw Error('Reopen the file first.')
     const filename=safeName(name).replace(/^\.+/,'')||'Document'
     if(share){
       if(process.platform!=='darwin')throw Error('Save a copy before sharing it.')
       const data=await read()
-      if(!win||win.isDestroyed())return false
+      if(owner.isDestroyed())return false
       const dir=await mkdtemp(join(app.getPath('temp'),'hq-share-'))
       const path=join(dir,filename)
       const cleanup=()=>rmSync(dir,{recursive:true,force:true})
       try{
         await writeFile(path,data,{mode:0o600,flag:'wx'})
-        new ShareMenu({filePaths:[path]}).popup({window:win})
+        new ShareMenu({filePaths:[path]}).popup({window:owner})
         app.once('before-quit',cleanup)
         setTimeout(()=>{
           app.off('before-quit',cleanup)
@@ -937,7 +961,7 @@ function desktop(id: string) {
       }catch(e){cleanup();throw e}
       return true
     }
-    const selected=await dialog.showSaveDialog(win,{defaultPath:join(app.getPath('downloads'),filename),
+    const selected=await dialog.showSaveDialog(owner,{defaultPath:join(app.getPath('downloads'),filename),
       ...(png?{filters:[{name:'PNG image',extensions:['png']}]}:{}),properties:['showOverwriteConfirmation','createDirectory']})
     if(selected.canceled||!selected.filePath)return false
     await writeFile(selected.filePath,await read(),{mode:0o600})
@@ -1815,6 +1839,11 @@ function desktop(id: string) {
       const files=['THIRD_PARTY.md','src/hq/LICENSE','vendor/hermes/LICENSE','src/components/terminal/fonts/LICENSE.txt']
       return (await Promise.all(files.map(path=>readFile(join(root,path),'utf8')))).join('\n\n')
     },
+    // The page itself cannot read the clipboard. A Paste button asks for its text once.
+    clipboardText: async () => {
+      if (!BrowserWindow.getFocusedWindow()) throw Error('Return to HQ to paste.')
+      return clipboard.readText()
+    },
     external: async ({ url }) => {
       const link = new URL(url)
       if (!['https:', 'http:'].includes(link.protocol) || link.username || link.password)
@@ -1830,13 +1859,14 @@ function desktop(id: string) {
       return exportFile('Table.csv',async()=>data,true)
     },
     shareText: ({text})=>{
-      if(process.platform!=='darwin'||!win||win.isDestroyed()||!win.isVisible())throw Error('Open the app to share this text.')
+      const owner=askingWindow()
+      if(process.platform!=='darwin'||!owner||owner.isDestroyed()||!owner.isVisible())throw Error('Open the app to share this text.')
       if(typeof text!=='string'||!text.trim())throw Error('There is no text to share.')
       if(Buffer.byteLength(text)>4*1024*1024)throw Error('This is too long for the system share menu. Export a file instead.')
-      new ShareMenu({texts:[text]}).popup({window:win})
+      new ShareMenu({texts:[text]}).popup({window:owner})
     },
     export: async ({ name, content }) => {
-      const result = await dialog.showSaveDialog(win!, {
+      const result = await dialog.showSaveDialog(askingWindow()!, {
         defaultPath: join(app.getPath('downloads'), safeName(name)),
         properties: ['showOverwriteConfirmation', 'createDirectory'],
       })
@@ -1911,6 +1941,21 @@ function desktop(id: string) {
     },
   }
 
+  // A separate Settings window can start a session. Closing it skips the page's own cleanup.
+  const windowSessions = new Map<Electron.WebContents, Map<string, () => void>>()
+  function endWithWindow(sender: Electron.WebContents, id: string, end: () => void) {
+    if (!utilities.has(sender)) return
+    let sessions = windowSessions.get(sender)
+    if (!sessions) {
+      sessions = new Map()
+      windowSessions.set(sender, sessions)
+      sender.once('destroyed', () => {
+        for (const close of windowSessions.get(sender)?.values() ?? []) close()
+        windowSessions.delete(sender)
+      })
+    }
+    sessions.set(id, end)
+  }
   function call(key: keyof Ops, payload: never, sender: Electron.WebContents) {
     const viewer = key === 'watchBrowser' ? 'watchBrowser' :
       key === 'screenOpen' || key === 'screenControl' || key === 'screenClose' ? 'screen' : undefined
@@ -1925,7 +1970,18 @@ function desktop(id: string) {
     )
       throw new Error(localOnly)
     // OpenClaw Bot presentation is stored locally, even for a read-only device.
-    const result=dispatchChecked((!!profiles && key === 'edit') || allowsRead(key,payload),()=>ops[key](payload))
+    const result=dispatchChecked((!!profiles && key === 'edit') || allowsRead(key,payload),()=>{
+      asking=sender
+      try{return ops[key](payload)}finally{asking=undefined}
+    })
+    if (key === 'terminalOpen') {
+      const { id: session } = payload as Ops['terminalOpen'][0]
+      endWithWindow(sender, 'terminal', () => terminal.close(session))
+    }
+    if (key === 'clawLive') {
+      const { page } = payload as Ops['clawLive'][0]
+      endWithWindow(sender, 'live', () => clawTools?.closeLive(page))
+    }
     if(key==='liveTool'){
       const q=payload as Ops['liveTool'][0]
       utilities.live(sender,q.token,q.active)
@@ -2026,8 +2082,8 @@ function desktop(id: string) {
       w.focus()
     })
     w.on('close', (event) => {
-      if (changingHandle || !utilities.canClose(w) || (!phoneQuitConfirmed && !confirmPhoneClose()) || !releaseTools(true)) {
-        phoneQuitConfirmed = false
+      if (changingHandle || (!quitConfirmed && (!utilities.canClose(w) || !confirmPhoneClose() || !releaseTools(true)))) {
+        quitConfirmed = false
         event.preventDefault()
         return
       }
@@ -2103,7 +2159,11 @@ function desktop(id: string) {
     emit,
     createWindow,
     releaseTools,
-    confirmPhoneClose,
+    confirmQuit,
+    prepareToQuit: () => {
+      utilities.discard()
+      stopLiveTools()
+    },
     action,
     shortcutWindow,
     resumeAlert:(route:RestoredAlert|string)=>{pendingAlert=route;deliverAlert()},
@@ -2395,12 +2455,13 @@ else {
   })
   let handingOff=false,handedOff=false
   app.on('before-quit', (event) => {
-    if (!phoneQuitConfirmed) {
-      if ([...windows.values()].some(desktop => !desktop.confirmPhoneClose(true))) {
+    if (!quitConfirmed) {
+      if ([...windows.values()].some(desktop => !desktop.confirmQuit())) {
         event.preventDefault()
         return
       }
-      phoneQuitConfirmed = true
+      quitConfirmed = true
+      for (const desktop of windows.values()) desktop.prepareToQuit()
     }
     if(quitReminders&&!handedOff){
       event.preventDefault()

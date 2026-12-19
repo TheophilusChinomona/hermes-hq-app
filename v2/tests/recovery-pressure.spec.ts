@@ -512,7 +512,10 @@ test('OpenClaw recovers approvals that beat roster and history without reviving 
       expect(studio.calls.filter((c) => c.method === 'approval.resolve' || c.method === 'chat.send')).toEqual([])
     } finally {
       await owner.dispose()
+      // Close the client before the gateway so teardown can't trigger another reconnect.
+      await page.close()
     }
+    await studio.waitForDisconnect()
   } finally {
     studio.close()
   }
@@ -575,7 +578,9 @@ test('hidden OpenClaw reconnects, receives one reply and one approval, and keeps
       )
     } finally {
       await owner.dispose()
+      await page.close()
     }
+    await studio.waitForDisconnect()
   } finally {
     studio.close()
   }

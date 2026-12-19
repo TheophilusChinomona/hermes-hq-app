@@ -76,7 +76,7 @@ test('Project registry distinguishes retaining a checkout, validates remote addr
   await a.apply(view, 'Add Git project')
   assert.deepEqual(a.sent('projects.add'), [{ gitUrl: 'https://git.example.org/bundle/test.git' }])
 })
-test('Only same-origin authenticated views get portal tickets, with public addresses stripped and no tickets in reviews or panel state', async () => {
+test('Only secure authenticated views get portal tickets, with public addresses stripped and no tickets in reviews or panel state', async () => {
   const raw = '/portals/one?openclaw_portal=private-portal#private-part'
   const entry = { id: 'one', port: 8888, title: 'Design', url: raw, tokenQuery: 'private-portal' }
   const views: string[] = [],
@@ -109,6 +109,7 @@ test('Only same-origin authenticated views get portal tickets, with public addre
   const ticket = await a.review(page, 'Preview portal')
   entry.url = 'https://elsewhere.example' + raw
   await assert.rejects(a.confirm(page, ticket.token), /changed/)
+  entry.url = 'http://elsewhere.example' + raw
   assert.doesNotMatch(JSON.stringify(await a.open('portals')), /Preview portal|private-/)
   entry.url = raw
   entry.tokenQuery = ''

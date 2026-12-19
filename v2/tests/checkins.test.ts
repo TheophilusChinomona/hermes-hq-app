@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {atLeast,mergeStates,readStates,quiet,validateSettings,type CheckRequest} from '../src/shared/checkins'
+import {atLeast,checkFields,fieldIssue,mergeStates,readStates,quiet,validateSettings,type CheckRequest} from '../src/shared/checkins'
 import {checkOverview,checkStatus,checkins} from '../electron/checkins'
 import {Suggestions} from '../electron/suggestions'
 import {ticketResponse,responseJSON,type GatewayHttp} from '../electron/gatewayHttp'
@@ -132,4 +132,14 @@ test('plugin installation requires an inspected commit and an unconsumed review 
  assert.deepEqual(calls[1],{identifier:'example/fixture',action:'install',enable:true,inspected_sha:sha})
  await assert.rejects(manage(confirm),/Review/)
  assert.equal(calls.length,2)
+})
+
+test('the editor names the limit for a value the gateway would refuse',()=>{
+ const nudges=checkFields.find(f=>f.key==='daily_message_budget')!
+ assert.equal(fieldIssue(nudges,10),undefined)
+ assert.match(fieldIssue(nudges,12)!,/Extra nudges a day must be a whole number from 0 to 10/)
+ assert.ok(fieldIssue(nudges,1.5))
+ const time=checkFields.find(f=>f.kind==='time')!
+ assert.ok(fieldIssue(time,''))
+ assert.equal(fieldIssue(time,'08:30'),undefined)
 })

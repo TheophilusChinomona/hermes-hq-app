@@ -1,0 +1,107 @@
+--- a/HermesKit/OpenClaw/OpenClawThemeSync.swift
++++ b/HermesKit/OpenClaw/OpenClawThemeSync.swift
+@@ -126,7 +126,7 @@
+ 
+     /// Maps an HQ OpenClaw skin ID (`"oc-claw"`) to OpenClaw Control UI theme ID (`"claw"`).
+     static func gatewayThemeId(fromLocalSkinId skinId: String) -> String? {
+-        guard SkinCatalog.skin(skinId, on: .openClaw) != nil else { return nil }
++        guard skinId.hasPrefix("oc-"), SkinCatalog.openClaw.contains(where: { $0.id == skinId }) else { return nil }
+         return String(skinId.dropFirst(3))
+     }
+ 
+@@ -142,7 +142,7 @@
+     static func matchingLocalSkinId(forGatewayThemeId gatewayId: String) -> String? {
+         let bare = gatewayId.hasPrefix("oc-") ? String(gatewayId.dropFirst(3)) : gatewayId
+         let candidates = [gatewayId, "oc-\(bare)", bare]
+-        return SkinCatalog.list(for: .openClaw).first(where: { skin in
++        return SkinCatalog.openClaw.first(where: { skin in
+             candidates.contains(where: { $0.caseInsensitiveCompare(skin.id) == .orderedSame || $0.caseInsensitiveCompare(skin.label) == .orderedSame })
+         })?.id
+     }
+--- a/App/Settings/Theme/ThemeSettingsView+OpenClaw.swift
++++ b/App/Settings/Theme/ThemeSettingsView+OpenClaw.swift
+@@ -219,9 +219,16 @@
+ struct OpenClawThemeSyncSection: View {
+     @Bindable var model: OpenClawThemeSyncViewModel
+ 
++    private var canPushCurrentTheme: Bool {
++        model.canSave && OpenClawThemeSync.gatewayThemeId(fromLocalSkinId: Theme.shared.state.skinID) != nil
++    }
++
+     private var footer: String? {
+         guard model.catalog != nil else { return nil }
+         let follow = "Follow applies the gateway’s built-in theme and appearance mode while this page is open."
++        if model.canSave && !canPushCurrentTheme {
++            return "\(follow) Choose an OpenClaw theme to save it to the gateway."
++        }
+         return model.canSave
+             ? "\(follow) Save to Gateway updates the Control UI on your other devices."
+             : "\(follow) This connection has read-only access to themes."
+@@ -275,7 +282,7 @@
+                     .accessibilityHint("Apply the gateway’s built-in theme and appearance in HQ.")
+                     .accessibilityIdentifier("theme.gateway.pull")
+             } trailing: {
+-                if model.canSave {
++                if canPushCurrentTheme {
+                     Button("Save to Gateway") { Task { await model.perform(.push) } }
+                         .hqRowActionButtonStyle()
+                         .accessibilityHint("Use the current HQ theme and appearance in the OpenClaw Control UI.")
+--- a/Tests/Theme/OpenClawThemeSyncTests.swift
++++ b/Tests/Theme/OpenClawThemeSyncTests.swift
+@@ -12,7 +12,10 @@
+             #expect(OpenClawThemeSync.matchingLocalSkinId(forGatewayThemeId: id) == skin.id)
+             #expect(OpenClawThemeSync.matchingLocalSkinId(forGatewayThemeId: "user/\(id)") == nil)
+         }
+-        #expect(OpenClawThemeSync.gatewayThemeId(fromLocalSkinId: "nous") == nil)
++        for skin in SkinCatalog.all {
++            #expect(OpenClawThemeSync.gatewayThemeId(fromLocalSkinId: skin.id) == nil)
++        }
++        #expect(OpenClawThemeSync.matchingLocalSkinId(forGatewayThemeId: "nous") == nil)
+         #expect(OpenClawThemeSync.gatewayThemeId(fromLocalSkinId: "oc-unknown") == nil)
+     }
+ 
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -233,7 +233,7 @@
+         .init(id: "app:tips", label: "In-App Tips", context: "Chat", keywords: ["tips", "hints", "help"], target: .root("row:tips")),
+         .init(id: "app:appearance", label: "Light or Dark", context: "Appearance", keywords: ["appearance", "dark", "light", "theme", "mode"], target: .root("row:appearance")),
+         // [mac] Mac polish #131: the page is Sidebar on the Mac, and its Kanban Tab control Kanban.
+-        .init(id: "app:tab-order", label: "Edit Tabs", context: "Appearance", keywords: ["tabs", "tab bar", "tab order", "reorder", "rearrange", "organize", "move tabs", "sessions first", "sidebar", "hide tabs", "hide bots", "custom tabs", "add a tab", "files tab", "edit tabs", "replace tab", "swap tab", "pin tab"], target: .root("tab-order")),   // [taborder]
++        .init(id: "app:tab-order", label: "Edit Tabs", context: "Appearance", keywords: ["tabs", "tab bar", "tab order", "reorder", "rearrange", "organize", "move tabs", "sessions first", "sidebar", "hide tabs", "hide bots", "custom tabs", "add a tab", "files tab", "edit tabs", "replace tab", "swap tab", "pin tab"], target: .root("tab-order"), isPage: true),   // [taborder]
+         // [kanban-tab-one] Owner 2026-11-03 (one home per page): the one Kanban Tab picker is on Tabs, with the other tab
+         // choices (listed after Tabs, which "tabs" finds first). It chooses whether Kanban or Artifacts has the tab, so
+         // "artifacts tab" finds it too.
+--- a/Tests/Settings/M9SettingsTests.swift
++++ b/Tests/Settings/M9SettingsTests.swift
+@@ -159,7 +159,10 @@
+         }
+         #expect(SettingsSearch.kanbanTabTarget == "tab-order:kanban", "not a root row: it isn't on the root any more")
+         #expect(!SettingsSearch.kanbanTabTarget.hasPrefix("row:"))
+-        #expect(find("tabs").first?.label == "Tabs")
++        let tabs = find("tabs").first
++        #expect(tabs?.label == "Edit Tabs")
++        #expect(tabs?.id == "app:tab-order")
++        #expect(tabs?.target == .root("tab-order"))
+         #expect(SettingsSearch.appRows.filter { $0.label == "Kanban Tab" }.count == 1, "one control, one entry")
+     }
+ 
+--- a/Tests/Menus/MenuExtrasTests.swift
++++ b/Tests/Menus/MenuExtrasTests.swift
+@@ -106,14 +106,14 @@
+         #expect(!UsageBalanceRow(provider: "nous", title: "Nous Portal", current: false, balance: .failed("x")).quiet)
+     }
+ 
+-    @Test func passedResetsRefill() throws {
++    @Test func expiredWindowsAreOmitted() throws {
+         // Three hours on, from the same cached catalog: Anthropic's Session (14:00) and OpenRouter's limit (13:30) are over.
+         let later = now.addingTimeInterval(3 * 3600)
+         let options = ModelOptions(json: catalog)
+         let blocks = UsageLimitsModel.blocks(options, currentProvider: "anthropic", now: later)
+         let anthropic = try #require(blocks.first { $0.provider == "anthropic" })
+-        #expect(anthropic.gauges[0].leftText == "100% left" && anthropic.gauges[0].reset == "refilled")
+-        #expect(anthropic.gauges[1].leftText == "5% left")
++        #expect(anthropic.gauges.map(\.title) == ["Weekly"])
++        #expect(anthropic.gauges.map(\.leftText) == ["5% left"])
+         #expect(!blocks.contains { $0.provider == "openrouter" })
+         #expect(UsageLimitsModel.menuSubtitle(options, provider: "openrouter", now: later) == nil)
+     }

@@ -1,0 +1,588 @@
+diff --git a/App/Groups/AppModel+Groups.swift b/App/Groups/AppModel+Groups.swift
+--- a/App/Groups/AppModel+Groups.swift
++++ b/App/Groups/AppModel+Groups.swift
+@@ -59,6 +59,7 @@
+         store.onRoomRemoved = { [weak self, weak engine] room in
+             engine?.roomRemoved(room)
+             self?.bound[room.uid.value] = nil
++            if self?.focused == room.uid.value { self?.setFocused(room.uid.value, false) }
+         }
+         observer = store.observe { [weak self] in self?.onChange?() }
+         muteObserver = BotMuteCenter.shared.observe { [weak self] in self?.onChange?() }
+@@ -70,6 +71,7 @@
+     }
+ 
+     func tearDown() {
++        store?.bots?.setAppGroupFocused(false)
+         if let observer { store?.stopObserving(observer) }
+         if let muteObserver { BotMuteCenter.shared.stopObserving(muteObserver) }
+         observer = nil
+@@ -131,6 +133,8 @@
+ 
+     private func setFocused(_ uid: UUID, _ on: Bool) {
+         if on { focused = uid } else if focused == uid { focused = nil }
++        let visible = focused.flatMap { store?.room(uid: $0) }
++        store?.bots?.setAppGroupFocused(visible?.isHosted == false)
+         if let key = store?.key(uid), store?.room(key)?.isHosted == true { hosted?.roomShown(key, on) }   // [hosted] read every 2 s
+         // A room on screen is no chat of the notification hub's: its members' replies are told apart here.
+         if on { model?.notificationsFocus(runtime: nil, stored: nil) }
+diff --git a/App/Pages/More/Profiles/ProfilesModel.swift b/App/Pages/More/Profiles/ProfilesModel.swift
+--- a/App/Pages/More/Profiles/ProfilesModel.swift
++++ b/App/Pages/More/Profiles/ProfilesModel.swift
+@@ -314,6 +314,11 @@
+             do {
+                 let renamed = try await self.api.rename(row.name, to: name)
+                 self.renaming = nil
++                // A different account may have become active while Hermes was renaming the profile.
++                if let sessions = (self.context.services as? SessionsServices)?.sessionStore,
++                   sessions.client === self.context.client {
++                    sessions.profileRenamed(from: row.name, to: renamed.name)
++                }
+                 PagesHaptics.success()
+                 if let index = self.rows.firstIndex(where: { $0.name == row.name }) {
+                     self.rows[index].name = renamed.name
+diff --git a/App/Questions/ChatPromptsController.swift b/App/Questions/ChatPromptsController.swift
+--- a/App/Questions/ChatPromptsController.swift
++++ b/App/Questions/ChatPromptsController.swift
+@@ -474,23 +474,24 @@
+         if prompts.clarify != nil { late = nil }
+         if late != nil, dock?.later == true { return }
+         if let clarify = prompts.clarify {
+-            let review = ClarifyDraft.Review(questions: clarify.questions, explanation: clarify.explanation)
+-            if let dock, dock.prompt.id == clarify.id, dock.draft.review == review {
++            let sameRequest = dock?.prompt.id == clarify.id && dock?.draft.review == clarify.draftReview
++            if let dock, sameRequest, dock.prompt.questions == clarify.questions, dock.prompt.explanation == clarify.explanation {
+                 dock.sending = clarify.sending ? (dock.sending == .none ? .send : dock.sending) : .none
+                 // A reconnect's replay may bring locks the gateway already holds: they fill the questions the user
+                 // hasn't touched (§4.3).
+                 if dock.mergeReplayed(clarify.lockedAnswers) { prompting.saveClarifyDraft(clarify.id, dock.draft) }
+                 return
+             }
+-            let saved = prompting.clarifyDraft(clarify.id).flatMap { $0.review == review ? $0 : nil }
+-            var draft = ClarifyStaging.initialDraft(clarify, saved: saved)
+-            draft.review = review
+-            if saved == nil && !clarify.hasContext { draft.minimized = true }
++            let editing = sameRequest && dock?.isEditingText == true
++            let draft = ClarifyStaging.initialDraft(clarify, saved: prompting.clarifyDraft(clarify.id),
++                                                    initiallyMinimized: !clarify.hasContext)
+             let view = QuestionDockView(prompt: clarify, draft: draft)
++            if clarify.sending { view.sending = .send }
+             adopt(view)
+             prompting.saveClarifyDraft(clarify.id, draft)
+             dock = view
+             showQuestionDock(view, animated: animated)
++            if editing, !draft.minimized { view.focusShownField() }
+         } else if let gone = dock {
+             dock = nil
+             // The bot stopped waiting (its clarify timeout, a Stop, a reconnect's prune) while answers were being typed:
+diff --git a/HermesKit/Chat/ClarifyContext.swift b/HermesKit/Chat/ClarifyContext.swift
+--- a/HermesKit/Chat/ClarifyContext.swift
++++ b/HermesKit/Chat/ClarifyContext.swift
+@@ -63,6 +63,7 @@
+         }
+         guard matches.count == 1, let context = matches.first, !context.isEmpty else { return prompt }
+         var result = strip(prompt, context: context)
++        result.requestReview = prompt.draftReview
+         if result.explanation == nil && !result.hasContext && !result.questions.contains(where: { $0.question == context }) {
+             result.explanation = NotificationText.redact(context)
+         }
+diff --git a/HermesKit/Chat/LiveChatSession+Attachments.swift b/HermesKit/Chat/LiveChatSession+Attachments.swift
+--- a/HermesKit/Chat/LiveChatSession+Attachments.swift
++++ b/HermesKit/Chat/LiveChatSession+Attachments.swift
+@@ -429,7 +429,10 @@
+     /// #613: a fresh unsent chat (`startsNew && listsWhenStarted`) with a deterministic `pendingScope` keeps its draft
+     /// under that scope until the first message is sent, so switching bots and returning restores the unsent draft.
+     var draftScope: String {
+-        if startsNew, listsWhenStarted, let pendingScope, messages.isEmpty, !turn.busy, queuedMessages.isEmpty {
++        // A command can append a system row while the words and files are still in the composer.
++        // Keep its scope (including tray observers) until beginSend moves it with the first bubble.
++        if startsNew, listsWhenStarted, let pendingScope, messages.allSatisfy({ $0.role == .system }),
++           !turn.busy, queuedMessages.isEmpty {
+             return "\(account.id)|\(profile)|\(pendingScope)"
+         }
+         return layoutScope
+diff --git a/HermesKit/Chat/PromptLogic.swift b/HermesKit/Chat/PromptLogic.swift
+--- a/HermesKit/Chat/PromptLogic.swift
++++ b/HermesKit/Chat/PromptLogic.swift
+@@ -121,14 +121,25 @@
+     }
+ 
+     /// The draft the dock opens with: replayed locks first, local picks win (web `QuestionPages` initial state).
+-    static func initialDraft(_ prompt: ClarifyPrompt, saved: ClarifyDraft?) -> ClarifyDraft {
++    static func initialDraft(_ prompt: ClarifyPrompt, saved: ClarifyDraft?, initiallyMinimized: Bool = false) -> ClarifyDraft {
++        let review = prompt.draftReview
++        let saved = saved.flatMap { draft -> ClarifyDraft? in
++            if let prior = draft.review { return prior == review ? draft : nil }
++            // Older in-memory drafts were keyed only by request id. Check their picks before adopting them.
++            for (id, stage) in draft.stages {
++                guard let question = review.questions.first(where: { $0.qid == id }),
++                      question.multiSelect || stage.choices.count <= 1,
++                      stage.choices.allSatisfy({ question.choices?.contains($0) == true }) else { return nil }
++            }
++            return draft
++        }
+         var stages: [String: ClarifyStage] = [:]
+         for q in prompt.questions {
+             if let stage = replay(q, prompt.lockedAnswers[q.qid]) { stages[q.qid] = stage }
+         }
+         for (qid, stage) in saved?.stages ?? [:] { stages[qid] = stage }
+         let page = min(max(0, saved?.page ?? 0), max(0, prompt.questions.count - 1))
+-        return ClarifyDraft(page: page, stages: stages, minimized: saved?.minimized ?? false)
++        return ClarifyDraft(review: review, page: page, stages: stages, minimized: saved?.minimized ?? initiallyMinimized)
+     }
+ 
+     /// `JSON.stringify` of a string array (no spaces, `/` unescaped).
+diff --git a/HermesKit/Chat/TranscriptText.swift b/HermesKit/Chat/TranscriptText.swift
+--- a/HermesKit/Chat/TranscriptText.swift
++++ b/HermesKit/Chat/TranscriptText.swift
+@@ -61,7 +61,8 @@
+     private static let starEm = try! NSRegularExpression(pattern: #"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])"#)
+     private static let underscoreEm = try! NSRegularExpression(pattern: #"(?<![\w])_(?=\S)([^_\n]+?)(?<=\S)_(?![\w])"#)
+     private static let strike = try! NSRegularExpression(pattern: #"~~(?=\S)(.+?)(?<=\S)~~"#)
+-    private static let inlineCode = try! NSRegularExpression(pattern: "`([^`\\n]+)`")
++    private static let inlineCode = try! NSRegularExpression(pattern: #"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)"#)
++    private static let codeSlot = try! NSRegularExpression(pattern: #"\x00([0-9]+)\x00"#)
+ 
+     /// A reply as it reads on screen, for Share and Select Text: no `**`, `_` or backtick markers, "•" bullets, a
+     /// heading's words, a link's words then its address; code blocks keep their text, only the fences go.
+@@ -83,6 +84,19 @@
+             line = Rx.replace(listMarker, in: line, with: "$1• ")
+             line = Rx.replace(heading, in: line, with: "")
+             line = Rx.replace(quote, in: line, with: "")
++            // Keep code literal, including links and emphasis markers, while formatting around it
++            // (e.g. **open `__init__.py`**) still applies. Match the opening backtick run exactly.
++            var code: [String] = []
++            if line.contains("`") {
++                line = Rx.replace(inlineCode, in: line.replacingOccurrences(of: "\0", with: "")) { _, groups in
++                    var literal = groups[2]
++                    if literal.hasPrefix(" "), literal.hasSuffix(" "), literal.contains(where: { !$0.isWhitespace }) {
++                        literal = String(literal.dropFirst().dropLast())
++                    }
++                    code.append(literal)
++                    return "\0\(code.count - 1)\0"
++                }
++            }
+             line = Rx.replace(image, in: line, with: "$1")
+             line = Rx.replace(link, in: line) { _, groups in
+                 groups[1] == groups[2] || !linkAddresses ? groups[1] : "\(groups[1]) (\(groups[2]))"
+@@ -91,7 +105,12 @@
+             line = Rx.replace(starEm, in: line, with: "$1")
+             line = Rx.replace(underscoreEm, in: line, with: "$1")
+             line = Rx.replace(strike, in: line, with: "$1")
+-            line = Rx.replace(inlineCode, in: line, with: "$1")
++            if !code.isEmpty {
++                line = Rx.replace(codeSlot, in: line) { match, groups in
++                    guard let index = Int(groups[1]), code.indices.contains(index) else { return match }
++                    return code[index]
++                }
++            }
+             out.append(line)
+         }
+         return out.joined(separator: "\n")
+diff --git a/HermesKit/Contracts+questions.swift b/HermesKit/Contracts+questions.swift
+--- a/HermesKit/Contracts+questions.swift
++++ b/HermesKit/Contracts+questions.swift
+@@ -121,6 +121,13 @@
+     var questions: [ClarifyQuestion]
+     var explanation: String? = nil
+ 
++    /// A matching tool can supply an introduction or remove a repeated prefix for display.
++    /// Bind answers to the original request, even if that tool is absent on the next open.
++    var requestReview: ClarifyDraft.Review? = nil
++    var draftReview: ClarifyDraft.Review {
++        requestReview ?? .init(questions: questions, explanation: explanation)
++    }
++
+     // Only the question itself or its public explanation can open the dock.
+     // A prior reply, another run or a queued message may be unrelated.
+     var hasContext: Bool {
+@@ -171,6 +178,11 @@
+     var stages: [String: ClarifyStage] = [:]
+     /// Presentation only: the request still waits while the transcript is being read.
+     var minimized = false
++
++    /// The review guards reuse of the draft. Attaching it to a legacy draft does not edit an answer.
++    static func == (lhs: Self, rhs: Self) -> Bool {
++        lhs.page == rhs.page && lhs.stages == rhs.stages && lhs.minimized == rhs.minimized
++    }
+ }
+ 
+ /// One row of the sent-answers note: the question and the answer ("" = Skipped, nil = No answer).
+diff --git a/HermesKit/Store/BotStore.swift b/HermesKit/Store/BotStore.swift
+--- a/HermesKit/Store/BotStore.swift
++++ b/HermesKit/Store/BotStore.swift
+@@ -38,6 +38,7 @@
+     var settle: Duration = .seconds(2)
+     var onListPoll: Duration = .seconds(30)
+     var offListPoll: Duration = .seconds(120)
++    var openGroupPoll: Duration = PowerPolls.floor
+     var pollCostFactor: Double = 10
+     /// Throttled roster refresh on `sessions.changed` (leading edge if gap passed, else one trailing pass).
+     var onListChangeGap: Duration = .seconds(10)
+@@ -272,6 +273,7 @@
+     @ObservationIgnored private var appActive = true
+     @ObservationIgnored private var listVisible = false
+     @ObservationIgnored private var chatFocused = false
++    @ObservationIgnored private var appGroupFocused = false
+     @ObservationIgnored private var wentToBackground = false
+     @ObservationIgnored private var changeThrottle: ChangeThrottle?
+     @ObservationIgnored private var chatOpening = false
+@@ -432,6 +434,14 @@
+         guard chatFocused != focused else { return }
+         chatFocused = focused
+         changeThrottle?.pump()
++    }
++
++    /// App-managed rooms receive other devices' messages via the full roster, without a change event.
++    /// Use the same single in-flight read, background suspension and gateway cost limits as the list.
++    func setAppGroupFocused(_ focused: Bool) {
++        guard appGroupFocused != focused else { return }
++        appGroupFocused = focused
++        schedulePoll()
+     }
+ 
+     /// A chat is opening: a roster read that falls due waits up to 5 s for it.
+@@ -1243,7 +1253,8 @@
+     /// the 30 s grows half again with each read that found nothing new, up to 60 s, and a change brings it back: the
+     /// Mac's list is always on screen, so it read every 30 s all day (log study 2026-10-28: 418 reads, nearly all unchanged).
+     func pollInterval() -> Duration {
+-        let base = listVisible ? timing.onListPoll * min(pow(1.5, Double(unchangedReads)), 2) : timing.offListPoll
++        let normal = listVisible ? timing.onListPoll * min(pow(1.5, Double(unchangedReads)), 2) : timing.offListPoll
++        let base = appGroupFocused && loadState == .ready ? min(normal, timing.openGroupPoll) : normal
+         let cost = lastReadDuration * timing.pollCostFactor
+         let interval = max(base, cost)
+         return PowerPolls.period(interval, floor: .zero, saving: lowPower)
+diff --git a/HermesKit/Store/SessionStore.swift b/HermesKit/Store/SessionStore.swift
+--- a/HermesKit/Store/SessionStore.swift
++++ b/HermesKit/Store/SessionStore.swift
+@@ -1272,6 +1272,60 @@
+         rebuild()
+     }
+ 
++    /// A successful Hermes rename changes the profile on the gateway's rows, but the conversation
++    /// ids stay put. Move the selections in one save so sync never sees a half-renamed set.
++    func profileRenamed(from old: String, to new: String) {
++        guard !stopped, !account.isOpenClaw, !new.isEmpty, old != new else { return }
++
++        var seen = Set<BotChatShortcut>()
++        device.botChatShortcuts = device.botChatShortcuts.compactMap { key in
++            let moved = key.profile == old ? BotChatShortcut(profile: new, id: key.id) : key
++            return seen.insert(moved).inserted ? moved : nil
++        }
++        for (key, var row) in offPageShortcuts where key.profile == old {
++            row.profile = new
++            offPageShortcuts[key] = nil
++            offPageShortcuts[BotChatShortcut(profile: new, id: key.id)] = row
++        }
++        shortcutCheckedAt = shortcutCheckedAt.filter { $0.key.profile != old }
++
++        let prefix = "id:\(old)/"
++        var defaults = device.projectBots.mapValues { $0 == old && $0 != ProjectDefaultBot.ask ? new : $0 }
++        // Only folderless projects encode their owner in the key. Paths are literal.
++        for (key, choice) in defaults where key.hasPrefix(prefix) {
++            defaults[key] = nil
++            defaults["id:\(new)/" + key.dropFirst(prefix.count)] = choice
++        }
++        device.projectBots = defaults
++        let movedThreads = Set(device.botThreads.filter { $0.profile == old }.map(\.storedId))
++        device.botThreads.removeAll { $0.profile == new && movedThreads.contains($0.storedId) }
++        for i in device.botThreads.indices where device.botThreads[i].profile == old {
++            device.botThreads[i].profile = new
++        }
++
++        // Keep cached rows usable until the first post-rename sidebar response, including offline.
++        func update(_ rows: inout [SidebarSessionRow]) {
++            for i in rows.indices where rows[i].profile == old { rows[i].profile = new }
++        }
++        update(&recents); update(&cron); update(&messaging); update(&archivedRows); update(&unreadRows)
++        if botFilter == old { botFilter = new }
++        if readInFlight != nil { supersedeRead() }
++        lastFingerprint = nil
++        // The draft picker and chat drawer only offer bots that hold this project.
++        projectsReadAt[old] = nil
++        projectsReadAt[new] = nil
++        var projects = projectsByProfile
++        if let held = projects.removeValue(forKey: old) {
++            projects[new] = held
++            projectsByProfile = projects    // projectsChanged persists the device state
++        } else {
++            persistState()
++        }
++        writeCache()
++        rebuild(force: true)
++        readInFull()
++    }
++
+     /// [threads] Durable links between bot threads and their parent Bot Chats, newest first.
+     var botThreads: [BotThreadLink] { device.botThreads }
+ 
+@@ -1462,7 +1516,7 @@
+         readInFlight = nil
+         readInFlightProbes = false
+         readToken &+= 1
+-        AppLog.note("sessions", "reconnect refresh: superseded a read from before the background")
++        AppLog.note("sessions", "superseded an older sidebar read")
+     }
+ 
+     /// [sessions-m9] A full read now (a filter came on and the loaded page is the short one, §3.6). Never a probe.
+diff --git a/HermesKit/Store/TranscriptCoding.swift b/HermesKit/Store/TranscriptCoding.swift
+--- a/HermesKit/Store/TranscriptCoding.swift
++++ b/HermesKit/Store/TranscriptCoding.swift
+@@ -9,6 +9,7 @@
+     init(capacity: Int = 4096) { data.reserveCapacity(capacity) }
+ 
+     mutating func byte(_ v: UInt8) { data.append(v) }
++    mutating func setFlag(_ bit: UInt8, at offset: Int) { data[offset] |= bit }
+     mutating func bool(_ v: Bool) { data.append(v ? 1 : 0) }
+ 
+     mutating func varint(_ value: UInt64) {
+@@ -128,13 +129,31 @@
+     static let magic: [UInt8] = Array("HQT7".utf8)
+     static let readableMagics: [[UInt8]] = [Array("HQT3".utf8), Array("HQT4".utf8), Array("HQT5".utf8), Array("HQT6".utf8), Array("HQT7".utf8)]
+ 
++    /// Optional HQT7 trailer. Older readers stop after the last message. A folded reply can
++    /// contain several identical calls from different rows, so use their encoded positions.
++    private static let hasSources: UInt8 = 4
++    private typealias Source = (message: Int, part: Int, id: String)
++
+     func encoded() -> Data {
+         var w = BinaryWriter(capacity: 8192)
+         for b in TranscriptEntry.magic { w.byte(b) }
+         w.double(savedAt.timeIntervalSince1970)
++        let flags = w.data.count
+         w.byte((partial ? 1 : 0) | (stale ? 2 : 0))
+         w.varint(UInt64(messages.count))
+-        for m in messages { TranscriptEntry.write(m, meta: meta[m.id], into: &w) }
++        var sources: [Source] = []
++        for (index, m) in messages.enumerated() {
++            Self.write(m, meta: meta[m.id], into: &w, index: index, sources: &sources)
++        }
++        if !sources.isEmpty {
++            w.setFlag(Self.hasSources, at: flags)
++            w.varint(UInt64(sources.count))
++            for source in sources {
++                w.varint(UInt64(source.message))
++                w.varint(UInt64(source.part))
++                w.string(source.id)
++            }
++        }
+         return w.data
+     }
+ 
+@@ -155,6 +174,17 @@
+             messages.append(m)
+             if let mm { meta[m.id] = mm }
+         }
++        if flags & hasSources != 0 {
++            let count = try r.count()
++            for _ in 0..<count {
++                guard let i = Int(exactly: try r.varint()), messages.indices.contains(i),
++                      let j = Int(exactly: try r.varint()), messages[i].parts.indices.contains(j),
++                      case .tool(var call) = messages[i].parts[j], call.storedQuestionSource == nil
++                else { throw BinaryReader.Failure.malformed }
++                call.storedQuestionSource = try r.string()
++                messages[i].parts[j] = .tool(call)
++            }
++        }
+         return TranscriptEntry(messages: messages, meta: meta, savedAt: savedAt, partial: flags & 1 != 0, stale: flags & 2 != 0)
+     }
+ 
+@@ -168,7 +198,7 @@
+         return Date(timeIntervalSince1970: seconds)
+     }
+ 
+-    private static func write(_ m: ChatMessage, meta: MessageMeta?, into w: inout BinaryWriter) {
++    private static func write(_ m: ChatMessage, meta: MessageMeta?, into w: inout BinaryWriter, index: Int, sources: inout [Source]) {
+         w.string(m.id)
+         w.byte(m.role == .user ? 0 : m.role == .assistant ? 1 : 2)
+         w.optionalDouble(m.timestamp?.timeIntervalSince1970)
+@@ -190,11 +220,12 @@
+             parts.append(.text(result))
+         }
+         w.varint(UInt64(parts.count))
+-        for part in parts {
++        for (position, part) in parts.enumerated() {
+             switch part {
+             case .text(let t): w.byte(0); w.string(t)
+             case .reasoning(let t): w.byte(1); w.string(t)
+             case .tool(let call):
++                if let source = call.storedQuestionSource { sources.append((index, position, source)) }
+                 w.byte(2)
+                 w.string(call.id); w.string(call.name); w.string(call.title)
+                 w.optionalString(call.argsText); w.optionalString(call.summary)
+diff --git a/Tests/Questions/QuestionCacheTests.swift b/Tests/Questions/QuestionCacheTests.swift
+new file mode 100644
+--- /dev/null
++++ b/Tests/Questions/QuestionCacheTests.swift
+@@ -0,0 +1,50 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@MainActor @Suite struct QuestionCacheTests {
++    @Test func aColdChatKeepsOnlyTheDismissedOccurrenceFolded() throws {
++        let cache = makeTempCache()
++        defer { try? FileManager.default.removeItem(at: cache.root) }
++        var first = ToolCall(id: "size", name: "clarify", title: "Question", argsText: nil, summary: nil,
++                             state: .done, durationSeconds: nil)
++        first.storedQuestionSource = "stored-call-25-0"
++        var second = first
++        second.id = "size-2"
++        second.storedQuestionSource = "stored-call-27-0"
++        let reply = ChatMessage(id: "stored-row-24-assistant", role: .assistant,
++                                parts: [.text("Sizes"), .tool(first), .tool(second)], timestamp: nil, rowId: 24)
++        let rows = [ClarifyQA(question: "Which size?", answer: "", unanswered: true)]
++        var dismissals = QuestionDismissals(scope: "samples")
++        let key = dismissals.key(call: second, message: reply, cardID: ClarifyLate.key(rows.map(\.question)))
++        dismissals.keys.insert(key.digest)
++
++        cache.save([reply], meta: [:], account: "example", profile: "ivy", storedId: "samples")
++        cache.flush()
++        let disk = TranscriptCache(root: cache.root)
++        let messages = try #require(disk.load(account: "example", profile: "ivy", storedId: "samples"))
++        let cached = try #require(messages.first)
++        #expect(cached.parts == reply.parts)
++        var input = ChatRowBuilder.Input(messages: messages, isRunning: false, botName: "Ivy", expanded: [])
++        input.questionDismissals = dismissals
++        let cards = cached.parts.compactMap { part -> SettledClarifyCard? in
++            guard case .tool(let call) = part else { return nil }
++            return PromptRows.settledCard(rows, call: call, message: cached, input: input)
++        }
++        #expect(cards.map(\.dismissed) == [false, true])
++        #expect(cards.map(\.answerable) == [true, false])
++    }
++
++    @Test func tailsWithoutSourcesStillDecodeAndATruncatedSourceIsRejected() throws {
++        var call = ToolCall(id: "sample", name: AskCards.tool, title: "Question", argsText: nil, summary: nil,
++                            state: .done, durationSeconds: nil)
++        var message = ChatMessage(id: "reply", role: .assistant, parts: [.tool(call)], timestamp: nil, rowId: 3)
++        let legacy = TranscriptEntry(messages: [message], meta: [:], savedAt: Date()).encoded()
++        #expect(try TranscriptEntry.decode(legacy).messages == [message])
++        call.storedQuestionSource = "stored-call-4-0"
++        message.parts.append(.tool(call))
++        let data = TranscriptEntry(messages: [message], meta: [:], savedAt: Date()).encoded()
++        #expect(try TranscriptEntry.decode(data).messages == [message])
++        #expect(throws: (any Error).self) { try TranscriptEntry.decode(Data(data.dropLast())) }
++    }
++}
+diff --git a/Tests/Questions/QuestionDraftReplayTests.swift b/Tests/Questions/QuestionDraftReplayTests.swift
+new file mode 100644
+--- /dev/null
++++ b/Tests/Questions/QuestionDraftReplayTests.swift
+@@ -0,0 +1,97 @@
++import Testing
++import UIKit
++@testable import HermesHQNative
++
++extension QuestionsScreenTests {
++    @Test func reopeningKeepsPicksAndTextWhenOnlyTheRunningToolChanges() throws {
++        var account = client.account
++        account.id = "question-draft-\(UUID().uuidString)"
++        let cache = makeTempCache()
++        let session = LiveChatSession(client: client, account: account, profile: "ivy", storedSessionId: "draft",
++                                      title: "Ivy", head: nil, cache: cache, resolveSessionId: nil, frameMode: .manual)
++        defer {
++            session.stopObserving()
++            center.shutdown()
++            AttachmentCenter.signedOut(accountId: account.id)
++            cache.flush()
++            try? FileManager.default.removeItem(at: cache.root)
++        }
++        session.attachPrompts(center)
++        session.promptRuntimeBound(runtime)
++        let questions: JSONValue = [
++            ["qid": "size", "question": "Which size?", "choices": ["Small", "Large"]],
++            ["qid": "label", "question": "Label?"],
++            ["qid": "count", "question": "How many?"]
++        ]
++        func tool(_ context: String) -> ChatMessage {
++            let args: JSONValue = ["context": .string(context), "questions": questions]
++            let call = ToolCall(id: "samples", name: "clarify", title: "Question", argsText: ChatJSON.stringify(args),
++                                summary: nil, state: .running, durationSeconds: nil)
++            return ChatMessage(id: "reply", role: .assistant, parts: [.tool(call)], timestamp: nil, rowId: nil)
++        }
++        session.messages = [tool("Both sizes fit.")]
++        session.rebuildIndex()
++        deliver("samples", "clarify", ["reason": .null, "questions": questions])
++        let first = ChatViewController(session: session)
++        first.loadViewIfNeeded()
++        let dock = try #require(first.promptsUI?.dockView)
++        #expect(dock.prompt.explanation == "Both sizes fit.")
++        var draft = dock.draft
++        draft.page = 1
++        draft.minimized = true
++        draft.stages = ["size": ClarifyStage(choices: ["Small"]), "label": ClarifyStage(draft: "Blue samples")]
++        session.saveClarifyDraft("samples", draft)
++        first.promptsUI?.uninstall()
++        first.discardUnshown()
++
++        session.messages = [tool("Both sizes are in stock.")]
++        session.rebuildIndex()
++        let reopened = ChatViewController(session: session)
++        reopened.loadViewIfNeeded()
++        let ui = try #require(reopened.promptsUI)
++        let restored = try #require(ui.dockView)
++        #expect(restored.prompt.explanation == "Both sizes are in stock.")
++        #expect(restored.draft.stages == draft.stages)
++        #expect(restored.draft.page == 1 && restored.draft.minimized)
++
++        session.messages = []
++        session.rebuildIndex()
++        ui.refresh()
++        #expect(ui.dockView?.prompt.explanation == nil)
++        #expect(ui.dockView?.draft.stages == draft.stages)
++        #expect(client.answers.isEmpty && client.calls("clarify.lock").isEmpty)
++
++        // The same request id with a different decision must still start fresh.
++        deliver("samples", "clarify", ["reason": "Only the large size is available.", "questions": questions])
++        #expect(ui.dockView?.draft.stages.isEmpty == true)
++        #expect(ui.dockView?.draft.minimized == false)
++    }
++
++    @Test func aForwardedQuestionKeepsItsDraftWhenTheRepeatedIntroductionReturns() {
++        let question = ClarifyQuestion(qid: "size", question: "Both sizes fit.\n\nWhich size?",
++                                       choices: ["Small", "Large"], multiSelect: false)
++        var request = ClarifyPrompt(id: "sizes", questions: [question])
++        let call = ToolCall(id: "sizes", name: "clarify", title: "Question",
++                            argsText: #"{"question":"Which size?","context":"Both sizes fit."}"#,
++                            summary: nil, state: .running, durationSeconds: nil)
++        let reply = ChatMessage(id: "reply", role: .assistant, parts: [.tool(call)], timestamp: nil, rowId: nil)
++        let shown = ClarifyContext.presented(request, messages: [reply])
++        #expect(shown.questions.first?.question == "Which size?")
++        var draft = ClarifyStaging.initialDraft(shown, saved: nil)
++        draft.stages["size"] = ClarifyStage(choices: ["Small"])
++        #expect(ClarifyStaging.initialDraft(request, saved: draft).stages == draft.stages)
++        request.questions[0].choices = ["Small", "Medium"]
++        #expect(ClarifyStaging.initialDraft(request, saved: draft).stages.isEmpty)
++    }
++
++    @Test func anUnsignedDraftMustMatchTheOfferedChoicesBeforeItCanBeAdopted() {
++        let question = ClarifyQuestion(qid: "size", question: "Which size?", choices: ["Small", "Large"], multiSelect: false)
++        let request = ClarifyPrompt(id: "samples", questions: [question])
++        var legacy = ClarifyDraft(stages: ["size": ClarifyStage(choices: ["Large"])], minimized: true)
++        let restored = ClarifyStaging.initialDraft(request, saved: legacy)
++        #expect(restored.stages == legacy.stages && restored.minimized)
++        #expect(restored.review != nil)
++        legacy.stages["size"] = ClarifyStage(choices: ["Medium"])
++        #expect(ClarifyStaging.initialDraft(request, saved: legacy).stages.isEmpty)
++    }
++}
+diff --git a/Tests/Sessions/SessionTopPageTests.swift b/Tests/Sessions/SessionTopPageTests.swift
+--- a/Tests/Sessions/SessionTopPageTests.swift
++++ b/Tests/Sessions/SessionTopPageTests.swift
+@@ -254,12 +254,13 @@
+         rows.value = rows.value + [Self.srow("new", lastActive: 1_791_001_000)]
+         probeMode.value = "throw"
+         reconnect(client, store)
+-        #expect(await BotsTest.waitUntil { store.probeStats.top == 1 })
++        // Counters advance when a request starts, before its rows have been applied.
++        #expect(await BotsTest.waitUntil { store.probeStats.top == 1 && store.sessions.first?.id == "new" })
+         #expect(store.sessions.first?.id == "new" && store.loadState == .ready && reads(client, limit: 50) == 1)
+         probeMode.value = "partial"
+         rows.value = rows.value + [Self.srow("newer", lastActive: 1_791_002_000)]
+         reconnect(client, store)
+-        #expect(await BotsTest.waitUntil { store.probeStats.full == 2 })
++        #expect(await BotsTest.waitUntil { store.probeStats.full == 2 && store.sessions.first?.id == "newer" })
+         #expect(store.probeStats.top == 1 && store.sessions.first?.id == "newer")
+         store.stop()
+     }

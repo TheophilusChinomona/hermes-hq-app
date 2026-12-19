@@ -149,8 +149,8 @@ function Terminal(props: SurfaceProps & { view: Extract<LiveView, { kind: 'termi
           icon={ClipboardPaste}
           disabled={!ready}
           onClick={() =>
-            void navigator.clipboard
-              .readText()
+            void window.hq
+              .call('clipboardText', undefined)
               .then(showPaste)
               .catch(() => fail('Couldn’t read the clipboard.'))
           }

@@ -46,19 +46,18 @@ final class PhoneDock: XCTestCase {
         // An argument-domain value would mask changes made through Light or Dark.
         if appearanceControls == nil { app.launchArguments = ["-hqn.appearance", appearance ?? "light"] }
         else { app.launchArguments = ["-hqn.composerStyle", "classic"] }
-        if parity != nil || nameChat != nil || gbrain != nil || moreOnly != nil || menus != nil || memo != nil || thinking != nil || faces != nil || setup != nil || clawGateway != nil || inputs != nil || sessionsOnly != nil || themes != nil || appearanceControls != nil {
+        // Every real sign-in walkthrough asserts the first-run choice and arrival.
+        // Debug previews otherwise start on the address form and skip arrival.
+        if linkedBots == nil {
             app.launchArguments += ["-HQDebugWelcome", "YES", "-HQFirstRunArrival", "YES"]
         }
         if openClaw {
             app.launchArguments += ["-HQDebugThemeSide", "openclaw"]
         }
         if Bundle(for: PhoneDock.self).url(forResource: "reduce-transparency", withExtension: "txt") != nil {
-            // Debug normally starts at the address form and skips the arrival after sign-in.
-            // Exercise the same first-run screens as Release with the accessibility override.
-            app.launchArguments += ["-HQDebugWelcome", "YES", "-HQFirstRunArrival", "YES", "-HQA11yReduceTransparency", "YES"]
+            app.launchArguments += ["-HQA11yReduceTransparency", "YES"]
         }
         if connections != nil {
-            app.launchArguments += ["-HQDebugWelcome", "YES", "-HQFirstRunArrival", "YES"]
             let file = try XCTUnwrap(Bundle(for: PhoneDock.self).url(forResource: "composio", withExtension: "txt"))
             let url = try String(contentsOf: file, encoding: .utf8)
             XCTAssertEqual(URL(string: url)?.host, "127.0.0.1")
@@ -119,7 +118,7 @@ final class PhoneDock: XCTestCase {
         XCTAssertTrue(password.waitForExistence(timeout: 10))
         if setup != nil { checkSetupRecovery(app, local: local) }
         // On the phone the keyboard can move the field during XCTest's automatic scroll.
-        if (parity != nil || nameChat != nil || gbrain != nil || menus != nil || memo != nil || moreOnly != nil || faces != nil) && app.frame.width < 600 {
+        if (parity != nil || nameChat != nil || gbrain != nil || menus != nil || memo != nil || moreOnly != nil || faces != nil || questions != nil) && app.frame.width < 600 {
             username.typeText("\n") // Next
         } else {
             password.tap()

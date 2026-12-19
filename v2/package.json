@@ -39,6 +39,7 @@
     "test:ios-tiles": "bash scripts/check-dashboard-platforms.sh",
     "test:ios-tabs": "bash scripts/check-phone-tabs.sh",
     "test:ios-native": "bash scripts/ios-native-qa.sh",
+    "test:ios-regressions": "bash scripts/check-mobile-regressions.sh",
     "test:workspace": "node scripts/workspace-smoke.mjs"
   },
   "dependencies": {

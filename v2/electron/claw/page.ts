@@ -38,6 +38,7 @@ export type HostOps = {
   chat?: (profile: string, sid: string) => void
   widget?: (view: import('./widget').WidgetView) => Promise<void>
   download?: (url: string, signal: AbortSignal) => Promise<Buffer>
+  media?: (path: string, signal: AbortSignal) => Promise<Buffer>
   save?: (filename: string, data: Buffer, valid: () => boolean) => Promise<boolean>
   picture?: (title: string, data: Buffer) => Promise<void>
   qr?: (title: string, source: string) => Promise<CodeWindow>
@@ -49,7 +50,7 @@ export type HostOps = {
   avatar?: () => Promise<string | undefined>
   deviceId?: () => string
   gateway?: () => string
-  view?: (url: string, title: string) => Promise<void>
+  view?: (url: string, title: string, portal?: boolean) => Promise<void>
   html?: (source: string, title: string) => Promise<void>
   clear?: () => void
 }

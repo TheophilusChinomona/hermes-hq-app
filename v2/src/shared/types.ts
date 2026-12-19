@@ -796,6 +796,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   learningRecord:[{profile:string;id:string},string]
   notices: [undefined, string]
   external: [{ url: string }, void]
+  clipboardText: [undefined, string]
   export: [{ name: string; content: string }, boolean]
   shareText:[{text:string},void]
   shareTable:[{rows:string[][]},boolean]

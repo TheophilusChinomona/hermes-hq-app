@@ -62,9 +62,18 @@ export class UtilityWindows {
   has(sender: WebContents) {
     return this.children.has(sender)
   }
+  focused() {
+    for (const { win } of this.children.values()) if (!win.isDestroyed() && win.isFocused()) return win
+  }
   send(event: import('../src/shared/types').DesktopEvent) {
     for (const { win } of this.children.values())
       if (!win.isDestroyed()) win.webContents.send('hq:event', event)
+  }
+  // Settings can own a terminal or a live OpenClaw page. Each view filters
+  // packets by its own session.
+  settings(channel: 'hq:terminal' | 'hq:claw-live', packet: unknown) {
+    for (const { win, view } of this.children.values())
+      if (view.kind === 'settings' && !win.isDestroyed()) win.webContents.send(channel, packet)
   }
   private viewer(kind: ViewerKind) {
     for (const item of this.children.values())
@@ -97,6 +106,10 @@ export class UtilityWindows {
   canClose(parent: BrowserWindow) {
     if (![...this.children.values()].some((c) => c.dirty)) return true
     return this.confirm(parent, 'Close all windows for this gateway?')
+  }
+  // The whole app is quitting and the person already chose to discard these.
+  discard() {
+    for (const child of this.children.values()) child.dirty = false
   }
   private confirm(win: BrowserWindow, message: string) {
     return (

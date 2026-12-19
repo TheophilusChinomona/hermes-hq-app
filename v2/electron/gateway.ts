@@ -32,6 +32,7 @@ import {
   type Bot,
   type Chat,
   type DesktopEvent,
+  type Message,
   type Ops,
   type Outgoing,
   type Page,
@@ -51,6 +52,9 @@ import { compressionReceipt } from './compression'
 
 const TITLE = 'Bot Chat'
 const HISTORY_PAGE_SIZE = 90
+const ownerRestarting = (e: unknown) => /^runtime_(?:retired|draining)$/.test(e instanceof Error ? e.message : '')
+const ownerRetired = (e: unknown) => e instanceof Error && e.message === 'runtime_retired'
+const restartDelays = [0, 500, 1000, 2000, 4000]
 const chatEvents = new Set([
   'message.start',
   'message.delta',
@@ -125,6 +129,32 @@ export class Hermes {
   connectionId(profile: string) {
     const client = this.clients.get(profile)
     return client && this.connections.get(client)
+  }
+  private closes = 0
+  // Hermes answers this way when a Bot's service is restarting or was replaced.
+  // Nothing was admitted, so retry the same request and input ID. A retired
+  // connection can't recover and needs a new one. A draining service still runs
+  // its current replies and approvals on this connection, so keep it.
+  private async reattach<T>(profile: string, work: () => Promise<T>): Promise<T> {
+    const closes = this.closes
+    for (let attempt = 0; ; attempt++) {
+      const used = this.clients.get(profile)
+      try {
+        return await work()
+      } catch (e) {
+        if (!ownerRestarting(e) || closes !== this.closes) throw e
+        const client = used ?? this.clients.get(profile)
+        if (ownerRetired(e) && client && this.clients.get(profile) === client) {
+          this.offline(profile, client)
+          this.clients.delete(profile)
+          client.kill()
+        }
+        const delay = restartDelays[attempt]
+        if (delay === undefined) throw Error('This Bot is restarting. Try again in a moment.')
+        if (delay) await new Promise((done) => setTimeout(done, delay))
+        if (closes !== this.closes) throw e
+      }
+    }
   }
   private currentConnection(profile: string, client: GatewayClient) {
     const connection = this.connections.get(client)
@@ -211,6 +241,7 @@ export class Hermes {
   }
   close() {
     this.files.thumbnails?.clear()
+    this.closes++
     this.commands.clear()
     this.commandHistory.disconnect()
     this.finishedProcesses.clear()
@@ -382,10 +413,18 @@ export class Hermes {
       this.promptDeadlines.delete(ref(profile, sid, string(p.prompt_id ?? p.request_id ?? p.id)))
     if (type === 'request.cancel') this.requests.delete(ref(profile, sid, string(p.id)))
     if (type === 'message.complete') this.previewCache.delete(profile)
+    let resolved: Record<string, string> | undefined
     if ((type === 'message.complete' || type === 'message.interim') && !hiddenMessage(p, type === 'message.interim')) {
       const shown = visibleRow({ ...p, role: 'assistant' }, displayText(p))
       if (shown?.role === 'assistant')
-        this.files.track([{ id: 'live', role: 'assistant', time: 0, ...extractFiles(shown.text) }], undefined, profile, sid)
+      {
+        const live: Message = { id: 'live', role: 'assistant', time: 0, ...extractFiles(shown.text) }
+        const paths = live.files?.map((file) => file.path) ?? []
+        this.files.track([live], this.workspaces.get(keyFor(profile, sid)), profile, sid)
+        // A path in the Bot's working folder opens at once, as it does after a reload.
+        for (const [i, file] of (live.files ?? []).entries())
+          if (paths[i] && file.path && file.path !== paths[i]) (resolved ??= {})[paths[i]] = file.path
+      }
     }
     const payload =
       type === 'session.info'
@@ -402,7 +441,7 @@ export class Hermes {
             pending: p.pending_submissions ?? p.pending,
             queue_held: p.queue_held,
           }
-        : p
+        : resolved ? { ...p, resolved_files: resolved } : p
     this.emit({
       kind: 'chat',
       profile,
@@ -904,7 +943,15 @@ export class Hermes {
     this.attachSession(profile, snap)
     return snap
   }
-  async open({ profile, sid: explicit, connect, historyToken, opening, background }: Ops['open'][0]): Promise<Chat> {
+  open(q: Ops['open'][0]): Promise<Chat> {
+    let { connect } = q
+    return this.reattach(q.profile, () => {
+      const request = this.openOnce({ ...q, connect })
+      connect = undefined
+      return request
+    })
+  }
+  private async openOnce({ profile, sid: explicit, connect, historyToken, opening, background }: Ops['open'][0]): Promise<Chat> {
     if (connect) {
       const old = this.clients.get(profile)
       if (old) {
@@ -973,7 +1020,7 @@ export class Hermes {
       if (!current()) throw Error('The connection changed. Reopen the chat.')
       if (read.status === 'rejected') throw read.reason
       if (attach.status === 'rejected' && (attach.reason instanceof SessionChanged ||
-          (attach.reason instanceof RenamedSession && !exact))) throw attach.reason
+          (attach.reason instanceof RenamedSession && !exact) || ownerRestarting(attach.reason))) throw attach.reason
       if (attach.status === 'rejected')
         return {
           ...base,
@@ -1388,7 +1435,10 @@ export class Hermes {
     if(matches.length !== 1 || !item || name!==undefined&&item.name!==name)throw Error('The project changed. Open Projects and review it before sending.')
     return item
   }
-  async send(input: Outgoing, assigned?: (sid: string, submitted?:string) => void, upload?: Upload): Promise<Receipt> {
+  send(input: Outgoing, assigned?: (sid: string, submitted?:string) => void, upload?: Upload): Promise<Receipt> {
+    return this.reattach(input.profile, () => this.sendOnce(input, assigned, upload))
+  }
+  private async sendOnce(input: Outgoing, assigned?: (sid: string, submitted?:string) => void, upload?: Upload): Promise<Receipt> {
     const { profile, id, files, text, model } = input
     if (approvalRequest(text)) throw Error(accessMessage)
     if (files.length > maxChatFiles) throw Error(chatFileLimitMessage)

@@ -17,7 +17,7 @@ import {
   type Values,
 } from './fields'
 import { body, row, screen, type Page } from './page'
-import { applyPatch, optionalConfig, patch, type Config } from './config'
+import { applyPatch, listPaths, optionalConfig, patch, type Config } from './config'
 import { chats, sessionOf, sessionSource } from './sessions'
 import { frameLink } from './frames'
 
@@ -258,9 +258,7 @@ async function configuration(p: Page, base: Config) {
         const stdio = !!d.command
         const paths = [
           'mcp.servers.' + name,
-          ...Object.keys(d)
-            .filter((k) => Array.isArray(d[k]) && validKey(k))
-            .map((key) => 'mcp.servers.' + name + '.' + key),
+          ...listPaths(d, 'mcp.servers.' + name),
         ]
         const oauth =
           on &&

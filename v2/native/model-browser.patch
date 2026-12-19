@@ -4,7 +4,7 @@
      private var models: [ModelChoice] = []
      private var sections: [ModelSection] = []
      private var query = ""
-+    private let collection = UISegmentedControl(items: ["All", "Favorites", "Recent"])
++    private let collection = HQSegmentedControl(items: ["All", "Favorites", "Recent"])
 +    private let providerButton = UIButton(type: .system)
 +    private var providerFilter: String?
 +    private var filtering: Bool { collection.selectedSegmentIndex > 0 || providerFilter != nil }

@@ -1,5 +1,5 @@
 import { integer, label, numberField, parts, rows, safe, text, textField, type Data } from './fields'
-import { resolveFrame, webBase } from './frames'
+import { resolvePortal, webBase } from './frames'
 import { row, type Page } from './page'
 
 /** Keep the gateway's authenticated URL out of renderer state and external navigation. */
@@ -18,7 +18,7 @@ function entry(p: Page, d: Data) {
   const title = label(d, 'title', 'id')
   const gateway = p.host.gateway?.()
   const address = publicPortalURL(d, gateway)
-  const authenticated = gateway && text(d.tokenQuery) && resolveFrame(gateway, d.url)
+  const authenticated = gateway && text(d.tokenQuery) && resolvePortal(gateway, d.url)
   const verify = async () => {
     const results = rows((await p.call('portal.list')).portals).filter((item) => item.id === id)
     const item = results[0]
@@ -54,11 +54,11 @@ function entry(p: Page, d: Data) {
         'Open ' + title + ' in an isolated gateway window. The private address stays in HQ Bot.',
         async () => {
           const current = await verify()
-          const next = text(current.tokenQuery) && resolveFrame(gateway!, current.url)
-          if (!next || next.pathname !== authenticated.pathname)
+          const next = text(current.tokenQuery) && resolvePortal(gateway!, current.url)
+          if (!next || next.origin !== authenticated.origin || next.pathname !== authenticated.pathname)
             throw Error('Refresh to get the latest private portal address.')
           p.assert('portal.list', 'write')
-          await p.host.view!(next.href, safe(title, 90))
+          await p.host.view!(next.href, safe(title, 90), true)
           return 'Portal opened.'
         },
         { grant: 'write' },

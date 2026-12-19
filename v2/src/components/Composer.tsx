@@ -78,6 +78,14 @@ function Waveform({ ref }: { ref: Ref<(value: number) => void> }) {
   </span>
 }
 
+// Office apps copy a picture of the selection beside its text. Chromium names a copied picture
+// image.png. A file copied in Finder keeps its own name, which is also the clipboard's text.
+function pictureOfText(data: DataTransfer, files: File[]) {
+  const text = data.getData('text/plain').trim()
+  return files.length === 1 && files[0].type === 'image/png' && files[0].name === 'image.png'
+    && !!text && text !== 'image.png' && !/^[a-z][a-z\d+.-]*:\/\/\S+$/i.test(text)
+}
+
 export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thread; bot: Bot; chatKey?: string; starting?: boolean }) {
   const prefs = useHQ((s) => s.prefs)
   const local = useHQ((s) => !!s.host && !isRemote(s.host))
@@ -296,7 +304,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   },[captureFor,key,chatKey,readOnly])
   async function paste(e: ClipboardEvent<HTMLTextAreaElement>) {
     const files = Array.from(e.clipboardData.files)
-    if (!files.length) return
+    if (!files.length || pictureOfText(e.clipboardData, files)) return
     e.preventDefault()
     if (bot.members && !t.roomFiles) return toast('This group does not support attachments.')
     if (t.files.length + files.length > maxChatFiles) return toast(chatFileLimitMessage)

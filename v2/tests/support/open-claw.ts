@@ -150,6 +150,9 @@ export async function gateway(pair = true, readOnly = false, serve?: RequestList
       readOnly = viewOnly
       socket.terminate()
     },
+    async waitForDisconnect() {
+      await expect.poll(() => server.clients.size, 'OpenClaw window releases its gateway connection').toBe(0)
+    },
     close() {
       for (const ws of server.clients) ws.terminate()
       server.close()

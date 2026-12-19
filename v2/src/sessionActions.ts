@@ -72,6 +72,11 @@ function remember(profile: string, sid: string, action: SideAction, row?: Sessio
     else delete map[sid]
   }
   saveMarks(profile, map)
+  // Tabs and the sidebar follow the open copy of this chat.
+  if (action === 'read' || action === 'unread')
+    for (const [key, t] of Object.entries(get().threads))
+      if (t.profile === profile && (t.sid || t.requested) === sid && !!t.unread !== (action === 'unread'))
+        set((s) => ({ threads: { ...s.threads, [key]: { ...s.threads[key], unread: action === 'unread' } } }))
 }
 function saveMarks(profile: string, map: Record<string, Mark>) {
   try {

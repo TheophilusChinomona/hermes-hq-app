@@ -80,7 +80,8 @@ export function startUtility() {
   else if (kind === 'watchBrowser') warm('watchBrowser')
   const close = () => void window.hq.windowAction({ action: 'close' }).catch(toast)
   const stop = window.hq.listen((event) => {
-    if (event.kind === 'utilityAccess' || event.kind === 'gatewayRenamed' || event.kind === 'gatewaySwitching') receive(event)
+    if (['utilityAccess', 'gatewayRenamed', 'gatewaySwitching', 'attachmentLimit', 'hardware'].includes(event.kind))
+      receive(event)
   })
   function update(e: StorageEvent) {
     if (e.key === 'hq.settings' && e.newValue) {

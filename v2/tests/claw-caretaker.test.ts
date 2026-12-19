@@ -232,9 +232,14 @@ test('Logbook snapshots, standups and questions stay scoped to the selected day 
   status.nodeId = 'other'
   await assert.rejects(a.apply(view, 'Resume screen capture'), /changed/)
   assert.equal(a.sent('logbook.capture.set').length, 0)
-  const day = await a.visit(view, 'Read day', {}, 1)
+  let day = await a.visit(view, 'Read day', {}, 1)
   assert.match(JSON.stringify(day), /Inbox, Chat/)
-  assert.deepEqual(a.sent('logbook.standup')[0], { day: '2026-12-02', refresh: false })
+  // Asking for a missing standup makes the gateway write one with its model.
+  assert.deepEqual(a.sent('logbook.standup'), [])
+  const standup = await a.apply(day, 'Read standup')
+  assert.match(JSON.stringify(standup), /In review/)
+  assert.deepEqual(a.sent('logbook.standup'), [{ day: '2026-12-02', refresh: false }])
+  day = (await a.service.run({ profile: 'main', action: 'back', page: standup.id })).panel!
   const updated = await a.apply(day, 'View screenshot')
   assert.equal(snapshot, 'a')
   assert.deepEqual(a.sent('logbook.frame'), [{ frameId: 3 }])

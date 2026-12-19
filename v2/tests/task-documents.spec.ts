@@ -203,8 +203,10 @@ test('a new task owns one hidden chat and a reviewed first request while other d
   await panel.getByRole('button',{name:'Open '+unique}).click()
   const bot=panel.getByRole('combobox',{name:'Bot',exact:true})
   await bot.selectOption('atlas')
+  // The spinner changes the button's accessible name before the write finishes. Wait for the form to reset.
   await action('Save task').press('Enter')
   await expect(action('Save task')).toHaveCount(0)
+  await expect(field('Task title')).toHaveValue('')
   expect((await find()).chat).toBeUndefined()
   await panel.getByRole('button',{name:'Open '+unique}).click()
   await expect(action('Continue task chat')).toHaveCount(0)
@@ -221,6 +223,7 @@ test('a new task owns one hidden chat and a reviewed first request while other d
   await expect(field('Step owner')).toHaveValue('me')
   await action('Save task').press('Enter')
   await expect(action('Save task')).toHaveCount(0)
+  await expect(field('Task title')).toHaveValue('')
   const personal=await find()
   expect(personal.chat).toBeUndefined()
   expect(personal.steps?.[0].who).toBe('me')

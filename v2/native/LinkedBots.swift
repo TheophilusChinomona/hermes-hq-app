@@ -1133,7 +1133,7 @@ private struct LinkedBotComposer: View {
                     .accessibilityIdentifier("bots.linked.message")
                 Button(action: model.send) {
                     if model.checking { ProgressView() }
-                    else { Image(systemName: "arrow.up.circle.fill").font(.title) }
+                    else { Image(systemName: "arrow.up.circle.fill").font(.hq(.title)) }
                 }
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel("Send")

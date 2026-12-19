@@ -686,7 +686,7 @@ final class UsageToolbar {
             popover = page
             page.modalPresentationStyle = .popover
             page.preferredContentSize = CGSize(width: 390, height: 360)
-            page.view.backgroundColor = ChatPalette.elevated.withAlphaComponent(UIAccessibility.isReduceTransparencyEnabled ? 1 : 0.94)
+            page.view.backgroundColor = ChatPalette.elevated.withAlphaComponent(HQAccessibility.reduceTransparency ? 1 : 0.94)
             if let panel = page.popoverPresentationController {
                 panel.sourceView = bar
                 panel.sourceRect = source.convert(source.bounds, to: bar)

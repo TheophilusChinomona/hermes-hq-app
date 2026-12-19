@@ -741,3 +741,109 @@
                  .accessibilityAddTraits(option == current ? .isSelected : [])
                  .accessibilityIdentifier("config-option.\(option.isEmpty ? "none" : option)")
                  .hqRadioRow()   // [mac] Stress test 2026-10-28 #51 (round 6)
+--- a/App/Chat/Menus/QuickThinkingOverlay.swift
++++ b/App/Chat/Menus/QuickThinkingOverlay.swift
+@@ -122,12 +122,13 @@
+     private var heldSwipes: [(recognizer: UIGestureRecognizer, wasEnabled: Bool)] = []
+     private var keyboardObserver: NSObjectProtocol?
++    private weak var composer: UIView?
+     private weak var messageField: UITextView?
+     private var messageFieldTap: UITapGestureRecognizer?
+ 
+-    /// Presents the quick thinking overlay inside `host` directly under `composer`.
++    /// Presents the quick thinking overlay above the chat’s chips and notices.
+     @discardableResult
+     static func present(
+         in host: UIView,
+-        under composer: UIView,
++        composer: UIView,
+         messageField: UITextView? = nil,
+         state: ModelPanelState,
+@@ -138,16 +139,21 @@
+     ) -> QuickThinkingOverlay {
+         let overlay = QuickThinkingOverlay(state: state, modelId: modelId, floor: floor, actions: actions)
++        overlay.composer = composer
+         overlay.messageField = messageField
+         overlay.frame = host.bounds
+         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+-        if composer.superview === host {
+-            host.insertSubview(overlay, belowSubview: composer)
+-        } else {
+-            host.addSubview(overlay)
+-        }
++        host.addSubview(overlay)
+         overlay.holdSwipeBack(true)
+         overlay.layoutIfNeeded()
+         overlay.open(pinned: pinned)
+         return overlay
++    }
++
++    // Keep the composer usable through the dimmer, even while the card is pinned.
++    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
++        let hit = super.hitTest(point, with: event)
++        if hit === dim || hit === self, let composer, composer.superview === superview,
++           composer.frame.contains(convert(point, to: superview)) { return nil }
++        return hit
+     }
+ 
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -858,5 +858,5 @@
+         let overlay = QuickThinkingOverlay.present(
+             in: screen.view,
+-            under: screen.composer,
++            composer: screen.composer,
+             messageField: screen.composer.textView,
+             state: state,
+@@ -867,5 +867,4 @@
+         )
+         quickThinking = overlay
+-        screen.tuckJumpButton(under: overlay)
+     }
+ 
+--- a/Tests/Menus/QuickThinkingTests.swift
++++ b/Tests/Menus/QuickThinkingTests.swift
+@@ -127,4 +127,22 @@
+     }
+ 
++    @MainActor @Test func quickThinkingCoversChipsAndKeepsComposerInteractive() {
++        let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
++        let composer = UIView(frame: CGRect(x: 0, y: 740, width: 390, height: 64))
++        host.addSubview(composer)
++        let chip = UIButton(frame: CGRect(x: 30, y: 680, width: 140, height: 44))
++        host.addSubview(chip)
++        let overlay = QuickThinkingOverlay.present(
++            in: host, composer: composer, state: Self.makeState(), modelId: "anthropic/opus-5-5",
++            pinned: true, floor: { composer.frame.minY - 12 },
++            actions: .init(setEffort: { _ in true }, closed: {})
++        )
++        #expect(host.subviews.last === overlay)
++        #expect(host.hitTest(chip.center, with: nil)?.isDescendant(of: overlay) == true)
++        #expect(host.hitTest(composer.center, with: nil) === composer)
++        overlay.removeFromSuperview()
++        #expect(host.hitTest(chip.center, with: nil) === chip)
++    }
++
+     @MainActor @Test func returningToTheComposerCancelsAnActiveScrub() {
+         let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+@@ -132,5 +150,5 @@
+         host.addSubview(composer)
+         let overlay = QuickThinkingOverlay.present(
+-            in: host, under: composer, state: Self.makeState(), modelId: "anthropic/opus-5-5",
++            in: host, composer: composer, state: Self.makeState(), modelId: "anthropic/opus-5-5",
+             pinned: false, floor: { composer.frame.minY - 12 },
+             actions: .init(setEffort: { _ in true }, closed: {})
+@@ -329,5 +347,5 @@
+         let noThinking = QuickThinkingOverlay.present(
+             in: host,
+-            under: composer,
++            composer: composer,
+             state: Self.makeState(efforts: [], effort: "none", offline: false),
+             modelId: "anthropic/opus-5-5",
+@@ -343,5 +361,5 @@
+         let offline = QuickThinkingOverlay.present(
+             in: host,
+-            under: composer,
++            composer: composer,
+             state: Self.makeState(offline: true),
+             modelId: "anthropic/opus-5-5",

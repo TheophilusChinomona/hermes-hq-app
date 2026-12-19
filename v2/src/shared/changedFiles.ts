@@ -98,9 +98,31 @@ export function combineEdits(input:Card[]){
 export function editLines(raw:string,limit=8){
   const lines:{kind:'added'|'removed'|'context';text:string}[]=[]
   let added=0,removed=0,context:string|undefined,more=false
-  for(const line of plainDiff(raw).split('\n')){
-    if(/^(?:\+\+\+|---|@@|diff |index |\\|Binary files|\*\*\*)/.test(line)){context=undefined;continue}
+  const rows=plainDiff(raw).split('\n')
+  // An edited line can itself start with -- or ++. Only a pair of paths
+  // outside the counted lines of a hunk is a file header.
+  let old=0,fresh=0,open=false,paths=false
+  for(const [i,line] of rows.entries()){
+    const hunk=/^@@(?: -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@)?/.exec(line)
+    if(hunk||/^(?:diff |index |\\|Binary files|\*\*\*)/.test(line)){
+      if(hunk){
+        const counted=hunk[0]!=='@@'
+        old=counted?Number(hunk[1]??1):0;fresh=counted?Number(hunk[2]??1):0
+      }else if(!line.startsWith('\\'))old=fresh=0
+      if(!line.startsWith('\\')){open=hunk?.[0]==='@@';paths=false}
+      context=undefined
+      continue
+    }
+    const next=rows[i+1]??''
+    const git=/^--- (?:a\/|\/dev\/null)/.test(line)&&/^\+\+\+ (?:b\/|\/dev\/null)/.test(next)&&/^@@/.test(rows[i+2]??'')
+    const inside=old>0||fresh>0
+    if(git||!inside&&/^--- /.test(line)&&/^\+\+\+ /.test(next)){paths=true;old=fresh=0;context=undefined;continue}
+    if(/^\+\+\+ /.test(line)&&(paths||!inside&&(!open||/^@@/.test(next)))){paths=open=false;context=undefined;continue}
+    if(line.startsWith('-'))old--
+    else if(line.startsWith('+'))fresh--
+    else{old--;fresh--}
     const plus=line.startsWith('+')
+    if(plus||line.startsWith('-'))open=true
     if(!plus&&!line.startsWith('-')){context=line.trim()?line:undefined;continue}
     if(plus)added++
     else removed++

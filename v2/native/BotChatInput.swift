@@ -217,7 +217,7 @@ class BotChatInput: PhonePageInput {
         guard navigation.topViewController === chat else { return }
         // UIKit keeps the outgoing inline title in the navigation bar for
         // its own fade. Reveal the chat controls as that fade finishes.
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        let fade = CAKeyframeAnimation(keyPath: "opacity")   // motion-ok: opacity only, no displacement
         fade.values = [0, 0, bar.layer.opacity]
         fade.keyTimes = [0, 0.7, 1]
         fade.duration = HQMotion.move

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Clipboard, Share } from 'lucide-react'
 import { get, selectBot, setDraft, shareText, toast, useHQ } from '../store'
 import { TaskAttachments } from './TaskAttachments'
@@ -24,6 +24,33 @@ export type SubpageProps = {
   back: () => void
   apply: ApplyTaskChange
   protect: (key?: string) => void
+}
+// A date input reports every keystroke. A half-typed month reads as empty and a half-typed year as
+// 0002, so hold what is being typed here and pass on only a finished date or a deliberate clear.
+function DateField({ value, change }: { value: string; change: (day: string) => void }) {
+  const [typed, setTyped] = useState(value)
+  const typing = useRef(false)
+  useEffect(() => {
+    if (!typing.current) setTyped(value)
+  }, [value])
+  return (
+    <input
+      type="date"
+      className="field"
+      value={typed}
+      onChange={(e) => {
+        const day = e.target.value
+        typing.current = true
+        setTyped(day)
+        if (day ? day >= '1900' && day.length === 10 : !e.target.validity.badInput) change(day)
+      }}
+      onBlur={(e) => {
+        typing.current = false
+        setTyped(value)
+        if (e.target.validity.badInput) e.target.value = value
+      }}
+    />
+  )
 }
 export function TaskDates({
   value,
@@ -53,17 +80,12 @@ export function TaskDates({
       {list.fields && (
         <label>
           Start date
-          <input
-            type="date"
-            className="field"
-            value={value.starts || ''}
-            onChange={(e) => change({ starts: e.target.value || null })}
-          />
+          <DateField value={value.starts || ''} change={(day) => change({ starts: day || null })} />
         </label>
       )}
       <label>
         Due date
-        <input type="date" className="field" value={day} onChange={(e) => schedule(e.target.value, time)} />
+        <DateField value={day} change={(day) => schedule(day, time)} />
       </label>
       <label>
         Due time

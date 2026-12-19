@@ -44,31 +44,40 @@ function card(p: Page, d: Data) {
 function dayScreen(day: string) {
   const params = day ? { day } : {}
   return screen(day || 'Logbook timeline', async (p) => {
-    let standup = ''
-    if (p.can('logbook.standup', 'write'))
-      await p.part('Standup', async () => {
-        standup = text((await p.call('logbook.standup', { ...params, refresh: false }, 'write')).text)
-      })
+    const standup = (label: string, reason: string, refresh: boolean, notice: string) =>
+      p.operation(
+        label,
+        'logbook.standup',
+        [],
+        reason + ' · ' + (day || 'today'),
+        { ...params, refresh },
+        {
+          grant: 'write',
+          timeout: 45000,
+          done: (res) => ({
+            notice,
+            next: screen('Standup', (page) =>
+              page.group('Standup', [body(day || 'Today', text(res.text) || 'No standup yet.')]),
+            ),
+          }),
+        },
+      )
     p.group('Daily standup', [
       body(
         day || 'Today',
-        standup || 'No standup yet.',
-        p.operation(
+        '',
+        // The gateway writes a missing standup with its model, so opening a day never asks for one.
+        standup(
+          'Read standup',
+          'Open the saved standup. If there isn’t one, the gateway writes it with its model',
+          false,
+          '',
+        ),
+        standup(
           'Generate standup',
-          'logbook.standup',
-          [],
-          'Generate an updated standup from captured activity · ' + (day || 'today'),
-          { ...params, refresh: true },
-          {
-            grant: 'write',
-            timeout: 45000,
-            done: (res) => ({
-              notice: 'Standup generated.',
-              next: screen('Standup', (page) =>
-                page.group('Standup', [body(day || 'Today', text(res.text))]),
-              ),
-            }),
-          },
+          'Generate an updated standup from captured activity',
+          true,
+          'Standup generated.',
         ),
         p.operation(
           'Ask Logbook',

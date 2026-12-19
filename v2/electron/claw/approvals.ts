@@ -286,11 +286,20 @@ export async function decisions(p: Page) {
     if (!grants) return
     p.group(
       'Standing grants',
-      rows(grants.grants).map((g) =>
-        row(
+      rows(grants.grants).map((g) => {
+        // The gateway keeps revoked and expired grants as history.
+        const revoked = !!g.revokedAtMs
+        const ended = revoked || (typeof g.expiresAtMs === 'number' && g.expiresAtMs <= Date.now())
+        return row(
           label(g, 'command', 'grantId'),
-          parts(g.agentId, g.cwd, g.cronJobName, date(g.expiresAtMs)),
-          !!g.grantId &&
+          parts(
+            g.agentId,
+            g.cwd,
+            g.cronJobName,
+            revoked ? 'Revoked ' + date(g.revokedAtMs) : (ended ? 'Expired ' : '') + date(g.expiresAtMs),
+          ),
+          !ended &&
+            !!g.grantId &&
             p.operation(
               'Revoke grant',
               'exec.approval.grants.revoke',
@@ -299,8 +308,8 @@ export async function decisions(p: Page) {
               { grantId: g.grantId },
               { grant, danger: true },
             ),
-        ),
-      ),
+        )
+      }),
     )
   })
   if (p.can('approval.history', grant))

@@ -88,7 +88,14 @@ function wizardResult(result: Data, previous: string, grant: Grant, replace: boo
   const sessionId = string(result.sessionId) || previous
   if (!sessionId && !result.done) throw Error('The gateway did not return a setup session.')
   if (previous && sessionId !== previous) throw Error('The setup session changed. Start again.')
-  if (result.error || result.status === 'error' || result.status === 'failed')
+  const ended = result.done === true || result.status === 'cancelled'
+  // A refused answer leaves the same step open and says what to correct.
+  const refused = !ended && result.status === 'running' && !!record(result.step).id && !!result.error
+  if (
+    (result.error && !refused && result.status !== 'cancelled') ||
+    result.status === 'error' ||
+    result.status === 'failed'
+  )
     throw Error('OpenClaw setup failed. Check the account and try again.')
   if (result.done === true || ['done', 'completed', 'cancelled'].includes(string(result.status)))
     return {
@@ -105,7 +112,7 @@ function wizardResult(result: Data, previous: string, grant: Grant, replace: boo
   const url = text(step.externalUrl ?? device.verificationUriComplete ?? device.verificationUri)
   const { waiting, fields, answer } = wizardFields(step)
   return {
-    notice: '',
+    notice: refused ? text(result.error) : '',
     replace,
     next: screen(title, async (page) => {
       const code = string(device.code ?? device.userCode)

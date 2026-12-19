@@ -1,0 +1,1235 @@
+diff --git a/ShareKit/ShareStore.swift b/ShareKit/ShareStore.swift
+--- a/ShareKit/ShareStore.swift
++++ b/ShareKit/ShareStore.swift
+@@ -88,7 +88,8 @@
+         let sent = lastSent
+         try? FileManager.default.removeItem(at: sentFile)
+         guard let sent, sent.account == account, now - sent.at >= -5, now - sent.at <= window,
+-              ShareRules.validSession(sent.session) else { return nil }
++              ShareRules.validSession(sent.session)
++                || ShareRules.openClawSession(sent.session, profile: sent.profile) else { return nil }
+         return sent
+     }
+ 
+diff --git a/App/Intents/AppModel+Intents.swift b/App/Intents/AppModel+Intents.swift
+--- a/App/Intents/AppModel+Intents.swift
++++ b/App/Intents/AppModel+Intents.swift
+@@ -72,7 +72,8 @@
+     /// [shortcuts] The Run Job action's jobs: the Jobs list as last read (every bot's when the list shows all of them;
+     /// a list narrowed to one bot only adds that bot's), written once there are some.
+     func intentsJobsChanged() {
+-        guard let account = intentsAccount, let store = JobsStore.current, !store.jobs.isEmpty else { return }
++        guard let account = intentsAccount, let store = JobsStore.current, store.account.id == self.account?.id,
++              !store.jobs.isEmpty else { return }
+         var records = JobShortcutCatalog.records(store.jobs.map { ($0, store.title($0)) }, account: account)
+         if store.scope != "all" {
+             // Another bot's jobs stay as the last full list had them.
+diff --git a/App/Intents/AskBotIntent.swift b/App/Intents/AskBotIntent.swift
+--- a/App/Intents/AskBotIntent.swift
++++ b/App/Intents/AskBotIntent.swift
+@@ -41,7 +41,7 @@
+ 
+     /// The roster for `bots`, signed in as `stored` (no pictures: nothing here draws a face).
+     static func make(bots: [Bot], stored: StoredAccount, limit: Int) -> ShareRoster {
+-        let listed = ShareRosterRows.bots(ShareRosterRows.rows(bots), account: stored.key).map {
++        let listed = ShareRosterRows.bots(ShareRosterRows.rows(bots, openClaw: stored.isOpenClaw), account: stored.key).map {
+             ShareBot(key: $0.key, name: $0.name, profile: $0.profile, session: $0.session, lastActive: $0.lastActive)
+         }
+         return ShareRoster(account: stored.key, url: stored.url, username: stored.username, limitBytes: limit, bots: listed, savedAt: 0)
+@@ -81,7 +81,7 @@
+         defer { try? FileManager.default.removeItem(at: folder) }
+         let attachments = try Self.stage(files ?? [], in: folder)
+         let (target, result) = try await Self.send(profile: profile, name: record.name, message: message, attachments: attachments,
+-                                                   wait: waitForReply)
++                                                   wait: waitForReply, account: record.account)
+         switch result.reply {
+         case nil:
+             return .result(value: "", dialog: "Sent to \(target.name).")
+@@ -99,12 +99,21 @@
+     /// [quick-actions] The send itself, as the Share extension makes it (`ShareSender`, `AskRoster`'s Bot Chat): this
+     /// intent's road, and a Quick Actions Send a Message tile's with Open the Chat off (I22, no wait). A failure is in a
+     /// shortcut's words (`AskBotError`).
++    @concurrent
+     static func send(profile: String, name: String, message: String, attachments: [ShareAttachment] = [],
+-                     wait: Bool) async throws -> (target: ShareBot, result: ShareResult) {
+-        let roster = AskRoster.read()
+-        guard let target = roster?.bots.first(where: { $0.profile == profile }) else { throw AskBotError.words(.noRoster, bot: name) }
++                     wait: Bool, account: String?) async throws -> (target: ShareBot, result: ShareResult) {
++        guard let account, let roster = AskRoster.read(), VoiceBotCatalog.sameAccount(account, roster.account) else {
++            throw AskBotError.message("Switch to the gateway that owns this Bot and choose it again.")
++        }
++        if roster.username == StoredAccount.openClawUsername {
++            guard let stored = AccountVault.app.peek(), stored.key == roster.account, stored.isOpenClaw, stored.hasSession else {
++                throw AskBotError.message("Open HQ and reconnect to the OpenClaw gateway that owns this Bot.")
++            }
++        }
++        let matches = roster.bots.filter { $0.profile == profile }
++        guard matches.count == 1, let target = matches.first else { throw VoiceNoteError.unavailableBot }
+         let request = ShareRequest(bot: target, message: message, attachments: attachments,
+-                                   limit: roster?.limitBytes ?? ShareRules.defaultLimitBytes, replyWait: wait ? Self.replyWait : 0)
++                                   limit: roster.limitBytes, replyWait: wait ? Self.replyWait : 0)
+         let sent = await Result.of { try await ShareSender().send(request, roster: roster) }
+         switch sent {
+         case .success(let result):
+diff --git a/App/Intents/TaskAndJobIntents.swift b/App/Intents/TaskAndJobIntents.swift
+--- a/App/Intents/TaskAndJobIntents.swift
++++ b/App/Intents/TaskAndJobIntents.swift
+@@ -5,8 +5,8 @@
+ //
+ //   Add Task  POST <hermes-hq-push>/tasks with the New Task sheet's body (`TodoWire.newTask`): your own task, or one
+ //             a bot does (alone, or with you). Returns the task's title.
+-//   Run Job   POST /api/cron/jobs/<id>/trigger?profile=<owner> (Run Now's call, `CronRunOnce`); a paused job is paused
+-//             again afterwards. With Wait for Result on, the newest run's words (`/runs`) go to the next step.
++//   Run Job   OpenClaw uses signed cron RPCs. On Hermes, POST /api/cron/jobs/<id>/trigger?profile=<owner> and pause
++//             a paused job again afterwards. Wait for Result passes the new run’s words to the next step.
+ 
+ import AppIntents
+ import Foundation
+@@ -271,14 +271,15 @@
+ nonisolated struct ShortcutJob: AppEntity {
+     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Job")
+     static let defaultQuery = ShortcutJobQuery()
+-    /// `<owner>|<id>`.
++    /// Identical job keys can exist on different gateways. An old, unscoped
++    /// shortcut must be selected again. On-disk Jobs and Favorites keys stay local.
+     let id: String
+     let name: String
+     let owner: String
+     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+ 
+     init(_ record: JobShortcutRecord) {
+-        id = record.key
++        id = VoiceBotCatalog.id(account: record.account, key: record.key)
+         name = record.name
+         owner = record.owner
+     }
+@@ -287,7 +288,7 @@
+ nonisolated struct ShortcutJobQuery: EntityStringQuery {
+     func entities(for identifiers: [String]) async throws -> [ShortcutJob] {
+         let all = JobShortcutCatalog.jobs()
+-        return identifiers.compactMap { id in all.first { $0.key == id }.map(ShortcutJob.init) }
++        return identifiers.compactMap { id in all.first { ShortcutJob($0).id == id }.map(ShortcutJob.init) }
+     }
+ 
+     func suggestedEntities() async throws -> [ShortcutJob] { JobShortcutCatalog.jobs().map(ShortcutJob.init) }
+@@ -316,7 +317,7 @@
+     static let runWait: TimeInterval = 110
+ 
+     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+-        guard let record = JobShortcutCatalog.jobs().first(where: { $0.key == job.id }) else {
++        guard let record = JobShortcutCatalog.jobs().first(where: { ShortcutJob($0).id == job.id }) else {
+             throw AskBotError.message("That job isn’t in HQ any more. Open Jobs so the list updates, then pick it again.")
+         }
+         let ran = try await Self.run(record, wait: waitForResult)
+@@ -326,19 +327,53 @@
+     /// [quick-actions] Run Now's calls for `record`: this intent's road, and a Quick Actions Run Job tile's (I22, no
+     /// wait). `value` is the run's words for a shortcut's next step (empty without waiting); `said` is the sentence. A
+     /// refusal throws the gateway's own words (`ShortcutGateway.refusal`).
++    @concurrent
+     static func run(_ record: JobShortcutRecord, wait: Bool) async throws -> (value: String, said: String) {
++        guard let roster = AskRoster.read(), VoiceBotCatalog.sameAccount(record.account, roster.account) else {
++            throw AskBotError.message("Switch to the gateway that owns this job and choose it again.")
++        }
++        let active = AccountVault.app.peek()
++        if active == nil, roster.username == StoredAccount.openClawUsername {
++            throw AskBotError.message("Open HQ and reconnect to the OpenClaw gateway that owns this job.")
++        }
++        if let stored = active, stored.isOpenClaw {
++            guard stored.key == roster.account,
++                  let device = stored.openclaw, device.devicePrivateKey.count == 32, stored.ssh == nil,
++                  let base = try? GatewayAddress.validated(stored.url) else {
++                throw AskBotError.message("Open HQ and reconnect to the OpenClaw gateway that owns this job.")
++            }
++            guard GatewayAddress.reachable(base) else {
++                throw AskBotError.words(.tailscaleOff, bot: "")
++            }
++            guard device.operatorScopes?.contains("operator.admin") != false,
++                  device.bootstrapToken?.isEmpty != false else {
++                throw AskBotError.message("Running this job requires administrator access on OpenClaw.")
++            }
++            let client = OpenClawGatewayClient(stored: stored)
++            defer { client.shutdown() }
++            do {
++                return try await runOpenClaw(record, wait: wait, client: client) {
++                    guard let current = AccountVault.app.peek(), current.key == stored.key, current.isOpenClaw,
++                          current.openclaw?.devicePrivateKey == stored.openclaw?.devicePrivateKey,
++                          current.openclaw?.operatorScopes == stored.openclaw?.operatorScopes,
++                          current.access == stored.access, current.ssh == nil else {
++                        throw AskBotError.message("The gateway changed. Check Jobs in HQ before running this shortcut again.")
++                    }
++                }
++            } catch let error as AskBotError { throw error }
++            catch is CancellationError { throw CancellationError() }
++            catch { throw AskBotError.message("HQ couldn’t verify this OpenClaw job. Check the gateway and the job in HQ.") }
++        }
+         let path = CronRunOnce.jobPath(record.id)
+         let owner = [URLQueryItem(name: "profile", value: record.owner)]
+-        let before = try await ShortcutGateway.send("GET", path, query: owner, what: "the job")
++        let before = try await ShortcutGateway.send("GET", path, query: owner, what: "the job", roster: roster)
+         guard let state = try? JSONValue.parse(before.data) else { throw AskBotError.message("Your gateway answered in a way HQ doesn’t understand.") }
+         let paused = state["enabled"]?.bool == false || state["state"]?.string == "paused"
+         let started = Date().timeIntervalSince1970
+-        let trigger = await Result.of {
+-            try await ShortcutGateway.send("POST", path + "/trigger", query: owner, what: "the job",
+-                                           timeout: wait ? Self.runWait : 15)
+-        }
+-        // Run Now's rule: a paused job runs once and stays paused.
+-        if paused { _ = try? await ShortcutGateway.send("POST", path + "/pause", query: owner, what: "the job") }
++        let trigger = try await ShortcutGateway.triggerOnce(paused: paused, timeout: wait ? Self.runWait : 15) { method, suffix, timeout in
++            try await ShortcutGateway.send(method, path + suffix, query: owner, what: "the job", timeout: timeout,
++                                           roster: roster, allowFinished: suffix == "/pause")
++        }
+         switch trigger {
+         case .success:
+             break
+@@ -352,20 +387,134 @@
+         }
+         AppLog.note("intents", "Run Job shortcut: ran")
+         guard wait else { return ("", "Started “\(record.name)”.") }
+-        let runs = try? await ShortcutGateway.send("GET", path + "/runs", query: owner + [URLQueryItem(name: "limit", value: "5")], what: "the job")
++        let runs = try? await ShortcutGateway.send("GET", path + "/runs", query: owner + [URLQueryItem(name: "limit", value: "5")], what: "the job", roster: roster)
+         let list = runs.flatMap { try? JSONValue.parse($0.data) }.map(CronRun.list) ?? []
+         let text = JobShortcutCatalog.resultText(runs: list, startedAfter: started, job: record.name)
+         return (text, text)
+     }
++
++    /// Unlike Hermes, cron.run(force) runs once without changing the schedule. The ID alone
++    /// doesn't establish ownership. Verify the live job first, even for a background tile.
++    static func runOpenClaw(_ record: JobShortcutRecord, wait: Bool, client: any OpenClawNativeRPC,
++                            checkAccount: @Sendable () throws -> Void) async throws -> (value: String, said: String) {
++        let changed = AskBotError.message("This job changed. Open Jobs in HQ and choose it again.")
++        let id = record.id
++        let job: JSONValue
++        do {
++            let reply = try await client.openClawNativeRequest("cron.get", params: ["id": .string(id)], timeout: .seconds(12))
++            job = reply["job"] ?? reply
++        } catch where OpenClawErrors.isUnknownMethod(error) || !client.openClawHandshake.supportsMethod("cron.get") {
++            let jobs = try await client.openClawCronJobs(timeout: .seconds(12), through: id)
++            guard let match = jobs.first(where: { ($0["id"]?.string ?? $0["jobId"]?.string) == id }) else { throw changed }
++            job = match
++        }
++        var owner = OpenClawTranslation.cronAgentID(for: job, defaultAgentId: "")
++        if owner.isEmpty {
++            let agents = try await client.openClawNativeRequest("agents.list", timeout: .seconds(12))
++            owner = agents["defaultId"]?.string ?? ""
++        }
++        guard !id.isEmpty, (job["id"]?.string ?? job["jobId"]?.string) == id,
++              !owner.isEmpty, owner == record.owner, record.key == owner + "|" + id else { throw changed }
++        if job["state"]?["runningAtMs"]?.double != nil { throw AskBotError.message("This job is already running.") }
++
++        func history() async throws -> [CronRun] {
++            let response = try await client.openClawNativeRequest("cron.runs", params: ["scope": "job", "id": .string(id), "limit": 20],
++                                                                 timeout: .seconds(10))
++            guard let rows = response["entries"]?.array ?? response["runs"]?.array else { throw changed }
++            let matching = rows.filter { ($0["jobId"]?.string ?? id) == id }
++            return CronRun.list(OpenClawTranslation.cronRunsPayload(from: ["entries": .array(matching)], jobId: id,
++                                                                    defaultProfile: record.owner))
++        }
++
++        let info = client.openClawHandshake
++        guard info.authRole == "operator", info.isAdmin, info.supportsMethod("cron.run") else {
++            throw AskBotError.message("This device can’t run jobs on this OpenClaw gateway. Check administrator access in HQ.")
++        }
++        // An unavailable history must not prevent Run Now. Without a baseline, only the
++        // exact run ID returned by cron.run can identify this invocation's output.
++        let previous = wait && info.supportsMethod("cron.runs") ? try? await history() : nil
++        try Task.checkCancellation()
++        try checkAccount()
++        guard client.openClawHandshake == info else { throw changed }
++        let started = Date()
++        let answer: JSONValue
++        do {
++            answer = try await client.openClawNativeRequest("cron.run", params: ["id": .string(id), "mode": "force"],
++                                                           timeout: .seconds(wait ? Self.runWait : 15))
++        } catch {
++            throw AskBotError.message("HQ couldn’t confirm whether the job started. Check Run History before trying again.")
++        }
++        guard (answer["jobId"]?.string ?? id) == id,
++              answer["ok"]?.bool != false, answer["ran"]?.bool != false, answer["queued"]?.bool != false,
++              answer["ran"]?.bool == true || answer["queued"]?.bool == true || answer["ok"]?.bool == true else {
++            throw AskBotError.message("OpenClaw didn’t confirm a new run. Check Run History before trying again.")
++        }
++        let sent = "Started “\(record.name)”."
++        guard wait else { return ("", sent) }
++        let seen = Set((previous ?? []).map(\.id))
++        let runID = RosterText.trimmed(answer["runId"])
++        let check = AskBotError.message("“\(record.name)” started. Check Run History in HQ for the result.")
++        guard info.supportsMethod("cron.runs"), previous != nil || runID != nil else { throw check }
++        while Date().timeIntervalSince(started) < Self.runWait {
++            try Task.checkCancellation()
++            try checkAccount()
++            guard let runs = try? await history() else { throw check }
++            let fresh = runs.filter { run in
++                if let runID { return run.ocRunId == runID }
++                return !seen.contains(run.id) && (run.startedAt ?? 0) >= started.timeIntervalSince1970 - 2
++            }
++            guard fresh.count <= 1 else { throw check }
++            if let run = fresh.first, !run.isActive, !["running", "queued", "started"].contains(run.ocStatus ?? "") {
++                try checkAccount()
++                let text = JobShortcutCatalog.resultText(runs: [run], startedAfter: nil, job: record.name)
++                return (text, text)
++            }
++            try await Task.sleep(for: .seconds(2.5))
++        }
++        throw check
++    }
+ }
+ 
+ // MARK: - The gateway, with no app
+ 
+ nonisolated enum ShortcutGateway {
++    /// Hermes temporarily enables a paused job when triggered. As in CronRunOnce, restore
++    /// it as soon as the run starts, and confirm a final restore even on a timeout.
++    static func triggerOnce(paused: Bool, timeout: TimeInterval, poll: Duration = .milliseconds(250),
++                            send: @escaping @Sendable (String, String, TimeInterval) async throws -> ShareRESTAnswer)
++        async throws -> Result<ShareRESTAnswer, Error> {
++        try Task.checkCancellation()
++        let settled = PagesFlag()
++        let trigger = Task {
++            defer { settled.set() }
++            return try await send("POST", "/trigger", timeout)
++        }
++        if paused {
++            while !settled.value && !Task.isCancelled {
++                try? await Task.sleep(for: poll)
++                guard !settled.value && !Task.isCancelled else { break }
++                if let current = try? await send("GET", "", 2),
++                   let state = try? JSONValue.parse(current.data),
++                   state["enabled"]?.bool == true, state["state"]?.string != "paused" {
++                    _ = try? await send("POST", "/pause", 5)
++                    break
++                }
++            }
++        }
++        let result = await trigger.result
++        if paused {
++            // The caller can be cancelled while the gateway is still doing the work.
++            let restore = Task { try await send("POST", "/pause", 15) }
++            do { _ = try await restore.value }
++            catch { throw AskBotError.message("HQ couldn’t restore the paused schedule. Check the job in HQ before running it again.") }
++        }
++        return result
++    }
++
+     /// One request as a share makes it; a refusal is worded for a shortcut (the gateway's own reason when it gave one).
+     static func send(_ method: String, _ path: String, query: [URLQueryItem] = [], json: Data? = nil, what: String,
+-                     timeout: TimeInterval = 30) async throws -> ShareRESTAnswer {
+-        let roster = AskRoster.read()
++                     timeout: TimeInterval = 30, roster: ShareRoster? = nil, allowFinished: Bool = false) async throws -> ShareRESTAnswer {
++        let roster = roster ?? AskRoster.read()
+         let outcome = await Result.of {
+             try await ShareSender().rest(method, path, query: query, json: json, roster: roster, timeout: timeout)
+         }
+@@ -377,6 +526,8 @@
+             throw AskBotError.words(failure, bot: "")
+         case .failure(let error): throw error
+         }
++        // Completed one-shot jobs can disappear or reject a pause.
++        if allowFinished && (answer.status == 404 || answer.status == 409) { return answer }
+         guard answer.ok else { throw AskBotError.message(refusal(answer, what: what)) }
+         return answer
+     }
+diff --git a/App/Notifications/AppModel+Notifications.swift b/App/Notifications/AppModel+Notifications.swift
+--- a/App/Notifications/AppModel+Notifications.swift
++++ b/App/Notifications/AppModel+Notifications.swift
+@@ -38,7 +38,9 @@
+     }
+ 
+     func verify(timeout: TimeInterval) async -> IntentsSessionOpen {
+-        guard !Task.isCancelled, timeout > 0, !profile.isEmpty, NotificationRules.valid(stored) else { return .failed }
++        guard !Task.isCancelled, timeout > 0, !profile.isEmpty,
++              NotificationRules.valid(stored) || (client.account.isOpenClaw && ShareRules.openClawSession(stored, profile: profile))
++        else { return .failed }
+         let request = HistoryRequest(storedSessionId: stored, profile: profile, limit: 1, inlineImages: false)
+         let (path, query) = request.core()
+         do {
+@@ -711,7 +713,12 @@
+                 openRoom(key, from: nil)
+                 return
+             }
+-            guard NotificationRules.valid(stored) else { cancelPendingAlert(); return }
++            // A share's OpenClaw key is valid only for its exact, currently listed Bot.
++            if !NotificationRules.valid(stored) {
++                guard client.account.isOpenClaw, let requested, ShareRules.openClawSession(stored, profile: requested),
++                      routeBots.contains(where: { $0.id == requested && $0.canonicalSessionId == stored && !$0.hidden })
++                else { cancelPendingAlert(); return }
++            }
+             let links = store.map { store in
+                 store.tasks.compactMap { task -> (TodoTask, String)? in
+                     guard let link = TaskChatLinks.link(task, account: store.account), link.sessionId == stored else { return nil }
+diff --git a/App/Notifications/PushRegistrar.swift b/App/Notifications/PushRegistrar.swift
+--- a/App/Notifications/PushRegistrar.swift
++++ b/App/Notifications/PushRegistrar.swift
+@@ -330,15 +330,19 @@
+     /// Settings ask before alerts are on). "ready" registers at once: a plugin a bot just installed is used without a relaunch.
+     func pluginState() async -> (state: PushPolicy.PluginState, themes: Bool, restartGuard: Bool) {
+         guard let call, let owner else { return (.unknown, false, false) }
++        let admitted = epoch
+         let status = await probe(call, account: owner)
+-        guard owner == self.owner else { return (.unknown, false, false) }
++        guard epoch == admitted else { return (.unknown, false, false) }
+         let state = PushPolicy.pluginState(status: status.status, body: status.body, legacy: legacyStatus)
++        let becameReady = state == .ready && lastPluginState != .ready
+         lastPluginState = state
+         lastPluginVersion = status.status == 200 ? (status.body?["pluginVersion"] as? String) : nil
+         liveStepsOffered = status.status == 200 && PushPolicy.liveSteps(status.body)
+         taskIdeasServed = status.status == 200 && PushPolicy.taskIdeas(status.body)
+         if state != .unknown { absentUntil = .distantPast }
+-        if state == .ready, !active { sync() }
++        // didRegister prompts another read. A successful PUT with no kinds is deliberately
++        // inactive, and a failed PUT waits for the next foreground or explicit sync.
++        if becameReady, !active, !syncing, !putting { sync() }
+         onStateChange?()
+         return (state, PushPolicy.desktopThemes(status.body), PushPolicy.restartGuard(status.body))
+     }
+diff --git a/App/QuickActions/FavoritesLiveModel.swift b/App/QuickActions/FavoritesLiveModel.swift
+--- a/App/QuickActions/FavoritesLiveModel.swift
++++ b/App/QuickActions/FavoritesLiveModel.swift
+@@ -270,11 +270,16 @@
+         PagesHaptics.selection()
+         inlineAskByTile[tileId] = InlineAskState(prompt: trimmed, reply: nil, sending: true, error: nil)
+         bump()
++        let account = QuickActionsRouter.backgroundAccount(observedTiles.first { $0.id == tileId }?.gatewayId)
+         let time = BackgroundTime.begin("hq.quick-actions.inline-ask")
+         Task { [weak self] in
+-            let sent = await Result.of { try await AskBotIntent.send(profile: profile, name: botName, message: trimmed, wait: true) }
++            let sent = await Result.of { try await AskBotIntent.send(profile: profile, name: botName, message: trimmed, wait: true, account: account) }
+             time.end()
+             guard let self else { return }
++            guard account == QuickActionsRouter.backgroundAccount(nil) else {
++                self.clearInlineAsk(tileId: tileId)
++                return
++            }
+             switch sent {
+             case .success(let (_, result)):
+                 PagesHaptics.success()
+diff --git a/App/QuickActions/QuickActionsRouter.swift b/App/QuickActions/QuickActionsRouter.swift
+--- a/App/QuickActions/QuickActionsRouter.swift
++++ b/App/QuickActions/QuickActionsRouter.swift
+@@ -87,6 +87,14 @@
+         return root.services.bots.first { $0.id == profile }?.name
+     }
+ 
++    /// Capture the gateway when the tile is tapped. A sheet, routine or background task can
++    /// outlive a gateway switch, and another account can have the same profile and job IDs.
++    static func backgroundAccount(_ gateway: String?) -> String? {
++        guard let app = MainTabController.current?.services as? AppModel, let account = app.account,
++              !app.readOnlyGateway, gateway?.isEmpty != false || gateway == account.id else { return nil }
++        return app.intentsAccount
++    }
++
+     // MARK: Running a tile
+ 
+     enum Said: Equatable {
+@@ -100,6 +108,7 @@
+                     say: @escaping (Said) -> Void) {
+         let root = MainTabController.current
+         let route = QuickTileRoute.make(tile, world: world(root))
++        let account = backgroundAccount(tile.gatewayId)
+         AppLog.note("quick-actions", "tap \(tile.kind)")
+         IntentsEvents.note("quick-actions tap " + tile.kind)
+         switch route {
+@@ -109,9 +118,9 @@
+             page.toggleSection(id)
+         case .quickAsk(let profile, let defaultOpen):
+             let name = botName(profile, root: root) ?? tile.botName ?? profile
+-            page.presentQuickAsk(bot: profile, botName: name, defaultOpen: defaultOpen)
++            page.presentQuickAsk(bot: profile, botName: name, defaultOpen: defaultOpen, account: account)
+         case .runJob(let key, let name):
+-            guard let record = JobShortcutCatalog.jobs().first(where: { $0.key == key }) else {
++            guard let account, let record = JobShortcutCatalog.jobs().first(where: { $0.key == key && $0.account == account }) else {
+                 say(.failed("“\(name)” isn’t on this gateway."))
+                 return
+             }
+@@ -137,7 +146,7 @@
+             live?.setRunning(tile.id, true)
+             let time = BackgroundTime.begin("hq.quick-actions.send")
+             Task {
+-                let sent = await Result.of { try await AskBotIntent.send(profile: profile, name: name, message: message, wait: false) }
++                let sent = await Result.of { try await AskBotIntent.send(profile: profile, name: name, message: message, wait: false, account: account) }
+                 time.end()
+                 switch sent {
+                 case .success(let answer):
+@@ -152,15 +161,15 @@
+                 }
+             }
+         case .routine(let steps, let name):
+-            Task { await runRoutine(steps, tileId: tile.id, name: name, from: page, root: root, live: live, say: say) }
++            Task { await runRoutine(steps, tileId: tile.id, name: name, account: account, from: page, root: root, live: live, say: say) }
+         default:
+             Task { await go(route, tile: tile, from: page, root: root, live: live, say: say) }
+         }
+     }
+ 
+     /// Runs a single job directly from a Live Job Card's inline Run Now button.
+-    static func runJobDirectly(key: String, name: String, tileId: String, live: FavoritesLiveModel?, say: @escaping (Said) -> Void) {
+-        guard let record = JobShortcutCatalog.jobs().first(where: { $0.key == key }) else {
++    static func runJobDirectly(key: String, name: String, tileId: String, account: String?, live: FavoritesLiveModel?, say: @escaping (Said) -> Void) {
++        guard let account, let record = JobShortcutCatalog.jobs().first(where: { $0.key == key && $0.account == account }) else {
+             say(.failed("“\(name)” isn’t on this gateway."))
+             return
+         }
+@@ -202,7 +211,7 @@
+ 
+     /// Runs all steps of a multi-action Routine tile. Background steps run sequentially first; if any foreground
+     /// step is included, the last foreground step opens after the background work finishes.
+-    private static func runRoutine(_ steps: [QuickRoutineStep], tileId: String, name: String,
++    private static func runRoutine(_ steps: [QuickRoutineStep], tileId: String, name: String, account: String?,
+                                    from page: QuickActionsViewController, root: MainTabController?,
+                                    live: FavoritesLiveModel?, say: @escaping (Said) -> Void) async {
+         live?.setRunning(tileId, true)
+@@ -213,7 +222,7 @@
+         for step in steps {
+             switch step.knownKind {
+             case .runJob:
+-                if let key = step.job, let record = JobShortcutCatalog.jobs().first(where: { $0.key == key }) {
++                if let account, let key = step.job, let record = JobShortcutCatalog.jobs().first(where: { $0.key == key && $0.account == account }) {
+                     let ran = await Result.of { try await RunJobIntent.run(record, wait: false) }
+                     if case .success = ran { succeeded += 1 }
+                     else if case .failure(let err) = ran { lastError = words(err) }
+@@ -224,7 +233,7 @@
+                 if let profile = step.bot, !profile.isEmpty,
+                    let msg = step.message?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
+                     let bName = botName(profile, root: root) ?? step.botName ?? profile
+-                    let sent = await Result.of { try await AskBotIntent.send(profile: profile, name: bName, message: msg, wait: false) }
++                    let sent = await Result.of { try await AskBotIntent.send(profile: profile, name: bName, message: msg, wait: false, account: account) }
+                     if case .success = sent { succeeded += 1 }
+                     else if case .failure(let err) = sent { lastError = words(err) }
+                 } else {
+diff --git a/App/QuickActions/QuickActionsViewController.swift b/App/QuickActions/QuickActionsViewController.swift
+--- a/App/QuickActions/QuickActionsViewController.swift
++++ b/App/QuickActions/QuickActionsViewController.swift
+@@ -751,7 +751,7 @@
+         change { $0.toggleSection(id) }
+     }
+ 
+-    func presentQuickAsk(bot: String, botName: String, defaultOpen: Bool) {
++    func presentQuickAsk(bot: String, botName: String, defaultOpen: Bool, account: String?) {
+         let sheet = FavoriteQuickAskSheet.make(bot: bot, botName: botName, defaultOpen: defaultOpen) { [weak self] words, openChat in
+             guard let self else { return }
+             if openChat {
+@@ -761,7 +761,7 @@
+                 }
+             } else {
+                 Task {
+-                    let sent = await Result.of { try await AskBotIntent.send(profile: bot, name: botName, message: words, wait: false) }
++                    let sent = await Result.of { try await AskBotIntent.send(profile: bot, name: botName, message: words, wait: false, account: account) }
+                     switch sent {
+                     case .success(let answer): self.say(.done("Sent to \(answer.target.name)"))
+                     case .failure(let error): self.say(.failed(QuickActionsRouter.words(error)))
+@@ -1065,6 +1065,7 @@
+     private func configureLiveCard(_ cell: QuickTileCell, _ tile: QuickTile, kind: QuickTileKind, missing: Bool) {
+         let size = tile.effectiveSize
+         let model = liveModel
++        let account = QuickActionsRouter.backgroundAccount(tile.gatewayId)
+         let visibleTiles = displayedTiles()
+         let hasTodayTasksCard = visibleTiles.contains { $0.known == .tasks && ($0.taskView ?? "today") == "today" }
+         let siblingNeedsYouSize = visibleTiles.first { $0.known == .needsYou }?.effectiveSize
+@@ -1089,7 +1090,7 @@
+                     },
+                     onRetryJob: { [weak self] key, name in
+                         guard let self, !self.isEditing else { return }
+-                        QuickActionsRouter.runJobDirectly(key: key, name: name, tileId: tile.id, live: self.liveModel) { [weak self] said in
++                        QuickActionsRouter.runJobDirectly(key: key, name: name, tileId: tile.id, account: account, live: self.liveModel) { [weak self] said in
+                             self?.say(said)
+                         }
+                     }
+@@ -1106,7 +1107,7 @@
+             case .jobCard:
+                 FavoriteJobCard(tile: tile, model: model, size: size, dimmed: missing) { [weak self] key, name in
+                     guard let self, !self.isEditing else { return }
+-                    QuickActionsRouter.runJobDirectly(key: key, name: name, tileId: tile.id, live: self.liveModel) { [weak self] said in
++                    QuickActionsRouter.runJobDirectly(key: key, name: name, tileId: tile.id, account: account, live: self.liveModel) { [weak self] said in
+                         self?.say(said)
+                     }
+                 }
+diff --git a/App/Share/AppModel+Share.swift b/App/Share/AppModel+Share.swift
+--- a/App/Share/AppModel+Share.swift
++++ b/App/Share/AppModel+Share.swift
+@@ -86,7 +86,11 @@
+     /// Signed in (launch restore, a fresh sign-in, a switch): a roster left by another account goes, this account's is
+     /// written as soon as its bots are known, and a share made while the app was away opens its chat.
+     func shareActivated(_ account: GatewayAccount) {
+-        guard ShareRosterWriter.shared.enabled else { return }
++        guard ShareRosterWriter.shared.enabled else {
++            // Ask Bot still needs the active account's roster in builds without an App Group.
++            shareRosterChanged()
++            return
++        }
+         if let key = signIn.store.stored(account)?.key { ShareRosterWriter.shared.clear(unlessFor: key) }
+         watchAttachmentLimit()   // [settings]
+         shareRosterChanged()
+@@ -120,6 +124,10 @@
+         case .drop:
+             AppLog.note("share", "shared chat not opened")
+         case .open:
++            guard let account, signIn.store.stored(account)?.key == sent.account else { return }
++            if account.isOpenClaw {
++                guard routeBots.contains(where: { $0.id == sent.profile && $0.canonicalSessionId == sent.session && !$0.hidden }) else { return }
++            }
+             AppLog.note("share", "open shared chat")
+             openNotifiedChat(stored: sent.session, profile: sent.profile)
+         }
+diff --git a/App/Share/ShareRosterRows.swift b/App/Share/ShareRosterRows.swift
+--- a/App/Share/ShareRosterRows.swift
++++ b/App/Share/ShareRosterRows.swift
+@@ -21,13 +21,19 @@
+     }
+ 
+     /// In the Bots list's own order: hidden bots, invalid profiles and empty names left out; at most 200.
+-    static func rows(_ bots: [Bot]) -> [Draft] {
++    static func rows(_ bots: [Bot], openClaw: Bool = false) -> [Draft] {
+         var rows: [Draft] = []
+         for bot in bots {
+             guard rows.count < ShareRules.maxBots else { break }
+             let name = String(bot.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(ShareRules.maxNameLength))
+             guard !bot.hidden, ShareRules.validProfile(bot.id), !name.isEmpty else { continue }
+-            let session = bot.canonicalSessionId.flatMap { ShareRules.validSession($0) ? $0 : nil } ?? ""
++            let session: String
++            if openClaw {
++                guard let key = bot.canonicalSessionId, ShareRules.openClawSession(key, profile: bot.id) else { continue }
++                session = key
++            } else {
++                session = bot.canonicalSessionId.flatMap { ShareRules.validSession($0) ? $0 : nil } ?? ""
++            }
+             let active = bot.lastActive?.timeIntervalSince1970 ?? 0
+             rows.append(Draft(key: ShareRules.key(profile: bot.id), name: name, profile: bot.id, session: session,
+                               lastActive: active > 0 ? active : nil, imageKey: imageKey(head: bot.head, profile: bot.id)))
+diff --git a/App/Share/ShareRosterWriter.swift b/App/Share/ShareRosterWriter.swift
+--- a/App/Share/ShareRosterWriter.swift
++++ b/App/Share/ShareRosterWriter.swift
+@@ -187,7 +187,7 @@
+             // The bots are `account`'s; prefer the known active account when supplied to avoid repeated Keychain IPC.
+             guard live(started), let stored = knownStored ?? current(), stored.hasSession, stored.gatewayAccount?.id == account else { return false }
+             let key = stored.key
+-            var rows = ShareRosterRows.rows(bots)
++            var rows = ShareRosterRows.rows(bots, openClaw: stored.isOpenClaw)
+             var pictures: [String: Data] = [:]
+             // [ship, m9: share + photoheads] A bot that wears a photo is listed under the photo's name, with the photo as
+             // its picture. One that cannot be drawn right now keeps its head's name and picture: a head is never kept
+@@ -219,7 +219,7 @@
+                                 avatar: nil, lastActive: bot.lastActive)
+             }
+             let limit = self.limit()
+-            let chats = ShareRosterRows.chats(recent, bots: listed)
++            let chats = stored.isOpenClaw ? [:] : ShareRosterRows.chats(recent, bots: listed)
+             let pins = listed.compactMap { drawn[$0.profile]?.pinned == true ? $0.profile : nil }
+             if pictures.isEmpty, let old = store.roster, old.account == key, old.bots == listed,
+                (old.chats ?? [:]) == chats, (old.pinnedProfiles ?? []) == pins, old.limitBytes == limit,
+diff --git a/ShareExtension/ShareModel.swift b/ShareExtension/ShareModel.swift
+--- a/ShareExtension/ShareModel.swift
++++ b/ShareExtension/ShareModel.swift
+@@ -54,12 +54,18 @@
+         self.keychain = keychain
+         let roster = store?.roster
+         self.roster = roster
+-        destinations = roster.map(ShareDestination.directory) ?? []
++        let verified = Result { try ShareSender.account(keychain: keychain, roster: roster) }
++        let device = (try? verified.get())?.openClaw
++        destinations = roster.map { ShareDestination.directory($0, openClaw: device != nil) } ?? []
+         limit = roster.map { $0.limitBytes > 0 ? $0.limitBytes : ShareRules.defaultLimitBytes } ?? ShareRules.defaultLimitBytes
+         folder = ShareItemLoader.newFolder()
+         ShareItemLoader.removeStaleFolders()
+-        do { _ = try ShareSender.account(keychain: keychain, roster: roster) }
+-        catch let failure as ShareFailure { phase = .blocked(failure) }
++        do {
++            _ = try verified.get()
++            if let device, !ShareOpenClawCredentials.canSend(device.chatScopes) {
++                phase = .blocked(.refused("This device can’t send messages on this OpenClaw gateway. Check access in HQ."))
++            }
++        } catch let failure as ShareFailure { phase = .blocked(failure) }
+         catch { phase = .blocked(.signedOut) }
+         // DEBUG only: screenshots of states the simulator cannot reach (spec D14).
+         let forced = Self.forced(store)
+diff --git a/ShareKit/ShareKeychain.swift b/ShareKit/ShareKeychain.swift
+--- a/ShareKit/ShareKeychain.swift
++++ b/ShareKit/ShareKeychain.swift
+@@ -7,6 +7,7 @@
+ // sign-in) and never deletes one. The JSON is edited as a dictionary, so every field the app keeps (provider, label,
+ // other accounts, fields a later build adds) survives an extension write untouched.
+ 
++import CryptoKit
+ import Foundation
+ import Security
+ 
+@@ -82,7 +83,7 @@
+ }
+ 
+ /// The current account as the extension uses it: its gateway and its session cookies (raw, as the app wrote them), or
+-/// its Nous token pair for a Sign in with Nous account (which never holds cookies).
++/// its Nous token pair or OpenClaw device credentials (neither uses cookies).
+ nonisolated struct ShareAccount: @unchecked Sendable {
+     let key: String
+     let url: String
+@@ -95,6 +96,83 @@
+     /// [ssh] The gateway is reached through an SSH tunnel the app holds (`StoredAccount.ssh`): its address is this
+     /// device's loopback, which answers only while the app itself is running.
+     var overSSH = false
++    var openClaw: ShareOpenClawCredentials? = nil
++}
++
++/// The already paired device, read only from the current Keychain entry. ShareKit also builds without
++/// HermesKit. Keep this wire format in step with OpenClawFrame.connectParams and OpenClawDeviceIdentity.
++nonisolated struct ShareOpenClawCredentials: Decodable, Equatable, Sendable {
++    let token: String?
++    let password: String?
++    let deviceToken: String?
++    let bootstrapToken: String?
++    let operatorScopes: [String]?
++    let devicePrivateKey: Data
++    let clientId: String
++
++    var chatScopes: [String] {
++        guard let operatorScopes else { return ["operator.read", "operator.write"] }
++        if operatorScopes.contains("operator.admin") { return ["operator.read", "operator.write"] }
++        return operatorScopes.filter { ["operator.read", "operator.write", "operator.sessions.read", "operator.sessions.write"].contains($0) }
++    }
++
++    static func canSend(_ scopes: [String]) -> Bool {
++        scopes.contains("operator.write") || scopes.contains("operator.sessions.write") || scopes.contains("operator.admin")
++    }
++
++    func connect(_ challenge: [String: Any]) throws -> [String: Any] {
++        let badChallenge = ShareFailure.refused("OpenClaw sent an invalid sign-in challenge. Check the gateway and its clock.")
++        guard let nonce = (challenge["nonce"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
++              (1...4096).contains(nonce.utf8.count), !nonce.contains("|"),
++              nonce.rangeOfCharacter(from: .controlCharacters) == nil else { throw badChallenge }
++        let now = (Date().timeIntervalSince1970 * 1000).rounded()
++        var signedAt = Int64(now)
++        if let raw = challenge["ts"], !(raw is NSNull) {
++            guard let stamp = raw as? NSNumber, CFGetTypeID(stamp) != CFBooleanGetTypeID(),
++                  stamp.doubleValue >= 0, stamp.doubleValue <= now + 300_000,
++                  let ms = Int64(exactly: stamp.doubleValue) else { throw badChallenge }
++            if ms >= signedAt - 300_000 { signedAt = ms }
++        }
++
++        // Pairing (including redeeming a one-use bootstrap token) belongs to the app.
++        guard bootstrapToken?.isEmpty != false,
++              let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: devicePrivateKey) else {
++            throw ShareFailure.needsApp
++        }
++        let scopes = chatScopes
++        guard Self.canSend(scopes) else { throw ShareFailure.refused("This device can’t send messages on this OpenClaw gateway.") }
++        var auth: [String: String] = [:]
++        if let token, !token.isEmpty {
++            auth["token"] = token
++            if let deviceToken, !deviceToken.isEmpty { auth["deviceToken"] = deviceToken }
++        } else if let password, !password.isEmpty {
++            auth["password"] = password
++        } else if let deviceToken, !deviceToken.isEmpty {
++            auth["token"] = deviceToken
++        }
++        #if targetEnvironment(macCatalyst)
++        let platform = "darwin", family = "desktop"
++        #else
++        let platform = "ios", family = "mobile"
++        #endif
++        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
++        let client = ["id": clientId, "displayName": "HQ", "version": version, "mode": "ui", "platform": platform, "deviceFamily": family]
++        let pub = key.publicKey.rawRepresentation
++        let id = SHA256.hash(data: pub).map { String(format: "%02x", $0) }.joined()
++        let proof = ["v3", id, clientId, "ui", "operator", scopes.joined(separator: ","), String(signedAt),
++                     auth["token"] ?? "", nonce, platform, family].joined(separator: "|")
++        func encoded(_ data: Data) -> String {
++            data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
++                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
++        }
++        let signature = try key.signature(for: Data(proof.utf8))
++        let device: [String: Any] = ["id": id, "publicKey": encoded(pub), "signature": encoded(signature),
++                                     "signedAt": signedAt, "nonce": nonce]
++        var params: [String: Any] = ["minProtocol": 4, "maxProtocol": 4, "role": "operator", "client": client,
++                                     "scopes": scopes, "caps": ["agent-kind"], "device": device]
++        if !auth.isEmpty { params["auth"] = auth }
++        return params
++    }
+ }
+ 
+ /// Sign in with Nous: `NousTokens` as the Keychain item stores it, the same JSON keys. Portal rotates the refresh token
+@@ -187,6 +265,18 @@
+             entry = object
+         }
+         guard let entry, let url = entry["url"] as? String, let username = entry["username"] as? String else { return nil }
++        let engine = entry["engine"] as? String
++        guard entry["engine"] == nil || engine != nil else { return nil }
++        if engine == "openclaw" || (engine == nil && (entry["openclaw"] != nil || username == "openclaw")) {
++            guard let saved = entry["openclaw"] as? [String: Any],
++                  let json = try? JSONSerialization.data(withJSONObject: saved),
++                  let credentials = try? JSONDecoder().decode(ShareOpenClawCredentials.self, from: json),
++                  credentials.devicePrivateKey.count == 32, ShareRules.validProfile(credentials.clientId),
++                  credentials.clientId.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
++            return ShareAccount(key: ShareRules.accountKey(url: url, username: username), url: url, username: username,
++                                cookies: [], access: CloudflareAccess(entry: entry), overSSH: entry["ssh"] != nil, openClaw: credentials)
++        }
++        guard engine == nil || engine == "hermes" else { return nil }
+         let cookies = (entry["cookies"] as? [[String: Any]]) ?? []
+         return ShareAccount(key: ShareRules.accountKey(url: url, username: username), url: url, username: username,
+                             cookies: cookies, nous: ShareNous(entry["nous"]), access: CloudflareAccess(entry: entry),
+diff --git a/ShareKit/ShareModels.swift b/ShareKit/ShareModels.swift
+--- a/ShareKit/ShareModels.swift
++++ b/ShareKit/ShareModels.swift
+@@ -29,7 +29,10 @@
+     var id: String { key }
+     var initial: String { name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "?" }
+     /// A share needs the bot's own Bot Chat: the extension never creates one (spec D17, §7.10).
+-    var canReceive: Bool { ShareRules.validSession(session) && ShareRules.validProfile(profile) }
++    var canReceive: Bool {
++        (ShareRules.validSession(session) && ShareRules.validProfile(profile))
++            || ShareRules.openClawSession(session, profile: profile)
++    }
+ }
+ 
+ nonisolated struct ShareRoster: Codable, Equatable, Sendable {
+diff --git a/ShareKit/ShareReplyWatch.swift b/ShareKit/ShareReplyWatch.swift
+--- a/ShareKit/ShareReplyWatch.swift
++++ b/ShareKit/ShareReplyWatch.swift
+@@ -102,3 +102,92 @@
+         return ""
+     }
+ }
++
++/// Ask Bot on OpenClaw. Subscribe before chat.send and match both the chat and the acknowledged
++/// run, including when the gateway finishes the run before returning the acknowledgement.
++nonisolated struct ShareOpenClawReplies: Sendable {
++    private let events: AsyncStream<ShareJSON>
++    private let continuation: AsyncStream<ShareJSON>.Continuation
++
++    init(socket: any ShareRPC, session: String) {
++        let (stream, feed) = AsyncStream<ShareJSON>.makeStream(bufferingPolicy: .bufferingNewest(32))
++        events = stream
++        continuation = feed
++        socket.listen { event in
++            switch event {
++            case .event(let type, let key, let payload) where key == session:
++                if type == "chat" {
++                    feed.yield(payload)
++                } else if type == "question.requested" || type.hasSuffix(".approval.requested") {
++                    if let id = payload.object["runId"] as? String {
++                        feed.yield(ShareJSON(["runId": id, "state": "asking"]))
++                    }
++                }
++            case .closed: feed.finish()
++            default: break
++            }
++        }
++    }
++
++    func wait(run: String, timeout: Double) async -> ShareReply {
++        let timer = Task {
++            try? await Task.sleep(for: .seconds(timeout))
++            continuation.finish()
++        }
++        defer { timer.cancel(); continuation.finish() }
++        var text = ""
++        var lastSequence: Int?
++        for await event in events {
++            let payload = event.object
++            guard payload["runId"] as? String == run else { continue }
++            switch payload["state"] as? String {
++            case "asking": return .asking
++            case "error", "aborted": return .failed("")
++            case "final":
++                let final = Self.visibleText(payload["message"])
++                return .text(Self.spokenText(final.isEmpty ? text : final))
++            case "delta":
++                if let seq = payload["seq"] as? Int {
++                    if let lastSequence, seq <= lastSequence { continue }
++                    lastSequence = seq
++                }
++                let snapshot = Self.visibleText(payload["message"])
++                let chunk = payload["deltaText"] as? String
++                if payload["replace"] as? Bool == true { text = chunk ?? snapshot }
++                else if !snapshot.isEmpty { text = snapshot }
++                else if let chunk { text += chunk }
++            default: break
++            }
++        }
++        return .stillWorking
++    }
++
++    /// Match MessageThreading in the app. Strip directives only after joining deltas.
++    static func spokenText(_ text: String) -> String {
++        text.replacingOccurrences(of: #"[ \t]*\[\[\s*(?:reply_to_current|reply_to\s*:\s*([^\]\n]+?))\s*\]\][ \t]*"#,
++                                  with: "", options: [.regularExpression, .caseInsensitive])
++            .trimmingCharacters(in: .whitespacesAndNewlines)
++    }
++
++    /// As in OpenClawTranslation.replyText, omit tool and reasoning blocks from the spoken reply.
++    private static func visibleText(_ message: Any?) -> String {
++        let object = message as? [String: Any]
++        if let role = object?["role"] as? String, role != "assistant" { return "" }
++        let content = object?["openclawDisplayContent"] ?? object?["content"] ?? object?["text"] ?? message
++        if let block = content as? [String: Any] {
++            switch block["type"] as? String {
++            case nil, "text", "output_text", "input_text": return block["text"] as? String ?? ""
++            default: return ""
++            }
++        }
++        guard let blocks = content as? [Any] else { return content as? String ?? "" }
++        return blocks.compactMap { block -> String? in
++            if let string = block as? String { return string }
++            guard let part = block as? [String: Any] else { return nil }
++            switch part["type"] as? String {
++            case nil, "text", "output_text", "input_text": return part["text"] as? String
++            default: return nil
++            }
++        }.joined(separator: "\n")
++    }
++}
+diff --git a/ShareKit/ShareRules.swift b/ShareKit/ShareRules.swift
+--- a/ShareKit/ShareRules.swift
++++ b/ShareKit/ShareRules.swift
+@@ -20,6 +20,14 @@
+     static func validSession(_ id: String) -> Bool {
+         !id.isEmpty && id.count <= 160 && id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil
+     }
++    /// Only an agent's own primary chat. The live agents.list must also confirm its main key before sending.
++    static func openClawSession(_ session: String, profile: String) -> Bool {
++        let parts = session.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
++        return parts.count == 3 && parts[0] == "agent" && parts[1] == profile
++            && validProfile(profile) && validProfile(String(parts[2]))
++            && !session.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
++    }
++
+     static func validProfile(_ name: String) -> Bool {
+         !name.isEmpty && name.count <= 128 && name.range(of: "^[A-Za-z0-9_.-]+$", options: .regularExpression) != nil
+     }
+diff --git a/ShareKit/ShareSender.swift b/ShareKit/ShareSender.swift
+--- a/ShareKit/ShareSender.swift
++++ b/ShareKit/ShareSender.swift
+@@ -6,6 +6,7 @@
+ // share to send later (spec D17). Nothing is logged.
+ 
+ import Foundation
++import UniformTypeIdentifiers
+ 
+ nonisolated struct ShareAttachment: Equatable, Sendable {
+     enum Kind: Equatable, Sendable { case image, file }
+@@ -61,7 +62,7 @@
+     private let keychain: any ShareKeychainStore
+     private let interfaces: @Sendable () -> [ShareReach.Interface]
+     private let protocols: [AnyClass]
+-    private let connect: Connect
++    private let connect: Connect?
+     private let progress: @Sendable (ShareStep) -> Void
+     private var account: ShareAccount?
+     /// A Nous account's live token pair: every request carries its access token and no cookies.
+@@ -79,10 +80,15 @@
+     init(keychain: any ShareKeychainStore = SystemShareKeychain(),
+          interfaces: @escaping @Sendable () -> [ShareReach.Interface] = ShareReach.systemInterfaces,
+          protocols: [AnyClass] = [],
+-         connect: @escaping Connect = { try await ShareSocket.open(session: $0, url: $1) },
++         connect: Connect? = nil,
+          progress: @escaping @Sendable (ShareStep) -> Void = { _ in }) {
+         self.keychain = keychain; self.interfaces = interfaces; self.protocols = protocols
+         self.connect = connect; self.progress = progress
++    }
++
++    private func openSocket(_ url: URL, openClaw: Bool = false) async throws -> any ShareRPC {
++        if let connect { return try await connect(session, url) }
++        return try await ShareSocket.open(session: session, url: url, readyWait: openClaw ? 12 : 5, openClaw: openClaw)
+     }
+ 
+     /// Made on first use (a share refused before its first request never makes one); the session retains this sender
+@@ -95,7 +101,7 @@
+         configuration.urlCache = nil
+         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+         configuration.httpCookieAcceptPolicy = .always
+-        configuration.httpShouldSetCookies = true
++        configuration.httpShouldSetCookies = account?.openClaw == nil
+         // [cf-access] The gateway's Cloudflare Access token on every request, the socket's handshake included. The
+         // account is read before the first request, and this session only ever asks its gateway (`endpoint`).
+         if let headers = account?.access?.headers { configuration.httpAdditionalHeaders = headers }
+@@ -108,19 +114,21 @@
+     /// Ends this sender's session (its cookies and connections go with it).
+     func finish() { made?.invalidateAndCancel(); made = nil }
+ 
+-    /// The account the sheet may share for: the Keychain's current account, signed in (cookies, or a Nous pair), and
++    /// The account the sheet may share for: the Keychain's current account, signed in (cookies, a Nous pair or an OpenClaw device), and
+     /// the one the app's roster belongs to. The checks run in the order the blocked screen names them (§7.8).
+     static func account(keychain: any ShareKeychainStore = SystemShareKeychain(), roster: ShareRoster?,
+                         inExtension: Bool = Bundle.main.bundleURL.pathExtension == "appex") throws -> ShareAccount {
+         guard let data = try keychain.read() else { throw ShareFailure.signedOut }
+         guard let account = ShareAccounts.current(in: data) else { throw ShareFailure.signedOut }
+         if ShareAccounts.isLegacyPasswordItem(data) { throw ShareFailure.needsApp }       // build 89: the app migrates it
+-        guard !account.cookies.isEmpty || account.nous != nil else { throw ShareFailure.signedOut }
++        guard account.openClaw != nil || !account.cookies.isEmpty || account.nous != nil else { throw ShareFailure.signedOut }
+         // [ssh] The tunnel lives in the app's process. In the extension its address answers nothing (or, with the
+         // app suspended behind it, never): say so now. Inside the app (a shortcut's Ask) the tunnel is right here.
+         if account.overSSH, inExtension { throw ShareFailure.overSSH }
+         guard let roster else { throw ShareFailure.noRoster }
+-        guard roster.account == account.key else { throw ShareFailure.otherAccount }
++        guard roster.account == account.key, ShareRules.accountKey(url: roster.url, username: roster.username) == account.key else {
++            throw ShareFailure.otherAccount
++        }
+         return account
+     }
+ 
+@@ -186,6 +194,11 @@
+         try live()
+         guard ShareReach.reachable(url: account.url, interfaces: interfaces) else { throw ShareFailure.tailscaleOff }
+         try verifyTransport(account.url)
++        // Run Job uses the app's native cron RPCs. Hermes add-on paths (including Tasks) have
++        // no OpenClaw equivalent and must never receive a paired device's credentials.
++        guard account.openClaw == nil else {
++            throw ShareFailure.refused("This action needs a Hermes gateway. Choose one in HQ and try again.")
++        }
+         if let active = self.account, made != nil {
+             guard active.key == account.key, active.url == account.url, active.username == account.username else {
+                 throw ShareFailure.otherAccount
+@@ -223,6 +236,10 @@
+         // Nothing, a cookie or a token least of all, goes to a Tailscale-only gateway while Tailscale is off.
+         guard ShareReach.reachable(url: account.url, interfaces: interfaces) else { throw ShareFailure.tailscaleOff }
+         try verifyTransport(account.url)
++        if let device = account.openClaw {
++            return try await sendOpenClaw(request, roster: roster, account: account, device: device)
++        }
++        guard ShareRules.validSession(request.bot.session) else { throw ShareFailure.noChat }
+         if nous == nil { install(account.cookies) }
+         progress(.connecting)
+         if nous?.needsRenewal() == true { try await renewNous() }
+@@ -275,6 +292,134 @@
+         return result
+     }
+ 
++    // MARK: OpenClaw (a single, signed v4 socket, shared by the sheet and Ask Bot)
++
++    private func sendOpenClaw(_ request: ShareRequest, roster: ShareRoster?, account: ShareAccount,
++                              device: ShareOpenClawCredentials) async throws -> ShareResult {
++        let bot = request.bot
++        let changed = ShareFailure.refused("This Bot’s chat changed. Open HQ and choose the Bot again.")
++        guard let roster, roster.bots.contains(bot), bot.key == ShareRules.key(profile: bot.profile),
++              ShareRules.openClawSession(bot.session, profile: bot.profile) else { throw changed }
++        guard var parts = URLComponents(url: try endpoint(""), resolvingAgainstBaseURL: false),
++              parts.query == nil, parts.fragment == nil else { throw ShareFailure.needsApp }
++        parts.scheme = parts.scheme?.lowercased() == "https" ? "wss" : "ws"
++        if parts.path.isEmpty { parts.path = "/" }
++        guard let url = parts.url else { throw ShareFailure.needsApp }
++
++        func checkAccount() throws {
++            try live()
++            let current = try Self.account(keychain: keychain, roster: roster)
++            guard current.openClaw == device, current.access == account.access, current.url == account.url,
++                  current.overSSH == account.overSSH else { throw ShareFailure.otherAccount }
++            guard ShareReach.reachable(url: current.url, interfaces: interfaces) else { throw ShareFailure.tailscaleOff }
++        }
++
++        progress(.connecting)
++        let socket = try await openSocket(url, openClaw: true)
++        defer { socket.close() }
++        guard let challenge = socket.openClawChallenge else { throw ShareFailure.timedOut }
++        try checkAccount()
++        let hello = try await socket.call("connect", device.connect(challenge.object), timeout: 12)
++        let auth = hello["auth"] as? [String: Any]
++        let features = hello["features"] as? [String: Any]
++        // A legacy hello may omit scopes. An explicitly empty grant is read-only.
++        let tokens = auth?["deviceTokens"] as? [[String: Any]]
++        let grant = auth?["scopes"] ?? tokens?.first(where: { $0["role"] as? String == "operator" })?["scopes"]
++        guard hello["type"] as? String == "hello-ok", hello["protocol"] as? Int == 4,
++              hello["auth"] == nil || auth != nil,
++              auth?["role"] == nil || auth?["role"] as? String == "operator",
++              grant == nil || ShareOpenClawCredentials.canSend(grant as? [String] ?? []) else {
++            throw ShareFailure.refused("OpenClaw didn’t grant this device permission to send messages. Check access in HQ.")
++        }
++        if let methods = features?["methods"] as? [String], !methods.isEmpty,
++           !methods.contains("agents.list") || !methods.contains("chat.send") {
++            throw ShareFailure.refused("This OpenClaw gateway doesn’t support sending to a Bot from here.")
++        }
++
++        let prompt = ShareRules.promptText(message: request.message, shared: request.shared, fileRefs: [],
++                                          hasImages: request.attachments.contains { $0.kind == .image })
++        var params: [String: Any] = ["sessionKey": bot.session, "agentId": bot.profile, "message": prompt,
++                                     "idempotencyKey": UUID().uuidString, "deliver": false]
++        let policy = hello["policy"] as? [String: Any] ?? [:]
++        if !request.attachments.isEmpty {
++            params["attachments"] = try openClawAttachments(request, policy: policy, textBytes: prompt.utf8.count)
++        }
++
++        // A cached session is a hint. OpenClaw can otherwise create a missing chat or use the default agent.
++        let list = try await socket.call("agents.list", [:], timeout: 12)
++        let agents = list["agents"] as? [[String: Any]] ?? []
++        let matches = agents.filter { $0["id"] as? String == bot.profile }
++        let main = (list["mainKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++        let suffix = main.isEmpty ? "main" : main
++        let canonical = suffix.hasPrefix("agent:") ? suffix : "agent:\(bot.profile):\(suffix)"
++        guard matches.count == 1, canonical == bot.session, matches[0]["hidden"] as? Bool != true,
++              matches[0]["kind"] as? String != "system" || list["defaultId"] as? String == bot.profile else { throw changed }
++
++        // A very fast reply can finish before the acknowledgement supplies its run ID.
++        let replies = request.replyWait > 0 ? ShareOpenClawReplies(socket: socket, session: bot.session) : nil
++        try checkAccount()
++        progress(.sending)
++        let answer: [String: Any]
++        do {
++            answer = try await socket.call("chat.send", params, timeout: 60)
++        } catch {
++            switch ShareFailure.transport(error) {
++            case .timedOut, .transport: throw ShareFailure.unconfirmed
++            case let failure: throw failure
++            }
++        }
++        let status = answer["status"] as? String ?? "sent"
++        guard answer["ok"] as? Bool != false, !["error", "aborted", "failed"].contains(status) else {
++            throw ShareFailure.refused("OpenClaw couldn’t accept the message. Check the chat in HQ.")
++        }
++        guard let run = answer["runId"] as? String, !run.isEmpty,
++              answer["agentId"] == nil || answer["agentId"] as? String == bot.profile,
++              answer["sessionKey"] == nil || answer["sessionKey"] as? String == bot.session else { throw ShareFailure.unconfirmed }
++        var result = ShareResult(session: bot.session, status: status, renewedCookies: false)
++        if let replies {
++            result.reply = await replies.wait(run: run, timeout: request.replyWait)
++            // The message is already accepted. Never suggest resending it after a lost connection.
++            guard let current = try? Self.account(keychain: keychain, roster: roster),
++                  current.openClaw?.devicePrivateKey == device.devicePrivateKey else {
++                throw ShareFailure.refused("The message was sent. Open its chat on the original gateway to read the reply.")
++            }
++        }
++        return result
++    }
++
++    /// As in OpenClawChatAttachments, files travel inline in the same frame. Reject the whole
++    /// share before sending anything if any file cannot be included.
++    private func openClawAttachments(_ request: ShareRequest, policy: [String: Any], textBytes: Int) throws -> [[String: Any]] {
++        let limits = policy["attachments"] as? [String: Any]
++        let file = limits?["maxBytes"] as? Int ?? (20 << 20)
++        let image = limits?["maxImageBytes"] as? Int ?? (6 << 20)
++        let frame = min(max(0, policy["maxPayload"] as? Int ?? (25 << 20)), 64 << 20)
++        var remaining = max(0, frame - (256 << 10) - textBytes) * 3 / 4
++        // The sheet also holds the preview, the base64 strings and the encoded frame in memory.
++        if Bundle.main.bundleURL.pathExtension == "appex" { remaining = min(remaining, 6 << 20) }
++        var result: [[String: Any]] = []
++        for (index, item) in request.attachments.enumerated() {
++            try live()
++            progress(.uploading(index + 1, request.attachments.count))
++            let limit = min(request.limit, item.kind == .image ? min(file, image) : file)
++            guard let bytes = try? item.file.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes > 0 else {
++                throw ShareFailure.unreadable(item.name)
++            }
++            guard bytes <= limit, bytes <= remaining else {
++                throw ShareFailure.refused("These attachments are too large to send together. Try fewer or smaller files.")
++            }
++            guard let data = try? Data(contentsOf: item.file, options: .mappedIfSafe), data.count == bytes else {
++                throw ShareFailure.unreadable(item.name)
++            }
++            let mime = UTType(filenameExtension: (item.name as NSString).pathExtension)?.preferredMIMEType
++                ?? (item.kind == .image ? "image/jpeg" : "application/octet-stream")
++            result.append(["type": item.kind == .image ? "image" : "file", "origin": "file", "fileName": item.name,
++                           "mimeType": mime, "sizeBytes": bytes, "content": data.base64EncodedString()])
++            remaining -= bytes
++        }
++        return result
++    }
++
+     /// Everything before the prompt (§6.2 steps 2-9): the uploads, the socket, the chat, the attaches. The socket it
+     /// returns is open; when it throws, the socket (if it got that far) is closed.
+     private func prepare(_ request: ShareRequest, profile: String) async throws -> (socket: any ShareRPC, runtime: String, refs: [String],
+@@ -285,7 +430,7 @@
+         try live()
+         let ticket = try await ticket()
+         try live()
+-        let socket = try await connect(session, try websocketURL(ticket: ticket))
++        let socket = try await openSocket(try websocketURL(ticket: ticket))
+         do {
+             try live()
+             let uploads = request.attachments.enumerated().filter { !socket.sessionAuthority || $0.element.kind != .image }
+diff --git a/ShareKit/ShareSocket.swift b/ShareKit/ShareSocket.swift
+--- a/ShareKit/ShareSocket.swift
++++ b/ShareKit/ShareSocket.swift
+@@ -18,11 +18,13 @@
+     /// [authority] `gateway.ready` said `session_authority: true` (a gateway-hosted Hermes): a send names its own
+     /// request id and photos go up as bytes (`image.attach_bytes`).
+     var sessionAuthority: Bool { get }
++    var openClawChallenge: ShareJSON? { get }
+ }
+ 
+ extension ShareRPC {
+     func listen(_ handler: @escaping @Sendable (ShareSocketEvent) -> Void) {}
+     var sessionAuthority: Bool { false }
++    nonisolated var openClawChallenge: ShareJSON? { nil }
+ }
+ 
+ /// What the socket heard besides answers (Ask Bot waits on these).
+@@ -45,14 +47,21 @@
+     private var counter = 0
+     private var listener: (@Sendable (ShareSocketEvent) -> Void)?
+ 
+-    private init(_ task: URLSessionWebSocketTask) { self.task = task }
+-
+-    /// Opens the socket and waits up to `readyWait` seconds for the gateway's first frame (`gateway.ready`); a gateway
+-    /// that never sends it still gets its calls after that.
+-    static func open(session: URLSession, url: URL, readyWait: Double = 5) async throws -> ShareSocket {
++    private let openClaw: Bool
++    private var challenge: ShareJSON?
++    var openClawChallenge: ShareJSON? { lock.withLock { challenge } }
++
++    private init(_ task: URLSessionWebSocketTask, openClaw: Bool) {
++        self.task = task
++        self.openClaw = openClaw
++    }
++
++    /// Wait for the first frame. Older Hermes gateways may omit gateway.ready. OpenClaw must
++    /// supply a challenge before the sender can sign a connect request.
++    static func open(session: URLSession, url: URL, readyWait: Double = 5, openClaw: Bool = false) async throws -> ShareSocket {
+         let task = session.webSocketTask(with: URLRequest(url: url))
+         task.maximumMessageSize = ShareReach.maximumMessageSize
+-        let socket = ShareSocket(task)
++        let socket = ShareSocket(task, openClaw: openClaw)
+         task.resume()
+         socket.receive()
+         await withTaskCancellationHandler {
+@@ -104,6 +113,10 @@
+ 
+     private func handle(_ text: String) {
+         guard let frame = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
++        if openClaw {
++            handleOpenClaw(frame)
++            return
++        }
+         if frame["method"] as? String == "event" {
+             let params = frame["params"] as? [String: Any] ?? [:]
+             let type = params["type"] as? String ?? ""
+@@ -131,6 +144,34 @@
+             continuation.resume(throwing: ShareFailure.refused(ShareFailure.rpcCopy(code: code, message: message)))
+         } else {
+             continuation.resume(returning: ShareJSON(frame["result"] as? [String: Any] ?? [:]))
++        }
++    }
++
++    /// OpenClaw protocol v4 never uses Hermes JSON-RPC frames. Only deliver a successful response
++    /// to its own request, and leave all approvals and questions to the foreground app.
++    private func handleOpenClaw(_ frame: [String: Any]) {
++        let payload = frame["payload"] as? [String: Any] ?? [:]
++        switch frame["type"] as? String {
++        case "event":
++            guard let name = frame["event"] as? String else { return }
++            if name == "connect.challenge" {
++                lock.withLock { if !sawReady { challenge = ShareJSON(payload) } }
++                settleReady()
++            } else {
++                heard(.event(type: name, session: payload["sessionKey"] as? String ?? "", payload: ShareJSON(payload)))
++            }
++        case "res":
++            guard let id = frame["id"] as? String else { return }
++            let continuation = lock.withLock { waiting.removeValue(forKey: id) }
++            guard let continuation else { return }
++            if frame["ok"] as? Bool == true {
++                continuation.resume(returning: ShareJSON(payload))
++            } else if frame["ok"] as? Bool == false {
++                continuation.resume(throwing: ShareFailure.refused("OpenClaw declined the request. Check this device’s access in HQ."))
++            } else {
++                continuation.resume(throwing: ShareFailure.transport(NSURLErrorDomain, NSURLErrorCannotParseResponse))
++            }
++        default: break
+         }
+     }
+ 
+@@ -164,7 +205,9 @@
+     func call(_ method: String, _ params: [String: Any], timeout: Double) async throws -> [String: Any] {
+         if Task.isCancelled { close() }
+         let id = try nextID()
+-        let frame = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": id, "method": method, "params": params])
++        var envelope: [String: Any] = ["id": id, "method": method, "params": params]
++        if openClaw { envelope["type"] = "req" } else { envelope["jsonrpc"] = "2.0" }
++        let frame = try JSONSerialization.data(withJSONObject: envelope)
+         let text = String(decoding: frame, as: UTF8.self)
+         let answer: ShareJSON = try await withTaskCancellationHandler {
+             try await withCheckedThrowingContinuation { continuation in

@@ -1,0 +1,680 @@
+diff --git a/App/Questions/QuestionDockView.swift b/App/Questions/QuestionDockView.swift
+--- a/App/Questions/QuestionDockView.swift
++++ b/App/Questions/QuestionDockView.swift
+@@ -625,6 +625,11 @@
+     }
+ 
+     private func stageChanged(_ qid: String, _ stage: ClarifyStage) {
++        // Switching to "Something else…" during the checkmark delay replaces the pick that would turn the page.
++        if stage.other {
++            autoAdvance?.cancel()
++            autoAdvance = nil
++        }
+         draft.stages[qid] = stage
+         updateChrome()
+         delegate?.dockDraftChanged(self)
+@@ -689,7 +694,7 @@
+         return !question.multiSelect && !(question.choices ?? []).isEmpty
+     }
+ 
+-    /// The first page has no foot while a tap is all it needs: no Back to show, and Next would only skip the question.
++    /// With context, a first pick-one page needs no footer until answered. Without it, keep Explain First reachable.
+     /// Once it has an answer (a pick, or words in "Something else…") or its field is open, Next is back, so a page
+     /// returned to with Back can be left again without picking twice.
+     var footHidden: Bool {
+diff --git a/HermesKit/Voice/MemoText.swift b/HermesKit/Voice/MemoText.swift
+--- a/HermesKit/Voice/MemoText.swift
++++ b/HermesKit/Voice/MemoText.swift
+@@ -16,7 +16,8 @@
+     /// The memo's title: "Voice Memo" for a recorded memo (`voice-memo.wav`, `voice-memo-3.m4a`), else the audio
+     /// file's name (`memoTitle`, never the gateway's copy name).
+     var title: String {
+-        let name = (path as NSString).lastPathComponent
++        // A Windows gateway's directory must never become part of a copied memo title.
++        let name = (path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
+         return VoiceMemo.isRecordedMemoName(name) ? "Voice Memo" : name
+     }
+ 
+@@ -54,7 +55,8 @@
+     static let noSpeech = "(No speech detected)"
+     static let audioExtensions = ["m4a", "mp3", "wav", "aac", "ogg", "opus", "flac", "aiff", "caf"]
+     private static let audio = #"\.(?:m4a|mp3|wav|aac|ogg|opus|flac|aiff|caf)$"#
+-    private static let directive = try! NSRegularExpression(pattern: #"^\s*MEDIA:"([^"\r\n]+)"[ \t]*(?:\r?\n|$)"#)
++    // Consume blank lines with the directive. Swift treats CRLF as one Character when walking the caption.
++    private static let directive = try! NSRegularExpression(pattern: #"^\s*MEDIA:"([^"\r\n]+)"[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|$)"#)
+     private static let transcriptLineRE = try! NSRegularExpression(pattern: #"^Voice memo transcript: ([^\r\n]*)"#)
+ 
+     /// `gatewayMemoPath`: an absolute POSIX path (no backslash) or a Windows drive path, to an audio file.
+@@ -73,12 +75,6 @@
+         let path = ns.substring(with: match.range(at: 1))
+         guard isMemoPath(path) else { return nil }
+         var rest = ns.substring(from: match.range.location + match.range.length)
+-        while let first = rest.first, first == "\n" || first == "\r" || first == " " || first == "\t" {
+-            // Blank lines between the directive and the transcript (`^(?:[ \t]*\r?\n)+`).
+-            guard let newline = rest.firstIndex(where: { $0 == "\n" }),
+-                  rest[..<newline].allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) else { break }
+-            rest = String(rest[rest.index(after: newline)...])
+-        }
+         var transcript = Transcript.pending
+         let restNS = rest as NSString
+         if let line = transcriptLineRE.firstMatch(in: rest, range: NSRange(location: 0, length: restNS.length)) {
+diff --git a/Tests/Questions/QuestionTidyTests.swift b/Tests/Questions/QuestionTidyTests.swift
+--- a/Tests/Questions/QuestionTidyTests.swift
++++ b/Tests/Questions/QuestionTidyTests.swift
+@@ -1,5 +1,4 @@
+-// [question-tidy] Owner 2026-11-10 (design pick 2): the first pick-one page has no foot until it has an answer, since a
+-// tap on a choice moves on by itself.
++// A first pick-one page advances on a tap. A question without context keeps Explain First in the footer.
+ 
+ import Testing
+ import UIKit
+@@ -11,16 +10,28 @@
+     private let branch2 = ClarifyQuestion(qid: "q3", question: "Region?", choices: ["us", "eu"], multiSelect: false)
+     private let name = ClarifyQuestion(qid: "q2", question: "Name?", choices: nil, multiSelect: false)
+ 
+-    private func dock(_ questions: [ClarifyQuestion], _ draft: ClarifyDraft = ClarifyDraft(page: 0, stages: [:])) -> QuestionDockView {
+-        QuestionDockView(prompt: ClarifyPrompt(id: "srq-t", questions: questions), draft: draft)
++    private func dock(_ questions: [ClarifyQuestion], _ draft: ClarifyDraft = ClarifyDraft(page: 0, stages: [:]),
++                      explanation: String? = "Choose how to prepare the release.") -> QuestionDockView {
++        QuestionDockView(prompt: ClarifyPrompt(id: "srq-t", questions: questions, explanation: explanation), draft: draft)
+     }
+ 
+-    @Test func theFirstPickOnePageHasNoFootUntilItIsAnswered() {
+-        #expect(dock([branch, checks]).footHidden)
++    @Test func theFirstPickOnePageHasNoFootUntilItIsAnswered() throws {
++        let first = dock([branch, checks])
++        #expect(first.footHidden)
++        let next: UIButton = try #require(find("question.primary", in: first))
++        #expect(next.superview?.isHidden == true)
+         let answered = ClarifyDraft(page: 0, stages: ["q0": ClarifyStage(choices: ["staging"])])
+         #expect(!dock([branch, checks], answered).footHidden, "Next is back, so the page can be left again after Back")
+         let typing = ClarifyDraft(page: 0, stages: ["q0": ClarifyStage(choices: [], draft: "", other: true)])
+         #expect(!dock([branch, checks], typing).footHidden, "Something else… needs Next")
++    }
++
++    @Test func reviewingAQuestionWithoutContextKeepsExplainFirstReachable() throws {
++        let review = dock([branch, checks], explanation: nil)
++        #expect(!review.footHidden)
++        let explain: UIButton = try #require(find("question.explain", in: review))
++        #expect(explain.superview?.isHidden == false && !explain.isHidden && explain.isEnabled)
++        #expect(review.answeredCount == 0)
+     }
+ 
+     private func find<T: UIView>(_ id: String, in view: UIView, as type: T.Type = T.self) -> T? {
+@@ -29,10 +40,7 @@
+         return nil
+     }
+ 
+-    /// The whole move on a card that is on screen: a tap on a choice shows page 2 by itself, Back returns to an
+-    /// answered page 1 that has Next again, and a tap on the last page never sends.
+-    @Test func aTapOnAPickOneChoiceMovesOn() async throws {
+-        let dock = dock([branch, checks, branch2])
++    private func show(_ dock: QuestionDockView) -> UIWindow {
+         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+         let host = UIViewController()
+         window.rootViewController = host
+@@ -40,6 +48,14 @@
+         dock.frame = CGRect(x: 8, y: 300, width: 374, height: 400)
+         host.view.addSubview(dock)
+         dock.layoutIfNeeded()
++        return window
++    }
++
++    /// The whole move on a card that is on screen: a tap on a choice shows page 2 by itself, Back returns to an
++    /// answered page 1 that has Next again, and a tap on the last page never sends.
++    @Test func aTapOnAPickOneChoiceMovesOn() async throws {
++        let dock = dock([branch, checks, branch2])
++        let window = show(dock)
+         defer { window.isHidden = true }
+ 
+         let page0 = try #require(find("question.page.0", in: dock))
+@@ -57,6 +73,7 @@
+ 
+         // Page 2 is choose-any: a tap stays. The last page is pick-one: a tap stays too (Send sends).
+         let next: UIButton = try #require(find("question.primary", in: dock))
++        #expect(next.superview?.isHidden == false && !next.isHidden && next.isEnabled)
+         next.sendActions(for: .primaryActionTriggered)
+         let page1 = try #require(find("question.page.1", in: dock))
+         let any: UIControl = try #require(find("question.choice.0", in: page1))
+@@ -73,6 +90,22 @@
+         #expect(dock.sending == .none)
+     }
+ 
++    @Test func openingOtherCancelsAPendingPageTurn() async throws {
++        let dock = dock([branch, checks])
++        let window = show(dock)
++        defer { window.isHidden = true }
++        let first = try #require(find("question.page.0", in: dock))
++        let pick: UIControl = try #require(find("question.choice.1", in: first))
++        let other: UIControl = try #require(find("question.other", in: first))
++        pick.sendActions(for: .touchUpInside)
++        #expect(dock.draft.stages["q0"]?.choices == ["staging"])
++        other.sendActions(for: .touchUpInside)
++        try await Task.sleep(for: .milliseconds(Int(QuestionDockView.advanceDelay * 1000) + 250))
++        #expect(dock.page == 0 && !dock.footHidden)
++        #expect(dock.draft.stages["q0"]?.other == true)
++        #expect(dock.answeredCount == 0)
++    }
++
+     @Test func otherPagesKeepTheirFoot() {
+         #expect(!dock([branch]).footHidden, "one question: its page is the last, and Send sends")
+         #expect(!dock([checks, branch]).footHidden, "choose any: Next moves on")
+diff --git a/Tests/Talk/ComposerPrimaryTests.swift b/Tests/Talk/ComposerPrimaryTests.swift
+--- a/Tests/Talk/ComposerPrimaryTests.swift
++++ b/Tests/Talk/ComposerPrimaryTests.swift
+@@ -177,7 +177,7 @@
+ 
+     /// Issue #521: Memo review keeps `+` visible so photos can be attached after recording, holds Send while preparing,
+     /// and renders combined memo + photo messages without leaking raw MEDIA: syntax.
+-    @MainActor @Test func memoReviewKeepsPlusButtonAndRendersCombinedMemoAndAttachment() {
++    @MainActor @Test func memoReviewKeepsPlusButtonAndRendersCombinedMemoAndAttachment() throws {
+         #expect(pick(memoSend: true, preparing: true) == .disabled)
+         #expect(pick(memoSend: true, preparing: false) == .send)
+ 
+@@ -195,25 +195,30 @@
+         composer.layoutIfNeeded()
+         #expect(plus.isHidden, "plus button hides while actively recording")
+ 
+-        // Rendering a user message containing both a voice memo and a photo attachment produces two clean bubbles.
+-        let memoText = #"MEDIA:"/tmp/memo.m4a""# + "\n\nHere is the receipt"
+-        let msg = ChatMessage(id: "m1", role: .user, parts: [.text(memoText)], timestamp: Date(), rowId: 1)
+-        var input = ChatRowBuilder.Input(messages: [msg], isRunning: false, botName: "Ivy", expanded: [], scope: "s")
++        // Without spoken words the caption belongs beside the microphone. Otherwise it goes with the photo.
++        let caption = "Here is the receipt"
+         let photo = MessageAttachment(kind: .image, source: .gateway(path: "/tmp/receipt.jpg"), name: "receipt.jpg", byteSize: 1024)
+-        input.media.attachments["m1"] = [photo]
+-        let rows = ChatRowBuilder.build(input).filter(\.isBubble)
+-        #expect(rows.count == 2)
+-        if case .bubble(let b0) = rows[0].kind {
+-            #expect(b0.memo != nil)
+-        } else {
+-            Issue.record("expected memo bubble first")
++        for transcript in ["", "Check the total."] {
++            let reference = #"MEDIA:"/tmp/memo.m4a""# + (transcript.isEmpty ? "" : "\n\nVoice memo transcript: \(transcript)")
++            let msg = ChatMessage(id: "m1", role: .user, parts: [.text(reference + "\n\n" + caption)], timestamp: Date(), rowId: 1)
++            var input = ChatRowBuilder.Input(messages: [msg], isRunning: false, botName: "Ivy", expanded: [], scope: "s")
++            input.media.attachments[msg.id] = [photo]
++            let rows = ChatRowBuilder.build(input).filter(\.isBubble)
++            try #require(rows.count == 2)
++            guard case .bubble(let memo) = rows[0].kind, case .bubble(let attachment) = rows[1].kind else {
++                Issue.record("expected a memo followed by a photo")
++                continue
++            }
++            #expect(memo.memo?.path == "/tmp/memo.m4a" && memo.media.isEmpty)
++            #expect(attachment.memo == nil && attachment.media.map(\.attachment) == [photo])
++            #expect(memo.text == (transcript.isEmpty ? caption : transcript))
++            #expect(attachment.text == (transcript.isEmpty ? "" : caption))
++            let words = [memo.text, attachment.text].filter { !$0.isEmpty }
++            #expect(!words.contains { $0.contains("MEDIA:") || $0.contains("/tmp/") || $0.contains("Voice memo transcript:") })
++            #expect(ChatMenus.copyText(msg) == words.joined(separator: "\n\n"))
++            let found = ChatFind.units([msg], mediaMessageIds: [msg.id])
++            #expect(found.map(\.text) == words)
++            #expect(found.map(\.rowId) == (transcript.isEmpty ? [rows[0].id] : rows.map(\.id)))
+         }
+-        if case .bubble(let b1) = rows[1].kind {
+-            #expect(b1.media.count == 1)
+-            #expect(!b1.text.contains("MEDIA:"), "raw MEDIA directive must not leak into attachment bubble")
+-            #expect(b1.text == "Here is the receipt")
+-        } else {
+-            Issue.record("expected attachment bubble second")
+-        }
+     }
+ }
+diff --git a/Tests/VerificationRoundOneScreenTests.swift b/Tests/VerificationRoundOneScreenTests.swift
+--- a/Tests/VerificationRoundOneScreenTests.swift
++++ b/Tests/VerificationRoundOneScreenTests.swift
+@@ -35,20 +35,41 @@
+     @Test func voiceMemoBubbleNeverShowsTheDirective() throws {
+         let text = "MEDIA:\"/home/hermes/uploads/voice-memo.wav\"\n\nVoice memo transcript: Remind me at nine."
+         let message = ChatMessage(id: "stored-row-4-user", role: .user, parts: [.text(text)], timestamp: Date(), rowId: 4)
+-        let rows = ChatRowBuilder.build(input([message]))
+-        let bubbles = rows.compactMap { row -> BubbleRow? in if case .bubble(let b) = row.kind { return b } else { return nil } }
+-        #expect(bubbles.count == 1)
+-        // VOICE (spec 1x-voice §5): the memo is an audio message now; its transcript is the only text drawn.
+-        #expect(bubbles[0].memo?.title == "Voice Memo")
+-        #expect(bubbles[0].text == "Remind me at nine.")
+-        let layout = TextLayout.make(rows.first { $0.isBubble }!, width: 402, style: style)
+-        guard case .bubble(let b) = layout.content, let memo = b.memo else { Issue.record("expected a memo bubble"); return }
+-        let drawn = memo.words.text.string
+-        #expect(b.blocks.isEmpty)
+-        #expect(!drawn.contains("MEDIA"))
+-        #expect(!drawn.contains("/home/hermes"))
+-        #expect(drawn == "Remind me at nine.")
+-        #expect(memo.info.path == "/home/hermes/uploads/voice-memo.wav")
++        let rows = ChatRowBuilder.build(input([message])).filter(\.isBubble)
++        try #require(rows.count == 1)
++        let row = try #require(rows.first)
++        guard case .bubble(let spec) = row.kind else { Issue.record("expected a memo row"); return }
++        #expect(spec.memo?.title == "Voice Memo")
++        #expect(spec.memo?.path == "/home/hermes/uploads/voice-memo.wav")
++        #expect(spec.text == "Remind me at nine.")
++        let layout = TextLayout.make(row, width: 402, style: style)
++        guard case .bubble(let bubble) = layout.content else { Issue.record("expected a text bubble"); return }
++        #expect(bubble.memo == nil && bubble.showMoreFrame == nil)
++        let drawn = bubble.blocks.flatMap(\.pieces).map { $0.text.string }.joined()
++        #expect(drawn == "\u{FFFC}Remind me at nine.")
++        #expect(!drawn.contains("MEDIA") && !drawn.contains("/home/hermes") && !drawn.contains("Voice memo transcript:"))
++        #expect(bubble.copyText == spec.text && ChatMenus.copyText(message) == spec.text)
++        #expect(ChatFind.units([message]) == [ChatFindUnit(rowId: row.id, messageId: message.id, text: spec.text)])
++    }
++
++    @Test func memoWithWindowsLineEndingsKeepsOnlyTheWordsAndCaption() throws {
++        let header = #"MEDIA:"C:\uploads\voice-memo.wav""#
++        let silent = try #require(VoiceMemo.parse(header))
++        #expect(silent.path == #"C:\uploads\voice-memo.wav"#)
++        #expect(silent.copyText == "Voice Memo: (no transcript)")
++        let text = header + "\r\n \t\r\nVoice memo transcript: Check the total.\r\n\r\nReceipt attached."
++        let message = ChatMessage(id: "stored-row-5-user", role: .user, parts: [.text(text)], timestamp: Date(), rowId: 5)
++        let memo = try #require(VoiceMemo.parse(text))
++        #expect(memo.transcript == .text("Check the total."))
++        #expect(memo.rest == "Receipt attached.")
++        let words = ["Check the total.", "Receipt attached."]
++        let bubbles = ChatRowBuilder.build(input([message])).compactMap { row -> String? in
++            guard case .bubble(let bubble) = row.kind else { return nil }
++            return bubble.text
++        }
++        #expect(bubbles == words)
++        #expect(ChatFind.units([message]).map(\.text) == words)
++        #expect(ChatMenus.copyText(message) == words.joined(separator: "\n\n"))
+     }
+ 
+     // MARK: Delivery unconfirmed (spec 04 §2.5, spec 06 §5.6.4)
+diff --git a/Tests/Voice/MemoStoreLayoutTests.swift b/Tests/Voice/MemoStoreLayoutTests.swift
+--- a/Tests/Voice/MemoStoreLayoutTests.swift
++++ b/Tests/Voice/MemoStoreLayoutTests.swift
+@@ -183,92 +183,142 @@
+         return ChatRowBuilder.build(input).filter(\.isBubble)
+     }
+ 
+-    private let long = "MEDIA:\"/g/voice-memo.m4a\"\n\nVoice memo transcript: " + String(repeating: "Pick up the milk and the bread on the way home. ", count: 8)
++    private let longWords = String(repeating: "Pick up the milk and the bread on the way home. ", count: 8) + "That is all."
++    private var long: String { MemoText.reference(path: "/g/voice-memo.m4a", said: .text(longWords)) }
+     private let short = "MEDIA:\"/g/voice-memo.m4a\"\n\nVoice memo transcript: Pick up milk."
+ 
+-    /// The measured height is what a drawn cell shows: every visible part of the memo sits inside the bubble above its
+-    /// bottom padding, and the bubble has no blank band below its last part beyond the time's own line.
++    /// Sent memos use the same text views and padding as ordinary messages, even with a saved expansion state.
+     @Test func heightMatchesWhatIsDrawn() throws {
++        let fallback = "Voice memo (no transcript)"
++        let cases = [(short, false, "Pick up milk."), (long, false, longWords), (long, true, longWords),
++                     ("MEDIA:\"/g/voice-memo.m4a\"", false, fallback)]
+         for category in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+             let style = ChatStyle.make(category: category)
+-            for (text, open) in [(short, false), (long, false), (long, true), ("MEDIA:\"/g/voice-memo.m4a\"", false)] {
+-                let label = "\(category.rawValue) \(open) \(text.prefix(40))"
+-                let row = try #require(rows(text, open: open).first)
+-                let layout = TextLayout.make(row, width: 402, style: style)
+-                guard case .bubble(let b) = layout.content, let memo = b.memo else { Issue.record("not a memo bubble"); continue }
+-                #expect(memo.playFrame.height == 44 && memo.waveFrame.height == MemoBubbleLayout.waveHeight)
+-                #expect(memo.cardFrame.contains(memo.waveFrame) && memo.cardFrame.contains(memo.lengthFrame), "the player sits on its card \(label)")
+-                #expect(memo.wordsFrame.minY >= memo.cardFrame.maxY, "the words start under the card \(label)")
+-                let cell = ChatBubbleCell(style: .default, reuseIdentifier: nil)
+-                cell.frame = CGRect(x: 0, y: 0, width: 402, height: layout.height)
+-                cell.configure(row, layout: layout)
+-                cell.layoutIfNeeded()
+-                let view = try #require(MemoViewTests.memoView(in: cell), "the cell draws the memo")
+-                let bubble = try #require(view.superview)
+-                #expect(abs(bubble.frame.height - b.frame.height) < 0.5, "the cell's bubble takes the measured height \(label)")
+-                #expect(abs(cell.convert(bubble.bounds, from: bubble).maxY - layout.height) < 0.5, "the row ends with the bubble \(label)")
+-                #expect(view.frame == bubble.bounds)
+-                let drawn = MemoViewTests.drawnFrames(view)
+-                let bottom = try #require(drawn.map(\.maxY).max())
+-                #expect(bottom <= view.bounds.height - ChatMetrics.bubblePadV + 0.5, "drawn inside the padding \(label)")
+-                #expect(drawn.allSatisfy { $0.minX >= -0.5 && $0.maxX <= view.bounds.width + 0.5 }, "nothing overhangs the sides \(label)")
+-                let slack = view.bounds.height - ChatMetrics.bubblePadV - bottom
+-                #expect(slack <= style.timeLineHeight + 4 + 0.5, "no blank band under the memo (\(slack) pt) \(label)")
+-                // The transcript shows its whole laid-out text unless clamped (then exactly 3 lines).
+-                let lines = MemoBubbleLayout.lineRects(memo.words)
+-                let visible = lines.count > 3 && memo.info.isTranscript && !open ? ceil(lines[2].maxY) : memo.words.size.height
+-                #expect(abs(memo.wordsFrame.height - visible) < 0.5, "\(label)")
+-                #expect(b.timeFrame.maxY <= b.frame.height)
++            let config = UIImage.SymbolConfiguration(pointSize: style.body.pointSize * 0.78, weight: .medium)
++            let mic = try #require(UIImage(systemName: "mic.fill", withConfiguration: config))
++            for width: CGFloat in [320, 402, 768] {
++                for (text, open, expected) in cases {
++                    let row = try #require(rows(text, open: open).first)
++                    let layout = TextLayout.make(row, width: width, style: style)
++                    guard case .bubble(let b) = layout.content else { Issue.record("missing memo text bubble"); continue }
++                    #expect(b.memo == nil && b.showMoreFrame == nil)
++                    #expect(b.copyText == expected)
++                    try #require(b.blocks.count == 1)
++                    let block = try #require(b.blocks.first)
++                    #expect(!block.fadesBottom && block.textFrame.height == block.contentHeight)
++                    #expect(block.frame.minY == ChatMetrics.bubblePadV)
++                    #expect(block.frame.minX >= 0 && block.frame.maxX <= b.frame.width)
++                    #expect(b.frame.height == ceil(block.frame.maxY + ChatMetrics.bubblePadV))
++                    #expect(b.timeFrame.maxY <= b.frame.height)
++                    #expect(layout.height == ceil(b.frame.maxY))
++
++                    let cell = ChatBubbleCell(style: .default, reuseIdentifier: nil)
++                    cell.frame = CGRect(x: 0, y: 0, width: width, height: layout.height)
++                    cell.configure(row, layout: layout)
++                    cell.layoutIfNeeded()
++                    let view = try MemoViewTests.drawnBlock(in: cell)
++                    #expect(cell.bubbleFrame == b.frame && view.frame == block.frame)
++                    let spoken = expected == fallback ? "You said: " + fallback : "You sent a voice memo. " + expected
++                    #expect(view.superview?.accessibilityLabel == spoken)
++                    #expect(view.drawnPieces.map(\.frame) == block.pieces.map(\.frame))
++                    let drawn = try #require(view.drawnPieces.first?.textKit)
++                    #expect(drawn.size.height == block.textFrame.height)
++                    try #require(drawn.text.string == "\u{FFFC}" + expected)
++                    let mark = try #require(drawn.text.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)
++                    let image = try #require(mark.image)
++                    #expect(abs(image.size.height - mic.size.height) <= 1 / image.scale)
++                    #expect(abs(image.size.width - (mic.size.width + style.body.pointSize / 2)) <= 1 / image.scale)
++                    if expected == longWords { #expect(drawn.lines.count > 3) }
++                }
+             }
+         }
++    }
++
++    @Test func sentTranscriptIsFullyVisibleWithoutOpeningIt() throws {
++        let style = ChatStyle.make(category: .large)
++        let initial = TextLayout.make(try #require(rows(long).first), width: 320, style: style)
++        let expanded = TextLayout.make(try #require(rows(long, open: true).first), width: 320, style: style)
++        guard case .bubble(let a) = initial.content, case .bubble(let b) = expanded.content else {
++            Issue.record("expected two text layouts"); return
++        }
++        let block = try #require(a.blocks.first)
++        #expect(block.pieces.flatMap(\.lines).count > ChatMetrics.userClampLines)
++        #expect(a.showMoreFrame == nil && b.showMoreFrame == nil)
++        #expect(initial.height == expanded.height && a.frame == b.frame)
++        #expect(block.textFrame == b.blocks.first?.textFrame)
++        #expect(block.textFrame.height == block.contentHeight && !block.fadesBottom)
++        #expect(a.copyText == longWords && b.copyText == longWords)
++    }
++
++    // Exercise the standalone player geometry directly. Chat's TextLayout never embeds that player.
++    private func playerLayout(_ row: ChatRow, style: ChatStyle) -> RowLayout? {
++        guard case .bubble(let spec) = row.kind, let memo = spec.memo else { return nil }
++        return MemoBubbleLayout.make(spec, memo: memo, row: row, width: 402, style: style)
+     }
+ 
+     @Test func clampedTranscriptOpensWithMoreAndLess() throws {
+         let style = ChatStyle.make(category: .large)
+-        let closed = TextLayout.make(try #require(rows(long).first), width: 402, style: style)
+-        let open = TextLayout.make(try #require(rows(long, open: true).first), width: 402, style: style)
++        let closedRow = try #require(rows(long).first)
++        let openRow = try #require(rows(long, open: true).first)
++        let closed = try #require(playerLayout(closedRow, style: style))
++        let open = try #require(playerLayout(openRow, style: style))
+         guard case .bubble(let c) = closed.content, let cm = c.memo, case .bubble(let o) = open.content, let om = o.memo else {
+             Issue.record("not memo bubbles"); return
+         }
+         #expect(cm.moreTitle == "More" && om.moreTitle == "Less")
+-        #expect(MemoBubbleLayout.lineRects(cm.words).count > 3)
++        try #require(MemoBubbleLayout.lineRects(cm.words).count > 3)
+         #expect(open.height > closed.height)
+         let three = MemoBubbleLayout.lineRects(cm.words)[2].maxY
+         #expect(abs(cm.wordsFrame.height - ceil(three)) < 0.5, "clamped to 3 lines")
+-        let short = TextLayout.make(try #require(rows(self.short).first), width: 402, style: style)
+-        guard case .bubble(let s) = short.content else { return }
+-        #expect(s.memo?.moreFrame == nil)
+-    }
+-
+-    /// Playing and the speed button live inside the reserved 44 pt row: a memo that plays (and changes speed) moves
+-    /// nothing and grows nothing.
++        let shortRow = try #require(rows(short).first)
++        let single = try #require(playerLayout(shortRow, style: style))
++        guard case .bubble(let s) = single.content, let player = s.memo else { Issue.record("missing player"); return }
++        #expect(player.moreFrame == nil)
++    }
++
++    /// Start playback through the draft button. Neither the chip nor the sent text should resize during playback.
+     @Test func playingAndSpeedNeverChangeTheHeight() async throws {
+         let accountId = "layout-play-\(UUID().uuidString)"
+-        VoiceTestStores.activate(accountId)
+         let recording = try VoiceTestStores.recording(accountId, seconds: 3)
+         let saved = UserDefaults.standard.object(forKey: MemoPlayer.speedKey)
+         defer {
+             MemoPlayer.shared.stop()
++            MemoPaths.remove(recording.path)
+             UserDefaults.standard.set(saved, forKey: MemoPlayer.speedKey)
+         }
+         UserDefaults.standard.set(1.0, forKey: MemoPlayer.speedKey)
+         let style = ChatStyle.make(category: .large)
+         let row = try #require(rows("MEDIA:\"\(recording.path)\"\n\nVoice memo transcript: Pick up milk.").first)
+-        let layout = TextLayout.make(row, width: 402, style: style)
+-        guard case .bubble(let b) = layout.content, let memo = b.memo else { Issue.record("not a memo bubble"); return }
+-        let cell = ChatBubbleCell(style: .default, reuseIdentifier: nil)
+-        cell.frame = CGRect(x: 0, y: 0, width: 402, height: layout.height)
+-        cell.configure(row, layout: layout)
+-        cell.layoutIfNeeded()
+-        let view = try #require(MemoViewTests.memoView(in: cell))
++        let sent = TextLayout.make(row, width: 402, style: style)
++        guard case .bubble(let text) = sent.content else { Issue.record("missing sent memo"); return }
++        #expect(text.memo == nil && text.copyText == "Pick up milk.")
++
++        let chip = MemoDraftChip()
++        chip.show(recording)
++        let available = CGSize(width: 320, height: ComposerView.memoChipHeight)
++        let size = chip.sizeThatFits(available)
++        chip.frame = CGRect(origin: .zero, size: size)
++        chip.layoutIfNeeded()
++        let play = try #require(MemoViewTests.descendant(UIButton.self, in: chip, id: "memo.chip.play"))
++        let target = play.frame
++        #expect(!play.isHidden && play.isEnabled && play.accessibilityLabel == "Play Voice Memo")
++        #expect(target.width >= 44 && target.height >= 44)
++
++        // Keep the speed control's own geometry covered separately from the chat bubble.
++        let layout = try #require(playerLayout(row, style: style))
++        guard case .bubble(let b) = layout.content, let memo = b.memo else { Issue.record("missing player"); return }
++        let view = MemoBubbleView(frame: CGRect(origin: .zero, size: b.frame.size))
++        view.configure(memo, scope: row.scope, speaker: "You")
+         let speed = try #require(view.subviews.first { $0.accessibilityIdentifier == "memo.speed" })
+         #expect(speed.isHidden, "no speed at rest at 1×")
+-        let atRest = MemoViewTests.frames(view)
+-        MemoPlayer.shared.play(recording.path) { URL(fileURLWithPath: recording.path) }
++        let atRest = view.subviews.map(\.frame)
++        play.sendActions(for: .touchUpInside)
+         #expect(await waitUntil(timeout: .seconds(5)) { MemoPlayer.shared.state(of: recording.path) == .playing })
+         #expect(await waitUntil { !speed.isHidden }, "the speed shows while it plays")
+-        cell.layoutIfNeeded()
+-        #expect(MemoViewTests.frames(view) == atRest, "playing moves nothing")
++        chip.layoutIfNeeded()
++        #expect(play.accessibilityLabel == "Pause Voice Memo")
++        #expect(play.frame == target && chip.sizeThatFits(available) == size)
++        #expect(view.subviews.map(\.frame) == atRest, "playing moves nothing")
+         #expect(speed.frame == memo.speedFrame)
+         #expect(speed.frame.minY >= memo.waveFrame.maxY, "the speed's target starts under the bars (a tap on them seeks)")
+         let capsule = speed.convert(memo.speedCapsule, to: view)
+@@ -276,13 +326,19 @@
+         #expect(speed.frame.maxX <= view.bounds.width, "inside the bubble")
+         MemoPlayer.shared.cycleSpeed()
+         MemoPlayer.shared.cycleSpeed()
+-        cell.layoutIfNeeded()
+-        #expect(MemoViewTests.frames(view) == atRest, "a speed change moves nothing")
+-        #expect(TextLayout.make(row, width: 402, style: style).height == layout.height)
++        chip.layoutIfNeeded()
++        #expect(MemoPlayer.shared.speed == 2)
++        #expect(view.subviews.map(\.frame) == atRest, "a speed change moves nothing")
++        #expect(play.frame == target && chip.sizeThatFits(available) == size)
++        #expect(TextLayout.make(row, width: 402, style: style).height == sent.height)
++        #expect(playerLayout(row, style: style)?.height == layout.height)
+         #expect(abs(view.bounds.height - b.frame.height) < 0.5)
+-    }
+-
+-    @Test func barCountFollowsTheWidth() {
++        play.sendActions(for: .touchUpInside)
++        #expect(MemoPlayer.shared.state(of: recording.path) == .paused)
++        #expect(play.accessibilityLabel == "Play Voice Memo")
++    }
++
++    @Test func barCountFollowsTheWidth() throws {
+         // 3 pt bars on a 5 pt pitch: n bars need 5n − 2 pt.
+         #expect(MemoBubbleLayout.barCount(waveWidth: 260) == 48)
+         #expect(MemoBubbleLayout.barCount(waveWidth: 78) == 16)
+@@ -297,9 +353,33 @@
+         let speech = (0..<48).map { i -> Double in i % 6 == 0 ? 1 : (i % 6 == 3 ? 0.2 : 0.02) }
+         let said = MemoBubbleLayout.barHeights(speech, count: 48)
+         #expect(said[3] > 0.25 && said[2] < said[3], "\(said)")
++
++        // Review draws the recording next to the play button and timer, with fewer bars on a narrow phone.
++        let file = MemoFile(path: "/g/voice-memo.wav", seconds: 3, peaks: speech, mime: "audio/wav")
++        let review = MemoLockedRow()
++        review.showReview(file: file, ending: false)
++        let wave = try #require(MemoViewTests.descendant(MemoWaveView.self, in: review))
++        let play = try #require(MemoViewTests.descendant(UIControl.self, in: review, id: "memo.review.play"))
++        let timer = try #require(wave.superview?.subviews.compactMap { $0 as? UILabel }.first)
++        var counts: [Int] = []
++        for width: CGFloat in [210, 360] {
++            review.frame = CGRect(x: 0, y: 0, width: width, height: 44)
++            review.layoutIfNeeded()
++            #expect(!play.isHidden && play.frame.height == 44 && play.frame.width == 44)
++            #expect(!wave.isHidden && wave.frame.minX >= play.frame.maxX && wave.frame.maxX <= timer.frame.minX)
++            #expect(wave.frame.width == CGFloat(wave.barCount) * (wave.barWidth + wave.barGap) - wave.barGap)
++            #expect(wave.heights == MemoBubbleLayout.barHeights(speech, count: wave.barCount))
++            counts.append(wave.barCount)
++        }
++        #expect(counts[0] > 0 && counts[0] < counts[1] && counts[1] <= 40)
++
+         let style = ChatStyle.make(category: .large)
+-        let row = rows(short).first!
+-        guard case .bubble(let b) = TextLayout.make(row, width: 402, style: style).content, let memo = b.memo else { return }
++        let row = try #require(rows(short).first)
++        let layout = try #require(playerLayout(row, style: style))
++        guard case .bubble(let b) = layout.content, let memo = b.memo else { Issue.record("missing waveform"); return }
++        #expect(memo.playFrame.height == 44 && memo.waveFrame.height == MemoBubbleLayout.waveHeight)
++        #expect(memo.cardFrame.contains(memo.waveFrame) && memo.cardFrame.contains(memo.lengthFrame))
++        #expect(memo.wordsFrame.minY >= memo.cardFrame.maxY)
+         #expect(memo.waveFrame.width == CGFloat(memo.barCount) * MemoBubbleLayout.barPitch - MemoBubbleLayout.barGap,
+                 "the bars are never clipped (V10)")
+         #expect(memo.lengthFrame.minY >= memo.waveFrame.maxY && memo.lengthFrame.minX == memo.waveFrame.minX, "the length sits under the bars")
+@@ -310,8 +390,9 @@
+ 
+     @Test func historyMemoRowsCarryTheirWords() throws {
+         let row = try #require(rows("MEDIA:\"/g/voice-memo.m4a\"\n\nVoice memo transcript: (unavailable: speech-to-text is off on the gateway)\n\nAnd typed").first)
+-        guard case .bubble(let b) = row.kind else { return }
++        guard case .bubble(let b) = row.kind else { Issue.record("missing caption"); return }
+         #expect(b.memo?.wordsText == "No transcript: speech-to-text is off on your gateway.")
++        #expect(b.text == "And typed", "a caption replaces the unavailable transcript in the visible bubble")
+         #expect(rows("MEDIA:\"/g/voice-memo.m4a\"\n\nVoice memo transcript: Hi\n\nAnd typed").count == 2, "typed words are the next bubble")
+     }
+ 
+@@ -328,15 +409,20 @@
+         let settledLayout = TextLayout.make(settledRow, width: 402, style: style)
+         #expect(pendingLayout.height == settledLayout.height, "zero height jump when local path swaps to gateway path")
+         guard case .bubble(let pb) = pendingLayout.content, case .bubble(let sb) = settledLayout.content,
+-              let pm = pb.memo, let sm = sb.memo else {
+-            Issue.record("expected memo bubble layouts")
++              case .bubble(let pending) = pendingRow.kind, case .bubble(let settled) = settledRow.kind else {
++            Issue.record("expected memo text layouts")
+             return
+         }
++        #expect(pending.memo?.path == local && settled.memo?.path == gateway)
++        #expect(pending.memo?.wordsText == words && settled.memo?.wordsText == words)
++        #expect(pb.memo == nil && sb.memo == nil)
+         #expect(pb.frame == sb.frame)
+-        #expect(pm.info.wordsText == words)
+-        #expect(sm.info.wordsText == words)
+-        let lift = try #require(MemoBubbleLayout.liftBox(pb))
+-        #expect(lift == pm.cardFrame.union(pm.wordsFrame).offsetBy(dx: pb.frame.minX, dy: pb.frame.minY))
++        #expect(pb.copyText == words && sb.copyText == words)
++        let block = try #require(pb.blocks.first)
++        let lift = try #require(ChatBubbleCell.textBox(pb))
++        #expect(lift == block.textFrame.offsetBy(dx: pb.frame.minX + block.frame.minX, dy: pb.frame.minY + block.frame.minY))
++        #expect(!lift.isEmpty && pb.frame.contains(lift))
++        #expect(ChatBubbleCell.textBox(sb) == lift)
+     }
+ }
+ 
+diff --git a/Tests/Voice/MemoViewTests.swift b/Tests/Voice/MemoViewTests.swift
+--- a/Tests/Voice/MemoViewTests.swift
++++ b/Tests/Voice/MemoViewTests.swift
+@@ -35,49 +35,62 @@
+         #expect(locked.timerColor == ChatPalette.orange)
+     }
+ 
+-    /// A reused cell that now shows a text bubble hides its memo view and makes it forget the memo.
++    /// Reconfiguring a cell replaces the inline image and the memo's spoken introduction along with its words.
+     @Test func aReusedCellLetsTheMemoGo() throws {
+         let style = ChatStyle.make(category: .large)
+-        func row(_ text: String) -> ChatRow {
++        func row(_ text: String) throws -> ChatRow {
+             let message = ChatMessage(id: "stored-row-9-user", role: .user, parts: [.text(text)], timestamp: Date(), rowId: 9)
+             let input = ChatRowBuilder.Input(messages: [message], isRunning: false, botName: "Ivy", expanded: [], scope: "t|ivy|s")
+-            return ChatRowBuilder.build(input).first(where: \.isBubble)!
++            return try #require(ChatRowBuilder.build(input).filter(\.isBubble).first)
+         }
+-        let memoRow = row("MEDIA:\"/g/voice-memo.m4a\"\n\nVoice memo transcript: Pick up milk.")
+-        let textRow = row("Just words.")
+-        let cell = ChatBubbleCell(style: .default, reuseIdentifier: nil)
+-        let memoLayout = TextLayout.make(memoRow, width: 402, style: style)
+-        cell.frame = CGRect(x: 0, y: 0, width: 402, height: memoLayout.height)
+-        cell.configure(memoRow, layout: memoLayout)
+-        let view = try #require(Self.memoView(in: cell))
+-        #expect(view.geometry != nil && !view.isHidden)
+-        let textLayout = TextLayout.make(textRow, width: 402, style: style)
+-        cell.configure(textRow, layout: textLayout)
+-        #expect(view.isHidden)
+-        #expect(view.geometry == nil, "the hidden view keeps no memo")
++        let memoRow = try row("MEDIA:\"/g/voice-memo.m4a\"\n\nVoice memo transcript: Pick up milk.")
++        let textRow = try row("Just words.")
++        let cell = ChatBubbleCell(style: .default, reuseIdentifier: ChatBubbleCell.reuse)
++        func display(_ row: ChatRow) throws -> NSAttributedString {
++            let layout = TextLayout.make(row, width: 402, style: style)
++            cell.frame = CGRect(x: 0, y: 0, width: 402, height: layout.height)
++            cell.configure(row, layout: layout)
++            cell.layoutIfNeeded()
++            let block = try Self.drawnBlock(in: cell)
++            return try #require(block.drawnPieces.first?.textKit?.text)
++        }
++
++        let memo = try display(memoRow)
++        let bubble = try #require(cell.mediaView.superview)
++        #expect(bubble.isAccessibilityElement)
++        #expect(bubble.accessibilityLabel == "You sent a voice memo. Pick up milk.")
++        try #require(memo.string == "\u{FFFC}Pick up milk.")
++        #expect(memo.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
++
++        let plain = try display(textRow)
++        try #require(plain.string == "Just words.")
++        #expect(plain.attribute(.attachment, at: 0, effectiveRange: nil) == nil)
++        #expect(bubble.accessibilityLabel == "You said: Just words.")
++
++        cell.prepareForReuse()
++        let again = try display(memoRow)
++        #expect(again.string == memo.string)
++        #expect(bubble.accessibilityLabel == "You sent a voice memo. Pick up milk.")
+     }
+ 
+     // MARK: Helpers (shared with the layout tests)
+ 
+-    static func memoView(in view: UIView) -> MemoBubbleView? {
+-        if let memo = view as? MemoBubbleView { return memo }
+-        for sub in view.subviews { if let hit = memoView(in: sub) { return hit } }
++    static func drawnBlock(in cell: ChatBubbleCell) throws -> BlockView {
++        let bubble = try #require(cell.mediaView.superview)
++        let blocks = bubble.subviews.compactMap { $0 as? BlockView }.filter { !$0.isHidden }
++        try #require(blocks.count == 1)
++        let block = try #require(blocks.first)
++        #expect(!bubble.isHidden && !block.drawnPieces.isEmpty)
++        #expect(block.accessibleControls.isEmpty)
++        #expect(descendant(MemoBubbleView.self, in: bubble) == nil)
++        return block
++    }
++
++    static func descendant<T: UIView>(_ type: T.Type, in view: UIView, id: String? = nil) -> T? {
++        if let hit = view as? T, id == nil || view.accessibilityIdentifier == id { return hit }
++        for sub in view.subviews {
++            if let hit = descendant(type, in: sub, id: id) { return hit }
++        }
+         return nil
+     }
+-
+-    /// The frames of what a memo view draws: each visible part, a button by its title (its 44 pt target may reach into
+-    /// the padding).
+-    static func drawnFrames(_ view: MemoBubbleView) -> [CGRect] {
+-        view.subviews.filter { !$0.isHidden && $0.alpha > 0 }.compactMap { sub -> CGRect? in
+-            if let button = sub as? UIButton {
+-                button.layoutIfNeeded()
+-                guard let title = button.titleLabel, title.bounds.height > 0 else { return nil }
+-                return view.convert(title.bounds, from: title)
+-            }
+-            return sub.frame
+-        }
+-    }
+-
+-    /// Every part's frame by identity (visible or not), to compare before and after.
+-    static func frames(_ view: MemoBubbleView) -> [CGRect] { view.subviews.map(\.frame) }
+ }

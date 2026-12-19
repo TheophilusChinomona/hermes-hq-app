@@ -20,23 +20,24 @@ export function TaskSelection({
   apply: ApplyTaskChange
   close: () => void
 }) {
-  const [action, select] = useState(() =>
-    items.length && items.every((item) => item.due && dates.day(item.due) < dates.today)
-      ? 'date'
-      : 'complete',
-  )
+  const [chosen, select] = useState('')
+  const overdue = items.length > 0 && items.every((item) => item.due && dates.day(item.due) < dates.today)
+  const action = chosen || (overdue ? 'date' : 'complete')
   const [moveTo, move] = useState('')
   const [priority, assign] = useState(0)
   const [date, schedule] = useState(dates.tomorrow)
   const messageId = useId()
   const [conflict, setConflict] = useState<string>()
   const blocked = items.find((t) => t.id === conflict)
-  const [confirm, setConfirm] = useState(false)
+  // Tasks replaces the selection on each toggle. Returning to the same IDs
+  // must still require a fresh confirmation, without resetting the action.
+  const [confirmed, setConfirm] = useState<HQTask[]>()
+  const confirm = confirmed === items
   async function save() {
     if (busy || !items.length) return
     if (action === 'delete') {
       if (!confirm) {
-        setConfirm(true)
+        setConfirm(items)
         return
       }
       if (await apply({ kind: 'delete', items: items.map(({ id, rev }) => ({ id, rev })) }, 'Tasks removed'))
@@ -78,7 +79,7 @@ export function TaskSelection({
           value={action}
           onChange={(e) => {
             select(e.target.value)
-            setConfirm(false)
+            setConfirm(undefined)
             setConflict(undefined)
           }}
         >
@@ -99,6 +100,7 @@ export function TaskSelection({
             disabled={busy}
             value={date}
             onChange={(e) => {
+              select('date')
               schedule(e.target.value)
               setConflict(undefined)
             }}

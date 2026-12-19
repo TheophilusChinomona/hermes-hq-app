@@ -110,7 +110,8 @@ function addBoard(p: Page, data: Work) {
 function manageBoard(p: Page, b: Data) {
   const id = text(b.id),
     title = boardTitle(b),
-    archived = boardArchived(b)
+    archived = boardArchived(b),
+    color = b.color ?? at(b, 'appearance', 'color')
   p.group('Board settings', [
     row(
       title,
@@ -124,7 +125,7 @@ function manageBoard(p: Page, b: Data) {
           textField(
             'color',
             'Accent color',
-            b.color ?? at(b, 'appearance', 'color'),
+            color,
             true,
             'Leave blank to clear the accent.',
           ),
@@ -132,17 +133,20 @@ function manageBoard(p: Page, b: Data) {
         'Change this shared board · ' + title,
         async (v) => {
           await checkBoard(p, b)
-          await p.call(
+          const description = v.description.trim()
+          const saved = await p.call(
             upsert,
             {
               id,
               name: v.name,
-              description: v.description.trim(),
-              ...(v.color ? { color: v.color } : { clearAppearance: true }),
+              description,
+              ...(v.color ? { color: v.color } : color ? { clearAppearance: ['color'] } : {}),
             },
             grant,
           )
-          return 'Board updated.'
+          return !description && at(saved, 'board', 'description')
+            ? 'Board updated. This gateway kept the previous description. Enter new text to replace it.'
+            : 'Board updated.'
         },
         { grant },
       ),

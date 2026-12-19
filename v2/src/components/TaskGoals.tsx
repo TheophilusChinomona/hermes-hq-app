@@ -5,6 +5,7 @@ import type { GoalFields } from '../shared/taskActions'
 import { quickGoal, taskCalendar } from '../shared/taskSchedule'
 import type { HQTask, ListedGoal } from '../shared/tasks'
 import { Button, Row, Section } from './ui'
+import { useToday } from './useToday'
 import { move, Reorder, useProtect, type SubpageProps } from './TaskTools'
 
 const status = { active: 'Active', paused: 'Paused', achieved: 'Achieved', let_go: 'Let go' }
@@ -41,7 +42,8 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
   const [literal, keepLiteral] = useState(false)
   const language = useHQ((s) => s.prefs.language)
   const timezone = useHQ((s) => s.prefs.timezone)
-  const dates = useMemo(() => taskCalendar(language, timezone), [language, timezone])
+  const today = useToday(timezone)
+  const dates = useMemo(() => taskCalendar(language, timezone), [language, timezone, today])
   useProtect(dirty, protect, 'goal')
   function choose(next?: ListedGoal | null) {
     edit(next)

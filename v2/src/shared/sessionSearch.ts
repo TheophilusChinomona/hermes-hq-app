@@ -1,6 +1,6 @@
 import type { CanonicalSessionListRow } from '../../vendor/hermes/gateway-contract.generated'
 import { searchRanges, searchText } from './searchText'
-import { cleanPreviewText } from '../hq/bot-preview'
+import { cleanPreviewText, previewSource } from '../hq/bot-preview'
 
 export type SessionMatch = {
   row: CanonicalSessionListRow
@@ -10,10 +10,17 @@ export type SessionMatch = {
 }
 export type SessionMatches = { matches: SessionMatch[]; partial: boolean }
 
+// `__init__.py` in code matches as written and as init.py.
+const withoutMarkers = (text: string) => text.replace(/\*\*|__|~~/g, '').replace(/\s+/g, ' ')
+
 export function sessionMatchesText(row: CanonicalSessionListRow, query: string, bot = '') {
   const text = searchText(query.trim())
   return [bot, row.title, row.root_title, row.id, row.session_id, row.resolved_id, row.cwd, row.workspace,
-    cleanPreviewText(row.preview), cleanPreviewText(row.last_reply)]
+    // Some gateways send a preview that is already cleaned. Cleaning it again would drop the marks in a code name.
+    ...[row.preview, row.last_reply].flatMap(value => {
+      const clean = cleanPreviewText(value)
+      return [clean, withoutMarkers(clean), previewSource(value)]
+    })]
     .some(value => typeof value === 'string' && searchText(value).includes(text))
 }
 
@@ -26,8 +33,8 @@ export function searchExcerpt(raw: string, query: string) {
   const clean = cleanPreviewText(value.replace(/^\s*\d+\s*(?:[|│→]\s*|\t)/gm, ''))
     .replace(/\s+/g,' ').trim()
   const words = query.trim().split(/\s+/).filter(Boolean)
-  const folded = searchText(clean)
-  if (!words.length || words.some(token => !searchText(token) || !folded.includes(searchText(token)))) return ''
+  const folded = searchText(clean), plain = withoutMarkers(folded)
+  if (!words.length || words.map(searchText).some(token => !token || !(folded.includes(token) || plain.includes(token)))) return ''
   const word = words.find(token => token.length > 1) ?? words[0]
   const chars = Array.from(clean)
   if (chars.length <= 140) return clean

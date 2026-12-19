@@ -1,0 +1,1213 @@
+diff --git a/App/OpenClaw/Channels/OpenClawChannelDetailSheet.swift b/App/OpenClaw/Channels/OpenClawChannelDetailSheet.swift
+index 72cee44..bfadc04 100644
+--- a/App/OpenClaw/Channels/OpenClawChannelDetailSheet.swift
++++ b/App/OpenClaw/Channels/OpenClawChannelDetailSheet.swift
+@@ -12,7 +12,7 @@ struct OpenClawChannelDetailSheet: View {
+     @Environment(\.dismiss) private var dismiss
+ 
+     @State private var configDraft = "{}"
+-    @State private var configBaseHash: String?
++    @State private var configEditor: OpenClawConfigObjectEditor?
+     @State private var schemaHelpText: String?
+     @State private var loadingConfig = false
+     @State private var savingConfig = false
+@@ -476,7 +476,8 @@ struct OpenClawChannelDetailSheet: View {
+                                 .foregroundStyle(Color.hqLabel2)
+                         }
+                     }
+-                } else {
++                } else if let configEditor {
++                    OCHint(configEditor.editingHint)
+                     TextEditor(text: $configDraft)
+                         .font(Font.hqSystem(.caption, design: .monospaced))
+                         .foregroundStyle(Color.hqLabel)
+@@ -487,6 +488,7 @@ struct OpenClawChannelDetailSheet: View {
+                         .padding(.horizontal, dp(8))
+                         .padding(.vertical, dp(6))
+                         .ocCardBack(.control, fill: OCColor.inset)
++                        .disabled(savingConfig)
+                         .accessibilityLabel("Channel configuration")
+                     HStack {
+                         Spacer(minLength: 0)
+@@ -494,25 +496,31 @@ struct OpenClawChannelDetailSheet: View {
+                             Task { await saveChannelConfig() }
+                         }
+                         .ocButton(.primary)
+-                        .disabled(savingConfig)
++                        .disabled(savingConfig || configDraft == configEditor.text)
+                         .accessibilityLabel("Save channel configuration")
+                     }
++                } else {
++                    Button("Reload configuration") { Task { await loadChannelConfig() } }.ocButton()
+                 }
+             }
+         }
+     }
+ 
+-    private func loadChannelConfig() async {
++    private func loadChannelConfig(afterSaving submitted: String? = nil) async {
++        guard !loadingConfig, !savingConfig || submitted != nil else { return }
++        if let baseline = submitted ?? configEditor?.text, configDraft != baseline { return }
++        let draft = configDraft
+         loadingConfig = true
++        localError = nil
+         defer { loadingConfig = false }
+-        if let snap = try? await OpenClawConfigPatcher.fetch(client: model.client) {
+-            configBaseHash = snap.hash
+-            let existing = snap.effectiveConfig["channels"]?[channel.id] ?? .object([:])
+-            if let data = try? existing.encoded(),
+-               let obj = try? JSONSerialization.jsonObject(with: data),
+-               let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) {
+-                configDraft = String(decoding: pretty, as: UTF8.self)
+-            }
++        do {
++            let snap = try await OpenClawConfigPatcher.fetch(client: model.client)
++            guard draft == configDraft else { return }
++            let editor = try OpenClawConfigObjectEditor(snapshot: snap, path: ["channels", channel.id])
++            configEditor = editor
++            configDraft = editor.text
++        } catch {
++            localError = OpenClawErrors.message(for: error)
+         }
+         if let lookup = try? await model.client.openClawNativeRequest(
+             "config.schema.lookup",
+@@ -524,26 +532,16 @@ struct OpenClawChannelDetailSheet: View {
+     }
+ 
+     private func saveChannelConfig() async {
++        guard let configEditor, model.isAdmin, !savingConfig, !loadingConfig else { return }
+         localError = nil
+         localNotice = nil
+-        guard let data = configDraft.data(using: .utf8),
+-              let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+-              parsed.object != nil else {
+-            localError = "Channel config must be a valid JSON object."
+-            return
+-        }
+         savingConfig = true
+         defer { savingConfig = false }
+-        let patch: JSONValue = .object(["channels": .object([channel.id: parsed])])
+         do {
+-            _ = try await OpenClawConfigPatcher.patch(
+-                client: model.client,
+-                patchObject: patch,
+-                note: "channels: update \(channel.id)",
+-                baseHash: configBaseHash
+-            )
++            let submitted = configDraft
++            try await configEditor.save(submitted, client: model.client, note: "channels: update \(channel.id)")
+             localNotice = "Saved channels.\(channel.id) configuration."
+-            await loadChannelConfig()
++            await loadChannelConfig(afterSaving: submitted)
+             await model.load(probe: false)
+         } catch {
+             localError = OpenClawErrors.message(for: error)
+diff --git a/App/OpenClaw/Config/OpenClawConfigFormView.swift b/App/OpenClaw/Config/OpenClawConfigFormView.swift
+index 02c2269..916d6d9 100644
+--- a/App/OpenClaw/Config/OpenClawConfigFormView.swift
++++ b/App/OpenClaw/Config/OpenClawConfigFormView.swift
+@@ -1,6 +1,6 @@
+ // Schema-driven OpenClaw config section editor, laid out from the look kit (OpenClawLookKit.swift):
+ // one card of rows with the help under each name. Switches, choices, number steppers, text and secret fields
+-// (redacted-safe: blank keeps the stored secret) and lists of text (auto `replacePaths` when a list shrinks) save as
++// (redacted-safe: blank keeps the stored secret) and lists of text (auto `replacePaths` for list edits) save as
+ // they change; nested groups are header rows with their settings indented under them; `null` resets to the default;
+ // `config.schema.lookup` gives the reload impact.
+ 
+@@ -371,11 +371,11 @@ struct OpenClawConfigNodeEditor: View {
+         }
+     }
+ 
+-    private func save(_ field: OpenClawConfigField, _ value: JSONValue, replacePaths: [String] = [], note: String? = nil) {
++    private func save(_ field: OpenClawConfigField, _ value: JSONValue, note: String? = nil) {
+         let dot = field.id
+         let line = note ?? (value.isNull ? "config: reset \(dot)" : "config: set \(dot)")
+         Task {
+-            _ = await model.patchPath(field.path, value: value, replacePaths: replacePaths, note: line)
++            _ = await model.patchPath(field.path, value: value, note: line)
+         }
+     }
+ 
+@@ -565,8 +565,7 @@ struct OpenClawConfigNodeEditor: View {
+     private func listRow(_ field: OpenClawConfigField, current: JSONValue?) -> some View {
+         let items = (current?.array ?? []).compactMap(\.string)
+         return OpenClawConfigListCell(title: field.title, help: field.help, items: items, disabled: !canWrite) { next in
+-            let replace = OpenClawConfigSchemaSupport.needsReplacePath(original: current, updatedArrayCount: next.count)
+-            save(field, .array(next.map(JSONValue.string)), replacePaths: replace ? [field.id] : [], note: "config: update \(field.id)")
++            save(field, .array(next.map(JSONValue.string)), note: "config: update \(field.id)")
+         }
+         .openClawConfigRow(depth: field.depth)
+     }
+diff --git a/App/OpenClaw/Config/OpenClawSecretsView.swift b/App/OpenClaw/Config/OpenClawSecretsView.swift
+index 15ef777..30927fb 100644
+--- a/App/OpenClaw/Config/OpenClawSecretsView.swift
++++ b/App/OpenClaw/Config/OpenClawSecretsView.swift
+@@ -52,6 +52,7 @@ final class OpenClawSecretsModel {
+     var draftKind = "secret"
+     var userPinnedKind = false
+     var draftAllowedHosts = ""
++    private var originalAllowedHosts = ""
+ 
+     // Bulk `.env` import modal state
+     var showingBulkImport = false
+@@ -207,6 +208,7 @@ final class OpenClawSecretsModel {
+         draftValue = ""
+         draftKind = "secret"
+         userPinnedKind = false
++        originalAllowedHosts = ""
+         draftAllowedHosts = ""
+         errorMessage = nil
+         showingEditor = true
+@@ -218,7 +220,8 @@ final class OpenClawSecretsModel {
+         draftValue = entry.kind == "env" ? (entry.value ?? "") : ""
+         draftKind = entry.kind
+         userPinnedKind = true
+-        draftAllowedHosts = entry.allowedHosts.joined(separator: "\n")
++        originalAllowedHosts = entry.allowedHosts.joined(separator: "\n")
++        draftAllowedHosts = originalAllowedHosts
+         errorMessage = nil
+         showingEditor = true
+     }
+@@ -241,7 +244,7 @@ final class OpenClawSecretsModel {
+             value: draftValue,
+             kind: draftKind,
+             allowedHostsRaw: draftAllowedHosts,
+-            includeAllowedHosts: draftKind == "secret"
++            includeAllowedHosts: draftKind == "secret" && draftAllowedHosts != originalAllowedHosts
+         )
+         switch built {
+         case .failure(let err):
+@@ -970,8 +973,7 @@ struct OpenClawSecretEditorSheet: View {
+     private var hostsField: some View {
+         OCFieldGroup(
+             "Allowed hosts",
+-            hint: "Exact hostnames only, one per line or comma-separated. No wildcards or ports."
+-                + (model.editingExistingName != nil ? " Leave blank to keep the existing hosts." : " Leave blank to allow any host.")
++            hint: "Exact hostnames only, one per line or comma-separated. No wildcards or ports. Leave blank to allow any host."
+         ) {
+             TextEditor(text: $model.draftAllowedHosts)
+                 .font(OCLook.mono)
+diff --git a/App/OpenClaw/MCP/OpenClawMCPView.swift b/App/OpenClaw/MCP/OpenClawMCPView.swift
+index bc42b22..4259799 100644
+--- a/App/OpenClaw/MCP/OpenClawMCPView.swift
++++ b/App/OpenClaw/MCP/OpenClawMCPView.swift
+@@ -117,6 +117,7 @@ final class OpenClawMCPModel {
+     var appSettingsServers: [String] = []
+     var onboardingOffers: [OnboardingOffer] = []
+     var baseHash: String?
++    private var activeServers: JSONValue?
+     var loading = false
+     var busy = false
+     var errorMessage: String?
+@@ -178,6 +179,7 @@ final class OpenClawMCPModel {
+         do {
+             let snap = try await OpenClawConfigPatcher.fetch(client: client, timeout: .seconds(15))
+             baseHash = snap.hash
++            activeServers = snap.rawResponse["config"]?["mcp"]?["servers"]
+             let mcpNode = snap.effectiveConfig["mcp"]
+             mcpAppsEnabled = mcpNode?["apps"]?["enabled"]?.bool ?? false
+             let mcpMap = mcpNode?["servers"]?.object ?? [:]
+@@ -404,12 +406,19 @@ final class OpenClawMCPModel {
+     }
+ 
+     func removeServer(_ server: ServerRow) async {
++        guard !busy, !loading, isAdmin else { return }
++        guard let baseHash, servers.first(where: { $0.id == server.id })?.rawObject == server.rawObject else {
++            errorMessage = "Refresh and review the server before removing it."
++            return
++        }
+         busy = true
+         errorMessage = nil
+         noticeMessage = nil
+         defer { busy = false }
+         let patch: JSONValue = .object(["mcp": .object(["servers": .object([server.id: .null])])])
+-        let replacePaths = OpenClawMCPSupport.removeServerReplacePaths(name: server.id, existingObj: server.rawObject)
++        let replacePaths = OpenClawMCPSupport.removeServerReplacePaths(
++            name: server.id, existingObj: server.rawObject, active: activeServers?[server.id]
++        )
+         do {
+             _ = try await OpenClawConfigPatcher.patch(
+                 client: client,
+diff --git a/App/OpenClaw/OpenClawConfigSecretsView.swift b/App/OpenClaw/OpenClawConfigSecretsView.swift
+index 25ccd8c..b3370b8 100644
+--- a/App/OpenClaw/OpenClawConfigSecretsView.swift
++++ b/App/OpenClaw/OpenClawConfigSecretsView.swift
+@@ -77,7 +77,8 @@ final class OpenClawConfigModel {
+     var configRevisionHash: String?
+     var appliedConfigHash: String?
+     var writeError: String?
+-    var effectiveConfig: JSONValue = .object([:])
++    private var snapshot: OpenClawConfigSnapshot?
++    var effectiveConfig: JSONValue { snapshot?.effectiveConfig ?? .object([:]) }
+     var rawText = ""
+     var originalText = ""
+     var issues: [ValidationIssue] = []
+@@ -92,7 +93,7 @@ final class OpenClawConfigModel {
+     var activeSectionKey: String?
+ 
+     // Lifecycle & live conflict
+-    var hasSnapshot = false
++    var hasSnapshot: Bool { snapshot != nil }
+     var confirmReload = false
+     var loading = false
+     var saving = false
+@@ -209,7 +210,7 @@ final class OpenClawConfigModel {
+                 return
+             }
+             let res = snap.rawResponse
+-            hasSnapshot = true
++            snapshot = snap
+             path = res["path"]?.string ?? ""
+             valid = snap.valid
+             exists = res["exists"]?.bool ?? false
+@@ -218,7 +219,6 @@ final class OpenClawConfigModel {
+             configRevisionHash = RosterText.trimmed(res["configRevisionHash"])
+             appliedConfigHash = RosterText.trimmed(res["appliedConfigHash"])
+             writeError = RosterText.trimmed(res["writeError"])
+-            effectiveConfig = snap.effectiveConfig
+ 
+             if let raw = snap.rawText {
+                 rawText = raw
+@@ -299,7 +299,6 @@ final class OpenClawConfigModel {
+     func patchPath(
+         _ segments: [String],
+         value: JSONValue,
+-        replacePaths: [String] = [],
+         note: String
+     ) async -> Bool {
+         guard !busy, !isDirty, isAdmin else { return false }
+@@ -307,7 +306,7 @@ final class OpenClawConfigModel {
+             errorMessage = "Gateway config currently has validation issues; switch to Raw to repair and save."
+             return false
+         }
+-        guard let hash = baseHash, !hash.isEmpty else {
++        guard let hash = baseHash, !hash.isEmpty, snapshot?.hash == hash else {
+             errorMessage = "Gateway config hash unavailable; refresh before saving."
+             return false
+         }
+@@ -322,8 +321,7 @@ final class OpenClawConfigModel {
+                 client: client,
+                 patchObject: patchObj,
+                 note: note,
+-                baseHash: hash,
+-                replacePaths: replacePaths
++                replacingListsIn: snapshot
+             )
+             if let newHash = res["hash"]?.string { baseHash = newHash }
+             noticeMessage = res["restarted"]?.bool == true ? "Saved & gateway reloaded." : "Saved \(segments.joined(separator: "."))."
+diff --git a/App/OpenClaw/OpenClawModelsSearchView.swift b/App/OpenClaw/OpenClawModelsSearchView.swift
+--- a/App/OpenClaw/OpenClawModelsSearchView.swift
++++ b/App/OpenClaw/OpenClawModelsSearchView.swift
+@@ -104,6 +104,8 @@
+         var apiKeyEnvVar: String?
+         var apiKeySupported: Bool
+         var profileOrderLocked: Bool
++        /// Accounts outside a saved order are visible for testing and logout, but skipped for sign-in.
++        var priorityCount: Int
+         var plan: String?
+         var usageSummary: String?
+         var windows: [UsageWindow]
+@@ -170,9 +172,9 @@
+     var defaultFastMode = ""
+     var defaultPrimaryModel = ""
+     var defaultFallbacks: [String] = []
+-    var originalFallbacks: JSONValue?
++    private var defaultsSnapshot: OpenClawConfigSnapshot?
++    private var fallbackDraftHash: String?
+     var defaultThinking = ""
+-    var configBaseHash: String?
+     var showingDefaultsEditor = false
+     var newFallbackModel = ""
+     /// The fallback sheet's list, saved with its Save.
+@@ -315,12 +317,12 @@
+             let parsedCaps: [ProviderCapability] = (res["providerCapabilities"]?.array ?? []).compactMap { c in
+                 guard let p = c["provider"]?.string, !p.isEmpty else { return nil }
+                 let opts: [LoginOption] = (c["loginOptions"]?.array ?? []).compactMap { o in
+-                    guard let choice = RosterText.trimmed(o["authChoice"]) else { return nil }
++                    guard let choice = RosterText.nonBlank(o["id"]?.string) ?? RosterText.nonBlank(o["authChoice"]?.string) else { return nil }
+                     return LoginOption(
+                         authChoice: choice,
+                         label: RosterText.trimmed(o["label"]) ?? choice,
+                         hint: RosterText.trimmed(o["hint"]),
+-                        method: RosterText.trimmed(o["method"])
++                        method: RosterText.trimmed(o["kind"]) ?? RosterText.trimmed(o["method"])
+                     )
+                 }
+                 return ProviderCapability(
+@@ -335,8 +337,9 @@
+ 
+             providers = (res["providers"]?.array ?? []).compactMap { p in
+                 guard let id = p["provider"]?.string, !id.isEmpty else { return nil }
++                var seen = Set<String>()
+                 let profs: [ProfileRow] = (p["profiles"]?.array ?? []).compactMap { pr in
+-                    guard let pid = pr["profileId"]?.string else { return nil }
++                    guard let pid = RosterText.nonBlank(pr["profileId"]?.string), seen.insert(pid).inserted else { return nil }
+                     return ProfileRow(
+                         id: pid,
+                         type: pr["type"]?.string ?? "api_key",
+@@ -348,6 +351,16 @@
+                         logoutSupported: pr["logoutSupported"]?.bool ?? false
+                     )
+                 }
++                // The gateway lists profiles by ID and sends the sign-in order separately.
++                var ordered = profs
++                var priorityCount = profs.count
++                if let order = p["profileOrder"]?.array, !order.isEmpty {
++                    var remaining = Dictionary(uniqueKeysWithValues: profs.map { ($0.id, $0) })
++                    let priority = order.compactMap(\.string).compactMap { remaining.removeValue(forKey: $0) }
++                    priorityCount = priority.count
++                    ordered = priority + profs.filter { remaining[$0.id] != nil }
++                }
++                let lock = p["profileOrderLocked"]
+                 let wins: [UsageWindow] = (p["usage"]?["windows"]?.array ?? []).enumerated().compactMap { idx, w in
+                     guard let label = w["label"]?.string, let pct = w["usedPercent"]?.double else { return nil }
+                     var reset: Date?
+@@ -366,11 +379,12 @@
+                     apiKeySource: RosterText.trimmed(apiKeyObj?["source"]),
+                     apiKeyEnvVar: RosterText.trimmed(apiKeyObj?["envVar"]),
+                     apiKeySupported: cap?.apiKeySupported ?? true,
+-                    profileOrderLocked: p["profileOrderLocked"]?.bool ?? false,
++                    profileOrderLocked: lock?.bool ?? (RosterText.nonBlank(lock?.string) != nil),
++                    priorityCount: priorityCount,
+                     plan: RosterText.trimmed(p["usage"]?["plan"]),
+                     usageSummary: RosterText.trimmed(p["usage"]?["summary"]),
+                     windows: wins,
+-                    profiles: profs,
++                    profiles: ordered,
+                     loginOptions: cap?.loginOptions ?? []
+                 )
+             }
+@@ -406,10 +420,7 @@
+             var names: [String: String] = [:]
+             func ref(_ m: JSONValue) -> String? {
+                 guard let id = RosterText.trimmed(m["id"] ?? m["name"]) else { return nil }
+-                if let p = RosterText.trimmed(m["provider"]), !id.contains("/") {
+-                    return "\(p)/\(id)"
+-                }
+-                return id
++                return OpenClawTranslation.openClawModelRef(model: id, provider: RosterText.trimmed(m["provider"]))
+             }
+             let ids = (mRes["models"]?.array ?? []).compactMap { m -> String? in
+                 guard let made = ref(m) else { return nil }
+@@ -428,12 +439,9 @@
+         }
+ 
+         if let snap = try? await OpenClawConfigPatcher.fetch(client: client, timeout: .seconds(12)) {
+-            configBaseHash = snap.hash
++            defaultsSnapshot = snap
+             let defaults = snap.effectiveConfig["agents"]?["defaults"]
+-            if let primary = RosterText.trimmed(defaults?["model"]?["primary"] ?? defaults?["model"]) {
+-                defaultPrimaryModel = primary
+-            }
+-            originalFallbacks = defaults?["model"]?["fallbacks"]
++            defaultPrimaryModel = RosterText.trimmed(defaults?["model"]?["primary"] ?? defaults?["model"]) ?? ""
+             defaultFallbacks = (defaults?["model"]?["fallbacks"]?.array ?? []).compactMap(\.string)
+             defaultThinking = RosterText.trimmed(defaults?["thinkingDefault"]) ?? ""
+             defaultUtilityModel = defaults?["utilityModel"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+@@ -449,7 +457,7 @@
+     // MARK: Defaults (each picker saves at once, as the web page's do)
+ 
+     /// Merges `defaults` into `agents.defaults`. A failed save says why and reads the stored values back.
+-    private func patchDefaults(_ defaults: [String: JSONValue], note: String, replacePaths: [String] = []) async -> Bool {
++    private func patchDefaults(_ defaults: [String: JSONValue], note: String) async -> Bool {
+         savingDefaults = true
+         errorMessage = nil
+         noticeMessage = nil
+@@ -459,8 +467,7 @@
+                 client: client,
+                 patchObject: .object(["agents": .object(["defaults": .object(defaults)])]),
+                 note: note,
+-                baseHash: configBaseHash,
+-                replacePaths: replacePaths
++                replacingListsIn: defaultsSnapshot
+             )
+             noticeMessage = "Saved model defaults."
+             await load(refresh: false)
+@@ -473,19 +480,15 @@
+         }
+     }
+ 
+-    /// `agents.defaults.model` with this list of fallbacks (the main model rides along, so a model stored as one
+-    /// plain id keeps it), and the path to replace when the list got shorter.
+-    private func modelPatch(primary: String, fallbacks: [String]) -> (object: JSONValue, replacePaths: [String]) {
++    /// A string-valued model must keep its primary ID when adding a fallback list.
++    private func modelPatch(primary: String, fallbacks: [String]) -> JSONValue {
+         var object: [String: JSONValue] = [:]
+         if !primary.isEmpty { object["primary"] = .string(primary) }
+-        var paths: [String] = []
+-        if !fallbacks.isEmpty || !(originalFallbacks?.array ?? []).isEmpty {
++        let stored = defaultsSnapshot?.effectiveConfig["agents"]?["defaults"]?["model"]?["fallbacks"]
++        if fallbacks != (stored?.array ?? []).compactMap(\.string) {
+             object["fallbacks"] = .array(fallbacks.map(JSONValue.string))
+-            if OpenClawConfigSchemaSupport.needsReplacePath(original: originalFallbacks, updatedArrayCount: fallbacks.count) {
+-                paths = ["agents.defaults.model.fallbacks"]
+-            }
+-        }
+-        return (.object(object), paths)
++        }
++        return .object(object)
+     }
+ 
+     /// The main model (a catalog pick, or a typed `provider/model`). It leaves the fallbacks when it was one.
+@@ -493,13 +496,12 @@
+         let next = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+         guard !next.isEmpty, next != defaultPrimaryModel else { return }
+         let kept = defaultFallbacks.filter { $0 != next }
+-        defaultPrimaryModel = next
+-        defaultFallbacks = kept
+         let patch = modelPatch(primary: next, fallbacks: kept)
+-        _ = await patchDefaults(["model": patch.object], note: "models: update default model", replacePaths: patch.replacePaths)
++        _ = await patchDefaults(["model": patch], note: "models: update default model")
+     }
+ 
+     func openFallbackEditor() {
++        fallbackDraftHash = defaultsSnapshot?.hash
+         fallbackDraft = defaultFallbacks
+         newFallbackModel = ""
+         errorMessage = nil
+@@ -528,10 +530,14 @@
+     }
+ 
+     func saveFallbacks() async {
++        guard !savingDefaults else { return }
++        guard fallbackDraftHash == defaultsSnapshot?.hash else {
++            errorMessage = "The gateway settings changed. Reopen Fallback models to review the latest order."
++            return
++        }
+         let list = fallbackDraft
+         let patch = modelPatch(primary: defaultPrimaryModel.trimmingCharacters(in: .whitespacesAndNewlines), fallbacks: list)
+-        defaultFallbacks = list
+-        if await patchDefaults(["model": patch.object], note: "models: update default fallbacks", replacePaths: patch.replacePaths) {
++        if await patchDefaults(["model": patch], note: "models: update default fallbacks") {
+             showingDefaultsEditor = false
+         }
+     }
+@@ -663,32 +669,33 @@
+ 
+     func moveProfile(_ provider: ProviderRow, at index: Int, direction: Int) async {
+         let target = index + direction
+-        guard target >= 0, target < provider.profiles.count else { return }
+-        var ids = provider.profiles.map(\.id)
++        var ids = provider.profiles.prefix(provider.priorityCount).map(\.id)
++        guard ids.indices.contains(index), ids.indices.contains(target) else { return }
+         ids.swapAt(index, target)
+-        await setProfileOrder(provider: provider.id, profileIds: ids)
++        await setProfileOrder(provider: provider, profileIds: ids)
+     }
+ 
+     /// A dragged account takes the place of the one it was dropped on.
+     func moveProfile(_ provider: ProviderRow, id: String, onto targetId: String) async {
+-        var ids = provider.profiles.map(\.id)
++        var ids = provider.profiles.prefix(provider.priorityCount).map(\.id)
+         guard id != targetId, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: targetId) else { return }
+         ids.remove(at: from)
+         ids.insert(id, at: to)
+-        await setProfileOrder(provider: provider.id, profileIds: ids)
++        await setProfileOrder(provider: provider, profileIds: ids)
+     }
+ 
+     func resetProfileOrder(provider: ProviderRow) async {
+-        await setProfileOrder(provider: provider.id, profileIds: nil)
+-    }
+-
+-    private func setProfileOrder(provider: String, profileIds: [String]?) async {
+-        busyProvider = provider
++        await setProfileOrder(provider: provider, profileIds: nil)
++    }
++
++    private func setProfileOrder(provider: ProviderRow, profileIds: [String]?) async {
++        guard isAdmin, !provider.profileOrderLocked, !loading, busyProvider == nil, providers.contains(provider) else { return }
++        busyProvider = provider.id
+         errorMessage = nil
+         noticeMessage = nil
+         defer { busyProvider = nil }
+ 
+-        var params: [String: JSONValue] = ["provider": .string(provider)]
++        var params: [String: JSONValue] = ["provider": .string(provider.id)]
+         if let profileIds { params["profileIds"] = .array(profileIds.map(JSONValue.string)) }
+         if !selectedAgentId.isEmpty { params["agentId"] = .string(selectedAgentId) }
+ 
+@@ -735,9 +742,6 @@
+ 
+         let primaryTrim = defaultPrimaryModel.trimmingCharacters(in: .whitespacesAndNewlines)
+         let thinkingTrim = defaultThinking.trimmingCharacters(in: .whitespacesAndNewlines)
+-        let fbPath = "agents.defaults.model.fallbacks"
+-        let replacePaths = OpenClawConfigSchemaSupport.needsReplacePath(original: originalFallbacks, updatedArrayCount: defaultFallbacks.count)
+-            ? [fbPath] : []
+ 
+         let defaultsObj: [String: JSONValue] = [
+             "model": .object([
+@@ -751,8 +755,7 @@
+                 client: client,
+                 patchObject: .object(["agents": .object(["defaults": .object(defaultsObj)])]),
+                 note: "models: update default primary/fallbacks/thinking",
+-                baseHash: configBaseHash,
+-                replacePaths: replacePaths
++                replacingListsIn: defaultsSnapshot
+             )
+             showingDefaultsEditor = false
+             noticeMessage = "Saved default models configuration."
+@@ -997,6 +1000,7 @@
+ /// small field for a custom model id.
+ private struct OpenClawModelsSheets: ViewModifier {
+     @Bindable var model: OpenClawModelsModel
++    @State private var afterChooser: (() -> Void)?
+ 
+     func body(content: Content) -> some View {
+         content
+@@ -1004,8 +1008,16 @@
+                                         set: { if !$0 { model.editingProviderId = nil; model.apiKeyDraft = "" } })) {
+                 OpenClawModelsKeySheet(model: model)
+             }
+-            .sheet(isPresented: $model.showingAddProvider) {
+-                OpenClawModelsConnectSheet(model: model)
++            .sheet(isPresented: $model.showingAddProvider, onDismiss: {
++                // Present the next sheet after the chooser finishes dismissing.
++                let show = afterChooser
++                afterChooser = nil
++                show?()
++            }) {
++                OpenClawModelsConnectSheet(model: model) { action in
++                    afterChooser = action
++                    model.showingAddProvider = false
++                }
+             }
+             .sheet(isPresented: $model.showingDefaultsEditor) {
+                 OpenClawModelsFallbackSheet(model: model)
+@@ -1476,11 +1488,13 @@
+     private typealias Profile = OpenClawModelsModel.ProfileRow
+ 
+     private var busy: Bool { model.busyProvider != nil }
+-    private var reorderable: Bool { model.isAdmin && provider.profiles.count > 1 && !provider.profileOrderLocked }
++    private var canClearOrder: Bool { model.isAdmin && !provider.profileOrderLocked
++        && (provider.profiles.count > 1 || provider.priorityCount < provider.profiles.count) }
++    private var reorderable: Bool { canClearOrder && provider.priorityCount > 1 }
+     private var canConnect: Bool { model.isAdmin && provider.profiles.isEmpty && !provider.loginOptions.isEmpty }
+     private var canSetKey: Bool { model.isAdmin && provider.apiKeySupported }
+     private var hasActions: Bool {
+-        model.isAdmin && (provider.canProbe || canConnect || canSetKey || provider.canRemoveApiKey || (reorderable && !wide))
++        model.isAdmin && (provider.canProbe || canConnect || canSetKey || provider.canRemoveApiKey || (canClearOrder && !wide))
+     }
+ 
+     var body: some View {
+@@ -1595,7 +1609,7 @@
+                         .fixedSize(horizontal: false, vertical: true)
+                 }
+                 .frame(maxWidth: .infinity, alignment: .leading)
+-                if wide && reorderable { clearOrderButton }
++                if wide && canClearOrder { clearOrderButton }
+                 if model.isAdmin && (!provider.loginOptions.isEmpty || provider.apiKeySupported) { addAccountMenu }
+             }
+             ForEach(Array(provider.profiles.enumerated()), id: \.element.id) { index, profile in
+@@ -1673,9 +1687,10 @@
+ 
+     private func accountRow(_ profile: Profile, at index: Int) -> some View {
+         let open = openDetails.contains(profile.id)
++        let inOrder = index < provider.priorityCount
+         return VStack(alignment: .leading, spacing: dp(8)) {
+             HStack(alignment: .center, spacing: dp(10)) {
+-                if reorderable {
++                if reorderable && inOrder {
+                     Image(systemName: "line.3.horizontal")
+                         .font(Font.hq(.footnote))
+                         .foregroundStyle(Color.hqLabel3)
+@@ -1695,6 +1710,9 @@
+                         .lineLimit(1).truncationMode(.middle)
+                     Text("\(typeWords(profile)) · \(sourceWords(profile))").font(Font.hq(.caption)).foregroundStyle(Color.hqLabel2)
+                         .lineLimit(1)
++                    if !inOrder {
++                        Text("Skipped in sign-in order").font(Font.hq(.caption)).foregroundStyle(Color.hqLabel2)
++                    }
+                     Button { toggleDetails(profile.id) } label: {
+                         HStack(spacing: dp(4)) {
+                             Image(systemName: "chevron.right").font(Font.hq(.caption2, weight: .semibold))
+@@ -1727,19 +1745,19 @@
+         }
+         .contentShape(Rectangle())
+         .dropDestination(for: String.self) { dropped, _ in
+-            guard reorderable, let id = dropped.first, id != profile.id,
+-                  provider.profiles.contains(where: { $0.id == id }) else { return false }
++            guard reorderable, inOrder, !busy, let id = dropped.first, id != profile.id,
++                  provider.profiles.prefix(provider.priorityCount).contains(where: { $0.id == id }) else { return false }
+             Task { await model.moveProfile(provider, id: id, onto: profile.id) }
+             return true
+         }
+         .contextMenu {
+-            if reorderable {
++            if reorderable && inOrder {
+                 if index > 0 {
+                     Button { Task { await model.moveProfile(provider, at: index, direction: -1) } } label: {
+                         Label("Move up", systemImage: "arrow.up")
+                     }
+                 }
+-                if index + 1 < provider.profiles.count {
++                if index + 1 < provider.priorityCount {
+                     Button { Task { await model.moveProfile(provider, at: index, direction: 1) } } label: {
+                         Label("Move down", systemImage: "arrow.down")
+                     }
+@@ -1779,7 +1797,7 @@
+                         .ocButton()
+                         .disabled(busy)
+                         .accessibilityLabel("Test connection for \(name(profile))")
+-                    if reorderable {
++                    if reorderable && index(of: profile) < provider.priorityCount {
+                         if index(of: profile) > 0 {
+                             Button { Task { await model.moveProfile(provider, at: index(of: profile), direction: -1) } } label: {
+                                 Image(systemName: "arrow.up")
+@@ -1788,7 +1806,7 @@
+                             .disabled(busy)
+                             .accessibilityLabel("Move \(name(profile)) up")
+                         }
+-                        if index(of: profile) + 1 < provider.profiles.count {
++                        if index(of: profile) + 1 < provider.priorityCount {
+                             Button { Task { await model.moveProfile(provider, at: index(of: profile), direction: 1) } } label: {
+                                 Image(systemName: "arrow.down")
+                             }
+@@ -1918,7 +1936,7 @@
+                     .ocButton(.danger)
+                     .disabled(busy)
+             }
+-            if reorderable && !wide { clearOrderButton }
++            if canClearOrder && !wide { clearOrderButton }
+         }
+     }
+ }
+@@ -2120,6 +2138,7 @@
+ /// Connect a provider: one tile per provider with its sign-in methods; On this Gateway opens the guided setup.
+ private struct OpenClawModelsConnectSheet: View {
+     @Bindable var model: OpenClawModelsModel
++    let choose: (@escaping () -> Void) -> Void
+ 
+     private typealias Capability = OpenClawModelsModel.ProviderCapability
+ 
+@@ -2138,8 +2157,7 @@
+                 }
+                 ForEach(model.filteredCapabilities) { capability in tile(capability) }
+                 Button {
+-                    model.showingAddProvider = false
+-                    model.openGuidedSetup()
++                    choose { model.openGuidedSetup() }
+                 } label: {
+                     Label("On this Gateway", systemImage: "wand.and.stars")
+                 }
+@@ -2159,16 +2177,18 @@
+     }
+ 
+     private func connectWithKey(_ capability: Capability) {
+-        model.showingAddProvider = false
+-        model.apiKeyDraft = ""
+-        model.errorMessage = nil
+-        model.editingProviderLabel = model.displayName(forProvider: capability.provider)
+-        model.editingProviderId = capability.provider
++        choose {
++            model.apiKeyDraft = ""
++            model.errorMessage = nil
++            model.editingProviderLabel = model.displayName(forProvider: capability.provider)
++            model.editingProviderId = capability.provider
++        }
+     }
+ 
+     private func signIn(_ capability: Capability, _ option: OpenClawModelsModel.LoginOption) {
+-        model.showingAddProvider = false
+-        model.startProviderLogin(providerLabel: model.displayName(forProvider: capability.provider), option: option)
++        choose {
++            model.startProviderLogin(providerLabel: model.displayName(forProvider: capability.provider), option: option)
++        }
+     }
+ 
+     private func face(_ capability: Capability) -> some View {
+@@ -2340,9 +2360,52 @@
+ 
+     // Advanced `tools.web.search.*` config
+     var configBaseHash: String?
+-    var maxResultsDraft = ""
+-    var timeoutSecondsDraft = ""
+-    var cacheTtlMinutesDraft = ""
++    // Each field follows the gateway until it has a local edit, including a deliberate blank.
++    private struct SearchNumber {
++        let key: String
++        let title: String
++        let range: ClosedRange<Int>
++        var text = ""
++        var saved = ""
++        var changedRemotely = false
++
++        mutating func refresh(from config: JSONValue?) {
++            let next = config?[key]?.int.map(String.init) ?? ""
++            if text == saved { text = next }
++            changedRemotely = text != next && (changedRemotely || next != saved)
++            saved = next
++        }
++
++        mutating func markSaved(_ submitted: [SearchNumber]) {
++            guard let entry = submitted.first(where: { $0.key == key }) else { return }
++            saved = entry.text
++            changedRemotely = false
++        }
++    }
++
++    private var maxResults = SearchNumber(key: "maxResults", title: "Max results", range: 1...100)
++    private var timeout = SearchNumber(key: "timeoutSeconds", title: "Timeout seconds", range: 1...600)
++    private var cacheTTL = SearchNumber(key: "cacheTtlMinutes", title: "Cache TTL minutes", range: 0...1_000_000)
++    var maxResultsDraft: String {
++        get { maxResults.text }
++        set { maxResults.text = newValue }
++    }
++    var timeoutSecondsDraft: String {
++        get { timeout.text }
++        set { timeout.text = newValue }
++    }
++    var cacheTtlMinutesDraft: String {
++        get { cacheTTL.text }
++        set { cacheTTL.text = newValue }
++    }
++    private var editedOptions: [SearchNumber] { [maxResults, timeout, cacheTTL].filter { $0.text != $0.saved } }
++    var hasOptionEdits: Bool { !editedOptions.isEmpty }
++    var optionConflicts: [String] {
++        editedOptions.filter(\.changedRemotely).map {
++            let value = $0.saved.isEmpty ? "the default" : $0.saved
++            return "\($0.title) changed to \(value) on the gateway. Saving will replace it."
++        }
++    }
+ 
+     // The shown provider's key (Provider setup)
+     var providerCredentialDraft = ""
+@@ -2482,8 +2545,7 @@
+             var seen = Set<String>()
+             modelChoices = (mRes["models"]?.array ?? []).compactMap { m in
+                 guard let id = RosterText.trimmed(m["id"] ?? m["name"]) else { return nil }
+-                var ref = id
+-                if let p = RosterText.trimmed(m["provider"]), !id.contains("/") { ref = "\(p)/\(id)" }
++                let ref = OpenClawTranslation.openClawModelRef(model: id, provider: RosterText.trimmed(m["provider"]))
+                 guard ref.contains("/"), seen.insert(ref).inserted else { return nil }
+                 return ModelChoice(id: ref, name: RosterText.trimmed(m["name"]) ?? ref)
+             }
+@@ -2497,7 +2559,7 @@
+             resolvedAgentId = RosterText.trimmed(res["agentId"]) ?? ""
+             modelRuntimeLabel = RosterText.trimmed(res["model"]?["runtimeLabel"]) ?? RosterText.trimmed(res["model"]?["id"])
+             if let provider = RosterText.trimmed(res["model"]?["provider"]), let id = RosterText.trimmed(res["model"]?["id"]) {
+-                routeModelRef = "\(provider)/\(id)"
++                routeModelRef = OpenClawTranslation.openClawModelRef(model: id, provider: provider)
+             } else {
+                 routeModelRef = nil
+             }
+@@ -2541,9 +2603,9 @@
+         if let snap = try? await OpenClawConfigPatcher.fetch(client: client, timeout: .seconds(12)) {
+             configBaseHash = snap.hash
+             let searchCfg = snap.effectiveConfig["tools"]?["web"]?["search"]
+-            maxResultsDraft = searchCfg?["maxResults"]?.int.map(String.init) ?? ""
+-            timeoutSecondsDraft = searchCfg?["timeoutSeconds"]?.int.map(String.init) ?? ""
+-            cacheTtlMinutesDraft = searchCfg?["cacheTtlMinutes"]?.int.map(String.init) ?? ""
++            maxResults.refresh(from: searchCfg)
++            timeout.refresh(from: searchCfg)
++            cacheTTL.refresh(from: searchCfg)
+         }
+     }
+ 
+@@ -2603,15 +2665,33 @@
+     }
+ 
+     func saveAdvancedSearchOptions() async {
++        guard !busy, isAdmin, hasOptionEdits else { return }
++        guard let configBaseHash else {
++            errorMessage = "Refresh the gateway settings before saving search options."
++            return
++        }
+         busy = true; errorMessage = nil; noticeMessage = nil; defer { busy = false }
++        let submitted = editedOptions
+         var searchObj: [String: JSONValue] = [:]
+-        searchObj["maxResults"] = Int(maxResultsDraft.trimmingCharacters(in: .whitespacesAndNewlines)).map { .number(Double($0)) } ?? .null
+-        searchObj["timeoutSeconds"] = Int(timeoutSecondsDraft.trimmingCharacters(in: .whitespacesAndNewlines)).map { .number(Double($0)) } ?? .null
+-        searchObj["cacheTtlMinutes"] = Int(cacheTtlMinutesDraft.trimmingCharacters(in: .whitespacesAndNewlines)).map { .number(Double($0)) } ?? .null
++        for option in submitted {
++            let input = option.text.trimmingCharacters(in: .whitespacesAndNewlines)
++            if input.isEmpty {
++                searchObj[option.key] = .null
++            } else if let number = Int(input), option.range.contains(number) {
++                searchObj[option.key] = .number(Double(number))
++            } else {
++                errorMessage = "Enter a whole number from \(option.range.lowerBound) to \(option.range.upperBound) for \(option.title)."
++                return
++            }
++        }
+ 
+         let patchObj: JSONValue = .object(["tools": .object(["web": .object(["search": .object(searchObj)])])])
+         do {
+             _ = try await OpenClawConfigPatcher.patch(client: client, patchObject: patchObj, note: "webSearch: update advanced options", baseHash: configBaseHash)
++            // Advance only the submitted fields. Text entered during the request stays unsaved.
++            maxResults.markSaved(submitted)
++            timeout.markSaved(submitted)
++            cacheTTL.markSaved(submitted)
+             noticeMessage = "Saved web search options."
+             await load()
+         } catch {
+@@ -3173,6 +3253,7 @@
+     var body: some View {
+         OCFold("Advanced search settings", isOpen: $model.showsAdvanced) {
+             VStack(alignment: .leading, spacing: 0) {
++                ForEach(model.optionConflicts, id: \.self) { OCNotice($0, tone: .warn) }
+                 number("Max results", text: $model.maxResultsDraft, id: "maxresults")
+                 OCDivider()
+                 number("Timeout seconds", text: $model.timeoutSecondsDraft, id: "timeout")
+@@ -3184,7 +3265,7 @@
+                         .frame(maxWidth: .infinity, alignment: .leading)
+                     Button(model.busy ? "Saving…" : "Save search options") { Task { await model.saveAdvancedSearchOptions() } }
+                         .ocButton(.primary)
+-                        .disabled(model.busy)
++                        .disabled(model.busy || !model.hasOptionEdits)
+                         .accessibilityIdentifier("openclaw.websearch.advanced.save")
+                 }
+                 .padding(.horizontal, dp(16))
+diff --git a/App/OpenClaw/Plugins/OpenClawPluginDetailSheets.swift b/App/OpenClaw/Plugins/OpenClawPluginDetailSheets.swift
+index 2e6ef49..3c9380f 100644
+--- a/App/OpenClaw/Plugins/OpenClawPluginDetailSheets.swift
++++ b/App/OpenClaw/Plugins/OpenClawPluginDetailSheets.swift
+@@ -38,11 +38,12 @@ struct OpenClawPluginDetailView: View {
+     @State private var tab: Tab = .readme
+     @State private var configMode = 0 // 0 Form, 1 Raw
+     @State private var configJSONText = "{}"
+-    @State private var savedConfigText: String?
++    @State private var configEditor: OpenClawConfigObjectEditor?
++    private var savedConfigText: String? { configEditor?.text }
+     @State private var loadingConfig = false
+     @State private var configValid = true
+     @State private var configObject: [String: JSONValue] = [:]
+-    @State private var configBaseHash: String?
++    private var configBaseHash: String? { configEditor?.hash }
+     @State private var configStatusNote: String?
+     @State private var configError: String?
+     @State private var savingConfig = false
+@@ -436,7 +437,12 @@ struct OpenClawPluginDetailView: View {
+                     OCSeg("Editor", options: [("Form", 0), ("Raw", 1)], selection: $configMode)
+                         .disabled(!configValid)
+                 } content: {
+-                    if configMode == 0 { configForm } else { configRaw }
++                    if configMode == 0 {
++                        configForm
++                    } else {
++                        if let configEditor { OCHint(configEditor.editingHint) }
++                        configRaw
++                    }
+                     if !configValid {
+                         OCNotice("Enter a valid JSON object to use the form or save changes.", tone: .warn)
+                     }
+@@ -662,49 +668,37 @@ struct OpenClawPluginDetailView: View {
+         if let text = Self.pretty(.object(configObject)) { configJSONText = text }
+     }
+ 
+-    private func loadPluginConfig() async {
+-        guard let info, !loadingConfig else { return }
++    private func loadPluginConfig(afterSaving submitted: String? = nil) async {
++        guard let info, !loadingConfig, !savingConfig || submitted != nil else { return }
+         // A pull-to-refresh must not replace either an unsaved draft or the hash it was based on.
+-        if let savedConfigText, configJSONText != savedConfigText { return }
++        if let baseline = submitted ?? savedConfigText, configJSONText != baseline { return }
++        let draft = configJSONText
+         loadingConfig = true
+         configError = nil
+         defer { loadingConfig = false }
+         do {
+             let snap = try await OpenClawConfigPatcher.fetch(client: model.client, timeout: .seconds(12))
+-            let cfg = snap.effectiveConfig["plugins"]?["entries"]?[info.id]?["config"] ?? .object([:])
+-            guard let object = cfg.object, let text = Self.pretty(cfg) else {
+-                configError = "This plugin’s configuration isn’t a JSON object."
+-                return
+-            }
+-            configBaseHash = snap.hash
+-            configObject = object
+-            savedConfigText = text
+-            configJSONText = text
++            guard draft == configJSONText else { return }
++            let editor = try OpenClawConfigObjectEditor(snapshot: snap, path: ["plugins", "entries", info.id, "config"])
++            configEditor = editor
++            configObject = editor.fields
++            configJSONText = editor.text
+         } catch {
+             configError = OpenClawErrors.message(for: error)
+         }
+     }
+ 
+     private func savePluginConfig() async {
+-        guard let info, savedConfigText != nil, !savingConfig, !loadingConfig else { return }
+-        guard let data = configJSONText.data(using: .utf8),
+-              let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+-              parsed.object != nil else {
+-            configError = "Plugin config must be a valid JSON object."
+-            return
+-        }
++        guard let info, let configEditor, model.isAdmin, !savingConfig, !loadingConfig else { return }
+         savingConfig = true
+         configError = nil
+         configStatusNote = nil
+         defer { savingConfig = false }
+-        let patch: JSONValue = .object([
+-            "plugins": .object(["entries": .object([info.id: .object(["config": parsed])])]),
+-        ])
+         do {
+-            _ = try await OpenClawConfigPatcher.patch(client: model.client, patchObject: patch, note: "plugins: update \(info.id) config", baseHash: configBaseHash)
+-            savedConfigText = configJSONText
++            let submitted = configJSONText
++            try await configEditor.save(submitted, client: model.client, note: "plugins: update \(info.id) config")
+             configStatusNote = "Saved configuration for \(info.name)."
+-            await loadPluginConfig()
++            await loadPluginConfig(afterSaving: submitted)
+         } catch {
+             configError = OpenClawErrors.message(for: error)
+         }
+diff --git a/HermesKit/OpenClaw/OpenClawDomain2Support.swift b/HermesKit/OpenClaw/OpenClawDomain2Support.swift
+index 00fbc14..c073e63 100644
+--- a/HermesKit/OpenClaw/OpenClawDomain2Support.swift
++++ b/HermesKit/OpenClaw/OpenClawDomain2Support.swift
+@@ -107,9 +107,8 @@ nonisolated enum OpenClawSecretsValidator {
+         if kind == "secret" && includeAllowedHosts {
+             let parsed = parseAllowedHosts(allowedHostsRaw)
+             if let err = parsed.error { return .failure(.init(err)) }
+-            if !parsed.hosts.isEmpty {
+-                params["allowedHosts"] = .array(parsed.hosts.map(JSONValue.string))
+-            }
++            // Omission keeps the existing restriction. An explicitly emptied editor clears it.
++            params["allowedHosts"] = .array(parsed.hosts.map(JSONValue.string))
+         }
+         return .success(.object(params))
+     }
+diff --git a/HermesKit/OpenClaw/OpenClawDomain4Support.swift b/HermesKit/OpenClaw/OpenClawDomain4Support.swift
+index c758905..dc5ecbb 100644
+--- a/HermesKit/OpenClaw/OpenClawDomain4Support.swift
++++ b/HermesKit/OpenClaw/OpenClawDomain4Support.swift
+@@ -530,15 +530,12 @@ nonisolated enum OpenClawMCPSupport {
+         ])
+     }
+ 
+-    /// Computes `replacePaths` for removing an MCP server so array subfields (e.g. `args`) pass `rejectDestructiveArrayPatchWithoutIntent`.
+-    static func removeServerReplacePaths(name: String, existingObj: [String: JSONValue]?) -> [String] {
+-        var paths = ["mcp.servers.\(name)"]
+-        if let existingObj {
+-            for (k, v) in existingObj where v.array != nil {
+-                paths.append("mcp.servers.\(name).\(k)")
+-            }
+-        }
+-        return paths
++    /// Include the server and all its list fields, including nested tool filters and inherited settings.
++    static func removeServerReplacePaths(name: String, existingObj: [String: JSONValue]?, active: JSONValue? = nil) -> [String] {
++        let path = "mcp.servers.\(name)"
++        let saved = OpenClawConfigPatcher.changedLists(in: existingObj.map(JSONValue.object), patch: .null, path: path)
++        let inherited = OpenClawConfigPatcher.changedLists(in: active, patch: .null, path: path)
++        return Set([path] + saved + inherited).sorted()
+     }
+ }
+ 
+diff --git a/HermesKit/OpenClaw/OpenClawErrors.swift b/HermesKit/OpenClaw/OpenClawErrors.swift
+--- a/HermesKit/OpenClaw/OpenClawErrors.swift
++++ b/HermesKit/OpenClaw/OpenClawErrors.swift
+@@ -84,6 +84,78 @@
+     var rawText: String?
+ }
+ 
++/// The complete object shown by the channel and plugin editors, tied to its original revision.
++nonisolated struct OpenClawConfigObjectEditor {
++    private let snapshot: OpenClawConfigSnapshot
++    private let path: [String]
++    let fields: [String: JSONValue]
++    let text: String
++    private let redacted: Bool
++    var editingHint: String {
++        redacted ? "Leave protected values unchanged. Use null to remove a field." : "Delete a field or use null to remove it."
++    }
++    var hash: String? { snapshot.hash }
++
++    init(snapshot: OpenClawConfigSnapshot, path: [String]) throws {
++        self.snapshot = snapshot
++        self.path = path
++        let value = OpenClawConfigSchemaSupport.value(at: path, in: snapshot.effectiveConfig) ?? .object([:])
++        guard let object = value.object else {
++            throw RPCError(code: -32602, message: "This configuration isn’t a JSON object.", data: nil)
++        }
++        fields = object
++        let encoder = JSONEncoder()
++        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
++        text = String(decoding: try encoder.encode(value), as: UTF8.self)
++        redacted = Self.containsRedaction(text)
++    }
++
++    private static func containsRedaction(_ text: String) -> Bool {
++        text.localizedCaseInsensitiveContains(OpenClawConfigSchemaSupport.redactedSentinel)
++            || text.localizedCaseInsensitiveContains("[redacted]")
++    }
++
++    /// Omitted keys in a complete edit mean deletion. With masked settings, require an explicit null.
++    /// Skip unchanged fields, including placeholders and lists that are merged by ID on the gateway.
++    private func changes(from original: [String: JSONValue], to edited: [String: JSONValue]) throws -> [String: JSONValue] {
++        var result: [String: JSONValue] = [:]
++        for (key, next) in edited where original[key] != next {
++            if let before = original[key]?.object, let after = next.object {
++                let nested = try changes(from: before, to: after)
++                if !nested.isEmpty { result[key] = .object(nested) }
++            } else {
++                // A wholesale replacement can remove the last masked value, leaving
++                // no placeholder in the outgoing patch. Only explicit null deletes it.
++                if !next.isNull, let before = original[key],
++                   Self.containsRedaction(String(decoding: try before.encoded(), as: UTF8.self)) {
++                    throw RPCError(code: -32602, message: "Leave protected values unchanged. Use null to remove a field.", data: nil)
++                }
++                result[key] = next
++            }
++        }
++        if !redacted {
++            for key in original.keys where edited[key] == nil { result[key] = .null }
++        }
++        return result
++    }
++
++    func save(_ draft: String, client: any GatewayClient, note: String) async throws {
++        guard let edited = (try? JSONValue.parse(Data(draft.utf8)))?.object else {
++            throw RPCError(code: -32602, message: "Enter a valid JSON object.", data: nil)
++        }
++        let edits = try changes(from: fields, to: edited)
++        guard !edits.isEmpty else {
++            throw RPCError(code: -32602, message: "No settings changed.", data: nil)
++        }
++        var patch = JSONValue.object(edits)
++        guard !Self.containsRedaction(String(decoding: try patch.encoded(), as: UTF8.self)) else {
++            throw RPCError(code: -32602, message: "Leave protected values and lists containing them unchanged.", data: nil)
++        }
++        for key in path.reversed() { patch = .object([key: patch]) }
++        try await OpenClawConfigPatcher.patch(client: client, patchObject: patch, note: note, replacingListsIn: snapshot)
++    }
++}
++
+ /// Safe OpenClaw `config.get` / `config.patch` helper implementing native read precedence, `baseHash` enforcement,
+ /// `replacePaths` capping (<= 256), explicit `null` merge-patch encoding, and reconnect-safe hash verification.
+ nonisolated enum OpenClawConfigPatcher {
+@@ -106,6 +178,52 @@
+             valid: res["valid"]?.bool ?? true,
+             rawText: res["raw"]?.string
+         )
++    }
++
++    /// A merge patch only touches the keys it supplies. Replacing a branch, including resetting it
++    /// with null, also removes every list below it. A swap can drop entries without shrinking a list.
++    static func changedLists(in current: JSONValue?, patch: JSONValue, path: String = "", mergeByID: Bool = false) -> [String] {
++        guard let current else { return [] }
++        if let entries = current.array {
++            guard current != patch else { return [] }
++            // Inherited entries with IDs weren't in the editor. Preserve the gateway's merge for
++            // those lists and name only the nested lists changed on matching entries.
++            guard mergeByID, let updates = patch.array else { return [path] }
++            var keyed: [String: JSONValue] = [:]
++            for entry in entries {
++                guard let id = RosterText.nonBlank(entry["id"]?.string) else { return [path] }
++                keyed[id] = entry
++            }
++            return updates.flatMap { entry -> [String] in
++                guard let id = entry["id"]?.string else { return [] }
++                return changedLists(in: keyed[id], patch: entry, path: path + "[]", mergeByID: true)
++            }
++        }
++        guard let fields = current.object else { return [] }
++        let changes = patch.object
++        return (changes ?? fields).keys.flatMap { key in
++            changedLists(in: fields[key], patch: changes?[key] ?? .null,
++                         path: path.isEmpty ? key : "\(path).\(key)", mergeByID: mergeByID)
++        }
++    }
++
++    /// Use only when the supplied arrays represent entire lists, including lists of objects with IDs.
++    /// Ordinary partial updates still use the gateway's merge-by-ID behavior.
++    @discardableResult
++    static func patch(
++        client: any GatewayClient,
++        patchObject: JSONValue,
++        note: String,
++        replacingListsIn snapshot: OpenClawConfigSnapshot?
++    ) async throws -> JSONValue {
++        guard let snapshot, snapshot.valid, let hash = snapshot.hash else {
++            throw RPCError(code: -32602, message: "Refresh and check the gateway configuration before saving.", data: nil)
++        }
++        // The gateway also checks active settings, which can contain lists inherited from defaults.
++        let saved = changedLists(in: snapshot.effectiveConfig, patch: patchObject)
++        let active = changedLists(in: snapshot.rawResponse["config"], patch: patchObject, mergeByID: true)
++        return try await patch(client: client, patchObject: patchObject, note: note, baseHash: hash,
++                               replacePaths: Set(saved + active).sorted())
+     }
+ 
+     /// Sends a JSON Merge Patch via `config.patch` using an authoritative `baseHash`.
+diff --git a/HermesKit/OpenClaw/OpenClawGatewayClient.swift b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+index 76a75fb..e4f7933 100644
+--- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
++++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+@@ -581,9 +581,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+             if model.isEmpty || bodyJSON?["model"]?.isNull == true {
+                 modelValue = .null
+             } else {
+-                let modelRef = (!provider.isEmpty && provider != "openclaw" && !model.contains("/"))
+-                    ? "\(provider)/\(model)" : model
+-                modelValue = .string(modelRef)
++                modelValue = .string(OpenClawTranslation.openClawModelRef(model: model, provider: provider))
+             }
+             var updateParams: [String: JSONValue] = [
+                 "agentId": .string(agentId),
+diff --git a/HermesKit/OpenClaw/OpenClawTranslation.swift b/HermesKit/OpenClaw/OpenClawTranslation.swift
+index 8beed22..3dc5dfd 100644
+--- a/HermesKit/OpenClaw/OpenClawTranslation.swift
++++ b/HermesKit/OpenClaw/OpenClawTranslation.swift
+@@ -850,6 +850,8 @@ nonisolated enum OpenClawTranslation {
+             if provider.isEmpty, let slash = rawId.firstIndex(of: "/") {
+                 provider = String(rawId[..<slash])
+                 modelId = String(rawId[rawId.index(after: slash)...])
++            } else if !provider.isEmpty, rawId.hasPrefix(provider + "/") {
++                modelId.removeFirst(provider.count + 1)
+             }
+             if provider.isEmpty { provider = "openclaw" }
+             if firstModel.isEmpty {
+@@ -889,20 +891,20 @@ nonisolated enum OpenClawTranslation {
+         ])
+     }
+ 
++    /// A catalog ID can include a vendor namespace. Only the selected provider's own prefix is redundant.
++    static func openClawModelRef(model: String, provider: String?) -> String {
++        guard let provider, !provider.isEmpty, provider != "openclaw",
++              !model.isEmpty, !model.hasPrefix(provider + "/") else { return model }
++        return "\(provider)/\(model)"
++    }
++
+     /// Parses HQ's `config.set` model string (`"<model> --provider <provider>"`) into OpenClaw's `"provider/model"` ref.
+     static func openClawModelRef(fromConfigValue value: String) -> String {
+         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+         let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+         guard let first = parts.first, !first.isEmpty else { return trimmed }
+-        var provider: String?
+-        if let idx = parts.firstIndex(of: "--provider"), idx + 1 < parts.count {
+-            let p = parts[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+-            if !p.isEmpty, p != "openclaw" { provider = p }
+-        }
+-        if let provider, !first.hasPrefix(provider + "/") {
+-            return "\(provider)/\(first)"
+-        }
+-        return first
++        let provider = parts.firstIndex(of: "--provider").flatMap { parts.indices.contains($0 + 1) ? parts[$0 + 1] : nil }
++        return openClawModelRef(model: first, provider: provider)
+     }
+ 
+     /// Maps HQ's reasoning effort strings (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) to OpenClaw `thinkingLevel`.
+@@ -1213,9 +1215,7 @@ nonisolated enum OpenClawTranslation {
+             ]
+             if let model = RosterText.trimmed(body["model"]), !model.isEmpty {
+                 let provider = RosterText.trimmed(body["provider"])
+-                let ref = (provider != nil && !provider!.isEmpty && provider != "openclaw" && !model.contains("/"))
+-                    ? "\(provider!)/\(model)" : model
+-                payload["model"] = .string(ref)
++                payload["model"] = .string(openClawModelRef(model: model, provider: provider))
+             }
+             if let thinking = RosterText.trimmed(body["oc_thinking"]), !thinking.isEmpty {
+                 payload["thinking"] = .string(thinking)
+@@ -1307,9 +1307,7 @@ nonisolated enum OpenClawTranslation {
+                         payload["model"] = .null
+                     } else if let model = RosterText.trimmed(updatesDict["model"]), !model.isEmpty {
+                         let provider = RosterText.trimmed(updatesDict["provider"])
+-                        let ref = (provider != nil && !provider!.isEmpty && provider != "openclaw" && !model.contains("/"))
+-                            ? "\(provider!)/\(model)" : model
+-                        payload["model"] = .string(ref)
++                        payload["model"] = .string(openClawModelRef(model: model, provider: provider))
+                     } else {
+                         payload["model"] = .null
+                     }

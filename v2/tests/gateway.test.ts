@@ -1140,3 +1140,80 @@ test('opening local history issues only user tickets and never waits for thumbna
   service.profiles.rows.get('default')!.path = '/different'
   assert.equal(previews.resolve(file.thumbnail), undefined)
 })
+
+test('a message to a Bot whose service was replaced reconnects and keeps its input ID', async () => {
+  for (const at of ['prompt.submit', 'session.create', 'session.resume']) {
+    let refusals = 1
+    const { service, clients, events } = fixture((method, p) => {
+      if (method === at && refusals-- > 0) throw Error(at === 'session.resume' ? 'runtime_draining' : 'runtime_retired')
+      if (method === 'prompt.submit') return { status: 'started', ref: { session_id: 'stored' }, admission_id: p.input_id }
+      if (method === 'session.list') return { sessions: [] }
+      return newSession
+    })
+    const receipt = await service.send({ ...prompt('one'), ...(at === 'session.resume' ? { sid: 'stored' } : { fresh: true }) })
+    assert.deepEqual([receipt.status, receipt.run], ['started', 'one'], at)
+    const kept = at === 'session.resume'
+    assert.equal(clients.length, kept ? 1 : 2, at)
+    assert.equal(!!clients[0].closed, !kept, at)
+    const submitted = clients.flatMap((c) => c.calls).filter((c) => c.method === 'prompt.submit')
+    assert.deepEqual(submitted.map((c) => c.params.input_id), at === 'prompt.submit' ? ['one', 'one'] : ['one'])
+    assert.equal(events.some((e) => e.kind === 'connection' && e.state === 'offline'), !kept, at)
+    service.close()
+  }
+})
+
+test('a draining Bot keeps the connection that still runs another chat', async () => {
+  let draining = false
+  const { service, clients, events } = fixture((method, p) => {
+    if (method === 'session.transcript') {
+      if (draining) throw Error('runtime_draining')
+      return { rows: [] }
+    }
+    return { ...newSession, session_id: p.session_id, running: p.session_id === 'running' }
+  })
+  await service.open({ profile: 'default', sid: 'running' })
+  draining = true
+  const opening = service.open({ profile: 'default', sid: 'stored' })
+  setTimeout(() => { draining = false }, 200)
+  assert.equal((await opening).sid, 'stored')
+  assert.equal(clients.length, 1)
+  assert.ok(!clients[0].closed && service.hasChat('default', 'running'))
+  assert.ok(!events.some((e) => e.kind === 'connection' && e.state === 'offline'))
+  service.close()
+})
+
+test('another refusal is never resent, and closing the window stops a waiting resend', async () => {
+  const refused = fixture((method) => {
+    if (method === 'prompt.submit') throw Error('invalid_params')
+    return newSession
+  })
+  await assert.rejects(refused.service.send({ ...prompt('two'), fresh: true }), /invalid_params/)
+  assert.equal(refused.clients.length, 1)
+  refused.service.close()
+  const restarting = fixture((method) => {
+    if (method === 'prompt.submit') throw Error('runtime_draining')
+    return newSession
+  })
+  const sending = restarting.service.send({ ...prompt('three'), fresh: true })
+  sending.catch(() => {})
+  await new Promise((done) => setTimeout(done, 100))
+  restarting.service.close()
+  const { length } = restarting.clients
+  await assert.rejects(sending)
+  assert.equal(restarting.clients.length, length)
+})
+
+test('a file delivered by a path in the working folder is granted and named before a reload', async () => {
+  const { service, clients, events } = fixture((method) => method === 'session.transcript'
+    ? { rows: [] } : { ...newSession, info: { source: 'gui', cwd: '/profiles/default/work' } })
+  await service.open({ profile: 'default', sid: 'stored' })
+  clients[0].emit('event', { type: 'message.complete', session_id: 'stored', payload: { text: 'Here it is.\n\nMEDIA:notes.md' } })
+  const event = events.find((e) => e.kind === 'chat' && e.type === 'message.complete')
+  assert.ok(event?.kind === 'chat')
+  assert.deepEqual(event.payload.resolved_files, { 'notes.md': '/profiles/default/work/notes.md' })
+  const { emptyThread, eventIn } = await import('../src/shared/messages')
+  const next = eventIn(emptyThread('default'), event)
+  assert.equal(next.rows.at(-1)?.files?.[0].path, '/profiles/default/work/notes.md')
+  assert.equal(next.rows.at(-1)?.files?.[0].id, 'path:/profiles/default/work/notes.md')
+  service.close()
+})

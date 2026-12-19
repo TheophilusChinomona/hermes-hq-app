@@ -135,7 +135,7 @@ function Store({ profile }: { profile: string }) {
         {category === 'all' ? (
           <MarketCatalog profile={profile} inspect={inspect} />
         ) : category === 'plugins' ? (
-          <InstallPlugin profile={profile} done={() => pick('skills')} />
+          <InstallPlugin profile={profile} done={() => {}} />
         ) : (
           <>
             <form

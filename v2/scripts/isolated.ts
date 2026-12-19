@@ -1603,8 +1603,11 @@ async function verifyDesktop(installation: NonNullable<ReturnType<typeof bootstr
   })
 }
 try {
-  if (process.argv[2] === '--remote' || process.argv[2] === '--mcp')
+  if (process.argv[2] === '--remote' || process.argv[2] === '--mcp') {
+    // A Hermes dashboard passes chat on to the gateway for the same home. It runs no turns itself.
+    await startGateway('default', home)
     await checkHermesRemote(dir,python,args,env,process.argv[2] === '--mcp')
+  }
   else if (process.argv[2] === '--history') await verifyHistory()
   else if (process.argv[2] === '--commands') await verifyCommands()
   else if (process.argv[2] === '--memo') await verifyMemoReconnect()

@@ -1,6 +1,6 @@
 import {useState,useEffect} from 'react'
 import {RefreshCw} from 'lucide-react'
-import {atLeast,usageLabel,checkFields,checkGroups,paces,pluginSource,quiet,type CheckRequest,type CheckValue,type CheckField,type CheckOverview} from '../shared/checkins'
+import {atLeast,fieldIssue,usageLabel,checkFields,checkGroups,paces,pluginSource,quiet,type CheckRequest,type CheckValue,type CheckField,type CheckOverview} from '../shared/checkins'
 import {errorText} from '../shared/identity'
 import {modal,selectBot,useHQ} from '../store'
 import {Button,Feedback,Row,Section,Select,Toggle,useResource} from './ui'
@@ -59,7 +59,17 @@ export function CheckIns({bot,protect,leave,go}:FeatureProps){
     if(request.action==='change'||request.action==='now')conflict(true)
    }finally{wait(false)}
  }
+ // An invalid value is the person's to correct. Only a failed request needs a reload.
+ function issueIn(changes:Record<string,CheckValue>){
+   for(const f of checkFields)if(Object.hasOwn(changes,f.key)){
+     const issue=fieldIssue(f,changes[f.key])
+     if(issue)return issue
+   }
+   return ''
+ }
  function save(changes:Record<string,CheckValue>){
+   const issue=issueIn(changes)
+   if(issue)return fail(issue)
    const before=Object.fromEntries(Object.keys(changes).map(key=>[key,status.settings[key]]))
    void run({profile,action:'change',changes,before,version:status.version},'Saved for '+bot.name+'.')
  }
@@ -113,7 +123,7 @@ export function CheckIns({bot,protect,leave,go}:FeatureProps){
    })}</ul></div>}
    <div className="check-buttons">
     <button className="secondary" disabled={busy} onClick={()=>{edit({});confirm(false)}}>Discard</button>
-    <button className="primary" disabled={locked} onClick={()=>review?save(pending):confirm(true)}>{review?'Save for '+bot.name:'Review changes'}</button>
+    <button className="primary" disabled={locked} onClick={()=>{const issue=issueIn(pending);if(issue)fail(issue);else if(review)save(pending);else confirm(true)}}>{review?'Save for '+bot.name:'Review changes'}</button>
    </div>
   </>}
  </div>}

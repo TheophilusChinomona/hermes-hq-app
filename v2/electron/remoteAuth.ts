@@ -126,10 +126,13 @@ function endpoint(base: string, path: string) {
   return url.href
 }
 
-async function request(url: string, init: RequestInit = {}, bearer?: string, access?:AccessToken): Promise<Response> {
+const standardTime = 20_000
+// Sign-in steps and calls without a limit of their own get the standard one.
+// `budgeted` means the caller's signal already limits the reply and its body.
+async function request(url: string, init: RequestInit = {}, bearer?: string, access?:AccessToken, budgeted=false): Promise<Response> {
   const service=accessHeaders(access)
-  const timeout = AbortSignal.timeout(20_000)
-  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+  const timeout = budgeted ? undefined : AbortSignal.timeout(standardTime)
+  const signal = timeout && init.signal ? AbortSignal.any([init.signal, timeout]) : timeout ?? init.signal
   try {
     const headers = new Headers(init.headers)
     if (!headers.has('accept')) headers.set('accept', 'application/json')
@@ -137,8 +140,9 @@ async function request(url: string, init: RequestInit = {}, bearer?: string, acc
     if (bearer) headers.set('authorization', 'Bearer ' + bearer)
     return await fetch(url, { ...init, headers, signal, credentials: 'omit', redirect: 'manual' })
   } catch {
-    if (init.signal?.aborted) throw new Error(cancelled)
-    if (timeout.aborted) throw new Error('The gateway took too long to respond. Try again.')
+    const timedOut = timeout?.aborted || init.signal?.reason instanceof Error && init.signal.reason.name === 'TimeoutError'
+    if (init.signal?.aborted && !timedOut) throw new Error(cancelled)
+    if (timedOut) throw new Error('The gateway took too long to respond. Try again.')
     throw new Error('Couldn’t reach the HTTPS gateway. Check its address, port and network connection.')
   }
 }
@@ -407,7 +411,7 @@ export async function signInRemote(
   const code = await authorize(base, verifier, openBrowser, signal,provider)
   let credentials = await exchange(base,{ code, code_verifier: verifier },signal,true,provider,access)
   const session = createRemoteSession(credentials, async (updated) => { credentials = updated })
-  const check = await session.authenticatedFetch('/api/auth/me', { signal })
+  const check = await session.authenticatedFetch('/api/auth/me', { signal: AbortSignal.any([signal, AbortSignal.timeout(standardTime)]) })
   checkStatus(check)
   const me=await object(check)
   if(me.user_id!=null && String(me.user_id)!==credentials.userId)throw Error(invalidResponse)
@@ -448,11 +452,14 @@ export function createRemoteSession(
   }
 
   let cookieFlight:Promise<unknown>=Promise.resolve()
-  async function usingCookie(url:string,init:RequestInit) {
+  async function usingCookie(url:string,init:RequestInit,budgeted:boolean) {
     if(init.signal?.aborted) throw Error(cancelled)
     const headers=new Headers(init.headers)
-    headers.set('cookie',cookieHeader(current.cookies!))
-    const result=await request(url,{...init,headers},undefined,current.access)
+    const sent=current.cookies!
+    headers.set('cookie',cookieHeader(sent))
+    const result=await request(url,{...init,headers},undefined,current.access,budgeted)
+    // A slow reply can arrive after a later request renewed the session.
+    if(current.cookies!==sent)return result
     const cookies=rotatedCookies(result,current.base,current.cookies)
     if (result.ok && JSON.stringify(cookies)!==JSON.stringify(current.cookies)) {
       if(!validCookies(cookies)) throw Error('Sign in again to refresh your session.')
@@ -465,11 +472,14 @@ export function createRemoteSession(
   async function authenticatedFetch(path: string, init: RequestInit = {}): Promise<Response> {
     checkLifetime()
     const url = endpoint(current.base, path)
+    const budgeted = !!init.signal
     if (lifetime) init = { ...init, signal: init.signal ? AbortSignal.any([init.signal, lifetime]) : lifetime }
     if (init.signal?.aborted) throw new Error(cancelled)
     if(current.cookies) {
-      const task=cookieFlight.then(()=>usingCookie(url,init))
-      cookieFlight=task.catch(()=>{})
+      const turn=cookieFlight
+      const task=turn.then(()=>usingCookie(url,init,budgeted))
+      // Replies renew the cookie in turn, but a long one must not hold up the rest.
+      cookieFlight=turn.then(()=>Promise.race([task.catch(()=>{}),new Promise(next=>setTimeout(next,standardTime).unref())]))
       return task
     }
     const tokenLifetime = current.expiresAt - current.obtainedAt
@@ -478,13 +488,13 @@ export function createRemoteSession(
       await renew(current)
     checkLifetime()
     const sent = current
-    const result = await request(url, init, sent.accessToken,sent.access)
+    const result = await request(url, init, sent.accessToken,sent.access,budgeted)
     if (result.status !== 401 || init.body instanceof ReadableStream) return result
     await result.body?.cancel().catch(() => {})
     if (init.signal?.aborted) throw new Error(cancelled)
     await renew(sent)
     checkLifetime()
-    return request(url, init, current.accessToken,current.access)
+    return request(url, init, current.accessToken,current.access,budgeted)
   }
   return { authenticatedFetch, access:current.access }
 }

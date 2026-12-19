@@ -337,6 +337,8 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
         if (control && !control.fields.some((f) => f.private || f.kind === 'secret')) show(undefined)
         else reset()
       }
+      // A live view has ended. Unlock the sections and offer to reopen this one.
+      if (input.action === 'back' && panel?.live) display(undefined)
       fail(errorText(e))
     } finally {
       held.current = false

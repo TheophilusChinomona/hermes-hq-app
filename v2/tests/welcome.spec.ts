@@ -354,10 +354,14 @@ test('guidance starts privately and keeps direct access to advanced sign-in', as
     if (name === 'Cloudflare Access') {
       await expect(page.getByLabel('Gateway address')).toBeFocused()
       await page.keyboard.press('Escape')
+      await expect(page.getByRole('dialog', { name: 'Add gateway', exact: true })).toBeVisible()
     }
     await page.keyboard.press('Escape')
+    // The native dialog restores focus on close. A second Escape belongs to the welcome screen.
+    await expect(button(page, name)).toBeFocused()
   }
   await page.keyboard.press('Escape')
   await expect(button(page, 'Advanced setup')).toHaveAttribute('aria-expanded', 'false')
+  await expect(button(page, 'Advanced setup')).toBeFocused()
   expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
 })

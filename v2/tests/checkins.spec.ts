@@ -99,3 +99,29 @@ test('shared suggestions reflect remote decisions and an Undo never sends a chat
  expect(calls.some(c=>c.method==='PUT')).toBe(true)
  expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(0)
 })
+test('an out-of-range check-in value can be corrected without losing the other edits',async({hq:{server,page}})=>{
+ const settings:Record<string,unknown>={enabled:true,quiet_start:'22:00',quiet_end:'08:00',skip_note:'',focus_note:''}
+ const calls=services(server,({path,body,method})=>{
+  if(path===base+'/overview')return {status:{version:'0.8.0-beta.3',timezone:'America/Chicago',settings},loops:[],checkins:[]}
+  if(path===base+'/settings'&&method==='PATCH'){Object.assign(settings,body);return {ok:true}}
+  return 404
+ })
+ await page.getByRole('button',{name:'Search',exact:true}).click()
+ const dialog=page.getByRole('dialog',{name:'Search'})
+ await dialog.getByRole('combobox').fill('proactivity')
+ await dialog.getByRole('option',{name:/Check-ins/}).click()
+ const panel=page.getByRole('dialog',{name:'Settings',exact:true})
+ const note=panel.getByLabel('Watch for'),nudges=panel.getByLabel('Extra nudges a day')
+ await note.fill('A long note about the studio deadlines')
+ await nudges.fill('12')
+ await panel.getByRole('button',{name:'Review changes'}).click()
+ await expect(panel.getByRole('alert')).toBeVisible()
+ expect(calls.filter(c=>c.method==='PATCH')).toHaveLength(0)
+ await expect(nudges).toBeEnabled()
+ await expect(note).toHaveValue('A long note about the studio deadlines')
+ await nudges.fill('3')
+ await expect(panel.getByRole('alert')).toHaveCount(0)
+ await panel.getByRole('button',{name:'Review changes'}).click()
+ await panel.getByRole('button',{name:/^Save for/}).click()
+ await expect.poll(()=>settings.focus_note).toBe('A long note about the studio deadlines')
+})

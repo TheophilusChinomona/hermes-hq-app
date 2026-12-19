@@ -1,0 +1,222 @@
+--- a/Tests/Theme/PortalMatchTests.swift
++++ b/Tests/Theme/PortalMatchTests.swift
+@@ -171,8 +171,7 @@
+ 
+     // MARK: The theme picker
+ 
+-    /// In the Hermes Look on the Hermes side Nous and Hermes Portal draw the same, so the picker shows one card: Nous,
+-    /// or both while Hermes Portal is the one picked. Everywhere else the side's whole list.
++    /// The Hermes Look groups HQ and Hermes Portal unless Portal is selected. OpenClaw adds its own themes in both looks.
+     @Test func thePickerShowsTheDesktopLookOnce() {
+         let all = SkinCatalog.all.map(\.id)
+         #expect(SkinCatalog.offered(in: state("nous")).map(\.id) == all.filter { $0 != "portal" })
+@@ -181,8 +180,10 @@
+         for id in ["nous", "portal", "github"] {
+             #expect(SkinCatalog.offered(in: state(id, look: false)).map(\.id) == all, "\(id): two different themes in the Native Look")
+         }
+-        let claw = state(SkinCatalog.openClawDefaultID, side: .openClaw)
+-        #expect(SkinCatalog.offered(in: claw).map(\.id) == SkinCatalog.openClaw.map(\.id))
++        for look in [false, true] {
++            let claw = state(SkinCatalog.openClawDefaultID, look: look, side: .openClaw)
++            #expect(SkinCatalog.offered(in: claw).map(\.id) == all + SkinCatalog.openClaw.map(\.id), "OpenClaw look \(look)")
++        }
+         // No two cards on a page say the same thing.
+         for picked in [state("nous"), state("portal"), state("nous", look: false), state("portal", look: false)] {
+             let lines = SkinCatalog.offered(in: picked).map { $0.description(in: picked) }
+@@ -192,7 +193,7 @@
+ 
+     /// Appearance › Look says which pair is the desktop app's look, for the two themes that draw it.
+     @Test func theLookRowNamesTheDesktopAppsLook() {
+-        #expect(state("nous").portalLookNote == "Hermes Look with Nous matches the Hermes desktop app.")
++        #expect(state("nous").portalLookNote == "Hermes Look with HQ matches the Hermes desktop app.")
+         #expect(state("portal").portalLookNote == "Hermes Look with Hermes Portal matches the Hermes desktop app.")
+         #expect(state("nous", look: false).portalLookNote == nil && state("portal", look: false).portalLookNote == nil, "the Native Look's page is main's")
+         #expect(state("github").portalLookNote == nil && state("github", look: false).portalLookNote == nil)
+--- a/Tests/Theme/PortalTypeTests.swift
++++ b/Tests/Theme/PortalTypeTests.swift
+@@ -1,7 +1,5 @@
+-// [portal] Portal is one look under two skins: Nous (the Hermes Look's default) and Hermes Portal resolve the same
+-// tokens, draw in the desktop app's Mona Sans at the desktop's weights, and take Portal's values where the default
+-// skin used to paint literals of its own. Every other Hermes Look skin, the OpenClaw Look and the Native Look keep the
+-// fonts and colours they had.
++// [portal] HQ and Hermes Portal share the Hermes Look's typography, shapes and palette. HQ keeps a black canvas in dark mode.
++// Every other Hermes Look skin, the OpenClaw Look and the Native Look keep the fonts and colours they had.
+ 
+ import CoreText
+ import Foundation
+@@ -63,15 +61,16 @@
+             let nous = ThemeResolver.resolve(state(SkinCatalog.defaultID, contrast: contrast))
+             let portal = ThemeResolver.resolve(state(SkinCatalog.portalID, contrast: contrast))
+             let pairs: [(String, ThemeTokens?, ThemeTokens?)] = [
+-                ("light", nous.light, portal.light), ("dark", nous.dark, portal.dark),
++                ("light", nous.light, portal.light), ("dark", nous.dark, expectedHQDarkPortal(portal.dark)),
+                 ("Increase Contrast light", nous.systemContrastLight, portal.systemContrastLight),
+-                ("Increase Contrast dark", nous.systemContrastDark, portal.systemContrastDark),
++                ("Increase Contrast dark", nous.systemContrastDark, portal.systemContrastDark.map(expectedHQDarkPortal)),
+             ]
+             for (mode, a, b) in pairs {
+                 let left = fields(a), right = fields(b)
+                 #expect(left.count == right.count, "\(mode), high contrast \(contrast)")
+                 if a != nil { #expect(left.count > 40, "the token set is read field by field") }
+                 for (one, other) in zip(left, right) {
++                    #expect(one.0 == other.0, "\(mode), high contrast \(contrast)")
+                     #expect(one.1 == other.1, "\(one.0), \(mode), high contrast \(contrast)")
+                 }
+             }
+--- a/Tests/Theme/ThemeTests.swift
++++ b/Tests/Theme/ThemeTests.swift
+@@ -15,6 +15,16 @@
+ 
+ private func close(_ a: RGBA, _ b: RGBA, _ tolerance: Double = 0.5 / 255) -> Bool {
+     abs(a.r - b.r) <= tolerance && abs(a.g - b.g) <= tolerance && abs(a.b - b.b) <= tolerance && abs(a.a - b.a) <= 0.002
++}
++
++/// HQ keeps Portal's desktop colors except for the black canvas and the fill drawn directly on it.
++func expectedHQDarkPortal(_ portal: ThemeTokens) -> ThemeTokens {
++    var expected = portal
++    expected.page = .black
++    expected.grouped = .black
++    expected.sidebar = .black
++    expected.fill2OnPage = portal.fill2.over(.black)
++    return expected
+ }
+ 
+ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
+@@ -77,11 +87,9 @@
+         #expect(SkinCatalog.skin("midnight")?.description == "Deep blue-violet with cool accents")
+         #expect(SkinCatalog.skin("ios")?.label == "iOS System")
+         #expect(SkinCatalog.skin("ios")?.description == "iOS colors, true black in dark, system blue")
+-        // [portal] Nous is neutral greys in the Native Look only. In the Hermes Look it draws as the Hermes desktop app,
+-        // and its card says so; Hermes Portal draws the same there and says that, never Nous's line again. On the
+-        // OpenClaw side both keep their own lines.
++        // The stored nous ID is displayed as HQ. Only the Hermes Look uses Portal's card descriptions.
+         let nous = try #require(SkinCatalog.skin("nous")), portal = try #require(SkinCatalog.skin("portal"))
+-        #expect(nous.description == "Neutral greys with Nous blue")
++        #expect(nous.label == "HQ" && nous.description == "Neutral grays with blue accents")
+         #expect(portal.description == "Hermes Desktop’s midnight navy and soft white with electric blue")
+         var openClawLook = ThemeState(skinID: "nous", desktopLook: true)
+         openClawLook.side = .openClaw
+@@ -220,7 +228,7 @@
+         #expect(skin.label == "Haze" && skin.onlyModeTag == nil)
+         #expect(!skin.light.rendersDark && skin.dark?.rendersDark == true)
+         #expect(skin.light.mutedForeground.contrast(with: skin.light.accent) >= 4.5)
+-        #expect(SkinCatalog.skin(skin.id, on: .openClaw) == nil)
++        #expect(SkinCatalog.skin(skin.id, on: .openClaw) == skin)
+         let suite = defaults()
+         suite.set("factory-dark", forKey: "hqn.theme.skin")
+         #expect(ThemeStore(defaults: suite).load().skin == skin)
+@@ -618,8 +626,7 @@
+         ThemeResolver.resolve(ThemeState(skinID: id, desktopLook: true, highContrast: contrast, uiScalePercent: 100))
+     }
+ 
+-    /// Portal is the Hermes Look on the Hermes side under Nous or Hermes Portal, and nothing else; there the two skins
+-    /// are one look, so the two cards' previews (resolved from the same tokens) agree with each other and with the app.
++    /// HQ and Hermes Portal share the Hermes Look. HQ keeps a black canvas in dark mode at either contrast setting.
+     @Test func portalIsNousOrHermesPortalInTheHermesLookOnTheHermesSideOnly() {
+         for id in ["nous", "portal"] {
+             #expect(Self.portalSet(id).isPortalDesktop, "\(id)")
+@@ -633,12 +640,17 @@
+         }
+         for contrast in [false, true] {
+             let nous = Self.portalSet("nous", contrast: contrast), portal = Self.portalSet("portal", contrast: contrast)
+-            #expect(nous.light == portal.light && nous.dark == portal.dark, "high contrast \(contrast)")
+-            #expect(nous.systemContrastLight == portal.systemContrastLight && nous.systemContrastDark == portal.systemContrastDark)
++            #expect(nous.light == portal.light, "light, high contrast \(contrast)")
++            #expect(nous.dark == expectedHQDarkPortal(portal.dark), "dark, high contrast \(contrast)")
++            #expect(nous.systemContrastLight == portal.systemContrastLight)
++            #expect(nous.systemContrastDark == portal.systemContrastDark.map(expectedHQDarkPortal))
+         }
+         // iOS Increase Contrast draws the same tokens the High Contrast switch does.
+-        let plain = Self.portalSet("nous"), strong = Self.portalSet("nous", contrast: true)
+-        #expect(plain.tokens(dark: true, increaseContrast: true) == strong.dark && plain.tokens(dark: false, increaseContrast: true) == strong.light)
++        for id in ["nous", "portal"] {
++            let plain = Self.portalSet(id), strong = Self.portalSet(id, contrast: true)
++            #expect(plain.tokens(dark: true, increaseContrast: true) == strong.dark, "\(id) dark")
++            #expect(plain.tokens(dark: false, increaseContrast: true) == strong.light, "\(id) light")
++        }
+     }
+ 
+     /// The surfaces are the desktop's panels: its veils flattened onto its window canvas, evaluated with its own mixes.
+@@ -686,14 +698,16 @@
+ 
+     /// Text, lines and fills are steps of the desktop's one ink (`--ui-base`, themes/portal.ts:12, :37).
+     @Test func portalTextLinesAndFillsAreStepsOfTheDesktopsInk() throws {
+-        let set = Self.portalSet("nous")
++        let set = Self.portalSet("nous"), portal = Self.portalSet("portal")
+         for (isDark, t) in [(false, set.light), (true, set.dark)] {
++            // Muted ink and code cards are flattened on Portal's stage before HQ replaces the canvas.
++            let stage = portal.tokens(dark: isDark).page
+             let ink = isDark ? RGBA(hex: 0xF2F2F2) : RGBA(hex: 0x171719)
+             func step(_ light: Double, _ dark: Double) -> RGBA { ink.faded(isDark ? dark : light) }
+             let mode = isDark ? "dark" : "light"
+             // color.css:48-51, :369-371.
+             #expect(t.label == ink && close(t.label2, step(80, 70)) && close(t.label3, step(72, 64)), "\(mode) text")
+-            #expect(close(t.muted, step(64, 60).over(t.page)) && t.muted.hexString == (isDark ? "#97979F" : "#69696A"), "\(mode) muted")
++            #expect(close(t.muted, step(64, 60).over(stage)) && t.muted.hexString == (isDark ? "#97979F" : "#69696A"), "\(mode) muted")
+             // bridge.css:19-22 (color.css:275, :266, :431) and the divider (color.css:269, :430).
+             #expect(close(t.strokePrimary, step(28, 28)) && close(t.strokeSecondary, step(14, 14)) && close(t.strokeTertiary, step(10, 10)), "\(mode) lines")
+             #expect(close(t.separator, step(10, 10)) && close(t.promptEdge, step(10, 10)) && close(t.decisionEdge, step(10, 10)), "\(mode) hairlines")
+@@ -707,11 +721,12 @@
+             // In light it lies on the grained stage as painted, #F3F3F4: measured #EFEFEF / #EFEFF0, darker than the page.
+             #expect(t.meBubble.hexString == (isDark ? "#19192D" : "#EFEFF0") && t.meBorder.a == 0 && t.meText == ink, "\(mode) your message")
+             #expect(isDark || t.meBubble.labL < t.page.labL, "\(mode) your message is darker than the page")
+-            #expect(close(t.meTime, step(72, 64)) && close(t.codeFill, step(2, 5)) && close(t.codeFillOnBubble, step(2, 5).over(t.page)), "\(mode) code card")
++            #expect(close(t.meTime, step(72, 64)) && close(t.codeFill, step(2, 5)) && close(t.codeFillOnBubble, step(2, 5).over(stage)), "\(mode) code card")
+             // A table's body is lines alone (redesign.css:849-863); its head is `bg-muted/35` (markdown-text.tsx:803),
+             // measured #131322 on the dark stage.
+             #expect(t.tableBody.a == 0, "\(mode) table")
+-            #expect(t.tableHead.over(t.page).hexString == (isDark ? "#131322" : "#F3F3F3"), "\(mode) table head on the stage")
++            #expect(t.tableHead.over(stage).hexString == (isDark ? "#131322" : "#F3F3F3"), "\(mode) table head on Portal")
++            #expect(t.tableHead.over(t.page).hexString == (isDark ? "#0A0A0B" : "#F3F3F3"), "\(mode) table head on HQ")
+             // The message bar: the field stroke while you type (portal-composer.css:831-834; color.css:273, :435), the
+             // card's border at rest (portal-composer.css:821, :826-829; color.css:434, :266).
+             let rest = try #require(t.composerRest, "\(mode) rest line")
+@@ -784,6 +799,7 @@
+     /// typing line is never the fainter of its two.
+     private static func expectPortalHighContrast(plain: ThemeTokens, strong: ThemeTokens, dark: Bool, _ tag: String) {
+         let ink = dark ? RGBA(hex: 0xF2F2F2) : RGBA(hex: 0x171719), page = plain.page
++        let stage = Self.portalSet("portal").tokens(dark: dark).page
+         for surface in [\ThemeTokens.page, \.grouped, \.groupedCard, \.lifted, \.promptCard, \.decisionCard, \.editor, \.elevated,
+                         \.sidebar, \.botBubble, \.tint, \.tintText, \.onTint, \.red, \.green] {
+             #expect(strong[keyPath: surface] == plain[keyPath: surface], "\(tag): surfaces and brand do not move")
+@@ -794,14 +810,14 @@
+         let card = strong.groupedCard.over(strong.grouped.over(.white))
+         #expect(strong.orange.over(card).contrast(with: card) >= 4.5, "\(tag): orange on a Settings card")
+         // --portal-tab-ink-active (color.css:348), --portal-settings-section-ink (:197), --portal-page-description-ink (:57).
+-        #expect(close(strong.label2, ink.faded(90)) && close(strong.label3, ink.faded(80)) && close(strong.muted, ink.faded(72).over(page)), "\(tag) text")
++        #expect(close(strong.label2, ink.faded(90)) && close(strong.label3, ink.faded(80)) && close(strong.muted, ink.faded(72).over(stage)), "\(tag) text")
+         #expect(close(strong.meTime, ink.faded(80)) && close(strong.composerGlyph, ink.faded(80)), "\(tag) small ink")
+         // raw.css:121, :120, :118.
+         #expect(close(strong.strokePrimary, ink.faded(40)) && close(strong.strokeSecondary, ink.faded(28)) && close(strong.strokeTertiary, ink.faded(20)), "\(tag) lines")
+         #expect(close(strong.separator, ink.faded(20)) && close(strong.promptEdge, ink.faded(28)) && close(strong.decisionEdge, ink.faded(28)), "\(tag) edges")
+         // Your message, a code card and a table's head take --portal-surface-selected (color.css:201); the box gets a
+         // rim (raw.css:122).
+-        let painted = ThemeResolver.portalStagePainted(dark: dark, stage: page)   // light: the stage under its grain
++        let painted = ThemeResolver.portalStagePainted(dark: dark, stage: stage)   // light: the stage under its grain
+         #expect(close(strong.meBubble, ink.faded(10).over(painted)) && close(strong.meBorder, ink.faded(50)), "\(tag) your message")
+         #expect(close(strong.codeFill, ink.faded(10)) && close(strong.tableHead, ink.faded(10)) && strong.tableBody.a == 0, "\(tag) code and tables")
+         #expect(close(strong.fill1, ink.faded(14)), "\(tag) fill 1 (raw.css:117)")
+@@ -1405,7 +1421,9 @@
+             #expect(find("desktop look").first?.target == .root("row:desktop-look"))   // legacy alias stays searchable
+         }
+         #expect(find("skin").first?.target == .root("theme"), "the themes themselves")
+-        #expect(find("chat bubbles").first?.context == "Appearance" && find("app background").first?.context == "Backgrounds")
++        for query in ["chat bubbles", "app background", "chat background"] {
++            #expect(find(query).first?.context == "Appearance", "\(query)")
++        }
+     }
+ 
+     /// Each page opens as itself: titled, and found by UI tests by its identifier.
+@@ -2722,7 +2740,11 @@
+                             // #F9F9F9 (tokens/color.css:125-133, :388 and :114-122, :383-387), ΔE 2.3 and 1.8: deeper
+                             // than the stage in dark, brighter in light, with its 1 px ink-10 % edge between them
+                             // (--portal-stroke-edge, color.css:271; bridge.css:24).
+-                            #expect(mode == "dark" ? sidebar.labL < page.labL : sidebar.labL > page.labL, "\(tag) sidebar beside the stage")
++                            if skin.id == SkinCatalog.defaultID && mode == "dark" {
++                                #expect(sidebar == .black && page == .black && grouped == .black, "\(tag) HQ's black canvas")
++                            } else {
++                                #expect(mode == "dark" ? sidebar.labL < page.labL : sidebar.labL > page.labL, "\(tag) sidebar beside the stage")
++                            }
+                             #expect(parts(tokens.strokeTertiary, sidebar, page), "\(tag) the sidebar's edge")
+                         } else {
+                             #expect(sidebar.labDistance(to: page) >= 3.0, "\(tag) sidebar vs page")

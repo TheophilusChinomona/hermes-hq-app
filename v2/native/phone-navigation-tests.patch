@@ -1,0 +1,357 @@
+--- a/Tests/BotsList/BotsPlusTests.swift
++++ b/Tests/BotsList/BotsPlusTests.swift
+@@ -79,19 +79,32 @@
+         #expect(items.first === plus)
+         #expect(items.dropFirst().first === search)
+         #expect(list.createLabel == "New Bot or Section")
+-        if PhoneDock.enabled {
++        #expect(plus.accessibilityLabel == (DeviceWord.isMac ? list.createLabel : "Bot actions"))
++        if !PhoneDock.enabled {
++            #expect(items.dropFirst(2).first?.customView?.accessibilityIdentifier == "bots.filter")
++        }
++        if !DeviceWord.isMac {
++            #expect(search.accessibilityLabel == "Search")
++            if !PhoneDock.enabled { list.fitUsageToolbar(compact: true) }
++            #expect(list.navigationItem.rightBarButtonItems == [plus, search])
++            #expect(plus.accessibilityIdentifier == "bots.actions")
+             #expect(plus.accessibilityLabel == "Bot actions")
+-            #expect(items.count == 2)
++            #expect(draws(plus.image, "ellipsis"))
+             let actions = list.phoneActions()
+             let group = try #require(actions.first as? UIMenu)
+             let filters = try #require(group.children.first(where: { $0.title == "Filter and Sort" }) as? UIMenu)
++            #expect(filters.accessibilityIdentifier == "bots.filter")
+             #expect(!filters.children.isEmpty)
+             let creation = actions.dropFirst().flatMap { ($0 as? UIMenu)?.children ?? [$0] }
+             #expect(creation.contains { $0.title == "New Bot" && $0 is UIAction })
+             #expect(creation.contains { $0.title == "New Section…" && $0 is UIAction })
+-        } else {
+-            #expect(plus.accessibilityLabel == list.createLabel)
+-            #expect(items.dropFirst(2).first?.customView?.accessibilityIdentifier == "bots.filter")
++            if !PhoneDock.enabled {
++                list.fitUsageToolbar(compact: false)
++                #expect(list.navigationItem.rightBarButtonItems == items)
++                #expect(plus.accessibilityIdentifier == "bots.compose")
++                #expect(plus.accessibilityLabel == "Bot actions")
++                #expect(draws(plus.image, "plus"))
++            }
+         }
+     }
+ 
+--- a/Tests/Chat/SidebarUsageTests.swift
++++ b/Tests/Chat/SidebarUsageTests.swift
+@@ -134,13 +134,28 @@
+ 
+     @Test func theBarWarnsAsThePageDoes() {
+         #expect(SidebarUsage.level(gauge("a", 0.62)) == .fine)
+-        #expect(SidebarUsage.level(gauge("a", 0.25)) == .fine)
++        #expect(SidebarUsage.level(gauge("a", 0.26)) == .fine)
++        #expect(SidebarUsage.level(gauge("a", 0.25)) == .warning)
+         #expect(SidebarUsage.level(gauge("a", 0.24)) == .warning)
+-        #expect(SidebarUsage.level(gauge("a", 0.1)) == .warning)
++        #expect(SidebarUsage.level(gauge("a", 0.11)) == .warning)
++        #expect(SidebarUsage.level(gauge("a", 0.10)) == .low)
+         #expect(SidebarUsage.level(gauge("a", 0.09)) == .low)
+         #expect(SidebarUsage.figure(gauge("a", 0.624)) == "62%")
+         #expect(SidebarUsage.figure(gauge("a", 1.0)) == "100%")
+         #expect(SidebarUsage.figure(gauge("a", 0.0)) == "0%")
++    }
++
++    @Test func providerThresholdsApplyAtTheReportedPercentUsed() {
++        var window = gauge("Session", 0.31)
++        window.warnUsedPercent = 70
++        window.dangerUsedPercent = 80
++        #expect(SidebarUsage.level(window) == .fine)
++        window.left = 0.30
++        #expect(SidebarUsage.level(window) == .warning)
++        window.left = 0.21
++        #expect(SidebarUsage.level(window) == .warning)
++        window.left = 0.20
++        #expect(SidebarUsage.level(window) == .low)
+     }
+ 
+     @Test func eventDrivenIntervalsGateRedundantReads() {
+--- a/Tests/OpenClaw/OpenClawSearchTests.swift
++++ b/Tests/OpenClaw/OpenClawSearchTests.swift
+@@ -47,9 +47,19 @@
+         }
+         #expect(disconnected.contains { $0.id == "app:theme" })
+         #expect(!SettingsSearch.index(side: .hermes).contains { $0.id.hasPrefix("openclaw:") })
+-        for query in ["update hermes", "hermes desktop", "dictate with hermes", "nous portal", "haze", "factory light", "factory dark",
++        // Shared palette names and aliases must resolve only to the local picker, even offline.
++        for index in [connected, disconnected] {
++            for query in ["hermes desktop", "nous portal", "Hermes Portal", "haze", "factory light", "factory dark"] {
++                let hits = SettingsSearch.results(query, in: index)
++                #expect(hits.map(\.id) == ["app:theme"], "\(query)")
++                #expect(hits.map(\.target) == [.root("theme")], "\(query)")
++                #expect(hits.first?.context == "Appearance")
++            }
++        }
++        for query in ["update hermes", "sync with hermes desktop", "dictate with hermes", "billing",
+                       "composio", "gbrain", "g brain", "samplehost", "samplehst"] {
+-            #expect(SettingsSearch.results(query, in: connected).isEmpty)
++            #expect(SettingsSearch.results(query, in: connected).isEmpty, "\(query)")
++            #expect(SettingsSearch.results(query, in: disconnected).isEmpty, "\(query)")
+         }
+     }
+ 
+--- a/Tests/OpenClaw/OpenClawSeparationTests.swift
++++ b/Tests/OpenClaw/OpenClawSeparationTests.swift
+@@ -134,7 +134,7 @@
+ 
+     @Test("Settings search excludes all Hermes-only entries on OpenClaw (connected or disconnected)")
+     func settingsSearchFiltersHermesEntriesOnOpenClaw() {
+-        let all = SettingsSearch.index()
++        let all = SettingsSearch.index(side: .hermes)
+         // The index a search on an OpenClaw gateway is run on (`SettingsRootModel.searchResults`): that side's own rows.
+         let openClawIndex = SettingsSearch.index(side: .openClaw).filter(SettingsSearch.isAvailableOnOpenClaw)
+ 
+@@ -143,7 +143,6 @@
+             "providers",
+             "passwords",
+             "billing",
+-            "nous portal",
+             "proactivity",
+             "device access",
+             "notifications",
+@@ -162,6 +161,10 @@
+             #expect(hits.isEmpty, "OpenClaw Settings search should not return results for '\(query)' (got: \(hits.map(\.id)))")
+         }
+ 
++        // The shared theme catalog matches these words too. Only Hermes may offer Billing.
++        #expect(SettingsSearch.results("nous portal", in: openClawIndex).map(\.target) == [.root("theme")])
++        #expect(SettingsSearch.results("nous portal", in: all).contains { $0.target == .root("billing") })
++
+         // Core app & gateway settings remain searchable on OpenClaw.
+         for query in ["gateway", "sign out", "theme", "diagnostics", "about", "completion sound"] {
+             let hits = SettingsSearch.results(query, in: openClawIndex)
+@@ -190,7 +193,10 @@
+         #expect(model.factPieces.contains("OpenClaw\u{00A0}2026.4.12"))
+         #expect(!model.factPieces.contains(where: { $0.contains("Hermes") }))
+ 
+-        for q in ["marketplace", "nous portal", "capabilities", "providers", "passwords", "plugins", "proactivity", "sync with hermes desktop"] {
++        model.query = "nous portal"
++        #expect(model.searchResults.map(\.id) == ["app:theme"])
++        #expect(model.searchResults.map(\.target) == [.root("theme")])
++        for q in ["marketplace", "billing", "capabilities", "providers", "passwords", "plugins", "proactivity", "sync with hermes desktop"] {
+             model.query = q
+             #expect(model.searchResults.isEmpty, "Disconnected OpenClaw SettingsRootModel returned \(model.searchResults.map(\.id)) for '\(q)'")
+         }
+--- a/Tests/Pages/More/MorePinningTests.swift
++++ b/Tests/Pages/More/MorePinningTests.swift
+@@ -55,11 +55,13 @@
+         }
+     }
+ 
+-    @Test func openClawUsesItsVisibleBarAndLeavesSetupInSettings() {
+-        #expect(plan("openclaw-workboard", openClaw: true)?.adding()
+-                == [.main(.sessions), .main(.jobs), .page("openclaw-workboard")])
++    @Test func openClawUsesItsVisibleBarAndLeavesSetupInSettings() throws {
++        let pin = try #require(plan("openclaw-workboard", openClaw: true))
++        #expect(pin.tabs == [.main(.bots), .main(.sessions), .main(.jobs)])
++        #expect(pin.adding() == [.main(.bots), .main(.sessions), .main(.jobs), .page("openclaw-workboard")])
+         #expect(plan("openclaw-config", openClaw: true) == nil)
+         #expect(plan("bots", openClaw: true) == nil)
++        #expect(plan("bots", saved: [.main(.sessions)], openClaw: true)?.adding() == [.main(.sessions), .main(.bots)])
+         #expect(plan("artifacts", openClaw: true) == nil)
+         #expect(plan("kanban", openClaw: true) == nil)
+     }
+@@ -70,8 +72,17 @@
+         #expect(pin.adding() == nil)
+         #expect(pin.adding(replacing: .main(.sessions)) == nil)
+         #expect(pin.adding(replacing: .main(.bots)) == nil)
+-        #expect(pin.adding(replacing: .main(.jobs)) ==
+-            [.main(.sessions), .page("tasks"), .page("openclaw-workboard"), .page("openclaw-skills")])
++        let next = try #require(pin.adding(replacing: .main(.jobs)))
++        #expect(next == [.main(.bots), .page("tasks"), .page("openclaw-workboard"), .page("openclaw-skills")])
++        // Tasks has no controller here. Its saved slot must survive changes to the visible bar.
++        let built: [TabChoice] = [.main(.bots), .page("openclaw-skills"), .page("openclaw-workboard")]
++        let visible = TabOrder.arranged(built, tabs: next, tag: \.tag)
++        #expect(visible == [.main(.bots), .page("openclaw-workboard"), .page("openclaw-skills")])
++        #expect(TabOrder.arranged(built + [.page("tasks")], tabs: next, tag: \.tag) == next)
++        #expect(TabOrder.editingPin(.page("openclaw-skills"), movingTo: .main(.bots),
++                                    visible: visible, saved: next, openClaw: true) ==
++                [.page("openclaw-skills"), .page("tasks"), .main(.bots), .page("openclaw-workboard")])
++        #expect(TabOrder.editingPin(.main(.bots), visible: visible, saved: next, openClaw: true) == nil)
+     }
+ 
+     @Test func undoRestoresTheOriginalGatewayOnlyWhileThePinIsCurrent() throws {
+@@ -84,7 +95,7 @@
+         let next = try #require(pin.adding())
+         TabOrder.set(next, for: pin.accountID, in: defaults)
+         let current = TabOrder.tabs(for: "one", in: defaults)
+-        #expect(current == [.main(.jobs), .main(.sessions), .page("openclaw-workboard")])
++        #expect(current == [.main(.jobs), .main(.bots), .page("openclaw-workboard")])
+         #expect(!pin.canUndo(next, on: "two", current: current))
+         #expect(!pin.canUndo(next, on: "one", current: current + [.page("files")]))
+         #expect(pin.canUndo(next, on: "one", current: current))
+--- a/Tests/Pages/More/MoreSearchTests.swift
++++ b/Tests/Pages/More/MoreSearchTests.swift
+@@ -121,7 +121,10 @@
+             #expect(rows.first?.detail == "Settings › Appearance")
+         }
+         #expect(results("Contour Lines", look: false).isEmpty)
+-        #expect(results("Chat Background", look: false).first?.detail == "Settings › Backgrounds")
++        let native = results("Chat Background", look: false)
++        #expect(native.map(\.id) == ["app:chat-background"])
++        #expect(native.first?.title == "Chat Background")
++        #expect(native.first?.detail == "Settings › Appearance")
+     }
+ 
+     @Test func taskProgressSearchFindsOneChatSwitchAlongsideDashboardTools() {
+--- a/Tests/Settings/SettingsOrganizationTests.swift
++++ b/Tests/Settings/SettingsOrganizationTests.swift
+@@ -55,20 +55,50 @@
+         #expect(!offline.contains(.backup))
+     }
+ 
+-    @Test func phoneSetupUsesOnlyAvailableRoutesAndKeepsWorkInMore() {
+-        guard MoreLauncher.phone else { return }
+-        let offered = ["profiles", "messaging", "connectors", "webhooks"]
++    @Test func mobileSetupUsesOnlyAvailableRoutesAndKeepsWorkInMore() {
++        let offered = ["profiles", "messaging", "connectors", "composio", "webhooks"]
+         let directory = SettingsDirectory(openClaw: false, connected: true, hasConfig: false,
+                                           hasAccount: true, moreIDs: offered)
+         for id in offered {
++            #expect(directory.contains(.more(id)))
++            #expect(SettingsDestination(storageKey: "more:" + id) == .more(id))
++        }
++        for id in ["profiles", "messaging", "webhooks"] {
+             #expect(SettingsDirectory.phoneSetupIDs.contains(id))
+-            #expect(directory.contains(.more(id)))
++            #expect(SettingsDirectory.setupTarget(id) == .root("more:" + id))
++        }
++        if !DeviceWord.isMac {
++            #expect(directory.groups.first { $0.title == "Bots & Channels" }?.items == [.more("profiles"), .more("messaging")])
++            #expect(directory.groups.first { $0.title == "Connections" }?.items ==
++                    [.more("connectors"), .more("composio"), .more("webhooks")])
++            #expect(directory.contains(.shopping))
++            #expect(directory.contains(.passwords))
+         }
+         #expect(!directory.contains(.more("import-sessions")))
+-        #expect(directory.contains(.shopping))
+-        #expect(directory.contains(.passwords))
+         #expect(directory.contains(.capabilities))
+-        #expect(SettingsDirectory.phoneSetupIDs.isDisjoint(with: ["tasks", "files", "kanban", "jobs", "pinned"]))
++        #expect(SettingsDirectory.setupTarget("passwords") == .root("vault"))
++        #expect(SettingsDirectory.phoneSetupIDs.isDisjoint(with: ["tasks", "files", "kanban", "jobs", "pinned", "connect-apps"]))
++    }
++
++    @Test func providerPinsAndSearchKeepTheirWorkRoutesAlongsideSettings() {
++        let limited = SettingsDirectory(openClaw: false, connected: true, hasConfig: false,
++                                        hasAccount: true, moreIDs: ["connectors"])
++        #expect(limited.contains(.more("connectors")))
++        #expect(!limited.contains(.more("composio")))
++        for (id, title) in [("connectors", "Connectors"), ("composio", "Composio")] {
++            #expect(SettingsDirectory.appProviders.contains(id))
++            #expect(!SettingsDirectory.isMobileSetup(id))
++            #expect(TabChoice(key: "page." + id) == .page(id))
++            #expect(TabOrderPage.fallback(id).title == title)
++            let row = MoreSearch.Item(id: id, title: title)
++            let pin = MoreSearch.Item(id: "tab-page-" + id, title: title, detail: "Tab", tabPageID: id)
++            for item in [row, pin] {
++                let hits = MoreSearch.results(query: title, pages: [item], bots: [], sessions: [],
++                                              settings: SettingsSearch.rootPages, actions: [])
++                #expect(hits.map(\.kind) == [.goTo])
++                #expect(hits.first?.rows.map(\.id) == [item.id])
++            }
++        }
+     }
+ 
+     @Test func everyNativeOpenClawPageHasAnExplicitHome() {
+@@ -97,6 +127,7 @@
+             #expect(entries.contains(item.storageKey))
+             #expect(!disconnected.contains(item))
+             #expect(SettingsDirectory.isSetupPage("openclaw-" + id))
++            #expect(SettingsDirectory.setupTarget("openclaw-" + id) == .root(item.storageKey))
+             #expect(SettingsDestination(storageKey: "more:openclaw-" + id) == item)
+             #expect(UIImage(systemName: item.symbol()) != nil)
+         }
+@@ -140,7 +171,7 @@
+         #expect(navigation.topViewController === root)
+     }
+ 
+-    @Test func nativeChatBackgroundSearchKeepsBackgroundsAsParent() async throws {
++    @Test func nativeBackgroundSearchReturnsThroughAppearanceToSettings() async throws {
+         let services = FakeAppServices()
+         services.account = FakeOpenClawNativeClient().account
+         let root = SettingsRootController(services: services)
+@@ -148,17 +179,24 @@
+         root.router.navigation = navigation
+         navigation.loadViewIfNeeded()
+         let native = SettingsSearch.openClawIndex(connected: false, openClawLook: false)
+-        let target = try #require(SettingsSearch.results("Chat Background", in: native).first?.target)
+-        #expect(target == .root("background:chats"))
+-        root.open(target: target)
+-        // UIKit can install a batch of view controllers on the next run loop turn.
+-        for _ in 0..<50 where navigation.viewControllers.count < 3 {
+-            try await Task.sleep(for: .milliseconds(20))
+-        }
+-        #expect(navigation.viewControllers.map(\.title) == [root.title, "Backgrounds", "Chat Background"])
+-        #expect(navigation.topViewController?.title == "Chat Background")
+-        navigation.popViewController(animated: false)
+-        #expect(navigation.topViewController?.title == "Backgrounds")
++        for (title, place) in [("Chat Background", "chats"), ("App Background", "app")] {
++            let hit = try #require(SettingsSearch.results(title, in: native).first)
++            #expect(hit.target == .root("background:" + place))
++            #expect(hit.context == "Appearance")
++            root.open(target: hit.target)
++            // UIKit can install a batch of view controllers on the next run loop turn.
++            for _ in 0..<50 where navigation.viewControllers.count < 3 {
++                try await Task.sleep(for: .milliseconds(20))
++            }
++            #expect(navigation.viewControllers.map(\.title) == [root.title, "Appearance", title])
++            #expect(navigation.topViewController?.title == title)
++            #expect(navigation.topViewController?.view.accessibilityIdentifier == "settings.background." + place)
++            navigation.popViewController(animated: false)
++            #expect(navigation.topViewController?.title == "Appearance")
++            #expect(navigation.topViewController?.view.accessibilityIdentifier == "settings.appearance-page")
++            navigation.popViewController(animated: false)
++            #expect(navigation.topViewController === root)
++        }
+     }
+ 
+     @Test func taskProgressSearchOpensChatAndBackReturnsToSettings() throws {
+--- a/Tests/Settings/SidebarLayoutTests.swift
++++ b/Tests/Settings/SidebarLayoutTests.swift
+@@ -154,18 +154,21 @@
+         #expect(SidebarLayout.anchors(in: defaults) == [])
+     }
+ 
+-    @Test func openClawUsesTheChatSlotAndKeepsLinesAndPinsWhenEditing() {
+-        let defaults = defaults()
+-        let legacy: [SidebarEntry] = [files, .place(.main(.workspace)), .separator(0), .place(.main(.bots)), tasks]
++    @Test(arguments: [HQTab.bots, HQTab.sessions])
++    func openClawKeepsTheChosenListAndUnavailablePinsWhenEditing(_ list: HQTab) {
++        let defaults = defaults()
++        let chat = SidebarEntry.place(.main(list))
++        let legacy: [SidebarEntry] = [files, .place(.main(.workspace)), .separator(0), chat, tasks]
+         SidebarLayout.set(legacy, for: "demo-a", in: defaults)
+         let displayed = SidebarLayout.entries(for: "demo-a", openClaw: true, in: defaults)
+-        #expect(displayed == [files, .separator(0), sessions, tasks])
++        #expect(displayed == [files, .separator(0), chat, tasks])
+         #expect(SidebarLayout.entries(for: "demo-a", in: defaults) == legacy)
++        #expect(!TabOrder.canHide(.main(.bots), from: displayed.compactMap(\.place)))
+         #expect(!TabOrder.canHide(.main(.sessions), from: displayed.compactMap(\.place)))
+-        let moved = SidebarLayout.moving(sessions, before: files, in: displayed, shown: all)
++        let moved = SidebarLayout.moving(chat, before: files, in: displayed, shown: { $0 != tasks })
+         SidebarLayout.set(moved, for: "demo-a", in: defaults)
+-        #expect(SidebarLayout.entries(for: "demo-a", openClaw: true, in: defaults) == [sessions, files, .separator(0), tasks])
+-        #expect(TabOrder.tabs(for: "demo-a", in: defaults) == [.main(.sessions), .page("files"), .page("tasks")])
++        #expect(SidebarLayout.entries(for: "demo-a", openClaw: true, in: defaults) == [chat, files, .separator(0), tasks])
++        #expect(TabOrder.tabs(for: "demo-a", in: defaults) == [.main(list), .page("files"), .page("tasks")])
+         #expect(TabOrder.tabs(for: "demo-b", in: defaults) == TabOrder.defaultTabs)
+     }
+ 
+@@ -180,7 +183,10 @@
+         #expect(targets.map { tags[$0] } == [TabChoice.page("tasks").tag, HQTab.jobs.rawValue, HQTab.sessions.rawValue])
+         #expect(SidebarLayout.entries(in: defaults) == layout)
+         let openClaw = SidebarLayout.displayed(TabOrder.defaultTabs.map(SidebarEntry.place), openClaw: true)
+-        #expect(openClaw == [sessions, jobs])
++        #expect(openClaw == [.place(.main(.bots)), sessions, jobs])
++        let choices = openClaw.compactMap(\.place)
++        #expect(TabOrder.canHide(.main(.bots), from: choices))
++        #expect(TabOrder.canHide(.main(.sessions), from: choices))
+     }
+ 
+     #if targetEnvironment(macCatalyst)

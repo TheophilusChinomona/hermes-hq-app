@@ -1,0 +1,1214 @@
+diff --git a/App/OpenClaw/Live/OpenClawBrowserView.swift b/App/OpenClaw/Live/OpenClawBrowserView.swift
+--- a/App/OpenClaw/Live/OpenClawBrowserView.swift
++++ b/App/OpenClaw/Live/OpenClawBrowserView.swift
+@@ -24,9 +24,26 @@
+ 
+     var running = false
+     var profiles: [String] = []
+-    var selectedProfile = ""
++    var selectedProfile = "" {
++        didSet {
++            guard oldValue != selectedProfile, !oldValue.isEmpty else { return }
++            stop()
++            tabs = []
++            activeTargetId = nil
++            currentUrl = ""
++            addressDraft = ""
++            typeInputDraft = ""
++        }
++    }
+     var tabs: [TabItem] = []
+-    var activeTargetId: String?
++    var activeTargetId: String? {
++        didSet {
++            guard activeTargetId != oldValue else { return }
++            disconnectScreencast()
++            stageView?.clear()
++            statusNote = nil
++        }
++    }
+     var addressDraft = ""
+     var currentUrl = ""
+     var interactiveControl = true
+@@ -37,7 +54,10 @@
+     var busy = false
+     var typeInputDraft = ""
+     var sendingText = false
++    @ObservationIgnored private var session: UUID?
+     @ObservationIgnored private var streamGeneration = 0
++    @ObservationIgnored private var firstFrameTimeout: Task<Void, Never>?
++    @ObservationIgnored private var pendingScreenshot: CGImage?
+ 
+     @ObservationIgnored private weak var stageView: BrowserStageView?
+     @ObservationIgnored private var decoder: BrowserFrameDecoder?
+@@ -58,31 +78,34 @@
+         self.stageView = stage
+         stage.host = self
+         stage.showsCursor = interactiveControl
++        if let pendingScreenshot {
++            stage.show(pendingScreenshot, pageSize: pageCssSize)
++            self.pendingScreenshot = nil
++        }
+     }
+ 
+     func start() async {
++        stop()
++        guard !Task.isCancelled, client.account.id == account.id, client.account.baseURL == account.baseURL else { return }
++        let id = UUID()
++        session = id
+         await refreshStatusAndTabs()
+-        guard !Task.isCancelled else { return }
+-        if running && activeTargetId != nil {
+-            await connectScreencast()
+-        }
+-        // Screencast tokens are single-use and bound to the gateway WS connection — re-mint on reconnect!
+-        reconnectWatchTask?.cancel()
++        guard !Task.isCancelled, session == id else { return }
++        // Subscribe before requesting a single-use token so a reconnect during setup isn't lost.
+         if let native = client as? any OpenClawNativeRPC {
++            let updates = native.handshakeUpdates()
+             reconnectWatchTask = Task { [weak self] in
+-                var first = true
+-                for await _ in native.handshakeUpdates() {
+-                    guard let self, !Task.isCancelled else { return }
+-                    if first { first = false; continue }
+-                    if self.running && self.activeTargetId != nil {
+-                        await self.connectScreencast()
+-                    }
++                for await _ in updates.dropFirst() {
++                    guard let self, !Task.isCancelled, self.session == id else { return }
++                    await self.connectScreencast()
+                 }
+             }
+         }
++        await connectScreencast()
+     }
+ 
+     func stop() {
++        session = nil
+         reconnectWatchTask?.cancel(); reconnectWatchTask = nil
+         disconnectScreencast()
+     }
+@@ -98,16 +121,20 @@
+     }
+ 
+     func refreshStatusAndTabs() async {
++        let id = session
+         errorMessage = nil
+         do {
+             let st = try await browserRPC(method: "GET", path: "/", timeout: .seconds(12))
++            guard session == id, !Task.isCancelled else { return }
+             running = st["running"]?.bool ?? false
+         } catch {
++            guard session == id, !Task.isCancelled else { return }
+             errorMessage = OpenClawErrors.message(for: error)
+             return
+         }
+ 
+         if let profs = try? await browserRPC(method: "GET", path: "/profiles", timeout: .seconds(10)) {
++            guard session == id, !Task.isCancelled else { return }
+             let arr = (profs["profiles"]?.array ?? profs.array ?? []).compactMap { p -> String? in
+                 if let s = p.string { return s }
+                 return RosterText.trimmed(p["name"]) ?? RosterText.trimmed(p["id"])
+@@ -116,6 +143,7 @@
+             if selectedProfile.isEmpty, let first = arr.first { selectedProfile = first }
+         }
+ 
++        guard session == id, !Task.isCancelled else { return }
+         guard running else {
+             tabs = []
+             activeTargetId = nil
+@@ -130,6 +158,7 @@
+ 
+         do {
+             let tabsRes = try await browserRPC(method: "GET", path: "/tabs", timeout: .seconds(12))
++            guard session == id, !Task.isCancelled else { return }
+             let rawTabs = tabsRes["tabs"]?.array ?? tabsRes.array ?? []
+             tabs = rawTabs.compactMap { t in
+                 guard let id = RosterText.trimmed(t["targetId"]) ?? RosterText.trimmed(t["id"]) else { return nil }
+@@ -277,7 +306,7 @@
+ 
+     func connectScreencast() async {
+         disconnectScreencast()
+-        guard running, let tid = activeTargetId else { return }
++        guard session != nil, running, let tid = activeTargetId, !Task.isCancelled else { return }
+ 
+         let generation = streamGeneration
+         connecting = true
+@@ -296,13 +325,15 @@
+             if let wsPath = RosterText.trimmed(res["wsPath"]) {
+                 wsURL = Self.resolveWebSocketURL(base: account.baseURL, pathOrURL: wsPath)
+             } else if let token = RosterText.trimmed(res["token"]) {
+-                let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
++                guard let encoded = token.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
++                    await captureScreenshotFallback()
++                    return
++                }
+                 wsURL = Self.resolveWebSocketURL(base: account.baseURL, pathOrURL: "/browser/screencast?token=\(encoded)")
+             } else {
+                 wsURL = nil
+             }
+             guard let wsURL else {
+-                statusNote = "Live view unavailable. Capturing a screenshot…"
+                 await captureScreenshotFallback()
+                 return
+             }
+@@ -311,12 +342,19 @@
+                 decoded: { [weak self] frame, cgImage in
+                     Task { @MainActor [weak self] in
+                         guard let self, self.streamGeneration == generation else { return }
++                        self.firstFrameTimeout?.cancel()
++                        self.firstFrameTimeout = nil
+                         self.pageCssSize = CGSize(width: frame.width, height: frame.height)
+                         self.stageView?.show(cgImage, pageSize: self.pageCssSize)
+                     }
+                 },
+                 skipped: { _ in },
+-                failed: {}
++                failed: { [weak self] in
++                    Task { @MainActor [weak self] in
++                        guard let self, self.streamGeneration == generation else { return }
++                        await self.captureScreenshotFallback()
++                    }
++                }
+             )
+             self.decoder = dec
+ 
+@@ -325,8 +363,15 @@
+                 for (k, v) in client.openClawHTTPHeaders { req.setValue(v, forHTTPHeaderField: k) }
+             }
+             let task = OpenClawWebSurfacePolicy.noRedirectSession.webSocketTask(with: req)
++            task.maximumMessageSize = 8 * 1024 * 1024
+             self.wsTask = task
+             task.resume()
++            firstFrameTimeout = Task { [weak self] in
++                try? await Task.sleep(for: .seconds(15))
++                guard let self, !Task.isCancelled, self.streamGeneration == generation else { return }
++                self.firstFrameTimeout = nil
++                await self.captureScreenshotFallback()
++            }
+             streaming = true
+             statusNote = nil
+ 
+@@ -335,7 +380,6 @@
+             }
+         } catch {
+             guard !Task.isCancelled, streamGeneration == generation else { return }
+-            statusNote = "Live view unavailable. Capturing a screenshot…"
+             await captureScreenshotFallback()
+         }
+     }
+@@ -344,7 +388,7 @@
+         while !Task.isCancelled && task === wsTask {
+             do {
+                 let msg = try await task.receive()
+-                guard !Task.isCancelled else { return }
++                guard !Task.isCancelled, task === wsTask else { return }
+                 switch msg {
+                 case .data(let data):
+                     if let parsed = OpenClawLiveSupport.parseScreencastBinaryFrame(data) {
+@@ -374,8 +418,9 @@
+                 }
+             } catch {
+                 guard !Task.isCancelled, task === wsTask else { return }
+-                streaming = false
+-                statusNote = "Live view disconnected."
++                // Leave this receiver alive for the fallback while retiring the old decoder.
++                wsReceiveTask = nil
++                await captureScreenshotFallback()
+                 return
+             }
+         }
+@@ -383,6 +428,8 @@
+ 
+     func disconnectScreencast() {
+         streamGeneration += 1
++        firstFrameTimeout?.cancel(); firstFrameTimeout = nil
++        pendingScreenshot = nil
+         connecting = false
+         wsReceiveTask?.cancel(); wsReceiveTask = nil
+         wsTask?.cancel(with: .normalClosure, reason: nil); wsTask = nil
+@@ -391,20 +438,51 @@
+     }
+ 
+     func captureScreenshotFallback() async {
+-        guard let tid = activeTargetId else { return }
++        guard session != nil, running, let tid = activeTargetId, !Task.isCancelled else { return }
++        disconnectScreencast()
++        guard !client.isShutDown, client.connectionState == .ready else {
++            statusNote = "Live view disconnected."
++            return
++        }
+         let generation = streamGeneration
+-        if let res = try? await browserRPC(method: "POST", path: "/screenshot", body: .object(["targetId": .string(tid)]), timeout: .seconds(15)),
+-           generation == streamGeneration, tid == activeTargetId,
+-           let b64 = RosterText.trimmed(res["base64"]) ?? RosterText.trimmed(res["data"]),
+-           let data = Data(base64Encoded: b64),
+-           let cg = BrowserFrameDecoder.decode(data) {
+-            let size = CGSize(width: CGFloat(cg.width), height: CGFloat(cg.height))
+-            pageCssSize = size
+-            stageView?.show(cg, pageSize: size)
+-            statusNote = "Live view unavailable. Showing a screenshot."
+-        } else if generation == streamGeneration {
+-            statusNote = "Couldn’t load the browser view."
+-        }
++        let connection = client.openClawHandshakeInfo?.connId
++        func current() -> Bool {
++            !Task.isCancelled && generation == streamGeneration && tid == activeTargetId &&
++                !client.isShutDown && client.connectionState == .ready && client.openClawHandshakeInfo?.connId == connection
++        }
++        connecting = true
++        defer { if generation == streamGeneration { connecting = false } }
++        statusNote = "Live view unavailable. Capturing a screenshot…"
++        let result = try? await browserRPC(method: "POST", path: "/screenshot",
++                                           body: .object(["targetId": .string(tid)]), timeout: .seconds(15))
++        guard current() else { return }
++        guard let result, result["ok"]?.bool != false,
++              (RosterText.trimmed(result["targetId"]) ?? tid) == tid,
++              let image = await Self.screenshotImage(result, client: client) else {
++            if current() { statusNote = "Couldn’t load the browser view." }
++            return
++        }
++        guard current() else { return }
++        pageCssSize = CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
++        if let stageView {
++            stageView.show(image, pageSize: pageCssSize)
++        } else {
++            pendingScreenshot = image
++        }
++        statusNote = "Live view unavailable. Showing a screenshot."
++    }
++
++    @concurrent private static func screenshotImage(_ result: JSONValue, client: any GatewayClient) async -> CGImage? {
++        let limit = 8 * 1024 * 1024
++        if let encoded = RosterText.trimmed(result["base64"]) ?? RosterText.trimmed(result["data"]),
++           encoded.utf8.count <= ((limit + 2) / 3) * 4,
++           let data = Data(base64Encoded: encoded), data.count <= limit,
++           let image = BrowserFrameDecoder.decode(data) { return image }
++        guard !Task.isCancelled, let source = RosterText.nonBlank(result["path"]?.string),
++              let data = try? await client.rest("GET", "/__openclaw__/assistant-media",
++                                               query: [URLQueryItem(name: "source", value: source)], body: nil),
++              data.count <= limit, !Task.isCancelled else { return nil }
++        return BrowserFrameDecoder.decode(data)
+     }
+ 
+     nonisolated static func isSameWebSocketOrigin(_ wsURL: URL, gatewayBaseURL base: URL) -> Bool {
+@@ -430,7 +508,7 @@
+     /// (matching scheme without `https` -> `ws` downgrade, matching host, and matching port).
+     nonisolated static func resolveWebSocketURL(base: URL, pathOrURL: String) -> URL? {
+         let trimmed = pathOrURL.trimmingCharacters(in: .whitespacesAndNewlines)
+-        guard !trimmed.isEmpty,
++        guard !trimmed.isEmpty, trimmed.utf8.count <= 16_384, !trimmed.contains("\\"), !trimmed.contains("#"),
+               !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+             return nil
+         }
+@@ -455,7 +533,7 @@
+             return resolved
+         }
+         // Reject scheme-relative (`//host`), backslash, or explicit-authority strings.
+-        guard !trimmed.hasPrefix("//"), !trimmed.contains("\\"),
++        guard !trimmed.hasPrefix("//"),
+               var baseComps = URLComponents(url: base, resolvingAgainstBaseURL: true),
+               let relComps = URLComponents(string: trimmed),
+               relComps.scheme == nil, relComps.host == nil,
+diff --git a/App/OpenClaw/Live/OpenClawTerminalView.swift b/App/OpenClaw/Live/OpenClawTerminalView.swift
+--- a/App/OpenClaw/Live/OpenClawTerminalView.swift
++++ b/App/OpenClaw/Live/OpenClawTerminalView.swift
+@@ -14,7 +14,7 @@
+ @MainActor @Observable
+ final class OpenClawTerminalSessionModel {
+     @ObservationIgnored let client: any GatewayClient
+-    var sessionId: String
++    let sessionId: String
+     var title: String
+     var shell: String
+     var cwd: String
+@@ -43,6 +43,13 @@
+     @ObservationIgnored private var tracker = OpenClawTerminalSeqTracker(attachSeq: nil)
+     @ObservationIgnored private var dataTask: Task<Void, Never>?
+     @ObservationIgnored private var exitTask: Task<Void, Never>?
++    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
++    @ObservationIgnored private var stateTask: Task<Void, Never>?
++    @ObservationIgnored private var inputTask: Task<Void, Never>?
++    @ObservationIgnored private var pendingInput: [String] = []
++    @ObservationIgnored private var active = false
++    @ObservationIgnored private var generation = 0
++    @ObservationIgnored private var connectionID: String?
+     @ObservationIgnored private weak var terminalView: HQTerminalView?
+     @ObservationIgnored private var lastCols = 80
+     @ObservationIgnored private var lastRows = 24
+@@ -60,56 +67,105 @@
+     }
+ 
+     func startAndAttach() async {
+-        startSubscriptions()
+-        await attachAndReplay()
++        guard !active, !exited, !Task.isCancelled else { return }
++        active = true
++        if let native = client as? any OpenClawNativeRPC {
++            // Register before the first attach. The immediate handshake snapshot isn't a reconnect.
++            let exits = native.openClawEvents(matching: ["terminal.exit"])
++            let handshakes = native.handshakeUpdates()
++            let states = native.connectionStates()
++            exitTask = Task { [weak self] in
++                for await event in exits {
++                    guard let self, !Task.isCancelled else { return }
++                    let id = event.payload["sessionId"]?.string ?? event.payload["id"]?.string
++                    guard id == self.sessionId else { continue }
++                    self.handleExitEvent(event.payload)
++                }
++            }
++            stateTask = Task { [weak self] in
++                for await state in states {
++                    guard let self, !Task.isCancelled else { return }
++                    guard state != .ready, self.client.connectionState != .ready,
++                          !self.exited, !self.detachedByOtherOperator else { continue }
++                    self.invalidateAttachment()
++                    self.statusBanner = "Waiting for the gateway…"
++                }
++            }
++            reconnectTask = Task { [weak self] in
++                for await handshake in handshakes.dropFirst() {
++                    guard let self, !Task.isCancelled else { return }
++                    guard !self.exited, !self.detachedByOtherOperator,
++                          handshake.connId == native.openClawHandshake.connId,
++                          handshake.connId.isEmpty || handshake.connId != self.connectionID else { continue }
++                    await self.attachAndReplay()
++                }
++            }
++        }
++        if !detachedByOtherOperator { await attachAndReplay() }
+     }
+ 
+     func stop() {
++        active = false
++        invalidateAttachment()
++        exitTask?.cancel(); exitTask = nil
++        reconnectTask?.cancel(); reconnectTask = nil
++        stateTask?.cancel(); stateTask = nil
++    }
++
++    private func invalidateAttachment() {
++        generation += 1
++        connectionID = nil
+         dataTask?.cancel(); dataTask = nil
+-        exitTask?.cancel(); exitTask = nil
+-    }
+-
+-    private func startSubscriptions() {
+-        dataTask?.cancel()
+-        exitTask?.cancel()
+-
+-        if let native = client as? any OpenClawNativeRPC {
+-            let sid = sessionId
+-            dataTask = Task { [weak self] in
+-                for await chunk in native.terminalDataStream() {
+-                    guard let self, !Task.isCancelled else { return }
+-                    guard chunk.sessionId == sid else { continue }
+-                    self.handleDataChunk(chunk)
+-                }
+-            }
+-            exitTask = Task { [weak self] in
+-                for await ev in native.openClawEvents(matching: ["terminal.exit"]) {
+-                    guard let self, !Task.isCancelled else { return }
+-                    guard ev.payload["sessionId"]?.string == sid else { continue }
+-                    self.handleExitEvent(ev.payload)
+-                }
+-            }
+-        }
++        inputTask?.cancel(); inputTask = nil
++        pendingInput.removeAll()
++        attaching = false
++        attached = false
++    }
++
++    private func current(_ attempt: Int) -> Bool {
++        active && !Task.isCancelled && generation == attempt && !exited && !detachedByOtherOperator &&
++            !client.isShutDown && client.connectionState == .ready && connectionID == client.openClawHandshakeInfo?.connId
+     }
+ 
+     func attachAndReplay() async {
+-        attaching = true
++        let handshake = client.openClawHandshakeInfo
++        guard active, !exited, !Task.isCancelled, !client.isShutDown,
++              !attaching || connectionID != handshake?.connId else { return }
++        invalidateAttachment()
+         errorMessage = nil
+         attachError = nil
++        guard client.connectionState == .ready else {
++            statusBanner = "Waiting for the gateway…"
++            return
++        }
++        guard handshake?.hasScope("operator.admin", method: "terminal.attach") != false else {
++            attachError = "Management access is required to open this shell."
++            return
++        }
++        connectionID = handshake?.connId
++        let attempt = generation
++        attaching = true
+         detachedByOtherOperator = false
+-        exited = false
+         exitLabel = nil
+         statusBanner = nil
+-        defer { attaching = false }
++        defer { if generation == attempt { attaching = false } }
++
++        // Subscribe before asking for the snapshot. The bounded stream holds output until
++        // the snapshot's UTF-16 offset is known, so the tracker can discard any overlap.
++        let chunks = (client as? any OpenClawNativeRPC)?.terminalDataStream()
+         do {
+             let res = try await client.openClawNativeRequest("terminal.attach", params: .object([
+                 "sessionId": .string(sessionId),
+             ]), timeout: .seconds(15))
++            guard current(attempt) else { return }
++            guard res["ok"]?.bool != false, (res["sessionId"]?.string ?? sessionId) == sessionId else {
++                attachError = "The gateway didn’t confirm this shell. Check the session and try again."
++                return
++            }
+             if let t = RosterText.trimmed(res["title"]) { title = t }
+             if let s = RosterText.trimmed(res["shell"]) { shell = s }
+             if let c = RosterText.trimmed(res["cwd"]) { cwd = c }
+-            let seq = res["seq"]?.int
+-            tracker.reset(attachSeq: seq)
++            tracker.reset(attachSeq: res["seq"]?.int)
+             let buffer = res["buffer"]?.string ?? ""
+             // Clear screen + scrollback before replaying exact buffer snapshot.
+             terminalView?.feed(text: "\u{1b}c\u{1b}[3J")
+@@ -118,19 +174,22 @@
+                 terminalView?.feed(byteArray: bytes[...])
+             }
+             attached = true
+-            if lastCols > 0 && lastRows > 0 {
+-                await sendResize(cols: lastCols, rows: lastRows)
+-            }
++            attaching = false
++            if let chunks {
++                dataTask = Task { [weak self] in
++                    for await chunk in chunks {
++                        guard let self, self.current(attempt) else { return }
++                        guard chunk.sessionId == self.sessionId else { continue }
++                        self.handleDataChunk(chunk)
++                    }
++                }
++            }
++            await sendResize(cols: lastCols, rows: lastRows)
+         } catch {
+-            // A screen that was showing keeps its last output under a strip; one that never attached says why in its
+-            // place. A gateway without `terminal.attach` gets plain words, not "unknown method".
+-            if attached {
+-                errorMessage = OpenClawErrors.message(for: error)
+-            } else {
+-                attachError = OpenClawErrors.isUnknownMethod(error)
+-                    ? "This gateway does not let other apps attach to its shells."
+-                    : OpenClawErrors.message(for: error)
+-            }
++            guard current(attempt) else { return }
++            attachError = OpenClawErrors.isUnknownMethod(error)
++                ? "This gateway does not let other apps attach to its shells."
++                : OpenClawErrors.message(for: error)
+         }
+     }
+ 
+@@ -142,14 +201,21 @@
+             let bytes = Array(text.utf8)
+             terminalView?.feed(byteArray: bytes[...])
+         case .needsReattach:
+-            // `terminal.data` uses `dropIfSlow: true`; recover seamlessly with single-flight re-attach!
+-            guard !attaching else { return }
++            // A scheduled repair must never take a shell back after a detach or a stop.
++            let attempt = generation
+             statusBanner = "Resyncing terminal output…"
+-            Task { await attachAndReplay() }
++            Task { [weak self] in
++                guard let self, self.current(attempt) else { return }
++                await self.attachAndReplay()
++            }
+         }
+     }
+ 
+     private func handleExitEvent(_ payload: JSONValue) {
++        guard !exited else { return }
++        let hadOutput = attached
++        invalidateAttachment()
++        attached = hadOutput // Keep the final screen visible, with input disabled.
+         let reason = RosterText.trimmed(payload["reason"])?.lowercased()
+         if reason == "detached" {
+             detachedByOtherOperator = true
+@@ -179,21 +245,31 @@
+         }
+     }
+ 
++    fileprivate var inputGeneration: Int? { attached && current(generation) ? generation : nil }
++
+     func sendInput(_ text: String) {
+-        guard !text.isEmpty, !detachedByOtherOperator, !exited else { return }
+-        let sid = sessionId
+-        Task { [weak self] in
++        guard !text.isEmpty, let attempt = inputGeneration else { return }
++        pendingInput.append(text)
++        guard inputTask == nil else { return }
++        // Serialize writes on this attachment only. An unconfirmed command must never be replayed.
++        inputTask = Task { [weak self] in
+             guard let self else { return }
+-            do {
+-                let res = try await self.client.openClawNativeRequest("terminal.input", params: .object([
+-                    "sessionId": .string(sid),
+-                    "data": .string(text),
+-                ]), timeout: .seconds(10))
+-                if res["ok"]?.bool == false {
+-                    self.errorMessage = "Terminal write rejected (session may be detached or closed)."
+-                }
+-            } catch {
+-                self.errorMessage = OpenClawErrors.message(for: error)
++            defer { if self.generation == attempt { self.inputTask = nil } }
++            while self.current(attempt), !self.pendingInput.isEmpty {
++                let data = self.pendingInput.removeFirst()
++                do {
++                    let res = try await self.client.openClawNativeRequest("terminal.input", params: .object([
++                        "sessionId": .string(self.sessionId),
++                        "data": .string(data),
++                    ]), timeout: .seconds(10))
++                    guard self.current(attempt) else { return }
++                    if res["ok"]?.bool != false { continue }
++                } catch {
++                    guard self.current(attempt) else { return }
++                }
++                self.invalidateAttachment()
++                self.attachError = "The gateway didn’t confirm your input. Reconnect and check the shell before typing again."
++                return
+             }
+         }
+     }
+@@ -203,14 +279,15 @@
+         let clampedRows = max(2, min(200, rows))
+         lastCols = clampedCols
+         lastRows = clampedRows
+-        guard !detachedByOtherOperator, !exited else { return }
++        let attempt = generation
++        guard attached, current(attempt) else { return }
+         do {
+             let res = try await client.openClawNativeRequest("terminal.resize", params: .object([
+                 "sessionId": .string(sessionId),
+                 "cols": .number(Double(clampedCols)),
+                 "rows": .number(Double(clampedRows)),
+             ]), timeout: .seconds(10))
+-            if res["ok"]?.bool == false {
++            if current(attempt), res["ok"]?.bool == false {
+                 statusBanner = "Terminal resize ignored by gateway."
+             }
+         } catch {}
+@@ -218,7 +295,8 @@
+ 
+     /// The paperclip: sends each file to the gateway (`terminal.upload`), then types the paths it answers into the shell.
+     func uploadFiles(_ urls: [URL]) async {
+-        guard !urls.isEmpty, !uploading, !detachedByOtherOperator, !exited else { return }
++        let attempt = generation
++        guard !urls.isEmpty, !uploading, attached, current(attempt) else { return }
+         uploading = true
+         errorMessage = nil
+         defer { uploading = false }
+@@ -228,6 +306,7 @@
+             let scoped = url.startAccessingSecurityScopedResource()
+             let data = await Task.detached { try? Data(contentsOf: url) }.value
+             if scoped { url.stopAccessingSecurityScopedResource() }
++            guard current(attempt) else { return }
+             guard let data else {
+                 errorMessage = "Could not read \(name)."
+                 return
+@@ -242,6 +321,7 @@
+                     "name": .string(name),
+                     "contentBase64": .string(data.base64EncodedString()),
+                 ]), timeout: .seconds(120))
++                guard current(attempt) else { return }
+                 guard let path = RosterText.trimmed(res["path"]) else {
+                     errorMessage = "Upload failed: the gateway did not return a path for \(name)."
+                     return
+@@ -254,6 +334,7 @@
+                     return
+                 }
+             } catch {
++                guard current(attempt) else { return }
+                 errorMessage = OpenClawErrors.message(for: error)
+                 return
+             }
+@@ -334,7 +415,7 @@
+                 // The terminal's own dark ground only under its output: the words in its place sit on the page's.
+                 .background(model.attached ? Color(TerminalViewController.background) : OCColor.page)
+                 .overlay { if !model.attached { notAttached } }
+-            if showsKeys && model.attached && !DeviceWord.isMac { keyBar }
++            if showsKeys && model.attached && !model.exited && !model.detachedByOtherOperator && !DeviceWord.isMac { keyBar }
+         }
+         .task { await model.startAndAttach() }
+         .onDisappear { model.stop() }
+@@ -367,7 +448,9 @@
+ 
+     /// The screen's place before an attach has answered: a quiet "Attaching…", or why it could not, with Try Again.
+     @ViewBuilder private var notAttached: some View {
+-        if let problem = model.attachError {
++        if model.exited || model.detachedByOtherOperator {
++            EmptyView()
++        } else if let problem = model.attachError {
+             OCEmpty("Could not open this shell", message: problem, systemImage: "terminal") {
+                 Button("Try Again") { Task { await model.attachAndReplay() } }
+                     .ocButton()
+@@ -584,14 +667,14 @@
+         view.nativeForegroundColor = TerminalViewController.foreground
+         view.terminalDelegate = context.coordinator
+         view.onPaste = { [weak model, weak view] text in
+-            guard let model, let view, !text.isEmpty, !model.detachedByOtherOperator, !model.exited else { return }
++            guard let model, let view, !text.isEmpty, let generation = model.inputGeneration else { return }
+             let bracketed = view.terminalContentSnapshot(region: .history(maximumScrollbackRows: -1))?.inputState.bracketedPasteMode ?? false
+             if let count = TerminalOSCPolicy.pasteLineCountNeedingConfirmation(text, bracketedPasteMode: bracketed) {
+                 guard let host = FailureAlert.topmost(view.window?.rootViewController),
+                       !(host is UIAlertController),
+                       host.presentedViewController == nil else { return }
+                 TerminalOSCPolicy.presentMultiLinePasteAlert(lineCount: count, from: host, onConfirm: { [weak model, weak view] in
+-                    guard let model, !model.detachedByOtherOperator, !model.exited else { return }
++                    guard let model, model.inputGeneration == generation else { return }
+                     model.sendInput(text)
+                     if let view, !view.isFirstResponder { _ = view.becomeFirstResponder() }
+                 }, onCancel: { [weak view] in
+diff --git a/App/OpenClaw/OpenClawCustodianMediaView.swift b/App/OpenClaw/OpenClawCustodianMediaView.swift
+--- a/App/OpenClaw/OpenClawCustodianMediaView.swift
++++ b/App/OpenClaw/OpenClawCustodianMediaView.swift
+@@ -1825,16 +1825,6 @@
+         } catch {
+             guard timelineRead == id, selectedDay == day, !Task.isCancelled else { return }
+             logbookError = OpenClawErrors.message(for: error)
+-            return
+-        }
+-        // Load cached standup first (refresh: false)
+-        if canWrite {
+-            var stParams: [String: JSONValue] = ["refresh": .bool(false)]
+-            if !selectedDay.isEmpty { stParams["day"] = .string(selectedDay) }
+-            if let st = try? await client.openClawNativeRequest("logbook.standup", params: .object(stParams), timeout: .seconds(15)) {
+-                guard timelineRead == id, selectedDay == day, !Task.isCancelled else { return }
+-                standupText = st["text"]?.string ?? ""
+-            }
+         }
+     }
+ 
+@@ -1910,6 +1900,12 @@
+     }
+ 
+     func regenerateStandup() async {
++        await requestStandup(refresh: true)
++    }
++
++    // Even a read generates a missing standup. Only a deliberate action may call this method.
++    func requestStandup(refresh: Bool) async {
++        guard canWrite, !busy, !timelineLoading else { return }
+         let day = selectedDay
+         generatingStandup = true
+         busy = true
+@@ -1918,8 +1914,8 @@
+             busy = false
+             generatingStandup = false
+         }
+-        var params: [String: JSONValue] = ["refresh": .bool(true)]
+-        if !selectedDay.isEmpty { params["day"] = .string(selectedDay) }
++        var params: [String: JSONValue] = ["refresh": .bool(refresh)]
++        if !day.isEmpty { params["day"] = .string(day) }
+         do {
+             let res = try await client.openClawNativeRequest("logbook.standup", params: .object(params), timeout: .seconds(45))
+             guard selectedDay == day, !Task.isCancelled else { return }
+@@ -3068,7 +3064,17 @@
+                 }
+             }
+             if model.standupText.isEmpty {
+-                OCHint("Summarize this day’s timeline for a standup update.")
++                if model.canWrite {
++                    OCHint("Read standup opens the saved update. If there isn’t one, the gateway generates one and may charge for it.")
++                    Button("Read standup") {
++                        Task { await model.requestStandup(refresh: false) }
++                    }
++                    .ocButton()
++                    .disabled(model.busy || model.timelineLoading)
++                    .accessibilityIdentifier("openclaw.logbook.standup.read")
++                } else {
++                    OCHint("Write access is required to request a standup.")
++                }
+             } else {
+                 Text(LocalizedStringKey(model.standupText))
+                     .font(Font.hq(.footnote))
+diff --git a/App/OpenClaw/OpenClawPortalsPageView.swift b/App/OpenClaw/OpenClawPortalsPageView.swift
+--- a/App/OpenClaw/OpenClawPortalsPageView.swift
++++ b/App/OpenClaw/OpenClawPortalsPageView.swift
+@@ -138,7 +138,7 @@
+     case live(URL)
+     /// The signed-in account may not open this portal.
+     case blocked
+-    /// The server did not supply a usable same-origin preview.
++    /// The server did not supply a usable private preview.
+     case unavailable
+ }
+ 
+@@ -146,41 +146,48 @@
+     @Bindable var model: OpenClawSystemsWorktreesModel
+     var portal: OpenClawSystemsSupport.PortalRecord
+     var wide: Bool
+-    @Environment(\.openURL) private var openURL
++    @State private var expanded = false
+ 
+     /// Without write access the portal's address carries no token, so the preview could only fail: the lock state
+     /// takes its place and the web view is never mounted.
+-    /// Security: Validate that the server-supplied portal URL is same-origin with the active gateway before mounting.
+     private var state: OCPortalPreviewState {
+-        guard portal.hasWriteAccess else { return .blocked }
+-        if let raw = portal.authenticatedUrl,
+-           let url = OpenClawDashboardsSupport.resolveSameOriginFrameURL(frameUrl: raw, gatewayBaseURL: model.account.baseURL) {
++        guard model.canWrite, portal.hasWriteAccess, !model.client.isShutDown,
++              model.client.openClawHandshakeInfo?.hasScope("operator.write") != false else { return .blocked }
++        guard model.account.id == model.client.account.id, model.account.baseURL == model.client.account.baseURL else {
++            return .unavailable
++        }
++        if let url = OpenClawSystemsSupport.previewURL(for: portal, gateway: model.account.baseURL) {
+             return .live(url)
+         }
+         return .unavailable
+     }
+ 
+     /// The address with its token stripped: the only one shown, copied or handed to the browser.
+-    /// Security: Restrict external opens strictly to `http` / `https` URLs.
+-    private var safeURL: URL? {
+-        guard !portal.displayUrl.isEmpty,
+-              let url = URL(string: portal.displayUrl),
+-              let scheme = url.scheme?.lowercased(),
+-              scheme == "https" || scheme == "http" else { return nil }
+-        return url
+-    }
+-
++    // A display URL has no access token. Keep private URLs inside the same
++    // authenticated surface, even when the user wants a larger preview.
+     var body: some View {
+         VStack(alignment: .leading, spacing: dp(12)) {
+             if wide { head }
+             VStack(spacing: 0) {
+                 bar
+                 OCDivider()
+-                surface
++                preview(expanded: false)
+                     .frame(maxWidth: .infinity)
+                     .clipShape(Rectangle())
+             }
+             .ocCardBack()
++        }
++        .fullScreenCover(isPresented: $expanded) {
++            NavigationStack {
++                preview(expanded: true)
++                    .navigationTitle(portal.title)
++                    .navigationBarTitleDisplayMode(.inline)
++                    .toolbar {
++                        ToolbarItem(placement: .confirmationAction) {
++                            Button("Done") { expanded = false }
++                        }
++                    }
++            }
+         }
+     }
+ 
+@@ -198,11 +205,11 @@
+                 OCHint(facts)
+             }
+             Spacer(minLength: 0)
+-            if let safeURL {
++            if case .live = state {
+                 Button {
+-                    openURL(safeURL)
++                    expanded = true
+                 } label: {
+-                    Label("Open in new tab", systemImage: "arrow.up.right.square")
++                    Label("Open full screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                 }
+                 .ocButton(.secondary)   // system-ink-ok: a button kind from the look kit, not an ink
+             }
+@@ -214,7 +221,7 @@
+         }
+     }
+ 
+-    /// Reload, the address, and (on a phone, where there is no head) Open in new tab and Close.
++    /// Reload, the address, and (on a phone, where there is no head) Open full screen and Close.
+     private var bar: some View {
+         HStack(spacing: dp(8)) {
+             Button {
+@@ -244,14 +251,14 @@
+             .ocFieldBack()
+ 
+             if !wide {
+-                if let safeURL {
++                if case .live = state {
+                     Button {
+-                        openURL(safeURL)
++                        expanded = true
+                     } label: {
+-                        Image(systemName: "arrow.up.right.square")
++                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                     }
+                     .ocButton(.ghost, iconOnly: true)
+-                    .accessibilityLabel("Open in new tab")
++                    .accessibilityLabel("Open full screen")
+                 }
+                 if model.canWrite {
+                     Button {
+@@ -269,7 +276,7 @@
+         .padding(.vertical, dp(8))
+     }
+ 
+-    @ViewBuilder private var surface: some View {
++    @ViewBuilder private func preview(expanded: Bool) -> some View {
+         switch state {
+         case .live(let url):
+             OpenClawAuthenticatedWebSurface(
+@@ -277,10 +284,10 @@
+                 url: url,
+                 gatewayBaseURL: model.account.baseURL,
+                 headers: model.client.openClawHTTPHeaders,
+-                allowExternalOpen: false
++                isPortal: true
+             )
+-            .frame(height: dp(wide ? 620 : 420))
+-            .id("\(portal.id)-\(model.portalReloadNonce)")
++            .frame(height: expanded ? nil : dp(wide ? 620 : 420))
++            .id("\(portal.id)-\(OpenClawSystemsSupport.stripPortalToken(url.absoluteString))-\(model.portalReloadNonce)")
+             .accessibilityLabel("\(portal.title) portal preview")
+         case .blocked:
+             OCEmpty("Write access required", message: "Ask a gateway administrator for access to this preview.",
+diff --git a/App/OpenClaw/OpenClawWorkboardView.swift b/App/OpenClaw/OpenClawWorkboardView.swift
+--- a/App/OpenClaw/OpenClawWorkboardView.swift
++++ b/App/OpenClaw/OpenClawWorkboardView.swift
+@@ -611,23 +611,36 @@
+         guard !trimmedName.isEmpty else { return }
+         busy = true
+         errorMessage = nil
+-        defer { busy = false }
++        banner = nil
++        defer { busy = false }
++        let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+         var params: [String: JSONValue] = [
+             "id": .string(board.id),
+             "name": .string(trimmedName),
+-            "description": .string(description.trimmingCharacters(in: .whitespacesAndNewlines)),
++            "description": .string(trimmedDescription),
+         ]
+         let trimmedColor = color.trimmingCharacters(in: .whitespacesAndNewlines)
+-        if trimmedColor.isEmpty {
+-            params["clearAppearance"] = .bool(true)
+-        } else {
++        if !trimmedColor.isEmpty {
+             params["color"] = .string(trimmedColor)
+-        }
+-        do {
+-            _ = try await client.openClawNativeRequest("workboard.boards.upsert", params: .object(params), timeout: .seconds(15))
++        } else if board.color != nil {
++            params["clearAppearance"] = .array([.string("color")])
++        }
++        do {
++            let result = try await client.openClawNativeRequest("workboard.boards.upsert", params: .object(params), timeout: .seconds(15))
+             editingBoard = nil
+-            banner = "Updated board \"\(trimmedName)\"."
+-            await load()
++            await load()
++            // Some gateways treat an empty description as “leave unchanged”.
++            let saved = result["board"] ?? result
++            let updated = boards.first { $0.id == board.id }
++            let clearing = trimmedDescription.isEmpty && !board.description.isEmpty
++            if clearing, RosterText.trimmed(saved["description"]) != nil ||
++                (boardReadError == nil && updated?.description.isEmpty == false) {
++                errorMessage = "Board updated. This gateway kept the previous description. Enter new text to replace it."
++            } else if clearing, boardReadError != nil || updated == nil {
++                errorMessage = "Board updated. Refresh to check whether the description was cleared."
++            } else {
++                banner = "Updated board \"\(trimmedName)\"."
++            }
+         } catch {
+             errorMessage = OpenClawErrors.message(for: error)
+         }
+diff --git a/App/OpenClaw/WebSurface/OpenClawWebSurface.swift b/App/OpenClaw/WebSurface/OpenClawWebSurface.swift
+--- a/App/OpenClaw/WebSurface/OpenClawWebSurface.swift
++++ b/App/OpenClaw/WebSurface/OpenClawWebSurface.swift
+@@ -971,7 +971,7 @@
+     let url: URL
+     let gatewayBaseURL: URL
+     let headers: [String: String]
+-    var allowExternalOpen: Bool = true
++    var isPortal = false
+ 
+     @State private var loading = true
+     @State private var loadError: String?
+@@ -993,10 +993,10 @@
+                     Label("Couldn’t load \(title)", systemImage: "wifi.exclamationmark")
+                         .font(Font.hq(.subheadline, weight: .semibold))
+                         .foregroundStyle(Color.hqOrange)
+-                    Text(err)
++                    Text(isPortal ? "Check the portal and try again." : err)
+                         .font(Font.hq(.footnote))
+                         .foregroundStyle(Color.hqLabel2)
+-                    Text(displayURL.absoluteString)
++                    Text(verbatim: isPortal ? OpenClawSystemsSupport.stripPortalToken(url.absoluteString) : displayURL.absoluteString)
+                         .font(Font.hqSystem(.caption2, design: .monospaced))
+                         .foregroundStyle(Color.hqLabel3)
+                     OCChipFlow {
+@@ -1006,7 +1006,7 @@
+                             reloadNonce += 1
+                         }
+                         .ocButton(.primary)
+-                        if allowExternalOpen && canOpenDisplayURL {
++                        if !isPortal && canOpenDisplayURL {
+                             Button("Open in browser") {
+                                 LinkOpener.openOutside(displayURL)
+                             }
+@@ -1021,8 +1021,9 @@
+                 ZStack {
+                     OpenClawAuthURLWKRepresentable(
+                         url: url,
+-                        gatewayBaseURL: gatewayBaseURL,
+-                        headers: headers,
++                        origin: isPortal ? url : gatewayBaseURL,
++                        headers: OpenClawDashboardsSupport.sameOrigin(url, gatewayBaseURL) ? headers : [:],
++                        isPortal: isPortal,
+                         reloadNonce: reloadNonce,
+                         onLoadingChanged: { loading = $0 },
+                         onError: { loadError = $0 }
+@@ -1040,20 +1041,28 @@
+ 
+ private struct OpenClawAuthURLWKRepresentable: UIViewRepresentable {
+     let url: URL
+-    let gatewayBaseURL: URL
++    let origin: URL
+     let headers: [String: String]
++    let isPortal: Bool
+     let reloadNonce: Int
+     let onLoadingChanged: @MainActor (Bool) -> Void
+     let onError: @MainActor (String) -> Void
+ 
+     func makeCoordinator() -> Coordinator {
+-        Coordinator(gatewayBaseURL: gatewayBaseURL, headers: headers, onLoadingChanged: onLoadingChanged, onError: onError)
++        Coordinator(origin: origin, headers: headers, isPortal: isPortal, onLoadingChanged: onLoadingChanged, onError: onError)
+     }
+ 
+     func makeUIView(context: Context) -> WKWebView {
+         let config = WKWebViewConfiguration()
+         config.websiteDataStore = .nonPersistent()
++        if isPortal {
++            // Allow the app's own resources without giving a private preview third-party network access.
++            let policy = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
++                "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
++            config.userContentController.addUserScript(WebSandboxPolicy.cspMetaUserScript(csp: policy))
++        }
+         let web = WKWebView(frame: .zero, configuration: config)
++        web.allowsLinkPreview = !isPortal
+         web.navigationDelegate = context.coordinator
+         web.uiDelegate = context.coordinator
+         web.allowsBackForwardNavigationGestures = true
+@@ -1071,15 +1080,17 @@
+ 
+     @MainActor
+     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+-        let gatewayBaseURL: URL
++        let origin: URL
+         let headers: [String: String]
++        let isPortal: Bool
+         let onLoadingChanged: @MainActor (Bool) -> Void
+         let onError: @MainActor (String) -> Void
+         private var lastKey = ""
+ 
+-        init(gatewayBaseURL: URL, headers: [String: String], onLoadingChanged: @escaping @MainActor (Bool) -> Void, onError: @escaping @MainActor (String) -> Void) {
+-            self.gatewayBaseURL = gatewayBaseURL
++        init(origin: URL, headers: [String: String], isPortal: Bool, onLoadingChanged: @escaping @MainActor (Bool) -> Void, onError: @escaping @MainActor (String) -> Void) {
++            self.origin = origin
+             self.headers = headers
++            self.isPortal = isPortal
+             self.onLoadingChanged = onLoadingChanged
+             self.onError = onError
+         }
+@@ -1088,9 +1099,8 @@
+             let key = "\(url.absoluteString)#\(nonce)"
+             guard key != lastKey else { return }
+             lastKey = key
+-            // SECURITY: Require strict same-origin (matching scheme, host, and port — never downgrading https -> http)
+-            // against the active gateway base URL before attaching gateway access headers or loading.
+-            guard OpenClawDashboardsSupport.sameOrigin(url, gatewayBaseURL) else {
++            // Stay on the origin chosen when this isolated web view was created.
++            guard url.user == nil, url.password == nil, OpenClawDashboardsSupport.sameOrigin(url, origin) else {
+                 onLoadingChanged(false)
+                 onError("Surface URL is outside the active gateway origin.")
+                 return
+@@ -1104,7 +1114,7 @@
+ 
+         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                      decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+-            guard let target = navigationAction.request.url else {
++            guard let target = navigationAction.request.url, target.user == nil, target.password == nil else {
+                 decisionHandler(.cancel)
+                 return
+             }
+@@ -1114,11 +1124,11 @@
+                 return
+             }
+             let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+-            if OpenClawDashboardsSupport.sameOrigin(target, gatewayBaseURL) {
++            if OpenClawDashboardsSupport.sameOrigin(target, origin) {
+                 decisionHandler(.allow)
+                 return
+             }
+-            if isMainFrame,
++            if !isPortal, isMainFrame,
+                navigationAction.navigationType == .linkActivated,
+                scheme == "https" {
+                 OpenClawWebSurfacePolicy.openExternalLink(target)
+@@ -1146,7 +1156,7 @@
+ 
+         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+-            if navigationAction.navigationType == .linkActivated,
++            if !isPortal, navigationAction.navigationType == .linkActivated,
+                let target = navigationAction.request.url,
+                (target.scheme ?? "").lowercased() == "https" {
+                 OpenClawWebSurfacePolicy.openExternalLink(target)
+diff --git a/HermesKit/OpenClaw/OpenClawConnection.swift b/HermesKit/OpenClaw/OpenClawConnection.swift
+--- a/HermesKit/OpenClaw/OpenClawConnection.swift
++++ b/HermesKit/OpenClaw/OpenClawConnection.swift
+@@ -46,6 +46,7 @@
+     private var socket: URLSessionWebSocketTask?
+     private var socketEpoch = 0
+     private var ready = false
++    private var readyConnectionID = ""
+     private var stopped = false
+     private var paused = false
+     private var holdBackground = false
+@@ -148,10 +149,32 @@
+         transport.invalidate()
+     }
+ 
++    /// Browser screenshots are often saved on the gateway. Treat the returned path as a
++    /// query value only. This account's cookieless transport refuses redirects and limits the body.
++    func browserScreenshot(source: String) async throws -> Data {
++        guard ready, !stopped else { throw GatewayFailure.connectionChanged }
++        guard base.scheme?.lowercased() == "https" || OpenClawLiveSupport.isLoopbackHTTP(base) else {
++            throw GatewayFailure.insecureURL
++        }
++        let epoch = socketEpoch
++        let url = try GatewayAddress.endpoint(base: base, path: "/__openclaw__/assistant-media",
++                                              query: [URLQueryItem(name: "source", value: source)])
++        var request = URLRequest(url: url, timeoutInterval: 30)
++        request.setValue("image/*", forHTTPHeaderField: "Accept")
++        let access = [credentials.deviceToken, credentials.token, credentials.password]
++            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
++            .first { !$0.isEmpty }
++        if let access { request.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization") }
++        let (data, response) = try await transport.data(for: request, pool: .bulk, ceiling: 8 * 1024 * 1024)
++        guard ready, epoch == socketEpoch else { throw GatewayFailure.connectionChanged }
++        guard response.statusCode == 200 else { throw HTTPError(status: response.statusCode, body: nil) }
++        return data
++    }
++
+     // MARK: RPC
+ 
+     func request(_ method: String, params: JSONValue = .object([:]), timeout: Duration = .seconds(30),
+-                 requestId: String? = nil) async throws -> JSONValue {
++                 requestId: String? = nil, requiredConnectionID: String? = nil) async throws -> JSONValue {
+         if let blocked = OpenClawSafetyPolicy.denylistedReason(method: method, params: params) {
+             throw RPCError(
+                 code: -32601,
+@@ -161,6 +184,11 @@
+             )
+         }
+         if stopped { throw RPCError.notSent(.connectionChanged) }
++        // A live operation belongs to the original socket, even if a new one is already ready.
++        if let requiredConnectionID {
++            try Task.checkCancellation()
++            guard ready, requiredConnectionID == readyConnectionID else { throw RPCError.notSent(.connectionChanged) }
++        }
+         if !ready {
+             let becameReady = await waitForReady(timeout: min(timeout, .seconds(15)))
+             if !becameReady {
+@@ -422,6 +450,7 @@
+             rawHello: hello
+         )
+ 
++        readyConnectionID = connId
+         ready = true
+         attempt = 0
+         lastFailureValue = nil
+diff --git a/HermesKit/OpenClaw/OpenClawDomain5Support.swift b/HermesKit/OpenClaw/OpenClawDomain5Support.swift
+--- a/HermesKit/OpenClaw/OpenClawDomain5Support.swift
++++ b/HermesKit/OpenClaw/OpenClawDomain5Support.swift
+@@ -516,17 +516,27 @@
+     }
+ 
+     static func stripPortalToken(_ raw: String) -> String {
+-        guard let url = URL(string: raw), var comps = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+-            return raw
+-        }
+-        if let items = comps.queryItems {
+-            let filtered = items.filter { item in
+-                let lower = item.name.lowercased()
+-                return lower != "openclaw_portal" && lower != "token" && lower != "bt"
+-            }
+-            comps.queryItems = filtered.isEmpty ? nil : filtered
+-        }
+-        return comps.url?.absoluteString ?? raw
++        guard var parts = URLComponents(string: raw), parts.user == nil, parts.password == nil else { return "" }
++        parts.query = nil
++        parts.fragment = nil
++        return parts.string ?? ""
++    }
++
++    /// Only the private address supplied by portal.list can authorize a preview. A portal may
++    /// have its own TLS endpoint. Cleartext is limited to a local gateway and local preview.
++    static func previewURL(for portal: PortalRecord, gateway: URL) -> URL? {
++        guard portal.hasWriteAccess, let raw = portal.authenticatedUrl,
++              raw.utf8.count <= 16_384, !raw.contains("\\"), !raw.hasPrefix("//"),
++              !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
++              let url = URL(string: raw, relativeTo: gateway)?.absoluteURL,
++              url.host?.isEmpty == false, url.user == nil, url.password == nil,
++              (1...65535).contains(url.port ?? 443),
++              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
++              parts.queryItems?.contains(where: { $0.name == "openclaw_portal" && $0.value?.isEmpty == false }) == true
++        else { return nil }
++        if url.scheme?.lowercased() == "https" { return url }
++        guard OpenClawLiveSupport.isLoopbackHTTP(gateway), OpenClawLiveSupport.isLoopbackHTTP(url) else { return nil }
++        return url
+     }
+ }
+ 
+@@ -590,6 +600,10 @@
+ }
+ 
+ nonisolated enum OpenClawLiveSupport {
++    static func isLoopbackHTTP(_ url: URL) -> Bool {
++        url.scheme?.lowercased() == "http" && ["localhost", "127.0.0.1", "[::1]", "::1"].contains(url.host?.lowercased() ?? "")
++    }
++
+     struct ScreencastFrame: Sendable {
+         var url: String?
+         var cssWidth: Double
+diff --git a/HermesKit/OpenClaw/OpenClawGatewayClient.swift b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+--- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
++++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+@@ -258,7 +258,12 @@
+     func openClawRequest(_ method: String, params: JSONValue = .object([:]),
+                          timeout: Duration = .seconds(30), requestId: String? = nil) async throws -> JSONValue {
+         if closed.value { throw RPCError.notSent(.connectionChanged) }
+-        return try await connection.request(method, params: params, timeout: timeout, requestId: requestId)
++        // Never wait through a reconnect to write to a terminal or request a frame from an old tab.
++        let bound = ["terminal.attach", "terminal.input", "terminal.resize", "terminal.upload"].contains(method)
++            || (method == "browser.request" && (params["path"]?.string == "/screencast" || params["path"]?.string == "/screenshot"))
++        let connectionID = bound ? openClawHandshake.connId : nil
++        return try await connection.request(method, params: params, timeout: timeout, requestId: requestId,
++                                            requiredConnectionID: connectionID)
+     }
+ 
+     // MARK: ServerRequestAnswering (bridges OpenClaw `question.*` into HQ's native QuestionDockView)
+@@ -318,6 +323,11 @@
+         if closed.value { throw GatewayFailure.connectionChanged }
+         let dur = Duration.seconds(min(max(timeout, 1), 120))
+         let verb = method.uppercased()
++
++        if verb == "GET", path == "/__openclaw__/assistant-media", body == nil,
++           query.count == 1, query[0].name == "source", let source = query[0].value, !source.isEmpty {
++            return try await connection.browserScreenshot(source: source)
++        }
+ 
+         // GET /api/profiles
+         if verb == "GET", path == "/api/profiles" {

@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { workbench } from './support/claw-tools'
-import { jobList, schedule, scheduleText, delivery } from '../electron/claw/cron'
+import { jobList, schedule, scheduleText, delivery, turnedOff } from '../electron/claw/cron'
 
 test('Schedule parsing distinguishes intervals, zoned dates and cron expressions and rejects ambiguous delivery', () => {
   for (const [input, ms] of [
     ['every 2 days', 172800000],
+    ['every 2 weeks', 1209600000],
     ['every 1.5h', 5400000],
     ['every 5 minutes', 300000],
     ['every 1.7s', 1700],
@@ -22,7 +23,10 @@ test('Schedule parsing distinguishes intervals, zoned dates and cron expressions
   })
   const at = '2028-08-20T14:45:00Z'
   assert.deepEqual(schedule({ schedule: at }), { kind: 'at', at })
-  for (const s of ['every 0s', 'tomorrow', 'every 5x', '2028-08-20T12:22', '* * *'])
+  assert.equal(schedule({ schedule: 'every hour' }).expr, '0 * * * *')
+  assert.equal(schedule({ schedule: 'weekdays at 9am' }).expr, '0 9 * * 1-5')
+  assert.equal(schedule({ schedule: 'weekdays at 12:30 pm' }).expr, '30 12 * * 1-5')
+  for (const s of ['every 0s', 'every 3 months', 'every 2 weeks at noon', 'tomorrow', 'every 5x', '2028-08-20T12:22', '* * *'])
     assert.throws(() => schedule({ schedule: s }))
   assert.throws(() => schedule({ schedule: '* * * * *', tz: 'InvalidZone' }))
   assert.throws(() => delivery({ mode: 'webhook', to: 'http://example.org' }))
@@ -166,5 +170,80 @@ test('Read-only job history stays accessible without editing or scheduling anyth
     a.calls.every((c) => ['agents.list', 'cron.get', 'cron.list'].includes(c.method)),
     true,
   )
+  a.service.clear()
+})
+test('clearing a saved thread, account or channel sends null, and a new job leaves them out', async () => {
+  const { a, job, detail } = fixture()
+  const saved = {
+    mode: 'announce',
+    channel: 'sample',
+    to: 'studio',
+    accountId: 'work',
+    threadId: 77,
+    bestEffort: false,
+  }
+  const patch = () => a.sent('cron.update').at(-1)?.patch
+  Object.assign(job, { delivery: saved })
+  await a.apply(await detail(), 'Edit delivery', { to: 'desk', account: '', thread: '' })
+  assert.deepEqual(patch(), {
+    delivery: {
+      mode: 'announce',
+      channel: 'sample',
+      to: 'desk',
+      accountId: null,
+      threadId: null,
+      bestEffort: false,
+    },
+  })
+  Object.assign(job, { delivery: saved })
+  await a.apply(await detail(), 'Edit delivery', {
+    mode: 'none',
+    channel: '',
+    to: '',
+    account: '',
+    thread: '',
+  })
+  assert.deepEqual(patch(), {
+    delivery: { mode: 'none', channel: null, to: null, accountId: null, threadId: null },
+  })
+  const form = { channel: 'sample', to: 'studio', account: '', thread: '', best: 'false' }
+  assert.deepEqual(delivery({ ...form, mode: 'announce' }), {
+    mode: 'announce',
+    channel: 'sample',
+    to: 'studio',
+    bestEffort: false,
+  })
+  assert.deepEqual(delivery({ ...form, mode: 'none', channel: '', to: '' }), { mode: 'none' })
+  a.service.clear()
+})
+test('a job the gateway turned off says when and why in the list and on its page', async () => {
+  const { a, job, detail } = fixture()
+  const atMs = Date.UTC(2028, 5, 4, 9)
+  const off = { reason: 'consecutive-failures', atMs, consecutiveErrors: 10 }
+  Object.assign(job, { enabled: false, state: { lastRunAtMs: 1, autoDisabled: off } })
+  const words = 'Turned off by the gateway on ' + new Date(atMs).toLocaleString() + ' after 10 failed runs'
+  for (const panel of [await a.open('schedules'), await detail()])
+    assert.ok(JSON.stringify(panel).includes(words))
+  const state = (reason: string, consecutiveErrors?: number) =>
+    turnedOff({ enabled: false, state: { autoDisabled: { reason, consecutiveErrors } } })
+  assert.equal(state('schedule-errors', 3), 'Turned off by the gateway after 3 schedule errors')
+  assert.equal(state('schedule-errors', 1), 'Turned off by the gateway after 1 schedule error')
+  assert.equal(state('something-new', 2), 'Turned off by the gateway')
+  assert.equal(turnedOff({ enabled: false, state: {} }), '')
+  assert.equal(turnedOff({ enabled: true, state: { autoDisabled: off } }), '')
+  a.service.clear()
+})
+test('clearing a saved stagger runs the job exactly on schedule', async () => {
+  const { a, job, detail } = fixture()
+  const sent = () => a.sent('cron.update').at(-1)?.patch
+  Object.assign(job, { schedule: { kind: 'cron', expr: '0 9 * * *', staggerMs: 60000 } })
+  await a.apply(await detail(), 'Edit schedule', { stagger: '' })
+  assert.deepEqual((sent() as { schedule: unknown }).schedule, { kind: 'cron', expr: '0 9 * * *', staggerMs: 0 })
+  Object.assign(job, { schedule: { kind: 'cron', expr: '0 * * * *', staggerMs: 0 } })
+  await a.apply(await detail(), 'Edit schedule', { stagger: '', schedule: '0 */3 * * *' })
+  assert.deepEqual((sent() as { schedule: unknown }).schedule, { kind: 'cron', expr: '0 */3 * * *', staggerMs: 0 })
+  Object.assign(job, { schedule: { kind: 'cron', expr: '0 9 * * *' } })
+  await a.apply(await detail(), 'Edit schedule', { name: 'Morning brief' })
+  assert.deepEqual((sent() as { schedule: unknown }).schedule, { kind: 'cron', expr: '0 9 * * *' })
   a.service.clear()
 })

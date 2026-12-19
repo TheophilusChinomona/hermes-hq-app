@@ -1,0 +1,385 @@
+--- a/HermesKit/OpenClaw/OpenClawTranslation.swift
++++ b/HermesKit/OpenClaw/OpenClawTranslation.swift
+@@ -958,15 +958,20 @@
+             case "every":
+                 if let ms = sched["everyMs"]?.double, ms > 0 {
+                     out["oc_schedule_every_ms"] = .number(ms.rounded())
+-                    let mins = max(1, ms / 60_000.0)
++                    let mins = ms / 60_000.0
+                     schedOut["minutes"] = .number(mins)
+-                    if ms < 60_000 {
+-                        display = "Every \(max(1, Int((ms / 1000.0).rounded())))s"
++                    // Editing and cloning use this expression. Keep fractional
++                    // seconds instead of rounding to a different interval.
++                    let interval: String
++                    if ms.truncatingRemainder(dividingBy: 3_600_000) == 0 {
++                        interval = RosterText.numberText(ms / 3_600_000) + "h"
++                    } else if ms.truncatingRemainder(dividingBy: 60_000) == 0 {
++                        interval = RosterText.numberText(mins) + "m"
+                     } else {
+-                        display = mins >= 60 && mins.truncatingRemainder(dividingBy: 60) == 0
+-                            ? "Every \(Int(mins / 60))h"
+-                            : "Every \(Int(mins.rounded()))m"
++                        interval = RosterText.numberText(ms / 1_000) + "s"
+                     }
++                    display = "Every \(interval)"
++                    schedOut["expr"] = .string("every \(interval)")
+                 }
+                 if let anchor = sched["anchorMs"]?.int { out["oc_schedule_anchor_ms"] = .number(Double(anchor)) }
+             case "at":
+@@ -1077,7 +1082,11 @@
+             out["last_error"] = .string(err)
+         }
+         if let errs = stateObj?["consecutiveErrors"]?.int { out["oc_consecutive_errors"] = .number(Double(errs)) }
+-        if let autoDisabled = RosterText.trimmed(stateObj?["autoDisabledReason"]) { out["oc_auto_disabled_reason"] = .string(autoDisabled) }
++        if let reason = RosterText.trimmed(stateObj?["autoDisabled"]?["reason"])
++            ?? RosterText.trimmed(j["autoDisabled"]?["reason"])
++            ?? RosterText.trimmed(stateObj?["autoDisabledReason"]) {
++            out["oc_auto_disabled_reason"] = .string(reason)
++        }
+         if let runningMs = stateObj?["runningAtMs"], let runningIso = isoTimestamp(runningMs) {
+             out["latest_execution"] = .object([
+                 "status": .string("running"),
+@@ -1111,33 +1120,47 @@
+         return .object(["jobs": .array(mapped)])
+     }
+ 
+-    /// Parses a HQ schedule string (cron expression, `every 30m` / `every 2h`, or ISO timestamp) into an OpenClaw `CronSchedule`,
+-    /// preserving optional `tz`, `staggerMs`, and `anchorMs`.
++    static let invalidSchedule = "Enter a cron expression, an interval such as every 2 weeks, or a date and time with a time zone."
++
++    /// A null result stops the save. Never guess a unit for a repeating job.
+     static func openClawCronSchedule(from raw: String, tz: String? = nil, staggerMs: Int? = nil, anchorMs: Int? = nil) -> JSONValue {
+-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
++        let s = JobSchedule.cleanCustom(raw)
+         let low = s.lowercased()
+         if low.hasPrefix("every ") {
+-            let rest = low.dropFirst("every ".count).trimmingCharacters(in: .whitespaces)
+-            let digits = rest.prefix(while: { $0.isNumber || $0 == "." })
++            let rest = low.dropFirst(6)
++            let digits = rest.prefix { $0.isNumber || $0 == "." }
+             let unit = rest.dropFirst(digits.count).trimmingCharacters(in: .whitespaces)
+-            if let value = Double(digits), value > 0 {
+-                let multiplier: Double = if unit.hasPrefix("d") { 86_400_000 }
+-                    else if unit.hasPrefix("h") { 3_600_000 }
+-                    else if unit.hasPrefix("s") { 1_000 }
+-                    else { 60_000 }
+-                var obj: [String: JSONValue] = [
+-                    "kind": .string("every"),
+-                    "everyMs": .number(max(1000, (value * multiplier).rounded())),
+-                ]
++            let scale: Double? = switch unit {
++            case "s", "sec", "secs", "second", "seconds": 1_000
++            case "m", "min", "mins", "minute", "minutes": 60_000
++            case "h", "hr", "hrs", "hour", "hours": 3_600_000
++            case "d", "day", "days": 86_400_000
++            case "w", "wk", "wks", "week", "weeks": 604_800_000
++            default: nil
++            }
++            if !digits.isEmpty {
++                guard let scale, let value = Double(digits) else { return .null }
++                let ms = (value * scale).rounded()
++                guard ms >= 1000, ms <= 9_007_199_254_740_991 else { return .null }
++                var obj: [String: JSONValue] = ["kind": .string("every"), "everyMs": .number(ms)]
+                 if let anchorMs, anchorMs >= 0 { obj["anchorMs"] = .number(Double(anchorMs)) }
+                 return .object(obj)
+             }
+         }
+-        // ISO-8601 one-shot timestamp
+-        if s.contains("T"), s.count >= 16, s.first?.isNumber == true {
++        if s.range(of: #"^\d{4}-\d{2}-\d{2}T"#, options: .regularExpression) != nil {
++            let stamp = ISO8601DateFormatter()
++            if stamp.date(from: s) == nil {
++                stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
++                guard stamp.date(from: s) != nil else { return .null }
++            }
+             return .object(["kind": .string("at"), "at": .string(s)])
+         }
+-        var obj: [String: JSONValue] = ["kind": .string("cron"), "expr": .string(s)]
++        let expr = JobSchedule.customRecurrence(s) ?? s
++        let fields = expr.split(separator: " ")
++        guard (5...6).contains(fields.count),
++              fields.prefix(3).allSatisfy({ $0.first?.isLetter != true }),
++              expr.range(of: #"^[a-zA-Z0-9?*,/# -]+$"#, options: .regularExpression) != nil else { return .null }
++        var obj: [String: JSONValue] = ["kind": .string("cron"), "expr": .string(expr)]
+         if let tz = tz?.trimmingCharacters(in: .whitespacesAndNewlines), !tz.isEmpty {
+             obj["tz"] = .string(tz)
+         }
+@@ -1158,7 +1181,8 @@
+         var out: [String: JSONValue] = [:]
+         if let explicitMode, !explicitMode.isEmpty {
+             out["mode"] = .string(explicitMode)
+-            if explicitMode == "announce", let deliver, !deliver.isEmpty, deliver.lowercased() != "local", deliver.lowercased() != "none" {
++            if explicitMode == "announce", let deliver, !deliver.isEmpty,
++               !["announce", "local", "none"].contains(deliver.lowercased()) {
+                 let firstTarget = deliver.split(separator: ",").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? deliver
+                 if !firstTarget.hasPrefix("http://"), !firstTarget.hasPrefix("https://"), !firstTarget.hasPrefix("bot-chat:") {
+                     out["channel"] = .string(firstTarget)
+@@ -1179,9 +1203,11 @@
+         } else {
+             return nil
+         }
+-        if let to, !to.isEmpty { out["to"] = .string(to) }
+-        if let accountId, !accountId.isEmpty { out["accountId"] = .string(accountId) }
+-        if let threadId, !threadId.isEmpty { out["threadId"] = .string(threadId) }
++        if out["mode"]?.string != "none", let to, !to.isEmpty { out["to"] = .string(to) }
++        if out["mode"]?.string == "announce" {
++            if let accountId, !accountId.isEmpty { out["accountId"] = .string(accountId) }
++            if let threadId, !threadId.isEmpty { out["threadId"] = .string(threadId) }
++        }
+         if let bestEffort { out["bestEffort"] = .bool(bestEffort) }
+         return .object(out)
+     }
+@@ -1331,7 +1357,7 @@
+ 
+         if updatesDict.keys.contains("deliver") || updatesDict.keys.contains("oc_delivery_mode")
+             || updatesDict.keys.contains("oc_delivery_to") || updatesDict.keys.contains("oc_delivery_thread_id")
+-            || updatesDict.keys.contains("oc_delivery_best_effort") {
++            || updatesDict.keys.contains("oc_delivery_best_effort") || updatesDict.keys.contains("oc_delivery_account_id") {
+             if let delivery = buildOpenClawCronDelivery(
+                 deliver: RosterText.trimmed(updates["deliver"]),
+                 explicitMode: RosterText.trimmed(updates["oc_delivery_mode"]),
+@@ -1340,7 +1366,13 @@
+                 threadId: RosterText.trimmed(updates["oc_delivery_thread_id"]),
+                 bestEffort: updates["oc_delivery_best_effort"]?.bool
+             ) {
+-                patch["delivery"] = delivery
++                // cron.update merges nested fields. A removed value needs an explicit null.
++                var fields = delivery.object ?? [:]
++                for (source, key) in [("oc_delivery_to", "to"), ("oc_delivery_account_id", "accountId"),
++                                      ("oc_delivery_thread_id", "threadId"), ("oc_delivery_channel", "channel")] {
++                    if updatesDict[source]?.isNull == true { fields[key] = .null }
++                }
++                patch["delivery"] = .object(fields)
+             }
+         }
+         if let enabled = updates["enabled"]?.bool {
+--- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
++++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+@@ -615,6 +615,9 @@
+             let bodyJSON = body.flatMap { try? JSONValue.parseFast($0) } ?? .object([:])
+             let profile = query.first(where: { $0.name == "profile" })?.value
+             let addParams = OpenClawTranslation.openClawCronAddParams(from: bodyJSON, profile: profile)
++            guard addParams["schedule"]?.isNull == false else {
++                throw HTTPError(status: 400, body: OpenClawTranslation.invalidSchedule)
++            }
+             let created = try await connection.request("cron.add", params: addParams, timeout: dur)
+             let rawJob = created["job"] ?? created
+             eventHub.yield(GatewayEvent(type: "cron.changed", sessionId: "", seq: nil, payload: .object([:])))
+@@ -671,6 +674,9 @@
+                 if verb == "PUT", action == nil {
+                     let bodyJSON = body.flatMap { try? JSONValue.parseFast($0) } ?? .object([:])
+                     let (patch, expectedRev) = OpenClawTranslation.openClawCronUpdatePatch(from: bodyJSON)
++                    if patch["schedule"]?.isNull == true {
++                        throw HTTPError(status: 400, body: OpenClawTranslation.invalidSchedule)
++                    }
+                     var reqParams: [String: JSONValue] = [
+                         "id": .string(jobId),
+                         "patch": patch,
+--- a/HermesKit/Pages/JobEditor.swift
++++ b/HermesKit/Pages/JobEditor.swift
+@@ -39,7 +39,11 @@
+         var ocTimeoutSeconds = ""
+         var ocDeleteAfterRun = false
+         var ocDeliveryMode = ""
+-        var ocDeliveryTo = ""
++        var ocDeliveryTo = "" {
++            didSet {
++                if oldValue.pgTrim != ocDeliveryTo.pgTrim { ocDeliveryThreadId = "" }
++            }
++        }
+         var ocDeliveryThreadId = ""
+         var ocDeliveryBestEffort = false
+     }
+@@ -204,6 +208,19 @@
+     /// The schedule as it is sent.
+     var scheduleToSend: String { JobSchedule.cleanCustom(form.schedule) }
+ 
++    var mainDeliveryConflict: Bool {
++        isOpenClaw && form.ocSessionTarget == "main" && form.deliver != JobDelivery.fallback
++    }
++
++    static let mainDeliveryHint = "Choose Run History Only for the main session, or use an isolated session for delivery."
++
++    var invalidOpenClawSchedule: Bool {
++        guard isOpenClaw, !scheduleToSend.isEmpty,
++              !isEdit || scheduleToSend != JobSchedule.cleanCustom(baseline.schedule)
++                || form.ocScheduleTz.pgTrim != baseline.ocScheduleTz.pgTrim else { return false }
++        return OpenClawTranslation.openClawCronSchedule(from: scheduleToSend).isNull
++    }
++
+     var botNames: [String: String] { Dictionary(bots.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }) }
+ 
+     var deliveryRows: [DeliveryRow] {
+@@ -260,8 +277,15 @@
+     /// A tap on a "Send Results To" row (`JobDelivery.pick`). False when nothing changed (Run History Only tapped again).
+     @discardableResult
+     func toggleDelivery(_ id: String) -> Bool {
+-        let next = JobDelivery.pick(form.deliver, id)
++        // OpenClaw supports a single delivery route. Never carry one channel's
++        // recipient or thread over to another channel.
++        let next = isOpenClaw ? id : JobDelivery.pick(form.deliver, id)
+         guard !JobDelivery.same(next, form.deliver) else { return false }
++        if isOpenClaw {
++            form.ocDeliveryMode = id == JobDelivery.fallback ? "none" : "announce"
++            form.ocDeliveryTo = ""
++            form.ocDeliveryThreadId = ""
++        }
+         form.deliver = next
+         return true
+     }
+@@ -309,6 +333,11 @@
+         if schedule.isEmpty && prompt.isEmpty && !scriptOnly { return "Prompt and schedule are required." }
+         if schedule.isEmpty { return "Schedule is required." }
+         if !scriptOnly && prompt.isEmpty { return "Prompt is required." }
++        if invalidOpenClawSchedule { return OpenClawTranslation.invalidSchedule }
++        if mainDeliveryConflict { return Self.mainDeliveryHint }
++        if isOpenClaw, form.ocDeliveryMode != "webhook", JobDelivery.parse(form.deliver).count > 1 {
++            return "Choose one delivery destination for this OpenClaw job."
++        }
+         return nil
+     }
+ 
+@@ -383,6 +412,9 @@
+         if isOpenClaw {
+             if form.ocSessionTarget != baseline.ocSessionTarget {
+                 out["oc_session_target"] = .string(form.ocSessionTarget)
++                // The gateway requires the prompt in the new payload type even
++                // if the text itself has not changed.
++                if !scriptOnly { out["prompt"] = .string(form.prompt.pgTrim) }
+             }
+             if form.ocWakeMode != baseline.ocWakeMode {
+                 out["oc_wake_mode"] = .string(form.ocWakeMode)
+@@ -410,20 +442,30 @@
+             if form.ocDeleteAfterRun != baseline.ocDeleteAfterRun {
+                 out["oc_delete_after_run"] = .bool(form.ocDeleteAfterRun)
+             }
+-            if form.ocDeliveryMode != baseline.ocDeliveryMode || form.ocDeliveryTo.pgTrim != baseline.ocDeliveryTo.pgTrim
++            let routeChanged = out["deliver"] != nil
++            if routeChanged || form.ocDeliveryMode != baseline.ocDeliveryMode
++                || form.ocDeliveryTo.pgTrim != baseline.ocDeliveryTo.pgTrim
+                 || form.ocDeliveryThreadId.pgTrim != baseline.ocDeliveryThreadId.pgTrim
+                 || form.ocDeliveryBestEffort != baseline.ocDeliveryBestEffort {
+-                out["deliver"] = .string(JobDelivery.parse(form.deliver).joined(separator: ","))
++                out["deliver"] = .string(form.deliver)
+                 if !form.ocDeliveryMode.isEmpty { out["oc_delivery_mode"] = .string(form.ocDeliveryMode) }
+-                if !form.ocDeliveryTo.pgTrim.isEmpty { out["oc_delivery_to"] = .string(form.ocDeliveryTo.pgTrim) }
+-                if !form.ocDeliveryThreadId.pgTrim.isEmpty { out["oc_delivery_thread_id"] = .string(form.ocDeliveryThreadId.pgTrim) }
+-                out["oc_delivery_best_effort"] = .bool(form.ocDeliveryBestEffort)
++                func recipient(_ key: String, _ current: String, _ saved: String) {
++                    if !current.pgTrim.isEmpty { out[key] = .string(current.pgTrim) }
++                    else if !saved.pgTrim.isEmpty { out[key] = .null }
++                }
++                recipient("oc_delivery_to", form.ocDeliveryTo, baseline.ocDeliveryTo)
++                recipient("oc_delivery_thread_id", form.ocDeliveryThreadId, baseline.ocDeliveryThreadId)
++                if routeChanged {
++                    if job?.ocDeliveryAccountId != nil { out["oc_delivery_account_id"] = .null }
++                    if form.ocDeliveryMode == "none" { out["oc_delivery_channel"] = .null }
++                }
++                if form.ocDeliveryBestEffort != baseline.ocDeliveryBestEffort {
++                    out["oc_delivery_best_effort"] = .bool(form.ocDeliveryBestEffort)
++                }
+             }
+             if !out.isEmpty {
+-                // Always carry preserved OpenClaw payload kind & optimistic concurrency revision so `main` / `systemEvent`
+-                // jobs are never corrupted into `agentTurn`.
+-                let effectiveKind = form.ocSessionTarget == "main" ? "systemEvent" : (job?.ocPayloadKind ?? form.ocPayloadKind)
+-                out["oc_payload_kind"] = .string(effectiveKind)
++                let kind = form.ocSessionTarget == "main" ? "systemEvent" : "agentTurn"
++                out["oc_payload_kind"] = .string(scriptOnly ? form.ocPayloadKind : kind)
+                 if let rev = job?.ocConfigRevision, !rev.isEmpty {
+                     out["oc_config_revision"] = .string(rev)
+                 }
+--- a/HermesKit/Pages/JobSchedule.swift
++++ b/HermesKit/Pages/JobSchedule.swift
+@@ -103,15 +103,26 @@
+     /// Only a complete trailing recurrence is a suggestion. The editor still
+     /// reviews the resulting cron line, in the gateway's clock, before Save.
+     static func suggestion(in text: String) -> (prompt: String, expression: String)? {
+-        let suffix = String(text.suffix(120))
++        recurrence(in: text, standalone: false)
++    }
++
++    /// The custom field accepts a complete phrase, never a matching suffix of an invalid entry.
++    static func customRecurrence(_ text: String) -> String? {
++        recurrence(in: text, standalone: true)?.expression
++    }
++
++    private static func recurrence(in text: String, standalone: Bool) -> (prompt: String, expression: String)? {
++        // The existing grammar requires a space before a recurrence in a prompt.
++        let suffix = standalone ? " " + text : String(text.suffix(120))
+         let pattern = RX.c(
+             #"(?:,?\s+)(every\s+(?:day|morning|afternoon|evening|night|weekday|weekend|week|month|hour|15\s+minutes|sunday|monday|tuesday|wednesday|thursday|friday|saturday)|daily|weekdays|weekends|weekly|monthly|hourly)"#
+             + #"(?:\s+at\s+([0-9]{1,2})(?::([0-9]{2}))?(?:\s*([ap])\.?m\.?)?)?[.!]?$"#,
+             .caseInsensitive)
+         guard let match = pattern.all(suffix).first, let words = match[1],
+               let range = Range(match.range, in: suffix) else { return nil }
+-        let prompt = String(text.dropLast(suffix[range].count)).pgTrim
+-        guard !prompt.isEmpty else { return nil }
++        if standalone, range.lowerBound != suffix.startIndex { return nil }
++        let prompt = standalone ? "" : String(text.dropLast(suffix[range].count)).pgTrim
++        guard standalone || !prompt.isEmpty else { return nil }
+         let unit = words.lowercased().split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
+         var fields = JobTimeFields()
+         let frequency: JobFrequency
+--- a/App/Pages/Jobs/JobEditorView.swift
++++ b/App/Pages/Jobs/JobEditorView.swift
+@@ -111,13 +111,15 @@
+                 TextField("Timeout seconds (optional)", text: $model.form.ocTimeoutSeconds)
+                     .keyboardType(.numberPad)
+             }
+-            TextField("Delivery Target / Peer (optional)", text: $model.form.ocDeliveryTo)
+-                .textInputAutocapitalization(.never)
+-                .autocorrectionDisabled()
+-            TextField("Delivery Thread ID (optional)", text: $model.form.ocDeliveryThreadId)
+-                .textInputAutocapitalization(.never)
+-                .autocorrectionDisabled()
+-            Toggle("Best-effort delivery", isOn: $model.form.ocDeliveryBestEffort)
++            if model.form.deliver != JobDelivery.fallback {
++                TextField("Delivery Target / Peer (optional)", text: $model.form.ocDeliveryTo)
++                    .textInputAutocapitalization(.never)
++                    .autocorrectionDisabled()
++                TextField("Delivery Thread ID (optional)", text: $model.form.ocDeliveryThreadId)
++                    .textInputAutocapitalization(.never)
++                    .autocorrectionDisabled()
++                Toggle("Best-effort delivery", isOn: $model.form.ocDeliveryBestEffort)
++            }
+             Toggle("Delete job after run", isOn: $model.form.ocDeleteAfterRun)
+         } header: {
+             HQSectionLabel { Text("OpenClaw Options") }
+@@ -544,7 +546,9 @@
+         } footer: { HQSectionFooter {
+             VStack(alignment: .leading, spacing: dp(4)) {
+                 if frequency == .custom {
+-                    if model.scheduleRejected, let failure = model.failure {
++                    if model.invalidOpenClawSchedule {
++                        Text(OpenClawTranslation.invalidSchedule).foregroundStyle(Color.hqRed)
++                    } else if model.scheduleRejected, let failure = model.failure {
+                         Text(failure).foregroundStyle(Color.hqRed).accessibilityIdentifier("job.editor.custom.rejected")
+                     } else if let preview = JobSchedule.customPreview(model.form.schedule), !preview.isEmpty {
+                         Text(preview).foregroundStyle(Color.hqLabel).accessibilityIdentifier("job.editor.summary")
+@@ -611,6 +615,11 @@
+                 }
+                 if let note = JobDelivery.needsHomeNote(groups.needsHome) {
+                     Text(note).accessibilityIdentifier("job.editor.deliver.needs-home")
++                }
++                if model.mainDeliveryConflict {
++                    Text(JobEditorModel.mainDeliveryHint).foregroundStyle(Color.hqRed)
++                } else if model.isOpenClaw {
++                    Text("Choose one destination. Changing it clears the previous recipient and thread.")
+                 }
+                 Text("Every result is also kept in the job’s Run History.")
+             }
+--- a/App/Pages/Jobs/JobDetail+OpenClaw.swift
++++ b/App/Pages/Jobs/JobDetail+OpenClaw.swift
+@@ -70,6 +70,10 @@
+         if let dtid = job.ocDeliveryThreadId { body["oc_delivery_thread_id"] = .string(dtid) }
+         if let dbe = job.ocDeliveryBestEffort { body["oc_delivery_best_effort"] = .bool(dbe) }
+         let params = OpenClawTranslation.openClawCronAddParams(from: .object(body), profile: job.owner)
++        guard params["schedule"]?.isNull == false else {
++            cloneError = OpenClawTranslation.invalidSchedule
++            return
++        }
+         do {
+             let created = try await client.openClawNativeRequest("cron.add", params: params, timeout: .seconds(20))
+             clonedTitle = created["name"]?.string ?? body["name"]?.string

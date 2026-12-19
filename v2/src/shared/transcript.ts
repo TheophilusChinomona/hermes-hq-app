@@ -3,6 +3,7 @@ import type {Message, Page} from './types'
 import {publicAnswer, requestText, responseText} from './conversationText'
 import {messageWords} from './voiceMemo'
 import {cardsFor} from './chatCards'
+import {aroundCode} from './inlineCode'
 
 export const transcriptFormats = {md:'Markdown',html:'HTML',json:'JSON'}
 export type TranscriptFormat = keyof typeof transcriptFormats
@@ -87,9 +88,11 @@ function readable(text:string){
     if(table&&delimiter(row))continue
     table=row.includes('|')&&(table||delimiter(rows[i+1]||''))
     const content=table?row.trim().replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(s=>s.trim()).join('\t'):row
-    lines.push(content.replace(/^ {0,3}#{1,6} +/,'').replace(/^(\s*)[-+*]\s+/,'$1• ')
+    // Code keeps every character. A marker beside a space is ordinary text.
+    const marked=content.replace(/^ {0,3}#{1,6} +/,'').replace(/^(\s*)[-+*]\s+/,'$1• ')
+    lines.push(aroundCode(marked,s=>s
       .replace(/!\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)[^)]*\)/g,'$1 ($2)')
-      .replace(/(`+)([^`]+)\1/g,'$2').replace(/(\*\*|__|~~)(.+?)\1/g,'$2').replace(/(?<!\w)(\*|_)([^\n*_]+)\1(?!\w)/g,'$2'))
+      .replace(/(\*\*|~~|(?<!\w)__)(?=\S)(.+?)(?<=\S)\1/g,'$2').replace(/(?<!\w)(\*|_)(?=\S)([^\n*_]+)(?<=\S)\1(?!\w)/g,'$2')))
   }
   return lines.join('\n').trim()
 }

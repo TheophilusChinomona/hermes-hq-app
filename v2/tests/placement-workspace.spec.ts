@@ -514,6 +514,7 @@ for (const [width, height] of [[1440, 900], [520, 500]]) {
             await expect(target).toBeVisible()
           }
           await page.keyboard.press('Escape')
+          if (id === 'setting') await expect(page.getByRole('dialog', { name: 'Settings', exact: true })).toBeHidden()
           await expect(draft).toBeVisible()
           await expect(draft).toHaveValue('Keep this unsent')
           await expect(page.locator('.chat-title .chat-name')).toHaveText('Jasper')

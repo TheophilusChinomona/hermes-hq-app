@@ -279,12 +279,15 @@ function GroupForm({state,methods,bot,reload}:{state:GroupsStateResult;methods:s
   const valid=Array.from(purpose).length<=500&&count<=4096&&
     (modes.length?modes.includes(context.routing!):context.routing==='everyone')&&
     !missingLead
+  // Repeated spaces look like one in the label, so they count as one here.
+  const spaced=(name:string)=>name.replace(/\s+/g,' ').trim()
+  const named=!!confirm&&spaced(confirm)===spaced(room.name)
   const submit=async(disband=false)=>{
     if(saving||offline||id!==bot.id.slice(5))return
-    if(disband?(confirm!==room.name||busy(get().threads[keyFor(bot.id)])||changed):(!valid||!changed||!mayEdit))return
+    if(disband?(!named||busy(get().threads[keyFor(bot.id)])||changed):(!valid||!changed||!mayEdit))return
     wait(true);fail('')
     try{
-      const result=await window.hq.call('groupControl',disband?{action:'disband',id,revision:room.revision,name:confirm,last:room.latest_seq??0}:
+      const result=await window.hq.call('groupControl',disband?{action:'disband',id,revision:room.revision,name:room.name,last:room.latest_seq??0}:
         {action:'context',id,revision:room.revision,context:{...context,purpose},before})
       if(disband&&result.closed){
         if(get().modal==='roomInfo'&&get().target===bot.id)modal()
@@ -342,7 +345,7 @@ function GroupForm({state,methods,bot,reload}:{state:GroupsStateResult;methods:s
       {busy()?<p role="status">Finish pending replies and clear the group draft first.</p>:changed?<p>Save group changes or reopen Group info first.</p>:<>
         <label htmlFor="close-group" className="field-label">Type {room.name} to confirm</label>
         <input className="field" id="close-group" autoComplete="off" value={confirm} disabled={saving} onChange={e=>type(e.target.value)}/>
-        <div className="group-tools"><button className="secondary danger" disabled={saving||!confirm||confirm!==room.name}
+        <div className="group-tools"><button className="secondary danger" disabled={saving||!named}
           onClick={()=>void submit(true)}>Disband group</button></div>
       </>}
     </details>}

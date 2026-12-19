@@ -98,7 +98,7 @@ export function ShellPage(){
  async function pasteClipboard(){
     const owner=screen()
     try{
-      const text=await navigator.clipboard.readText()
+      const text=await window.hq.call('clipboardText',undefined)
       if(api.current.get(key)===owner)paste(text)
     }catch{error('Paste with the keyboard instead.')}
  }

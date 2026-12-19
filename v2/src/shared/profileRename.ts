@@ -1,6 +1,7 @@
 import {folderKey} from './folderPreferences'
 import type { Preferences } from '../store'
-import { keyFor } from './identity'
+import { keyFor, record } from './identity'
+import { sessionOrderKey } from './sessionVisibility'
 import type { QuickStep } from './quickActions'
 
 // Only structured identity fields move. Never rewrite the content of a
@@ -25,6 +26,48 @@ export function renamePreferences(p: Preferences, before: string, after: string,
       throw Error('This handle already has local settings. Choose another handle.')
     return Object.fromEntries(updates) as Record<string, T>
   }
+  // A project without a folder is scoped to its Bot, as is a chat's place in a list.
+  const scoped = (k: string) => {
+    for (const join of [(id: string) => 'id:' + id + '/', (id: string) => sessionOrderKey(id, '')])
+      if (k.startsWith(join(before))) return join(after) + k.slice(join(before).length)
+    return k
+  }
+  const projects = <T>(source: Record<string, T>, transform = scoped) => {
+    const moved = Object.entries(source).filter(([k]) => transform(k) !== k)
+    const kept = Object.entries(source).filter(([k]) => transform(k) === k)
+    return Object.fromEntries([...kept, ...moved.map(([k, v]) => [transform(k), v] as const)]) as Record<string, T>
+  }
+  // [project, Bot, chat]
+  const completed = (k: string) => {
+    try {
+      const value = JSON.parse(k)
+      if (Array.isArray(value) && value.length === 3 && value[1] === before)
+        return JSON.stringify([scoped(String(value[0])), after, value[2]])
+    } catch {
+      /* Keep an unknown key. */
+    }
+    return k
+  }
+  const sessionPrefs = { ...p.sessionPrefs }
+  for (const field of ['chatOrder', 'projectOrder', 'favoriteProjects', 'archivedProjects', 'codingProjects']) {
+    const value = sessionPrefs[field]
+    if (Array.isArray(value))
+      sessionPrefs[field] = [...new Set(value.map((v) => (typeof v === 'string' ? scoped(v) : v)))] as string[]
+  }
+  for (const field of ['projectBots', 'projectPinsLocal', 'projectPins', 'projectSorts', 'projectKeep',
+    'projectAutoDone', 'projectNotify', 'projectNewChat', 'projectLooks', 'projectBranchRows']) {
+    const value = sessionPrefs[field]
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    sessionPrefs[field] = Object.fromEntries(Object.entries(projects(value)).map(([k, v]) => [k,
+      field === 'projectBots' && v === before ? after
+        : field === 'projectPins' && Array.isArray(v) ? v.map((id) => (typeof id === 'string' ? scoped(id) : id)) : v]))
+  }
+  for (const field of ['botChatShortcuts', 'botThreads']) {
+    const value = sessionPrefs[field]
+    if (Array.isArray(value))
+      sessionPrefs[field] = (value as unknown[]).map((v) =>
+        record(v).profile === before ? { ...record(v), profile: after } : v) as Record<string, unknown>[]
+  }
   const step = <T extends QuickStep>(s: T): T => (s.bot === before ? { ...s, bot: after } : s)
   return {
     last: key(p.last),
@@ -45,8 +88,15 @@ export function renamePreferences(p: Preferences, before: string, after: string,
     inboxAlerts: rename(p.inboxAlerts),
     botChats: rename(p.botChats),
     voices: rename(p.voices),
+    ...(p.talkEngine ? { talkEngine: projects(p.talkEngine, key) } : {}),
     favorites: rename(p.favorites),
     replyLinks: rename(p.replyLinks, identity),
+    sessionPrefs,
+    ...(p.projectMembership ? { projectMembership: Object.fromEntries(
+      Object.entries(projects(p.projectMembership, identity)).map(([k, v]) => [k, scoped(v)])) } : {}),
+    ...(p.projectRoots ? { projectRoots: Object.fromEntries(
+      Object.entries(projects(p.projectRoots)).map(([k, v]) => [k, scoped(v)])) } : {}),
+    ...(p.projectDone ? { projectDone: projects(p.projectDone, completed) } : {}),
     hiddenArtifacts: p.hiddenArtifacts.map(identity),
     newChatKey: p.newChatKey && { ...p.newChatKey, profile: key(p.newChatKey.profile),
       ...(p.newChatKey.projectKey?.startsWith('id:'+before+'/') ? {projectKey:'id:'+after+p.newChatKey.projectKey.slice(3+before.length)}:{}),
@@ -75,7 +125,14 @@ export function prepareTextDrafts(storage: Storage, before: string, after: strin
   const drafts = keys
     .filter((k) => k.startsWith(prefix))
     .map((k) => ({ key: k, next: target + k.slice(prefix.length), value: storage.getItem(k) }))
+  const index = 'hq.session-index.'
   return () => {
+    // Names, pins and unread marks for this Bot's chats. The target handle has no Bot.
+    const marks = storage.getItem(index + before)
+    if (marks !== null) {
+      storage.setItem(index + after, marks)
+      storage.removeItem(index + before)
+    }
     // Never remove the source before every nonempty draft is durable.
     for (const d of drafts) {
       if (d.value === null || d.value === '""') continue

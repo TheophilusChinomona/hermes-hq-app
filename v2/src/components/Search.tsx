@@ -39,9 +39,11 @@ import {
   set,
   settings,
   showConversation,
+  markSeen,
   useHQ,
   workProfile,
 } from '../store'
+import { noteSeen } from '../sideThreads'
 import { workRoute } from '../shared/gatewayActions'
 import { isOpenClaw, isRemote } from '../shared/availability'
 import { configurationResults, gatewayResults, preferenceResults } from '../settingsSearch'
@@ -468,6 +470,8 @@ function SearchMatches(props: Palette) {
                     sidebarOpen: false,
                     floatInfo: false,
                   })
+                  markSeen(bot.id)
+                  noteSeen(key)
                   if (get().threads[key]?.cachedAt && get().status === 'online') void loadChat(key)
                 }),
               ),

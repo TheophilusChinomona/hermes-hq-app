@@ -78,7 +78,7 @@ struct PageActionSettings: View {
                         HQSectionLabel { Text("Quick Actions by Page") }
                         Spacer()
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.footnote.weight(.semibold)).foregroundStyle(Color.hqLabel2)
+                            .font(.hq(.footnote, weight: .semibold)).foregroundStyle(Color.hqLabel2)
                     }.frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -132,7 +132,7 @@ private struct PageActionPicker: View {
                 Text(page.title).foregroundStyle(Color.hqLabel).layoutPriority(1)
                 Spacer(minLength: 0)
                 Text(selectedLabel).foregroundStyle(Color.hqLabel2).multilineTextAlignment(.trailing)
-                Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold))
+                Image(systemName: "chevron.up.chevron.down").font(.hq(.caption, weight: .semibold))
                     .foregroundStyle(Color.hqLabel2).accessibilityHidden(true)
             }.frame(minHeight: 44).contentShape(Rectangle())
         }

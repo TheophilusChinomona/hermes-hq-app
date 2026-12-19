@@ -87,6 +87,16 @@ export function attachmentOf(path: string): Attachment {
     )[ext] || 'application/octet-stream'
   return { name, path, mime, id: 'path:' + path, bytes: 0 }
 }
+// Main resolves a delivered path against the chat's working folder.
+function deliveredFiles(text: string, resolved: unknown) {
+  const parts = extractFiles(text)
+  const paths = record(resolved)
+  const files = parts.files.map((file) => {
+    const path = file.path && Object.hasOwn(paths, file.path) ? string(paths[file.path]) : ''
+    return path ? { ...file, path, id: 'path:' + path } : file
+  })
+  return { ...parts, files }
+}
 export function extractFiles(text: string, fromUser = false) {
   if (!fromUser) {
     const media = placedMedia(text)
@@ -659,7 +669,7 @@ export function eventIn(
         replace({
           role: 'assistant',
           id: stream?.id ?? id,
-          ...extractFiles(body),
+          ...deliveredFiles(body, p.resolved_files),
           time: stream?.time ?? now,
           run,
           commentary: true,
@@ -744,7 +754,7 @@ export function eventIn(
       const visible=visibleRow({...p,role:'assistant'},raw)
       const body = visible?.text ?? ''
       // OpenClaw text cannot grant access to a path on this Mac or in Hermes.
-      const parts = p.openclaw === true ? {text: assistantMedia(body).text.trim(), files: []} : extractFiles(body)
+      const parts = p.openclaw === true ? {text: assistantMedia(body).text.trim(), files: []} : deliveredFiles(body, p.resolved_files)
       next.segmentBuffer = undefined
       const last = next.rows.at(-1)
       const savedId = record(p.persisted_turn).final_assistant_row_id

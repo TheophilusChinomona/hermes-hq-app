@@ -947,7 +947,8 @@ export async function removeBot(bot:Bot,confirmation:string){
   const omit=<T,>(values:Record<string,T>)=>Object.fromEntries(Object.entries(values).filter(([key])=>key!==id&&!key.startsWith(prefix)))
   const drop=(values:string[])=>values.filter(value=>value!==id&&!value.startsWith(prefix))
   pref({pinned:drop(prefs.pinned),rowOrder:drop(prefs.rowOrder),seen:omit(prefs.seen),readMarks:omit(prefs.readMarks),botChats:omit(prefs.botChats),unread:drop(prefs.unread),
-    muted:drop(prefs.muted),muteUntil:omit(prefs.muteUntil),favorites:omit(prefs.favorites),voices:omit(prefs.voices)})
+    muted:drop(prefs.muted),muteUntil:omit(prefs.muteUntil),favorites:omit(prefs.favorites),voices:omit(prefs.voices),
+    ...(prefs.talkEngine?{talkEngine:omit(prefs.talkEngine)}:{})})
   set({quickDrafts:Object.fromEntries(Object.entries(get().quickDrafts??{}).filter(([,entry])=>entry.profile!==id))})
   const destination=rest.find(b=>b.id==='default')??rest.find(b=>!b.hidden)
   if(id===active&&destination)await selectBot(destination.id)
@@ -962,6 +963,9 @@ export function markSeen(profile: string, time = Date.now(), all = false, visit 
   if (visit && (get().prefs.last !== profile || get().prefs.openDraft))
     Object.assign(changes, { last: profile, openDraft: undefined })
   const t=current()
+  // A side chat's reply also marks its Bot unread.
+  if(all)for(const [key,thread] of Object.entries(get().threads))
+    if(thread.profile===profile&&thread.requested&&thread.unread){noteSeen(key);update(key,{unread:false})}
   if(all) clearNotices({profile})
   else if(t?.profile===profile && (t.sid||profile.startsWith('room:'))) clearNotices({profile,sid:profile.startsWith('room:')?undefined:t.sid})
   if (all || t?.profile !== profile || (!t.requested && get().key === keyFor(profile))) {
@@ -1034,8 +1038,7 @@ async function refreshFaces() {
   const version = rosterVersion
   const before = new Map(get().bots.map((bot) => [bot.id, bot]))
   try {
-    const roster = await window.hq.call('roster', {
-      setupId:setupRequest,})
+    const roster = await window.hq.call('roster', {})
     if (version !== rosterVersion) return
     for (const next of roster) {
       const old = before.get(next.id)
@@ -1137,6 +1140,7 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
     const roster = await window.hq.call('roster', {
       restart: mode === 'retry' || mode === 'start',
       start: mode === 'start',
+      setupId: setupRequest,
     })
     if (version !== rosterVersion) return
     // Read the negotiated catalog support and effective device permissions
@@ -1568,7 +1572,7 @@ export async function loadChat(key: string, quiet = false, connect?: 'retry' | '
       .catch(()=>{toast('Unable to check unconfirmed messages. Review this chat before resending.')}) : undefined
     if (loading.get(key)!==id || get().threads[key]?.submitting) return
     const arrived=new Set(review?.accepted)
-    for(const confirmed of arrived)retries.delete(confirmed)
+    for (const confirmed of arrived) forgetRetry(confirmed)
     const restored:Message[]=[]
     for(const {payload,time,admission} of review?.waiting??[]){
       if(payload.profile!==profile||!chat.sid||payload.sid!==chat.sid||removedSends.has(payload.id))continue
@@ -1677,7 +1681,10 @@ export async function loadChat(key: string, quiet = false, connect?: 'retry' | '
       })
     }
   } catch (e) {
-    if (loading.get(key) === id) update(key, { loading: false, openingRows: undefined, error: errorText(e) })
+    // A disconnect can drop this load before its own request fails. Show the
+    // failure unless a newer load has replaced it.
+    if (loading.get(key) === id || (!quiet && !loading.has(key) && get().threads[key]?.loading))
+      update(key, { loading: false, openingRows: undefined, error: errorText(e) })
   } finally {
     clearTimeout(reveal)
     if (opening) openingPages.delete(opening)
@@ -1867,12 +1874,14 @@ export function nameDraft(key: string, name: string) {
 function newDraft(profile: string, project?: Thread['draftProject']) {
   const key = newDraftKey(profile, project?.id)
   const draftTitle = readDraftTitle(key)
+  const open = get().threads[key]
   return {
     ...(get().threads[key] ?? {
       ...emptyThread(profile),
       modelOverride: projectModel(profile, project?.key),
     }),
-    draft: get().threads[key]?.draft || read('draft:' + key, ''),
+    // The saved copy of a message that is still sending is not a new draft.
+    draft: open?.submitting || open?.rows.some(m => m.delivery) ? open.draft : open?.draft || read('draft:' + key, ''),
     draftTitle, title: draftTitle || project?.name || 'New chat', draftProject: project, requested: undefined,
   }
 }
@@ -2206,6 +2215,19 @@ export async function answerCard(
 }
 
 const retries = new Map<string, Outgoing>()
+const sentDrafts = new Map<string, { key: string; text: string }>()
+function clearSentDraft(id: string) {
+  const draft = sentDrafts.get(id)
+  // The outgoing text may also include a quote or links. Only the matching
+  // composer draft belongs to this attempt, even if it gained a session ID.
+  if (draft?.text && !get().threads[draft.key]?.draft && read('draft:' + draft.key, '') === draft.text)
+    save('draft:' + draft.key, '')
+  sentDrafts.delete(id)
+}
+function forgetRetry(id: string) {
+  clearSentDraft(id)
+  retries.delete(id)
+}
 const removedSends = new Set<string>()
 const savedSends = new Map<string,()=>void>()
 function lastStoredRow(rows:Message[]){
@@ -2330,13 +2352,14 @@ export async function send(
   }))
   // The encrypted journal takes ownership before submission. Keep the draft
   // until that handoff or acceptance, and never clear a newer edit.
-  const durableDraft = read('draft:' + key, '')
+  if (!retry && !separate && thread.draft && read('draft:' + key, '') === thread.draft)
+    sentDrafts.set(id, { key, text: thread.draft })
   const clearOriginal = () => {
     if(separate)return
     const current=get().threads[key]
     if((payload.files.length || links?.length || (retry && splitLinks(payload.text).links.length)) && current)
       void persistFiles(key,thread.profile,current.files,toast,current.links)
-    if (durableDraft === thread.draft && !get().threads[key]?.draft && read('draft:' + key, '') === durableDraft) save('draft:' + key, '')
+    clearSentDraft(id)
   }
   if(!retry&&!separate)savedSends.set(id,clearOriginal)
   try {
@@ -2345,7 +2368,7 @@ export async function send(
       if (receipt.accepted === false) throw new Error('Hermes did not accept this group message.')
       clearOriginal()
       update(key, { submitting: false, running: true })
-      retries.delete(id)
+      forgetRetry(id)
       void loadChat(key, true)
       return
     }
@@ -2364,7 +2387,7 @@ export async function send(
     }
     if (receipt.status !== 'unknown') {
       clearOriginal()
-      retries.delete(id)
+      forgetRetry(id)
     } else retries.set(id, { ...payload, sid: receipt.sid, fresh: false })
     update(key, (t) => {
       const correction=receipt.status==='steered'||receipt.status==='scheduled'
@@ -2563,10 +2586,10 @@ export function discardFailed(id: string, key = get().key) {
   removedSends.add(id)
   if(removedSends.size>512)removedSends.delete(removedSends.values().next().value!)
   const failed = retries.get(id)
-  if (!thread?.draft && failed && read('draft:' + key, '').trim() === splitLinks(failed.text).text) save('draft:' + key, '')
+  if (!sentDrafts.has(id) && !thread?.draft && failed && read('draft:' + key, '').trim() === splitLinks(failed.text).text) save('draft:' + key, '')
   update(key, (t) => ({ ...t, rows: t.rows.filter((m) => m.id !== id) }))
   if(failed && (failed.files.length || splitLinks(failed.text).links.length) && thread && !thread.files.length && !thread.links?.length) void persistFiles(key,thread.profile,[],toast)
-  retries.delete(id)
+  forgetRetry(id)
   const profile = get().threads[key]?.profile
   if (profile) void window.hq.call('recoveryRemove', { profile, id }).catch(toast)
 }

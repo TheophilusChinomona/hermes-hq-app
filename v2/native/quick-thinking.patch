@@ -479,7 +479,7 @@
 +            let composer = UIView(frame: CGRect(x: 0, y: 512, width: width, height: 60))
 +            host.addSubview(composer)
 +            let overlay = QuickThinkingOverlay.present(
-+                in: host, under: composer, state: Self.makeState(), modelId: "demo",
++                in: host, composer: composer, state: Self.makeState(), modelId: "demo",
 +                pinned: true, floor: { 500 },
 +                actions: .init(gauge: UsageGauge(id: "week", title: "Week", left: 0.72, reset: "resets in 2d"),
 +                               contextUsed: 24000, contextMax: 128000, switchModel: {},
@@ -517,7 +517,7 @@
 +                host.addSubview(composer)
 +                var current = true
 +                let overlay = QuickThinkingOverlay.present(
-+                    in: host, under: composer, state: Self.makeState(), modelId: "demo",
++                    in: host, composer: composer, state: Self.makeState(), modelId: "demo",
 +                    pinned: true, floor: { 500 },
 +                    actions: .init(gauge: UsageGauge(id: "week", title: "Week", left: 0.8),
 +                                   usageIsCurrent: { _ in current }, setEffort: { _ in true }, closed: {}))

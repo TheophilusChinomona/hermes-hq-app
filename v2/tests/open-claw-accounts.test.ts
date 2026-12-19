@@ -300,6 +300,11 @@ test('the OpenClaw operation list excludes Hermes-only and administration tools'
     'gatewayUse',
     'gatewayRemove',
     'openClawAdd',
+    'dockIcon',
+    'shareTable',
+    'macShare',
+    'macShortcut',
+    'cancelUpload',
   ] as const)
     assert.equal(openClawOperations.has(key), true, key)
   for (const key of [

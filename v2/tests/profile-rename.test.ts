@@ -162,11 +162,56 @@ test('rename settings preserve order and scope without rewriting another gateway
   )
 })
 
+test('rename carries chats under the Bot, threads and project choices without touching another Bot', () => {
+  const order = (bot: string, id: string) => bot + '\u001f' + id
+  const prefs = {
+    last: 'studio', pinned: [], rowOrder: [], muted: [], unread: [], seen: {}, readMarks: {}, muteUntil: {},
+    inboxAlerts: {}, voices: {}, botChats: {}, favorites: {}, replyLinks: {}, hiddenArtifacts: [],
+    quickBoard: { pages: [], tiles: [] },
+    sessionPrefs: {
+      botChatShortcuts: [{ profile: 'studio', id: 'a' }, { profile: 'studio-2', id: 'b' }],
+      botThreads: [{ profile: 'studio', storedId: 'c', parentId: 'a', startedAt: 4 }],
+      projectBots: { '/Book': 'studio', '/Other': 'ask', 'id:studio/p1': 'studio', '/Third': 'studio-2' },
+      projectPins: { '/Book': [order('studio', 'a'), order('studio-2', 'a')] },
+      projectNotify: { 'id:studio/p1': 'mute', 'id:studio-2/p1': 'all', 'id:design/p1': 'stale' },
+      projectLooks: { '/studio': { color: 2 } },
+      chatOrder: [order('studio-2', 'x'), order('studio', 'a')],
+      favoriteProjects: ['id:studio/p1', '/studio'],
+      colors: { a: 3 },
+      groupBy: 'project',
+    },
+    projectMembership: { '["studio","a"]': '/Book', '["studio","b"]': 'id:studio/p1', '["studio-2","a"]': '/Book' },
+    projectRoots: { 'id:studio/p1': 'id:studio/p1', 'id:studio/p2': '/Book' },
+    projectDone: { '["/Book","studio","a"]': true, '["id:studio/p1","studio","b"]': true, '["/Book","studio-2","a"]': true },
+  } as unknown as Preferences
+  const before = structuredClone(prefs)
+  const next = renamePreferences(prefs, 'studio', 'design')
+  assert.deepEqual(next.sessionPrefs, {
+    botChatShortcuts: [{ profile: 'design', id: 'a' }, { profile: 'studio-2', id: 'b' }],
+    botThreads: [{ profile: 'design', storedId: 'c', parentId: 'a', startedAt: 4 }],
+    projectBots: { '/Book': 'design', '/Other': 'ask', 'id:design/p1': 'design', '/Third': 'studio-2' },
+    projectPins: { '/Book': [order('design', 'a'), order('studio-2', 'a')] },
+    projectNotify: { 'id:design/p1': 'mute', 'id:studio-2/p1': 'all' },
+    projectLooks: { '/studio': { color: 2 } },
+    chatOrder: [order('studio-2', 'x'), order('design', 'a')],
+    favoriteProjects: ['id:design/p1', '/studio'],
+    colors: { a: 3 },
+    groupBy: 'project',
+  })
+  assert.deepEqual(next.projectMembership, {
+    '["design","a"]': '/Book', '["design","b"]': 'id:design/p1', '["studio-2","a"]': '/Book' })
+  assert.deepEqual(next.projectRoots, { 'id:design/p1': 'id:design/p1', 'id:design/p2': '/Book' })
+  assert.deepEqual(next.projectDone, {
+    '["/Book","design","a"]': true, '["id:design/p1","design","b"]': true, '["/Book","studio-2","a"]': true })
+  assert.deepEqual(prefs, before)
+})
+
 test('text draft transfer refuses collisions and keeps every original when local storage fills up', () => {
   const data: Record<string, string> = {
     'hq.draft:studio::': '"Main"',
     'hq.draft:studio::session': '"History"',
     'hq.draft:studio-2::': '"Another"',
+    'hq.session-index.studio': '{"a":{"pinned":true}}',
   }
   let full = true
   const storage = Object.assign(data, {
@@ -190,6 +235,8 @@ test('text draft transfer refuses collisions and keeps every original when local
   assert.equal(data['hq.draft:design::'], '"Main"')
   assert.equal(data['hq.draft:studio::'], undefined)
   assert.equal(data['hq.draft:studio-2::'], '"Another"')
+  assert.equal(data['hq.session-index.design'], '{"a":{"pinned":true}}')
+  assert.equal(data['hq.session-index.studio'], undefined)
 })
 
 test('rename binds a main chat created after startup and refuses its replacement', async () => {

@@ -1,6 +1,35 @@
 import { test, expect, jasper } from './support/fixture'
 
 test.use({ withMacServices: true, withAgent: true })
+test('Escape closes Device Access without a discard prompt while permissions load', async ({
+  hq: { page, app },
+}) => {
+  test.skip(process.platform !== 'darwin')
+  await jasper(page)
+  const draft = page.locator('#composer')
+  await draft.fill('Keep this unsent')
+  const release = await app.evaluateHandle(() => {
+    let resume!: () => void
+    const macStatusGate = new Promise<void>((resolve) => { resume = resolve })
+    Object.assign(globalThis, { macStatusGate })
+    return () => resume()
+  })
+  try {
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    const search = page.getByRole('dialog', { name: 'Search' }).getByRole('combobox')
+    await search.fill('Device Access')
+    await search.press('Enter')
+    const panel = page.getByRole('dialog', { name: 'Settings', exact: true })
+    await expect(panel.locator('.agent-top h2')).toHaveText('Device Access')
+    await expect(panel.getByLabel('Loading').first()).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(panel).toBeHidden()
+    await expect(draft).toHaveValue('Keep this unsent')
+  } finally {
+    await release.evaluate((resume) => resume())
+  }
+})
+
 test('Device Access reviews separate grants, drafts and redacted outcomes in a small Mac window', async ({
   hq: { page, app, resize },
 }, info) => {

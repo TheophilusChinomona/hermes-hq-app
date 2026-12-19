@@ -17,6 +17,18 @@ export function resolveFrame(base: string, value: unknown) {
     return
   return target
 }
+// A portal listens on its own origin, beside its gateway or on a separate domain.
+// Only follow the address the signed-in gateway returned. Its token needs HTTPS outside this Mac.
+export function resolvePortal(base: string, value: unknown) {
+  const raw = text(value)
+  if (!raw || raw.length > 16384 || /[\x00-\x1f\x7f\\]/.test(raw)) return
+  const gateway = new URL(webBase(base))
+  const target = URL.parse(raw, gateway)
+  const local = (url: URL) => ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  if (!target || target.username || target.password) return
+  if (target.protocol === 'https:') return target
+  if (target.protocol === 'http:' && gateway.protocol === 'http:' && local(gateway) && local(target)) return target
+}
 export function frameLink(p: Page, method: string, value: unknown, title: string, button = 'Open page') {
   if (!p.host.gateway || !p.host.view) return
   const url = resolveFrame(p.host.gateway(), value)

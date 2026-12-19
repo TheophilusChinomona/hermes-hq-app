@@ -154,6 +154,9 @@ async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefin
     const owner=gatewayBinding.get(client)
     if(!owner)throw new GatewayHttpError(0,'Connect to this Bot first.')
     headers['x-hermes-gateway-ticket']=await localTicket(profile,owner,purpose)
+    // Hermes can take seconds to issue a ticket on a busy Mac, and that has its own limit.
+    // The request gets its full time, and a slow ticket is not a slow gateway.
+    init.signal=AbortSignal.timeout(timeout)
     check()
     if(owner!==gatewayBinding.get(client)||hermes.client(profile)!==client)throw changed()
     sent=true

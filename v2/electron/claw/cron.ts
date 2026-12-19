@@ -1,6 +1,7 @@
 import { record } from '../../src/shared/identity'
 import {
   at,
+  date,
   integer,
   label,
   longField,
@@ -55,6 +56,19 @@ export async function jobList(read: Read, through?: string) {
   }
   throw Error('Could not read the next page of scheduled jobs. Refresh to try again.')
 }
+// After repeated failures the gateway turns a job off by itself and records why.
+export function turnedOff(j: Data) {
+  const off = record(at(j, 'state', 'autoDisabled') ?? j.autoDisabled)
+  if (j.enabled !== false || !off.reason) return ''
+  const when = date(off.atMs),
+    count = text(off.consecutiveErrors),
+    cause = { 'consecutive-failures': 'failed run', 'schedule-errors': 'schedule error' }[text(off.reason)]
+  return (
+    'Turned off by the gateway' +
+    (when ? ' on ' + when : '') +
+    (cause && count ? ' after ' + count + ' ' + cause + (count === '1' ? '' : 's') : '')
+  )
+}
 export function scheduleText(source: unknown) {
   const s = record(source)
   if (s.kind === 'at') return text(s.at)
@@ -71,13 +85,20 @@ export function scheduleText(source: unknown) {
   }
   return text(s.expr)
 }
-export function schedule(v: Values): Data {
-  const raw = v.schedule
-  const repeat = /^every\s+(\d+(?:\.\d+)?)\s*(d(?:ays?)?|h(?:ours?)?|m(?:inutes?)?|s(?:econds?)?)$/i.exec(raw)
+export function schedule(v: Values, previous?: unknown): Data {
+  // Match the examples in the phone editor. These use the gateway's clock.
+  let raw = v.schedule.trim()
+  if (/^every\s+hour$/i.test(raw)) raw = '0 * * * *'
+  const weekday = /^weekdays\s+at\s+(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)$/i.exec(raw)
+  if (weekday) {
+    const hour = Number(weekday[1]) % 12 + (weekday[3].toLowerCase() === 'pm' ? 12 : 0)
+    raw = [Number(weekday[2] ?? 0), hour, '*', '*', '1-5'].join(' ')
+  }
+  const repeat = /^every\s+(\d+(?:\.\d+)?)\s*(w(?:eeks?|ks?)?|d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)$/i.exec(raw)
   if (repeat) {
     if (v.tz || v.stagger) throw Error('Time zone and stagger apply only to cron expressions.')
     const unit = repeat[2][0].toLowerCase()
-    const ms = Math.round(Number(repeat[1]) * ({ d: 86400000, h: 3600000, m: 60000, s: 1000 }[unit] ?? 0))
+    const ms = Math.round(Number(repeat[1]) * ({ w: 604800000, d: 86400000, h: 3600000, m: 60000, s: 1000 }[unit] ?? 0))
     if (!Number.isSafeInteger(ms) || ms < 1000) throw Error('Choose an interval of at least one second.')
     return {
       kind: 'every',
@@ -95,7 +116,7 @@ export function schedule(v: Values): Data {
     return { kind: 'at', at: raw }
   }
   if (v.anchor) throw Error('An anchor applies only to intervals.')
-  if (!/^[\w?,\/*# -]+$/.test(raw) || ![5, 6].includes(raw.split(/\s+/).length))
+  if (!/^[\w?,\/*# -]+$/.test(raw) || ![5, 6].includes(raw.split(/\s+/).length) || /^[a-z]/i.test(raw))
     throw Error('Enter a cron expression, an interval such as every 15m, or an ISO date and time.')
   if (v.tz)
     try {
@@ -107,7 +128,12 @@ export function schedule(v: Values): Data {
     kind: 'cron',
     expr: raw,
     ...(v.tz ? { tz: v.tz } : {}),
-    ...(v.stagger ? { staggerMs: integer(v.stagger, 0, 86400000) } : {}),
+    // cron.update keeps a saved stagger that is left out and refuses null. 0 runs exactly on schedule.
+    ...(v.stagger
+      ? { staggerMs: integer(v.stagger, 0, 86400000) }
+      : record(previous).staggerMs != null
+        ? { staggerMs: 0 }
+        : {}),
   }
 }
 export function scheduleFields(job: Data = {}) {
@@ -176,12 +202,12 @@ export function instructions(v: Values, previous?: Data) {
   }
   return { sessionTarget: v.target, payload }
 }
-export function timing(v: Values, patch = false) {
+export function timing(v: Values, previous?: Data) {
   return {
     name: v.name,
     // cron.update accepts a string, including an empty one to clear a prior description.
-    ...(v.description || patch ? { description: v.description || '' } : {}),
-    schedule: schedule(v),
+    ...(v.description || previous ? { description: v.description || '' } : {}),
+    schedule: schedule(v, previous?.schedule),
     wakeMode: v.wake,
     deleteAfterRun: v.remove === 'true',
   }
@@ -221,12 +247,16 @@ export function deliveryFields(job: Data = {}, channels: string[] = []) {
     toggle('best', 'Continue on delivery failure', d.bestEffort === true),
   ]
 }
-export function delivery(v: Values) {
+export function delivery(v: Values, previous?: unknown) {
   const mode = v.mode
+  // cron.update keeps whatever is left out, so a cleared value is sent as null. cron.add refuses null.
+  const saved = record(previous)
+  const cleared = (...keys: string[]) =>
+    Object.fromEntries(keys.filter((key) => saved[key] != null).map((key) => [key, null]))
   if (mode === 'none') {
     if (v.to || v.channel || v.account || v.thread)
       throw Error('Clear the recipient, channel, account and thread to disable delivery.')
-    return { mode }
+    return { mode, ...cleared('channel', 'to', 'accountId', 'threadId') }
   }
   if (!v.to) throw Error('Choose the exact recipient or webhook.')
   const result: Data = { mode, to: v.to, bestEffort: v.best === 'true' }
@@ -238,7 +268,7 @@ export function delivery(v: Values) {
       throw Error('Use an HTTPS webhook without credentials or a fragment.')
   } else {
     if (!v.channel) throw Error('Choose a channel.')
-    result.channel = v.channel
+    Object.assign(result, cleared('accountId', 'threadId'), { channel: v.channel })
     if (v.account) result.accountId = v.account
     if (v.thread) result.threadId = v.thread
   }

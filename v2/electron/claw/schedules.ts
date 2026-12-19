@@ -14,6 +14,7 @@ import {
   scheduleText,
   taskFields,
   timing,
+  turnedOff,
 } from './cron'
 import {
   at,
@@ -45,6 +46,7 @@ const state = (j: Data) => {
     last = date(d.lastRunAtMs)
   return parts(
     d.runningAtMs ? 'Running' : '',
+    turnedOff(j),
     next ? 'Next ' + next : '',
     last ? 'Last ' + last : '',
     d.lastRunStatus || d.lastStatus,
@@ -192,7 +194,7 @@ function detail(agentId: string, id: string) {
         ),
         p.can('cron.runs') && p.link('Run history', history(agentId, id)),
         safeTime &&
-          update('Edit schedule', parameters, (v) => timing(v, true), 'Replace the timing and options for'),
+          update('Edit schedule', parameters, (v) => timing(v, job), 'Replace the timing and options for'),
       ),
       !!text(job.description) && body('Description', text(job.description)),
       body(
@@ -219,7 +221,7 @@ function detail(agentId: string, id: string) {
           update(
             'Edit delivery',
             destinations,
-            (v) => ({ delivery: delivery(v) }),
+            (v) => ({ delivery: delivery(v, d) }),
             'Change where future output is delivered for',
           ),
       ),

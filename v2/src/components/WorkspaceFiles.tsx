@@ -1,14 +1,16 @@
 import { conversationFrame, threadList } from '../threadViews'
 import { placeTone } from '../icons/catalog'
-import { useEffect,useMemo, useState } from 'react'
+import { useEffect,useMemo, useRef, useState } from 'react'
 import { File, FileImage, FileText, Film, Folder, FolderOpen, Search, X,RefreshCw,Link,LayoutGrid,List } from 'lucide-react'
 import { errorText, keyFor } from '../shared/identity'
 import {PinnedFiles} from './ArtifactPins'
+import {generatedImage} from '../shared/generatedImage'
+import {fileLinks} from '../shared/messages'
 import {groupArtifacts,type ArtifactResult,type ArtifactRecord,type ArtifactSource} from '../shared/artifacts'
 import { useUtilityIndex } from './useUtilityIndex'
 import type { Hit } from './utilityIndex'
 import type { Attachment, Bot, Thread, FolderGrant } from '../shared/types'
-import {set, earlier, loadChat, showFile, useHQ } from '../store'
+import {get, set, earlier, loadChat, showFile, useHQ } from '../store'
 import { formatBytes } from './Message'
 import { Button, Feedback, Row, Section, Select, Spinner } from './ui'
 import { BrowseFolder, FolderBrowser } from './FolderBrowser'
@@ -135,6 +137,9 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [opening, setOpening] = useState('')
+  const request = useRef(0)
+  useEffect(()=>()=>{request.current++},[])
   const date = useMemo(
     () =>
       new Intl.DateTimeFormat(language || undefined, {
@@ -214,8 +219,40 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
     )
   }, [files, days, hiddenSet, showHidden, type, grid, q, owners])
   const filtered=!!q||type!=='all'||days!=='all'||grid
-  function open(row:typeof matches[number]){
-    const {file,profile,sid,identity,sources}=row
+  async function open(row:typeof matches[number]){
+    const {profile,sid,identity,sources}=row
+    let {file}=row
+    const ticket=++request.current
+    setOpening('')
+    // Tool output and plain paths open through the saved index, which checks
+    // the chat itself. A new file may not be in it yet.
+    if(file.path&&!file.indexed&&!file.roomFile&&file.mime!=='text/uri-list'&&sid&&!bot.members){
+      const path=file.path,name=path.replace(/^(?:\.\/)+/,'')
+      const find=(items:ArtifactRecord[]=[])=>{
+        const here=items.filter(item=>item.sid===sid)
+        const exact=here.find(item=>item.file.path===path)
+        if(exact||/^(?:\/|~\/|\.\.\/|[A-Za-z]:)/.test(name))return exact
+        const named=here.filter(item=>item.file.path!.endsWith('/'+name))
+        return named.length===1?named[0]:undefined
+      }
+      let found=find(index.results.find(result=>result.profile===profile)?.items)
+      // The main process already allows attachments, links and generated images.
+      const direct=loaded.some(([,thread])=>thread.profile===profile&&(thread.sid||thread.storedId)===sid&&
+        thread.rows.some(m=>generatedImage(m)?.source===path||
+          m.role!=='tool'&&[...m.files??[],...fileLinks(m.text)].some(f=>f.path===path)))
+      if(!found&&!direct){
+        const {key,workspace,modal,gatewayOpen}=get()
+        setOpening(file.name)
+        try{found=find((await window.hq.call('artifactList',{profile})).items)}
+        catch{/* The viewer explains why the file cannot open. */}
+        // Leaving the page, another click or a newer dialog cancels this one.
+        if(ticket!==request.current)return
+        setOpening('')
+        const now=get()
+        if(now.key!==key||now.workspace!==workspace||now.modal!==modal||now.gatewayOpen!==gatewayOpen)return
+      }
+      if(found)file={...file,indexed:{profile,sid,path:found.file.path!}}
+    }
     showFile(file,{profile,sid,identity,sources})
   }
   useEffect(()=>extend(100),[q,scope,days,type,grid,showHidden])
@@ -278,6 +315,7 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
           <BrowseFolder profile={bot.id} sid={active ? t.sid : undefined} choose={choose} />
         )}
       </div>
+      {opening&&<p role="status" className="hint">Finding {opening}…</p>}
       {indexing&&<p role="status" className="hint">Checking loaded messages…</p>}
       {index.pending>0&&<p role="status" className="hint">Checking saved chats… {profiles.size>1&&<>{profiles.size-index.pending} of {profiles.size} Bots</>}</p>}
       {offline&&index.results.length>0&&<p className="hint">Offline · Showing the last saved index.</p>}

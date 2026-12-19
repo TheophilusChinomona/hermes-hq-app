@@ -79,6 +79,7 @@ export function nativeMacAccess(): MacBridge {
       case 'shareReceipt':
         return { status: 'done' }
       case 'status':
+        await (globalThis as typeof globalThis & { macStatusGate?: Promise<void> }).macStatusGate
         return Object.fromEntries(accessKinds.map((kind) => [kind, 'allowed']))
       case 'authorize':
         return { permission: 'allowed' }

@@ -4,6 +4,7 @@
 
 import { humanPreview, silentAnswer } from '../shared/conversationText'
 import { assistantMedia } from '../shared/mediaText'
+import { aroundCode } from '../shared/inlineCode'
 
 export interface PreviewParts {
   /** "You:", "From Inbox:" or "Draft:", drawn in the label colour ahead of the text. */
@@ -33,9 +34,12 @@ const SCHEDULER = /\n?#{1,3}\s*Run Context[\s\S]*$/i
 const MODEL_SWITCH = /^\s*\[System: The active model for this chat\b/i
 
 export function stripMarkdown(text: string) {
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/^\s{0,3}>\s?/gm, '')
+  // Keep the space beside a stray backtick, so that the words around it stay apart.
+  return aroundCode(prose, plainProse, code => code).replace(/\s+/g, ' ').trim()
+}
+function plainProse(text: string) {
   return text
-    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
-    .replace(/`([^`\n]*)`/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/!?\[([^\]]*)\]\([^)]*$/, '$1')
@@ -45,14 +49,12 @@ export function stripMarkdown(text: string) {
     // The gateway cuts previews at 80 characters, often inside a pair: the opening half stays behind.
     .replace(/\*\*|__|~~|`+/g, '')
     .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-    .replace(/^\s{0,3}>\s?/gm, '')
     .replace(/^\s{0,3}[-*+]\s+/gm, '')
     .replace(/^\s{0,3}\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/gm, ' ')
     .replace(/\s*\|\s*/g, ' · ')
     .replace(/\s+/g, ' ')
     .replace(/(?:\s*·\s*){2,}/g, ' · ')
     .replace(/^(?:\s*·\s*)+|(?:\s*·\s*)+$/g, '')
-    .trim()
 }
 
 /** Keep Markdown intact until the list or notification has applied its own formatting. */

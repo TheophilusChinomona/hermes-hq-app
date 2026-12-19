@@ -178,7 +178,7 @@ function connectParams(credentials: OpenClawCredentials, challenge: Record<strin
     client,
     role,
     scopes,
-    caps: ['agent-kind', 'tool-events', 'approvals', 'exec-approvals'],
+    caps: ['agent-kind', 'tool-events', 'approvals', 'exec-approvals', 'terminal-offset-seq'],
     device: { id, publicKey, nonce, signedAt, signature },
     auth:
       token || password || bootstrapToken || deviceToken

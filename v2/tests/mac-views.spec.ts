@@ -62,6 +62,9 @@ test('Tiles can change layout and hide grid names without changing the shared bo
   await tiles.screenshot({ path: testInfo.outputPath('cards.png') })
   await resize(520, 500)
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+  // The view menu dismisses on resize. Let Chromium dispatch the pending
+  // resize event before opening it in the compact layout.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())))
   await changeView('List')
   await expect(tiles.getByRole('button', { name: 'Show previews' })).toHaveCount(0)
   await expect(group.locator('.tile-face')).toHaveCount(0)

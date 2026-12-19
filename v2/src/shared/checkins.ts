@@ -69,6 +69,15 @@ export type CheckRequest={profile:string}&(
  {action:'change';version:string;changes:Record<string,CheckValue>;before:Record<string,CheckValue>}|
  {action:'respond';kind:'loop'|'offer';id:string;accept:boolean;title:string}
 )
+// The editor and the request use the same limits.
+export function fieldIssue(field:CheckField,v:unknown){
+ if(typeof field.value!==typeof v||
+    field.kind==='time'&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(string(v))||
+    field.kind==='text'&&string(v).length>2000||
+    field.options&&!Object.hasOwn(field.options,String(v))||
+    field.range&&!(typeof v==='number'&&Number.isInteger(v)&&v>=field.range[0]&&v<=field.range[1]))
+  return field.range?field.name+' must be a whole number from '+field.range[0]+' to '+field.range[1]+'.':'Check the value for '+field.name+'.'
+}
 export function validateSettings(q:Extract<CheckRequest,{action:'change'}>,current:CheckStatus,profiles:string[]){
  const required='0.6.0-beta.6'
  if(!atLeast(current.version,required)||q.version!==current.version)throw Error('Check the plugin version and refresh these settings.')
@@ -80,13 +89,10 @@ export function validateSettings(q:Extract<CheckRequest,{action:'change'}>,curre
       key==='finds_go_to'&&v==='page'&&!atLeast(q.version,'0.8.0-beta.1')||
       key==='gbrain_enabled'&&v===true&&!current.available)throw Error('This check-in option is unavailable.')
    if(JSON.stringify(seen)!==JSON.stringify(current.settings[key]))throw Error('These settings changed elsewhere. Refresh before saving.')
-   if(typeof field.value!==typeof v||
-      field.kind==='time'&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(string(v))||
-      field.kind==='text'&&string(v).length>2000||
-      field.kind==='bots'&&(!Array.isArray(v)||new Set(v).size!==v.length||v.some(id=>id==='default'||!profiles.includes(id)))||
-      field.options&&!Object.hasOwn(field.options,String(v))||
-      field.range&&!(typeof v==='number'&&Number.isInteger(v)&&v>=field.range[0]&&v<=field.range[1])
-   )throw Error('Check the value for '+field.name+'.')
+   const issue=fieldIssue(field,v)
+   if(issue)throw Error(issue)
+   if(field.kind==='bots'&&(!Array.isArray(v)||new Set(v).size!==v.length||v.some(id=>id==='default'||!profiles.includes(id))))
+     throw Error('Check the value for '+field.name+'.')
    changes[key]=v as CheckValue
  }
  if(!Object.keys(changes).length)throw Error('Choose a setting to update.')

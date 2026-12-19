@@ -295,3 +295,43 @@ test('Cloud wake, hosted Desktop, compute, storage, team and lifecycle changes s
   await expect(panel).toContainText('Studio 2')
   expect(await events()).toEqual(['start', 'desktop', 'resize','grow_disk','set_feature','update_env','update_env','update_image','rename','restart','stop','/billing','/agents','destroy'])
 })
+
+test('Back and other clicks work while Hermes Cloud checks a starting agent in the background', async ({ hq: { app, page } }) => {
+  test.setTimeout(90000)
+  const panel = await openCloud(app, page, true)
+  const button = (name: string) => panel.getByRole('button', { name, exact: true })
+  await app.evaluate(() => {
+    const g = globalThis as typeof globalThis & { slow?: boolean; inflight: number }
+    const net = globalThis.fetch
+    g.inflight = 0
+    globalThis.fetch = async (input, init) => {
+      const r = await net(input, init)
+      if (!String(init?.body).includes('tools/call')) return r
+      const text = (await r.text()).replaceAll('"status":"running"', '"status":"starting"')
+      if (g.slow) {
+        g.inflight++
+        await new Promise((done) => setTimeout(done, 2500))
+        g.inflight--
+      }
+      return new Response(text, { status: r.status, headers: r.headers })
+    }
+  })
+  const slow = (on: boolean) => app.evaluate((_, on) => { (globalThis as never as { slow: boolean }).slow = on }, on)
+  const checking = () => expect.poll(() => app.evaluate(() => (globalThis as never as { inflight: number }).inflight),
+    { timeout: 15000, intervals: [50] }).toBeGreaterThan(0)
+  await panel.getByRole('button', { name: /Marble/ }).click()
+  await button('Start agent').click()
+  await button('Review change').click()
+  await panel.getByLabel(/I reviewed the cost/).press('Space')
+  await slow(true)
+  await button('Confirm start agent').click()
+  await expect(panel).toContainText('Request accepted.', { timeout: 20000 })
+  await checking()
+  await expect(panel.locator('.gateway-wait')).toHaveCount(0)
+  await panel.getByRole('button', { name: /^Refresh/ }).click()
+  await expect.soft(panel.locator('.gateway-wait')).toBeVisible({ timeout: 1500 })
+  await expect(panel.locator('.gateway-wait')).toHaveCount(0, { timeout: 20000 })
+  await checking()
+  await button('Back').click()
+  await expect(button('Done')).toBeVisible({ timeout: 2000 })
+})

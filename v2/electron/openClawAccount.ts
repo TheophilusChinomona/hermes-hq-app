@@ -144,6 +144,7 @@ export const openClawOperations = new Set<keyof Ops>([
   'openClawInspect',
   'openClawAdd',
   'gatewayCancel',
+  'clipboardText',
   'gatewayBackground',
   'gatewayPresence',
   'gatewayDirectory',
@@ -181,4 +182,10 @@ export const openClawOperations = new Set<keyof Ops>([
   'export',
   'notify',
   'clearNotices',
+  // These only use this Mac. Each window's own account still decides what it can send.
+  'dockIcon',
+  'shareTable',
+  'macShare',
+  'macShortcut',
+  'cancelUpload',
 ])

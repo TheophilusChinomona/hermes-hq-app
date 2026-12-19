@@ -163,6 +163,25 @@ test('a token refresh cannot re-create a signed-out Portal account', async (t) =
   assert.equal(store.read(), undefined)
 })
 
+test('cancelling during a token renewal frees the request, and the renewed sign-in is still saved', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-portal-'))
+  t.after(() => rmSync(dir, { force: true, recursive: true }))
+  const cipher = { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(s), decryptString: (b: Buffer) => b.toString() }
+  const store = new PrivateRecord(join(dir, 'test.bin'), cipher, validGrant)
+  store.write({ client: 'client', access: 'old', refresh: 'refresh', expires: 1, id: 'id' })
+  let resolve!: (r: Response) => void
+  const reply = new Promise<Response>((ok) => {
+    resolve = ok
+  })
+  const portal = new CloudPortal(store, async () => reply)
+  const stop = new AbortController()
+  const result = portal.rpc('id', 'tools/list', {}, stop.signal)
+  stop.abort()
+  await assert.rejects(result)
+  resolve(Response.json({ access_token: 'new-access' }))
+  await new Promise(setImmediate)
+  assert.equal((store.read() as { access: string }).access, 'new-access')
+})
 test('Cloud consent follows the quoted rate and unambiguous action target, not the accrued usage counter', async () => {
   const writes: unknown[] = []
   let monthly = 6, spent = 0

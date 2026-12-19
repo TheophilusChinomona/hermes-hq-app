@@ -41,6 +41,7 @@ import {
 import { taskDay, taskGroups, taskPosition, taskSummary, type TaskFilter, type TaskView } from '../shared/taskViews'
 import { TaskNavigation, viewTitle } from './TaskNavigation'
 import { useTaskOrder } from './TaskOrder'
+import { useToday } from './useToday'
 import { TaskScheduleMenu } from './TaskScheduleMenu'
 import type { Bot } from '../shared/types'
 import { useDetachAction } from '../utilityWindows'
@@ -88,7 +89,8 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
   const name = useCallback((id: string) => roster.get(id)?.name || id, [roster])
   const data = useResource(() => window.hq.call('tasks', { profile }), [profile], true)
   const list = data.value
-  const dates = useMemo(() => taskCalendar(language, zone), [language, zone, list])
+  const currentDay = useToday(zone)
+  const dates = useMemo(() => taskCalendar(language, zone), [language, zone, list, currentDay])
   const { timezone } = dates
   const initial = get().workspace?.taskView
   const linkedPanel = initial === 'goals' || initial === 'suggestions' ? initial : undefined
@@ -1092,7 +1094,6 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
         )}
         {selection && list && (
           <TaskSelection
-            key={selection.map((t) => t.id).join(',')}
             items={selection}
             list={list}
             dates={dates}

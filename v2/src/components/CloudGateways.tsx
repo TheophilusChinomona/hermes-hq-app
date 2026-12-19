@@ -58,6 +58,7 @@ export function CloudGateways({ cancel, close }: Props) {
     [paid, approve] = useState(false)
   const [poll, follow] = useState(0)
   const request = useRef<symbol | undefined>(undefined)
+  const silent = useRef(false)
   const target = useRef<HTMLDivElement>(null)
   const warning = useRef<HTMLParagraphElement>(null)
   const id = useId()
@@ -74,9 +75,17 @@ export function CloudGateways({ cancel, close }: Props) {
     fail('')
     follow(0)
   }
+  // A status check nobody asked for gives way to the next click.
+  function interrupt() {
+    if (!request.current || !silent.current) return
+    request.current = undefined
+    void window.hq.call('gatewayCancel', undefined).catch(toast)
+  }
   async function run(command: CloudCommand, background = false) {
+    if (!background) interrupt()
     if (request.current) return
     const token = (request.current = Symbol())
+    silent.current = background
     if (!background) wait(command.kind)
     fail('')
     try {
@@ -131,6 +140,7 @@ export function CloudGateways({ cancel, close }: Props) {
     return () => clearTimeout(timer)
   }, [state, pending, poll, form, error])
   function back() {
+    interrupt()
     if (request.current) {
       const changing = pending === 'confirm'
       request.current = undefined

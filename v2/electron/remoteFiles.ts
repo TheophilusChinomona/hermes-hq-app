@@ -108,7 +108,11 @@ export class RemoteFiles {
       const source=async(start:number,end:number,signal:AbortSignal)=>{
         if(this.identity(ref)!==owner)throw Error(stale)
         if(stamp&&(await this.stat(ref)).stamp!==stamp)throw Error(changed)
-        const response=await this.download(ref,{signal,headers:{Range:`bytes=${start}-${end}`}})
+        // Playback can take as long as it needs, but the gateway has to start answering.
+        const late=new AbortController()
+        const timer=setTimeout(()=>late.abort(),20000)
+        const response=await this.download(ref,{signal:AbortSignal.any([signal,late.signal]),headers:{Range:`bytes=${start}-${end}`}})
+          .finally(()=>clearTimeout(timer))
         if(response.redirected||this.identity(ref)!==owner||response.status!==206||
            response.headers.get('content-range')!==`bytes ${start}-${end}/${size}`||
            Number(response.headers.get('content-length'))!==end-start+1||!response.body){

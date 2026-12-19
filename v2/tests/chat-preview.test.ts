@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { botPreview, cleanPreviewText } from '../src/hq/bot-preview'
+import { botPreview, cleanPreviewText, stripMarkdown } from '../src/hq/bot-preview'
 import { lastShownMessage } from '../src/shared/chatPreview'
 import { toMessages } from '../src/shared/messages'
 import { toBot } from '../src/shared/identity'
@@ -46,4 +46,27 @@ test('a newer follow-up, commentary, delivery or folded exchange cannot displace
     ]),
   ]
   assert.equal(lastShownMessage(resumed)?.text, 'Final answer')
+})
+
+test('inline code keeps its characters while formatting around it is removed', () => {
+  for (const [raw, shown] of [
+    ['Edit `__init__.py` next.', 'Edit __init__.py next.'],
+    ['Pass `**kwargs` and ``a ` b``', 'Pass **kwargs and a ` b'],
+    ['`~~old~~` then `_id_`', '~~old~~ then _id_'],
+    ['**Use `a|b` now**, ~~not~~ _that_', 'Use a|b now, not that'],
+    ['- [`__main__`](https://example.test)', '__main__'],
+    ['Cut **short `he', 'Cut short he'],
+    ['One\n```\n__hidden__\n```\n`__two__`', 'One __two__'],
+  ])
+    assert.equal(cleanPreviewText(raw), shown)
+})
+
+test('a code span that wraps onto a second line keeps the words around it apart', () => {
+  assert.equal(stripMarkdown('Check the `config\nfile` **before** you `restart`.'), 'Check the config file before you restart.')
+  assert.equal(stripMarkdown('Run `npm run\nbuild` and then `npm test`.'), 'Run npm run build and then npm test.')
+  assert.equal(stripMarkdown('> Run `npm\n> run build` now'), 'Run npm run build now')
+  // A stray mark stays inside its own paragraph, list item, heading or table row.
+  for (const next of ['\n', '- ', '2. ', '## ', '| '])
+    assert.match(stripMarkdown('One ` mark.\n' + next + 'Then **bold** and `code`.'), /^One mark\.( 2\.| ·)? Then bold and code\.$/, next)
+  assert.equal(stripMarkdown('It`s in `config` and **done**'), 'Its in config and done')
 })

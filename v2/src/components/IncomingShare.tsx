@@ -26,17 +26,18 @@ export function IncomingShare() {
   const covered = useHQ(blocked)
   useEffect(() => {
     let seq = 0
-    const read = async () => {
+    const read = async (arrived = false) => {
       const n = ++seq
       try {
         const result = await window.hq.call('macShare', { action: 'peek' })
         if (n === seq) setItems(result.items)
-      } catch {
-        /* No pending items in an older installation. */
+      } catch (e) {
+        // An older installation has no pending items. Never lose new ones silently.
+        if (arrived && n === seq) toast(e)
       }
     }
     const off = window.hq.listen((event) => {
-      if (event.kind === 'macShareReady') void read()
+      if (event.kind === 'macShareReady') void read(true)
     })
     void read()
     return () => {

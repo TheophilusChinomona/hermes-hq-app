@@ -729,6 +729,7 @@ test('Dock memo supports slide cancellation, hands-free lock, hidden-window reco
     await live(page, intent === 'cancel' ? 0 : 1)
   }
   await expect(dialog.locator('time')).toHaveText(/0:0[1-9]/)
+  await recorded(page)
   await hideWindow(page)
   await live(page, 0)
   await expect(dialog.getByRole('alert')).toContainText('hidden')
@@ -763,6 +764,7 @@ async function holdMemo(hq: Session) {
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.down()
   await expect(dialog.locator('time')).toHaveText(/0:0[1-9]/)
+  await recorded(page)
   return dialog
 }
 

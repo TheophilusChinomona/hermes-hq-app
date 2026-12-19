@@ -14,9 +14,10 @@ import {
   toggle,
   validKey,
   type Data,
+  type Values,
 } from './fields'
 import { body, row, screen, type Page } from './page'
-import { config, patch, type Config } from './config'
+import { changedLists, config, patch, removedKeys, withRemovals, type Config } from './config'
 
 export function jsonValue(raw: string): unknown {
   let value: unknown
@@ -60,6 +61,7 @@ function editValue(p: Page, base: Config, path: string[], raw: unknown) {
     /__openclaw_redacted__/i.test(value)
   )
     return []
+  const edited = (v: Values) => pathPatch(path, withRemovals(raw, jsonValue(v.value)))
   const change =
     typeof raw === 'boolean'
       ? patch(p, base, 'Edit ' + title, 'Change ' + title + '.', [toggle('value', 'Enabled', raw)], (v) =>
@@ -76,12 +78,14 @@ function editValue(p: Page, base: Config, path: string[], raw: unknown) {
               'JSON value',
               value,
               false,
-              'Strings need double quotes. Use null to remove a setting.',
+              'Strings need double quotes. Delete a setting or use null to remove it.',
               128000,
             ),
           ],
-          (v) => pathPatch(path, jsonValue(v.value)),
-          Array.isArray(raw) ? () => [title] : undefined,
+          edited,
+          (v) => changedLists(base.value, edited(v), false),
+          false,
+          (v) => removedKeys(raw, jsonValue(v.value), title),
         )
   return [
     change,

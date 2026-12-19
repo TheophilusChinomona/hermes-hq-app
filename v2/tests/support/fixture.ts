@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { TestDisplay } from './display'
 import { prepareTasks } from './tasks'
+import { parseVoiceRecord } from '../../src/shared/voiceRecord'
 import {
   test as base,
   expect,
@@ -505,6 +506,10 @@ export class Fixture {
             result_text: 'Sample notes',
           })
           this.complete(profile, 'Here are the [notes](https://example.org/notes).', sid)
+        } else if (typeof p.text === 'string' && parseVoiceRecord(p.text)) {
+          // The transcript asks for a silent completion. Echoing it as a new
+          // assistant message would display the history-only instructions.
+          this.complete(profile, 'NO_REPLY', sid)
         } else if (p.text === 'Which lighting should we use?') {
           this.complete(
             profile,

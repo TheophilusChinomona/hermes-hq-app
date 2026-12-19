@@ -159,6 +159,8 @@ for (const open of [false, true]) test('a real loopback WebRTC voice call review
     await expect(record).toHaveCount(1)
     await record.locator('summary').press('Enter')
     await expect(record).toContainText('You: Review the drawings.')
+    expect(server.threads.get('jasper-main')?.at(-1)).toMatchObject({ role: 'assistant', text: 'NO_REPLY' })
+    await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeEnabled()
     await expect(page.locator('.chat')).not.toContainText('NO_REPLY')
     await expect(page.locator('#composer')).toHaveValue('Private draft stays with Jasper')
     expect(sends()).toHaveLength(2)

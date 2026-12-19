@@ -3,13 +3,15 @@ import { randomUUID, X509Certificate } from 'node:crypto'
 import { widgetWindow } from './widgetWindow'
 import type { WidgetView } from './widget'
 import { authorizationPage } from '../authorizationPage'
-import { resolveFrame } from './frames'
+import { resolveFrame, resolvePortal, webBase } from './frames'
 import { safe, type Data } from './fields'
 import { record } from '../../src/shared/identity'
 import { responseBytes } from '../gatewayHttp'
+import type { OpenClawCredentials } from '../openClawTransport'
 import type { CodeWindow } from './page'
 
-function verify(site: Electron.Session, url: URL, pin?: string) {
+// A portal on another host may have its own certificate. Let Chromium check that one as usual.
+function verify(site: Electron.Session, url: URL, pin?: string, other = false) {
   if (pin)
     site.setCertificateVerifyProc((request, reply) => {
       let verified = false
@@ -18,14 +20,14 @@ function verify(site: Electron.Session, url: URL, pin?: string) {
           request.hostname === url.hostname &&
           new X509Certificate(request.certificate.data).fingerprint256 === pin
       } catch {}
-      reply(verified ? 0 : -2)
+      reply(verified ? 0 : other ? -3 : -2)
     })
 }
 // A separate memory-only session per gateway surface. No preload, Node API,
 // saved cookies, automatic downloads or reuse of the WebSocket device token.
 export class ClawWindows {
   private windows = new Set<BrowserWindow>()
-  constructor(private account: () => { base: string; device: { tlsFingerprint?: string } }) {}
+  constructor(private account: () => { base: string; device: OpenClawCredentials }) {}
   clear() {
     for (const win of this.windows) if (!win.isDestroyed()) win.destroy()
     this.windows.clear()
@@ -78,6 +80,29 @@ export class ClawWindows {
       void site.closeAllConnections().catch(() => {})
     }
   }
+  // Browser screenshots are saved on the gateway and returned as a path. Read
+  // one from its media route, with this device's access in the request only.
+  async media(path: string, signal: AbortSignal) {
+    const { base, device } = this.account()
+    const address = webBase(base).replace(/\/$/, '') + '/__openclaw__/assistant-media'
+    const url = resolveFrame(base, address + '?' + new URLSearchParams({ source: path }))
+    if (!url) throw Error('Check the gateway address.')
+    const access = device.deviceToken || device.token || device.password
+    const site = session.fromPartition('hq-claw-media-' + randomUUID(), { cache: false })
+    verify(site, url, device.tlsFingerprint)
+    try {
+      const result = await site.fetch(url.href, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+        credentials: 'omit',
+        redirect: 'error',
+        headers: access ? { Authorization: 'Bearer ' + access } : {},
+      })
+      return await responseBytes(result, 8 * 1024 * 1024)
+    } finally {
+      void site.clearData().catch(() => {})
+      void site.closeAllConnections().catch(() => {})
+    }
+  }
   async nostr(accountId: string, fields: Data | undefined, signal: AbortSignal) {
     if (!accountId || /^[.]+$|[\\/\x00-\x1f]/.test(accountId)) throw Error('Choose a valid Nostr account.')
     const { base, device } = this.account()
@@ -123,11 +148,15 @@ export class ClawWindows {
       },
     }
   }
-  async open(raw: string, label: string, inline?: string, privateCode = false) {
+  async open(raw: string, label: string, inline?: string, privateCode = false, portal = false) {
     const { base, device } = this.account()
     if (inline !== undefined && (!inline.trim() || Buffer.byteLength(inline) > 4 * 1024 * 1024))
       throw Error('The app did not return a supported page.')
-    const url = inline ? new URL('hq-plugin://inline/') : resolveFrame(base, raw)
+    const url = inline
+      ? new URL('hq-plugin://inline/')
+      : portal
+        ? resolvePortal(base, raw)
+        : resolveFrame(base, raw)
     if (!url) throw Error('Choose a page on this gateway.')
     const site = session.fromPartition('hq-claw-' + randomUUID(), { cache: false })
     site.setPermissionCheckHandler(() => false)
@@ -149,7 +178,7 @@ export class ClawWindows {
         })
       })
     const pin = !inline && device.tlsFingerprint
-    if (pin) verify(site, url, pin)
+    if (pin) verify(site, url, pin, portal && url.hostname !== new URL(webBase(base)).hostname)
     const same = (raw: string, socket = false) => {
       if (inline) return raw === url.href
       const u = URL.parse(socket ? raw.replace(/^ws(s?):/, 'http$1:') : raw)

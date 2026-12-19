@@ -73,17 +73,20 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
   const [view, show] = useState<AccessView>()
   const [draft, edit] = useState<Pick<AccessView, 'grants' | 'revision'>>()
   const [confirm, ask] = useState('')
-  const [busy, wait] = useState(false)
+  const [operation, wait] = useState<MacAccessInput['action']>()
+  const busy = operation !== undefined
   const [error, fail] = useState('')
   const ref = useRef<HTMLDivElement>(null)
   const serial = useRef(0)
   const dirty = !!draft
   const pending = useRef(false)
   const account = host?.gatewayName || 'Local Hermes'
+  // A permission lookup can finish after leaving. It has no edits to discard.
+  const protectEdit = dirty || (busy && operation !== 'status')
   useEffect(() => {
-    protect(dirty || busy ? 'setting edit' : undefined)
+    protect(protectEdit ? 'setting edit' : undefined)
     return () => protect()
-  }, [dirty, busy, protect])
+  }, [protectEdit, protect])
   useEffect(() => {
     const button = ref.current?.querySelector<HTMLButtonElement>('button[data-access-back]')
     if (button) {
@@ -95,7 +98,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
     if (pending.current) return
     pending.current = true
     const id = ++serial.current
-    wait(true)
+    wait(input.action)
     fail('')
     try {
       const result = await window.hq.call('macAccess', input)
@@ -111,7 +114,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
     } finally {
       if (serial.current === id) {
         pending.current = false
-        wait(false)
+        wait(undefined)
       }
     }
   }
