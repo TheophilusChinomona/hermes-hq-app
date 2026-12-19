@@ -2,7 +2,11 @@
 # Launch only the simulator preview, on a new device without any user accounts.
 set -euo pipefail
 root="$PWD"
-app="${HQ_SIM_APP:-$PWD/release/ios-simulator/HQ Bot.app}"
+# Run npm run build:ios -- --profile-simulator, then HQ_SIM_LINKED_BOTS=stress npm run test:ios-native.
+# HQ_SIM_LINKED_A11Y=1 adds app-only accessibility overrides. Leave simulator settings alone.
+preview=ios-simulator
+if [[ "${HQ_SIM_LINKED_BOTS:-0}" == stress ]]; then preview=ios-profile; fi
+app="${HQ_SIM_APP:-$PWD/release/$preview/HQ Bot.app}"
 test -f "$app/Info.plist"
 identity="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
 test "$identity" = com.hqbot.mobile.preview
@@ -10,7 +14,7 @@ for ext in HermesHQNotifications HermesHQShare HermesHQTalkActivity; do
   test -e "$app/PlugIns/$ext.appex/Info.plist"
 done
 codesign --verify --deep --strict "$app"
-if [[ "${HQ_SIM_LINKED_BOTS:-0}" == 1 || "${HQ_SIM_REDUCE_TRANSPARENCY:-0}" == 1 || "${HQ_SIM_CONNECTIONS:-0}" == 1 || "${HQ_SIM_THEMES:-0}" == openclaw ]]; then
+if [[ "${HQ_SIM_LINKED_BOTS:-0}" == 1 || "$preview" == ios-profile || "${HQ_SIM_REDUCE_TRANSPARENCY:-0}" == 1 || "${HQ_SIM_CONNECTIONS:-0}" == 1 || "${HQ_SIM_THEMES:-0}" == openclaw ]]; then
   # These hooks are Debug-only. Reject Release before starting a simulator or entering a fixture key.
   python3 -B - "$app" <<'PYTHON'
 import mmap, os, plistlib, sys
@@ -22,9 +26,12 @@ with (binary if binary.is_file() else app / name).open("rb") as source:
     with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as code:
         for flag, value, hook in (("HQ_SIM_REDUCE_TRANSPARENCY", "1", b"HQA11yReduceTransparency"),
                                   ("HQ_SIM_LINKED_BOTS", "1", b"HQDemoLinkedBots"),
+                                  ("HQ_SIM_LINKED_BOTS", "stress", b"HQDemoLinkedStress"),
                                   ("HQ_SIM_CONNECTIONS", "1", b"HQN_COMPOSIO_BASE"),
                                   ("HQ_SIM_THEMES", "openclaw", b"HQDebugThemeSide")):
             if os.getenv(flag) == value and code.find(hook) < 0:
+                if flag == "HQ_SIM_LINKED_BOTS" and value == "stress":
+                    raise SystemExit("Build the profiling preview with npm run build:ios -- --profile-simulator.")
                 raise SystemExit(f"Set HQ_SIM_APP to the Debug simulator app to exercise {flag}.")
 PYTHON
 fi
@@ -68,8 +75,12 @@ fi
 if [[ "${HQ_SIM_NAME_CHAT:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/name-chat.txt
 fi
-if [[ "${HQ_SIM_LINKED_BOTS:-0}" == 1 ]]; then
+if [[ "${HQ_SIM_LINKED_BOTS:-0}" == 1 || "$preview" == ios-profile ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/linked-bots.txt
+  if [[ "$preview" == ios-profile ]]; then
+    touch UITests/linked-stress.txt
+    if [[ "${HQ_SIM_LINKED_A11Y:-0}" == 1 ]]; then touch UITests/linked-a11y.txt; fi
+  fi
 fi
 if [[ "${HQ_SIM_GBRAIN:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/gbrain.txt
@@ -99,7 +110,11 @@ fi
 if [[ "${HQ_SIM_MENUS:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/menus.txt
 fi
-if [[ "${HQ_SIM_MORE:-0}" == usage ]]; then
+if [[ "${HQ_SIM_MEMO:-0}" == 1 ]]; then
+  echo "${HQ_SIM_APPEARANCE:-light}" > UITests/memo.txt
+fi
+if [[ "${HQ_SIM_MORE:-0}" == usage || "${HQ_SIM_MORE:-0}" == usage-empty ]]; then
+  if [[ "$HQ_SIM_MORE" == usage-empty ]]; then touch UITests/usage-empty.txt; fi
   touch UITests/usage-placement.txt
   export HQ_SIM_MORE=1
 fi
@@ -208,9 +223,9 @@ if [[ -f UITests/faces.txt ]]; then
   bash "$root/scripts/check-face-compatibility.sh" "$device"
 fi
 xcrun simctl install "$device" "$app"
-# The toggle scenario checks the installation default. Other scenarios exercise
+# The toggle and usage scenarios check the installation default. Other scenarios exercise
 # visible inputs and must still be able to change the setting while running.
-if [[ ! -f UITests/page-toggle.txt ]]; then
+if [[ ! -f UITests/page-toggle.txt && ! -f UITests/usage-placement.txt ]]; then
   data="$(xcrun simctl get_app_container "$device" "$identity" data)"
   xcrun simctl spawn "$device" defaults write "$data/Library/Preferences/$identity" hq.showInputOutsideChats -bool YES
 fi
@@ -257,13 +272,35 @@ import UIKit
 SWIFT
 xcodegen generate
 result=0
-xcodebuild -project MobileQA.xcodeproj -scheme MobileQA -destination "platform=iOS Simulator,id=$device" \
+test_build=(xcodebuild)
+if [[ "$preview" == ios-profile ]]; then test_build+=(-jobs 2); fi
+"${test_build[@]}" -project MobileQA.xcodeproj -scheme MobileQA -destination "platform=iOS Simulator,id=$device" \
   -derivedDataPath "$work/build" -resultBundlePath "$work/native.xcresult" -parallel-testing-enabled NO test > build.log 2>&1 || result=$?
-grep -E 'error:|^\*\* TEST|Executed [[:digit:]]+ test' build.log || tail -20 build.log
+grep -E 'error:|^\*\* TEST|Executed [[:digit:]]+ test|Linked (scroll|accessibility|search)' build.log || tail -20 build.log
 if [[ -d native.xcresult ]]; then
   xcrun xcresulttool export attachments --path native.xcresult --output-path screenshots
 fi
-if [[ "$result" == 0 && -f UITests/claw-gateway.txt ]]; then
+if [[ -f UITests/linked-stress.txt ]]; then
+  data="$(xcrun simctl get_app_container "$device" "$identity" data)"
+  report="$data/Library/Caches/linked-profile.json"
+  # Keep diagnostics from a completed chat even when a later assertion failed.
+  if [[ "$result" != 0 && ! -f "$report" ]]; then exit "$result"; fi
+  cp "$report" .
+  python3 -B - <<'PYTHON'
+import json, math
+from pathlib import Path
+report = json.loads(Path("linked-profile.json").read_text())
+print(f"Linked chat 1000 rows {report['initial_rows_ms']:.2f} ms, edits between updates {report['edits_between_updates']}")
+for key in ("apply_updated_us", "edit_us", "display_callback_ms"):
+    samples = sorted(report[key])
+    if not samples:
+        raise SystemExit(f"Missing linked chat samples for {key}")
+    print(f"{key} n={len(samples)} p50={samples[math.ceil(.5 * len(samples)) - 1]:.3f} "
+          f"p95={samples[math.ceil(.95 * len(samples)) - 1]:.3f} max={samples[-1]:.3f}")
+if not report["edits_between_updates"]:
+    raise SystemExit("No draft edits landed between linked transcript updates.")
+PYTHON
+elif [[ "$result" == 0 && -f UITests/claw-gateway.txt ]]; then
   python3 -B - <<'PYTHON'
 import json
 from pathlib import Path

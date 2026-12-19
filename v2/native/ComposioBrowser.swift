@@ -13,6 +13,12 @@ struct ComposioFilters: Hashable {
     var letter = ""
     static let initials = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ#").map(String.init)
 
+    // Popular and Connected preserve server order. Local filters and name
+    // sorting require the complete catalog to identify the first match.
+    var needsAllPages: Bool {
+        order != .standard || !letter.isEmpty || scope == .unconnected || scope == .noAuth
+    }
+
     private func initial(_ name: String) -> String {
         let first = name.prefix(1).folding(options: .diacriticInsensitive, locale: .current).uppercased()
         return Self.initials.contains(first) ? first : "#"
@@ -147,23 +153,47 @@ final class ComposioPages {
     private var visited = Set<String>()
     private var seen = Set<String>()
 
-    func load(_ target: Request?, client: ComposioClient) async {
-        guard let target, !Task.isCancelled else { return }
-        error = nil
-        if request != target {
+    private(set) var loading = false
+    private var generation = 0
+    private var requestedMore = false
+
+    func more() {
+        guard !loading, !complete else { return }
+        requestedMore = true
+    }
+
+    // Catalyst also uses this model. Its existing list doesn't have a
+    // pagination control, so it still follows the whole catalog.
+    func load(_ target: Request?, client: ComposioClient, all: Bool = true) async {
+        guard !Task.isCancelled else { return }
+        generation += 1
+        let ticket = generation
+        loading = false
+        let changed = request != target
+        if changed {
             request = target
             items = []
             cursor = ""
             visited = []
             seen = []
             complete = false
-            if !target.search.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+            requestedMore = false
+            error = nil
         }
-        while !complete && !Task.isCancelled && request == target {
+        guard let target, !complete, all || cursor.isEmpty || requestedMore else { return }
+        if error != nil && !requestedMore && !all { return }
+        loading = true
+        defer { if ticket == generation { loading = false } }
+        error = nil
+        if cursor.isEmpty && !target.search.isEmpty {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+        while !Task.isCancelled && ticket == generation {
             do {
                 let page = try await client.toolkits(session: target.session, search: target.search, cursor: cursor,
                                                      limit: 50, connectedOnly: target.connected)
-                guard !Task.isCancelled, request == target else { return }
+                guard !Task.isCancelled, ticket == generation else { return }
+                requestedMore = false
                 items.append(contentsOf: page.items.filter { seen.insert($0.slug).inserted })
                 if !page.next.isEmpty && !visited.insert(page.next).inserted {
                     error = "Composio repeated a page. Refresh the list to try again."
@@ -171,8 +201,12 @@ final class ComposioPages {
                 }
                 cursor = page.next
                 complete = cursor.isEmpty
+                if complete || !all { return }
             } catch {
-                if !Task.isCancelled && request == target { self.error = error.message }
+                if !Task.isCancelled && ticket == generation {
+                    requestedMore = false
+                    self.error = error.message
+                }
                 return
             }
         }

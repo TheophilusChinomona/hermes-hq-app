@@ -37,8 +37,10 @@ import { workRoute } from '../shared/gatewayActions'
 import { isOpenClaw, isRemote } from '../shared/availability'
 import {DisplayHistory} from './DisplayHistory'
 import {SavedProgress} from './WorkShelf'
-import { fileLinks, short } from '../shared/messages'
-import type { Attachment, Bot, Message, Thread } from '../shared/types'
+import { libraryItems } from './utilityIndex'
+import { useUtilityIndex } from './useUtilityIndex'
+import { short } from '../shared/messages'
+import type { Bot, Message, Thread } from '../shared/types'
 import { voiceProfile, speak } from '../voice'
 import { Button, Feedback, Row, Section, Select, Spinner, useResource } from './ui'
 import { GroupFace } from './Sidebar'
@@ -335,6 +337,22 @@ function Activity({ bot, t }: { bot: Bot; t: Thread }) {
   const claw = useHQ(s=>s.host?.engine==='openclaw')
   const hasJobs = useHQ((s) => !!workRoute(s.host, 'jobs'))
   const groups=useHQ(s=>s.bots).filter(b=>b.members?.includes(bot.id)&&!b.hidden)
+  const { recent, tools, files } = useMemo(() => {
+    const recent: Message[] = []
+    let tools = false
+    let files = false
+    if (!bot.members)
+      for (let i = t.rows.length - 1; i >= 0; i--) {
+        const row = t.rows[i]
+        if (row.files?.length) files = true
+        if (row.role === 'tool') {
+          tools = true
+          if (row.pending && recent.length < 4) recent.unshift(row)
+        }
+        if (files && tools && (!t.running || recent.length === 4)) break
+      }
+    return { recent, tools, files }
+  }, [t.rows, t.running, bot.members])
   if (bot.members)
     return (
       <Section
@@ -346,7 +364,6 @@ function Activity({ bot, t }: { bot: Bot; t: Thread }) {
         ))}
       </Section>
     )
-  const recent = t.rows.filter((m) => m.role === 'tool' && m.pending).slice(-4)
   return (
     <>
       {t.running && (
@@ -365,9 +382,9 @@ function Activity({ bot, t }: { bot: Bot; t: Thread }) {
         </Section>
       )}
       <SavedProgress t={t}/>
-      {(!!t.helpers?.length||t.rows.some(r=>r.files?.length||r.role==='tool'))&&<Section title="In this chat">
-        {t.rows.some(r=>r.role==='tool')&&<Row icon={navigationIcons.workspace} action={()=>chooseInfo('tools')}>Steps</Row>}
-        {t.rows.some(r=>r.files?.length)&&<Row icon={navigationIcons.files} action={()=>chooseInfo('library')}>Files</Row>}
+      {(!!t.helpers?.length||files||tools)&&<Section title="In this chat">
+        {tools&&<Row icon={navigationIcons.workspace} action={()=>chooseInfo('tools')}>Steps</Row>}
+        {files&&<Row icon={navigationIcons.files} action={()=>chooseInfo('library')}>Files</Row>}
         {!!t.helpers?.length&&<Row icon={navigationIcons.activity} action={()=>chooseInfo('helpers')}>Helpers</Row>}
       </Section>}
       <Section title="Bot">
@@ -410,27 +427,61 @@ export function Library({ t, expanded = false }: { t: Thread; expanded?: boolean
   const [busy, loading] = useState(false)
   const claw = useHQ((s) => isOpenClaw(s.host))
   const favorites = useHQ((s) => s.prefs.favorites[libraryKey(s)])
+  const room = t.profile.startsWith('room:') ? t.profile : undefined
+  const pages = useMemo(() => [t.rows], [t.rows])
+  const { hits, loading: indexing } = useUtilityIndex(claw || room ? 'links' : 'library', pages)
+  const catalog = useMemo(() => libraryItems(hits[0], room), [hits, room])
+  const q = query.trim().toLocaleLowerCase()
   const { files, links, saved } = useMemo(() => {
-    const files = new Map<string, Attachment>()
-    const links = new Map<string, string>()
-    for (const m of [...t.rows].reverse()) {
-      if (!['assistant', 'user'].includes(m.role)) continue
-      for (const f of m.files ?? []) files.set(f.path || f.id, f)
-      if (!claw) for (const f of fileLinks(m.text)) files.set(f.path || f.id, f)
-      for (const match of m.text.matchAll(/https?:\/\/[^\s<>()\]"']+/gi)) {
-        const url = match[0].replace(/[,:.;!?*]+$/, '')
-        try {
-          links.set(url, new URL(url).host)
-        } catch {}
-      }
-    }
-    const filter = (text: string) => text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
+    const filter = (text: string) => text.toLocaleLowerCase().includes(q)
     return {
-      files: [...files.values()].filter((f) => filter(f.name)),
-      links: [...links].filter(([url]) => filter(url)),
-      saved: favorites?.filter((m) => filter(m.text)) || [],
+      files: q ? catalog.files.filter((f) => filter(f.name)) : catalog.files,
+      links: q ? catalog.links.filter(([url]) => filter(url)) : catalog.links,
+      saved: (q ? favorites?.filter((m) => filter(m.text)) : favorites) ?? [],
     }
-  }, [t.rows, query, favorites, claw])
+  }, [catalog, q, favorites])
+  const resources = useMemo(
+    () => (
+      <>
+        {files.length > 0 && (
+          <Section title="Files">
+            {files.map((f) => (
+              <Row
+                key={f.id}
+                icon={f.mime.startsWith('image/') ? FileImage : File}
+                detail={
+                  f.cached || f.missing
+                    ? 'Preview unavailable'
+                    : f.bytes > 0
+                      ? formatBytes(f.bytes)
+                      : undefined
+                }
+                action={f.cached || f.missing ? undefined : () => showFile(f)}
+              >
+                {f.name}
+              </Row>
+            ))}
+          </Section>
+        )}
+        {links.length > 0 && (
+          <Section title="Links">
+            {links.map(([url, host]) => (
+              <Row
+                key={url}
+                icon={Link2}
+                right={<ArrowUpRight size={14} />}
+                detail={<span className="ellipsis">{url}</span>}
+                action={() => void window.hq.call('external', { url }).catch(toast)}
+              >
+                {host}
+              </Row>
+            ))}
+          </Section>
+        )}
+      </>
+    ),
+    [files, links],
+  )
   const more = async () => {
     loading(true)
     try {
@@ -476,36 +527,9 @@ export function Library({ t, expanded = false }: { t: Thread; expanded?: boolean
           ))}
         </Section>
       )}
-      {files.length > 0 && (
-        <Section title="Files">
-          {files.map((f) => (
-            <Row
-              key={f.id}
-              icon={f.mime.startsWith('image/') ? FileImage : File}
-              detail={f.cached ? 'Preview unavailable' : f.bytes > 0 ? formatBytes(f.bytes) : undefined}
-              action={f.cached ? undefined : () => showFile(f)}
-            >
-              {f.name}
-            </Row>
-          ))}
-        </Section>
-      )}
-      {links.length > 0 && (
-        <Section title="Links">
-          {links.map(([url, host]) => (
-            <Row
-              key={url}
-              icon={Link2}
-              right={<ArrowUpRight size={14} />}
-              detail={<span className="ellipsis">{url}</span>}
-              action={() => void window.hq.call('external', { url }).catch(toast)}
-            >
-              {host}
-            </Row>
-          ))}
-        </Section>
-      )}
-      {!saved.length && !files.length && !links.length && (
+      {resources}
+      {indexing && <div role="status" className="progress"><Spinner /> Checking messages…</div>}
+      {!indexing && !saved.length && !files.length && !links.length && (
         <div className="library-empty">
           <FolderOpen size={28} />
           <h3>{query ? 'No results' : 'Your library'}</h3>
@@ -563,7 +587,7 @@ export const Inspector = memo(function Inspector({ bot, t, close }: { bot: Bot; 
       <Row action={()=>chooseInfo('activity')}>Back to activity</Row>
       {t.sid&&t.helpers?.length?<Helpers key={chatKey} threadKey={chatKey} t={t} sid={t.sid} panel/>:<p>No helpers in this chat.</p>}
     </div>:<Activity bot={bot} t={t} />,
-    library: <Library t={t} />,
+    library: <Library key={chatKey} t={t} />,
     tools: <ToolCalls key={chatKey} t={t} />,
     sessions: <OtherSessions key={scrollKey} bot={bot} t={t} />,
   }

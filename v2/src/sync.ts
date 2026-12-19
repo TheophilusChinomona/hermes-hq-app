@@ -1,3 +1,4 @@
+import { windowHidden, onVisibilityChange, offVisibilityChange } from './windowVisibility'
 import {controlKeys, controlSources, publishControls, readControls} from './shared/syncedControls'
 import type {State,Preferences} from './store'
 import {record,string} from './shared/identity'
@@ -100,26 +101,40 @@ const sources:Record<SyncName,(keyof Preferences)[]>={
  bots:['pinned','rowOrder'],hidden:['hiddenArtifacts'],sessions:['sessionPrefs'],favorites:['quickBoard'],
  library:['snippets','wordFixes'],providers:['providerPrefs'],settings:[...controlSources,'appearance','theme','toolLayout','keepSteps','fileChanges','memoOnRelease']
 }
+export function syncConnectionChanged(s:State,old:State){
+ const a=s.host,b=old.host
+ return s.status!==old.status || a!==b && (!a||!b||a.gatewayId!==b.gatewayId||a.engine!==b.engine||
+   a.readOnly!==b.readOnly||a.account?.user!==b.account?.user||a.account?.provider!==b.account?.provider||
+   a.favoriteAccountDigest!==b.favoriteAccountDigest)
+}
 export function startSync(get:Get,set:(s:Partial<State>)=>void,change:(p:Partial<Preferences>)=>void,listen:(f:Listen)=>()=>void){
  let timer:number|undefined,stopped=false,busy=false,retry=false,applying=false
- let failures=0
+ let failures=0,generation=0,idle=false
  const ready=()=>{
    const s=get()
    return !!s.prefs.synced.length && s.status==='online' && s.bots.some(b=>b.id==='default') && s.host && s.host.engine!=='openclaw' && !s.host.readOnly
  }
- const schedule=(delay=600)=>{
+ // Suspend only successful periodic refreshes. Pending local edits, manual
+ // requests and failure retries must still reach the other devices.
+ const schedule=(delay=600,periodic=false)=>{
    window.clearTimeout(timer)
-   if(!stopped && ready())timer=window.setTimeout(run,delay)
+   idle=periodic
+   // A fast reply must not overwrite a still-debouncing local edit with
+   // the next idle timer, especially while the window is hidden.
+   if(busy){retry=true;return}
+   if(!stopped && ready() && !(idle&&windowHidden()))timer=window.setTimeout(run,delay)
  }
  async function run(){
-  if(!ready()||stopped)return
+  if(!ready()||stopped||idle&&windowHidden())return
   if(busy){retry=true;return}
   busy=true
+  idle=false
+  const started=generation
   set({syncStatus:{...get().syncStatus,busy:true,message:undefined}})
   try{
     const sent=outgoing(get().prefs)
     const reply=await window.hq.call('preferenceSync',{data:sent})
-    if(stopped)return
+    if(stopped||started!==generation)return
     if(ready()){
       const changes=adopt(get().prefs,reply.data,sent)
       applying=true
@@ -129,23 +144,39 @@ export function startSync(get:Get,set:(s:Partial<State>)=>void,change:(p:Partial
     failures=0
     set({syncStatus:{at:reply.at}})
   }catch(e){
+    if(stopped||started!==generation)return
     failures++
-    if(!stopped)set({syncStatus:{at:get().syncStatus?.at,message:String(e).includes('60 KB')?'One record exceeds 60 KB. Your changes are saved here.':'Could not sync. Check the connection, secure storage and gateway version. Changes are saved on this Mac.'}})
+    set({syncStatus:{at:get().syncStatus?.at,message:String(e).includes('60 KB')?'One record exceeds 60 KB. Your changes are saved here.':'Could not sync. Check the connection, secure storage and gateway version. Changes are saved on this Mac.'}})
   }finally{
     busy=false
-    if(!stopped && ready())schedule(retry?400:Math.min(600000,60000*2**Math.min(4,failures)))
+    if(!stopped && ready()){
+      if(retry||started!==generation)schedule(400)
+      else schedule(Math.min(600000,60000*2**Math.min(4,failures)),!failures)
+    }
     retry=false
   }
  }
  const stop=listen((s,old)=>{
    if(applying)return
-   if(s.status!==old.status || s.host!==old.host || s.prefs.synced!==old.prefs.synced || (!old.bots.length && s.bots.length))schedule()
+   if(syncConnectionChanged(s,old)||s.prefs.synced!==old.prefs.synced&&!sameValue(s.prefs.synced,old.prefs.synced)){
+     generation++
+     failures=0
+     if(s.syncStatus)set({syncStatus:undefined})
+     schedule()
+   }
+   else if(!old.bots.length && s.bots.length)schedule()
    else if(s.prefs!==old.prefs && s.prefs.synced.some(n=>sources[n].some(k=>s.prefs[k]!==old.prefs[k])))schedule()
  })
  const manual=()=>schedule(0)
- const onFocus=()=>{if(Date.now()-(get().syncStatus?.at??0)>30000)schedule()}
+ const onFocus=()=>{if(!windowHidden()&&!busy&&Date.now()-(get().syncStatus?.at??0)>30000)schedule()}
+ const visibility=()=>{
+   if(!idle)return
+   if(windowHidden())window.clearTimeout(timer)
+   else schedule(Math.max(0,60000-(Date.now()-(get().syncStatus?.at??0))),true)
+ }
  window.addEventListener(syncEvent,manual)
  window.addEventListener('focus',onFocus)
+ onVisibilityChange(visibility)
  schedule()
  return ()=>{
   stopped=true
@@ -153,5 +184,6 @@ export function startSync(get:Get,set:(s:Partial<State>)=>void,change:(p:Partial
   window.clearTimeout(timer)
   window.removeEventListener(syncEvent,manual)
   window.removeEventListener('focus',onFocus)
+  offVisibilityChange(visibility)
  }
 }

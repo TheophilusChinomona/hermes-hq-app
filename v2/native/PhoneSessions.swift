@@ -89,7 +89,7 @@ struct PhoneSessionRow: View {
             return pending.failed ? ("Not delivered", .hqRed) : ("Draft", .hqTintText)
         }
         if session.status == .needsInput { return ("Waiting", .hqOrange) }
-        if session.isRunning || session.status == .working { return ("Working", .hqLabel2) }
+        if session.isRunning || session.status == .working { return ("Working", Color(uiColor: ChatPalette.statusWorking)) }
         if session.archived { return ("Archived", .hqLabel2) }
         return nil
     }

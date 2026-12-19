@@ -1,0 +1,660 @@
+diff --git a/App/Settings/AppPreferences.swift b/App/Settings/AppPreferences.swift
+--- a/App/Settings/AppPreferences.swift
++++ b/App/Settings/AppPreferences.swift
+@@ -362,36 +362,10 @@
+     }
+ }
+ 
+-/// [compact-composer] How the chat message bar and its + sheet are laid out:
+-/// - `.compact` (default): single-row Grok-style pill (+, field, mic, monochrome Talk/Send), with Model, Commands, and
+-///   Link consolidated inside + and duplicate Memo/Talk tiles removed.
+-/// - `.classic`: the previous two-row bar on iPhone/iPad (+, ☰, Model pill, mic, Talk/Send) and the expanded bar on
+-///   Mac, with the original + sheet and ⋯ rows.
+-enum ComposerStyle: String, CaseIterable, Identifiable {
+-    case compact, classic
+-    var id: String { rawValue }
+-    var title: String { self == .compact ? "Compact" : "Classic" }
+-
+-    static let key = "hqn.composerStyle"
+-    static let didChange = Notification.Name("hqn.composerStyle.didChange")
+-
+-    /// `-HQDebugComposerStyle compact|classic` (this launch only, for tests and captures).
+-    nonisolated(unsafe) static var debugOverride: ComposerStyle?
+-
+-    static var chosen: ComposerStyle {
+-        get {
+-            if let debugOverride { return debugOverride }
+-            return UserDefaults.standard.string(forKey: key).flatMap(ComposerStyle.init(rawValue:)) ?? .compact
+-        }
+-        set {
+-            guard newValue != chosen else { return }
+-            UserDefaults.standard.set(newValue.rawValue, forKey: key)
+-            AppLog.note("settings", "Message Bar set to \(newValue.rawValue)")
+-            NotificationCenter.default.post(name: didChange, object: nil)
+-        }
+-    }
+-
+-    static var isCompact: Bool { chosen == .compact }
++/// Use one layout throughout the native app. Older clients can still sync
++/// hqn.composerStyle without changing the bar or the actions in its + menu.
++enum ComposerStyle {
++    static let isCompact = true
+ }
+ 
+ /// [swipe-left] What a swipe in from the right edge of a bot's chat opens on iPhone and iPad (Settings › Chat ›
+diff --git a/App/Settings/ChatSettingsPage.swift b/App/Settings/ChatSettingsPage.swift
+--- a/App/Settings/ChatSettingsPage.swift
++++ b/App/Settings/ChatSettingsPage.swift
+@@ -1,6 +1,6 @@
+ // Settings › Chat, grouped by what each control changes (matching AppearancePage):
+ //   Conversation Display  Tool Calls, File Changes, Message Reactions, Show Task Progress, Greeting on Empty Chats
+-//   Toolbar & Navigation  Message Bar, Quick Swipe to Thinking, Files Button in Chats, Other Chats at the Top, Open Links In
++//   Toolbar & Navigation  Quick Swipe to Thinking, Files Button in Chats, Other Chats at the Top, Open Links In
+ //   Send While Replying   Auto (Hermes), Steer, Queue
+ //   Sending & New Chats   New Chat Asks for a Project, (offline Largest Attachment), (Mac ⌘N)
+ //   Startup & Models      (iOS: Reopen Last Chat on Launch, In-App Tips), Favorites Wait for Models, Clear Favorites
+@@ -31,7 +31,6 @@
+     static let fileBrowser = "row:file-browser"
+     static let sessionStrip = "row:session-strip"
+     static let messageReactions = "row:message-reactions"
+-    static let composerStyle = "row:composer-style"
+     static let swipeLeft = "row:swipe-left"
+     static let quickThinkingSwipe = "row:quick-thinking-swipe"
+ 
+@@ -39,7 +38,7 @@
+         switch row {
+         case dictationShortcut, showFileChanges, showTaskProgress, newChatAsksProject, waitForModels, desktopModelSync, attachmentLimit,
+              sendWhileBusy, openLinksIn, newChatMode, newChatKey, newChatProject, shortcutDefaultBot,
+-             resumeLastChat, tips, introSplash, fileBrowser, sessionStrip, messageReactions, composerStyle, swipeLeft,
++             resumeLastChat, tips, introSplash, fileBrowser, sessionStrip, messageReactions, swipeLeft,
+              quickThinkingSwipe:
+             true
+         default:
+@@ -205,37 +204,6 @@
+ 
+     private var toolbarAndNavigationSection: some View {
+         Section {
+-            let composerStyle = Binding(get: { model.composerStyle }, set: { (value: ComposerStyle) in
+-                Haptics.play(.selection)
+-                model.composerStyle = value
+-                ComposerStyle.chosen = value
+-            })
+-            if DeviceWord.isMac {
+-                HStack(spacing: dp(12)) {
+-                    SettingsRowLabel(title: SettingsSearch.composerStyleLabel, systemImage: "text.bubble")
+-                    Spacer(minLength: 16)
+-                    MacPopUp(label: SettingsSearch.composerStyleLabel, selection: composerStyle, options: ComposerStyle.allCases) { $0.title }
+-                        .accessibilityIdentifier("settings.composer-style")
+-                        .hqMacSettingsControl()
+-                }
+-                .help(ChatRowNotes.composerStyle(mac: true))
+-                .revealRow(ChatSettingsRows.composerStyle, revealed)
+-            } else {
+-                SettingsMenuRowFace(title: SettingsSearch.composerStyleLabel, systemImage: "text.bubble", value: model.composerStyle.title)
+-                .overlay {
+-                    Menu {
+-                        Picker(SettingsSearch.composerStyleLabel, selection: composerStyle) {
+-                            ForEach(ComposerStyle.allCases) { Text($0.title).tag($0) }
+-                        }
+-                    } label: {
+-                        Color.clear.frame(minHeight: 44).contentShape(Rectangle())
+-                    }
+-                    .accessibilityLabel(SettingsSearch.composerStyleLabel)
+-                    .accessibilityValue(model.composerStyle.title)
+-                    .accessibilityIdentifier("settings.composer-style")
+-                }
+-                .revealRow(ChatSettingsRows.composerStyle, revealed)
+-            }
+             if !DeviceWord.isMac {
+                 Toggle(isOn: $quickThinkingSwipe) {
+                     SettingsRowLabel(title: SettingsSearch.quickThinkingSwipeLabel, systemImage: "hand.draw")
+@@ -298,7 +266,6 @@
+             }
+         } header: { HQSectionLabel { Text("Toolbar & Navigation") } }
+         .hqFormGroup([
+-            (SettingsSearch.composerStyleLabel, model.composerStyle.title),
+             (SettingsSearch.openLinksInLabel, model.linkChoice.title(installed: model.linkBrowsers))
+         ])
+     }
+diff --git a/App/Settings/SettingsRootView.swift b/App/Settings/SettingsRootView.swift
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -128,6 +128,4 @@
+     /// Message Reactions (default Off): Tapbacks in a message's menu.
+     var messageReactions = MessageReactionsPref.isOn
+-    /// [compact-composer] Message bar layout: Compact (single-row pill, default) or Classic (two-row bar).
+-    var composerStyle = ComposerStyle.chosen
+     /// [links-browser] Open Links In: the browsers on this device, and the one web links open in.
+     var linkBrowsers = LinkOpener.browsers()
+@@ -411,6 +409,4 @@
+         let nextShortcutBot = ShortcutDefaultBot.profile() ?? ShortcutDefaultBot.ask
+         if shortcutDefaultBot != nextShortcutBot { shortcutDefaultBot = nextShortcutBot }
+-        let nextComposerStyle = ComposerStyle.chosen
+-        if composerStyle != nextComposerStyle { composerStyle = nextComposerStyle }
+     }
+ 
+diff --git a/App/Debug/ThemeDebugHooks.swift b/App/Debug/ThemeDebugHooks.swift
+--- a/App/Debug/ThemeDebugHooks.swift
++++ b/App/Debug/ThemeDebugHooks.swift
+@@ -90,8 +90,6 @@
+         if defaults.object(forKey: "HQDebugDesktopRadius") != nil { store.setDesktopRadius(defaults.integer(forKey: "HQDebugDesktopRadius")) }
+         if defaults.object(forKey: "HQDebugDesktopCorners") != nil { store.setBubbleCorners(defaults.integer(forKey: "HQDebugDesktopCorners"), desktop: true) }
+         if let composer = defaults.string(forKey: "HQDebugDesktopComposer").flatMap(DesktopComposer.init(rawValue:)) { store.setDesktopComposer(composer) }
+-        if hostsUnitTests { defaults.removeObject(forKey: ComposerStyle.key); ComposerStyle.debugOverride = nil }
+-        if let style = defaults.string(forKey: "HQDebugComposerStyle").flatMap(ComposerStyle.init(rawValue:)) { ComposerStyle.debugOverride = style }
+         if defaults.object(forKey: "HQDebugGlassBubbles") != nil { store.setGlassBubbles(defaults.bool(forKey: "HQDebugGlassBubbles")) }
+         if let style = defaults.string(forKey: "HQDebugBubbleStyle").flatMap(BubbleStyle.init(rawValue:)) { store.setBubbleStyle(style) }
+         if let colour = defaults.string(forKey: "HQDebugMessageColour") { store.setMessageColour(MessageColour(stored: colour)) }
+diff --git a/App/Sync/SyncHub.swift b/App/Sync/SyncHub.swift
+--- a/App/Sync/SyncHub.swift
++++ b/App/Sync/SyncHub.swift
+@@ -170,5 +170,5 @@
+                      KanbanTabOverride.didChange, AttachmentLimit.didChange, TalkController.readRepliesAloudChanged,
+                      TalkController.engineChanged, MicButtonMode.didChange, PhoneVoiceChoice.changed, WordFixes.changed, ArtifactPins.viewChanged,
+-                     WorkingRing.didChange, ComposerStyle.didChange] {
++                     WorkingRing.didChange] {
+             center.post(name: name, object: nil)
+         }
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -544,5 +544,4 @@
+     var goalChatID: String?
+     private var introWatch: NSObjectProtocol?   // [settings] Intro Splash
+-    private var composerStyleWatch: NSObjectProtocol?   // [compact-composer] Message Bar style
+     private var glideStart: (clock: GlideClock, offset: CGFloat) = (GlideClock(), 0)
+     private var lastMomentum: CFTimeInterval = 0
+@@ -668,5 +667,4 @@
+         if let deckFrontWatch { NotificationCenter.default.removeObserver(deckFrontWatch) }   // [proactive-deck]
+         if let introWatch { NotificationCenter.default.removeObserver(introWatch) }   // [settings]
+-        if let composerStyleWatch { NotificationCenter.default.removeObserver(composerStyleWatch) }   // [compact-composer]
+         filesWatch.forEach { NotificationCenter.default.removeObserver($0) }   // [settings]
+         if attached {
+@@ -1685,8 +1683,4 @@
+             MainActor.assumeIsolated { self?.updatePlaceholder(animated: false) }
+         }
+-        // [compact-composer] Message Bar switched between Compact and Classic while a chat is open.
+-        composerStyleWatch = NotificationCenter.default.addObserver(forName: ComposerStyle.didChange, object: nil, queue: .main) { [weak self] _ in
+-            MainActor.assumeIsolated { self?.refreshModelChrome() }
+-        }
+         // [goals step 3] A goal's card is drawn from the offer the store has read; one named before then comes in now.
+         goalOffersWatch = NotificationCenter.default.addObserver(forName: TodoOfferStates.changed, object: nil, queue: .main) { [weak self] _ in
+diff --git a/App/Chat/ComposerView.swift b/App/Chat/ComposerView.swift
+--- a/App/Chat/ComposerView.swift
++++ b/App/Chat/ComposerView.swift
+@@ -889,5 +889,4 @@
+         glassContainer.contentView.addSubview(field)
+         commandsButton.isHidden = true                 // MENUS
+-        glassContainer.contentView.addSubview(commandsButton)
+         shieldButton.isHidden = true                   // [openclaw-look]
+         glassContainer.contentView.addSubview(shieldButton)
+@@ -998,6 +997,4 @@
+         // [bar-over-picture] A chat background picked or removed while the chat is open: the bar's glass follows.
+         NotificationCenter.default.addObserver(self, selector: #selector(backdropChanged), name: Backdrop.didChange, object: nil)
+-        // [compact-composer] Live switch between Compact (Grok pill) and Classic (two-row bar).
+-        NotificationCenter.default.addObserver(self, selector: #selector(composerStyleChanged), name: ComposerStyle.didChange, object: nil)
+         // At accessibility sizes the line cap follows the keyboard (`maxLines`): measure again once it has come or gone.
+         NotificationCenter.default.addObserver(self, selector: #selector(keyboardSettled), name: UIResponder.keyboardDidShowNotification, object: nil)
+@@ -1402,5 +1399,5 @@
+     /// `restrokeBox`: light or dark and any theme change (look, skin, side, High Contrast, Corners) through the trait
+     /// registration in `init`, which also lays out again; focus through `textViewDidBeginEditing` and
+-    /// `textViewDidEndEditing` (a layout, then `applySurfaces`); the bar's style through `composerStyleChanged`.
++    /// `textViewDidEndEditing` (a layout, then `applySurfaces`).
+     private let portalEdge = PortalSpectrumEdgeView()
+     #if targetEnvironment(macCatalyst)
+@@ -1596,18 +1593,4 @@
+ 
+     @objc private func backdropChanged() { setNeedsLayout() }
+-
+-    @objc private func composerStyleChanged() {
+-        macChipWidthCache = nil
+-        refitForRows(animated: true)
+-        updateMic()
+-        updatePrimary(animated: false)
+-        primaryButton.refreshStyle()
+-        for view in leadingAccessories {
+-            (view as? ComposerPlusButton)?.refreshComposerStyle()
+-        }
+-        restrokeBox()
+-        recomputeHeight(notify: true)
+-        setNeedsLayout()
+-    }
+ 
+     /// `holdsGlass`: a container effect instead of none (it draws nothing itself, and lets a glass disc inside draw).
+diff --git a/HermesKit/Settings/SettingsWords.swift b/HermesKit/Settings/SettingsWords.swift
+--- a/HermesKit/Settings/SettingsWords.swift
++++ b/HermesKit/Settings/SettingsWords.swift
+@@ -276,9 +276,4 @@
+     }
+     static let resumeLastChat = "Saved on \(HostWord.phrase)."
+     static let messageReactions = "Adds Tapbacks to a message’s menu, and lets the bot react to yours."
+-    static func composerStyle(mac: Bool = DeviceWord.isMac) -> String {
+-        mac
+-            ? "Compact uses a single-row message pill and moves Model and Commands into +. Classic shows Model and Commands in the bar."
+-            : "Compact uses a single-row message pill and moves Model and Commands into +. Classic keeps the two-row bar."
+-    }
+ }
+diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/SettingsSearch.swift
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -111,5 +111,4 @@
+     static let workingRingNote = "Working Ring is the moving line around a bot or chat while it works. Off, its working dots and “Working…” still show."
+     static let sendWhileBusyLabel = "Send While Replying"   // [send-while-busy]
+-    static let composerStyleLabel = "Message Bar"           // [compact-composer]
+     static let swipeLeftLabel = "Swipe Left in a Bot's Chat"   // [swipe-left]
+     static let quickThinkingSwipeLabel = "Quick Swipe to Thinking"
+@@ -216,5 +215,4 @@
+         .init(id: "app:send-while-busy", label: sendWhileBusyLabel, context: "Chat", keywords: busySendKeywords(allowAuto: true), target: .root("row:send-while-busy")),   // [send-while-busy]
+         .init(id: "app:swipe-left", label: swipeLeftLabel, context: "Chat", keywords: ["swipe", "swipe left", "edge", "right edge", "gesture", "drawer", "chats", "side question", "btw", "threads", "browser", "off", "tab"], target: .root("row:swipe-left")),   // [swipe-left]
+-        .init(id: "app:composer-style", label: composerStyleLabel, context: "Chat", keywords: ["composer", "input", "message bar", "text box", "compact", "classic", "single row", "two row", "model selector", "plus menu", ChatRowNotes.composerStyle()], target: .root("row:composer-style")),   // [compact-composer]
+         .init(id: "app:quick-thinking-swipe", label: quickThinkingSwipeLabel, context: "Chat", keywords: ["swipe up", "thinking level", "reasoning", "gesture", "message box"], target: .root("row:quick-thinking-swipe")),
+         .init(id: "app:open-links-in", label: openLinksInLabel, context: "Chat", keywords: ["browser", "links", "urls", "web", "safari", "chrome", "firefox", "edge", "brave", "external browser", "default browser", "in-app browser", ChatRowNotes.openLinksIn], target: .root("row:open-links-in")),   // [links-browser]
+@@ -410,5 +408,5 @@
+         "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
+         "row:haptics", "row:completion-sound", "row:thinking-drive",
+-        "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:composer-style", "row:quick-thinking-swipe",
++        "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:quick-thinking-swipe",
+         "row:open-links-in", "row:new-chat-mode", "row:new-chat-key", "row:shortcut-default-bot",
+         "row:tips", "row:session-strip", "row:intro-splash", "row:swipe-left", "row:show-task-progress",
+diff --git a/Tests/Composer/ComposerStyleTests.swift b/Tests/Composer/ComposerStyleTests.swift
+--- a/Tests/Composer/ComposerStyleTests.swift
++++ b/Tests/Composer/ComposerStyleTests.swift
+@@ -1,5 +1,2 @@
+-// [compact-composer] Settings › Chat › Message Bar (Compact default vs. Classic fallback): single-row Grok-style pill,
+-// deduplicated + sheet with 4 unique tiles and hero Model card, in-sheet Model push, and live switching.
+-
+ import Foundation
+ import Testing
+@@ -8,58 +5,13 @@
+ 
+ @MainActor @Suite(.serialized) struct ComposerStyleTests {
+-    private func resetStyle() -> (saved: Any?, override: ComposerStyle?) {
+-        let saved = UserDefaults.standard.object(forKey: ComposerStyle.key)
+-        let override = ComposerStyle.debugOverride
+-        ComposerStyle.debugOverride = nil
+-        UserDefaults.standard.removeObject(forKey: ComposerStyle.key)
+-        return (saved, override)
+-    }
+-
+-    private func restoreStyle(_ prior: (saved: Any?, override: ComposerStyle?)) {
+-        ComposerStyle.debugOverride = prior.override
+-        if let saved = prior.saved {
+-            UserDefaults.standard.set(saved, forKey: ComposerStyle.key)
+-        } else {
+-            UserDefaults.standard.removeObject(forKey: ComposerStyle.key)
+-        }
+-    }
+-
+-    @Test func compactIsTheDefaultAndSwitchesToClassicWithNotification() {
+-        let prior = resetStyle()
+-        defer { restoreStyle(prior) }
+-
+-        #expect(ComposerStyle.chosen == .compact)
++    @Test func legacyStyleDoesNotChangeTheBarOrExposeASetting() {
++        let key = "hqn.composerStyle"
++        let saved = UserDefaults.standard.object(forKey: key)
++        defer { UserDefaults.standard.set(saved, forKey: key) }
++        UserDefaults.standard.set("classic", forKey: key)
++        #expect(SyncedSettingKeys.settings.contains(key))
++        #expect(!SettingsSearch.appRows.contains { $0.id == "app:composer-style" })
++        #expect(!ChatSettingsRows.contains("row:composer-style"))
+         #expect(ComposerStyle.isCompact)
+-
+-        UserDefaults.standard.set("invalid", forKey: ComposerStyle.key)
+-        #expect(ComposerStyle.chosen == .compact)
+-
+-        var notifications = 0
+-        let token = NotificationCenter.default.addObserver(forName: ComposerStyle.didChange, object: nil, queue: .main) { _ in
+-            notifications += 1
+-        }
+-        defer { NotificationCenter.default.removeObserver(token) }
+-
+-        ComposerStyle.chosen = .classic
+-        #expect(ComposerStyle.chosen == .classic)
+-        #expect(!ComposerStyle.isCompact)
+-        #expect(notifications == 1)
+-
+-        ComposerStyle.chosen = .compact
+-        #expect(ComposerStyle.isCompact)
+-        #expect(notifications == 2)
+-    }
+-
+-    @Test func settingSyncsAcrossDevicesAndIsSearchable() {
+-        #expect(SyncedSettingKeys.settings.contains(ComposerStyle.key))
+-        #expect(ChatSettingsRows.contains(ChatSettingsRows.composerStyle))
+-        let entry = SettingsSearch.appRows.first { $0.id == "app:composer-style" }
+-        #expect(entry?.label == SettingsSearch.composerStyleLabel)
+-        #expect(entry?.target == .root(ChatSettingsRows.composerStyle))
+-    }
+-
+-    @Test func compactBarIsSingleRowWithoutCommandsOrModelChipAndClassicRestoresBoth() {
+-        let prior = resetStyle()
+-        defer { restoreStyle(prior) }
+ 
+         let composer = ComposerView(frame: CGRect(x: 0, y: 0, width: 390, height: 120))
+@@ -81,5 +33,5 @@
+         #expect(abs(composer.primaryView.center.y - compactHeight / 2) < 0.5, "Primary button stays vertically centred inside the taller Compact pill")
+         #expect(abs(composer.micCenter.y - compactHeight / 2) < 0.5, "Mic stays vertically centred inside the taller Compact pill")
+-        #expect(composer.commandsButton.isHidden, "Compact bar moves ☰ Commands into +")
++        #expect(composer.commandsButton.superview == nil)
+         #expect(composer.modelChip.isHidden, "Compact bar moves the model pill into +")
+         #expect(!plus.isHidden)
+@@ -89,14 +41,6 @@
+         composer.layoutIfNeeded()
+         #expect(!composer.dictateButton.isHidden, "Compact bar keeps Dictate beside Send while typing")
+-        composer.text = ""
+-        composer.layoutIfNeeded()
+-
+-        // Switching to Classic restores the two-row bar, ☰ Commands, and the centered Model pill live.
+-        ComposerStyle.chosen = .classic
+-        composer.layoutIfNeeded()
+-        let classicHeight = composer.intrinsicContentSize.height
+-        #expect(classicHeight > compactHeight + 20, "Classic bar restores two-row height (\(classicHeight) vs \(compactHeight))")
+-        #expect(!composer.commandsButton.isHidden, "Classic bar shows ☰ Commands")
+-        #expect(!composer.modelChip.isHidden, "Classic bar shows the model chip")
++        #expect(composer.text == "Hello")
++        #expect(UserDefaults.standard.string(forKey: key) == "classic")
+     }
+ 
+@@ -106,22 +50,17 @@
+         #expect(!ComposerView.showsMacBoxChip(mac: true, oneBox: true, portalCard: false, compactBar: true,
+                                               hasRecorder: false, hasMemoChip: false))
+-        // Portal card on Mac keeps its inline model pill in Compact and Classic alike.
++        // Portal card on Mac keeps its inline model pill in the bar.
+         #expect(ComposerView.showsMacBoxChip(mac: true, oneBox: true, portalCard: true, compactBar: true,
+                                              hasRecorder: false, hasMemoChip: false))
+-        // Classic mode on Mac keeps the inline model chip across looks.
+-        #expect(ComposerView.showsMacBoxChip(mac: true, oneBox: true, portalCard: false, compactBar: false,
+-                                             hasRecorder: false, hasMemoChip: false))
+-        #expect(ComposerView.showsMacBoxChip(mac: true, oneBox: true, portalCard: true, compactBar: false,
+-                                             hasRecorder: false, hasMemoChip: false))
+         // Active recorder, draft memo chip, or non-Mac never reserves Mac box chip width.
+-        #expect(!ComposerView.showsMacBoxChip(mac: true, oneBox: true, portalCard: false, compactBar: false,
++        #expect(!ComposerView.showsMacBoxChip(mac: true, oneBox: true, portalCard: true, compactBar: true,
+                                               hasRecorder: true, hasMemoChip: false))
+-        #expect(!ComposerView.showsMacBoxChip(mac: true, oneBox: true, portalCard: false, compactBar: false,
++        #expect(!ComposerView.showsMacBoxChip(mac: true, oneBox: true, portalCard: true, compactBar: true,
+                                               hasRecorder: false, hasMemoChip: true))
+-        #expect(!ComposerView.showsMacBoxChip(mac: false, oneBox: true, portalCard: false, compactBar: false,
++        #expect(!ComposerView.showsMacBoxChip(mac: false, oneBox: true, portalCard: true, compactBar: true,
+                                               hasRecorder: false, hasMemoChip: false))
+     }
+ 
+-    @Test func plusMenuDeduplicatesVoiceInCompactAndPreservesClassicOrder() {
++    @Test func plusMenuKeepsCommandsWithoutDuplicatingVoice() {
+         let menu = ComposerPlusMenu()
+         menu.register(.pickers) {
+@@ -157,5 +96,5 @@
+         }
+ 
+-        let compact = menu.makeSheetParts(compact: true)
++        let compact = menu.makeSheetParts()
+         let compactTileIDs = flatIDs(compact.tiles)
+         #expect(compactTileIDs == ["composer.plus.camera", "composer.plus.photos", "composer.plus.files", "composer.plus.link", "composer.plus.commands"])
+@@ -163,9 +102,4 @@
+         #expect(!compactTileIDs.contains("composer.plus.talk"))
+         #expect(flatIDs(compact.rows).isEmpty)
+-
+-        let classic = menu.makeSheetParts(compact: false)
+-        let classicTileIDs = flatIDs(classic.tiles)
+-        #expect(classicTileIDs == ["composer.plus.camera", "composer.plus.photos", "composer.plus.files", "composer.plus.memo", "composer.plus.talk"])
+-        #expect(flatIDs(classic.rows) == ["composer.plus.link"])
+     }
+ 
+@@ -191,7 +125,4 @@
+ 
+     @Test func modelCardPushesInsidePlusSheetNavigationWithBackAndRefreshesOnPop() async throws {
+-        let prior = resetStyle()
+-        defer { restoreStyle(prior) }
+-
+         let presenter = UIViewController()
+         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+@@ -293,7 +224,4 @@
+ 
+     @Test func plusSheetStaysSlimSingleRowWithoutDuplicateFavoriteDock() async throws {
+-        let prior = resetStyle()
+-        defer { restoreStyle(prior) }
+-
+         let opus = ModelChoice(id: "claude-opus-5-5", name: "Opus 5.5", provider: "anthropic", providerName: "Anthropic")
+         let sonnet = ModelChoice(id: "claude-sonnet-5", name: "Sonnet 5", provider: "anthropic", providerName: "Anthropic")
+@@ -514,7 +442,4 @@
+ 
+     @Test func twoTapAllModelsWorksFromPlusBridgeAndModelPanelHeader() {
+-        let prior = resetStyle()
+-        defer { restoreStyle(prior) }
+-
+         // + sheet Bridge routes its All Models pill action directly.
+         let sheet = ComposerContextSheet(tiles: [], rows: [], canAttach: false, compact: true, modelCard: nil) { _ in }
+@@ -525,5 +450,4 @@
+ 
+         // Compact mode: tapping ModelPanel's model header opens All Models directly instead of a nested dropdown menu.
+-        ComposerStyle.chosen = .compact
+         var panelAllModelsOpened = 0
+         var panelHandedOff = false
+@@ -537,10 +461,4 @@
+         #expect(panelAllModelsOpened == 1)
+         #expect(panelHandedOff)
+-
+-        // Classic mode: keeps the Switch Model dropdown menu on the header.
+-        ComposerStyle.chosen = .classic
+-        let (classicPanel, _) = ModelPanelView.debugSheet(ModelPanelModel.debugSample, width: 402)
+-        #expect(classicPanel.debugSwitchButton.menu != nil)
+-        #expect(classicPanel.debugSwitchButton.showsMenuAsPrimaryAction)
+     }
+ 
+@@ -618,7 +536,4 @@
+ 
+     @Test func plusSheetShowsThinkingSliderUnderModelInfoAndCommitsEffort() async throws {
+-        let prior = resetStyle()
+-        defer { restoreStyle(prior) }
+-
+         func findThinkingBar(in view: UIView) -> ThinkingBar? {
+             if let bar = view as? ThinkingBar { return bar }
+@@ -691,7 +606,4 @@
+ 
+     @Test func plusSheetExpandsBeyondDefaultDetentWithPasteRowLongModelInfoAndThinkingSlider() async throws {
+-        let prior = resetStyle()
+-        defer { restoreStyle(prior) }
+-
+         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+         let window = UIWindow(windowScene: scene)
+diff --git a/Tests/Composer/ComposerInlineBubbleTests.swift b/Tests/Composer/ComposerInlineBubbleTests.swift
+--- a/Tests/Composer/ComposerInlineBubbleTests.swift
++++ b/Tests/Composer/ComposerInlineBubbleTests.swift
+@@ -33,39 +33,29 @@
+                         refText: "@file:photo.jpg")
+     }
+ 
+-    @Test func replySnippetLivesInsideTheBubbleAboveTextInCompactAndClassic() {
+-        let prior = ComposerStyle.debugOverride
+-        defer { ComposerStyle.debugOverride = prior }
++    @Test func replySnippetLivesInsideTheBubbleAboveText() {
++        let (window, composer, fit) = host()
++        let baseHeight = composer.intrinsicContentSize.height
++        let reply = ComposerInlineReplyView.replying(to: "Otto", excerpt: "Option A is faster and uses less memory.")
++        composer.replyBanner = reply
++        fit()
+ 
+-        for style in [ComposerStyle.compact, .classic] {
+-            ComposerStyle.debugOverride = style
+-            let (window, composer, fit) = host()
+-            let baseHeight = composer.intrinsicContentSize.height
+-            let reply = ComposerInlineReplyView.replying(to: "Otto", excerpt: "Option A is faster and uses less memory.")
+-            composer.replyBanner = reply
+-            fit()
++        let bubble = composer.fieldFrame
++        let replyInComposer = reply.convert(reply.bounds, to: composer)
++        let textInComposer = composer.textView.convert(composer.textView.bounds, to: composer)
+ 
+-            let bubble = composer.fieldFrame
+-            let replyInComposer = reply.convert(reply.bounds, to: composer)
+-            let textInComposer = composer.textView.convert(composer.textView.bounds, to: composer)
++        #expect(composer.intrinsicContentSize.height > baseHeight + 40)
++        #expect(bubble.contains(replyInComposer), "reply snippet \(replyInComposer) must be inside bubble \(bubble)")
++        #expect(replyInComposer.maxY <= textInComposer.minY + 0.5, "reply snippet \(replyInComposer) sits above text \(textInComposer)")
++        #expect(replyInComposer.maxY <= composer.primaryView.frame.minY + 0.5, "reply snippet clears primary button")
+ 
+-            #expect(composer.intrinsicContentSize.height > baseHeight + 40)
+-            #expect(bubble.contains(replyInComposer), "reply snippet \(replyInComposer) must be inside bubble \(bubble) in \(style)")
+-            #expect(replyInComposer.maxY <= textInComposer.minY + 0.5, "reply snippet \(replyInComposer) sits above text \(textInComposer)")
+-            #expect(replyInComposer.maxY <= composer.primaryView.frame.minY + 0.5, "reply snippet clears primary button")
+-
+-            composer.replyBanner = nil
+-            fit()
+-            #expect(abs(composer.intrinsicContentSize.height - baseHeight) < 0.5, "clearing reply restores resting height")
+-            withExtendedLifetime(window) {}
+-        }
++        composer.replyBanner = nil
++        fit()
++        #expect(abs(composer.intrinsicContentSize.height - baseHeight) < 0.5, "clearing reply restores resting height")
++        withExtendedLifetime(window) {}
+     }
+ 
+     @Test func imageTrayLivesInsideTheBubbleAndStacksUnderReplySnippet() {
+-        let prior = ComposerStyle.debugOverride
+-        defer { ComposerStyle.debugOverride = prior }
+-        ComposerStyle.debugOverride = .compact
+-
+         let (window, composer, fit) = host()
+         let baseHeight = composer.intrinsicContentSize.height
+         let tray = AttachmentTrayView()
+diff --git a/Tests/Composer/ComposerPerfTests.swift b/Tests/Composer/ComposerPerfTests.swift
+--- a/Tests/Composer/ComposerPerfTests.swift
++++ b/Tests/Composer/ComposerPerfTests.swift
+@@ -24,10 +24,7 @@
+         #expect(!pill.dotsAnimating)
+     }
+ 
+-    @Test func closingRecorderRestoresModelWithoutKeyboard() async throws {
+-        let prior = ComposerStyle.debugOverride
+-        ComposerStyle.debugOverride = .classic
+-        defer { ComposerStyle.debugOverride = prior }
++    @Test func closingRecorderRestoresPlusWithoutKeyboard() async throws {
+         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+         let window = UIWindow(windowScene: scene)
+         let host = UIViewController()
+@@ -35,19 +32,22 @@
+         window.isHidden = false
+         defer { window.isHidden = true }
+         let bar = ComposerView(frame: CGRect(x: 0, y: 80, width: 390, height: 100))
++        let plus = ComposerPlusButton()
++        bar.leadingAccessories = [plus]
+         bar.showsCommands = true
+         bar.modelChipTitle = { .init(name: "Example", effort: nil) }
+         host.view.addSubview(bar)
+         bar.layoutIfNeeded()
+-        try #require(!bar.modelChip.isHidden && !bar.modelChip.frame.isEmpty)
++        try #require(!plus.isHidden && !plus.frame.isEmpty)
+         bar.recorderContent = UIView()
+         bar.layoutIfNeeded()
+         #expect(bar.modelChip.isHidden)
+         bar.recorderContent = nil
+         bar.layoutIfNeeded()
+         try await Task.sleep(for: .milliseconds(500))
+-        #expect(!bar.commandsButton.isHidden)
+-        #expect(!bar.modelChip.isHidden)
++        #expect(!plus.isHidden)
++        #expect(bar.commandsButton.isHidden)
++        #expect(bar.modelChip.isHidden)
+         #expect(!bar.textView.isFirstResponder)
+     }
+ 
+@@ -128,19 +128,15 @@
+         #expect(drawer.refreshCount == before + 1)
+     }
+ 
+-    /// The iOS look's bar is two rows from the start (owner 2026-11-01): the text has the whole top row, so the mic
+-    /// giving way to Send in the row below moves nothing beside the words.
+     @Test func typingKeepsTheInsetAndTheMicLayout() {
+-        let prior = ComposerStyle.debugOverride
+-        ComposerStyle.debugOverride = .classic
+-        defer { ComposerStyle.debugOverride = prior }
+         let composer = ComposerView(frame: CGRect(x: 0, y: 0, width: 402, height: 60))
+         composer.micAvailable = true
++        composer.onDictate = {}
+         composer.layoutIfNeeded()
+         let emptyWidth = composer.textView.frame.width
+         composer.text = "h"
+         composer.layoutIfNeeded()
+-        #expect(composer.textView.frame.width == emptyWidth)   // the words already had the whole row
++        #expect(composer.textView.frame.width == emptyWidth)
+         composer.text = "hi"
+         #expect(!composer.layer.needsLayout())     // nothing moved: no layout for a keystroke
+         composer.text = ""
+diff --git a/Tests/Menus/ChatMenuNewChatTests.swift b/Tests/Menus/ChatMenuNewChatTests.swift
+--- a/Tests/Menus/ChatMenuNewChatTests.swift
++++ b/Tests/Menus/ChatMenuNewChatTests.swift
+@@ -52,18 +52,14 @@
+         #endif
+     }
+ 
+-    @Test(arguments: [true, false]) func newChatAboveModel(botChat: Bool) throws {
+-        let priorStyle = ComposerStyle.debugOverride
+-        ComposerStyle.debugOverride = .classic
+-        defer { ComposerStyle.debugOverride = priorStyle }
++    @Test(arguments: [true, false]) func newChatWithoutDuplicateModelAction(botChat: Bool) throws {
+         let chat = screen(botChat: botChat)
+         let host = NewChatMenuHost()
+         let menus = ChatMenus.install(on: chat, account: nil, info: {})
+         menus.host = host
+         let rows = flattenedRows(menus)
+         let index = try #require(rows.firstIndex { ($0 as? UIAction)?.accessibilityIdentifier == "chat.more.newChat" })
+-        let model = try #require(rows.firstIndex { ($0 as? UIAction)?.accessibilityIdentifier == "chat.more.model" })
+-        #expect(index + 1 == model)
++        #expect(!rows.contains { ($0 as? UIAction)?.accessibilityIdentifier == "chat.more.model" })
+         #if !targetEnvironment(macCatalyst)
+         #expect(index == 1) // First row immediately after the top icon group.
+         #endif
+diff --git a/Tests/Voice/LiveWordsTests.swift b/Tests/Voice/LiveWordsTests.swift
+--- a/Tests/Voice/LiveWordsTests.swift
++++ b/Tests/Voice/LiveWordsTests.swift
+@@ -494,21 +494,15 @@
+         composer.heardView.endEditing()
+     }
+ 
+-    /// The owner, 2026-11-01: while recording the bar grows to the two rows it has for typing, the words where typed
+-    /// words go. The recorder's row keeps its height and its place at the bottom; the words row goes with the recorder.
+     @Test func recordingWithWordsGrowsTheBarToTwoRows() throws {
+-        let prior = ComposerStyle.debugOverride
+-        ComposerStyle.debugOverride = .classic
+-        defer { ComposerStyle.debugOverride = prior }
+         guard let (window, composer) = hosted() else { Issue.record("no window scene"); return }
+         settle(composer)
+-        let twoRows = composer.intrinsicContentSize.height   // the iOS look's bar at rest (owner 2026-11-01: always two rows)
++        let atRest = composer.intrinsicContentSize.height
+         let recorder = UIView()
+         composer.recorderContent = recorder
+         settle(composer)
+         let oneRow = composer.intrinsicContentSize.height
+-        #expect(abs(oneRow - ChatMetrics.control) < 0.5, "the recorder alone keeps one row")
+-        #expect(twoRows > oneRow + 20, "the bar was two rows before the recorder took it: \(twoRows)")
++        #expect(abs(oneRow - atRest) < 0.5)
+ 
+         composer.heard = ComposerView.Heard(words: LiveWordsText(), listening: true)
+         settle(composer)
+@@ -516,7 +510,7 @@
+         #expect(listening > oneRow + 20, "\"Listening…\" opens the words row at once: \(listening)")
+         #expect(!composer.heardView.isHidden)
+         #expect(abs(recorder.frame.height - ChatMetrics.control) < 0.5, "the recorder's row keeps its height")
+-        #expect(abs(recorder.frame.maxY - recorder.superview!.bounds.height) < 0.5, "and sits at the bottom")
++        #expect(abs(recorder.frame.maxY - recorder.superview!.bounds.height + (atRest - ChatMetrics.control) / 2) < 0.5)
+         #expect(composer.heardView.frame.maxY <= recorder.frame.minY + 0.5, "the words sit above it")
+ 
+         composer.heard = ComposerView.Heard(words: LiveWordsText(settled: "Remind me to call the dentist tomorrow morning and book the car in for its service before Friday, then ask Ivy to move my three o’clock to Thursday afternoon"), listening: true)
+@@ -535,15 +529,12 @@
+ 
+         composer.recorderContent = nil
+         settle(composer)
+-        #expect(abs(composer.intrinsicContentSize.height - twoRows) < 0.5, "the recorder gone, the two rows again")
++        #expect(abs(composer.intrinsicContentSize.height - atRest) < 0.5)
+         composer.heard = nil
+         _ = window
+     }
+ 
+     @Test func compactPillKeepsItsHeightUnderTheRecorderAndGrowsForLiveWords() throws {
+-        let prior = ComposerStyle.debugOverride
+-        ComposerStyle.debugOverride = .compact
+-        defer { ComposerStyle.debugOverride = prior }
+         guard let (window, composer) = hosted() else { Issue.record("no window scene"); return }
+         settle(composer)
+         let atRest = composer.intrinsicContentSize.height

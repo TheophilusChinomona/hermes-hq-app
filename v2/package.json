@@ -21,6 +21,7 @@
     "package:mac-preview": "python3 -B scripts/mac-preview.py",
     "test": "node --test .github/check-pr.test.mjs && tsx --test --test-concurrency=4 tests/*.test.ts",
     "test:e2e": "playwright test",
+    "check:performance": "npm run build && node scripts/check-performance.mjs",
     "test:live": "tsx scripts/live.ts",
     "test:openclaw": "tsx scripts/check-openclaw.ts",
     "test:isolated": "tsx scripts/isolated.ts",

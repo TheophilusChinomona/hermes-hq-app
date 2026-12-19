@@ -1,5 +1,6 @@
+import { threadList } from '../threadViews'
 import { searchText } from '../shared/searchText'
-import { readDraftTitle } from '../draftTitle'
+import { draftInList, listDraftTitle } from '../sessionMetadata'
 import { MutedBot } from './BotMute'
 import { placeTone } from '../icons/catalog'
 import {orderedGroups,useSessionFilters,sessionFolder,sessionOrder,statusOf,details,metrics} from './SessionView'
@@ -27,16 +28,15 @@ import type { Bot, Thread } from '../shared/types'
 import { get, selectBot, startDraft, toast, useHQ } from '../store'
 import {
   changeSession,
-  hasSessionDraft,
   markAllRead,
-  sessionMarks,
+  sessionListMarks,
   type SessionRow,
   type SideAction,
 } from '../sessionActions'
 import { useSessionChanges } from '../sessionChanges'
 import { Button, Feedback, Row, Section, Select, useResource } from './ui'
 import {useAttention,shortcutAction} from './BotChats'
-import {AllChats,ChatProjects,sessionDetail} from './ChatDirectory'
+import {AllChats,ChatProjects,SessionWorking,sessionDetail} from './ChatDirectory'
 import './sessions.css'
 
 const filters = {
@@ -90,10 +90,10 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
   const [page, load] = useState<PageRequest>({ query: '', previous: [], filter: 'all' })
   const [failure, fail] = useState<string>()
   const [marking, mark] = useState(false)
-  const { pending, busy: edits, version } = useSessionChanges()
+  const { pending, busy: edits, version, localRevision } = useSessionChanges()
   const readOnly = useHQ((s)=>s.host?.readOnly)
   const main = useHQ((s) => s.key === keyFor(bot.id))
-  const threads = useHQ((s) => s.threads)
+  const threads = useHQ(threadList)
   const needs=useAttention(bot.id)
   const activeKey = useHQ((s) => s.key)
   const language = useHQ((s) => s.prefs.language)
@@ -110,7 +110,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
   const filter = page.filter
   const unsent = keyFor(bot.id, 'draft-new')
   const showDraft =
-    filter === 'drafts' && activeKey !== unsent && !q && hasSessionDraft(unsent, threads[unsent])
+    filter === 'drafts' && activeKey !== unsent && !q && draftInList(unsent, threads[unsent])
   const archived = filter === 'archived'
   const includeArchive=filter==='all'&&!!sources?.archive
   const [archiveLimit,setArchiveLimit]=useState(1)
@@ -171,7 +171,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
     )
     // A compressed chat can appear under both its original ID and its current continuation.
     const seen = new Set([t.sid, t.requested, main ? bot.session : undefined])
-    const marks = sessionMarks(bot.id)
+    const marks = sessionListMarks(bot.id)
     const week = Date.now() - 7 * 24 * 60 * 60 * 1000
     return [...open, ...history, ...(!searching&&extraRows||[])]
       .flatMap((source) => {
@@ -187,7 +187,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
         const threadKey = keyFor(bot.id, isMain ? undefined : sid)
         const thread = threads[threadKey]
         const attention = !!thread?.prompts.length||needs.has(threadKey)
-        const draft = hasSessionDraft(threadKey, thread)
+        const draft = draftInList(threadKey, thread)
         const run = runKind(row)??runKind({id:sid,source:thread?.source||marks[sid]?.source})
         if(filter==='all'){
           if(run?!sources?.runs:!visibleSource(row,sources))return []
@@ -229,7 +229,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
     bot.id,
     archived,
     filter,
-    pending,
+    pending, localRevision,
     threads,
     needs,
   ])
@@ -324,7 +324,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
       {showDraft && (
         <Section>
           <Row icon={MessageCircle} detail="Draft" action={() => startDraft(bot.id)}>
-            {readDraftTitle(unsent) || 'New chat'}
+            {listDraftTitle(unsent) || 'New chat'}
           </Row>
         </Section>
       )}
@@ -336,13 +336,12 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
               row.root_title ||
               short(cleanPreviewText(row.preview || row.last_reply)) ||
               'Untitled chat'
-            const detail = [
+            const metadata = [
               fromArchive && 'Archived',
               attention && 'Needs you',
               draft && 'Draft',
               row.unread && 'Unread',
               row.pinned && 'Pinned',
-              row.running && 'Running',
               isMain ? 'Main chat' : !row.running && sourceLabel(row.source),
               sessionCount(row, claw),
               metrics(row,p),
@@ -354,6 +353,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
             ]
               .filter(Boolean)
               .join(' · ')
+            const detail = row.running && !attention && !fromArchive ? <><SessionWorking label="Running"/> · {metadata}</> : metadata
             const editing = edits.includes(keyFor(bot.id, sid))
             const visit = async () => {
               if (!readOnly && !isMain && row.unread && !row.running) await changeSession(bot.id, row, 'read').catch(toast)

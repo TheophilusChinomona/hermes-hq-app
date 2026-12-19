@@ -108,6 +108,9 @@ extension PhoneDock {
         // The last match comes from the second page of a project-wide search.
         if hidden { search.tap() } else { field.tap() }
         field.typeText("Extra")
+        XCTAssertTrue(app.buttons["connect-apps.search.action"].firstMatch.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        XCTAssertTrue(all["connect-apps.partial"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["connect-app-row-extra060"].firstMatch.exists)
         choose("sort", "Name Z–A")
         let last = app.buttons["connect-app-row-extra060"].firstMatch
         XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 8))

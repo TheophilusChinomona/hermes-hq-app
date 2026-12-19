@@ -2,6 +2,7 @@
 import json
 import os
 import runpy
+import threading
 import time
 from urllib.parse import urlparse, parse_qs
 
@@ -90,9 +91,10 @@ def seed_sessions(profiles):
     add('type', 'research', 'brand', 'Type samples', 4320,
         'Can I see both options together?', 'Here are the two typefaces side by side.')
     if os.getenv('HQ_SIM_SESSIONS') == '1':
-        # Keep enough rows to scroll under the fixed switch even on iPad.
+        # One long, single-Bot project exercises scrolling past the old 15-row limit.
+        labels['review'] = 'Design reviews'
         for index in range(24):
-            add(f'review-{index}', 'default', None, f'Design review {index + 1}', 4500 + index,
+            add(f'review-{index}', 'default', 'review', f'Design review {index + 1}', 4500 + index,
                 'Any changes?', 'The drawings are ready for review.')
     add('meeting', 'notes', None, 'Meeting notes', 4330,
         'Save the action items, please.', 'I saved Friday’s action items.')
@@ -137,6 +139,16 @@ def studio():
         data['profiles']['default']['chat']['messages'] = [
             dict(role='user', content='The Atlas demo starts at 10 AM Central on May 21.', timestamp=time.time()-2),
             dict(role='assistant', content='I’ll include the demo in the launch schedule.', timestamp=time.time()-1),
+        ]
+    if os.getenv('HQ_SIM_MEMO') == '1':
+        now = time.time()
+        data['profiles']['default']['chat']['messages'] = [
+            dict(role='user', content='MEDIA:"/fixture/voice-memo-2.m4a"\n\nVoice memo transcript: (unavailable)\nMy backup choice.', timestamp=now-6),
+            dict(role='assistant', content='I’ll keep it on the list.', timestamp=now-5),
+            dict(role='user', content='MEDIA:"/fixture/voice-memo-3.m4a"', timestamp=now-4),
+            dict(role='assistant', content='Could you repeat that?', timestamp=now-3),
+            dict(role='user', content='MEDIA:"/fixture/voice-memo.wav"\n\nVoice memo transcript: I prefer the darker finish.\nCompare the two samples.', timestamp=now-2),
+            dict(role='assistant', content='I’ll bring both samples on Friday.', timestamp=now-1),
         ]
     if os.getenv('HQ_SIM_FACES') == '1':
         # Exercise the unsaved profile default instead of the fixture's saved V1 round face.
@@ -357,6 +369,9 @@ def handler(gateway):
     route = sessions['handler'](gateway).route
 
     work = pages['handler'](gateway).route
+    slow_usage = os.path.isfile('UITests/usage-placement.txt') and not os.path.isfile('UITests/usage-empty.txt')
+    picker_started = threading.Event()
+    release_picker = threading.Event()
 
     class Handler(base_handler(gateway)):
         def work_request(self, path):
@@ -411,6 +426,11 @@ def handler(gateway):
                             neighbors=[] if brief else [knowledge_pages[1-index]], backlinks=[],
                             timeline=[] if brief else [dict(date='2026-05-02', text='Schedule approved.')]))
                 return self.reply(404, dict(detail='Unknown GBrain route.'))
+            if slow_usage and path == '/__usage/release':
+                if not picker_started.wait(timeout=3):
+                    return self.reply(409, dict(error='Picker did not start'))
+                release_picker.set()
+                return self.reply(200, dict(ok=True))
             if os.getenv('HQ_SIM_SESSIONS') == '1' and path in ('/api/fs/default-cwd', '/api/fs/list') and self.authed(path):
                 if path == '/api/fs/default-cwd':
                     return self.reply(200, dict(cwd='/fixture'))
@@ -438,10 +458,17 @@ def handler(gateway):
                     dict(slug='openai', name='OpenAI', authenticated=True, models=['gpt-5', 'gpt-5-mini']),
                     dict(slug='ollama', name='Ollama', authenticated=True, models=['llama-local'])]))
             if os.getenv('HQ_SIM_MORE') == '1' and path == '/api/model/options' and self.authed(path):
+                if os.path.isfile('UITests/usage-empty.txt'):
+                    return self.reply(200, dict(provider='ollama', providers=[
+                        dict(slug='ollama', name='Ollama', authenticated=True, models=['llama-local'])]))
                 query = parse_qs(urlparse(self.path).query)
                 def reset(hours):
                     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + hours * 3600))
                 if query.get('picker_usage') == ['1']:
+                    if slow_usage:
+                        picker_started.set()
+                        if not release_picker.wait(timeout=25):
+                            return self.reply(504, dict(error='Test did not release the picker'))
                     return self.reply(200, dict(providers=[
                         dict(slug='google', name='Google', models=[],
                              usage=dict(on_demand=True, display_mode='persistent', precision=1,
@@ -449,8 +476,8 @@ def handler(gateway):
                                         windows=[dict(label='Monthly allowance', used_percent=39.4, resets_at=reset(120))]))
                     ]))
                 return self.reply(200, dict(provider='openai', providers=[
-                    dict(slug='anthropic', name='Anthropic', authenticated=True,
-                         usage=dict(windows=[],
+                    dict(slug='anthropic', name='Anthropic', authenticated=True, models=['demo'],
+                         usage=None if slow_usage and not picker_started.is_set() else dict(windows=[],
                                     last_known=dict(as_of=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 180)),
                                                     expires_at=reset(4), reason='throttled', retry_at=reset(0.2),
                                                     windows=[dict(label='Weekly', used_percent=81)]))),

@@ -23,45 +23,77 @@
  
 --- a/HermesKit/Settings/GatewaySettingsAPI.swift
 +++ b/HermesKit/Settings/GatewaySettingsAPI.swift
-@@ -93,6 +93,11 @@
+@@ -89,8 +89,15 @@
+     /// [sidebar-usage] The same catalog as the chat's model menu reads it (`model.options`): each row's plan usage and
+     /// limits too, with no chat open. The gateway answers from what it last heard and asks the providers again behind
+     /// the read, so a second read a few seconds on often knows more (`UsageLimitsModel.worthAskingAgain`).
++    @concurrent
+     func modelCatalog() async throws -> ModelOptions {
          ModelOptions(json: try await json("GET", "/api/model/options", query: [URLQueryItem(name: "explicit_only", value: "1")] + profileQuery))
-     }
- 
-+    /// Separate read for `fetch_mode: on_demand` providers (for example Google AI Ultra).
-+    func pickerUsage() async throws -> ModelOptions {
-+        ModelOptions(json: try await json("GET", "/api/model/options", query: [URLQueryItem(name: "picker_usage", value: "1")] + profileQuery))
 +    }
 +
-     func auxiliary() async throws -> [AuxiliaryAssignment] {
-         try await json("GET", "/api/model/auxiliary", query: profileQuery)["tasks"]?.array?.compactMap(AuxiliaryAssignment.init) ?? []
++    /// Separate read for `fetch_mode: on_demand` providers (for example Google AI Ultra).
++    @concurrent
++    func pickerUsage() async throws -> ModelOptions {
++        ModelOptions(json: try await json("GET", "/api/model/options", query: [URLQueryItem(name: "picker_usage", value: "1")] + profileQuery))
      }
+ 
+     func auxiliary() async throws -> [AuxiliaryAssignment] {
 --- a/HermesKit/Chat/ModelCatalog.swift
 +++ b/HermesKit/Chat/ModelCatalog.swift
-@@ -30,6 +30,7 @@
+@@ -30,6 +30,23 @@
      var capabilities: [String: ModelCapabilities]
      /// False for a provider listed but not signed in (only with `include_unconfigured`); nil when the gateway says nothing.
      var authenticated: Bool? = nil
 +    var isUserDefined = false
++    // Compare provider routing and optional login hints in memory. Never
++    // display or persist raw endpoint or credential metadata.
++    var usageRoute: Int?
++    var usageLogin: Int?
++    nonisolated struct UsageIdentity: Equatable, Sendable {
++        let slug: String
++        let name: String
++        let authenticated: Bool?
++        let route: Int?
++        let login: Int?
++        let plan: String?
++    }
++    var usageIdentity: UsageIdentity {
++        UsageIdentity(slug: slug, name: name, authenticated: authenticated,
++                      route: usageRoute, login: usageLogin, plan: plan?.plan)
++    }
      /// ⋯ › Model Prices: the gateway's $/Mtok per model (`ModelPricing`); empty when it knows none.
      var pricing: [String: ModelPrice] = [:]
      /// Nous before its prices are cached (`pricing_pending`): asked again, they come.
-@@ -87,6 +88,7 @@
+@@ -85,6 +102,11 @@
                                         models: (row["models"]?.array ?? []).compactMap(\.string),
                                         aliases: (row["aliases"]?.array ?? []).compactMap(\.string), capabilities: caps)
              out.authenticated = row["authenticated"]?.bool
 +            out.isUserDefined = row["is_user_defined"]?.bool ?? false
++            let route = ["source", "auth_type", "api_url", "key_env"].map { row[$0]?.string }
++            if route.contains(where: { $0 != nil }) { out.usageRoute = route.hashValue }
++            let login = ["account_id", "credential_id", "login_id"].map { row[$0]?.string ?? row["usage"]?[$0]?.string }
++            if login.contains(where: { $0 != nil }) { out.usageLogin = login.hashValue }
              for (id, value) in row["pricing"]?.object ?? [:] {
                  if let price = ModelPrice(json: value) { out.pricing[id] = price }
              }
-@@ -106,6 +108,34 @@
+@@ -103,6 +125,45 @@
+             out.usageMultipliers = multipliers
+             return out
          }
-     }
- 
-+    var onDemandSlugs: [String] {
-+        providers
-+            .filter { $0.authenticated != false && !$0.isUserDefined && $0.usage?.isOnDemand == true }
-+            .map(\.slug)
-+            .sorted()
++    }
++
++    var needsNousBars: Bool {
++        let rows = providers.filter { $0.slug == "nous" }
++        guard let nous = rows.first else { return provider == "nous" }
++        return rows.count == 1 && !nous.isUserDefined && nous.authenticated != false
++            && nous.usage?.accounts?.isEmpty != false
++            && (nous.plan?.gauges.isEmpty ?? true) && (nous.plan?.pausedReason?.isEmpty ?? true)
++    }
++
++    var demandProviders: [ModelProviderRow.UsageIdentity] {
++        providers.filter { $0.authenticated != false && !$0.isUserDefined && $0.usage?.isOnDemand == true }
++            .map(\.usageIdentity).sorted { $0.slug < $1.slug }
 +    }
 +
 +    func mergingOnDemand(_ demand: ModelOptions?) -> ModelOptions {
@@ -70,27 +102,69 @@
 +        for index in copy.providers.indices {
 +            var row = copy.providers[index]
 +            guard row.authenticated != false, !row.isUserDefined, let base = row.usage, base.isOnDemand else { continue }
-+            let extra = demand.providers.first {
-+                $0.slug == row.slug && $0.authenticated != false && !$0.isUserDefined && ($0.usage?.accounts?.isEmpty ?? true)
-+            }?.usage
++            let matches = demand.providers.filter { $0.slug == row.slug }
++            let extra = matches.count == 1 && providers.count(where: { $0.slug == row.slug }) == 1
++                ? matches.first(where: {
++                    $0.authenticated != false && !$0.isUserDefined && ($0.usage?.accounts?.isEmpty ?? true)
++                        && $0.usageLogin == row.usageLogin
++                        && ($0.usageRoute == nil || row.usageRoute == nil || $0.usageRoute == row.usageRoute)
++                        && ($0.name.isEmpty || row.name.isEmpty || $0.name == row.name)
++                })?.usage : nil
 +            var merged = base
 +            merged.windows = extra?.windows ?? []
 +            merged.shares = extra?.shares ?? []
-+            merged.lastKnown = extra?.lastKnown
-+            merged.unavailable = extra?.unavailable ?? true
++            merged.lastKnown = extra?.lastKnown ?? base.lastKnown
++            merged.unavailable = extra?.unavailable ?? (merged.lastKnown == nil)
 +            if let summary = extra?.summaryLabel { merged.summaryLabel = summary }
 +            row.usage = merged
 +            copy.providers[index] = row
 +        }
 +        return copy
+     }
+ 
+     func row(matching provider: String) -> ModelProviderRow? { providers.first { $0.matches(provider) } }
+@@ -365,6 +426,14 @@
+         .map { shown($0.value, $0.key) }
+     }
+ 
++    /// Never promote an invalidated or old chat snapshot to a fresh usage reading.
++    func freshUsageCatalog(account: String, normalizedProfile: String) -> ModelOptions? {
++        let newest = entries.filter {
++            $0.key.account == account && SidebarUsage.normalizeProfile($0.key.profile) == normalizedProfile
++        }.max { $0.value.at < $1.value.at }
++        return newest.flatMap { fresh($0.key) }
 +    }
 +
-     func row(matching provider: String) -> ModelProviderRow? { providers.first { $0.matches(provider) } }
+     /// The gateway's own answer, without the owner's names or hidden models (Settings › Providers lists every model).
+     func raw(_ key: Key) -> ModelOptions? { entries[key]?.options }
  
-     /// The catalog's capabilities for a pick, nil while it doesn't say (callers then assume reasoning).
+@@ -401,7 +470,15 @@
+ 
+     /// [custom-providers] A provider added, renamed or removed in Settings: every menu of the account asks again on its
+     /// next open (and shows the copy it has until then).
++    static let usageInvalidated = Notification.Name("hqn.modelCatalog.usageInvalidated")
+     func markStale(account: String) {
++        invalidateUsageCatalog(account: account)
++        NotificationCenter.default.post(name: Self.usageInvalidated, object: account)
++    }
++
++    // Each PagesTabs receives its own event. Invalidate warm chat catalogs
++    // for every Bot without broadcasting another refresh to the same scenes.
++    func invalidateUsageCatalog(account: String) {
+         for key in entries.keys where key.account == account { entries[key]?.stale = true }
+     }
+ 
+@@ -437,6 +514,7 @@
+     }
+ 
+     func forget(account: String) {
++        NotificationCenter.default.post(name: Self.usageInvalidated, object: account, userInfo: ["forget": true])
+         entries = entries.filter { $0.key.account != account }
+         warmNous = warmNous.filter { $0.key.account != account }
+         applied = applied.filter { $0.key.account != account }
 --- a/HermesKit/Chat/SidebarUsage.swift
 +++ b/HermesKit/Chat/SidebarUsage.swift
-@@ -47,11 +47,13 @@
+@@ -45,11 +45,13 @@
      static func providerName(slug: String, fallback: String) -> String {
          switch slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
          case "openai-codex", "codex": return "Codex"
@@ -105,7 +179,7 @@
          case "copilot", "github-copilot", "copilot-acp": return "Copilot"
          case "xai", "xai-oauth": return "Grok"
          case "minimax", "minimax-oauth", "minimax-cn": return "MiniMax"
-@@ -240,7 +241,9 @@
+@@ -237,7 +239,9 @@
          if let accounts = row.usage?.accounts, !accounts.isEmpty {
              return accounts.contains { !$0.windows.isEmpty }
          }
@@ -116,7 +190,7 @@
      }
  
      /// True when a signed-in provider in a catalog has models, yet no populated allowance windows/plan yet (the
-@@ -248,9 +251,12 @@
+@@ -245,9 +249,12 @@
      /// An account-wide live rate limit is never treated as pending (the live cooldown note is more truthful than
      /// carrying forward an older percentage bar).
      static func hasPendingUsage(_ row: ModelProviderRow) -> Bool {
@@ -130,18 +204,134 @@
          if let accounts = row.usage?.accounts, !accounts.isEmpty {
              return accounts.contains { $0.state == .unknown && $0.windows.isEmpty }
          }
-@@ -629,7 +635,7 @@
+@@ -283,7 +290,10 @@
+             guard hasPendingUsage(row) else { continue }
+             let own = sameProfile?.providers.first { $0.slug == row.slug && hasReportedUsage($0) }
+             let cross = isProvisional ? displayed?.providers.first { $0.slug == row.slug && hasReportedUsage($0) } : nil
+-            guard let fallback = own ?? cross else { continue }
++            guard isProvisional, let fallback = own ?? cross, row.usageIdentity == fallback.usageIdentity,
++                  fallback.usage?.isOnDemand != true,
++                  (row.usage?.accounts?.isEmpty ?? true) == (fallback.usage?.accounts?.isEmpty ?? true)
++            else { continue }
+ 
+             if var usage = row.usage, var accounts = usage.accounts, !accounts.isEmpty {
+                 if let prevAccounts = fallback.usage?.accounts {
+@@ -299,9 +309,6 @@
+                 if accounts.contains(where: { !$0.windows.isEmpty }) {
+                     usage.accounts = accounts
+                     row.usage = usage
+-                } else if isProvisional {
+-                    if let plan = fallback.plan, !plan.gauges.isEmpty { row.plan = plan }
+-                    if let prevUsage = fallback.usage { row.usage = prevUsage }
+                 }
+             } else {
+                 if let plan = fallback.plan, !plan.gauges.isEmpty {
+@@ -364,7 +371,7 @@
+     private var reading: Task<Void, Never>?
+     private var pendingTurnRefresh: Task<Void, Never>?
+     private var resetTask: Task<Void, Never>?
+-    private var generation = 0
++    private(set) var generation = 0
+     private(set) var blocks: [UsageBlock] = []
+     private(set) var updatedAt: Date?
+     private(set) var isRefreshing = false
+@@ -542,18 +549,27 @@
+             }
+             let first: ModelOptions
+             do { first = try await fetch(targetProfile) } catch {
++                // A restored page can race gateway.ready. A failed request
++                // must not start the minute-long throttle for a successful one.
++                if self?.generation == mine { self?.lastAsked = nil }
+                 self?.onLog("sidebar usage: the catalog read failed (\(error))")
+                 return
+             }
+             guard !Task.isCancelled, let self, self.generation == mine else { return }
+-            let worthRetry = UsageLimitsModel.worthAskingAgain(first)
+-            self.heard(first, forProfile: targetKey, read: mine, settled: !worthRetry)
+-            guard worthRetry else { return }
+-            await self.sleep(self.followUpDelay)
+-            guard !Task.isCancelled, self.generation == mine else { return }
+-            guard let again = try? await fetch(targetProfile) else { return }
+-            guard !Task.isCancelled, self.generation == mine else { return }
+-            self.heard(again, forProfile: targetKey, read: mine, settled: true)
++            // A cold catalog starts a background refresh. Check early, then
++            // keep the four-second fallback for slower providers.
++            var current = first
++            for delay in [Duration.seconds(1), .seconds(3)] {
++                guard UsageLimitsModel.worthAskingAgain(current) else { break }
++                self.heard(current, forProfile: targetKey, read: mine, settled: false)
++                await self.sleep(delay)
++                guard !Task.isCancelled, self.generation == mine else { return }
++                // Keep the later attempt if the early read fails transiently.
++                let again = try? await fetch(targetProfile)
++                guard !Task.isCancelled, self.generation == mine else { return }
++                if let again { current = again }
++            }
++            self.heard(current, forProfile: targetKey, read: mine, settled: true)
+         }
      }
  
-     private func show(_ options: ModelOptions) {
+@@ -585,7 +601,21 @@
+         }
+     }
+ 
++    // A phone toolbar combines the catalog, picker, and bars on one scene deadline.
++    var schedulesResets = true
++    func suspend() {
++        setVisible(false)
++        if reading != nil { lastAsked = nil }
++        generation += 1
++        reading?.cancel()
++        reading = nil
++        isRefreshing = false
++        resetTask?.cancel()
++        resetTask = nil
++    }
++
+     private func scheduleNextReset() {
++        guard schedulesResets else { return }
+         resetTask?.cancel()
+         resetTask = nil
+         let ts = now()
+@@ -628,8 +658,25 @@
+         onLog("sidebar usage: \(signedIn) signed-in providers, \(blocks.count) report a plan, \(rows.rows.count) at the foot")
+     }
+ 
+-    private func show(_ options: ModelOptions) {
 -        let next = UsageLimitsModel.blocks(options, currentProvider: "", now: now())
++    // Apply a late picker answer to the newest catalog, including any
++    // provider windows that arrived on a cold-cache readback.
++    var onDemandUsage: ModelOptions?
++    var noteDeadline: Date? {
++        guard let options else { return nil }
++        let ts = now()
++        return options.providers.flatMap { row in
++            [row.limit?.resetsAt] + (row.usage?.accounts ?? []).map(\.resetsAt)
++        }.compactMap { $0 }.filter { $0 > ts }.min()
++    }
++    func redisplay() {
++        guard let options else { return }
++        show(options)
++        scheduleNextReset()
++    }
++
++    private func show(_ catalog: ModelOptions) {
++        let options = catalog.mergingOnDemand(onDemandUsage)
 +        let next = UsageLimitsModel.blocks(options, currentProvider: options.provider, now: now())
          let changed = next != blocks
          blocks = next
          if changed || isRefreshing == false { onChange() }
+@@ -644,6 +691,7 @@
+         resetTask?.cancel()
+         resetTask = nil
+         options = nil
++        onDemandUsage = nil
+         cacheByProfile = [:]
+         lastAsked = nil
+         updatedAt = nil
 --- a/HermesKit/Chat/UsageLimits.swift
 +++ b/HermesKit/Chat/UsageLimits.swift
-@@ -47,10 +47,73 @@
+@@ -47,11 +47,74 @@
  nonisolated struct ProviderUsage: Hashable, Sendable {
      var windows: [UsageWindow]
      var accounts: [UsageAccount]?
@@ -215,7 +405,8 @@
 +        if summaryLabel?.isEmpty == true { summaryLabel = nil }
      }
  }
-@@ -311,20 +370,26 @@
+ 
+@@ -308,13 +371,13 @@
      /// "resets in 6d 3h"
      var reset: String?
      /// "86% left"
@@ -232,7 +423,7 @@
      /// When it fills again, if the gateway said (a reminder is set for it).
      var resetsAt: Date?
      /// 0…1 of the window gone by, when its length is known from its name ("Session" 5 h, "Weekly" 7 d): where an even
-     /// pace would have the bar.
+@@ -322,6 +385,12 @@
      var elapsed: Double?
      /// How the allowance is going at the rate it has been used.
      var pace: UsagePace?
@@ -245,7 +436,7 @@
  
      init(id: String, title: String, left: Double, reset: String? = nil, resetsAt: Date? = nil,
           elapsed: Double? = nil, pace: UsagePace? = nil) {
-@@ -361,6 +426,7 @@
+@@ -361,6 +430,7 @@
      var gauges: [UsageGauge]
      /// What a bar can't say: "Rate limited · back in 2h", "Not reported yet", "Signed out".
      var notes: [String]
@@ -253,22 +444,33 @@
  }
  
  nonisolated enum UsageLimitsModel {
-@@ -385,7 +451,9 @@
+@@ -384,8 +454,11 @@
+             if let plan = row.plan {
                  var notes = limitNotes
                  if let paused = plan.pausedReason, !paused.isEmpty { notes.append(paused) }
-                 let gauges = plan.gauges.enumerated().map { i, g in
+-                let gauges = plan.gauges.enumerated().map { i, g in
 -                    gauge(id: "\(row.slug).plan.\(i)", title: planWord(g), left: g.leftFraction, resetsAt: g.resetsAt, now: now)
++                let gauges = plan.gauges.enumerated().compactMap { i, g -> UsageGauge? in
++                    guard !passed(g.resetsAt, now) else { return nil }
 +                    var value = gauge(id: "\(row.slug).plan.\(i)", title: planWord(g), left: g.leftFraction, resetsAt: g.resetsAt, now: now)
 +                    value.modelOnly = g.label == "top_tier"
 +                    return value
                  }
                  out.append(UsageBlock(id: "\(row.slug).plan", provider: row.slug, title: title, account: plan.plan, current: current, gauges: gauges, notes: notes))
              } else if let accounts = row.usage?.accounts, !accounts.isEmpty {
-@@ -406,7 +474,39 @@
+@@ -399,14 +472,44 @@
+                         notes.append("Used up" + (account.resetsAt.map { " · resets \(UsageDates.until($0, now: now))" } ?? ""))
+                     default: break
+                     }
++                    let windows = account.state == .ready || account.state == .limited
++                        ? account.windows.filter { !passed($0.resetsAt, now) } : []
+                     let label = account.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                     out.append(UsageBlock(id: "\(row.slug).\(account.id)", provider: row.slug, title: title, account: label.isEmpty ? "Account \(i + 1)" : label,
+-                                          current: current, gauges: windowGauges(account.windows, id: "\(row.slug).\(account.id)", now: now),
++                                          current: current, gauges: windowGauges(windows, id: "\(row.slug).\(account.id)", now: now),
+                                           notes: notes))
                  }
 -            } else if let windows = row.usage?.windows, !windows.isEmpty {
--                out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
--                                      gauges: windowGauges(windows, id: row.slug, now: now), notes: limitNotes))
 +            } else if let usage = row.usage, usage.unavailable {
 +                if usage.showUnavailable != false {
 +                    let notes = limitNotes + ["Usage temporarily unavailable"]
@@ -277,15 +479,12 @@
 +                } else if !limitNotes.isEmpty {
 +                    out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: limitNotes))
 +                }
-+            } else if let usage = row.usage, !usage.windows.isEmpty {
++            } else if let usage = row.usage, usage.windows.contains(where: { !passed($0.resetsAt, now) }) {
 +                let live = usage.windows.filter { !passed($0.resetsAt, now) }
-+                if !live.isEmpty {
-+                    out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
-+                                          gauges: windowGauges(live, id: row.slug, usage: usage, now: now), notes: limitNotes,
-+                                          shares: usage.shares))
-+                } else if !limitNotes.isEmpty {
-+                    out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: limitNotes))
-+                }
+                 out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
+-                                      gauges: windowGauges(windows, id: row.slug, now: now), notes: limitNotes))
++                                      gauges: windowGauges(live, id: row.slug, usage: usage, now: now), notes: limitNotes,
++                                      shares: usage.shares))
 +            } else if let usage = row.usage, let last = usage.lastKnown, last.expiresAt > now {
 +                let live = last.windows.filter { !passed($0.resetsAt, now) }
 +                if !live.isEmpty {
@@ -307,7 +506,8 @@
              } else if !limitNotes.isEmpty {
                  out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: limitNotes))
              }
-@@ -424,6 +516,7 @@
+@@ -422,7 +525,8 @@
+     /// login with no balance (owner, 2026-10-30).
      static func worthAskingAgain(_ options: ModelOptions) -> Bool {
          options.providers.contains { row in
 -            guard row.authenticated != false, !row.models.isEmpty else { return false }
@@ -316,11 +516,14 @@
              if let accounts = row.usage?.accounts { return accounts.contains { $0.state == .unknown && $0.windows.isEmpty } }
              return row.usage == nil && row.plan == nil
          }
-@@ -439,8 +532,41 @@
+@@ -437,10 +541,43 @@
+         return "\(tightest.title) · \(tightest.leftText)"
+     }
  
 -    private static func windowGauges(_ windows: [UsageWindow], id: String, now: Date) -> [UsageGauge] {
 -        windows.enumerated().map { i, w in
 -            gauge(id: "\(id).\(i)", title: w.label, left: 1 - w.usedPercent / 100, resetsAt: w.resetsAt, now: now)
+-        }
 +    private static func windowGauges(_ windows: [UsageWindow], id: String, usage: ProviderUsage? = nil, now: Date) -> [UsageGauge] {
 +        let precision = usage?.resolvedPrecision ?? 0
 +        let thresholds = usage?.resolvedThresholds ?? (warn: 75, danger: 90)
@@ -332,11 +535,11 @@
 +            value.warnUsedPercent = thresholds.warn
 +            value.dangerUsedPercent = thresholds.danger
 +            return value
-         }
-     }
- 
++        }
++    }
++
 +    static func nousBarsBlock(json: JSONValue, current: Bool, now: Date = Date()) -> UsageBlock? {
-+        guard json["available"]?.bool == true else { return nil }
++        guard json["ok"]?.bool != false, json["available"]?.bool == true else { return nil }
 +        let resetsAt = UsageDates.parse(json["renews_at"]?.string)
 +        let expired = passed(resetsAt, now)
 +        let planName = json["plan_name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -358,10 +561,11 @@
 +        }
 +        guard !gauges.isEmpty || !notes.isEmpty else { return nil }
 +        return UsageBlock(id: "nous.bars", provider: "nous", title: "Nous", account: nil, current: current, gauges: gauges, notes: notes)
-+    }
-+
+     }
+ 
      private static func gauge(id: String, title: String, left: Double, resetsAt: Date?, now: Date) -> UsageGauge {
-@@ -518,5 +650,14 @@
+@@ -520,7 +657,16 @@
+         return format.string(from: date).replacingOccurrences(of: "\u{202F}", with: " ")
      }
  
 -    static func percent(_ fraction: Double) -> String { "\(Int((max(0, min(1, fraction)) * 100).rounded()))%" }
@@ -377,3 +581,210 @@
 +    }
  
      /// The gateway's allowance ids in words (`PlanUsageGauge.label`); any other id shows its title.
+     private static func planWord(_ g: PlanUsage.Gauge) -> String {
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -106,6 +106,11 @@
+     let scope: PagesScope?
+     let jobsStore: JobsStore?
+     private let client: (any GatewayClient)?
++    var usageContext: MorePages.Context? {
++        guard let services, let client, let account, services.gateway === client,
++              account.id == services.account?.id, account.id == appServices.account?.id else { return nil }
++        return MorePages.Context(services: appServices, pages: services, client: client, account: account, makeChat: makeChat)
++    }
+     private let directory: URL?
+     private var madeKanban: KanbanStore?
+     private var madeArtifacts: ArtifactsStore?
+@@ -817,11 +822,16 @@
+     // MARK: Events and lifecycle
+ 
+     private func watchEvents(_ client: any GatewayClient) {
+-        let events = client.events(matching: ["cron.changed", "tasks.changed", "gateway.ready"])
++        let events = client.events(matching: ["cron.changed", "tasks.changed", "gateway.ready", "accounts.changed", "model_catalog.changed"])
+         eventsTask = Task { [weak self] in
+             for await event in events {
+                 guard let self else { return }
+                 switch event.type {
++                case "accounts.changed":
++                    if let account = self.account { ModelCatalogCache.shared.invalidateUsageCatalog(account: account.id) }
++                    self.usageToolbar.accountsChanged()
++                case "model_catalog.changed":
++                    self.usageToolbar.catalogChanged()
+                 case "cron.changed":
+                     self.jobsStore?.cronChanged()
+                 case "tasks.changed":
+@@ -910,6 +920,8 @@
+     }
+ 
+     private func signedOut() {
++        usageToolbar.signedOut()
++        if let account { DashboardReading.signedOut(account.id) }
+         eventsTask?.cancel()
+         jobsStore?.reset()
+         madeKanban?.reset()
+--- /dev/null
++++ b/Tests/UsageRefreshTests.swift
+@@ -0,0 +1,162 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@MainActor
++struct UsageRefreshTests {
++    private func catalog(_ login: String, percent: Double? = nil) -> ModelOptions {
++        let windows: JSONValue = percent.map { [["label": "Monthly", "used_percent": .number($0)]] } ?? []
++        return ModelOptions(json: ["provider": "nous", "providers": [
++            ["slug": "studio", "account_id": .string(login), "usage": ["on_demand": true, "windows": windows]],
++            ["slug": "fast", "usage": ["windows": [["label": "Session", "used_percent": 28]]]],
++            ["slug": "nous"]
++        ]])
++    }
++
++    @Test func supplementsAreIndependentAndRejectPreviousLogins() async throws {
++        let extras = UsageSupplements()
++        let now = Date(timeIntervalSince1970: 1_800_000_000)
++        extras.now = { now }
++        var slow: CheckedContinuation<ModelOptions, Never>?
++        var reads = 0
++        var bars = 0
++        var published = 0
++        let ready = AsyncStream<Void>.makeStream()
++        var events = ready.stream.makeAsyncIterator()
++        let before = catalog("a")
++        func load(_ options: ModelOptions, _ generation: Int, manual: Bool = false) {
++            extras.load(options, generation: generation, manual: manual, picker: {
++                reads += 1
++                if reads == 1 {
++                    return await withCheckedContinuation { slow = $0; ready.continuation.yield() }
++                }
++                return catalog("b", percent: 64)
++            }, credits: {
++                bars += 1
++                if bars == 2 { throw CancellationError() }
++                return ["available": true, "plan_bar": ["fill_fraction": 0.8]]
++            }, valid: { true }, changed: {
++                published += 1
++                ready.continuation.yield()
++            })
++        }
++        load(before, 1)
++        load(before, 1)
++        _ = await events.next()
++        _ = await events.next()
++        #expect(reads == 1 && bars == 1 && extras.refreshing)
++        #expect(extras.bars?.gauges.first?.left == 0.8)
++        let first = UsageLimitsModel.blocks(before.mergingOnDemand(extras.demand), currentProvider: "")
++        #expect(first.first?.provider == "fast" && first.first?.gauges.first?.left == 0.72)
++        // A cold readback can replace a login without changing slug or generation.
++        let after = catalog("b")
++        load(after, 1)
++        _ = await events.next()
++        slow?.resume(returning: catalog("a", percent: 2))
++        await Task.yield()
++        #expect(reads == 2 && bars == 1 && published == 2)
++        #expect(after.mergingOnDemand(extras.demand).providers.first?.usage?.windows.first?.usedPercent == 64)
++        #expect(before.mergingOnDemand(extras.demand).providers.first?.usage?.windows.isEmpty == true)
++        load(after, 2)
++        _ = await events.next()
++        #expect(extras.bars == nil && reads == 2)
++        load(after, 3, manual: true)
++        _ = await events.next()
++        _ = await events.next()
++        #expect(reads == 3 && bars == 3 && !extras.refreshing)
++        extras.expire(at: now.addingTimeInterval(900))
++        #expect(extras.bars == nil && extras.demand == nil)
++    }
++
++    @Test func cancellationAndAccountLossRejectLateReplies() async {
++        let extras = UsageSupplements()
++        var accepted = 0
++        final class Owner { var active = true }
++        let owner = Owner()
++        let gate = AsyncStream<Void>.makeStream()
++        var events = gate.stream.makeAsyncIterator()
++        var picker: CheckedContinuation<ModelOptions, Never>?
++        var bars: CheckedContinuation<JSONValue, Never>?
++        extras.load(catalog("a"), generation: 1, manual: false, picker: {
++            await withCheckedContinuation { picker = $0; gate.continuation.yield() }
++        }, credits: {
++            await withCheckedContinuation { bars = $0; gate.continuation.yield() }
++        }, valid: { owner.active }, changed: { accepted += 1 })
++        _ = await events.next()
++        _ = await events.next()
++        owner.active = false
++        picker?.resume(returning: catalog("a", percent: 1))
++        extras.cancel(except: 2)
++        bars?.resume(returning: ["available": true, "plan_bar": ["fill_fraction": 0.8]])
++        await Task.yield()
++        #expect(accepted == 0 && !extras.refreshing && extras.bars == nil && extras.demand == nil)
++    }
++
++    @Test func ambiguousOrSignedOutAccountsNeverSupplyWindows() {
++        let base = catalog("a")
++        var duplicate = catalog("a", percent: 10)
++        duplicate.providers.append(duplicate.providers[0])
++        var signedOut = catalog("a", percent: 10)
++        signedOut.providers[0].authenticated = false
++        let pool = ModelOptions(json: ["providers": [
++            ["slug": "studio", "account_id": "a", "usage": [
++                "windows": [["label": "Session", "used_percent": 1]],
++                "accounts": [["id": "other", "state": "unknown"]]
++            ]]
++        ]])
++        for response in [duplicate, signedOut, pool] {
++            let usage = base.mergingOnDemand(response).providers.first?.usage
++            #expect(usage?.windows.isEmpty == true && usage?.unavailable == true)
++        }
++        let failed: JSONValue = ["ok": false, "available": true, "plan_bar": ["fill_fraction": 0.99]]
++        #expect(UsageLimitsModel.nousBarsBlock(json: failed, current: true) == nil)
++    }
++
++    @Test func expiryAndResetDropOnlyExpiredWindows() throws {
++        let now = Date(timeIntervalSince1970: 1_800_000_000)
++        let soon = now.addingTimeInterval(2)
++        let later = now.addingTimeInterval(11)
++        let options = ModelOptions(json: ["providers": [
++            ["slug": "studio", "usage": ["last_known": [
++                "as_of": .string(now.ISO8601Format()), "expires_at": .string(soon.ISO8601Format()),
++                "reason": "throttled", "windows": [["label": "Weekly", "used_percent": 51]]
++            ]]],
++            ["slug": "other", "usage": ["windows": [
++                ["label": "Session", "used_percent": 100, "resets_at": .string(later.ISO8601Format())]
++            ]]]
++        ]])
++        let blocks = UsageLimitsModel.blocks(options, currentProvider: "", now: now)
++        #expect(blocks.first?.notes.first?.contains("refresh throttled") == true)
++        #expect(blocks.first?.gauges.first?.stale == true)
++        #expect(UsageTiming.next(blocks, now: now) == soon)
++        let remaining = UsageTiming.current(blocks, now: soon)
++        #expect(remaining.count == 1 && remaining.first?.gauges.first?.left == 0)
++        #expect(UsageTiming.next(remaining, now: soon) == later)
++        #expect(UsageTiming.current(blocks, now: later).isEmpty)
++        #expect(UsageLimitsModel.blocks(options, currentProvider: "", now: later).isEmpty)
++    }
++
++    @Test func pausedSceneStopsRetriesWhileAnotherCompletes() async {
++        var active = true
++        var reads = 0
++        var published = 0
++        await OpenClawUsageRefresh.run(valid: { active }, request: {
++            reads += 1
++            return ["refreshing": true]
++        }, receive: { _, _ in published += 1 }, sleep: { _ in active = false })
++        #expect(reads == 1 && published == 1)
++        var other = 0
++        await OpenClawUsageRefresh.run(valid: { true }, request: {
++            other += 1
++            return ["refreshing": .bool(other < 3)]
++        }, receive: { _, _ in }, sleep: { _ in })
++        #expect(other == 3)
++        active = true
++        await OpenClawUsageRefresh.run(valid: { active }, request: {
++            reads += 1
++            active = false
++            return ["refreshing": true]
++        }, receive: { _, _ in published += 1 }, sleep: { _ in })
++        #expect(reads == 2 && published == 1)
++    }
++}

@@ -58,6 +58,17 @@ test('full-text matches need an exact visible Bot and session, including a live 
   assert.equal(active.preview,'Last reply')
 })
 
+test('stored chat search matches the spoken words but never the memo path', async () => {
+  const content = 'MEDIA:"/fixture/voice-memo.wav"\n\nVoice memo transcript: The hazel sample.\nBring two.'
+  const service = async (call: HttpRequest) => call.path.endsWith('/messages')
+    ? { ...history(call), messages: [{ role: 'user', content }] }
+    : { results: [{ session_id: 'main' }] }
+  const list = index([row('main')])
+  const result = await searchMessages(service, list, request)
+  assert.equal(result.matches[0].excerpt, 'The hazel sample. Bring two.')
+  assert.deepEqual((await searchMessages(service, list, { ...request, query: 'voice-memo.wav' })).matches, [])
+})
+
 test('missing full-text service keeps local preview, lineage, folder and title matches without a false success',async()=>{
   const rows=[
     row('preview',{preview:'A hazel shelf'}),row('lineage',{resolved_id:'hazel-new'}),

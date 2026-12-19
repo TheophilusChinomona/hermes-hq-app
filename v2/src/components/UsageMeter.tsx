@@ -5,6 +5,7 @@ import { providerMark } from '../shared/header-model'
 import { primaryWindow, type ProviderLimits } from '../shared/usageLimits'
 import { ProviderMark } from './ProviderMark'
 import { Button } from './ui'
+import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 
 const resetDate = new Intl.DateTimeFormat(undefined, {
   month: 'short',
@@ -453,9 +454,19 @@ export function UsageMeter({
   useEffect(() => cancel, [])
   useEffect(() => {
     if (mode === 'closed') return
-    setNow(Date.now())
-    const clock = window.setInterval(() => setNow(Date.now()), 60_000)
-    return () => window.clearInterval(clock)
+    let clock: number | undefined
+    const sync = () => {
+      window.clearInterval(clock)
+      if (windowHidden()) return
+      setNow(Date.now())
+      clock = window.setInterval(() => setNow(Date.now()), 60_000)
+    }
+    onVisibilityChange(sync)
+    sync()
+    return () => {
+      offVisibilityChange(sync)
+      window.clearInterval(clock)
+    }
   }, [mode])
   useLayoutEffect(() => {
     const el = popup.current

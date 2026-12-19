@@ -4,6 +4,7 @@ import type { LiveAction, LiveView } from '../../shared/clawLive'
 import type { ShellPhase } from '../../shared/shells'
 import { errorText } from '../../shared/identity'
 import { Button, Spinner } from '../ui'
+import { viewerVisibility } from '../viewerVisibility'
 import { command, type SurfaceProps } from './liveCommand'
 
 const shortcuts = [
@@ -44,6 +45,8 @@ export function ClawBrowser({
   const [image, show] = useState<{ src: string; bytes: number; fallback: boolean }>()
   const [loaded, load] = useState(false)
   const stage = useRef<HTMLImageElement>(null)
+  const visible = useRef(true)
+  const credit = useRef<Extract<LiveAction, {action: 'ack'}> | undefined>(undefined)
   const ready = loaded && phase === 'connected'
   const control = ready && view.control
   const submit = (input: LiveAction) => command({ page, profile, view }, input)
@@ -51,10 +54,27 @@ export function ClawBrowser({
     fail('')
     void submit(input).catch((e) => fail(errorText(e)))
   }
+  const acknowledge = (bytes: number, invalid = false) => {
+    const ack = { action: 'ack' as const, bytes, ...(invalid && { invalid }) }
+    if (!visible.current) credit.current = ack
+    else void submit(ack).catch(() => {})
+  }
   useEffect(() => {
+    visible.current = true
+    const observe = viewerVisibility(next => {
+      visible.current = next
+      // The gateway keeps only its newest pending frame while waiting for
+      // credit. The hidden renderer decodes at most one in-flight image.
+      if (next && credit.current) {
+        const ack = credit.current
+        credit.current = undefined
+        void submit(ack).catch(() => {})
+      }
+    })
     let last = '',
       previous = ''
     const clear = () => {
+      credit.current = undefined
       if (previous) URL.revokeObjectURL(previous)
       if (last) URL.revokeObjectURL(last)
       last = previous = ''
@@ -81,6 +101,7 @@ export function ClawBrowser({
     })
     send({ action: 'start' })
     return () => {
+      observe()
       off()
       clear()
     }
@@ -208,13 +229,13 @@ export function ClawBrowser({
             onLoad={(e) => {
               if (e.currentTarget.src === image.src) {
                 load(true)
-                send({ action: 'ack', bytes: image.bytes })
+                acknowledge(image.bytes)
               }
             }}
             onError={() => {
               load(false)
               fail('Unable to display this image.')
-              void submit({ action: 'ack', bytes: image.bytes, invalid: true }).catch(() => {})
+              acknowledge(image.bytes, true)
             }}
             onClick={(e) => {
               if (!control) return

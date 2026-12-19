@@ -13,6 +13,11 @@
   -webkit-font-smoothing: antialiased;
   interpolate-size: allow-keywords;
 }
+/* A minimized Mac window can keep Chromium focus. Stop the inherited
+   caret timer without blurring an editor or changing its selection. */
+:root[data-window-hidden] {
+  caret-animation: manual;
+}
 * {
   box-sizing: border-box;
   outline: none;
@@ -303,9 +308,8 @@ svg {
   transform-origin: center;
   transform-box: fill-box;
 }
-.face:not(.still) .eyes {
-  animation: blink 5.1s infinite;
-  animation-delay: var(--blink);
+.face[data-blink] .eyes {
+  animation: blink 357ms max(0ms, calc(4743ms + var(--blink)));
 }
 .face.working .face-body {
   animation: sway 1.45s ease-in-out infinite alternate;
@@ -315,12 +319,11 @@ svg {
 }
 @keyframes blink {
   0%,
-  93%,
   100% {
     transform: scaleY(1);
   }
-  95%,
-  96% {
+  28.571%,
+  42.857% {
     transform: scaleY(0.11);
   }
 }

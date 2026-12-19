@@ -205,7 +205,7 @@ test('All Gateways keeps same-named Bots separate and ends only confirmed activi
     await remote.locator('#composer').fill('Remote only')
     const account=await remote.evaluate(()=>window.hq.call('gatewayList',undefined))
     await remote.evaluate(id=>window.hq.call('gatewayRename',{id,name:'Office'}),account.active)
-    await expect(remote.getByRole('button',{name:'Office Connected Account menu',exact:true})).toBeVisible()
+    await expect(remote.locator('.side-footer').getByRole('button',{name:/Office Connected/})).toBeVisible()
     await remote.evaluate(()=>window.hq.call('gatewayUse',{id:''}))
     await resize(520,500)
     await page.emulateMedia({colorScheme:'light',reducedMotion:'reduce'})

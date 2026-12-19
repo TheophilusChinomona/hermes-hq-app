@@ -1,6 +1,7 @@
 import { BrowserWindow, dialog, nativeTheme, systemPreferences, type WebContents } from 'electron'
 import { join } from 'node:path'
 import { titleAction } from './desktopMenu'
+
 import {
   isViewer,
   type ViewerKind,
@@ -8,6 +9,36 @@ import {
   type UtilityCommand,
   type UtilityIntent,
 } from '../src/shared/utilityWindows'
+
+export function publishWindowVisibility(win: BrowserWindow) {
+  const web = win.webContents
+  let previous: boolean | undefined
+  const present = (visible: boolean) => {
+    if (previous === visible || web.isDestroyed()) return
+    previous = visible
+    web.send('hq:viewer-visible', visible)
+  }
+  const reconcile = () => {
+    if (!win.isDestroyed()) present(win.isVisible() && !win.isMinimized())
+  }
+  win.on('hide', () => present(false))
+  win.on('minimize', () => present(false))
+  win.on('show', () => present(true))
+  win.on('restore', () => present(true))
+  win.on('focus', () => { if (!win.isMinimized()) present(true) })
+  web.on('did-finish-load', () => {
+    // A new window is intentionally created hidden. did-finish-load can
+    // precede its first show, and macOS can omit the initial show event.
+    // On reload, replay the last explicit transition to the new preload.
+    if (previous !== undefined && !web.isDestroyed()) web.send('hq:viewer-visible', previous)
+  })
+  // A native order-out can omit both hide and renderer visibilitychange.
+  // This local check sends no IPC unless the state actually changed.
+  const fallback = setInterval(reconcile, 10_000)
+  fallback.unref()
+  win.once('closed', () => clearInterval(fallback))
+  return () => present(true)
+}
 
 type Child = { win: BrowserWindow; view: UtilityLaunch; dirty: boolean; tools: Set<string> }
 const titles = {
@@ -186,6 +217,7 @@ export class UtilityWindows {
     const web = win.webContents,
       child = { win, view, dirty: false, tools: new Set<string>() }
     this.children.set(web, child)
+    const presented = publishWindowVisibility(win)
     web.setWindowOpenHandler(() => ({ action: 'deny' }))
     web.on('will-navigate', (e) => e.preventDefault())
     web.on('will-attach-webview', (e) => e.preventDefault())
@@ -222,6 +254,7 @@ export class UtilityWindows {
       if (!win.isDestroyed()) await ready
       if (win.isDestroyed()) throw Error()
       win.show()
+      presented()
       win.focus()
     } catch {
       if (!win.isDestroyed()) win.destroy()

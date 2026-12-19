@@ -28,22 +28,6 @@ export function hqSwatch(color: HeadColor): string {
   return `linear-gradient(150deg, ${top}, ${mid} 32%, ${accent} 79%, ${base})`
 }
 
-function expression(pose: FaceActivity | undefined, color: string): string {
-  if (pose === 'success' || pose === 'failure') {
-    const d = pose === 'success'
-      ? 'M-11 -2l4 -4 4 4 M3 -2l4 -4 4 4 M-7 4Q0 11 7 4'
-      : 'M-10 -7l6 6m0 -6l-6 6 M4 -7l6 6m0 -6l-6 6 M-7 8Q0 1 7 8'
-    return `<path transform="scale(10)" fill="none" stroke="${color}" stroke-linecap="round" stroke-linejoin="round" stroke-width="4" d="${d}"/>`
-  }
-  if (pose === 'replying') {
-    return '<rect x="-95" y="-37" width="45" height="74" rx="22"/>'
-      + '<rect x="-22" y="-73" width="45" height="146" rx="22"/>'
-      + '<rect x="51" y="-37" width="45" height="74" rx="22"/>'
-  }
-  return '<rect x="-97.5" y="-68" width="60" height="136" rx="30"/>'
-    + '<rect x="37.5" y="-68" width="60" height="136" rx="30"/>'
-}
-
 export function hqMarkup(head: Head, id: string, size: number, front: boolean, pose?: FaceActivity): string {
   const form = art.forms[head.form as HQForm]
   const { eyeX, eyeY, eyeTilt, eyeScale, dotX, dotY } = form
@@ -54,9 +38,14 @@ export function hqMarkup(head: Head, id: string, size: number, front: boolean, p
   const eyes = monochrome ? inkEyes : head.color === 'paper' ? '#171520' : 'light-dark(#ffffff, #171520)'
   const fill = `url(#${id}body)`
   const outline = head.color === 'paper' ? ' stroke="#B8AD95" stroke-width="6"' : ''
-  const x = front ? 506 : pose ? 510 + .27 * (eyeX - 506) : eyeX
-  const y = front || pose ? 506 + .69 * (eyeY - 447) : eyeY
-  const tilt = front ? 0 : pose ? -10 + .45 * (eyeTilt + 23) : eyeTilt
+  // Keep the same pair of capsule eyes through every activity. The neutral
+  // position also anchors each eye's independent motion in the live view.
+  // Sparkle's lower notches need more clearance when the eyes read down.
+  const y = 'centerY' in form ? form.centerY : 506 + .69 * (eyeY - 447)
+  const rest = !front && !pose
+    ? `translate(${(eyeX - 506) / eyeScale} ${(eyeY - y) / eyeScale}) rotate(${eyeTilt}) `
+    : ''
+  const eye = (x: number) => `<rect x="-30" y="-68" width="60" height="136" rx="30" transform="${rest}translate(${x} 0)"/>`
   const dot = size >= 32 && head.accentDot === true
   const gradient = `<linearGradient id="${id}body" x1=".32" y1="0" x2=".85" y2="1">`
     + `<stop stop-color="${top}"/><stop offset=".32" stop-color="${mid}"/>`
@@ -69,8 +58,8 @@ export function hqMarkup(head: Head, id: string, size: number, front: boolean, p
   return `<defs>${gradient}${cutout}</defs><g transform="scale(${1024 / 638}) translate(-188 -192)">`
     + `<g class="dh-body"><g${dot ? ` mask="url(#${id}gap)"` : ''}>`
     + `<path class="dh-shell" d="${form.path}" transform="rotate(${form.rotation} 506 512)" fill="${fill}"${outline}/></g>`
-    + `<g transform="translate(${x} ${y}) rotate(${tilt}) scale(${eyeScale})">`
-    + `<g class="dh-face" fill="${eyes}" style="--blink:-${(dotX * 53) % 5100}ms">${expression(pose, eyes)}</g></g>`
+    + `<g transform="translate(506 ${y}) scale(${eyeScale})">`
+    + `<g class="dh-face" fill="${eyes}" style="--blink:-${(dotX * 53) % 5100}ms">${eye(-67.5)}${eye(67.5)}</g></g>`
     + (dot ? `<circle class="dh-accent" cx="${dotX}" cy="${dotY}" r="61" fill="url(#${id}dot)"/>` : '')
     + '</g></g>'
 }

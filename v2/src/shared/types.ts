@@ -57,6 +57,7 @@ export interface Bot extends Face {
   session?: string
   photo?: boolean
   members?: string[]
+  sessionStamp?: string
   roomRevision?: number
   localRoom?: boolean
   appRoom?:boolean
@@ -82,10 +83,16 @@ export interface Attachment {
   mime: string
   bytes: number
   url?: string
+  /** Window-local ticket for a user image in verified local history. */
+  thumbnail?: string
   path?: string
+  /** Where a Bot placed this file, as an offset into the message text. */
+  at?: number
 }
 export interface Message {
   id: string
+  /** Display marker preserved when a memo is reduced to text for offline reading. */
+  isVoiceMemo?: boolean
   voiceTitle?: string
   /** v1 speech turn tags. An explicit empty list disables legacy matching. */
   voiceFolds?: string[]
@@ -173,6 +180,13 @@ export interface Page {
   reset?: boolean
 }
 export interface Chat extends Page {
+  // Main issues this only for a verified, quiet subscription. A warm open
+  // still checks the current snapshot before retaining the existing rows.
+  historyToken?: string
+  reuseHistory?: boolean
+  // An idle background resume installs the event subscription only.
+  // It does not authorize reads or actions from a retained transcript.
+  subscriptionOnly?: true
   sid?: string
   title?: string
   running: boolean
@@ -207,6 +221,9 @@ export interface Chat extends Page {
   readonly?: string
   groupActions?: W.RoomDriverStatus['pending_actions']
   groupPause?:string
+  // Which group the loaded rows came from. Unlike groupWindow it survives a reconnect.
+  groupSource?: string
+  groupWindow?: { identity: string; seq: number; pause?: string; events: boolean }
   groupActivity?:W.RoomMemberActivity[]
   groupMethods?:string[]
   groupError?:string
@@ -222,6 +239,7 @@ export interface Thread extends Chat {
   helpers?: import('./helpers').Helper[]
   promptDisconnected?: boolean
   cachedAt?:number
+  openingRows?: Message[]
   waitingReason?:string
   pendingThought?:string
   thinkingSince?:number
@@ -245,12 +263,13 @@ export interface Thread extends Chat {
   submitting?: boolean
   streamId?: string
   /** Transient input only. Never copy raw stream data onto a Message or into storage. */
-  segmentBuffer?: { id: string; run?: string; segment?: number; source: string; since: number }
+  segmentBuffer?: { id: string; run?: string; segment?: number; source: string; since: number; incomplete?: boolean }
   turn?: { id: string; since: number }
   activity?: string
   modelOverride?: W.CanonicalModelOverride
 }
 export type DesktopEvent =
+  | { kind: 'openingHistory'; id: string; profile: string; sid: string; rows: Message[] }
   | { kind: 'linkedChat'; token: string; view: import('./linkedBots').LinkedView }
   | import('./macShortcuts').ShortcutEvent
   | {kind:'macShareReady'}
@@ -485,9 +504,12 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   recentChats: [undefined, import('./continuity').Shelf|undefined]
   keepChats: [import('./continuity').Shelf,void]
   clearChats: [undefined,void]
-  draftIndex: [undefined,import('./continuity').DraftIndex[]]
+  draftIndex: [undefined | { generation: string }, import('./continuity').DraftIndex[]]
   draftFiles: [import('./continuity').DraftRef & {ids:string[];links?:string[]},void]
-  restoreFiles: [import('./continuity').DraftRef, Attachment[]]
+  restoreFiles: [
+    { generation: string } & (import('./continuity').DraftRef | { finish: true }),
+    Attachment[] | undefined,
+  ]
   preferenceSync: [import('./sync').SyncRequest,import('./sync').SyncAnswer]
   gatewayReadOnly:[{enabled:boolean},boolean]
   gatewayRename: [{id:string;name:string},RemoteGatewayState]
@@ -526,6 +548,8 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   tileSnapshot: [import('./tiles').TileSnapshot, Uint8Array|undefined]
   artifactList:[import('./artifacts').ArtifactQuery,import('./artifacts').ArtifactResult]
   remotePreview:[import('./artifacts').ArtifactRef,FilePreview & {path:string}]
+  historyThumbnail: [{ ticket: string }, string | undefined]
+  replyImage:[import('./artifacts').ArtifactRef,FilePreview|undefined]
   artifactPreview:[import('./artifacts').ArtifactRef,FilePreview & {path:string}]
   tilePreview: [{ profile: string; id: string; media?:boolean }, FilePreview & {managedTile?:boolean; usage?:import('./dashboard').TileUsage}]
   terminalOpen: [import('./setup').TerminalOpen, void]
@@ -605,7 +629,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   cancelSetup: [{id:string},void]
   roster: [{ restart?: boolean; start?: boolean; setupId?:string }, Bot[]]
   preview: [{ profile: string }, Partial<Bot>]
-  open: [ChatRef & { connect?: 'retry' | 'start'; showCards?: boolean }, Chat]
+  open: [ChatRef & { connect?: 'retry' | 'start'; showCards?: boolean; opening?: string; historyToken?: string; background?: boolean }, Chat]
   history: [{ profile: string; sid: string; cursor: string }, Page]
   withdrawQueued:[{profile:string;sid:string;admission:string;text:string;generation:number},boolean]
   branch: [
@@ -800,6 +824,8 @@ export interface Bridge {
   terminalListen(fn: (packet: import('./setup').TerminalOutput) => void): () => void
   clawLiveListen(fn:(packet:import('./clawLive').LivePacket)=>void):()=>void
   screenSend(id: string, data: ArrayBuffer): void
+  tileListen(fn: (event: import('./tileWindow').TileWindowEvent) => void): () => void
+  viewerVisible?(fn: (visible: boolean) => void): () => void
   screenListen(fn: (packet: ScreenPacket) => void): () => void
 }
 declare global {

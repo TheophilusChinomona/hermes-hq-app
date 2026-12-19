@@ -1,3 +1,4 @@
+import { conversationFrame } from './threadViews'
 import { startReplyReader } from './replyReader'
 import { messageColors, presentation } from './shared/macTheme'
 import {usePluginUpdateChecks} from './pluginUpdates'
@@ -56,6 +57,7 @@ import { IncomingShare } from './components/IncomingShare'
 import { Modals } from './components/Modals'
 import { Spinner, useMedia } from './components/ui'
 import { load, warmIdle } from './lazy'
+import { bindWindowVisibility } from './windowVisibility'
 import type { HeadColor } from './hq/heads/head'
 import { INK, TONES } from './hq/heads/robot'
 import './tokens.css'
@@ -239,7 +241,7 @@ function App() {
   const gatewayName = useHQ((s) => s.host?.gatewayName)
   const prefs = useHQ((s) => s.prefs)
   const key = useHQ((s) => s.key),
-    t = useHQ((s) => s.threads[s.key]),
+    t = useHQ((s) => conversationFrame(s.threads[s.key])),
     bot = useHQ((s) => s.bots.find((b) => b.id === s.active))
   const manage = useHQ((s) => s.manage),
     sidebarOpen = useHQ((s) => s.sidebarOpen),
@@ -559,6 +561,7 @@ function App() {
     </div>
   )
 }
+bindWindowVisibility()
 createRoot(document.getElementById('root')!).render(
   <Boundary>
     <App />

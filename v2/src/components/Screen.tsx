@@ -59,7 +59,7 @@ export function Screen({ bot }: { bot: Bot }) {
     })
     async function start() {
       const { default: Viewer } = await import('@novnc/novnc')
-      if (!mounted) return
+      if (!mounted || wire.readyState === 3) return
       rfb = viewer.current = new Viewer(root, wire, { shared: true })
       rfb.scaleViewport = true
       rfb.resizeSession = false
@@ -67,8 +67,9 @@ export function Screen({ bot }: { bot: Bot }) {
       rfb.focusOnClick = false
       rfb.showDotCursor = true
       rfb.addEventListener('connect', () => {
-        if (mounted) {
+        if (mounted && wire.readyState === 1) {
           clearTimeout(timeout)
+          wire.connected()
           setReady(true)
         }
       })

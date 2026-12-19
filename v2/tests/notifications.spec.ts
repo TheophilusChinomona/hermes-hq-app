@@ -139,7 +139,8 @@ test('a finished process is resolved on its originating chat once and credit cha
   await expect.poll(()=>requests().length).toBeGreaterThan(0)
   const before=requests().length
   send('terminal.close',{process_id:'print-81'})
-  await expect.poll(()=>requests().length).toBe(before+1)
+  // The notice reads the list once. A visible work shelf may refresh as well.
+  await expect.poll(()=>requests().length).toBeGreaterThan(before)
   send('notification.show',{key:'credits.depleted',text:'Private',id:'first'})
   await expect(page.getByText('Private',{exact:true})).toBeVisible()
   expect(await alerts()).toEqual([])
@@ -147,10 +148,12 @@ test('a finished process is resolved on its originating chat once and credit cha
   await page.getByRole('menuitem',{name:/^New chat/}).click()
   await expect(page.locator('.chat-title .chat-name')).toHaveText('New chat')
   await page.locator('#composer').fill('Keep my draft')
+  const settled=requests().length
   send('terminal.close',{process_id:'print-80'})
   send('terminal.close',{process_id:'print-80'})
   await expect.poll(alerts).toEqual([['Jasper','A background process failed.']])
-  expect(requests().length).toBe(before+2)
+  // The repeated event is ignored, and a covered chat does not refresh its shelf.
+  expect(requests().length).toBe(settled+1)
   await page.evaluate(()=>{document.hasFocus=()=>false})
   send('notification.show',{key:'credits.restored',title:'Update',id:'again'})
   send('notification.show',{key:'credits.restored',title:'Update',id:'again'})

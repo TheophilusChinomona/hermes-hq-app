@@ -9,6 +9,7 @@ export const useSessionChanges = create<{
   pending: Deletion[]
   busy: string[]
   version: number
+  localRevision?: number
   restore?: { profile: string; sid: string; row: SessionRow }
 }>(() => ({ pending: [], busy: [], version: 0 }))
 

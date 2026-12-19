@@ -1,5 +1,28 @@
 import { test, expect, jasper } from './support/fixture'
 
+test('minimized editors stop blinking and restore the insertion point for the first key', async ({
+  hq: { app, page },
+}) => {
+  await jasper(page)
+  const editor = page.locator('#composer')
+  await editor.fill('Keep these words')
+  await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(5, 5))
+  const caret = () => editor.evaluate(el => getComputedStyle(el).getPropertyValue('caret-animation'))
+  await expect.poll(caret).toBe('auto')
+  const win = await app.browserWindow(page)
+  try {
+    await win.evaluate(w => w.minimize())
+    await expect.poll(caret, { timeout: 13_000 }).toBe('manual')
+  } finally {
+    await win.evaluate(w => { w.restore(); w.show(); w.focus() })
+    await win.dispose()
+  }
+  await expect.poll(caret).toBe('auto')
+  await expect(editor).toBeFocused()
+  await page.keyboard.type('all ')
+  await expect(editor).toHaveValue('Keep all these words')
+})
+
 test('system contrast and reduced transparency apply live without changing the saved appearance', async ({
   hq: { page, resize },
 }, info) => {

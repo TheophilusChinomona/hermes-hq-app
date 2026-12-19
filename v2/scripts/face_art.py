@@ -11,14 +11,15 @@ def generate(output: Path):
 nonisolated enum HQFaceArt {
     struct Form: Sendable {
         let path, inkAccent: String
-        let rotation, eyeX, eyeY, eyeTilt, eyeScale, dotX, dotY: Double
+        let rotation, eyeX, eyeY, eyeTilt, eyeScale, dotX, dotY, centerY: Double
     }
     static let forms: [String: Form] = [''']
     for key, form in art['forms'].items():
         if form['inkAccent'] not in art['palettes']:
             raise ValueError(f'Unknown HQ accent color for {key}')
+        form.setdefault('centerY', 506 + .69 * (form['eyeY'] - 447))
         fields = ', '.join(f'{k}: {json.dumps(form[k])}' for k in
-                           ('path', 'inkAccent', 'rotation', 'eyeX', 'eyeY', 'eyeTilt', 'eyeScale', 'dotX', 'dotY'))
+                           ('path', 'inkAccent', 'rotation', 'eyeX', 'eyeY', 'eyeTilt', 'eyeScale', 'dotX', 'dotY', 'centerY'))
         lines.append(f'        {json.dumps(key)}: Form({fields}),')
     if art['palettes'].keys() != art['darkPalettes'].keys():
         raise ValueError('HQ light and dark palettes must have the same colors')

@@ -102,10 +102,6 @@
   border-radius: var(--radius-group);
   padding: 6px 10px;
 }
-.memo-playback small {
-  color: inherit;
-  display: block;
-}
 .memo-playback details {
   margin-top: 4px;
   overflow-wrap: anywhere;

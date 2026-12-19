@@ -1,3 +1,9 @@
+export const hqLinks = {
+  website: 'https://gethermeshq.com',
+  github: 'https://github.com/mrcharlesiv/hermes-hq-app',
+  discord: 'https://discord.gg/KP9cDXD6ET',
+} as const
+
 export type DesktopMenu={
   ready:boolean
   editing?:boolean

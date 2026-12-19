@@ -1,7 +1,7 @@
 import {openSide} from '../store'
 import { visibleQuestions } from '../shared/questions'
 import { ChatAnnouncements } from './ChatAnnouncements'
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
   VolumeX,
   ArrowDown,
@@ -41,11 +41,13 @@ import {alias} from '../shared/providerMenus'
 import { ActivityGroup, ChatNotices } from './ChatNotices'
 import { Composer } from './Composer'
 import { CommandResults } from './CommandResults'
-import {threadActions,threadIndex,ThreadMarkers} from './Threads'
+import {threadActions,ThreadMarkers} from './Threads'
+import {noMarkers, sameData, threadIndex, type Placements, type Placement} from './historyData'
+import { HistoryWindow, useTranscriptScroll } from './HistoryWindow'
 import {ChatTabs} from './ChatTabs'
 import { ChatFind } from './ChatFind'
 import { Bubble, ToolGroup } from './Message'
-import { chunks } from '../shared/chat-steps'
+import { chunks, type Chunk } from '../shared/chat-steps'
 import { foldVoiceTurns } from '../shared/voiceRecord'
 import { viewingActions } from './chatViewing'
 import {folderActions} from './ChangedFiles'
@@ -91,6 +93,52 @@ function dayFormatter(timeZone: string) {
   return fmt
 }
 
+type Group = Chunk & { stamp?: string }
+
+// A card answers against an exact live message, including inside a tool
+// bundle. An identical transcript received after a replay has fresh owners.
+function sameOwners(a: Group, b: Group): boolean {
+  return a.source === b.source && (!a.activity || (!!b.activity && a.activity.length === b.activity.length &&
+    a.activity.every((child, i) => sameOwners(child, b.activity![i]))))
+}
+
+const HistoryGroup = memo(function HistoryGroup({
+  group: g, chatKey, focus, markers, nested, count, expanded, toggle,
+}: {
+  group: Group
+  chatKey: string
+  focus: boolean
+  markers?: Placement[]
+  nested: Placements
+  count?: number
+  expanded: boolean
+  toggle: (id: string) => void
+}) {
+  if (g.activity) return <ThreadMarkers.Provider value={nested}>
+    <ActivityGroup group={g} chatKey={chatKey} />
+  </ThreadMarkers.Provider>
+  if (g.cards && g.source) return <ResultCards chatKey={chatKey} source={g.source} cards={g.cards} />
+  if (g.tools) return <ToolGroup rows={g.tools} notes={g.notes} />
+  return <>
+    {g.stamp && <time className="time-break">{g.stamp}</time>}
+    <Bubble m={g.message!} join={!g.stamp && g.join} focus={focus} markers={markers}
+      fold={count ? { count, expanded, toggle: () => toggle(g.id) } : undefined} />
+  </>
+}, (a,b) => a.chatKey === b.chatKey && a.focus === b.focus && a.markers === b.markers &&
+  a.nested === b.nested && a.count === b.count && a.expanded === b.expanded &&
+  a.toggle === b.toggle && sameOwners(a.group, b.group) && sameData(a.group, b.group))
+
+function cachedFormat(format: Intl.DateTimeFormat) {
+  const cache = new Map<number, string>()
+  return (time: number) => {
+    const prior = cache.get(time)
+    if (prior !== undefined) return prior
+    const text = format.format(time)
+    cache.set(time, text)
+    return text
+  }
+}
+
 export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; showInfo: boolean; covered: boolean }) {
   const prefs = useHQ((s) => s.prefs),
     key = useHQ((s) => s.key)
@@ -113,13 +161,9 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
   const folders = (at||filesButton) && !claw && !bot.members ? folderActions(key) : []
   const scroller = useRef<HTMLDivElement>(null),
     content = useRef<HTMLDivElement>(null)
-  const previousBounds = useRef<{height:number;viewport:number}|undefined>(undefined)
-  const follows = useRef(true),
-    jumping = useRef(false),
-    attached = useRef(false),
-    older = useRef(false)
-  const [jump, jumpTo] = useState(false),
-    [paging, loading] = useState(false)
+  const { scroll, jump } = useTranscriptScroll(key, t.sid)
+  const older = useRef(false)
+  const [paging, loading] = useState(false)
   const [over, dropOver] = useState(false)
   const dragTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => {
@@ -151,12 +195,22 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
   const browserOpen = useHQ((s) => s.browserOpen)
   const remote = useHQ((s) => isRemote(s.host))
   const replyOpen = useHQ((s) => !!s.reply)
-  const markers=useMemo(()=>threadIndex(prefs,t),[prefs.replyLinks,prefs.sessionPrefs,t.sid,t.rows,t.profile])
+  const previousMarkers = useRef(noMarkers)
+  const markers = useMemo(() => threadIndex(prefs, t, previousMarkers.current),
+    [prefs.replyLinks, prefs.sessionPrefs, t.sid, t.rows, t.profile])
+  useLayoutEffect(() => { previousMarkers.current = markers }, [markers])
+  const day = useMemo(() => cachedFormat(dayFormatter(prefs.timezone || '')), [prefs.timezone])
+  const stampText = useMemo(() => cachedFormat(stampFormatter(prefs.language || '', prefs.timezone || '')),
+    [prefs.language, prefs.timezone])
   const activeRun = t.running ? t.turn?.id : undefined
   const [expandedVoice, expandVoice] = useState(() => new Set<string>())
+  const toggleVoice = useCallback((id: string) => expandVoice(previous => {
+    const next = new Set(previous)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  }), [])
   const { grouped, live, voiceCounts } = useMemo(() => {
-    const format = stampFormatter(prefs.language || '', prefs.timezone || '')
-    const day = dayFormatter(prefs.timezone || '')
     let prior = 0
     const excluded = new Set(markers.keys())
     if (target) excluded.add(target)
@@ -167,13 +221,13 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       changes: prefs.fileChanges,
       busy: t.running,
       reveal: !!target,
-      day: (time) => day.format(time),
+      day,
     })
     const grouped = groups.map((g) => {
       const at = g.message?.time
       const stamp =
-        at && prior && (at - prior >= 15 * 60 * 1000 || day.format(prior) !== day.format(at))
-          ? format.format(at)
+        at && prior && (at - prior >= 15 * 60 * 1000 || day(prior) !== day(at))
+          ? stampText(at)
           : undefined
       if (at) prior = at
       return { ...g, stamp }
@@ -190,100 +244,39 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
     prefs.toolLayout,
     prefs.richCards,
     prefs.fileChanges,
-    prefs.language,
-    prefs.timezone,
+    stampText,
+    day,
     target,
   ])
-  const bottom = (smooth = false) => {
-    const el = scroller.current
-    if (!el) return
-    previousBounds.current = { height: el.scrollHeight, viewport: el.clientHeight }
-    jumping.current =
-      smooth &&
-      el.scrollHeight - el.clientHeight - el.scrollTop > 1 &&
-      !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    el.scrollTo({ top: el.scrollHeight, behavior: jumping.current ? 'smooth' : 'instant' })
-    follows.current = true
-    jumpTo(false)
-  }
-  function trackScroll(el: HTMLDivElement) {
-    const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-    // Chromium can dispatch a scroll from reflow before ResizeObserver.
-    // A taller log or shorter viewport is not a request to scroll up.
-    const before = previousBounds.current
-    if (
-      follows.current &&
-      before &&
-      (before.height !== el.scrollHeight || before.viewport !== el.clientHeight) &&
-      !older.current &&
-      !find &&
-      !target
-    ) {
-      bottom()
-      return
-    }
-    previousBounds.current = { height: el.scrollHeight, viewport: el.clientHeight }
-    follows.current = gap < 70
-    jumpTo(gap > 120)
-    if (!find && el.scrollTop < 96 && gap > 140 && !older.current && attached.current) void more()
-  }
-  async function more(searching = false) {
+  const earlierControl = useCallback((button: HTMLButtonElement) => () => {
+    if (document.activeElement === button) scroller.current?.focus({ preventScroll: true })
+  }, [])
+  async function more() {
     const el = scroller.current
     if (older.current || !el || !t.next || t.loading || t.submitting) return
     older.current = true
     loading(true)
-    const top = el.scrollTop
-    const anchor = [...el.querySelectorAll<HTMLElement>('[data-mid]')].find(
-      (n) => n.getBoundingClientRect().bottom > 0,
-    )
-    const y = anchor?.getBoundingClientRect().top
     try {
       await earlier(key)
-      requestAnimationFrame(() => {
-        if (!searching && anchor?.isConnected && y != null)
-          el.scrollTop = top + anchor.getBoundingClientRect().top - y
-        older.current = false
-      })
     } catch (e) {
       toast(e)
-      older.current = false
     } finally {
+      older.current = false
       loading(false)
     }
   }
+  const targetLoaded = !!target && t.rows.some((row) => row.id === target)
   useLayoutEffect(() => {
-    const el = content.current
-    if (!el) return
-    const ro = new ResizeObserver(() => {
-      if (follows.current && !older.current) bottom()
-    })
-    ro.observe(el)
-    if (scroller.current) ro.observe(scroller.current)
-    return () => ro.disconnect()
-  }, [])
-  useLayoutEffect(() => {
-    if (!attached.current && (!t.loading || t.rows.length)) {
-      attached.current = true
-      bottom()
-    } else if (t.rows.at(-1)?.delivery === 'sending') bottom()
-    else if (follows.current && !older.current) bottom()
-  }, [t.rows.length, t.loading, t.submitting, prefs.toolLayout, prefs.showSteps, prefs.richCards, prefs.fileChanges])
-  useEffect(() => {
-    if (!target) return
+    const pane = scroller.current
+    if (!target || !pane) return
     const node = Array.from(content.current?.querySelectorAll<HTMLElement>('[data-mid]') ?? []).find(
       (el) => el.dataset.mid === target,
     )
-    if (node) {
-      follows.current = false
-      const transcript = node.querySelector<HTMLDetailsElement>('.memo-playback details')
-      if (transcript) transcript.open = true
-      node.scrollIntoView({ block: 'center', behavior: 'instant' })
-      if (!find) {
-        const timeout = setTimeout(() => set({ focusMessage: undefined }), 2000)
-        return () => clearTimeout(timeout)
-      }
-    }
-  }, [target, find, t.loading])
+    if (!node) return
+    scroll.center(pane, node)
+    const timeout = setTimeout(() => set({ focusMessage: undefined }), 2000)
+    return () => clearTimeout(timeout)
+  }, [target, scroll, targetLoaded])
   async function dropFiles(e: DragEvent) {
     e.preventDefault()
     dropOver(false)
@@ -322,7 +315,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
   )
   const detail = model && 'Model · ' + model.id
   return (
-    <ThreadMarkers.Provider value={markers}><main
+    <main
       className={starting ? 'chat session-start' : 'chat'}
       data-draft={draft || undefined}
       inert={covered}
@@ -342,7 +335,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
         if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) dropOver(false)
       }}
     >
-      <ChatAnnouncements thread={t} />
+      <ChatAnnouncements thread={t} quietConnection={replyOpen} />
       <header className="chat-header window-drag">
         {side && !starting && (
           <Button
@@ -450,10 +443,8 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       {find && (
         <ChatFind
           request={find}
-          rows={t.rows}
-          content={content}
-          scroller={scroller}
-          earlier={t.next ? () => more(true) : undefined}
+          scroll={scroll}
+          earlier={t.next ? more : undefined}
           paging={paging}
         />
       )}
@@ -467,32 +458,27 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
         onFocusCapture={(e) => {
           // Opening a review expands the selected card. Don't let the next
           // ResizeObserver update pull its controls back below the viewport.
-          if (e.target.closest('.result-choice form')) {
-            jumping.current = false
-            follows.current = false
-          }
-        }}
-        onScroll={(e) => {
-          // Intermediate frames of a jump must not restore the button or fetch older messages.
-          if (!jumping.current) trackScroll(e.currentTarget)
-        }}
-        onScrollEnd={(e) => {
-          if (!jumping.current) return
-          jumping.current = false
-          // An interrupted jump can finish above the latest message.
-          trackScroll(e.currentTarget)
+          if (e.target.closest('.result-choice form')) scroll.pause(e.currentTarget)
         }}
       >
         <div className="transcript-inner" ref={content}>
           {t.next && (
-            <button className="earlier" disabled={paging} onClick={() => void more()}>
+            <button className="earlier" ref={earlierControl} aria-label="Load earlier messages"
+              aria-busy={paging} aria-disabled={paging} onClick={() => void more()}>
               {paging ? <Spinner /> : 'Load earlier messages'}
             </button>
           )}
           {!!t.cachedAt && <div className="cached-chat" role="status">
             Last saved {new Date(t.cachedAt).toLocaleString()} · {t.loading?'Updating…':'Reconnect to send'}
           </div>}
-          {!t.rows.length && t.loading && (
+          {!t.rows.length && t.loading && t.openingRows?.map((row, i) => (
+            <div key={i} className={'message ' + row.role} aria-busy="true">
+              <div className="bubble-line"><div className="bubble">
+                <div className="user-content">{row.text}</div>
+              </div></div>
+            </div>
+          ))}
+          {!t.rows.length && t.loading && !t.openingRows?.length && (
             <div className="empty-state">
               <Spinner size={22} />
             </div>
@@ -542,31 +528,14 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
               )}
             </div>
           )}
-          {grouped.map((g) =>
-            g.activity ? (
-              <ActivityGroup group={g} chatKey={key} key={g.id} />
-            ) : g.cards && g.source ? (
-              <ResultCards key={g.id} chatKey={key} source={g.source} cards={g.cards} />
-            ) : g.tools ? (
-              <ToolGroup key={g.id} rows={g.tools} notes={g.notes} />
-            ) : (
-              <Fragment key={g.id}>
-                {g.stamp && <time className="time-break">{g.stamp}</time>}
-                <Bubble m={g.message!} join={!g.stamp && g.join} focus={g.id === target}
-                  fold={voiceCounts.has(g.id) ? {
-                    count: voiceCounts.get(g.id)!,
-                    expanded: expandedVoice.has(g.id),
-                    toggle: () => expandVoice((previous) => {
-                      const next = new Set(previous)
-                      if (next.has(g.id)) next.delete(g.id)
-                      else next.add(g.id)
-                      return next
-                    }),
-                  } : undefined}
-                />
-              </Fragment>
-            ),
-          )}
+          <HistoryWindow groups={grouped} find={!!find} target={target} scroll={scroll} onEarlier={more}>
+            {i => {
+              const g = grouped[i]
+              return <HistoryGroup group={g} chatKey={key} focus={g.id === target}
+                markers={markers.get(g.id)} nested={g.activity ? markers : noMarkers}
+                count={voiceCounts.get(g.id)} expanded={expandedVoice.has(g.id)} toggle={toggleVoice} />
+            }}
+          </HistoryWindow>
           {!bot.members && t.sid && !t.error && !t.cachedAt && !t.loading && !claw &&
             <CommandResults key={JSON.stringify([key,t.sid])} profile={bot.id} sid={t.sid} />}
           {!inHeader && !atBottom && indicator}
@@ -581,7 +550,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
             icon={ArrowDown}
             label="Scroll to bottom"
             size={16}
-            onClick={() => bottom(true)}
+            onClick={() => scroller.current && scroll.bottom(scroller.current)}
           />
         )}
         {!bot.members && t.sid && !t.profile.startsWith('room:') && !t.loading && (
@@ -605,6 +574,6 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
           <h2>Add files to {bot.name}</h2>
         </div>
       )}
-    </main></ThreadMarkers.Provider>
+    </main>
   )
 }

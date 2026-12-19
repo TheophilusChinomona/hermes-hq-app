@@ -8,6 +8,22 @@ import { GatewayClient } from '../vendor/hermes/node/gateway-client'
 
 const base = 'https://studio.example:10000/subpath/'
 
+test('closing during discovery aborts the in-flight grant and cannot launch a fallback', async () => {
+  let starts = 0, aborts = 0
+  const client = new GatewayClient({
+    source: 'gui', client: { name: 'hq-bot', version: '2' },
+    connect: (_start, _recover, signal) => new Promise((_resolve, reject) => {
+      starts++
+      signal!.addEventListener('abort', () => { aborts++; reject(Error('cancelled')) })
+    }),
+  })
+  client.start()
+  client.kill()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(starts, 1)
+  assert.equal(aborts, 1)
+})
+
 test('remote attach uses only the supplied HTTPS gateway and an encoded, single-use ticket', async () => {
   const grant = await remoteAttach(base, 'Bot-one', async (path, init) => {
     assert.equal(path, '/api/auth/ws-ticket')
@@ -207,4 +223,50 @@ test('local one-use grants still describe and create without a gateway.ready ann
   await client.request('session.create')
   assert.equal(calls[0].method, 'runtime.describe')
   assert.equal(calls.at(-1)?.params.profile, undefined)
+})
+
+test('a superseded attach bounds private deltas and retains approvals and receipts across a gap', async t => {
+  const client = new GatewayClient({ source: 'gui', client: {name: 'hq-bot', version: '2'},
+    connect: async () => { throw Error('No network in this test') } })
+  t.after(() => client.kill())
+  client.isCanonical = true
+  const seen: string[] = []
+  client.on('event', e => seen.push(e.type))
+  client.drain()
+  await Promise.resolve()
+  const emit = (type: string, seq: number, payload = {}) =>
+    Reflect.get(client,'publishWire').call(client,{type, seq, payload, session_id:'proof', replay_epoch:'epoch'})
+  const first = client.holdAttach('proof')
+  emit('approval.request', 1, {prompt_id: 'check'})
+  const privateBody = 'a'.repeat(16384)
+  for (let i = 2; i < 10002; i++) emit('message.delta', i, {display_content: 'x', text: privateBody})
+  const next = client.holdAttach('proof')
+  emit('message.complete', 10002, {text:'Done'})
+  assert.equal(next?.frames.length, 2)
+  client.settleAttach(first)
+  assert.equal(seen.length,0)
+  client.settleAttach(next, {replay_epoch:'epoch', last_sequence:0})
+  assert.deepEqual(seen, ['session.replay_gap','approval.request','message.complete'])
+})
+
+test('overlapping canonical attaches preserve each chat’s own frames and fence', async t => {
+  const client = new GatewayClient({ source: 'gui', client: { name: 'hq-bot', version: '2' },
+    connect: async () => { throw Error('No network in this test') } })
+  t.after(() => client.kill())
+  client.isCanonical = true
+  const seen: string[] = []
+  client.on('event', e => seen.push(e.session_id + '-' + e.seq))
+  client.drain()
+  await Promise.resolve()
+  const pending = Array.from({length: 64}, (_, i) => client.holdAttach(String(i)))
+  for (let i=0;i<64;i++) {
+    for (const seq of [7,8]) {
+      Reflect.get(client, 'publishWire').call(client, {
+        type: 'message.delta', session_id: String(i), replay_epoch:'e', seq, payload: { text: 'ok' },
+      })
+    }
+  }
+  assert.equal(seen.length,0)
+  for(const hold of pending.reverse()) client.settleAttach(hold,{replay_epoch:'e',last_sequence:7})
+  assert.deepEqual(seen,pending.map(hold=>hold!.sid+'-8'))
 })

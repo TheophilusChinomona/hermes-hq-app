@@ -100,6 +100,7 @@ export function hiddenLocal(key:string){
   const at=key.indexOf('\x1f')
   if(at>0 && key.length>at+1)return JSON.stringify([key.slice(0,at),key.slice(at+1)])
 }
+// Round-trip hqn.composerStyle for older clients without applying it to the message bar.
 export const hqSettingKeys=new Set((
   'hqn.appearance hqn.theme.skin hqn.theme.openClawSkin hqn.theme.chosen hqn.theme.desktopLook hqn.theme.skinBeforeLook '+
   'hqn.theme.highContrast hqn.theme.bubbleCorners hqn.theme.bubbleStyle hqn.theme.glassBubbles hqn.theme.topEdge '+

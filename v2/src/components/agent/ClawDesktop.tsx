@@ -62,8 +62,9 @@ export function ClawDesktop(props: SurfaceProps & { view: Extract<LiveView, { ki
       rfb.focusOnClick = view.control
       rfb.showDotCursor = true
       rfb.addEventListener('connect', () => {
-        if (!active) return
+        if (!active || wire.readyState !== 1) return
         clearTimeout(timeout)
+        wire.connected()
         connected(true)
       })
       rfb.addEventListener('disconnect', () => end('Disconnected. Return to Desktop to reconnect.'))

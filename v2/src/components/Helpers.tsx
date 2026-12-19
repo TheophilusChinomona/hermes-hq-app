@@ -16,7 +16,9 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react'
-import { get, update } from '../store'
+import { get, update, useHQ } from '../store'
+import { activeDelay, tailDelay, unsupported, watchActivity } from './activityReads'
+import { useChatVisibility } from './useChatVisibility'
 import { errorText } from '../shared/identity'
 import { liveHelper, reconcileHelpers, type Helper } from '../shared/helpers'
 import type { Thread } from '../shared/types'
@@ -145,7 +147,12 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
   const back = useRef<HTMLButtonElement>(null)
   const current = rows.find((h) => h.id === target)
   const watching = open && current && liveHelper(current) ? current.id : ''
-  const liveCount = active.length
+  const live = active.length > 0
+  const { visible, covered, canRead } = useChatVisibility(threadKey, panel)
+  const online = useHQ(s => s.status === 'online') && !t.cachedAt && !t.error
+  // A narrow Inspector covers the chat shelf and takes over its list read.
+  const readList = visible && online && (!panel || covered)
+  const clock = visible && live && !reports && (!current || liveHelper(current))
   function change(id: string, fn: (h: Helper) => Partial<Helper>) {
     update(threadKey, (old) =>
       old.sid !== sid || old.profile !== profile
@@ -154,62 +161,50 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
     )
   }
   useEffect(() => {
-    if(panel)return // The chat shelf owns the list subscription.
-    let cancelled = false
-    let timer: number
-    async function poll() {
-      const before = get().threads[threadKey]?.helpers
-      try {
-        const res = await window.hq.rpc(profile, 'subagent.list', { session_id: sid })
-        if (cancelled) return
+    if (!readList) return
+    return watchActivity(
+      canRead,
+      async () => {
+        const before = get().threads[threadKey]?.helpers
+        const result = await window.hq.rpc(profile, 'subagent.list', { session_id: sid })
+        return { before, rows: result.subagents }
+      },
+      ({ before, rows }) => {
         warn(false)
         update(threadKey, (old) => {
-          if (
-            !Array.isArray(res.subagents) ||
-            old.profile !== profile ||
-            old.sid !== sid ||
-            old.helpers !== before ||
-            (!old.helpers?.length && !res.subagents?.length)
-          )
-            return old
-          return { ...old, helpers: reconcileHelpers(old.helpers ?? [], res.subagents ?? [], Date.now()) }
+          if (!Array.isArray(rows) || old.profile !== profile || old.sid !== sid ||
+              old.helpers !== before || (!old.helpers?.length && !rows.length)) return old
+          return { ...old, helpers: reconcileHelpers(old.helpers ?? [], rows, Date.now()) }
         })
-      } catch {
-        if (!cancelled) warn(true)
-      }
-      if (!cancelled && (running || liveCount)) timer = window.setTimeout(poll, 5000)
-    }
-    void poll()
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [threadKey, sid, profile, running, liveCount,panel])
+        return running || live ? activeDelay : undefined
+      },
+      (error) => {
+        warn(true)
+        return (running || live) && !unsupported(error)
+      },
+      running || live ? 0 : 320,
+    ).stop
+  }, [threadKey, sid, profile, running, live, readList, canRead])
   useEffect(() => {
-    if (!liveCount) return
+    if (!clock) return
     tick(Date.now())
     const timer = window.setInterval(() => tick(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [liveCount])
+  }, [clock])
   useEffect(() => {
-    if (!watching) return
-    let cancelled = false
-    let timer: number
-    async function tail() {
-      try {
-        const res = await window.hq.rpc(profile, 'subagent.tail', { session_id: sid, subagent_id: watching })
-        if (!cancelled && res.text) change(watching, () => ({ output: res.text?.slice(-16384) }))
-      } catch {
-        /* A gateway can stream steps without offering an output tail. */
-      }
-      if (!cancelled) timer = window.setTimeout(tail, 3500)
-    }
-    void tail()
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [threadKey, sid, profile, watching])
+    if (!visible || !online || !watching) return
+    return watchActivity(
+      canRead,
+      () => window.hq.rpc(profile, 'subagent.tail', { session_id: sid, subagent_id: watching }),
+      (res) => {
+        const output = res.text?.slice(-16384)
+        const helper = get().threads[threadKey]?.helpers?.find(h => h.id === watching)
+        if (output && helper && liveHelper(helper) && helper.output !== output) change(watching, () => ({ output }))
+        return tailDelay
+      },
+      (error) => !unsupported(error), // Some gateways stream steps without offering an output tail.
+    ).stop
+  }, [threadKey, sid, profile, watching, visible, online, canRead])
   useEffect(() => {
     if (!rows.length) {
       show(false)

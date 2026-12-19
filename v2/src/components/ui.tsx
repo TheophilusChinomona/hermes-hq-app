@@ -44,6 +44,7 @@ export function useMedia(query: string) {
 export function Button({
   icon: Icon,
   label,
+  busy,
   size = 18,
   plain = false,
   className = '',
@@ -51,6 +52,7 @@ export function Button({
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   icon: LucideIcon
   label: string
+  busy?: boolean
   size?: number
   plain?: boolean
 }) {
@@ -58,11 +60,12 @@ export function Button({
     <button
       type="button"
       aria-label={label}
+      aria-busy={busy}
       title={label}
       className={`icon-button ${plain ? 'plain' : ''} ${className}`}
       {...rest}
     >
-      <Icon size={size} />
+      {busy ? <Spinner size={size} /> : <Icon size={size} />}
     </button>
   )
 }

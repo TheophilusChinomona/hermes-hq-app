@@ -1,13 +1,84 @@
 import SwiftUI
 import UIKit
 
+// Collection cells are hosted by UIKit, outside a SwiftUI scene. Follow
+// their own window even when another iPad window stays in the foreground.
+@MainActor @Observable
+final class DashboardActivity {
+    private weak var scene: UIWindowScene?
+    private var active = false
+    var visible = false
+    var isActive: Bool { active && scene?.activationState == .foregroundActive }
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    isolated deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+    func appear(in scene: UIWindowScene?, suspend: @escaping @MainActor () -> Void) {
+        visible = true
+        guard let scene else { return }
+        if self.scene !== scene {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            if self.scene != nil { suspend() }
+            self.scene = scene
+            for name in [UIScene.willDeactivateNotification, UIScene.didDisconnectNotification, UIScene.didActivateNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: scene, queue: .main) {
+                    [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.active = name == UIScene.didActivateNotification
+                        if !self.active { suspend() }
+                    }
+                })
+            }
+        }
+        active = scene.activationState == .foregroundActive
+    }
+}
+
 extension ArtifactsViewController {
+    private var canPresentDashboard: Bool {
+        dashboardActivity.visible && dashboardActivity.isActive && viewIfLoaded?.window != nil &&
+            presentedViewController == nil && !isBeingDismissed && !isMovingFromParent &&
+            (navigationController == nil || navigationController?.topViewController === self) &&
+            services?.account?.id == store.account.id
+    }
+
+    func cancelDashboardActions() {
+        dashboardOpening?.cancel()
+        dashboardOpening = nil
+        for task in dashboardRefreshes.values { task.cancel() }
+        dashboardRefreshes.removeAll()
+    }
+
+    func refreshDashboard(_ reading: DashboardReading) {
+        guard dashboardActivity.visible, dashboardActivity.isActive, !reading.legacy else { return }
+        let id = UUID()
+        dashboardRefreshes[id] = Task { [weak self] in
+            await reading.load()
+            self?.dashboardRefreshes[id] = nil
+        }
+    }
+
+    func reconcileDashboards() {
+        let retained = Set(hidden.visible(pins.pins))
+        dashboardReadings = dashboardReadings.filter { _, reading in
+            if retained.contains(reading.pin) { return true }
+            reading.invalidate()
+            return false
+        }
+    }
+
     func dashboardReading(_ pin: ArtifactPin) -> DashboardReading? {
         guard pin.dashboardCandidate else { return nil }
-        if let reading = dashboardReadings[pin.id], reading.pin == pin {
+        if let reading = dashboardReadings[pin.id], reading.pin == pin, reading.ownsSource {
             return reading.legacy ? nil : reading
         }
-        let reading = DashboardReading(pin, account: store.account.id, services: services)
+        dashboardReadings[pin.id]?.invalidate()
+        let reading = DashboardReading(pin, account: store.account.id, services: services, activity: dashboardActivity) { [weak self] in
+            guard let self else { return false }
+            return self.hidden.visible(self.pins.pins).contains(pin)
+        }
         dashboardReadings[pin.id] = reading
         reading.didClassify = { [weak self, weak reading] in
             guard let self, let reading, self.dashboardReadings[pin.id] === reading else { return }
@@ -17,7 +88,9 @@ extension ArtifactsViewController {
     }
 
     func createDashboard(_ request: NewTileRequest) {
-        guard services?.readOnlyGateway == false else { return }
+        guard canPresentDashboard, services?.readOnlyGateway == false,
+              services?.bots.contains(where: { $0.id == request.bot.id }) == true,
+              pins.pages.contains(where: { $0.id == request.pageId }) else { return }
         let source = request.format
         if source == "jobs" || source == "usage" {
             let name = source == "jobs" ? "Scheduled jobs" : "Token usage"
@@ -35,15 +108,25 @@ extension ArtifactsViewController {
             }
             return
         }
-        guard let instructions = try? DashboardEngine.call("tileInstructions", [source]) else {
-            PagesHUD.show("Dashboard formats unavailable", symbol: "exclamationmark.circle", from: self)
-            return
+        dashboardOpening?.cancel()
+        let gateway = services?.gateway
+        let destination = dashboardDestination
+        dashboardOpening = Task { [weak self] in
+            let instructions = try? await DashboardEngine.shared.instructions(source)
+            guard !Task.isCancelled, let self, self.canPresentDashboard, let gateway,
+                  self.dashboardDestination == destination, self.services?.gateway === gateway,
+                  self.pins.pages.contains(where: { $0.id == request.pageId })
+            else { return }
+            guard let instructions else {
+                PagesHUD.show("Dashboard formats unavailable", symbol: "exclamationmark.circle", from: self)
+                return
+            }
+            let words = """
+                Create a dashboard tile for \(request.what). \(instructions)
+                Design for \(request.size.shapeWords). Return each file as a MEDIA attachment for my review. Do not pin anything or schedule updates.
+                """
+            self.dashboardDraft(request.bot, words, placement: (request.pageId, request.size))
         }
-        let words = """
-            Create a dashboard tile for \(request.what). \(instructions)
-            Design for \(request.size.shapeWords). Return each file as a MEDIA attachment for my review. Do not pin anything or schedule updates.
-            """
-        dashboardDraft(request.bot, words, placement: (request.pageId, request.size))
     }
 
     func dashboardDraft(_ bot: Bot, _ words: String, placement: (page: String, size: PinTileSize)? = nil) {
@@ -59,21 +142,19 @@ extension ArtifactsViewController {
     }
 
     func openDashboard(_ reading: DashboardReading) {
-        let pin = reading.pin
+        guard canPresentDashboard, reading.ownsSource else { return }
+        dashboardOpening?.cancel()
         if !reading.approved { reading.approve(true) }
-        if reading.document == nil && !reading.failed {
-            Task { [weak self] in
-                await reading.load()
-                while reading.loading && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
-                guard let self, self.viewIfLoaded?.window != nil, self.presentedViewController == nil,
-                    self.pins.pins.contains(where: {
-                        $0.id == pin.id && $0.value == pin.value && $0.profile == pin.profile
-                    })
-                else { return }
-                if reading.legacy { self.openLegacyDashboard(pin) } else { self.presentDashboard(reading) }
-            }
-        } else {
-            presentDashboard(reading)
+        let token = reading.generation
+        let destination = dashboardDestination
+        dashboardOpening = Task { [weak self] in
+            if reading.document == nil && !reading.failed { await reading.load() }
+            guard !Task.isCancelled, let self, self.canPresentDashboard,
+                self.dashboardDestination == destination, self.dashboardReadings[reading.pin.id] === reading,
+                reading.authorized(token)
+            else { return }
+            if reading.legacy { self.openLegacyDashboard(reading.pin) }
+            else if reading.document != nil || reading.failed { self.presentDashboard(reading) }
         }
     }
 
@@ -83,16 +164,26 @@ extension ArtifactsViewController {
         if services?.readOnlyGateway == false, let bot = services?.bots.first(where: { $0.id == pin.profile }) {
             review = { [weak self] notes in
                 guard let self else { return }
-                self.dismiss(animated: true) {
-                    self.dashboardDraft(bot, "About my tile \(pin.name) at \(pin.value)\n" + notes)
+                guard let services = self.services, !services.readOnlyGateway,
+                    services.account?.id == self.store.account.id, reading.authorized(reading.generation),
+                    self.navigationController != nil,
+                    services.bots.contains(where: { $0.id == bot.id && !$0.hidden }),
+                    self.pins.pins.contains(where: { $0.id == pin.id && $0.value == pin.value && $0.profile == pin.profile && $0.sessionId == pin.sessionId })
+                else {
+                    PagesHUD.show("This chat is unavailable. Your comments are still here.", symbol: "exclamationmark.circle", from: self.presentedViewController ?? self)
+                    return
                 }
+                // Fill the local composer in this authorized main-actor turn.
+                // An account change during dismissal cannot redirect the notes.
+                self.dashboardDraft(bot, "About my tile \(pin.name) at \(pin.value)\n" + notes)
+                self.dismiss(animated: true)
             }
         }
         present(UIHostingController(rootView: DashboardReport(reading: reading, review: review)), animated: true)
     }
 
     func dashboardImage(_ reading: DashboardReading) -> UIImage? {
-        guard reading.approved, let first = reading.document?.cards.first else { return nil }
+        guard reading.authorized(reading.generation), let first = reading.document?.cards.first else { return nil }
         let card = DashboardCard(card: first).padding(24).frame(width: 380, height: 380)
             .background(Color.hqGroupedCard)
             .environment(\.colorScheme, traitCollection.userInterfaceStyle == .dark ? .dark : .light)
@@ -108,8 +199,8 @@ extension ArtifactsViewController {
         let action = UIAction(
             title: show ? "Show previews" : "Hide previews", image: UIImage(systemName: show ? "eye" : "eye.slash")
         ) { [weak self] _ in
-            guard let self else { return }
-            for pin in entries {
+            guard let self, self.dashboardActivity.isActive else { return }
+            for pin in entries where self.currentPagePins().contains(pin) {
                 let reading = self.dashboardReading(pin) ?? self.dashboardReadings[pin.id]
                 reading?.approve(show)
             }
@@ -165,7 +256,7 @@ private struct DashboardMonitor: View {
                         }.padding(10).background(
                             Color(uiColor: HQPalette.sheetCard), in: RoundedRectangle(cornerRadius: 18)
                         )
-                        .task(id: report && phase == .active) { if report && phase == .active { await item.watch() } }
+                        .task(id: report && phase == .active && item.activity.isActive) { if report && phase == .active && item.activity.isActive { await item.watch() } }
                     }
                 }.padding()
                 if readings.allSatisfy({ !$0.approved || $0.legacy || removed.contains($0.pin.id) }) {

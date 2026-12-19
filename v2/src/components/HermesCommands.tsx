@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import type { CompleteSlashResult } from '../../vendor/hermes/gateway-contract.generated'
 import { commandKey, commandStars } from '../shared/commandFavorites'
 import {
@@ -10,6 +10,7 @@ import {
 } from '../shared/hermesCommands'
 import type { Thread } from '../shared/types'
 import { get, setDraft, useHQ } from '../store'
+import { suggestionScope, type DraftRevision } from '../composerSuggestions'
 
 export function useHermesCommands(
   t: Thread,
@@ -18,24 +19,34 @@ export function useHermesCommands(
   input: RefObject<HTMLTextAreaElement | null>,
   cursor: number,
   move: (at: number) => void,
+  revision: DraftRevision,
 ) {
   const id = useId()
-  const host = useHQ((s) => s.gatewayTabs?.id)
   const stars = useHQ((s) => s.prefs.appearance[commandKey])
-  const scope = JSON.stringify([host, key, t.profile, t.sid, t.cwd, t.draftProject?.id])
+  const { scope, slash } = revision
+  const placement = useRef<{field: HTMLTextAreaElement; scope: string; draft: string; caret: number} | null>(null)
+  useLayoutEffect(() => {
+    const edit = placement.current
+    placement.current = null
+    if (!edit || input.current !== edit.field || scope !== edit.scope || edit.field.value !== edit.draft) return
+    edit.field.focus({ preventScroll: true })
+    edit.field.setSelectionRange(edit.caret, edit.caret)
+  })
   const trigger = useMemo(
-    () => (enabled ? commandTrigger(t.draft, cursor) : undefined),
-    [enabled, cursor, t.draft],
+    () => (enabled && slash >= 0 && cursor > slash ? commandTrigger(t.draft, cursor) : undefined),
+    [enabled, cursor, revision],
   )
-  const query = JSON.stringify([scope, cursor, t.draft])
-  const [hidden, hide] = useState('')
-  const [selection, select] = useState({ query: '', index: -1 })
+  // The range object belongs to this revision, even on edit → undo.
+  const query = trigger
+  const [hidden, hide] = useState<{ scope: string; draft: string; end: number }>()
+  const [selection, select] = useState<{ query: typeof query; index: number }>()
   const [loaded, save] = useState<{ scope: string; catalog: CommandCatalog }>()
-  const [answer, complete] = useState<{ query: string; result: CompleteSlashResult }>()
+  const [answer, complete] = useState<{ query: typeof query; result: CompleteSlashResult }>()
+  const dismissed = hidden?.scope === scope && hidden.draft === t.draft && hidden.end === cursor
   useEffect(() => {
-    if (hidden && hidden !== query) hide('')
-  }, [hidden, query])
-  const requested = !!trigger && hidden !== query
+    if (hidden && !dismissed) hide(undefined)
+  }, [hidden, dismissed])
+  const requested = !!trigger && !dismissed
   const catalog = requested && loaded?.scope === scope ? loaded.catalog : undefined
   useEffect(() => {
     if (!requested) {
@@ -89,12 +100,13 @@ export function useHermesCommands(
             catalog,
             trigger,
             commandStars(stars),
-            answer?.query === query ? answer.result : undefined,
+            answer && answer.query === query ? answer.result : undefined,
           )
         : [],
     [catalog, trigger, stars, query, answer],
   )
-  const picked = selection.query === query && selection.index < options.length ? selection.index : -1
+  const picked =
+    selection && selection.query === query && selection.index < options.length ? selection.index : -1
   const partial =
     trigger &&
     trigger.stage !== 'argument' &&
@@ -117,9 +129,8 @@ export function useHermesCommands(
     if (
       !field ||
       state.key !== key ||
-      state.gatewayTabs?.id !== host ||
-      state.threads[key]?.sid !== t.sid ||
       state.threads[key]?.draft !== t.draft ||
+      suggestionScope(state, key, state.threads[key]) !== scope ||
       field.selectionStart !== option.end ||
       field.selectionEnd !== option.end
     )
@@ -128,15 +139,10 @@ export function useHermesCommands(
     const space = !suffix && !/\s$/.test(option.value) ? ' ' : ''
     const prefix = t.draft.slice(0, option.start) + option.value + space
     const draft = prefix + suffix
+    placement.current = { field, scope, draft, caret: prefix.length }
     setDraft(draft, key)
     move(prefix.length)
-    hide(JSON.stringify([scope, prefix.length, draft]))
-    requestAnimationFrame(() => {
-      if (input.current === field && field.value === draft && get().key === key) {
-        field.focus({ preventScroll: true })
-        field.setSelectionRange(prefix.length, prefix.length)
-      }
-    })
+    hide({ scope, end: prefix.length, draft })
   }
   function keyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (
@@ -148,7 +154,7 @@ export function useHermesCommands(
       e.currentTarget.selectionStart !== e.currentTarget.selectionEnd
     )
       return false
-    if (e.key === 'Escape') hide(query)
+    if (e.key === 'Escape') hide({ scope, draft: t.draft, end: cursor })
     else if (e.key === 'ArrowDown') select({ query, index: (index + 1) % options.length })
     else if (e.key === 'ArrowUp') select({ query, index: (index <= 0 ? options.length : index) - 1 })
     else if (e.key === 'Tab' || (e.key === 'Enter' && index >= 0)) insert(options[Math.max(0, index)])

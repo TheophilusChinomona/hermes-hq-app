@@ -40,6 +40,67 @@ const settings = {
 
 test.use({ withAgent: true, visualReferences: true })
 
+test('More ends with external HQ links that leave the conversation intact', async ({
+  hq: { app, page, resize, server },
+}, info) => {
+  const opened = await app.evaluateHandle(({ shell }) => {
+    const urls: string[] = []
+    shell.openExternal = async (url) => { urls.push(url) }
+    return urls
+  })
+  await jasper(page)
+  const draft = page.locator('#composer')
+  await draft.fill('Keep the Friday draft')
+  const more = page.locator('.place-bar').getByRole('button', { name: 'More', exact: true })
+  const menu = page.getByRole('group', { name: 'More destinations' })
+  const links = menu.getByRole('group', { name: 'HQ links' })
+  const titles = ['Website', 'GitHub', 'Discord']
+  await resize(1440, 900)
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+  for (const name of titles) {
+    await more.click()
+    await expect(links.getByRole('button')).toHaveText(titles)
+    await expect(menu.locator(':scope > :last-child')).toHaveAccessibleName('HQ links')
+    await links.scrollIntoViewIfNeeded()
+    if (name === 'Website') await menu.screenshot({ path: info.outputPath('more-links-light.png') })
+    await links.getByRole('button', { name }).click()
+    await expect(menu).toBeHidden()
+    await expect(more).toBeFocused()
+    await expect(draft).toHaveValue('Keep the Friday draft')
+    await expect(page.locator('.chat-title')).toContainText('Jasper')
+  }
+  await expect.poll(() => opened.jsonValue()).toEqual([
+    'https://gethermeshq.com/',
+    'https://github.com/mrcharlesiv/hermes-hq-app',
+    'https://discord.gg/KP9cDXD6ET',
+  ])
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await panel.getByRole('button', { name: 'Appearance', exact: true }).click()
+  await panel.getByLabel('Interface text', { exact: true }).selectOption('largest')
+  await page.keyboard.press('Escape')
+  await resize(520, 500)
+  await page.emulateMedia({ colorScheme: 'dark', contrast: 'more', reducedMotion: 'reduce' })
+  await expect(page.locator('html')).toHaveAttribute('data-ui-scale', 'largest')
+  await more.press('Enter')
+  await expect(menu.getByRole('button', { name: 'Connect Apps', exact: true })).toBeFocused()
+  for (const [index, name] of titles.entries()) {
+    await page.keyboard.press(index ? 'ArrowRight' : 'End')
+    const button = links.getByRole('button', { name })
+    await expect(button).toBeFocused()
+    await expect(button).toBeInViewport({ ratio: 1 })
+  }
+  const rows = await links.getByRole('button').evaluateAll((buttons) =>
+    new Set(buttons.map((button) => button.getBoundingClientRect().top)).size)
+  expect(rows).toBe(1)
+  await menu.screenshot({ path: info.outputPath('more-links-compact.png') })
+  await page.keyboard.press('Escape')
+  await expect(more).toBeFocused()
+  await expect(draft).toHaveValue('Keep the Friday draft')
+  expect(server.calls.some((call) => call.method === 'prompt.submit')).toBe(false)
+})
+
 async function checkMarketplace(page: Page, entries: [string, string, string][], bot: string) {
   const bar = page.locator('.place-bar')
   const more = bar.getByRole('button', { name: 'More', exact: true })
@@ -251,6 +312,69 @@ test.describe('Marketplace', () => {
       studio.close()
     }
   })
+})
+
+test('Mac gateway menu and pin keep OpenClaw read-only and recover from a removed destination', async ({ hq }) => {
+  test.skip(process.platform !== 'darwin', 'Mac gateway menu')
+  const studio = await gateway(false, true)
+  const { app, page } = hq
+  try {
+    const remote = await openStudio(hq, studio)
+    const current = await remote.evaluate(async () => (await window.hq.call('gatewayList', undefined)).active)
+    const switcher = remote.getByRole('button', { name: 'Switch gateway, Print shop', exact: true })
+    await switcher.click()
+    await expect(remote.getByRole('menuitemradio', { name: 'Print shop' })).toBeChecked()
+    await remote.getByRole('menuitem', { name: 'Manage gateways' }).click()
+    const lock = remote.getByRole('switch', { name: 'Read-only gateway' })
+    await expect(lock).toBeChecked()
+    await expect(lock).toBeDisabled()
+    await remote.keyboard.press('Escape')
+    await expect(switcher).toBeFocused()
+    await remote.locator('.place-bar').getByRole('button', { name: 'Gateways', exact: true }).click()
+    await expect(lock).toBeDisabled()
+    await remote.keyboard.press('Escape')
+    await remote.close()
+    await expect.poll(() => app.windows().length).toBe(1)
+
+    const draft = page.locator('#composer')
+    await draft.fill('Keep this with Jasper')
+    const footer = page.locator('.side-footer').getByRole('button', { name: /^Switch gateway/ })
+    await footer.click()
+    const saved = page.getByRole('menuitemradio', { name: 'Print shop' })
+    await expect(saved).toBeVisible()
+
+    // A cancelled switch must keep live work in this window and never start sign-in.
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBoxSync = () => {
+        Object.assign(globalThis, { cancelledSwitch: true })
+        return 0
+      }
+    })
+    const token = await page.evaluate(() => crypto.randomUUID())
+    await page.evaluate((token) => window.hq.call('liveTool', { token, tool: 'voice', active: true }), token)
+    await saved.click()
+    await expect.poll(() => app.evaluate(() => 'cancelledSwitch' in globalThis)).toBe(true)
+    await page.evaluate((token) => window.hq.call('liveTool', { token, tool: 'voice', active: false }), token)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(app.windows()).toHaveLength(1)
+    await expect(draft).toHaveValue('Keep this with Jasper')
+
+    // A stale menu row should lead to the refreshed directory, never another account.
+    await footer.click()
+    await expect(saved).toBeVisible()
+    await page.evaluate((id) => window.hq.call('gatewayRemove', { id }), current)
+    await saved.click()
+    const dialog = page.getByRole('dialog', { name: 'Gateways', exact: true })
+    await expect(dialog.getByRole('alert')).toContainText('Select a saved gateway')
+    await expect(dialog.getByText('Print shop')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(footer).toBeFocused()
+    await expect(draft).toHaveValue('Keep this with Jasper')
+    await expect(page.locator('.chat-title')).toContainText('Jasper')
+    expect(studio.calls.some(({ method }) => method === 'chat.send')).toBe(false)
+  } finally {
+    studio.close()
+  }
 })
 
 for (const [width, height] of [
@@ -500,3 +624,44 @@ for (const { group, entries } of nativeGroups.filter(({ group }) => group.starts
     }
   })
 }
+
+test('project preferences have one home through More, a pin and direct search', async ({
+  hq: { page, server, resize },
+}, info) => {
+  server.projectLists.set('jasper', [{ id: 'book', slug: 'book', name: 'Book release', created_at: 100 }])
+  await resize(1200, 760)
+  await jasper(page)
+  const composer = page.locator('#composer')
+  await composer.fill('Save these proofs')
+  const rail = page.getByRole('navigation', { name: 'Workspace' })
+  const more = rail.getByRole('button', { name: 'More', exact: true })
+  const menu = page.getByRole('group', { name: 'More destinations' })
+  const projects = page.getByRole('main', { name: 'Projects' })
+  for (const route of ['More', 'Pin', 'Search']) {
+    if (route === 'More') {
+      await more.click()
+      await menu.getByRole('button', { name: 'Projects', exact: true }).click()
+    } else if (route === 'Pin') {
+      await more.click()
+      await menu.getByRole('button', { name: 'Pin Projects' }).click()
+      await page.keyboard.press('Escape')
+      await rail.locator('.place-bar').getByRole('button', { name: 'Projects', exact: true }).click()
+    } else {
+      await resize(520, 500)
+      await directSearch(page, 'Projects')
+    }
+    await projects.getByRole('button', { name: /^Book release/ }).press('Enter')
+    await expect(projects.getByText('Project options', {exact:true})).toHaveCount(1)
+    const notifications = projects.getByLabel('Project notifications')
+    if (route === 'More') await notifications.selectOption('needsMe')
+    await expect(notifications).toHaveValue('needsMe')
+    await expect(projects.getByLabel('Default Bot', {exact:true})).toHaveValue('jasper')
+    if (route === 'Search') {
+      await notifications.focus()
+      await projects.screenshot({path:info.outputPath('project-options.png'),scale:'css'})
+    }
+    await page.keyboard.press('Escape')
+    await expect(composer).toHaveValue('Save these proofs')
+  }
+  expect(server.calls.some(c => c.method === 'prompt.submit')).toBe(false)
+})

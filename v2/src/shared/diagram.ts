@@ -32,3 +32,13 @@ export function chartPie(input:string,colors:DiagramColors) {
   })
   return '<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="'+height+'" viewBox="0 0 '+width+' '+height+'"><rect width="100%" height="100%" fill="'+colors.bg+'"/><g font-family="Arial" font-size="14" fill="'+colors.fg+'"><text x="22" y="26" font-weight="bold">'+escape(title)+'</text>'+elements.join('')+'</g></svg>'
 }
+
+// Markdown also emits a code node at EOF for an unfinished fence. Only
+// dispatch complete diagrams, including longer fences and quoted blocks.
+export function closedDiagramFence(markdown: string, start?: number, end?: number) {
+  if (start === undefined || end === undefined || end <= start) return false
+  const raw = markdown.slice(start, end).trimEnd()
+  const opening = /^\s*(`{3,}|~{3,})/.exec(raw)?.[1]
+  const last = raw.slice(raw.lastIndexOf('\n') + 1).replace(/^[\s>]*/, '')
+  return !!opening && last.startsWith(opening) && /^(`+|~+)$/.test(last)
+}

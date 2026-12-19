@@ -1,7 +1,7 @@
+import { threadList } from '../threadViews'
 import { MutedBot } from './BotMute'
-import { readDraftTitle } from '../draftTitle'
+import { draftInList, listDraftTitle } from '../sessionMetadata'
 import {ProjectReview} from './ProjectReview'
-import {ProjectOptions} from './ProjectOptions'
 import { ProjectIconButton } from './ProjectIconPicker'
 import {orderedGroups,useSessionFilters,sessionFolder,sessionOrder,statusOf,details,metrics} from './SessionView'
 import {useChatMenu} from './SessionMenu'
@@ -9,46 +9,24 @@ import { ChatColor, ProjectLook } from './SessionMarks'
 import {archivedPage,sessionIndex,sessionPage} from '../sessionPage'
 import {searchRank,sessionMatchesText} from '../shared/sessionSearch'
 import {primaryChat,visibleSource,mergeSession,ordinaryChat,sessionOrderKey} from '../shared/sessionVisibility'
-import {useEffect,useMemo,useState} from 'react'
-import {BellOff,Pin,PinOff,Check,Undo2,ArrowLeft,FolderOpen,MessageSquare,Plus,RefreshCw,Search,Settings2,SquarePen,Star} from 'lucide-react'
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
+import {LoaderCircle,BellOff,Pin,PinOff,Check,Undo2,ChevronLeft,ChevronDown,MessageSquare,Plus,RefreshCw,Search,Star} from 'lucide-react'
 import type {ProjectInfo} from '../../vendor/hermes/gateway-contract.generated'
-import {record,string,keyFor,storedId,millis,errorText} from '../shared/identity'
+import {record,string,keyFor,storedId,millis} from '../shared/identity'
 import {cleanPreviewText} from '../hq/bot-preview'
 import {short} from '../shared/messages'
 import {projectAutoDone,projectConversations,projectInRecent,projectKey,treeChats} from '../shared/projectChats'
 import {searchText} from '../shared/searchText'
-import {isRemote} from '../shared/availability'
 import {stringList} from '../shared/sync'
-import type {Bot,FolderGrant} from '../shared/types'
+import type {Bot} from '../shared/types'
 import {get,hasUnread,openAgent,pref,selectBot,set,startDraft,toast,toggle,useHQ} from '../store'
-import {hasSessionDraft,sessionMarks,changeSession,type SessionRow} from '../sessionActions'
+import {sessionListMarks,changeSession,type SessionRow} from '../sessionActions'
 import {useSessionChanges} from '../sessionChanges'
-import {keyboardContext,Button,Dialog,Feedback,highlightMatch,Row,Section,Select,useResource} from './ui'
-import {FolderBrowser} from './FolderBrowser'
+import {keyboardContext,Button,Feedback,highlightMatch,Row,Section,Select,useResource} from './ui'
 import {Face,faceSize} from './Face'
 import {shortcutAction,useAttention} from './BotChats'
+import { collect, projectBotChoice, useDirectory, useProfileResults } from './sessionDirectory'
 
-// Only visit the other Bots when the person opens the combined list. Keep
-// partial results usable when one Bot is offline or cannot list a project.
-async function collect<T>(profiles:string[],request:(profile:string)=>Promise<T>){
- const results=new Map<string,T>()
- const failures:string[]=[]
- const queue=[...profiles]
- async function work(){
-   while(queue.length){
-    const profile=queue.shift()!
-    try{ results.set(profile,await request(profile)) }catch{ failures.push(profile) }
-   }
- }
- await Promise.all([work(),work(),work()])
- return {results,failures}
-}
-function useDirectory(){
- const bots=useHQ(s=>s.bots).filter(b=>!b.members&&!b.hidden)
- const gateway=useHQ(s=>s.host?.gatewayId)
- const profiles=bots.map(b=>b.id)
- return {bots,profiles,signature:JSON.stringify([gateway,profiles])}
-}
 // Keep the rows and scroll extent through a refresh, but never reuse a
 // different gateway, project, filter or set of message search hits.
 function useDirectoryPage<T>(load:()=>Promise<T>,scope:unknown[],refresh:unknown[]){
@@ -63,10 +41,27 @@ function Query({q,change,refresh,hint,submit}:{q:string;change:(s:string)=>void;
     onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&submit){e.preventDefault();submit()}}}/>
  </label><Button plain icon={RefreshCw} data-page-refresh label="Refresh list" size={16} onClick={refresh}/></div>
 }
+function useSessionDates(){
+ const language=useHQ(s=>s.prefs.language)
+ const timezone=useHQ(s=>s.prefs.timezone)
+ return useMemo(() => {
+   const format = (options: Intl.DateTimeFormatOptions) =>
+     new Intl.DateTimeFormat(language || undefined, {timeZone: timezone || undefined, ...options})
+   return {
+     day: new Intl.DateTimeFormat('sv-SE', { timeZone: timezone || undefined }),
+     clock: format({timeStyle:'short'}),
+     date: format({month:'short', day:'numeric'}),
+   }
+ }, [language, timezone])
+}
 function sessionPreview(row: Pick<SessionRow, 'preview' | 'last_reply'>) {
   return short(cleanPreviewText(row.last_reply) || cleanPreviewText(row.preview))
 }
-export function sessionDetail(row: Pick<SessionRow, 'preview' | 'last_reply'>, title: string, metadata: string) {
+export function SessionWorking({label = 'Working'}: {label?: 'Running' | 'Working'}) {
+  return <span className="session-working"><LoaderCircle className="spin" size={12} aria-hidden="true"/>{label}</span>
+}
+
+export function sessionDetail(row: Pick<SessionRow, 'preview' | 'last_reply'>, title: string, metadata: React.ReactNode) {
   const preview = sessionPreview(row)
   if (!preview || preview === title) return metadata
   return <><span className="session-preview ellipsis">{preview}</span>{metadata}</>
@@ -87,7 +82,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
  const [limit,more]=useState(1)
  const {version,pending}=useSessionChanges()
  const needs=useAttention()
- const threads=useHQ(s=>s.threads)
+ const threads=useHQ(threadList)
  const prefs=useHQ(s=>s.prefs)
  const readOnly=useHQ(s=>s.host?.readOnly)
  const submit=()=>{if(text!==search){find(text);more(1)}}
@@ -106,8 +101,8 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
  // match mounted when the debounced request catches up. OpenClaw returns
  // query-specific snippets in the list itself.
  const listScope=[signature,scope,includeArchive,includeRuns]
- if(!workspace||claw)listScope.push(search)
- const list=useDirectoryPage(()=>collect(profiles,async profile=>{
+ if(!workspace||claw)listScope.push(claw?text:search)
+ const list=useProfileResults(profiles,async (profile,signal)=>{
   const rows:SessionRow[]=[]
   let cursor:string|undefined
   let partial=false
@@ -116,7 +111,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
   let pages=0
   try{
     do{
-      const reply=await sessionIndex({profile,scope,query:search||undefined,cursor},includeRuns)
+      const reply=await sessionIndex({profile,scope,query:search||undefined,cursor},includeRuns,signal)
       if(reply.partial)partial=true
       rows.push(...reply.sessions)
       if(cursor&&cursor===reply.next_cursor)throw Error('The session list changed.')
@@ -126,6 +121,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
     unavailable.push(cursor?'Older chats':'Saved chats')
     cursor=undefined
   }
+  signal.throwIfAborted()
   if(scope==='stored'){
     try{
       const live=await window.hq.call('sessions',{profile,scope:'live'})
@@ -137,7 +133,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
   if(includeArchive)try{
     const present=new Set(rows.map(storedId))
     for(let i=0;i<limit;i++){
-      const page=await archivedPage(profile,search,archiveCursor,includeRuns)
+      const page=await archivedPage(profile,search,archiveCursor,includeRuns,signal)
       if(page.partial)partial=true
       for(const row of page.sessions){
         const id=storedId(row)
@@ -151,17 +147,16 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
     archiveCursor=undefined
   }
   return {rows,cursor:cursor||archiveCursor,archivedIds,partial,unavailable}
- }),listScope,[search,limit,version])
+ },listScope,[search,limit,version],text===search)
  // Keep local matches usable while a Bot is still searching message text.
  // OpenClaw includes snippets in its own sessions request.
  const term=!claw&&text===search?search:''
  // Native All Chats search can surface archived results, with Restore as
  // their only action. Respect an explicit choice to exclude that source.
  const includeArchived=filter==='all'&&sources?.archive!==false
- const fullText=useDirectoryPage(async()=>{
-   if(!term)return
-   return collect(profiles,profile=>window.hq.call('searchMessages',{profile,query:term,scope,includeArchived}))
- },[signature,term,scope,includeArchived],[version])
+ const fullText=useProfileResults(profiles,
+   profile=>window.hq.call('searchMessages',{profile,query:term,scope,includeArchived}),
+   [signature,term,scope,includeArchived],[version],!!term)
  const hits=fullText.value
  const results=list.value?.results
  const warnings=new Map<string,string[]>()
@@ -175,7 +170,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
  const show=details(p)
  const compare=sessionOrder(p)
  const sourceRows=bots.flatMap(bot=>{
-   const profile=bot.id,marks=sessionMarks(profile)
+   const profile=bot.id,marks=sessionListMarks(profile)
    const rows=new Map<string,SessionRow>()
    for(const row of results?.get(profile)?.rows??[]){
      const sid=storedId(row)
@@ -198,11 +193,11 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
      if(t.profile!==profile||t.branch||t.archived||t.readonly||t.error)continue
      const sid=t.sid??(key===keyFor(profile)?bot.session:key.endsWith('::draft-new')?'draft-new':undefined)
      if(!sid||rows.has(sid)||pending.some(p=>p.sid===sid&&p.profile===profile))continue
-     if(!t.running&&!t.prompts.length&&!hasSessionDraft(key,t)&&!needs.has(key))continue
-     rows.set(sid,{id:sid,session_id:sid,title:t.title||'New chat',started_at:t.rows.at(-1)?.time??0,source:t.source||marks[sid]?.source||'gui',message_count:t.rows.length,running:t.running})
+     if(!t.running&&!t.prompts.length&&!draftInList(key,t)&&!needs.has(key))continue
+     rows.set(sid,{id:sid,session_id:sid,title:(sid==='draft-new'&&listDraftTitle(key))||t.title||'New chat',started_at:t.rows.at(-1)?.time??0,source:t.source||marks[sid]?.source||'gui',message_count:t.rows.length,running:t.running})
     }
     const key=keyFor(profile,'draft-new')
-    if(hasSessionDraft(key,threads[key])&&!rows.has('draft-new'))rows.set('draft-new',{id:'draft-new',session_id:'draft-new',title:readDraftTitle(key)||'New chat',started_at:null,source:'gui',message_count:0,running:false})
+    if(draftInList(key,threads[key])&&!rows.has('draft-new'))rows.set('draft-new',{id:'draft-new',session_id:'draft-new',title:listDraftTitle(key)||'New chat',started_at:null,source:'gui',message_count:0,running:false})
    }
    return [...rows].flatMap(([sid,row])=>{
     const localSource=threads[keyFor(profile,sid)]?.source||marks[sid]?.source
@@ -216,7 +211,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
     const pinned=row.pinned??marks[sid]?.pinned
     const waiting=!!t?.prompts.length||needs.has(key)
     const busy=row.running||!!t?.running
-    const draft=hasSessionDraft(key,t)
+    const draft=draftInList(key,t)
     if(!search&&!main&&!waiting&&!draft&&!busy&&['all','week','older'].includes(filter)&&
        !projectInRecent(row,record(p.projectKeep),prefs.projectsInRecent!==false,prefs.projectMembership?.[JSON.stringify([profile,sid])]))return []
     const time=millis(row.last_active_at||row.started_at)
@@ -231,15 +226,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
    })
  }).sort((a,b)=>a.rank-b.rank||(p.sortBy?compare(a,b):Number(b.waiting)-Number(a.waiting)||Number(b.busy)-Number(a.busy)||Number(!!b.pinned)-Number(!!a.pinned)||b.time-a.time))
  const {filtered:entries,control}=useSessionFilters(sourceRows,list.loading)
- const dates = useMemo(() => {
-   const format = (options: Intl.DateTimeFormatOptions) =>
-     new Intl.DateTimeFormat(prefs.language || undefined, {timeZone: prefs.timezone || undefined, ...options})
-   return {
-     day: new Intl.DateTimeFormat('sv-SE', { timeZone: prefs.timezone || undefined }),
-     clock: format({timeStyle:'short'}),
-     date: format({month:'short', day:'numeric'}),
-   }
- }, [prefs.language, prefs.timezone])
+ const dates = useSessionDates()
  const today = dates.day.format(Date.now())
  // Subtract a calendar day from the display-zone date, including on DST boundaries.
  const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10)
@@ -278,7 +265,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
   </div>
   <div className="directory-list">
    <Feedback {...list}/>
-   {!!term&&fullText.loading&&<p role="status" className="session-index-note">Searching messages…</p>}
+   {!!term&&fullText.pending&&<p role="status" className="session-index-note">Searching messages…</p>}
    {hits&&(hits.failures.length>0||[...hits.results.values()].some(r=>r.partial))&&<p role="status" className="session-index-note">Some Bots couldn’t search message text. You can still search chat titles.</p>}
    {results&&[...results.values()].some(v=>v.partial)&&<p role="status" className="session-index-note">Some Bots only show changes saved on this Mac for this filter.</p>}
    {[...warnings].map(([source,names])=><p key={source} className="session-index-note" role="status">{source} unavailable for {names.join(', ')}. Refresh to try again.</p>)}
@@ -294,13 +281,13 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
      }
      const context=c.main||c.sid==='draft-new'?undefined:(e:React.MouseEvent<HTMLButtonElement>)=>menu.open(e,c.bot,{...c.row,pinned:c.pinned,unread:c.unread,running:c.busy},shortcutAction(c.bot,c.sid),c.archived,chats.map(item=>sessionOrderKey(item.bot.id,item.row.id)))
      const word=c.excerpt&&text.split(/\s+/).find(part=>searchText(c.excerpt!).includes(searchText(part)))
+     const working=c.busy&&!c.waiting&&!c.archived
      if (workspace) {
        const title = c.main ? c.bot.name : c.name
-       const thread = threads[c.key]
-       const preview = c.excerpt || short(cleanPreviewText(thread?.draft) || sessionPreview(c.row) ||
+       const preview = c.excerpt || short(sessionPreview(c.row) ||
          (c.main ? cleanPreviewText(c.bot.preview) : ''))
        const subtitle = [!c.main && c.bot.name, c.draft && 'Draft', c.pinned && group !== 'Pinned' && 'Pinned',
-         c.unread && 'Unread', metrics(c.row,p),show.includes('preview')&&preview !== title && preview].filter(Boolean).join(' · ')
+         c.unread && 'Unread', metrics(c.row,p)].filter(Boolean).join(' · ')
        const stamp = c.time && Number.isFinite(new Date(c.time).getTime())
          ? (dates.day.format(c.time) === today ? dates.clock : dates.date).format(c.time) : ''
        const active=!!selected && (selected===c.key || (threads[selected]?.profile===c.bot.id && threads[selected]?.sid===c.sid))
@@ -308,36 +295,59 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
          onClick={() => void visit().catch(toast)}>
          {prefs.sessionFaces !== false && <Face bot={c.bot} size={faceSize.inline} still />}
          <span className="session-copy">
-           <span className="session-subject ellipsis"><MutedBot profile={c.bot.id}/><ChatColor id={c.row.id}/>{c.archived ? 'Restore ' + title : title}</span>
+           <span className="session-subject ellipsis"><MutedBot profile={c.bot.id}/><ChatColor id={c.row.id}/>{working&&<><SessionWorking/> · </>}{c.archived ? 'Restore ' + title : title}</span>
            {show.includes('updated')&&stamp && <time dateTime={new Date(c.time).toISOString()}>{stamp}</time>}
-           {subtitle && <span className="session-summary ellipsis">{highlightMatch(subtitle,word||'')}</span>}
+           <SessionSubtitle chatKey={show.includes('preview') && !c.excerpt && c.draft ? c.key : undefined}
+             title={title} detail={subtitle} fallback={show.includes('preview') ? preview : ''} word={word || ''}/>
          </span>
        </button>
      }
-     const detail=[c.bot.name,c.waiting&&'Needs you',c.busy&&'Working',c.draft&&'Draft',c.unread&&'Unread',c.pinned&&'Pinned',metrics(c.row,p),show.includes('updated')&&c.time?dates.date.format(c.time):''].filter(Boolean).join(' · ')
+     const metadata=[c.bot.name,c.waiting&&'Needs you',c.draft&&'Draft',c.unread&&'Unread',c.pinned&&'Pinned',metrics(c.row,p),show.includes('updated')&&c.time?dates.date.format(c.time):''].filter(Boolean).join(' · ')
+     const detail=working?<><SessionWorking/> · {metadata}</>:metadata
      return <Row onContextMenu={context} key={c.key} action={c.archived&&readOnly?undefined:()=>void visit().catch(toast)} detail={show.includes('preview')?c.excerpt?<><span className="session-preview ellipsis">{highlightMatch(c.excerpt,word||'')}</span>{detail}</>:sessionDetail(c.row,c.name,detail):detail}
        right={prefs.sessionFaces===false?<></>:<Face bot={c.bot} size={faceSize.inline}/>}><MutedBot profile={c.bot.id}/><ChatColor id={c.row.id}/>{c.archived?'Restore '+c.name:c.name}</Row>
    })}</Section>)}
-   {results&&!warnings.size&&!list.value?.failures.length&&!entries.length&&text===search&&!(term&&fullText.loading)&&<p className="session-index-note">No matching chats.</p>}
-   {results&&[...results.values()].some(p=>p.cursor)&&<button className="secondary" onClick={()=>more(n=>n+1)}>Load older chats</button>}
+   {results&&!list.pending&&!warnings.size&&!list.value?.failures.length&&!entries.length&&text===search&&!fullText.pending&&<p className="session-index-note">No matching chats.</p>}
+   {results&&[...results.values()].some(p=>p.cursor)&&<button className="secondary" disabled={list.pending||text!==search} onClick={()=>more(n=>n+1)}>Load older chats</button>}
   </div>
  </div>
 }
 
+// Only the draft's own subtitle needs the live text as the user types.
+function SessionSubtitle({ chatKey, title, detail, fallback, word }: {
+  chatKey?: string; title: string; detail: string; fallback: string; word: string
+}) {
+  const draft = useHQ(s => chatKey ? s.threads[chatKey]?.draft : undefined)
+  const preview = draft ? short(cleanPreviewText(draft)) || fallback : fallback
+  const subtitle = [detail, preview !== title && preview].filter(Boolean).join(' · ')
+  return subtitle ? <span className="session-summary ellipsis">{highlightMatch(subtitle, word)}</span> : null
+}
+
 type Holder={profile:string;item:ProjectInfo}
 export function ChatProjects({bot, workspace = false}:{bot:Bot; workspace?:boolean}){
- const active=useHQ(s=>workspace&&!s.noChat?s.threads[s.key]:undefined)
+ const active=useHQ(s=>workspace&&!s.noChat?threadList(s)[s.key]:undefined)
  const faces = useHQ(s => workspace && s.prefs.sessionFaces !== false)
- const threads = useHQ(s => s.threads)
+ const threads = useHQ(threadList)
  const needs = useAttention()
  const {version} = useSessionChanges()
  const {bots,profiles,signature}=useDirectory()
  const [q,write]=useState('')
  const [key,pick]=useState('')
+ const directory=useRef<HTMLDivElement>(null)
+ const previous=useRef<{id:string;top:number}|null>(null)
+ useLayoutEffect(()=>{
+   if(key||!directory.current||!previous.current)return
+   const {id,top}=previous.current
+   previous.current=null
+   directory.current.scrollTop=top
+   const row=directory.current.querySelector<HTMLButtonElement>('[data-project="'+CSS.escape(id)+'"] > .row')
+   row?.focus({preventScroll:true})
+   row?.scrollIntoView({block:'nearest'})
+ },[key])
  const [choosing,ask]=useState(false)
- const [folder,browse]=useState<FolderGrant>()
  const [failure,fail]=useState('')
- const remote=useHQ(s=>isRemote(s.host))
+ const dates=useSessionDates()
+ const recording=useHQ(s=>!!s.recording)
  const readOnly=useHQ(s=>s.host?.readOnly)
  const p=useHQ(s=>s.prefs.sessionPrefs)
  const favorites=stringList(p.favoriteProjects)
@@ -375,13 +385,11 @@ export function ChatProjects({bot, workspace = false}:{bot:Bot; workspace?:boole
    return collect(key.startsWith('/') ? profiles : [...new Set(group.map(h=>h.profile))],async profile=>{
     const listed: SessionRow[] = []
     const tree: ReturnType<typeof treeChats> = []
-    const folders: string[] = []
     let hasMore = false, partial = false
     for (const {item} of group.filter(h=>h.profile===profile)) {
       try {
         const {project}=await window.hq.rpc(profile,'projects.project_sessions',{project_id:item.id,session_limit:limit})
         tree.push(...treeChats(project))
-        folders.push(...project?.repos?.flatMap(r=>r.path?[r.path]:[])??[])
         hasMore ||= !!project?.hasMore
       } catch { partial = true }
     }
@@ -400,17 +408,13 @@ export function ChatProjects({bot, workspace = false}:{bot:Bot; workspace?:boole
         listed.push(...(await window.hq.call('sessions',{profile,scope:'live'})).sessions)
       } catch { partial = true }
     }
-    const marks=sessionMarks(profile)
+    const marks=sessionListMarks(profile)
     const rows=projectConversations(profile,key,roots,listed,tree,marks)
-    return {rows,more:hasMore,partial,owner:key,folders,marks}
+    return {rows,more:hasMore,partial,owner:key,limit,marks}
    })
  },[key,signature],[list.value,limit,version])
- const botIds=new Set(group?.map(r=>r.profile))
- if(profiles.includes(defaultBot))botIds.add(defaultBot)
- for(const [profile,result] of chats.value?.results??[]){
-   if(result.owner===key&&result.rows.length)botIds.add(profile)
- }
- const choice=botIds.has(defaultBot)?defaultBot:defaultBot||botIds.size!==1?'ask':selected?.profile??'ask'
+ const holders=new Set(group?.map(r=>r.profile))
+ const choice=projectBotChoice(defaultBot,holders,selected?.profile??'ask')
  useEffect(()=>{
    if(!chats.value)return
    const mapping={...get().prefs.projectMembership}
@@ -426,18 +430,12 @@ export function ChatProjects({bot, workspace = false}:{bot:Bot; workspace?:boole
  const start=(profile:string)=>{
   const next=group?.find(h=>h.profile===profile)
   if(!next){
-    if(profile!=='ask')fail('@'+profile+' has no project here. Choose a Bot with this project to start a chat.')
+    if(defaultBot!=='ask'&&profiles.includes(defaultBot)&&!holders.has(defaultBot))
+      fail('@'+defaultBot+' has no project here. Choose a Bot with this project to start a chat.')
     ask(true)
     return
   }
   startDraft(profile,'',{id:next.item.id,name:next.item.name,key},workspace)
- }
- const files=async()=>{
-   if(!selected)return
-   try{
-    const grant=await window.hq.call('folderOpen',{profile:selected.profile,projectId:selected.item.id})
-    if(grant)browse(grant)
-   }catch(e){fail(errorText(e))}
  }
  const save=(change:typeof p)=>pref({sessionPrefs:{...get().prefs.sessionPrefs,...change}})
  const done=useHQ(s=>s.prefs.projectDone)
@@ -462,7 +460,7 @@ export function ChatProjects({bot, workspace = false}:{bot:Bot; workspace?:boole
  const entries=Array.from(chats.value?.results??[]).flatMap(([profile,result])=>result.owner!==key?[]:result.rows.map(row=>{
    const id=JSON.stringify([key,profile,row.id])
    const pinKey=sessionOrderKey(profile,row.id)
-   const mark=result.marks[row.id]
+   const mark=sessionListMarks(profile)[row.id]
    const pinned=localPins?pins.includes(pinKey):row.pinned??mark?.pinned
    const main=bots.find(b=>b.id===profile)?.session===row.id
    const chat=keyFor(profile,main?undefined:row.id)
@@ -472,30 +470,78 @@ export function ChatProjects({bot, workspace = false}:{bot:Bot; workspace?:boole
      merged:!!(onMerge&&merged.value?.results.get(profile)?.has(row.id)),
      attention:!!(needs.has(chat)||thread?.prompts.length||thread?.unread||thread?.running||mark?.unread),
    })
-   return {profile,row,id,pinKey,pinned,completed:done?.[id]??automatic}
+   const waiting=needs.has(chat)||!!thread?.prompts.length||row.status==='needs_input'
+   const busy=thread?.running||row.is_active||row.running||row.status==='working'
+   return {profile,row,id,pinKey,pinned,waiting,busy,unread:thread?.unread||row.unread||mark?.unread,completed:done?.[id]??automatic}
  })).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned) || millis(b.row.last_active??b.row.started_at)-millis(a.row.last_active??a.row.started_at))
- const render=({profile,row:r,id,completed,pinKey,pinned}:typeof entries[number])=>{
-   const owner = faces && bots.find(b => b.id === profile)
-   return <div className="session-pair" key={id}>
-   <Row className="project-conversation" current={active?.profile===profile&&active.sid===r.id}
-    icon={owner ? undefined : MessageSquare} action={()=>void selectBot(profile,r.id,false,undefined,workspace)}
-    leading={owner ? <Face bot={owner} size={faceSize.inline} still /> : undefined}
-    detail={sessionDetail(r,r.title||'Untitled chat','@'+profile+(branch&&r.git_branch?' · '+r.git_branch:''))}><MutedBot profile={profile}/><ChatColor id={r.id}/>{r.title||'Untitled chat'}</Row>
-   {(branch||r.git_branch||key.startsWith('/'))&&<ProjectReview project={key} profile={profile} chat={r}/>}
-   {localPins&&<Button plain icon={pinned?PinOff:Pin} size={15} label={(pinned?'Unpin from project: ':'Pin in project: ')+(r.title||'Untitled chat')}
-    onClick={()=>save({projectPins:{...record(p.projectPins),[key]:toggle(pins,pinKey)}})}/>}
-   <Button plain icon={completed?Undo2:Check} size={15} label={(completed?'Mark not done: ':'Mark done: ')+(r.title||'Untitled chat')}
-    onClick={()=>pref({projectDone:{...get().prefs.projectDone,[id]:!completed}})}/>
- </div>
+ const show=details(p)
+ const singleBot=new Set(entries.map(entry=>entry.profile)).size===1
+ const today=dates.day.format(Date.now())
+ const render=({profile,row:r,id,completed,pinKey,pinned,waiting,busy,unread}:typeof entries[number])=>{
+   const owner=faces&&bots.find(b=>b.id===profile)
+   const title=r.title||'Untitled chat'
+   const snippet=show.includes('preview')&&sessionPreview(r)
+   const preview=snippet!==title&&snippet
+   const working=busy&&!waiting
+   const summary=[waiting?'Needs you':!working&&unread?'Unread':'',pinned&&'Pinned',!singleBot&&'@'+profile,branch&&r.git_branch].filter(Boolean).join(' · ')
+   const time=millis(r.last_active??r.started_at)
+   const stamp=show.includes('updated')&&time&&Number.isFinite(new Date(time).getTime())
+     ? (dates.day.format(time)===today?dates.clock:dates.date).format(time):''
+   return <div className="session-pair project-chat" key={id}>
+     <button className="session-conversation project-conversation" aria-current={active?.profile===profile&&active.sid===r.id||undefined}
+       aria-description={singleBot?'@'+profile:undefined} data-unread={unread||undefined} onClick={()=>void selectBot(profile,r.id,false,undefined,workspace)}>
+       {owner?<Face bot={owner} size={faceSize.inline} still />:!workspace&&<MessageSquare size={17} className="muted"/>}
+       <span className="session-copy">
+         <span className="session-subject ellipsis"><MutedBot profile={profile}/><ChatColor id={r.id}/>{title}</span>
+         {stamp&&<time dateTime={new Date(time).toISOString()}>{stamp}</time>}
+         {(working||summary||preview)&&<span className="session-summary ellipsis">
+           {working&&<><SessionWorking/>{(summary||preview)&&' · '}</>}
+           {summary}{preview&&<>{summary&&' · '}<span className="session-preview">{preview}</span></>}
+         </span>}
+       </span>
+     </button>
+     <div className="project-actions">
+       {(branch||r.git_branch||key.startsWith('/'))&&<ProjectReview project={key} profile={profile} chat={r}/>}
+       {localPins&&<Button plain icon={pinned?PinOff:Pin} size={15} label={(pinned?'Unpin from project: ':'Pin in project: ')+title}
+         onClick={()=>save({projectPins:{...record(p.projectPins),[key]:toggle(pins,pinKey)}})}/>}
+       <Button plain icon={completed?Undo2:Check} size={15} label={(completed?'Mark not done: ':'Mark done: ')+title}
+         onClick={()=>pref({projectDone:{...get().prefs.projectDone,[id]:!completed}})}/>
+     </div>
+   </div>
  }
+ const pages=Array.from(chats.value?.results.values()??[])
+ const partial=!!chats.value?.failures.length||pages.some(r=>r.partial)
+ const canLoad=limit<500&&pages.some(r=>r.more)
+ const older=useRef<HTMLButtonElement>(null)
+ const loadingMore=pages.some(r=>r.limit!==limit)
+ const nextPage=()=>more(Math.min(limit+50,500))
+ useEffect(()=>{
+   const button=older.current
+   if(!button||partial||loadingMore||!canLoad)return
+   // A folder can have more history but no more matching chats. Only auto-load
+   // on entry from below the viewport, never repeatedly on a short list.
+   let below=false
+   const observer=new IntersectionObserver(([entry])=>{
+     if(entry.isIntersecting&&below){
+       observer.disconnect()
+       nextPage()
+     }
+     below=!entry.isIntersecting&&entry.boundingClientRect.height>0
+   })
+   observer.observe(button)
+   return ()=>observer.disconnect()
+ },[key,canLoad,limit,partial,loadingMore])
  const star = (id: string) => save({favoriteProjects: toggle(favorites, id)})
  const projectRow = ([id, holders]: [string, Holder[]]) => {
    const name = holders[0].item.name
    const favorite = favorites.includes(id)
-   return <div className="session-pair" key={id}>
+   return <div className="session-pair" data-project={id} key={id}>
      <Row
        leading={<ProjectLook id={id}/>}
-       action={() => { pick(id); more(32); fail(''); ask(false) }}
+       action={() => {
+         previous.current={id,top:directory.current?.scrollTop??0}
+         pick(id); more(32); fail(''); ask(false)
+       }}
        detail={holders.map(h => '@' + h.profile).join(', ')}
        right={record(p.projectNotify)[id] === 'mute' ? <BellOff size={15} role="img" aria-label="Project muted"/> : undefined}
      >{name}</Row>
@@ -507,13 +553,10 @@ export function ChatProjects({bot, workspace = false}:{bot:Bot; workspace?:boole
  const createProject = <Button icon={Plus} plain label="New project" disabled={readOnly}
    onClick={() => openAgent('projects', 'new', bot.id)}/>
  return <div className="library other-sessions project-chats">
-  {folder&&<Dialog header className="project-browse" label="Project files" onClose={()=>browse(undefined)}>
-   <div className="workspace-files"><FolderBrowser source={folder} back={()=>browse(undefined)}/></div>
-  </Dialog>}
   <Feedback {...list}/>
   {!!list.value?.failures.length&&<p className="session-index-note">Couldn’t load projects for {list.value.failures.map(v=>'@'+v).join(', ')}.</p>}
   {!selected?<><Query q={q} change={write} hint="Search projects" refresh={list.reload}/>
-   <div className="directory-list">
+   <div className="directory-list" ref={directory}>
     {starred.length > 0 && <Section className="project-directory" title="Favorites" action={createProject}>
       {starred.map(projectRow)}
     </Section>}
@@ -523,32 +566,24 @@ export function ChatProjects({bot, workspace = false}:{bot:Bot; workspace?:boole
     </Section>}
    </div>
   </>:<>
-   <div className="session-filters">
-    <button autoFocus className="secondary" aria-label="Back to projects" onClick={()=>pick('')}><ArrowLeft size={14}/>Projects</button>
-    {onMerge&&<Button label="Refresh merge status" plain icon={RefreshCw} disabled={merged.loading} onClick={merged.reload}/>}
-    <Button label="Project settings" plain icon={Settings2} onClick={()=>openAgent('projects','view:'+selected.item.id,selected.profile)}/>
+   <div className="project-heading">
+     <Button autoFocus plain label="Back to projects" icon={ChevronLeft} onClick={()=>pick('')}/>
+     <ProjectIconButton key={key} id={key} name={selected.item.name}/>
+     <span role="heading" aria-level={3} className="ellipsis" title={selected.item.name}>{selected.item.name}</span>
+     {onMerge&&<Button label="Refresh merge status" plain icon={RefreshCw} size={15} disabled={merged.loading} onClick={merged.reload}/>}
+     {!readOnly&&<button className="project-new" aria-label={'New chat in '+selected.item.name} title={'New chat in '+selected.item.name}
+       disabled={recording} onClick={()=>start(choice)}><Plus size={15}/>New chat</button>}
    </div>
-   <Section title={<span className="project-heading">
-     <ProjectIconButton key={key} id={key} name={selected.item.name}/>{selected.item.name}
-   </span>} action={botIds.size>1?<small>{botIds.size} Bots</small>:undefined}>
-    <Row icon={SquarePen} action={!readOnly?()=>start(choice):undefined}>New project chat</Row>
-    {choosing&&[...new Set(group?.map(h=>h.profile))].map(profile=><Row key={profile} action={()=>start(profile)}>Start with @{profile}</Row>)}
-    {entries.filter(r=>!r.completed).map(render)}
-    {Array.from(chats.value?.results.values()??[]).some(r=>r.more)&&limit<500&&<Row action={()=>more(n=>Math.min(n+50,500))}>Load more chats</Row>}
-   </Section>
-   {entries.some(r=>r.completed)&&<Section title="Done">{entries.filter(r=>r.completed).map(render)}</Section>}
-   <Feedback {...chats}/>
-   {!!merged.value?.failures.length&&<p className="session-index-note">Merge status unavailable for {merged.value.failures.map(v=>'@'+v).join(', ')}.</p>}
-   {(!!chats.value?.failures.length||Array.from(chats.value?.results.values()??[]).some(r=>r.partial))&&<p className="session-index-note">Some project chats could not be loaded.</p>}
-   <Section title="Project options">
-    <Row right={<Select label="Default Bot" value={choice} options={[['ask','Ask every time'],...bots.filter(b=>botIds.has(b.id)).map(b=>[b.id,b.name] as [string,string])]}
-      change={id=>{save({projectBots:{...record(p.projectBots),[key]:id}});ask(false);fail('')}}/>}>Default Bot</Row>
-    <ProjectOptions key={key} id={key} name={selected.item.name} profile={botIds.has(choice)?choice:selected.profile}/>
-    {key.startsWith('/')&&key!=='/'&&<ProjectReview key={'repo:'+key+selected.profile} folders={[...selected.item.folders?.map(r=>r.path)??[],...chats.value?.results.get(selected.profile)?.folders??[]]} profile={selected.profile} project={key}/>}
-    {!remote&&<Row icon={FolderOpen} action={()=>void files()} detail={selected.item.primary_path}>Project files</Row>}
-    <Row icon={Star} action={()=>star(key)}>{favorites.includes(key)?'Remove from favorites':'Add to favorites'}</Row>
-   </Section>
    {failure&&<p role="alert">{failure}</p>}
+   {choosing&&<Section title="Choose a Bot">{[...holders].map(profile=><Row key={profile} action={()=>start(profile)}>Start with @{profile}</Row>)}</Section>}
+   <Section className="project-threads">{entries.filter(r=>!r.completed).map(render)}</Section>
+   {entries.some(r=>r.completed)&&<Section title="Done">{entries.filter(r=>r.completed).map(render)}</Section>}
+   <Feedback {...chats} error={chats.error||(partial?'Some project chats could not be loaded.':undefined)}/>
+   {chats.value&&!partial&&!entries.length&&!canLoad&&<p className="session-index-note" role="status">No chats in this project yet.</p>}
+   {!!merged.value?.failures.length&&<p className="session-index-note">Merge status unavailable for {merged.value.failures.map(v=>'@'+v).join(', ')}.</p>}
+   {canLoad&&<button ref={older} className="project-older" disabled={loadingMore} onClick={nextPage}>
+     {loadingMore?'Loading older chats…':'Older chats'}<ChevronDown size={14}/>
+   </button>}
   </>}
  </div>
 }

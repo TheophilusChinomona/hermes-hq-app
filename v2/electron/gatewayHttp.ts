@@ -7,7 +7,7 @@ import type {AuthenticatedFetch} from './remoteTransport'
 
 export type Purpose='native-http'|'native-profile-create'|'native-profile-registry'
 export type BoundGateway={origin:string;profile_id:string;instance_id:string}
-export type HttpRequest={profile:string;method?:'GET'|'POST'|'PATCH'|'PUT'|'DELETE';path:string;body?:unknown;query?:Record<string,string>;purpose?:Purpose;timeout?:number;includeDefaultProfile?:boolean;largeToolOutput?:boolean}
+export type HttpRequest={profile:string;method?:'GET'|'POST'|'PATCH'|'PUT'|'DELETE';path:string;body?:unknown;query?:Record<string,string>;purpose?:Purpose;timeout?:number;includeDefaultProfile?:boolean;largeToolOutput?:boolean;current?:()=>boolean}
 export type GatewayHttp=(request:HttpRequest)=>Promise<Record<string,unknown>>
 
 export class GatewayHttpError extends Error{
@@ -40,6 +40,8 @@ export function ticketResponse(stdout:string,expected:BoundGateway){
    return string(answer.ticket)
  }catch{throw new GatewayHttpError(0,'The gateway changed or cannot issue a local service ticket. Reconnect and check its version.')}
 }
+// Protocol 1 does not negotiate multi-request support. Keep the one-shot
+// exchange even when several reads share the same connection setup.
 export async function localTicket(profile:string,owner:BoundGateway,purpose:Purpose|'interactive'){
  const {bin,cwd,env}=localCommand()
  return new Promise<string>((resolve,reject)=>{
@@ -104,11 +106,16 @@ export function dashboardTransport(hermes:Hermes,remote?:AuthenticatedFetch){
       data:await responseBytes(response,route.kind==='asset'?12*1024*1024:8*1024*1024),
     }),route.kind==='asset')
 }
+// Only share the readiness probe. Never retain a ticket, its promise, or
+// the result of a service operation (even a GET may be an action check).
+const connecting=new WeakMap<object,{profile:string;id:number|undefined;ready:Promise<void>}>()
 async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefined,
-    {profile,method='GET',path,query,body,purpose='native-http',timeout=25000,includeDefaultProfile}:HttpRequest,
+    {profile,method='GET',path,query,body,purpose='native-http',timeout=25000,includeDefaultProfile,current}:HttpRequest,
     read:(response:Response)=>Promise<T>,asset=false):Promise<T>{
    if(!validProfile(profile)||!path.startsWith(asset?'/dashboard-plugins/':'/api/')||/[?#\\\x00-\x20]/.test(path)||new URL(path,'https://app.invalid').pathname!==path ||
       query && 'profile' in query)throw Error('Invalid gateway operation.')
+   const changed=()=>new GatewayHttpError(0,'The connection changed. Reopen this page.')
+   if(current&&!current())throw changed()
    const client=hermes.client(profile)
    const note=method==='GET'?reachability(client).admit():undefined
    if(note==='offline')throw new GatewayHttpError(0,'The gateway is offline. Reconnect or try again shortly.')
@@ -127,11 +134,28 @@ async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefin
    let sent=!!remote
    try{
     if(remote)return await receive(await remote(route,init))
-    if(!gatewayBinding.has(client))await client.request('plugins.list',{},20000)
+    const id=hermes.connectionId(profile)
+    const check=()=>{
+      if(init.signal?.aborted)throw new GatewayHttpError(0,'The gateway is taking too long to respond. Try again shortly.')
+      if(hermes.connectionId(profile)!==id||current&&!current())throw changed()
+    }
+    if(!gatewayBinding.has(client)){
+      let probe=connecting.get(client)
+      if(!probe||probe.id!==id||probe.profile!==profile){
+        const ready:Promise<void>=client.request('plugins.list',{},20000).then(()=>{}).finally(()=>{
+          if(connecting.get(client)?.ready===ready)connecting.delete(client)
+        })
+        probe={profile,id,ready}
+        connecting.set(client,probe)
+      }
+      await probe.ready
+      check()
+    }
     const owner=gatewayBinding.get(client)
     if(!owner)throw new GatewayHttpError(0,'Connect to this Bot first.')
     headers['x-hermes-gateway-ticket']=await localTicket(profile,owner,purpose)
-    if(owner!==gatewayBinding.get(client)||hermes.client(profile)!==client)throw new GatewayHttpError(0,'The connection changed. Reopen this page.')
+    check()
+    if(owner!==gatewayBinding.get(client)||hermes.client(profile)!==client)throw changed()
     sent=true
     return await receive(await fetch(owner.origin+route,init))
    }catch(e){

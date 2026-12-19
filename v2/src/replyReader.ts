@@ -1,3 +1,4 @@
+import { windowHidden, onVisibilityChange, offVisibilityChange } from './windowVisibility'
 import { get, set, toast, useHQ, type State } from './store'
 import { isForeground, isMuted } from './shared/notifications'
 import { autoReadable, autoReadKey } from './shared/voicePreferences'
@@ -17,7 +18,7 @@ function eligible(request: Request, state: State) {
     state.reply ||
     state.browserOpen ||
     state.prefs.appearance[autoReadKey] !== true ||
-    !isForeground(request.key, state, document.hasFocus() && document.visibilityState === 'visible') ||
+    !isForeground(request.key, state, document.hasFocus() && !windowHidden()) ||
     thread.loading ||
     thread.cachedAt ||
     thread.prompts.length ||
@@ -67,14 +68,14 @@ export function startReplyReader() {
       })
   })
   const visibility = () => {
-    if (document.visibilityState !== 'visible') finish()
+    if (windowHidden()) finish()
   }
   window.addEventListener('blur', finish)
-  document.addEventListener('visibilitychange', visibility)
+  onVisibilityChange(visibility)
   return () => {
     listen()
     window.removeEventListener('blur', finish)
-    document.removeEventListener('visibilitychange', visibility)
+    offVisibilityChange(visibility)
     finish()
   }
 }

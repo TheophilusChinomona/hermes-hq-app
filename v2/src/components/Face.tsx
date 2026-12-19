@@ -1,4 +1,5 @@
 import { ThemedFace } from './ThemedFace'
+import { observeBlink } from './faceBlink'
 import { memo, useId, useEffect, useState, type CSSProperties } from 'react'
 import { faceActivity, type FaceActivity } from '../shared/faceActivity'
 import type { Bot, Face as Appearance, Thread } from '../shared/types'
@@ -149,6 +150,7 @@ export const Face = memo(function Face({
   const ink = black ? inkEyes : '#fcfcfc#ffffff'.includes(color.toLowerCase()) ? '#0c0c0c' : '#101010'
   return (
     <svg
+      ref={still || pose || working ? undefined : observeBlink}
       className={['face', working && !still ? 'working' : '', still ? 'still' : '', className].join(' ')}
       data-face-color={black ? 'ink' : undefined}
       data-activity={pose}

@@ -65,10 +65,10 @@ export function decisionAllowed(item:GroupDecision,choice:string,now=Date.now())
  if(!item.request||item.choices.length&&!item.choices.includes(choice))return false
  return choice==='deny'||choice==='once'&&!!(item.command.trim()||item.description.trim())
 }
-export function roomPause(events:RoomEvent[],driver?:unknown){
- const status=record(driver)
- if(status.working||status.blocked||Array.isArray(status.pending_actions)&&status.pending_actions.length)return
- let id=string(status.bounded_discussion_event_id).trim()
+// undefined leaves the driver's fallback intact. An empty string explicitly
+// clears a prior discussion even when its clearing event is on an older page.
+export function roomPauseSignal(events: RoomEvent[], prior?: string) {
+ let id = prior
  for(const event of events){
    if(['message.user','message','room.stop_requested','discussion.continued','room.continued','room.disbanded'].includes(event.kind))id=''
    if(event.kind==='room.activity'){
@@ -76,7 +76,12 @@ export function roomPause(events:RoomEvent[],driver?:unknown){
      if(event.payload.status==='settled')id=''
    }
  }
- return id||undefined
+ return id
+}
+export function roomPause(events:RoomEvent[],driver?:unknown,prior?:string){
+ const status=record(driver)
+ if(status.working||status.blocked||Array.isArray(status.pending_actions)&&status.pending_actions.length)return
+ return (roomPauseSignal(events,prior) ?? string(status.bounded_discussion_event_id).trim()) || undefined
 }
 export function roomContext(raw?:RoomContext|null):RoomContext{
  return {purpose:string(raw?.purpose),notes:string(raw?.notes),routing:raw?.routing||'everyone',

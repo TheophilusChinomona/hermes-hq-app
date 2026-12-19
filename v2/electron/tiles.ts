@@ -295,7 +295,8 @@ export function tileOperations(hermes: Pick<Hermes, 'client'>, files: Files, gra
       board.pins.map((pin) => [
         pin.id,
         createHash('sha256')
-          .update(JSON.stringify([pin.profile, pin.value]))
+          .update(JSON.stringify(remote && !/^(?:\/|~\/|[a-z][\w+.-]*:)/i.test(pin.value)
+            ? [pin.profile, pin.value, pin.sessionId ?? ''] : [pin.profile, pin.value]))
           .digest('hex'),
       ]),
     )

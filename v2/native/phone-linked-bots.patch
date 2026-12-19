@@ -264,7 +264,7 @@ diff --git a/Tests/Bots/LinkedBotsTests.swift b/Tests/Bots/LinkedBotsTests.swift
 new file mode 100644
 --- /dev/null
 +++ b/Tests/Bots/LinkedBotsTests.swift
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,233 @@
 +import Foundation
 +import Testing
 +@testable import HermesHQNative
@@ -280,6 +280,163 @@ new file mode 100644
 +        Bot(id: name, name: name, role: "Role", preview: "Secret draft", lastActive: nil,
 +            isWorking: true, unread: true, pinned: true, pinOrder: 0, sectionName: "Private",
 +            hidden: hidden, canonicalSessionId: "old-session", head: nil)
++    }
++
++    @MainActor @Test func linkedReceiptsUseTheLatestDraftAndSettleOnce() {
++        for outcome in ["accepted", "refused", "unconfirmed", "signedOut"] {
++            var saved = "First"
++            let draft = LinkedBotDraft(saved, notice: nil) { text, _ in saved = text }
++            let stale = draft.revision
++            draft.edit("Second")
++            draft.edit("First")
++            #expect(draft.begin(at: stale) == nil)
++            let token = draft.begin(at: draft.revision)!
++            #expect(saved == "First" && draft.text.isEmpty)
++            draft.edit("Next")
++            #expect(saved == "First\nNext" && draft.begin(at: draft.revision) == nil)
++            if outcome == "signedOut" { draft.forget(); saved = "" }
++            let returned = outcome != "accepted"
++            draft.settle(token, returning: returned ? "First" : nil, reason: outcome)
++            draft.settle(token, returning: "Duplicate")
++            let expected = outcome == "signedOut" ? "" : (returned ? "First\nNext" : "Next")
++            #expect(draft.text == expected)
++            #expect(saved == expected)
++            #expect(draft.pending == nil)
++            if outcome == "signedOut" {
++                draft.edit("Expired writer")
++                #expect(saved.isEmpty)
++            } else {
++                let next = draft.begin(at: draft.revision)!
++                draft.settle(token, returning: "Late")
++                #expect(draft.pending == next && draft.text.isEmpty)
++            }
++        }
++    }
++
++    @MainActor @Test func validationReservesOneSendWithoutLockingTheNextDraft() throws {
++        let blank = String(repeating: " \t\n", count: 5_000)
++        let first = blank + "Résumé 日本語"
++        for outcome in ["accept", "changed", "moved", "timeout", "leave", "forgotten"] {
++            var saved = ""
++            let draft = LinkedBotDraft(blank, notice: nil) { text, _ in saved = text }
++            #expect(!draft.hasWords && draft.begin(at: draft.revision) == nil)
++            draft.edit(first)
++            let token = try #require(draft.begin(at: draft.revision))
++            #expect(draft.text.isEmpty && !draft.hasWords)
++            draft.edit("Second")
++            for _ in 0..<10 { #expect(draft.begin(at: draft.revision) == nil) }
++            #expect(saved == first + "\nSecond")
++            if outcome == "forgotten" { draft.forget(); saved = "" }
++            if outcome == "leave" || outcome == "timeout" { draft.cancelValidation(token, reason: outcome) }
++            let submitted = draft.validated(token, primary: outcome == "changed" ? "elsewhere" : "main",
++                                            expected: "main", current: outcome == "moved" ? "elsewhere" : "main")
++            if outcome == "accept" {
++                #expect(submitted == first)
++                #expect(draft.validated(token, primary: "main", expected: "main", current: "main") == nil)
++                draft.cancelValidation(token, reason: "late timeout")
++                #expect(draft.pending == token && draft.text == "Second")
++                draft.settle(token)
++                #expect(saved == "Second" && draft.text == "Second")
++            } else {
++                #expect(submitted == nil)
++                draft.cancelValidation(token, reason: outcome)
++                let expected = outcome == "forgotten" ? "" : first + "\nSecond"
++                #expect(saved == expected && draft.text == expected)
++            }
++            draft.cancelValidation(token, reason: "late")
++            #expect(draft.pending == nil && saved == draft.text)
++        }
++    }
++
++    @MainActor @Test func joinsOnlyEquivalentChecksAndReleasesAStalledReader() async throws {
++        let checks = LinkedBotValidation()
++        let client = FakeGatewayClient()
++        let source = ScopedBotKey(accountId: "studio", profile: "ivy")
++        let key = LinkedBotValidation.Key(destination: "home", source: source, transport: ObjectIdentifier(client))
++        let other = LinkedBotValidation.Key(destination: "away", source: source, transport: ObjectIdentifier(client))
++        var reads = 0
++        func read(_ key: LinkedBotValidation.Key) async throws -> String? {
++            try await checks.check(key) {
++                reads += 1
++                try await Task.sleep(for: .milliseconds(30))
++                return ([], key.destination)
++            }.primary
++        }
++        let first = Task { try await read(key) }
++        let second = Task { try await read(key) }
++        let neighbor = Task { try await read(other) }
++        #expect(try await first.value == "home")
++        #expect(try await second.value == "home")
++        #expect(try await neighbor.value == "away")
++        #expect(reads == 2)
++        do {
++            _ = try await checks.check(key, timeout: .milliseconds(15)) {
++                try? await Task.sleep(for: .seconds(30))
++                return ([], "stale")
++            }
++            Issue.record("A stalled check was accepted")
++        } catch is CancellationError {}
++        #expect(try await read(key) == "home")
++        #expect(reads == 3)
++    }
++
++    @MainActor @Test func linkedDispatchRechecksAuthorityAfterStarting() async throws {
++        let h = try ChatHarness()
++        try h.setPage("24", "perf-page-latest-24.json")
++        let session = h.make()
++        session.usesLinkedDraft = true
++        defer { session.stopObserving() }
++        #expect(await h.open())
++        var permitted = true
++        session.linkedCanSubmit = { permitted }
++        session.send("Keep these words", display: "Keep these words")
++        permitted = false
++        #expect(await waitUntil { h.drafts.count == 1 })
++        #expect(h.drafts.first?.0 == "Keep these words")
++        #expect(h.client.calls("prompt.submit").isEmpty)
++    }
++
++    @MainActor @Test func linkedUpdatesMatchARebuildAcrossPrependAndStreaming() {
++        let transcript = LinkedBotTranscript()
++        func message(_ i: Int) -> ChatMessage {
++            ChatMessage(id: "m-\(i)", role: i % 7 == 0 ? .system : i % 2 == 0 ? .assistant : .user,
++                        parts: [.text("Row \(i)")], timestamp: nil, rowId: i)
++        }
++        var messages = (1...5_000).map(message)
++        func index() -> [String: Int] { Dictionary(uniqueKeysWithValues: messages.indices.map { (messages[$0].id, $0) }) }
++        func verify() {
++            let clean = messages.filter { $0.role != .system }
++            #expect(transcript.rows.map(\.id) == clean.map(\.id))
++            #expect(transcript.rows.map(\.text) == clean.map(\.plainText))
++            #expect(transcript.rows.map(\.error) == clean.map(\.error))
++        }
++        transcript.reset(messages)
++        let stable = transcript.rows[2]
++        var byID = index()
++        for turn in 0..<60 {
++            if turn == 30 {
++                messages.insert(contentsOf: (-40...0).map(message), at: 0)
++                byID = index()
++                transcript.apply(.prependedOlder(count: 41), messages: messages, index: byID)
++            }
++            let tool = ToolCall(id: "again", name: "clarify", title: "Question", argsText: nil, summary: nil,
++                                state: .running, durationSeconds: nil)
++            messages[messages.count - 1].parts = [.tool(tool), .text("Streaming \(turn)")]
++            transcript.apply(.updated(ids: ["m-5000"]), messages: messages, index: byID)
++            transcript.apply(.state, messages: messages, index: byID)
++        }
++        #expect(transcript.rows.first { $0.id == stable.id } === stable)
++        verify()
++        messages.append(message(5001))
++        transcript.apply(.appended(ids: ["m-5001"]), messages: messages, index: index())
++        messages.removeAll { $0.id == "m-3" || $0.id == "m-7" }
++        transcript.apply(.removed(ids: ["m-3", "m-7"]), messages: messages, index: index())
++        messages[1].error = "Failed"
++        transcript.apply(.updated(ids: [messages[1].id]), messages: messages, index: index())
++        verify()
++        messages.reverse()
++        transcript.apply(.reset, messages: messages, index: index())
++        verify()
 +    }
 +
 +    @Test func deviceLinksAreScopedAndForgetBothDirections() throws {
@@ -383,3 +540,178 @@ diff --git a/App/Pages/More/MoreSearchUI.swift b/App/Pages/More/MoreSearchUI.swi
                  appModel.focusGatewayForUnifiedOpen(accountId: accountId, from: host) {
                      guard let root = MainTabController.current else { return }
                      root.select(.bots)
+diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -204,4 +204,9 @@
+     // MARK: Extra API for the chat screen / app model
+
++    var usesLinkedDraft = false
++    var linkedDeliveryClosed = false
++    var linkedCanSubmit: (() -> Bool)?
++    private(set) var linkedSubmission: String?
++    private(set) var linkedAccepted: String?
+     /// A refused send hands its text back to the composer with the gateway's reason (04 §2.4.1: refused, not lost).
+     var onDraftReturned: ((_ text: String, _ reason: String) -> Void)?
+@@ -1549,4 +1554,5 @@
+         localCounter += 1
+         let localId = "local-user-" + (retryItem?.id ?? "\(localCounter)-\(UInt32.random(in: 0...UInt32.max))")
++        if usesLinkedDraft { linkedSubmission = localId }
+         AppLog.trace("send", "send \(AppLog.tag(localId)) in \(logIds): queued=\(queued), attachments=\(attachments.count), memo=\(memo != nil), voice=\(voiceContext != nil), interrupted=\(interrupted), waits for stop=\(turn.stopTerminalPending), \(memo.map(Self.memoLogWords) ?? "\(text.count) chars")")
+         if let voiceContext {
+@@ -1792,4 +1798,13 @@
+             }
+             do {
++                // The linked owner may have left during a busy retry on a borrowed client.
++                if usesLinkedDraft {
++                    guard !linkedDeliveryClosed, linkedSubmission == localId, let linkedCanSubmit else { endOwnerWait(); return }
++                    guard linkedCanSubmit() else {
++                        endOwnerWait()
++                        refuse("Message not sent. Check the linked chat and try again.")
++                        return
++                    }
++                }
+                 let result = try await client.call("prompt.submit", .object(params), timeout: submitTimeout)
+                 guidanceAdmissions.submitted(guidance, result)
+@@ -1975,4 +1990,5 @@
+
+     private func acknowledge(localId: String, result: JSONValue, epoch: Int) {
++        if usesLinkedDraft { linkedAccepted = localId }
+         acceptedSends += 1   // [threads]
+         _ = memoSendFinished(localId, .acknowledged)   // VOICE
+@@ -2234,4 +2250,5 @@
+         if !attachments.isEmpty { returnAttachments(attachments, text: isCard ? nil : text, refused: true) }   // [attachments]
+         else if !isCard { returnWordsToDraft(text) }   // verify round 3: refused off screen (a queue drained away)
++        if usesLinkedDraft && linkedSubmission != localId { return }
+         if isCard { onDraftReturned?("", CardWire.refusedNotice(reason)); return }
+         onDraftReturned?(text, reason.isEmpty ? "Your message wasn’t sent." : reason)
+diff --git a/HermesKit/Chat/LiveChatSession+Away.swift b/HermesKit/Chat/LiveChatSession+Away.swift
+--- a/HermesKit/Chat/LiveChatSession+Away.swift
++++ b/HermesKit/Chat/LiveChatSession+Away.swift
+@@ -77,7 +77,8 @@
+     /// A refused send with no screen to hand its words to: they go into the chat's draft (the field shows them when the
+     /// chat opens), never lost (04 §2.4.1).
+     func returnWordsToDraft(_ text: String) {
+-        guard !observing, !ChatText.trimmed(text).isEmpty else { return }
++        // A linked send can fail after its deadline or sign-out. Its words never belong to the source composer.
++        guard !usesLinkedDraft, !observing, !ChatText.trimmed(text).isEmpty else { return }
+         guard !CardWire.isAnswer(text) else { return }   // [cards] never a card's wire words: sent, they'd answer it again
+         AppLog.trace("send", "refused send's words saved to \(logIds)'s draft (off screen)")
+         AttachmentCenter.existing(account.id)?.returnToDraft(draftScope, profile: profile, text: text, attachments: [], setTextIfEmpty: true)
+diff --git a/Tests/Pages/PageInputDictationTests.swift b/Tests/Pages/PageInputDictationTests.swift
+new file mode 100644
+--- /dev/null
++++ b/Tests/Pages/PageInputDictationTests.swift
+@@ -0,0 +1,112 @@
++import Testing
++import UIKit
++@testable import HermesHQNative
++
++@MainActor @Suite("Page input dictation", .serialized)
++struct PageInputDictationTests {
++    private final class Field: PhonePageInput {
++        var current: (any GatewayClient)?
++        override func pageVoiceClient() -> (any GatewayClient)? { current }
++    }
++
++    private final class Host: UIViewController {
++        var notices = [String]()
++        override func present(_ view: UIViewController, animated: Bool, completion: (() -> Void)? = nil) {
++            if let alert = view as? UIAlertController { notices.append(alert.title ?? "") }
++            completion?()
++        }
++    }
++
++    @Test func twoPanesRebindAndRejectStaleWords() async {
++        let voice = DictationController(eventCenter: NotificationCenter())
++        let recorder = FakeDictationRecorder()
++        voice.makeRecorder = { recorder }
++        voice.loadConfig = { _ in TalkConfig() }
++        voice.canListenLocally = { false }
++        voice.makeWords = { _ in nil }
++        voice.tapsMicrophone = false
++        voice.holdsLeases = false
++        voice.haptics = false
++        voice.isOnScreen = { true }
++        let old = PagesFakeClient(), current = FakeGatewayClient()
++        var transcribing = false
++        voice.transcribe = { source, _ in
++            #expect(source.voiceClient === current)
++            transcribing = true
++            defer { transcribing = false }
++            try? await Task.sleep(for: .milliseconds(100))
++            return .success("new words")
++        }
++        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 1080))
++        let root = UIViewController()
++        window.rootViewController = root
++        window.isHidden = false
++        defer { voice.cancel(); window.isHidden = true; window.rootViewController = nil }
++        func field(in host: Host, x: CGFloat) -> Field {
++            root.addChild(host)
++            host.view.frame = CGRect(x: x, y: 0, width: 410, height: 1080)
++            root.view.addSubview(host.view)
++            host.didMove(toParent: root)
++            let field = Field(id: "tasks.capture", placeholder: "Add a task", action: "Save task", voice: voice)
++            field.current = old
++            field.install(in: host)
++            field.isHidden = false
++            field.bindDictation()
++            return field
++        }
++        let leftPane = Host(), rightPane = Host()
++        let left = field(in: leftPane, x: 0), right = field(in: rightPane, x: 410)
++        right.text = "Right draft"
++        left.current = current
++        left.textViewDidBeginEditing(left.textView)
++        left.onDictate?()
++        #expect(await waitUntil { voice.phase == .recording })
++        #expect(!left.textView.isEditable && right.textView.isEditable)
++        #expect(right.placeholder == "Add a task")
++        right.onDictate?()
++        #expect(voice.isActive(for: left))
++        left.onDictate?()
++        #expect(await waitUntil { !voice.isActive })
++        #expect(left.text == "new words" && right.text == "Right draft")
++
++        for interruption in ["focus", "switch", "staleFinish", "replacement", "readOnly", "undo", "dismiss"] {
++            left.current = current
++            left.bindDictation()
++            left.text = "Keep"
++            left.onDictate?()
++            #expect(await waitUntil { voice.phase == .recording })
++            switch interruption {
++            case "focus":
++                NotificationCenter.default.post(name: UITextView.textDidBeginEditingNotification, object: right.textView)
++            case "switch": left.current = old; left.bindDictation()
++            case "staleFinish":
++                let starts = voice.started
++                left.current = old
++                left.onDictate?()
++                #expect(voice.started == starts && !voice.isActive)
++            case "replacement": left.current = FakeGatewayClient(); left.bindDictation()
++            case "readOnly": left.current = nil; left.bindDictation()
++            case "undo":
++                left.onDictate?()
++                left.text = "Changed"
++                left.text = "Keep"
++            default:
++                left.onDictate?()
++                #expect(await waitUntil { transcribing })
++                left.removeFromSuperview()
++                #expect(await waitUntil { !transcribing })
++            }
++            #expect(await waitUntil { !voice.isActive })
++            #expect(left.text == "Keep" && right.text == "Right draft" && voice.delivered == 1)
++        }
++
++        recorder.beginError = .denied
++        right.current = current
++        right.bindDictation()
++        right.onDictate?()
++        #expect(await waitUntil { !voice.isActive })
++        #expect(leftPane.notices.isEmpty)
++        #expect(rightPane.notices == [DictationController.microphoneOff().title])
++        #expect(right.text == "Right draft" && right.textView.isEditable)
++    }
++}

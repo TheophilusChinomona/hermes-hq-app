@@ -24,21 +24,20 @@ index 61178fc..4499351 100644
      static let lightOrDark = "row:appearance"
      static let desktopLook = "row:desktop-look"
      static let highContrast = "row:high-contrast"
-@@ -22,12 +15,17 @@ enum AppearanceRows {
+@@ -22,12 +15,16 @@ enum AppearanceRows {
      static let density = "row:density"
      static let workingRing = "row:working-ring"
      static let thinkingBar = "row:thinking-drive"
 +    static let introSplash = "row:intro-splash"
 +    static let fileBrowser = "row:file-browser"
 +    static let sessionStrip = "row:session-strip"
-+    static let composerStyle = "row:composer-style"
      static let chatBackground = "row:chat-background"
  
      /// Whether Appearance draws `row` on this device (Thinking Bar lives in Appearance › Chats on both iOS and Mac).
      static func contains(_ row: String) -> Bool {
          switch row {
          case lightOrDark, desktopLook, highContrast, desktopRadius, uiScale, density, workingRing, thinkingBar, chatBackground: true
-+        case pageInput, backgrounds, introSplash, fileBrowser, sessionStrip, composerStyle: true
++        case pageInput, backgrounds, introSplash, fileBrowser, sessionStrip: true
          case windowTransparency: DeviceWord.isMac
          default: false
          }
@@ -90,7 +89,7 @@ index 61178fc..4499351 100644
              #if targetEnvironment(macCatalyst)
              windowTransparencyRow(state)
              #endif
-@@ -285,24 +287,76 @@ struct AppearanceSections: View {
+@@ -285,24 +287,53 @@ struct AppearanceSections: View {
          } header: { header(.size) } footer: { HQSectionFooter { Text(ThemeSettingsView.conciseScaleNote) } }
      }
  
@@ -120,7 +119,6 @@ index 61178fc..4499351 100644
 -                OpenClawChatBackgroundRow()
 -                    .revealRow(AppearanceRows.chatBackground, revealed)
 -            }
-+            messageBar
              thinkingBarRow
 +            if !model.isOpenClaw {
 +                Toggle(isOn: Binding(get: { model.fileBrowser }, set: { on in
@@ -155,28 +153,6 @@ index 61178fc..4499351 100644
 -            (BackdropWords.title(.chats), BackdropLines.offered ? BackdropLines.name(Backdrop.chats.lookLines) : nil),
 -            ("Thinking Bar", model.thinkingDrive.title)
 -        ])
-+    }
-+
-+    @ViewBuilder private var messageBar: some View {
-+        let composerStyle = Binding(get: { model.composerStyle }, set: { (value: ComposerStyle) in
-+            Haptics.play(.selection)
-+            model.composerStyle = value
-+            ComposerStyle.chosen = value
-+        })
-+        SettingsMenuRowFace(title: SettingsSearch.composerStyleLabel, systemImage: "text.bubble", value: model.composerStyle.title)
-+        .overlay {
-+            Menu {
-+                Picker(SettingsSearch.composerStyleLabel, selection: composerStyle) {
-+                    ForEach(ComposerStyle.allCases) { Text($0.title).tag($0) }
-+                }
-+            } label: {
-+                Color.clear.frame(minHeight: 44).contentShape(Rectangle())
-+            }
-+            .accessibilityLabel(SettingsSearch.composerStyleLabel)
-+            .accessibilityValue(model.composerStyle.title)
-+            .accessibilityIdentifier("settings.composer-style")
-+        }
-+        .revealRow(AppearanceRows.composerStyle, revealed)
      }
  
      /// In the Desktop Look the page holds that look's own Corners and Text Box.
@@ -242,13 +218,13 @@ index 0aa35a9..736520c 100644
 @@ -1,6 +1,6 @@
  // Settings › Chat, grouped by what each control changes (matching AppearancePage):
 -//   Conversation Display  Tool Calls, File Changes, Message Reactions, Show Task Progress, Greeting on Empty Chats
--//   Toolbar & Navigation  Message Bar, Quick Swipe to Thinking, Files Button in Chats, Other Chats at the Top, Open Links In
+-//   Toolbar & Navigation  Quick Swipe to Thinking, Files Button in Chats, Other Chats at the Top, Open Links In
 +//   Conversation Display  Tool Calls, File Changes, Message Reactions, Show Task Progress
 +//   Gestures & Links      Quick Swipe to Thinking, Open Links In
  //   Send While Replying   Auto (Hermes), Steer, Queue
  //   Sending & New Chats   New Chat Asks for a Project, (offline Largest Attachment), (Mac ⌘N)
  //   Startup & Models      (iOS: Reopen Last Chat on Launch, In-App Tips), Favorites Wait for Models, Clear Favorites
-@@ -28,11 +28,7 @@ enum ChatSettingsRows {
+@@ -28,10 +28,7 @@ enum ChatSettingsRows {
      static let shortcutDefaultBot = "row:shortcut-default-bot"
      static let resumeLastChat = "row:resume-last-chat"
      static let tips = "row:tips"
@@ -256,7 +232,6 @@ index 0aa35a9..736520c 100644
 -    static let fileBrowser = "row:file-browser"
 -    static let sessionStrip = "row:session-strip"
      static let messageReactions = "row:message-reactions"
--    static let composerStyle = "row:composer-style"
      static let swipeLeft = "row:swipe-left"
      static let quickThinkingSwipe = "row:quick-thinking-swipe"
  
@@ -264,7 +239,7 @@ index 0aa35a9..736520c 100644
          switch row {
          case dictationShortcut, showFileChanges, showTaskProgress, newChatAsksProject, waitForModels, desktopModelSync, attachmentLimit,
               sendWhileBusy, openLinksIn, newChatMode, newChatKey, newChatProject, mainBot, shortcutDefaultBot,
--             resumeLastChat, tips, introSplash, fileBrowser, sessionStrip, messageReactions, composerStyle, swipeLeft,
+-             resumeLastChat, tips, introSplash, fileBrowser, sessionStrip, messageReactions, swipeLeft,
 +             resumeLastChat, tips, messageReactions, swipeLeft,
               quickThinkingSwipe:
              true
@@ -293,7 +268,7 @@ index 0aa35a9..736520c 100644
          } header: { HQSectionLabel { Text("Conversation Display") } }
          .hqFormGroup([
              (SettingsHooks.toolCallsTitle, model.toolCallsSummary),
-@@ -202,41 +190,10 @@ struct ChatSections: View {
+@@ -202,10 +190,10 @@ struct ChatSections: View {
          ])
      }
  
@@ -303,37 +278,6 @@ index 0aa35a9..736520c 100644
 -    private var toolbarAndNavigationSection: some View {
 +    private var gesturesAndLinksSection: some View {
          Section {
--            let composerStyle = Binding(get: { model.composerStyle }, set: { (value: ComposerStyle) in
--                Haptics.play(.selection)
--                model.composerStyle = value
--                ComposerStyle.chosen = value
--            })
--            if DeviceWord.isMac {
--                HStack(spacing: dp(12)) {
--                    SettingsRowLabel(title: SettingsSearch.composerStyleLabel, systemImage: "text.bubble")
--                    Spacer(minLength: 16)
--                    MacPopUp(label: SettingsSearch.composerStyleLabel, selection: composerStyle, options: ComposerStyle.allCases) { $0.title }
--                        .accessibilityIdentifier("settings.composer-style")
--                        .hqMacSettingsControl()
--                }
--                .help(ChatRowNotes.composerStyle(mac: true))
--                .revealRow(ChatSettingsRows.composerStyle, revealed)
--            } else {
--                SettingsMenuRowFace(title: SettingsSearch.composerStyleLabel, systemImage: "text.bubble", value: model.composerStyle.title)
--                .overlay {
--                    Menu {
--                        Picker(SettingsSearch.composerStyleLabel, selection: composerStyle) {
--                            ForEach(ComposerStyle.allCases) { Text($0.title).tag($0) }
--                        }
--                    } label: {
--                        Color.clear.frame(minHeight: 44).contentShape(Rectangle())
--                    }
--                    .accessibilityLabel(SettingsSearch.composerStyleLabel)
--                    .accessibilityValue(model.composerStyle.title)
--                    .accessibilityIdentifier("settings.composer-style")
--                }
--                .revealRow(ChatSettingsRows.composerStyle, revealed)
--            }
              if !DeviceWord.isMac {
                  Toggle(isOn: $quickThinkingSwipe) {
                      SettingsRowLabel(title: SettingsSearch.quickThinkingSwipeLabel, systemImage: "hand.draw")
@@ -362,14 +306,13 @@ index 0aa35a9..736520c 100644
              let linkChoice = Binding(get: { model.linkChoice }, set: { (value: LinkBrowserChoice) in
                  Haptics.play(.selection)
                  model.linkChoice = value
-@@ -297,9 +236,8 @@ struct ChatSections: View {
+@@ -297,8 +236,8 @@ struct ChatSections: View {
                  }
                  .revealRow(ChatSettingsRows.openLinksIn, revealed)
              }
 -        } header: { HQSectionLabel { Text("Toolbar & Navigation") } }
 +        } header: { HQSectionLabel { Text("Gestures & Links") } }
          .hqFormGroup([
--            (SettingsSearch.composerStyleLabel, model.composerStyle.title),
              (SettingsSearch.openLinksInLabel, model.linkChoice.title(installed: model.linkBrowsers))
          ])
      }
@@ -713,12 +656,11 @@ diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/Settin
 index b304c4a..d3b8405 100644
 --- a/HermesKit/Settings/SettingsSearch.swift
 +++ b/HermesKit/Settings/SettingsSearch.swift
-@@ -110,6 +110,7 @@ nonisolated enum SettingsSearch {
+@@ -110,5 +110,6 @@ nonisolated enum SettingsSearch {
      static let workingRingLabel = "Working Ring"
      static let workingRingNote = "Working Ring is the moving line around a bot or chat while it works. Off, its working dots and “Working…” still show."
      static let sendWhileBusyLabel = "Send While Replying"   // [send-while-busy]
 +    static let pageInputLabel = "Show Bottom Text Field"
-     static let composerStyleLabel = "Message Bar"           // [compact-composer]
      static let swipeLeftLabel = "Swipe Left in a Bot's Chat"   // [swipe-left]
      static let quickThinkingSwipeLabel = "Quick Swipe to Thinking"
 @@ -188,8 +189,8 @@ nonisolated enum SettingsSearch {
@@ -732,16 +674,14 @@ index b304c4a..d3b8405 100644
          .init(id: "app:backgrounds", label: "Backgrounds", context: "Appearance", keywords: ["wallpapers", "pictures"], target: .root("backgrounds")),   // [theme-pages] after its rows: "app background" finds the row first
          // [status-page] Said "Gateway", the page these open (its title, and its row in Settings and More), not a fourth
          // name for it ("Gateway Connection"); "connection" still finds them (owner 2026-11-03: one home per page).
-@@ -215,7 +216,11 @@ nonisolated enum SettingsSearch {
+@@ -215,6 +216,10 @@ nonisolated enum SettingsSearch {
          .init(id: "app:tool-calls", label: "Tool Calls After Reply", context: "Chat", keywords: ["tool calls", "steps", "hide steps", "keep"], target: .root("tool-calls")),
          .init(id: "app:send-while-busy", label: sendWhileBusyLabel, context: "Chat", keywords: busySendKeywords(allowAuto: true), target: .root("row:send-while-busy")),   // [send-while-busy]
          .init(id: "app:swipe-left", label: swipeLeftLabel, context: "Chat", keywords: ["swipe", "swipe left", "edge", "right edge", "gesture", "drawer", "chats", "side question", "btw", "threads", "browser", "off", "tab"], target: .root("row:swipe-left")),   // [swipe-left]
--        .init(id: "app:composer-style", label: composerStyleLabel, context: "Chat", keywords: ["composer", "input", "message bar", "text box", "compact", "classic", "single row", "two row", "model selector", "plus menu", ChatRowNotes.composerStyle()], target: .root("row:composer-style")),   // [compact-composer]
 +        .init(id: "app:page-input", label: pageInputLabel, context: "Appearance",
 +              keywords: ["show input outside chats", "bottom text input", "page input", "hide composer", "quick add",
 +                         "above the tab bar", "nav bar", "navigation bar", "text box", "search field", "message bar", "edit tabs"],
 +              target: .root("row:page-input")),
-+        .init(id: "app:composer-style", label: composerStyleLabel, context: "Appearance", keywords: ["composer", "input", "message bar", "text box", "compact", "classic", "single row", "two row", "model selector", "plus menu", ChatRowNotes.composerStyle()], target: .root("row:composer-style")),   // [compact-composer]
          .init(id: "app:quick-thinking-swipe", label: quickThinkingSwipeLabel, context: "Chat", keywords: ["swipe up", "thinking level", "reasoning", "gesture", "message box"], target: .root("row:quick-thinking-swipe")),
          .init(id: "app:open-links-in", label: openLinksInLabel, context: "Chat", keywords: ["browser", "links", "urls", "web", "safari", "chrome", "firefox", "edge", "brave", "external browser", "default browser", "in-app browser", ChatRowNotes.openLinksIn], target: .root("row:open-links-in")),   // [links-browser]
          .init(id: "app:new-chat-mode", label: "⌘N Opens", context: "Chat", keywords: ["command n", "cmd n", "shortcut", "keyboard", "bot chat", "new session", "persistent", "existing chat", "focus", ChatRowNotes.newChatMode(botChat: true), ChatRowNotes.newChatMode(botChat: false)], target: .root("row:new-chat-mode")),
@@ -776,29 +716,5 @@ index b304c4a..d3b8405 100644
 -        "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
 +        "row:page-input", "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
          "row:haptics", "row:completion-sound", "row:thinking-drive",
-         "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:composer-style", "row:quick-thinking-swipe",
+         "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:quick-thinking-swipe",
          "row:open-links-in", "row:new-chat-mode", "row:new-chat-key", "row:shortcut-default-bot",
-diff --git a/Tests/Composer/ComposerStyleTests.swift b/Tests/Composer/ComposerStyleTests.swift
---- a/Tests/Composer/ComposerStyleTests.swift
-+++ b/Tests/Composer/ComposerStyleTests.swift
-@@ -1,4 +1,4 @@
--// [compact-composer] Settings › Chat › Message Bar (Compact default vs. Classic fallback): single-row Grok-style pill,
-+// [compact-composer] Settings › Appearance › Message Bar (Compact default vs. Classic fallback): single-row Grok-style pill,
- // deduplicated + sheet with 4 unique tiles and hero Model card, in-sheet Model push, and live switching.
- 
- import Foundation
-@@ -52,10 +52,12 @@
- 
-     @Test func settingSyncsAcrossDevicesAndIsSearchable() {
-         #expect(SyncedSettingKeys.settings.contains(ComposerStyle.key))
--        #expect(ChatSettingsRows.contains(ChatSettingsRows.composerStyle))
-+        #expect(AppearanceRows.contains(AppearanceRows.composerStyle))
-+        #expect(SettingsDestination.section(forRowID: AppearanceRows.composerStyle) == .appearance)
-         let entry = SettingsSearch.appRows.first { $0.id == "app:composer-style" }
-         #expect(entry?.label == SettingsSearch.composerStyleLabel)
--        #expect(entry?.target == .root(ChatSettingsRows.composerStyle))
-+        #expect(entry?.context == "Appearance")
-+        #expect(entry?.target == .root(AppearanceRows.composerStyle))
-     }
- 
-     @Test func compactBarIsSingleRowWithoutCommandsOrModelChipAndClassicRestoresBoth() {

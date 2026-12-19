@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { get, set, toast, useHQ } from '../store'
-import { tileName, tileOwner, tilePage, tileSource as identity, type Tile } from '../shared/tiles'
-import type { ReportItem } from '../shared/tileWindow'
+import { tileName, tileSource as identity, type Tile } from '../shared/tiles'
+import { reportPins, sameReport, type ReportItem, type ReportPage } from '../shared/tileWindow'
 import { staticPage } from './TilePreview'
 import { useTileBoard, useTileData } from './tileData'
 
@@ -14,9 +14,17 @@ export async function openTileWindow(page: string) {
   }
 }
 
-function Item({ pin, update }: { pin: Tile; update: (item: Partial<ReportItem>) => void }) {
+function Item({
+  pin,
+  fresh,
+  update,
+}: {
+  pin: Tile
+  fresh: boolean
+  update: (item: Partial<ReportItem>) => void
+}) {
   // Polling for page membership must not override a report's refresh interval.
-  const { data, value, error, loading, failures, reload } = useTileData(pin, false)
+  const { data, value, error, loading, failures, reload } = useTileData(pin, false, fresh)
   useEffect(() => {
     function refresh(event: Event) {
       if ((event as CustomEvent).detail === pin.id) reload()
@@ -36,35 +44,48 @@ function Item({ pin, update }: { pin: Tile; update: (item: Partial<ReportItem>) 
   return null
 }
 
+type MonitorProps = { id: string; page: string; dark: boolean; contrast: boolean }
+
+function closed(id: string) {
+  if (get().tileMonitor?.id === id) set({ tileMonitor: undefined })
+}
+
 // Keep the read surface in the owning desktop, including its local approvals.
-// The separate window has no desktop IPC, only a one-way presentation feed.
-export default function TileMonitor({
-  id,
-  page,
-  dark,
-  contrast,
-}: {
-  id: string
-  page: string
-  dark: boolean
-  contrast: boolean
-}) {
+// Mount a fresh board only for a visible presentation generation. Unmounting
+// cancels membership and item timers, listeners and queued preview reads.
+export default function TileMonitor(props: MonitorProps) {
+  const { id } = props
+  const [generation, display] = useState<number>()
+  useEffect(() => {
+    const off = window.hq.tileListen((event) => {
+      if (event.id !== id) return
+      if (event.state === 'closed') closed(id)
+      else display(event.state === 'visible' ? event.generation : undefined)
+    })
+    // Subscribe before sampling. The window can close while this module loads.
+    void window.hq
+      .call('tileWindow', { id, action: 'check' })
+      .then((open) => {
+        if (!open) closed(id)
+      })
+      .catch(() => closed(id))
+    return () => {
+      off()
+      void window.hq.call('tileWindow', { id, action: 'close' }).catch(() => {})
+    }
+  }, [id])
+  return generation === undefined ? null : <Report key={generation} {...props} generation={generation} />
+}
+
+function Report({ id, page, dark, contrast, generation }: MonitorProps & { generation: number }) {
+  const last = useRef<ReportPage>(undefined)
   const approvals = useHQ((s) => s.prefs.tilePreviews)
   const hidden = useHQ((s) => s.prefs.hiddenArtifacts)
   const bots = useHQ((s) => s.bots)
   const revision = useHQ((s) => s.artifactRevision)
   const [items, change] = useState(new Map<string, Partial<ReportItem>>())
   const { board: value, reload, loading, error } = useTileBoard(revision)
-  const pins =
-    value?.pins.filter(
-      (p) =>
-        p.kind === 'file' &&
-        tileOwner(bots, p.profile, value) &&
-        /(?:\.html?|\.tile\.json)$/i.test(p.value) &&
-        tilePage(value.pages, p) === page &&
-        approvals.includes(value.previewKeys[p.id]) &&
-        !hidden.includes(JSON.stringify([p.profile, p.value])),
-    ) ?? []
+  const pins = reportPins(value, page, bots, approvals, hidden)
   const name = value?.pages.find((p) => p.id === page)?.name ?? 'Tiles'
   const visible = JSON.stringify(pins.map(identity))
   useEffect(() => {
@@ -84,40 +105,35 @@ export default function TileMonitor({
     return () => clearTimeout(timer)
   }, [loading])
   useEffect(() => {
-    let active = true
-    const send = async () => {
+    if (!value && !error) return
+    const timer = setTimeout(() => {
       const frames = pins.map((p) => ({
         title: tileName(p),
         owner: bots.find((b) => b.id === p.profile)?.name || p.profile,
         ...items.get(identity(p)),
         ...(error && { error: true }),
       }))
-      const open = await window.hq
-        .call('tileWindow', { id, action: 'show', page: { name, dark, contrast, items: frames } })
-        .catch(() => false)
-      if (active && !open && get().tileMonitor?.id === id) set({ tileMonitor: undefined })
-    }
-    const timer = setTimeout(() => void send(), 80)
-    const heartbeat = setInterval(async () => {
-      const open = await window.hq.call('tileWindow', { id, action: 'check' }).catch(() => false)
-      if (active && !open && get().tileMonitor?.id === id) set({ tileMonitor: undefined })
-    }, 5000)
-    return () => {
-      active = false
-      clearTimeout(timer)
-      clearInterval(heartbeat)
-    }
-  }, [id, value, items, approvals, hidden, bots, dark, contrast, error])
-  useEffect(
-    () => () => {
-      void window.hq.call('tileWindow', { id, action: 'close' }).catch(() => {})
-    },
-    [id],
-  )
+      const page = { name, dark, contrast, items: frames }
+      if (sameReport(last.current, page)) return
+      last.current = page
+      void window.hq
+        .call('tileWindow', { id, action: 'show', generation, page })
+        .then((open) => {
+          if (!open) closed(id)
+        })
+        .catch(() => closed(id))
+    }, 80)
+    return () => clearTimeout(timer)
+  }, [id, generation, value, items, approvals, hidden, bots, dark, contrast, error])
   return (
     <>
       {pins.map((pin) => (
-        <Item key={identity(pin)} pin={pin} update={(item) => update(identity(pin), item)} />
+        <Item
+          key={identity(pin)}
+          pin={pin}
+          fresh={generation > 1}
+          update={(item) => update(identity(pin), item)}
+        />
       ))}
     </>
   )

@@ -1,3 +1,4 @@
+import { projectOptions } from './support/projects'
 import {test,expect,jasper,otherChats,type Fixture} from './support/fixture'
 import {services} from './support/services'
 import type {Page} from '@playwright/test'
@@ -125,17 +126,20 @@ test('a project keeps its chosen color and emoji across Sessions and the Project
   const sessions = await workspace(page)
   await sessions.getByRole('button', { name: 'Projects', exact: true }).press('Enter')
   const row = sessions.locator('.project-directory .row').filter({ hasText: 'Bookmark designs' })
-  const customize = async () => {
-    await row.press('Enter')
-    await sessions.getByRole('button', { name: 'Appearance and new chat defaults' }).press('Enter')
-  }
+  await row.press('Enter')
+  const edit = sessions.getByRole('button', { name: 'Change project icon' })
+  const icon = page.getByRole('dialog', { name: 'Project icon', exact: true })
+  await edit.press('Enter')
+  await icon.getByLabel('Project color').selectOption('0')
+  await page.keyboard.press('Escape')
   const back = sessions.getByRole('button', { name: 'Back to projects' })
-  await customize()
-  await sessions.getByLabel('Project color').selectOption('0')
   await back.press('Enter')
   await expect(row.getByRole('img', { name: 'Red' })).toBeVisible()
-  await customize()
-  await sessions.getByLabel('Custom project emoji').fill('📚')
+  await row.press('Enter')
+  await edit.press('Enter')
+  await icon.getByRole('button', { name: 'Emoji', exact: true }).click()
+  await icon.getByLabel('Custom project emoji').fill('📚')
+  await page.keyboard.press('Escape')
   await back.press('Enter')
   await expect(row.locator('.project-mark')).toContainText('📚')
   await page.getByRole('button', { name: 'More', exact: true }).press('Enter')
@@ -226,13 +230,9 @@ test('a project links and removes a mirror, shows review facts, copies the branc
   const draft=page.locator('#composer')
   await draft.fill('Keep my print note')
   await page.evaluate(()=>{navigator.clipboard.writeText=async text=>{document.body.dataset.copied=text}})
-  const sessions=await workspace(page)
-  await sessions.getByRole('button',{name:'Projects',exact:true}).press('Enter')
-  await sessions.getByRole('button',{name:/^Bookmark designs/}).press('Enter')
-  const toggle=sessions.getByRole('switch',{name:'Show branch on rows'})
-  await toggle.click()
-  await expect(sessions.getByRole('button',{name:/^Poster print/})).toContainText('layout/header')
-  await sessions.getByRole('button',{name:/^Linked repository/}).press('Enter')
+  const projects=await projectOptions(page, 'Bookmark designs')
+  await projects.getByRole('switch',{name:'Show branch on rows'}).click()
+  await projects.getByRole('button',{name:/^Linked repository/}).press('Enter')
   const link=page.getByRole('dialog',{name:'Linked repository'})
   const publicRepo=link.getByLabel('Public repository (optional)')
   await expect(link.getByLabel('Repository folder')).toHaveValue(folder)
@@ -245,7 +245,18 @@ test('a project links and removes a mirror, shows review facts, copies the branc
   await expect(link.getByRole('button',{name:'Link repository'})).toBeEnabled()
   expect(linked).toBeUndefined()
   await page.keyboard.press('Escape')
-  await sessions.getByRole('button',{name:'Branch and pull requests: Poster print'}).press('Enter')
+  const sessions=await workspace(page)
+  await sessions.getByRole('button',{name:'Projects',exact:true}).press('Enter')
+  await sessions.getByRole('button',{name:/^Bookmark designs/}).press('Enter')
+  const chat=sessions.getByRole('button',{name:/^Poster print/})
+  await expect(chat).toContainText('layout/header')
+  await expect(sessions.getByRole('button',{name:/^Linked repository/})).toHaveCount(0)
+  await chat.focus()
+  await page.keyboard.press('Tab')
+  const branch=sessions.getByRole('button',{name:'Branch and pull requests: Poster print'})
+  await expect(branch).toBeFocused()
+  await expect(branch.locator('..')).toHaveCSS('opacity','1')
+  await branch.press('Enter')
   const review=page.getByRole('dialog',{name:'Branch and pull requests'})
   await expect(review).toContainText('Adjust the heading')
   await expect(review).toContainText('Editor · Move the heading left')
@@ -271,4 +282,109 @@ test('a project links and removes a mirror, shows review facts, copies the branc
   expect(calls.filter(c=>c.path.endsWith('/pr-mark')).map(c=>c.body)).toEqual([
     {profile:'jasper',id:sid,closed:true},{profile:'jasper',id:sid,closed:false},
   ])
+})
+
+test('a project distinguishes a failed read from an empty list and offers retry', async ({
+  hq: { page, server, resize },
+}) => {
+  server.projectLists.set('jasper', [{ id: 'proofs', slug: 'proofs', name: 'Proofs', created_at: 100 }])
+  const answer = server.answer.bind(server)
+  let offline = true
+  server.answer = (profile, method, params) => {
+    if (profile === 'jasper' && method === 'projects.project_sessions' && params.project_id === 'proofs') {
+      if (offline) throw Error('Session service unavailable')
+      return { project: { id: 'proofs', label: 'Proofs', shelfSessions: [], hasMore: false } }
+    }
+    return answer(profile, method, params)
+  }
+  await jasper(page)
+  await resize(520, 500)
+  const sessions = await workspace(page)
+  await sessions.getByRole('button', { name: 'Projects', exact: true }).press('Enter')
+  await sessions.locator('.project-directory .row').filter({ hasText: 'Proofs' }).press('Enter')
+  const empty = sessions.getByText('No chats in this project yet.')
+  await expect(sessions.getByRole('alert')).toContainText('Some project chats could not be loaded.')
+  await expect(empty).toHaveCount(0)
+  offline = false
+  await sessions.getByRole('button', { name: 'Try again' }).press('Enter')
+  await expect(empty).toBeVisible()
+  await expect(sessions.getByRole('alert')).toHaveCount(0)
+  await expect(sessions.getByRole('button', { name: 'New chat in Proofs' })).toBeEnabled()
+})
+
+test('a single project header keeps chats visible and loads older rows on scroll', async ({
+  hq: { page, server, resize },
+}, info) => {
+  const name = 'Book release and illustration samples'
+  server.projectLists.set('jasper', [{ id: 'book', slug: 'book', name, created_at: 100 }])
+  const chats = Array.from({ length: 45 }, (_, index) => ({
+    id: 'proof-' + index, title: 'Print proof ' + (index + 1), preview: 'Check the spine width.',
+    last_active: Math.floor(Date.now() / 1000) - index * 60, git_branch: 'layout/cover',
+  }))
+  const limits: number[] = []
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (method === 'projects.project_sessions' && profile === 'jasper' && params.project_id === 'book') {
+      const limit = Number(params.session_limit)
+      limits.push(limit)
+      return { project: { id: 'book', label: name, shelfSessions: chats.slice(0, limit), hasMore: limit < chats.length } }
+    }
+    return answer(profile, method, params)
+  }
+  await jasper(page)
+  await resize(1060, 610)
+  await page.evaluate(() => {
+    const prefs = JSON.parse(localStorage.getItem('hq.settings') || '{}')
+    prefs.interfaceStyle = { ...prefs.interfaceStyle, scale: 'largest' }
+    localStorage.setItem('hq.settings', JSON.stringify(prefs))
+  })
+  await page.reload()
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Emulation.setEmulatedMedia', { features: [
+    { name: 'prefers-contrast', value: 'more' },
+    { name: 'prefers-color-scheme', value: 'dark' },
+    { name: 'prefers-reduced-transparency', value: 'reduce' },
+    { name: 'prefers-reduced-motion', value: 'reduce' },
+  ] })
+  await expect(page.locator('html')).toHaveAttribute('data-ui-scale','largest')
+  await page.getByRole('button', { name: 'More', exact: true }).press('Enter')
+  await page.getByRole('group', { name: 'More destinations' }).getByRole('button', { name: 'Sessions', exact: true }).press('Enter')
+  const panel = page.getByRole('complementary', { name: 'Sessions' })
+  await panel.getByRole('button', { name: 'Projects', exact: true }).press('Enter')
+  await panel.getByRole('button', { name: /^Book release/ }).press('Enter')
+  const heading = panel.locator('.project-heading')
+  await expect(heading.getByRole('button', { name: 'Back to projects' })).toBeFocused()
+  await expect(heading.getByRole('button', { name: 'New chat in ' + name, exact: true })).toContainText('New chat')
+  await expect(panel.getByRole('button', { name: 'New chat', exact: true })).toBeHidden()
+  await expect(panel.getByRole('button', { name: 'Project settings' })).toHaveCount(0)
+  await expect(panel.getByText('Project options')).toHaveCount(0)
+  await expect(panel.getByLabel('Default Bot')).toHaveCount(0)
+  expect(await heading.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  const rows = panel.locator('.project-chat')
+  await expect(rows).toHaveCount(32)
+  const first = rows.first()
+  await expect(first.locator('.session-summary')).toHaveText('Check the spine width.')
+  await expect(first.locator('.project-conversation')).toHaveAccessibleDescription('@jasper')
+  await expect(first.locator('time')).toBeVisible()
+  await page.mouse.move(1, 1)
+  await expect(first.locator('.project-actions')).toHaveCSS('opacity', '0')
+  await panel.screenshot({ path: info.outputPath('project-contrast.png'), scale:'css' })
+  await first.hover()
+  await expect(first.locator('.project-actions')).toHaveCSS('opacity', '1')
+  await page.mouse.move(1, 1)
+  await first.locator('.project-conversation').focus()
+  await expect(first.locator('.project-actions')).toHaveCSS('opacity', '1')
+  await panel.getByRole('button', { name: 'Older chats' }).scrollIntoViewIfNeeded()
+  await expect(rows).toHaveCount(45)
+  await expect(rows.last()).toContainText('Print proof 45')
+  await expect(panel.getByRole('button', { name: 'Older chats' })).toHaveCount(0)
+  expect([...new Set(limits)]).toEqual([32,82])
+  await panel.getByRole('button', { name: 'Expand Sessions' }).press('Enter')
+  const main = page.getByRole('main', { name: 'Sessions' })
+  await expect(main.locator('.project-conversation:focus')).toBeInViewport({ratio:1})
+  await resize(520, 500)
+  await main.getByRole('button', { name: 'Back to projects' }).focus()
+  await expect(main.locator('.project-heading')).toBeInViewport({ratio:1})
+  await page.screenshot({ path: info.outputPath('project-compact.png'), scale:'css' })
+  await cdp.detach()
 })

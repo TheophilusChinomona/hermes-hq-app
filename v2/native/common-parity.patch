@@ -341,3 +341,106 @@
 +        #expect(folders.first { $0.name == ".studio" }?.path == "/p/.studio")
 +        #expect(folders.filter { $0.name != ".studio" }.map(\.name) == ["site2", "site10"])
      }
+--- a/App/Sessions/SessionRowViews.swift
++++ b/App/Sessions/SessionRowViews.swift
+@@ -644,5 +644,4 @@
+-    /// Strict visual encoding grammar: Working uses neutral secondary ink (`Color.hqLabel2`) so blue stays strictly
+-    /// reserved for New/Unread and interactive actions, while Needs You shows the real prompt in amber (`Color.hqOrange`).
+-    private var workingInk: Color { Color.hqLabel2 }
++    /// Match the live chat indicator even when the optional working ring is off.
++    private var workingInk: Color { Color(uiColor: ChatPalette.statusWorking) }
+ 
+     /// [project-cards] The second line a chat shows while waiting on you (real prompt in amber) or working (live step).
+--- a/HermesKit/Store/SessionWrite.swift
++++ b/HermesKit/Store/SessionWrite.swift
+@@ -226,4 +226,33 @@
+     }
+
++    /// The session authority owns both the stored folder and the next turn's working directory.
++    static func move(_ client: any GatewayClient, id: String, profile: String, cwd: String) async throws -> JSONValue {
++        if !BranchMutation.isAuthority(client) {
++            return try await client.call("session.workspace.move", [
++                "session_key": .string(id), "profile": .string(profile), "cwd": .string(cwd),
++            ], timeout: .seconds(30))
++        }
++        // A compressed continuation can have a different logical owner.
++        let resumed = try await client.call("session.resume", [
++            "session_id": .string(id), "profile": .string(profile), "omit_messages": true,
++        ], timeout: .seconds(20))
++        let owner = resumed["session_id"]?.nonEmptyString ?? id
++        var revision = whole(resumed["revision"])
++        var generation = whole(resumed["execution_generation"])
++        if revision == nil || generation == nil,
++           case .identity(let current) = try await snapshot(client, id: owner, profile: profile) {
++            revision = current.revision
++            generation = current.generation
++        }
++        guard let revision, let generation else {
++            throw MenusError("This chat isn’t ready to move yet. Try again in a moment.")
++        }
++        return try await client.call("session.mutate", [
++            "session_id": .string(owner), "profile": .string(profile), "request_id": .string(UUID().uuidString.lowercased()),
++            "expected_revision": .number(Double(revision)), "expected_generation": .number(Double(generation)),
++            "operation": "workspace", "payload": ["cwd": .string(cwd)],
++        ], timeout: .seconds(30))
++    }
++
+     enum Snapshot: Equatable { case unfenced, absent, identity(Identity) }
+
+--- a/HermesKit/Store/SessionStore+Actions.swift
++++ b/HermesKit/Store/SessionStore+Actions.swift
+@@ -663,4 +663,4 @@
+
+-    /// Move to Project: `session.workspace.move {cwd, session_key, profile}`; the row takes the new folder.
++    /// Move to Project: change the row and source pin only after Hermes accepts the new folder.
+     func move(_ session: SessionSummary, to project: SessionProject) async throws {
+         try refuseWhenReadOnly()
+@@ -671,6 +671,5 @@
+         let answer: JSONValue
+         do {
+-            answer = try await client.call("session.workspace.move", ["cwd": .string(project.root), "session_key": .string(session.id),
+-                                                                      "profile": .string(session.profile)], timeout: .seconds(30))
++            answer = try await SessionWrite.move(client, id: session.id, profile: session.profile, cwd: project.root)
+         } catch {
+             AppLog.note("sessions", "move \(tag): failed, \(SessionActionText.reason(error))")
+--- a/Tests/SessionActionsTests.swift
++++ b/Tests/SessionActionsTests.swift
+@@ -651,4 +651,38 @@
+     }
+
++    @Test func authorityMoveUsesOwnerAndOnlyChangesFolderAndPinAfterSuccess() async throws {
++        let gateway = Gateway([Self.srow("tip", cwd: "/h/app")])
++        gateway.client.setReady(["heartbeat": true, "replay_epoch": "e1", "session_authority": true])
++        gateway.client.on("session.resume") { _ in ["session_id": "owner", "revision": 5, "execution_generation": 2] }
++        gateway.client.on("session.mutate") { _ in throw RPCError(code: 4009, message: "session_busy", data: nil) }
++        let store = await store(gateway)
++        defer { store.stop() }
++        let chat = try #require(summary(store, "tip"))
++        let project = SessionProject(id: "site", label: "Site", root: "/h/site", paths: ["/h/site", "/real/site"])
++        let source = SessionProject(id: "app", label: "App", root: "/h/app", paths: ["/h/app"])
++        store.projectsByProfile["ivy"] = [source, project]
++        store.setProjectPinned(chat, project: "/h/app", true)
++        do {
++            try await store.move(chat, to: project)
++            Issue.record("A busy session must refuse the move")
++        } catch let error as RPCError {
++            #expect(error.code == 4009)
++        }
++        #expect(store.storedRow(chat)?.cwd == "/h/app")
++        #expect(store.projectPinKeys["/h/app"]?.contains(SessionListPipeline.key(chat)) == true)
++        gateway.client.on("session.mutate") { _ in ["session_id": "owner", "operation": "workspace", "cwd": "/real/site"] }
++        try await store.move(chat, to: project)
++        #expect(gateway.client.calls("session.workspace.move").isEmpty)
++        let resume = try #require(gateway.client.calls("session.resume").last)
++        #expect(resume.params["session_id"] == "tip" && resume.params["profile"] == "ivy" && resume.params["omit_messages"] == true)
++        let move = try #require(gateway.client.calls("session.mutate").last)
++        #expect(move.params["session_id"] == "owner" && move.params["profile"] == "ivy")
++        #expect(move.params["operation"] == "workspace" && move.params["payload"] == ["cwd": "/h/site"])
++        #expect(move.params["expected_revision"] == 5 && move.params["expected_generation"] == 2)
++        #expect(move.params["request_id"]?.nonEmptyString != nil)
++        #expect(store.storedRow(chat)?.cwd == "/real/site")
++        #expect(store.projectPinKeys["/h/app"] == nil)
++    }
++
+     @Test func projectsMoveAndBranchUseTheirRPCs() async throws {
+         let gateway = Gateway([Self.srow("a", cwd: "/h/app")])

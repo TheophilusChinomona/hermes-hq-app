@@ -46,7 +46,14 @@ function deliverable(path: string, explicit: boolean) {
 
 type Media = { text: string; paths: string[]; folders?: Set<string> }
 export function assistantMedia(text: string, streaming = false): Media {
-  return splitMedia(text, streaming, false)
+  const { places: _, ...media } = splitMedia(text, streaming, false)
+  return media
+}
+
+// Also say where each file belongs in the cleaned text, so a reply can show a
+// picture beneath the words that introduce it.
+export function placedMedia(text: string) {
+  return splitMedia(text, false, false)
 }
 
 // Text-only transports cannot open attachments. Keep the filename in the reply
@@ -66,13 +73,39 @@ function webFile(path: string, namesOnly: boolean) {
   return namesOnly ? name : '[' + name + '](<' + url.href + '>)'
 }
 
-function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media {
-  if (!/[\/\\]|media:|::preview\{|\[Preview:/i.test(text)) return { text, paths: [] }
-  const paths = new Set<string>()
+// A file goes at the next paragraph break after its path. Cutting anywhere else
+// would split a code block, a table or an indented list item into two documents.
+function placeFiles(lines: string[], fenced: boolean[], found: Map<string, number>) {
+  const places = new Map<string, number>()
+  const starts = [0]
+  for (const line of lines) starts.push(starts.at(-1)! + line.length + 1)
+  const end = starts.at(-1)! - 1
+  // Links and footnotes can be defined in a later paragraph of the same text.
+  const whole = lines.some((line, i) => !fenced[i] && /^ {0,3}\[[^\]]+\]:/.test(line))
+  for (const [path, line] of found) {
+    let at = end
+    for (let i = line + 1; !whole && i < lines.length; i++) {
+      if (fenced[i] || lines[i - 1].trim()) continue
+      const next = lines.slice(i).find((l) => l.trim())
+      if (next && /^\s/.test(next)) continue
+      at = starts[i]
+      break
+    }
+    places.set(path, at)
+  }
+  return places
+}
+
+function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media & { places: Map<string, number> } {
+  if (!/[\/\\]|media:|::preview\{|\[Preview:/i.test(text)) return { text, paths: [], places: new Map() }
+  const paths = new Map<string, number>()
+  const fenced: boolean[] = []
   const folders = new Set<string>()
   let fence = ''
   const lines = text.split('\n')
   const shown = lines.map((line, index) => {
+    const add = (path: string) => paths.has(path) || paths.set(path, index)
+    fenced.push(!!fence)
     const edge = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
     if (fence) {
       if (edge?.startsWith(fence) && line.trim() === edge) fence = ''
@@ -90,7 +123,7 @@ function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media
     const ref = /^(@file|@image|@folder):[ \t]*(.+)$/.exec(line)
     const path = file ? (file[1] || file[2] || file[3]).trim() : ref && unquote(ref[2].trim())
     if (path && deliverable(path, !!file) && (ref?.[1] !== '@image' || image.test(path))) {
-      paths.add(path)
+      add(path)
       if (ref?.[1] === '@folder') folders.add(path)
       return namesOnly ? filename(path) : ''
     }
@@ -119,7 +152,7 @@ function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media
         )
           return result + before
         if (deliverable(path, !!tag)) {
-          paths.add(path)
+          add(path)
           delivered = true
           name = filename(path)
         } else {
@@ -138,5 +171,10 @@ function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media
     if (last) tail = tail.replace(/\[Preview:.*$|\bMEDIA:\s*(?:["'`][^"'`]*|~?)$/i, '')
     return delivered && (!namesOnly || last) && fileOnly.test((prose + tail).trimStart()) ? '' : result + tail
   })
-  return { text: shown.join('\n'), paths: [...paths], ...(folders.size ? { folders } : {}) }
+  return {
+    text: shown.join('\n'),
+    paths: [...paths.keys()],
+    places: placeFiles(shown, fenced, paths),
+    ...(folders.size ? { folders } : {}),
+  }
 }

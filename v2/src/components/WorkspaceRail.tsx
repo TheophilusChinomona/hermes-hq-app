@@ -1,4 +1,8 @@
 import { PageHeading } from './PageHeading'
+import { ArrowRightLeft, CodeXml, Globe } from 'lucide-react'
+import { SiDiscord } from 'react-icons/si'
+import { hqLinks } from '../shared/desktop'
+import { GatewaySwitcher, gatewayChoices } from './GatewaySwitcher'
 import {ConnectorAlert} from './ConnectorHealth'
 import {gatewayTools,isGatewayTool} from '../shared/gatewayTools'
 import {usePlaceHints} from '../desktopKeys'
@@ -18,6 +22,12 @@ import { UsageLimits } from './UsageLimits'
 import { navigationIcons, pinIcon } from './NavigationIcon'
 import { playTabMotion } from './tabMotion'
 import { warm, warmWork } from '../lazy'
+
+const moreLinks = [
+  { label: 'Website', icon: Globe, url: hqLinks.website },
+  { label: 'GitHub', icon: CodeXml, url: hqLinks.github },
+  { label: 'Discord', icon: SiDiscord, url: hqLinks.discord },
+]
 
 export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact: boolean }) {
   const { count, groups } = usePluginNotices()
@@ -53,7 +63,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
     const items:Action[]=[]
     const list=gateways.value
     if(compact&&list?.gateways.length){
-      items.push({label:'Switch gateway',sub:[{id:'',name:'Local Hermes'},...list.gateways].map(g=>({
+      items.push({label:'Switch gateway',sub:mac ? gatewayChoices(list) : [{id:'',name:'Local Hermes'},...list.gateways].map(g=>({
         label:g.name,checked:list.active===g.id,disabled:list.active===g.id,
         action:()=>void window.hq.call('gatewayUse',{id:g.id}).catch(toast)
       }))})
@@ -94,6 +104,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
   const close = () => {
     popup.current?.hidePopover()
     more.current?.focus({ preventScroll: true })
+    return more.current
   }
   function placeMenu(id:string){
     return {onKeyDown:keyboardContext,onContextMenu:(e:React.MouseEvent<HTMLElement>)=>{
@@ -137,15 +148,17 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
       close()
       return
     }
-    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.place-option')]
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.place-option, .more-links')]
     const at = rows.findIndex((el) => el.contains(e.target as Node))
     if (at < 0) return
+    const row = [...rows[at].querySelectorAll('button')]
+    const index = row.findIndex((button) => button.contains(e.target as Node))
     const col = (e.target as HTMLElement).closest('.place-pin') ? 1 : 0
     const target = {
       ArrowUp: [(at - 1 + rows.length) % rows.length, col],
       ArrowDown: [(at + 1) % rows.length, col],
-      ArrowRight: [at, 1],
-      ArrowLeft: [at, 0],
+      ArrowRight: [at, Math.min(index + 1, row.length - 1)],
+      ArrowLeft: [at, Math.max(index - 1, 0)],
       Home: [0, col],
       End: [rows.length - 1, col],
     }[e.key]
@@ -224,6 +237,11 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
           <navigationIcons.more size={20} />
         </button>
       </div>
+      {mac && compact && host.canSwitchGateways && (
+        <GatewaySwitcher className="icon-button rail-gateway" label={'Switch gateway, ' + (host.gatewayName || 'This Mac')} above>
+          <ArrowRightLeft size={19} />
+        </GatewaySwitcher>
+      )}
       {mac && <UsageLimits />}
       {compact && <Button icon={navigationIcons.search} label="Search" size={20} onClick={() => modal('search')} />}
       <Button icon={navigationIcons.settings} label="Settings" size={20}
@@ -389,6 +407,23 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             </div>
           </section>
         )}
+        <footer className="more-links" role="group" aria-label="HQ links">
+          {moreLinks.map(({ label, icon: Icon, url }) => (
+            <button
+              key={label}
+              type="button"
+              className="secondary"
+              title={url}
+              onClick={() => {
+                close()
+                void window.hq.call('external', { url }).catch(toast)
+              }}
+            >
+              <Icon size={14} aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </footer>
       </div>
     </nav>
   )

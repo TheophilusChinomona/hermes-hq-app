@@ -1,3 +1,5 @@
+import { windowHidden } from '../windowVisibility'
+import { threadList } from '../threadViews'
 import {fileLinks} from '../shared/messages'
 import type {Message} from '../shared/types'
 import {useEffect,useState,useSyncExternalStore} from 'react'
@@ -81,9 +83,10 @@ async function forget(item:Request){
 // Sending a fresh chat promotes its draft to a Hermes session. Track that
 // promotion even after Tiles unmounts. Persist the reference, never the body.
 useHQ.subscribe((s, old) => {
-  if (s.threads === old.threads || !pending.some((v) => !v.sid)) return
-  for (const t of Object.values(s.threads)) {
-    if (!t.sid || !t.rows.length) continue
+  if (threadList(s) === threadList(old) || !pending.some((v) => !v.sid)) return
+  for (const [key, t] of Object.entries(s.threads)) {
+    const prior = old.threads[key]
+    if (!t.sid || !t.rows.length || (t.sid === prior?.sid && t.rows === prior.rows)) continue
     for (const req of pending) {
       if (
         !req.sid &&
@@ -157,7 +160,7 @@ function RequestRow({req,board,save,busy,refresh,revision}:Props&{req:Request}) 
   useEffect(()=>{
     if(!sid||!bot||inMemory||saved.error||saved.loading||!result.found||result.responded||
       result.failed||result.stopped||Date.now()-req.at>1800000)return
-    const delay=setTimeout(()=>{if(document.visibilityState==='visible')saved.reload()},12000)
+    const delay=setTimeout(()=>{if(!windowHidden())saved.reload()},12000)
     return ()=>clearTimeout(delay)
   },[sid,bot?.id,inMemory,saved.loading,saved.error,result.found,result.responded,result.failed,result.stopped])
   return (

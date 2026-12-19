@@ -36,7 +36,7 @@ def check_phone_template(src):
             raise ValueError('Review the phone provider template in the pinned archive.')
 
 
-def assemble(src, mobile):
+def assemble(src, mobile, *, profile=False):
     archive = src / 'source.tar'
     run('git', '-C', SOURCE, 'archive', '--format=tar', '-o', archive, REV)
     run('/usr/bin/tar', '-xf', archive, cwd=src)
@@ -119,6 +119,7 @@ def assemble(src, mobile):
         fixes.extend([BASE / 'native/mobile-parity.patch', BASE / 'native/phone-page-input.patch',
                       BASE / 'native/phone-quick-actions.patch', BASE / 'native/ios-more.patch',
                       BASE / 'native/phone-icons.patch'])
+    fixes.append(BASE / 'native/compact-composer.patch')
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), *fixes, cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-composio.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/ComposioBrowser.swift', src / 'App/ConnectApps/ComposioBrowser.swift')
@@ -140,10 +141,14 @@ def assemble(src, mobile):
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-question-dismissals.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/question-context.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/queue-cancellation.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/voice-memo-text.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-approval-resume.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-chat-title.patch', cwd=BASE)
     if mobile:
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-main-bot.patch', BASE / 'native/phone-bot-roster.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-share-chats.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/ShareDestinations.swift', src / 'ShareKit/ShareDestinations.swift')
+        shutil.copy2(BASE / 'native/ShareChatPicker.swift', src / 'ShareExtension/ShareChatPicker.swift')
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/work-toolbars.patch', BASE / 'native/quick-thinking.patch',
             BASE / 'native/model-browser.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/tile-input.patch', BASE / 'native/chat-actions.patch', cwd=BASE)
@@ -168,6 +173,11 @@ def assemble(src, mobile):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-linked-bots.patch',
             BASE / 'native/phone-linked-bots-demo.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/LinkedBots.swift', src / 'App/Bots/LinkedBots.swift')
+        if profile:
+            # Keep the stress transport and timing probes out of ordinary previews.
+            run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+                BASE / 'native/phone-linked-bots-profile.patch', cwd=BASE)
+            shutil.copy2(BASE / 'tests/ios-models/LinkedBotProfile.swift', src / 'App/Debug/LinkedBotProfile.swift')
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-session-draft.patch',
             BASE / 'native/phone-usage-placement.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/SessionDraft.swift', src / 'App/Sessions/SessionDraft.swift')
@@ -183,17 +193,19 @@ def assemble(src, mobile):
     return project
 
 
-def simulator(src, project, destination=None, *, debug=False):
+def simulator(src, project, destination=None, *, debug=False, profile=False):
     # Keep the stock phone and tablet targets, widgets, share and notification
     # extensions intact. The Mac-only deep link handler is compiled out here.
-    configuration = 'Debug' if debug else 'Release'
+    # Profile the same isolated, fixture-capable preview. Keep Release and normal Debug unchanged.
+    configuration = 'Debug' if debug or profile else 'Release'
+    optimization = '-O' if profile else '-Onone'
     run('nice', '-n', '10', 'xcodebuild', '-project', project, '-scheme', 'HermesHQNative',
         '-destination', 'generic/platform=iOS Simulator', '-configuration', configuration,
         '-derivedDataPath', BUILD / 'ios-derived', '-onlyUsePackageVersionsFromResolvedFile',
-        '-jobs', '7', '-quiet', 'CODE_SIGNING_ALLOWED=YES', 'AD_HOC_CODE_SIGNING_ALLOWED=YES',
+        '-jobs', '4' if profile else '7', '-quiet', 'CODE_SIGNING_ALLOWED=YES', 'AD_HOC_CODE_SIGNING_ALLOWED=YES',
         'DEVELOPMENT_TEAM=', 'CODE_SIGN_IDENTITY=-', 'CODE_SIGN_STYLE=Manual',
         'COMPILER_INDEX_STORE_ENABLE=NO',
-        'SWIFT_COMPILATION_MODE=incremental', 'SWIFT_OPTIMIZATION_LEVEL=-Onone',
+        'SWIFT_COMPILATION_MODE=incremental', 'SWIFT_OPTIMIZATION_LEVEL=' + optimization,
         'DEBUG_INFORMATION_FORMAT=dwarf', 'ARCHS=arm64', 'MARKETING_VERSION=2.0',
         'HQ_APP_BUNDLE_ID=com.hqbot.mobile.preview',
         'HQ_KEYCHAIN_SERVICE=com.hqbot.mobile.preview', 'HQ_URL_SCHEME=hqbot-mobile-preview',
@@ -227,17 +239,23 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--local-v2', action='store_true', help='Use a separate Mac app identity for local v2 checks')
     parser.add_argument('--ios-simulator', action='store_true')
-    parser.add_argument('--debug-simulator', action='store_true', help='Build the simulator with local fixture hooks')
+    preview = parser.add_mutually_exclusive_group()
+    preview.add_argument('--debug-simulator', action='store_true', help='Build the simulator with local fixture hooks')
+    preview.add_argument('--profile-simulator', action='store_true', help='Optimize Swift and keep local simulator fixture hooks')
     args = parser.parse_args()
     if args.local_v2 and args.ios_simulator:
         parser.error('--local-v2 is a Mac build')
+    if args.profile_simulator and not args.ios_simulator:
+        parser.error('--profile-simulator requires --ios-simulator')
     if args.debug_simulator and not args.ios_simulator:
         parser.error('--debug-simulator requires --ios-simulator')
     BUILD.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         src = Path(tmp)
-        project = assemble(src, args.ios_simulator)
+        project = assemble(src, args.ios_simulator, profile=args.profile_simulator)
         if args.ios_simulator:
+            if args.profile_simulator:
+                return simulator(src, project, BASE / 'release/ios-profile', profile=True)
             if args.debug_simulator:
                 return simulator(src, project, BASE / 'release/ios-debug', debug=True)
             return simulator(src, project)

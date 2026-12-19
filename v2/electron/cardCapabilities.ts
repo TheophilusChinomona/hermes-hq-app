@@ -1,5 +1,5 @@
 import type { CardKind } from '../src/shared/chatCards'
-import type { GatewayHttp } from './gatewayHttp'
+import { GatewayHttpError, type GatewayHttp } from './gatewayHttp'
 
 const root = '/api/plugins/hermes-hq-push'
 // The add-on withholds these tools until a client that can draw the
@@ -12,40 +12,102 @@ const families = [
   ['travelCards', 'travel', ['flight', 'hotel']],
 ] as const
 
-export class CardCapabilities {
-  private checks = new Map<string, { until: number; advertised: Set<string> }>()
+type Scope = (profile: string) => string | undefined
+type Check = {
+  owner: string
+  connection: string
+  until: number
+  advertised: Set<string>
+  acknowledged: Set<string>
+  version?: string
+  status?: Promise<void>
+  pending?: Promise<void>
+}
 
-  constructor(private http: GatewayHttp, private owner: (profile: string) => string | undefined) {}
+export class CardCapabilities {
+  private checks = new Map<string, Check>()
+
+  constructor(private http: GatewayHttp, private owner: Scope, private connection: Scope = owner) {}
 
   async announce(profile: string) {
-    const scope = this.owner(profile)
-    if (!scope) return
-    const previous = this.checks.get(scope)
-    if (previous && previous.until > Date.now()) return
-    const check = { until: Date.now() + 60_000, advertised: previous?.advertised ?? new Set<string>() }
-    this.checks.set(scope, check)
-    const status = await this.http({ profile, path: root + '/status', timeout: 8000 })
-    if (status.ok === false || scope !== this.owner(profile)) return
-    for (const [flag, path] of families) {
-      if (typeof status[flag] === 'boolean') check.advertised.add(flag)
-      if (status[flag] !== true || status[flag + 'Shown'] === true) continue
-      if (scope !== this.owner(profile)) return
-      // Each feature is optional. A partial upgrade must not prevent
-      // discovery of the other families or block opening the conversation.
-      await this.http({ profile, path: root + '/' + path + '/cards', method: 'PUT', timeout: 8000 })
-        .catch(() => undefined)
+    const owner = this.owner(profile)
+    const connection = this.connection(profile)
+    if (!owner || !connection) return
+    const previous = this.checks.get(profile)
+    const sameOwner = previous?.owner === owner
+    const sameConnection = sameOwner && previous.connection === connection
+    if (sameConnection && (previous.pending || previous.until > Date.now())) return previous.pending
+    const check: Check = {
+      owner, connection, until: Date.now() + 60_000,
+      // Remember the requirement to verify across reconnects. An old
+      // acknowledgement, on the other hand, belongs to exactly one socket.
+      advertised: new Set(sameOwner ? previous.advertised : []),
+      acknowledged: new Set(sameConnection ? previous.acknowledged : []),
+      version: sameConnection ? previous.version : undefined,
     }
+    this.checks.set(profile, check)
+    const current = () => this.checks.get(profile) === check && this.owner(profile) === check.owner &&
+      this.connection(profile) === check.connection
+    const status = this.discover(profile, check, current)
+    check.status = status.then(() => {}, () => {})
+    check.pending = status.then(async enabled => {
+      if (!enabled) return
+      for (const [flag, path] of families) {
+        if (!current()) return
+        if (enabled[flag] !== true || check.acknowledged.has(flag)) continue
+        try {
+          const reply = await this.http({
+            profile, path: root + '/' + path + '/cards', method: 'PUT', timeout: 8000, current,
+          })
+          if (current() && reply.ok !== false && (reply.ok === true || reply[flag + 'Shown'] === true))
+            check.acknowledged.add(flag)
+        } catch (error) {
+          // A partial upgrade must not prevent discovery of the other families.
+          if (!(error instanceof GatewayHttpError && error.status === 404)) check.until = Date.now() + 60_000
+        }
+      }
+    }).finally(() => { check.pending = undefined })
+    return check.pending
+  }
+
+  private async discover(profile: string, check: Check, current: () => boolean) {
+    const status = await this.http({ profile, path: root + '/status', timeout: 8000, current }).catch(error => {
+      if (error instanceof GatewayHttpError && error.status === 404) {
+        check.acknowledged.clear()
+        check.until = Date.now() + 300_000
+        return
+      }
+      throw error
+    })
+    if (!status || !current() || status.ok === false) return
+    const version = typeof status.version === 'string' ? status.version : undefined
+    if (version !== check.version) check.acknowledged.clear()
+    check.version = version
+    check.until = Date.now() + 300_000
+    // Record all advertised flags before waiting on the first optional PUT.
+    for (const [flag] of families) {
+      if (typeof status[flag] === 'boolean') check.advertised.add(flag)
+      if (status[flag] !== true || status[flag + 'Shown'] === false) check.acknowledged.delete(flag)
+      else if (status[flag + 'Shown'] === true) check.acknowledged.add(flag)
+    }
+    return status
   }
 
   async verify(profile: string, kind: CardKind) {
-    const scope = this.owner(profile)
+    const owner = this.owner(profile)
+    const connection = this.connection(profile)
     const flag = families.find(([, , kinds]) => kinds.some(k => k === kind))?.[0]
-    if (!scope) throw Error('Reopen the original account before answering.')
+    if (!owner || !connection) throw Error('Reopen the original account before answering.')
     // Custom tools and older gateways don't advertise these flags. Once
     // a gateway does, a saved card cannot override a later opt-out.
-    if (!flag || !this.checks.get(scope)?.advertised.has(flag)) return
-    const status = await this.http({ profile, path: root + '/status', timeout: 8000 })
-    if (scope !== this.owner(profile) || status.ok === false || status[flag] !== true)
+    const check = this.checks.get(profile)
+    if (!flag || check?.owner !== owner) return
+    const current = () => owner === this.owner(profile) && connection === this.connection(profile)
+    if (!check.advertised.has(flag) && check.connection === connection) await check.status
+    if (!current()) throw Error('Reopen the original account before answering.')
+    if (!check.advertised.has(flag)) return
+    const status = await this.http({ profile, path: root + '/status', timeout: 8000, current })
+    if (!current() || status.ok === false || status[flag] !== true)
       throw Error('This card is no longer available. Refresh the conversation.')
   }
 }

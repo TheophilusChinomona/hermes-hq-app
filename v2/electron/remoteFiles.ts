@@ -92,6 +92,13 @@ export class RemoteFiles {
     const preview=await this.readPreview(ref,player)
     return player&&this.opened?this.opened.gateway(preview,ref,root):preview
   }
+  // The gateway decides what this account may read. Nothing on this Mac is opened.
+  async replyImage(ref:ArtifactRef,limit:number):Promise<FilePreview|undefined>{
+    const {name,mime}=attachmentOf(ref.path)
+    if((await this.stat(ref)).size>limit)return
+    const data=await this.bytes(ref,limit)
+    return {name,type:'image',data:'data:'+mime+';base64,'+data.toString('base64'),size:data.length}
+  }
   private async readPreview(ref:ArtifactRef,player=true):Promise<FilePreview&{path:string}>{
     const owner=this.identity(ref)
     const {path}=ref

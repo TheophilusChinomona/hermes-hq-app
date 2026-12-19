@@ -1,17 +1,21 @@
 import type { Ops } from './shared/types'
+import { storedId } from './shared/identity'
+import { collect } from './sessionReads'
 import { ordinaryChat } from './shared/sessionVisibility'
 
 // A gateway page may consist entirely of scheduled work. Stop on a repeated
 // cursor and bound automatic reads even against a continually growing history.
-export async function sessionPage(request: Ops['sessions'][0], includeRuns = false) {
+export async function sessionPage(request: Ops['sessions'][0], includeRuns = false, signal?: AbortSignal) {
   const visited = new Set<string>()
   // Keep skipped rows for callers merging live continuations. A live row may
   // say "gui" even when the stored parent on an earlier page is a cron run.
   const skipped: Ops['sessions'][1]['sessions'] = []
   let cursor = request.cursor
   for (;;) {
+    signal?.throwIfAborted()
     if (cursor) visited.add(cursor)
     const page = await window.hq.call('sessions', { ...request, cursor })
+    signal?.throwIfAborted()
     const next = page.next_cursor
     if (next && visited.has(next)) throw Error('The session list changed. Refresh to try again.')
     if (includeRuns || !next || visited.size >= 10 || page.sessions.some(ordinaryChat))
@@ -24,18 +28,62 @@ export async function sessionPage(request: Ops['sessions'][0], includeRuns = fal
 // Older gateways may expose the history picker but no filtered index. A
 // first-page fallback can show this Mac's explicit actions. It cannot stand
 // in for the rest of a real, partially loaded index or authorize a write.
-export async function sessionIndex(request: Ops['sessions'][0], runs = false) {
+export async function sessionIndex(request: Ops['sessions'][0], runs = false, signal?: AbortSignal) {
   try {
-    const result = await sessionPage(request, runs)
+    const result = await sessionPage(request, runs, signal)
     return { ...result, partial: false }
   } catch (e) {
+    signal?.throwIfAborted()
     const { profile, scope, cursor, query } = request
     if (cursor || (scope !== 'archived' && scope !== 'pinned' && scope !== 'unread')) throw e
     const { recentSessions } = await import('./sessionActions')
+    signal?.throwIfAborted()
     return { sessions: recentSessions(profile, scope, query ?? ''), next_cursor: undefined, partial: true }
   }
 }
 
-export function archivedPage(profile: string, query: string, cursor?: string, runs?: boolean) {
-  return sessionIndex({ profile, scope: 'archived', query: query || undefined, cursor }, runs)
+export function archivedPage(
+  profile: string,
+  query: string,
+  cursor?: string,
+  runs?: boolean,
+  signal?: AbortSignal,
+) {
+  return sessionIndex({ profile, scope: 'archived', query: query || undefined, cursor }, runs, signal)
+}
+
+// One profile's next picker page can resolve a whole group of shortcuts.
+// For sparse IDs the picker only accepts a single query. Bound those reads
+// and accept exact matches only, even when another title contains the ID.
+export async function shortcutRows(
+  profile: string,
+  ids: string[],
+  listed: Ops['sessions'][1]['sessions'],
+  cursor: string | null | undefined,
+  signal: AbortSignal,
+) {
+  const present = new Set(listed.map(storedId))
+  const missing = new Set(ids.filter((id) => !present.has(id)).slice(0, 20))
+  const rows: typeof listed = []
+  const accept = (page: Ops['sessions'][1]) => {
+    for (const row of page.sessions) {
+      const id = storedId(row)
+      if (id && missing.delete(id)) rows.push(row)
+    }
+  }
+  signal.throwIfAborted()
+  if (missing.size > 1 && cursor) {
+    const page = await window.hq.call('sessions', { profile, cursor }).catch(() => undefined)
+    signal.throwIfAborted()
+    if (page) accept(page)
+  }
+  await collect(
+    [...missing],
+    async (query) => {
+      if (missing.has(query)) accept(await window.hq.call('sessions', { profile, query }))
+    },
+    signal,
+  )
+  signal.throwIfAborted()
+  return rows
 }

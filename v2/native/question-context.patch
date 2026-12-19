@@ -397,3 +397,88 @@
      }
  
      /// The chat on screen in a real window, with the account's sheet store.
+--- a/HermesKit/Chat/PromptLogic.swift
++++ b/HermesKit/Chat/PromptLogic.swift
+@@ -226,9 +226,15 @@
+         return marker + String(decoding: data, as: UTF8.self)
+     }
+ 
++    // show_first holds the card once so the model can explain before retrying.
++    static let contextHold = "Context not shown yet. Always give brief context in chat before asking a question"
++
+     /// The clarify tool's summary: the settled rows when its result has them, else `fallback`.
+     static func summary(name: String, result: JSONValue?, fallback: String?) -> String? {
+-        guard name == "clarify", let rows = parse(result) else { return fallback }
++        guard name == "clarify" else { return fallback }
++        // A generic live payload summary can otherwise mask the hook's error.
++        if let result, ToolPresentation.errorMessage(result).hasPrefix(contextHold) { return contextHold }
++        guard let rows = parse(result) else { return fallback }
+         return summary(rows)
+     }
+ 
+--- a/App/Chat/Render/ChatRunSummary.swift
++++ b/App/Chat/Render/ChatRunSummary.swift
+@@ -29,6 +29,11 @@
+     /// Tools that never join a run: file edits and card tools draw their own row.
+     static func standsAlone(_ name: String) -> Bool { fileEditTools.contains(name) || cardTools.contains(name) }
+     static func isSilent(_ name: String) -> Bool { silentTools.contains(name) }
++
++    static func isQuietStep(_ call: ToolCall) -> Bool {
++        if call.state != .failed { return isSilent(call.name) }
++        return call.name == "clarify" && call.summary?.hasPrefix(ClarifySettled.contextHold) == true
++    }
+ 
+     static func category(_ name: String) -> Category {
+         if isFileEdit(name) { return .edit }
+--- a/App/Chat/ChatRow.swift
++++ b/App/Chat/ChatRow.swift
+@@ -244,7 +244,7 @@
+             switch part {
+             case .text(let t): if !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+             case .reasoning(let t): if !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+-            case .tool(let call): if !(ChatRunSummary.isSilent(call.name) && call.state != .failed) { return true }
++            case .tool(let call): if !ChatRunSummary.isQuietStep(call) { return true }
+             }
+         }
+         return false
+@@ -1094,7 +1094,7 @@
+             case .text(let t): return !ReasoningTags.isBlank(t)
+             case .reasoning(let t): return !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+             case .tool(let call): return !input.activity.consolidatedHelperCalls.contains(call.id)
+-                && !(ChatRunSummary.isSilent(call.name) && call.state != .failed)
++                && !ChatRunSummary.isQuietStep(call)
+             }
+         }) ?? -1
+ 
+@@ -1354,7 +1354,7 @@
+                     workedSinceWords = true
+                     continue
+                 }
+-                if ChatRunSummary.isSilent(call.name) && call.state != .failed { continue }
++                if ChatRunSummary.isQuietStep(call) { continue }
+                 workedSinceWords = true
+                 // [clarify-context] What the bot chose to say with its question: an ordinary bot bubble right above the
+                 // question (the dock, its note, or the settled card), live and from history.
+--- a/Tests/ChatUITests.swift
++++ b/Tests/ChatUITests.swift
+@@ -409,6 +409,20 @@
+         #expect(ChatRunSummary.summarize([call("browser_click", "{}"), call("terminal", #"{"command":"ls"}"#, .failed)], live: false)
+                 == "Performed 1 browser action, ran 1 command, 1 tool call failed")
+         #expect(ChatRunSummary.summarize([call("skill_view", #"{"name":"pdf"}"#)], live: false) == "Loaded skill: pdf")
++    }
++
++    @Test func clarifyContextHoldIsQuietOnlyInChat() {
++        let error = "Context not shown yet. Always give brief context in chat before asking a question — the question card only shows the short prompt."
++        var held = call("clarify", "{}", .failed)
++        for result in [JSONValue.object(["error": .string(error)]), .string(#"{"error":"\#(error)"}"#)] {
++            held.summary = ClarifySettled.summary(name: held.name, result: result, fallback: "Failed")
++            #expect(ChatRunSummary.isQuietStep(held))
++        }
++        var other = call("terminal", "{}", .failed)
++        other.summary = held.summary
++        #expect(!ChatRunSummary.isQuietStep(other))
++        held.summary = "Question delivery failed"
++        #expect(!ChatRunSummary.isQuietStep(held))
+     }
+ 
+     @Test func shellCommandSummaries() {

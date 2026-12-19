@@ -1,6 +1,6 @@
 --- a/App/Chat/ChatViewController.swift
 +++ b/App/Chat/ChatViewController.swift
-@@ -2953,7 +2953,16 @@
+@@ -2965,7 +2965,16 @@
              navigationItem.rightBarButtonItems = [headerItems[0]] + browserItem + items + ocTrailing + readAloudItem
              tipHeader()
              #else
@@ -18,7 +18,17 @@
              #endif
          } else {
              navigationItem.rightBarButtonItems = ocTrailing.isEmpty ? nil : ocTrailing
-@@ -6489,6 +6498,10 @@
+@@ -4012,6 +4021,9 @@
+     /// Notes what changed; the rows are rebuilt and applied once per delivery (a frame's `.appended`, `.updated`
+     /// and `.state` arrive together), on the next turn of the main queue.
+     private func handle(_ change: ChatChange) {
++        #if !targetEnvironment(macCatalyst)
++        menus?.libraryChanged(change)
++        #endif
+         if Self.traceRows { print("[Rows] change \(change)") }
+         if didAppear && !viewOnScreen && !syncApply {
+             if case .appended(let ids) = change { noteAppended(ids) }
+@@ -6504,6 +6516,10 @@
          guard let memos = session as? ChatVoiceMemos else { return }
          if let roomChrome, roomChrome.refusesMemo(memo, typed: text) { return }   // [groups] no one to send to
          menus?.closeModelPanel()
@@ -37,7 +47,7 @@
  import SwiftUI
  
  /// The chat screen's menus (spec 1x): the ⋯ menu (Share and Info tiles, Model ▸, Rename…, fixed slots for later
-@@ -194,25 +195,89 @@
+@@ -194,25 +195,110 @@
      }
  
      #if !targetEnvironment(macCatalyst)
@@ -47,7 +57,32 @@
 -    /// More ▸ with Mark as Unread, Share and Info, the workspace (Files, Changes, Branch, Export), and Delete Chat last
 -    /// in red, short enough that it never scrolls. Info is also the title's tap. The Mac keeps its own sections (`macSections`).
 +    /// Web content lives only as long as this chat controller and uses an ephemeral store.
-+    private var readingPage: WKWebView?
++    private var readingPage: PhoneReadingPage?
++    private var libraryIndex: PhoneLibraryIndex?
++    private weak var library: PhoneLibraryModel?
++
++    func libraryChanged(_ change: ChatChange) {
++        // Stored history can restart revisions at zero after a reset.
++        if case .reset = change { libraryIndex = nil }
++        guard let library else { return }
++        guard library.scope == logScope, offersInspector else {
++            library.stop()
++            library.bookmarks = []
++            library.links = []
++            library.loading = false
++            self.library = nil
++            return
++        }
++        switch change {
++        case .state where !library.awaitingSettlement || session.isRunning: return
++        case .updated(let ids) where ids.count == 1 && ids.first == session.messages.last?.id &&
++            session.messages.last?.isStreaming == true: return
++        default: break
++        }
++        let index = libraryIndex ?? PhoneLibraryIndex()
++        libraryIndex = index
++        library.update(session.messages, index: index)
++    }
 +
 +    private var bookmarkKey: String? {
 +        guard let live, let id = live.readSessionId ?? live.storedSessionId, !id.isEmpty else { return nil }
@@ -81,34 +116,30 @@
 +    }
 +
 +    private func openLibrary() {
-+        guard let screen else { return }
++        guard let screen, offersInspector else { return }
 +        let saved = Set(bookmarkKey.flatMap { UserDefaults.standard.stringArray(forKey: $0) } ?? [])
-+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-+        var seen = Set<URL>()
-+        var links = [URL]()
-+        var texts = [String]()
-+        for message in session.messages where message.role == .assistant || message.role == .user {
-+            let text = ChatTranscript.readableText(ChatTranscript.blocks(message))
-+            if saved.contains(message.id) { texts.append(text) }
-+            for match in detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? [] {
-+                if let url = match.url, url.scheme == "https", url.user == nil, url.password == nil, seen.insert(url).inserted { links.append(url) }
++        let model = PhoneLibraryModel(scope: logScope, saved: saved)
++        library = model
++        let index = libraryIndex ?? PhoneLibraryIndex()
++        libraryIndex = index
++        model.update(session.messages, index: index)
++        let page = PhoneLibrary(model: model) { [weak self, weak screen] url in
++            screen?.dismiss(animated: true) {
++                guard let self, self.logScope == model.scope, model.links.contains(url) else { return }
++                self.browse(url)
 +            }
-+        }
-+        let page = PhoneLibrary(bookmarks: texts, links: links) { [weak self, weak screen] url in
-+            screen?.dismiss(animated: true) { self?.browse(url) }
 +        }
 +        screen.present(ChatSheet.wrap(UIHostingController(rootView: page), title: "Library", detents: [.large()]), animated: true)
 +    }
 +
 +    private func browse(_ url: URL?) {
-+        guard let screen else { return }
-+        let config = WKWebViewConfiguration()
-+        config.websiteDataStore = .nonPersistent()
-+        let web = readingPage ?? WKWebView(frame: .zero, configuration: config)
-+        readingPage = web
-+        let browser = PhoneBrowser(web: web) { [weak screen] page in
++        guard let screen, offersInspector else { return }
++        let scope = logScope
++        if readingPage?.scope != scope { readingPage = PhoneReadingPage(scope: scope) }
++        guard let readingPage else { return }
++        let browser = PhoneBrowser(page: readingPage) { [weak self, weak screen] page in
 +            screen?.dismiss(animated: true) {
-+                guard let screen else { return }
++                guard let self, let screen, screen.menus === self, self.logScope == scope, self.offersInspector else { return }
 +                let draft = screen.composer.text
 +                screen.composer.text = draft + (draft.isEmpty ? "" : "\n") + "About \(page.absoluteString)\n"
 +                screen.focusComposer()
@@ -139,7 +170,7 @@
          // Always offer the bot's full chat list in a bot chat, regardless of whether the top strip is turned on.
          if let botChats = botChatsEntry() {
              let chats = UIAction(title: botChats.item.title,
-@@ -223,14 +288,19 @@
+@@ -223,14 +309,19 @@
              chats.accessibilityIdentifier = "chat.more.bot-chats"
              out.append(chats)
          }
@@ -149,12 +180,13 @@
 -                                           menu.delete.map { [menuAction($0)] } ?? []]
 -        for section in sections where !section.isEmpty {
 -            more.append(UIMenu(title: "", options: .displayInline, children: section))
+-        }
+-        if !more.isEmpty { out.append(UIMenu(title: "More", image: UIImage(systemName: "ellipsis.circle"), children: more)) }
 +        var workspace: [UIMenuElement] = menu.workspace.map(menuAction)
 +        workspace += bySlot[.tools] ?? []
 +        if !workspace.isEmpty {
 +            out.append(UIMenu(title: "Workspace", image: UIImage(systemName: "folder"), children: workspace))
-         }
--        if !more.isEmpty { out.append(UIMenu(title: "More", image: UIImage(systemName: "ellipsis.circle"), children: more)) }
++        }
 +        var controls = bySlot[.readAloud] ?? []
 +        controls += bySlot[.browser] ?? []
 +        controls += bySlot[.screen] ?? []
@@ -166,11 +198,10 @@
          // [activity] DEBUG items other streams add here (Tool Calls) stay in the ⋯ itself, after More.
          out += slotItems[.more]?() ?? []
          return out
-@@ -1361,7 +1431,21 @@
-             }
+@@ -1362,6 +1453,20 @@
              side.accessibilityIdentifier = "message.sideChat"
              children.insert(side, at: min(2, children.count))
-+        }
+         }
 +        #if !targetEnvironment(macCatalyst)
 +        if session is LiveChatSession, !(session is ChatRoomSurface), live?.account.isOpenClaw == false,
 +           let key = bookmarkKey, delivery == nil, !message.isPending, !markdown.isEmpty {
@@ -183,12 +214,12 @@
 +            }
 +            bookmark.accessibilityIdentifier = "message.bookmark"
 +            children.insert(bookmark, at: min(2, children.count))
-         }
++        }
 +        #endif
          // [threads] Reply in Thread, in a bot's own chat: the next message starts a thread hung under this one
          // (the way in when the bot is idle; while it works the thread button stands before Send).
          if delivery == nil, let screen, screen.canThread(under: message) {
-@@ -1674,4 +1758,122 @@
+@@ -1674,4 +1779,336 @@
      func chatCellShowLiveSteps() {
          activity.openStepsSheet(forMessage: nil)
      }
@@ -197,40 +228,268 @@
 +}
 +
 +#if !targetEnvironment(macCatalyst)
++private actor PhoneLibraryIndex {
++    private struct Row {
++        let revision: Int
++        let bookmark: String?
++        let links: [URL]
++    }
++
++    private lazy var detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
++    private var rows: [String: Row] = [:]
++    private var scope: String?
++
++    func read(_ messages: [ChatMessage], scope: String, saved: Set<String>) -> (bookmarks: [String], links: [URL])? {
++        if scope != self.scope {
++            rows.removeAll()
++            self.scope = scope
++        }
++        var keep = Set<String>()
++        var seen = Set<URL>()
++        var links = [URL]()
++        var bookmarks = [String]()
++        for message in messages {
++            guard !Task.isCancelled else { return nil }
++            guard !message.isStreaming, !message.isPending,
++                  message.role == .assistant || message.role == .user else { continue }
++            keep.insert(message.id)
++            let marked = saved.contains(message.id)
++            let row: Row
++            if let known = rows[message.id], known.revision == message.revision, marked == (known.bookmark != nil) {
++                row = known
++            } else {
++                let text = ChatTranscript.readableText(ChatTranscript.blocks(message))
++                let matches = detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
++                row = Row(revision: message.revision, bookmark: marked ? text : nil,
++                          links: matches.compactMap { safeReadingURL($0.url) })
++                rows[message.id] = row
++            }
++            if let text = row.bookmark { bookmarks.append(text) }
++            for url in row.links where seen.insert(url).inserted { links.append(url) }
++        }
++        if rows.count != keep.count { rows = rows.filter { keep.contains($0.key) } }
++        return (bookmarks, links)
++    }
++}
++
++@MainActor @Observable private final class PhoneLibraryModel {
++    let scope: String
++    let saved: Set<String>
++    var bookmarks = [String]()
++    var links = [URL]()
++    var loading = true
++    @ObservationIgnored private(set) var awaitingSettlement = false
++    @ObservationIgnored private var work: Task<Void, Never>?
++
++    init(scope: String, saved: Set<String>) {
++        self.scope = scope
++        self.saved = saved
++    }
++
++    func update(_ messages: [ChatMessage], index: PhoneLibraryIndex) {
++        awaitingSettlement = messages.last?.isStreaming == true || messages.last?.isPending == true
++        work?.cancel()
++        work = Task { [weak self, scope, saved] in
++            guard !Task.isCancelled, let result = await index.read(messages, scope: scope, saved: saved),
++                  !Task.isCancelled, let self else { return }
++            bookmarks = result.bookmarks
++            links = result.links
++            loading = false
++        }
++    }
++
++    func stop() {
++        work?.cancel()
++        work = nil
++    }
++}
++
 +private struct PhoneLibrary: View {
-+    let bookmarks: [String]
-+    let links: [URL]
++    let model: PhoneLibraryModel
 +    let open: (URL) -> Void
 +
 +    var body: some View {
 +        List {
-+            Section("Bookmarks") {
-+                if bookmarks.isEmpty { Text("Hold a message and choose Bookmark. Saved messages appear here when loaded.").foregroundStyle(Color.hqLabel2) }
-+                ForEach(bookmarks.indices, id: \.self) { i in Text(bookmarks[i]).textSelection(.enabled) }
-+            }
-+            Section("Links in this chat") {
-+                if links.isEmpty { Text("No HTTPS links in the loaded messages.").foregroundStyle(Color.hqLabel2) }
-+                ForEach(links, id: \.self) { url in Button(url.absoluteString) { open(url) } }
++            if model.loading {
++                ProgressView("Checking messages…")
++            } else {
++                Section("Bookmarks") {
++                    if model.bookmarks.isEmpty { Text("Hold a message and choose Bookmark. Saved messages appear here when loaded.").foregroundStyle(Color.hqLabel2) }
++                    ForEach(Array(model.bookmarks.enumerated()), id: \.offset) { item in Text(item.element).textSelection(.enabled) }
++                }
++                Section("Links in this chat") {
++                    if model.links.isEmpty { Text("No HTTPS links in the loaded messages.").foregroundStyle(Color.hqLabel2) }
++                    ForEach(model.links, id: \.self) { url in Button(url.absoluteString) { open(url) } }
++                }
 +            }
 +        }
 +        .hqGroupedPage()
++        .onDisappear { model.stop() }
 +    }
 +}
 +
-+private final class PhoneBrowser: UIViewController, WKNavigationDelegate, UITextFieldDelegate {
++nonisolated private func safeReadingURL(_ url: URL?) -> URL? {
++    guard let url, url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
++          url.user == nil, url.password == nil else { return nil }
++    return url
++}
++
++// A page with interaction may contain an unsaved form or user-started media.
++// Do not inspect its DOM or evict it to make room for another chat.
++private final class ReadingWebView: WKWebView {
++    var interacted = false
++    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
++        let hit = super.hitTest(point, with: event)
++        if hit != nil, event?.type == .touches { interacted = true }
++        return hit
++    }
++    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
++        interacted = true
++        super.pressesBegan(presses, with: event)
++    }
++}
++
++private final class PhoneReadingPage: NSObject, WKNavigationDelegate {
++    // Keep at most one untouched, hidden web view. Other chats retain only
++    // a validated address, with no background reload on dismissal or reopen.
++    private static weak var idle: PhoneReadingPage?
++    let scope: String
++    private var content: ReadingWebView?
++    private var current: WKNavigation?
++    private var requested: URL?
++    private(set) var ready: URL?
++    private(set) var retry: URL?
++    private(set) var notice: String?
++    weak var browser: PhoneBrowser?
++
++    init(scope: String) {
++        self.scope = scope
++        super.init()
++        NotificationCenter.default.addObserver(self, selector: #selector(releaseIdle),
++                                               name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
++    }
++
++    func attach() -> WKWebView {
++        if Self.idle === self {
++            Self.idle = nil
++            content?.setAllMediaPlaybackSuspended(false)
++        }
++        if let content { return content }
++        let config = WKWebViewConfiguration()
++        config.websiteDataStore = .nonPersistent()
++        config.mediaTypesRequiringUserActionForPlayback = .all
++        let web = ReadingWebView(frame: .zero, configuration: config)
++        web.navigationDelegate = self
++        content = web
++        return web
++    }
++
++    func hide(_ owner: PhoneBrowser) {
++        guard browser === owner else { return }
++        browser = nil
++        guard let content, !content.interacted else { return }
++        Self.idle?.releaseIdle()
++        Self.idle = self
++        content.setAllMediaPlaybackSuspended(true)
++    }
++
++    @objc private func releaseIdle() {
++        guard browser == nil, let content, !content.interacted else { return }
++        content.navigationDelegate = nil
++        content.stopLoading()
++        self.content = nil
++        failed("This page was closed to free memory.")
++    }
++
++    private func failed(_ reason: String) {
++        current = nil
++        retry = requested
++        ready = nil
++        notice = reason + (retry == nil ? " Enter an HTTPS address." : " Tap Reload to try again.")
++        browser?.updatePage()
++    }
++
++    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
++                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
++        guard let url = safeReadingURL(action.request.url) else {
++            decisionHandler(.cancel)
++            return
++        }
++        if action.targetFrame?.isMainFrame == true {
++            // A retry is always a new, explicitly requested GET. Never replay a form.
++            requested = action.request.httpMethod == "GET" ? url : nil
++        }
++        decisionHandler(.allow)
++    }
++
++    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
++        current = navigation
++        ready = nil
++        retry = nil
++        notice = "Loading…"
++        browser?.updatePage()
++    }
++
++    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
++        guard let current, navigation === current else { return }
++        self.current = nil
++        ready = safeReadingURL(webView.url)
++        if requested != nil { requested = ready }
++        notice = nil
++        browser?.updatePage()
++    }
++
++    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
++        guard let current, navigation === current else { return }
++        failed("Couldn’t open the page.")
++    }
++
++    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
++        guard let current, navigation === current else { return }
++        failed("The page didn’t finish loading.")
++    }
++
++    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
++        guard webView === content else { return }
++        failed("The page stopped responding.")
++    }
++}
++
++private final class PhoneBrowser: UIViewController, UITextFieldDelegate {
++    private let page: PhoneReadingPage
 +    private let web: WKWebView
 +    private let ask: (URL) -> Void
 +    private let address = UITextField()
 +    private let status = UILabel()
 +    private let compose = UIButton(type: .system)
 +
-+    init(web: WKWebView, ask: @escaping (URL) -> Void) {
-+        self.web = web
++    init(page: PhoneReadingPage, ask: @escaping (URL) -> Void) {
++        self.page = page
++        self.web = page.attach()
 +        self.ask = ask
 +        super.init(nibName: nil, bundle: nil)
-+        web.navigationDelegate = self
++        page.browser = self
 +    }
 +    required init?(coder: NSCoder) { fatalError() }
++
++    override func viewDidAppear(_ animated: Bool) {
++        super.viewDidAppear(animated)
++        page.browser = self
++        updatePage()
++    }
++
++    override func viewDidDisappear(_ animated: Bool) {
++        super.viewDidDisappear(animated)
++        if isBeingDismissed || navigationController?.isBeingDismissed == true || presentingViewController == nil {
++            page.hide(self)
++        }
++    }
++
++    func updatePage() {
++        if !address.isFirstResponder { address.text = (page.retry ?? page.ready ?? web.url)?.absoluteString }
++        status.text = page.notice ?? (web.url == nil ? "Private to this chat. The Bot only receives a link if you send it." : nil)
++        compose.isEnabled = page.ready != nil && !web.isLoading
++    }
 +
 +    override func viewDidLoad() {
 +        super.viewDidLoad()
@@ -247,7 +506,11 @@
 +        for (symbol, label, action) in [
 +            ("chevron.left", "Back", { [weak self] in _ = self?.web.goBack() }),
 +            ("chevron.right", "Forward", { [weak self] in _ = self?.web.goForward() }),
-+            ("arrow.clockwise", "Reload", { [weak self] in _ = self?.web.reload() })
++            ("arrow.clockwise", "Reload", { [weak self] in
++                guard let self else { return }
++                if let retry = page.retry { loadPage(retry) }
++                else if page.ready != nil { _ = web.reload() }
++            })
 +        ] {
 +            let button = UIButton(type: .system)
 +            button.setImage(UIImage(systemName: symbol), for: .normal)
@@ -257,16 +520,16 @@
 +            controls.addArrangedSubview(button)
 +        }
 +        compose.setTitle("Add URL to draft", for: .normal)
-+        compose.isEnabled = web.url != nil && !web.isLoading
++        compose.isEnabled = false
 +        compose.addAction(UIAction { [weak self] _ in
-+            guard let self, let url = web.url, url.scheme == "https" else { return }
++            guard let self, !web.isLoading, let url = safeReadingURL(web.url), page.ready != nil else { return }
 +            ask(url)
 +        }, for: .touchUpInside)
 +        controls.addArrangedSubview(compose)
 +        controls.heightAnchor.constraint(equalToConstant: 44).isActive = true
 +        status.font = HQFont.preferred(.footnote)
 +        status.numberOfLines = 0
-+        status.text = web.url == nil ? "Private to this chat. The Bot only receives a link if you send it." : nil
++        updatePage()
 +        let stack = UIStackView(arrangedSubviews: [address, status, web, controls])
 +        stack.axis = .vertical
 +        stack.spacing = 8
@@ -281,7 +544,7 @@
 +        ])
 +    }
 +    func loadPage(_ url: URL) {
-+        guard url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else {
++        guard safeReadingURL(url) != nil else {
 +            status.text = "Use an HTTPS URL without account details."
 +            return
 +        }
@@ -292,24 +555,6 @@
 +        let raw = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 +        if let url = URL(string: raw.contains("://") ? raw : "https://" + raw) { loadPage(url) }
 +        return false
-+    }
-+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
-+        let url = action.request.url
-+        let allowed = url?.scheme == "https" && url?.user == nil && url?.password == nil
-+        decisionHandler(allowed ? .allow : .cancel)
-+    }
-+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-+        compose.isEnabled = false
-+        status.text = "Loading…"
-+    }
-+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-+        address.text = web.url?.absoluteString
-+        status.text = nil
-+        compose.isEnabled = true
-+    }
-+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-+        status.text = error.localizedDescription
 +    }
 +}
 +#endif

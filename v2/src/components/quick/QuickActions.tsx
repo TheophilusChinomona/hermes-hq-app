@@ -1,3 +1,4 @@
+import { windowHidden } from '../../windowVisibility'
 import { placeTone } from '../../icons/catalog'
 import {useEffect,useRef,useState} from 'react'
 import {ArrowLeft,ArrowRight,Zap,SquarePen,Mic,AudioLines,Send,ListChecks,Grid2X2,Search,ChartLine,Target,Bell,Users,UserCircle,MessagesSquare,CalendarClock,Columns3,Gauge,ChartColumn,ShieldCheck,Activity,MessageSquareText,Monitor,Clock,Quote,Command,Sparkles,LayoutDashboard,Folder,Menu,Briefcase,Calendar,ChevronDown,ChevronRight,Copy,Globe,Heart,House,MessageCircle,Pencil,Plus,RefreshCw,Star,Trash2,WandSparkles,type LucideIcon} from 'lucide-react'
@@ -81,7 +82,7 @@ export function QuickActions({bot}:{bot:Bot}){
  const refresh=()=>bump(n=>n+1)
  useEffect(()=>{
    if(!online)return
-   const id=window.setInterval(()=>{if(!document.hidden&&document.hasFocus())refresh()},40000)
+   const id=window.setInterval(()=>{if(!windowHidden()&&document.hasFocus())refresh()},40000)
    window.addEventListener('focus',refresh)
    return ()=>{clearInterval(id);window.removeEventListener('focus',refresh)}
  },[online])

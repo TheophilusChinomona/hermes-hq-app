@@ -1,0 +1,253 @@
+import type {
+  ModelOptionProvider,
+  ModelOptionsResult,
+  SessionStats,
+  UsageModel,
+} from '../../vendor/hermes/gateway-contract.generated'
+import { onDemand, providerLimits } from '../shared/usageLimits'
+import type { HostInfo, Thread } from '../shared/types'
+import { usageSource, type gatewayStatus } from '../gatewayUsage'
+import { keyFor } from '../shared/identity'
+
+// The picker can return thousands of models, prices and capability records.
+// Retain just the fields used to render usage in this window.
+export function usageRows(value: ModelOptionsResult): ModelOptionProvider[] {
+  if (!Array.isArray(value?.providers)) return []
+  return value.providers
+    .filter(Boolean)
+    .map(({ slug, name, authenticated, is_user_defined, is_current, aliases, limit, usage, plan_usage }) => ({
+      slug,
+      name,
+      authenticated,
+      is_user_defined,
+      is_current,
+      aliases,
+      limit,
+      usage,
+      plan_usage,
+    }))
+}
+
+export const demandLifetime = 15 * 60_000
+// Recheck ordinary readings on a later visit. This is not a polling interval.
+const visitLifetime = 60_000
+
+type Reading<T> = { value?: T; at: number; loading: boolean; error?: boolean }
+
+// One slot per operation. A refresh arriving during a read marks it dirty so
+// the visible reader can reconcile once after it settles, without racing it.
+export class MeterRead<T> {
+  private state: Reading<T> = { at: 0, loading: false }
+  private listeners = new Set<() => void>()
+  private dirty = true
+  private until = 0
+  private retriedDeadline = false
+
+  constructor(private lifetime = visitLifetime) {}
+
+  subscribe = (notify: () => void) => {
+    this.listeners.add(notify)
+    return () => {
+      this.listeners.delete(notify)
+    }
+  }
+  snapshot = () => this.state
+
+  private publish(state: Reading<T>) {
+    this.state = state
+    for (const notify of this.listeners) notify()
+  }
+
+  get pending() {
+    return this.dirty
+  }
+
+  get expired() {
+    return !this.state.loading && Date.now() >= this.until
+  }
+
+  invalidate() {
+    this.retriedDeadline = false
+    this.dirty = true
+    this.publish({ ...this.state })
+  }
+
+  async load(fetch: () => Promise<T>, deadline?: (value: T, now: number) => number) {
+    if (this.state.loading || (!this.dirty && Date.now() < this.until)) return
+    this.dirty = false
+    this.publish({ ...this.state, loading: true, error: false })
+    try {
+      const started = Date.now()
+      const value = await fetch()
+      const at = Date.now()
+      if (!this.dirty) {
+        this.until = Math.min(at + this.lifetime, deadline?.(value, started) ?? Infinity)
+        // A slow response may cross its own renewal. Let active subscribers
+        // join one follow-up read, even if no timer observed the old row.
+        if (this.until > started && this.until <= at && !this.retriedDeadline) {
+          this.dirty = true
+          this.retriedDeadline = true
+        } else {
+          this.retriedDeadline = false
+          this.publish({ value, at, loading: false })
+        }
+      }
+    } catch {
+      this.until = 0
+      if (!this.dirty) this.publish({ at: 0, loading: false, error: true })
+    }
+    if (this.dirty) this.publish({ ...this.state, loading: false })
+  }
+}
+
+// On a return after a reset there was no mounted timer to invalidate the read.
+export function resetDeadline(rows: ModelOptionProvider[], now: number) {
+  const groups = providerLimits({ providers: rows, current: '', now })
+  return Math.min(...groups.flatMap((g) => [...g.windows, ...g.notes].map((w) => Math.min(w.expiresAt ?? Infinity, w.resetsAt ?? Infinity))))
+}
+
+export class ProfileUsage {
+  status = new MeterRead<Awaited<ReturnType<typeof gatewayStatus>>>()
+  catalog = new MeterRead<ModelOptionsResult>()
+  demand = new MeterRead<ModelOptionProvider[]>(demandLifetime)
+  bars = new MeterRead<UsageModel>()
+  private sessions = new Map<string, MeterRead<SessionStats>>()
+  private catalogRequest?: Promise<ModelOptionsResult>
+  private providerSet = ''
+  private lastReset = 0
+  warmTries = 0
+  statusTries = 0
+  manualWarm = false
+
+  constructor(readonly id: number, readonly profile: string) {}
+
+  // A picker without a session can join the very same request. Never keep
+  // full models, capabilities or prices in the meter cache after it settles.
+  readCatalog(fetch: () => Promise<ModelOptionsResult>) {
+    return this.catalogRequest ??= fetch().finally(() => {
+      this.catalogRequest = undefined
+    })
+  }
+
+  // Retain only the latest provider set, including across A → B → A. A late
+  // completion writes to its detached slot and cannot replace current data.
+  acceptCatalog(value: ModelOptionsResult, now: number) {
+    const rows = Array.isArray(value?.providers) ? value.providers : []
+    const key = JSON.stringify(
+      rows
+        .filter(Boolean)
+        .map((p) => JSON.stringify([p.slug, p.authenticated !== false, !!p.is_user_defined, onDemand(p)]))
+        .sort(),
+    )
+    if (this.providerSet !== key) {
+      this.providerSet = key
+      this.demand = new MeterRead(demandLifetime)
+      this.bars = new MeterRead()
+    }
+    return resetDeadline(rows, now)
+  }
+
+  session(sid: string) {
+    let slot = this.sessions.get(sid)
+    if (!slot) {
+      slot = new MeterRead()
+      this.sessions.set(sid, slot)
+      for (const key of this.sessions.keys()) {
+        if (this.sessions.size <= 8) break
+        if (key !== sid) this.sessions.delete(key)
+      }
+    }
+    return slot
+  }
+
+  // Several surfaces can observe the same reset while a read is in flight.
+  resetAt(at: number) {
+    if (at <= this.lastReset) return
+    this.lastReset = at
+    this.refresh()
+  }
+
+  refresh(manual = false) {
+    this.statusTries = 0
+    this.warmTries = 0
+    this.manualWarm = manual
+    this.status.invalidate()
+    this.catalog.invalidate()
+    this.bars.invalidate()
+    for (const read of this.sessions.values()) read.invalidate()
+    if (manual || this.demand.expired) this.demand.invalidate()
+  }
+}
+
+export function usageIdentity(host?: HostInfo) {
+  return JSON.stringify([
+    host?.gatewayId,
+    host?.favoriteAccountDigest,
+    host?.account?.provider,
+    host?.account?.user,
+    usageSource(host),
+    !!host?.readOnly,
+    !!host?.forcedReadOnly,
+    !!host?.deviceReadOnly,
+  ])
+}
+
+// Owned by one renderer. Never persist catalog entries or reuse a generation
+// after sign-out, even if a later login has the same labels and provider IDs.
+export class RailUsage {
+  private next = 0
+  private profiles = new Map<string, ProfileUsage>()
+  private obsolete = new WeakSet<object>()
+  private unsettled = new Map<string, string>()
+
+  profile(profile: string) {
+    let entry = this.profiles.get(profile)
+    if (!entry) {
+      entry = new ProfileUsage(++this.next, profile)
+      this.profiles.set(profile, entry)
+    }
+    return entry
+  }
+
+  changed(profile: string) {
+    this.profiles.get(profile)?.refresh()
+  }
+
+  forget(threads: Record<string, Thread>, profile?: string) {
+    if (profile === undefined) this.profiles.clear()
+    else this.profiles.delete(profile)
+    // Chat snapshots can outlive a provider login in the store.
+    for (const [key, thread] of Object.entries(threads)) {
+      if (profile !== undefined && thread.profile !== profile) continue
+      if (thread.loading || thread.submitting || thread.running) this.unsettled.set(key, key)
+      this.discardGauge(thread)
+    }
+  }
+
+  // A resume, submit or live reply can deliver a fallback from the previous
+  // login after the replacement catalog. Leave fresh catalog reads alone.
+  resumed(threads: Record<string, Thread>) {
+    if (!this.unsettled.size) return
+    for (const [key, assigned] of this.unsettled) {
+      // A fresh draft gets its session ID just before the store promotes it.
+      const current = threads[key] ? key : assigned
+      const thread = threads[current]
+      if (thread) this.discardGauge(thread)
+      if (!thread || (!thread.loading && !thread.submitting && !thread.running)) {
+        this.unsettled.delete(key)
+      } else if (thread.sid) {
+        if (current !== key) this.unsettled.delete(key)
+        this.unsettled.set(current, keyFor(thread.profile, thread.sid))
+      }
+    }
+  }
+
+  private discardGauge(thread: Thread) {
+    const gauge = thread.usage?.plan_gauge
+    if (gauge && typeof gauge === 'object') this.obsolete.add(gauge)
+  }
+
+  valid(gauge: object) {
+    return !this.obsolete.has(gauge)
+  }
+}

@@ -1,4 +1,4 @@
-import { basename, extname, isAbsolute, join, resolve } from 'node:path'
+import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import type { Upload } from './uploads'
 import { createHash, randomUUID } from 'node:crypto'
@@ -20,17 +20,28 @@ import type {
   RoomAttachmentBytes,
 } from '../vendor/hermes/gateway-contract.generated'
 
+import { HistoryThumbnails } from './historyThumbnails'
 import { labelOnly } from '../src/shared/continuity'
 import type { Stats } from 'node:fs'
 
 const stamp = (s: Stats) => [s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs,s.isDirectory()].join(':')
+const changedFile = (file: Attachment) => Error(file.name + ' changed or is missing. Choose it again.')
 export type FileGrant={file: Attachment; fingerprint:string; reference?:import('./composerReferences').ReferenceSource}
 const MiB = 1024 * 1024
+// A picture in a reply loads without a click, so keep it well below the viewer's limit.
+export const replyImageBytes = 12 * MiB
+// Chromium draws these directly. SVG stays a file, as on iPhone and iPad.
+export const replyImageType = (path: string) => /^image\/(?:png|jpeg|gif|webp|avif|bmp)$/.test(attachmentOf(path).mime)
+const inside = (root: string, path: string) => {
+  const part = relative(root, path)
+  return !!part && part !== '..' && !/^\.\.[\\/]/.test(part) && !isAbsolute(part)
+}
 export class Files {
   references?:import('./composerReferences').ComposerReferences
   opened?:import('./openedFiles').OpenedFiles
   trackRemote?:(profile:string,sid:string,rows:Message[],cwd?:string)=>void
   stream?:(path:string,mime:string)=>Promise<FilePreview>
+  readonly thumbnails?: HistoryThumbnails
   private picks = new Map<string, Attachment>()
   async videoThumbnail({id,path}:{id:string;path:string}){
     // A model naming a video never causes disk access. Only trusted picker
@@ -65,28 +76,39 @@ export class Files {
       if (this.remote && file.mime==='inode/directory') throw Error()
       return path
     } catch {
-      throw Error(file.name+' changed or is missing. Choose it again.')
+      throw changedFile(file)
     }
   }
-  async recover(grant:FileGrant):Promise<Attachment>{
-    const file=grant.file
-    try {
-      if(grant.reference){
-        if (!this.references) throw Error('Choose this reference again.')
-        const restored=this.references.restore(grant)
+  async recover(grant: FileGrant): Promise<Attachment> {
+    const publish = await this.prepareRecovery(grant)
+    return publish()
+  }
+  // Drafts can be replaced or revoked while another file is being checked.
+  // Only install grants once the caller has rechecked the entire draft.
+  async prepareRecovery(grant: FileGrant): Promise<() => Attachment> {
+    const file = grant.file
+    const path = grant.reference ? undefined : await this.checked(grant).catch(() => undefined)
+    return () => {
+      try {
+        if (grant.reference) {
+          if (!this.references) throw Error('Choose this reference again.')
+          const restored = this.references.restore(grant)
+          this.unavailable.delete(file.id)
+          return restored
+        }
+        if (!path) throw Error()
         this.unavailable.delete(file.id)
-        return restored
+        this.picks.set(file.id, { ...file, path })
+        this.stamps.set(file.id, grant.fingerprint)
+        return { ...file, path }
+      } catch {
+        // A renderer reload can reuse the same window's original pick.
+        this.picks.delete(file.id)
+        this.stamps.delete(file.id)
+        this.unavailable.set(file.id, grant)
+        if (this.unavailable.size > 256) this.unavailable.delete(this.unavailable.keys().next().value!)
+        return { ...labelOnly(file), missing: true }
       }
-      const path=await this.checked(grant)
-      this.unavailable.delete(file.id)
-      this.picks.set(file.id,{...file,path})
-      this.stamps.set(file.id,grant.fingerprint)
-      this.known.add(path)
-      return {...file,path}
-    } catch {
-      this.unavailable.set(file.id,grant)
-      if(this.unavailable.size>256)this.unavailable.delete(this.unavailable.keys().next().value!)
-      return {...labelOnly(file),missing:true}
     }
   }
   async bytesFor(file:Attachment) {
@@ -133,9 +155,14 @@ export class Files {
     private remote = false,
     private progress:(message:string,file:string,state:NonNullable<Attachment['upload']>)=>void=()=>{},
     private limitMB: () => number = () => defaultAttachmentMB,
-  ) {}
+  ) {
+    if (!remote) this.thumbnails = new HistoryThumbnails(() => this.maxBytes())
+  }
   hasCustomLimit() {
     return this.limitMB() < defaultAttachmentMB
+  }
+  maxBytes() {
+    return this.limitMB() * MiB
   }
   checkSize(bytes: number) {
     const message = attachmentLimitError(bytes, this.limitMB())
@@ -152,7 +179,6 @@ export class Files {
       pick.url = 'data:' + pick.mime + ';base64,' + (await readFile(file)).toString('base64')
     this.stamps.set(pick.id,stamp(info))
     this.picks.set(pick.id, { ...pick, url: undefined })
-    this.known.add(file)
     return pick
   }
   chosenDirectory(path: unknown) {
@@ -195,37 +221,44 @@ export class Files {
       }
     }
   }
-  // Only prefetch verified, content-addressed user images under this
-  // profile's cache. A path written by a model requires an explicit click.
-  async thumbnails(rows: Message[], home?: string) {
-    if (this.remote || !home || !isAbsolute(home)) return
-    const root = join(home, 'cache', 'documents', 'native-inputs')
-    let budget = 8 * MiB
-    for (const row of rows.slice().reverse()) {
-      if (row.role !== 'user') continue
-      for (const file of row.files ?? []) {
-        const path = file.path
-        if (!path || !path.startsWith(root + '/') || !file.mime.startsWith('image/')) continue
-        const verified = path.slice(root.length + 1).match(/^([a-f0-9]{64})\/[^/]+$/)
-        if (!verified) continue
-        try {
-          if ((await realpath(path)) !== path) continue
-          const info = await stat(path)
-          if (!info.isFile() || info.size > Math.min(budget, 3 * MiB, this.limitMB() * MiB)) continue
-          const data = await readFile(path)
-          if (createHash('sha256').update(data).digest('hex') !== verified[1]) continue
-          file.url = 'data:' + file.mime + ';base64,' + data.toString('base64')
-          file.bytes = data.length
-          budget -= data.length
-        } catch {
-          /* A cache miss leaves an ordinary attachment chip. */
-        }
+  // Show a picture the Bot delivered from its own folder or this chat's
+  // workspace. A path to anywhere else on this Mac still needs a click, so a
+  // reply can't surface a private photo or trigger a folder permission prompt.
+  async replyImage(path: string, roots: (string | undefined)[]): Promise<FilePreview | undefined> {
+    if (this.remote || !replyImageType(path) || !this.known.has(path)) return
+    try {
+      const file = await this.validate(path)
+      const home = await realpath(homedir())
+      let allowed = false
+      for (const root of roots) {
+        if (!root || !isAbsolute(root)) continue
+        const folder = await realpath(root).catch(() => '')
+        // A chat started in the home folder would otherwise cover everything.
+        if (!folder || folder === home || inside(folder, home)) continue
+        if (inside(folder, file)) allowed = true
       }
+      if (!allowed) return
+      const info = await stat(file)
+      if (!info.isFile() || info.size > Math.min(replyImageBytes, this.maxBytes())) return
+      const data = await readFile(file)
+      return {
+        name: basename(file),
+        size: data.length,
+        type: 'image',
+        data: 'data:' + attachmentOf(file).mime + ';base64,' + data.toString('base64'),
+      }
+    } catch {
+      // The file chip stays and explains the problem when opened.
     }
   }
   async validate(path: string) {
-    if (!this.known.has(path))
-      throw new Error('Select the file from a conversation or the file picker first.')
+    // A draft pick grants the selected version only. A chat may also
+    // independently reference this path, even after a draft is repaired.
+    if (!this.known.has(path)) {
+      const pick = [...this.picks.values()].findLast(file => file.path === path)
+      if (!pick) throw new Error('Select the file from a conversation or the file picker first.')
+      return this.checked(this.grant(pick.id))
+    }
     if (!isAbsolute(path) && !path.startsWith('~/'))
       throw new Error('Hermes didn’t provide a workspace for this file.')
     const file = await realpath(path.startsWith('~/') ? join(homedir(), path.slice(2)) : resolve(path))
@@ -353,6 +386,8 @@ export class Files {
         if(checked.context)context.push(checked.context)
         continue
       }
+      const unavailable = this.unavailable.get(file.id)
+      if (unavailable) throw changedFile(unavailable.file)
       const pick = this.picks.get(file.id)
       if (!pick) throw Error('Attach ' + file.name + ' again before sending.')
       this.checkSize(pick.bytes)

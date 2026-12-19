@@ -1,4 +1,5 @@
-import type {CanonicalProfilesResult,ProfilesConfigureResult} from '../vendor/hermes/gateway-contract.generated'
+import type {CanonicalProfileRow,CanonicalProfilesResult,ProfilesConfigureResult} from '../vendor/hermes/gateway-contract.generated'
+import {isDeepStrictEqual} from 'node:util'
 import type {GatewayClient} from '../vendor/hermes/node/gateway-client'
 import {SealedFile,type VaultCipher} from './continuity'
 import {record,string} from '../src/shared/identity'
@@ -114,7 +115,8 @@ type Snapshot={owner:string;base:SyncData}
 export class PreferenceSync{
   private storage:SealedFile<Snapshot>
   private running=false
-  constructor(root:string,cipher:VaultCipher,private owner:()=>string|undefined,private primary:()=>GatewayClient){
+  constructor(root:string,cipher:VaultCipher,private owner:()=>string|undefined,private primary:()=>GatewayClient,
+    private connection:()=>string|undefined=owner){
     this.storage=new SealedFile(root,cipher,'sync-baseline')
   }
   async perform(request:SyncRequest):Promise<SyncAnswer>{
@@ -127,22 +129,32 @@ export class PreferenceSync{
   private async apply({data}:SyncRequest){
     const owner=this.owner()
     if(!owner)throw Error('Reconnect to the gateway before syncing.')
+    const client=this.primary()
+    const scope=this.connection()
+    const check=()=>{
+      if(!scope||scope!==this.connection()||owner!==this.owner()||client!==this.primary())throw Error(err)
+    }
+    check()
     const before=this.storage.read()
     if(before && before.owner!==owner)throw Error('The gateway identity changed. Review this window before syncing.')
     // Establish protected local storage before attempting a gateway mutation.
     const snapshot=before??{owner,base:{} as SyncData}
     if(!before)this.storage.save(snapshot)
-    const client=this.primary()
     const result:SyncData={}
+    // Reuse the immutable default row only within this pass. A successful
+    // mutation or conflict makes even the other category revisions suspect.
+    let row:CanonicalProfileRow|undefined
     for(const name of syncNames){
       const mine=data[name]
       if(mine===undefined)continue
       const key=syncPrefix+name
       for(let retry=0;retry<4;retry++){
-        if(owner!==this.owner()||client!==this.primary())throw Error(err)
-        const {profiles}=await client.request<CanonicalProfilesResult>('profiles.list',{include_sessions:false})
-        const row=profiles.find(row=>row.name==='default')
-        if(!row || !row.ui_meta_revisions || owner!==this.owner()||client!==this.primary())throw Error(err)
+        if(!row){
+          const {profiles}=await client.request<CanonicalProfilesResult>('profiles.list',{include_sessions:false})
+          check()
+          row=profiles.find(row=>row.name==='default')
+        }
+        if(!row?.ui_meta_revisions)throw Error(err)
         const current=row.ui_meta?.[key]
         const {merged,update}=reconcile(name,mine,snapshot.base[name],current,Date.now())
         if(update){
@@ -151,16 +163,18 @@ export class PreferenceSync{
           const reply=await client.request<ProfilesConfigureResult>('profiles.configure',{
             name:row.name,ui_meta:{[key]:update},ui_meta_expected_revisions:{[key]:rev}
           })
+          check()
+          row=undefined
           if(reply.applied?.ui_meta_conflicts && Object.hasOwn(reply.applied.ui_meta_conflicts,key))continue
           if(reply.applied?.ui_meta!==true)throw Error(err)
         }
-        if(owner!==this.owner())throw Error(err)
         result[name]=merged
         break
       }
       if(!result[name])throw Error('Another client kept editing these preferences. Try again shortly.')
     }
-    this.storage.save({owner,base:{...snapshot.base,...result}})
+    const base={...snapshot.base,...result}
+    if(!isDeepStrictEqual(snapshot.base,base))this.storage.save({owner,base})
     return {data:result,at:Date.now()}
   }
 }

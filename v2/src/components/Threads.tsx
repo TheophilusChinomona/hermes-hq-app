@@ -1,29 +1,22 @@
+import { windowHidden } from '../windowVisibility'
 import {createContext,useContext,useEffect,useRef,useState} from 'react'
 import {ArrowLeft,MessageSquareReply,Plus} from 'lucide-react'
 import type {Thread,Message} from '../shared/types'
-import {anchoredAt,threadBody,threadsFor,type ThreadInfo} from '../shared/threads'
+import {anchoredAt,threadBody,threadsFor} from '../shared/threads'
 import {get,loadChat,selectBot,set,toast,update,useHQ,type Preferences} from '../store'
 import {available,busyDestination,latestAnchor,mainFor,moveToThread,noteSeen,returnNote,setLink,startThread,viewThread,waitInMain} from '../sideThreads'
 import {emptyThread,short} from '../shared/messages'
+import {messageWords} from '../shared/voiceMemo'
 import {keyFor} from '../shared/identity'
 import {cleanPreviewText} from '../hq/bot-preview'
 import type {Action} from './ui'
+import {noMarkers,type Placement} from './historyData'
 import './Threads.css'
 
-type Placement={info:ThreadInfo;newest:boolean}
-export const ThreadMarkers=createContext(new Map<string,Placement[]>())
-export const usePlacements=(row:string)=>useContext(ThreadMarkers).get(row)??[]
-const preview=(m?:Message)=>short(cleanPreviewText(m?.text),127)||m?.files?.[0]?.name
-export function threadIndex(p:Preferences,t:Thread){
- const map=new Map<string,Placement[]>()
- const settled=t.rows.findLastIndex(r=>r.role==='assistant'&&!r.pending&&!r.commentary&&!r.stopped&&!!r.text.trim())
- for(const info of threadsFor(p,t)){
-   const m=anchoredAt(t.rows,info.row)
-   if(m)map.set(m.id,[...map.get(m.id)??[],{info,newest:t.rows.lastIndexOf(m)>=settled}])
- }
- return map
-}
-
+// Only folded activity bundles need a lookup for their nested messages.
+export const ThreadMarkers=createContext(noMarkers)
+export const usePlacements=(row:string)=>useContext(ThreadMarkers).get(row)
+const preview=(m?:Message)=>m && (short(cleanPreviewText(messageWords(m)),127)||m.files?.[0]?.name)
 function Marker({item}:{item:Placement}){
  const {info:{key,link},newest}=item
  const pane=useHQ(s=>s.reply?.key===key)
@@ -56,7 +49,7 @@ function Marker({item}:{item:Placement}){
    void loadChat(key)
  },[online,active,open,visible,thread,key,link.sid,profile])
  useEffect(()=>{
-   const seen=()=>{if(active&&visible&&open&&document.hasFocus()&&document.visibilityState==='visible'&&latest&&!latest.pending)noteSeen(key)}
+   const seen=()=>{if(active&&visible&&open&&document.hasFocus()&&!windowHidden()&&latest&&!latest.pending)noteSeen(key)}
    seen()
    window.addEventListener('focus',seen)
    return ()=>window.removeEventListener('focus',seen)

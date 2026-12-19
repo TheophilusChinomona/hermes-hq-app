@@ -158,6 +158,9 @@ import XCTest
     if button("motion").exists {
         button("motion").tap()
         XCTAssertEqual(button("motion").label, "Stop animation")
+        let first = stage.screenshot().pngRepresentation
+        shot("HQ Heart working")
+        XCTAssertNotEqual(stage.screenshot().pngRepresentation, first, "The working face should move")
         button("motion").tap()
     }
     select("color-ink")

@@ -74,7 +74,7 @@
 }
 .workspace-rail .icon-button:hover:not(:disabled),
 .workspace-rail .icon-button:focus-visible,
-.workspace-rail .more-places[aria-expanded='true'] {
+.workspace-rail :is(.more-places, .rail-gateway)[aria-expanded='true'] {
   color: var(--text);
   background: var(--hover);
 }
@@ -120,7 +120,7 @@
   position-anchor: --more-button;
   inset: clamp(8px, calc(anchor(center) - 76px), max(8px, 100dvh - 740px)) auto 8px calc(var(--nav-width) + 6px);
   margin: 0;
-  width: min(304px, calc(100dvw - var(--nav-width) - 14px));
+  width: min(clamp(304px, 20em, 340px), calc(100dvw - var(--nav-width) - 14px));
   height: auto;
   max-height: max-content;
   overflow-y: auto;
@@ -229,6 +229,19 @@
 }
 #workspace-more .place-option .place-pin:hover {
   background: var(--hover);
+}
+.more-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--gap-compact);
+  margin-block: 14px 4px;
+  font-size: var(--type-caption);
+  font-weight: 500;
+}
+.more-links .secondary {
+  gap: 5px;
+  padding-inline: var(--gap-compact);
 }
 .more-updates .place-option > button {
   min-width: 0;
@@ -347,7 +360,7 @@
   gap: 4px;
   -webkit-app-region: no-drag;
 }
-.page-heading button:hover {
+.page-heading button:is(:hover, [aria-expanded='true']) {
   color: var(--text);
 }
 .page-heading button svg {
@@ -477,7 +490,7 @@ label.work-profile:hover {
 }
 /* On a short Mac window the capsule can leave too little room even for
    the standard pins. Scroll just those pins so More stays in view. */
-.mac-shell .place-bar:has(+ .rail-limits) .rail-pins,
+.mac-shell .place-bar:has(+ :is(.rail-limits, .rail-gateway)) .rail-pins,
 .scroll-pins {
   overflow-y: auto;
   overscroll-behavior: contain;

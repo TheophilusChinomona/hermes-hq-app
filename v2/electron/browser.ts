@@ -1,3 +1,4 @@
+import { trimPages, trackEdits, idlePage, livePageLimit, resumeHistory, type PageActivity } from './browserBudget'
 import {SSHPreview} from './sshPreview'
 import {sshPreviewTarget} from '../src/shared/ssh'
 import type {SSHGateway} from './sshGateway'
@@ -12,11 +13,23 @@ import {join} from 'node:path'
 import type { PageOwner } from '../src/shared/browser'
 import { savedURL, browserBounds, browserURL, type BrowserCommand, type BrowserEvent } from '../src/shared/browser'
 
-type Tab = {find?:{request:number; ticket:string};preview?:SSHPreview;document:number;token?:string;sharing?:boolean;version:number; id: string; scope: string; view: WebContentsView; detached?:BaseWindow }
+type Tab = PageActivity & {
+  find?: { request: number; ticket: string }
+  preview?: SSHPreview
+  document: number
+  version: number
+  id: string
+  scope: string
+  view: WebContentsView
+  detached?: BaseWindow
+  failedURL?: string
+}
 
 // Persistent sign-ins are isolated by gateway and profile. A private workspace
 // gets a memory-only session. Neither has the app preload or its permissions.
 const configured = new WeakSet<Session>()
+const submitted = new WeakSet<Electron.WebContents>()
+const navigation = new WeakMap<Electron.WebContents, { request?: number; failed: (url: string) => void }>()
 function chatSession(scope: string, directory?:string) {
   const name = createHash('sha256').update(scope).digest('hex')
   const isolated = directory?session.fromPath(directory):session.fromPartition('hq-browser-' + name)
@@ -25,6 +38,21 @@ function chatSession(scope: string, directory?:string) {
     isolated.setPermissionRequestHandler((_web, _permission, done) => done(false))
     isolated.setDevicePermissionHandler(() => false)
     isolated.setDisplayMediaRequestHandler((_request, done) => done(null))
+    // Restoring a POST history as a list of GETs would change its meaning.
+    const mainFrame: Electron.WebRequestFilter = { urls: ['<all_urls>'], types: ['mainFrame'] }
+    isolated.webRequest.onBeforeRequest(mainFrame, (request, done) => {
+      const web = request.webContents
+      if (web && request.method !== 'GET') submitted.add(web)
+      const load = web && navigation.get(web)
+      if (load) load.request = request.id
+      done({})
+    })
+    // A response can fail after Chromium committed its headers. Only report
+    // the current main resource, never a subresource or canceled navigation.
+    isolated.webRequest.onErrorOccurred(mainFrame, ({ webContents, id, error, url }) => {
+      const load = webContents && navigation.get(webContents)
+      if (load?.request === id && error !== 'net::ERR_ABORTED') load.failed(url)
+    })
     isolated.on('will-download', (event) => event.preventDefault())
     configured.add(isolated)
   }
@@ -40,6 +68,53 @@ export class ChatBrowser {
   }
   private tabs = new Map<string, Tab>()
   private active?: Tab
+  private sleeping = new Map<string, {
+    scope: string
+    document: number
+    history: NonNullable<ReturnType<typeof resumeHistory>>
+  }>()
+  private trimTimer?: ReturnType<typeof setTimeout>
+  private trimming = false
+  private trimAgain = false
+
+  private scheduleTrim() {
+    if (this.tabs.size <= 4 || this.trimTimer) return
+    if (this.trimming) { this.trimAgain = true; return }
+    this.trimTimer = setTimeout(() => {
+      this.trimTimer = undefined
+      void this.trim()
+    }, 500)
+  }
+
+  private idle(tab: Tab) {
+    if (this.active === tab || this.busy.has(tab)) return false
+    const web = tab.view.webContents
+    return !submitted.has(web) && !web.isDestroyed() && !web.isCrashed() &&
+      !web.isLoading() && !web.isCurrentlyAudible() && !web.isDevToolsOpened()
+  }
+
+  private async trim() {
+    if (this.trimming) return
+    this.trimming = true
+    try {
+      const limit = livePageLimit(process.getSystemMemoryInfo())
+      // Showing a tab moves it to the end of the map.
+      await trimPages(this.tabs, limit, (tab) => this.idle(tab),
+        (tab) => tab.view.webContents.executeJavaScriptInIsolatedWorld(4803, [{ code: idlePage }]),
+        ({ id, scope, document, view }) => {
+          const web = view.webContents
+          const nav = web.navigationHistory
+          const history = resumeHistory(nav.getAllEntries(), nav.getActiveIndex(), web.getURL())
+          if (!history || (this.ssh && history.entries.some(({ url }) => sshPreviewTarget(url)))) return
+          this.sleeping.set(id, { scope, document, history })
+          this.tabs.delete(id)
+          web.close()
+        })
+    } finally {
+      this.trimming = false
+      if (this.trimAgain) { this.trimAgain = false; this.scheduleTrim() }
+    }
+  }
 
   constructor(
     private getWindow: () => BrowserWindow | null,
@@ -48,7 +123,7 @@ export class ChatBrowser {
     private ssh?:()=>SSHGateway,
   ) {}
 
-  private create(id: string, scope: string, initial: string) {
+  private create(id: string, scope: string, initial: string, generation = 0) {
     const privateApp=this.ssh&&sshPreviewTarget(initial)
     let error:string|undefined
     let url=initial
@@ -68,12 +143,17 @@ export class ChatBrowser {
         disableDialogs: true,
       },
     })
-    const tab:Tab = { preview,document:0,version:0, id, scope, view }
+    const tab:Tab = { preview,document:generation,version:0, id, scope, view }
     this.tabs.set(id, tab)
     const web = view.webContents
     if(preview)preview.bind(web.session,web.id)
     const displayURL=(raw:string)=>preview?preview.original(raw):browserURL(raw)
     web.setAudioMuted(true)
+    web.on('media-started-playing', () => { tab.playing = true })
+    web.on('media-paused', () => {
+      tab.playing = false
+      this.scheduleTrim()
+    })
     web.on('will-frame-navigate', (event) => {
       if (event.isMainFrame && !displayURL(event.url)) event.preventDefault()
     })
@@ -87,6 +167,8 @@ export class ChatBrowser {
     let gesture = 0
     web.on('input-event', (_event, input) => {
       if (['mouseUp', 'gestureTap', 'keyDown', 'rawKeyDown'].includes(input.type)) gesture = Date.now()
+      // Covers keyboard edits in custom editors and closed shadow roots.
+      if (['keyDown', 'rawKeyDown', 'char'].includes(input.type)) tab.edited = true
     })
     web.setWindowOpenHandler((request) => {
       const open = displayURL(request.url)
@@ -153,6 +235,7 @@ export class ChatBrowser {
       tab.token=undefined
       this.share(tab,false)
       error = undefined
+      tab.failedURL = undefined
       update()
     })
     const committed = () => {
@@ -161,8 +244,13 @@ export class ChatBrowser {
     }
     const markDocument=()=>{
       const token=randomUUID(),version=tab.document
-      void web.executeJavaScriptInIsolatedWorld(4803,[{code:'globalThis.hqLoginDocument='+JSON.stringify(token)}]).then(()=>{
-        if(tab.document===version&&!web.isDestroyed()){tab.token=token;update()}
+      const code = trackEdits + '\nglobalThis.hqLoginDocument=' + JSON.stringify(token)
+      void web.executeJavaScriptInIsolatedWorld(4803,[{code}]).then(()=>{
+        if(tab.document===version&&!web.isDestroyed()&&!error){
+          tab.token=token
+          update()
+          this.scheduleTrim()
+        }
       }).catch(()=>{})
     }
     web.on('dom-ready',markDocument)
@@ -170,24 +258,37 @@ export class ChatBrowser {
     web.on('did-navigate', committed)
     web.on('did-navigate-in-page', committed)
     web.on('page-title-updated', update)
-    web.on('did-stop-loading', update)
-    web.on('did-fail-load', (_event, code, _message, target, main) => {
-      if (!main || code === -3) return // ERR_ABORTED, e.g. Stop or superseded navigation
-      url = displayURL(target) ?? url
-      error = 'Couldn’t load this page. Check the address and try again.'
+    web.on('did-stop-loading', () => { update(); this.scheduleTrim() })
+    const failed = (message: string) => {
+      if (this.tabs.get(id) !== tab || error) return
+      tab.version++
+      tab.document++
+      tab.token = undefined
+      tab.find = undefined
+      this.share(tab, false)
+      error = message
+      tab.failedURL = url
+      tab.detached?.close()
+      this.hide(tab)
       update()
+    }
+    const loadFailed = (target: string) => {
+      url = displayURL(target) ?? url
+      failed('Couldn’t load this page. Check the address and try again.')
+    }
+    if (!preview) navigation.set(web, { failed: loadFailed })
+    web.on('did-fail-load', (_event, code, _message, target, main) => {
+      if (main && code !== -3) loadFailed(target)
     })
     web.on('render-process-gone', () => {
-      this.share(tab,false)
-      error = 'This tab stopped responding. Reload the page to try again.'
-      update()
+      failed('This tab stopped responding. Reload the page to try again.')
     })
     web.once('destroyed', () => {
       preview?.close()
       if (this.tabs.get(id) === tab) this.tabs.delete(id)
       if (this.active === tab) this.active = undefined
     })
-    return tab
+    return { tab, failed }
   }
 
   private hide(tab: Tab) {
@@ -196,6 +297,7 @@ export class ChatBrowser {
     if (win && !win.isDestroyed()) win.contentView.removeChildView(tab.view)
     tab.view.webContents.setAudioMuted(true)
     this.active = undefined
+    this.scheduleTrim()
   }
 
   private logins=new BrowserLogins()
@@ -210,6 +312,7 @@ export class ChatBrowser {
       web.getURL().startsWith('https://')&&new URL(web.getURL()).origin===target.origin
     this.busy.add(tab)
     try{
+      tab.edited = true
       return await this.logins.fill(connect(owner.profile),{profile:owner.profile,valid,execute:code=>{
         if(!valid())throw Error()
         const check='globalThis.hqLoginDocument==='+JSON.stringify(token)+'&&location.origin==='+JSON.stringify(target.origin)
@@ -276,6 +379,7 @@ export class ChatBrowser {
         respond({success:true,acted:q.action})
         return
       }
+      if(q.action==='type'||q.action==='press')tab.edited=true
       const value=await web.executeJavaScriptInIsolatedWorld(4802,[{code:pageScript(q,url)}])
       if(!live()){fail('The visible page changed.');return}
       respond(value)
@@ -297,6 +401,7 @@ export class ChatBrowser {
       if(settings.owner.profile!==root.owner.profile)continue
       sessions.add(chatSession(JSON.stringify([this.account,key]),settings.folder))
       for(const tab of this.tabs.values())if(tab.scope===key)this.command({action:'close',id:tab.id})
+      for(const [id,tab] of this.sleeping)if(tab.scope===key)this.sleeping.delete(id)
     }
     sessions.add(chatSession('',root.savedFolder))
     await Promise.all([...sessions].map(async site=>{
@@ -309,7 +414,28 @@ export class ChatBrowser {
 
   command(q: BrowserCommand):void|Promise<void> {
     const { id } = q
-    const tab = this.tabs.get(id)
+    let tab = this.tabs.get(id)
+    const sleeping = this.sleeping.get(id)
+    if (sleeping && q.action === 'close') {
+      this.sleeping.delete(id)
+      return
+    }
+    if (sleeping && q.action === 'show') {
+      const win = this.getWindow()
+      if (!win || win.isDestroyed() || !browserBounds(q.bounds, win.webContents.getZoomFactor(), win.getContentBounds())) return
+      const { scope, document, history } = sleeping
+      const restored = this.create(id, scope, history.entries[history.index].url, document + 1)
+      tab = restored.tab
+      this.sleeping.delete(id)
+      void Promise.resolve().then(() => {
+        if (this.tabs.get(id) === restored.tab && restored.tab.document === document + 1)
+          return restored.tab.view.webContents.navigationHistory.restore(history)
+      }).catch((error) => {
+        if (error?.code !== 'ERR_ABORTED' && !restored.tab.token && !restored.tab.view.webContents.isDestroyed() &&
+            !restored.tab.view.webContents.isLoadingMainFrame())
+          restored.failed('Couldn’t restore this page. Check the address and try again.')
+      })
+    }
     if(q.action==='clearData')return this.clearData(id)
     if(q.action==='bind'){
       const owner=this.scopes.get(id)?.owner
@@ -319,7 +445,7 @@ export class ChatBrowser {
     if (q.action === 'go') {
       const url = browserURL(q.url)
       if (!url) throw new Error('Enter an HTTP or HTTPS address without a username or password.')
-      if (!q.scope || (tab && tab.scope !== q.scope)) throw new Error('This tab belongs to another chat.')
+      if (!q.scope || (tab && tab.scope !== q.scope) || (sleeping && sleeping.scope !== q.scope)) throw new Error('This tab belongs to another chat.')
       const local=/^(?:127\.|0\.|localhost$|\[::1\]$)/i.test(new URL(url).hostname)
       const targetOrigin=this.ssh&&sshPreviewTarget(url)?.origin
       if(this.ssh&&local&&!targetOrigin)throw Error('Use an HTTP development URL with an explicit port.')
@@ -331,7 +457,8 @@ export class ChatBrowser {
         this.command({action:'close',id})
         reuse=undefined
       }
-      const target = reuse ?? this.create(id, q.scope, url)
+      const target = reuse ?? this.create(id, q.scope, url, sleeping?.document).tab
+      this.sleeping.delete(id)
       if(bounds){
         const owner=this.getWindow()
         if(owner&&!owner.isDestroyed()){
@@ -348,7 +475,10 @@ export class ChatBrowser {
       void target.view.webContents.loadURL(url).catch(() => {})
       return
     }
-    if (!tab) return
+    if (!tab) {
+      if (q.action === 'share' && q.enabled) throw Error('Reopen this page before sharing it.')
+      return
+    }
     const web = tab.view.webContents
     switch (q.action) {
       case 'find': {
@@ -370,7 +500,7 @@ export class ChatBrowser {
         break
       case 'share':{
         const owner=this.scopes.get(tab.scope)?.owner
-        if(q.enabled&&(tab.preview||!owner?.sid||tab.detached||web.isLoadingMainFrame()||web.getURL()!==q.url||!savedURL(q.url)||
+        if(q.enabled&&(!tab.token||web.isCrashed()||tab.preview||!owner?.sid||tab.detached||web.isLoadingMainFrame()||web.getURL()!==q.url||!savedURL(q.url)||
            this.active&&this.active!==tab))throw Error('Choose the current page of an open chat to share.')
         this.share(tab,q.enabled===true)
         break
@@ -385,6 +515,9 @@ export class ChatBrowser {
         if (this.active !== tab) {
           win.contentView.addChildView(tab.view)
           this.active = tab
+          this.tabs.delete(id)
+          this.tabs.set(id, tab)
+          tab.version++
           web.setAudioMuted(false)
         }
         break
@@ -408,6 +541,7 @@ export class ChatBrowser {
           tab.detached=undefined
           if(!web.isDestroyed()){web.off('did-navigate',title);web.setAudioMuted(true)}
           this.emit({kind:'browser',id,detached:false})
+          this.scheduleTrim()
         })
         this.emit({kind:'browser',id,detached:true})
         break
@@ -433,6 +567,9 @@ export class ChatBrowser {
         if (web.navigationHistory.canGoForward()) web.navigationHistory.goForward()
         break
       case 'reload':
+        // Match the error view’s explicit Try again action. Never resubmit
+        // the body of a failed form or reuse a previous sharing grant.
+        if (tab.failedURL) return this.command({ action: 'go', id, scope: tab.scope, url: tab.failedURL })
         web.reload()
         break
       case 'stop':
@@ -444,6 +581,9 @@ export class ChatBrowser {
   close() {
     this.logins.revoke()
     this.scopes.clear()
+    this.sleeping.clear()
     for (const id of this.tabs.keys()) this.command({ action: 'close', id })
+    clearTimeout(this.trimTimer)
+    this.trimTimer = undefined
   }
 }

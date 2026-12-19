@@ -105,12 +105,43 @@ test('watch the selected Bot, take over, answer a page dialog and lose the lease
  await dialog.getByRole('button',{name:/studio.test/}).press('Enter')
  const view=dialog.getByRole('img',{name:'Jasper’s live browser'})
  await expect(view).toBeVisible()
+ // Count only presentation traffic and completed image loads, never contents.
+ await child.evaluate(()=>{
+   const counts={frames:0,bytes:0,loads:0}
+   const record=()=>{document.body.dataset.watchCounts=JSON.stringify(counts)}
+   window.hq.listen(e=>{
+     if(e.kind==='watch'&&'frame' in e){counts.frames++;counts.bytes+=e.frame.image.length;record()}
+   })
+   document.addEventListener('load',e=>{
+     if(e.target instanceof HTMLImageElement&&e.target.closest('.watch-viewport')){counts.loads++;record()}
+   },true)
+   record()
+ })
+ const counts=()=>child.evaluate(()=>JSON.parse(document.body.dataset.watchCounts!))
  await expect.poll(()=>inputs.find(c=>c.type==='ack')?.seq).toBe(1)
  expect(socketPaths.at(-1)).toBe(base+'/sessions/'+watch+'/watch')
  await dialog.getByRole('button',{name:'Plan',exact:true}).click()
  await expect(dialog.getByRole('button',{name:'Plan',exact:true})).toHaveAttribute('aria-pressed','true')
  await dialog.getByRole('button',{name:'Take control'}).press('Enter')
  await expect(dialog).toContainText('You have control')
+ await expect.poll(()=>inputs.some(c=>c.type==='ack'&&c.seq===seq)).toBe(true)
+ const surface=await app.browserWindow(child)
+ await surface.evaluate(w=>w.minimize())
+ await expect(view).toHaveCount(0)
+ const before=await counts()
+ expect(before.frames).toBeGreaterThan(0)
+ expect(before.bytes).toBe(before.frames*image.length)
+ push(true,2,{kind:'prompt',id:432,message:'Still in control'})
+ await expect(dialog).toContainText('Still in control')
+ const held=seq
+ expect(await counts()).toEqual(before)
+ expect(inputs.some(c=>c.type==='give'||c.type==='ack'&&c.seq===held)).toBe(false)
+ await surface.evaluate(w=>{w.restore();w.show()})
+ await surface.dispose()
+ await expect.poll(()=>inputs.some(c=>c.type==='ack'&&c.seq===held)).toBe(true)
+ push(true,2)
+ await expect(view).toBeVisible()
+ await expect.poll(counts).toEqual({frames:before.frames+1,bytes:before.bytes+image.length,loads:before.loads+1})
  await view.click()
  await view.press('x')
  await dialog.getByRole('textbox',{name:'Answer'}).fill('Review')

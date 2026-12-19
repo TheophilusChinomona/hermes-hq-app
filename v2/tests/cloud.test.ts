@@ -223,3 +223,94 @@ test('Cloud rejects a stale stop or restart and a missing or duplicate replaceme
   assert.throws(()=>rename(' cove '), /already exists/)
   assert.deepEqual(rename('Oak').args,{new_name:'Oak'})
 })
+
+test('a cancelled Cloud poll gives way immediately and cannot release the new request', async () => {
+  const reads: ((value: unknown) => void)[] = []
+  const portal = {
+    account: 'first',
+    assert() {},
+    async rpc(_id: string, method: string) {
+      if (method === 'tools/list')
+        return { tools: [{ name: 'agents', inputSchema: { properties: { action: { enum: ['list'] } } } }] }
+      return new Promise(resolve => reads.push(resolve))
+    },
+  }
+  const manager = new CloudManager(portal as unknown as CloudPortal)
+  const nav = { open: async () => {}, desktop: async () => {}, connect: async () => {}, clear: () => {} }
+  const poll = new AbortController()
+  const detail = () => manager.command('mac', { kind: 'detail', account: 'first', agent: 'A' }, poll.signal, nav)
+  const refresh = () => manager.command('mac', { kind: 'list' }, new AbortController().signal, nav)
+  const first = detail()
+  await new Promise(setImmediate)
+  await assert.rejects(refresh(), /Finish or cancel/)
+  poll.abort()
+  const next = refresh()
+  await new Promise(setImmediate)
+  assert.equal(reads.length, 2)
+  reads[0]({ structuredContent: { agents: [] } })
+  await assert.rejects(first, { name: 'AbortError' })
+  await assert.rejects(refresh(), /Finish or cancel/)
+  reads[1]({ structuredContent: { agents: [row] } })
+  assert.equal((await next).agents[0].id, row.id)
+})
+
+test('a cancelled Cloud sign-in stays exclusive until its underlying operation settles', async () => {
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  const portal = { async signIn() { await wait; throw Error('cancelled') } }
+  const manager = new CloudManager(portal as unknown as CloudPortal)
+  const nav = { open: async () => {}, desktop: async () => {}, connect: async () => {}, clear: () => {} }
+  const login = new AbortController()
+  const pending = manager.command('mac', { kind: 'login' }, login.signal, nav)
+  login.abort()
+  await assert.rejects(manager.command('mac', { kind: 'list' }, new AbortController().signal, nav), /Finish or cancel/)
+  release()
+  await assert.rejects(pending, /cancelled/)
+  assert.deepEqual((await manager.command('mac', { kind: 'list' }, new AbortController().signal, nav)).agents, [])
+})
+
+for (const delay of ['headers', 'body']) test(`cancelled Cloud ${delay} cannot replace the active session`, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-portal-'))
+  t.after(() => rmSync(dir, { force: true, recursive: true }))
+  const cipher = {
+    isEncryptionAvailable: () => true,
+    encryptString: (s: string) => Buffer.from(s),
+    decryptString: (b: Buffer) => b.toString(),
+  }
+  const store = new PrivateRecord(join(dir, 'test.bin'), cipher, validGrant)
+  store.write({ client: 'client', access: 'test', refresh: 'fixture', expires: Date.now() + 3600000, id: 'id' })
+  let release!: () => void
+  const hold = new Promise<void>(ready => { release = ready })
+  const headers = new Map<string, string | null>()
+  const portal = new CloudPortal(store, async (_, init) => {
+    const { id, method, params } = JSON.parse(String(init?.body))
+    if (method === 'notifications/initialized') return new Response()
+    const label = params?.label
+    headers.set(label || method, new Headers(init?.headers).get('mcp-session-id'))
+    // Ignore the signal to model both a delayed fetch and a stalled response body.
+    if (label === 'cancelled') {
+      if (delay === 'headers') await hold
+      else return new Response(new ReadableStream({
+        async start(controller) {
+          await hold
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ id, result: {} })))
+          controller.close()
+        },
+      }), { headers: { 'mcp-session-id': label } })
+    }
+    return Response.json({ id, result: {} }, { headers: { 'mcp-session-id': label || 'first' } })
+  })
+  const call = (label: string, signal = new AbortController().signal) =>
+    portal.rpc('id', 'tools/list', { label }, signal)
+  await call('initial')
+  const stop = new AbortController()
+  const late = call('cancelled', stop.signal)
+  await new Promise(setImmediate)
+  stop.abort()
+  await call('replacement')
+  release()
+  await assert.rejects(late, { name: 'AbortError' })
+  await call('last')
+  assert.equal(headers.get('replacement'), 'initial')
+  assert.equal(headers.get('last'), 'replacement')
+})

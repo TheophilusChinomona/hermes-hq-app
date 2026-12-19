@@ -121,5 +121,6 @@ export function withoutImageEcho(m: Message, aliases: Set<string>) {
   }
   if (text === m.text && files?.length === m.files?.length) return m
   if (!text && !files?.length && !m.reaction && !m.reactions?.length) return
-  return { ...m, text, files }
+  // Offsets into the original words no longer apply once a line is removed.
+  return { ...m, text, files: text === m.text ? files : files?.map(({ at: _, ...f }) => f) }
 }

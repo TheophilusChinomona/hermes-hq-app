@@ -1,9 +1,11 @@
+import { conversationFrame, threadList } from '../threadViews'
 import { openWork } from '../rail'
 import { workRoute } from '../shared/gatewayActions'
 import { navigationIcons } from './NavigationIcon'
 import { PageHeading } from './PageHeading'
+import { GatewaySwitcher } from './GatewaySwitcher'
 import { LinkedBotRows, showLinkedBots } from './LinkedBots'
-import { hasUnreadSideChat } from '../shared/sessionVisibility'
+import { hasUnreadSideChat, chatOrigin, ordinaryChat } from '../shared/sessionVisibility'
 import {placements} from '../shared/chatPlacement'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type DragEvent } from 'react'
 import {
@@ -16,6 +18,8 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronRight,
+  ChevronsUpDown,
+  CircleUserRound,
   CircleDashed,
   CloudOff,
   Copy,
@@ -125,6 +129,16 @@ export function botInfoActions(bot: Bot): [Action, ...Action[]] {
   ]
 }
 
+const unreadProfiles = new WeakMap<ReturnType<typeof threadList>, Set<string>>()
+function unreadSideChats(threads: ReturnType<typeof threadList>) {
+  const previous = unreadProfiles.get(threads)
+  if (previous) return previous
+  const profiles = new Set(Object.values(threads).filter(t =>
+    t.requested && !t.archived && t.unread && ordinaryChat(chatOrigin(t))).map(t => t.profile))
+  unreadProfiles.set(threads, profiles)
+  return profiles
+}
+
 export function botStatusActions(bot: Bot, inChat = false): Action[] {
   const { prefs, threads } = get()
   const unread = hasUnread(bot, prefs) || hasUnreadSideChat(bot.id, threads)
@@ -216,7 +230,7 @@ function orderedPins(visible: Bot[], order: string[]) {
 }
 
 const BotPortrait = memo(function BotPortrait({ bot, tile, unread, main }: { bot: Bot; tile?: boolean; unread: boolean; main: boolean }) {
-  const thread = useHQ((s) => s.threads[keyFor(bot.id)])
+  const thread = useHQ((s) => conversationFrame(s.threads[keyFor(bot.id)]))
   const working = thread?.running
   const size = tile ? 60 : 40
   // Make room for the main star or live pin badge without changing the saved face.
@@ -252,7 +266,7 @@ const BotRow = memo(function BotRow({
   const prefs = useHQ((s) => s.prefs),
     active = useHQ((s) => !s.noChat && s.active === bot.id)
   const thread = useHQ((s) => s.threads[keyFor(bot.id)])
-  const sideUnread = useHQ((s) => hasUnreadSideChat(bot.id, s.threads))
+  const sideUnread = useHQ((s) => unreadSideChats(threadList(s)).has(bot.id))
   const unread = hasUnread(bot, prefs)||sideUnread
   const working = thread?.running
   const fallback = bot.description || bot.provider || 'No messages yet'
@@ -712,7 +726,7 @@ function BotFooter() {
   const host = useHQ((s) => s.host)
   const status = useHQ((s) => s.status)
   const bots = useHQ((s) => s.bots)
-  const threads = useHQ((s) => s.threads)
+  const threads = useHQ(threadList)
   const [tick, refresh] = useState(0)
   const { requests, working, deadline } = chatActivity(bots, threads, Date.now())
   useEffect(() => {
@@ -721,6 +735,7 @@ function BotFooter() {
     return () => clearTimeout(timer)
   }, [deadline, tick])
   const gateway = host?.gatewayName || 'This Mac'
+  const mac = host?.platform === 'darwin'
   const Icon = status === 'offline' ? CloudOff : isRemote(host) ? Server : Laptop
   const summary =
     status === 'offline'
@@ -757,6 +772,13 @@ function BotFooter() {
     },
     { label: 'About HQ Bot', leading: <navigationIcons.about className="setting-mark" size={18} />, action: () => settings('About HQ Bot') },
   ]
+  const accountMenu = {
+    'aria-haspopup': 'menu' as const,
+    'aria-expanded': !!menu && !menu.requests,
+    onClick: (e: MouseEvent<HTMLButtonElement>) =>
+      show(menu && !menu.requests ? undefined : { at: anchor(e, true, mac), trigger: e.currentTarget }),
+  }
+  const connection = <small className={status === 'offline' ? 'sr-only' : undefined}>{summary}</small>
   const first = requests[0]
   const multiple = requests.length > 1
   const faces = [...new Set(requests.map((r) => r.bot))].slice(0, 3)
@@ -789,24 +811,29 @@ function BotFooter() {
         </button>
       )}
       <div className="gateway-row">
-        <button
-          className="gateway-menu"
-          title={gateway + ' · ' + summary}
-          aria-haspopup="menu"
-          aria-expanded={!!menu && !menu.requests}
-          onClick={(e) => show(menu && !menu.requests ? undefined : { at: anchor(e, true), trigger: e.currentTarget })}
-        >
-          <Icon size={17} />
-          <span className="ellipsis">{gateway}</span>
-          <ChevronDown size={14} />
-          <small className={status === 'offline' ? 'sr-only' : undefined}>{summary}</small>
-          <span className="sr-only">Account menu</span>
-        </button>
+        {mac ? (
+          <GatewaySwitcher className="gateway-menu" title={gateway + ' · ' + summary} above>
+            <span className="sr-only">Switch gateway, </span>
+            <span className="gateway-dot" data-status={status} aria-hidden="true" />
+            <span className="ellipsis">{gateway}</span>
+            <ChevronsUpDown size={14} />
+            {connection}
+          </GatewaySwitcher>
+        ) : (
+          <button className="gateway-menu" title={gateway + ' · ' + summary} {...accountMenu}>
+            <Icon size={17} />
+            <span className="ellipsis">{gateway}</span>
+            <ChevronDown size={14} />
+            {connection}
+            <span className="sr-only">Account menu</span>
+          </button>
+        )}
         {status === 'offline' && (
           <button className="gateway-retry" onClick={() => void loadRoster('retry')}>
             Reconnect
           </button>
         )}
+        {mac && <Button plain icon={CircleUserRound} label="Account menu" {...accountMenu} />}
       </div>
       {menu && (
         <Menu

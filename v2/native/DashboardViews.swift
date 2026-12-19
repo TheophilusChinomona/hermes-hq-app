@@ -134,8 +134,9 @@ struct DashboardFace: View {
     let reading: DashboardReading
     var insideMonitor = false
     var editing = false
-    // A collection view hosts the tile directly, outside a SwiftUI scene.
-    @State private var foreground = true
+    private var shouldWatch: Bool {
+        reading.approved && reading.activity.isActive && (insideMonitor || reading.activity.visible)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: HQSpace.s6) {
             if !reading.approved {
@@ -166,14 +167,8 @@ struct DashboardFace: View {
         }
         .background(insideMonitor ? Color.clear : Color.hqGroupedCard)
         .clipped().allowsHitTesting(false)
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            foreground = false
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            foreground = true
-        }
-        .task(id: foreground && reading.approved ? ObjectIdentifier(reading) : nil) {
-            if foreground && reading.approved { await reading.watch() }
+        .task(id: shouldWatch ? ObjectIdentifier(reading) : nil) {
+            if shouldWatch { await reading.watch() }
         }
     }
 }
@@ -189,7 +184,9 @@ private struct ProtectedTileFile: FileDocument {
 }
 
 private struct ProtectDashboard: View {
+    let reading: DashboardReading
     let document: DashboardDocument
+    @State private var work: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
     @State private var repeatPassword = ""
@@ -209,14 +206,20 @@ private struct ProtectDashboard: View {
                         "Use at least 10 characters. Anyone with this file and password can open all sections offline. HQ cannot recover the password."
                     )
                 }
+                .disabled(saving)
                 Button("Save copy") {
+                    let token = reading.generation
+                    guard reading.authorized(token) else { return }
                     saving = true
-                    Task {
+                    failed = false
+                    work = Task { [password] in
                         defer { saving = false }
                         do {
-                            copy = ProtectedTileFile(try await DashboardEngine.export(document, password: password))
+                            let bytes = try await DashboardEngine.shared.export(document, password: password)
+                            guard !Task.isCancelled, reading.authorized(token) else { return }
+                            copy = ProtectedTileFile(bytes)
                             exporting = true
-                        } catch { failed = true }
+                        } catch { if !Task.isCancelled { failed = true } }
                     }
                 }.disabled(password.utf16.count < 10 || password != repeatPassword || saving)
                 if saving { ProgressView() }
@@ -224,7 +227,10 @@ private struct ProtectDashboard: View {
             }
             .hqGroupedPage()
             .navigationTitle("Save protected report").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { work?.cancel(); dismiss() } } }
+            .onDisappear { work?.cancel() }
+            .onChange(of: reading.generation) { work?.cancel() }
+            .onChange(of: reading.approved) { if !reading.approved { dismiss() } }
             .fileExporter(
                 isPresented: $exporting, document: copy, contentType: .html, defaultFilename: "Protected report"
             ) { result in
@@ -234,37 +240,95 @@ private struct ProtectDashboard: View {
     }
 }
 
+/// A tile face and its open report can share a loader. Capture the revision
+/// actually rendered by the Comment button, even if a load has already started.
+struct DashboardReview {
+    struct Snapshot {
+        let document: DashboardDocument
+        let checked: Date?
+        let failed: Bool
+    }
+
+    private(set) var snapshot: Snapshot?
+    private(set) var comments: [Int: String] = [:]
+    var dirty: Bool { comments.values.contains { !$0.pgTrim.isEmpty } }
+
+    mutating func begin(_ index: Int, on displayed: Snapshot) {
+        if snapshot == nil { snapshot = displayed }
+        if comments[index] == nil { comments[index] = "" }
+    }
+
+    mutating func edit(_ index: Int, _ text: String) {
+        guard comments[index] != nil else { return }
+        comments[index] = String(text.prefix(1500))
+    }
+
+    mutating func finishEditing() {
+        if !dirty { self = Self() }
+    }
+
+    var notes: String {
+        guard let cards = snapshot?.document.cards else { return "" }
+        return cards.indices.compactMap { i -> String? in
+            guard let text = comments[i]?.pgTrim, !text.isEmpty else { return nil }
+            let title = cards[i]["title"]?.string ?? "Section"
+            let repeated = cards.filter { ($0["title"]?.string ?? "Section") == title }.count > 1
+            let label = repeated ? "\(title) (section \(i + 1))" : title
+            return "On " + label + " — " + text
+        }.joined(separator: "\n")
+    }
+}
+
 struct DashboardReport: View {
     let reading: DashboardReading
     var review: ((String) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var exporting = false
-    @State private var comments: [Int: String] = [:]
+    @State private var reviewDraft = DashboardReview()
     @State private var discard = false
     @FocusState private var editing: Int?
-    private var dirty: Bool { comments.values.contains { !$0.pgTrim.isEmpty } }
+    private var dirty: Bool { reviewDraft.dirty }
+    private var reviewing: Bool { reviewDraft.snapshot != nil }
+    private var shouldWatch: Bool {
+        phase == .active && reading.activity.isActive && reading.approved && !reviewing && !exporting
+    }
+
+    @State private var refresh: Task<Void, Never>?
+
+    private func reload() {
+        refresh?.cancel()
+        refresh = Task {
+            guard !reviewing else { return }
+            await reading.load()
+        }
+    }
 
     var body: some View {
+        let displayed = reading.approved ? reviewDraft.snapshot ?? reading.document.map {
+            DashboardReview.Snapshot(document: $0, checked: reading.checked, failed: reading.failed)
+        } : nil
+        let failed = displayed?.failed ?? reading.failed
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if reading.failed {
+                    if failed {
                         Label(
-                            reading.document == nil
+                            displayed == nil
                                 ? "Couldn’t load this tile." : "Refresh failed. Showing the last available data.",
                             systemImage: "exclamationmark.triangle")
-                        Button("Try again") { Task { await reading.load() } }
+                        Button("Try again", action: reload).disabled(reviewing || reading.loading)
                     }
-                    if let document = reading.document {
+                    if let displayed {
+                        let document = displayed.document
                         ForEach(document.cards.indices, id: \.self) { index in
-                            section(document.cards[index], index)
+                            section(displayed, index)
                         }
                         if let source = document.source { Text(source).font(.hq(.footnote)).foregroundStyle(Color.hqLabel2) }
                         if let asOf = document.asOf {
                             Text("As of \(asOf)").font(.hq(.footnote)).foregroundStyle(Color.hqLabel2)
                         }
-                        if let date = reading.checked {
+                        if let date = displayed.checked {
                             Text("Checked \(date.formatted())").font(.hq(.footnote)).foregroundStyle(Color.hqLabel2)
                         }
                     } else if reading.loading {
@@ -283,47 +347,48 @@ struct DashboardReport: View {
                     Button("Done") { if dirty { discard = true } else { dismiss() } }.keyboardShortcut(.cancelAction)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await reading.load() } }
-                        .disabled(dirty || reading.loading).keyboardShortcut("r")
+                    Button("Refresh", systemImage: "arrow.clockwise", action: reload)
+                        .disabled(reviewing || reading.loading).keyboardShortcut("r")
                     Button("Save password-protected report", systemImage: "lock") { exporting = true }
-                        .disabled(reading.document == nil || reading.failed)
+                        .disabled(displayed == nil || failed)
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if dirty, let review, let cards = reading.document?.cards {
+                if dirty, let review, displayed != nil {
                     Button("Review in chat") {
-                        let notes = cards.indices.compactMap { i -> String? in
-                            guard let text = comments[i]?.pgTrim, !text.isEmpty else { return nil }
-                            return "On " + (cards[i]["title"]?.string ?? "Section") + " — " + text
-                        }
-                        review(notes.joined(separator: "\n"))
+                        review(reviewDraft.notes)
                     }.buttonStyle(.borderedProminent).padding()
                 }
             }
             .sheet(isPresented: $exporting) {
-                if let document = reading.document { ProtectDashboard(document: document) }
+                if let document = displayed?.document { ProtectDashboard(reading: reading, document: document) }
             }
-            .task(id: phase == .active && !dirty && !exporting) {
-                if phase == .active && !dirty && !exporting { await reading.watch() }
+            .onDisappear { refresh?.cancel() }
+            .onChange(of: editing) { _, index in
+                if index == nil { reviewDraft.finishEditing() }
+            }
+            .task(id: shouldWatch) {
+                if shouldWatch { await reading.watch() }
             }
         }
     }
 
-    private func section(_ card: JSONValue, _ index: Int) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func section(_ displayed: DashboardReview.Snapshot, _ index: Int) -> some View {
+        let card = displayed.document.cards[index]
+        return VStack(alignment: .leading, spacing: 12) {
             DashboardCard(card: card, full: true)
             if review != nil {
-                if comments[index] != nil {
+                if reviewDraft.comments[index] != nil {
                     TextField(
                         "Comment",
                         text: Binding(
-                            get: { comments[index] ?? "" }, set: { comments[index] = String($0.prefix(1500)) }),
+                            get: { reviewDraft.comments[index] ?? "" }, set: { reviewDraft.edit(index, $0) }),
                         axis: .vertical
                     )
                     .focused($editing, equals: index).textFieldStyle(.roundedBorder)
                 } else {
                     Button("Comment", systemImage: "text.bubble") {
-                        comments[index] = ""
+                        reviewDraft.begin(index, on: displayed)
                         editing = index
                     }
                     .accessibilityLabel("Comment on " + (card["title"]?.string ?? "section"))

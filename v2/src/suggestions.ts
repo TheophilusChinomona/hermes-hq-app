@@ -1,3 +1,4 @@
+import { windowHidden } from './windowVisibility'
 import {useEffect,useSyncExternalStore} from 'react'
 import {get,useHQ,toast} from './store'
 import type {DeckSnapshot} from './shared/checkins'
@@ -37,7 +38,7 @@ export function useSuggestions(profile:string){
  useEffect(()=>{
    if(!profile)return
    void refreshDeck(profile,true)
-   function refresh(){if(document.hasFocus()&&!document.hidden)void refreshDeck(profile)}
+   function refresh(){if(document.hasFocus()&&!windowHidden())void refreshDeck(profile)}
    window.addEventListener('focus',refresh)
    const id=window.setInterval(refresh,60000)
    return ()=>{clearInterval(id);window.removeEventListener('focus',refresh)}

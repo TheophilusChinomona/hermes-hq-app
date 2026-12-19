@@ -1,8 +1,7 @@
 diff --git a/App/Heads/HeadGeometry.swift b/App/Heads/HeadGeometry.swift
-index de7eb67..8850916 100644
 --- a/App/Heads/HeadGeometry.swift
 +++ b/App/Heads/HeadGeometry.swift
-@@ -223,9 +223,9 @@ nonisolated enum HeadGeometry {
+@@ -223,9 +223,9 @@
          case .heart:
              return (sampled(48) { t in
                  let s = sin(t)
@@ -14,7 +13,7 @@ index de7eb67..8850916 100644
          }
      }
  
-@@ -293,6 +293,7 @@ nonisolated enum HeadGeometry {
+@@ -293,6 +293,7 @@
      static func invertsOnDarkPage(_ head: Head) -> Bool {
          // A black dot-matrix head drawn for a light page is black LEDs with gaps for eyes: inverted, white ones.
          if head.theme == .matrix { return head.color == .ink && !head.blush }
@@ -22,11 +21,57 @@ index de7eb67..8850916 100644
          return head.themed == nil && head.color == .ink && head.tile == .none && !head.blush
              && head.look != .hearts && head.look != .googly && (head.specs == .none || head.specs == .round)
      }
+@@ -429,6 +430,22 @@
+             faceCentre: CGPoint(x: cx, y: cy))
+     }
+ 
++    // The v1 eyes roll over a cushion. Give them a round surface within each HQ silhouette,
++    // independent of ears, points, the companion dot and the transparent gap around it.
++    static func motionLayout(_ head: Head, compact: Bool, darkPage: Bool) -> ShapeHeadLayout {
++        guard let record = head.themed, record.theme == "hq" else {
++            return layout(head, compact: compact, darkPage: darkPage)
++        }
++        let form = HQFaceArt.forms[record.form] ?? HQFaceArt.forms["cloud"]!
++        let unit = 1024.0 / 638
++        let center = CGPoint(x: (506 - 188) * unit, y: (form.centerY - 192) * unit)
++        let radius = 180 * form.eyeScale * unit
++        let points = around(36) { CGPoint(x: center.x + radius * cos($0), y: center.y + radius * sin($0)) }
++        return ShapeHeadLayout(outline: points, outlinePath: form.path, fill: HeadRGB(0), rim: nil,
++                               eyeColor: ThemeHeadSVG.hqEyeInk(record, dark: darkPage), placement: nil,
++                               under: [], face: [], board: nil, faceCentre: center)
++    }
++
+     /// How a head moves (`shapeMotion`, `shapes.ts:65-70`): blinks, glance share (0…1).
+     static func motion(_ head: Head) -> (blinks: Bool, glance: Double) {
+         if head.specs == .round || head.specs == .monocle { return (true, 0) }
 diff --git a/App/Heads/HeadView.swift b/App/Heads/HeadView.swift
-index 733a42e..505981f 100644
 --- a/App/Heads/HeadView.swift
 +++ b/App/Heads/HeadView.swift
-@@ -497,13 +497,11 @@ final class HeadView: UIView {
+@@ -42,6 +42,7 @@
+     private let gazeLayer = CALayer()
+     private let eyesLayer = CALayer()
+     private var drawnKey = ""
++    private var pendingHQPicture = false
+     /// Where the eyes are, as a fraction of the head (a blink closes them in place).
+     private var eyeCentre = CGPoint(x: 0.5, y: 0.45)
+     /// The box round the eyes, as fractions of the head (how far they can look before they leave the face).
+@@ -77,6 +78,7 @@
+         let seed: Int
+         let once: Bool
+         let rate: Double
++        let wobble: Bool
+     }
+ 
+     private nonisolated struct MotionPhysics: Sendable {
+@@ -490,20 +492,18 @@
+     /// How this head's eyes can move while it acts (`movesFor`): whether it has eyes to shut, and how far they look (a
+     /// Shapes head by its parts).
+     private var moves: (blinks: Bool, glance: Double) {
+-        if isMatrix { return (true, 1) }
++        if isMatrix || head.theme == .hq { return (true, 1) }
+         guard let record = head.themed else { return HeadGeometry.motion(head) }
+         return (Self.hasFace(record), 0)
+     }
  
      private var isMatrix: Bool { head.theme == .matrix }
  
@@ -42,7 +87,7 @@ index 733a42e..505981f 100644
          default: false
          }
      }
-@@ -531,15 +529,27 @@ final class HeadView: UIView {
+@@ -531,18 +531,33 @@
          let themed = head.themed != nil
          let working = playsRoutines ? shownMood != nil : busy
          // Keep layered split stable whenever motion is allowed so starting/ending an act on eyeless themes (Glyph,
@@ -52,7 +97,8 @@ index 733a42e..505981f 100644
 -        let state: HeadState = working && !playsRoutines ? .thinking : .idle
 -        let key = "\(head.cacheKey)|\(side)|\(scale)|\(themed ? false : dark)|\(state.rawValue)|\(layered)"
 +        let state: HeadState
-+        if head.theme == .hq {
++        // Live eyes and body return to the same idle layers. Only a still picture needs a pose.
++        if head.theme == .hq && still {
 +            state = switch shownMood {
 +            case .replying: .speaking
 +            case .done: .done
@@ -66,6 +112,7 @@ index 733a42e..505981f 100644
 +        let key = "\(head.pictureCacheKey)|\(side)|\(scale)|\(head.tracksAppearance && dark)|\(state.rawValue)|\(layered)"
          if key != drawnKey {
              drawnKey = key
++            pendingHQPicture = false
              let cache = HeadImageCache.shared
              let face = themed ? moves.blinks : true
 -            let parts: [HeadRenderer.Parts] = !layered ? [.all] : themed ? [.ground, .moving] + (face ? [.face] : []) : [.body, .face]
@@ -73,8 +120,98 @@ index 733a42e..505981f 100644
 +            let parts: [HeadRenderer.Parts] = !layered ? [.all] : grounded ? [.ground, .moving] + (face ? [.face] : []) : [.body, .face]
              let cached = parts.map { cache.cachedImage(for: head, side: side, scale: scale, dark: dark, state: state, parts: $0) }
              if themed, cached.contains(where: { $0 == nil }) {
-                 // Drawn off the main thread; the picture before it stays until this lands.
-@@ -1845,7 +1855,7 @@ final class HeadView: UIView {
+-                // Drawn off the main thread; the picture before it stays until this lands.
++                // Never start vector motion on a previous Bot's shell while the new picture loads.
++                pendingHQPicture = head.theme == .hq
+                 let head = self.head
+                 Task { [weak self] in
+                     let images = await cache.images(for: head, side: side, scale: scale, dark: dark, state: state, parts: parts)
+@@ -560,6 +575,7 @@
+     }
+ 
+     private func show(_ images: [UIImage], parts: [HeadRenderer.Parts], scale: CGFloat, side: CGFloat, state: HeadState) {
++        pendingHQPicture = false
+         func picture(_ part: HeadRenderer.Parts) -> UIImage? { parts.firstIndex(of: part).map { images[$0] } }
+         groundLayer.contents = picture(.ground)?.cgImage
+         bodyLayer.contents = (picture(.all) ?? picture(.moving) ?? picture(.body))?.cgImage
+@@ -583,7 +599,7 @@
+             moverClip.mask = clip
+         }
+         // A single still bitmap must replace the animated outline and eyes, even for the same head.
+-        if parts.contains(.all) || jellyKey != "\(head.cacheKey)|\(side)" {
++        if head.theme == .hq || parts.contains(.all) || jellyKey != "\(head.cacheKey)|\(side)" {
+             dropJelly()
+             tracks = ActiveTracks()
+         }
+@@ -676,7 +692,7 @@
+         let (begin, seed) = actClock()
+         let loop = FaceLoop(mood, facing: act.design.facing, seed: seed)
+         let cache = HeadImageCache.shared
+-        let physicsKey = MotionPhysicsKey(mood: mood, facing: act.design.facing, seed: seed, once: act.once, rate: 60)
++        let physicsKey = MotionPhysicsKey(mood: mood, facing: act.design.facing, seed: seed, once: act.once, rate: 60, wobble: true)
+         let cachedPictures = cache.cachedActPictures(for: head, mood: mood, side: side, scale: scale, dark: dark, mark: mark)
+         let cachedPhys = Self.cachedPhysics(physicsKey)
+         if let pictures = cachedPictures, let phys = cachedPhys {
+@@ -913,6 +929,20 @@
+     /// Shapes head, so entering and leaving an act swaps bitmaps ↔ GPU pill layers with zero pixel jump.
+     private func shapeEyeMetrics(layout: ShapeHeadLayout, side: CGFloat) -> ShapeEyeMetrics {
+         let place = layout.placement ?? HeadPlacement(k: 1, tx: 0, ty: 0), unit = side / 1024
++        if let record = head.themed, let form = HQFaceArt.forms[record.form], head.theme == .hq {
++            let k = side / 638, gap = 67.5 * form.eyeScale * k
++            let size = CGSize(width: 60 * form.eyeScale * k, height: 136 * form.eyeScale * k)
++            let angle = form.eyeTilt * .pi / 180
++            func idle(_ dx: Double) -> VectorEyePose {
++                let pos = CGPoint(x: (form.eyeX - 188) * k + dx * cos(angle),
++                                  y: (form.eyeY - 192) * k + dx * sin(angle))
++                return VectorEyePose(pos: pos, size: size, radius: size.width / 2, angle: angle, opacity: 1)
++            }
++            let cx = layout.faceCentre.x * unit, cy = layout.faceCentre.y * unit
++            return ShapeEyeMetrics(centerLeft: CGPoint(x: cx - gap, y: cy), centerRight: CGPoint(x: cx + gap, y: cy),
++                                   idleLeft: idle(-gap), idleRight: idle(gap), gap: gap, eyeW: size.width, eyeH: size.height,
++                                   eyeColor: HeadRenderer.color(layout.eyeColor))
++        }
+         let shape = HeadGeometry.form(head.form, seed: head.seed)
+         let (fx, fy, faceSize) = shape.face
+         let s = HeadGeometry.unit * faceSize, bold = side < 64 ? 1.2 : 1.0
+@@ -1279,7 +1309,11 @@
+         var depth = CATransform3DIdentity
+         depth.m34 = -1 / (side * 2.5)
+         let turns = solid ? [] : [CATransform3DMakeRotation(-body.tip * degree, 1, 0, 0), CATransform3DMakeRotation(body.turn * degree, 0, 1, 0)]
+-        let steps = [CATransform3DMakeScale(1 + squash, 1 - squash, 1), CATransform3DMakeTranslation(0, middle, 0)] + turns
++        // Keep the HQ artwork intact. Foreshorten its shell as the eyes turn around it.
++        let hq = solid && head.theme == .hq
++        let width = hq ? 1 - 0.36 * pow(sin(body.turn * degree), 2) : 1
++        let height = hq ? 1 - 0.36 * pow(sin(body.tip * degree), 2) : 1
++        let steps = [CATransform3DMakeScale((1 + squash) * width, (1 - squash) * height, 1), CATransform3DMakeTranslation(0, middle, 0)] + turns
+             + [CATransform3DMakeRotation(body.roll * degree, 0, 0, 1), depth, CATransform3DMakeTranslation(body.x * side, body.y * side - middle, 0)]
+         return steps.dropFirst().reduce(steps[0]) { CATransform3DConcat($0, $1) }
+     }
+@@ -1732,7 +1766,7 @@
+     /// Nothing moves under Reduce Motion.
+     private func syncFace(still: Bool) {
+         let side = bounds.width
+-        guard let mood = shownMood, !still, isVisiblyOnScreen, side > 0, !showsPhoto, !drawnKey.isEmpty else {
++        guard !pendingHQPicture, let mood = shownMood, !still, isVisiblyOnScreen, side > 0, !showsPhoto, !drawnKey.isEmpty else {
+             if !actKey.isEmpty { clearAct() }
+             return
+         }
+@@ -1747,13 +1781,13 @@
+         let theme = head.themed?.theme
+         let rate: Double = theme == "pixel" ? 12 : 60
+         let darkPage = traitCollection.userInterfaceStyle == .dark
+-        let physicsKey = MotionPhysicsKey(mood: mood, facing: MatrixHead.shownFacing, seed: seed, once: mood.once, rate: rate)
++        let physicsKey = MotionPhysicsKey(mood: mood, facing: MatrixHead.shownFacing, seed: seed, once: mood.once, rate: rate, wobble: isSoft)
+         let cachedPhys = Self.cachedPhysics(physicsKey)
+ 
+         var softSpec: (key: String, points: [CGPoint], foot: CGPoint, layout: ShapeHeadLayout)?
+         var cachedSolid: FaceSolid?
+         if isSoft {
+-            let layout = HeadGeometry.layout(head, compact: side < 64, darkPage: darkPage)
++            let layout = HeadGeometry.motionLayout(head, compact: side < 64, darkPage: darkPage)
+             if layout.board == nil, layout.outline.count > 2 {
+                 let place = layout.placement ?? HeadPlacement(k: 1, tx: 0, ty: 0), unit = side / 1024
+                 let points = layout.outline.map { CGPoint(x: (place.k * $0.x + place.tx) * unit, y: (place.k * $0.y + place.ty) * unit) }
+@@ -1845,7 +1879,7 @@
  
      /// Framed/tiled themes whose `groundLayer` (tile frame, robot shoulders) stays anchored while `mover` acts inside it.
      private var usesGroundedMover: Bool {
@@ -83,7 +220,7 @@ index 733a42e..505981f 100644
          return head.tile != .none
      }
  
-@@ -1909,11 +1919,14 @@ final class HeadView: UIView {
+@@ -1909,11 +1943,14 @@
          let look = CAKeyframeAnimation(keyPath: "transform")   // motion-ok: still under Reduce Motion (syncFace)
          if lamps {
              // A lamp at a time, and only across on a small head (a lamp is a big step there).
@@ -100,7 +237,7 @@ index 733a42e..505981f 100644
                  if steps.last != step {
                      steps.append(step)
                      times.append(sample.at)
-@@ -1928,6 +1941,7 @@ final class HeadView: UIView {
+@@ -1928,6 +1965,7 @@
              tracks.gaze = nil
          } else {
              let reachFactor: Double = switch theme {
@@ -108,7 +245,7 @@ index 733a42e..505981f 100644
              case "robot": 0.048
              case "pixel": 0.04
              case "orb": 0.06
-@@ -1960,7 +1974,7 @@ final class HeadView: UIView {
+@@ -1960,7 +1998,7 @@
                                              rx: rx, ry: ry, restX: restLookOffset(), bridge: activeGazeBridge, settle: nil)
          }
          // Narrowing, widening and blinking, about the eyes' own middle.
@@ -117,7 +254,59 @@ index 733a42e..505981f 100644
          let dx = (eyeCentre.x - 0.5) * bounds.width, dy = (eyeCentre.y - 0.5) * bounds.height
          let lidsLocalBegin = localTime(begin, on: eyesLayer)
          let lidsLocalNow = localTime(wallNow, on: eyesLayer)
-@@ -2662,7 +2676,7 @@ private struct SmallHeadPicture: View {
+@@ -2193,8 +2231,8 @@
+ 
+     // MARK: [moods] A soft body (a Shapes head's, while it acts)
+ 
+-    /// Whether this head's body is soft: a Shapes head out of a board.
+-    private var isSoft: Bool { !isMatrix && head.themed == nil && head.tile == .none }
++    /// Both unframed themes use the Shapes springs and independent capsule eyes.
++    private var isSoft: Bool { head.theme == .hq || (!isMatrix && head.themed == nil && head.tile == .none) }
+ 
+     /// Cached 3D cushion geometry for `(head, side)` so mood transitions never stall recomputing rest rings.
+     private static func cachedSolid(key: String, outline: [CGPoint], side: Double) -> FaceSolid {
+@@ -2279,7 +2317,13 @@
+                                               solid: solid, bridge: activeReachBridge, settle: nil)
+         }
+ 
+-        if let cached = Self.reachesCache[reachKey] {
++        // Animate the complete eye-free HQ shell, including the dot, on the same jelly layer.
++        // Only a plain Shapes outline needs the per-frame path projection.
++        jellyLayer.contents = head.theme == .hq ? bodyLayer.contents : nil
++        if head.theme == .hq {
++            jellyLayer.path = nil
++            tracks.reach = nil
++        } else if let cached = Self.reachesCache[reachKey] {
+             installReaches(cached, at: wallNow, fromReach: prevReach.reach, bridgePath: !isFreshOnce)
+         } else {
+             // While computing off-main for the first time, hold the outgoing silhouette smoothly instead of snapping to `still`.
+@@ -2355,7 +2399,7 @@
+     private func settleJelly(token: Int, wallNow: CFTimeInterval) {
+         guard !jellyLayer.isHidden else { return }
+         let side = bounds.width
+-        let layout = HeadGeometry.layout(head, compact: side < 64, darkPage: traitCollection.userInterfaceStyle == .dark)
++        let layout = HeadGeometry.motionLayout(head, compact: side < 64, darkPage: traitCollection.userInterfaceStyle == .dark)
+         let place = layout.placement ?? HeadPlacement(k: 1, tx: 0, ty: 0), unit = side / 1024
+         let points = layout.outline.map { CGPoint(x: (place.k * $0.x + place.tx) * unit, y: (place.k * $0.y + place.ty) * unit) }
+         let foot = CGPoint(x: points.map(\.x).reduce(0, +) / Double(max(points.count, 1)), y: points.map(\.y).max() ?? side)
+@@ -2383,7 +2427,7 @@
+         for key in ["act", "act.path", "act.bridge", "act.bridge.path", "act.end", "act.end.bend"] {
+             jellyLayer.removeAnimation(forKey: key)
+         }
+-        jellyLayer.path = stillPath
++        jellyLayer.path = head.theme == .hq ? nil : stillPath
+         jellyLayer.transform = CATransform3DIdentity
+ 
+         let reachDelta = zip(reachSnap.reach, solid.rest).map { abs($0 - $1) }.max() ?? 0
+@@ -2459,6 +2503,7 @@
+     /// No jelly: the body's picture shows.
+     private func dropJelly() {
+         jellyLayer.removeAllAnimations()
++        jellyLayer.contents = nil
+         jellyLayer.isHidden = true
+         for eye in [leftEyeLayer, rightEyeLayer] {
+             eye.removeAllAnimations()
+@@ -2662,7 +2707,7 @@
      var body: some View {
          let dark = colorScheme == .dark
          // A themed head looks the same on a dark page (HeadImageCache's key ignores `dark` for it too).
@@ -127,13 +316,13 @@ index 733a42e..505981f 100644
          let picture = cache.cachedImage(for: head, side: size, scale: displayScale, dark: dark)
              ?? (drawn?.key == key ? drawn?.image : nil)
 diff --git a/App/Heads/HeadRenderer.swift b/App/Heads/HeadRenderer.swift
-index 6b33bee..866e30c 100644
 --- a/App/Heads/HeadRenderer.swift
 +++ b/App/Heads/HeadRenderer.swift
-@@ -3,6 +3,16 @@
+@@ -2,6 +2,16 @@
+ 
  import CoreGraphics
  import UIKit
- 
++
 +nonisolated extension Head {
 +    var tracksAppearance: Bool { themed == nil || theme == .hq }
 +    var pictureCacheKey: String {
@@ -143,11 +332,10 @@ index 6b33bee..866e30c 100644
 +        return cacheKey
 +    }
 +}
-+
+ 
  nonisolated enum HeadRenderer {
      /// Which layers of the picture to draw: everything, everything but the eyes, or the eyes alone (motion moves
-     /// the eye layer over the body without redrawing either, as the web's `eyeLayers`).
-@@ -179,7 +189,7 @@ nonisolated extension HeadRenderer {
+@@ -179,7 +189,7 @@
      static func picture(_ head: Head, side: CGFloat, scale: CGFloat, dark: Bool, state: HeadState = .idle,
                          parts: Parts = .all) -> CGImage? {
          let head = head.plain
@@ -156,7 +344,7 @@ index 6b33bee..866e30c 100644
          if head.theme == .matrix {
              // Always the whole head: it blinks and glances by whole pictures (`HeadImageCache.matrixFrame`), not layers.
              let design = MatrixDesign(head)
-@@ -190,10 +200,11 @@ nonisolated extension HeadRenderer {
+@@ -190,10 +200,11 @@
          return makeImage(layout, side: side, scale: scale, parts: parts)
      }
  
@@ -171,7 +359,7 @@ index 6b33bee..866e30c 100644
          guard let root = SVGMini.parse(svg) else { return nil }
          let pixels = max(1, Int((side * scale).rounded(.up)))
          guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-@@ -247,9 +258,8 @@ final class HeadImageCache {
+@@ -247,9 +258,8 @@
      }
  
      private func key(_ head: Head, _ side: CGFloat, _ scale: CGFloat, _ dark: Bool, _ state: HeadState, _ parts: HeadRenderer.Parts) -> NSString {
@@ -183,7 +371,7 @@ index 6b33bee..866e30c 100644
      }
  
      /// A small picture (a list row, a header, < 64 pt) draws bolder eyes (`compact`, spec 02 §10.4 item 5).
-@@ -257,7 +267,7 @@ final class HeadImageCache {
+@@ -257,7 +267,7 @@
                 parts: HeadRenderer.Parts = .all) -> UIImage {
          let key = key(head, side, scale, dark, state, parts)
          if let hit = cache.object(forKey: key) { return hit }
@@ -192,7 +380,7 @@ index 6b33bee..866e30c 100644
          guard let cg = HeadRenderer.picture(head, side: side, scale: scale, dark: dark, state: state, parts: parts) else { return UIImage() }
          return store(cg, scale: scale, key: key)
      }
-@@ -320,7 +330,7 @@ final class HeadImageCache {
+@@ -320,7 +330,7 @@
      /// a Shapes one, so a list of them would stutter if drawn in place).
      func images(for head: Head, side: CGFloat, scale: CGFloat, dark: Bool, state: HeadState,
                  parts: [HeadRenderer.Parts]) async -> [UIImage] {
@@ -202,7 +390,6 @@ index 6b33bee..866e30c 100644
              parts.map { RenderedPicture(image: HeadRenderer.picture(head, side: side, scale: scale, dark: dark, state: state, parts: $0)) }
          }.value
 diff --git a/App/Heads/ThemeHeadSVG.swift b/App/Heads/ThemeHeadSVG.swift
-index 144eb10..90854ba 100644
 --- a/App/Heads/ThemeHeadSVG.swift
 +++ b/App/Heads/ThemeHeadSVG.swift
 @@ -3,6 +3,9 @@
@@ -215,7 +402,7 @@ index 144eb10..90854ba 100644
  
  nonisolated enum ThemeHeadSVG {
      typealias Point = (Double, Double)
-@@ -464,152 +467,136 @@ nonisolated enum ThemeHeadSVG {
+@@ -464,152 +467,129 @@
                        defs: "<radialGradient id=\"\(id)k\" cx=\".5\" cy=\".12\" r=\"1\"><stop offset=\"0\" stop-color=\"#2B2B33\"/><stop offset=\".6\" stop-color=\"#121216\"/><stop offset=\"1\" stop-color=\"#08080A\"/></radialGradient>")
      }
  
@@ -246,12 +433,13 @@ index 144eb10..90854ba 100644
 -        "cat": (".2.2.2.2.|..2.2.2..", "2.2.2|.2.2."),
 -        "grille": ("...222...|.........", ".222.|....."),
 -    ]
-+    // MARK: Dots
- 
+-
 -    private struct Lamp { var v = 0.0; var hot = false; var hole = false; var pink = false }
 -
 -    static func dots(_ head: HeadRecord, _ tone: Tone, _ id: String, compact: Bool, state: HeadState?) -> Made {
 -        let small = compact, grid = small ? 5 : 9, pitch = small ? 158.0 : 86.0, mid = Double(grid - 1) / 2, step = small ? 2.0 : 1.0
++    // MARK: Dots
++
 +    static func dots(_ head: HeadRecord, _ tone: Tone, _ id: String, compact: Bool) -> Made {
          let g = ground(head, tone, id)
 -        var random = SeededRandom(seed: UInt32(truncatingIfNeeded: head.seed))
@@ -410,18 +598,9 @@ index 144eb10..90854ba 100644
 +        #endif
 +    }
 +
-+    static func hqExpression(_ state: HeadState?, eyes: String) -> String {
-+        switch state {
-+        case .done, .offline:
-+            let d = state == .done
-+                ? "M-11 -2l4 -4 4 4 M3 -2l4 -4 4 4 M-7 4Q0 11 7 4"
-+                : "M-10 -7l6 6m0 -6l-6 6 M4 -7l6 6m0 -6l-6 6 M-7 8Q0 1 7 8"
-+            return "<path transform=\"scale(10)\" fill=\"none\" stroke=\"\(eyes)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"4\" d=\"\(d)\"/>"
-+        case .speaking:
-+            return #"<rect x="-95" y="-37" width="45" height="74" rx="22"/><rect x="-22" y="-73" width="45" height="146" rx="22"/><rect x="51" y="-37" width="45" height="74" rx="22"/>"#
-+        default:
-+            return #"<rect x="-97.5" y="-68" width="60" height="136" rx="30"/><rect x="37.5" y="-68" width="60" height="136" rx="30"/>"#
-+        }
++    static func hqEyeInk(_ head: HeadRecord, dark: Bool) -> HeadRGB {
++        if head.color == "ink" { return HeadRGB(dark ? 0 : 0xFFFFFF) }
++        return HeadRGB(dark || head.color == "paper" ? 0x171520 : 0xFFFFFF)
 +    }
 +
 +    /// The bare app-icon artwork in its original coordinate system. Keep the transparent gap around the
@@ -430,13 +609,15 @@ index 144eb10..90854ba 100644
 +        let form = HQFaceArt.forms[head.form] ?? HQFaceArt.forms["cloud"]!
 +        let mono = head.color == "ink"
 +        let colors = hqPalette(head.color, dark: dark)
-+        let eyes = mono ? (dark ? "#000000" : "#FFFFFF") : (dark || head.color == "paper" ? "#171520" : "#FFFFFF")
++        let eyes = hqEyeInk(head, dark: dark).description
 +        let fill = "url(#\(id)body)"
 +        let outline = head.color == "paper" ? " stroke=\"#B8AD95\" stroke-width=\"6\"" : ""
 +        let active = state != nil && state != .idle
-+        let x = active ? 510 + 0.27 * (form.eyeX - 506) : form.eyeX
-+        let y = active ? 506 + 0.69 * (form.eyeY - 447) : form.eyeY
-+        let tilt = active ? -10 + 0.45 * (form.eyeTilt + 23) : form.eyeTilt
++        // Still poses keep the same two eyes as the animated Shapes routines.
++        let x = active ? (state == .thinking ? 542.0 : 506.0) : form.eyeX
++        let y = active ? form.centerY + (state == .done ? -30 : state == .offline ? 28 : state == .thinking ? -44 : 0) : form.eyeY
++        let tilt = active ? (state == .offline ? 5.0 : state == .done ? -5.0 : 0.0) : form.eyeTilt
++        let open = state == .offline ? 0.55 : state == .done ? 1.1 : 1.0
 +        var defs = #"""
 +        <linearGradient id="\#(id)body" x1=".32" y1="0" x2=".85" y2="1">
 +          <stop offset="0" stop-color="\#(colors[0])"/><stop offset=".32" stop-color="\#(colors[1])"/>
@@ -461,8 +642,8 @@ index 144eb10..90854ba 100644
 +          <defs>\#(defs)</defs>
 +          <g class="dh-body" transform="scale(\#(js(1024.0 / 638))) translate(-188 -192)">
 +            <g\#(clip)><path d="\#(form.path)" transform="rotate(\#(js(form.rotation)) 506 512)" fill="\#(fill)"\#(outline)/></g>
-+            <g class="dh-face" transform="translate(\#(js(x)) \#(js(y))) rotate(\#(js(tilt))) scale(\#(js(form.eyeScale)))" fill="\#(eyes)">
-+              \#(hqExpression(state, eyes: eyes))
++            <g class="dh-face" transform="translate(\#(js(x)) \#(js(y))) rotate(\#(js(tilt))) scale(\#(js(form.eyeScale)) \#(js(form.eyeScale * open)))" fill="\#(eyes)">
++              <rect x="-97.5" y="-68" width="60" height="136" rx="30"/><rect x="37.5" y="-68" width="60" height="136" rx="30"/>
 +            </g>
 +            \#(dot)
 +          </g>
@@ -482,7 +663,7 @@ index 144eb10..90854ba 100644
          case "orb": head.eyes ? 34 : 0
          default: 0
          }
-@@ -771,19 +758,20 @@ nonisolated enum ThemeHeadSVG {
+@@ -771,19 +751,20 @@
      // MARK: headSvg (`render.ts:250-264`)
  
      /// The themes this file draws (Shapes is HeadGeometry's; Character was removed by the owner).

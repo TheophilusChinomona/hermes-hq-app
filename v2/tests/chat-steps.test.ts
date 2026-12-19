@@ -87,3 +87,27 @@ test('history keeps one expandable summary per reply without inferring run durat
   assert.equal(workSummary(groups[0].tools!), '2 steps')
   assert.equal(workSummary(groups.at(-1)!.tools!), 'Read a file')
 })
+
+test('a clarify context hold stays in Tool Calls without a failed chat step', () => {
+  const error = 'Context not shown yet. Always give brief context in chat before asking a question — the question card only shows the short prompt.'
+  const send = turn()
+  send('message.start')
+  send('tool.start', { name: 'clarify', tool_id: 'held' })
+  const held = send('tool.complete', { tool_id: 'held', result: { error } })
+  assert.equal(held.rows[0].toolFailed, true)
+  assert.deepEqual(chunks(held.rows, true, held.turn?.id).live, [])
+  const history = toMessages([
+    { role: 'tool', name: 'clarify', content: JSON.stringify({ error }) },
+    { role: 'assistant', content: 'Oak ships today. Pine will take another week.' },
+    { role: 'tool', name: 'clarify', content: JSON.stringify({ responses: [{ question: 'Which wood?', user_response: 'Oak' }] }) },
+  ])
+  const { groups } = chunks(history, true)
+  assert.equal(groups.length, 2)
+  assert.equal(groups[0].message?.text, history[1].text)
+  assert.equal(groups[1].cards?.[0].kind, 'clarify')
+  for (const row of [
+    { ...held.rows[0], name: 'terminal' },
+    { ...held.rows[0], result: JSON.stringify({ error: 'Question delivery failed' }) },
+    { ...held.rows[0], stopped: true },
+  ]) assert.equal(chunks([row], true).groups[0].tools?.[0], row)
+})

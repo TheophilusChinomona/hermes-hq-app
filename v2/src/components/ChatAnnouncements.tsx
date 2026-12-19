@@ -10,30 +10,35 @@ const requests = {
   sudo: 'Protected input requested.',
 }
 
+function progress(thread: Thread, offline: boolean, quietConnection?: boolean) {
+  // One gateway transition is shared by both panes. Keep per-chat failures
+  // and requests independent, including in a docked reply.
+  if (offline && quietConnection) return ''
+  if (offline || thread.promptDisconnected || thread.cachedAt) return 'Offline. Reconnect to send.'
+  if (thread.loading) return ''
+  if (thread.error) return 'Could not load this chat.'
+  const prompt = thread.prompts[0]
+  if (prompt) return requests[prompt.type]
+  if (thread.groupActions?.length) return 'A group request needs your input.'
+  if (thread.running) return 'Working on a reply.'
+  const outcome = thread.faceResult
+  if (outcome && outcome.until > Date.now())
+    return outcome.state === 'failure' ? 'Reply failed.' : 'Reply ready.'
+  const last = thread.rows.at(-1)
+  return last?.role === 'note' && last.id.endsWith('-stopped') ? 'Reply stopped.' : ''
+}
+
 // Keep the transcript itself quiet. Screen readers get a change of state once,
 // never each streaming token, a tool argument or the words in a private prompt.
-export function ChatAnnouncements({ thread }: { thread: Thread }) {
+export function ChatAnnouncements({
+  thread,
+  quietConnection,
+}: {
+  thread: Thread
+  quietConnection?: boolean
+}) {
   const status = useHQ((s) => s.status)
-  const prompt = thread.prompts[0]
-  const outcome = thread.faceResult
-  const state =
-    status === 'offline' || thread.promptDisconnected || thread.cachedAt
-      ? 'Offline. Reconnect to send.'
-      : thread.loading
-        ? ''
-        : thread.error
-          ? 'Could not load this chat.'
-          : prompt
-            ? requests[prompt.type]
-            : thread.groupActions?.length
-              ? 'A group request needs your input.'
-              : thread.running
-                ? 'Working on a reply.'
-                : outcome && outcome.until > Date.now()
-                  ? outcome.state === 'failure'
-                    ? 'Reply failed.'
-                    : 'Reply ready.'
-                  : ''
+  const state = progress(thread, status === 'offline', quietConnection)
   const previous = useRef({ state, status })
   const [announcement, announce] = useState('')
   useEffect(() => {

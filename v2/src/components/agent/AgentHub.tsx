@@ -457,7 +457,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
       }}
     >
       <div className="agent-layout" inert={!!discard}>
-        <nav ref={nav} aria-label={local ? 'Hermes features' : 'Settings'} className="agent-nav">
+        <nav ref={nav} aria-label={local ? 'Hermes features' : 'Settings'} className="agent-nav" data-platform={host?.platform}>
           <h2>{local ? 'Hermes Agent' : 'Settings'}</h2>
           {local ? (
             destinations

@@ -1,3 +1,5 @@
+import { forgetMetadata, cacheKey, sessionMarks, type Mark } from './sessionMetadata'
+export { sessionMarks, sessionListMarks } from './sessionMetadata'
 import {ordinaryChat} from './shared/sessionVisibility'
 import { readDraftTitle } from './draftTitle'
 import {threadLinks} from './shared/threads'
@@ -9,34 +11,12 @@ import { get, loadChat, pref, selectBot, set, setDraft, toast } from './store'
 import { removeTabDestination } from './windowTabSync'
 import { lockedSession, useSessionChanges } from './sessionChanges'
 
-type Mark = {
-  source?: string | null
-  title: string
-  count: number
-  time: number | null
-  pinned?: boolean
-  unread?: boolean
-  archived?: boolean
-}
 export type SessionRow = CanonicalSessionListRow & { unread?: boolean }
 export type SideAction = 'archive' | 'restore' | 'pin' | 'unpin' | 'read' | 'unread' | 'delete'
 const changes = useSessionChanges.setState
 let deadline: ReturnType<typeof setTimeout> | undefined
 let archiveTimer: ReturnType<typeof setTimeout> | undefined
 
-// Some Hermes gateway versions only provide the default picker over RPC.
-// Keep a compact index of explicit actions for those clients. No message bodies,
-// credentials or attachment paths belong here. Never use this index to authorize edits.
-const cacheKey = (profile: string) => 'hq.session-index.' + profile
-export function sessionMarks(profile: string): Record<string, Mark> {
-  try {
-    const map = JSON.parse(localStorage.getItem(cacheKey(profile)) ?? '{}')
-    if (map && typeof map === 'object' && !Array.isArray(map)) return map
-  } catch {
-    /* Corrupt cached metadata must not block a real list refresh. */
-  }
-  return {}
-}
 export function recentSessions(
   profile: string,
   scope: 'archived' | 'unread' | 'pinned',
@@ -96,6 +76,7 @@ function remember(profile: string, sid: string, action: SideAction, row?: Sessio
 function saveMarks(profile: string, map: Record<string, Mark>) {
   try {
     localStorage.setItem(cacheKey(profile), JSON.stringify(map))
+    forgetMetadata(cacheKey(profile))
   } catch {
     toast('Could not save the local session index.')
   }

@@ -1,0 +1,339 @@
+import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
+import type {
+  ModelOptionProvider,
+  PlanGauge,
+  SessionStats,
+} from '../../vendor/hermes/gateway-contract.generated'
+import { gatewayStatus, usageSource } from '../gatewayUsage'
+import { activePlanWindows, matchesProvider, onDemand, providerLimits } from '../shared/usageLimits'
+import { useHQ, type State } from '../store'
+import {
+  demandLifetime,
+  MeterRead,
+  ProfileUsage,
+  RailUsage,
+  resetDeadline,
+  usageIdentity,
+  usageRows,
+} from './railUsage'
+
+// One cache per renderer, including a detached Settings window without a rail.
+// The event subscription outlives individual panels, providers and chat switches.
+const cache = new RailUsage()
+const listeners = new Set<() => void>()
+let stop: (() => void) | undefined
+
+export function threadFor(s: State, profile: string) {
+  const thread = s.threads[s.key]
+  return thread?.profile === profile && !thread.loading ? thread : undefined
+}
+
+function watchAccounts() {
+  const forget = (profile?: string) => {
+    // Handle every transition synchronously, including a batched A → B → A.
+    cache.forget(useHQ.getState().threads, profile)
+    for (const notify of listeners) notify()
+  }
+  const unsubscribe = useHQ.subscribe((state, previous) => {
+    if (state.threads !== previous.threads) cache.resumed(state.threads)
+    if (
+      state.status !== previous.status ||
+      (state.host !== previous.host && usageIdentity(state.host) !== usageIdentity(previous.host))
+    ) {
+      forget()
+    } else if (state.bots !== previous.bots) {
+      const roster = new Map(state.bots.map((bot) => [bot.id, bot]))
+      for (const old of previous.bots) {
+        const bot = roster.get(old.id)
+        if (!bot || !!bot.members !== !!old.members || !!bot.gatewayReadOnly !== !!old.gatewayReadOnly)
+          forget(old.id)
+      }
+    }
+  })
+  const off = window.hq.listen((event) => {
+    if (event.kind === 'usageChanged') {
+      if (event.accounts) forget(event.profile)
+      else cache.changed(event.profile)
+    } else if (event.kind === 'chat' && event.type === 'message.complete') {
+      const state = useHQ.getState()
+      const active = state.workspace?.profile || state.active
+      if (state.railHidden || event.profile !== active || event.sid !== threadFor(state, active)?.sid)
+        cache.changed(event.profile)
+    } else if (event.kind === 'awake') {
+      const state = useHQ.getState()
+      cache.changed(state.workspace?.profile || state.active)
+    } else if (event.kind === 'connection' && event.state !== 'online') forget(event.profile)
+  })
+  return () => {
+    off()
+    unsubscribe()
+    cache.forget(useHQ.getState().threads)
+  }
+}
+
+function subscribe(notify: () => void) {
+  listeners.add(notify)
+  stop ??= watchAccounts()
+  return () => {
+    listeners.delete(notify)
+    if (!listeners.size) {
+      stop?.()
+      stop = undefined
+    }
+  }
+}
+
+export function useUsageProfile(profile: string) {
+  return useSyncExternalStore(subscribe, () => cache.profile(profile))
+}
+
+function useReading<T>(
+  slot: MeterRead<T>,
+  enabled: boolean,
+  load: () => Promise<T>,
+  deadline?: (value: T, now: number) => number,
+  visit?: string,
+  wait = false,
+) {
+  const state = useSyncExternalStore(slot.subscribe, slot.snapshot)
+  const pending = slot.pending ? state : undefined
+  const read = useEffectEvent(() => {
+    if (enabled && !wait && !windowHidden()) void slot.load(load, deadline)
+  })
+  useEffect(() => {
+    if (!enabled || wait) return
+    read()
+    onVisibilityChange(read)
+    return () => offVisibilityChange(read)
+  }, [slot, enabled, pending, visit, wait])
+  return enabled
+    ? { ...state, loading: state.loading || !!pending }
+    : { value: undefined, at: 0, loading: false, error: false }
+}
+
+// Only retry OpenClaw while the gateway explicitly reports a pending refresh.
+export const usageDelays = [1000, 2000, 4000, 6000]
+export function useStatus(entry: ProfileUsage, enabled = true) {
+  const result = useReading(
+    entry.status,
+    enabled,
+    () => gatewayStatus(entry.profile),
+    (value) =>
+      Math.min(
+        value.refreshing && entry.statusTries < usageDelays.length ? value.at + usageDelays[entry.statusTries] : Infinity,
+        ...value.groups.flatMap((group) => group.windows.map((w) => w.resetsAt ?? Infinity)),
+      ),
+  )
+  useEffect(() => {
+    const value = result.value
+    if (!value || result.loading) return
+    if (!value.refreshing) entry.statusTries = 0
+    const delay = value.refreshing ? usageDelays[entry.statusTries] : undefined
+    const reset = Math.min(...value.groups.flatMap(g => g.windows.map(w => w.resetsAt ?? Infinity)).filter(at => at > value.at))
+    const next = Math.min(reset, delay === undefined ? Infinity : value.at + delay)
+    if (!Number.isFinite(next)) return
+    let timer: number
+    const schedule = () => {
+      const remaining = next - Date.now()
+      if (remaining > 0) timer = window.setTimeout(schedule, Math.min(2_147_483_647, remaining))
+      else if (!windowHidden() && entry.status.snapshot().value === value &&
+          !entry.status.pending && !entry.status.snapshot().loading) {
+        if (reset <= Date.now()) entry.resetAt(reset)
+        else {
+          entry.statusTries++
+          entry.status.invalidate()
+        }
+      }
+    }
+    schedule()
+    return () => window.clearTimeout(timer)
+  }, [entry, result.value, result.loading])
+  return result
+}
+
+export function readProfileCatalog(entry: ProfileUsage) {
+  return entry.readCatalog(() =>
+    window.hq.rpc(entry.profile, 'model.options', {
+      include_unconfigured: false,
+      picker_usage: false,
+    }),
+  )
+}
+
+const noSession = new MeterRead<SessionStats>()
+
+// The session-specific model picker has prices, previews and menu data that
+// may outlive a login. Only the current profile's usage catalog supplies meters.
+export function useUsage(
+  entry: ProfileUsage,
+  {
+    sid,
+    current,
+    fallback,
+    gauge,
+    offline,
+    quick,
+    settings,
+    select,
+  }: {
+    sid?: string
+    current?: string
+    fallback?: string
+    gauge?: PlanGauge | null
+    offline?: boolean
+    quick?: boolean
+    settings?: boolean
+    select?: (rows: ModelOptionProvider[]) => ModelOptionProvider[]
+  },
+) {
+  const { profile } = entry
+  const source = useHQ((s) => usageSource(s.host))
+  const online = useHQ((s) => s.status === 'online') && !offline
+  const live = online && source === 'providers'
+  const status = useStatus(entry, online && source === 'status')
+  const catalog = useReading(
+    entry.catalog,
+    live,
+    async () => {
+      const result = await readProfileCatalog(entry)
+      return { provider: result?.provider, providers: usageRows(result) }
+    },
+    (value, now) => entry.acceptCatalog(value, now),
+    sid,
+  )
+  const raw = catalog.value?.providers ?? []
+  const rows = select ? select(raw) : raw
+  const provider =
+    current || catalog.value?.provider || fallback || rows.find((p) => p.is_current)?.slug || ''
+  const active = quick && provider ? rows.find((p) => matchesProvider(p, provider)) : undefined
+  const requested = quick ? !!active && onDemand(active) : rows.some(onDemand)
+  // Wait for the profile catalog before starting supplements. A replacement
+  // provider set detaches both slots, even if the provider count is unchanged.
+  const demand = useReading(
+    entry.demand,
+    live && requested,
+    async () =>
+      usageRows(
+        await window.hq.rpc(profile, 'model.options', {
+          picker_usage: true,
+          include_unconfigured: false,
+        }),
+      ),
+    resetDeadline,
+    sid,
+    catalog.loading && entry.demand.pending,
+  )
+  const session = sid ? entry.session(sid) : noSession
+  const stats = useReading(
+    session,
+    live && !!sid,
+    () => window.hq.rpc(profile, 'session.stats', { session_id: sid! }),
+    (stats, now) => {
+      const groups = providerLimits({ stats, current: '', now })
+      return Math.min(
+        ...groups.flatMap((g) =>
+          [...g.windows, ...g.notes].map((w) => w.expiresAt ?? w.resetsAt ?? Infinity),
+        ),
+      )
+    },
+  )
+  const now = Date.now()
+  const liveGauge =
+    live && gauge && cache.valid(gauge) && (!gauge.resets_at_ms || gauge.resets_at_ms > now)
+      ? gauge
+      : undefined
+  const nous = rows.find((row) => row.slug === 'nous')
+  const nousHasPlan = !!(nous?.plan_usage?.gauges?.length || nous?.plan_usage?.paused_reason)
+  const activeSlug = active?.slug ?? provider
+  const credits =
+    !liveGauge &&
+    (!quick || activeSlug.toLowerCase() === 'nous') &&
+    (nous
+      ? !nous.is_user_defined && nous.authenticated !== false && !nousHasPlan
+      : provider.toLowerCase() === 'nous')
+  const bars = useReading(
+    entry.bars,
+    live && (!!settings || credits),
+    () => window.hq.rpc(profile, 'usage.bars', {}),
+    (value, now) => {
+      const reset = Date.parse(value?.renews_at ?? '')
+      return reset > now ? reset : Infinity
+    },
+    sid,
+    catalog.loading && entry.bars.pending,
+  )
+
+  const staleAt = demand.at && demand.at + demandLifetime
+  const renewal = Date.parse(bars.value?.renews_at ?? '')
+  const balance = bars.value && renewal <= now
+    ? { ...bars.value, plan_bar: undefined, subscription_remaining_display: undefined,
+        total_spendable_display: undefined, renews_display: undefined }
+    : bars.value
+  const groups = live
+    ? providerLimits({
+        providers: rows,
+        current: provider,
+        demand: demand.error || (staleAt && staleAt <= now) ? [] : demand.value,
+        stats: stats.value,
+        gauge: liveGauge,
+        bars: settings ? undefined : balance,
+        now,
+      })
+    : activePlanWindows(status.value?.groups ?? [], now)
+  const [, tick] = useState(0)
+  const reset = Math.min(
+    renewal > now ? renewal : Infinity,
+    ...groups
+      .flatMap((g) => [...g.windows.map((w) => w.resetsAt), ...g.notes.map((n) => n.resetsAt)])
+      .filter((at): at is number => !!at && at > now),
+  )
+  const expiry = Math.min(
+    reset,
+    staleAt && staleAt > now ? staleAt : Infinity,
+    ...groups
+      .flatMap((g) => [...g.windows, ...g.notes].map((w) => w.expiresAt ?? Infinity))
+      .filter((at) => at > now),
+  )
+  // A wake or another provider's reply can rerender after a deadline but
+  // before the scheduled callback. The expired row is already filtered out
+  // of groups in that render. Consume its old deadline before replacing it.
+  const scheduled = useRef({ entry, reset })
+  useEffect(() => {
+    const previous = scheduled.current
+    scheduled.current = { entry, reset }
+    if (previous.entry === entry && previous.reset <= Date.now()) entry.resetAt(previous.reset)
+    if (!Number.isFinite(expiry)) return
+    let timer: number
+    const schedule = () => {
+      const remaining = expiry - Date.now()
+      if (remaining > 0) timer = window.setTimeout(schedule, Math.min(2_147_483_647, remaining))
+      else {
+        tick((v) => v + 1)
+        if (reset <= Date.now()) entry.resetAt(reset)
+      }
+    }
+    schedule()
+    return () => window.clearTimeout(timer)
+  }, [expiry, reset, entry])
+
+  const reload = () => entry.refresh(true)
+  const loading = catalog.loading || demand.loading || bars.loading || status.loading
+  const failed = catalog.error || bars.error || demand.error || status.error
+  return {
+    source,
+    rows,
+    catalog,
+    requested,
+    activeSlug,
+    bars: { ...bars, value: balance },
+    groups,
+    now,
+    stats: {
+      ...stats,
+      error: stats.error ? 'Couldn’t load session details.' : undefined,
+      reload: () => session.invalidate(),
+    },
+    limits: { loading, error: failed ? 'Couldn’t load limits.' : undefined, reload },
+  }
+}

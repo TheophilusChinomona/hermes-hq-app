@@ -539,15 +539,6 @@
              return kind == MoreLinksFooter.kind ? cv.dequeueConfiguredReusableSupplementary(using: links, for: path)
                  : cv.dequeueConfiguredReusableSupplementary(using: header, for: path)
          }
-@@ -193,7 +174,7 @@
-     }
- 
-     private func addLinksIfLast(to section: NSCollectionLayoutSection, index: Int) {
--        guard index == current.count - 1 else { return }
-+        guard DeviceWord.isMac, index == current.count - 1 else { return }
-         let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(60))
-         section.boundarySupplementaryItems.append(NSCollectionLayoutBoundarySupplementaryItem(
-             layoutSize: size, elementKind: MoreLinksFooter.kind, alignment: .bottom))
 @@ -216,7 +197,12 @@
  
      /// A group's name as More draws it.
@@ -788,6 +779,14 @@
              collectionView.deselectItem(at: indexPath, animated: true)
              return
          }
+@@ -659,6 +675,7 @@
+             stack.leadingAnchor.constraint(greaterThanOrEqualTo: layoutMarginsGuide.leadingAnchor),
+         ])
+         for (link, button) in zip(Self.links, buttons) {
++            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+             button.accessibilityIdentifier = link.id
+             button.accessibilityLabel = link.title
+             button.accessibilityHint = link.asset == nil ? "Opens \(link.url.host() ?? "") in your browser" : "Opens the HQ server in Discord"
 --- a/App/Settings/SettingsDirectory.swift
 +++ b/App/Settings/SettingsDirectory.swift
 @@ -32,16 +32,43 @@

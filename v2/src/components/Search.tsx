@@ -3,8 +3,10 @@ import { appProviders, marketplaceGroup, openRail, providerDetail, railItem } fr
 import { clawPinLabels, clawPlaces, clawSearchText, type ClawSection } from '../shared/clawSections'
 import {gatewayTools} from '../shared/gatewayTools'
 import {sessionPage} from '../sessionPage'
-import {chatOrigin,ordinaryChat} from '../shared/sessionVisibility'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {ordinaryChat} from '../shared/sessionVisibility'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { collect, useGatewayScope } from './sessionDirectory'
+import { threadList } from '../threadViews'
 import {
   ArrowLeft,
   BookOpen,
@@ -33,6 +35,7 @@ import {
   openAgent,
   openInspectorTab,
   selectBot,
+  loadChat,
   set,
   settings,
   showConversation,
@@ -57,6 +60,7 @@ import { GroupFace } from './Sidebar'
 import { LinkedFace, openLinkedBot, showLinkedBots } from './LinkedBots'
 
 type Hit = {
+  key?: string
   section: string
   name: string
   detail?: string
@@ -66,7 +70,9 @@ type Hit = {
   unread?: boolean
 }
 type Found = { profile: string; row: CanonicalSessionListRow }
-export function Search({ profile }: { profile?: Bot }) {
+// Keep the local palette above both the history updates and the keyboard
+// cursor. The store subscriptions here invalidate only the local ranking.
+export const Search = memo(function Search({ profile }: { profile?: Bot }) {
   const host = useHQ((s) => s.host)
   const native = host?.nativeWorkspace
   const remote = isRemote(host)
@@ -74,83 +80,18 @@ export function Search({ profile }: { profile?: Bot }) {
   const active = useHQ((s) => s.bots.find((b) => b.id === s.active))
   const bots = useHQ((s) => s.bots),
     prefs = useHQ((s) => s.prefs)
-  const [query, type] = useState(()=>profile ? get().sessionQuery || '' : ''),
-    [index, focus] = useState(0)
-  const [history, results] = useState<Found[]>([]),
-    [busy, loading] = useState(false),
-    [cursor, next] = useState<string>()
-  const [error, fail] = useState('')
-  const list = useRef<HTMLDivElement>(null)
+  const [query, type] = useState(() => profile ? get().sessionQuery || '' : '')
   const composioConnected = useHQ((s) => s.composioConnected)
+  const workspace = useHQ((s) => s.workspace)
+  const noChat = useHQ((s) => s.noChat)
+  // Watch the permission that viewingActions reads from the store.
+  useHQ((s) => s.status)
   const q = query.trim().toLocaleLowerCase()
-  const revision = useRef(0)
-  const ids = (profile ? [profile.id] : bots.filter((b) => !b.members && !b.hidden).map((b) => b.id)).join(
-    '|',
-  )
-  useEffect(() => {
-    const version = ++revision.current
-    focus(0)
-    results([])
-    fail('')
-    next(undefined)
-    loading(false)
-    if (!profile && q.length < 2) return
-    const timer = setTimeout(
-      async () => {
-        loading(true)
-        const waiting = ids.split('|').filter(Boolean)
-        let errors = 0
-        await Promise.all(
-          [1, 2, 3].map(async () => {
-            while (waiting.length && version === revision.current) {
-              const id = waiting.shift()!
-              try {
-                const data = await sessionPage({ profile: id, query: q || undefined },!!q)
-                if (version !== revision.current) return
-                const rows = q ? data.sessions : data.sessions.filter(ordinaryChat)
-                const matches = (profile ? rows : rows.slice(0, 5)).map((row) => ({
-                  row,
-                  profile: id,
-                }))
-                results((old) => [...old, ...matches])
-                if (profile && data.next_cursor) next(data.next_cursor)
-              } catch (e) {
-                if (version === revision.current) {
-                  errors++
-                  if (profile) fail(errorText(e))
-                }
-              }
-            }
-          }),
-        )
-        if (version === revision.current) {
-          if (!profile && errors > 0) fail('Some Bots couldn’t load their history.')
-          loading(false)
-        }
-      },
-      profile && !q ? 0 : 220,
-    )
-    return () => {
-      clearTimeout(timer)
-      revision.current++
-    }
-  }, [q, ids, !!profile])
-  async function more() {
-    if (!cursor || busy || !profile) return
-    const version = revision.current
-    loading(true)
-    try {
-      const data = await sessionPage({ profile: profile.id, query: q || undefined, cursor },!!q)
-      if (revision.current === version) {
-        results((old) => [...old, ...data.sessions.filter(row=>q||ordinaryChat(row)).map((row) => ({ row, profile: profile.id }))])
-        next(data.next_cursor || undefined)
-      }
-    } catch (e) {
-      if (version === revision.current) fail(errorText(e))
-    } finally {
-      if (version === revision.current) loading(false)
-    }
-  }
+  const owner = useGatewayScope()
+  const profileId = profile?.id
+  const ids = profile ? [profile.id] : bots.filter(b => !b.members && !b.hidden).map(b => b.id)
+  const roster = JSON.stringify(ids)
+  const search = useMemo(() => ({ owner, q, profileId, ids }), [owner, q, profileId, roster])
   const linkedBots = useHQ(s => s.linkedBots)
   const hits: Hit[] = []
   const target = workProfile()
@@ -181,7 +122,7 @@ export function Search({ profile }: { profile?: Bot }) {
       }
     }
     if (q) {
-      if(active&&!active.members&&!get().workspace&&!openClaw){
+      if(active&&!active.members&&!workspace&&!openClaw){
         for (const [tab, name, terms, Icon] of [
           ['tools', 'Chat steps', 'tool calls', navigationIcons.workspace],
           ['library', 'Chat files', 'library attachments', navigationIcons.files],
@@ -274,7 +215,7 @@ export function Search({ profile }: { profile?: Bot }) {
             }
           },
         })
-      if (active && !get().workspace && !get().noChat) {
+      if (active && !workspace && !noChat) {
         for (const { label, icon: Icon, action } of viewingActions(active)) {
           if (matchWords(label, q))
             hits.push({ section: 'Actions', name: label, detail: active.name, icon: <Icon size={21} />, action })
@@ -468,22 +409,52 @@ export function Search({ profile }: { profile?: Bot }) {
             })
         }
       }
-      for (const [key, t] of Object.entries(get().threads)) {
-        const bot = bots.find((b) => b.id === t.profile)
-        if (!bot||!q&&!ordinaryChat(chatOrigin(t))) continue
-        for (const m of t.rows
-          .filter((m) => ['assistant', 'user'].includes(m.role) && messageWords(m).toLocaleLowerCase().includes(q))
-          .slice(-4)
-          .reverse()) {
-          hits.push({
-            name: short(messageWords(m), 120),
-            icon: <GroupFace bot={bot} size={28} />,
-            section: 'Messages',
-            detail: bot.name,
-            action: () =>
-              guardWorkspace(() =>
-                guardBotInfo(() =>
-                  showConversation(() => set({
+    }
+  }
+  return <SearchMatches local={hits} {...{ search, profile, query, type, bots, botSettings, remote, openClaw }} />
+})
+
+type SearchRequest = { owner: string; q: string; profileId?: string; ids: string[] }
+type Palette = {
+  local: Hit[]
+  search: SearchRequest
+  profile?: Bot
+  query: string
+  type: (text: string) => void
+  bots: Bot[]
+  botSettings: string
+  remote: boolean
+  openClaw: boolean
+}
+
+function SearchMatches(props: Palette) {
+  const { local, search, bots, profile } = props
+  const { q } = search
+  const threads = useHQ(s => !profile && q ? threadList(s) : undefined)
+  const matches = useMemo(() => {
+    if (!threads) return local
+    const hits = [...local]
+    for (const [key, t] of Object.entries(threads)) {
+      const bot = bots.find((b) => b.id === t.profile)
+      if (!bot) continue
+      let remaining = 4
+      for (let i = t.rows.length - 1; i >= 0 && remaining; i--) {
+        const m = t.rows[i]
+        if (m.role !== 'assistant' && m.role !== 'user') continue
+        const text = messageWords(m)
+        if (!text.toLocaleLowerCase().includes(q)) continue
+        remaining--
+        hits.push({
+          key: JSON.stringify(['message', key, m.id]),
+          name: short(text, 120),
+          icon: <GroupFace bot={bot} size={28} />,
+          section: 'Messages',
+          detail: bot.name,
+          action: () =>
+            guardWorkspace(() =>
+              guardBotInfo(() =>
+                showConversation(() => {
+                  set({
                     workspace: undefined,
                     active: bot.id,
                     noChat: false,
@@ -496,44 +467,141 @@ export function Search({ profile }: { profile?: Bot }) {
                     manage: false,
                     sidebarOpen: false,
                     floatInfo: false,
-                  })),
-                ),
+                  })
+                  if (get().threads[key]?.cachedAt && get().status === 'online') void loadChat(key)
+                }),
               ),
-          })
-        }
+            ),
+        })
       }
     }
+    return hits
+  }, [local, threads, bots, q])
+  return <SearchHistory {...props} local={matches} />
+}
+
+type History = { search: SearchRequest; rows: Found[]; busy: boolean; cursor?: string; error?: string }
+
+function SearchHistory(props: Palette) {
+  const { search, bots, profile, local, remote, openClaw, botSettings, query } = props
+  const { q, profileId } = search
+  const [page, show] = useState<History>()
+  const controller = useRef<AbortController | null>(null)
+  const current = page?.search === search ? page : undefined
+  useLayoutEffect(() => {
+    if (!profileId && q.length < 2) {
+      show(undefined)
+      return
+    }
+    const read = new AbortController()
+    controller.current = read
+    const { signal } = read
+    const timer = setTimeout(() => {
+      show({ search, rows: [], busy: true })
+      let error = ''
+      void collect(search.ids, async (id) => {
+        try {
+          const data = await sessionPage({ profile: id, query: q || undefined }, !!q, signal)
+          const rows = q ? data.sessions : data.sessions.filter(ordinaryChat)
+          return {
+            matches: (profileId ? rows : rows.slice(0, 5)).map(row => ({ row, profile: id })),
+            cursor: data.next_cursor || undefined,
+          }
+        } catch (e) {
+          if (profileId) error = errorText(e)
+          throw e
+        }
+      }, signal, ({ results, failures }, done) => {
+        show({
+          search, busy: !done, rows: [...results.values()].flatMap(r => r.matches),
+          cursor: profileId ? results.get(profileId)?.cursor : undefined,
+          error: !profileId && failures.length ? 'Some Bots couldn’t load their history.' : error,
+        })
+      })
+    }, profileId && !q ? 0 : 220)
+    return () => {
+      clearTimeout(timer)
+      read.abort()
+      controller.current = null
+    }
+  }, [search])
+
+  async function more() {
+    const signal = controller.current?.signal
+    if (!profileId || !current?.cursor || current.busy || !signal) return
+    show({ ...current, busy: true, error: undefined })
+    try {
+      const data = await sessionPage({ profile: profileId, query: q || undefined, cursor: current.cursor }, !!q, signal)
+      if (signal.aborted) return
+      const rows = data.sessions.filter(row => q || ordinaryChat(row)).map(row => ({ row, profile: profileId }))
+      show({ search, rows: [...current.rows, ...rows], cursor: data.next_cursor || undefined, busy: false })
+    } catch (e) {
+      if (!signal.aborted) show({ ...current, error: errorText(e), busy: false })
+    }
   }
-  for (const { row, profile: id } of history) {
-    const bot = bots.find((b) => b.id === id)
-    const sid = storedId(row)
-    if (!bot || !sid) continue
-    const time = millis(row.last_active_at || row.started_at)
-    const date = time
-      ? new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-      : ''
-    hits.push({
-      name: row.title || short(cleanPreviewText(row.preview || row.last_reply)) || 'Untitled chat',
-      section: 'Chats',
-      detail: [!profile ? bot.name : '', row.source, sessionCount(row, openClaw), date,
-        openClaw&&q&&row.preview&&row.preview!==row.title?short(cleanPreviewText(row.preview),120):'']
-        .filter(Boolean)
-        .join(' · '),
-      icon: <GroupFace bot={bot} size={28} />,
-      action: () => void selectBot(id, sid === bot.session ? undefined : sid, false, row),
-    })
+  // A frame can add several profiles. Format each returned row once per
+  // roster and query, including when another page is appended.
+  const chatHit = useMemo(() => {
+    const roster = new Map(bots.map(bot => [bot.id, bot]))
+    const formatted = new WeakMap<Found, Hit>()
+    return (found: Found, index: number) => {
+      const cached = formatted.get(found)
+      if (cached) return cached
+      const { row, profile: id } = found
+      const bot = roster.get(id)
+      const sid = storedId(row)
+      if (!bot || !sid) return
+      const time = millis(row.last_active_at || row.started_at)
+      const date = time
+        ? new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+        : ''
+      const hit: Hit = {
+        key: JSON.stringify(['chat', id, sid, index]),
+        name: row.title || short(cleanPreviewText(row.preview || row.last_reply)) || 'Untitled chat',
+        section: 'Chats',
+        detail: [!profileId ? bot.name : '', row.source, sessionCount(row, openClaw), date,
+          openClaw&&q&&row.preview&&row.preview!==row.title?short(cleanPreviewText(row.preview),120):'']
+          .filter(Boolean)
+          .join(' · '),
+        icon: <GroupFace bot={bot} size={28} />,
+        action: () => void selectBot(id, sid === bot.session ? undefined : sid, false, row),
+      }
+      formatted.set(found, hit)
+      return hit
+    }
+  }, [bots, search, openClaw])
+  const hits = [...local]
+  for (const [index, found] of current?.rows.entries() ?? []) {
+    const hit = chatHit(found, index)
+    if (hit) hits.push(hit)
   }
   if (!profile && !remote && q.length > 1 && (hits.length || /[._]/.test(q)))
     hits.push({
+      key: 'settings-search',
       section: botSettings,
       name: 'Search Hermes settings for “' + query.trim() + '”',
       icon: <Magnifier size={20} />,
       action: () => openAgent('settings', query.trim()),
     })
-  const selected = Math.min(index, Math.max(0, hits.length - 1))
+  return <SearchDialog {...props} hits={hits} page={current} more={more} />
+}
+
+function SearchDialog({ search, profile, query, type, remote, hits, page, more }: Palette & {
+  hits: Hit[]
+  page?: History
+  more: () => Promise<void>
+}) {
+  const { q } = search
+  const { busy = !!search.profileId || q.length >= 2, error, cursor } = page ?? {}
+  const list = useRef<HTMLDivElement>(null)
+  const [selection, focus] = useState<{ search: SearchRequest; key: string }>()
+  // History grows before the final Settings action. Keep an explicit keyboard
+  // selection on its destination, including when that action moves.
+  const keys = useMemo(() => hits.map((hit, i) => hit.key ?? JSON.stringify([i, hit.section, hit.name])), [hits])
+  const selected = selection?.search === search ? Math.max(0, keys.indexOf(selection.key)) : 0
   useEffect(() => {
     list.current?.querySelector('.highlighted')?.scrollIntoView({ block: 'nearest' })
-  }, [selected])
+  }, [selected, search])
   const placeholder = profile ? 'Search chats with ' + profile.name : 'Search Bots, chats, settings...'
   return (
     <Dialog label={profile ? 'Chat history' : 'Search'} className="search-dialog">
@@ -562,7 +630,9 @@ export function Search({ profile }: { profile?: Bot }) {
             }
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault()
-              focus((selected + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % (hits.length || 1))
+              if (!hits.length) return
+              const next = (selected + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length
+              focus({ search, key: keys[next] })
             }
           }}
         />
@@ -572,24 +642,7 @@ export function Search({ profile }: { profile?: Bot }) {
       <div className="search-body" ref={list}>
         <div id="result-list" role="listbox" aria-label="Search results">
           {hits.map((hit, i) => (
-            <div role="presentation" key={hit.section + i + hit.name}>
-              {hits[i - 1]?.section !== hit.section && <div className="result-title">{hit.section}</div>}
-              <button
-                id={'hit-' + i}
-                role="option"
-                aria-selected={selected === i}
-                tabIndex={-1}
-                className={'result ' + (selected === i ? 'highlighted' : '')}
-                onClick={hit.action}
-              >
-                {hit.icon}
-                <span>
-                  <strong className="ellipsis">{hit.name}</strong>
-                  {hit.detail && <small className="ellipsis">{hit.detail}</small>}
-                </span>
-                {hit.unread && <span className="result-dot" />}
-              </button>
-            </div>
+            <SearchRow key={keys[i]} hit={hit} i={i} selected={selected === i} heading={hits[i - 1]?.section !== hit.section} />
           ))}
         </div>
         {!busy && !hits.length && !error && (
@@ -613,3 +666,28 @@ export function Search({ profile }: { profile?: Bot }) {
     </Dialog>
   )
 }
+
+const SearchRow = memo(function SearchRow({ hit, i, selected, heading }: {
+  hit: Hit; i: number; selected: boolean; heading: boolean
+}) {
+  return (
+    <div role="presentation">
+      {heading && <div className="result-title">{hit.section}</div>}
+      <button
+        id={'hit-' + i}
+        role="option"
+        aria-selected={selected}
+        tabIndex={-1}
+        className={'result ' + (selected ? 'highlighted' : '')}
+        onClick={hit.action}
+      >
+        {hit.icon}
+        <span>
+          <strong className="ellipsis">{hit.name}</strong>
+          {hit.detail && <small className="ellipsis">{hit.detail}</small>}
+        </span>
+        {hit.unread && <span className="result-dot" />}
+      </button>
+    </div>
+  )
+})

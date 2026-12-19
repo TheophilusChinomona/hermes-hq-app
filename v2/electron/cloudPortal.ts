@@ -236,15 +236,22 @@ export class CloudPortal {
         Accept: 'application/json, text/event-stream',
         Authorization: 'Bearer ' + access,
         'MCP-Protocol-Version': protocolVersion,
-        ...(this.session ? { 'Mcp-Session-Id': this.session } : {}),
+        ...(this.session && method !== 'initialize' ? { 'Mcp-Session-Id': this.session } : {}),
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: note ? undefined : n, method, params }),
     }).catch(() => {
       throw Error('Nous Portal did not confirm this request. Refresh before trying again.')
     })
+    // An abandoned read must not install a late session header or reset the
+    // session established by its replacement.
+    if (signal.aborted) {
+      void res.body?.cancel().catch(() => {})
+      signal.throwIfAborted()
+    }
     this.assert(id)
     if (!res.ok) {
       await res.body?.cancel()
+      signal.throwIfAborted()
       if (res.status === 401 && !refused && !res.headers.has('cf-mitigated'))
         return this.post(id, method, params, signal, access)
       if (res.status === 404) this.reset()
@@ -252,19 +259,22 @@ export class CloudPortal {
         res.status === 401 ? expired : 'Nous Portal could not complete this request. Refresh and try again.',
       )
     }
-    const session = res.headers.get('mcp-session-id')
-    if (session && validToken(session) && session.length <= 1024) this.session = session
-    if (note) {
-      await res.body?.cancel()
-      return
-    }
-    const bytes = await responseBytes(res, 4 * 1024 * 1024)
+    // Headers may arrive long before the body. Keep the previous session
+    // until the response has completed and still belongs to this request.
+    let bytes: Buffer | undefined
+    if (note) await res.body?.cancel()
+    else bytes = await responseBytes(res, 4 * 1024 * 1024)
+    signal.throwIfAborted()
     this.assert(id)
-    return parsePortalReply(
+    const result = bytes && parsePortalReply(
       bytes.toString(),
       res.headers.get('content-type')?.includes('text/event-stream') === true,
       n,
     )
+    const session = res.headers.get('mcp-session-id')
+    if (session && validToken(session) && session.length <= 1024) this.session = session
+    else if (method === 'initialize') this.session = undefined
+    return result
   }
   async rpc(id: string, method: 'tools/list' | 'tools/call', params: unknown, signal: AbortSignal) {
     this.assert(id)
@@ -276,6 +286,7 @@ export class CloudPortal {
         signal,
       )
       await this.post(id, 'notifications/initialized', undefined, signal)
+      signal.throwIfAborted()
       this.assert(id)
       this.initialized = true
     }

@@ -115,6 +115,7 @@ nonisolated struct LinkedBotRow: Hashable, Sendable {
         var id: String { account.id }
     }
 
+    fileprivate let validation = LinkedBotValidation()
     private weak var app: AppModel?
     private var destination: GatewayAccount?
     private(set) var destinationTitle = ""
@@ -156,6 +157,7 @@ nonisolated struct LinkedBotRow: Hashable, Sendable {
         guard force || destination != current || sources != next else { return }
         loading?.cancel()
         if destination != current || sources != next {
+            validation.invalidate()
             fresh = [:]
             lastCheck = [:]
             failed = []
@@ -212,6 +214,7 @@ nonisolated struct LinkedBotRow: Hashable, Sendable {
         guard let app, let destination, destination.id == owner, app.account?.id == owner,
               app.settingsHub.switchingTo == nil, sources.contains(source) else { return }
         links = LinkedBotLinks.read()
+        validation.invalidate()
         links.set(choice, for: destination, from: source.account)
         links.save()
         changed()
@@ -462,12 +465,159 @@ extension LinkedBots {
     }
 }
 
+/// Share a read only while it is running on this exact transport. Never reuse
+/// a completed primary lookup for another send, even on the same account.
+@MainActor final class LinkedBotValidation {
+    struct Key: Hashable {
+        let destination: String
+        let source: ScopedBotKey
+        let transport: ObjectIdentifier
+    }
+
+    typealias Answer = (bots: [Bot], primary: String?)
+
+    private final class Flight {
+        var readers: [CheckedContinuation<Answer, any Error>] = []
+        var read: Task<Void, Never>?
+        var deadline: Task<Void, Never>?
+    }
+
+    private var flights: [Key: Flight] = [:]
+
+    func check(_ key: Key, timeout: Duration = .seconds(24),
+               load: @escaping @MainActor () async throws -> Answer) async throws -> Answer {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { reader in
+            if let flight = flights[key] {
+                flight.readers.append(reader)
+                return
+            }
+            let flight = Flight()
+            flights[key] = flight
+            flight.readers.append(reader)
+            flight.read = Task { [weak self, weak flight] in
+                do {
+                    try Task.checkCancellation()
+                    let answer = try await load()
+                    self?.finish(key, flight, .success(answer))
+                } catch {
+                    self?.finish(key, flight, .failure(error))
+                }
+            }
+            // A transport that ignores cancellation must not keep the composer pending.
+            flight.deadline = Task { [self, weak flight] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                finish(key, flight, .failure(CancellationError()))
+            }
+        }
+    }
+
+    func invalidate() {
+        for (key, flight) in flights { finish(key, flight, .failure(CancellationError())) }
+    }
+
+    private func finish(_ key: Key, _ flight: Flight?, _ result: Result<Answer, any Error>) {
+        guard let flight, flights[key] === flight else { return }
+        flights[key] = nil
+        flight.deadline?.cancel()
+        flight.read?.cancel()
+        for reader in flight.readers { reader.resume(with: result) }
+    }
+}
+
+/// All views of one linked primary chat edit the same revision, including
+/// a replacement pushed while the previous transport awaits a receipt.
+@MainActor @Observable final class LinkedBotDraft {
+    private(set) var text: String
+    private(set) var hasWords: Bool
+    // Scan only on edits. A streaming frame or a button redraw never trims a paste.
+    private static let content = CharacterSet.whitespacesAndNewlines.inverted
+    private(set) var revision = 0
+    private(set) var pending: Int?
+    private var inFlight: String?
+    private(set) var validating = false
+    static let unsent = "Message not sent. Review the draft and try again."
+    static let unconfirmed = "Delivery unconfirmed. Check the chat before sending again."
+    private(set) var notice: String?
+    @ObservationIgnored private var save: ((String, String?) -> Void)?
+
+    init(_ text: String, notice: String?, save: @escaping (String, String?) -> Void) {
+        hasWords = text.rangeOfCharacter(from: Self.content) != nil
+        self.text = text
+        self.notice = notice
+        self.save = save
+    }
+
+    func edit(_ value: String) {
+        guard save != nil, text != value else { return }
+        revision += 1
+        hasWords = value.rangeOfCharacter(from: Self.content) != nil
+        text = value
+        if text.isEmpty { notice = nil }
+        persist()
+    }
+
+    // A cold launch can no longer observe this receipt. Save both drafts
+    // in the same atomic record and recover them for review, never replay.
+    private func persist() {
+        if let inFlight {
+            // Disk writes are asynchronous. A crash can interrupt the transition
+            // from validation to dispatch, so recover conservatively in either phase.
+            save?(text.isEmpty ? inFlight : inFlight + "\n" + text, Self.unconfirmed)
+        } else {
+            save?(text, notice)
+        }
+    }
+
+    func begin(at expected: Int) -> Int? {
+        guard save != nil, revision == expected, pending == nil, hasWords else { return nil }
+        inFlight = text
+        validating = true
+        edit("")
+        pending = revision
+        return revision
+    }
+
+    func cancelValidation(_ token: Int, reason: String) {
+        guard pending == token, validating, let inFlight else { return }
+        settle(token, returning: inFlight, reason: reason)
+    }
+
+    func validated(_ token: Int, primary: String, expected: String?, current: String?) -> String? {
+        guard pending == token, validating, !primary.isEmpty, primary == expected, primary == current else { return nil }
+        validating = false
+        return inFlight
+    }
+
+    func settle(_ token: Int, returning words: String? = nil, reason: String? = nil) {
+        guard pending == token else { return }
+        pending = nil
+        inFlight = nil
+        validating = false
+        guard let words else { persist(); return }
+        notice = reason
+        edit(text.isEmpty ? words : words + "\n" + text)
+    }
+
+    func forget() {
+        save = nil
+        inFlight = nil
+        validating = false
+        pending = nil
+        hasWords = false
+        text = ""
+        notice = nil
+    }
+}
+
 /// Linked text never enters either ordinary composer. Hash both ends so a
 /// sign-out can discard drafts in either direction without any credentials.
 @MainActor private final class LinkedBotDrafts {
     static let shared = LinkedBotDrafts()
     private let store: DraftStore
     private var drafts: [String: StoredDraft]
+    private let active = NSMapTable<NSString, LinkedBotDraft>.strongToWeakObjects()
+    private var notices: [String: String] = [:]
 
     private init() {
         store = DraftStore(accountId: "linked-bots", base: AppModel.listsCacheDirectory.appendingPathComponent("linked"))
@@ -477,26 +627,113 @@ extension LinkedBots {
 
     static func forget(_ account: GatewayAccount) {
         let key = RosterDisk.accountKey(account)
-        let kept = shared.drafts.filter { entry in
-            !entry.key.split(separator: ".").prefix(2).contains(Substring(key))
+        func matches(_ scope: String) -> Bool {
+            scope.split(separator: ".").prefix(2).contains(Substring(key))
         }
-        guard kept.count != shared.drafts.count else { return }
+        // A submitted draft may have no text on disk. Invalidate its writer too.
+        for case let scope as NSString in shared.active.keyEnumerator().allObjects where matches(scope as String) {
+            shared.active.object(forKey: scope)?.forget()
+            shared.active.removeObject(forKey: scope)
+        }
+        shared.notices = shared.notices.filter { !matches($0.key) }
+        let kept = shared.drafts.filter { !matches($0.key) }
+        guard kept.count != shared.drafts.count else { shared.flush(); return }
         shared.drafts = kept
         shared.store.save(kept)
         shared.flush()
     }
 
-    subscript(scope: String) -> String {
-        get { drafts[scope]?.text ?? "" }
-        set {
-            drafts[scope] = newValue.isEmpty ? nil : StoredDraft(text: newValue, attachments: [],
-                updatedAt: Date().timeIntervalSince1970 * 1000, profile: "")
+    func open(_ scope: String) -> LinkedBotDraft {
+        if let draft = active.object(forKey: scope as NSString) { return draft }
+        // This private store has no ordinary profile. Keep a recovery flag
+        // in its otherwise unused profile field, without persisting errors.
+        let restored = drafts[scope]?.profile == "unconfirmed" ? LinkedBotDraft.unconfirmed : nil
+        let draft = LinkedBotDraft(drafts[scope]?.text ?? "", notice: notices[scope] ?? restored) { [self] text, notice in
+            drafts[scope] = text.isEmpty ? nil : StoredDraft(text: text, attachments: [],
+                updatedAt: Date().timeIntervalSince1970 * 1000, profile: notice == nil ? "" : "unconfirmed")
             drafts = DraftStore.trimmed(drafts)
+            notices[scope] = notice
+            if drafts.count == DraftStore.maxChats { notices = notices.filter { drafts[$0.key] != nil } }
             store.save(drafts)
         }
+        active.setObject(draft, forKey: scope as NSString)
+        return draft
     }
 
     func flush() { store.flushSoon() }
+}
+
+/// Keep one observable object per visible message. Token and tool updates
+/// change an individual bubble without copying the list held by ForEach.
+@MainActor @Observable final class LinkedBotTranscript {
+    @MainActor @Observable final class Bubble: Identifiable {
+        let id: String
+        // Keep text extraction lazy for off-screen pages.
+        var message: ChatMessage
+        var outgoing: Bool { message.role == .user }
+        var text: String { message.plainText }
+        var error: String? { message.error }
+
+        init(_ message: ChatMessage) {
+            id = message.id
+            self.message = message
+        }
+    }
+
+    private(set) var rows: [Bubble] = []
+    @ObservationIgnored private var byID: [String: Bubble] = [:]
+    @ObservationIgnored private var count = 0
+
+    func apply(_ change: ChatChange, messages: [ChatMessage], index: [String: Int]) {
+        switch change {
+        case .state: return
+        case .reset: break
+        case .updated(let ids) where count == messages.count:
+            for id in ids {
+                guard let position = index[id], messages.indices.contains(position),
+                      messages[position].id == id else { return reset(messages) }
+                let message = messages[position]
+                guard (message.role != .system) == (byID[id] != nil) else { return reset(messages) }
+                byID[id]?.message = message
+            }
+            return
+        case .appended(let ids) where count + ids.count == messages.count:
+            let tail = messages.suffix(ids.count)
+            guard tail.lazy.map(\.id).elementsEqual(ids) else { return reset(messages) }
+            let added = bubbles(tail)
+            if !added.isEmpty { rows.append(contentsOf: added) }
+            count = messages.count
+            return
+        case .prependedOlder(let added) where count + added == messages.count:
+            let older = bubbles(messages.prefix(added))
+            if !older.isEmpty { rows.insert(contentsOf: older, at: 0) }
+            count = messages.count
+            return
+        case .removed(let ids) where count == messages.count + ids.count:
+            let removed = Set(ids)
+            for id in removed { byID[id] = nil }
+            rows.removeAll { removed.contains($0.id) }
+            count = messages.count
+            return
+        default: break  // A refresh, or the first frame after a snapshot.
+        }
+        reset(messages)
+    }
+
+    private func bubbles(_ messages: ArraySlice<ChatMessage>) -> [Bubble] {
+        messages.compactMap { message in
+            guard message.role != .system else { return nil }
+            let row = Bubble(message)
+            byID[row.id] = row
+            return row
+        }
+    }
+
+    func reset(_ messages: [ChatMessage]) {
+        count = messages.count
+        byID.removeAll(keepingCapacity: !messages.isEmpty)
+        rows = bubbles(messages[...])
+    }
 }
 
 /// Bind only the source transport and its primary chat. AppModel's active-client wiring would
@@ -510,19 +747,31 @@ extension LinkedBots {
     @ObservationIgnored private var client: (any GatewayClient)?
     @ObservationIgnored private var ownsClient = false
     @ObservationIgnored private var live: LiveChatSession?
-    @ObservationIgnored private var drafts: LinkedBotDrafts?
-    @ObservationIgnored private var scope = ""
+    private var composer: LinkedBotDraft?
+    private var visible = false
+    @ObservationIgnored private var receipt: (token: Int, text: String, row: String?)?
+    @ObservationIgnored private var deadline: Task<Void, Never>?
     @ObservationIgnored private var sending: Task<Void, Never>?
 
-    private(set) var messages: [ChatMessage] = []
+    let transcript = LinkedBotTranscript()
     private(set) var loading = true
     private(set) var error: String?
-    private(set) var notice: String?
+    private var transportNotice: String?
+    var notice: String? {
+        if primaryChanged { return "The primary chat changed. Copy your draft before reopening the Bot." }
+        if let notice = composer?.notice { return notice }
+        if composer?.validating == true { return "Checking the primary chat…" }
+        if composer?.pending != nil { return "Waiting for the source gateway to confirm delivery…" }
+        return transportNotice
+    }
     private(set) var hasOlder = false
     private(set) var status: String?
-    private(set) var checking = false
-    var draft = "" {
-        didSet { if draft != oldValue { drafts?[scope] = draft } }
+    private var validationToken: Int?
+    private var primaryChanged = false
+    var checking: Bool { validationToken != nil }
+    var draft: String {
+        get { composer?.text ?? "" }
+        set { if visible { composer?.edit(newValue) } }
     }
 
     init(links: LinkedBots, source: LinkedBots.Source, row: LinkedBotRow, readOnly: Bool) {
@@ -535,7 +784,12 @@ extension LinkedBots {
     isolated deinit { stop() }
 
     func start() async {
-        guard client == nil else { return }
+        guard !Task.isCancelled else { return }
+        visible = true
+        if let client {
+            if valid(client) { sync(.reset) }
+            return
+        }
         error = nil
         loading = true
         guard links.accepts(source, row: row), let (transport, owned) = links.connect(source, owner: row.destination) else {
@@ -553,33 +807,40 @@ extension LinkedBots {
                                    storedSessionId: id, title: bot.name, head: bot.head, cache: .shared,
                                    resolveSessionId: nil, lastActive: bot.lastActive)
         chat.menus.isBotChat = true
+        // A linked chat has no ordinary session outbox or retry card.
+        chat.usesLinkedDraft = true
+        chat.submitTimeout = .seconds(60)
+        chat.ownerWaitWindow = chat.ownerWaitShortWindow
         live = chat
-        scope = [RosterDisk.accountKey(id: row.destination), RosterDisk.accountKey(source.account),
-                 RosterDisk.accountKey(id: chat.layoutScope)].joined(separator: ".")
-        let store = LinkedBotDrafts.shared
-        draft = store[scope]
-        drafts = store
-        chat.onChange = { [weak self] _ in self?.sync() }
-        chat.onNotice = { [weak self] message in self?.notice = message }
-        chat.onDraftReturned = { [weak self] text, reason in
-            guard let self else { return }
-            self.draft = self.draft.isEmpty ? text : text + "\n" + self.draft
-            self.notice = reason
+        let scope = [RosterDisk.accountKey(id: row.destination), RosterDisk.accountKey(source.account),
+                     RosterDisk.accountKey(id: chat.layoutScope)].joined(separator: ".")
+        composer = LinkedBotDrafts.shared.open(scope)
+        chat.onChange = { [weak self, weak chat] change in
+            guard let self, self.live === chat else { return }
+            self.sync(change)
         }
+        chat.onNotice = { [weak self] message in self?.transportNotice = message }
         chat.start()
-        sync()
+        sync(.reset)
     }
 
     private func primary(on transport: any GatewayClient) async -> (Bot, String)? {
         do {
-            let bots = try await LinkedBotRoster.read(transport, directory: AppModel.listsCacheDirectory)
+            let key = LinkedBotValidation.Key(destination: row.destination, source: row.key,
+                                              transport: ObjectIdentifier(transport))
+            let (bots, id) = try await links.validation.check(key) { [weak links, row, source] in
+                let bots = try await LinkedBotRoster.read(transport, directory: AppModel.listsCacheDirectory)
+                try Task.checkCancellation()
+                guard !transport.isShutDown, links?.accepts(source, row: row) == true else { throw CancellationError() }
+                guard let bot = bots.first(where: { $0.id == row.key.profile && !$0.hidden }) else { return (bots, nil) }
+                return (bots, try await LinkedBotRoster.primaryID(bot, client: transport))
+            }
             guard valid(transport) else { return nil }
             links.remember(bots, for: source)
             guard let bot = bots.first(where: { $0.id == row.key.profile && !$0.hidden }) else {
                 fail("This Bot is hidden or no longer available on its gateway.")
                 return nil
             }
-            let id = try await LinkedBotRoster.primaryID(bot, client: transport)
             guard valid(transport) else { return nil }
             guard let id, !id.isEmpty else {
                 fail("This Bot doesn’t have a primary chat available.")
@@ -587,7 +848,11 @@ extension LinkedBots {
             }
             return (bot, id)
         } catch {
-            if valid(transport) { fail("Couldn’t check this Bot. Check the gateway connection and try again.") }
+            if valid(transport) {
+                let reason = "Couldn’t check this Bot. Check the gateway connection and try again."
+                if checking { cancelValidation(reason) }
+                else { fail(reason) }
+            }
             return nil
         }
     }
@@ -602,18 +867,23 @@ extension LinkedBots {
         return true
     }
 
-    private func sync() {
+    private func sync(_ change: ChatChange = .state) {
         guard let live, let client else { return }
+        checkReceipt(live)
         if case .signedOut = live.connection { fail("Sign in to the source gateway again to open this chat."); return }
         if live.chatGone { fail("This chat is no longer on the source gateway."); return }
         if let reason = live.openError { fail(reason); return }
-        messages = live.messages.filter { $0.role != .system }
+        if !visible {
+            if receipt == nil { stop() }
+            return
+        }
+        transcript.apply(change, messages: live.messages, index: live.indexById)
         loading = !live.openSettled
         hasOlder = live.hasOlder && !live.isLoadingOlder
         status = sendStatus(live, client: client)
     }
 
-    private func sendStatus(_ chat: LiveChatSession, client: any GatewayClient) -> String? {
+    private func sendStatus(_ chat: LiveChatSession, client: any GatewayClient, submitting: Bool = false) -> String? {
         guard chat.connection == .ready, client.connectionState == .ready else { return "Waiting for the source gateway…" }
         guard chat.openSettled else { return "Opening chat…" }
         guard !readOnly else { return "This chat is read-only." }
@@ -626,38 +896,111 @@ extension LinkedBots {
                 return "This gateway hasn’t granted permission to send messages."
             }
         }
-        return chat.isRunning ? "Waiting for a reply. Review any requests on the original gateway." : nil
+        return !submitting && chat.isRunning ? "Waiting for a reply. Review any requests on the original gateway." : nil
     }
 
     var canSend: Bool {
-        !checking && !loading && error == nil && status == nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        visible && !checking && !primaryChanged && !loading && error == nil && status == nil && composer?.pending == nil
+            && composer?.hasWords == true
+    }
+
+    private func cancelValidation(_ reason: String) {
+        guard let token = validationToken else { return }
+        validationToken = nil
+        composer?.cancelValidation(token, reason: reason)
+        LinkedBotDrafts.shared.flush()
     }
 
     func send() {
-        guard canSend, let live, let client, valid(client) else { return }
-        let text = draft
-        checking = true
-        notice = nil
-        sending = Task { [weak self] in
-            guard let self, let (_, id) = await self.primary(on: client), self.live === live else { return }
-            self.checking = false
-            guard id == (live.resolvedStoredId ?? live.storedSessionId) else {
-                self.fail("The primary chat changed. Open the Bot again to continue.")
+        guard canSend, let composer, let live, let client, valid(client),
+              let token = composer.begin(at: composer.revision) else { return }
+        let expected = live.resolvedStoredId ?? live.storedSessionId
+        validationToken = token
+        transportNotice = nil
+        LinkedBotDrafts.shared.flush()
+        sending = Task { [weak self, live] in
+            guard let self, let (_, id) = await self.primary(on: client), self.live === live,
+                  self.validationToken == token, self.valid(client) else { return }
+            self.sync()
+            guard self.visible, self.live === live, self.composer === composer,
+                  composer.pending == token, self.status == nil, !self.loading else {
+                self.cancelValidation(LinkedBotDraft.unsent)
                 return
             }
-            self.sync()
-            guard self.canSend, self.draft == text, self.live === live, self.valid(client) else { return }
-            self.draft = ""
+            guard let text = composer.validated(token, primary: id, expected: expected,
+                                                current: live.resolvedStoredId ?? live.storedSessionId) else {
+                self.primaryChanged = true
+                self.cancelValidation(LinkedBotDraft.unsent)
+                return
+            }
+            self.validationToken = nil
+            LinkedBotDrafts.shared.flush()
+            self.receipt = (token, text, nil)
+            // A resume or a busy retry can suspend before the actual RPC.
+            live.linkedCanSubmit = { [weak self, weak live] in
+                guard let self, let live, self.live === live, self.receipt?.token == token,
+                      composer.pending == token, self.client === client, !client.isShutDown,
+                      client.account.id == self.row.key.accountId, client.account.isOpenClaw == self.row.openClaw,
+                      self.links.accepts(self.source, row: self.row), !live.chatGone,
+                      (live.resolvedStoredId ?? live.storedSessionId) == id else { return false }
+                return self.sendStatus(live, client: client, submitting: true) == nil
+            }
+            live.onDraftReturned = { [weak self, weak live] _, reason in
+                guard let self, self.live === live, self.receipt?.token == token else { return }
+                self.finishReceipt(reason: reason)
+                self.sync()
+            }
+            // Keep the isolated session alive across Back, even without a screen.
+            // Bound that hold independently of frame delivery and transport timeouts.
+            self.deadline = Task { [self] in
+                do { try await Task.sleep(for: .seconds(90)) } catch { return }
+                guard self.live === live, self.receipt?.token == token else { return }
+                self.checkReceipt(live)
+                if self.receipt != nil {
+                    self.finishReceipt(reason: Self.unconfirmed)
+                    self.fail(Self.unconfirmed)
+                } else { self.sync() }
+            }
             live.send(text, display: text)
+            self.receipt?.row = live.linkedSubmission
             self.sync()
         }
     }
 
-    func loadOlder() { live?.loadOlder() }
+    private static let unconfirmed = LinkedBotDraft.unconfirmed
+
+    private func checkReceipt(_ chat: LiveChatSession) {
+        guard let receipt else { return }
+        // A previous turn can be confirmed by an event before its RPC returns.
+        // Its late RPC must not settle a newer bubble that is still pending.
+        if let id = receipt.row, let i = chat.indexById[id] {
+            guard !chat.messages[i].isPending else { return }
+            finishReceipt(reason: chat.messages[i].error == nil ? nil : Self.unconfirmed)
+        } else if let id = receipt.row, chat.linkedAccepted == id {
+            // History may already have replaced the local row.
+            finishReceipt()
+        }
+    }
+
+    private func finishReceipt(reason: String? = nil) {
+        guard let receipt else { return }
+        self.receipt = nil
+        deadline?.cancel()
+        deadline = nil
+        live?.onDraftReturned = nil
+        live?.linkedCanSubmit = nil
+        composer?.settle(receipt.token, returning: reason == nil ? nil : receipt.text, reason: reason)
+        LinkedBotDrafts.shared.flush()
+    }
+
+    func loadOlder() {
+        guard let live else { return }
+        if live.olderFailed { live.retryOlder() } else { live.loadOlder() }
+    }
 
     func sceneChanged(_ phase: ScenePhase) {
         if phase == .background {
-            drafts?.flush()
+            if composer != nil { LinkedBotDrafts.shared.flush() }
             if ownsClient { client?.appDidEnterBackground() }
         } else if phase == .active && ownsClient {
             client?.appDidBecomeActive()
@@ -671,23 +1014,21 @@ extension LinkedBots {
     }
 
     func leave() {
-        guard let live, live.messages.contains(where: { $0.isPending }) else { stop(); return }
-        // Keep the isolated client until the pending send settles. A refusal
-        // must return to this draft even if Back was tapped right after Send.
-        live.onChange = { [self] _ in
-            guard let live = self.live, !live.messages.contains(where: { $0.isPending }) else { return }
-            self.stop()
-        }
+        visible = false
+        if composer != nil { LinkedBotDrafts.shared.flush() }
+        if let live { checkReceipt(live) }
+        if receipt == nil { stop() }
     }
 
     func stop() {
         links.observe(observer, change: nil)
         sending?.cancel()
         sending = nil
-        checking = false
-        drafts?.flush()
-        drafts = nil
-        draft = ""
+        cancelValidation(LinkedBotDraft.unsent)
+        if let live { checkReceipt(live) }
+        finishReceipt(reason: Self.unconfirmed)
+        composer = nil
+        live?.linkedDeliveryClosed = true
         live?.onChange = nil
         live?.onDraftReturned = nil
         live?.onNotice = nil
@@ -696,8 +1037,9 @@ extension LinkedBots {
         if ownsClient { client?.shutdown() }
         ownsClient = false
         client = nil
-        messages = []
-        notice = nil
+        transcript.reset([])
+        primaryChanged = false
+        transportNotice = nil
         status = nil
         hasOlder = false
     }
@@ -718,10 +1060,10 @@ private struct LinkedBotConversation: View {
                 } actions: {
                     Button("Try Again") { attempt += 1 }
                 }
-            } else if model.loading && model.messages.isEmpty {
+            } else if model.loading && model.transcript.rows.isEmpty {
                 ProgressView("Opening chat…")
             } else {
-                transcript.safeAreaInset(edge: .bottom) { composer }
+                transcript.safeAreaInset(edge: .bottom) { LinkedBotComposer(model: model) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -739,24 +1081,11 @@ private struct LinkedBotConversation: View {
                 if model.hasOlder {
                     Button("Load earlier messages") { model.loadOlder() }
                 }
-                if model.messages.isEmpty {
+                if model.transcript.rows.isEmpty {
                     Text("No messages yet").foregroundStyle(Color.hqLabel2)
                 }
-                ForEach(model.messages) { message in
-                    let outgoing = message.role == .user
-                    let text = message.plainText
-                    if !text.isEmpty || message.error != nil {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if !text.isEmpty { Text(verbatim: text).textSelection(.enabled) }
-                            if let error = message.error { Text(verbatim: error).font(Font.hq(.footnote)) }
-                        }
-                        .font(Font.hq(.body))
-                        .foregroundStyle(outgoing ? Color.hqMeText : Color.hqLabel)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(outgoing ? Color.hqMeBubble : Color.hqBotBubble, in: RoundedRectangle(cornerRadius: 18))
-                        .padding(outgoing ? .leading : .trailing, 36)
-                        .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
-                    }
+                ForEach(model.transcript.rows) { row in
+                    LinkedBotBubble(row: row)
                 }
             }
             .padding()
@@ -764,8 +1093,33 @@ private struct LinkedBotConversation: View {
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
     }
+}
 
-    private var composer: some View {
+private struct LinkedBotBubble: View {
+    let row: LinkedBotTranscript.Bubble
+
+    var body: some View {
+        let outgoing = row.outgoing
+        let text = row.text
+        if !text.isEmpty || row.error != nil {
+            VStack(alignment: .leading, spacing: 4) {
+                if !text.isEmpty { Text(verbatim: text).textSelection(.enabled) }
+                if let error = row.error { Text(verbatim: error).font(Font.hq(.footnote)) }
+            }
+            .font(Font.hq(.body))
+            .foregroundStyle(outgoing ? Color.hqMeText : Color.hqLabel)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(outgoing ? Color.hqMeBubble : Color.hqBotBubble, in: RoundedRectangle(cornerRadius: 18))
+            .padding(outgoing ? .leading : .trailing, 36)
+            .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
+        }
+    }
+}
+
+private struct LinkedBotComposer: View {
+    @Bindable var model: LinkedBotChat
+
+    var body: some View {
         VStack(spacing: 6) {
             if let note = model.notice ?? model.status {
                 Text(note).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
@@ -775,7 +1129,7 @@ private struct LinkedBotConversation: View {
                     .font(Font.hq(.body))
                     .lineLimit(1...6)
                     .textFieldStyle(.roundedBorder)
-                    .disabled(model.checking)
+                    .accessibilityLabel("Message")
                     .accessibilityIdentifier("bots.linked.message")
                 Button(action: model.send) {
                     if model.checking { ProgressView() }

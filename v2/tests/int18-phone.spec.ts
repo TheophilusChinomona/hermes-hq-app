@@ -618,7 +618,7 @@ test('A cold restart preserves one encrypted call, reconciles late speech and re
       const page = await app.firstWindow()
       page.on('pageerror', (err) => errors.push(err.message))
       await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
-      await page.getByRole('button', { name: /Connected Account menu$/ }).waitFor()
+      await page.locator('.side-footer').getByRole('button', { name: /Connected/ }).waitFor()
       await page.getByTitle('Jasper', { exact: true }).waitFor()
       return { app, page }
     } catch (err) {

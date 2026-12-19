@@ -224,6 +224,7 @@ export class Fixture {
     const snapshot = (id: string) => ({
       session_id: id,
       stored_session_id: id,
+      authority_epoch: 1,
       messages: p.omit_messages ? [] : authorityHistory.get(this.threads.get(id)!) ?? [],
       display_messages: p.display_projection ? this.threads.get(id) ?? [] : undefined,
       message_count: authorityHistory.get(this.threads.get(id)!)?.length ?? this.threads.get(id)?.length ?? 0,
@@ -237,6 +238,7 @@ export class Fixture {
       pending:[...this.queueReceipts.values()].filter(q=>q.ref.session_id===id),
       info: {
         ...this.projectFolders.get(id),
+        profile_name: profile,
         archived: this.archivedSessions.has(id),
         title: this.titles.get(id) ?? (id.endsWith('-main') ? 'Bot Chat' : 'Other chat'),
         model: 'studio',
@@ -349,7 +351,7 @@ export class Fixture {
         const rows = this.threads.get(sid) ?? []
         const end = p.cursor ? Number(p.cursor) : rows.length
         const start = Math.max(0, end - p.limit)
-        return { rows: rows.slice(start, end), next_cursor: start ? String(start) : null, reset: !p.cursor, order: 'latest' }
+        return { session_id: sid, rows: rows.slice(start, end), next_cursor: start ? String(start) : null, reset: !p.cursor, order: 'latest' }
       }
       case 'session.resume':
         return snapshot(sid)

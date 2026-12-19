@@ -15,19 +15,38 @@ import { ProviderMark } from './ProviderMark'
 import {modelCatalog,alias} from '../shared/providerMenus'
 import {ProviderMenus} from './ProviderMenus'
 import { QuickUsage } from './QuickUsage'
+import { readProfileCatalog, useUsageProfile } from './useUsage'
 import { ChatModelPanel } from './ChatModelPanel'
 import {foldedProviders,foldProvider,favoriteKey,modelKey,modelKeys,modelLibrary,modelPrice,rememberModel,toggleModel} from '../shared/modelPreferences'
 
 // A preview is usable only within the same roster generation of this
 // gateway window. Never persist a provider catalog or act on cached prices.
-const previews=new WeakMap<Bot,ModelOptionsResult>()
+const previews = new WeakMap<Bot, { login: number; catalog: ModelOptionsResult }>()
+type ModelView = 'models' | 'details' | 'prices' | 'menus'
+type PickerProps = { bot: Bot; t: Thread; manage: boolean; chatKey: string }
 export function Model({ bot, t }: { bot: Bot; t: Thread }) {
   const manage = useHQ((s) => !!s.target)
   const key = useHQ((s) => s.key)
   return <ModelPicker key={manage ? bot.id : key} bot={bot} t={t} manage={manage} chatKey={key} />
 }
 
-function ModelPicker({ bot, t, manage, chatKey }: { bot: Bot; t: Thread; manage: boolean; chatKey: string }) {
+function ModelPicker(props: PickerProps) {
+  const usage = useUsageProfile(props.bot.id)
+  const [panel, view] = useState<ModelView>('models')
+  const [quick, setQuick] = useState(() => !props.manage && get().modal === 'quickThinking')
+  // Keep the current panel across login changes. All provider data,
+  // pending choices and pricing confirmations belong to just one login.
+  return <LoginPicker key={usage.id} {...props} usage={usage} panel={panel} view={view}
+    quick={quick} setQuick={setQuick} />
+}
+
+function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQuick }: PickerProps & {
+  usage: ReturnType<typeof useUsageProfile>
+  panel: ModelView
+  view: (panel: ModelView) => void
+  quick: boolean
+  setQuick: (quick: boolean) => void
+}) {
   const claw=useHQ(s=>s.host?.engine==='openclaw')
   const defaults = useBotModel(bot, manage)
   const advanced = useHQ((s) => canOpenAgent(s.host, 'settings', '#models'))
@@ -35,8 +54,6 @@ function ModelPicker({ bot, t, manage, chatKey }: { bot: Bot; t: Thread; manage:
   const readonly=useHQ(s=>s.host?.readOnly||s.status!=='online')
   const appearance=useHQ(s=>s.prefs.appearance)
   const library=useMemo(()=>modelLibrary(appearance),[appearance])
-  const [panel,view]=useState<'models'|'details'|'prices'|'menus'>('models')
-  const [quick, setQuick] = useState(() => !manage && get().modal === 'quickThinking')
   const [anchor] = useState(() => quick ? document.getElementById('composer')?.getBoundingClientRect() : undefined)
   const [priceRefresh,reprice]=useState(false)
   const [fast,accelerate]=useState<boolean>()
@@ -46,19 +63,20 @@ function ModelPicker({ bot, t, manage, chatKey }: { bot: Bot; t: Thread; manage:
   const waitForModels=appearance['hq.models.waitForCatalog']===true
   const folded=useMemo(()=>foldedProviders(appearance),[appearance])
   const result = useResource(
-    () =>
+    () => !claw && !sid && !priceRefresh ? readProfileCatalog(usage) :
       window.hq.rpc(bot.id, 'model.options', {
         session_id: sid,
         picker_usage: false,
         include_unconfigured: false,
         ...(priceRefresh ? { refresh: true } : {}),
       }),
-    [bot.id, sid,priceRefresh],!waitForModels,
+    [bot.id, sid, priceRefresh, usage],!waitForModels,
   )
-  useEffect(()=>{
-    if(!result.loading&&result.value)previews.set(bot,result.value)
-  },[bot,result.loading,result.value])
-  const preview=!waitForModels&&result.loading&&!result.value?previews.get(bot):undefined
+  useEffect(() => {
+    if (!result.loading && result.value) previews.set(bot, { login: usage.id, catalog: result.value })
+  }, [bot, usage.id, result.loading, result.value])
+  const last = !waitForModels && result.loading && !result.value ? previews.get(bot) : undefined
+  const preview = last?.login === usage.id ? last.catalog : undefined
   const search = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const [initial] = useState(() => {
@@ -319,7 +337,7 @@ function ModelPicker({ bot, t, manage, chatKey }: { bot: Bot; t: Thread; manage:
         {!claw && <button aria-pressed={panel==='prices'} onClick={()=>{view('prices');reprice(true)}}>Prices</button>}
         <button aria-pressed={panel==='menus'} onClick={()=>{filter('');view('menus')}}>Menus</button>
       </div>
-      {panel==='menus'?<ProviderMenus catalogOnly={claw} providers={raw} current={current} onDone={()=>view('models')}/>:panel==='details'?<ChatModelPanel thread={t} bot={bot} chatKey={chatKey} controls={controls.value} refresh={controls.reload} providers={providers} locked={locked} busy={busy} saving={saving}/>:<>
+      {panel==='menus'?<ProviderMenus catalogOnly={claw} providers={raw} current={current} onDone={()=>view('models')}/>:panel==='details'?<ChatModelPanel thread={t} bot={bot} chatKey={chatKey} controls={controls.value} refresh={controls.reload} locked={locked} busy={busy} saving={saving}/>:<>
       <div className="model-query" inert={busy}>
         <div className="search-field">
           <Search size={16} />
@@ -517,7 +535,7 @@ function ModelPicker({ bot, t, manage, chatKey }: { bot: Bot; t: Thread; manage:
             capabilities={capabilities}
           />
         )}
-        {quick && <QuickUsage chat={t} provider={current} providers={raw} />}
+        {quick && <QuickUsage chat={t} current={current} fallback={bot.provider} />}
         {quick && result.error && <p role="alert" className="error">{result.error}</p>}
         {confirm && (
           <p role="alert" className="hint">

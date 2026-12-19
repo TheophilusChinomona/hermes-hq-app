@@ -117,6 +117,22 @@ test('remote media ranges and downloads use the selected profile, path and chat,
   media.clear()
   await assert.rejects(responseBytes(new Response('overflow'),2),/too much/)
 })
+test('a remote reply picture checks its size before downloading from the original chat',async()=>{
+  const ref={profile:'atlas',sid:'studio',path:'/design/photo.png'}
+  const calls:string[]=[]
+  let size=3
+  const files=new RemoteFiles(async()=>({size}),async path=>{
+    calls.push(path)
+    return new Response('abc')
+  },new MediaStreams(),()=>'alice')
+  assert.throws(()=>files.check(ref))
+  files.track(ref.profile,ref.sid,[{...message,files:[{id:'x',name:'photo.png',mime:'image/png',bytes:0,path:ref.path}]}])
+  assert.equal((await files.replyImage(files.check(ref),10))?.data,'data:image/png;base64,YWJj')
+  assert.deepEqual(calls,['/api/fs/download?profile=atlas&path=%2Fdesign%2Fphoto.png&session_id=studio'])
+  size=11
+  assert.equal(await files.replyImage(files.check(ref),10),undefined)
+  assert.equal(calls.length,1)
+})
 test('remote folders bind profile, restrict nested Git changes and refuse traversal, switched roots and expired access',async()=>{
   let owner='alice'
   const http:GatewayHttp=async q=>{

@@ -56,7 +56,7 @@ function anchor(row?: Message) {
 
 // Retain only the identity of a read. Raw session messages can include model
 // instructions and inline images, and must never enter the page cache.
-function checkpoint(s: CanonicalSnapshot) {
+export function checkpoint(s: CanonicalSnapshot) {
   return JSON.stringify([
     s.session_id, s.stored_session_id, s.info?.profile_name, s.subscription_id,
     s.authority_epoch, s.execution_generation, s.replay_epoch, s.last_sequence,

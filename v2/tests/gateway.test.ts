@@ -967,3 +967,176 @@ test('list renames reject stale rows, changed owners, active work and responses 
     service.close()
   }
 })
+
+const settledSnapshot = () => ({
+  ...newSession, stored_session_id:'stored', replay_epoch:'epoch', authority_epoch:1,
+  execution_generation:1, message_count:1, running:false, revision:1, info:{ profile_name:'default', source:'gui' },
+})
+const exactPage = (text = 'First') => ({session_id:'stored',rows:[{row_id:1,role:'user',text,timestamp:10}]})
+
+test('background reconnect subscribes quietly and promotes live work without trusting previous rows', async t => {
+  let running = false, changed = false
+  const { service, clients, events } = fixture(method => {
+    if (method === 'session.resume') return {
+      ...settledSnapshot(), running, info: { profile_name: changed ? 'other' : 'default', source: 'gui' },
+    }
+    if (method === 'session.transcript') return exactPage()
+    throw Error(method)
+  })
+  t.after(() => service.close())
+  const resume = () => service.open({ profile: 'default', sid: 'stored', background: true })
+  const idle = await resume()
+  assert.equal(idle.subscriptionOnly, true)
+  assert.equal(idle.historyToken, undefined)
+  assert.ok(service.hasChat('default', 'stored'))
+  assert.deepEqual(clients[0].calls.map(item => item.method), ['session.resume'])
+  running = true
+  const live = await resume()
+  assert.equal(live.running, true)
+  assert.equal(live.rows[0].text, 'First')
+  changed = true
+  await assert.rejects(resume(), /changed/)
+  clients[0].emit('event', { type: 'gateway.reconnecting' })
+  clients[0].emit('exit', null)
+  assert.equal(service.hasChat('default', 'stored'), false)
+  assert.deepEqual(events.filter(e => e.kind === 'connection').map(e => e.state), ['reconnecting'])
+})
+
+test('a warm transcript requires a current attach, exact replay fence, and no intervening session edit', async t => {
+  let snapshot = settledSnapshot()
+  let pages = 0, resumes = 0
+  const {service,clients}=fixture(method=>{
+    if (method==='session.resume') {resumes++; return {...snapshot}}
+    if (method==='session.transcript') {pages++; return exactPage()}
+    throw Error(method)
+  })
+  t.after(()=>service.close())
+  const open=(historyToken?:string)=>service.open({profile:'default',sid:'stored',historyToken})
+  const first=await open()
+  assert.ok(first.historyToken)
+  const reads=pages
+  for(let i=0;i<25;i++) assert.equal((await open(first.historyToken)).reuseHistory,true)
+  assert.equal(pages,reads)
+  assert.equal(resumes,26)
+  for (const changed of [{last_sequence:9},{authority_epoch:2},{execution_generation:4},
+                         {revision:8},{replay_epoch:'new'},{message_count:12},{subscription_id:'replaced'}]){
+    const before=await open()
+    assert.ok(before.historyToken)
+    snapshot={...snapshot,...changed}
+    const after=await open(before.historyToken)
+    assert.ok(!after.reuseHistory)
+    assert.equal(after.rows[0].text,'First')
+  }
+  const fresh=await open()
+  clients[0].emit('event',{type:'sessions.changed',session_id:'stored',payload:{}})
+  assert.ok(!(await open(fresh.historyToken)).reuseHistory)
+  const updated=await open()
+  clients[0].emit('event',{type:'session.replay_gap',session_id:'stored',payload:{}})
+  assert.ok(!(await open(updated.historyToken)).reuseHistory)
+  const current=await open()
+  snapshot={...snapshot,running:true}
+  const running=await open(current.historyToken)
+  assert.ok(!running.reuseHistory && !running.historyToken)
+})
+
+test('a page that beats resume cannot be certified by a later snapshot',async t=>{
+  let release!:()=>void
+  const wait=new Promise<void>(resolve=>{release=resolve})
+  let pages=0
+  const {service}=fixture(method=>{
+    if(method==='session.resume')return wait.then(settledSnapshot)
+    if(method==='session.transcript')return exactPage(++pages===1?'Stale':'Updated')
+    throw Error(method)
+  })
+  t.after(()=>service.close())
+  const open=service.open({profile:'default',sid:'stored'})
+  await new Promise(resolve=>setImmediate(resolve))
+  release()
+  const page=await open
+  assert.equal(page.rows[0].text,'Updated')
+  assert.equal(pages,2)
+})
+
+test('an unverified side chat never publishes an early page on a conflicting identity', async t=>{
+  const {service,events}=fixture(async method=>{
+    if(method==='session.transcript')return exactPage()
+    if(method==='session.resume'){
+      await new Promise(resolve=>setTimeout(resolve,160))
+      return {...settledSnapshot(),info:{profile_name:'other'}}
+    }
+    throw Error(method)
+  })
+  t.after(()=>service.close())
+  await assert.rejects(service.open({profile:'default',sid:'stored',opening:'open-id'}),/conversation changed/)
+  assert.ok(!events.some(e=>e.kind==='openingHistory'))
+})
+
+test('events during page enrichment and legacy pages cannot mint warm history tokens',async t=>{
+  let identified=true
+  const {service,clients}=fixture(async method=>{
+    if(method==='session.resume')return settledSnapshot()
+    if(method==='session.transcript'){
+      if(identified)clients[0].emit('event',{type:'sessions.changed',session_id:'stored',payload:{}})
+      return {...exactPage(),session_id:identified?'stored':undefined}
+    }
+    throw Error(method)
+  })
+  t.after(()=>service.close())
+  assert.ok(!(await service.open({profile:'default',sid:'stored'})).historyToken)
+  identified=false
+  assert.ok(!(await service.open({profile:'default',sid:'stored'})).historyToken)
+})
+
+test('a confirmed rename permits only the unchanged main page to be read until the handle catches up',async t=>{
+  let owner='previous', identified=true
+  const {service}=fixture((method,params)=>{
+    if (method==='session.resume') return {...settledSnapshot(),session_id:params.session_id,info:{profile_name:owner}}
+    if (method==='session.transcript') return {...exactPage(),session_id:identified?params.session_id:undefined}
+    throw Error(method)
+  })
+  t.after(()=>service.close())
+  const prior={name:'previous',path:'/profiles/previous',canonical_session:{id:'stored',resolved_id:'stored'}}
+  const next=service.profiles.rows.get('other')!
+  next.canonical_session={...prior.canonical_session}
+  service.profiles.rows.set(prior.name,prior)
+  const open=(sid='stored')=>service.open({profile:'other',sid})
+  await assert.rejects(open(),/conversation changed/)
+  service.forgetProfile('previous','other')
+  const chat=await open()
+  assert.match(chat.readonly!,/updating the Bot handle/)
+  assert.equal(chat.rows[0].text,'First')
+  assert.ok(!chat.historyToken && !service.hasChat('other','stored'))
+  await assert.rejects(open('elsewhere'),/conversation changed/)
+  identified=false
+  await assert.rejects(open(),/updating the Bot handle/)
+  identified=true
+  service.profiles.rows.set(prior.name,prior)
+  await assert.rejects(open(),/conversation changed/)
+  service.profiles.rows.delete(prior.name)
+  owner='other'
+  assert.ok(!(await open()).readonly)
+  owner='previous'
+  await assert.rejects(open(),/conversation changed/)
+})
+
+test('opening local history issues only user tickets and never waits for thumbnail I/O', async t => {
+  const path = '/profiles/default/cache/documents/native-inputs/' + 'a'.repeat(64) + '/one.png'
+  const { service } = fixture(method => {
+    if (method === 'session.resume') return settledSnapshot()
+    if (method === 'session.transcript') return exactPage('Photo\n@image:' + path)
+    throw Error(method)
+  })
+  t.after(() => service.close())
+  const previews = service.files.thumbnails!
+  const resolve = t.mock.method(previews, 'resolve', () => new Promise<string>(() => {}))
+  const page = await service.open({ profile: 'default', sid: 'stored' })
+  const file = page.rows[0].files![0]
+  assert.ok(file.thumbnail)
+  assert.equal(file.url, undefined)
+  assert.equal(resolve.mock.callCount(), 0)
+  const short = await service.page('default', 'stored', undefined, 18)
+  assert.equal(short.rows[0].files?.[0].thumbnail, undefined)
+  resolve.mock.restore()
+  service.profiles.rows.get('default')!.path = '/different'
+  assert.equal(previews.resolve(file.thumbnail), undefined)
+})

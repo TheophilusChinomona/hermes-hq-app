@@ -93,7 +93,11 @@ async function verify(root: string, local: string) {
   const ref = { key: profile + '::' + sid, profile }
   current.continuity.remember({ ...ref, ids: open.attachments!.map((f) => f.id) })
   const restored = start()
-  const picks = await restored.continuity.restore(ref)
+  const generation = 'migration-test'
+  restored.continuity.index(generation)
+  const picks = await restored.continuity.restore({ ...ref, generation })
+  await restored.continuity.restore({ generation, finish: true })
+  assert.ok(picks)
   assert.equal(picks.length, 16)
   const names: string[] = []
   const gateway = {

@@ -25,6 +25,76 @@ async function menu(page:Page,name:string){
  await row(page).click({button:'right'})
  await page.getByRole('menuitem',{name,exact:true}).click()
 }
+test('a covered group receives one notification from its existing history delta', async ({
+  hq: { app, page, server },
+}) => {
+  await app.evaluate(({ Notification }) => {
+    const alerts: string[] = []
+    Reflect.set(globalThis, 'groupNotices', alerts)
+    Notification.isSupported = () => true
+    Notification.prototype.show = function () { alerts.push(this.title) }
+  })
+  const { room, refresh } = await seed(page, server)
+  await row(page).click()
+  await expect(page.locator('.chat-name')).toHaveText('Book club')
+  await expect.poll(() => server.calls.some(c => c.method === 'groups.state')).toBe(true)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  const logs = () => server.calls.filter(c => c.method === 'groups.log').length
+  const before = logs()
+  server.roomLogs.get(room_id)!.push({
+    kind: 'message.member', seq: ++room.latest_seq, event_id: 'private-event',
+    actor: { kind: 'member', id: 'seat-b', profile: 'jasper' },
+    payload: { text: 'Friday agenda' }, created_at: Date.now() / 1000,
+  })
+  refresh()
+  const notices = () => app.evaluate(() => Reflect.get(globalThis, 'groupNotices'))
+  await expect.poll(notices).toEqual(['Book club'])
+  const previous = server.calls.length
+  refresh()
+  await expect.poll(() => server.calls.slice(previous).some(c => c.method === 'groups.state')).toBe(true)
+  expect(await notices()).toEqual(['Book club'])
+  expect(logs()).toBe(before + 1)
+})
+
+test('native minimize suspends group and preview polling even if Chromium says visible', async ({
+  hq: { app, page, server },
+}) => {
+  await page.clock.install()
+  await page.reload()
+  const { driver } = await seed(page, server)
+  await row(page).click()
+  await page.locator('#composer').fill('Hold this group draft')
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true })
+    document.addEventListener('hq-window-visibility', () => {
+      const root = document.documentElement
+      root.dataset.changes = String(Number(root.dataset.changes || 0) + 1)
+    })
+  })
+  const win = await app.browserWindow(page)
+  try {
+    await win.evaluate(w => w.minimize())
+    await expect(page.locator('html')).toHaveAttribute('data-changes', '1', { timeout: 13_000 })
+    const start = server.calls.length
+    await page.clock.fastForward(135_000)
+    await page.evaluate(() => window.hq.rpc('default', 'model.options', {}))
+    expect(server.calls.slice(start).filter(c =>
+      ['profiles.list', 'groups.list', 'groups.state', 'groups.log'].includes(c.method))).toEqual([])
+    driver.pending_actions = [approval('restored')]
+  } finally {
+    await win.evaluate(w => { w.restore(); w.show(); w.focus() })
+    await win.dispose()
+  }
+  await expect(page.getByRole('group', { name: 'Group requests' })).toContainText('Read notes restored')
+  await expect(page.locator('#composer')).toHaveValue('Hold this group draft')
+  expect(server.calls.some(c => c.method === 'approval.respond')).toBe(false)
+})
+
 test('group approval follows the exact request, notices changes, handles remote settlement and continues a bounded discussion once', async({hq:{page,server,resize}})=>{
  const {room,driver,refresh}=await seed(page,server,[approval('one'),approval('two')])
  await row(page).click()
@@ -203,4 +273,99 @@ test('timed and permanent room mutes survive reload without muting a member or d
   await menu(page,'Unmute')
   await expect.poll(async()=> (await prefs()).muted).not.toContain(room)
   await expect(page.locator('#composer')).toHaveValue('Member draft')
+})
+
+test('a burst during a held group delta fetches the missing event and an approval, then reuses history',async({hq:{page,server}})=>{
+ const answer=server.answer.bind(server)
+ let unblock!:()=>void
+ const delayed=new Promise<void>(resolve=>{unblock=resolve})
+ let waiting=false
+ server.answer=(profile,method,params)=>{
+   const value=answer(profile,method,params)
+   if(method==='groups.state')return {...structuredClone(value as object),change_events:true}
+   if(method==='groups.log'&&params.since_seq===1&&!waiting){
+     waiting=true
+     return delayed.then(()=>value)
+   }
+   return value
+ }
+ const {room,driver,refresh}=await seed(page,server)
+ const append=(text:string)=>{
+   const seq=++room.latest_seq
+   server.roomLogs.get(room_id)!.push({kind:'message.user',actor:{kind:'user',id:'reader'},
+     payload:{text},event_id:'item'+seq,seq,created_at:Date.now()/1000})
+ }
+ append('First entry')
+ await row(page).click()
+ await expect(page.locator('.chat .message')).toHaveCount(1)
+ append('Delayed entry')
+ refresh()
+ await expect.poll(()=>waiting).toBe(true)
+ const start=server.calls.length
+ append('Final entry')
+ driver.pending_actions=[approval('overlap')]
+ for(let i=0;i<20;i++)refresh()
+ await expect.poll(()=>server.calls.slice(start).some(c=>c.method==='groups.list')).toBe(true)
+ unblock()
+ await expect(page.locator('.chat .message')).toHaveCount(3)
+ await expect(page.getByRole('group',{name:'Group requests'})).toContainText('Read notes overlap')
+ expect(server.calls.slice(start).filter(c=>c.method==='groups.log').map(c=>c.params.since_seq)).toEqual([2])
+ const unchanged=server.calls.length
+ driver.pending_actions=[approval('no-log')]
+ refresh()
+ await expect(page.getByRole('group',{name:'Group requests'})).toContainText('Read notes no-log')
+ expect(server.calls.slice(unchanged).filter(c=>c.method==='groups.log')).toHaveLength(0)
+})
+
+test('a gap gets one full page and a mismatched authority never replaces verified group history',async({hq:{page,server}})=>{
+ const {room,refresh}=await seed(page,server)
+ Object.assign(room,{authority_gateway_id:'host',authority_epoch:3})
+ const add=(seq:number)=>({kind:'message.user',actor:{kind:'user',id:'reader'},payload:{text:'Entry '+seq},
+   event_id:'item'+seq,seq,created_at:Date.now()/1000})
+ const answer=server.answer.bind(server)
+ let stale=false
+ server.answer=(profile,method,params)=>{
+   const result=answer(profile,method,params)
+   if(method==='groups.log'){
+     const authority={gateway_id:'host',epoch:stale?4:3}
+     return params.since_seq===1?{events:[add(3)],authority}:{...result as object,authority}
+   }
+   return result
+ }
+ room.latest_seq=1
+ server.roomLogs.set(room_id,[add(1)])
+ await row(page).click()
+ await expect(page.locator('.chat .message')).toHaveCount(1)
+ const start=server.calls.length
+ room.latest_seq=3
+ server.roomLogs.set(room_id,[add(1),add(2),add(3)])
+ refresh()
+ await expect(page.locator('.chat .message')).toHaveCount(3)
+ expect(server.calls.slice(start).filter(c=>c.method==='groups.log').map(c=>c.params.since_seq)).toEqual([1,0])
+ stale=true
+ room.latest_seq=4
+ server.roomLogs.get(room_id)!.push(add(4))
+ refresh()
+ await expect(page.getByText('The group changed while loading. Refresh the group and try again.')).toBeVisible()
+ await expect(page.locator('.chat .message')).toHaveCount(3)
+ await expect(page.locator('.chat .message').last()).toContainText('Entry 3')
+})
+
+test('a legacy group with a missing prefix is readable but does not establish a reusable cursor',async({hq:{page,server}})=>{
+ const {room,refresh}=await seed(page,server)
+ const entry=(seq:number)=>({kind:'message.member',seq,event_id:'event-'+seq,
+   actor:{kind:'member',id:'seat-b',profile:'jasper'},payload:{text:'Group entry '+seq},created_at:Date.now()/1000})
+ room.latest_seq=2
+ server.roomLogs.set(room_id,[entry(2)])
+ await row(page).click()
+ const messages=page.locator('.chat .assistant .bubble')
+ await expect(messages).toHaveText(['Group entry 2'])
+ await page.locator('#composer').fill('Draft on a partial page')
+ const start=server.calls.length
+ server.roomLogs.set(room_id,[entry(1),entry(2)])
+ refresh()
+ await expect(messages).toHaveText(['Group entry 1','Group entry 2'])
+ const reads=server.calls.slice(start).filter(c=>c.method==='groups.log')
+ expect(reads.some(c=>c.params.since_seq===0&&c.params.limit===180)).toBe(true)
+ await expect(page.locator('#composer')).toHaveValue('Draft on a partial page')
 })

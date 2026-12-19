@@ -5,6 +5,13 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d /tmp/hqb-face-contract.XXXXXXXX)"
 trap 'rm -rf "$work"' EXIT
 
+# Desktop must ship the same authored clips as the pinned native renderer.
+scripts/export-face-motion.sh > "$work/hq-motion.json"
+if ! cmp -s "$work/hq-motion.json" src/hq/heads/hq-motion.json; then
+  echo 'HQ motion data differs from the native Shapes routines. Regenerate it with scripts/export-face-motion.sh.' >&2
+  exit 1
+fi
+
 python3 -B - "$work" <<'PY'
 from pathlib import Path
 import subprocess, sys

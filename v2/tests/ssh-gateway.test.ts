@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import SSH, { type Connection } from 'ssh2'
 import { WebSocketServer } from 'ws'
-import { validateHost, SSHSignIn, isSSHRecord } from '../electron/sshIdentity'
+import { checkedSSHKey, validateHost, SSHSignIn, isSSHRecord } from '../electron/sshIdentity'
 import { SSHGateway, pageToken } from '../electron/sshGateway'
 import { sshPreviewTarget } from '../src/shared/ssh'
 const host = { host: '127.0.0.1', port: 22, dashboard: 9119, user: 'fixture' }
@@ -32,6 +32,20 @@ test('only reviewed loopback HTTP previews and pinned SSH inputs are eligible', 
     assert.throws(() => validateHost({ ...host, ...bad }))
   assert.equal(pageToken('__HERMES_SESSION_TOKEN__ = "tiny"'), undefined)
 })
+test('only fresh SSH identities can retry a rejected encoding and retries are bounded', (t) => {
+  const good = checkedSSHKey()
+  let attempts = 0
+  const generate = t.mock.method(SSH.utils, 'generateKeyPairSync', () => ({
+    private: ++attempts === 2 ? good.privateKey : 'invalid fixture',
+  }))
+  assert.throws(() => checkedSSHKey('invalid saved key'), /Could not open/)
+  assert.equal(generate.mock.callCount(), 0)
+  assert.equal(checkedSSHKey().privateKey, good.privateKey)
+  assert.equal(attempts, 2)
+  assert.throws(() => checkedSSHKey(), /Could not open/)
+  assert.equal(attempts, 5)
+})
+
 test(
   'SSH inspection, pin, private requests, WebSockets and invalidation use only the selected test host',
   { timeout: 18000 },
@@ -79,7 +93,7 @@ test(
     await once(web, 'listening')
     const dashboard = (web.address() as { port: number }).port
     const peers = new Set<Connection>()
-    const ssh = new SSH.Server({ hostKeys: [SSH.utils.generateKeyPairSync('ed25519').private] }, (peer) => {
+    const ssh = new SSH.Server({ hostKeys: [checkedSSHKey().privateKey] }, (peer) => {
       peers.add(peer)
       peer.on('error', () => {})
       peer.on('close', () => {

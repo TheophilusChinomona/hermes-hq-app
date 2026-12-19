@@ -3,12 +3,15 @@ import assert from 'node:assert/strict'
 import type { DesktopEvent, Thread } from '../src/shared/types'
 import {
   canCancelQueuedMessage,
+  DeferredChat,
+  streamDelta,
   emptyThread,
   eventIn,
   extractFiles,
   fileLinks,
   mergeMessages,
   shortResult,
+  streamEvents,
   toMessages,
 } from '../src/shared/messages'
 
@@ -30,6 +33,69 @@ const event = (
   run: 'run',
 })
 const fresh = () => ({ ...emptyThread('desk'), sid: 'thread-1' })
+
+test('deferred chat drops provider-only fields and resyncs overflows without losing requests or receipts', () => {
+  const first = streamDelta(event('message.delta', { text: 'private', content: 'private', display_content: 'ok' }))
+  const hidden = streamDelta(event('message.delta', { model_only: true, text: 'private', replace: true }))
+  assert.equal(first.payload.text, 'ok')
+  assert.doesNotMatch(JSON.stringify([first, hidden]), /private/)
+  for (const text of ['a', 'x'.repeat(2 * 1024 * 1024 + 1)]) {
+    const pending = new DeferredChat()
+    const request = event('approval.request'), done = event('message.complete')
+    pending.push(first)
+    pending.push(request)
+    const chunk = event('message.delta', { text })
+    for (let i = 0; i < 20000; i++) pending.push(chunk)
+    pending.push(done)
+    assert.equal(pending.overflow, true)
+    assert.equal(pending.destination?.sid, 'thread-1')
+    assert.deepEqual(pending.events, [request, done])
+  }
+})
+
+test('a held receipt keeps more than four thousand single-character deltas and completes exactly once', () => {
+  const pending = new DeferredChat()
+  for (let i = 0; i < 4097; i++) pending.push(streamDelta(event('message.delta', { text: 'x', offset: i }, i+1)))
+  assert.equal(pending.overflow, false)
+  const chat = streamEvents(fresh(), pending.events as ReturnType<typeof event>[])
+  const complete = eventIn(chat, event('message.complete', { status: 'completed' }, 4098))
+  assert.equal(complete.rows.length, 1)
+  assert.equal(complete.rows[0].text, 'x'.repeat(4097))
+})
+
+test('a hidden replacement prefix cannot move a bubble ahead of an intervening notice', () => {
+  let chat = eventIn(fresh(), event('message.delta', { segment: 1, text: 'First' }), 100)
+  chat = eventIn(chat, event('status.update', { kind: 'fallback', text: 'Switching to fallback provider' }, 2), 100)
+  const batch = [
+    event('message.delta', { segment: 1, text: 'S', replace: true }, 3),
+    event('message.delta', { segment: 1, text: 'econd' }, 4),
+  ]
+  assert.deepEqual(streamEvents(chat, batch, 101), batch.reduce((t, e) => eventIn(t, e, 101), chat))
+})
+
+test('stream batches match sequential reduction across replay, redaction, replacement and Unicode', () => {
+  const chunks = ['🍂', 'A', ' ', '東京', 'ß', '👩‍💻', '<think>', 'draft', '</think>', 'done']
+  let seed = 37
+  const random = (n: number) => (seed = (seed * 16807) % 2147483647) % n
+  for (let run = 0; run < 120; run++) {
+    let offset = 0, segment = 0
+    const events = Array.from({ length: 80 }, (_, i) => {
+      const text = chunks[random(chunks.length)]
+      const replace = random(10) === 0
+      if (random(12) === 0) { segment++; offset = 0 }
+      if (replace) offset = 0
+      const frame = event(i % 29 === 2 ? 'thinking.delta' : 'message.delta', {
+        segment, text, offset, replace, model_only: random(19) === 0,
+        ...(random(11) === 0 && { display_content: '' }),
+      }, random(9) === 0 ? Math.max(1, i - 3) : i + 1, random(9) === 0 ? 1 : 2, i < 60 ? 'a' : 'b')
+      offset += text.length
+      return frame
+    })
+    const initial = eventIn(fresh(), event('message.start', {}, 0), 100)
+    const expected = events.reduce((chat, item) => eventIn(chat, item, 101), initial)
+    assert.deepEqual(streamEvents(initial, events, 101), expected, 'sequence ' + run)
+  }
+})
 const apply = (
   chat: Thread,
   type: string,

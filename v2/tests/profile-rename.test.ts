@@ -191,3 +191,21 @@ test('text draft transfer refuses collisions and keeps every original when local
   assert.equal(data['hq.draft:studio::'], undefined)
   assert.equal(data['hq.draft:studio-2::'], '"Another"')
 })
+
+test('rename binds a main chat created after startup and refuses its replacement', async () => {
+  for (const swapped of [false, true]) {
+    let rows: object[] = [primary, { ...studio, canonical_session: undefined }]
+    const profiles = new Profiles(
+      () => ({ request: async () => ({ profiles: rows }) }) as unknown as GatewayClient,
+      async () => {},
+    )
+    await profiles.list()
+    rows = [primary, studio]
+    const changing = profiles.changeHandle(question, async () => {
+      rows = [primary, swapped ? { ...moved, canonical_session: { id: 'different' } } : moved]
+      return { ok: true, name: moved.name, path: moved.path }
+    })
+    if (swapped) await assert.rejects(changing, /confirm/)
+    else assert.equal((await changing).session, studio.canonical_session.id)
+  }
+})

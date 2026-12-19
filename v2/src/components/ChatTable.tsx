@@ -26,7 +26,7 @@ function readTable(table:HTMLTableElement):Snapshot{
 export function ChatTable({children}:{children:ReactNode}){
   const table=useRef<HTMLTableElement>(null)
   const [data,open]=useState<Snapshot>()
-  return <div className="message-table">
+  return <div className="message-table" data-keep-history={!!data || undefined}>
     <div className="table-scroll"><table ref={table}>{children}</table></div>
     <button className="table-expand" onClick={()=>{if(table.current)open(readTable(table.current))}}>
       <Maximize2 size={13} aria-hidden="true"/> Expand table

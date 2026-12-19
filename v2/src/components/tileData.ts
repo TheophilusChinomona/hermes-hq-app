@@ -109,8 +109,9 @@ const pending = new Map<string, { task: Promise<ReadResult>; waiting: Set<() => 
 function drain() {
   while (running < 3 && queue.length) queue.shift()!()
 }
-async function readTile(pin: Tile) {
+async function readTile(pin: Tile, wanted: () => boolean) {
   const file = await window.hq.call('tilePreview', tileReference(pin))
+  if (!wanted()) throw Error('Preview closed.')
   let data: Dashboard | undefined
   if (file.type === 'text' && /\.html?$/i.test(file.name)) {
     const template = document.createElement('template')
@@ -134,8 +135,9 @@ function queued(key: string, pin: Tile, active: () => boolean) {
   const task = new Promise<ReadResult>((resolve, reject) => {
     queue.push(() => {
       running++
-      if (![...waiting].some((visible) => visible())) reject(Error('Preview closed.'))
-      else readTile(pin).then(resolve, reject)
+      const wanted = () => [...waiting].some((visible) => visible())
+      if (!wanted()) reject(Error('Preview closed.'))
+      else readTile(pin, wanted).then(resolve, reject)
     })
   }).finally(() => {
     running--
@@ -147,7 +149,7 @@ function queued(key: string, pin: Tile, active: () => boolean) {
   return task
 }
 type Reading = { key: string; result?: ReadResult; loading: boolean; error?: string; failures: number }
-export function useTileData(pin: Tile, refreshOnBoardRead = true) {
+export function useTileData(pin: Tile, refreshOnBoardRead = true, fresh = false) {
   const key = tileSource(pin)
   // A fresh board from Tiles or Favorites can point to updated contents
   // at the same path. Keep the previous result while that read is pending.
@@ -158,9 +160,14 @@ export function useTileData(pin: Tile, refreshOnBoardRead = true) {
   useEffect(() => {
     let active = true
     store((old) => (old.key === key ? { ...old, loading: true } : { key, loading: true, failures: 0 }))
-    queued(key, pin, () => active)
+    // A restored monitor may still have an earlier, pre-hide read in flight.
+    // Wait it out, but never present that result as the newly authorized read.
+    const prior = fresh && !state.result ? pending.get(key)?.task : undefined
+    const read = () => queued(key, pin, () => active)
+    const request = prior ? prior.catch(() => {}).then(() => active ? read() : undefined) : read()
+    request
       .then((result) => {
-        if (active) store({ key, result, loading: false, failures: 0 })
+        if (active && result) store({ key, result, loading: false, failures: 0 })
       })
       .catch((error) => {
         if (active)
@@ -169,7 +176,7 @@ export function useTileData(pin: Tile, refreshOnBoardRead = true) {
     return () => {
       active = false
     }
-  }, [key, snapshot, pin.version, tick])
+  }, [key, snapshot, pin.version, tick, fresh])
   const result = state.key === key ? state.result : undefined
   return {
     value: result?.file,

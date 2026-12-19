@@ -2,12 +2,12 @@ import { hold } from './support/hold'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile, realpath } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile, realpath } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DeviceAttachmentLimit } from '../electron/attachmentLimit'
 import { megabyte } from '../src/shared/attachmentLimit'
-import { Files } from '../electron/files'
+import { Files, replyImageBytes } from '../electron/files'
 import { Uploads } from '../electron/uploads'
 import { groupFileError, roomAttachments } from '../src/shared/room-files'
 import { extractFiles } from '../src/shared/messages'
@@ -192,10 +192,16 @@ test('inline thumbnails need a matching user image in this profile’s verified 
   const bot: Message = { id: 'a', role: 'assistant', time: 2, ...extractFiles('Two\nMEDIA: ' + path) }
   assert.equal(user.text, 'One')
   assert.equal(user.files?.[0]?.path, path)
-  await files.thumbnails([user], join(dir, 'other'))
+  const previews = files.thumbnails!
+  previews.offer([user], join(dir, 'other'), () => true)
+  assert.equal(user.files?.[0].thumbnail, undefined)
   assert.equal(user.files?.[0].url, undefined)
-  await files.thumbnails([user, bot], dir)
-  assert.equal(user.files?.[0].url, 'data:image/png;base64,' + data.toString('base64'))
+  previews.offer([user, bot], dir, () => true)
+  const ticket = user.files![0].thumbnail!
+  assert.ok(ticket)
+  assert.equal(user.files?.[0].url, undefined)
+  assert.equal(await previews.resolve(ticket), 'data:image/png;base64,' + data.toString('base64'))
+  assert.equal(bot.files?.[0].thumbnail, undefined)
   assert.equal(bot.files?.[0].url, undefined)
   await writeFile(path, 'changed')
   const changed: Message = {
@@ -204,9 +210,55 @@ test('inline thumbnails need a matching user image in this profile’s verified 
     time: 1,
     ...extractFiles('[Image attached at: ' + path + ']', true),
   }
-  await files.thumbnails([changed], dir)
+  previews.offer([changed], dir, () => true)
+  assert.equal(await previews.resolve(changed.files![0].thumbnail!), undefined)
+  assert.equal(await previews.resolve(ticket), undefined)
   assert.equal(changed.files?.[0].path, path)
   assert.equal(changed.files?.[0].url, undefined)
+})
+
+test('a reply picture loads only when delivered from the Bot’s folder or the chat workspace', async (t) => {
+  const dir = await folder(t)
+  const home = join(dir, 'bot')
+  const work = join(dir, 'project')
+  const other = join(dir, 'private')
+  for (const path of [home, work, other]) await mkdir(path)
+  let limit = 100
+  const files = new Files(dir, false, undefined, () => limit)
+  const add = async (path: string, data = 'picture') => {
+    await writeFile(path, data)
+    files.track([{ id: 'a', role: 'assistant', time: 1, ...extractFiles('MEDIA:' + path) }])
+    return path
+  }
+  const roots = [home, work, undefined]
+  const own = await add(join(home, 'one.png'))
+  assert.equal((await files.replyImage(own, roots))?.data, 'data:image/png;base64,' + Buffer.from('picture').toString('base64'))
+  assert.ok(await files.replyImage(await add(join(work, 'two.jpg')), roots))
+  const secret = await add(join(other, 'three.png'))
+  assert.equal(await files.replyImage(secret, roots), undefined)
+  assert.equal((await files.inspect(secret)).type, 'image')
+  // Neither a link out of the folder nor a sibling with the same prefix counts.
+  const link = join(home, 'link.png')
+  await symlink(secret, link)
+  files.track([{ id: 'b', role: 'assistant', time: 1, ...extractFiles('MEDIA:' + link) }])
+  assert.equal(await files.replyImage(link, roots), undefined)
+  await mkdir(home + '-old')
+  assert.equal(await files.replyImage(await add(join(home + '-old', 'x.png')), roots), undefined)
+  // A workspace at or above the home folder grants nothing.
+  assert.equal(await files.replyImage(secret, ['/', homedir()]), undefined)
+  await writeFile(join(home, 'unmentioned.png'), 'picture')
+  assert.equal(await files.replyImage(join(home, 'unmentioned.png'), roots), undefined)
+  for (const name of ['page.html', 'drawing.svg'])
+    assert.equal(await files.replyImage(await add(join(home, name)), roots), undefined)
+  files.track([{ id: 'c', role: 'assistant', time: 1, ...extractFiles('MEDIA:' + join(home, 'gone.png')) }])
+  assert.equal(await files.replyImage(join(home, 'gone.png'), roots), undefined)
+  const large = await add(join(home, 'large.png'), 'x'.repeat(megabyte + 1))
+  assert.ok(await files.replyImage(large, roots))
+  limit = 1
+  assert.equal(await files.replyImage(large, roots), undefined)
+  limit = 100
+  await writeFile(large, Buffer.alloc(replyImageBytes + 1))
+  assert.equal(await files.replyImage(large, roots), undefined)
 })
 
 test('a cancelled room upload cannot submit later, cancel a retry or overwrite its file progress', async t => {

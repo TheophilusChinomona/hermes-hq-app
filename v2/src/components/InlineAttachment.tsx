@@ -13,6 +13,7 @@ type Result = { file: FilePreview; page?: string } | { error: string }
 
 // Clicking an inline preview is the same explicit read as opening the viewer.
 // No document loads merely because a Bot mentioned a path in its reply.
+// Delivered pictures have their own, narrower read in ReplyImage.
 function Preview({ request, close }: { request: Request; close: () => void }) {
   const [result, show] = useState<Result>()
   const { file, owner } = request

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import './tokens.css'
 import './base.css'
@@ -6,8 +7,9 @@ import './components/tileWindow.css'
 import { NativeTile } from './components/NativeTile'
 import type { ReportPage } from './shared/tileWindow'
 
-function WindowPage({ page }: { page: ReportPage }) {
+function WindowPage({ page }: { page: ReportPage | null }) {
   const [report, expand] = useState(false)
+  if (!page) return null
   return (
     <main className="tile-window" data-expanded={report}>
       <header className="tile-window-header">
@@ -41,8 +43,13 @@ function WindowPage({ page }: { page: ReportPage }) {
   )
 }
 const root = createRoot(document.getElementById('root')!)
-const feed = (window as unknown as { tileFeed: (show: (p: ReportPage) => void) => void }).tileFeed
+const feed = (window as unknown as { tileFeed: (show: (p: ReportPage | null) => void) => void }).tileFeed
 feed((page) => {
+  if (!page) {
+    document.title = 'Tiles'
+    flushSync(() => root.render(<WindowPage page={null} />))
+    return
+  }
   document.documentElement.dataset.theme = page.dark ? 'dark' : 'light'
   document.documentElement.dataset.contrast = page.contrast ? 'high' : 'standard'
   document.title = page.name + ' · Tiles'

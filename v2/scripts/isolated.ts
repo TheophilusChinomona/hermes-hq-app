@@ -654,7 +654,8 @@ async function verifyHistory() {
     const sessions = page.getByRole('tabpanel', { name: 'Sessions' })
     await sessions.getByRole('button', { name: /Example history/ }).click()
     const chat = page.locator('.chat .transcript')
-    await chat.getByText('The example is ready.', { exact: true }).waitFor()
+    // Plain text can appear first while the full conversation loads.
+    await chat.locator('.chat-history').getByText('The example is ready.', { exact: true }).waitFor()
     const shown = await chat.innerText()
     assert.match(shown, /Model changed to mock-model/)
     assert.match(shown, /File a sample/)
@@ -682,11 +683,21 @@ async function verifyHistory() {
     assert.equal(await chat.locator('.message').count(), 1)
     console.log('Verified the Mac speech disclosure and both original rows without exposing metadata.')
     await sessions.getByRole('button', {name:/Long review/}).click()
-    await chat.getByText('Section 189 is ready.',{exact:true}).waitFor()
+    await chat.locator('.chat-history').getByText('Section 189 is ready.',{exact:true}).waitFor()
     const loadEarlier = chat.getByRole('button',{name:'Load earlier messages'})
+    // A long chat draws only the rows near the view. Show every loaded row to check the whole history.
+    const shows = async (text: string) => {
+      const all = chat.getByRole('button',{name:'Show all loaded messages'})
+      const row = chat.getByText(text,{exact:true})
+      await all.or(row).first().waitFor()
+      if (await all.count() && await all.getAttribute('aria-pressed') !== 'true') await all.press('Enter')
+      await row.waitFor()
+    }
     for (const n of [120,75,30,0]) {
-      await loadEarlier.press('Enter')
-      await chat.getByText('Section '+n+' is ready.',{exact:true}).waitFor()
+      // Reaching the top also loads a page, so a press can bring more than one.
+      if (!await chat.getByText('Section '+n+' is ready.',{exact:true}).count())
+        await loadEarlier.press('Enter').catch(() => {})
+      await shows('Section '+n+' is ready.')
     }
     assert.equal(await loadEarlier.count(),0)
     const book = await chat.innerText()
@@ -698,7 +709,7 @@ async function verifyHistory() {
     await sessions.getByRole('button', {name:/Two pages of outcomes/}).click()
     await chat.getByText('The later review is ready.',{exact:true}).waitFor()
     await chat.getByRole('button',{name:'Load earlier messages'}).click()
-    await chat.getByText('The earlier review is ready.',{exact:true}).waitFor()
+    await shows('The earlier review is ready.')
     const both = await chat.innerText()
     for (const label of ['Earlier receipt','Later review','Model changed to previous-model','Model changed to newer-model'])
       assert.equal(both.split(label).length,2,label)
@@ -1003,30 +1014,16 @@ async function verifyMemo(
   )
   assert(original.equals(await readFile(file.path)), 'The saved memo must contain the recorded WAV bytes.')
   await page.reload()
-  await playMemo(page, { caption, words, seconds })
-  console.log('Verified voice recording, transcription, exact WAV bytes, caption and playback after reload.')
-  return { caption, words, seconds }
+  await checkSentMemo(page, { caption, words })
+  console.log('Verified voice recording, transcription, exact WAV bytes and text-only chat after reload.')
+  return { caption, words }
 }
 
-async function playMemo(
-  page: Page,
-  { caption, words, seconds }: { caption: string; words: string; seconds: number },
-  faster = false,
-) {
+async function checkSentMemo(page: Page, { caption, words }: { caption: string; words: string }) {
   const bubble = page.locator('.message.user .bubble').filter({ hasText: caption })
-  await bubble.locator('summary').click()
-  assert((await bubble.innerText()).includes(words))
-  assert(!(await bubble.innerText()).includes('MEDIA:'))
-  const audio = bubble.locator('audio')
-  await audio.evaluate((a: HTMLAudioElement) => (a.muted = true))
-  if (faster) await bubble.getByRole('button', { name: 'Playback speed 1 times' }).click()
-  await bubble.getByRole('button', { name: 'Play voice memo' }).click()
-  await page.waitForFunction(
-    (a) => a instanceof HTMLAudioElement && a.currentTime > 0,
-    await audio.elementHandle(),
-  )
-  assert(Math.abs((await audio.evaluate((a: HTMLAudioElement) => a.duration)) - seconds) < 0.05)
-  assert.equal(await audio.evaluate((a: HTMLAudioElement) => a.playbackRate), faster ? 1.5 : 1)
+  await bubble.waitFor()
+  assert.equal(await bubble.textContent(), words + '\n\n' + caption)
+  assert.equal(await bubble.locator('audio, button, details, .memo-playback').count(), 0)
   assert.equal(await bubble.count(), 1)
 }
 
@@ -1098,12 +1095,12 @@ async function verifyMemoReconnect() {
   await rm(prior, { force: true, recursive: true, maxRetries: 4 })
   await withWindow(process.argv[3], async (page, storage) => {
     assert.notEqual(storage, prior)
-    await playMemo(page, item, true)
+    await checkSentMemo(page, item)
     assert.equal(await page.locator('.attachment-tray .memo-playback').count(), 0)
     assert.equal(prompts, 2)
   })
   console.log(
-    'Verified a single send after reconnect and 1.5× playback on a second client with empty storage.',
+    'Verified a single send after reconnect and a text-only memo on a second client with empty storage.',
   )
 
   // Exercise the transport limit independently of real-time capture. Keep

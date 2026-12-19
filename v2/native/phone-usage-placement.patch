@@ -8,6 +8,14 @@
  
      /// The tabs after Bots and Sessions (none without a signed-in gateway: previews and tests). Jobs is here even while
      /// hidden; MainTabController leaves out what Settings › Tabs hides.
+@@ -806,6 +807,7 @@
+                     self.madeArtifacts?.gatewayReady()
+                     TasksHub.gatewayReady(for: self.account)
+                     MorePages.gatewayReady()   // [morepages] rows a gateway lacked are probed again
++                    self.usageToolbar.gatewayReady()
+                     if self.lastProbe.map({ Date().timeIntervalSince($0) > 600 }) ?? true { await self.probe() }
+                 default:
+                     break
 --- a/App/Bots/BotsViewController.swift
 +++ b/App/Bots/BotsViewController.swift
 @@ -189,6 +189,8 @@
@@ -142,7 +150,7 @@
      static let backgrounds = "row:backgrounds"
      static let lightOrDark = "row:appearance"
 @@ -28,4 +29,5 @@
-         case pageInput, backgrounds, introSplash, fileBrowser, sessionStrip, composerStyle: true
+         case pageInput, backgrounds, introSplash, fileBrowser, sessionStrip: true
 +        case usagePlacement: true
          case windowTransparency: DeviceWord.isMac
          default: false
@@ -181,13 +189,12 @@
                      windowTransparency = true
 --- a/HermesKit/Settings/SettingsSearch.swift
 +++ b/HermesKit/Settings/SettingsSearch.swift
-@@ -109,6 +109,7 @@
+@@ -109,5 +109,6 @@
      static let workingRingLabel = "Working Ring"
      static let workingRingNote = "Working Ring is the moving line around a bot or chat while it works. Off, its working dots and “Working…” still show."
      static let sendWhileBusyLabel = "Send While Replying"   // [send-while-busy]
 +    static let usagePlacementLabel = "Usage on Bots & Sessions"
      static let pageInputLabel = "Show Quick Action Field"
-     static let composerStyleLabel = "Message Bar"           // [compact-composer]
      static let swipeLeftLabel = "Swipe Left in a Bot's Chat"   // [swipe-left]
 @@ -215,6 +216,9 @@
          .init(id: "app:tool-calls", label: "Tool Calls After Reply", context: "Chat", keywords: ["tool calls", "steps", "hide steps", "keep"], target: .root("tool-calls")),
@@ -206,5 +213,5 @@
 -        "row:page-input", "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
 +        "row:usage-placement", "row:page-input", "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
          "row:haptics", "row:completion-sound", "row:thinking-drive",
-         "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:composer-style", "row:quick-thinking-swipe",
+         "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:quick-thinking-swipe",
          "row:open-links-in", "row:new-chat-mode", "row:new-chat-key", "row:shortcut-default-bot",

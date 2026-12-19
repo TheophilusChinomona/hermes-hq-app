@@ -679,7 +679,7 @@ export function MemoPlayer({
     }
   }
   return (
-    <div className="memo-playback">
+    <div className="memo-playback" data-keep-history={busy || playing || progress > 0 || undefined}>
       <audio
         ref={audio}
         onPlay={() => play(true)}
@@ -735,19 +735,10 @@ export function MemoPlayer({
       >
         Voice memo
       </button>
-      {file.upload && file.upload !== 'uploaded' && (
-        <small role="status">
-          {file.upload === 'failed'
-            ? 'Upload failed'
-            : file.upload === 'uploading'
-              ? 'Uploading…'
-              : 'Waiting to upload'}
-        </small>
-      )}
       {text && (
         <details>
           <summary>Transcript</summary>
-          <p data-transcript={text !== missingWords && text !== offWords ? '' : undefined}>
+          <p>
             {text === missingWords
               ? 'No transcript'
               : text === offWords

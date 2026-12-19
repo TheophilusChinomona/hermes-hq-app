@@ -1,0 +1,111 @@
+--- a/App/Chat/Render/TextLayout.swift
++++ b/App/Chat/Render/TextLayout.swift
+@@ -1089,5 +1089,21 @@
+         let r: RenderedMarkdown
+         let pass = slot.map { MarkdownRenderer.StreamPass(previous: streamSlots.prose($0, key: key)) }
+-        if let memo = b.memoTitle {
++        if b.memo != nil {
++            // Keep the microphone out of the message, Find index and plain-text clipboard.
++            let body = NSMutableAttributedString(attributedString: MarkdownRenderer.plain(b.text, style: style, theme: .me))
++            let config = UIImage.SymbolConfiguration(pointSize: style.body.pointSize * 0.78, weight: .medium)
++            if body.length > 0, let image = UIImage(systemName: "mic.fill", withConfiguration: config) {
++                // TextKit ignores kerning on attachments. Reserve the gap without inserting a space into the transcript.
++                let size = CGSize(width: image.size.width + style.body.pointSize / 2, height: image.size.height)
++                let icon = UIGraphicsImageRenderer(size: size).image { _ in image.draw(at: .zero) }
++                let mark = NSTextAttachment(image: icon.withTintColor(ChatPalette.meText, renderingMode: .alwaysOriginal))
++                mark.bounds = CGRect(x: 0, y: (style.body.capHeight - image.size.height) / 2,
++                                     width: size.width, height: size.height)
++                var attributes = body.attributes(at: 0, effectiveRange: nil)
++                attributes[.attachment] = mark
++                body.insert(NSAttributedString(string: "\u{FFFC}", attributes: attributes), at: 0)
++            }
++            r = RenderedMarkdown(blocks: [.text(body)], plainText: b.text)
++        } else if let memo = b.memoTitle {
+             r = memoBubble(title: memo, transcript: b.text, style: style)
+         } else if b.markdown && b.mine {
+@@ -1283,5 +1299,5 @@
+         // [attachments] your photos and files, a generated image (docs/spec/1x-attachments.md §7.3, §7.7)
+         if !b.media.isEmpty || !b.files.isEmpty { return AttachmentBubbleLayout.bubble(b, row: row, width: width, style: style, keep: keep) }
+-        if let memo = b.memo { return MemoBubbleLayout.make(b, memo: memo, row: row, width: width, style: style) }   // VOICE
++        // Memo rows use the regular text layout, including the inline microphone.
+         let rendered = rendered(b, row: row, style: style)
+         if rendered.blocks.count == 1, let block = rendered.blocks.first, case .phoneProposal(_, let proposal) = block {
+--- a/App/Chat/Cells/ChatCells.swift
++++ b/App/Chat/Cells/ChatCells.swift
+@@ -970,5 +970,9 @@
+         // [perf] Label, value (`Calendar`/`DateFormatter`), and custom actions (file link scans) are built lazily only
+         // when an accessibility client or test asks, not on every scroll dequeue or streaming frame.
+-        bubble.spoken = { [weak self] in self?.spokenLabel() }
++        let memo = spec.memo != nil && spec.text != "Voice memo (no transcript)"
++        bubble.spoken = { [weak self] in
++            guard let self else { return nil }
++            return memo ? "You sent a voice memo. " + self.copyText : self.spokenLabel()
++        }
+         let pending = spec.pending
+         let valueDate = spec.time ?? spec.spokenTime
+@@ -1015,5 +1019,5 @@
+                 let element = textElement ?? SpokenLabelElement(accessibilityContainer: bubble)
+                 textElement = element
+-                element.spoken = { [weak self] in self?.spokenLabel() }
++                element.spoken = bubble.spoken
+                 element.spokenValue = valueBuilder
+                 element.spokenActions = actionsBuilder
+--- a/App/Chat/ChatRow.swift
++++ b/App/Chat/ChatRow.swift
+@@ -592,5 +592,6 @@
+                                     fingerprint: RowHash.of(words), kind: .sendState(state),
+                                     gapAbove: 2, variant: 0))
+-                owners.append(contentsOf: [-1, -1])
++                // A queued memo can also have a separate caption.
++                owners.append(contentsOf: repeatElement(-1, count: rows.count - owners.count))
+             }
+             for row in unanchoredThreads {
+@@ -622,5 +623,9 @@
+     private static func memoRow(_ memo: VoiceMemo, id: String, messageId: String, pending: Bool, failed: Bool, input: Input) -> ChatRow {
+         let info = MemoBubbleInfo.make(memo, pending: pending, failed: failed, open: input.expanded.contains(id))
+-        var bubble = BubbleRow(mine: true, text: info.wordsText, markdown: false, partIndex: 0, joinsAbove: false,
++        let words: String
++        if memo.hasTranscript || pending { words = info.wordsText }
++        else if !memo.rest.isEmpty { words = memo.rest }
++        else { words = failed ? info.wordsText : "Voice memo (no transcript)" }
++        var bubble = BubbleRow(mine: true, text: words, markdown: false, partIndex: 0, joinsAbove: false,
+                                joinsBelow: false, tail: false, time: nil, pending: pending, streaming: false,
+                                speaker: "You", expanded: true)
+@@ -919,15 +924,15 @@
+             }
+             if let memo = VoiceMemo.parse(text) {
+-                // A voice memo: an audio message with its transcript in your bubble (VOICE, spec 1x-voice §5), anything
+-                // typed or attached with it as the next bubble (#521).
++                // Without a transcript the caption already carries the microphone in the first row.
+                 rows.append(memoRow(memo, id: "\(m.id)|b0", messageId: m.id, pending: m.isPending,
+                                     failed: m.error != nil, input: input))
++                let caption = memo.hasTranscript || m.isPending ? memo.rest : ""
+                 if !attachments.isEmpty {
+-                    rows.append(ChatMediaRows.userBubble(m, text: memo.rest, attachments: attachments, input: input, partIndex: 1))
+-                } else if !memo.rest.isEmpty {
++                    rows.append(ChatMediaRows.userBubble(m, text: caption, attachments: attachments, input: input, partIndex: 1))
++                } else if !caption.isEmpty {
+                     let id = "\(m.id)|b1"
+                     rows.append(ChatRow(id: id, messageId: m.id, scope: input.scope,
+-                                        fingerprint: bubbleFingerprint(memo.rest, mine: true, speaker: nil),
+-                                        kind: .bubble(BubbleRow(mine: true, text: memo.rest, markdown: true, partIndex: 1,
++                                        fingerprint: bubbleFingerprint(caption, mine: true, speaker: nil),
++                                        kind: .bubble(BubbleRow(mine: true, text: caption, markdown: true, partIndex: 1,
+                                                                 joinsAbove: false, joinsBelow: false, tail: false, time: nil,
+                                                                 pending: m.isPending, streaming: false, speaker: nil,
+--- a/HermesKit/Chat/ChatFind.swift
++++ b/HermesKit/Chat/ChatFind.swift
+@@ -57,6 +57,11 @@
+                 }
+                 if let memo = VoiceMemo.parse(text) {
+-                    // The memo's own bubble is an audio message (its transcript folds away): only what was typed with it.
+-                    if !memo.rest.isEmpty { out.append(ChatFindUnit(rowId: "\(m.id)|b1", messageId: m.id, text: memo.rest)) }
++                    if memo.hasTranscript {
++                        out.append(ChatFindUnit(rowId: "\(m.id)|b0", messageId: m.id, text: memo.transcriptText))
++                    }
++                    if !memo.rest.isEmpty {
++                        let part = memo.hasTranscript || m.isPending ? 1 : 0
++                        out.append(ChatFindUnit(rowId: "\(m.id)|b\(part)", messageId: m.id, text: memo.rest))
++                    }
+                 } else if isFolded, !hasMedia, m.error == nil, m.reactions.isEmpty {
+                     continue

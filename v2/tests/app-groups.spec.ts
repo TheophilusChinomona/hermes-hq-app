@@ -22,6 +22,52 @@ async function openLegacy(page:Page,server:Fixture){
  await expect(page.locator('.bubble')).toHaveText('The old draft is ready.')
  return {root,row}
 }
+for (const covered of [true, false]) test(
+  covered ? 'a covered app-run group alerts once across a changed revision'
+    : 'a background app-run group alerts once when its retained history stays at 400',
+  async ({ hq: { app, page, server } }) => {
+    await app.evaluate(({ Notification }) => {
+      const alerts: string[] = []
+      Reflect.set(globalThis, 'appGroupAlerts', alerts)
+      Notification.isSupported = () => true
+      Notification.prototype.show = function () { alerts.push(this.title) }
+    })
+    const notices = () => app.evaluate(() => Reflect.get(globalThis, 'appGroupAlerts'))
+    await jasper(page)
+    const root = seedGroup(server)
+    const room = root.ui_meta[meta].rooms['Studio notes']
+    const from = { name: 'Jasper', kind: 'member' }
+    const start = Date.now() - 60_000
+    if (!covered) room.log = Array.from({ length: 400 }, (_, i) => ({
+      id: 'earlier-' + i, at: start + i, from, text: 'Note ' + i,
+    }))
+    await page.reload()
+    const row = page.getByTitle('Studio notes', { exact: true })
+    await expect(row).toBeVisible()
+    if (covered) {
+      await row.click()
+      await expect(page.locator('.bubble')).toHaveText('The old draft is ready.')
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+    }
+    const refresh = () => server.send('default', '', 'groups.changed', {})
+    expect(await notices()).toEqual([])
+    room.log.push({ id: 'from-ipad', at: Date.now(), from, text: 'New review from iPad' })
+    room.revision++
+    root.ui_meta_revisions[meta]++
+    refresh()
+    if (covered) await expect(page.locator('.bubble').last()).toHaveText('New review from iPad')
+    else await expect(row).toContainText('New review from iPad')
+    await expect.poll(notices).toEqual(['Studio notes'])
+    const reads = () => server.calls.filter(c => c.method === 'groups.list').length
+    const before = reads()
+    refresh()
+    await expect.poll(reads).toBeGreaterThan(before)
+    expect(await notices()).toEqual(['Studio notes'])
+  },
+)
 test('an older app-run room reopens and continues once, with per-member hidden sessions and no private chat crossover',async({hq:{page,server}})=>{
  const {root,row}=await openLegacy(page,server)
  const input=page.locator('#composer')
@@ -136,7 +182,17 @@ test('dismissing a member question leaves a local receipt and no additional grou
   await page.reload()
   await expect(page.locator('.assistant .bubble').last()).toHaveText('Update 180')
   await expect(receipt).toHaveCount(0)
-  await page.getByRole('button', { name: 'Load earlier messages' }).click()
+  // Scrolling the button into view can itself load the last page and remove
+  // it before a click. Exercise explicit keyboard paging without that race.
+  const earlier = page.getByRole('button', { name: 'Load earlier messages' })
+  await earlier.evaluate((button) => button.focus({ preventScroll: true }))
+  await expect(earlier).toBeFocused()
+  await page.keyboard.press('Enter')
+  // Loading above the current reading position preserves that position.
+  // Move to the newly loaded page before checking its virtualized rows.
+  await expect(page.locator('.transcript .earlier')).toHaveCount(0)
+  await page.getByRole('log', { name: 'Messages' }).evaluate((pane) => { pane.scrollTop = 0 })
   await expect(receipt).toHaveCount(1)
+  await expect(receipt).toContainText('Where should we meet?')
   expect(server.calls.filter(c => c.method === 'prompt.submit')).toHaveLength(1)
 })

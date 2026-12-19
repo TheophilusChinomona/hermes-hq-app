@@ -7,6 +7,8 @@ import type {Thread} from '../shared/types'
 import {get,loadChat,openAgent,pref,selectBot,useHQ} from '../store'
 import {Button,Dialog,Row,Section,Spinner} from './ui'
 import {StepDisclosure} from './ToolOutput'
+import {activeDelay,idleDelay,unsupported,watchActivity} from './activityReads'
+import {useChatVisibility} from './useChatVisibility'
 import './workShelf.css'
 
 type Card=NonNullable<ReturnType<typeof progressCard>>
@@ -150,8 +152,6 @@ function Background({jobs,stale,close,refresh,t,sid}:{jobs:Job[];stale:boolean;c
  </Dialog>
 }
 
-const unsupported=(e:unknown)=>/method not found|unknown method|-32601|not supported/i.test(errorText(e))
-
 export function WorkShelf({t,sid,chatKey}:{t:Thread;sid:string;chatKey:string}){
  const online=useHQ(s=>s.status==='online')&&!t.cachedAt&&!t.error
  const dismissed=useHQ(s=>s.prefs.dismissedActivity)
@@ -160,52 +160,79 @@ export function WorkShelf({t,sid,chatKey}:{t:Thread;sid:string;chatKey:string}){
  const [tasks,show]=useState<Job[]>([])
  const [waitStale,waitError]=useState(false)
  const [jobsStale,jobError]=useState(false)
- const [refresh,poll]=useState(0)
+ const {visible,canRead}=useChatVisibility(chatKey)
+ const refreshJobs=useRef<()=>void>(undefined)
  const [dialog,open]=useState<'mates'|'processes'|Card>()
- const unavailable=useRef(new Set<string>())
  const main=!t.requested
  useEffect(()=>{
-   if(!online)return
-   let gone=false
-   const timers=new Map<string,number>()
-   async function read(kind:'mates'|'jobs'){
-     if(gone||unavailable.current.has(kind)||document.hidden)return
-     let again=kind==='mates'||t.running
-     try{
-       if(kind==='mates'){
-         const rows=await window.hq.rpc(profile,'bot_delivery.list',{})
-         if(gone)return
-         list(teammateRows(rows,profile,Date.now()))
-         waitError(false)
-       }else{
-         const rows=await window.hq.rpc(profile,'process.list',{session_id:sid})
-         if(gone)return
-         const current=workRows(rows.processes)
-         show(current)
-         again=again||current.length>0
-         jobError(false)
-       }
-     }catch(e){
-       if(gone)return
-       if(unsupported(e)){unavailable.current.add(kind);return}
-       if(kind==='mates')waitError(true)
-       else {jobError(true);again=true}
+   if(!online||!visible)return
+   const running=()=>get().threads[chatKey]?.running
+   const delay=running()?0:320
+   const failure=(kind:'mates'|'jobs',error:unknown)=>{
+     if(unsupported(error)){
+       if (kind==='mates') { list([]); waitError(false) }
+       else { show([]); jobError(false) }
+       return false
      }
-     if(!gone&&again)timers.set(kind,window.setTimeout(()=>void read(kind),5000))
+     if(kind==='mates')waitError(true)
+     else jobError(true)
+     return true
    }
-   const resume=()=>{
-     if(main)void read('mates')
-     void read('jobs')
-   }
-   const changed=()=>poll(v=>v+1)
-   document.addEventListener('visibilitychange',changed)
-   resume()
+   const mates=main?watchActivity(
+     canRead,()=>window.hq.rpc(profile,'bot_delivery.list',{}),result=>{
+       const current=teammateRows(result,profile,Date.now())
+       list(current)
+       waitError(false)
+       return current.length||running()?activeDelay:idleDelay
+     },error=>failure('mates',error),delay
+   ):undefined
+   // The main process has already verified a completion with process.list.
+   // A slower shelf read that predates that event must not revive the job.
+   let finishedDuringRead: Set<string> | undefined
+   const jobs=watchActivity(
+     canRead,async () => {
+       const finished = finishedDuringRead = new Set<string>()
+       try {
+         const result = await window.hq.rpc(profile,'process.list',{session_id:sid})
+         return workRows(result.processes).filter(job => !finished.has(job.id))
+       } finally {
+         finishedDuringRead = undefined
+       }
+     },current=>{
+       show(current)
+       jobError(false)
+       return current.length||running()?activeDelay:undefined
+     },error=>failure('jobs',error),delay
+   )
+   refreshJobs.current=jobs?.refresh
+   const stop=window.hq.listen(event=>{
+     if(event.kind==='awake'){
+       mates?.refresh()
+       jobs?.refresh()
+       return
+     }
+     if(event.kind!=='chat'||event.profile!==profile||event.sid!==sid)return
+     const tool=event.type==='tool.complete'?event.payload.name:undefined
+     if (event.type === 'process.finished') {
+       const id = event.payload.process_id
+       if (typeof id === 'string') {
+         finishedDuringRead?.add(id)
+         show(rows => rows.some(job => job.id === id) ? rows.filter(job => job.id !== id) : rows)
+       }
+     } else if(tool==='terminal'||tool==='process')jobs.refresh()
+     else if(tool==='send_bot_message'||tool==='message_agent'||event.type.startsWith('approval.')||event.type.startsWith('clarify.'))mates?.refresh()
+     else if(event.type==='message.start'||event.type==='message.complete'||event.type==='session.replay_gap'){
+       mates?.refresh()
+       jobs?.refresh()
+     }
+   })
    return ()=>{
-     gone=true
-     document.removeEventListener('visibilitychange',changed)
-     timers.forEach(timer=>window.clearTimeout(timer))
+     stop()
+     refreshJobs.current=undefined
+     mates?.stop()
+     jobs?.stop()
    }
- },[main,sid,profile,online,t.running,refresh,chatKey])
+ },[main,sid,profile,online,visible,canRead,chatKey])
  const rows=waits.filter(row=>!Array.isArray(dismissed)||!dismissed.includes(row.key))
  const p=progressCard(t)
  const showProgress=p?.active&&(!Array.isArray(dismissed)||!dismissed.includes(p.key))
@@ -222,7 +249,7 @@ export function WorkShelf({t,sid,chatKey}:{t:Thread;sid:string;chatKey:string}){
       <ClipboardList size={14}/><span className="ellipsis">{p.done} of {p.steps.length} · {p.active?.title}</span>
     </button>}
     {dialog==='mates'?<Teammates rows={rows} stale={waitStale||!online} close={close}/>:
-     dialog==='processes'?<Background jobs={tasks} stale={jobsStale||!online} t={t} sid={sid} close={close} refresh={()=>poll(v=>v+1)}/>:
+     dialog==='processes'?<Background jobs={tasks} stale={jobsStale||!online} t={t} sid={sid} close={close} refresh={()=>refreshJobs.current?.()}/>:
      dialog&&<ProgressView t={t} initial={dialog} close={close}/>}
  </div>
 }

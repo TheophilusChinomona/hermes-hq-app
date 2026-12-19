@@ -58,7 +58,7 @@ export interface GatewayConnection {
 
 /** `start`: the client's first attach (ensure the owner); `recover`: a bounded re-ensure of an owner
  *  that is not ready; neither: discover only. Called again for every reconnect (tickets are single-use). */
-export type ConnectGateway = (start: boolean, recover: boolean) => Promise<GatewayConnection>
+export type ConnectGateway = (start: boolean, recover: boolean, signal?: AbortSignal) => Promise<GatewayConnection>
 
 /** A fresh ticket cannot fix an incompatible server or revoked sign-in. */
 export class GatewayConfigurationError extends Error {}
@@ -137,7 +137,14 @@ export const OWNER_RECOVERY_LIMIT = 3
 export const OWNER_RECOVERY_WINDOW_MS = 60_000
 
 
-export interface AttachHold { sid: string; frames: AnyGatewayEvent[] }
+export interface AttachHold {
+  sid: string
+  frames: AnyGatewayEvent[]
+  deltaBytes?: number
+  gap?: { seq?: number; epoch?: string }
+}
+const isDelta = (event: AnyGatewayEvent) =>
+  event.type === 'message.delta' || event.type === 'thinking.delta' || event.type === 'reasoning.delta'
 export class GatewayClient extends EventEmitter {
   private ws: WebSocket | null = null
   private wsConnectPromise: Promise<void> | null = null
@@ -172,13 +179,14 @@ export class GatewayClient extends EventEmitter {
   private dashboardReady?: { resolve: () => void; reject: (error: Error) => void }
   private localStarted = false
   private localGeneration = 0
+  private bootstrapAbort?: AbortController
   private recoveryAttempts: number[] = []
   isCanonical = false
   private creationContract?: CreationContract
   private describedSkin?: Record<string, unknown>
   private runtimeCapabilities: string[] = []
   private describeFlight?: Promise<void>
-  private attachHold: AttachHold | null = null
+  private attachHolds = new Map<string, AttachHold>()
   // The last session.create whose outcome is in doubt (see createCanonical).
   private unsettledCreate?: { key: string; requestId: unknown }
 
@@ -277,8 +285,21 @@ export class GatewayClient extends EventEmitter {
       ev.payload = { ...payload, ...(epoch !== undefined ? { execution_epoch: String(epoch) } : {}),
         ...(generation !== undefined ? { execution_generation: generation } : {}) } as never
 
-      if (this.attachHold && (ev as { session_id?: unknown }).session_id === this.attachHold.sid) {
-        this.attachHold.frames.push(ev)
+      const session = (ev as { session_id?: unknown }).session_id
+      const hold = typeof session === 'string' && this.attachHolds.get(session)
+      if (hold) {
+        // A history fetch can be held behind a slow provider. Never retain
+        // an unbounded stream of private wire payloads. Keep control frames,
+        // and use the normal replay-gap path for a missing transcript.
+        if (isDelta(ev)) {
+          if (!hold.gap) hold.deltaBytes = (hold.deltaBytes ?? 0) + 128 + Buffer.byteLength(JSON.stringify(ev.payload ?? {}))
+          if (hold.gap || (hold.deltaBytes ?? 0) > 4 * 1024 * 1024) {
+            if (!hold.gap) hold.frames = hold.frames.filter(frame => !isDelta(frame))
+            hold.gap = { seq: ev.seq, epoch: ev.replay_epoch }
+            return
+          }
+        }
+        hold.frames.push(ev)
 
         return
       }
@@ -459,6 +480,7 @@ export class GatewayClient extends EventEmitter {
     // its queued microtask becomes a no-op (it captured the old generation).
     this.drainGeneration += 1
     this.bufferedEvents.clear()
+    this.attachHolds.clear()
     this.bufferedRequests = []
     this.pendingExit = undefined
     this.clearReadyTimer()
@@ -571,16 +593,23 @@ export class GatewayClient extends EventEmitter {
   holdAttach(sessionId: string): AttachHold | null {
     if (!this.isCanonical) { return null }
 
-    return (this.attachHold = { sid: sessionId, frames: [] })
+    const hold = { sid: sessionId, frames: [], ...this.attachHolds.get(sessionId) }
+    this.attachHolds.set(sessionId, hold)
+    return hold
   }
 
   /** End a hold: with the applied snapshot, replay only frames it does not contain; without one
    * (failed or superseded attach), deliver what was held. A replaced hold is a no-op. */
   settleAttach(hold: AttachHold | null, snapshot?: object | null) {
-    if (!hold || this.attachHold !== hold) { return }
-    this.attachHold = null
+    if (!hold || this.attachHolds.get(hold.sid) !== hold) { return }
+    this.attachHolds.delete(hold.sid)
 
     const fence = snapshot as { last_sequence?: unknown; replay_epoch?: unknown } | null | undefined
+
+    if (hold.gap && (!fence || hold.gap.epoch !== fence.replay_epoch ||
+        hold.gap.seq == null || hold.gap.seq > Number(fence.last_sequence ?? -1))) {
+      this.publish({ type: 'session.replay_gap', session_id: hold.sid, payload: {} })
+    }
 
     for (const ev of hold.frames) {
       const { replay_epoch: epoch, seq } = ev as { replay_epoch?: unknown; seq?: unknown }
@@ -644,11 +673,13 @@ export class GatewayClient extends EventEmitter {
 
   private startLocalGateway() {
     const generation = ++this.localGeneration
+    this.bootstrapAbort?.abort()
+    const controller = this.bootstrapAbort = new AbortController()
     const start = !this.localStarted
     const recover = !start && this.claimOwnerRecovery()
     this.localStarted = true
     this.bootstrapError = null
-    this.bootstrapFlight = this.options.connect(start, recover).then(grant => {
+    this.bootstrapFlight = this.options.connect(start, recover, controller.signal).then(grant => {
       if (this.disposed || generation !== this.localGeneration) { return }
       this.dashboardProfile = grant.dashboardProfile
       this.attachUrl = this.dashboardProfile ? redactUrl(grant.url) : grant.url
@@ -1101,6 +1132,7 @@ export class GatewayClient extends EventEmitter {
   kill(reason = 'requested') {
     this.disposed = true
     this.localGeneration++
+    this.bootstrapAbort?.abort()
     this.clearReconnect()
     this.reconnectAttempts = 0
     this.channel.stopHeartbeat()

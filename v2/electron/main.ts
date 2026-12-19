@@ -44,7 +44,7 @@ import {dockCommands,goCommands,menuState,restoreWindow} from './desktopMenu'
 import type {DesktopMenu} from '../src/shared/desktop'
 import { betaUpdates } from './betaUpdates'
 import { MediaWindows } from './mediaWindows'
-import { Files } from './files'
+import { Files, replyImageBytes, replyImageType } from './files'
 import { DeviceAttachmentLimit } from './attachmentLimit'
 import { hasWorkspace, openWorkspace, workspaceMenu, screenSetupArchive } from './workspace'
 import { jobOperations } from './jobs'
@@ -140,7 +140,7 @@ import { normalizeGateway, signInRemote, inspectGateway } from './remoteAuth'
 import { accessSignIn } from './accessSignIn'
 import {InstructionJournal} from './instructions'
 import {WatchBrowser} from './watch'
-import {UtilityWindows} from './utilityWindows'
+import { publishWindowVisibility, UtilityWindows } from './utilityWindows'
 import {BoardEvents} from './boardEvents'
 import {pluginSocket} from './pluginSocket'
 import {Shells} from './shells'
@@ -525,7 +525,9 @@ function desktop(id: string) {
   }
   const browser = new ChatBrowser(() => win, emit, id, accounts.sshRecord(id)?()=>accounts.ssh(id)!:undefined)
   const linkPreviews=new LinkPreviews()
-  const monitor=new TileWindow()
+  const monitor=new TileWindow(event=>{
+    if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('hq:tile-window',event)
+  })
   const media=new MediaWindows()
   const uploads = new Uploads()
   const files = new Files(dataRoot, !!id, (message, file, state) => emit({ kind: 'upload', message, file, state }), attachmentLimit.read)
@@ -748,6 +750,22 @@ function desktop(id: string) {
     return scope && identityFor(id) === phoneIdentity ? JSON.stringify([phoneIdentity,scope]) : undefined
   }
   const writableEndpointOwner = (profile:string) => canWriteAccount() ? endpointOwner(profile) : undefined
+  let accessRevision = 0
+  // Keep durable owners independent of connection lifetimes. Refreshing a
+  // login closes the old clients, even when the account name is unchanged.
+  const syncScope = (profile:string, write=true) => {
+    const owner = write ? writableEndpointOwner(profile) : endpointOwner(profile)
+    const primary = hermes.connectionId('default')
+    const connection = hermes.connectionId(profile)
+    if (owner && primary && connection)
+      return JSON.stringify([owner,profile,primary,connection,accessRevision])
+  }
+  const pluginChanges = new Map<string,number>()
+  const cardScope = (profile:string) => {
+    const scope = syncScope(profile)
+    return scope && JSON.stringify([scope,pluginChanges.get(profile)])
+  }
+  const pluginsChanged = (profile:string) => pluginChanges.set(profile,(pluginChanges.get(profile)??0)+1)
   const push = !claw ? macPush?.bind({
     gateway:id,scope:alertScope(id),http:service,writable:canWriteAccount,
     generation:profile=>hermes.profiles.rows.has(profile)?generation(profile):undefined,
@@ -818,14 +836,16 @@ function desktop(id: string) {
   })
   const boardEvents=new BoardEvents(sockets,board=>emit({kind:'boardChanged',board}))
   const watcher=new WatchBrowser(service,sockets,emit,()=>readOnly||deviceReadOnly,localOwnerRoot)
-  const suggestions=new Suggestions(dataRoot,safeStorage,ownerRoot,service)
-  const cards = new CardCapabilities(service, writableEndpointOwner)
+  const suggestions=new Suggestions(dataRoot,safeStorage,ownerRoot,service,cardScope)
+  const cards = new CardCapabilities(service, writableEndpointOwner, cardScope)
+  const managePlugin = pluginManager(hermes)
   const recovery = new Recovery(dataRoot, safeStorage, ownerRoot,files,(id,profile)=>emit({kind:'sendSaved',id,profile}))
   const delivery=new Delivery(recovery,hermes,appGroups)
-  const continuity = new Continuity(dataRoot,safeStorage,files,ownerRoot)
+  const continuity = new Continuity(dataRoot, safeStorage, files, ownerRoot, () => identityFor(id))
   const pages=new BrowserHistory(dataRoot,safeStorage,localOwnerRoot)
   const tileRoot=(profile:string)=>!id&&hermes.profiles.rows.has(profile)?
     managedTileRoot(dataRoot,JSON.stringify([profile,ownerRoot(profile)??process.env.HERMES_HOME??homedir(),generation(profile)])):undefined
+  const extensions = extensionOperations(hermes,tileRoot)
   const tileWork=new TileWork(()=>hermes.client('default'))
   const imports=new HQImport(dataRoot,safeStorage,()=>id?accounts.nativeAccount(id):undefined,
     ()=>new Map([...hermes.profiles.rows.keys()].flatMap(profile=>{
@@ -836,7 +856,7 @@ function desktop(id: string) {
       const result=await dialog.showOpenDialog(win,{title:'Choose HQ Application Support',properties:['openDirectory']})
       return result.canceled?undefined:result.filePaths[0]
     },files)
-  const synced=new PreferenceSync(dataRoot,safeStorage,()=>ownerRoot('default'),()=>hermes.client('default'))
+  const synced=new PreferenceSync(dataRoot,safeStorage,()=>ownerRoot('default'),()=>hermes.client('default'),()=>syncScope('default'))
   const instructions=new InstructionJournal(dataRoot,safeStorage,profile=>{
     const row=hermes.profiles.rows.get(profile)
     return row&&(ownerRoot(profile)??JSON.stringify(['local',process.env.HERMES_HOME||homedir(),profile,generation(profile)]))
@@ -968,6 +988,12 @@ function desktop(id: string) {
       if (files.hasCustomLimit()) files.checkSize((await remoteFiles.stat(ref)).size)
       return remoteFiles.preview(ref)
     },
+    historyThumbnail: ({ ticket }) => files.thumbnails?.resolve(ticket),
+    replyImage: async (q) => {
+      if (!replyImageType(q.path)) return
+      if (remoteFiles) return remoteFiles.replyImage(remoteFiles.check(q), Math.min(replyImageBytes, files.maxBytes()))
+      return files.replyImage(q.path, [hermes.profiles.rows.get(q.profile)?.path, hermes.chatDirectory(q.profile, q.sid)])
+    },
     tileWindow:q=>monitor.apply(q),
     tileWork:q=>tileWork.apply(q),
     ...tileOperations(hermes,files,id?undefined:new ArtifactGrants(dataRoot,safeStorage,profile=>
@@ -994,7 +1020,7 @@ function desktop(id: string) {
     recentChats: ()=>continuity.recent(),
     keepChats: data=>continuity.keep(data),
     clearChats: ()=>continuity.clear(),
-    draftIndex: ()=>continuity.index(),
+    draftIndex: input=>continuity.index(input?.generation),
     draftFiles: input=>continuity.remember(input),
     restoreFiles: input=>continuity.restore(input),
     preferenceSync:q=>synced.perform(q),
@@ -1007,6 +1033,7 @@ function desktop(id: string) {
         mkdirSync(dataRoot,{recursive:true,mode:0o700})
         writeFileSync(lockFile,'1',{mode:0o600})
         readOnly=true
+        accessRevision++
         macTasks.close()
         macAccess.pause()
         clawTools?.clear()
@@ -1028,6 +1055,7 @@ function desktop(id: string) {
           if(existsSync(lockFile))unlinkSync(lockFile)
           dashboard.clear()
           readOnly=false
+          accessRevision++
           macAccess.start()
         }
       }
@@ -1277,15 +1305,25 @@ function desktop(id: string) {
       await rm(join(removed,'browser-data'),{force:true,recursive:true})
       return accounts.list(id)
     },
-    ...extensionOperations(hermes,tileRoot),
+    ...extensions,
+    pluginAction:async q=>{
+      try{return await extensions.pluginAction(q)}
+      finally{if(q.change)pluginsChanged(q.profile)}
+    },
     connectorHealth:connectorHealth(serviceRpc,localOwnerRoot,healthFile(dataRoot,safeStorage)),
     dashboardPages:dashboardManager(service,localOwnerRoot,dashboard.open),
     gbrain:gbrainService(service, profile => claw ? undefined : localOwnerRoot(profile),
       profile => hermes.client(profile).request('plugins.list', {}), () => readOnly || deviceReadOnly),
     marketplace:marketCatalog(),
-    managePlugin:pluginManager(hermes),
+    managePlugin:async q=>{
+      try{return await managePlugin(q)}
+      finally{if(q.action==='confirm')pluginsChanged(q.profile)}
+    },
     checkins:checkins(service,()=>Array.from(hermes.profiles.rows.keys())),
-    deck:q=>suggestions.apply(q),
+    deck:q=>{
+      if(q.action==='sync')hermes.client(q.profile)
+      return suggestions.apply(q)
+    },
     reviewAppUpdate: () => updates?.review(),
     host: () => ({
       appUpdate: updates?.phase,
@@ -1427,11 +1465,12 @@ function desktop(id: string) {
     preview: (q) => claw ? claw.preview(q) : hermes.preview(q.profile),
     open: async (q) => {
       const result = await chat.open(q)
+      if (result.subscriptionOnly) return result
       if (q.showCards && !claw && !result.readonly && !result.archived && writableEndpointOwner(q.profile)) {
         void cards.announce(q.profile).catch(() => {})
-        void suggestions.announce(q.profile, writableEndpointOwner).catch(() => {})
+        void suggestions.announce(q.profile).catch(() => {})
       }
-      if(result.sid)result.rows=answers.rows(q.profile,result.sid,result.rows,!!result.next)
+      if(result.sid && !result.reuseHistory)result.rows=answers.rows(q.profile,result.sid,result.rows,!!result.next)
       if (id) gatewayStage('chat-ready')
       return result
     },
@@ -1539,7 +1578,12 @@ function desktop(id: string) {
       }
       await updateProjectReview(service,q)
     },
-    readMark:q=>gatewayReadMark(service,q,()=>hermes.mainSession(q.profile)),
+    readMark:q=>{
+      hermes.client(q.profile)
+      const scope=syncScope(q.profile,!!q.intent)
+      return gatewayReadMark(service,q,()=>hermes.mainSession(q.profile),
+        ()=>!!scope&&scope===syncScope(q.profile,!!q.intent))
+    },
     sessionAction: (q) => chat.sessionAction(q),
     cancelUpload: (q) => uploads.cancel(q),
     sendGroup: (q) => {
@@ -1620,7 +1664,7 @@ function desktop(id: string) {
           return service(request)
         })
         alerts.clear({profile,includeReminders:true})
-        hermes.forgetProfile(profile)
+        hermes.forgetProfile(profile,next)
         library.forget(profile)
         // Neither a later reuse of the old handle nor an earlier use of the
         // new one should unlock website sessions, attachments or cached tools.
@@ -1922,6 +1966,7 @@ function desktop(id: string) {
       },
     })
     win = w
+    const presented = publishWindowVisibility(w)
     const awake=()=>{hermes.wakeReads();emit({kind:'awake'})}
     const lockShells=()=>shells.lock()
     w.on('blur',()=>shells.blur())
@@ -1977,6 +2022,7 @@ function desktop(id: string) {
     w.webContents.on('will-attach-webview', (e) => e.preventDefault())
     w.once('ready-to-show', () => {
       w.show()
+      presented()
       w.focus()
     })
     w.on('close', (event) => {
@@ -1993,6 +2039,8 @@ function desktop(id: string) {
       }
     })
     const closeViews = () => {
+      files.thumbnails?.clear()
+      continuity.endRestore()
       linked.close()
       shortcuts.disconnect(shortcutWindow)
       macTasks.close()
@@ -2074,6 +2122,7 @@ function desktop(id: string) {
     utilities,
     owns: (web: Electron.WebContents) => web === win?.webContents||utilities.has(web),
     refresh: () => {
+      continuity.endRestore()
       linked.close()
       reveal.clear()
       passwords.clear();wallet.clear();mcpAccounts.clear();nous.clear();composio.clear();dashboard.clear()
@@ -2087,6 +2136,7 @@ function desktop(id: string) {
       emit({ kind: 'navigate', action: claw ? 'reauthenticated' : 'refresh' })
     },
     shutdown: () => {
+      continuity.endRestore()
       linked.close()
       reveal.clear()
       passwords.clear();wallet.clear();mcpAccounts.clear();nous.clear();composio.clear();dashboard.clear()

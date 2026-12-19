@@ -67,7 +67,7 @@ async function openMemo(page: Page) {
 
 test.describe('Voice message persistence', () => {
   test.use({ withAgent: true })
-  test('a memo keeps the caption, transcript and audio together through draft and history reload', async ({
+  test('a draft keeps its player and the sent memo shows only words through history reload', async ({
     hq: { page, server, resize },
   }, info) => {
     await jasper(page)
@@ -113,6 +113,13 @@ test.describe('Voice message persistence', () => {
     await page.reload()
     await expect(draft).toBeVisible()
     await expect(page.locator('#composer')).toHaveValue('Compare the two samples.')
+    const audio = draft.locator('audio')
+    await audio.evaluate((el: HTMLAudioElement) => (el.muted = true))
+    await draft.getByRole('button', { name: /Playback speed/ }).press('Enter')
+    await draft.getByRole('button', { name: 'Play voice memo' }).press('Enter')
+    await expect(draft.getByRole('slider', { name: 'Seek in voice memo' })).toBeEnabled()
+    await expect(draft.locator('.memo-wave i')).toHaveCount(48)
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.playbackRate)).toBe(1.5)
     expect(
       server.calls.filter((c) => c.method === 'prompt.submit' || c.method === 'file.attach'),
     ).toHaveLength(0)
@@ -129,37 +136,92 @@ test.describe('Voice message persistence', () => {
       /^MEDIA:"[^"]+\/voice-memo.wav"\n\nVoice memo transcript: I prefer the darker finish\.\nCompare the two samples\.$/,
     )
     await expect(page.locator('.assistant .bubble').last()).toContainText('Received')
-    await page.reload()
     const bubble = page.locator('.user .bubble').filter({ hasText: 'Compare the two samples.' })
-    await expect(bubble).not.toContainText('MEDIA:')
-    await bubble.locator('summary').click()
-    await expect(bubble).toContainText('I prefer the darker finish.')
-    const player = bubble.locator('audio')
-    await player.evaluate((audio: HTMLAudioElement) => (audio.muted = true))
-    await bubble.getByRole('button', { name: /Playback speed/ }).click()
-    await bubble.getByRole('button', { name: 'Play voice memo' }).click()
-    await expect
-      .poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime))
-      .toBeGreaterThan(0)
-    await expect(bubble.locator('.memo-wave i')).toHaveCount(48)
-    const seek = bubble.getByRole('slider', { name: 'Seek in voice memo' })
-    await expect(seek).toBeEnabled()
-    expect(await player.evaluate((audio: HTMLAudioElement) => audio.playbackRate)).toBe(1.5)
+    const checkText = async () => {
+      await expect(bubble).toHaveText('I prefer the darker finish. Compare the two samples.')
+      await expect(bubble.getByRole('img', { name: 'Voice memo' })).toBeVisible()
+      await expect(page.locator('.message .memo-indicator')).toHaveCount(1)
+      await expect(bubble.locator('audio, button, input, details, .memo-playback, .file-chip')).toHaveCount(0)
+      await expect(bubble.locator('.user-content')).toBeVisible()
+    }
+    await checkText()
+    await page.reload()
+    await checkText()
     await page.screenshot({ path: info.outputPath('memo-saved.png') })
     await resize(1440, 900)
-    await expect(bubble.getByRole('button', { name: /Playback speed/ })).toBeInViewport({ ratio: 1 })
+    await expect(bubble).toBeInViewport({ ratio: 1 })
     await page.screenshot({ path: info.outputPath('memo-wide.png'), scale: 'css' })
-    await bubble.locator('summary').click()
-    await expect(bubble.locator('details p')).toBeHidden()
     await page.getByRole('button', { name: 'Search', exact: true }).click()
     const search = page.getByRole('dialog', { name: 'Search' })
     await search.getByRole('combobox').fill('darker finish')
     const hit = search.getByRole('option').filter({ hasText: 'I prefer the darker finish.' })
     await expect(hit).not.toContainText('MEDIA:')
     await hit.click()
-    await expect(bubble.locator('details p')).toBeVisible()
+    await expect(search).toBeHidden()
+    await checkText()
+    await bubble.press('Shift+F10')
+    await page.getByRole('menuitem', { name: 'Use in draft…' }).press('Enter')
+    await expect(page.locator('#composer')).toHaveValue('I prefer the darker finish.\n\nCompare the two samples.')
+    await expect(draft).toHaveCount(0)
     expect(server.calls.filter((c) => c.method === 'prompt.submit')).toHaveLength(1)
   })
+})
+
+test('memo history keeps spoken text, captions and separately attached audio distinct at large text sizes', async ({
+  hq: { page, server, resize },
+}, info) => {
+  const spoken = 'Please listen to the second verse before the rehearsal on Friday.'
+  server.threads.set('jasper-main', [
+    { row_id: 11, role: 'user', text: 'MEDIA:"/fixture/voice-memo-3.m4a"\n\nVoice memo transcript: ' + spoken },
+    { row_id: 12, role: 'user', text: 'MEDIA:"/fixture/voice-memo.wav"\n\nVoice memo transcript: (unavailable)\n@file:/fixture/music.wav\nThe backing track.' },
+  ])
+  await page.getByTitle('Jasper', { exact: true }).click()
+  await page.getByRole('button', { name: 'Settings', exact: true }).press('Enter')
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await settings.getByRole('navigation').getByRole('button', { name: 'Appearance', exact: true }).press('Enter')
+  await settings.getByLabel('Message size', { exact: true }).selectOption('larger')
+  await page.keyboard.press('Escape')
+  await expect(settings).toBeHidden()
+  await resize(520, 500)
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [
+        { name: 'prefers-contrast', value: 'more' },
+        { name: 'prefers-reduced-transparency', value: 'reduce' },
+        { name: 'prefers-reduced-motion', value: 'reduce' },
+      ],
+    })
+    const chat = page.getByRole('log', { name: 'Messages' })
+    const first = chat.locator('[data-mid="row:11"] .bubble')
+    await expect(page.locator('html')).toHaveAttribute('data-chat-size', 'larger')
+    await expect(page.locator('html')).toHaveAttribute('data-contrast', 'high')
+    await expect(first).toHaveText(spoken)
+    await expect(chat.getByRole('img', { name: 'Voice memo' })).toHaveCount(2)
+    const icon = first.getByRole('img', { name: 'Voice memo' })
+    const { relativeWidth, gap } = await icon.evaluate((el) => {
+      const mark = el.getBoundingClientRect()
+      const words = document.createRange()
+      words.selectNodeContents(el.parentElement!)
+      words.setStartAfter(el)
+      return {
+        relativeWidth: mark.width / parseFloat(getComputedStyle(el).fontSize),
+        gap: words.getClientRects()[0].left - mark.right,
+      }
+    })
+    expect(relativeWidth).toBeCloseTo(1)
+    expect(gap).toBeCloseTo(10, 1)
+    await first.scrollIntoViewIfNeeded()
+    await expect(first).toBeInViewport({ ratio: 1 })
+    expect(await first.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await expect(chat.locator('[data-mid="row:12"] .user-content')).toHaveText('The backing track.')
+    await expect(chat.locator('.file-chip strong')).toHaveText('music.wav')
+    await expect(chat.getByRole('button', { name: 'Preview audio in chat' })).toHaveCount(1)
+    await expect(chat.locator('.memo-playback, audio, .memo-wave')).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('memo-large.png'), scale: 'css' })
+  } finally {
+    await cdp.detach()
+  }
 })
 
 test('a gateway transcript can be reviewed and corrected before sending the recording once', async ({
@@ -270,6 +332,11 @@ test('release sends one memo only in an empty chat and leaves an existing draft 
   await expect(await hold()).toBeHidden()
   await expect.poll(sends).toHaveLength(1)
   await expect(page.locator('.assistant .bubble').last()).toHaveText(/Received your voice memo/)
+  const sent = page.locator('.user .bubble').last()
+  await expect(sent).toHaveText('Voice memo (no transcript)')
+  await expect(sent.locator('.memo-indicator')).toBeVisible()
+  await expect(sent.getByRole('img', { name: 'Voice memo' })).toHaveCount(0)
+  await expect(sent.locator('audio, details, .memo-playback')).toHaveCount(0)
   const caption = page.locator('#composer')
   await caption.fill('Keep these words.')
   const dialog = await hold()

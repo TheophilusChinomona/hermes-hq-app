@@ -191,7 +191,23 @@ diff --git a/App/Chat/ComposerView.swift b/App/Chat/ComposerView.swift
      }
      /// [portal] In the desktop's card the mic stays while words are typed (`PortalComposer.keepsMic`), as Dictate:
      /// the Voice Memo mic still shows only on an empty box (spec 1x-voice V5).
-@@ -1109,7 +1112,7 @@
+@@ -737,10 +740,11 @@
+         if Self.macPlainBox { return dp(2) }
+         return 0
+     }
+-    /// Vertical and horizontal inset of the control row from the pill's outer edges.
+-    private var controlPad: CGFloat { expanded ? toolbarPad : compactPad }
+-    /// Single-line floor height for the composer bar (50 pt on iPhone Compact, 44 pt in one-row Classic).
+-    var minFieldHeight: CGFloat { ChatMetrics.control + 2 * compactPad }
++    /// Trim only the top and bottom of compact page fields. Preserve the text width and horizontal alignment.
++    private var compactVerticalPad: CGFloat { pageAction == nil ? compactPad : max(0, compactPad - 2) }
++    private var controlSidePad: CGFloat { expanded ? toolbarPad : compactPad }
++    private var controlPad: CGFloat { expanded ? toolbarPad : compactVerticalPad }
++    var minFieldHeight: CGFloat { ChatMetrics.control + 2 * compactVerticalPad }
+     /// Where the mic sits: a glyph in the field beside the circle (the Desktop Look), or [composer-expand] on its own
+     /// disc 8 pt before the circle (the iOS look's bar, in one row or two). Owner 2026-10-31: ☰ and the mic gaining
+     /// their glass only when the field was tapped "feels wrong", so the bar's buttons wear it from the start.
+@@ -1109,7 +1113,7 @@
          guard let window, !DeviceWord.isMac else { return ChatMetrics.composerSideDown + columnMargin }
          let bottom = convert(bounds, to: window).maxY
          let gap = window.bounds.height - bottom
@@ -200,7 +216,35 @@ diff --git a/App/Chat/ComposerView.swift b/App/Chat/ComposerView.swift
              ? max(ChatMetrics.composerBottomDown, (superview?.safeAreaInsets.bottom ?? 0) + ChatMetrics.composerBottomUp)
              : ChatMetrics.composerBottomDown
          let progress = min(1, max(0, (gap - rest) / 40))
-@@ -1625,7 +1628,7 @@
+@@ -1221,13 +1225,14 @@
+         editBanner?.frame = CGRect(x: bannerSide, y: 0, width: max(0, bounds.width - 2 * bannerSide), height: reservedBannerHeight)
+         // [composer-bar] The bar's trailing end: the circle is drawn 4 pt in from the bar's edge.
+         let pad = controlPad
+-        primaryButton.frame = CGRect(x: bounds.width - side - c - primaryInset - pad, y: bounds.height - c - pad, width: c, height: c)
++        let sidePad = controlSidePad
++        primaryButton.frame = CGRect(x: bounds.width - side - c - primaryInset - sidePad, y: bounds.height - c - pad, width: c, height: c)
+         // MENUS: ☰ then the accessories (+) at the leading edge, bottom-aligned with the primary button. Hidden for the
+         // recorder, they keep their own places (verify round 2: both sat at the leading edge, on top of each other, and
+         // + slid out from under ☰ when they came back).
+         if !commandsInRow, !commandsButton.isHidden { commandsButton.isHidden = true }   // in the row the loop below shows it
+         if !shieldInRow, !shieldButton.isHidden { shieldButton.isHidden = true }           // [openclaw-look]
+-        var slot = side + pad
++        var slot = side + sidePad
+         let keepsPlusInRecorder = recorderTakesRow && recorderKeepsPlus && !leadingHeld
+         let hideLeading = (recorderTakesRow && !keepsPlusInRecorder) || leadingHeld
+         for accessory in leadingViews {
+@@ -1324,8 +1329,8 @@
+             modelChip.frame = CGRect(x: (start + (room - w) / 2).rounded(), y: (p.midY - h / 2).rounded(), width: w, height: h)
+         }
+         // [composer-bar] The recorder keeps clear of the circle at the bar's end, as it did beside the old field.
+-        let recorderLead: CGFloat = barMode && keepsPlusInRecorder ? pad + leadingStep : 0
+-        let recorderTrail = barMode ? c + pad + barScaled(2) : 0
++        let recorderLead: CGFloat = barMode && keepsPlusInRecorder ? sidePad + leadingStep : 0
++        let recorderTrail = barMode ? c + sidePad + barScaled(2) : 0
+         // [live words] Under the words the recorder has the bar's bottom row, where it sat before the bar grew.
+         let recorderHeight = heardShown ? c : max(c, field.bounds.height - inlineTop)
+         let recorderY = heardShown ? field.bounds.height - recorderHeight - pad : inlineTop
+@@ -1626,7 +1631,7 @@
      }
  
      func textViewDidBeginEditing(_ textView: UITextView) {
@@ -209,7 +253,34 @@ diff --git a/App/Chat/ComposerView.swift b/App/Chat/ComposerView.swift
          #if targetEnvironment(macCatalyst)
          ChatTextSelector.putAwayActive()   // [Mac UI check 2026-11-13] V21: one selection at a time
          #endif
-@@ -2392,11 +2395,18 @@
+@@ -1705,7 +1710,7 @@
+         } else {
+             leadCount = CGFloat(leadingViews.count)
+         }
+-        let pad = controlPad
++        let pad = controlSidePad
+         let lead = side + pad + leadCount * leadingStep
+         return (lead, max(0, width - side - c - ChatMetrics.composerGap - lead - primaryInset - pad))
+     }
+@@ -1727,7 +1732,7 @@
+         let padH = ChatMetrics.fieldPadH
+         if macBoxExpanded {
+             // Leave a clean right column aligned above the Send circle for the top-right collapse button.
+-            let trail = ceil(ChatMetrics.control / 2) + primaryInset + controlPad + dp(24)
++            let trail = ceil(ChatMetrics.control / 2) + primaryInset + controlSidePad + dp(24)
+             return (padH, max(40, fieldW - padH - trail))
+         }
+         guard barMode else {
+@@ -1737,7 +1742,7 @@
+         // [composer-expand] Two rows: the text has the whole top row, in line with the + disc's edge.
+         if expanded { return (barScaled(16), max(0, fieldW - 2 * barScaled(16))) }
+         let c = ChatMetrics.control
+-        let pad = controlPad
++        let pad = controlSidePad
+         let count = CGFloat(leadingViews.count)
+         // [composer-plus] The text keeps 10 pt clear of the last disc's edge (+ or ☰), and of the mic / dictate disc.
+         let lead = count > 0 ? pad + (count - 1) * leadingStep + c + 6 : padH + 2
+@@ -2393,11 +2398,18 @@
          primaryButton.alpha = hidden ? 0 : busy || dimTalk ? 0.45 : 1
          primaryButton.isUserInteractionEnabled = !hidden && !busy && !dimTalk
          defer {
@@ -233,7 +304,55 @@ diff --git a/App/Chat/ComposerView.swift b/App/Chat/ComposerView.swift
 diff --git a/App/Kit/PageBarCapsule.swift b/App/Kit/PageBarCapsule.swift
 --- a/App/Kit/PageBarCapsule.swift
 +++ b/App/Kit/PageBarCapsule.swift
-@@ -196,11 +196,18 @@
+@@ -12,6 +12,47 @@
+ 
+ import UIKit
+ 
++/// The four local work lists already have a synchronous first-match action.
++/// Coalesce typing, but always resolve Return against the latest snapshot.
++@MainActor final class WorkSearchInput: BotChatInput {
++    private var pendingFilter: Task<Void, Never>?
++    private var applyFilter: (() -> Void)?
++
++    func refreshResults(for query: String, in list: UICollectionView, reload: @escaping @MainActor () -> Void) {
++        pendingFilter?.cancel()
++        pendingFilter = nil
++        applyFilter = nil
++        guard textView.isFirstResponder, !query.isEmpty else {
++            reload()
++            return
++        }
++        resultHighlight.show(nil, in: list)
++        available = false
++        applyFilter = { [weak self] in
++            guard self?.text == query else { return }
++            reload()
++        }
++        pendingFilter = Task { [weak self] in
++            do { try await Task.sleep(for: .milliseconds(85)) } catch { return }
++            self?.flushResults()
++        }
++    }
++
++    private func flushResults() {
++        pendingFilter?.cancel()
++        pendingFilter = nil
++        let apply = applyFilter
++        applyFilter = nil
++        apply?()
++    }
++
++    override func submit() {
++        guard textView.markedTextRange == nil else { return }
++        flushResults()
++        super.submit()
++    }
++}
++
+ @MainActor final class PageBarCapsule: NSObject, UISearchControllerDelegate, UISearchBarDelegate {
+     /// What the compose button does: a plain action, or a pull-down (Bots' +: New Bot / Group Chat / Section).
+     enum Compose {
+@@ -196,11 +237,18 @@
  
      // MARK: - Search
  
@@ -253,7 +372,7 @@ diff --git a/App/Kit/PageBarCapsule.swift b/App/Kit/PageBarCapsule.swift
          guard let host, let search = configuration.search else { return }
          if host.navigationItem.searchController !== search { host.navigationItem.searchController = search }
          // A search ended by opening a result (Settings: `endSearch`, then a push) is folded away while its field is still
-@@ -274,6 +281,7 @@
+@@ -274,6 +322,7 @@
  
      /// The page shows again (another tab, or back from a pushed page) holding a query: its field is there with it.
      func restoreIfTyped() {
@@ -261,7 +380,7 @@ diff --git a/App/Kit/PageBarCapsule.swift b/App/Kit/PageBarCapsule.swift
          guard let host, let search = configuration.search else { return }
          updateSearchState()
          guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-@@ -282,6 +290,7 @@
+@@ -282,6 +331,7 @@
  
      /// Clears the query and folds the field (a page changed what it lists: another board).
      func clearSearch() {
@@ -332,7 +451,7 @@ diff --git a/App/Pages/Artifacts/ArtifactsViewController.swift b/App/Pages/Artif
          if pinnedOnly { pagesHeader.layout() }
          if barFilterHost, dataSource != nil { placeBarFilter() }
          // [mac-tiles] The window (or the list beside a chat) changed width: the tiles' pages follow their new cell. The
-@@ -2641,11 +2664,25 @@
+@@ -2641,11 +2664,29 @@
      }
  
      func updateSearchResults(for searchController: UISearchController) {
@@ -344,7 +463,12 @@ diff --git a/App/Pages/Artifacts/ArtifactsViewController.swift b/App/Pages/Artif
          searchCapsule?.updateSearchState()   // [morepages]
          guard text != query else { return }
          query = text
-         reload(animated: false)
+-        reload(animated: false)
++        guard let input = searchCapsule?.bottomSearch as? WorkSearchInput else { reload(animated: false); return }
++        input.refreshResults(for: text, in: collectionView) { [weak self] in
++            guard let self, self.query == text else { return }
++            self.reload(animated: false)
++        }
 +    }
 +
 +    /// Use the displayed order after scope, segment and visibility filtering. Skip controls and unavailable files.
@@ -529,7 +653,7 @@ diff --git a/App/Pages/Jobs/JobsViewController.swift b/App/Pages/Jobs/JobsViewCo
          updateInboxItem()
          let barExtras = inboxStore?.supported == true ? [inboxItem, addItem] : [addItem]
          scopeItem.update(scope: scope, bots: services?.bots ?? [], on: navigationItem, extra: barExtras, search: searchCapsule?.searchItem)
-@@ -642,8 +694,11 @@
+@@ -642,11 +694,18 @@
      // MARK: Search
  
      func updateSearchResults(for searchController: UISearchController) {
@@ -542,7 +666,15 @@ diff --git a/App/Pages/Jobs/JobsViewController.swift b/App/Pages/Jobs/JobsViewCo
 +        searchCapsule?.updateSearchState()
          guard text != query else { return }
          query = text
-         reload(animated: false)
+-        reload(animated: false)
++        guard let input = searchCapsule?.bottomSearch as? WorkSearchInput else { reload(animated: false); return }
++        input.refreshResults(for: text, in: collectionView) { [weak self] in
++            guard let self, self.query == text else { return }
++            self.reload(animated: false)
++        }
+     }
+ 
+     // MARK: Selection, menus, swipes
 diff --git a/App/Pages/Kanban/KanbanBoardView.swift b/App/Pages/Kanban/KanbanBoardView.swift
 --- a/App/Pages/Kanban/KanbanBoardView.swift
 +++ b/App/Pages/Kanban/KanbanBoardView.swift
@@ -657,7 +789,7 @@ diff --git a/App/Pages/Kanban/KanbanViewController.swift b/App/Pages/Kanban/Kanb
          let board = "\(Theme.shared.generation)|\(store.boardTitle)|\(store.boardKey)|\(store.boards?.boards.map { "\($0.slug):\($0.total ?? -1)" } ?? [])"
          var nextChips: [String: String] = [:]
          for status in order { nextChips[status] = "\(counts[status] ?? 0)|\(status == chosen)" }
-@@ -1041,8 +1071,11 @@
+@@ -1041,11 +1071,18 @@
      }
  
      func updateSearchResults(for searchController: UISearchController) {
@@ -670,16 +802,22 @@ diff --git a/App/Pages/Kanban/KanbanViewController.swift b/App/Pages/Kanban/Kanb
 +        searchCapsule?.updateSearchState()
          guard text != query else { return }
          query = text
-         reload(animated: false)
-@@ -1093,11 +1126,23 @@
+-        reload(animated: false)
++        guard let input = searchCapsule?.bottomSearch as? WorkSearchInput else { reload(animated: false); return }
++        input.refreshResults(for: text, in: collectionView) { [weak self] in
++            guard let self, self.query == text else { return }
++            self.reload(animated: false)
++        }
+     }
+ 
+     // MARK: Selection
+@@ -1093,11 +1130,23 @@
      func newTask() {
          guard let services else { return }
          if store.readOnlyGateway { KanbanFeedback.readOnly(from: self); return }
 -        let sheet = NewTaskSheet.make(store: store, services: services, startIn: "blocked") { [weak self] warning in
 -            if let warning { self?.notices.show(warning, seconds: 5) }
 -            self?.reload(animated: true)
--        }
--        present(sheet, animated: true)
 +        let presenter: UIViewController = (presentedViewController as? UISearchController) ?? self
 +        guard presenter.presentedViewController == nil else { return }
 +        if capture != nil, lastBoard != store.boardKey { reload(animated: false); return }
@@ -695,7 +833,8 @@ diff --git a/App/Pages/Kanban/KanbanViewController.swift b/App/Pages/Kanban/Kanb
 +            }
 +            if let warning { notices.show(warning, seconds: 5) }
 +            reload(animated: true)
-+        }
+         }
+-        present(sheet, animated: true)
 +        presenter.present(sheet, animated: true)
      }
  
@@ -1150,7 +1289,7 @@ diff --git a/App/Pages/Tasks/TasksViewController.swift b/App/Pages/Tasks/TasksVi
      }
  
      /// The sidebar came or went: an empty state on show moves between the page and the list's own background.
-@@ -1836,7 +1828,10 @@
+@@ -1836,11 +1828,18 @@
      #endif
  
      func updateSearchResults(for searchController: UISearchController) {
@@ -1162,7 +1301,16 @@ diff --git a/App/Pages/Tasks/TasksViewController.swift b/App/Pages/Tasks/TasksVi
          searchCapsule?.updateSearchState()
          guard text != query else { return }
          query = text
-@@ -2231,9 +2226,12 @@
+-        reload(animated: false)
++        guard let input = searchCapsule?.bottomSearch as? WorkSearchInput else { reload(animated: false); return }
++        input.refreshResults(for: text, in: collectionView) { [weak self] in
++            guard let self, self.query == text else { return }
++            self.reload(animated: false)
++        }
+     }
+ 
+     // MARK: Actions
+@@ -2231,9 +2230,12 @@
          let scoped = scope.effective(bots: bots)
          let preferred = bot.flatMap { id in bots.contains { $0.id == id } ? id : nil }
              ?? (scoped == PagesScope.all || scoped == PagesScope.me ? nil : scoped)

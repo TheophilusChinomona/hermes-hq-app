@@ -214,6 +214,29 @@ test('literal examples, ordinary links and unmatched preview text stay intact', 
   assert.deepEqual(assistantMedia('MEDIA:/a.png MEDIA:/b.png'), { text: '', paths: ['/a.png', '/b.png'] })
 })
 
+test('delivered files keep their place without splitting code, lists or definitions', () => {
+  // Show the cleaned text with each file name at its recorded offset.
+  const layout = (source: string) => {
+    const { text, files } = extractFiles(source)
+    let out = '', start = 0
+    for (const f of files) {
+      out += text.slice(start, f.at).trim() + '<' + f.name + '>'
+      start = f.at!
+    }
+    return out + text.slice(start).trim()
+  }
+  assert.equal(
+    layout('\n\n**Ready.**\n\nMEDIA:/w/desktop.png\n\n**Website:**\n\nMEDIA:/w/index.html\n\n**Mobile:**\n\nMEDIA:/w/phone.png\n\nTested.'),
+    '**Ready.**<desktop.png>**Website:**<index.html>**Mobile:**<phone.png>Tested.',
+  )
+  assert.equal(layout('MEDIA:/a.png\nDone'), '<a.png>Done')
+  assert.equal(layout('Done\nMEDIA:/a.png'), 'Done<a.png>')
+  assert.equal(layout('See MEDIA:/a.png here.\nMore.\n\nNext.'), 'See a.png here.\nMore.<a.png>Next.')
+  assert.equal(layout('See MEDIA:/a.png\n~~~\none\n\ntwo\n~~~\n\nNext.'), 'See a.png\n~~~\none\n\ntwo\n~~~<a.png>Next.')
+  assert.equal(layout('- one\nMEDIA:/a.png\n\n  still one\n\nNext.'), '- one\n\n\n  still one<a.png>Next.')
+  assert.equal(layout('MEDIA:/a.png\n\nSee [it][x].\n\n[x]: https://example.test/'), 'See [it][x].\n\n[x]: https://example.test/<a.png>')
+})
+
 test('text-only transports keep file names without issuing any attachment or partial path', () => {
   assert.equal(mediaWords('MEDIA:/tmp/private/result.pdf'), 'result.pdf')
   assert.equal(mediaWords('::preview{file="/tmp/private/page.html"}'), 'page.html')

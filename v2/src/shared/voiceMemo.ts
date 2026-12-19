@@ -30,13 +30,20 @@ export const maxMemoSeconds = 600
 export const missingWords = '(unavailable)'
 export const noSpeech = '(No speech detected)'
 export const offWords = '(unavailable: speech-to-text is off on the gateway)'
+export const memoFallback = 'Voice memo (no transcript)'
 
 export function messageWords(message: Pick<Message, 'role' | 'files' | 'text'>) {
   const memo = message.role === 'user' ? message.files?.find((file) => file.memo)?.memo : undefined
   if (!memo) return message.text
   const said = memo.transcript
   const text = said && said !== offWords && said !== missingWords ? said : ''
-  return [text, message.text].filter(Boolean).join('\n\n') || 'Voice memo (no transcript)'
+  return [text, message.text].filter(Boolean).join('\n\n') || memoFallback
+}
+// The original recording still belongs to the send, including retry and edit.
+// In chat and its offline copy only the words and unrelated files are visible.
+export function memoAsText(message: Message): Message {
+  if (message.role !== 'user' || !message.files?.some((file) => file.memo)) return message
+  return { ...message, isVoiceMemo: true, text: messageWords(message), files: message.files.filter((file) => !file.memo) }
 }
 export function memoWords(text: string) {
   return text

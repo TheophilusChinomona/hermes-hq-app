@@ -31,6 +31,8 @@ jobs:
             tests/settings-workspace.spec.ts tests/settings-search.spec.ts tests/layout.spec.ts \
             tests/design.spec.ts tests/appearance.spec.ts tests/mac-accessibility.spec.ts \
             tests/settings-navigation-workspace.spec.ts tests/feature-colors-workspace.spec.ts
+      - name: Check typing, chat switching, recovery and media retention budgets
+        run: node scripts/check-performance.mjs
       - name: Save failed visual comparisons for review
         if: failure()
         uses: actions/upload-artifact@v4

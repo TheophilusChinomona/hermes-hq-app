@@ -77,6 +77,11 @@ test('a refused choice retains its editor for retry with the same admission ID',
   await question.getByRole('button',{name:'Something else…'}).click()
   const input=question.getByRole('textbox')
   await input.fill('Around noon')
+  await page.locator('#composer').pressSequentially('ab')
+  const before=server.calls.length
+  server.send('jasper','jasper-main','session.replay_gap',{})
+  await expect.poll(()=>server.calls.slice(before).some(c=>c.method==='session.transcript')).toBe(true)
+  await expect(input).toHaveValue('Around noon')
   const send=question.getByRole('button',{name:'Send answer'})
   server.failNext=true
   await send.click()

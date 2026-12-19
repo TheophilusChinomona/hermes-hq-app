@@ -1,11 +1,12 @@
 import SSH from 'ssh2'
+import { checkedSSHKey } from '../electron/sshIdentity'
 import { once } from 'node:events'
 import { expect, jasper, test } from './support/fixture'
 test.skip(process.platform !== 'darwin', 'Private connections on macOS')
 test('SSH host review precedes credentials and closing it preserves the chat', async ({
   hq: { page, resize },
 }) => {
-  const server = new SSH.Server({ hostKeys: [SSH.utils.generateKeyPairSync('ed25519').private] }, (peer) => {
+  const server = new SSH.Server({ hostKeys: [checkedSSHKey().privateKey] }, (peer) => {
     peer.on('error', () => {})
     peer.on('authentication', (auth) => {
       auth.reject()

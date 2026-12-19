@@ -8,6 +8,190 @@ extension UIViewController {
     }
 }
 
+// One timer covers both the toolbar and its open panel, including credits
+// which may be reported as text without a gauge.
+nonisolated enum UsageTiming {
+    static func next(_ blocks: [UsageBlock], extra: [Date?] = [], now: Date) -> Date? {
+        let dates = blocks.flatMap(\.gauges).flatMap { [$0.resetsAt, $0.expiresAt] } + extra
+        return dates.compactMap { $0 }.filter { $0 > now }.min()
+    }
+
+    static func current(_ blocks: [UsageBlock], now: Date, allowNotes: Bool = true) -> [UsageBlock] {
+        blocks.compactMap { block in
+            var copy = block
+            copy.gauges = block.gauges.filter {
+                ($0.resetsAt ?? .distantFuture) > now && ($0.expiresAt ?? .distantFuture) > now
+            }
+            guard !copy.gauges.isEmpty || (allowNotes && block.gauges.isEmpty &&
+                block.notes.contains(where: { !SidebarUsage.quietNotes.contains($0) })) else { return nil }
+            return copy
+        }
+    }
+}
+
+// One generation covers the initial catalog and its cold readbacks. A
+// changed provider within those readbacks supersedes only its supplement.
+@MainActor
+final class UsageSupplements {
+    private var demandTask: Task<Void, Never>?
+    private var providers: [ModelProviderRow.UsageIdentity] = []
+    private var demandRead: Int?
+    private(set) var demand: ModelOptions?
+    private(set) var demandExpiry: Date?
+    private var demandReset: Date?
+    private var barsTask: Task<Void, Never>?
+    private var nous: ModelProviderRow.UsageIdentity?
+    private var barsRead: Int?
+    private(set) var bars: UsageBlock?
+    private(set) var barsExpiry: Date?
+    private var current = false
+    var refreshing: Bool { demandTask != nil || barsTask != nil }
+    var now: () -> Date = { Date() }
+
+    isolated deinit {
+        demandTask?.cancel()
+        barsTask?.cancel()
+    }
+
+    func cancel(except generation: Int? = nil) {
+        if demandRead != generation {
+            demandTask?.cancel()
+            demandTask = nil
+        }
+        if barsRead != generation {
+            barsTask?.cancel()
+            barsTask = nil
+        }
+    }
+
+    func forget() {
+        cancel()
+        providers = []
+        demandRead = nil
+        demand = nil
+        demandExpiry = nil
+        demandReset = nil
+        nous = nil
+        barsRead = nil
+        bars = nil
+        barsExpiry = nil
+    }
+
+    func expire(at date: Date) {
+        if let demandExpiry, demandExpiry <= date {
+            demand = nil
+            self.demandExpiry = nil
+            demandReset = nil
+        }
+        if let barsExpiry, barsExpiry <= date {
+            bars = nil
+            self.barsExpiry = nil
+        }
+    }
+
+    func load(_ options: ModelOptions, generation: Int, manual: Bool,
+              picker: @escaping @MainActor () async throws -> ModelOptions,
+              credits: @escaping @MainActor () async throws -> JSONValue,
+              valid: @escaping @MainActor () -> Bool,
+              changed: @escaping @MainActor () -> Void) {
+        let identities = options.demandProviders
+        if providers != identities {
+            demandTask?.cancel()
+            demandTask = nil
+            demandRead = nil
+            providers = identities
+            demand = nil
+            demandExpiry = nil
+            demandReset = nil
+        }
+        let date = now()
+        expire(at: date)
+        // A single reset requests a fresh picker without dropping other
+        // unexpired windows from that response while it is on the wire.
+        let due = demandExpiry == nil || (demandReset.map { $0 <= date } ?? false)
+        if !providers.isEmpty, demandRead != generation, manual || due {
+            demandTask?.cancel()
+            demandRead = generation
+            demandTask = Task { [weak self] in
+                guard !Task.isCancelled else { return }
+                guard valid() else { self?.demandTask = nil; return }
+                let result = try? await picker()
+                guard !Task.isCancelled, let self, self.demandRead == generation, self.providers == identities else { return }
+                self.demandTask = nil
+                guard valid() else { return }
+                // The picker can return the full model catalog. Retain only
+                // requested usage rows, never an unrelated account's data.
+                let slugs = Set(identities.map(\.slug))
+                let rows = (result?.providers ?? []).filter { slugs.contains($0.slug) }.map { row in
+                    var copy = ModelProviderRow(slug: row.slug, name: row.name, models: [], aliases: [], capabilities: [:])
+                    copy.authenticated = row.authenticated
+                    copy.isUserDefined = row.isUserDefined
+                    copy.usageRoute = row.usageRoute
+                    copy.usageLogin = row.usageLogin
+                    copy.usage = row.usage
+                    return copy
+                }
+                let demand = ModelOptions(providers: rows)
+                self.demand = demand
+                let now = self.now()
+                let windows = UsageLimitsModel.blocks(demand, currentProvider: "", now: now)
+                self.demandReset = UsageTiming.next(windows, now: now)
+                self.demandExpiry = result == nil ? nil : now.addingTimeInterval(15 * 60)
+                changed()
+            }
+        }
+
+        let identity = options.providers.first(where: { $0.slug == "nous" })?.usageIdentity
+        if !options.needsNousBars || identity != nous {
+            barsTask?.cancel()
+            barsTask = nil
+            barsRead = nil
+            bars = nil
+            barsExpiry = nil
+            nous = identity
+        }
+        current = options.provider == "nous"
+        bars?.current = current
+        guard options.needsNousBars, barsRead != generation else { return }
+        barsTask?.cancel()
+        barsRead = generation
+        barsTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            guard valid() else { self?.barsTask = nil; return }
+            let result = try? await credits()
+            guard !Task.isCancelled, let self, self.barsRead == generation, self.nous == identity else { return }
+            self.barsTask = nil
+            guard valid() else { return }
+            let now = self.now()
+            self.bars = result.flatMap { UsageLimitsModel.nousBarsBlock(json: $0, current: self.current, now: now) }
+            let reset = UsageDates.parse(result?["renews_at"]?.string)
+            self.barsExpiry = self.bars == nil ? nil :
+                UsageTiming.next([], extra: [reset, now.addingTimeInterval(15 * 60)], now: now)
+            changed()
+        }
+    }
+}
+
+@MainActor
+enum OpenClawUsageRefresh {
+    static func run(valid: () -> Bool, request: () async throws -> JSONValue,
+                    receive: (OpenClawUsageStatusSnapshot, Bool) -> Void,
+                    sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+        let delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(6)]
+        for attempt in 0...delays.count {
+            guard !Task.isCancelled, valid() else { return }
+            do {
+                let result = try await request()
+                guard !Task.isCancelled, valid() else { return }
+                let snapshot = OpenClawUsageStatusSnapshot.parse(result)
+                receive(snapshot, attempt == delays.count)
+                guard snapshot.refreshing, attempt < delays.count, valid() else { return }
+                try await sleep(delays[attempt])
+            } catch { return }
+        }
+    }
+}
+
 @MainActor
 final class UsageToolbar {
     static let listsKey = "hq.usageOnBotsAndSessions"
@@ -15,53 +199,79 @@ final class UsageToolbar {
 
     private let engine = SidebarUsageEngine()
     private weak var host: UIViewController?
+    private weak var scene: UIWindowScene?
+    private var sceneActive = false
     private var enabled = false
     private var item: UIBarButtonItem?
-    private var slots = 0
+    private var slots: Int?
     private let accounts = UsageAccounts()
     private let popoverPolicy = UsagePopoverPolicy()
     private weak var popover: UIViewController?
     private var observers: [NSObjectProtocol] = []
-    private var onDemandCache: (account: String, profile: String, slugs: [String], fetchedAt: Date, options: ModelOptions)?
+    private var sceneObservers: [NSObjectProtocol] = []
+    private var usageAccount: String?
+    private let extras = UsageSupplements()
     private var manualDemandRefresh = false
-    private var nousBarsBlock: UsageBlock?
-    private var nousBarsScope: (account: String, profile: String)?
+    private var bypassCache = false
     private var openClawTask: Task<Void, Never>?
     private var openClawAccount: String?
     private var openClawProvider = ""
     private var openClawUpdatedAt: Date?
+    private var deadlineTask: Task<Void, Never>?
+    private var deadline: Date?
+
+    private var context: MorePages.Context? {
+        guard let pages = (host?.tabBarController as? MainTabController)?.pages, pages.usageToolbar === self else { return nil }
+        return pages.usageContext
+    }
+
+    private var active: Bool {
+        enabled && sceneActive && scene?.activationState == .foregroundActive && host?.viewIfLoaded?.window?.windowScene === scene
+    }
 
     isolated deinit {
-        observers.forEach(NotificationCenter.default.removeObserver)
+        (observers + sceneObservers).forEach(NotificationCenter.default.removeObserver)
         openClawTask?.cancel()
+        deadlineTask?.cancel()
+        extras.cancel()
         engine.forget()
+        accounts.blocks = []
+        accounts.refreshing = false
+        accounts.updatedAt = nil
     }
 
     init() {
         engine.setVisible(false)
-        engine.isAppActive = { UIApplication.shared.applicationState == .active }
-        engine.cachedCatalog = { ModelCatalogCache.shared.latest(account: $0, normalizedProfile: $1) }
+        engine.schedulesResets = false
+        engine.isShown = { [weak self] in self?.active == true }
+        engine.isAppActive = { [weak self] in self?.active == true }
+        engine.currentAccount = { [weak self] in self?.context?.account.id }
         engine.onChange = { [weak self] in self?.update() }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: Self.placementChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyPlacement() }
         })
-        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        observers.append(center.addObserver(forName: ModelCatalogCache.usageInvalidated, object: nil, queue: .main) { [weak self] note in
+            let account = note.object as? String
+            let forget = note.userInfo?["forget"] as? Bool == true
             MainActor.assumeIsolated {
-                guard let self, self.enabled else { return }
-                if MorePages.context?.account.isOpenClaw == true {
-                    self.refreshOpenClaw(force: false)
-                } else {
-                    self.engine.refresh()
-                }
+                guard let self, let account, account == self.usageAccount || account == self.openClawAccount else { return }
+                self.accountsChanged(refresh: !forget)
+            }
+        })
+        observers.append(center.addObserver(forName: UIApplication.significantTimeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.deadlineTask?.cancel()
+                self?.deadlineTask = nil
+                self?.reconcile()
             }
         })
         observers.append(center.addObserver(forName: LiveChatSession.turnCompleted, object: nil, queue: .main) { [weak self] note in
             let account = note.userInfo?["account"] as? String
             let profile = note.userInfo?["profile"] as? String
             MainActor.assumeIsolated {
-                guard let self, self.enabled else { return }
-                if MorePages.context?.account.isOpenClaw == true {
+                guard let self, self.active, let context = self.context, account == nil || account == context.account.id else { return }
+                if context.account.isOpenClaw {
                     self.refreshOpenClaw(force: false)
                 } else {
                     self.engine.turnCompleted(account: account, profile: profile)
@@ -86,141 +296,237 @@ final class UsageToolbar {
     func detachList() -> UIViewController? {
         guard let host, host is BotsViewController || host is SessionsViewController else { return nil }
         hide(from: host)
+        accountsChanged(refresh: false)
         return host
     }
 
     private func applyPlacement() {
         guard let host else { return }
         let onLists = UserDefaults.standard.bool(forKey: Self.listsKey)
-        let list = host is BotsViewController || host is SessionsViewController
-        guard onLists == list else {
+        let selected = onLists ? (host is BotsViewController || host is SessionsViewController)
+                               : host is MoreViewController
+        guard selected else {
             stop()
             return
         }
         enabled = true
-        refreshSelection(onlyIfChanged: false)
+        attachScene()
         layout()
     }
 
-    // The selected chat can change beside a visible list in an iPad split view.
-    func refreshSelection(onlyIfChanged: Bool = true) {
-        guard enabled, let host, let context = MorePages.context else { return }
-        let tabs = host.tabBarController as? MainTabController
-        let account = context.account.id
-        if context.account.isOpenClaw {
-            engine.forget()
-            onDemandCache = nil
-            nousBarsBlock = nil
-            if openClawAccount != account {
-                openClawTask?.cancel()
-                openClawTask = nil
-                openClawAccount = account
-                openClawUpdatedAt = nil
-                accounts.blocks = []
-                slots = 0
-                layout()
-            }
-            let provider = (tabs?.chatOnShow?.session as? LiveChatSession)?.modelState.provider ?? ""
-            let changed = provider != openClawProvider
-            guard changed || !onlyIfChanged else { return }
-            openClawProvider = provider
-            refreshOpenClaw(force: changed)
-            return
+    // viewWillAppear can precede attachment to a window. Layout completes
+    // the binding in that case, without borrowing another scene's state.
+    private func attachScene() {
+        guard enabled, let windowScene = host?.viewIfLoaded?.window?.windowScene, scene !== windowScene else { return }
+        suspend()
+        sceneObservers.forEach(NotificationCenter.default.removeObserver)
+        sceneObservers = []
+        scene = windowScene
+        for name in [UIScene.didActivateNotification, UIScene.willDeactivateNotification, UIScene.didDisconnectNotification] {
+            sceneObservers.append(NotificationCenter.default.addObserver(forName: name, object: windowScene, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if name == UIScene.didActivateNotification {
+                        self.sceneActive = true
+                        self.reconcile()
+                    } else {
+                        self.suspend()
+                    }
+                }
+            })
         }
+        sceneActive = windowScene.activationState == .foregroundActive
+        reconcile()
+    }
+
+    private func suspend() {
+        sceneActive = false
+        deadlineTask?.cancel()
+        deadlineTask = nil
+        if openClawTask != nil { openClawUpdatedAt = nil }
         openClawTask?.cancel()
         openClawTask = nil
-        openClawAccount = nil
-        let last = tabs?.chatOnShow?.session.profile ?? MoreChatFolderRecord.read(account: account)?.profile
-        let profile = context.bots.first { $0.id == last }?.id ?? MainChatBot.resolve(in: context.services)?.id
-        let normalized = SidebarUsage.normalizeProfile(profile)
-        if onlyIfChanged && engine.profileKey == normalized { return }
-        // Never carry a provisional reading across profiles, even during a cold catalog read.
-        if engine.profileKey != normalized {
-            onDemandCache = nil
-            nousBarsBlock = nil
-            nousBarsScope = nil
-            engine.forget()
-            update()
-        }
-        if onDemandCache?.account != account || onDemandCache?.profile != normalized {
-            onDemandCache = nil
-        }
-        if nousBarsScope?.account != account || nousBarsScope?.profile != normalized {
-            nousBarsBlock = nil
-            nousBarsScope = nil
-        }
-        engine.currentAccount = { MorePages.context?.account.id }
-        engine.fetchCatalog = { [weak self] profile in
-            guard let self, let current = MorePages.context, current.account.id == account, current.services.account?.id == account else {
-                throw CancellationError()
-            }
-            let api = GatewaySettingsAPI(client: current.client, profile: profile)
-            var options = try await api.modelCatalog()
-            try Task.checkCancellation()
-            guard MorePages.context?.account.id == account else { throw CancellationError() }
-            let slugs = options.onDemandSlugs
-            if !slugs.isEmpty {
-                let now = Date()
-                let cached = self.onDemandCache
-                let fresh = !self.manualDemandRefresh && cached?.account == account && cached?.profile == normalized
-                    && cached?.slugs == slugs && (cached.map { now.timeIntervalSince($0.fetchedAt) < 15 * 60 } ?? false)
-                self.manualDemandRefresh = false
-                if fresh, let cached {
-                    options = options.mergingOnDemand(cached.options)
-                } else if let demand = try? await api.pickerUsage(), !Task.isCancelled, MorePages.context?.account.id == account {
-                    self.onDemandCache = (account, normalized, slugs, Date(), demand)
-                    options = options.mergingOnDemand(demand)
-                } else {
-                    options = options.mergingOnDemand(ModelOptions(providers: []))
-                }
-            } else {
-                self.manualDemandRefresh = false
-                self.onDemandCache = nil
-            }
-            try Task.checkCancellation()
-            let nous = options.providers.first { $0.slug == "nous" }
-            let needsBars = nous.map { !$0.isUserDefined && $0.authenticated != false && ($0.plan?.gauges.isEmpty ?? true) && ($0.plan?.pausedReason?.isEmpty ?? true) }
-                ?? (options.provider == "nous")
-            if needsBars {
-                var params: [String: JSONValue] = [:]
-                if let profile, !profile.isEmpty { params["profile"] = .string(profile) }
-                if let bars = try? await current.client.call("usage.bars", .object(params), timeout: .seconds(10)),
-                   !Task.isCancelled, MorePages.context?.account.id == account {
-                    self.nousBarsBlock = UsageLimitsModel.nousBarsBlock(json: bars, current: options.provider == "nous")
-                    self.nousBarsScope = (account, normalized)
-                }
-            } else {
-                self.nousBarsBlock = nil
-                self.nousBarsScope = (account, normalized)
-            }
-            return options
-        }
-        engine.setProfile(profile)
-        engine.setVisible(true)
-        if MorePages.context?.account.isOpenClaw != true {
-            engine.refresh(reason: .click)
-        }
+        if extras.refreshing { bypassCache = true }
+        extras.cancel()
+        engine.suspend()
+        accounts.refreshing = false
     }
 
     private func stop() {
         enabled = false
-        engine.setVisible(false)
-        openClawTask?.cancel()
-        openClawTask = nil
-        accounts.refreshing = engine.isRefreshing
+        suspend()
+        sceneObservers.forEach(NotificationCenter.default.removeObserver)
+        sceneObservers = []
+        scene = nil
         layout()
     }
 
-    private func refreshOpenClaw(force: Bool) {
-        guard let context = MorePages.context, context.account.isOpenClaw else { return }
+    func signedOut() {
+        stop()
+        accountsChanged(refresh: false)
+    }
+
+    func accountsChanged(refresh: Bool = true) {
+        bypassCache = true
+        manualDemandRefresh = false
+        usageAccount = nil
+        openClawAccount = nil
+        openClawUpdatedAt = nil
+        openClawProvider = ""
+        openClawTask?.cancel()
+        openClawTask = nil
+        deadlineTask?.cancel()
+        deadlineTask = nil
+        deadline = nil
+        extras.forget()
+        engine.forget()
+        accounts.blocks = []
+        accounts.updatedAt = nil
+        accounts.refreshing = false
+        slots = nil
+        layout()
+        if refresh, active { refreshSelection(onlyIfChanged: false) }
+    }
+
+    func catalogChanged() {
+        bypassCache = true
+        guard active, usageAccount != nil else { return }
+        engine.suspend()
+        extras.cancel()
+        refreshSelection(onlyIfChanged: false)
+    }
+
+    // A restored tab can appear before the gateway accepts its first request.
+    func gatewayReady() {
+        guard active, accounts.blocks.isEmpty else { return }
+        if context?.account.isOpenClaw == true {
+            if openClawTask == nil { refreshOpenClaw(force: true) }
+        } else if usageAccount == nil {
+            refreshSelection(onlyIfChanged: false)
+        } else if engine.isRefreshing {
+            let read = engine.generation
+            Task { @MainActor [weak self, engine] in
+                await engine.waitForIdle()
+                guard self?.active == true, engine.generation == read, engine.updatedAt == nil else { return }
+                engine.refresh(reason: .manual)
+            }
+        } else if !accounts.refreshing {
+            engine.refresh(reason: .manual)
+        }
+    }
+
+    // The selected chat can change beside a visible list in an iPad split view.
+    func refreshSelection(onlyIfChanged: Bool = true) {
+        guard enabled, let host else { return }
+        guard let context else {
+            accountsChanged(refresh: false)
+            return
+        }
+        let tabs = host.tabBarController as? MainTabController
         let account = context.account.id
+        if context.account.isOpenClaw {
+            let switched = openClawAccount != account
+            if switched {
+                accountsChanged(refresh: false)
+                openClawAccount = account
+            }
+            let provider = (tabs?.chatOnShow?.session as? LiveChatSession)?.modelState.provider ?? ""
+            let changed = provider != openClawProvider
+            guard changed || switched || !onlyIfChanged else { return }
+            openClawProvider = provider
+            if changed { openClawUpdatedAt = nil }
+            refreshOpenClaw(force: changed)
+            return
+        }
+        let last = tabs?.chatOnShow?.session.profile ?? MoreChatFolderRecord.read(account: account)?.profile
+        let profile = context.bots.first { $0.id == last }?.id ?? MainChatBot.resolve(in: context.services)?.id
+        let normalized = SidebarUsage.normalizeProfile(profile)
+        let changed = usageAccount != account || engine.profileKey != normalized
+        if onlyIfChanged && !changed { return }
+        if changed {
+            let bypass = bypassCache
+            accountsChanged(refresh: false)
+            usageAccount = account
+            bypassCache = bypass
+        }
+        guard active else { return }
+        engine.fetchCatalog = { [weak self] profile in
+            try Task.checkCancellation()
+            guard let current = self?.context, current.account.id == account, self?.active == true,
+                  let generation = self?.engine.generation else { throw CancellationError() }
+            let api = GatewaySettingsAPI(client: current.client, profile: profile)
+            // A warm chat catalog can seed the first read. Explicit refresh,
+            // credential changes and cold readbacks must reach the gateway.
+            let options: ModelOptions
+            if self?.engine.updatedAt == nil, self?.manualDemandRefresh == false, self?.bypassCache == false,
+               let cached = ModelCatalogCache.shared.freshUsageCatalog(account: account, normalizedProfile: normalized),
+               cached.needsNousBars || !cached.demandProviders.isEmpty ||
+                  !UsageLimitsModel.blocks(cached, currentProvider: cached.provider).isEmpty {
+                options = cached
+            } else {
+                options = try await api.modelCatalog()
+            }
+            try Task.checkCancellation()
+            let valid: @MainActor () -> Bool = { [weak self] in
+                guard let self, self.active, self.engine.generation == generation,
+                      self.engine.profileKey == normalized, self.usageAccount == account,
+                      let owner = self.context else { return false }
+                return owner.account.id == account && owner.client === api.client
+            }
+            guard valid(), let self else { throw CancellationError() }
+            self.bypassCache = false
+            self.extras.load(options, generation: generation, manual: self.manualDemandRefresh,
+                picker: { try await api.pickerUsage() },
+                credits: {
+                    var params: [String: JSONValue] = [:]
+                    if let profile = api.profile, !profile.isEmpty { params["profile"] = .string(profile) }
+                    return try await api.client.call("usage.bars", .object(params), timeout: .seconds(10))
+                }, valid: valid, changed: { [weak self] in self?.applyExtras() })
+            self.engine.onDemandUsage = self.extras.demand
+            return options
+        }
+        engine.setProfile(profile)
+        engine.setVisible(true)
+        engine.refresh(reason: bypassCache ? .manual : .click)
+    }
+
+    private func applyExtras() {
+        engine.onDemandUsage = extras.demand
+        engine.redisplay()
+        update()
+    }
+
+    private func reconcile() {
+        guard active else { return }
+        let now = Date()
+        let elapsed = deadline.map { $0 <= now } ?? false
+        if openClawAccount != nil {
+            if elapsed {
+                openClawUpdatedAt = nil
+                openClawTask?.cancel()
+                openClawTask = nil
+            }
+            publish(UsageTiming.current(accounts.blocks, now: now, allowNotes: false), now: now)
+        } else {
+            extras.expire(at: now)
+            applyExtras()
+            if elapsed { bypassCache = true }
+        }
+        refreshSelection(onlyIfChanged: false)
+    }
+
+    private func refreshOpenClaw(force: Bool) {
+        guard active, let context, context.account.isOpenClaw, context.account.id == openClawAccount else { return }
+        if !force, openClawTask != nil { return }
         if !force, let updated = openClawUpdatedAt, Date().timeIntervalSince(updated) < 60, !accounts.blocks.isEmpty {
             return
         }
         openClawTask?.cancel()
         accounts.refreshing = true
-        let activeProvider = openClawProvider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let activeBrand = activeProvider.isEmpty ? nil : ProviderBrand.resolve(provider: activeProvider)
+        let account = context.account.id
+        let client = context.client
+        let provider = openClawProvider
         openClawTask = Task { @MainActor [weak self] in
             defer {
                 if let self, !Task.isCancelled {
@@ -228,78 +534,103 @@ final class UsageToolbar {
                     self.openClawTask = nil
                 }
             }
-            let delaysMs = [1_000, 2_000, 4_000, 6_000]
-            for attempt in 0...delaysMs.count {
-                guard !Task.isCancelled, let self, let current = MorePages.context, current.account.id == account else { return }
-                do {
-                    let res = try await current.client.openClawNativeRequest("usage.status", params: .object([:]), timeout: .seconds(15))
-                    guard !Task.isCancelled, MorePages.context?.account.id == account else { return }
-                    let snap = OpenClawUsageStatusSnapshot.parse(res)
-                    let now = Date()
-                    var mapped = snap.toUsageBlocks(now: now).compactMap { block -> UsageBlock? in
-                        let live = block.gauges.filter { $0.resetsAt.map { $0 > now } ?? true }
-                        guard !live.isEmpty else { return nil }
-                        var copy = block
-                        copy.gauges = live
-                        copy.current = !activeProvider.isEmpty && (
-                            block.provider.lowercased() == activeProvider ||
-                            (activeBrand != nil && activeBrand != .custom && ProviderBrand.resolve(provider: block.provider) == activeBrand)
-                        )
-                        return copy
-                    }
-                    mapped = mapped.filter(\.current) + mapped.filter { !$0.current }
-                    if !mapped.isEmpty || !snap.refreshing || attempt == delaysMs.count {
-                        let changed = mapped != self.accounts.blocks
-                        self.accounts.blocks = mapped
-                        self.openClawUpdatedAt = snap.updatedAt ?? now
-                        self.accounts.updatedAt = self.openClawUpdatedAt
-                        if changed {
-                            self.slots = 0
-                            self.layout()
-                        }
-                        if !snap.refreshing { return }
-                    }
-                    if attempt < delaysMs.count {
-                        try? await Task.sleep(for: .milliseconds(delaysMs[attempt]))
-                    }
-                } catch {
-                    return
-                }
-            }
+            await OpenClawUsageRefresh.run(valid: { [weak self] in
+                guard let self, self.active, self.openClawProvider == provider, self.openClawAccount == account,
+                      let context = self.context else { return false }
+                return context.client === client && context.account.id == account && context.account.isOpenClaw
+            }, request: {
+                try await client.openClawNativeRequest("usage.status", params: .object([:]), timeout: .seconds(15))
+            }, receive: { [weak self] snap, final in
+                self?.accept(snap, provider: provider, final: final)
+            })
         }
+    }
+
+    private func accept(_ snap: OpenClawUsageStatusSnapshot, provider: String, final: Bool) {
+        let now = Date()
+        let activeProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let activeBrand = activeProvider.isEmpty ? nil : ProviderBrand.resolve(provider: activeProvider)
+        var mapped = UsageTiming.current(snap.toUsageBlocks(now: now), now: now, allowNotes: false)
+        guard !mapped.isEmpty || !snap.refreshing || final else { return }
+        for index in mapped.indices {
+            let slug = mapped[index].provider
+            mapped[index].current = !activeProvider.isEmpty && (
+                slug.lowercased() == activeProvider ||
+                (activeBrand != nil && activeBrand != .custom && ProviderBrand.resolve(provider: slug) == activeBrand)
+            )
+        }
+        openClawUpdatedAt = min(snap.updatedAt ?? now, now)
+        accounts.updatedAt = openClawUpdatedAt
+        publish(mapped.filter(\.current) + mapped.filter { !$0.current }, now: now)
     }
 
     private func update() {
-        accounts.refreshing = engine.isRefreshing
+        guard openClawAccount == nil else { return }
+        extras.cancel(except: engine.generation)
+        if !engine.isRefreshing { manualDemandRefresh = false }
+        accounts.refreshing = engine.isRefreshing || extras.refreshing
         accounts.updatedAt = engine.updatedAt
         let now = Date()
-        var combined = engine.blocks.compactMap { block -> UsageBlock? in
-            let gauges = block.gauges.filter { $0.expiresAt.map { $0 > now } ?? true }
-            var copy = block
-            copy.gauges = gauges
-            guard !copy.gauges.isEmpty || copy.notes.contains(where: { !SidebarUsage.quietNotes.contains($0) }) else {
-                return nil
-            }
-            return copy
+        if let expiry = extras.demandExpiry, expiry <= now {
+            extras.expire(at: now)
+            applyExtras()
+            return
         }
-        if let nous = nousBarsBlock, !combined.contains(where: { $0.provider == "nous" }) {
+        var combined = UsageTiming.current(engine.blocks, now: now)
+        if let nous = extras.bars, let expiry = extras.barsExpiry, expiry > now,
+           !combined.contains(where: { $0.provider == "nous" }) {
             if nous.current { combined.insert(nous, at: 0) } else { combined.append(nous) }
         }
-        guard combined != accounts.blocks else { return }
-        accounts.blocks = combined
-        slots = 0
+        publish(combined, now: now)
+    }
+
+    private func publish(_ blocks: [UsageBlock], now: Date) {
+        let dates = openClawAccount == nil ? [extras.demandExpiry, extras.barsExpiry, engine.noteDeadline] : []
+        schedule(UsageTiming.next(blocks, extra: dates, now: now))
+        guard blocks != accounts.blocks else { return }
+        accounts.blocks = blocks
+        slots = nil
         layout()
     }
 
+    private func schedule(_ next: Date?) {
+        guard deadline != next || deadlineTask == nil else { return }
+        deadlineTask?.cancel()
+        deadlineTask = nil
+        deadline = next
+        guard active, let next else { return }
+        deadlineTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(min(31_536_000, max(0, next.timeIntervalSinceNow)))) }
+            catch { return }
+            guard !Task.isCancelled, let self, self.active else { return }
+            self.deadlineTask = nil
+            if next > Date() { self.schedule(next) } else { self.reconcile() }
+        }
+    }
+
     func layout(on page: UIViewController) {
-        if page === host { layout() }
+        guard page === host else { return }
+        attachScene()
+        layout()
     }
 
     private func layout() {
         guard let host, enabled || item != nil else { return }
         let project = (host as? SessionsViewController)?.isProjectPage == true
-        let blocks = enabled && !project ? accounts.blocks : []
+        let visible = enabled && !project
         let nav = host.navigationItem
+        if !visible {
+            (host as? BotsViewController)?.fitUsageToolbar(compact: false)
+            if let item {
+                nav.rightBarButtonItems = nav.rightBarButtonItems?.filter { $0 !== item }
+                self.item = nil
+                slots = nil
+            }
+            return
+        }
+        // Placement controls visibility. With no readings yet, keep a 44 pt
+        // usage button so the user can open the panel and refresh.
+        let blocks = accounts.blocks
         let width = host.view.safeAreaLayoutGuide.layoutFrame.width
         let font = HQFont.style(.title2, weight: .bold, category: host.traitCollection.preferredContentSizeCategory)
         let titleWidth = ((host.title ?? "More") as NSString).size(withAttributes: [.font: font]).width
@@ -307,20 +638,12 @@ final class UsageToolbar {
         let room = width - max(140, ceil(titleWidth) + 62) - back
         // Leave space for at least one ring alongside the full iPad action group.
         if let bots = host as? BotsViewController {
-            bots.fitUsageToolbar(compact: !blocks.isEmpty && room < 4 * 56 + 44)
+            bots.fitUsageToolbar(compact: room < 4 * 56 + 44)
         }
         let actions = (nav.rightBarButtonItems ?? []).filter { $0 !== item }
         let available = room - CGFloat(actions.count) * 56
         let capacity = 1 + Int(max(0, available - 44) / UsageButton.pitch)
         let count = min(blocks.count, capacity, 3)
-        if count == 0 {
-            if item != nil {
-                slots = 0
-                item = nil
-                nav.rightBarButtonItems = actions
-            }
-            return
-        }
         if slots != count {
             slots = count
             let row = UsageRow(blocks: blocks, count: count) { [weak self] id, source in
@@ -339,8 +662,8 @@ final class UsageToolbar {
     private func showAccounts(_ id: String?, from source: UIButton) {
         guard let host, host.presentedViewController == nil else { return }
         let refresh: () -> Void = { [weak self] in
-            guard let self, !self.accounts.refreshing else { return }
-            if MorePages.context?.account.isOpenClaw == true {
+            guard let self, self.active, !self.accounts.refreshing, let context = self.context else { return }
+            if context.account.isOpenClaw {
                 self.refreshOpenClaw(force: true)
             } else if !self.engine.isRefreshing {
                 self.manualDemandRefresh = true
@@ -379,7 +702,7 @@ final class UsageToolbar {
             page.navigationItem.rightBarButtonItem = reload
             host.present(sheet, animated: !HQMotion.reduced)
         }
-        if MorePages.context?.account.isOpenClaw != true {
+        if context?.account.isOpenClaw != true {
             engine.refresh(reason: .click)
         }
     }
@@ -852,6 +1175,10 @@ private final class UsageButton: UIButton {
         isOpaque = false
         accessibilityIdentifier = "more.usage.stack"
         accessibilityLabel = "Usage limits"
+        if marks.isEmpty {
+            setImage(UIImage(systemName: "gauge.with.dots.needle.67percent"), for: .normal)
+            tintColor = HQPalette.label
+        }
         accessibilityValue = marks.map { entries in
             guard entries.count == 1 else { return "\(entries.count) more accounts" }
             let block = entries[0]
@@ -881,7 +1208,7 @@ private final class UsageButton: UIButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: 44 + CGFloat(marks.count - 1) * Self.pitch, height: 44)
+        CGSize(width: 44 + CGFloat(max(0, marks.count - 1)) * Self.pitch, height: 44)
     }
 
     private var firstCenter: CGFloat { bounds.midX - CGFloat(marks.count - 1) * Self.pitch / 2 }

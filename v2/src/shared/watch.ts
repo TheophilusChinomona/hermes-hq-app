@@ -26,6 +26,7 @@ export type WatchRequest={id:string}&(
   |{action:'start';profile:string;sid?:string;chatOnly:boolean}
   |{action:'join';session:string}
   |{action:'close'}
+  |{action:'visibility';visible:boolean}
   |{action:'send';input:WatchInput;epoch?:number;tab?:string})
 export type WatchEvent={kind:'watch';id:string}&(
   |{sessions:BrowserSession[]}|{state:WatchState}|{frame:WatchFrame}|{ended:string}|{warning:string}|{copied:string})
@@ -93,7 +94,7 @@ export function watchFrame(o:Record<string,unknown>):WatchFrame|undefined{
 export function watchWire(q:Extract<WatchRequest,{action:'send'}>,s:WatchState|undefined,readOnly:boolean){
   const a=q.input,type=a.type
   if(type==='view'&&integer(a.width)&&integer(a.height)&&Number.isFinite(a.scale))
-    return {type,width:Math.min(8192,a.width),height:Math.min(8192,a.height),scale:Math.min(3,Math.max(1,a.scale))}
+    return {type:'view' as const,width:Math.min(8192,a.width),height:Math.min(8192,a.height),scale:Math.min(3,Math.max(1,a.scale))}
   if(type==='ack'&&integer(a.seq))return {type,seq:a.seq}
   if(!s)return
   if(type==='follow')return {type}

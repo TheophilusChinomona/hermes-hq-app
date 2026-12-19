@@ -14,31 +14,61 @@
      @objc private func keyRefreshTiles() {
          PagesHaptics.selection()
          pinPictures.redraw(pins.pins)
-+        for reading in dashboardReadings.values where !reading.legacy { Task { await reading.load() } }
++        for pin in currentPagePins() { if let reading = dashboardReading(pin) { refreshDashboard(reading) } }
          for pin in pins.pins where pin.isPage { liveTiles?.reload(pin.id) }
          watchTiles(true)
          reload(animated: false)
-@@ -51,7 +52,7 @@
+@@ -51,7 +52,8 @@
  
      /// [tiles-v2] Shares a rendered PNG snapshot of a page tile (far cleaner in Messages/Slack/Discord than raw .html).
      func shareTileAsImageAction(_ pin: ArtifactPin, anchor: UIView? = nil, presenter: UIViewController? = nil) -> UIAction? {
 -        guard pin.isPage else { return nil }
-+        guard pin.isPage || dashboardReadings[pin.id]?.document != nil else { return nil }
++        guard let reading = dashboardReadings[pin.id], reading.pin == pin, reading.approved,
++              reading.legacy || reading.document != nil else { return nil }
          let action = UIAction(title: "Share as Image…", image: UIImage(systemName: "photo.on.rectangle.angled")) { [weak self, weak anchor, weak presenter] _ in
              self?.shareTileAsImage(pin, anchor: anchor, presenter: presenter)
          }
+@@ -61,16 +63,19 @@
+ 
+     func shareTileAsImage(_ pin: ArtifactPin, anchor: UIView? = nil, presenter: UIViewController? = nil) {
+         let host = presenter ?? self
+-        if let image = currentPicture(pin) ?? pinPictures.shown(pin, traits: traitCollection) {
++        guard let reading = dashboardReadings[pin.id], reading.pin == pin else { return }
++        let token = reading.generation
++        guard reading.authorized(token) else { return }
++        if let image = currentPicture(pin) ?? (reading.legacy ? pinPictures.shown(pin, traits: traitCollection) : nil) {
+             presentImageShare(image, name: pins.name(pin), from: host, anchor: anchor)
+             return
+         }
+-        guard let path = pin.gatewayPath else { return }
++        guard reading.legacy, let path = pin.gatewayPath else { return }
+         let traits = traitCollection
+         let shape = pinPictureShape(pin)
+         PagesHUD.show("Rendering Image…", symbol: "photo", from: host)
+         PageSnapshots.shared.picture(path: path, name: pin.label, context: pinPictures.context(pin), traits: traits, shape: shape) { [weak self, weak host, weak anchor] image in
+-            guard let self, let host else { return }
++            guard let self, let host, host.viewIfLoaded?.window != nil, reading.authorized(token) else { return }
+             guard let image else {
+                 PagesHaptics.error()
+                 PagesHUD.show("Couldn’t Render Tile Image", symbol: "exclamationmark.triangle", from: host)
 --- a/App/Pages/Artifacts/ArtifactsViewController.swift
 +++ b/App/Pages/Artifacts/ArtifactsViewController.swift
-@@ -54,6 +54,8 @@
+@@ -54,6 +54,14 @@
      /// [pins] Show in Chat goes here instead of pushing the chat (from a sheet, the chat opens behind it).
      var showInChatOverride: ((ArtifactRecord) -> Void)?
      let pins: ArtifactPins
++    let dashboardActivity = DashboardActivity()
++    var dashboardOpening: Task<Void, Never>?
++    var dashboardRefreshes: [UUID: Task<Void, Never>] = [:]
++    var dashboardDestination: (String, String, String, ArtifactRecord.Kind?, Bool, PinsView) {
++        (pins.currentPage, store.scope, query, filter, editingTiles, ArtifactPins.view)
++    }
 +    var dashboardReadings: [String: DashboardReading] = [:]
 +    func dashboardChanged(_ id: String) { scheduleItemReconfigure(.pin(id)) }
      /// What the owner removed: left out of the list and the pins.
      var hidden: ArtifactHidden { store.hidden }
      private var hiddenObserver: NSObjectProtocol?
-@@ -102,8 +104,8 @@
+@@ -102,8 +110,8 @@
      /// [tile-soft] And on the iPhone and iPad once the Grid is the tiles alone (`gridIsBare`): + is in the bar there too.
      private var tilesInBar: Bool { pinnedOnly }
      private lazy var newTileItem: UIBarButtonItem = {
@@ -49,7 +79,7 @@
          item.accessibilityIdentifier = "tile.new"
          DesktopBars.markThin(item)
          return item
-@@ -115,6 +117,15 @@
+@@ -115,6 +123,15 @@
          DesktopBars.markThin(item)
          return item
      }()
@@ -65,7 +95,7 @@
      private lazy var tilesDoneItem: UIBarButtonItem = {
          let item = UIBarButtonItem(title: "Done", primaryAction: UIAction { [weak self] _ in self?.setEditingTiles(false) })
          item.style = .prominent
-@@ -128,8 +139,9 @@
+@@ -128,8 +145,9 @@
          guard tilesInBar, services != nil else { return [] }
          if editingTiles { return [tilesDoneItem] }
          if listShowsState, query.pgTrim.isEmpty { return [] }
@@ -77,7 +107,7 @@
          let symbol = PinActions.viewSymbol
          if tilesViewItem.image != UIImage(systemName: symbol) { tilesViewItem.image = UIImage(systemName: symbol) }
          return [newTileItem, tilesViewItem]
-@@ -186,6 +198,18 @@
+@@ -186,6 +204,18 @@
              let path = editingTiles ? nil : firstSearchResult
              search.available = path != nil
              search.resultHighlight.show(path, in: collectionView)
@@ -96,7 +126,59 @@
          }
          let extra = given
          // [Mac AAA 2026-11-17] Edit Tiles on the Mac: Done alone in the bar, as with no tiles (Home Screen's edit): the
-@@ -1407,7 +1431,8 @@
+@@ -308,10 +338,16 @@
+             if id.hasPrefix("pin:") { self?.pinUpdated(String(id.dropFirst(4))) } else { self?.previewUpdated(id) }
+         }
+         pinsObserver = NotificationCenter.default.addObserver(forName: ArtifactPins.didChange, object: pins, queue: .main) { [weak self] _ in
+-            MainActor.assumeIsolated { self?.setNeedsReload() }
++            MainActor.assumeIsolated {
++                self?.reconcileDashboards()
++                self?.setNeedsReload()
++            }
+         }
+         hiddenObserver = NotificationCenter.default.addObserver(forName: ArtifactHidden.didChange, object: hidden, queue: .main) { [weak self] _ in
+-            MainActor.assumeIsolated { self?.setNeedsReload() }
++            MainActor.assumeIsolated {
++                self?.reconcileDashboards()
++                self?.setNeedsReload()
++            }
+         }
+         pinsViewObserver = NotificationCenter.default.addObserver(forName: ArtifactPins.viewChanged, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated { self?.pinsViewChanged() }
+@@ -386,6 +422,7 @@
+         if let tileChangedObserver { NotificationCenter.default.removeObserver(tileChangedObserver) }
+         if let tileUpdatesObserver { NotificationCenter.default.removeObserver(tileUpdatesObserver) }
+         if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
++        cancelDashboardActions()
+         makingTimer?.invalidate()
+         prewarmTask?.cancel()
+         tileWatch?.cancel()
+@@ -430,6 +467,15 @@
+         var snapshot = dataSource.snapshot()
+         snapshot.reconfigureItems(images)
+         dataSource.apply(snapshot, animatingDifferences: false)
++    }
++
++    override func viewIsAppearing(_ animated: Bool) {
++        super.viewIsAppearing(animated)
++        dashboardActivity.appear(in: view.window?.windowScene) { [weak self] in
++            guard let self else { return }
++            self.cancelDashboardActions()
++            for reading in self.dashboardReadings.values { reading.cancelLoads() }
++        }
+     }
+ 
+     override func viewWillAppear(_ animated: Bool) {
+@@ -455,6 +501,8 @@
+         prewarmTask = nil
+         if pinnedOnly { navigationController?.interactiveContentPopGestureRecognizer?.isEnabled = true }
+         if editingTiles { setEditingTiles(false) }
++        dashboardActivity.visible = false
++        cancelDashboardActions()
+         updateMakingTimer(0)
+         watchTiles(false)
+         liveTiles?.watch(false)
+@@ -1407,7 +1455,8 @@
          let grid = ArtifactPins.view == .grid
          let pixels = (pinnedOnly || grid && pin.tileSize != .small ? 640 : 520) * traitCollection.displayScale
          let shape = pinPictureShape(pin)
@@ -106,7 +188,7 @@
          let busy = picture == nil && (pinPictures.waiting(pin, traits: traits, shape: shape) || openingRow == pin.record.id)
          let bot = PagesNames.botName(pin.profile, bots: services?.bots ?? [])
          let subtitle = store.scope != "all" && !pin.sessionTitle.isEmpty ? pin.sessionTitle   // one bot: its name says nothing
-@@ -1434,11 +1459,11 @@
+@@ -1434,11 +1483,11 @@
          #endif
          if grid {
              let names = ArtifactPins.showsNames, editing = editingTiles
@@ -120,7 +202,7 @@
                              working: editing ? nil : working, ringed: ringed && !editing) { [weak self] in
                      guard let self else { return }
                      PinActions.toggle(pin.record, pins: self.pins, from: self)
-@@ -1449,7 +1474,7 @@
+@@ -1449,7 +1498,7 @@
              }.margins(.all, 0)
          } else {
              cell.contentConfiguration = UIHostingConfiguration {
@@ -129,7 +211,7 @@
                              hover: hover, failed: failed, working: working, ringed: ringed) { [weak self, weak cell] in
                      self?.pinMenu(kept, anchor: cell) ?? UIMenu(children: [])   // the kept pin: Rename… starts from its own name
                  }
-@@ -1460,6 +1485,14 @@
+@@ -1460,6 +1509,13 @@
          cell.accessibilityLabel = "\(pin.isPage ? "Page" : pin.kind == .image ? "Image" : pin.kind == .link ? "Link" : "File"), \(pin.name), \(subtitle)"
              + (grid ? ", \(pin.tileSize.title)" : "") + (TileHealthMark.words(health).map { ", " + $0 } ?? "") + (failed && !pin.isPage ? ", unavailable" : "")
              + (working.map { ", " + $0 } ?? "")
@@ -140,11 +222,10 @@
 +        } else { cell.accessibilityValue = dashboard?.failed == true ? "Refresh failed" : nil }
 +        if let dashboard, !dashboard.approved { cell.accessibilityHint = "Tap to preview on this device." }
 +        else { cell.accessibilityHint = nil }
-+        if let dashboard, dashboard.approved, dashboard.document == nil, !dashboard.loading, !dashboard.failed { Task { await dashboard.load() } }
          cell.accessibilityTraits = .button
          cell.accessibilityCustomActions = liveButtonActions(pin) + pinAccessibilityActions(pin)
          cell.configurationUpdateHandler = { cell, state in
-@@ -1530,7 +1563,7 @@
+@@ -1530,7 +1586,7 @@
          }
          let failed = pinPictures.failed(pin)   // Mac polish #46: a picture that's gone is drawn as missing
          // Mac polish #45: a page's own title, read here too (a row draws no picture, which is where it was read).
@@ -153,7 +234,7 @@
          // [tiles] Its name in words; the record (and so the file it opens) unchanged.
          var shown = pin.record
          shown.label = pins.name(pin)
-@@ -1590,6 +1623,15 @@
+@@ -1590,6 +1646,15 @@
          UIDeferredMenuElement.uncached { [weak self] done in
              var children = PinActions.viewMenu(openAll: openAll ? { self?.openPinnedPage() } : nil,
                                                 editTiles: { self?.setEditingTiles(true) }).children
@@ -169,7 +250,7 @@
              // [dashboard] New Page: the way to a second page while there is one (the names show from two).
              if let self, self.showsPages {
                  let new = UIAction(title: "New Page…", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { [weak self] _ in self?.askNewPage() }
-@@ -1836,8 +1878,12 @@
+@@ -1836,8 +1901,12 @@
          guard let services else { return }
          PagesHaptics.selection()
          let bot = fixedProfile ?? (currentScope == PagesScope.all ? nil : currentScope)
@@ -183,7 +264,7 @@
              let chat = services.tileChat(for: req.bot)
              TileMaker.start(bot: req.bot, what: req.what, size: req.size == .small ? nil : req.size,
                              schedule: req.schedule, dashboardPage: req.pageId,
-@@ -1968,6 +2014,7 @@
+@@ -1968,6 +2037,7 @@
  
      /// [tiles] The tile's picture as it shows now (the one already drawn for its tile, card or row), for Change Tile.
      func currentPicture(_ kept: ArtifactPin) -> UIImage? {
@@ -191,16 +272,7 @@
          let pin = pins.shown(kept)
          let grid = ArtifactPins.view == .grid
          let pixels = (pinnedOnly || grid && pin.tileSize != .small ? 640 : 520) * traitCollection.displayScale
-@@ -2231,6 +2278,8 @@
- 
-     /// [pins] The Pinned page: the pins as cards, or what to do to get some.
-     private func reloadPinned(animated: Bool) {
-+        let retained = Set(hidden.visible(pins.pins).map(\.id))
-+        dashboardReadings = dashboardReadings.filter { retained.contains($0.key) }
-         let shown = visiblePins()
-         pinsShown = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
-@@ -2418,7 +2467,7 @@
+@@ -2418,7 +2488,7 @@
              try? await Task.sleep(for: .milliseconds(400))
              guard let self, !Task.isCancelled, self.viewIfLoaded?.window != nil, !PageSnapshots.shared.isBusy else { return }
              let pins = self.pinnedOnly ? self.visiblePins() : Array(self.visiblePins().prefix(Self.pinTilesOnArtifacts))
@@ -209,7 +281,7 @@
          }
      }
  
-@@ -2468,8 +2517,16 @@
+@@ -2468,8 +2538,16 @@
                  let otherBots = store.scope != "all" && kept.contains { !showsPages || pins.pageId(of: $0) == pins.currentPage }
                  config.text = onOtherPages ? "This Page Is Empty"
                      : otherBots ? "No Tiles for \(PagesNames.botName(store.scope, bots: services?.bots ?? []))" : "No Tiles Yet"
@@ -228,7 +300,7 @@
                  // Owner 2026-11-01 on the first cut, one sentence: "Idk how to use this page". The way to the things
                  // to pin, as well as how.
                  // [dashboard] New Tile first (the easy button, owner 2026-11-03), then the way to things already made.
-@@ -2477,7 +2534,7 @@
+@@ -2477,7 +2555,7 @@
                  // [Mac AAA 2026-11-16] New Tile is the page's one primary action: the Mac's accent push button (as
                  // Terminal's Turn On), not a grey twin of Open Artifacts under it.
                  if DeviceWord.isMac, services != nil { button = MacPush.configuration(.prominent) }
@@ -237,15 +309,15 @@
                  config.button = button
                  config.buttonProperties.primaryAction = UIAction { [weak self] _ in
                      guard let self else { return }
-@@ -2655,6 +2712,7 @@
+@@ -2655,6 +2733,7 @@
      private func pulled() {
          _ = pull.begin(collectionView, timeout: 15)
          previews.clearFailures()
-+        for pin in visiblePins() { if let reading = dashboardReading(pin) { Task { await reading.load() } } }
++        for pin in visiblePins() { if let reading = dashboardReading(pin) { refreshDashboard(reading) } }
          pinPictures.redraw(visiblePins())   // [pins] pages the bot rewrote are drawn again
          if pinnedOnly {
              // [live-tiles] Live tiles read their pages again, and the tiles' jobs are read again now (their marks).
-@@ -2765,7 +2823,14 @@
+@@ -2765,7 +2844,14 @@
          case .row(let id)?, .unavailableRow(let id)?: if let record = records[id] { open(record) }
          case .pin(let id)?, .pinRow(let id)?:
              if editingTiles { return }   // [dashboard] a tap doesn't open while the tiles are being arranged
@@ -261,36 +333,37 @@
          case .allPins?: openPinnedPage()
          case .making(let id)?:
              if let maker = TileMaker.active.first(where: { $0.id == id }) { PagesHaptics.selection(); openTileChat(maker.chat) }
-@@ -3017,9 +3082,11 @@
+@@ -3017,9 +3103,11 @@
              first.append(chat)
          }
          if let shareImage = shareTileAsImageAction(pin, anchor: anchor) { first.append(shareImage) }
 -        first.append(share)
 -        if let save = saveAction(record, anchor: anchor) { first.append(save) }
 -        var groups = [UIMenu(options: .displayInline, children: first + [copy])]
-+        if pin.dashboardLive == nil {
++        if !pin.dashboardLive {
 +            first.append(share)
 +            if let save = saveAction(record, anchor: anchor) { first.append(save) }
 +        }
-+        var groups = [UIMenu(options: .displayInline, children: pin.dashboardLive == nil ? first + [copy] : first)]
++        var groups = [UIMenu(options: .displayInline, children: !pin.dashboardLive ? first + [copy] : first)]
          // [tiles] How often it's updated (a page a job rewrites), and its name.
          var tile: [UIMenuElement] = []
          if pin.isPage {
-@@ -3147,6 +3214,10 @@
+@@ -3147,6 +3235,10 @@
      /// [tiles] A tile's picture drawn again (its job may have rewritten the page).
      func redrawTile(_ id: String) {
          guard let pin = pins.pins.first(where: { $0.id == id }) else { return }
 +        if let reading = dashboardReading(pin) {
-+            Task { await reading.load() }
++            refreshDashboard(reading)
 +            return
 +        }
          pinPictures.redraw([pin])
          liveTiles?.reload(id)   // [live-tiles]
          pinUpdated(id)
-@@ -3246,6 +3317,11 @@
+@@ -3246,6 +3338,12 @@
      /// [pins] A pin opens as it is now: a page live (read again, its scripts running), a picture in the viewer,
      /// anything else as Artifacts opens it.
      private func open(_ pin: ArtifactPin) {
++        dashboardOpening?.cancel()
 +        if let reading = dashboardReading(pin) { openDashboard(reading); return }
 +        openLegacyDashboard(pin)
 +    }
@@ -420,8 +493,11 @@
          makeItem.setProminentEnabled(model.canMake)
          if let navigation = navigationController { EditingGuard.refreshLock(navigation) }
      }
-@@ -171,16 +192,52 @@
+@@ -169,18 +190,55 @@
+     @Bindable var model: NewTileModel
+     @FocusState private var focused: Bool
      @State private var allIdeas = false
++    @State private var formats = [["auto", "Automatic"]]
  
      var body: some View {
 +        VStack(spacing: 0) {
@@ -482,7 +558,7 @@
              Section {
                  Group {
                  #if targetEnvironment(macCatalyst)
-@@ -205,7 +262,7 @@
+@@ -205,7 +263,7 @@
                  Text("Pick a bot that can reach the data, for example one signed in to your mail or calendar.")
              } }
              .hqSheetRows()
@@ -491,7 +567,7 @@
                  Section {
                      let all = model.rankedIdeas
                      let shown = allIdeas ? all : Array(all.prefix(NewTileModel.firstIdeas))
-@@ -213,6 +270,7 @@
+@@ -213,6 +271,7 @@
                          Button {
                              PagesHaptics.selection()
                              model.what = idea.words
@@ -499,7 +575,7 @@
                          } label: {
                              HStack(spacing: dp(8)) {
                                  Label { Text(idea.words).foregroundStyle(Color.hqLabel) } icon: {
-@@ -229,8 +287,9 @@
+@@ -229,8 +288,9 @@
                                  }
                              }
                          }
@@ -510,13 +586,13 @@
                          Button {
                              PagesHaptics.selection()
                              withAnimation(HQMotion.reduced ? nil : .default) { allIdeas = true }
-@@ -245,18 +304,31 @@
+@@ -245,18 +305,35 @@
                  .hqSheetRows()
              }
              Section {
 +                if model.source == .ask {
 +                    Picker("Format", selection: $model.format) {
-+                        ForEach(DashboardEngine.formats, id: \.self) { format in Text(format[1]).tag(format[0]) }
++                        ForEach(formats, id: \.self) { format in Text(format[1]).tag(format[0]) }
 +                        Text("HTML with updates").tag("scheduled")
 +                        if model.board == nil {
 +                            Text("Token usage").tag("usage")
@@ -524,6 +600,10 @@
 +                        }
 +                    }
 +                    .accessibilityIdentifier("tile.new.format")
++                    .task {
++                        let choices = await DashboardEngine.shared.formats
++                        if !Task.isCancelled, !choices.isEmpty { formats = choices }
++                    }
 +                }
                  Picker("Size", selection: $model.size) {
                      ForEach(PinTileSize.allCases, id: \.self) { size in
@@ -546,7 +626,7 @@
                  if model.pages.count > 1 {
                      Picker("Page", selection: $model.pageId) {
                          ForEach(model.pages) { page in
-@@ -265,10 +337,10 @@
+@@ -265,10 +342,10 @@
                      }
                      .accessibilityIdentifier("tile.new.page")
                  }
@@ -644,3 +724,38 @@
          children += rows.map { item($0) }
          // Reply (Swipe to Reply's menu twin, and the Mac's way in): first under the tiles.
          if delivery == nil, let screen, screen.chatCellCanReply(rowId: rowId) {
+--- /dev/null
++++ b/Tests/DashboardReviewTests.swift
+@@ -0,0 +1,32 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++struct DashboardReviewTests {
++    @MainActor @Test func retryDuringReviewKeepsTheOriginalSections() throws {
++        let original = try DashboardDocument(#"{"cards":[{"title":"North"},{"title":"South"}]}"#)
++        let at = Date()
++        let displayed = DashboardReview.Snapshot(document: original, checked: at, failed: true)
++        for replacement in [#"{"cards":[{"title":"South"},{"title":"North"}]}"#, #"{"cards":[{"title":"West"}]}"#] {
++            var review = DashboardReview()
++            review.begin(1, on: displayed)
++            let latest = DashboardReview.Snapshot(document: try DashboardDocument(replacement), checked: Date(), failed: false)
++            #expect(review.snapshot?.document.raw == original.raw)
++            review.edit(1, " Second ")
++            review.begin(0, on: review.snapshot ?? latest)
++            review.edit(0, "First")
++            review.finishEditing()
++            #expect(review.snapshot?.checked == at)
++            #expect(review.snapshot?.failed == true)
++            #expect(review.notes == "On North — First\nOn South — Second")
++            review.edit(0, "")
++            review.finishEditing()
++            #expect(review.notes == "On South — Second")
++            review.edit(1, " ")
++            review.finishEditing()
++            #expect(review.snapshot == nil)
++            review.begin(0, on: latest)
++            #expect(review.snapshot?.document.raw == replacement)
++        }
++    }
++}

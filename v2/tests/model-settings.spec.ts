@@ -97,7 +97,7 @@ test('provider sections persist across reload while search and explicit filters 
   await panel.screenshot({path:testInfo.outputPath('expanded-provider.png')})
   expect(server.calls.some(c=>c.method==='session.mutate')).toBe(false)
 })
-test('the Classic message bar and saved model preview honor the preference to wait for a current catalog',async({hq:{page,server,resize}},testInfo)=>{
+test('the inline model selector and saved model preview honor the preference to wait for a current catalog',async({hq:{page,server,resize}},testInfo)=>{
   catalog(server)
   await jasper(page)
   await page.locator('#composer').fill('Keep my model draft')
@@ -107,13 +107,12 @@ test('the Classic message bar and saved model preview honor the preference to wa
     await page.getByRole('combobox').press('Enter')
     return page.getByRole('dialog',{name:'Settings',exact:true}).getByLabel(name,{exact:true})
   }
-  await (await setting('Message bar')).selectOption('classic')
+  await (await setting('Model selector')).click()
   await page.keyboard.press('Escape')
   await resize(520,500)
   const open=page.getByRole('button',{name:'Model selector',exact:true})
   await expect(open).toBeVisible()
-  await expect(page.locator('.classic-composer').getByRole('button',{name:'Chat commands'})).toBeVisible()
-  await page.screenshot({path:testInfo.outputPath('classic-composer.png')})
+  await page.screenshot({path:testInfo.outputPath('inline-model-selector.png')})
   const panel=page.getByRole('dialog',{name:'Model',exact:true})
   await open.press('Enter')
   await panel.getByRole('button',{name:'Star Review · Local'}).click()

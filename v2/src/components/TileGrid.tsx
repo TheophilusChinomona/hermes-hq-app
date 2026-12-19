@@ -1,3 +1,4 @@
+import { windowHidden } from '../windowVisibility'
 import { useEffect, useRef, useState, type PointerEvent, type MouseEvent } from 'react'
 import { ArrowDownRight, GripVertical, MoreHorizontal, RefreshCw, Eye, Minus } from 'lucide-react'
 import {
@@ -245,7 +246,7 @@ export function TileGrid(props: Props) {
   )
   useEffect(() => {
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (!windowHidden()) {
         clock(Date.now())
         if (linked.length && !schedules.loading) schedules.reload()
       }

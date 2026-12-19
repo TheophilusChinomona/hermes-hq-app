@@ -16,7 +16,8 @@ extension PhoneDock {
         func expect(_ name: String) {
             XCTAssertTrue(recipient.wait(for: \.label, toEqual: "Chat with " + name, timeout: 8))
             XCTAssertGreaterThanOrEqual(recipient.frame.height, 44)
-            XCTAssertGreaterThanOrEqual(project.frame.height, 44)
+            // XCTest can report a 44 pt frame as 43.99999999999994 after coordinate conversion.
+            XCTAssertGreaterThanOrEqual(project.frame.height + 1e-9, 44)
             XCTAssertTrue(composer.isHittable)
             XCTAssertEqual(row.exists && row.isHittable, split)
             if split { XCTAssertLessThanOrEqual(row.frame.maxX, composer.frame.minX) }

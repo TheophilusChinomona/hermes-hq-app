@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { Bridge, DesktopEvent, ScreenPacket } from '../src/shared/types'
+let presented: boolean | undefined
+ipcRenderer.on('hq:viewer-visible', (_event, visible: boolean) => { presented = visible })
 const utility=process.argv.find(arg=>arg.startsWith('--hq-utility='))?.split('=')[1]
 const api: Bridge = {
   utility:utility==='settings'||utility==='tasks'||utility==='file'||utility==='screen'||utility==='watchBrowser'?utility:undefined,
@@ -22,6 +24,18 @@ const api: Bridge = {
     return ()=>ipcRenderer.removeListener('hq:claw-live',handler)
   },
   screenSend: (id, data) => ipcRenderer.send('hq:screen-data', id, data),
+  viewerVisible(fn) {
+    const handler = (_event: Electron.IpcRendererEvent, visible: boolean) => fn(visible)
+    ipcRenderer.on('hq:viewer-visible', handler)
+    // A utility can finish loading its renderer after it was minimized.
+    if (presented !== undefined) fn(presented)
+    return () => ipcRenderer.removeListener('hq:viewer-visible', handler)
+  },
+  tileListen(fn) {
+    const handler = (_event: Electron.IpcRendererEvent, state: import('../src/shared/tileWindow').TileWindowEvent) => fn(state)
+    ipcRenderer.on('hq:tile-window', handler)
+    return () => ipcRenderer.removeListener('hq:tile-window', handler)
+  },
   screenListen(fn) {
     const handler = (_event: Electron.IpcRendererEvent, packet: ScreenPacket) => fn(packet)
     ipcRenderer.on('hq:screen', handler)

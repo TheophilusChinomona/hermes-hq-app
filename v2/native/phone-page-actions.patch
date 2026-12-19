@@ -69,7 +69,7 @@ diff --git a/App/Pages/Artifacts/ArtifactsViewController.swift b/App/Pages/Artif
 -                                       search: true)
 +        }
 +        if !DeviceWord.isMac, fixedProfile == nil {
-+            let input = BotChatInput(page: pinnedOnly ? .tiles : .artifacts,
++            let input = WorkSearchInput(page: pinnedOnly ? .tiles : .artifacts,
 +                                     placeholder: pinnedOnly ? "Find a tile" : "Find an artifact",
 +                                     action: pinnedOnly ? "Open first matching tile" : "Open first matching artifact")
              input.onChange = { [weak self] text in self?.applySearch(text) }
@@ -120,7 +120,7 @@ diff --git a/App/Pages/Jobs/JobsViewController.swift b/App/Pages/Jobs/JobsViewCo
      }
  
      private func installStates() {
-+        let search = BotChatInput(page: .jobs, placeholder: "Search jobs")
++        let search = WorkSearchInput(page: .jobs, placeholder: "Search jobs")
 +        search.onChange = { [weak self] in self?.applySearch($0) }
          let input: PhonePageInput
          if store.readOnlyGateway {
@@ -155,7 +155,7 @@ diff --git a/App/Pages/Kanban/KanbanViewController.swift b/App/Pages/Kanban/Kanb
      private var drafts: [String: KanbanCardDraft] = [:]
  
      private func installFilters() {
-+        let search = BotChatInput(page: .kanban, placeholder: "Search board")
++        let search = WorkSearchInput(page: .kanban, placeholder: "Search board")
 +        search.onChange = { [weak self] in self?.applySearch($0) }
          let input: PhonePageInput
          if store.readOnlyGateway {
@@ -226,7 +226,7 @@ diff --git a/App/Pages/Tasks/TasksViewController.swift b/App/Pages/Tasks/TasksVi
      private let viewPicker = workViewPicker(id: "tasks.view", hint: "Choose a view, filter or organize tasks")
 -    private lazy var captureRow = store.readOnlyGateway
 -        ? PhonePageInput(id: "tasks.search", placeholder: "Search tasks", action: "Open first result", search: true)
-+    private lazy var taskSearch = BotChatInput(page: .tasks, placeholder: "Search tasks")
++    private lazy var taskSearch = WorkSearchInput(page: .tasks, placeholder: "Search tasks")
 +    private lazy var captureRow: PhonePageInput = store.readOnlyGateway
 +        ? taskSearch
          : PhonePageInput(id: "tasks.capture", placeholder: "Add a task", action: "Save task", addLabel: "New task options")
@@ -318,16 +318,15 @@ diff --git a/App/Settings/Appearance/AppearancePage.swift b/App/Settings/Appeara
 diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/SettingsSearch.swift
 --- a/HermesKit/Settings/SettingsSearch.swift
 +++ b/HermesKit/Settings/SettingsSearch.swift
-@@ -110,7 +110,7 @@
+@@ -110,6 +110,6 @@
      static let workingRingLabel = "Working Ring"
      static let workingRingNote = "Working Ring is the moving line around a bot or chat while it works. Off, its working dots and “Working…” still show."
      static let sendWhileBusyLabel = "Send While Replying"   // [send-while-busy]
 -    static let pageInputLabel = "Show Bottom Text Field"
 +    static let pageInputLabel = "Show Quick Action Field"
-     static let composerStyleLabel = "Message Bar"           // [compact-composer]
      static let swipeLeftLabel = "Swipe Left in a Bot's Chat"   // [swipe-left]
      static let quickThinkingSwipeLabel = "Quick Swipe to Thinking"
-@@ -217,7 +217,8 @@
+@@ -217,6 +217,7 @@
          .init(id: "app:send-while-busy", label: sendWhileBusyLabel, context: "Chat", keywords: busySendKeywords(allowAuto: true), target: .root("row:send-while-busy")),   // [send-while-busy]
          .init(id: "app:swipe-left", label: swipeLeftLabel, context: "Chat", keywords: ["swipe", "swipe left", "edge", "right edge", "gesture", "drawer", "chats", "side question", "btw", "threads", "browser", "off", "tab"], target: .root("row:swipe-left")),   // [swipe-left]
          .init(id: "app:page-input", label: pageInputLabel, context: "Appearance",
@@ -336,11 +335,10 @@ diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/Settin
 +                         "quick actions by page", "quick action text field", "page shortcut", "hide composer", "quick add",
                           "above the tab bar", "nav bar", "navigation bar", "text box", "search field", "message bar", "edit tabs"],
                target: .root("row:page-input")),
-         .init(id: "app:composer-style", label: composerStyleLabel, context: "Appearance", keywords: ["composer", "input", "message bar", "text box", "compact", "classic", "single row", "two row", "model selector", "plus menu", ChatRowNotes.composerStyle()], target: .root("row:composer-style")),   // [compact-composer]
 diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectAppsViews.swift
 --- a/App/ConnectApps/ConnectAppsViews.swift
 +++ b/App/ConnectApps/ConnectAppsViews.swift
-@@ -66,16 +66,94 @@
+@@ -66,16 +66,101 @@
      }
  }
  
@@ -397,25 +395,32 @@ diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectApp
 +    }
 +}
 +
++private struct CatalogChoice: Equatable {
++    let request: ComposioPages.Request?
++    let first: ComposioToolkit?
++}
++
 +private extension View {
-+    func catalogSearch(_ input: BotChatInput, query: Binding<String>, first: ComposioToolkit?,
++    func catalogSearch(_ input: BotChatInput, query: Binding<String>, choice: CatalogChoice,
 +                       model: ComposioModel, push: @escaping (UIViewController) -> Void) -> some View {
-+        onAppear { [weak input] in
-+            input?.onChange = { [weak input] text in
++        onChange(of: choice, initial: true) {
++            input.onChange = { [weak input] text in
 +                guard query.wrappedValue != text else { return }
-+                if query.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines) != text.trimmingCharacters(in: .whitespacesAndNewlines) {
-+                    input?.available = false
-+                }
++                // SwiftUI may coalesce A → B → A into one update.
++                let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
++                input?.available = choice.first != nil && choice.request?.search == term
 +                query.wrappedValue = text
++            }
++            input.firstMatch(choice.first) { [weak input] app in
++                guard let request = choice.request, input?.trimmed == request.search,
++                      query.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines) == request.search,
++                      model.session?.id == request.session, model.catalogRevision == request.revision,
++                      model.shown([app])?.first == app else { return }
++                push(ConnectAppController(model: model, toolkit: app, push: push))
 +            }
 +        }
 +        .onChange(of: query.wrappedValue, initial: true) {
 +            input.showSearchResults(for: query.wrappedValue)
-+        }
-+        .onChange(of: first, initial: true) {
-+            input.firstMatch(first) { app in
-+                push(ConnectAppController(model: model, toolkit: app, push: push))
-+            }
 +        }
 +    }
 +}
@@ -439,7 +444,7 @@ diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectApp
              controller.navigationItem.largeTitleDisplayMode = .never
              self?.navigationController?.pushViewController(controller, animated: true)
          }
-@@ -145,6 +223,7 @@
+@@ -145,6 +230,7 @@
  
  struct ConnectAppsRootView: View {
      @Bindable var model: ComposioModel
@@ -447,7 +452,7 @@ diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectApp
      var push: (UIViewController) -> Void = { _ in }
      private struct Setup: Identifiable {
          let app: String?
-@@ -163,7 +242,7 @@
+@@ -163,7 +249,7 @@
              case .setup:
                  ConnectAppsSetupView(model: model)
              case .ready:
@@ -456,7 +461,7 @@ diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectApp
              case .failed(let reason):
                  // The real reason as the body, as on the other More pages; the connection advice only for a network
                  // failure (ComposioModel.start) (UX study #103).
-@@ -187,7 +266,13 @@
+@@ -187,7 +273,13 @@
              }
              .interactiveDismissDisabled(model.settingUp)
          }
@@ -471,7 +476,7 @@ diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectApp
              guard model.browseFirst else { return }
              if model.phase == .setup, model.setupNotice != nil { setup = Setup(app: nil) }
              if model.phase == .ready {
-@@ -201,10 +286,13 @@
+@@ -201,10 +293,13 @@
  
  private struct ConnectAppsDirectory: View {
      var connect: (ComposioToolkit?) -> Void
@@ -486,17 +491,16 @@ diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectApp
          List {
              Section {
                  Button { connect(nil) } label: {
-@@ -219,14 +307,14 @@
+@@ -219,14 +314,14 @@
                      ConnectAppRow(toolkit: app, style: .featured) { connect($0) }
                  }
                  if apps.isEmpty {
 -                    Text("No matching popular apps.").foregroundStyle(Color.hqLabel2)
 -                    Button("Clear search") { query = "" }
--                }
--            } header: { HQSectionLabel { Text("Popular apps") } }
 +                    Text("No matching apps.").foregroundStyle(Color.hqLabel2)
 +                    Button("Clear search and filters") { query = ""; filters = ComposioFilters() }
-+                }
+                 }
+-            } header: { HQSectionLabel { Text("Popular apps") } }
 +            } header: { HQSectionLabel { Text(popular ? "Popular apps" : "Directory · \(apps.count)") } }
              Section {
                  Button { LinkOpener.openOutside(URL(string: "https://composio.dev/toolkits")!) } label: {
@@ -506,12 +510,13 @@ diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectApp
                          Spacer()
                          Image(systemName: "arrow.up.right").accessibilityHidden(true)
                      }
-@@ -239,9 +327,27 @@
+@@ -239,9 +334,27 @@
          }
          .hqGroupedPage()
          .listStyle(.insetGrouped)
 -        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search popular apps")
-+        .accessibilityIdentifier("connect-apps.directory")
+-        .scrollDismissesKeyboard(.interactively)
+         .accessibilityIdentifier("connect-apps.directory")
 +        .id(filters)
 +        .safeAreaInset(edge: .top, spacing: 0) {
 +            HStack(spacing: 0) {
@@ -531,12 +536,11 @@ diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectApp
 +        }
 +        .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always),
 +                    prompt: "Search all apps")
-         .scrollDismissesKeyboard(.interactively)
--        .accessibilityIdentifier("connect-apps.directory")
++        .scrollDismissesKeyboard(.interactively)
      }
  }
  
-@@ -471,6 +577,7 @@
+@@ -471,6 +584,7 @@
  
  struct ConnectAppsHomeView: View {
      @Bindable var model: ComposioModel
@@ -544,7 +548,16 @@ diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectApp
      let push: (UIViewController) -> Void
  
      var allApps = false
-@@ -500,8 +607,10 @@
+@@ -491,6 +605,8 @@
+         } : nil
+         let current = request != nil && request == pages.request
+         let shown = current ? filters.apply(to: model.shown(pages.items) ?? []) : []
++        let ready = current && !search.isEmpty && (filters.order == .standard || pages.complete || pages.error != nil)
++        let choice = CatalogChoice(request: request, first: ready ? shown.first : nil)
+         List {
+             if browsing {
+                 results(shown, current: current, query: query)
+@@ -500,8 +616,10 @@
                          .buttonStyle(.plain)
                          .accessibilityIdentifier("connect-apps.bots-row")
                      Button {
@@ -557,13 +570,55 @@ diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectApp
                      } label: {
                          ConnectorWayRow(title: "Browse all apps", detail: "Find an app and connect an account", symbol: "square.grid.2x2")
                      }
-@@ -537,7 +646,8 @@
+@@ -537,8 +655,10 @@
          .safeAreaInset(edge: .top, spacing: 0) {
              ComposioFilterBar(filters: $filters, linked: true).background(Color.hqGroupedPage)
          }
 -        .searchable(text: query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Apps")
-+        .catalogSearch(input, query: query, first: search.isEmpty || !pages.complete ? nil : shown.first,
-+                       model: model, push: push)
-         .task(id: Load(request: request, retry: retry)) { await pages.load(request, client: model.client) }
+-        .task(id: Load(request: request, retry: retry)) { await pages.load(request, client: model.client) }
++        .catalogSearch(input, query: query, choice: choice, model: model, push: push)
++        .task(id: Load(request: request, retry: retry, all: filters.needsAllPages)) {
++            await pages.load(request, client: model.client, all: filters.needsAllPages)
++        }
          .refreshable {
              model.catalogRevision += 1
+             await model.loadHome()
+@@ -639,19 +759,20 @@
+     private struct Load: Equatable {
+         var request: ComposioPages.Request?
+         var retry: Int
++        var all: Bool
+     }
+ 
+     private func results(_ items: [ComposioToolkit], current: Bool, query: Binding<String>) -> some View {
+         Section {
+             if current, let error = pages.error {
+                 ConnectNotice(notice: .init(title: "Couldn’t load all apps", message: error, isError: true))
+-                Button("Try Again") { retry += 1 }
+-            } else if !current || !pages.complete {
++                Button("Try Again") { pages.more(); retry += 1 }
++            } else if !current || pages.loading {
+                 HStack(spacing: dp(10)) {
+                     ProgressView()
+                     Text("Loading apps…").foregroundStyle(Color.hqLabel2)
+                 }
+-            } else if items.isEmpty {
++            } else if pages.complete && items.isEmpty {
+                 Text("No matching apps.").foregroundStyle(Color.hqLabel2)
+                 Button("Clear search and filters") {
+                     query.wrappedValue = ""
+@@ -659,6 +780,13 @@
+                 }
+             }
+             ForEach(items) { ConnectAppRow(toolkit: $0, style: .list, open: open) }
+-        } header: { HQSectionLabel { Text("Results · \(items.count)") } }
++            if current, !pages.complete, !pages.loading, pages.error == nil {
++                Button("Load more apps") { pages.more(); retry += 1 }
++                    .accessibilityIdentifier("connect-apps.more")
++            }
++        } header: { HQSectionLabel {
++            Text(current && pages.complete ? "Results · \(items.count)" : "Partial results · \(items.count)")
++                .accessibilityIdentifier(current && pages.complete ? "connect-apps.results" : "connect-apps.partial")
++        } }
+     }
+ }

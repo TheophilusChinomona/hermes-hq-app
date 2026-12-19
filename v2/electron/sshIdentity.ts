@@ -196,6 +196,19 @@ async function enrollDevice(client: Client, key: string, signal: AbortSignal) {
   }
 }
 type Pending = { view: SSHChallenge; privateKey: string; expires: number; existing?: string }
+
+// Check a new key locally before showing its public half. ssh2 can reject
+// its own freshly encoded output. Never regenerate a reviewed or saved key.
+export function checkedSSHKey(saved?: string) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const privateKey = saved ?? SSH.utils.generateKeyPairSync('ed25519').private
+    const key = SSH.utils.parseKey(privateKey)
+    if (!(key instanceof Error)) return { privateKey, key }
+    if (saved !== undefined) break
+  }
+  throw Error('Could not open this Mac’s SSH key.')
+}
+
 export class SSHSignIn {
   private pending?: Pending
   clear() {
@@ -218,11 +231,7 @@ export class SSHSignIn {
       prior.expires > Date.now() &&
       prior.view.fingerprint === fingerprint &&
       JSON.stringify(prior.view.target) === JSON.stringify(target)
-    const privateKey =
-      existing?.login.privateKey ||
-      (reuse ? prior.privateKey : SSH.utils.generateKeyPairSync('ed25519').private)
-    const key = SSH.utils.parseKey(privateKey)
-    if (key instanceof Error) throw Error('Could not open this Mac’s SSH key.')
+    const { privateKey, key } = checkedSSHKey(existing?.login.privateKey ?? (reuse ? prior.privateKey : undefined))
     const publicKey = key.type + ' ' + key.getPublicSSH().toString('base64')
     const view = { target, id: randomUUID(), fingerprint, algorithm, keys, publicKey }
     this.pending = { view, privateKey, expires: Date.now() + 15 * 60 * 1000, existing: existing?.id }

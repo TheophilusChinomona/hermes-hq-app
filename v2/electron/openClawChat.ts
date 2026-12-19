@@ -1,4 +1,4 @@
-import {approvalFamilies,decisionInfo,decisionRows,decisionMethod,prefix,type ApprovalFamily} from './claw/decision'
+import {approvalFamilies,decisionId,decisionInfo,decisionRows,decisionMethod,prefix,type ApprovalFamily} from './claw/decision'
 import {commandCatalog} from '../src/shared/clawCommands'
 import {wake as sessionWake} from './claw/sessionCatalog'
 import { mergeSession } from '../src/shared/sessionVisibility'
@@ -244,6 +244,12 @@ function sessionRow(row: Fields, main: boolean): Listed {
 export class OpenClawChat {
   private wire?: Wire
   private reload = new Set<string>()
+  // Only previously verified sessions can receive catch-up events. Never
+  // accept a decision while a replacement socket is still proving ownership.
+  private restoring = new Map<string, Pick<Session, 'profile' | 'sessionId'>>()
+  private early: { sid: string; name: string; data: Fields; id?: string; family?: string }[] = []
+  private earlyBytes = 0
+  private recoveryExpiry?: ReturnType<typeof setTimeout>
   private writable = false
   private canApprove = false
   private policy: Fields = {}
@@ -272,10 +278,16 @@ export class OpenClawChat {
   ) {}
   private newWire() {
     const epoch = this.epoch
+    if (this.restoring.size) {
+      clearTimeout(this.recoveryExpiry)
+      this.recoveryExpiry = setTimeout(() => this.endRecovery(), 90_000)
+      this.recoveryExpiry.unref?.()
+    }
     return this.make({
       onEvent: (name, payload,seq) => {
         if (epoch !== this.epoch)return
         const data=record(payload)
+        if (this.restoring.size && this.deferDuringRecovery(name, data)) return
         this.event(name,name==='terminal.data' && data.seq==null?{...data,seq}:data)
       },
       onClose: () => {
@@ -283,6 +295,7 @@ export class OpenClawChat {
       },
       onGap: () => {
         if (epoch !== this.epoch) return
+        this.endRecovery()
         for(const receive of this.toolEvents) receive('connection.gap',{})
         this.approvalVersion++
         this.approvals.clear()
@@ -291,7 +304,61 @@ export class OpenClawChat {
       },
     })
   }
+  private endRecovery() {
+    clearTimeout(this.recoveryExpiry)
+    this.early = []
+    this.earlyBytes = 0
+    this.restoring.clear()
+  }
+  private deferDuringRecovery(name: string, data: Fields) {
+    const approval = /^(exec|plugin|openclaw)\.approval\.(requested|removed|resolved)$/.test(name) ||
+      name === 'session.approval'
+    if (!approval && name !== 'chat' && name !== 'agent') return false
+    const item = name === 'session.approval' ? record(data.approval) : data
+    const family = name === 'session.approval' ? (item.kind || 'exec') : name.split('.')[0]
+    const kind = family === 'plugin' ? 'plugin' : family === 'openclaw' || family === 'system-agent' ? 'system-agent' : 'exec'
+    const id = approval ? decisionId(item) : undefined
+    const sid = string(data.sessionKey) || (approval ? decisionInfo(item, kind).sid : string(record(data.data).sessionKey))
+    if (approval && id && (name.endsWith('.removed') || name.endsWith('.resolved') || data.phase === 'terminal')) {
+      this.early = this.early.filter(x => x.id !== id || x.family !== kind || (sid && x.sid !== sid))
+      return false
+    }
+    if (!this.restoring.has(sid)) return false
+    // Never keep an incomplete prefix after a gap. History and supported
+    // approval lists remain authoritative if a peer floods the catch-up queue.
+    this.earlyBytes += Buffer.byteLength(JSON.stringify(data))
+    if (this.earlyBytes > MiB || this.early.length >= 256) this.endRecovery()
+    else this.early.push({ sid, name, data, id, family: kind })
+    return true
+  }
+  private replayRecovery(chat: Session, history: Fields) {
+    const prior = this.restoring.get(chat.sid)
+    if (!prior) return
+    this.restoring.delete(chat.sid)
+    const frames = this.early.filter(f => f.sid === chat.sid)
+    this.early = this.early.filter(f => f.sid !== chat.sid)
+    if (!this.restoring.size) this.endRecovery()
+    if (prior.profile !== chat.profile || prior.sessionId !== chat.sessionId) return
+    const complete = new Set(list(history.messages).flatMap(value => {
+      const row = record(value)
+      const run = label(row.runId || record(row.__openclaw).runId)
+      return row.role === 'assistant' && run ? [run] : []
+    }))
+    for (const { name, data } of frames) {
+      const request = record(record(data.approval ?? data).request)
+      if ([request.sessionId, data.sessionId, record(data.data).sessionId].some(id => id && id !== chat.sessionId)) continue
+      if ((name === 'chat' || name === 'agent') && complete.has(label(data.runId))) continue
+      this.event(name, data)
+    }
+  }
   private reset(notify: boolean) {
+    const previous = notify ? new Map(this.restoring) : undefined
+    this.endRecovery()
+    if (previous) {
+      this.restoring = previous
+      for (const { sid, profile, sessionId, revision } of this.opened.values())
+        if (revision) this.restoring.set(sid, { profile, sessionId })
+    }
     this.rosterVersion++
     this.wire = undefined
     this.writable = false
@@ -562,6 +629,9 @@ export class OpenClawChat {
     if (!bots.has(primary)) bots.values().next().value!.gatewayReadOnly = !this.writable
     if (this.bots.get(primary)?.primary !== true) this.entries.delete('global')
     this.bots = bots
+    for (const [sid, ref] of this.restoring)
+      if (!bots.has(ref.profile) || !this.owned(ref.profile, sid)) this.restoring.delete(sid)
+    if (!this.restoring.size) this.endRecovery()
     if (!directory) this.rosterRows = byKey
     this.photos = photos
     for (const [sid, chat] of this.opened) {
@@ -761,6 +831,7 @@ export class OpenClawChat {
           if (active && text && text.startsWith(active.raw)) this.stream(chat, active, text, true)
         } else if (info.hasActiveRun === false && chat.run) this.finish(chat)
       }
+      this.replayRecovery(chat, data)
       this.restoreApprovals(chat)
       void this.refreshProgress(chat).catch(() => {})
       const prompts = [...this.approvals.values()].flatMap((entry) =>

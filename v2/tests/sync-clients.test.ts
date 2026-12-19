@@ -11,9 +11,10 @@ import type { Preferences } from '../src/store'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 
 test('two independent clients converge across all shared libraries, relaunch, concurrent edits and removal', async (t) => {
+  let reads = 0, saves = 0
   const cipher = {
     isEncryptionAvailable: () => true,
-    encryptString: (v: string) => Buffer.from(v).reverse(),
+    encryptString: (v: string) => { saves++; return Buffer.from(v).reverse() },
     decryptString: (v: Buffer) => Buffer.from(v).reverse().toString(),
   }
   const meta: Record<string, any> = {},
@@ -21,10 +22,12 @@ test('two independent clients converge across all shared libraries, relaunch, co
   let writes = 0
   const gateway = {
     request: async (method: string, q: Record<string, any>) => {
-      if (method === 'profiles.list')
+      if (method === 'profiles.list') {
+        reads++
         return structuredClone({
           profiles: [{ name: 'default', ui_meta: meta, ui_meta_revisions: revisions }],
         })
+      }
       assert.equal(method, 'profiles.configure')
       assert.equal(q.name, 'default')
       const [key] = Object.keys(q.ui_meta)
@@ -103,8 +106,13 @@ test('two independent clients converge across all shared libraries, relaunch, co
   )
   assert.deepEqual(Object.keys(meta).sort(), syncNames.map((n) => syncPrefix + n).sort())
   const snapshots = writes
+  const baseline = saves
+  reads = 0
   await a.sync()
+  assert.equal(reads, 1)
   await b.sync()
+  assert.equal(reads, 2)
+  assert.equal(saves, baseline)
   assert.equal(writes, snapshots)
   a.prefs.sessionPrefs = { ...a.prefs.sessionPrefs, projectBots: { paper: 'jasper', ink: 'atlas' } }
   b.prefs.sessionPrefs = { ...b.prefs.sessionPrefs, projectBots: { paper: 'atlas' } }
@@ -131,4 +139,38 @@ test('removing a supported field drops only that field and preserves data from n
   const next = reconcile('sessions', result.merged, result.merged, result.update, 5)
   assert.deepEqual(next.merged, result.merged)
   assert.equal(next.update, undefined)
+})
+
+test('a successful mutation invalidates the row and a changed connection cannot advance the baseline', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-sync-epoch-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let connection = 'one', saves = 0, reads = 0
+  const cipher = {
+    isEncryptionAvailable: () => true,
+    encryptString: (value: string) => { saves++; return Buffer.from(value).reverse() },
+    decryptString: (bytes: Buffer) => bytes.reverse().toString(),
+  }
+  const hidden = syncPrefix + 'hidden'
+  const sessions = syncPrefix + 'sessions'
+  const gateway = {
+    request: async (method: string, q: Record<string, any>) => {
+      if (method === 'profiles.list') {
+        reads++
+        const sortBy = reads === 1 ? 'old' : 'date'
+        const ui_meta = { [sessions]: { v: 1, at: 1, data: { sortBy } } }
+        return { profiles: [{ name: 'default', ui_meta, ui_meta_revisions: {} }] }
+      }
+      assert.deepEqual(Object.keys(q.ui_meta), [hidden])
+      if (reads === 3) connection = 'two'
+      return { applied: { ui_meta: true } }
+    },
+  } as unknown as GatewayClient
+  const sync = new PreferenceSync(dir, cipher, () => 'fixture', () => gateway, () => connection)
+  const result = await sync.perform({ data: { hidden: ['first'], sessions: {} } })
+  assert.deepEqual(result.data.sessions, { sortBy: 'date' })
+  assert.equal(reads, 2)
+  const before = saves
+  await assert.rejects(sync.perform({ data: { hidden: ['second'], sessions: {} } }), /safely sync/)
+  assert.equal(reads, 3)
+  assert.equal(saves, before)
 })

@@ -1,3 +1,4 @@
+import { windowHidden, onVisibilityChange, offVisibilityChange } from './windowVisibility'
 // Central lazy module loaders so routes and dialogs can warm during idle time
 // or on hover/focus without duplicating dynamic import specifiers.
 export const load = {
@@ -42,11 +43,40 @@ export function warmWork(page?: string) {
 }
 
 export function warmIdle() {
-  const run = () => warm('workPage', 'agentHub', 'tasks', 'tiles', 'workspaceFiles')
-  if (typeof requestIdleCallback === 'function') {
-    const id = requestIdleCallback(run, { timeout: 1500 })
-    return () => cancelIdleCallback(id)
+  // Hover, focus and navigation still warm a specific destination immediately.
+  // Opportunistic imports only use visible, quiet intervals.
+  const queue: LazyChunk[] = ['workPage', 'agentHub', 'tasks', 'tiles', 'workspaceFiles']
+  let idle: number | undefined, timer: number | undefined
+  function pause() {
+    if (idle !== undefined) cancelIdleCallback(idle)
+    clearTimeout(timer)
+    timer = idle = undefined
   }
-  const id = window.setTimeout(run, 800)
-  return () => window.clearTimeout(id)
+  function schedule() {
+    pause()
+    if (windowHidden() || !queue.length) return
+    timer = window.setTimeout(() => {
+      if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(run)
+      else run()
+    }, 1200)
+  }
+  function run(deadline?: IdleDeadline) {
+    idle = undefined
+    if (!windowHidden() && (!deadline || deadline.timeRemaining() >= 8)) {
+      const next = queue.shift()
+      if (next) warm(next)
+    }
+    if (queue.length) schedule()
+    else stop()
+  }
+  onVisibilityChange(schedule)
+  const events = ['keydown', 'pointerdown', 'wheel', 'input']
+  for (const event of events) document.addEventListener(event, schedule, { passive: true })
+  function stop() {
+    offVisibilityChange(schedule)
+    pause()
+    for (const event of events) document.removeEventListener(event, schedule)
+  }
+  schedule()
+  return stop
 }

@@ -64,7 +64,6 @@ export function resetTheme(values: AdvancedPreferences, claw: boolean, all = fal
     'desktopComposer',
   ])
     delete next['hqn.theme.' + name]
-  delete next['hqn.composerStyle']
   if (all) {
     for (const key of [
       themeKey(claw),

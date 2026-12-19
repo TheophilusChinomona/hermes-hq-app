@@ -4,7 +4,8 @@ import { expect, type Page } from '@playwright/test'
 export async function checkRemoteChat(page: Page) {
   const composer = page.locator('#composer')
   await expect(composer).toHaveValue('')
-  await page.getByRole('button', { name: /Studio .*Account menu/ }).click()
+  await expect(page.locator('.side-footer').getByRole('button', { name: /Studio/ })).toBeVisible()
+  await page.getByRole('button', { name: /Account menu/ }).click()
   await expect(page.getByRole('menuitem', { name: 'Gateways' })).toBeVisible()
   await expect(page.getByRole('menuitem', { name: 'Advanced Bot settings' })).toHaveCount(0)
   await page.keyboard.press('Escape')

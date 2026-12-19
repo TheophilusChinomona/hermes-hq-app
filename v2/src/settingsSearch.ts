@@ -42,7 +42,6 @@ const sections: Record<SettingsTab, Section> = {
       ['Interface corners','square rounded'],
       ['Attach files','composer toolbar'],
       ['Model selector','composer toolbar'],
-      ['Message bar','compact classic composer toolbar text input field box bottom bar'],
       ['Dictation button','composer toolbar'],
       ['Voice chat button','composer toolbar'],
       ['Message size','font text scale'],
@@ -54,7 +53,7 @@ const sections: Record<SettingsTab, Section> = {
       ['Message color','custom colour outgoing'],
       ['Bot message color','custom colour face outgoing'],
       ['Plain replies','assistant decoration'],
-      ['Composer shape','corners rounded square text input field'],
+      ['Composer shape','corners rounded square message bar bottom text input field box'],
       ['Increase contrast','accessibility'],
       ['Working Ring', 'outline busy bot activity'],
       ['Thinking Bar', 'reasoning effort motion lightspeed afterburner calm'],
@@ -217,8 +216,6 @@ function settingsMatches(
         )
           continue
         let focus = name
-        if (name === 'Model selector' && prefs.appearance?.['hqn.composerStyle'] === 'classic')
-          focus = 'Message bar'
         const desktop = prefs.appearance?.['hqn.theme.desktopLook'] === true
         if (
           (!desktop && ['Desktop radius', 'Desktop composer'].includes(name)) ||

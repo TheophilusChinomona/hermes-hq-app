@@ -1,16 +1,17 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { ChevronDown, Wrench } from 'lucide-react'
 import { errorText } from '../shared/identity'
 import { toolPhrase } from '../shared/tool-phrase'
 import type { Message, Thread } from '../shared/types'
 import { earlier, get, loadChat, pref, useHQ } from '../store'
 import { Feedback, Row, Section, Spinner, Toggle } from './ui'
+import { toolRows } from './utilityIndex'
 import { ToolStatus } from './Message'
 
 import {StepCapture} from './DisplayHistory'
 import {ToolValue} from './ToolOutput'
 
-function Step({ call, date }: { call: Message; date: Intl.DateTimeFormat }) {
+const Step = memo(function Step({ call, date }: { call: Message; date: Intl.DateTimeFormat }) {
   const [open, expand] = useState(false)
   const action = call.pending ? toolPhrase(call) : undefined
   const title = action && action !== 'using a tool' ? action[0].toUpperCase() + action.slice(1) : call.text
@@ -49,7 +50,7 @@ function Step({ call, date }: { call: Message; date: Intl.DateTimeFormat }) {
       )}
     </details>
   )
-}
+})
 
 export function ToolCalls({ t }: { t: Thread }) {
   const { showSteps, language, timezone } = useHQ((s) => s.prefs)
@@ -67,7 +68,12 @@ export function ToolCalls({ t }: { t: Thread }) {
     [language, timezone],
   )
   // The transcript preference only controls inline groups. Keep this view available independently.
-  const calls = useMemo(() => t.rows.filter((row) => row.role === 'tool').reverse(), [t.rows])
+  const selectCalls = useMemo(() => {
+    let previous: Message[] = []
+    return (rows: Message[]) => (previous = toolRows(rows, previous))
+  }, [])
+  const calls = useMemo(() => selectCalls(t.rows), [selectCalls, t.rows])
+  const steps = useMemo(() => calls.map((call) => <Step key={call.id} call={call} date={date} />), [calls, date])
   async function more() {
     loading(true)
     fail('')
@@ -93,9 +99,7 @@ export function ToolCalls({ t }: { t: Thread }) {
       <Feedback loading={!!t.loading} error={t.error} reload={() => void loadChat(get().key)} />
       {calls.length ? (
         <Section title="Steps" action={<small>{calls.length}</small>}>
-          {calls.map((call) => (
-            <Step key={call.id} call={call} date={date} />
-          ))}
+          {steps}
         </Section>
       ) : (
         !t.loading &&

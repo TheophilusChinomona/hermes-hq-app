@@ -1,3 +1,4 @@
+import { windowHidden } from '../windowVisibility'
 import {ProtectedReport} from './ProtectedReport'
 import {NativeTile,describeCard} from './NativeTile'
 import {TileFeedback} from './TileFeedback'
@@ -99,7 +100,7 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
   useEffect(()=>{
     if(!seconds||candidate||sending||sent||editing||result.loading)return
     const timer=setInterval(()=>{
-      if(document.visibilityState==='visible')result.reload()
+      if(!windowHidden())result.reload()
     },Math.max(seconds,Math.min(seconds*2**result.failures,3600))*1000)
     return ()=>clearInterval(timer)
   },[seconds,candidate,sending,sent,editing,result.loading,result.failures])

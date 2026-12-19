@@ -3,11 +3,12 @@ import CryptoKit
 import Foundation
 import JavaScriptCore
 
-// Only app code is evaluated. File contents are passed as string arguments.
-@MainActor
-enum DashboardEngine {
+// The actor owns JavaScriptCore for its lifetime. Only Sendable input and
+// results cross the boundary. File contents are arguments, never program text.
+actor DashboardEngine {
+    static let shared = DashboardEngine()
     enum Failure: Error { case invalid, unavailable }
-    private static let bridge: JSValue? = {
+    private lazy var bridge: JSValue? = {
         guard let url = Bundle.main.url(forResource: "DashboardBridge", withExtension: "txt"),
             let source = try? String(contentsOf: url, encoding: .utf8),
             let context = JSContext()
@@ -16,36 +17,43 @@ enum DashboardEngine {
         return context.objectForKeyedSubscript("HQDashboard")
     }()
 
-    static func call(_ method: String, _ arguments: [Any]) throws -> String {
-        guard let bridge else { throw Failure.unavailable }
-        bridge.context.exception = nil
-        guard let value = bridge.invokeMethod(method, withArguments: arguments),
-            bridge.context.exception == nil, value.isString, let string = value.toString()
-        else {
-            throw Failure.invalid
+    private func call(_ method: String, _ arguments: [Any]) throws -> String {
+        try Task.checkCancellation()
+        return try autoreleasepool {
+            guard let bridge else { throw Failure.unavailable }
+            bridge.context.exception = nil
+            defer { bridge.context.exception = nil }
+            guard let value = bridge.invokeMethod(method, withArguments: arguments),
+                bridge.context.exception == nil, value.isString, let string = value.toString()
+            else { throw Failure.invalid }
+            try Task.checkCancellation()
+            return string
         }
-        return string
     }
 
-    static let formats: [[String]] = {
+    var formats: [[String]] {
         guard let string = try? call("formats", []) else { return [] }
         return (try? JSONDecoder().decode([[String]].self, from: Data(string.utf8))) ?? []
-    }()
+    }
 
-    static func document(_ raw: String, json: Bool, title: String) throws -> DashboardDocument? {
+    func instructions(_ format: String) throws -> String { try call("tileInstructions", [format]) }
+    func liveSource(_ path: String) throws -> String { try call("liveTileSource", [path]) }
+
+    func document(_ raw: String, json: Bool, title: String) throws -> DashboardDocument? {
         let result = try call("read", [raw, json, title])
         if result.isEmpty { return nil }
         return try DashboardDocument(result)
     }
 
-    static func export(_ document: DashboardDocument, password: String) async throws -> Data {
+    func export(_ document: DashboardDocument, password: String) async throws -> Data {
         let html = try call("report", [document.raw])
-        let fields = try await seal(Data(html.utf8), password: password)
+        let fields = try await Self.seal(Data(html.utf8), password: password)
         return Data(try call("protectedEnvelope", fields).utf8)
     }
 
     // Same format and cost as the desktop Web Crypto exporter.
     @concurrent private static func seal(_ data: Data, password: String) async throws -> [String] {
+        try Task.checkCancellation()
         var salt = [UInt8](repeating: 0, count: 16)
         var nonce = [UInt8](repeating: 0, count: 18)
         guard SecRandomCopyBytes(kSecRandomDefault, salt.count, &salt) == errSecSuccess,
@@ -58,6 +66,7 @@ enum DashboardEngine {
                 CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), 600000, &bytes, 32)
         }
         guard status == kCCSuccess else { throw Failure.unavailable }
+        try Task.checkCancellation()
         let box = try AES.GCM.seal(data, using: SymmetricKey(data: bytes))
         return [Data(nonce), Data(box.nonce), Data(salt), box.ciphertext + box.tag].map { $0.base64EncodedString() }
     }
@@ -81,12 +90,69 @@ nonisolated struct DashboardDocument: Sendable {
     }
 }
 
+// Share only a pending read. Session-relative files, replacement connections
+// and HTML with a different fallback title are different inputs.
+nonisolated struct DashboardSource: Hashable, Sendable {
+    let connection: ObjectIdentifier
+    let account: String
+    let profile: String
+    let session: String
+    let path: String
+    let htmlTitle: String?
+}
+
+@MainActor
+final class DashboardLoads {
+    static let shared = DashboardLoads()
+    private final class Flight {
+        var task: Task<Void, Never>?
+        var waiters: [UUID: CheckedContinuation<DashboardDocument?, Error>] = [:]
+    }
+    private var pending: [DashboardSource: Flight] = [:]
+
+    func read(_ source: DashboardSource, id: UUID,
+              fetch: @escaping @MainActor () async throws -> DashboardDocument?) async throws -> DashboardDocument? {
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                if let flight = pending[source] {
+                    flight.waiters[id] = continuation
+                    return
+                }
+                let flight = Flight()
+                pending[source] = flight
+                flight.waiters[id] = continuation
+                flight.task = Task { [weak flight] in
+                    let result: Result<DashboardDocument?, Error>
+                    do {
+                        try Task.checkCancellation()
+                        result = .success(try await fetch())
+                    } catch { result = .failure(error) }
+                    guard let flight, pending[source] === flight else { return }
+                    pending[source] = nil
+                    for waiter in flight.waiters.values { waiter.resume(with: result) }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.cancel(source, id: id) }
+        }
+    }
+
+    func cancel(_ source: DashboardSource, id: UUID) {
+        guard let flight = pending[source], let waiter = flight.waiters.removeValue(forKey: id) else { return }
+        if flight.waiters.isEmpty {
+            pending[source] = nil
+            flight.task?.cancel()
+        }
+        waiter.resume(throwing: CancellationError())
+    }
+}
+
 extension ArtifactPin {
     var dashboardCandidate: Bool { isPage || (kind == .file && value.lowercased().hasSuffix(".tile.json")) }
-    var dashboardLive: String? {
-        guard kind == .file, value.hasPrefix("hq-live://") else { return nil }
-        return try? DashboardEngine.call("liveTileSource", [value])
-    }
+    // Reserve this scheme even for malformed inputs. Only the shared validator
+    // can authorize a live source and it never falls through to a file read.
+    var dashboardLive: Bool { kind == .file && value.lowercased().hasPrefix("hq-live:") }
 }
 
 @MainActor @Observable
@@ -94,25 +160,49 @@ final class DashboardReading {
     let pin: ArtifactPin
     private let account: String
     private weak var services: PagesServices?
+    private weak var client: (any GatewayClient)?
+    private let previewKey: String
+    private let isCurrent: () -> Bool
+    let activity: DashboardActivity
     private(set) var document: DashboardDocument?
     private(set) var checked: Date?
     private(set) var approved: Bool
-    private var generation = 0
+    private(set) var generation = 0
     private(set) var failed = false
-    private(set) var loading = false
     private(set) var legacy = false
     private var failures = 0
+    private var attempt = 0
+    private var consumers: [UUID: DashboardSource] = [:]
+    var loading: Bool { !consumers.isEmpty }
     var didClassify: (() -> Void)?
+    // A preview grant is device-local and shared by all windows. Weak
+    // references keep neither controllers nor completed documents alive.
+    private static let readers = NSHashTable<DashboardReading>.weakObjects()
 
-    init(_ pin: ArtifactPin, account: String, services: PagesServices?) {
-        approved = Self.approved(pin, account: account)
+    init(_ pin: ArtifactPin, account: String, services: PagesServices?, activity: DashboardActivity,
+         isCurrent: @escaping () -> Bool) {
         self.pin = pin
         self.account = account
         self.services = services
+        self.client = services?.gateway
+        self.activity = activity
+        self.isCurrent = isCurrent
+        let key = Self.previewKey(pin, account: account)
+        previewKey = key
+        approved = UserDefaults.standard.bool(forKey: key)
+        Self.readers.add(self)
+    }
+
+    static func signedOut(_ account: String) {
+        for reading in readers.allObjects where reading.account == account { reading.invalidate() }
     }
 
     private static func previewKey(_ pin: ArtifactPin, account: String) -> String {
-        let identity = [account, pin.profile, pin.value].joined(separator: "\u{0}")
+        var parts = [account, pin.profile, pin.value]
+        if !pin.dashboardLive, let path = pin.gatewayPath, !path.hasPrefix("/"), !path.hasPrefix("~/") {
+            parts.append(pin.sessionId ?? "")
+        }
+        let identity = parts.joined(separator: "\u{0}")
         return "hq.dashboard.preview." + Data(SHA256.hash(data: Data(identity.utf8))).base64EncodedString()
     }
 
@@ -121,62 +211,112 @@ final class DashboardReading {
     }
 
     static func allow(_ pin: ArtifactPin, account: String) {
-        UserDefaults.standard.set(true, forKey: previewKey(pin, account: account))
+        setApproval(true, for: previewKey(pin, account: account))
+    }
+
+    private static func setApproval(_ value: Bool, for key: String) {
+        UserDefaults.standard.set(value, forKey: key)
+        for reading in readers.allObjects where reading.previewKey == key && reading.approved != value {
+            reading.reset()
+            reading.approved = value
+            reading.didClassify?()
+        }
     }
 
     func approve(_ visible: Bool) {
+        guard !visible || (activity.isActive && ownsSource) else { return }
+        Self.setApproval(visible, for: previewKey)
+    }
+
+    func cancelLoads() {
         generation += 1
-        approved = visible
-        UserDefaults.standard.set(visible, forKey: Self.previewKey(pin, account: account))
-        if !visible {
-            document = nil
-            checked = nil
-            failed = false
-            failures = 0
-            legacy = false
-        }
-        didClassify?()
+        for (id, source) in consumers { DashboardLoads.shared.cancel(source, id: id) }
+        consumers.removeAll()
+    }
+
+    func invalidate() {
+        Self.readers.remove(self)
+        client = nil
+        reset()
+    }
+
+    private func reset() {
+        cancelLoads()
+        document = nil
+        checked = nil
+        failed = false
+        failures = 0
+        legacy = false
+        approved = false
+    }
+
+    var ownsSource: Bool {
+        guard let client, services?.gateway === client, services?.account?.id == account else { return false }
+        return isCurrent()
+    }
+
+    private var botAvailable: Bool {
+        !pin.dashboardLive || services?.bots.contains(where: { $0.id == pin.profile }) == true
+    }
+
+    func authorized(_ token: Int) -> Bool {
+        generation == token && approved && activity.isActive && ownsSource &&
+            UserDefaults.standard.bool(forKey: previewKey)
     }
 
     func load() async {
-        guard approved, !loading, !legacy, !Task.isCancelled, services?.account?.id == account else { return }
         let token = generation
-        loading = true
-        defer { loading = false }
+        guard !legacy, !Task.isCancelled, authorized(token), let client else { return }
+        guard botAvailable else {
+            failed = true
+            didClassify?()
+            return
+        }
+        let pin = self.pin
+        let source = DashboardSource(connection: ObjectIdentifier(client), account: account,
+                                     profile: pin.profile, session: pin.sessionId, path: pin.value,
+                                     htmlTitle: pin.isPage ? pin.name : nil)
+        let id = UUID()
+        let read = attempt
+        consumers[id] = source
+        defer { consumers[id] = nil }
         do {
-            let next: DashboardDocument?
-            if let source = pin.dashboardLive {
-                next = try await live(source)
-            } else {
-                guard let path = pin.gatewayPath, !path.hasPrefix("hq-live:") else {
+            let next = try await DashboardLoads.shared.read(source, id: id) {
+                if pin.dashboardLive {
+                    let kind = try await DashboardEngine.shared.liveSource(pin.value)
+                    try Task.checkCancellation()
+                    return try await Self.live(kind, client: client, profile: pin.profile)
+                }
+                guard let path = pin.gatewayPath, !path.lowercased().hasPrefix("hq-live:") else {
                     throw DashboardEngine.Failure.invalid
                 }
-                let context = MediaContext(accountId: account, profile: pin.profile, storedSessionId: pin.sessionId)
+                let context = MediaContext(accountId: source.account, profile: pin.profile, storedSessionId: pin.sessionId)
                 let file = try await MediaLoader.shared.file(
                     path: path, name: pin.label, context: context,
                     progressKey: "dashboard|" + pin.id, fresh: true, keptOnFailure: false)
+                try Task.checkCancellation()
                 let raw = try await Self.read(file)
-                next = try DashboardEngine.document(raw, json: !pin.isPage, title: pin.name)
+                return try await DashboardEngine.shared.document(raw, json: !pin.isPage, title: pin.name)
             }
-            guard !Task.isCancelled, services?.account?.id == account, generation == token else { return }
-            guard let next else {
-                if document != nil { throw DashboardEngine.Failure.invalid }
+            guard !Task.isCancelled, authorized(token), attempt == read else { return }
+            guard botAvailable else { throw DashboardEngine.Failure.unavailable }
+            if let next {
+                document = next
+                checked = Date()
+                failures = 0
+                failed = false
+            } else {
+                guard document == nil else { throw DashboardEngine.Failure.invalid }
                 legacy = true
-                didClassify?()
-                return
             }
-            document = next
-            checked = Date()
-            failures = 0
-            failed = false
-            didClassify?()
         } catch {
-            if !Task.isCancelled && generation == token {
-                failed = true
-                failures = min(7, failures + 1)
-                didClassify?()
-            }
+            guard !Task.isCancelled, authorized(token), attempt == read else { return }
+            failed = true
+            failures = min(7, failures + 1)
         }
+        // One publication and one backoff step even if several views waited.
+        attempt += 1
+        didClassify?()
     }
 
     @concurrent private static func read(_ url: URL) async throws -> String {
@@ -191,8 +331,10 @@ final class DashboardReading {
     func watch() async {
         let interval = document?.seconds ?? 30
         let elapsed = Date().timeIntervalSince(checked ?? .distantPast)
-        if !failed && (checked == nil || (interval > 0 && elapsed >= Double(interval))) { await load() }
-        while approved && !legacy && !Task.isCancelled {
+        if loading || (!failed && (checked == nil || (interval > 0 && elapsed >= Double(interval)))) {
+            await load()
+        }
+        while approved && activity.isActive && !legacy && !Task.isCancelled && ownsSource {
             let seconds = document?.seconds ?? 30
             guard seconds > 0 else { return }
             let wait = max(seconds, min(seconds * (1 << failures), 3600))
@@ -201,15 +343,15 @@ final class DashboardReading {
         }
     }
 
-    private func live(_ source: String) async throws -> DashboardDocument {
-        guard let client = services?.gateway, services?.bots.contains(where: { $0.id == pin.profile }) == true
-        else { throw DashboardEngine.Failure.unavailable }
+    @concurrent private static func live(_ source: String, client: any GatewayClient, profile: String) async throws -> DashboardDocument {
+        try Task.checkCancellation()
         var cards: [[String: Any]] = []
         if source == "usage" {
             let result = try await PagesREST.json(
                 client, "GET", "/api/analytics/usage",
-                query: [URLQueryItem(name: "profile", value: pin.profile), URLQueryItem(name: "days", value: "7")],
+                query: [URLQueryItem(name: "profile", value: profile), URLQueryItem(name: "days", value: "7")],
                 timeout: 30)
+            try Task.checkCancellation()
             guard result.object != nil else { throw DashboardEngine.Failure.unavailable }
             let report = UsageReport(json: result, asked: 7)
             let input = result["totals"]?["total_input"]?.int ?? 0
@@ -230,7 +372,8 @@ final class DashboardReading {
                 ],
             ]
         } else {
-            let jobs = try await JobsStore.readList(client, scope: pin.profile)
+            let jobs = try await JobsStore.readList(client, scope: profile)
+            try Task.checkCancellation()
             let paused = jobs.filter { TileJobs.isPaused($0) }.count
             let issues = jobs.filter { job in
                 switch TileJobs.health(job) {

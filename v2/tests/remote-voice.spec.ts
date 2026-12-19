@@ -67,7 +67,7 @@ async function voiceHost(app: ElectronApplication, path: string) {
   )
 }
 
-test('A remote memo retries the failed upload without a duplicate turn and streams its own saved WAV', async ({
+test('A remote memo retries once and shows only the transcript and caption without downloading the recording', async ({
   hq: { app, page, server },
 }, info) => {
   const studio = new Fixture()
@@ -123,7 +123,11 @@ test('A remote memo retries the failed upload without a duplicate turn and strea
     const retry = remote.locator('.delivery').getByRole('button', { name: 'Retry', exact: true })
     await expect(retry).toBeVisible()
     await expect(remote.locator('.delivery').getByRole('alert')).toHaveText('Sample upload interrupted')
-    await expect(remote.locator('.memo-playback [role="status"]')).toHaveText('Upload failed')
+    await expect(remote.locator('.delivery [role="status"]')).toHaveText('Upload failed')
+    const sent = remote.locator('.user .bubble').filter({ hasText: 'Compare these tones.' })
+    await expect(sent).toHaveText('Second take. Compare these tones.')
+    await expect(sent.getByRole('img', { name: 'Voice memo' })).toBeVisible()
+    await expect(sent.locator('.memo-playback, audio, details')).toHaveCount(0)
     await expect(remote.locator('.toast')).toHaveCount(0)
     expect(requests('prompt.submit')).toHaveLength(0)
     const resize = async (width: number, height: number) => {
@@ -161,16 +165,15 @@ test('A remote memo retries the failed upload without a duplicate turn and strea
     expect(turns[0].params.text).toBe(
       'MEDIA:"' + path + '"\n\nVoice memo transcript: Second take.\nCompare these tones.',
     )
-    await expect(remote.locator('.memo-playback [role="status"]')).toHaveCount(0)
+    await expect(remote.locator('.delivery [role="status"]')).toHaveCount(0)
     await remote.reload()
-    const sent = remote.locator('.user .bubble').filter({ hasText: 'Compare these tones.' })
-    await sent.locator('summary').click()
-    await expect(sent).toContainText('Second take.')
-    await expect(sent).not.toContainText('MEDIA:')
+    await expect(sent).toHaveText('Second take. Compare these tones.')
+    await expect(sent.locator('.memo-playback, audio, details, button, .file-chip')).toHaveCount(0)
     for (const colorScheme of ['light', 'dark'] as const) {
       await remote.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
       await expect(remote.locator('html')).toHaveAttribute('data-theme', colorScheme)
-      const contrast = await button('Play voice memo').evaluate((el) => {
+      await expect(sent.getByRole('img', { name: 'Voice memo' })).toBeVisible()
+      const contrast = await sent.evaluate((el) => {
         function luminance(css: string) {
           const parts = css
             .match(/\d+/g)!
@@ -179,29 +182,22 @@ test('A remote memo retries the failed upload without a duplicate turn and strea
           const [r, g, b] = parts.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
           return 0.2126 * r + 0.7152 * g + 0.0722 * b
         }
-        const ink = luminance(getComputedStyle(el.querySelector('svg')!).stroke)
+        const ink = luminance(getComputedStyle(el).color)
         const surface = luminance(getComputedStyle(el).backgroundColor)
         return (Math.max(ink, surface) + 0.05) / (Math.min(ink, surface) + 0.05)
       })
-      expect(contrast).toBeGreaterThanOrEqual(3)
-      await expect(button('Play voice memo')).toBeInViewport({ ratio: 1 })
-      await expect(sent.getByRole('button', { name: /Playback speed/ })).toBeInViewport({ ratio: 1 })
+      expect(contrast).toBeGreaterThanOrEqual(4.5)
+      await expect(sent).toBeInViewport({ ratio: 1 })
       await remote.screenshot({
         path: info.outputPath('remote-memo-sent-' + colorScheme + '.png'),
         scale: 'css',
       })
     }
-    const audio = sent.locator('audio')
-    await audio.evaluate((a: HTMLAudioElement) => (a.muted = true))
     await resize(1440, 900)
-    await expect(button('Play voice memo')).toBeInViewport({ ratio: 1 })
-    await button('Play voice memo').focus()
-    await remote.keyboard.press('Space')
-    await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => a.currentTime)).toBeGreaterThan(0)
-    expect(await audio.evaluate((a: HTMLAudioElement) => a.duration)).toBeCloseTo(seconds, 2)
+    await expect(sent).toBeInViewport({ ratio: 1 })
     const stats = await app.evaluate(() => (globalThis as VoiceHost).studioVoice)
     expect(stats.errors).toEqual([])
-    expect(stats.ranges).toBeGreaterThan(0)
+    expect(stats.ranges).toBe(0)
     expect(stats.received === raw).toBe(true)
     expect(stats.transcription.length === 1 && stats.transcription[0] === raw).toBe(true)
     await expect(page.locator('#composer')).toHaveValue('Private local draft')

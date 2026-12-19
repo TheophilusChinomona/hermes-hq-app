@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test'
+import { AxeBuilder } from '@axe-core/playwright'
 import { expect, Fixture, jasper, test } from './support/fixture'
 import { base, installStudio } from './support/studio'
 
@@ -45,9 +46,18 @@ test('a second gateway enables the page switcher without moving the title', asyn
     expect(await name.boundingBox()).toEqual(subtitle)
     await page.bringToFront()
     await page.locator('.place-bar').getByRole('button', { name: 'More' }).press('Enter')
-    await page.getByRole('group', { name: 'More destinations' }).getByRole('button', { name: 'Tasks', exact: true }).press('Enter')
+    await page
+      .getByRole('group', { name: 'More destinations' })
+      .getByRole('button', { name: 'Tasks', exact: true })
+      .press('Enter')
     const switcher = page.locator('.work-header').getByRole('button', { name: 'Gateways, This Mac' })
     await switcher.press('Enter')
+    await expect(page.getByRole('menuitemradio', { name: 'Local Hermes' })).toBeChecked()
+    await expect(page.getByRole('menuitemradio', { name: 'Studio' })).not.toBeChecked()
+    await page.keyboard.press('Escape')
+    await expect(switcher).toBeFocused()
+    await switcher.press('Enter')
+    await page.getByRole('menuitem', { name: 'Manage gateways' }).press('Enter')
     await expect(page.getByRole('dialog', { name: 'Gateways', exact: true })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(switcher).toBeFocused()
@@ -57,6 +67,143 @@ test('a second gateway enables the page switcher without moving the title', asyn
     await page.evaluate((id) => window.hq.call('gatewayRemove', { id }), id)
     await expect(switcher).toHaveCount(0)
     await expect(page.locator('.work-header .page-heading > span')).toHaveText('This Mac')
+  } finally {
+    for (const socket of studio.gateway.clients) socket.terminate()
+    studio.gateway.close()
+  }
+})
+
+test('Mac gateway menu switches windows, adds and manages without disturbing either draft', async ({
+  hq: { app, page, resize, server },
+}, info) => {
+  const studio = new Fixture()
+  try {
+    await installStudio(app, studio)
+    await app.evaluate(() => {
+      Object.assign(globalThis, { studioAttempts: 1 })
+    })
+    await jasper(page)
+    const draft = page.locator('#composer')
+    const footer = page
+      .locator('.side-footer')
+      .getByRole('button', { name: 'Switch gateway, This Mac Connected', exact: true })
+    const menu = page.getByRole('menu')
+    await footer.press('Enter')
+    await expect(menu.getByRole('menuitemradio', { name: 'Local Hermes' })).toBeChecked()
+    await menu.getByRole('menuitem', { name: 'Add gateway' }).press('Enter')
+    await expect(page.getByLabel('Gateway address')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(footer).toBeFocused()
+
+    await draft.fill('Local draft')
+    await footer.press('Enter')
+    await menu.getByRole('menuitem', { name: 'Hermes Cloud' }).press('Enter')
+    const cloud = page.getByRole('dialog', { name: 'Hermes Cloud', exact: true })
+    await expect(cloud.getByRole('button', { name: 'Sign in with Nous' })).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await expect(footer).toBeFocused()
+    await expect(draft).toHaveValue('Local draft')
+
+    const opened = app.waitForEvent('window')
+    await page.evaluate((address) => window.hq.call('gatewayAdd', { address, name: 'Studio' }), base)
+    const remote = await opened
+    await jasper(remote)
+    await remote.locator('#composer').fill('Studio draft')
+    // macOS may defer keyboard focus on a locked screen. Prove that the exact window is shown.
+    const localWindow = await app.browserWindow(page)
+    await localWindow.evaluate((win) => win.hide())
+    await remote.getByRole('button', { name: 'Gateways, Studio', exact: true }).click()
+    await expect(remote.getByRole('menuitemradio', { name: 'Studio' })).toBeChecked()
+    await remote.getByRole('menuitemradio', { name: /Local Hermes/ }).click()
+    await expect.poll(() => localWindow.evaluate((win) => win.isVisible())).toBe(true)
+    await localWindow.dispose()
+    const studioWindow = await app.browserWindow(remote)
+    await studioWindow.evaluate((win) => win.hide())
+    await expect(draft).toHaveValue('Local draft')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+
+    const more = page.locator('.place-bar').getByRole('button', { name: 'More' })
+    await more.press('Enter')
+    await page
+      .getByRole('group', { name: 'More destinations' })
+      .getByRole('button', {
+        name: 'Gateways, This Mac',
+      })
+      .press('Enter')
+    await expect(menu.getByRole('menuitemradio', { name: /Studio/ })).toBeInViewport()
+    await page.keyboard.press('Escape')
+    await expect(more).toBeFocused()
+
+    for (const [width, height] of [
+      [1440, 900],
+      [520, 500],
+    ]) {
+      await resize(width, height)
+      const trigger =
+        width === 520
+          ? page
+              .getByRole('navigation', { name: 'Workspace' })
+              .getByRole('button', { name: /^Switch gateway/ })
+          : footer
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+        await trigger.click()
+        await expect(menu.getByRole('menuitemradio', { name: 'Local Hermes' })).toBeChecked()
+        await expect(menu.getByRole('menuitem', { name: 'Manage gateways' })).toBeInViewport({ ratio: 1 })
+        await page.screenshot({
+          path: info.outputPath('gateway-menu-' + width + '-' + colorScheme + '.png'),
+          scale: 'css',
+        })
+        await page.keyboard.press('Escape')
+        await expect(trigger).toBeFocused()
+      }
+    }
+
+    const rail = page.getByRole('navigation', { name: 'Workspace' })
+    const compact = rail.getByRole('button', { name: /^Switch gateway/ })
+    await compact.press('Enter')
+    await menu.getByRole('menuitem', { name: 'Manage gateways' }).press('Enter')
+    const directory = page.getByRole('dialog', { name: 'Gateways', exact: true })
+    await directory.getByRole('button', { name: 'Rename Studio' }).click()
+    const rename = page.getByRole('dialog', { name: 'Rename gateway' })
+    await rename.getByLabel('Gateway name on this Mac').fill('Local Hermes')
+    await rename.getByRole('button', { name: 'Save name', exact: true }).click()
+    await expect(directory.getByRole('button', { name: 'Rename Local Hermes' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(compact).toBeFocused()
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [
+        { name: 'prefers-color-scheme', value: 'dark' },
+        { name: 'prefers-contrast', value: 'more' },
+        { name: 'prefers-reduced-transparency', value: 'reduce' },
+        { name: 'prefers-reduced-motion', value: 'reduce' },
+      ],
+    })
+    await page.addStyleTag({ content: ':root { --type-control: 17px; --type-caption: 15px }' })
+    await expect(page.locator('html')).toHaveAttribute('data-contrast', 'high')
+    await compact.press('Enter')
+    await expect(menu.getByRole('menuitemradio', { name: /On this Mac/ })).toBeChecked()
+    const other = menu.getByRole('menuitemradio', { name: /studio.example.invalid/ })
+    await expect(other).toBeInViewport({ ratio: 1 })
+    await expect(other).not.toBeChecked()
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await expect(other).toBeFocused()
+    expect(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await page.screenshot({ path: info.outputPath('gateway-menu-duplicates.png'), scale: 'css' })
+    const scan = await new AxeBuilder({ page }).include('.menu').setLegacyMode().analyze()
+    expect(scan.violations.filter((issue) => ['critical', 'serious'].includes(issue.impact || ''))).toEqual(
+      [],
+    )
+    await other.press('Enter')
+    await expect.poll(() => studioWindow.evaluate((win) => win.isVisible())).toBe(true)
+    await studioWindow.dispose()
+    expect(app.windows()).toHaveLength(2)
+    await expect(remote.locator('#composer')).toHaveValue('Studio draft')
+    await expect(draft).toHaveValue('Local draft')
+    await cdp.detach()
+    expect([...server.calls, ...studio.calls].filter((c) => c.method === 'prompt.submit')).toHaveLength(0)
   } finally {
     for (const socket of studio.gateway.clients) socket.terminate()
     studio.gateway.close()

@@ -85,3 +85,115 @@ test('in-chat helpers keep guidance and reports separate from the parent convers
   ).toBe(true)
   expect(actions[0].params.text).toBe('Check the lighting first')
 })
+
+test('hidden and workspace-covered helpers pause clocks and reads without dropping approvals or reports', async ({
+  hq: { page, server },
+}) => {
+  await page.clock.install()
+  await jasper(page)
+  const reads = () =>
+    ['bot_delivery.list', 'process.list', 'subagent.list', 'subagent.tail'].map(
+      (method) => server.calls.filter((c) => c.profile === 'jasper' && c.method === method).length,
+    )
+  await expect.poll(reads).toEqual([1, 1, 1, 0])
+  await page.clock.fastForward(12_000)
+  expect(reads()).toEqual([1, 1, 1, 0])
+  server.child = true
+  const emit = (type: string, payload: Record<string, unknown>) =>
+    server.send('jasper', 'jasper-main', type, payload)
+  emit('subagent.start', { subagent_id: 'helper-1', goal: 'Compare samples' })
+  const shelf = page.locator('.chat .helpers')
+  await shelf.locator('.helper-toggle').click()
+  await shelf.locator('.helper-row').click()
+  await expect(shelf).toContainText('Reviewing the Friday drawings.')
+  const clock = shelf.locator('.helper-status time')
+  const rail = page.getByRole('navigation', { name: 'Workspace' })
+  await rail.getByRole('button', { name: 'Jobs', exact: true }).click()
+  await expect(page.locator('.chat-layout')).toHaveAttribute('inert', '')
+  const coveredAt = await clock.textContent()
+  const before = reads()
+  await page.clock.fastForward(65_000)
+  expect(reads()).toEqual(before)
+  expect(await clock.textContent()).toBe(coveredAt)
+  await rail.getByRole('button', { name: 'Chat', exact: true }).click()
+  await expect(clock).not.toHaveText(coveredAt!)
+  await expect.poll(() => reads()[3]).toBe(before[3] + 1)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  const hiddenAt = await clock.textContent()
+  const hidden = reads()
+  await page.clock.fastForward(65_000)
+  expect(reads()).toEqual(hidden)
+  expect(await clock.textContent()).toBe(hiddenAt)
+  server.child = false
+  emit('subagent.complete', { subagent_id: 'helper-1', status: 'completed', summary: 'Samples matched.' })
+  emit('approval.request', { prompt_id: 'sample', description: 'Review samples?', choices: ['once', 'deny'] })
+  await expect(shelf).toContainText('Samples matched.')
+  await expect(page.getByRole('group', { name: 'Hermes request' })).toContainText('Review samples?')
+  expect(reads()).toEqual(hidden)
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, 'hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect.poll(() => reads()[0]).toBe(hidden[0] + 1)
+  await expect(shelf).toContainText('Samples matched.')
+  expect(reads()[3]).toBe(hidden[3])
+  expect(server.calls.some((c) => c.method === 'approval.respond')).toBe(false)
+})
+
+test('a terminal completion retires a job even when an older list arrives last', async ({
+  hq: { page, server },
+}) => {
+  let release!: (value: unknown) => void
+  const slow = new Promise(resolve => { release = resolve })
+  const answer = server.answer.bind(server)
+  let reads = 0
+  server.answer = (profile, method, params) => {
+    if (method !== 'process.list' || profile !== 'jasper') return answer(profile, method, params)
+    if (++reads === 1) return slow
+    return { processes: [{ session_id: 'old-job', status: 'exited', exit_code: 0 }] }
+  }
+  await jasper(page)
+  await expect.poll(() => reads).toBe(1)
+  server.send('jasper', 'jasper-main', 'terminal.close', { process_id: 'old-job' })
+  await expect.poll(() => reads).toBe(2)
+  await page.evaluate(() => window.hq.rpc('jasper','model.options',{}))
+  release({ processes: [
+    { session_id: 'old-job', status: 'running' },
+    { session_id: 'still-running', status: 'running' },
+  ] })
+  await expect(page.getByRole('button', { name: 'Background tasks, 1' })).toBeVisible()
+  expect(reads).toBe(2)
+})
+
+test('a failing process list backs off and a terminal event wakes the matching chat', async ({
+  hq: { page, server },
+}) => {
+  await page.clock.install()
+  const answer = server.answer.bind(server)
+  let attempts = 0
+  server.answer = (profile, method, params) => {
+    if (profile === 'jasper' && method === 'process.list' && ++attempts <= 2)
+      throw Error('Temporarily unavailable')
+    return answer(profile, method, params)
+  }
+  await jasper(page)
+  const settle = () => page.evaluate(() => window.hq.rpc('jasper', 'model.options', {}))
+  await expect.poll(() => attempts).toBe(1)
+  await settle()
+  await page.clock.fastForward(16_000)
+  await expect.poll(() => attempts).toBe(2)
+  await settle()
+  await page.clock.fastForward(16_000)
+  expect(attempts).toBe(2)
+  server.worker = true
+  server.send('jasper', 'jasper-main', 'tool.complete', {
+    name: 'terminal',
+    tool_id: 'render',
+    result_text: 'Started',
+  })
+  await expect(page.getByRole('button', { name: 'Background tasks, 1' })).toBeVisible()
+  expect(attempts).toBe(3)
+})

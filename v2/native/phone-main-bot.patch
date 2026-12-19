@@ -292,7 +292,7 @@ diff --git a/App/Settings/ChatSettingsPage.swift b/App/Settings/ChatSettingsPage
          case dictationShortcut, showFileChanges, showTaskProgress, newChatAsksProject, waitForModels, desktopModelSync, attachmentLimit,
 -             sendWhileBusy, openLinksIn, newChatMode, newChatKey, newChatProject, shortcutDefaultBot,
 +             sendWhileBusy, openLinksIn, newChatMode, newChatKey, newChatProject, mainBot, shortcutDefaultBot,
-              resumeLastChat, tips, introSplash, fileBrowser, sessionStrip, messageReactions, composerStyle, swipeLeft,
+              resumeLastChat, tips, introSplash, fileBrowser, sessionStrip, messageReactions, swipeLeft,
               quickThinkingSwipe:
              true
 @@ -340,8 +341,40 @@
@@ -359,14 +359,12 @@ diff --git a/App/Settings/SettingsRootView.swift b/App/Settings/SettingsRootView
          if !openClaw, SettingsHooks.commandCenter?() != nil { entries.append(SettingsSearch.statusEntry) }
          // Show the same heading seen while browsing, including when the result is opened from More.
          let headings = Dictionary(uniqueKeysWithValues: directory.groups.flatMap { group in
-@@ -417,6 +423,8 @@
+@@ -417,4 +423,6 @@
          if desktopSyncFolder != nextDesktopSync { desktopSyncFolder = nextDesktopSync }
          let nextShortcutBot = ShortcutDefaultBot.profile() ?? ShortcutDefaultBot.ask
          if shortcutDefaultBot != nextShortcutBot { shortcutDefaultBot = nextShortcutBot }
 +        let nextMainBot = MainChatBot.asks(in: services) ? "" : MainChatBot.resolve(in: services)?.id
 +        if mainChatBotID != nextMainBot { mainChatBotID = nextMainBot }
-         let nextComposerStyle = ComposerStyle.chosen
-         if composerStyle != nextComposerStyle { composerStyle = nextComposerStyle }
      }
 diff --git a/HermesKit/Model/RosterLayout.swift b/HermesKit/Model/RosterLayout.swift
 --- a/HermesKit/Model/RosterLayout.swift

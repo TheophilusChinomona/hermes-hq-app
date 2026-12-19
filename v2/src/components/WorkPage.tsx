@@ -138,6 +138,7 @@ export default function WorkPage({
           <Button
             plain
             icon={SquarePen}
+            className="sessions-new"
             label="New chat"
             disabled={recording}
             onClick={() => panel ? openSessionDraft() : askProject ? modal('newChatWith', bot.id) : startDraft(bot.id, '', undefined, true)}
@@ -171,7 +172,19 @@ function Sessions({ bot, panel }: { bot: Bot; panel: boolean }) {
     if (panel || document.querySelector('#workspace-more:popover-open')) return
     const section = root.current?.querySelector<HTMLElement>(':scope > div:not([hidden]):not(.sessions-tabs)')
     const field = section?.querySelector<HTMLInputElement>('input[type="search"]')
-    const target = field || section?.querySelector<HTMLElement>('[aria-current="true"]') || section?.querySelector('button')
+    let target = field || section?.querySelector<HTMLElement>('[aria-current="true"]') || section?.querySelector('button')
+    // Expanding a long project keeps the scroll position. Don't strand keyboard
+    // focus on Back or a selected chat above the visible rows.
+    if (target && section?.scrollTop && section.querySelector('.project-heading')) {
+      const viewport = section.getBoundingClientRect()
+      const visible = (element: HTMLElement) => {
+        const row = element.getBoundingClientRect()
+        return row.top >= viewport.top && row.bottom <= viewport.bottom
+      }
+      if (!visible(target)) {
+        target = Array.from(section.querySelectorAll<HTMLElement>('.project-conversation')).find(visible) ?? target
+      }
+    }
     target?.focus({ preventScroll: true })
     field?.select()
   }, [panel])

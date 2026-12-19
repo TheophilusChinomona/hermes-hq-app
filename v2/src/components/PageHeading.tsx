@@ -2,6 +2,7 @@ import type { Ref } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { openGateways } from '../native'
 import { useHQ } from '../store'
+import { GatewaySwitcher } from './GatewaySwitcher'
 
 export function PageHeading({
   title,
@@ -11,29 +12,48 @@ export function PageHeading({
 }: {
   title: string
   ref?: Ref<HTMLHeadingElement>
-  onOpen?: () => void
+  onOpen?: () => HTMLElement | null
   scope?: string
 }) {
   const gateway = useHQ((s) => s.host?.gatewayName || 'This Mac')
   const canSwitch = useHQ((s) => s.host?.canSwitchGateways)
-  const name = <span className="ellipsis" title={gateway}>{gateway}</span>
+  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const name = (
+    <span className="ellipsis" title={gateway}>
+      {gateway}
+    </span>
+  )
+  const label = 'Gateways, ' + gateway
+  const choice = (
+    <>
+      {name}
+      <ChevronDown size={12} aria-hidden="true" />
+    </>
+  )
   return (
     <div className="page-heading">
-      <h2 ref={ref} tabIndex={ref ? -1 : undefined}>{title}</h2>
-      {canSwitch ? (
+      <h2 ref={ref} tabIndex={ref ? -1 : undefined}>
+        {title}
+      </h2>
+      {!canSwitch ? (
+        name
+      ) : mac && !window.hq.utility ? (
+        <GatewaySwitcher label={label} onOpen={onOpen}>
+          {choice}
+        </GatewaySwitcher>
+      ) : (
         <button
           type="button"
-          aria-label={'Gateways, ' + gateway}
+          aria-label={label}
           aria-haspopup="dialog"
           onClick={() => {
             onOpen?.()
             openGateways()
           }}
         >
-          {name}
-          <ChevronDown size={12} aria-hidden="true" />
+          {choice}
         </button>
-      ) : name}
+      )}
       {scope && <small className="page-scope">· {scope}</small>}
     </div>
   )

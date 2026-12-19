@@ -160,8 +160,13 @@ test('switch gateways on a collapsed rail and return to each account’s unsent 
     await page.getByRole('button',{name:'Toggle compact sidebar'}).press('Enter')
     await contextOnBlank(page,rail(page),'button,[popover],.usage-limits')
     await command(page,'Switch gateway').press('ArrowRight')
-    await expect(command(page,'Local Hermes')).toBeDisabled()
-    await command(page,'Studio').press('Enter')
+    if(process.platform==='darwin'){
+      await expect(page.getByRole('menuitemradio',{name:'Local Hermes'})).toBeChecked()
+      await page.getByRole('menuitemradio',{name:'Studio'}).press('Enter')
+    }else{
+      await expect(command(page,'Local Hermes')).toBeDisabled()
+      await command(page,'Studio').press('Enter')
+    }
     await expect.poll(()=>app.windows().length).toBe(2)
     const reopened=app.windows().find(w=>w!==page)!
     await expect(reopened.locator('#composer')).toHaveValue('Independent Studio draft')

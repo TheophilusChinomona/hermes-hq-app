@@ -91,6 +91,23 @@ extension PhoneDock {
         } else {
             XCTAssertFalse(all["more-row-update-hermes"].firstMatch.exists)
             shot(appearance + " More destinations")
+            if !usageOnly {
+                let list = app.collectionViews["more.list"].firstMatch
+                let discord = list.buttons["more.link.discord"]
+                for _ in 0..<8 where !discord.isHittable { list.swipeUp(velocity: .fast) }
+                for title in ["Website", "GitHub", "Discord"] {
+                    let button = list.buttons["more.link." + title.lowercased()]
+                    XCTAssertTrue(button.isHittable, title)
+                    XCTAssertEqual(button.label, title)
+                    XCTAssertGreaterThanOrEqual(button.frame.height, 44, title)
+                    XCTAssertGreaterThanOrEqual(button.frame.width, 44, title)
+                    if field.isHittable { XCTAssertLessThanOrEqual(button.frame.maxY, field.frame.minY, title) }
+                }
+                shot(appearance + " More links")
+                let first = all["more-row-connect-apps"].firstMatch
+                for _ in 0..<8 where !first.isHittable { list.swipeDown(velocity: .fast) }
+                XCTAssertTrue(first.isHittable)
+            }
             checkUsagePlacement(app, shot: shot)
             if !usageOnly { checkMarketplace(app, gateway: .hermes, shot: shot) }
         }
@@ -346,6 +363,11 @@ extension PhoneDock {
         XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
         field.tap()
         dismissKeyboardTutorial(app)
+        field.typeText("speech")
+        let speechResults = all.matching(NSPredicate(format: "identifier BEGINSWITH 'more.result.settings.'"))
+        XCTAssertTrue(speechResults.element(boundBy: 1).waitForExistence(timeout: 6))
+        shot(appearance + " More grouped search results")
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "speech".count))
         field.typeText("edit tabs")
         let result = all["more.result.settings.app:tab-order"].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 6))

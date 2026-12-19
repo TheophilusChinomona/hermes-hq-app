@@ -4,6 +4,7 @@ import { keyFor } from './identity'
 import { cleanPreviewText } from '../hq/bot-preview'
 import { requestText, responseText } from './conversationText'
 import { mediaWords } from './mediaText'
+import { memoAsText } from './voiceMemo'
 
 /** The read-only part of a conversation. Never serialize the Thread object:
  * live questions, claims, stream buffers and tool inputs must stay out. */
@@ -38,12 +39,13 @@ export function rosterCopy(bots: Bot[]): Bot[] {
     members: b.members?.slice(0,100).map(id=>clip(id)),
   }))
 }
-function publicRows(rows: Message[]) {
+export function publicRows(rows: Message[]) {
   const saved: Message[] = []
   let remaining = 64000
   for (let i=rows.length-1; i>=0 && remaining>0 && saved.length<100; i--) {
-    const r=rows[i]
-    if (!r || (r.role!=='user' && r.role!=='assistant') || r.pending || r.delivery || r.decision || r.commentary || r.thought && !r.text) continue
+    const row=rows[i]
+    if (!row || (row.role!=='user' && row.role!=='assistant') || row.pending || row.delivery || row.decision || row.commentary || row.thought && !row.text) continue
+    const r=memoAsText(row)
     // Older encrypted copies can contain display text from before a filter
     // existed. Clean it on read as well as on write, before clipping delimiters.
     const words = r.role === 'user' ? requestText(r.text) : mediaWords(responseText(r.text))
@@ -52,7 +54,9 @@ function publicRows(rows: Message[]) {
     remaining-=text.length
     saved.unshift({
       id:clip(r.id), role:r.role,text:text.length<words.length? text+'…':text,time:Number(r.time)||0,
-      author:clip(r.author,120)||undefined,files:r.files?.slice(0,10).map(file=>({...labelOnly(file),id:'cached:'+clip(file.id).replace(/^cached:/,''),cached:true})),
+      ...(r.role === 'user' && r.isVoiceMemo === true ? { isVoiceMemo: true } : {}),
+      author:clip(r.author,120)||undefined,files:r.files?.slice(0,10).map(file=>({...labelOnly(file),id:'cached:'+clip(file.id).replace(/^cached:/,''),cached:true,
+        ...(Number.isSafeInteger(file.at)?{at:Math.min(Math.max(0,file.at!),text.length)}:{})})),
       protectedTurn:true,
     })
   }

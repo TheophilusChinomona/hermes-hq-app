@@ -15,7 +15,7 @@
              // [sessions-m9] A row's pending line (3x-sessions §9.4): a send that may never have arrived wins over words
 --- a/App/Sessions/SessionsViewController.swift
 +++ b/App/Sessions/SessionsViewController.swift
-@@ -73,6 +73,7 @@
+@@ -73,11 +73,13 @@
      private var pageEdgeSwipeSpent = false
      /// [sessions-motion] Settles a `slide` still running at once (nil when none is).
      private var finishSlide: (() -> Void)?
@@ -23,6 +23,12 @@
      /// The Other Apps page while it is in the stack (its rows' actions and reloads go through this list).
      private weak var otherAppsPage: OtherAppsViewController?
      /// The roster by profile, rebuilt once per reload: rows draw their owner's name and head from it.
+     private(set) var owners: [String: Bot] = [:]
+     private(set) var groups: [SessionGroup] = []
++    private var showOwnerInline = true
+     private(set) var isProjectDirectory = false
+     private var lastProjectPage: String?
+     /// [drag-to-project] The project group a dragged chat is held over: its header lights up as the place it would go.
 @@ -298,6 +298,10 @@
          return drop
      }()
@@ -98,6 +104,15 @@
              let short = self.shortKeys.contains(id)       // [sessions-layout] New for You: one line of preview
              let card = self.cardKeys[id]                  // [project-cards] inside a project's card
              // [sessions-fresh] Pinned's and Recent's one line, with or without the face (Show › Bot Faces, which only
+@@ -760,7 +761,7 @@
+             }
+             let nested = self.nestedKeys.contains(id)
+             let nestedLast = self.nestedLastKeys.contains(id)
+-            let showOwnerInline = self.store?.botFilter == nil && (!isOpenClaw || self.chipBots.count > 1)
++            let showOwnerInline = self.showOwnerInline
+             let projectLabel: String? = {
+                 guard !self.isProjectPage, !nested, let store = self.store else { return nil }
+                 let key = SessionProjects.key(cwd: session.cwd, profile: session.profile, projectsByProfile: store.displayProjectsByProfile)
 @@ -768,8 +791,9 @@
                  return self.projectLabelsByKey[key]
              }()
@@ -147,6 +162,16 @@
              sessions = groups.flatMap(\.sessions)
              // [openclaw-chats] The Mac's way into the sessions table: the list's last row (the iPhone's is in Filter).
              if isOpenClaw, DeviceWord.isMac, store.statusChip == nil, !sessions.isEmpty || groups.contains(where: \.collapsed),
+@@ -2277,7 +2278,8 @@
+         }
+         let coding = codingProjectPage
+         let branchRows = branchRowsPage   // [project-branch-rows]
+-        let showOwnerInline = store?.botFilter == nil && (!isOpenClaw || chipBots.count > 1)
++        let singleOwner = isProjectPage && Set(sessions.map(\.profile)).count == 1
++        showOwnerInline = !singleOwner && store?.botFilter == nil && (!isOpenClaw || chipBots.count > 1)
+         var next: [String: Int] = [:]
+         for (id, match) in matchingProjects {
+             var hasher = Hasher()
 @@ -2699,7 +2723,11 @@
              collectionView.deselectItem(at: indexPath, animated: false)
              searchReturn = (query, searchesAllChats, state, store?.statusChip, collectionView.contentOffset.y)
@@ -498,6 +523,24 @@
          if codingProject {
              let bucket = CodingPipeline.bucket(for: session)
              return (session.unread || session.status == .needsInput || bucket == .ready || bucket == .needsYou) ? Font.hq(style, weight: .medium) : Font.hq(style)
+@@ -982,7 +982,7 @@
+             rest = Text("\(prefix) \(Text(pending.text).foregroundStyle(detailColor))")
+         } else if let words = SessionRowWords.detailText(session, detail: detail) {
+             rest = Text(words).foregroundStyle(detailColor)
+-        } else if session.isMainChat {
++        } else if session.isMainChat || (onProjectPage && !showOwnerInline) {
+             return Text("No messages yet").foregroundStyle(portalRow ? portalDetailInk : Color.hqLabel3)
+                 .font(Font.hq(desk ? DesktopRows.previewStyle : SessionRowView.secondStyle))
+                 .lineLimit(1)
+@@ -994,7 +994,7 @@
+         // [toolnow] A step's line stays one line too, so the row keeps its height as the steps change.
+         let stepLine = session.step != nil && (session.isRunning || session.status == .working) && session.searchSnippet == nil
+             && session.status != .needsInput
+-        if session.isMainChat {
++        if session.isMainChat || (onProjectPage && !showOwnerInline) {
+             return rest
+                 .font(Font.hq(desk ? DesktopRows.previewStyle : SessionRowView.secondStyle))
+                 .lineLimit(desk || ((DeviceWord.isMac || stepLine || shortPreview) && !large) ? 1 : large ? 4 : 2)
 @@ -1191,6 +1197,7 @@
  /// 20 pt break above it. [sessions-layout] A project's header is a row of its own (`summary`): folder, name, time.
  struct SessionDateHeaderView: View {
@@ -580,6 +623,24 @@
          case .bot:
              // [manual-order] One group per bot, the bot with the newest chat first, then the user's order.
              var groups = bucketed(listedRest) { session in
+@@ -766,7 +766,7 @@
+                     if input.collapsedGroups.contains(group.id) || (startsClosed && !input.openGroups.contains(group.id)) {
+                         group.collapsed = true
+                         group.sessions = []
+-                    } else if capped, group.sessions.count > pageFirstRows + 1 {
++                    } else if !input.projectRowsOpenPages, capped, group.sessions.count > pageFirstRows + 1 {
+                         if input.expandedGroups.contains(group.id) {
+                             group.expanded = true
+                         } else {
+@@ -826,7 +826,7 @@
+                 if input.collapsedGroups.contains(group.id) || (startsClosed && !input.openGroups.contains(group.id)) {
+                     group.collapsed = true
+                     group.sessions = []
+-                } else if section.capped, group.sessions.count > pageFirstRows + 1 {
++                } else if !input.projectRowsOpenPages, section.capped, group.sessions.count > pageFirstRows + 1 {
+                     if input.expandedGroups.contains(group.id) {
+                         group.expanded = true
+                     } else {
 @@ -923,7 +932,8 @@
                      }
                  }

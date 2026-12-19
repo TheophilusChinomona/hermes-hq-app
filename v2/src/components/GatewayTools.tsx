@@ -1,3 +1,4 @@
+import { windowHidden } from '../windowVisibility'
 import { Marketplace } from './Marketplace'
 import { useEffect, useState } from 'react'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
@@ -45,7 +46,7 @@ function SpawnTree() {
   useEffect(() => {
     if (tree.loading) return
     const timer = setInterval(() => {
-      if (!document.hidden) tree.reload()
+      if (!windowHidden()) tree.reload()
     }, 10000)
     return () => clearInterval(timer)
   }, [tree.loading])

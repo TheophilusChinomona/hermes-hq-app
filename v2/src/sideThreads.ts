@@ -39,7 +39,7 @@ export function returnNote(t:Thread){
  if(t.running||!t.sid||t.requested&&linkOf(t))return
  const ready=threadsFor(get().prefs,t).flatMap(item=>{
    const thread=get().threads[item.key]
-   if(!item.link.pendingNote||!thread||thread.loading||thread.running||thread.error||thread.prompts.length||thread.queued.length||thread.submitting)return []
+   if(!item.link.pendingNote||!thread||thread.loading||thread.cachedAt||thread.running||thread.error||thread.prompts.length||thread.queued.length||thread.submitting)return []
    const rows=threadBody(thread.rows,item.link.cut)
    if(!rows.some(m=>m.role==='assistant'&&!m.pending&&!m.stopped&&!m.commentary&&m.text.trim()))return []
    return [{ref:item.ref,rows}]

@@ -63,40 +63,40 @@
   margin-right: 0;
   width: var(--control-compact);
 }
-.sessions-surface.sidebar .project-conversation {
-  gap: var(--gap-compact);
-}
-.sessions-surface.sidebar .project-conversation > .lucide-chevron-right {
+.sessions-surface:has(.sessions-page > div:not([hidden]) .project-heading) .sessions-new {
   display: none;
 }
-.sessions-surface.sidebar .project-conversation small {
+.project-chats .project-threads {
+  margin-top: 0;
+}
+.project-chats .project-chat {
+  position: relative;
+  gap: 0;
+}
+.project-chat .session-conversation {
+  min-width: 0;
+  flex: 1;
+}
+.project-chat .session-summary .session-preview {
+  display: inline;
+  color: inherit;
+}
+.project-actions {
   display: flex;
-  flex-direction: row-reverse;
-  justify-content: flex-end;
-  overflow: hidden;
-  white-space: nowrap;
+  flex: none;
 }
-.sessions-surface.sidebar .project-conversation .session-preview::before {
-  content: ' · ';
-  white-space: pre;
+@media (hover: hover) and (pointer: fine) {
+  .project-chat:not(:hover, :focus-within) .project-actions {
+    position: absolute;
+    inset-inline-end: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .project-chat:is(:hover, :focus-within) time {
+    display: none;
+  }
 }
-.sessions-surface.sidebar .project-conversation .row-body > span,
-.sessions-surface.sidebar .project-conversation .session-preview {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sessions-surface.sidebar .project-conversation .session-preview {
-  color: var(--muted);
-  margin: 0;
-}
-.sessions-surface.sidebar .row:has(> .select) {
-  flex-wrap: wrap;
-}
-.sessions-surface.sidebar .row:has(> .select) .row-body {
-  min-width: 9em;
-}
-.sessions-surface.sidebar .session-conversation[aria-current],
+.sessions-surface.sidebar .session-conversation:not(.project-conversation)[aria-current],
 .sessions-surface.sidebar .session-pair:has(> [aria-current]) {
   background: var(--active);
 }
@@ -136,6 +136,14 @@
 }
 .other-sessions .box .row {
   padding-block: var(--gap-compact);
+}
+.other-sessions .session-working {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: bottom;
+  color: var(--accent-ink);
+  font-weight: 500;
 }
 .other-sessions .session-preview {
   display: block;
@@ -289,9 +297,45 @@
   align-items: center;
   gap: var(--gap-standard);
 }
+.project-heading {
+  min-height: var(--row-height);
+  margin-block: 2px 4px;
+  gap: 2px;
+  font-size: var(--type-body);
+  font-weight: 550;
+}
+.project-heading .ellipsis {
+  flex: 1;
+  min-width: 0;
+  margin-inline-start: 3px;
+}
 .project-heading .project-icon-edit {
+  width: var(--control-compact);
+  min-width: var(--control-compact);
+  height: var(--control-compact);
   border-radius: var(--radius-field);
-  background: var(--soft);
+  background: transparent;
+  border: 0;
+}
+.project-new, .project-older {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--action-height);
+  padding-inline: var(--gap-compact);
+  border-radius: var(--radius-small);
+  font-size: var(--type-control);
+  font-weight: 450;
+  white-space: nowrap;
+}
+.project-older {
+  margin-inline-start: 30px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.project-new:hover, .project-older:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 .project-symbol, .project-glyph {
   display: inline-grid;

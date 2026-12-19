@@ -35,7 +35,7 @@ type Navigation = {
 const empty = (): CloudView => ({ agents: [], forms: [] })
 type Tool = 'agents' | 'agent' | 'team_gateway'
 export class CloudManager {
-  private busy = false
+  private busy?: { signal: AbortSignal; read: boolean }
   private tools = new Map<Tool, CloudSchema>()
   private reviews = new Map<string, Review>()
   private creates = new Map<string, number>()
@@ -51,6 +51,7 @@ export class CloudManager {
   }
   private async schemas(account: string, signal: AbortSignal) {
     const reply = record(await this.portal.rpc(account, 'tools/list', {}, signal))
+    signal.throwIfAborted()
     const tools = new Map<Tool, CloudSchema>()
     if (Array.isArray(reply.tools))
       for (const tool of reply.tools) {
@@ -76,6 +77,7 @@ export class CloudManager {
     const result = record(
       await this.portal.rpc(account, 'tools/call', { name: tool, arguments: args }, signal),
     )
+    signal.throwIfAborted()
     if (result.isError === true)
       throw Error('Nous Portal declined this request. Check the selected agent and your permissions.')
     if (result.structuredContent != null) return result.structuredContent
@@ -148,16 +150,21 @@ export class CloudManager {
     return summary
   }
   async command(owner: string, q: CloudCommand, abort: AbortSignal, nav: Navigation): Promise<CloudView> {
-    if (this.busy) throw Error('Finish or cancel the current Cloud request first.')
+    // Back and Refresh cancel silent polling. A transport may still be
+    // draining that read when the next click arrives. Never preempt a write.
+    if (this.busy && !(this.busy.read && this.busy.signal.aborted))
+      throw Error('Finish or cancel the current Cloud request first.')
+    abort.throwIfAborted()
     if (q.kind === 'discard') {
       this.discard(owner)
       return empty()
     }
-    this.busy = true
     const signal = AbortSignal.any([
       abort,
       AbortSignal.timeout(q.kind === 'login' ? 610000 : q.kind === 'confirm' ? 330000 : 65000),
     ])
+    const operation = { signal, read: q.kind === 'list' || q.kind === 'detail' }
+    this.busy = operation
     try {
       const previous = this.portal.account
       if (q.kind === 'login') {
@@ -254,7 +261,7 @@ export class CloudManager {
         throw Error('Request accepted. Refresh to check its progress.')
       }
     } finally {
-      this.busy = false
+      if (this.busy === operation) this.busy = undefined
     }
   }
   private snapshot(view: CloudView, agent: string | undefined, action: CloudAction) {

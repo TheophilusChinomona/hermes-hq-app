@@ -235,6 +235,15 @@ export class Profiles {
           : JSON.stringify(before.ui_meta?.[hubKey]??{})!==JSON.stringify(now.ui_meta?.[hubKey]??{})))
       throw Error('This Bot changed. Refresh and confirm again.')
     if(record(now.canonical_session).running||record(now.worker_session).running)throw Error(next?'Stop the running chat before changing this handle.':'Stop the running chat before deleting this Bot.')
+    if (next) {
+      // A first conversation may have been created since the sidebar
+      // loaded. Verify the rename against the fresh preflight identity.
+      const previous = before.canonical_session?.resolved_id || before.canonical_session?.id
+      const current = now.canonical_session?.resolved_id || now.canonical_session?.id
+      if (this.rows.get(profile) !== before || (previous && previous !== current))
+        throw Error('This Bot changed. Refresh and confirm again.')
+      this.rows.set(profile, now)
+    }
     return true
   }
   async changeHandle(q: Ops['changeBotHandle'][0], service: GatewayHttp) {

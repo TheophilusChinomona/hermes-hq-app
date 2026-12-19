@@ -1,6 +1,7 @@
 import type { TranscriptMessage } from '../vendor/hermes/gateway-contract.generated'
 import { toMessages } from '../src/shared/messages'
 import { foldVoiceTurns } from '../src/shared/voiceRecord'
+import { messageWords } from '../src/shared/voiceMemo'
 import type { Ops } from '../src/shared/types'
 import { record, storedId, string } from '../src/shared/identity'
 import { mergeSession } from '../src/shared/sessionVisibility'
@@ -41,7 +42,7 @@ async function verifiedExcerpt(service: GatewayHttp, profile: string, id: string
     for (const message of publicRows.reverse()) {
       if (!current.has(message) || message.voiceTitle || message.commentary ||
           (message.role !== 'user' && message.role !== 'assistant')) continue
-      const excerpt = searchExcerpt(message.text, text)
+      const excerpt = searchExcerpt(messageWords(message), text)
       if (excerpt) return excerpt
     }
     const pagination = record(history.pagination)

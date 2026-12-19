@@ -1,24 +1,25 @@
+import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
+import { threadList } from '../threadViews'
 import {useChatMenu} from './SessionMenu'
-import {sessionPage} from '../sessionPage'
+import {sessionPage,shortcutRows} from '../sessionPage'
+import {useGatewayScope,useProfileResults} from './sessionDirectory'
 import {mergeSession,ordinaryChat,primaryChat} from '../shared/sessionVisibility'
 import { composerMessage } from '../shared/backgroundText'
 import {useEffect,useState} from 'react'
 import {History,CornerDownRight,Pin,MinusCircle,MessageCircle} from 'lucide-react'
 import {get,modal,pref,selectBot,useHQ,type Preferences} from '../store'
 import {cardsFor,cardId} from '../shared/chatCards'
-import {cardChoices,decisionState} from '../shared/cardActions'
+import {cardChoices,decisionState,expiresAt} from '../shared/cardActions'
 import {dismissedTools} from '../shared/questions'
 import {keyFor,millis,storedId} from '../shared/identity'
 import type {Bot,Thread} from '../shared/types'
 import {placement,placements,shortcuts,underBot} from '../shared/chatPlacement'
 import {useSessionChanges} from '../sessionChanges'
-import {sessionMarks,type SessionRow} from '../sessionActions'
-import {keyboardContext,Row,Select,useResource,type Action} from './ui'
+import {sessionListMarks,type SessionRow} from '../sessionActions'
+import {keyboardContext,Row,Select,type Action} from './ui'
 
 // Only hold a chat in Needs you while its question can still be answered.
-export async function awaitingChoice(t:Thread){
- if(t.prompts.length)return true
- if(t.readonly||t.archived)return false
+async function pendingChoice(t:Thread){
  const rows=t.rows
  const dismissed=dismissedTools(rows)
  for(let i=rows.length-1;i>=0;i--){
@@ -26,28 +27,70 @@ export async function awaitingChoice(t:Thread){
   if(row.questionDismissed || dismissed.has(row))continue
   for(const card of cardsFor(row)){
    if(card.readOnly||!['ask','draft','clarify','order','proactive'].includes(card.kind)||!cardChoices(card).length)continue
-   if(!decisionState(card,await cardId(card),rows.slice(i+1),t.queued.filter(composerMessage).map(q=>q.text)))return true
+   if(!decisionState(card,await cardId(card),rows.slice(i+1),t.queued.filter(composerMessage).map(q=>q.text)))return expiresAt(card)
   }
  }
- return false
+ return 0
+}
+const decisions = new WeakMap<Thread['rows'], { queued: Thread['queued']; until: number; value: Promise<number> }>()
+function needsChoice(t: Thread) {
+ if (t.prompts.length) return Infinity
+ if (t.readonly || t.archived) return 0
+ const hit = decisions.get(t.rows)
+ if (hit && hit.queued === t.queued && hit.until > Date.now()) return hit.value
+ const rows = t.rows
+ const entry = { queued: t.queued, until: Infinity, value: pendingChoice(t) }
+ decisions.set(rows, entry)
+ void entry.value.then(until => {
+   entry.until = until || Infinity
+ }, () => { if (decisions.get(rows) === entry) decisions.delete(rows) })
+ return entry.value
+}
+export async function awaitingChoice(t: Thread) {
+ return (await needsChoice(t)) > Date.now()
 }
 export function useAttention(profile?:string){
- const threads=useHQ(s=>s.threads)
  const [keys,apply]=useState<Set<string>>(()=>new Set())
  useEffect(()=>{
-  let alive=true
+  let version=0
+  let soon: ReturnType<typeof setTimeout> | undefined
+  let expiry: ReturnType<typeof setTimeout> | undefined
   const run=()=>{
-   const items=Object.entries(threads).filter(([,t])=>!profile||profile===t.profile)
-   void Promise.all(items.map(async([key,t])=>await awaitingChoice(t)?key:'')).then(ids=>{
-     if(!alive)return
-     const set=new Set(ids.filter(Boolean))
+   clearTimeout(soon)
+   clearTimeout(expiry)
+   soon=undefined
+   const id=++version
+   if (windowHidden()) return
+   const items=Object.entries(get().threads).filter(([,t])=>!profile||profile===t.profile)
+   void Promise.all(items.map(async([key,t])=>({key,until:await needsChoice(t)}))).then(results=>{
+     if(id!==version)return
+     const set=new Set<string>()
+     let next=Infinity
+     for (const {key,until} of results) {
+       if (until > Date.now()) set.add(key)
+       if (until) next = Math.min(next, until)
+     }
+     if (Number.isFinite(next)) expiry=setTimeout(run,Math.max(1,Math.min(next-Date.now()+1,2147483647)))
      apply(prev=>prev.size===set.size&&[...prev].every(k=>set.has(k))?prev:set)
    }).catch(()=>{})
   }
-  const soon=setTimeout(run,140)
-  const timer=setInterval(run,30000)
-  return ()=>{alive=false;clearTimeout(soon);clearInterval(timer)}
- },[threads,profile])
+  // A continuous stream must not keep pushing a decision off the end
+  // of a debounce window. All lists share the same settled row result.
+  const schedule=()=>{soon ??= setTimeout(run,140)}
+  schedule()
+  const off=useHQ.subscribe((s,old)=>{
+   if(soon || windowHidden() || threadList(s)===threadList(old))return
+   const entries=Object.entries(s.threads)
+   if(entries.length!==Object.keys(old.threads).length || entries.some(([key,t])=>{
+    const prior=old.threads[key]
+    return (!profile || t.profile===profile || prior?.profile===profile) && t!==prior &&
+      (!prior || t.profile!==prior.profile || t.rows!==prior.rows || t.queued!==prior.queued ||
+       t.prompts!==prior.prompts || t.readonly!==prior.readonly || t.archived!==prior.archived)
+   }))schedule()
+  })
+  onVisibilityChange(run)
+  return ()=>{version++;off();clearTimeout(soon);clearTimeout(expiry);offVisibilityChange(run)}
+ },[profile])
  return keys
 }
 export function ChatPlacement(){
@@ -90,23 +133,21 @@ function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
  const {pending,version}=useSessionChanges()
  const selected=useHQ(s=>s.noChat ? undefined : s.key)
  const online=useHQ(s=>s.status==='online')
- const threads=useHQ(s=>s.threads)
+ const threads=useHQ(threadList)
  const needs=useAttention(profile)
- const directory=useResource(async()=>{
-   if(!online)return
-   const [stored,live]=await Promise.all([sessionPage({profile}),window.hq.call('sessions',{profile,scope:'live'}).catch(()=>({sessions:[]}))])
+ const owner=useGatewayScope()
+ const directory=useProfileResults([profile],async (profile,signal)=>{
+   const [stored,live]=await Promise.all([sessionPage({profile},false,signal),window.hq.call('sessions',{profile,scope:'live'}).catch(()=>({sessions:[]}))])
    const rows=[...stored.sessions,...live.sessions]
    const more=!!stored.next_cursor
-   for(const id of ids.filter(sid=>!rows.some(r=>storedId(r)===sid)).slice(0,20)){
-     const result=await window.hq.call('sessions',{profile,query:id}).catch(()=>undefined)
-     rows.push(...(result?.sessions??[]).filter(r=>storedId(r)===id))
-   }
+   if(ids.length)rows.push(...await shortcutRows(profile,ids,rows,stored.next_cursor,signal))
    return {rows,more}
- },[profile,version,online,JSON.stringify(ids),bot.lastActive],true)
- if(!online||!directory.value)return null
- const marks=sessionMarks(profile)
+ },[owner,profile],[version,ids,bot.lastActive],online)
+ const page=directory.value?.results.get(profile)
+ if(!online||!page)return null
+ const marks=sessionListMarks(profile)
  const rows=new Map<string,SessionRow>()
- for(const row of directory.value.rows){
+ for(const row of page.rows){
    const sid=storedId(row)
    if(!sid||primaryChat(row,bot.session,threads[keyFor(profile)]?.sid)||pending.some(p=>p.profile===profile&&p.sid===sid))continue
    rows.set(sid,mergeSession(rows.get(sid),row))
@@ -128,6 +169,6 @@ function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
     <span className="ellipsis">{c.name}</span>
     {c.unread&&<span className="sr-only">Unread</span>}
   </button>)}
-  {(more>0||directory.value.more)&&mode!=='off'&&<button onClick={()=>modal('sessions',profile)}>{directory.value.more?'All chats':more+' more'}</button>}
+  {(more>0||page.more)&&mode!=='off'&&<button onClick={()=>modal('sessions',profile)}>{page.more?'All chats':more+' more'}</button>}
  </div>
 }

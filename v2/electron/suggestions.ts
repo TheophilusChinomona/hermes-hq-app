@@ -8,24 +8,31 @@ import type {Receipt} from '../src/shared/types'
 
 type Waiting={id:string;verb:'hide'|'start';sent?:boolean}
 type Ledger={states:Record<string,SuggestionState>;waiting:Waiting[];canUndo:boolean}
+type Call=(path:string,method?:'GET'|'POST'|'PUT')=>Promise<Record<string,unknown>>
+type Capability={scope:string;until:number;version:string;enabled?:boolean;acknowledged:boolean}
 const empty=():Ledger=>({states:{},waiting:[],canUndo:false})
 
 // The durable queue carries only IDs and decisions. A pending Start is a
 // receipt to the plugin, never a request to submit a chat message again.
 export class Suggestions{
  private tails=new Map<string,Promise<unknown>>()
- private announced=new Set<string>()
- private checked=new Map<string,number>()
- constructor(private root:string,private cipher:VaultCipher,private home:(profile:string)=>string|undefined,private http:GatewayHttp){}
+ private checked=new Map<string,Capability>()
+ private announcing=new Map<string,{scope:string;until:number}>()
+ constructor(private root:string,private cipher:VaultCipher,private home:(profile:string)=>string|undefined,private http:GatewayHttp,
+   private writable:(profile:string)=>string|undefined=home){}
  private owner(profile:string){
   const home=this.home(profile)
   if(!home)throw Error('Reopen this Bot to confirm its identity.')
   return createHash('sha256').update(JSON.stringify([home,profile])).digest('hex')
  }
- private async exclusive<T>(profile:string,work:(bound:(path:string,method?:'GET'|'POST'|'PUT')=>Promise<Record<string,unknown>>,ledger:Ledger,save:()=>void,owner:string)=>Promise<T>){
+ private async exclusive<T>(profile:string,work:(bound:Call,ledger:Ledger,save:()=>void,scope:string|undefined)=>Promise<T>){
   const owner=this.owner(profile)
+  const scope=this.writable(profile)
+  const valid=()=>this.owner(profile)===owner&&this.writable(profile)===scope
+  const check=()=>{if(!valid())throw Error('The Bot changed. Reopen this conversation.')}
   const current=this.tails.get(owner)||Promise.resolve()
   const next=current.catch(()=>{}).then(()=>{
+   check()
    const disk=new SealedFile<Ledger>(this.root,this.cipher,'suggestions-'+owner)
    const ledger=disk.read()??empty()
    function trim(){
@@ -35,12 +42,14 @@ export class Suggestions{
    }
    const save=()=>{trim();disk.save(ledger)}
    const bound=async(path:string,method:'GET'|'POST'|'PUT'='GET')=>{
-    if(this.owner(profile)!==owner)throw Error('The Bot changed. Reopen this conversation.')
-    const r=await this.http({profile,path:checkPath+path,method,timeout:12000})
+    if(!scope)throw Error('The Bot changed. Reopen this conversation.')
+    check()
+    // Even a late 404 must not expire a queued decision for another login.
+    const r=await this.http({profile,path:checkPath+path,method,timeout:12000,current:valid}).finally(check)
     if(r.ok===false)throw Error('The plugin did not confirm this change.')
     return r
    }
-   return work(bound,ledger,save,owner)
+   return work(bound,ledger,save,scope)
   })
   this.tails.set(owner,next)
   try{return await next}finally{if(this.tails.get(owner)===next)this.tails.delete(owner)}
@@ -73,22 +82,49 @@ export class Suggestions{
  }
  // This must also run before the first deck exists. Otherwise a new
  // installation can wait forever for a capability it has never seen.
- async announce(profile:string,writable:(profile:string)=>string|undefined){
-   const scope=writable(profile)
-   if(!scope || (this.checked.get(scope)??0)>Date.now())return
-   this.checked.set(scope,Date.now()+60000)
-   await this.exclusive(profile,async (call,ledger,save,owner)=>{
-     if(this.announced.has(owner)||writable(profile)!==scope)return
-     const status=await call('/status')
-     if(status.deckCards!==true||writable(profile)!==scope)return
-     if(status.deckCardsShown!==true)await call('/cards','PUT')
-     ledger.canUndo=atLeast(string(status.version),'0.8.0-beta.1')
-     save()
-     this.announced.add(owner)
+ async announce(profile:string){
+   const scope=this.writable(profile)
+   const cached=this.checked.get(profile)
+   const attempted=this.announcing.get(profile)
+   if(!scope||cached?.scope===scope&&cached.until>Date.now()||attempted?.scope===scope&&attempted.until>Date.now())return
+   this.announcing.set(profile,{scope,until:Date.now()+60000})
+   await this.exclusive(profile,async (call,ledger,save)=>{
+     await this.discover(profile,scope,call,ledger,save,false)
    })
  }
+ // Proactive and Push are independent plugins. Share Proactive discovery
+ // with deck sync under its ledger lock, never with Push's /status.
+ private async discover(profile:string,scope:string,call:Call,ledger:Ledger,save:()=>void,existing:boolean){
+   let check=this.checked.get(profile)
+   try{
+     if(check?.scope!==scope||check.until<=Date.now()){
+       const status=await call('/status')
+       const version=string(status.version)
+       const enabled=typeof status.deckCards==='boolean'?status.deckCards:undefined
+       const acknowledged=status.deckCardsShown===true||status.deckCardsShown==null&&check?.scope===scope&&
+         check.version===version&&check.acknowledged
+       check={scope,until:Date.now()+300000,version,enabled,acknowledged:enabled!==false&&acknowledged}
+       this.checked.set(profile,check)
+     }
+     // Old versions omit the flag but may already have a saved deck.
+     if(check.enabled===false||!existing&&check.enabled!==true)return false
+     if(!check.acknowledged){
+       await call('/cards','PUT')
+       check.acknowledged=true
+     }
+     const canUndo=atLeast(check.version,'0.8.0-beta.1')
+     if(ledger.canUndo!==canUndo){ledger.canUndo=canUndo;save()}
+     return true
+   }catch(error){
+     if(error instanceof GatewayHttpError&&error.status===404){
+       this.checked.set(profile,{scope,until:Date.now()+300000,version:'',enabled:false,acknowledged:false})
+       return false
+     }
+     throw error
+   }
+ }
  async apply(q:DeckRequest):Promise<DeckSnapshot>{
-  return this.exclusive(q.profile,async (call,ledger,save,owner)=>{
+  return this.exclusive(q.profile,async (call,ledger,save,scope)=>{
     const id=q.id||''
     const snapshot=(complete=false,available=true)=>({states:{...ledger.states},complete,canUndo:ledger.canUndo||ledger.waiting.some(a=>a.verb==='hide'&&!a.sent),available})
     if(q.action==='read')return snapshot()
@@ -119,13 +155,7 @@ export class Suggestions{
     }
     if(q.action!=='sync')throw Error('Unsupported suggestion action.')
     try{
-     if(!this.announced.has(owner)){
-       const status=await call('/status')
-       ledger.canUndo=atLeast(string(status.version),'0.8.0-beta.1')
-       if(status.deckCards===false)return snapshot(false,false)
-       if(status.deckCardsShown!==true)await call('/cards','PUT')
-       this.announced.add(owner)
-     }
+     if(!scope||!await this.discover(q.profile,scope,call,ledger,save,true))return snapshot(false,false)
      return snapshot(await this.reconcile(call,ledger,save,true))
     }catch(e){
      if(e instanceof GatewayHttpError&&e.status===404)return snapshot(false,false)
@@ -135,13 +165,14 @@ export class Suggestions{
  }
  start(profile:string,id:string,send:()=>Promise<Receipt>){
   if(!validDeckId(id))throw Error('Invalid suggestion.')
-  return this.exclusive(profile,async(call,ledger,save)=>{
+  return this.exclusive(profile,async(call,ledger,save,scope)=>{
     const complete=await this.reconcile(call,ledger,save,true)
     if(['hidden','expired','started'].includes(ledger.states[id]))throw Error('This suggestion was already handled or expired.')
     if(!complete){
       const confirmed=await call('/overview')
       if(!Array.isArray(confirmed.deck_tasks)||!confirmed.deck_tasks.some(r=>r?.card_id===id&&r.status==='pending'))throw Error('This suggestion could not be confirmed. Refresh the chat.')
     }
+    if(!scope||scope!==this.writable(profile))throw Error('The Bot changed. Reopen this conversation.')
     const receipt=await send()
     if(receipt.status==='unknown')return receipt
     ledger.states[id]='started'

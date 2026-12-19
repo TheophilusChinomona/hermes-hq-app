@@ -125,8 +125,8 @@ class BotChatInput: PhonePageInput {
     }
 
     override func didMoveToWindow() {
-        super.didMoveToWindow()
         if let tabs = AppRoot.tabs(window) { services = tabs.services }
+        super.didMoveToWindow()
         refresh()
     }
 
@@ -142,6 +142,8 @@ class BotChatInput: PhonePageInput {
     }
 
     @objc func refresh() {
+        if let tabs = AppRoot.tabs(window) { services = tabs.services }
+        bindDictation()
         guard host != nil, showsLauncher || page.preference() == .chat else { return }
         updateVisibility()
     }
@@ -152,6 +154,7 @@ class BotChatInput: PhonePageInput {
             if show { searchPlaceholder = placeholder }
             launch.isHidden = !show
             textView.isHidden = show
+            bindDictation()
             primaryView.isHidden = show
             dictateButton.alpha = show ? 0 : 1
             placeholder = show ? "" : searchPlaceholder

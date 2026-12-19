@@ -1,9 +1,12 @@
+import { conversationFrame, threadList } from '../threadViews'
 import { placeTone } from '../icons/catalog'
 import { useEffect,useMemo, useState } from 'react'
 import { File, FileImage, FileText, Film, Folder, FolderOpen, Search, X,RefreshCw,Link,LayoutGrid,List } from 'lucide-react'
 import { errorText, keyFor } from '../shared/identity'
 import {PinnedFiles} from './ArtifactPins'
-import {collectArtifacts,groupArtifacts,type ArtifactResult,type ArtifactRecord} from '../shared/artifacts'
+import {groupArtifacts,type ArtifactResult,type ArtifactRecord,type ArtifactSource} from '../shared/artifacts'
+import { useUtilityIndex } from './useUtilityIndex'
+import type { Hit } from './utilityIndex'
 import type { Attachment, Bot, Thread, FolderGrant } from '../shared/types'
 import {set, earlier, loadChat, showFile, useHQ } from '../store'
 import { formatBytes } from './Message'
@@ -59,42 +62,60 @@ function useIndex(profiles:string[],force:number,offline:boolean){
 
 // A loaded thread may have only the last history page. Prefer the complete
 // scan for counts but retain a new attachment that arrived during the scan.
-function combine(index:ArtifactResult[],profiles:Set<string>,threads:Record<string,Thread>,bot:Bot,current:Thread,scope:string){
-  const records=new Map<string,ArtifactRecord>()
-  const recordKey=(row:ArtifactRecord)=>JSON.stringify([row.profile,row.sid,row.file.path||row.file.id])
-  for(const group of index)for(const item of group.items){
-    if(!profiles.has(item.profile))continue
-    const ref={profile:item.profile,sid:item.sid,path:item.file.path!}
-    records.set(recordKey(item),{...item,file:{...item.file,indexed:ref}})
-  }
-  for(const [key,thread] of Object.entries(threads)){
-    if(!profiles.has(thread.profile)||scope==='current'&&thread!==current||thread.archived)continue
-    const sid=thread.sid||thread.storedId||''
-    const title=thread===current?'Current chat':key===keyFor(thread.profile)?'Main chat':thread.title||'Untitled chat'
-    const source={profile:thread.profile,sid,title,time:0}
-    if(bot.members){
-      // A room never grants access to file paths in someone else's Markdown.
-      for(const m of thread.rows){
-        if(m.delivery||!['user','assistant'].includes(m.role))continue
-        for(const file of m.files??[]){
-          if(!file.roomFile||'room:'+file.roomFile.room_id!==bot.id)continue
-          const row={...source,file,author:m.author||(m.role==='user'?'You':bot.name),time:m.time,count:1}
-          const ref=recordKey(row)
-          records.set(ref,{...row,count:(records.get(ref)?.count??0)+1})
+function combine(
+  index: ArtifactResult[],
+  profiles: Set<string>,
+  chats: ArtifactSource[],
+  hits: Hit[][],
+  bot: Bot,
+) {
+  const records = new Map<string, ArtifactRecord>()
+  const recordKey = (row: ArtifactRecord) =>
+    JSON.stringify([row.profile, row.sid, row.file.path || row.file.id])
+  for (const group of index)
+    for (const item of group.items) {
+      if (bot.members || !profiles.has(group.profile) || item.profile !== group.profile || !item.file.path)
+        continue
+      const ref = { profile: item.profile, sid: item.sid, path: item.file.path }
+      records.set(recordKey(item), { ...item, file: { ...item.file, indexed: ref } })
+    }
+  chats.forEach((source, i) => {
+    const local = new Map<string, ArtifactRecord>()
+    for (const { message, files } of hits[i])
+      for (const file of files) {
+        if (bot.members && (!file.roomFile || 'room:' + file.roomFile.room_id !== bot.id)) continue
+        const path = file.path || file.id
+        const previous = local.get(path)
+        const time = message.time || source.time
+        const count = (previous?.count ?? 0) + 1
+        if (previous && previous.time > time) {
+          previous.count = count
+          continue
         }
+        const author = message.author || (message.role === 'user' ? 'You' : bot.members ? bot.name : '')
+        local.set(path, { ...source, file, author, time, count, link: file.mime === 'text/uri-list' })
       }
-      continue
+    for (const item of local.values()) {
+      const key = recordKey(item)
+      const previous = records.get(key)
+      records.set(
+        key,
+        previous
+          ? {
+              ...previous,
+              title: source.title,
+              time: Math.max(item.time, previous.time),
+              count: Math.max(previous.count, item.count),
+            }
+          : item,
+      )
     }
-    for(const item of collectArtifacts(source,thread.rows)){
-      const k=recordKey(item),previous=records.get(k)
-      records.set(k,previous?{...previous,title,time:Math.max(item.time,previous.time),count:Math.max(previous.count,item.count)}:item)
-    }
-  }
+  })
   return groupArtifacts([...records.values()])
 }
 
 export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
-  const threads = useHQ((s) => s.threads)
+  const threads = useHQ(threadList)
   const key = useHQ((s) => s.key)
   const [showHidden, reveal] = useState(false)
   const { language, timezone, hiddenArtifacts } = useHQ((s) => s.prefs)
@@ -122,20 +143,76 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
       }),
     [language, timezone],
   )
-  const active = t.profile === bot.id && threads[key] === t
+  const active = t.profile === bot.id && conversationFrame(threads[key]) === conversationFrame(t)
   const owners=useMemo(()=>new Map(bots.filter(b=>!b.members&&!b.hidden||b.id===bot.id).map(b=>[b.id,b])),[bot.id,bots])
   const profiles=useMemo(()=>new Set(scope==='account'&&!bot.members?[...owners.keys()]:[bot.id]),[owners,scope,bot])
-  const index=useIndex(bot.members||scope==='current'?[]:[...profiles],force,offline)
-  const files=useMemo(()=>combine(index.results,profiles,threads,bot,t,active?scope:'all'),[index.results,profiles,threads,bot,t,active,scope])
-  const q=query.trim().toLocaleLowerCase()
-  const hiddenSet=useMemo(()=>new Set(hiddenArtifacts),[hiddenArtifacts])
-  const hidden=files.filter(row=>hiddenSet.has(row.identity))
-  const cutoff=days==='all'?0:Date.now()-Number(days)*86400000
-  const matches=files.filter(({file,title,author,profile,identity,time,sources})=>
-    hiddenSet.has(identity)===showHidden&&time>=cutoff&&
-    (type==='all'||type===kind(file))&&
-    (!grid||['Images','Media'].includes(kind(file)))&&
-    (!q||[file.name,title,author,owners.get(profile)?.name,...sources.map(s=>s.title)].some(v=>v?.toLocaleLowerCase().includes(q))))
+  const browsingFolder = !bot.members && (folder?.profile === bot.id || granted?.profile === bot.id)
+  const index = useIndex(
+    browsingFolder || bot.members || scope === 'current' ? [] : [...profiles],
+    force,
+    offline,
+  )
+  const current = active && scope === 'current'
+  const loaded = useMemo(
+    () =>
+      browsingFolder
+        ? []
+        : Object.entries(threads).filter(
+            ([id, thread]) => profiles.has(thread.profile) && !thread.archived && (!current || id === key),
+          ),
+    [threads, profiles, current, key, browsingFolder],
+  )
+  const pages = useMemo(() => loaded.map(([, thread]) => thread.rows), [loaded])
+  const { hits, loading: indexing } = useUtilityIndex(bot.members ? 'room' : 'artifacts', pages)
+  // Metadata can change without a new message or vice versa. Keep the merge
+  // stable across stream and draft updates with no new artifacts.
+  const sources = useMemo(() => {
+    let previous: ArtifactSource[] = []
+    return (items: typeof loaded, activeKey?: string) => {
+      const next = items.map(([id, thread]) => ({
+        profile: thread.profile,
+        sid: thread.sid || thread.storedId || '',
+        time: 0,
+        title:
+          id === activeKey
+            ? 'Current chat'
+            : id === keyFor(thread.profile)
+              ? 'Main chat'
+              : thread.title || 'Untitled chat',
+      }))
+      if (
+        previous.length !== next.length ||
+        next.some(
+          ({ profile, sid, title }, i) =>
+            profile !== previous[i].profile || sid !== previous[i].sid || title !== previous[i].title,
+        )
+      )
+        previous = next
+      return previous
+    }
+  }, [])
+  const metadata = useMemo(() => sources(loaded, active ? key : undefined), [sources, loaded, active, key])
+  const files = useMemo(
+    () => combine(index.results, profiles, metadata, hits, bot),
+    [index.results, profiles, metadata, hits, bot],
+  )
+  const q = query.trim().toLocaleLowerCase()
+  const hiddenSet = useMemo(() => new Set(hiddenArtifacts), [hiddenArtifacts])
+  const hidden = useMemo(() => files.filter((row) => hiddenSet.has(row.identity)), [files, hiddenSet])
+  const matches = useMemo(() => {
+    const cutoff = days === 'all' ? 0 : Date.now() - Number(days) * 86400000
+    return files.filter(
+      ({ file, title, author, profile, identity, time, sources }) =>
+        hiddenSet.has(identity) === showHidden &&
+        time >= cutoff &&
+        (type === 'all' || type === kind(file)) &&
+        (!grid || ['Images', 'Media'].includes(kind(file))) &&
+        (!q ||
+          [file.name, title, author, owners.get(profile)?.name, ...sources.map((s) => s.title)].some((v) =>
+            v?.toLocaleLowerCase().includes(q),
+          )),
+    )
+  }, [files, days, hiddenSet, showHidden, type, grid, q, owners])
   const filtered=!!q||type!=='all'||days!=='all'||grid
   function open(row:typeof matches[number]){
     const {file,profile,sid,identity,sources}=row
@@ -201,6 +278,7 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
           <BrowseFolder profile={bot.id} sid={active ? t.sid : undefined} choose={choose} />
         )}
       </div>
+      {indexing&&<p role="status" className="hint">Checking loaded messages…</p>}
       {index.pending>0&&<p role="status" className="hint">Checking saved chats… {profiles.size>1&&<>{profiles.size-index.pending} of {profiles.size} Bots</>}</p>}
       {offline&&index.results.length>0&&<p className="hint">Offline · Showing the last saved index.</p>}
       {index.errors.length>0&&<div className="hint" role="alert">{index.errors.join(' · ')}</div>}
@@ -215,8 +293,8 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
         {grid?<div className="media-shelf" role="group" aria-label="Media gallery">
           {matches.slice(0,limit).map(row=>{
             const Icon=icons[kind(row.file)]
-            return <button key={row.identity} onClick={()=>open(row)}>
-              {row.file.url?.startsWith('data:image/')?<img alt="" src={row.file.url}/>:<Icon size={32}/>}
+            return <button key={row.identity} disabled={row.file.cached||row.file.missing} onClick={()=>open(row)}>
+              {!row.file.cached&&!row.file.missing&&row.file.url?.startsWith('data:image/')?<img alt="" src={row.file.url}/>:<Icon size={32}/>}
               <span className="ellipsis">{row.file.name}</span>
               <small className="ellipsis">{owners.get(row.profile)?.name} · {row.time?date.format(row.time):row.title}</small>
             </button>
@@ -225,8 +303,8 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
           {matches.slice(0,limit).map(row=>{
             const {file,time,title,author,count,identity,profile}=row
             const owner=owners.get(profile)?.name||profile
-            return <Row key={identity} icon={icons[kind(file)]} action={()=>open(row)}
-              detail={<span className="ellipsis">{[scope==='account'&&author&&owner!==author&&owner,
+            return <Row key={identity} icon={icons[kind(file)]} action={file.cached||file.missing?undefined:()=>open(row)}
+              detail={<span className="ellipsis">{[ (file.cached||file.missing)&&'Preview unavailable',scope==='account'&&author&&owner!==author&&owner,
                 author||owner,count>1&&count+' mentions',!bot.members&&scope!=='current'&&title,file.bytes>0&&formatBytes(file.bytes)]
                 .filter(Boolean).join(' · ')}</span>}
               right={time>0?<small>{date.format(time)}</small>:undefined}>
@@ -236,7 +314,7 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
         </Section>}
         {matches.length>limit&&<button className="earlier" onClick={()=>extend(v=>v+100)}>Show more files</button>}
         </>: (
-        !index.pending&&!(active && (t.loading || t.error)) && (
+        !indexing&&!index.pending&&!(active && (t.loading || t.error)) && (
           <div className="library-empty" role="status">
             <FolderOpen size={30} data-hq-tone={placeTone('files')} />
             <h3>{filtered ? 'No matching files' : 'No files yet'}</h3>

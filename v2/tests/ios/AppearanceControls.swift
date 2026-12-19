@@ -27,13 +27,17 @@ extension PhoneDock {
             XCTAssertTrue(app.buttons["settings.theme-row"].waitForExistence(timeout: 6))
         }
         func reveal(_ item: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-            for _ in 0..<7 {
+            // Expanded quick actions can take several screens on an iPhone SE.
+            for _ in 0..<14 {
                 if item.isHittable { return }
                 let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
                 start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -180)),
                             withVelocity: 300, thenHoldForDuration: 0.2)
             }
-            XCTFail("Could not reach \(item)", file: file, line: line)
+            if !item.isHittable {
+                shot("Settings scroll")
+                XCTFail("Could not reach \(item)", file: file, line: line)
+            }
         }
         func choose(_ menu: XCUIElement, _ option: String) {
             tap(menu)
@@ -51,6 +55,20 @@ extension PhoneDock {
             XCTAssertTrue(weekly.waitForExistence(timeout: 8))
             return weekly.frame.height
         }
+        // The fixture starts with the saved layout of an older client.
+        let field = app.textViews["composer.text"].firstMatch
+        let plus = app.buttons["composer.plus"].firstMatch
+        XCTAssertTrue(plus.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertEqual(field.frame.midY, plus.frame.midY, accuracy: 1)
+        XCTAssertFalse(app.buttons["composer.commands"].exists)
+        shot("Single-row message bar")
+        tap(plus)
+        let commands = app.buttons["composer.plus.commands"].firstMatch
+        XCTAssertTrue(commands.waitForExistence(timeout: 6))
+        XCTAssertTrue(commands.isEnabled)
+        shot("Composer actions")
+        tap(app.buttons["sheet.close"].firstMatch)
+        XCTAssertTrue(commands.waitForNonExistence(timeout: 6))
         if !phone, app.buttons["BackButton"].firstMatch.isHittable { app.buttons["BackButton"].firstMatch.tap() }
         let standard = rowHeight()
         open()
@@ -72,8 +90,9 @@ extension PhoneDock {
         if phone && app.frame.height < 800 { reveal(normal) }
         tap(normal)
         reveal(app.switches["settings.page-input"].firstMatch)
-        reveal(app.buttons["settings.composer-style"].firstMatch)
         reveal(drive)
+        XCTAssertFalse(app.buttons["settings.composer-style"].exists)
+        XCTAssertFalse(app.staticTexts["Message Bar"].exists)
         choose(drive, "Afterburner")
         choose(drive, "Calm")
         for id in ["settings.file-browser", "settings.session-strip", "settings.intro-splash"] {

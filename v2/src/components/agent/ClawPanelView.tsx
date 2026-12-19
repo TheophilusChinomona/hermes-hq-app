@@ -1,3 +1,4 @@
+import { windowHidden } from '../../windowVisibility'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -377,7 +378,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
     function refresh() {
       if (
         panel &&
-        document.visibilityState === 'visible' &&
+        !windowHidden() &&
         !ref.current?.querySelector('input:focus,textarea:focus,select:focus,.claw-lanes:focus-within') &&
         !window.getSelection()?.toString()
       )

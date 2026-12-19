@@ -36,6 +36,21 @@ enum MacIdiom {
             face.applyDescribed(HeadDescribe.describe("HQ " + HeadLabels.forms[form]!).parts)
             precondition(face.form == form && face.theme == "hq", "HQ description failed for \(form)")
             precondition(HeadRecord.forms.contains(HeadRecord.form(form, for: "shape")))
+            let head = Head.resolve(face.stored, profile: "default")
+            for dark in [false, true] {
+                let layout = HeadGeometry.motionLayout(head, compact: !dark, darkPage: dark)
+                precondition(layout.board == nil && layout.outline.count > 2)
+                precondition(layout.outlinePath == HQFaceArt.forms[form]?.path)
+                var poses = Set<String>()
+                for state in [HeadState.idle, .thinking, .speaking, .done, .offline] {
+                    let svg = ThemeHeadSVG.svg(face, state: state, dark: dark)
+                    let eyes = svg.components(separatedBy: "class=\"dh-face\"").last!.components(separatedBy: "</g>")[0]
+                    precondition(eyes.components(separatedBy: "<rect ").count == 3 && !eyes.contains("<path "))
+                    precondition(eyes.contains(layout.eyeColor.description))
+                    poses.insert(eyes)
+                }
+                precondition(poses.count == 5)
+            }
         }
         precondition(Set(HQFaceArt.dots.keys) == Set(HeadRecord.patterns))
         var ink = HeadRecord.defaultRecord(profile: "default")

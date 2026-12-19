@@ -15,6 +15,15 @@ export function agentOperations(...args: Parameters<typeof operations>) {
         settings: {},
         sections: [{ id: 'design', name: 'Design', color: 'purple' }],
         tasks: [
+          ...(process.env.HQ_FIXTURE_LARGE_LIST === '1'
+            ? Array.from({ length: 1200 }, (_, i) => ({
+                id: 'archive-' + i,
+                rev: 1,
+                title: 'Archived fixture ' + i,
+                status: 'done',
+                done_at: '2020-01-01',
+              }))
+            : []),
           { id: '1', rev: 1, title: 'Print the review drawings', section: 'design', priority: 2 },
           {
             id: '2',

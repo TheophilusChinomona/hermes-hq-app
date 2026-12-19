@@ -20,17 +20,19 @@
          input.inlineFollowUps = (session as? LiveChatSession)?.inlineFollowUps ?? []
          input.media = (session as? ChatAttachmentSending)?.mediaSnapshot ?? .empty             // [attachments]
          input.openClaw = (session as? LiveChatSession)?.client.account.isOpenClaw == true      // [openclaw-chat] work line counts
-@@ -6805,6 +6808,31 @@
+@@ -6805,6 +6808,34 @@
          rowId != nil && !atBottom
      }
  
 +    // A new chat may have gained a durable id since the layout was first built.
-+    var questionScope: String { details?.layoutScope ?? scope }
++    var questionScope: QuestionDismissals.Owner {
++        .init(id: details?.layoutScope ?? scope, live: session as? LiveChatSession)
++    }
 +
 +    func dismissQuestion(_ row: ChatRow) {
 +        guard let current = rows.first(where: { $0.id == row.id }), current.fingerprint == row.fingerprint,
 +              current.scope == row.scope, case .prompt(let prompt) = current.kind else { return }
-+        let key: String
++        let key: QuestionDismissals.Key?
 +        switch prompt.kind {
 +        case .ask(let card) where card.answerable:
 +            guard AskCards.answersByRow(session.messages, queued: askQueuedTexts)[row.id] == nil else { return }
@@ -41,7 +43,8 @@
 +            promptsUI?.closeLater(for: card)
 +        default: return
 +        }
-+        QuestionDismissals.remember(key)
++        guard let key, key.scope == questionScope.id else { return }
++        QuestionDismissals.remember(key, in: questionScope)
 +        (session as? LiveChatSession)?.refreshWaitingCard(force: true)
 +        holdRowIfNeeded(row.id)
 +        expanded.remove(row.id)
@@ -52,7 +55,7 @@
      /// [asks] Hold `rowId` steady across a height change when not pinned at the newest end.
      func holdRowIfNeeded(_ rowId: String) {
          if !(following && rows.first?.id == rowId) { holdRowId = rowId }
-@@ -6813,7 +6841,7 @@
+@@ -6813,7 +6844,7 @@
      /// Rebuilds one message's rows in place (an expansion changed), however deep in history it is.
      func rebuildMessage(_ messageId: String) {
          let messages = session.messages
@@ -78,7 +81,7 @@
      var replyExpanded = false
      /// [calm-chat] Unanswered ask left behind by later conversation; folds quietly when collapsed, answerable when expanded.
      var stale = false
-+    var dismissalKey = ""
++    var dismissalKey: QuestionDismissals.Key? = nil
 +    var dismissed = false
  
      /// Unanswered and still active (used by the offscreen waiting-ask jumper).
@@ -98,7 +101,7 @@
          let answer = resolved?.answer
          let delivery = resolved?.delivery ?? .sent
 -        let canAnswer = answer == nil
-+        let dismissalKey = input.questionDismissals.key(callID: call.id, rowID: id, cardID: ask.id)
++        let dismissalKey = input.questionDismissals.key(call: call, message: message, cardID: ask.id)
 +        let dismissed = answer == nil && input.questionDismissals.contains(dismissalKey)
 +        let canAnswer = answer == nil && !dismissed
          let stale = answer == nil && (input.asks.stale ?? AskCards.staleRowIds(input.messages)).contains(id)
@@ -217,7 +220,7 @@
      var expanded: Bool = false
      /// [calm-chat] Unanswered question left behind by later human turns (drops live Answer Now pill).
      var staleUnanswered: Bool = false
-+    var dismissalKey = ""
++    var dismissalKey: QuestionDismissals.Key? = nil
 +    var dismissed = false
  
      var isQuietFolded: Bool { folded && !expanded }
@@ -262,13 +265,13 @@
          let staleUnanswered = blank && ClarifyLate.hasLaterHumanTurn(after: message.id, in: input.messages)
          let movedPastTurn = !blank && ClarifyLate.hasMovedPastTurn(after: message.id, answeredAt: found?.index, in: input.messages)
 -        let folded = staleUnanswered || movedPastTurn
-+        let dismissalKey = input.questionDismissals.key(callID: call.id, rowID: rowId, cardID: key)
++        let dismissalKey = input.questionDismissals.key(call: call, message: message, cardID: key)
 +        // A shared gateway can ask one at a time, then store the replies together. Leave the card
 +        // open when any blank question timed out or went unanswered without a dismissal.
 +        let dismissed = blank && !later && (input.questionDismissals.contains(dismissalKey) ||
 +            (shown.count > 1 && shown.allSatisfy { qa in
 +                if !qa.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-+                let single = input.questionDismissals.key(callID: call.id, rowID: rowId, cardID: ClarifyLate.key([qa.question]))
++                let single = input.questionDismissals.key(call: call, message: message, cardID: ClarifyLate.key([qa.question]))
 +                return input.questionDismissals.contains(single)
 +            }))
 +        let folded = dismissed || staleUnanswered || movedPastTurn
@@ -404,66 +407,159 @@
              layout.foldToggle = PromptFoldToggle(rowId: collapseRowId,
 --- a/HermesKit/Chat/WaitingCards.swift
 +++ b/HermesKit/Chat/WaitingCards.swift
-@@ -1,4 +1,58 @@
+@@ -1,4 +1,151 @@
  import Foundation
 +import CryptoKit
++import Synchronization
 +
-+/// Only explicit dismissals on this device. Keep bounded fingerprints in defaults, never prompt or reply text.
-+/// The row builder takes a value snapshot so it never touches mutable state on a background thread.
++/// Snapshots share a bounded memo of card digests. No transcript or part scan
++/// is needed to build one, even when the newest tool changes every frame.
 +nonisolated struct QuestionDismissals: Sendable {
 +    private static let preference = "hqn.dismissedQuestions"
 +    @MainActor private static var recent = UserDefaults.standard.stringArray(forKey: preference) ?? []
 +    @MainActor private static var hashes = Set(recent)
 +
-+    var scope = ""
-+    var keys = Set<String>()
++    struct Key: Hashable, Sendable {
++        let scope: String
++        let messageID: String
++        let tool: String
++        var callID: String
++        let cardID: String
++        var occurrence: String
 +
-+    private var repeats = [String: Int]()
++        // History can keep the displayed local id while adopting its stored
++        // row. A tools-only assistant can have a stored id but no rowId.
++        static func occurrence(_ message: ChatMessage) -> String {
++            if let row = message.rowId { return "stored-row-\(row)-assistant" }
++            return message.id
++        }
 +
-+    init(scope: String = "", messages: [ChatMessage] = []) {
-+        self.scope = scope
-+        // Some providers reuse a tool id across turns. Distinguish each occurrence without depending
-+        // on the assistant message's transient live id, and index once rather than scanning per card.
-+        var seen = [String: Int]()
-+        for message in messages where message.role == .assistant {
-+            for part in message.parts {
-+                guard case .tool(let call) = part, call.name == AskCards.tool || call.name == "clarify" else { continue }
-+                let number = seen[call.id, default: 0]
-+                seen[call.id] = number + 1
-+                guard number > 0 else { continue }
-+                let row = call.name == AskCards.tool ? AskCards.rowId(messageId: message.id, callId: call.id)
-+                                                     : "\(message.id)|q\(call.id)"
-+                repeats[row] = number
++        var digest: String {
++            let parts = ["v2", scope, occurrence, tool, callID, cardID]
++            guard let data = try? JSONEncoder().encode(parts) else { return "" }
++            return Data(SHA256.hash(data: data)).base64EncodedString()
++        }
++    }
++
++    final class Cache: Sendable {
++        private let values = Mutex<[Key: String]>([:])
++
++        func digest(_ key: Key) -> String {
++            values.withLock { values in
++                if let hit = values[key] { return hit }
++                if values.count >= 512 { values.removeAll(keepingCapacity: true) }
++                let value = key.digest
++                values[key] = value
++                return value
 +            }
 +        }
 +    }
 +
-+    @MainActor static func snapshot(scope: String, messages: [ChatMessage]) -> Self {
-+        var snapshot = Self(scope: scope, messages: messages)
-+        snapshot.keys = hashes
-+        return snapshot
++    /// Local counters restart on every open. Keep those dismissals on their
++    /// particular session until the gateway supplies the stored occurrence.
++    struct Live {
++        let cache = Cache()
++        var pending: Set<Key> = []
++        var toolsOnly: [String: String] = [:]
++
++        mutating func resolve(scope: String, messages: [ChatMessage], index: [String: Int],
++                              aliases: [String: String]) -> [String] {
++            guard !pending.isEmpty else { return [] }
++            var resolved: [String] = []
++            for key in pending {
++                guard key.scope == scope, let i = index[key.messageID], messages.indices.contains(i),
++                      messages[i].id == key.messageID else { pending.remove(key); continue }
++                let canonical = aliases.first { $0.value == key.messageID }?.key
++                var stored = key
++                // A page boundary may split a turn. Use the original tool
++                // row, not the folded assistant or de-duplicated display ID.
++                if let physical = messages[i].parts.lazy.compactMap({ part -> String? in
++                    guard case .tool(let call) = part, call.id == key.callID, call.name == key.tool else { return nil }
++                    return call.storedQuestionSource
++                }).first {
++                    stored.occurrence = physical
++                    stored.callID = ""
++                    resolved.append(cache.digest(stored))
++                    pending.remove(key)
++                    continue
++                }
++                stored.occurrence = Key.occurrence(messages[i])
++                if stored.occurrence == key.messageID, let canonical {
++                    stored.occurrence = canonical
++                    toolsOnly[key.messageID] = canonical
++                }
++                if stored.occurrence.hasPrefix("stored-row-") && stored.occurrence != key.occurrence {
++                    resolved.append(cache.digest(stored))
++                    pending.remove(key)
++                    // A final live row can later fold into an earlier stored
++                    // assistant row. Keep following it until the graft lands.
++                    if canonical == nil { pending.insert(stored) }
++                } else if canonical != nil && messages[i].rowId != nil {
++                    pending.remove(key)
++                }
++            }
++            return resolved
++        }
 +    }
 +
-+    @MainActor static func remember(_ key: String) {
-+        guard !key.isEmpty, hashes.insert(key).inserted else { return }
-+        recent.append(key)
++    @MainActor struct Owner {
++        let id: String
++        let live: LiveChatSession?
++    }
++
++    var scope = ""
++    var keys = Set<String>()
++    var local = Set<Key>()
++    var cache: Cache?
++    var toolsOnly: [String: String] = [:]
++
++    @MainActor static func snapshot(scope owner: Owner, messages: [ChatMessage]) -> Self {
++        resolve(owner, messages: messages)
++        return Self(scope: owner.id, keys: hashes, local: owner.live?.questionDismissals.pending ?? [],
++                    cache: owner.live?.questionDismissals.cache, toolsOnly: owner.live?.questionDismissals.toolsOnly ?? [:])
++    }
++
++    @MainActor static func resolve(_ owner: Owner, messages: [ChatMessage]) {
++        guard let live = owner.live, !live.questionDismissals.pending.isEmpty else { return }
++        let index = live.indexById, aliases = live.aliases
++        for digest in live.questionDismissals.resolve(scope: owner.id, messages: messages, index: index, aliases: aliases) {
++            remember(digest)
++        }
++    }
++
++    @MainActor static func remember(_ key: Key, in owner: Owner) {
++        guard key.scope == owner.id else { return }
++        if (key.messageID.hasPrefix("local-") || key.messageID.hasPrefix("history-page-")), let live = owner.live {
++            live.questionDismissals.pending.insert(key)
++            resolve(owner, messages: live.messages)
++        }
++        // A transient id must never hide a later question after reopening.
++        if !key.occurrence.hasPrefix("local-") && !key.occurrence.hasPrefix("history-page-") {
++            remember(key.digest)
++        }
++    }
++
++    @MainActor private static func remember(_ digest: String) {
++        guard !digest.isEmpty, hashes.insert(digest).inserted else { return }
++        recent.append(digest)
 +        while recent.count > 500 { hashes.remove(recent.removeFirst()) }
 +        UserDefaults.standard.set(recent, forKey: preference)
 +    }
 +
-+    func contains(_ key: String) -> Bool { keys.contains(key) }
++    func contains(_ key: Key) -> Bool {
++        if local.contains(key) { return true }
++        return !keys.isEmpty && keys.contains(cache?.digest(key) ?? key.digest)
++    }
 +
-+    func key(callID: String, rowID: String, cardID: String) -> String {
-+        // Live assistant rows acquire new ids on reload. Use the durable call ID when available.
-+        let source = callID.isEmpty || callID.hasPrefix("stored-tool-") ? rowID : callID
-+        guard let data = try? JSONEncoder().encode([scope, source, cardID, String(repeats[rowID] ?? 0)]) else { return "" }
-+        return Data(SHA256.hash(data: data)).base64EncodedString()
++    func key(call: ToolCall, message: ChatMessage, cardID: String) -> Key {
++        Key(scope: scope, messageID: message.id, tool: call.name, callID: call.storedQuestionSource == nil ? call.id : "", cardID: cardID,
++            occurrence: call.storedQuestionSource ?? toolsOnly[message.id] ?? Key.occurrence(message))
 +    }
 +}
  
  // [waiting-cards] A card the bot left waiting on you (a draft to send, an ask, an order to pay). The card tools answer at
  // once and tell the bot to end its reply, so the turn finishes and no request stays open: without this, a chat that
-@@ -8,7 +62,7 @@
+@@ -8,7 +143,7 @@
  nonisolated enum WaitingCards {
      /// "Draft waiting for you", "Question waiting for you" or "Order waiting for you" when the newest reply holds such a
      /// card and nothing answered it since; nil once you answered it, wrote to the bot yourself, or nothing waits.
@@ -472,23 +568,35 @@
          guard let at = messages.lastIndex(where: { $0.role == .assistant }) else { return nil }
          let later = Array(messages[(at + 1)...])
          // A turn of yours after it: you moved on (or are answering in words), so nothing waits on a tap.
-@@ -26,6 +80,8 @@
+@@ -26,6 +161,7 @@
                  if drafts?[DraftCards.rowId(messageId: reply.id, callId: call.id)] == nil { return "Draft waiting for you" }
              case AskCards.tool:
                  guard let ask = AskCards.parse(call) else { continue }
-+                let rowID = AskCards.rowId(messageId: reply.id, callId: call.id)
-+                if dismissals.contains(dismissals.key(callID: call.id, rowID: rowID, cardID: ask.id)) { continue }
++                if dismissals.contains(dismissals.key(call: call, message: reply, cardID: ask.id)) { continue }
                  if asks == nil { asks = AskCards.answers(later) }
                  if asks?[ask.id] == nil { return "Question waiting for you" }
              case ShoppingCards.orderTool:
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -292,6 +292,7 @@
+     var reportsRunning: Bool { reportedRunning }
+     /// [questions] This chat's tie to the account's server requests (LiveChatSession+Prompts.swift, spec 1x §3.6).
+     var promptLink: PromptChatLink?
++    var questionDismissals = QuestionDismissals.Live()
+     // MENUS (spec 1x): model state, slash hooks, rename/share hooks (LiveChatSession+Menus.swift).
+     var menus = ChatMenusState()
+     /// [sessions-m9] Where a send that may never have arrived is kept for its Sessions row (LostSends.swift); the app
 --- a/HermesKit/Chat/LiveChatSession+Prompts.swift
 +++ b/HermesKit/Chat/LiveChatSession+Prompts.swift
-@@ -48,13 +48,13 @@
+@@ -48,13 +48,16 @@
      /// [waiting-cards] Reads whether the newest reply holds a card that waits on you and tells the centre when that
      /// changed (the Bots row and Needs You show it once the chat is left). Nothing waits while a turn runs: an answer
      /// just sent, or the bot still at work. Cheap when nothing changed (keyed on the newest message's revision).
 -    func refreshWaitingCard() {
 +    func refreshWaitingCard(force: Bool = false) {
++        if !questionDismissals.pending.isEmpty {
++            QuestionDismissals.resolve(.init(id: layoutScope, live: self), messages: messages)
++        }
          guard let link = promptLink, let runtime = runtimeSessionId else { return }
          let busy = turn.busy || externalWork != nil
          let key = busy ? "busy|\(runtime)" : "\(runtime)|\(messages.count)|\(messages.last?.id ?? "")|\(messages.last?.revision ?? 0)"
@@ -496,7 +604,7 @@
 +        guard force || key != link.waitingCardKey else { return }
          link.waitingCardKey = key
 -        let detail = busy ? nil : WaitingCards.detail(in: messages)
-+        let detail = busy ? nil : WaitingCards.detail(in: messages, dismissals: .snapshot(scope: layoutScope, messages: messages))
++        let detail = busy ? nil : WaitingCards.detail(in: messages, dismissals: .snapshot(scope: .init(id: layoutScope, live: self), messages: messages))
          guard detail != link.waitingCard else { return }
          link.waitingCard = detail
          // After this frame's delivery: the centre's fan-out reaches the chat screen, which must not rebuild mid-delivery.
@@ -671,29 +779,29 @@
          dock.sending = .skip
          dock.endEditing(true)
          let id = dock.prompt.id
-+        let messages = chat?.session.messages ?? []
-+        let callID = dock.prompt.isPluginOwned ? nil : PromptRows.runningClarifyId(messages)
-+        let questionKey = ClarifyLate.key(dock.prompt.questions.map(\.question))
-+        let dismissal: String? = {
-+            guard let scope = chat?.questionScope, let callID, !callID.isEmpty,
-+                  let message = messages.last(where: { message in
-+                      message.parts.contains { if case .tool(let call) = $0 { return call.id == callID }; return false }
-+                  }) else { return nil }
-+            return QuestionDismissals(scope: scope, messages: messages)
-+                .key(callID: callID, rowID: "\(message.id)|q\(callID)", cardID: questionKey)
++        let owner = chat?.questionScope
++        let dismissal: QuestionDismissals.Key? = {
++            guard let owner, !dock.prompt.isPluginOwned, let chat else { return nil }
++            let cardID = ClarifyLate.key(dock.prompt.questions.map(\.question))
++            // Match the running part in the same short tail as runningClarifyId.
++            // A previous turn may have reused both the call and card ids.
++            for message in chat.session.messages.suffix(3).reversed() where message.role == .assistant {
++                for part in message.parts.reversed() {
++                    guard case .tool(let call) = part, call.name == "clarify", call.state == .running else { continue }
++                    return QuestionDismissals(scope: owner.id).key(call: call, message: message, cardID: cardID)
++                }
++            }
++            return nil
 +        }()
          Task { [weak self] in
 -            guard let self else { return }
 +            guard let self, self.prompting.prompts.clarify?.id == id else { return }
              do {
                  try await self.prompting.skipClarify(id)
-+                if let dismissal, let callID {
-+                    QuestionDismissals.remember(dismissal)
-+                    // A fast tool.complete may have replaced the running row while the request was in flight.
-+                    if let chat = self.chat, let message = chat.session.messages.last(where: { message in
-+                        message.parts.contains { if case .tool(let call) = $0 { return call.id == callID }; return false }
-+                    }) {
-+                        chat.rebuildMessage(message.id)
++                if let dismissal, let owner {
++                    QuestionDismissals.remember(dismissal, in: owner)
++                    if let chat = self.chat, chat.questionScope.id == owner.id, chat.questionScope.live === owner.live {
++                        chat.rebuildMessage(dismissal.messageID)
 +                    }
 +                }
              } catch {
@@ -713,26 +821,109 @@
          guard dock?.later == true else { return }
 --- a/Tests/Asks/AskCardsTests.swift
 +++ b/Tests/Asks/AskCardsTests.swift
-@@ -237,6 +237,38 @@
+@@ -237,6 +237,121 @@
          #expect(ol.ask?.buttons.count == 2 && ol.ask?.other != nil)
      }
  
++    @Test func splitTurnUsesOriginalCallRowEvenWhenDisplayIDChanges() throws {
++        let card = try ask(), snapshot = QuestionDismissals(scope: "bot|main")
++        var newer = call(args)
++        newer.storedQuestionSource = "stored-call-102-0"
++        let before = bot([newer], id: "stored-row-102-assistant")
++        let original = snapshot.key(call: newer, message: before, cardID: card.id).digest
++        var older = newer
++        older.storedQuestionSource = "stored-call-101-0"
++        newer.id += "-stored-row-101-assistant-3"
++        let folded = bot([older, newer], id: "stored-row-101-assistant")
++        #expect(snapshot.key(call: newer, message: folded, cardID: card.id).digest == original)
++        #expect(snapshot.key(call: older, message: folded, cardID: card.id).digest != original)
++    }
++
++    @Test func dismissalSurvivesPrependEvictionAndLiveToStoredGraft() throws {
++        let card = try ask(), repeated = call(args)
++        let scope = "studio|ivy|main"
++        var live = QuestionDismissals.Live()
++        var reply = bot([repeated], id: "local-assistant-3")
++        reply.rowId = nil
++        let older = bot([repeated], id: "stored-row-1-assistant")
++        let initial = QuestionDismissals(scope: scope)
++        let key = initial.key(call: repeated, message: reply, cardID: card.id)
++        live.pending.insert(key)
++        let active = QuestionDismissals(scope: scope, local: live.pending)
++        #expect(WaitingCards.detail(in: [reply], dismissals: active) == nil)
++        #expect(WaitingCards.detail(in: [reply], dismissals: initial) != nil)
++        #expect(WaitingCards.detail(in: [older], dismissals: active) != nil)
++
++        // The final assistant row is confirmed first, then folded into
++        // a stored message whose first text was on an earlier row.
++        reply.rowId = 32
++        let first = live.resolve(scope: scope, messages: [older, reply], index: [reply.id: 1], aliases: [:])
++        #expect(first.count == 1)
++        reply.rowId = 30
++        let canonical = "stored-row-30-assistant"
++        let stored = live.resolve(scope: scope, messages: [older, reply], index: [reply.id: 1], aliases: [canonical: reply.id])
++        #expect(stored.count == 1 && live.pending.isEmpty)
++        reply.id = canonical
++        let reload = QuestionDismissals(scope: scope, keys: Set(first + stored))
++        for page in [[reply], [older, reply], [older], [older, reply], [reply]] {
++            let waiting = WaitingCards.detail(in: page, dismissals: reload)
++            #expect((waiting == nil) == (page.last?.id == reply.id))
++        }
++
++        func rendered(_ message: ChatMessage, in page: [ChatMessage]) throws -> AskCardRow {
++            var draft = input(page)
++            draft.asks.rowAnswers = AskCards.answersByRow(page)
++            draft.questionDismissals = reload
++            let row = try #require(PromptRows.askRow(repeated, message: message, input: draft))
++            guard case .prompt(let prompt) = row.kind, case .ask(let ask) = prompt.kind else {
++                throw NSError(domain: "Missing repeated question", code: 1)
++            }
++            return ask
++        }
++        let page = [older, reply]
++        #expect(try rendered(older, in: page).answerable)
++        #expect(try rendered(reply, in: page).dismissed)
++        let answered = page + [you(AskCards.otherMessage(card, text: "Tomorrow"))]
++        let receipt = try rendered(reply, in: answered)
++        #expect(!receipt.dismissed && receipt.answer == .other("Tomorrow"))
++        #expect(try rendered(older, in: answered).answerable)
++    }
++
++    @Test func toolsOnlyGraftKeepsTheDisplayedAndStoredCardInSync() throws {
++        let repeated = call(args), card = try ask()
++        let scope = "studio|ivy|main"
++        var live = QuestionDismissals.Live()
++        var reply = bot([repeated], id: "local-assistant-1")
++        reply.rowId = nil
++        let canonical = "stored-row-8-tools"
++        let initial = QuestionDismissals(scope: scope)
++        live.pending.insert(initial.key(call: repeated, message: reply, cardID: card.id))
++        let saved = live.resolve(scope: scope, messages: [reply], index: [reply.id: 0], aliases: [canonical: reply.id])
++        let current = QuestionDismissals(scope: scope, keys: Set(saved), cache: live.cache, toolsOnly: live.toolsOnly)
++        #expect(WaitingCards.detail(in: [reply], dismissals: current) == nil)
++        reply.id = canonical
++        let reopened = QuestionDismissals(scope: scope, keys: Set(saved))
++        #expect(WaitingCards.detail(in: [reply], dismissals: reopened) == nil)
++        reply.id = "stored-row-9-tools"
++        #expect(WaitingCards.detail(in: [reply], dismissals: reopened) != nil)
++    }
++
 +    @Test func dismissalsFollowOneCallInItsChatAndYieldToRealAnswers() throws {
 +        let ask = try ask()
 +        let first = call(args), repeatAsk = call(args, id: "c2")
 +        let message = bot([first])
 +        var snapshot = QuestionDismissals(scope: "gateway|ivy|studio")
-+        let digest = snapshot.key(callID: first.id, rowID: "old", cardID: ask.id)
++        let digest = snapshot.key(call: first, message: message, cardID: ask.id).digest
 +        snapshot.keys.insert(digest)
 +        #expect(WaitingCards.detail(in: [message], dismissals: snapshot) == nil)
 +        #expect(WaitingCards.detail(in: [bot([first, repeatAsk])], dismissals: snapshot) != nil)
-+        let repeated = [message, bot([first], id: "next")]
-+        var replay = QuestionDismissals(scope: snapshot.scope, messages: repeated)
-+        replay.keys = snapshot.keys
-+        #expect(WaitingCards.detail(in: repeated, dismissals: replay) != nil)
-+        var otherChat = snapshot
-+        otherChat.scope = "gateway|ivy|garden"
-+        #expect(WaitingCards.detail(in: [message], dismissals: otherChat) != nil)
++        var next = bot([first], id: "next")
++        next.rowId = 2
++        #expect(WaitingCards.detail(in: [message, next], dismissals: snapshot) != nil)
++        for scope in ["gateway|ivy|garden", "other|ivy|studio", "gateway|oak|studio"] {
++            let other = QuestionDismissals(scope: scope, keys: snapshot.keys)
++            #expect(WaitingCards.detail(in: [message], dismissals: other) != nil)
++        }
 +        var draft = input([message])
 +        draft.questionDismissals = snapshot
 +        func row(_ draft: ChatRowBuilder.Input) throws -> AskCardRow {
@@ -752,7 +943,7 @@
      @Test func choicesShareTheDockMarksAndHaveSeparateTapTargets() throws {
          let a = try ask([
              "question": .string("When should I share the notes?"),
-@@ -258,7 +290,10 @@
+@@ -258,7 +359,10 @@
              let pencil = try #require(g.otherPencilFrame)
              for (i, button) in buttons.enumerated() {
                  let rect = button.frame
@@ -791,8 +982,8 @@
 +        input.isRunning = false
 +        input.prompts = nil
 +        input.messages = [message("m", .assistant, [.tool(call)])]
-+        let key = input.questionDismissals.key(callID: call.id, rowID: row.id, cardID: ClarifyLate.key(["How many?"]))
-+        input.questionDismissals.keys.insert(key)
++        let key = input.questionDismissals.key(call: call, message: reply, cardID: ClarifyLate.key(["How many?"]))
++        input.questionDismissals.keys.insert(key.digest)
 +        let stored = PromptRows.settledCard(live.rows, call: call, message: reply, input: input)
 +        #expect(stored.dismissed && stored.isQuietFolded && !stored.answerable)
 +        input.expanded.insert(stored.rowId)
@@ -806,3 +997,40 @@
      @Test func aTimedOutApprovalLeavesNoReceiptOnlyItsNotice() {
          #expect(ApprovalReceipts.line(choice: nil, expired: false, timedOut: true, turnRunning: true) == nil)
          #expect(ApprovalReceipts.line(choice: .once, expired: false, timedOut: true, turnRunning: true) == nil)
+--- a/HermesKit/Contracts.swift
++++ b/HermesKit/Contracts.swift
+@@ -650,5 +650,6 @@
+     /// [v0.23.x] Output risk notice reported by `tool.output_risk` (never cached).
+     var outputRisk: ToolOutputRisk? = nil
++    var storedQuestionSource: String? = nil
+ }
+ 
+ nonisolated enum ChatPart: Hashable, Sendable {
+--- a/HermesKit/Chat/Hydration.swift
++++ b/HermesKit/Chat/Hydration.swift
+@@ -784,5 +784,6 @@
+     var kind: HPartKind
+     var timestamp: Double?
+     var sourceRowId: Int?
++    var storedQuestionSource: String?
+     var isText: Bool { if case .text = kind { return true } else { return false } }
+     var isTool: Bool { if case .tool = kind { return true } else { return false } }
+@@ -1093,6 +1094,8 @@
+                 let labels = row["tool_call_labels"]?.object
+                 for (i, call) in calls.enumerated() {
+-                    parts.append(Folder.toolPart(fromStoredCall: call, index: i, timestamp: ts, labels: labels))
++                    var part = Folder.toolPart(fromStoredCall: call, index: i, timestamp: ts, labels: labels)
++                    if let rowId { part.storedQuestionSource = "stored-call-\(rowId)-\(i)" }
++                    parts.append(part)
+                 }
+             }
+             if let rowId { for i in parts.indices where parts[i].isText { parts[i].sourceRowId = rowId } }
+@@ -1231,6 +1234,7 @@
+                     seen.insert(tool.id)
+-                    let (call, detail) = Folder.makeToolCall(tool)
++                    var (call, detail) = Folder.makeToolCall(tool)
++                    call.storedQuestionSource = part.storedQuestionSource
+                     chatParts.append(.tool(call))
+                     meta.tools[call.id] = detail
+                 }
+             }

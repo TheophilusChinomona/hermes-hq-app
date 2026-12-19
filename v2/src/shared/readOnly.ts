@@ -5,10 +5,11 @@ export const readOnlyMessage='Read-only gateway. Open Gateways to allow changes.
 // A newly introduced IPC or RPC is never allowed implicitly. A read that
 // supports an edit payload is tested with the actual arguments at dispatch.
 const reads=new Set<keyof Ops>([
+  'historyThumbnail',
   'commandHistory','referenceList','referenceReview','cancelUpload',
   'reviewAppUpdate', 'clawUpdates',
   'dockIcon','speechStatus','systemChat','shareMenuSettings','desktopMenu','closeWindow','host','gatewayInfo','localRoster','preview','history','sessions','searchMessages','taskReminders','reminderSchedule','taskPage','tasks',
-  'connectorHealth','marketplace','skillInfo','serverFilters','toolOptions','toolModels','toolsetUsage','endpoints','skillContent','learningGraph','learningRecord','clawCommands','clawRead','clawAnalytics','clawUsageDetail','clawUsage','maintenanceCheck','maintenanceReceipt','maintenanceStatus','billing','gatewayUsage','mergedChats','projectReview','agentUsage','agentLogs','agentConfig','agentCommands','agentCardEvidence','artifactList','remotePreview','artifactPreview','tilePreview','tileWindow','getGroupFile',
+  'connectorHealth','marketplace','skillInfo','serverFilters','toolOptions','toolModels','toolsetUsage','endpoints','skillContent','learningGraph','learningRecord','clawCommands','clawRead','clawAnalytics','clawUsageDetail','clawUsage','maintenanceCheck','maintenanceReceipt','maintenanceStatus','billing','gatewayUsage','mergedChats','projectReview','agentUsage','agentLogs','agentConfig','agentCommands','agentCardEvidence','artifactList','remotePreview','replyImage','artifactPreview','tilePreview','tileWindow','getGroupFile',
   'toolOutput','modelContext','modelControls','recentChats','keepChats','clearChats','draftIndex','draftFiles','restoreFiles','recoveryList',
   'recoveryRemove','recoveryCheck','recoveryReview','recoveryDraft','gatewayRename','gatewayList','sshInspect','sshConnect','cancelSetup','gatewayProbe','gatewayAdd','openClawFind','openClawInspect','openClawAdd','gatewayCancel',
   'gatewayUse','gatewayTabs','gatewayPresence','gatewayBackground','gatewayDirectory','gatewayRemove','gatewayReadOnly',
@@ -60,7 +61,7 @@ export function allowsRead(key:keyof Ops,payload:unknown){
     case 'browserCloud':return !q.edit
     case 'watchConfig':return !q.change
     case 'shells':return q.action==='inspect'||q.action==='close'||q.action==='forget'
-    case 'watchBrowser':return q.action==='start'||q.action==='join'||q.action==='close'||q.action==='send'&&['view','follow','tab','ack','give'].includes(String(record(q.input).type))
+    case 'watchBrowser':return q.action==='visibility'||q.action==='start'||q.action==='join'||q.action==='close'||q.action==='send'&&['view','follow','tab','ack','give'].includes(String(record(q.input).type))
     case 'browser':return q.action!=='share'||q.enabled===false
     case 'managePlugin':return q.action==='summary'||q.action==='updates'||q.action==='cancel'
     case 'checkins':return q.action==='overview'

@@ -1,0 +1,466 @@
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -934,6 +934,7 @@
+                 if self.launchNeedsSessions { self.scheduleFreshListMark() }
+             }
+             self.onSessionsChange?()
++            self.shareRosterChanged(sessionsOnly: true)
+             for entry in self.openChatScreens {
+                 if let screen = entry.screen.value {
+                     self.updatePRTitle(screen)
+@@ -1270,7 +1271,7 @@
+         scheduleChromeBroadcast()
+         // [battery] Deduplicate expensive Share/Intents/Sweep side effects when only bot status/loadState changed.
+         let exportKey = (account?.id ?? "") + "|" + currentBots.map {
+-            "\($0.id)\u{1f}\($0.name)\u{1f}\($0.head ?? "")\u{1f}\($0.hidden ? 1 : 0)\u{1f}\($0.canonicalSessionId ?? "")"
++            "\($0.id)\u{1f}\($0.name)\u{1f}\($0.head ?? "")\u{1f}\($0.hidden ? 1 : 0)\u{1f}\($0.pinned)\u{1f}\($0.canonicalSessionId ?? "")"
+         }.joined(separator: "\u{1e}")
+         if exportKey != lastBotExportKey {
+             lastBotExportKey = exportKey
+--- a/App/Share/AppModel+Share.swift
++++ b/App/Share/AppModel+Share.swift
+@@ -61,13 +61,14 @@
+     }
+ 
+     /// The Bots list changed: the sheet's roster follows within about a second.
+-    func shareRosterChanged() {
++    func shareRosterChanged(sessionsOnly: Bool = false) {
+         // Bots painted from the disk cache count; an empty list counts once the gateway has answered.
+         guard let account, botsLoaded || !bots.isEmpty else { return }
+         // [share] With several gateways saved, the sheet's "Send to" names this one (UX study 2026-10-21 #271).
+         let gateway = signIn.store.accounts.count > 1 ? settingsHub.currentTitle : nil
+         let stored = signIn.store.stored(account)
+-        ShareRosterWriter.shared.schedule(bots: bots, account: account.id, gateway: gateway, stored: stored)
++        ShareRosterWriter.shared.schedule(bots: bots, recent: sessionStore?.recentPool ?? [], account: account.id, gateway: gateway, stored: stored)
++        if sessionsOnly { return }
+         // [ask-bot] The Ask Bot shortcut's bots and Bot Chats, in both identities (it runs in the app, not the extension).
+         if let stored, stored.hasSession {
+             AskRoster.save(AskRoster.make(bots: bots, stored: stored, limit: Int(AttachmentStaging.maxItemBytes)))
+--- a/App/Share/ShareRosterRows.swift
++++ b/App/Share/ShareRosterRows.swift
+@@ -35,6 +35,32 @@
+         return rows
+     }
+ 
++    /// Keep recent chat order per Bot. Never substitute a message preview for a missing title.
++    static func chats(_ recent: [SidebarSessionRow], bots: [ShareBot]) -> [String: [ShareChat]] {
++        var result: [String: [ShareChat]] = [:]
++        var main: [String: String] = [:]
++        for bot in bots { main[bot.profile] = bot.session }
++        var seen = Set<String>()
++        // Apply the roster budget after prioritizing pins and recent activity.
++        let ordered = recent.sorted {
++            if ($0.pinned == true) != ($1.pinned == true) { return $0.pinned == true }
++            return $0.recency > $1.recency
++        }
++        for row in ordered {
++            guard let canonical = main[row.profile], row.id != canonical, row.archived != true,
++                  row.openClawMain != true, !SessionRules.isBotChat(row), !SessionRules.isBackgroundRun(row),
++                  !ChatSource.isMessaging(ChatSource.id(row.source)), !row.id.hasPrefix("cron_"),
++                  ChatSource.id(row.source) != ChatSource.scheduled, ShareRules.validSession(row.id),
++                  seen.insert(row.profile + ":" + row.id).inserted else { continue }
++            let title = (row.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
++            let label = title.isEmpty ? "Untitled Chat · " + row.id.suffix(6) : String(title.unicodeScalars.prefix(80))
++            result[row.profile, default: []].append(ShareChat(id: row.id, title: label, pinned: row.pinned,
++                                                                     lastActive: row.recency > 0 ? row.recency : nil))
++            if seen.count == 1000 { break } // Keep the shared roster within ShareStore's read limit.
++        }
++        return result
++    }
++
+     /// Stable across launches (`Hasher` is not): "head:" + hex(SHA-256(the head record's sorted-keys JSON)), or of
+     /// "default-matrix-4:" + profile for a bot that wears its default head. A dot-matrix record's JSON is hashed after
+     /// "matrix-4:": its pictures from before the 20-across LEDs (under "matrix-3:", "matrix-2:" or its plain JSON, and a
+--- a/App/Share/ShareRosterWriter.swift
++++ b/App/Share/ShareRosterWriter.swift
+@@ -1,7 +1,7 @@
+ // [share] Keeps the App Group's roster and faces up to date for the share sheet (docs/spec/3x-share.md §7.5).
+ // Port of build 240's src/share-roster.ts:74-113 (debounce, write only when changed) and DispatchShare.swift.
+ //
+-// `schedule` restarts a 0.8 s timer on the main actor and does nothing else there; everything that costs time (the
++// `schedule` coalesces updates for 0.8 s on the main actor and does nothing else there; everything that costs time (the
+ // Keychain peek, the rows, drawing faces, comparing with the file, writing) runs on one utility queue. A write for an
+ // account that is no longer the current one when the queue runs is dropped, and `clear()` wins over a write in flight.
+ 
+@@ -27,7 +27,7 @@
+     private let worker: Worker
+     private let delay: TimeInterval
+     private var timer: DispatchWorkItem?
+-    private var pending: (bots: [Bot], account: String, gateway: String?, stored: StoredAccount?)?
++    private var pending: (bots: [Bot], recent: [SidebarSessionRow], account: String, gateway: String?, stored: StoredAccount?)?
+     private let photo: @MainActor (Bot) -> SharePhoto?
+ 
+     /// `current`: the account the Keychain names as signed in right now. `face`: a bot's head as PNG data. `photo`: the
+@@ -50,13 +50,14 @@
+ 
+     var enabled: Bool { worker.store != nil }
+ 
+-    /// The Bots list changed for `account` (`GatewayAccount.id`): write the roster once it has been quiet for 0.8 s.
++    /// The Bots list changed for `account` (`GatewayAccount.id`): write the latest roster within 0.8 s.
+     /// `gateway`: the gateway's name for the sheet's "Send to" header, nil when only one gateway is saved.
+     /// `stored`: known active `StoredAccount` from `AccountStore`, skipping redundant Keychain IPC when provided.
+-    func schedule(bots: [Bot], account: String, gateway: String? = nil, stored: StoredAccount? = nil) {
++    func schedule(bots: [Bot], recent: [SidebarSessionRow] = [], account: String, gateway: String? = nil, stored: StoredAccount? = nil) {
+         guard enabled else { return }
+-        pending = (bots, account, gateway, stored)
+-        timer?.cancel()
++        pending = (bots, recent, account, gateway, stored)
++        // Session status ticks can be continuous. Flush the newest snapshot on the existing timer.
++        guard timer == nil else { return }
+         let item = DispatchWorkItem { [weak self] in self?.fire() }
+         timer = item
+         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+@@ -66,7 +67,7 @@
+         timer = nil
+         guard let job = pending else { return }
+         pending = nil
+-        worker.write(bots: job.bots, account: job.account, gateway: job.gateway, stored: job.stored, photos: photos(job.bots), completion: nil)
++        worker.write(bots: job.bots, recent: job.recent, account: job.account, gateway: job.gateway, stored: job.stored, photos: photos(job.bots), completion: nil)
+     }
+ 
+     /// Tests: whatever is scheduled is written now; answers whether a file was written.
+@@ -78,7 +79,7 @@
+         pending = nil
+         let photos = photos(job.bots)
+         return await withCheckedContinuation { continuation in
+-            worker.write(bots: job.bots, account: job.account, gateway: job.gateway, stored: job.stored, photos: photos) { continuation.resume(returning: $0) }
++            worker.write(bots: job.bots, recent: job.recent, account: job.account, gateway: job.gateway, stored: job.stored, photos: photos) { continuation.resume(returning: $0) }
+         }
+     }
+ 
+@@ -163,13 +164,13 @@
+             self.store = store; self.current = current; self.face = face; self.limit = limit
+         }
+ 
+-        func write(bots: [Bot], account: String, gateway: String? = nil, stored: StoredAccount? = nil, photos: [String: SharePhoto] = [:],
++        func write(bots: [Bot], recent: [SidebarSessionRow], account: String, gateway: String? = nil, stored: StoredAccount? = nil, photos: [String: SharePhoto] = [:],
+                    completion: (@Sendable (Bool) -> Void)?) {
+             guard let store else { completion?(false); return }
+             let started = generation.withLock { $0 }
+             queue.async { [self] in
+                 // The write happens whether or not anyone waits for its answer (`completion?(run(…))` would skip it).
+-                let wrote = run(bots: bots, account: account, gateway: gateway, knownStored: stored, photos: photos, store: store, started: started)
++                let wrote = run(bots: bots, recent: recent, account: account, gateway: gateway, knownStored: stored, photos: photos, store: store, started: started)
+                 completion?(wrote)
+             }
+         }
+@@ -181,7 +182,7 @@
+ 
+         private func live(_ started: Int) -> Bool { generation.withLock { $0 == started } }
+ 
+-        private func run(bots: [Bot], account: String, gateway: String?, knownStored: StoredAccount?, photos: [String: SharePhoto], store: ShareStore,
++        private func run(bots: [Bot], recent: [SidebarSessionRow], account: String, gateway: String?, knownStored: StoredAccount?, photos: [String: SharePhoto], store: ShareStore,
+                          started: Int) -> Bool {
+             // The bots are `account`'s; prefer the known active account when supplied to avoid repeated Keychain IPC.
+             guard live(started), let stored = knownStored ?? current(), stored.hasSession, stored.gatewayAccount?.id == account else { return false }
+@@ -218,10 +219,15 @@
+                                 avatar: nil, lastActive: bot.lastActive)
+             }
+             let limit = self.limit()
+-            if pictures.isEmpty, let old = store.roster, old.account == key, old.bots == listed, old.limitBytes == limit,
++            let chats = ShareRosterRows.chats(recent, bots: listed)
++            let pins = listed.compactMap { drawn[$0.profile]?.pinned == true ? $0.profile : nil }
++            if pictures.isEmpty, let old = store.roster, old.account == key, old.bots == listed,
++               (old.chats ?? [:]) == chats, (old.pinnedProfiles ?? []) == pins, old.limitBytes == limit,
+                old.url == stored.url, old.username == stored.username, old.gateway == gateway { return false }
+-            let roster = ShareRoster(account: key, url: stored.url, username: stored.username, limitBytes: limit, bots: listed,
++            var roster = ShareRoster(account: key, url: stored.url, username: stored.username, limitBytes: limit, bots: listed,
+                                      savedAt: Date().timeIntervalSince1970, gateway: gateway)
++            roster.pinnedProfiles = pins.isEmpty ? nil : pins
++            roster.chats = chats.isEmpty ? nil : chats
+             guard live(started), (knownStored != nil || current()?.key == key) else { return false }
+             do { try store.save(roster, pictures: pictures) } catch { return false }
+             // A sign-out or a switch that began while the file was being written wins.
+--- a/ShareExtension/ShareModel.swift
++++ b/ShareExtension/ShareModel.swift
+@@ -21,15 +21,14 @@
+     private let completion = ShareCompletion()
+     private(set) var items: [SharedItem] = []
+     var message = ""
+-    var selection: String?
++    private(set) var selection: ShareDestination?
+     /// The last send's failure, shown at the end of the list; the share stays as it is for Try Again.
+     private(set) var failure: ShareFailure?
+     /// Names of items that couldn't be read.
+     private(set) var unreadable: [String] = []
+     /// Photos and files beyond the first ten of each, which were not read.
+     private(set) var skipped = ShareSkipped()
+-    /// Most recently active first.
+-    let bots: [ShareBot]
++    let destinations: [ShareDestination]
+     let limit: Int
+ 
+     @ObservationIgnored var onBusyChange: ((Bool) -> Void)?
+@@ -55,7 +54,7 @@
+         self.keychain = keychain
+         let roster = store?.roster
+         self.roster = roster
+-        bots = ShareSheetState.ordered(roster?.bots ?? [])
++        destinations = roster.map(ShareDestination.directory) ?? []
+         limit = roster.map { $0.limitBytes > 0 ? $0.limitBytes : ShareRules.defaultLimitBytes } ?? ShareRules.defaultLimitBytes
+         folder = ShareItemLoader.newFolder()
+         ShareItemLoader.removeStaleFolders()
+@@ -65,9 +64,6 @@
+         // DEBUG only: screenshots of states the simulator cannot reach (spec D14).
+         let forced = Self.forced(store)
+         if let blocked = forced.blocked { phase = .blocked(blocked) }
+-        if let roster, let store {
+-            selection = ShareSheetState.selection(bots: bots, remembered: store.lastChoice(account: roster.account))
+-        }
+         guard !isBlocked else { return }
+         let limit = limit
+         loading = Task { [weak self, folder] in
+@@ -104,10 +100,9 @@
+     /// A file or video over the limit: named, never copied, and Send stays off until it is removed or the share is
+     /// cancelled.
+     var oversized: [SharedItem] { items.filter { $0.file != nil && $0.bytes > limit } }
+-    var selectedBot: ShareBot? { bots.first { $0.key == selection } }
+     var hasContent: Bool { ShareSheetState.hasContent(message: message, items: items.count) }
+     var canSend: Bool {
+-        ShareSheetState.canSend(ready: phase == .ready, selected: selectedBot, hasContent: hasContent, oversized: oversized.count)
++        ShareSheetState.canSend(ready: phase == .ready, selected: selection?.bot, hasContent: hasContent, oversized: oversized.count)
+     }
+ 
+     /// Leaves an oversized item out of this share (its row's ✕ or swipe); Send comes back once none is left. Nothing
+@@ -117,10 +112,11 @@
+         items.removeAll { $0.id == item.id }
+     }
+ 
+-    func choose(_ bot: ShareBot) {
+-        guard bot.canReceive, !isSending else { return }
+-        if selection != bot.key { ShareHaptics.selection() }
+-        selection = bot.key
++    func choose(_ destination: ShareDestination) {
++        guard destination.bot.canReceive, !isSending, selection?.id != destination.id else { return }
++        ShareHaptics.selection()
++        selection = destination
++        failure = nil
+     }
+ 
+     /// Each bot's face is read and decoded once: the list re-renders on every keystroke in the message field.
+@@ -133,7 +129,8 @@
+     }
+ 
+     func send() {
+-        guard !closed, canSend, let bot = selectedBot, let roster else { return }
++        guard !closed, canSend, let selection, let roster else { return }
++        let bot = selection.bot
+         failure = nil
+         move(to: .sending(.connecting))
+         let request = ShareRequest(bot: bot, message: message, shared: items.compactMap(\.sharedText),
+@@ -149,7 +146,6 @@
+                 guard let self, !Task.isCancelled, !self.closed else { return }
+                 // Keep the expiring activity through the atomic write and its readback.
+                 defer { self.letGo() }
+-                self.store?.remember(choice: bot.key, account: roster.account)
+                 let receipt = ShareSent(id: UUID().uuidString, account: roster.account, session: result.session,
+                                         profile: bot.profile, botName: bot.name, at: Date().timeIntervalSince1970)
+                 self.store?.record(receipt)
+@@ -157,7 +153,7 @@
+                 // even if the app-group note couldn't be saved; leave Done available instead.
+                 self.receiptSaved = self.store?.lastSent?.id == receipt.id
+                 ShareHaptics.finished(true)
+-                self.move(to: .sent(bot.name))
++                self.move(to: .sent(selection.label))
+             } catch {
+                 guard let self else { return }
+                 defer { self.letGo() }
+--- a/ShareExtension/ShareView.swift
++++ b/ShareExtension/ShareView.swift
+@@ -1,27 +1,21 @@
+ // [share] The share sheet: what's being shared, an optional message, the bot it goes to, and Send
+ // (docs/spec/3x-share.md §7.2, §8). Port of build 240's ShareExtension/ShareView.swift.
+ //
+-// System list and bars, so it reads like the share sheets around it. The only custom surface is the progress card,
+-// which is real Liquid Glass. Item rows keep 12 pt of vertical padding and bot rows 13 pt; text wraps instead of
+-// truncating at large type sizes, except file names and link hosts.
+-//
+-// Row insets: SwiftUI reads `.listRowInsets` from a row's ROOT view only. Every row therefore sets its insets on the
+-// outermost view (`rowPadding()`, or on the Button itself for a bot), with the list's own 15 pt top and bottom taken
+-// out, so a row's padding is the 12-13 pt written here and nothing is added on top of it.
+-
+ import Combine
+ import SwiftUI
+ import UIKit
+ 
+ struct ShareView: View {
+     @Bindable var model: ShareModel
+-    @FocusState private var typing: Bool
++    @Environment(\.dynamicTypeSize) private var typeSize
++    @State private var reviewing = false
++    @State private var panelHeight: CGFloat = 210
+     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+ 
+     var body: some View {
+         NavigationStack {
+             content
+-                .navigationTitle(ShareSheetState.title)
++                .navigationTitle(ShareSheetState.botsHeader(gateway: model.gateway))
+                 .navigationBarTitleDisplayMode(.inline)
+                 .toolbar {
+                     ToolbarItem(placement: .cancellationAction) {
+@@ -29,14 +23,16 @@
+                         Button(isSent ? "Done" : "Cancel") { model.cancel() }
+                             .accessibilityIdentifier("share.cancel")
+                     }
+-                    if !model.isBlocked && !isSent {
+-                        ToolbarItem(placement: .confirmationAction) {
+-                            Button("Send") { typing = false; model.send() }
+-                                .fontWeight(.semibold)
+-                                .disabled(!model.canSend)
+-                                .accessibilityIdentifier("share.send")
++                }
++                .navigationDestination(isPresented: $reviewing) {
++                    List { itemsSection }
++                        .navigationTitle("Shared items")
++                        .navigationBarTitleDisplayMode(.inline)
++                        .toolbar {
++                            ToolbarItem(placement: .confirmationAction) {
++                                Button("Done") { reviewing = false }
++                            }
+                         }
+-                    }
+                 }
+         }
+         .overlay { progress }
+@@ -57,34 +53,27 @@
+                     .accessibilityIdentifier("share.blocked")
+             }
+         default:
+-            ScrollViewReader { proxy in
+-                List {
+-                    if !model.items.isEmpty || !model.unreadable.isEmpty || model.phase == .loading { itemsSection }
+-                    Section {
+-                        TextField(ShareSheetState.messagePlaceholder(imagesOnly: !model.items.isEmpty && model.items.allSatisfy { $0.kind == .image }),
+-                                  text: $model.message, axis: .vertical)
+-                            .lineLimit(1...6)
+-                            .focused($typing)
+-                            .rowPadding()
+-                            .accessibilityIdentifier("share.message")
+-                    }
+-                    botsSection
+-                    if let failure = model.failure { failureSection(failure) }
+-                }
+-                .listStyle(.insetGrouped)
+-                .scrollDismissesKeyboard(.interactively)
+-                .disabled(isBusy)
+-                .accessibilityHidden(isSent)
+-                .opacity(isBusy ? 0.45 : 1)
+-                // A failed send's message is the list's last box: brought into view, so the sheet doesn't look as if
+-                // nothing happened when it sits below a long list of bots (UX study 2026-10-19 #89).
+-                .onChange(of: model.failure) { _, failure in
+-                    guard failure != nil else { return }
+-                    DispatchQueue.main.async {
+-                        withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(Self.failureId, anchor: .top) }
+-                    }
+-                }
+-            }
++            GeometryReader { geometry in
++                let wide = geometry.size.width >= 560 && !typeSize.isAccessibilitySize
++                let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
++                layout {
++                    ShareChatPicker(model: model)
++                    Divider()
++                    ScrollView {
++                        ShareSendPanel(model: model, wide: wide) { reviewing = true }
++                            .frame(minHeight: wide ? geometry.size.height : 0)
++                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
++                    }
++                    .scrollBounceBehavior(.basedOnSize)
++                    .scrollDismissesKeyboard(.interactively)
++                    .frame(width: wide ? geometry.size.width * 0.46 : nil,
++                           height: wide ? nil : min(panelHeight, geometry.size.height * 0.6))
++                    .background(Color(.secondarySystemGroupedBackground))
++                }
++            }
++            .disabled(isBusy)
++            .accessibilityHidden(isSent)
++            .opacity(isBusy ? 0.45 : 1)
+         }
+     }
+ 
+@@ -210,7 +199,7 @@
+             .accessibilityIdentifier("share.text")
+         case .file, .image:
+             HStack(spacing: 12) {
+-                Image(systemName: "doc").font(.title3).foregroundStyle(.secondary).frame(minWidth: 28).accessibilityHidden(true)
++                ShareFileThumbnail(item: item, limit: model.limit, size: 72)
+                 VStack(alignment: .leading, spacing: 2) {
+                     Text(item.name).font(.body).lineLimit(1).truncationMode(.middle)
+                     Text(ByteCountFormatter.string(fromByteCount: Int64(item.bytes), countStyle: .file))
+@@ -220,63 +209,6 @@
+             .rowPadding()
+             .accessibilityElement(children: .combine)
+             .accessibilityIdentifier("share.file")
+-        }
+-    }
+-
+-    // MARK: Who it goes to
+-
+-    @ViewBuilder private var botsSection: some View {
+-        Section {
+-            if model.bots.isEmpty {
+-                Text(ShareSheetState.noBots).foregroundStyle(.secondary).rowPadding()
+-                    .accessibilityIdentifier("share.no-bots")
+-            }
+-            ForEach(model.bots) { bot in
+-                // The button itself is the element VoiceOver reads, so a bot that cannot receive is read as dimmed.
+-                // It is the row's root, so the insets go here: the whole row, padding included, is the bot's to tap.
+-                Button { model.choose(bot) } label: { botRow(bot) }
+-                    .buttonStyle(.plain)
+-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+-                    .disabled(!bot.canReceive)
+-                    .accessibilityLabel(ShareSheetState.spoken(bot))
+-                    .accessibilityAddTraits(model.selection == bot.key ? .isSelected : [])
+-                    .accessibilityIdentifier("share.bot." + bot.profile)
+-            }
+-        } header: {
+-            Text(ShareSheetState.botsHeader(gateway: model.gateway))
+-        }
+-    }
+-
+-    private func botRow(_ bot: ShareBot) -> some View {
+-        HStack(spacing: 12) {
+-            BotFace(bot: bot, picture: model.face(bot))
+-            VStack(alignment: .leading, spacing: 2) {
+-                Text(bot.name).font(.body).foregroundStyle(bot.canReceive ? .primary : .secondary)
+-                Text(ShareSheetState.subtitle(bot)).font(.footnote).foregroundStyle(.secondary)
+-            }
+-            Spacer(minLength: 8)
+-            if model.selection == bot.key {
+-                Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
+-            }
+-        }
+-        .padding(.vertical, 13)
+-        .contentShape(Rectangle())
+-    }
+-
+-    private static let failureId = "share.failure-row"
+-
+-    private func failureSection(_ failure: ShareFailure) -> some View {
+-        Section {
+-            Label(failure.message, systemImage: "exclamationmark.triangle.fill")
+-                .foregroundStyle(.red).rowPadding()
+-                .accessibilityIdentifier("share.failure")
+-                .id(Self.failureId)
+-            if failure.retryable {
+-                Button(ShareSheetState.tryAgain) { typing = false; model.send() }
+-                    .rowPadding()
+-                    .disabled(!model.canSend)
+-                    .accessibilityIdentifier("share.try-again")
+-            }
+         }
+     }
+ 
+--- a/ShareKit/ShareModels.swift
++++ b/ShareKit/ShareModels.swift
+@@ -45,6 +45,9 @@
+     /// The gateway's name for the "Send to" header, written only while more than one gateway is saved (absent in a
+     /// roster an older build wrote: it decodes as nil).
+     let gateway: String?
++    // Both fields are absent in older rosters, which still offer the main chats.
++    var chats: [String: [ShareChat]]?
++    var pinnedProfiles: [String]?
+ 
+     init(account: String, url: String, username: String, limitBytes: Int, bots: [ShareBot], savedAt: Double, gateway: String? = nil) {
+         self.account = account; self.url = url; self.username = username

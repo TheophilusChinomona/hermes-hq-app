@@ -539,3 +539,82 @@ test('page Find, match navigation, Escape and reload stay in the selected embedd
   await expect(draft).toHaveValue('Keep the chat draft separate')
   expect(server.calls.some((entry) => entry.method === 'prompt.submit')).toBe(false)
 })
+
+test('suspended pages restore safe history across chats while an edited form and playing media stay live', async ({
+  hq: { app, page, resize },
+}) => {
+  await resize(1440, 900)
+  await jasper(page)
+  const { toggle, pane, visit, button } = await openBrowser(app, page)
+  const form = 'https://studio.test/form'
+  const music = 'https://studio.test/music'
+  await visit(agenda)
+  await visit(finishes)
+  await button('New tab').click()
+  await visit(form)
+  await app.evaluate(async ({ webContents }, url) => {
+    const guest = webContents.getAllWebContents().find(w => w.getURL() === url)!
+    await guest.executeJavaScript(`document.body.innerHTML = '<textarea></textarea>'
+      document.querySelector('textarea').value = 'Keep this draft'`)
+  }, form)
+  await button('New tab').click()
+  await visit(music)
+  await app.evaluate(({ webContents }, url) => {
+    webContents.getAllWebContents().find(w => w.getURL() === url)!.emit('media-started-playing')
+  }, music)
+  await button('Close browser').click()
+  await page.getByTitle('Atlas', { exact: true }).click()
+  await expect(page.locator('.chat-title')).toContainText('Atlas')
+  await toggle.click()
+  for (let i = 0; i < 17; i++) {
+    if (i) await button('New tab').press('Enter')
+    await visit('https://studio.test/page-' + i)
+  }
+  const live = () => app.evaluate(({ webContents }) => webContents.getAllWebContents()
+    .map(w => w.getURL()).filter(url => url.startsWith('https://studio.test/')))
+  await expect.poll(async () => (await live()).length).toBeLessThanOrEqual(8)
+  expect(await live()).toEqual(expect.arrayContaining([form, music]))
+  expect(await live()).not.toContain(finishes)
+  await button('Close browser').click()
+  await page.getByTitle('Jasper', { exact: true }).click()
+  await expect(page.locator('.chat-title')).toContainText('Jasper')
+  if (!(await pane.isVisible())) await toggle.click()
+  await pane.getByRole('tab').first().press('Enter')
+  await expect.poll(() => guestURLs(app)).toEqual([finishes])
+  await button('Back').click()
+  await expect.poll(() => guestURLs(app)).toEqual([agenda])
+  await button('Forward').click()
+  await expect.poll(() => guestURLs(app)).toEqual([finishes])
+  await pane.getByRole('tab').nth(1).press('Enter')
+  await expect.poll(() => guestURLs(app)).toEqual([form])
+  expect(await app.evaluate(({ webContents }, url) => webContents.getAllWebContents()
+    .find(w => w.getURL() === url)!.executeJavaScript('document.querySelector("textarea").value'), form))
+    .toBe('Keep this draft')
+})
+
+test('a committed page failure and process loss allow an explicit retry without restoring a share', async ({
+  hq: { app, page, resize },
+}) => {
+  await resize(1440, 900)
+  await jasper(page)
+  const { pane, visit, button } = await openBrowser(app, page)
+  await visit(agenda)
+  await button('Browser options').click()
+  await page.getByRole('menuitem', { name: 'Share page with Jasper…' }).press('Enter')
+  await page.getByRole('button', { name: 'Share page', exact: true }).press('Enter')
+  await expect(pane.getByText('Sharing with Jasper')).toBeVisible()
+  for (const failure of ['committed', 'crash']) {
+    await app.evaluate(({ webContents }, { url, failure }) => {
+      const guest = webContents.getAllWebContents().find(w => w.getURL() === url)!
+      if (failure === 'crash') guest.forcefullyCrashRenderer()
+      else guest.emit('did-fail-load', {}, -354, 'ERR_CONTENT_LENGTH_MISMATCH', url, true)
+    }, { url: agenda, failure })
+    await expect(pane.getByRole('alert')).toBeVisible()
+    await expect(pane.getByText('Sharing with Jasper')).toHaveCount(0)
+    await expect.poll(() => guestURLs(app)).toEqual([])
+    await button('Try again').press('Enter')
+    await expect.poll(() => guestURLs(app)).toEqual([agenda])
+    await expect(pane.getByRole('alert')).toHaveCount(0)
+    await expect(pane.getByText('Sharing with Jasper')).toHaveCount(0)
+  }
+})

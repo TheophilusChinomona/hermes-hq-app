@@ -93,7 +93,7 @@ test('Workspace follows returned directory children only and reads files without
       entries: path
         ? [
             { name: 'log.md', path: 'src/log.md' },
-            { name: 'bad', path: 'src/../bad' },
+            { name: 'outside-workspace.txt', path: 'src/../outside-workspace.txt' },
           ]
         : offset
           ? [{ name: 'Two', path: 'Two' }]
@@ -107,7 +107,8 @@ test('Workspace follows returned directory children only and reads files without
   assert.match(JSON.stringify(await f.visit(await root(), 'Next files')), /Two/)
   assert.deepEqual(f.sent('agents.workspace.list')[1], { agentId: 'main', offset: 1, limit: 200 })
   const sub = await f.visit(await root(), 'Open folder')
-  assert.doesNotMatch(JSON.stringify(sub), /bad/)
+  // Generated action UUIDs can contain a short hex word such as "bad".
+  assert.doesNotMatch(JSON.stringify(sub), /outside-workspace\.txt|src\/\.\.\//)
   const note = await f.visit(sub, 'Preview file')
   assert.doesNotMatch(JSON.stringify(note), /Edit file/)
   assert.match(JSON.stringify(note), /### Example/)

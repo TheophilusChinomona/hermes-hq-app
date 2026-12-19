@@ -3,6 +3,9 @@ import XCTest
 
 extension PhoneDock {
     @MainActor
+    private var compactPageHeight: CGFloat { UIDevice.current.userInterfaceIdiom == .phone ? 46 : 48 }
+
+    @MainActor
     private func brightnessRange(_ app: XCUIApplication, in rect: CGRect) -> UInt8 {
         guard let image = app.screenshot().image.cgImage else {
             XCTFail("Missing screenshot")
@@ -45,7 +48,6 @@ extension PhoneDock {
     @MainActor
     func checkPageInputs(_ app: XCUIApplication, shot: (String) -> Void) {
         let phone = app.frame.width < 600
-        let compactHeight: CGFloat = 50
         let dock = app.descendants(matching: .any)["hq-phone-dock"]
         let keyboard = app.keyboards.firstMatch
         let chatAction = app.buttons["composer.talk"].firstMatch
@@ -65,13 +67,16 @@ extension PhoneDock {
             XCTAssertTrue(arrow.isHittable, id)
             XCTAssertNotEqual(arrow.label, "Send")
             XCTAssertTrue(app.buttons[id + ".voice"].isHittable)
+            XCTAssertEqual(field.frame.height, compactPageHeight, accuracy: 1, id)
+            XCTAssertGreaterThanOrEqual(arrow.frame.height, 44, id)
+            XCTAssertGreaterThanOrEqual(arrow.frame.width, 44, id)
+            XCTAssertEqual(arrow.frame.midY, field.frame.midY, accuracy: 0.5, id)
             if let referenceEdge, app.frame.width < 800 {
                 XCTAssertEqual(arrow.frame.midX, referenceEdge, accuracy: 1, id)
             }
             if phone {
-                XCTAssertEqual(field.frame.height, compactHeight, accuracy: 1, id)
                 XCTAssertEqual(dock.frame.minY - field.frame.maxY, 8, accuracy: 1, id)
-                XCTAssertEqual(app.frame.maxX - arrow.frame.midX, 20 + compactHeight / 2, accuracy: 1, id)
+                XCTAssertEqual(app.frame.maxX - arrow.frame.midX, 20 + 25, accuracy: 0.5, id)
                 XCTAssertFalse(app.textViews["composer.text"].exists)
             }
             return field
@@ -302,7 +307,7 @@ extension PhoneDock {
             let phrase = prompt + " every morning at 8"
             jobs.typeText(phrase)
             XCTAssertTrue(arrow.isEnabled)
-            XCTAssertEqual(app.frame.maxX - arrow.frame.midX, 8 + compactHeight / 2, accuracy: 1)
+            XCTAssertEqual(app.frame.maxX - arrow.frame.midX, 8 + 25, accuracy: 0.5)
             let schedule = app.buttons["jobs.capture.chip.schedule"]
             XCTAssertTrue(schedule.waitForExistence(timeout: 4))
             XCTAssertTrue(schedule.label.contains("8:00"))
@@ -576,6 +581,7 @@ extension PhoneDock {
         choose("settings.appearance-row")
         setInputs(true)
         XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertEqual(more.frame.height, compactPageHeight, accuracy: 1)
         checkDockRim(app, visible: false)
         shot("More with bottom search")
         tab("bots", "Bots")
@@ -793,9 +799,9 @@ extension PhoneDock {
         XCTAssertGreaterThanOrEqual(pickerFrame.height, 44)
         XCTAssertTrue(hermes.waitForExistence(timeout: 5))
         XCTAssertLessThan(hermes.frame.midX, inbox.frame.midX)
+        XCTAssertEqual(launch.frame.height, compactPageHeight, accuracy: 1)
         if app.frame.width < 600 {
             let dock = app.descendants(matching: .any)["hq-phone-dock"]
-            XCTAssertEqual(launch.frame.height, 50, accuracy: 1)
             XCTAssertEqual(dock.frame.minY - launch.frame.maxY, 8, accuracy: 1)
         }
         let ivy = app.cells["bot-row-ivy"]
@@ -914,9 +920,9 @@ extension PhoneDock {
         XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         XCTAssertFalse(app.cells["bot-row-ivy"].exists)
         XCTAssertLessThanOrEqual(field.frame.maxY, keyboard.frame.minY)
+        XCTAssertEqual(field.frame.height, compactPageHeight, accuracy: 1)
         if app.frame.width < 600 {
-            XCTAssertEqual(field.frame.height, 50, accuracy: 1)
-            XCTAssertEqual(app.frame.maxX - action.frame.midX, 8 + 25, accuracy: 1)
+            XCTAssertEqual(app.frame.maxX - action.frame.midX, 8 + 25, accuracy: 0.5)
         }
         shot("Bot match")
         action.tap()

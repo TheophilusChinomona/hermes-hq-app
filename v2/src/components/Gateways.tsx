@@ -1,3 +1,4 @@
+import { windowHidden } from '../windowVisibility'
 import {
   createContext,
   useContext,
@@ -27,7 +28,7 @@ import { OpenClawSignIn } from './OpenClawSignIn'
 import { GatewaySignIn } from './GatewaySignIn'
 import { LinkedBotsDialog } from './LinkedBots'
 import type { RemoteGatewayState } from '../shared/types'
-import { changeReadOnly, guardSettings, selectBot, toast, useHQ } from '../store'
+import { changeReadOnly, guardSettings, selectBot, toast, useHQ, type State } from '../store'
 import { Button, Dialog, Feedback, Row, Section, Spinner, useResource, Toggle } from './ui'
 import type { GatewayEntry } from '../shared/utilityWindows'
 import { openGateways, openNative } from '../native'
@@ -35,20 +36,20 @@ import '../gateways.css'
 
 type Gateway = RemoteGatewayState['gateways'][number]
 type Entry = GatewayEntry | 'reauth' | 'guide' | 'access'
-const local: Gateway = { id: '', name: 'Local Hermes', base: 'On this Mac' }
+export const localGateway: Gateway = { id: '', name: 'Local Hermes', base: 'On this Mac' }
 
-function useGatewayDirectory(close?: () => void) {
+function useGatewayDirectory(close?: () => void, initialError = '') {
   const list = useResource(
     async () => (window.hq.utility ? undefined : window.hq.call('gatewayList', undefined)),
     [],
     true,
   )
   const [edit, setEdit] = useState<Gateway | GatewayEntry>()
-  const [error, setError] = useState('')
+  const [error, setError] = useState(initialError)
   const [opening, setOpening] = useState<string>()
   const state = list.value
-  const selected = state?.active ? state.gateways.find((g) => g.id === state.active) : local
-  const others = state ? [local, ...state.gateways].filter((g) => g.id !== state.active) : []
+  const selected = state?.active ? state.gateways.find((g) => g.id === state.active) : localGateway
+  const others = state ? [localGateway, ...state.gateways].filter((g) => g.id !== state.active) : []
 
   // A sign-in can open a new window, and another window can rename or remove a gateway.
   useEffect(() => {
@@ -90,7 +91,7 @@ function signInFor(gateway?: Gateway, entry?: Entry) {
   return GatewaySignIn
 }
 
-function gatewayAddress(gateway: Gateway) {
+export function gatewayAddress(gateway: Gateway) {
   const prefix = gateway.engine === 'openclaw' ? 'OpenClaw · ' : gateway.transport === 'ssh' ? 'SSH · ' : ''
   return prefix + gateway.base
 }
@@ -236,8 +237,10 @@ export function GatewayDirectory() {
   )
 }
 
-export function Gateways({ close, entry }: { close: () => void; entry?: Entry | 'bots' }) {
-  const directory = useGatewayDirectory(close)
+export function Gateways({ close, entry: request }: { close: () => void; entry?: Exclude<State['gatewayOpen'], boolean> }) {
+  const entry = typeof request === 'string' ? request : undefined
+  const failed = typeof request === 'object' ? request : undefined
+  const directory = useGatewayDirectory(close, failed?.error)
   const { list, selected, opening, edit, setEdit, error, setError } = directory
   const background = useResource(() => window.hq.call('gatewayBackground', {}), [], true)
   const version = useHQ((s) => s.host?.version)
@@ -354,9 +357,9 @@ export function Gateways({ close, entry }: { close: () => void; entry?: Entry | 
       restore('bots')
     }} />
 
-  // Keep the editor and the directory on separate screens, including when the
-  // welcome page goes straight to a saved gateway.
-  if (state && entry !== 'bots' && (entry || edit)) {
+  // A different window may have removed the menu selection before the switch finished.
+  const retry = failed && state?.gateways.find((g) => g.id === failed.id)
+  if (state && entry !== 'bots' && (entry || retry || edit)) {
     if (entry === 'cloud' || edit === 'cloud')
       return (
         <CloudGateways
@@ -373,7 +376,7 @@ export function Gateways({ close, entry }: { close: () => void; entry?: Entry | 
         />
       )
     const gateway =
-      entry === 'reauth' ? (selected?.id ? selected : undefined) : typeof edit === 'string' ? undefined : edit
+      entry === 'reauth' ? (selected?.id ? selected : undefined) : retry ?? (typeof edit === 'string' ? undefined : edit)
     const method = entry ?? (typeof edit === 'string' ? edit : undefined)
     const Login = signInFor(gateway, method)
     return (
@@ -383,7 +386,7 @@ export function Gateways({ close, entry }: { close: () => void; entry?: Entry | 
         prefill={entry === 'add' ? host?.gatewayPrefill : undefined}
         initialError={error}
         cancel={
-          entry
+          entry || retry
             ? close
             : () => {
                 restore(gateway?.id ?? method)
@@ -641,7 +644,7 @@ function AllGateways({ active, close }: { active: string; close: () => void }) {
   const result = useResource(() => window.hq.call('gatewayDirectory', { refresh: true }), [], true)
   useEffect(() => {
     const id = setInterval(() => {
-      if (document.visibilityState === 'visible') result.reload()
+      if (!windowHidden()) result.reload()
     }, 25000)
     return () => clearInterval(id)
   }, [])

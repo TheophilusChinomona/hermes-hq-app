@@ -88,3 +88,57 @@ test('Tasks keeps Today, progress and waiting together across sizes and entry po
   await find.press('Enter')
   await expect(waiting).toBeVisible()
 })
+
+test('large task searches survive replacement, keyboard selection, Back and unrelated editor typing', async ({
+  hq: { page, app },
+}) => {
+  await jasper(page)
+  await app.evaluate(() => {
+    process.env.HQ_FIXTURE_LARGE_LIST = '1'
+  })
+  await page
+    .getByRole('navigation', { name: 'Workspace' })
+    .getByRole('button', { name: 'More', exact: true })
+    .click()
+  await page
+    .getByRole('group', { name: 'More destinations' })
+    .getByRole('button', { name: 'Tasks', exact: true })
+    .click()
+  const tasks = page.getByRole('main', { name: 'Tasks' })
+  const search = tasks.getByRole('searchbox', { name: 'Search all tasks' })
+  const title = tasks.getByLabel('Task title', { exact: true })
+  await search.fill('fixture 1170')
+  await search.fill('no results')
+  await search.fill('fixture 1199')
+  const row = tasks.getByRole('button', { name: /Open Archived fixture 1199/ })
+  await expect(row).toBeVisible()
+  await expect(tasks.locator('[data-task]')).toHaveCount(1)
+  await row.press('Enter')
+  await expect(title).toHaveValue('Archived fixture 1199')
+  await tasks.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(search).toHaveValue('fixture 1199')
+  await expect(row).toBeFocused()
+  const reads = await page.evaluateHandle(() => {
+    const original = String.prototype.toLocaleLowerCase
+    const counter = {
+      reads: 0,
+      restore: () => {
+        String.prototype.toLocaleLowerCase = original
+      },
+    }
+    String.prototype.toLocaleLowerCase = function (...args) {
+      if (String(this).startsWith('Archived fixture ')) counter.reads++
+      return original.apply(this, args)
+    }
+    return counter
+  })
+  try {
+    await title.pressSequentially('Independent draft')
+    await expect(title).toHaveValue('Independent draft')
+    await expect(row).toBeVisible()
+    expect(await reads.evaluate((counter) => counter.reads)).toBe(0)
+  } finally {
+    await reads.evaluate((counter) => counter.restore())
+    await reads.dispose()
+  }
+})

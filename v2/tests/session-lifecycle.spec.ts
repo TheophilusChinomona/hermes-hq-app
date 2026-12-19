@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { expect, test, jasper, otherChats, type Fixture } from './support/fixture'
+import { makeVoiceRecord } from '../src/shared/voiceRecord'
 
 const side = 'jasper-notes'
 const main = 'jasper-main'
@@ -345,11 +346,11 @@ test('session filters find a draft and a waiting approval while another chat is 
   await expect(page.getByRole('button', { name: 'Allow once' })).toBeVisible()
 })
 
-test('Find searches bubble words and keeps notices and voice transcripts out of the results', async ({
+test('Find includes the visible memo transcript and caption but skips notices', async ({
   hq: { page, server, resize },
 }) => {
   server.threads.set(main, [
-    { row_id: 401, role: 'user', text: 'MEDIA:"/tmp/voice-memo.wav"\n\nVoice memo transcript: Folded amber.\nTyped amber.' },
+    { row_id: 401, role: 'user', text: 'MEDIA:"/tmp/voice-memo.wav"\n\nVoice memo transcript: Spoken amber.\nTyped amber.' },
     { row_id: 402, role: 'assistant', display_kind: 'model_switch', display_metadata: { model: 'amber' }, text: 'Changed' },
     { row_id: 403, role: 'assistant', text: 'Visible **amber**.' },
   ])
@@ -358,18 +359,22 @@ test('Find searches bubble words and keeps notices and voice transcripts out of 
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
   const chat = page.locator('.chat .transcript')
   await expect(chat.locator('.message-note')).toContainText('amber')
-  const memo = chat.locator('.memo-playback details')
-  await expect(memo.locator('p')).toHaveText('Folded amber.')
+  const memo = chat.locator('[data-mid="row:401"] .bubble')
+  await expect(memo).toHaveText('Spoken amber. Typed amber.')
+  await expect(memo.locator('audio,details,.memo-playback')).toHaveCount(0)
   await page.getByRole('button', { name: 'Chat actions' }).press('Enter')
   await page.getByRole('menuitem', { name: 'Find in chat' }).press('Enter')
   const field = page.getByRole('textbox', { name: 'Find in chat' })
   await field.fill('amber')
-  await expect(page.locator('.find-bar [role="status"]')).toHaveText('2 / 2')
+  await expect(page.locator('.find-bar [role="status"]')).toHaveText('3 / 3')
   await field.press('Enter')
-  await expect(page.locator('.find-bar [role="status"]')).toHaveText('1 / 2')
-  await field.fill('Folded amber')
+  await expect(page.locator('.find-bar [role="status"]')).toHaveText('2 / 3')
+  await field.fill('Spoken amber')
+  await expect(page.locator('.find-bar [role="status"]')).toHaveText('1 / 1')
+  await field.fill('Voice memo')
   await expect(page.locator('.find-bar [role="status"]')).toHaveText('0')
-  await expect(memo).not.toHaveAttribute('open')
+  await field.fill('voice-memo.wav')
+  await expect(page.locator('.find-bar [role="status"]')).toHaveText('0')
   await field.press('Escape')
 })
 
@@ -377,15 +382,15 @@ test('Find keeps the selected accented words across incoming messages, hides pri
   hq:{page,server,resize}
 })=>{
   server.threads.set(main,[
-    {row_id:501,role:'user',text:'MEDIA:"/tmp/voice-memo.wav"\n\nVoice memo transcript: Disclosed café.\nTyped words.'},
+    {row_id:501,role:'user',text:makeVoiceRecord([{role:'user',text:'Disclosed café.'}],42)!.text},
     {row_id:502,role:'assistant',text:'<think>A private café</think>\n\nVisit **Café** [Jardin](https://fixture.invalid/hidden-garden).'},
     {row_id:503,role:'assistant',text:'\u0060\u0060\u0060js\nconst tiny = "cafe\u0301";\n\u0060\u0060\u0060'},
   ])
   await page.getByTitle('Jasper',{exact:true}).click()
   await resize(520,500)
   await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'})
-  const transcript=page.locator('.chat .transcript .memo-playback details')
-  await expect(transcript.locator('p')).toHaveText('Disclosed café.')
+  const transcript=page.locator('.chat .transcript .voice-record')
+  await expect(transcript.locator('div')).toHaveText('You: Disclosed café.')
   await page.getByRole('button',{name:'Chat actions'}).press('Enter')
   await page.getByRole('menuitem',{name:'Find in chat'}).press('Enter')
   const field=page.getByRole('textbox',{name:'Find in chat'})
@@ -415,7 +420,7 @@ test('Find keeps the selected accented words across incoming messages, hides pri
   await field.fill('Disclosed cafe')
   await expect(count).toHaveText('1 / 1')
   expect(await active()).toEqual([['row:501','Disclosed café']])
-  await transcript.locator('summary').click()
+  await transcript.locator('summary').press('Enter')
   await expect(count).toHaveText('0')
   await field.press('Escape')
   expect(await page.evaluate(()=>CSS.highlights.has('hq-current'))).toBe(false)

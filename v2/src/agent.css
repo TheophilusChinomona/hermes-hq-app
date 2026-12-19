@@ -166,6 +166,9 @@
   padding-bottom: 9px;
 }
 @media (min-width: 801px) {
+  .settings-dialog .agent-nav[data-platform='darwin'] .inset-group button:not(.icon-button) {
+    min-height: var(--action-height);
+  }
   .settings-dialog .agent-nav h2 {
     display: none;
   }

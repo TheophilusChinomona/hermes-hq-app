@@ -138,7 +138,7 @@
 +/// on iPad it indicates the detail already open in the neighbouring pane.
 +@MainActor final class PageResultHighlight: UIView {
 +    private var target: IndexPath?
-+    private static let hint = "First result. Press Return to open."
++    static let hint = "First result. Press Return to open."
 +
 +    override init(frame: CGRect) {
 +        super.init(frame: frame)
@@ -814,36 +814,21 @@
              bar.textView.accessibilityLabel = MoreSearch.placeholder
              phoneBar = bar
              bar.install(in: host)
-@@ -262,6 +262,7 @@
-         flight = MoreSearch.Flight()
-         revision = nil
-         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-+        phoneBar?.resultHighlight.show(nil, in: list)
-         guard !trimmed.isEmpty, MorePages.context != nil else {
-             groups = []
-             list.isHidden = true
-@@ -292,6 +293,10 @@
-         }
-         snapshot.reconfigureItems(snapshot.itemIdentifiers)
-         dataSource.apply(snapshot, animatingDifferences: false)
-+        if let first = MoreSearch.first(groups) {
-+            let id = first.kind.rawValue + "/" + first.item.id
-+            phoneBar?.resultHighlight.show(dataSource.indexPath(for: id), in: list)
-+        }
-         list.isHidden = false
-         menu?.isHidden = true
-         if groups.isEmpty {
-@@ -455,6 +460,10 @@
- 
-     // MARK: Opening
- 
-+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-+        phoneBar?.resultHighlight.willDisplay(cell, at: indexPath)
-+    }
-+
-     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-         collectionView.deselectItem(at: indexPath, animated: true)
-         guard pending == nil, let id = dataSource.itemIdentifier(for: indexPath) else { return }
+@@ -111,6 +111,14 @@
+         let cell = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, id in
+             guard let self else { return }
++            if self.phoneBar != nil {
++                // Let the grouped list clip the fill to the row's actual corners.
++                let first = MoreSearch.first(self.groups).map { $0.kind.rawValue + "/" + $0.item.id == id } ?? false
++                var background = cell.defaultBackgroundConfiguration()
++                if first { background.backgroundColor = HQPalette.accentSoft }
++                cell.backgroundConfiguration = background
++                cell.accessibilityHint = first ? PageResultHighlight.hint : nil
++            }
+             if id == Self.showAll {
+                 var content = UIListContentConfiguration.cell().hqScaled()
+                 content.text = self.groups.first { $0.kind == .sessions }?.showAll
+                 content.textProperties.color = HQPalette.tint
 --- a/App/Pages/Tasks/NewTodoSheet.swift
 +++ b/App/Pages/Tasks/NewTodoSheet.swift
 @@ -242,10 +242,18 @@

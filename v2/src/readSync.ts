@@ -1,4 +1,7 @@
+import { windowHidden, onVisibilityChange, offVisibilityChange } from './windowVisibility'
 import type {State,Preferences} from './store'
+import type {DesktopEvent} from './shared/types'
+import {syncConnectionChanged} from './sync'
 import {keyFor} from './shared/identity'
 import {readChoice,type LocalRead} from './shared/readMark'
 const enabled=(s:State)=>s.prefs.synced.includes('sessions')&&!!s.host&&s.host.engine!=='openclaw'&&!s.host.readOnly
@@ -17,39 +20,65 @@ export function localMark(state:State,profile:string,unread:boolean,force=false)
 
 export function startReadSync(get:()=>State,save:(p:Partial<Preferences>)=>void,
  subscribe:(f:(s:State,old:State)=>void)=>()=>void){
- let stop=false,active=false,retry=false
+ let stop=false,active=false,retry=false,generation=0
  let timer:ReturnType<typeof setTimeout>|undefined
- const ok=()=>!stop&&enabled(get())&&get().status==='online'
+ // Support can differ across profile gateways. A missing field on one
+ // session says nothing about a neighbor, or about a replacement socket.
+ type Probe={sid:string;at:number;due:number;owed?:LocalRead['owed'];unsupported?:boolean;pending:boolean}
+ const last=new Map<string,Probe>()
+ const offline=new Set<string>()
+ const ok=()=>!stop&&enabled(get())&&get().status==='online'&&!offline.has('default')
  function schedule(after=450){
-  if(!ok())return
   clearTimeout(timer)
-  timer=setTimeout(()=>void run(),after)
- }
- const last=new Map<string,number>()
- async function run(){
   if(!ok())return
   if(active){retry=true;return}
+  if(Number.isFinite(after))timer=setTimeout(()=>void run(),Math.max(0,after))
+ }
+ async function run(){
+  if(!ok())return
   active=true
-  let pending=false
+  const started=generation,round=Date.now()
+  let next=Infinity
   const q=get().bots.filter(b=>b.session&&!b.members&&!b.hidden)
    .sort((a,b)=>Number(!!get().prefs.readMarks[b.id]?.owed)-Number(!!get().prefs.readMarks[a.id]?.owed))
+  const present=new Set(q.map(b=>b.id))
+  for(const profile of last.keys())if(!present.has(profile))last.delete(profile)
   async function work(){
-   while(q.length&&ok()){
+   while(q.length&&ok()&&started===generation&&!retry){
     const bot=q.shift()!
     const profile=bot.id,sid=bot.session!
+    if(offline.has(profile))continue
     const before=get().prefs.readMarks[profile]
     const old=before?.sid===sid?before:undefined
-    const identity=keyFor(profile,sid)
-    if(!old?.owed && (document.hidden||Date.now()-(last.get(identity)??0)<55000))continue
-    last.set(identity,Date.now())
+    if(!old?.owed&&windowHidden())continue
+    const previous=last.get(profile)
+    const at=Date.now()
+    if(previous?.sid===sid&&(!old?.owed||previous.owed===old.owed)&&previous.due>at){
+     next=Math.min(next,previous.due)
+     continue
+    }
+    const latest=get().bots.find(b=>b.id===profile)
+    if(latest?.session!==sid||latest.hidden||latest.members)continue
+    const probe:Probe={sid,at,due:round+60000,owed:old?.owed,pending:true}
+    last.set(profile,probe)
     try{
      const result=await window.hq.call('readMark',{profile,sid,intent:old?.owed})
      const s=get()
      const fresh=s.bots.find(b=>b.id===profile)
-     if(!ok()||fresh?.session!==sid)continue
-     if(s.prefs.readMarks[profile]!==before){pending=true;continue}
-     if(result.unsupported&&!old?.owed)continue
-     const action=readChoice(result,fresh.lastActive,document.hasFocus()&&s.key===keyFor(profile)&&!s.workspace&&!s.noChat,old?.watermark)
+     if(!ok()||last.get(profile)!==probe||fresh?.session!==sid||fresh.hidden||fresh.members)continue
+     if(s.prefs.readMarks[profile]!==before){retry=true;continue}
+     // Preserve both the local decision and the last confirmed watermark.
+     // A new decision, manual sync or reconnect bypasses the cooldown.
+     if(result.unsupported){
+       probe.unsupported=true
+       probe.due=round+300000
+       continue
+     }
+     // Settings can enable sync over the current chat. Importing an older
+     // watermark there should not mark the chat being read as unread.
+     const inFront = !windowHidden() && document.hasFocus() && s.key === keyFor(profile) &&
+       !s.workspace && !s.noChat
+     const action=readChoice(result,fresh.lastActive,inFront,old?.watermark)
      const item:LocalRead={sid,watermark:result.watermark}
      const change:Partial<Preferences>={}
      if(action==='read'){
@@ -61,20 +90,71 @@ export function startReadSync(get:()=>State,save:(p:Partial<Preferences>)=>void,
      if(!old||old.owed||item.watermark!==old.watermark)change.readMarks={...s.prefs.readMarks,[profile]:item}
      if(Object.keys(change).length)save(change)
     }catch{ /* Keep this account's pending mark for reconnect. */ }
+    finally{
+      probe.pending=false
+      if(!windowHidden()||get().prefs.readMarks[profile]?.owed)next=Math.min(next,probe.due)
+    }
    }
   }
-  try{await Promise.all([work(),work()])}finally{active=false;if(pending||retry){retry=false;schedule()}}
+  try{await Promise.all([work(),work()])}finally{
+   active=false
+   schedule(retry?450:Math.max(450,next-Date.now()))
+   retry=false
+  }
  }
+ let events=enabled(get())?window.hq.listen(onEvent):undefined
  const off=subscribe((s,prev)=>{
-   if(s.prefs.synced!==prev.prefs.synced&&!s.prefs.synced.includes('sessions')&&Object.keys(s.prefs.readMarks).length){
-     last.clear();save({readMarks:{}});return
+   if(enabled(s)!==enabled(prev)){
+     events?.()
+     events=enabled(s)?window.hq.listen(onEvent):undefined
    }
-   if(s.status!==prev.status||s.host!==prev.host||s.prefs.synced!==prev.prefs.synced||!prev.bots.length&&s.bots.length||
+   if(syncConnectionChanged(s,prev)||enabled(s)!==enabled(prev)){
+     generation++
+     last.clear()
+     offline.clear()
+     schedule()
+   }
+   if(s.prefs.synced!==prev.prefs.synced&&!s.prefs.synced.includes('sessions')&&Object.keys(s.prefs.readMarks).length){
+     save({readMarks:{}});return
+   }
+   if(!ok())return
+   if(s.bots!==prev.bots&&(prev.bots.length!==s.bots.length||s.bots.some((b,i)=>{
+     const old=prev.bots[i]
+     return b!==old&&(b.id!==old.id||b.session!==old.session||b.hidden!==old.hidden||!!b.members!==!!old.members)
+   }))||
      s.prefs.readMarks!==prev.prefs.readMarks&&Object.entries(s.prefs.readMarks).some(([k,v])=>v?.owed&&prev.prefs.readMarks[k]!==v))schedule()
  })
+ function onEvent(event:DesktopEvent){
+   if(event.kind==='connection'){
+     if(event.state!=='online'){
+       offline.add(event.profile)
+       if(event.profile==='default'){generation++;last.clear()}
+       else last.delete(event.profile)
+     }else{
+       const disconnected=offline.delete(event.profile)
+       // A fresh sign-in can replace a closed client without an offline
+       // event. Keep a first probe that is itself opening a cold socket.
+       if(event.profile==='default'){generation++;last.clear();schedule()}
+       else if(disconnected||last.has(event.profile)&&!last.get(event.profile)?.pending){
+         last.delete(event.profile)
+         schedule()
+       }
+     }
+   }else if(event.kind==='refresh'&&!event.jobs&&!event.rooms&&!windowHidden()){
+     // A sessions change is a positive hint only. A quiet transcript
+     // cannot prove another device hasn't changed its read watermark.
+     const probe=last.get(event.profile)
+     if(probe?.due&&!probe.pending&&!probe.unsupported&&Date.now()-probe.at>=15000){probe.due=0;schedule()}
+   }
+ }
  const reload=()=>{last.clear();schedule()}
+ const visibility=()=>schedule()
  window.addEventListener('hq.request.sync',reload)
- const every=setInterval(()=>{if(!document.hidden)schedule()},60000)
+ onVisibilityChange(visibility)
  schedule()
- return ()=>{stop=true;clearTimeout(timer);clearInterval(every);off();window.removeEventListener('hq.request.sync',reload)}
+ return ()=>{
+  stop=true;clearTimeout(timer);off();events?.()
+  window.removeEventListener('hq.request.sync',reload)
+  offVisibilityChange(visibility)
+ }
 }

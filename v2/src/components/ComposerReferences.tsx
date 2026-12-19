@@ -27,6 +27,7 @@ import type { Attachment, Bot, FolderGrant, Thread } from '../shared/types'
 import { addFiles, get, setDraft, toast, update, useHQ } from '../store'
 import { Face } from './Face'
 import { Dialog } from './ui'
+import { suggestionScope, type DraftRevision } from '../composerSuggestions'
 
 type Row = { label: string; detail: string; icon?: typeof Folder; bot?: Bot; choose: () => void }
 type Review = {
@@ -49,20 +50,23 @@ export function useMentions(
   input: RefObject<HTMLTextAreaElement | null>,
   cursor: number,
   move: (n: number) => void,
+  draft: DraftRevision,
 ) {
   const id = useId()
   const bots = useHQ((s) => s.bots)
   const remote = useHQ((s) => isRemote(s.host))
-  const host = useHQ((s) => s.gatewayTabs?.id)
-  const scope = JSON.stringify([host, key, t.profile, t.sid, t.cwd, t.draftProject?.id])
-  const query = JSON.stringify([scope, cursor, t.draft])
-  const [dismissed, dismiss] = useState('')
-  const [highlight, select] = useState({ query: '', index: 0 })
+  const { scope, mention } = draft
+  const query = useMemo(
+    () => (mention >= 0 && cursor > mention ? mentionTrigger(t.draft, cursor) : undefined),
+    [draft, cursor],
+  )
+  const [dismissed, dismiss] = useState<typeof query>()
+  const [highlight, select] = useState<{ query: typeof query; index: number }>()
   const [opened, open] = useState<{ scope: string; folder: FolderGrant }>()
-  const [loaded, store] = useState<{ lookup: string; paths: ReferencePath[]; error?: string }>()
+  const [loaded, store] = useState<{ lookup: object; paths: ReferencePath[]; error?: string }>()
   const [revision, reload] = useState(0)
   const [review, show] = useState<Review>()
-  const [waiting, wait] = useState('')
+  const [waiting, wait] = useState<typeof query>()
   const turn = useRef(0)
   const current = useRef(query)
   const placement = useRef<{
@@ -72,17 +76,14 @@ export function useMentions(
     caret: number
   } | null>(null)
   const folder = opened?.scope === scope ? opened.folder : undefined
-  const span = useMemo(
-    () => (dismissed !== query ? mentionTrigger(t.draft, cursor) : undefined),
-    [t.draft, cursor, query, dismissed],
-  )
+  const span = dismissed !== query ? query : undefined
   const kind = enabled ? span?.kind : undefined
   const value = span?.value ?? ''
-  const lookup = JSON.stringify([scope, folder?.grant, kind, value, revision])
+  const lookup = useMemo(() => ({ span, folder, revision }), [span, folder, revision])
   const fileKind = kind === 'file' || kind === 'folder' ? kind : undefined
   const listing = fileKind && (folder || (t.sid && t.cwd)) && safeMentionPath(value, true)
   const matching = loaded?.lookup === lookup ? loaded : undefined
-  const isBusy = waiting === query
+  const isBusy = !!query && waiting === query
   // Place the caret when React commits this edit. A later animation frame
   // could collapse a new selection or steal focus back from another control.
   useLayoutEffect(() => {
@@ -96,10 +97,10 @@ export function useMentions(
   })
   useLayoutEffect(() => {
     current.current = query
-    wait('')
-    if (dismissed && dismissed !== query) dismiss('')
+    wait(undefined)
+    if (dismissed && dismissed !== query) dismiss(undefined)
     return () => {
-      current.current = ''
+      current.current = undefined
       turn.current++
     }
   }, [query, dismissed])
@@ -154,6 +155,7 @@ export function useMentions(
   function live() {
     const thread = get().threads[key]
     return (
+      !!query &&
       current.current === query &&
       thread?.profile === t.profile &&
       thread.sid === t.sid &&
@@ -161,7 +163,7 @@ export function useMentions(
       thread.draft === t.draft &&
       thread.draftProject?.id === t.draftProject?.id &&
       !thread.submitting &&
-      get().gatewayTabs?.id === host &&
+      suggestionScope(get(), key, thread) === scope &&
       !!input.current
     )
   }
@@ -197,7 +199,7 @@ export function useMentions(
         if (valid()) toast(e)
       })
       .finally(() => {
-        if (gen === turn.current) wait('')
+        if (gen === turn.current) wait(undefined)
       })
   }
   function attach(file: Attachment) {
@@ -374,7 +376,7 @@ export function useMentions(
       })
   }
   const visible = rows.length > 0 || !!note
-  const index = highlight.query === query && highlight.index < rows.length ? highlight.index : 0
+  const index = highlight && highlight.query === query && highlight.index < rows.length ? highlight.index : 0
   const active = rows.length ? id + '-' + index : undefined
   useEffect(() => {
     if (active) document.getElementById(active)?.scrollIntoView({ block: 'nearest' })
@@ -383,10 +385,11 @@ export function useMentions(
     if (!visible || e.shiftKey || e.metaKey || e.altKey || e.ctrlKey) return false
     if (e.key === 'Escape') {
       dismiss(query)
-      wait('')
+      wait(undefined)
     } else if (rows.length && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))
       select({ query, index: (index + rows.length + (e.key === 'ArrowUp' ? -1 : 1)) % rows.length })
     else if (e.key === 'Enter' || e.key === 'Tab') {
+      if (e.key === 'Tab' && (isBusy || !rows[index])) return false
       if (!isBusy) rows[index]?.choose()
     } else return false
     e.preventDefault()
@@ -406,7 +409,7 @@ export function useMentions(
       if (!end || !input.current) return false
       input.current.focus()
       input.current.setSelectionRange(end, end)
-      dismiss('')
+      dismiss(undefined)
       move(end)
       if (!visible || !span || cursor !== end) toast('Review the reference before sending.')
       else if (!isBusy && rows.length) rows[index]?.choose()

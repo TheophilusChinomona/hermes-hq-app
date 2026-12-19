@@ -27,6 +27,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
   const [secret, protect] = useState('')
   const [identifier,identify]=useState('')
   const [reviewed,ready]=useState('')
+  const [refreshing, setRefreshing] = useState(false)
   const name=useHQ(s=>s.bots.find(b=>b.id===t.profile)?.name)
   const online=useHQ(s=>s.status==='online')
   const approval=q.type==='approval'
@@ -225,8 +226,14 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
           <span>{expired ? 'This request expired.' : 'Reconnect to review this request.'}</span>
           <button
             className="secondary"
-            disabled={t.loading}
-            onClick={() => void loadChat(key, false, t.promptDisconnected ? 'retry' : undefined)}
+            disabled={refreshing || (t.loading && !t.promptDisconnected)}
+            onClick={() => {
+              // A disconnected transcript is marked loading to prevent stale
+              // approvals. The user can still ask to reestablish the session.
+              setRefreshing(true)
+              void loadChat(key, false, t.promptDisconnected ? 'retry' : undefined)
+                .finally(() => setRefreshing(false))
+            }}
           >
             Refresh chat
           </button>

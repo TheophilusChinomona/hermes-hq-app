@@ -22,38 +22,42 @@
      /// Presents the compact floating thinking slider above the composer without dismissing the keyboard.
      func presentQuickThinking(pinned: Bool) {
          guard !DeviceWord.isMac, !modelPanelOpen, let screen, let switcher,
-@@ -904,8 +919,46 @@
+@@ -904,8 +919,50 @@
              let restsOn = min(composer.fieldFrame.minY, composer.editBanner?.frame.minY ?? .infinity, tray ?? .infinity)
              return composer.frame.minY + restsOn - dp(12)
          }
 +        let controls = modelPanelActions(screen: screen, switcher: switcher, closed: { _ in })
++        let scope = switcher.context.key
          let actions = QuickThinkingOverlay.Actions(
              saves: saves,
 +            gauge: !state.offline && state.showsSettings ? quickGauge(provider: model.provider) : nil,
 +            contextUsed: live?.shownUsage?.contextUsed,
 +            contextMax: live?.shownUsage?.contextMax,
 +            estimated: live?.shownUsage?.contextEstimated == true,
++            usageIsCurrent: { [weak self] overlay in
++                self?.quickThinking === overlay && self?.switcher === switcher
++                    && switcher.context.key == scope && switcher.context.current().key == model.key
++            },
 +            pinned: { [weak self] overlay in
 +                guard let self, !state.offline, state.showsSettings else { return }
 +                Task { @MainActor [weak self, weak overlay] in
-+                    guard let self, let context, let live else { return }
++                    guard let live = self?.live, overlay?.acceptsUsage == true else { return }
 +                    if live.shownUsage?.contextMax == nil { await live.refreshContextEstimate() }
-+                    guard let overlay, quickThinking === overlay, context.current().key == model.key else { return }
-+                    overlay.refreshUsage(live.shownUsage, gauge: quickGauge(provider: model.provider))
++                    overlay?.refreshContext(live.shownUsage)
 +                }
 +                Task { @MainActor [weak self, weak overlay] in
-+                    guard let self, let context else { return }
++                    guard let self, let context, overlay?.acceptsUsage == true else { return }
 +                    if context.cache.fresh(context.key) == nil { _ = try? await context.load() }
-+                    guard let overlay, quickThinking === overlay, context.current().key == model.key else { return }
++                    guard overlay?.acceptsUsage == true else { return }
 +                    var options = context.options
 +                    if let currentRow = options?.row(matching: model.provider), currentRow.usage?.isOnDemand == true, let live {
 +                        let api = GatewaySettingsAPI(client: live.client, profile: live.profileParam)
 +                        if let demand = try? await api.pickerUsage() {
-+                            options = options?.mergingOnDemand(demand)
++                            options = context.options?.mergingOnDemand(demand)
 +                        }
 +                    }
-+                    guard quickThinking === overlay, context.current().key == model.key else { return }
-+                    overlay.refreshUsage(live?.shownUsage, gauge: quickGauge(provider: model.provider, options: options), updated: modelPanelState())
++                    guard let overlay, overlay.acceptsUsage else { return }
++                    overlay.refreshPlan(quickGauge(provider: model.provider, options: options), updated: modelPanelState())
 +                }
 +            },
 +            switchModel: controls.openAll,
@@ -71,7 +75,17 @@
                  let saved = await switcher.setReasoning(level)
 --- a/App/Chat/Menus/ModelPanel.swift
 +++ b/App/Chat/Menus/ModelPanel.swift
-@@ -1719,6 +1719,20 @@
+@@ -1602,7 +1602,8 @@
+     private var position: CGFloat = 0
+     private var target: CGFloat = 0
+     private var velocity: CGFloat = 0
+-    private var dragging = false
++    private(set) var dragging = false
++    var onAdjustmentEnded: (() -> Void)?
+     /// How lively the lights are (0 still … 1.6), up while dragging and with each level crossed, then fading.
+     private var energy: CGFloat = 0
+     private var phase: CGFloat = 0
+@@ -1722,6 +1723,20 @@
          var from: CGFloat = 0
          var to: CGFloat = 0
          var height: CGFloat = 0
@@ -92,7 +106,7 @@
      }
  
      private var shape = Metrics()
-@@ -1749,6 +1763,13 @@
+@@ -1752,6 +1767,13 @@
              m.height = words
              return m
          }
@@ -106,7 +120,7 @@
          m.barY = ceil(words + 8 + Self.knobSide / 2)
          m.from = Self.knobSide / 2
          m.to = width - Self.knobSide / 2
-@@ -1770,9 +1791,27 @@
+@@ -1773,9 +1795,27 @@
          titleLabel.frame = shape.title
          valueLabel.frame = shape.value
          let empty = stops.count < 2
@@ -137,7 +151,7 @@
          accessibilityTraits = empty ? .staticText : .adjustable
          comets.frame = bounds
          fill?.layer.frame = bounds
-@@ -1858,12 +1897,15 @@
+@@ -1861,12 +1901,15 @@
          let name = level.map { ModelNames.effortLabel($0) }
          let line = level.map { stops.count == 1 ? ModelPanelModel.effortLine($0) + " · its only level" : ModelPanelModel.effortLine($0) }
              ?? "This model answers without a thinking step"
@@ -146,18 +160,43 @@
          let text = NSMutableAttributedString()
          if let name {
 -            text.append(NSAttributedString(string: name + " · ", attributes: [.font: ModelPanelView.font(.subheadline, .semibold), .foregroundColor: ChatPalette.label]))
-+            text.append(NSAttributedString(string: segments != nil && stops.count > 1 ? name : name + " · ", attributes: [.font: ModelPanelView.font(.subheadline, .semibold), .foregroundColor: ChatPalette.label]))
-         }
+-        }
 -        text.append(NSAttributedString(string: line, attributes: [.font: ModelPanelView.font(.subheadline, .regular), .foregroundColor: ChatPalette.label]))
++            text.append(NSAttributedString(string: segments != nil && stops.count > 1 ? name : name + " · ", attributes: [.font: ModelPanelView.font(.subheadline, .semibold), .foregroundColor: ChatPalette.label]))
++        }
 +        if segments == nil || stops.count < 2 {
 +            text.append(NSAttributedString(string: line, attributes: [.font: ModelPanelView.font(.subheadline, .regular), .foregroundColor: ChatPalette.label]))
 +        }
          guard force || valueLabel.attributedText?.string != text.string else { return }
          // Only the words cross-fade.
          guard animated, !HQMotion.reduced else {
+@@ -1956,6 +1999,7 @@
+     }
+
+     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
++        defer { onAdjustmentEnded?() }
+         AppLog.trace("thinking", "bar: let go at level \(stop) (from \(startStop))")
+         finishTrackTouch()
+         settle()
+@@ -1964,6 +2008,7 @@
+
+     /// The list or the page took the touch: the level goes back to where it was.
+     override func cancelTracking(with event: UIEvent?) {
++        defer { onAdjustmentEnded?() }
+         AppLog.trace("thinking", "bar: touch taken away at level \(stop) (back to \(startStop))")
+         finishTrackTouch()
+         if stop != startStop {
+@@ -2028,6 +2073,7 @@
+     /// Finishes an external scrub: commits the level (triggering `.primaryActionTriggered`) or reverts to `startStop`.
+     func endExternalScrub(commit: Bool) {
+         guard externalScrubbing else { return }
++        defer { onAdjustmentEnded?() }
+         externalScrubbing = false
+         if commit {
+             AppLog.trace("thinking", "bar: external scrub committed at level \(stop) (from \(startStop))")
 --- a/App/Chat/Menus/QuickThinkingOverlay.swift
 +++ b/App/Chat/Menus/QuickThinkingOverlay.swift
-@@ -42,6 +42,14 @@
+@@ -42,6 +42,15 @@
  final class QuickThinkingOverlay: UIView {
      struct Actions {
          var saves = QuickThinkingSaves()
@@ -165,6 +204,7 @@
 +        var contextUsed: Int?
 +        var contextMax: Int?
 +        var estimated = false
++        var usageIsCurrent: (QuickThinkingOverlay) -> Bool = { _ in true }
 +        var pinned: ((QuickThinkingOverlay) -> Void)?
 +        var switchModel: (() -> Void)?
 +        var defaults: (() -> Void)?
@@ -172,7 +212,7 @@
          var setEffort: (String) async -> Bool
          var openFullPanel: (() -> Void)? = nil
          var closed: () -> Void
-@@ -87,7 +95,7 @@
+@@ -87,7 +96,7 @@
          max(y + dp(28), dp(36))
      }
  
@@ -181,7 +221,7 @@
      private let floorProvider: () -> CGFloat
      private var state: ModelPanelState
      private let modelId: String
-@@ -98,6 +106,8 @@
+@@ -98,6 +107,8 @@
      private let cardMotion = UIView()
      private let card = BackedGlassCard(effect: nil)
      private let starsView = ThinkingCard()
@@ -190,7 +230,7 @@
      private let headerLogo = UIImageView()
      private let headerName = UILabel()
      private let moreButton = UIButton(type: .system)
-@@ -183,8 +193,6 @@
+@@ -183,8 +194,6 @@
          headerLogo.isUserInteractionEnabled = false
          card.contentView.addSubview(headerLogo)
  
@@ -199,7 +239,7 @@
          headerName.lineBreakMode = .byTruncatingTail
          headerName.isUserInteractionEnabled = false
          card.contentView.addSubview(headerName)
-@@ -196,7 +204,16 @@
+@@ -196,7 +205,17 @@
          moreButton.tintColor = ChatPalette.label2
          moreButton.accessibilityLabel = "More model options"
          moreButton.accessibilityIdentifier = "quick.thinking.more"
@@ -213,11 +253,12 @@
 +        usage.spacing = 14
 +        card.contentView.addSubview(usage)
 +        thinking.useQuickSteps()
++        thinking.onAdjustmentEnded = { [weak self] in self?.applyUsage() }
 +        moreButton.showsMenuAsPrimaryAction = true
          moreButton.isHidden = actions.openFullPanel == nil
          moreButton.alpha = 0
          card.contentView.addSubview(moreButton)
-@@ -214,6 +231,7 @@
+@@ -214,6 +233,7 @@
  
          actions.saves.overlay = self
          applyState(state)
@@ -225,7 +266,7 @@
          restyle()
  
          registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self, UITraitPreferredContentSizeCategory.self]) { (view: QuickThinkingOverlay, _) in
-@@ -259,7 +277,23 @@
+@@ -259,7 +279,23 @@
  
      private func applyState(_ next: ModelPanelState) {
          state = next
@@ -250,28 +291,58 @@
          thinking.stops = next.efforts
          let stopIndex = next.efforts.firstIndex(of: actions.saves.pending ?? next.effort) ?? 0
          thinking.setStop(stopIndex, animated: false)
-@@ -269,6 +303,72 @@
+@@ -267,6 +303,100 @@
+         initialStop = thinking.stop
+         starsView.show(level: thinking.level ?? "none", fraction: thinking.levelFraction)
          updateHeaderLogo()
-     }
- 
++    }
++
 +    @objc private func switchTapped() {
 +        guard let open = actions.switchModel else { return }
 +        Haptics.play(.selection)
 +        close(then: open)
 +    }
 +
-+    func refreshUsage(_ report: SessionUsage?, gauge: UsageGauge?, updated: ModelPanelState? = nil) {
-+        guard isPinned, !closing, !thinking.keepsTouch else { return }
-+        if let updated, actions.saves.pending == nil, updated != state {
++    // The estimate and picker can finish in either order. Each owns one
++    // reading, including while a drag holds the card geometry in place.
++    private var pendingContext: SessionUsage?
++    private var pendingPlan: (gauge: UsageGauge?, panel: ModelPanelState?)?
++    var acceptsUsage: Bool { isPinned && !closing && superview != nil && actions.usageIsCurrent(self) }
++
++    func refreshContext(_ report: SessionUsage?) {
++        guard acceptsUsage, let report, let used = report.contextUsed, used >= 0,
++              let capacity = report.contextMax, capacity > 0 else { return }
++        pendingContext = report
++        applyUsage()
++    }
++
++    func refreshPlan(_ gauge: UsageGauge?, updated: ModelPanelState?) {
++        guard acceptsUsage else { return }
++        pendingPlan = (gauge, actions.saves.pending == nil ? updated : nil)
++        applyUsage()
++    }
++
++    private func applyUsage() {
++        guard !thinking.dragging, pendingContext != nil || pendingPlan != nil else { return }
++        defer { pendingContext = nil; pendingPlan = nil }
++        guard acceptsUsage else { return }
++        if let updated = pendingPlan?.panel, actions.saves.pending == nil, updated != state {
 +            applyState(updated)
 +            setNeedsLayout()
 +        }
-+        guard actions.contextUsed != report?.contextUsed || actions.contextMax != report?.contextMax ||
-+              actions.estimated != (report?.contextEstimated == true) || actions.gauge != gauge else { return }
-+        actions.contextUsed = report?.contextUsed
-+        actions.contextMax = report?.contextMax
-+        actions.estimated = report?.contextEstimated == true
-+        actions.gauge = gauge
++        var changed = false
++        if let report = pendingContext, actions.contextUsed != report.contextUsed ||
++            actions.contextMax != report.contextMax || actions.estimated != (report.contextEstimated == true) {
++            actions.contextUsed = report.contextUsed
++            actions.contextMax = report.contextMax
++            actions.estimated = report.contextEstimated == true
++            changed = true
++        }
++        if let plan = pendingPlan, actions.gauge != plan.gauge {
++            actions.gauge = plan.gauge.flatMap { ($0.expiresAt ?? .distantFuture) > Date() ? $0 : nil }
++            changed = true
++        }
++        guard changed else { return }
 +        usage.arrangedSubviews.forEach { $0.removeFromSuperview() }
 +        configureUsage()
 +        setNeedsLayout()
@@ -318,12 +389,10 @@
 +        if let gauge = actions.gauge, gauge.left.isFinite {
 +            meter("plan", gauge.title, gauge.leftText, gauge.reset ?? "Plan allowance", gauge.left)
 +        }
-+    }
-+
+     }
+
      private func updateHeaderLogo() {
-         let side = dp(14)
-         headerLogo.image = ProviderLogo.image(provider: state.provider, modelId: modelId, size: side, traits: traitCollection)
-@@ -305,7 +405,9 @@
+@@ -305,7 +435,9 @@
          let cardW = min(Self.maxCardWidth, availW)
          let innerW = max(0, cardW - 2 * Self.padX)
          let barH = thinking.preferredHeight(width: innerW)
@@ -334,7 +403,7 @@
          let x = safe.left + ((bounds.width - safe.left - safe.right - cardW) / 2).rounded()
          let floorY = floorProvider()
          let topLimit = safe.top + dp(12)
-@@ -334,7 +436,7 @@
+@@ -334,7 +466,7 @@
          let headerMidY = Self.padTop + Self.headerHeight / 2
          headerLogo.frame = CGRect(x: Self.padX, y: (headerMidY - logoSide / 2).rounded(), width: logoSide, height: logoSide)
  
@@ -343,7 +412,7 @@
          let moreRoom: CGFloat = moreButton.isHidden ? 0 : (moreSide + dp(6))
          if !moreButton.isHidden {
              moreButton.frame = CGRect(x: b.width - Self.padX - moreSide + dp(4), y: (headerMidY - moreSide / 2).rounded(), width: moreSide, height: moreSide)
-@@ -343,6 +445,8 @@
+@@ -343,6 +475,8 @@
          let nameW = max(0, b.width - nameX - Self.padX - moreRoom)
          headerName.frame = CGRect(x: nameX, y: Self.padTop, width: nameW, height: Self.headerHeight)
  
@@ -352,7 +421,7 @@
          let barY = Self.padTop + Self.headerHeight + Self.headerGap
          let barH = thinking.preferredHeight(width: innerW)
          thinking.frame = CGRect(x: Self.padX, y: barY, width: innerW, height: barH)
-@@ -361,24 +465,32 @@
+@@ -361,24 +495,32 @@
      }
  
      private func updateReveal() {
@@ -390,7 +459,7 @@
              card.alpha = 1
              card.transform = .identity
          }
-@@ -390,6 +502,7 @@
+@@ -390,6 +532,7 @@
              springOpen(upSpeed: upSpeed)
          }
          isPinned = true
@@ -400,12 +469,10 @@
              tap.cancelsTouchesInView = false
 --- a/Tests/Menus/QuickThinkingTests.swift
 +++ b/Tests/Menus/QuickThinkingTests.swift
-@@ -25,6 +25,42 @@
-             recents: [],
-             offline: offline
+@@ -27,6 +27,75 @@
          )
-+    }
-+
+     }
+
 +    @MainActor @Test func quickUsageFitsPhoneAndTablet() {
 +        for width: CGFloat in [320, 390, 1024] {
 +            let host = UIView(frame: CGRect(x: 0, y: 0, width: width, height: 760))
@@ -440,6 +507,41 @@
 +                #expect(plan.convert(plan.bounds, to: host).maxY <= 500)
 +            }
 +        }
-     }
- 
++    }
++
++    @MainActor @Test func usageArrivalsDuringAdjustment() {
++        for planFirst in [true, false] {
++            for finish in ["before", "commit", "cancel", "switch", "dismiss"] {
++                let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
++                let composer = UIView()
++                host.addSubview(composer)
++                var current = true
++                let overlay = QuickThinkingOverlay.present(
++                    in: host, under: composer, state: Self.makeState(), modelId: "demo",
++                    pinned: true, floor: { 500 },
++                    actions: .init(gauge: UsageGauge(id: "week", title: "Week", left: 0.8),
++                                   usageIsCurrent: { _ in current }, setEffort: { _ in true }, closed: {}))
++                func value(_ id: String, in view: UIView) -> String? {
++                    if view.accessibilityIdentifier == id { return view.accessibilityValue }
++                    return view.subviews.lazy.compactMap { value(id, in: $0) }.first
++                }
++                let adjust = finish != "before"
++                if adjust { overlay.thinking.beginExternalScrub() }
++                let context = SessionUsage(contextUsed: 20, contextMax: 100)
++                if !planFirst { overlay.refreshContext(context) }
++                overlay.refreshPlan(UsageGauge(id: "week", title: "Week", left: 0.25), updated: nil)
++                if planFirst { overlay.refreshContext(context) }
++                if adjust { #expect(value("quick.thinking.plan", in: overlay)?.hasPrefix("80%") == true) }
++                if finish == "switch" { current = false }
++                if finish == "dismiss" { overlay.close() }
++                overlay.thinking.endExternalScrub(commit: finish == "commit")
++                let dropped = !current || finish == "dismiss"
++                #expect(value("quick.thinking.plan", in: overlay)?.hasPrefix(dropped ? "80%" : "25%") == true)
++                #expect((value("quick.thinking.context", in: overlay) == nil) == dropped)
++            }
++        }
++    }
++
      @MainActor @Test func externalScrubMovesStopAndCommits() {
+         let bar = ThinkingBar(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+         bar.stops = ["none", "low", "medium", "high", "ultra"]

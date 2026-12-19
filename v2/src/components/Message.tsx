@@ -11,12 +11,15 @@ import {UserText} from './DraftTools'
 import {InlineEdit} from './ChangedFiles'
 import {VideoThumb} from './MediaPlayer'
 import { InlineAttachment } from './InlineAttachment'
+import { HistoryImage } from './HistoryImage'
+import { ReplyImage } from './ReplyImage'
 import {messagePins} from './ArtifactPins'
 import {LinkChip} from './LinkChip'
 import {ChatTable} from './ChatTable'
-import {Diagram} from './Diagram'
+import {Diagram,DiagramMarkdown} from './Diagram'
 import {extractMath} from '../shared/tex'
-import { createContext,useContext,lazy, Suspense, memo, useMemo, useState, type MouseEvent, type ReactNode, isValidElement } from 'react'
+import { previewWords, streamMarkdown } from './streamMarkdown'
+import { createContext,useContext,lazy, Suspense, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, isValidElement } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -37,6 +40,7 @@ import {
   GitBranch,
   History,
   MessageSquareReply,
+  Mic,
   MoreHorizontal,
   Pencil,
   Reply,
@@ -81,6 +85,7 @@ import {
   useHQ,
 } from '../store'
 import {Markers,usePlacements} from './Threads'
+import type { Placement } from './historyData'
 import {startThread,mainFor} from '../sideThreads'
 import type { Attachment, Message } from '../shared/types'
 import { workSummary } from '../shared/chat-steps'
@@ -90,7 +95,7 @@ import { string } from '../shared/identity'
 import { turnBoundary, type TurnAction } from '../shared/sessionTurns'
 import { ReviseTurn } from './ReviseTurn'
 import { branchChat } from '../sessionActions'
-import {messageWords} from '../shared/voiceMemo'
+import {memoAsText, memoFallback, messageWords} from '../shared/voiceMemo'
 import { GBrainCitation, GBrainSave, privateBrainChat } from './GBrainChat'
 import {MemoPlayer} from './VoiceMemo'
 import {speak,stopSpeaking} from '../voice'
@@ -198,12 +203,13 @@ const md: Components = {
     </button>
   )},
   table: ({ children }) => <ChatTable>{children}</ChatTable>,
-  pre: ({ children }) => {
+  pre: ({ children, node }) => {
     const code = isValidElement<{ className?: string }>(children) ? children.props.className : ''
     const language=code?.replace('language-', '') || ''
     const text=textOf(children).replace(/\n$/, '')
     const source=<Code language={language} text={text}/>
-    return language.toLowerCase()==='mermaid'?<Diagram text={text} source={source}/>:source
+    if (language.toLowerCase() !== 'mermaid') return source
+    return <Diagram text={text} source={source} start={node?.position?.start.offset} end={node?.position?.end.offset}/>
   },
 }
 const plugins = [remarkGfm]
@@ -217,26 +223,73 @@ export const MarkdownBody = memo(function MarkdownBody({ text }: { text: string 
     return <Suspense fallback={<code>{value.source}</code>}><FormulaView value={value}/></Suspense>
   }}:md,[prepared])
   return (
-    <Markdown
-      components={components}
-      remarkPlugins={plugins}
-      urlTransform={(url,property) => (!claw&&property==='href'&&phoneProposal(url) || /^(?:https?:\/\/|#)/i.test(url) || (!claw && /^(?:file:\/\/|sandbox:)?~?\//i.test(url)) ? url : '')}
-    >
-      {prepared.text}
-    </Markdown>
+    <DiagramMarkdown value={prepared.text}>
+      <Markdown
+        components={components}
+        remarkPlugins={plugins}
+        urlTransform={(url,property) => (!claw&&property==='href'&&phoneProposal(url) || /^(?:https?:\/\/|#)/i.test(url) || (!claw && /^(?:file:\/\/|sandbox:)?~?\//i.test(url)) ? url : '')}
+      >
+        {prepared.text}
+      </Markdown>
+    </DiagramMarkdown>
   )
 })
+
+// Keep the changing tail inert and escaped. Only public Message.text reaches
+// this component. Never render from a segment buffer or retain a revised tail.
+function StreamingMarkdown({ text }: { text: string }) {
+  const previous = useRef<ReturnType<typeof streamMarkdown> | undefined>(undefined)
+  const preview = streamMarkdown(text, previous.current)
+  useLayoutEffect(() => {
+    previous.current = preview
+  }, [preview])
+  const settled = useMemo(
+    () => preview.blocks.map((block) => <MarkdownBody key={block.start} text={block.text} />),
+    [preview.blocks],
+  )
+  const tail = text.slice(preview.start)
+  const revision = useMemo(() => Symbol(), [tail])
+  const [paused, pause] = useState<symbol>()
+  useEffect(() => {
+    if (!tail) return
+    const timer = setTimeout(() => pause(revision), 180)
+    return () => clearTimeout(timer)
+  }, [tail, revision])
+  let changing: ReactNode
+  const words = useMemo(() => preview.fence ? undefined : previewWords(tail), [tail, preview.fence])
+  if (tail && revision === paused && !words?.partial) changing = <MarkdownBody text={tail} />
+  else if (preview.fence) {
+    changing = (
+      <div className="code-block">
+        <pre>
+          <code>{tail.slice(tail.indexOf('\n') + 1)}</code>
+        </pre>
+      </div>
+    )
+  } else if (tail) {
+    changing = <p>{words?.words}</p>
+  }
+  return (
+    <>
+      {settled}
+      {changing}
+    </>
+  )
+}
+
 export const formatBytes = (bytes: number) =>
   bytes > 1048576
     ? (bytes / 1048576).toFixed(1) + ' MB'
     : bytes > 1024
       ? Math.ceil(bytes / 1024) + ' KB'
       : bytes + ' B'
-export function FileChip({ file, remove, repair, preview, chatKey, related }: { file: Attachment; remove?: () => void; repair?:()=>void;preview?:()=>void;chatKey?:string;related?:Attachment[] }) {
+export function FileChip({ file, remove, repair, preview, chatKey, related, reply }: { file: Attachment; remove?: () => void; repair?:()=>void;preview?:()=>void;chatKey?:string;related?:Attachment[];reply?:string }) {
   const unavailable=useHQ(s=>s.host?.engine==='openclaw' && s.status==='online')
   const open=()=>showFile(file,undefined,chatKey,related)
   if(file.memo&&!repair)return <MemoPlayer file={file} chatKey={chatKey} open={open} remove={remove}/>
   const page=file.mime==='text/html'
+  if (!remove && !reply && chatKey && file.thumbnail && !file.cached)
+    return <HistoryImage key={chatKey + ':' + file.id} ticket={file.thumbnail} name={file.name} open={open} />
   if (!remove && file.url && file.mime.startsWith('image/'))
     return (
       <button className="photo-tile" onClick={open} aria-label={'Open ' + file.name}>
@@ -264,8 +317,37 @@ export function FileChip({ file, remove, repair, preview, chatKey, related }: { 
       {remove && <Button plain icon={X} label={'Remove ' + file.name} size={14} onClick={remove} />}
     </div>
   )
+  if (reply && chatKey && file.path && !file.cached && file.mime.startsWith('image/'))
+    return <ReplyImage file={file} chatKey={chatKey} message={reply} related={related}>{chip}</ReplyImage>
   return related && chatKey && !remove && !file.upload && (page || /^(video|audio)\//.test(file.mime))
     ? <InlineAttachment key={chatKey} file={file} chatKey={chatKey}>{chip}</InlineAttachment> : chip
+}
+// Draw each delivered file where the Bot put it, between the words around it.
+function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
+  const chip = (file: Attachment, i: number) => (
+    <FileChip file={file} key={file.id + i} chatKey={chatKey} related={m.files} reply={m.id} />
+  )
+  const files = m.files ?? []
+  const placed = m.text ? files.filter((f) => f.at !== undefined).sort((a, b) => a.at! - b.at!) : []
+  const parts: ReactNode[] = []
+  let start = 0
+  const words = (end: number) => {
+    const text = m.text.slice(start, end)
+    if (text.trim()) {
+      const Body = m.pending && end === m.text.length ? StreamingMarkdown : MarkdownBody
+      parts.push(<Body key={'text:' + start} text={text} />)
+    }
+    start = end
+  }
+  for (const [i, file] of placed.entries()) {
+    words(Math.max(start, Math.min(file.at!, m.text.length)))
+    parts.push(chip(file, i))
+  }
+  words(m.text.length)
+  return <>
+    {files.filter((f) => !placed.includes(f)).map(chip)}
+    {m.text && <div className="markdown">{parts}</div>}
+  </>
 }
 export function ToolStatus({ call, size }: { call: Message; size: number }) {
   if (call.pending) return <Spinner size={size} />
@@ -275,11 +357,12 @@ export function ToolStatus({ call, size }: { call: Message; size: number }) {
   return <Check aria-label="Finished" size={size} />
 }
 const timeFormats = new Map<string, Intl.DateTimeFormat>()
-function formatClock(time: number, language: string, timeZone: string) {
-  const id = `${language}|${timeZone}`
+function formatClock(time: number, language: string, timeZone: string, date = false) {
+  const id = `${language}|${timeZone}|${date}`
   let fmt = timeFormats.get(id)
   if (!fmt) {
     fmt = new Intl.DateTimeFormat(language || undefined, {
+      ...(date && { month: 'short', day: 'numeric' }),
       hour: 'numeric',
       minute: '2-digit',
       timeZone: timeZone || undefined,
@@ -319,7 +402,7 @@ export const ToolGroup = memo(function ToolGroup({
   const active = rows.findLast((row) => row.pending)
   const status = active ?? rows.find((row) => row.toolFailed || row.stopped) ?? last
   return (
-    <details className={indicator ? 'tool-group live-steps' : 'tool-group'} data-mid={first.id}>
+    <details className={indicator ? 'tool-group live-steps' : 'tool-group'} data-mid={first.id} data-keep-history={revealed || undefined}>
       <summary className={indicator ? 'working-indicator' : undefined}>
         {indicator ?? (
           <>
@@ -341,29 +424,23 @@ export const ToolGroup = memo(function ToolGroup({
     </details>
   )
 })
-function timestamp(time: number, zone: string, language: string) {
-  if (!time) return ''
-  return new Date(time).toLocaleString(language || undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZone: zone || undefined,
-  })
-}
 export const Bubble = memo(function Bubble({
-  m,
+  m: source,
   join,
   focus,
   chatKey,
   fold,
+  markers,
 }: {
   m: Message
   join: boolean
   focus: boolean
   chatKey?: string
+  markers?: Placement[]
   fold?: { count: number; expanded: boolean; toggle: () => void }
 }) {
+  const m = useMemo(() => memoAsText(source), [source])
+  const memoUpload = source.delivery && source.files?.find((file) => file.memo)?.upload
   const [at, menu] = useState<MenuPoint & { excerpt?: string }>()
   const [reuse, confirmReuse] = useState<{ text: string; key: string; sid?: string }>()
   const [fact, reviewFact] = useState<{ text: string; key: string; profile: string }>()
@@ -388,8 +465,10 @@ export const Bubble = memo(function Bubble({
   const allowReaction = useHQ(s=>s.host?.engine!=='openclaw' && s.prefs.appearance['hqn.reactions']===true && !s.host?.readOnly && s.status==='online' && !!reactionTarget(m,s.threads[key]))
   const speaker=useHQ(s=>s.bots.find(b=>b.id===profile)?.name)
   const badges=reactionChips(m,m.author||speaker||'Bot')
-  const placements=usePlacements(m.id)
-  const link=placements[0]
+  const nested = usePlacements(m.id)
+  const placements = markers ?? nested
+  const link = placements?.[0]
+  const fileContext = useMemo(() => ({ key, m }), [key, m])
   const child=useHQ(s=>!!s.threads[key]&&!!mainFor(s.threads[key]))
   const shelf = useHQ((s) => chatKey ?? libraryKey(s))
   const threadable =
@@ -428,13 +507,13 @@ export const Bubble = memo(function Bubble({
       return
     }
     play(true)
-    void speak(messageWords(m), profile)
+    void speak(m.text, profile)
       .catch(toast)
       .finally(() => play(false))
   }
   const star = () => {
     const list = favorites || []
-    const stored = { ...m, files: m.files?.map((f) => ({ ...f, url: undefined })) }
+    const stored = { ...m, files: m.files?.map((f) => ({ ...f, url: undefined, thumbnail: undefined })) }
     pref({
       favorites: {
         ...get().prefs.favorites,
@@ -524,14 +603,14 @@ export const Bubble = memo(function Bubble({
                 {
                   label: link ? 'Open reply thread' : 'Reply in a thread',
                   icon: MessageSquareReply,
-                  action: () => startThread(m),
+                  action: () => startThread(source),
                 },
                 ...(link
                   ? [
                       {
                         label: 'Start another thread',
                         icon: MessageSquareReply,
-                        action: () => startThread(m, true),
+                        action: () => startThread(source, true),
                       },
                     ]
                   : []),
@@ -539,7 +618,7 @@ export const Bubble = memo(function Bubble({
             : []),
         ],
         [
-          { label: 'Copy', icon: Copy, action: () => void copy(messageWords(m)) },
+          { label: 'Copy', icon: Copy, action: () => void copy(m.text) },
           ...(!m.pending &&
           !m.delivery &&
           !m.commentary &&
@@ -655,7 +734,7 @@ export const Bubble = memo(function Bubble({
         </div>
       </details>
     )
-  if (m.role==='error' && dismissed && !focus) return <button className="reveal-steps" data-mid={m.id} onClick={()=>dismiss(false)}>Show error</button>
+  if (m.role==='error' && dismissed && !focus) return <button className="reveal-steps" data-keep-history data-mid={m.id} onClick={()=>dismiss(false)}>Show error</button>
   if (m.role === 'note' && m.questionDismissed && m.result)
     return <DismissedQuestion mid={m.id} detail={m.result} open={focus} />
   if (m.role === 'note' && m.result)
@@ -670,6 +749,7 @@ export const Bubble = memo(function Bubble({
     <div
       className={`message ${user ? 'user' : 'assistant'} ${join ? 'joined' : ''} ${focus ? 'match' : ''} ${m.role === 'error' ? 'has-error' : ''}`}
       data-mid={m.id}
+      data-keep-history={!!(at || reuse || intent || playing || deliveryCheck || cancelling || cancellingQueue || dismissed) || undefined}
     >
       {!!m.time && (
         <time dateTime={new Date(m.time).toISOString()}>
@@ -682,11 +762,14 @@ export const Bubble = memo(function Bubble({
         <summary><ChevronDown size={14}/>Model fallback · {m.fallback.title}</summary>
         <span>{m.fallback.detail || 'The requested model was unavailable.'}</span>
       </details>}
-      {m.replyContext && <button className="quoted-context" onClick={()=>{
+      {m.replyContext && <button className="quoted-context" onClick={(e)=>{
         const ref=m.replyContext?.id
         const target=ref && get().threads[key]?.rows.find(r=>r.id==='row:'+ref || r.sourceId===ref)
         if (target && !chatKey) set({focusMessage:target.id})
-        else if (target) Array.from(document.querySelectorAll<HTMLElement>('[data-mid]')).find(e=>e.dataset.mid===target.id)?.scrollIntoView({block:'center'})
+        else if (target) {
+          const log = e.currentTarget.closest('.thread-log') ?? document
+          Array.from(log.querySelectorAll<HTMLElement>('[data-mid]')).find(node => node.dataset.mid === target.id)?.scrollIntoView({ block: 'center' })
+        }
         else toast('The original message is outside this page.')
       }}>↩ {m.replyContext.text}</button>}
       <div className="bubble-line">
@@ -700,7 +783,7 @@ export const Bubble = memo(function Bubble({
               showMenu({ x: rect.left, y: rect.bottom + 6 }, e.currentTarget)
             }
           }}
-          title={timestamp(m.time, tz, language)}
+          title={m.time ? formatClock(m.time, language || '', tz || '', true) : ''}
           onContextMenu={context}
         >
           {showThought && m.thought && (
@@ -709,12 +792,15 @@ export const Bubble = memo(function Bubble({
               <p>{m.thought}</p>
             </details>
           )}
-          {m.files?.map((file, i) => (
+          {user && m.files?.map((file, i) => (
             <FileChip file={file} key={file.id + i} chatKey={key} related={m.files} />
           ))}
-          {m.text &&
-            (user ? (
+          {user ? (m.text && (
               <div className="user-content">
+                {m.isVoiceMemo && (
+                  <Mic className="memo-indicator" size="1em" role="img" aria-label="Voice memo"
+                    aria-hidden={m.text === memoFallback} focusable="false" />
+                )}
                 {m.voiceTitle && m.text.startsWith(m.voiceTitle + '\n\n') ? (
                   <details className="voice-record" open={focus || undefined}>
                     <summary><ChevronDown size={15} />{m.voiceTitle}</summary>
@@ -725,18 +811,16 @@ export const Bubble = memo(function Bubble({
                   </details>
                 ) : <UserText text={m.text} />}
               </div>
-            ) : (
-              <div className="markdown">
-                <FileContext.Provider value={{key,m}}><MarkdownBody text={m.text} /></FileContext.Provider>
-              </div>
-            ))}
+            )) : (
+              <FileContext.Provider value={fileContext}><ReplyBody m={m} chatKey={key} /></FileContext.Provider>
+            )}
           {!user&&!m.pending&&!m.delivery&&!m.protectedTurn&&!m.author&&(m.files?.length||/\.html?|\.tile\.json/i.test(m.text))?
             <TileDelivery threadKey={key} message={m}/>:null}
         </div>
         {!m.pending && (
           <span className="message-actions">
             <Button plain icon={Reply} label="Reply" size={15} onClick={quote} />
-            <Button plain icon={Clipboard} label="Copy message" size={15} onClick={() => void copy(messageWords(m))} />
+            <Button plain icon={Clipboard} label="Copy message" size={15} onClick={() => void copy(m.text)} />
             <Button
               plain
               icon={MoreHorizontal}
@@ -784,10 +868,13 @@ export const Bubble = memo(function Bubble({
       </div>}
       {m.delivery && (
         <div className="delivery">
+          {memoUpload && memoUpload !== 'uploaded' && (
+            <span role="status">{memoUpload === 'failed' ? 'Upload failed' : memoUpload === 'uploading' ? 'Uploading…' : 'Waiting to upload'}</span>
+          )}
           {m.decision && m.delivery === 'unknown' ? (
             <span>Delivery unconfirmed · Check the original request</span>
           ) : m.delivery === 'sending' ? (
-            m.uploadAttempt && m.files?.some(f => f.upload === 'waiting' || f.upload === 'uploading') ? (
+            m.uploadAttempt && source.files?.some(f => f.upload === 'waiting' || f.upload === 'uploading') ? (
               <button disabled={cancelling === m.uploadAttempt} onClick={async () => {
                 const attempt = m.uploadAttempt
                 const chat = get().threads[key]
@@ -812,14 +899,14 @@ export const Bubble = memo(function Bubble({
             </>
           ) : (
             <>
-              <span role={m.delivery === 'failed' && m.files?.length ? 'alert' : undefined}>{m.delivery === 'unknown' ? 'Delivery unconfirmed' : m.result || 'Couldn’t send'}</span>
+              <span role={m.delivery === 'failed' && source.files?.length ? 'alert' : undefined}>{m.delivery === 'unknown' ? 'Delivery unconfirmed' : m.result || 'Couldn’t send'}</span>
               {m.delivery==='unknown' && <button disabled={deliveryCheck==='checking'} onClick={async()=>{
                 checking('checking')
                 const found=await checkFailed(m.id,key)
                 checking(found===false?'review':undefined)
               }}>{deliveryCheck==='checking'?'Checking…':'Check delivery'}</button>}
               {m.delivery==='unknown' && deliveryCheck==='review' && <span>Still unconfirmed. Check the chat before sending again.</span>}
-              {m.files?.some(f=>f.missing)?<span>Edit to replace missing files.</span>:
+              {source.files?.some(f=>f.missing)?<span>Edit to replace missing files.</span>:
                 (m.delivery==='failed'||deliveryCheck==='review')&&<button onClick={()=>{checking(undefined);void send(undefined,false,m.id,key)}}>{m.delivery==='failed'?'Retry':'Send again'}</button>}
               <button
                 onClick={() => {

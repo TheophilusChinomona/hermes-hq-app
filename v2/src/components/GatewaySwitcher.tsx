@@ -1,0 +1,122 @@
+import { useState, type ReactNode } from 'react'
+import { Cloud, Laptop, Plus, Server, SlidersHorizontal } from 'lucide-react'
+import { openGateways } from '../native'
+import { errorText } from '../shared/identity'
+import type { GatewaySection } from '../shared/gateways'
+import type { RemoteGatewayState } from '../shared/types'
+import { set, toast } from '../store'
+import { gatewayAddress, localGateway } from './Gateways'
+import { anchor, Menu, menuGroups, useResource, type Action, type MenuPoint } from './ui'
+
+async function switchGateway(id: string) {
+  try {
+    // Let the destination window keep its own Bot, session and draft.
+    await window.hq.call('gatewayUse', { id })
+  } catch (e) {
+    const error = errorText(e)
+    if (error.includes('Gateway change cancelled')) return
+    if (!id) return toast(e)
+    set({ gatewayOpen: { id, error } })
+  }
+}
+
+function activity(group?: GatewaySection) {
+  if (group?.state === 'offline') return 'Offline'
+  if (group?.state === 'connecting') return 'Connecting…'
+  if (!group || group.state === 'closed') return
+  if (group.bots.some((bot) => bot.attention)) return 'Needs you'
+  const unread = group.bots.reduce((sum, bot) => sum + bot.unread, 0)
+  if (unread) return unread + ' unread'
+  if (group.bots.some((bot) => bot.working)) return 'Working'
+}
+
+export function gatewayChoices(list: RemoteGatewayState, groups?: GatewaySection[]): Action[] {
+  const choices = [localGateway, ...list.gateways]
+  return choices.map((gateway) => {
+    const { id, name } = gateway
+    const current = list.active === id
+    const matches = choices.filter((other) => other.name.toLowerCase() === name.toLowerCase())
+    let detail: string | undefined
+    if (matches.length > 1 || name.length > 28) {
+      detail = gatewayAddress(gateway)
+      // Two sign-ins can share a name and server. Keep numbering stable across reordering.
+      const same = matches
+        .filter((other) => gatewayAddress(other) === detail)
+        .map((other) => other.id)
+        .sort()
+      if (same.length > 1) detail = 'Account ' + (same.indexOf(id) + 1) + ' · ' + detail
+    }
+    return {
+      label: name,
+      detail,
+      icon: id ? Server : Laptop,
+      checked: current,
+      choice: 'radio',
+      hint: current ? undefined : activity(groups?.find((group) => group.id === id)),
+      action: current ? undefined : () => void switchGateway(id),
+    }
+  })
+}
+
+function GatewayMenu({ at, close }: { at: MenuPoint; close: () => void }) {
+  // Read saved names on every opening. Cached activity never dials a closed gateway.
+  const list = useResource(async () => {
+    const [saved, groups] = await Promise.all([
+      window.hq.call('gatewayList', undefined),
+      window.hq.call('gatewayDirectory', { refresh: false }).catch(() => undefined),
+    ])
+    return gatewayChoices(saved, groups)
+  }, [])
+  const items = list.loading
+    ? [{ label: 'Loading gateways…', disabled: true }]
+    : menuGroups(list.value ?? [{ label: 'Can’t load gateways', disabled: true }], [
+        { label: 'Add gateway', icon: Plus, action: () => openGateways('add') },
+        { label: 'Hermes Cloud', icon: Cloud, action: () => openGateways('cloud') },
+        { label: 'Manage gateways', icon: SlidersHorizontal, action: () => openGateways() },
+      ])
+  // Measure the complete menu at its trigger once the local directory arrives.
+  return <Menu key={list.loading ? 'loading' : 'ready'} at={at} items={items} close={close} />
+}
+
+export function GatewaySwitcher({
+  label,
+  title = label,
+  className,
+  above,
+  onOpen,
+  children,
+}: {
+  label?: string
+  title?: string
+  className?: string
+  above?: boolean
+  onOpen?: () => HTMLElement | null
+  children: ReactNode
+}) {
+  const [at, show] = useState<MenuPoint & { returnTo?: HTMLElement | null }>()
+  function close() {
+    show(undefined)
+    ;(at?.returnTo ?? at?.trigger)?.focus({ preventScroll: true })
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className={className}
+        title={title}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={!!at}
+        onClick={(event) => {
+          if (at) return close()
+          const point = anchor(event, above)
+          // More closes its popover and supplies the visible rail button for focus return.
+          show({ ...point, returnTo: onOpen?.() })
+        }}
+      >
+        {children}
+      </button>
+      {at && <GatewayMenu at={at} close={close} />}
+    </>
+  )
+}

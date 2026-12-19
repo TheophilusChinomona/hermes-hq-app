@@ -9,6 +9,7 @@ import {addressURL} from '../shared/browser'
 import type {Bot,Thread} from '../shared/types'
 import type {BrowserChange,BrowserConfig,BrowserSession,WatchDialog,WatchFrame,WatchInput,WatchState} from '../shared/watch'
 import {Button,Dialog,Feedback,Row,Section,Spinner,copy,useResource} from './ui'
+import { viewerVisibility } from './viewerVisibility'
 import './watch.css'
 
 const call=(q:import('../shared/watch').WatchRequest)=>window.hq.call('watchBrowser',q)
@@ -92,6 +93,7 @@ function Stage({frame,state,send,name,readOnly}:{frame?:WatchFrame;state:WatchSt
  const region=useRef<HTMLDivElement>(null)
  const stage=useRef<HTMLImageElement>(null)
  const moving=useRef(0)
+ const drag=useRef<{id:number;x:number;y:number} | undefined>(undefined)
  const acknowledged=useRef(0)
  const [address,edit]=useState<string>()
  const tab=state.tabs.find(t=>t.id===state.tab)
@@ -115,6 +117,18 @@ function Stage({frame,state,send,name,readOnly}:{frame?:WatchFrame;state:WatchSt
  const waiting=state.mine&&state.owner==='waiting'
  const other=state.owner!=='bot'&&!state.mine
  const locked=!!state.dialog||!mine
+ const release=(id?:number,at?:{x:number;y:number})=>{
+   const current=drag.current
+   if(!current || (id!==undefined && id!==current.id))return
+   drag.current=undefined
+   send({type:'up',x:at?.x??current.x,y:at?.y??current.y})
+ }
+ useLayoutEffect(()=>{ if (!frame) release() },[!!frame])
+ useLayoutEffect(()=>{
+   const hidden=()=>{if(document.hidden)release()}
+   document.addEventListener('visibilitychange',hidden)
+   return ()=>{document.removeEventListener('visibilitychange',hidden);release()}
+ },[send,locked])
  useLayoutEffect(()=>{
    const el=region.current!
    const resize=new ResizeObserver(()=>{
@@ -161,9 +175,11 @@ function Stage({frame,state,send,name,readOnly}:{frame?:WatchFrame;state:WatchSt
    </form>
    <div className="watch-viewport" ref={region}>
      {frame?<img ref={stage} draggable={false} src={frame.image} alt={name+'’s live browser'} tabIndex={mine?0:-1}
-       onPointerDown={e=>{if(locked||e.button!==0)return;e.preventDefault();e.currentTarget.focus();e.currentTarget.setPointerCapture(e.pointerId);send({type:'down',...point(e.clientX,e.clientY)})}}
-       onPointerUp={e=>{if(locked||!e.currentTarget.hasPointerCapture(e.pointerId))return;send({type:'up',...point(e.clientX,e.clientY)})}}
-       onPointerMove={e=>{if(!locked&&performance.now()-moving.current>25){moving.current=performance.now();send({type:'move',...point(e.clientX,e.clientY)})}}}
+       onPointerDown={e=>{if(locked||e.button!==0||drag.current)return;e.preventDefault();e.currentTarget.focus();e.currentTarget.setPointerCapture(e.pointerId);const at=point(e.clientX,e.clientY);drag.current={id:e.pointerId,...at};send({type:'down',...at})}}
+       onPointerUp={e=>release(e.pointerId,point(e.clientX,e.clientY))}
+       onPointerCancel={e=>release(e.pointerId)}
+       onLostPointerCapture={e=>release(e.pointerId)}
+       onPointerMove={e=>{if(!locked&&performance.now()-moving.current>25){moving.current=performance.now();const at=point(e.clientX,e.clientY);if(drag.current?.id===e.pointerId)drag.current={id:e.pointerId,...at};send({type:'move',...at})}}}
        onWheel={e=>{if(!locked)send({type:'scroll',...point(e.clientX,e.clientY),dx:e.deltaX,dy:e.deltaY})}}
        onKeyDown={e=>{
          if(locked||e.nativeEvent.isComposing)return
@@ -200,6 +216,7 @@ function LiveBrowser({bot,t,settings}:{bot:Bot;t:Thread;settings:()=>void}){
  const stop=useCallback(()=>{void call({action:'close',id}).catch(()=>{})},[id])
  useLiveTool('browser',!!waiting&&!error,()=>{stop();if(get().modal==='watchBrowser')modal()})
  useEffect(()=>{
+   let visible=true
    const off=window.hq.listen(e=>{
      if(e.kind!=='watch'||e.id!==id)return
      if('sessions'in e)show(e.sessions)
@@ -207,13 +224,18 @@ function LiveBrowser({bot,t,settings}:{bot:Bot;t:Thread;settings:()=>void}){
        if(stateRef.current?.tab!==e.state.tab||stateRef.current?.epoch!==e.state.epoch)draw(undefined)
        stateRef.current=e.state;set(e.state)
      }
-     if('frame'in e)draw(e.frame)
+     if('frame'in e&&visible)draw(e.frame)
      if('ended'in e){fail(e.ended);set(undefined);draw(undefined);stateRef.current=undefined}
      if('copied'in e&&e.copied)void copy(e.copied)
      if('warning'in e)warn(e.warning)
    })
    void call({id,action:'start',profile:bot.id,sid:t.sid,chatOnly}).catch(e=>fail(errorText(e)))
-   return ()=>{off();stop()}
+   const unobserve=viewerVisibility(next=>{
+     visible=next
+     if(!next)draw(undefined)
+     void call({id,action:'visibility',visible:next}).catch(()=>{})
+   })
+   return ()=>{unobserve();off();stop()}
  },[id,bot.id,t.sid,chatOnly,stop])
  const send=useCallback((input:WatchInput)=>{
    void call({id,action:'send',input,epoch:state?.epoch,tab:state?.tab}).catch(()=>warn('The browser could not accept that action.'))

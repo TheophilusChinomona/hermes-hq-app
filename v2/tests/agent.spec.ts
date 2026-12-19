@@ -51,9 +51,10 @@ test('settings index, safe projections, accessible appearance and narrow navigat
   const dialog = panel(page)
   await expect(dialog.locator('.config-directory')).toBeVisible({ timeout: 30000 })
   await expect(dialog.locator('.scope-summary small')).toHaveText(/\d{3,} settings/)
-  expect(
-    await dialog.locator('.agent-destinations').evaluate((el) => el.scrollHeight - el.clientHeight),
-  ).toBe(0)
+  const destinations = dialog.locator('.agent-destinations')
+  await expect(destinations.locator('[aria-current="page"]')).toBeInViewport({ ratio: 1 })
+  if (process.platform !== 'darwin')
+    expect(await destinations.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0)
   await page.mouse.move(10, 80)
   await page.screenshot({ path: 'test-results/hermes-settings.png', scale: 'css' })
   await accessible(page)

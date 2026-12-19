@@ -1,4 +1,5 @@
 import WS from 'ws'
+import { WatchFrames } from './watchFrames'
 import {createHmac,randomBytes} from 'node:crypto'
 import {record,string} from '../src/shared/identity'
 import {browserChoice,browserSessions,oldWatchBase,profileSources,watchBase,watchState,watchFrame,watchWire,
@@ -9,7 +10,7 @@ import {validProfile} from './connection'
 
 type Active={
   id:string;profile:string;base:string;sessions:Set<string>;viewer:string;activity?:WS;stream?:WS;selected?:string
-  state?:WatchState;pendingCopy?:number;lastSeq?:number;opening?:boolean
+  state?:WatchState;pendingCopy?:number;frames:WatchFrames;opening?:boolean
 }
 const ended='This browser session ended. Reconnect to see what’s running.'
 const old='Update the browser plugin on this gateway and try again.'
@@ -94,7 +95,8 @@ export class WatchBrowser{
       this.close()
       const viewer=this.viewers.get(q.profile)??randomBytes(16).toString('hex')
       this.viewers.set(q.profile,viewer)
-      const active:Active={id:q.id,profile:q.profile,base:'',sessions:new Set(),viewer}
+      const active:Active={id:q.id,profile:q.profile,base:'',sessions:new Set(),viewer,
+        frames:new WatchFrames(packet=>this.send(active,packet))}
       this.active=active
       try{
         const plugin=await this.plugin()
@@ -117,6 +119,10 @@ export class WatchBrowser{
     const active=this.active
     if(!active||active.id!==q.id)return
     if(q.action==='close'){this.close();return}
+    if(q.action==='visibility'){
+      if(typeof q.visible==='boolean')active.frames.visibility(q.visible)
+      return
+    }
     if(q.action==='join'){
       if(active.opening||active.stream||!active.sessions.has(q.session))return
       active.selected=q.session
@@ -134,7 +140,8 @@ export class WatchBrowser{
     if(q.action!=='send'||active.stream?.readyState!==WS.OPEN)return
     const packet=watchWire(q,active.state,this.readOnly())
     if(!packet)return
-    if(q.input.type==='ack'&&q.input.seq!==active.lastSeq)return
+    if(q.input.type==='ack')return active.frames.decoded(q.input.seq)
+    if(packet.type==='view')return active.frames.resize(packet)
     if(q.input.type==='copy')active.pendingCopy=Date.now()+3000
     this.send(active,packet)
     if(q.input.type==='give')active.state=undefined
@@ -171,6 +178,7 @@ export class WatchBrowser{
       const state=watchState(p)
       if(!state)return
       if(!state.mine||state.owner!=='person'||state.epoch!==active.state?.epoch)active.pendingCopy=undefined
+      if(state.tab!==active.state?.tab||state.epoch!==active.state?.epoch)active.frames.release()
       active.state=state
       this.emit({kind:'watch',id,state})
     }else if(p.type==='frame'){
@@ -181,8 +189,7 @@ export class WatchBrowser{
         this.send(active,{type:'ack',seq:frame.seq})
         return
       }
-      active.lastSeq=frame.seq
-      this.emit({kind:'watch',id,frame})
+      if(active.frames.receive(frame))this.emit({kind:'watch',id,frame})
     }
   }
   private finish(active:Active,message:string){
@@ -194,6 +201,7 @@ export class WatchBrowser{
     const active=this.active
     this.active=undefined
     if(!active)return
+    active.frames.close()
     active.activity?.close()
     const stream=active.stream
     if(!stream)return

@@ -1,3 +1,4 @@
+import { windowHidden } from '../windowVisibility'
 import { placeTone } from '../icons/catalog'
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -151,7 +152,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
       }
     })
     const poll = setInterval(() => {
-      if (document.visibilityState === 'visible') resource.reload()
+      if (!windowHidden()) resource.reload()
     }, 60000)
     return () => {
       clearInterval(poll)

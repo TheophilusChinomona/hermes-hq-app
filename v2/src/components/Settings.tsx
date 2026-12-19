@@ -1,6 +1,6 @@
-import { gatewayStatus, usageSource } from '../gatewayUsage'
+import { useUsage, useUsageProfile } from './useUsage'
 import {kanbanKey,kanbanMode,railAvailable} from '../shared/rail'
-import { textSizes } from '../shared/desktop'
+import { hqLinks, textSizes } from '../shared/desktop'
 import { GatewayDirectory } from './Gateways'
 import { sortedToolsets,toolSortKey } from '../shared/gatewayTools'
 import { canOpenWork, canUseMicrophone, isRemote, isOpenClaw } from '../shared/availability'
@@ -8,7 +8,6 @@ import { autoReadKey, gatewayVoiceEnabled, memoSpeed, memoSpeedKey, micKey, repl
 import {Vault} from './agent/Vault'
 import {Billing} from './Billing'
 import {ProviderDetails} from './UsageMeter'
-import {activePlanWindows, onDemand, providerLimits} from '../shared/usageLimits'
 import {ToolOptions} from './agent/ServiceSettings'
 import {EngineSetting} from './LiveVoice'
 import { MacAccessSettings } from './MacAccess'
@@ -616,16 +615,12 @@ export function SettingsContent(props: PageProps) {
             <MessageStyle claw={claw} contrast={highContrast} profile={props.bot.id} name={props.bot.name}/>
           </Section>
           <Section title="Message bar and buttons">
-            <Row detail="Classic puts the model and chat commands above the text field."
-              right={<Select label="Message bar" value={p.appearance['hqn.composerStyle']==='classic'?'classic':'compact'}
-              options={[['compact','Compact'],['classic','Classic']]}
-              change={style=>pref({appearance:{...p.appearance,'hqn.composerStyle':style}})}/>}>Message bar</Row>
             <Row right={
               <Select label="Composer shape" value={p.chatStyle?.composer ?? 'rounded'}
                 options={[['rounded', 'Rounded'], ['soft', 'Soft corners'], ['square', 'Square']]}
                 change={composer => pref({ chatStyle: { ...p.chatStyle, composer } })} />
             }>Composer shape</Row>
-            {([['files','Attach files'],['model','Model selector'],['dictate','Dictation button'],['voice','Voice chat button']] as const).filter(([key])=>(!claw||key==='files'||key==='model')&&!(key==='model'&&p.appearance['hqn.composerStyle']==='classic')).map(([key,title])=>
+            {([['files','Attach files'],['model','Model selector'],['dictate','Dictation button'],['voice','Voice chat button']] as const).filter(([key])=>!claw||key==='files'||key==='model').map(([key,title])=>
               <Row key={key} right={<Toggle label={title} on={p.toolbar?.[key]??(key==='dictate'||key==='voice')} change={value=>pref({toolbar:{...p.toolbar,[key]:value}})}/>}>{title}</Row>)}
           </Section>
           {macAppearance&&<MacAppearance/>}
@@ -925,46 +920,17 @@ function Permissions({ bot, leave }: FeatureProps) {
   )
 }
 function Usage({ bot, t, go }: FeatureProps) {
-  const source = useHQ((s) => usageSource(s.host))
+  const entry = useUsageProfile(bot.id)
+  const { source, bars, stats, now, groups, limits } = useUsage(entry, {
+    sid: t?.sid,
+    current: t?.modelOverride?.provider || t?.provider,
+    fallback: bot.provider,
+    gauge: t?.usage?.plan_gauge,
+    settings: true,
+  })
   const claw = source !== 'providers'
   const remote = useHQ((s) => isRemote(s.host))
-  const usage = useResource(async () => (claw ? undefined : window.hq.rpc(bot.id, 'usage.bars', {})), [bot.id, claw])
-  const catalog = useResource(
-    async () =>
-      claw
-        ? undefined
-        : window.hq.rpc(bot.id, 'model.options', { include_unconfigured: false, picker_usage: false }).catch(() => undefined),
-    [bot.id, claw],
-    true,
-  )
-  const rows = Array.isArray(catalog.value?.providers) ? catalog.value.providers : []
-  const requested = rows
-    .filter((p) => p && onDemand(p))
-    .map((p) => p.slug)
-    .sort()
-    .join(',')
-  const demand = useResource(
-    async () =>
-      !claw && requested
-        ? window.hq
-            .rpc(bot.id, 'model.options', { include_unconfigured: false, picker_usage: true })
-            .then((r) => (Array.isArray(r?.providers) ? r.providers : []))
-            .catch(() => [])
-        : undefined,
-    [bot.id, claw, requested],
-    true,
-  )
-  const clawLimits = useResource(
-    async () => source === 'status' ? gatewayStatus(bot.id) : undefined,
-    [bot.id, source],
-  )
-  const stats = useResource(
-    async () => (!claw && t?.sid ? window.hq.rpc(bot.id, 'session.stats', { session_id: t.sid }) : undefined),
-    [t?.sid, bot.id, claw],
-  )
-  const u = usage.value,
-    s = stats.value
-  const now = Date.now()
+  const u = bars.value, s = stats.value
   const hasBars = !!(
     u?.available &&
     (u.plan_name?.trim() ||
@@ -976,18 +942,9 @@ function Usage({ bot, t, go }: FeatureProps) {
       u.topup_remaining_display ||
       u.total_spendable_display)
   )
-  const limits = claw
-    ? activePlanWindows(clawLimits.value?.groups ?? [], now)
-    : providerLimits({
-        providers: rows,
-        current: t?.modelOverride?.provider || t?.provider || catalog.value?.provider || bot.provider || '',
-        demand: demand.value,
-        stats: s,
-        gauge: t?.usage?.plan_gauge,
-        now,
-      }).filter((group) => !(hasBars && group.slug === 'nous' && !group.windows.length))
+  const reported = groups.filter((group) => !(hasBars && group.slug === 'nous' && !group.windows.length))
   const num = (n?: number | null) => (n == null ? '—' : new Intl.NumberFormat().format(n))
-  const ready = claw ? !clawLimits.loading && (!!clawLimits.value || source === 'unavailable') : !!u || (!usage.loading && !!catalog.value)
+  const ready = !limits.loading && !limits.error && !stats.loading
   return (
     <>
       {t && (
@@ -1022,19 +979,11 @@ function Usage({ bot, t, go }: FeatureProps) {
             plain
             icon={RefreshCw}
             label="Refresh usage"
-            onClick={() => {
-              stats.reload()
-              if (claw) clawLimits.reload()
-              else {
-                usage.reload()
-                catalog.reload()
-                if (requested) demand.reload()
-              }
-            }}
+            onClick={limits.reload}
           />
         }
       >
-        <Feedback {...(claw ? clawLimits : usage)} />
+        <Feedback {...limits} />
         {hasBars && u && (
           <>
             {u.plan_name?.trim() && <Row right={<small>{u.plan_name}</small>}>Plan</Row>}
@@ -1068,12 +1017,12 @@ function Usage({ bot, t, go }: FeatureProps) {
             {u.renews_display && <Row right={<small>{u.renews_display}</small>}>Renews</Row>}
           </>
         )}
-        {limits.map((group, i) => (
+        {reported.map((group, i) => (
           <ProviderDetails key={JSON.stringify([group.slug, group.account, i])} group={group} mode="single" now={now} />
         ))}
-        {ready && !hasBars && !limits.length && <Row>No plan or allowance reported by this provider.</Row>}
+        {ready && !hasBars && !reported.length && <Row>No plan or allowance reported by this provider.</Row>}
       </Section>
-      {!claw&&<Billing key={bot.id} profile={bot.id}/>}
+      {!claw&&<Billing key={entry.id} profile={bot.id}/>}
       {!remote && (
         <Section>
           <Row action={() => go('system', 'usage')}>Usage analytics</Row>
@@ -1148,7 +1097,7 @@ function About({ bot, leave }: FeatureProps) {
             </Section>
             <Section title="Sessions">
               <Row detail="Open Sessions for a Bot and select Scheduled runs to review automation separately from regular chats.">Find scheduled work</Row>
-              <Row detail="Choose a project to customize its icon, notifications and defaults for new chats.">Project options</Row>
+              <Row detail="Open More → Projects and choose a project to customize its icon, notifications and defaults for new chats.">Project options</Row>
             </Section>
           </>}
         </div>
@@ -1157,7 +1106,7 @@ function About({ bot, leave }: FeatureProps) {
         <Row label="What’s new" action={()=>show('notes')}>What’s new</Row>
         <Row label="Privacy in HQ Bot" action={()=>show('privacy')}>Privacy in HQ Bot</Row>
         <Row label="Support" action={link('https://gethermeshq.com/support')} icon={ArrowUpRight}>Support</Row>
-        <Row label="Community on Discord" action={link('https://discord.gg/KP9cDXD6ET')} icon={ArrowUpRight}>Community on Discord</Row>
+        <Row label="Community on Discord" action={link(hqLinks.discord)} icon={ArrowUpRight}>Community on Discord</Row>
         <Row label="Privacy policy" action={link('https://gethermeshq.com/privacy')} icon={ArrowUpRight}>Privacy policy</Row>
         <Row label="Open source licenses" action={()=>show('licenses')}>Open source licenses</Row>
         <Row action={() => leave(() => modal('shortcuts'))} icon={Keyboard}>

@@ -1,3 +1,4 @@
+import { windowHidden, onVisibilityChange, offVisibilityChange } from '../../windowVisibility'
 import { useEffect, useState } from 'react'
 import { matchWords, type BoardCreate, type BoardEdit, type BoardInfo } from '../../shared/agent'
 import { get, useHQ } from '../../store'
@@ -23,7 +24,7 @@ export function useBoardUpdates<T extends { writable: boolean; board?: string }>
     let reading = false
     let pending = false
     async function refresh() {
-      if (closed || reading || document.hidden) return
+      if (closed || reading || windowHidden()) return
       reading = true
       try {
         const current = await read()
@@ -58,14 +59,14 @@ export function useBoardUpdates<T extends { writable: boolean; board?: string }>
     watch()
     const id = setInterval(refresh, 8000)
     window.addEventListener('focus', refresh)
-    document.addEventListener('visibilitychange', refresh)
+    onVisibilityChange(refresh)
     return () => {
       closed = true
       stop()
       if (watching) void window.hq.call('watchBoard', {}).catch(() => {})
       clearInterval(id)
       window.removeEventListener('focus', refresh)
-      document.removeEventListener('visibilitychange', refresh)
+      offVisibilityChange(refresh)
     }
   }, [initial, paused, watching])
   // The helper reports file permissions. The gateway can also be read only

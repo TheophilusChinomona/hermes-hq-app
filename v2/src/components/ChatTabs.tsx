@@ -1,22 +1,37 @@
+import { threadList } from '../threadViews'
 import {sessionPage} from '../sessionPage'
 import {ordinaryChat,primaryChat} from '../shared/sessionVisibility'
 import {useLayoutEffect,useRef,useState,type KeyboardEvent,type MouseEvent} from 'react'
 import {Archive,ArrowRight,Bot as BotMark,Mail,MailOpen,MinusCircle,Pin,PinOff,Plus} from 'lucide-react'
-import {hasUnread,newChat,openInspectorTab,selectBot,set,toast,useHQ} from '../store'
+import {sessionDirectoryScope,hasUnread,newChat,openInspectorTab,selectBot,set,toast,useHQ} from '../store'
 import {keyFor,millis,storedId} from '../shared/identity'
 import {short} from '../shared/messages'
 import {cleanPreviewText} from '../hq/bot-preview'
 import {lastShownMessage} from '../shared/chatPreview'
 import type {Bot,Thread} from '../shared/types'
 import {dismissTab,rememberTabs,selectTabs,tabOrder,type ChatTab,type TabOrder} from '../shared/chatTabs'
-import {changeSession,sessionMarks,type SessionRow,type SideAction} from '../sessionActions'
+import {changeSession,sessionListMarks,type SessionRow,type SideAction} from '../sessionActions'
 import {useSessionChanges} from '../sessionChanges'
 import {anchor,Menu,useResource,type Action,type MenuPoint} from './ui'
 import './ChatTabs.css'
 
 const orders=new Map<string,TabOrder>()
 type Directory={rows:SessionRow[];more:boolean}
-const last=new Map<string,Directory>()
+// Scope the short-lived tab index to the login, connection and most
+// recent session change. A failed request is never a fresh directory.
+type TabRead={scope:string; stamp:string; at:number; request:Promise<Directory>; value?:Directory}
+const last=new Map<string,TabRead>()
+function tabsForVisit(profile:string,scope:string,stamp:string){
+ const prior=last.get(profile)
+ if(prior?.scope===scope&&prior.stamp===stamp&&(!prior.value||Date.now()-prior.at<15000))return prior.request
+ const request=readTabs(profile)
+ const entry:TabRead={scope,stamp,request,at:Date.now()}
+ last.set(profile,entry)
+ request.then(value=>{entry.value=value;entry.at=Date.now()},()=>{
+   if(last.get(profile)===entry)last.delete(profile)
+ })
+ return request
+}
 const openTabs=(profile:string)=>{
  if(!orders.has(profile))orders.set(profile,tabOrder())
  return orders.get(profile)!
@@ -66,7 +81,7 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
  const key=useHQ(s=>s.key)
  const online=useHQ(s=>s.status==='online')
  const readonly=useHQ(s=>!!s.host?.readOnly)
- const threads=useHQ(s=>s.threads)
+ const threads=useHQ(threadList)
  const unread=useHQ(s=>hasUnread(bot,s.prefs))
  const {version,pending,busy}=useSessionChanges()
  const [menu,open]=useState<{id:string;at:MenuPoint}>()
@@ -74,9 +89,12 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
  const track=useRef<HTMLDivElement>(null)
  const current=key===keyFor(profile)?undefined:t.sid
  const order=openTabs(profile)
- const result=useResource(()=>online?readTabs(profile):Promise.resolve(undefined),[online,profile,version,bot.lastActive,revision],true)
- const directory=online?result.value??last.get(profile):undefined
- const marks=sessionMarks(profile)
+ const scope=sessionDirectoryScope(profile)
+ const stamp=JSON.stringify([version,bot.lastActive,revision])
+ const result=useResource(async()=>online?{scope,value:await tabsForVisit(profile,scope,stamp)}:undefined,[online,scope,stamp],true)
+ const cached=last.get(profile)
+ const directory=online?(cached?.scope===scope?cached.value:undefined)??(result.value?.scope===scope?result.value.value:undefined):undefined
+ const marks=sessionListMarks(profile)
  const listed=new Map<string,SessionRow>()
  const main=threads[keyFor(profile)]
  const blocked=new Set(pending.filter(p=>p.profile===profile).map(p=>p.sid))
@@ -108,7 +126,6 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
  const {tabs}=selection
  const position=JSON.stringify(tabs.map(tab=>tab.id))
  useLayoutEffect(()=>{
-   if(result.value)last.set(profile,result.value)
    if(directory||!online)rememberTabs(order,selection)
  })
  useLayoutEffect(()=>{

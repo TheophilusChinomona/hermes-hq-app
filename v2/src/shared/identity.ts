@@ -98,6 +98,10 @@ export function toBot(row: CanonicalProfileRow): Bot {
     preview: '',
     lastActive: millis(session?.last_active),
     session: session?.resolved_id || session?.id,
+    sessionStamp: session?.id && session.resolved_id && Number.isFinite(session.last_active) &&
+      Number.isSafeInteger(session.message_count)
+      ? JSON.stringify([session.id, session.resolved_id, session.last_active, session.message_count, session.live_message_count])
+      : undefined,
     photo: row.has_avatar && meta.imageKind === 'photo',
     avatarRevision: row.has_avatar ? `${row.ui_meta_revisions?.['hermes-bots'] ?? 0}:${headRevision}` : undefined,
   }

@@ -148,7 +148,10 @@ class PhonePageInput: ComposerView {
     private let edgeAnchor = UIView()
     private let edge = UIScrollEdgeElementContainerInteraction()
     private weak var content: UIView?
-    private let voice = DictationController.shared
+    private let voice: DictationController
+    private weak var recording: PageVoice?
+    private weak var observedHub: SettingsHub?
+    private var accountObserver: UUID?
     private(set) weak var host: UIViewController?
     let page: QuickActionPage
     // A create field keeps the owner's draft, metadata and save pipeline. Its
@@ -197,7 +200,9 @@ class PhonePageInput: ComposerView {
     var available = true { didSet { syncEnabled() } }
     var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    init(id: String, placeholder: String, action: String, search: Bool = false, addLabel: String? = nil) {
+    init(id: String, placeholder: String, action: String, search: Bool = false, addLabel: String? = nil,
+         voice: DictationController = .shared) {
+        self.voice = voice
         self.id = id
         guard let page = QuickActionPage(rawValue: String(id.prefix { $0 != "." })) else {
             preconditionFailure("Unknown page field: \(id)")
@@ -246,13 +251,6 @@ class PhonePageInput: ComposerView {
         }
         onHardwareReturnEmpty = { [weak self] in self?.textView.resignFirstResponder() }
         dictateButton.accessibilityIdentifier = id + ".voice"
-        if let context = MorePages.context, !context.readOnly {
-            let account = context.account.id
-            onDictate = { [weak self] in self?.dictate(account: account) }
-            for name in [DictationController.didChange, DictationController.wordsChanged] {
-                NotificationCenter.default.addObserver(self, selector: #selector(voiceChanged), name: name, object: voice)
-            }
-        }
         registerForTraitChanges([ThemeGenerationTrait.self, UITraitUserInterfaceStyle.self,
                                  UITraitAccessibilityContrast.self]) { (input: PhonePageInput, _) in
             input.accessory.showsDisc = !ComposerView.oneBox
@@ -385,6 +383,7 @@ class PhonePageInput: ComposerView {
         if (!visible || !editable) && (textView.isFirstResponder || voice.isActive(for: self)) { endInput() }
         accessibilityElementsHidden = !visible
         isHidden = !visible
+        bindDictation()
         updateLeading()
     }
 
@@ -443,6 +442,7 @@ class PhonePageInput: ComposerView {
     override var isHidden: Bool {
         didSet {
             guard isHidden != oldValue else { return }
+            bindDictation()
             updateFade()
             if window != nil { PhoneDock.pageInputVisibilityChanged() }
         }
@@ -498,6 +498,7 @@ class PhonePageInput: ComposerView {
 
     override func textViewDidBeginEditing(_ textView: UITextView) {
         super.textViewDidBeginEditing(textView)
+        bindDictation()
         updateLeading()
         // The keyboard also widens the bar. A short lift makes focus visible
         // with a hardware keyboard without changing the resting geometry.
@@ -541,12 +542,14 @@ class PhonePageInput: ComposerView {
 
     func endInput() {
         if let pairedSearch, !pairedSearch.isHidden { pairedSearch.endInput() }
-        voice.cancel(for: self, why: "left page input")
+        cancelDictation()
         textView.resignFirstResponder()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil { cancelDictation() }
+        observeVoiceInWindow()
         if PhoneDock.enabled && !isHidden { PhoneDock.pageInputVisibilityChanged() }
         // Like Chat, use resting constraints while detached. A keyboard guide
         // can report a zero frame until its page joins the window.
@@ -652,18 +655,92 @@ class PhonePageInput: ComposerView {
         else { closeInput() }
     }
 
-    // Dictation only inserts words. Switching pages, changing accounts or
-    // editing the draft while transcription is pending invalidates the take.
-    private func dictate(account: String) {
-        if voice.isActive(for: self) { voice.done(); return }
-        guard !voice.isActive, let context = MorePages.context, !context.readOnly,
-              context.account.id == account, window != nil, !isHidden else { return }
-        textView.resignFirstResponder()
-        let draft = DictationDraft(textView) { [weak self] in
-            self?.window != nil && self?.isHidden == false && MorePages.context?.account.id == account
+    // The page can outlive its gateway. Resolve the window's services again on
+    // focus and at the mic, including a field mounted before sign-in completed.
+    func pageVoiceClient() -> (any GatewayClient)? {
+        guard let services = AppRoot.tabs(window)?.services, let pages = services as? any PagesServices,
+              !pages.readOnlyGateway, let account = services.account, let client = pages.gateway,
+              client.account.id == account.id, client.account.isOpenClaw == account.isOpenClaw,
+              !client.isShutDown else { return nil }
+        if case .signedOut = client.connectionState { return nil }
+        if let app = services as? AppModel, app.settingsHub.switchingTo != nil { return nil }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "HQPagesReadOnly") { return nil }
+        #endif
+        return client
+    }
+
+    private func observeVoiceInWindow() {
+        if let accountObserver { observedHub?.stopObserving(accountObserver) }
+        accountObserver = nil
+        observedHub = (AppRoot.tabs(window)?.services as? AppModel)?.settingsHub
+        accountObserver = observedHub?.observe { [weak self] in self?.bindDictation() }
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: DictationController.didChange, object: voice)
+        if window != nil {
+            center.addObserver(self, selector: #selector(voiceChanged), name: DictationController.didChange, object: voice)
         }
-        voice.start(in: PageVoice(context, page: id), for: self, draft: draft, onNotice: { [weak self] notice in
-            guard let self, self.window != nil, let host = self.host, host.presentedViewController == nil else { return }
+        bindDictation()
+    }
+
+    func bindDictation() {
+        let client = window == nil || isHidden || textView.isHidden ? nil : pageVoiceClient()
+        if let recording, recording.window !== window || recording.voiceClient !== client || recording.accountID != client?.account.id {
+            cancelDictation()
+        }
+        if client == nil {
+            if onDictate != nil { onDictate = nil }
+        } else if onDictate == nil {
+            onDictate = { [weak self] in self?.dictate() }
+        }
+        dictateButton.isEnabled = !voice.isActive || (voice.isActive(for: self) && voice.phase == .recording)
+    }
+
+    private func owns(_ take: PageVoice) -> Bool {
+        guard recording === take, let window, window === take.window, !isHidden, !textView.isHidden,
+              !hiddenByPage, let host, host.viewIfLoaded?.window === window,
+              host.presentedViewController == nil, let client = pageVoiceClient() else { return false }
+        return take.accountID == client.account.id && take.voiceClient === client
+    }
+
+    private func cancelDictation() {
+        recording = nil
+        voice.cancel(for: self, why: "left page input")
+    }
+
+    @objc private func focusChanged(_ note: Notification) {
+        guard let view = note.object as? UIView, view !== textView, view.window === window else { return }
+        cancelDictation()
+    }
+
+    private func dictate() {
+        // A stale Finish tap may cancel an old take, but must never start
+        // a recording on the gateway that just replaced it.
+        if voice.isActive(for: self) {
+            guard let recording, owns(recording) else { cancelDictation(); bindDictation(); return }
+            voice.done()
+            return
+        }
+        bindDictation()
+        guard !voice.isActive, let window, let client = pageVoiceClient(), textView.isEditable,
+              textView.markedTextRange == nil else { return }
+        let take = PageVoice(client, window: window, page: id)
+        recording = take
+        guard owns(take) else { return }
+        textView.resignFirstResponder()
+        // The controller closes (and publishes idle) before delivering words
+        // or permission errors. Keep the identity through that final callback.
+        let draft = DictationDraft(textView) { [weak self, weak take] in
+            guard let take else { return false }
+            return self?.owns(take) == true
+        }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(wordsChanged), name: DictationController.wordsChanged, object: voice)
+        for name in [UITextView.textDidBeginEditingNotification, UITextField.textDidBeginEditingNotification] {
+            center.addObserver(self, selector: #selector(focusChanged(_:)), name: name, object: nil)
+        }
+        voice.start(in: take, for: self, draft: draft, onNotice: { [weak self] notice in
+            guard let self, self.owns(take), draft.unchanged, let host = self.host else { return }
             let alert = UIAlertController(title: notice.title, message: notice.message, preferredStyle: .alert)
             if notice.action == .openSettings {
                 alert.addAction(UIAlertAction(title: PrivacySettingsLink.openTitle, style: .default) { _ in
@@ -673,8 +750,23 @@ class PhonePageInput: ComposerView {
             alert.addAction(UIAlertAction(title: "OK", style: .cancel))
             host.present(alert, animated: true)
         }) { [weak self] words in
-            self?.insertDictation(words, focus: false)
+            guard let self, self.owns(take), draft.unchanged else { return }
+            self.insertDictation(words, focus: false)
         }
+        if !voice.isActive(for: self) { stopObservingTake() }
+    }
+
+    private func stopObservingTake() {
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: DictationController.wordsChanged, object: voice)
+        center.removeObserver(self, name: UITextView.textDidBeginEditingNotification, object: nil)
+        center.removeObserver(self, name: UITextField.textDidBeginEditingNotification, object: nil)
+    }
+
+    @objc private func wordsChanged() {
+        guard voice.isActive(for: self), voice.phase == .recording else { return }
+        guard let recording, owns(recording) else { cancelDictation(); return }
+        placeholder = voice.words.isEmpty ? "Listening…" : voice.words.whole
     }
 
     private func syncEnabled() {
@@ -686,6 +778,12 @@ class PhonePageInput: ComposerView {
         let active = voice.isActive(for: self)
         let recording = active && voice.phase == .recording
         dictateButton.isEnabled = recording || !voice.isActive
+        guard active || priorPlaceholder != nil else { return }
+        if active {
+            guard let take = self.recording, owns(take) else { cancelDictation(); return }
+        } else {
+            stopObservingTake()
+        }
         dictateButton.setSymbol(recording ? "stop.fill" : "mic", tint: recording ? HQPalette.red : nil)
         dictateButton.accessibilityLabel = recording ? "Finish dictation" : "Dictate"
         if textView.isEditable == active { textView.isEditable = !active }
@@ -750,9 +848,14 @@ private final class PageVoice: DictationSource {
     let profile = ""
     let voiceClient: any GatewayClient
 
-    init(_ context: MorePages.Context, page: String) {
-        memoScope = "\(context.account.id)|page|\(page)"
-        voiceClient = context.client
+    let accountID: String
+    weak var window: UIWindow?
+
+    init(_ client: any GatewayClient, window: UIWindow, page: String) {
+        accountID = client.account.id
+        memoScope = "\(accountID)|page|\(page)"
+        voiceClient = client
+        self.window = window
     }
 }
 

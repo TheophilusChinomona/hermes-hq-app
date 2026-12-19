@@ -9,6 +9,8 @@ import { addWordFix, fixDictation, stopTalk, talkQuestion } from '../src/shared/
 import { canRecord } from '../src/shared/availability'
 import { allowsRead } from '../src/shared/readOnly'
 import { extractFiles } from '../src/shared/messages'
+import { publicRows } from '../src/shared/continuity'
+import { lastShownMessage } from '../src/shared/chatPreview'
 import { shareMessage, transcript } from '../src/shared/transcript'
 import {
   canSendMemo,
@@ -17,6 +19,7 @@ import {
   memoDuration,
   memoGesture,
   memoRelease,
+  memoAsText,
   memoWords,
   messageWords,
   memoReference,
@@ -110,6 +113,29 @@ test('cancel wins a diagonal gesture, quick taps lock, long holds respect review
   ])
     assert.ok(!canSendMemo({ ...clean, [name]: ['unresolved'] }, true), name)
 })
+test('a sent memo reads as text in chat, previews and offline copies without losing the original or other files', () => {
+  const wire = memoReference('/files/voice-memo-3.m4a', 'Bring the oak sample.') + '\n\n@file:/files/music.wav\nOn Friday.'
+  const row: Message = { id: 'row:3', role: 'user', time: 1, ...extractFiles(wire, true) }
+  const original = structuredClone(row)
+  const cached = publicRows([row])
+  for (const shown of [memoAsText(row), cached[0], publicRows(cached)[0], lastShownMessage([row], true)!]) {
+    assert.equal(shown.isVoiceMemo, true)
+    assert.equal(shown.text, 'Bring the oak sample.\n\nOn Friday.')
+    assert.deepEqual(shown.files?.map((file) => file.name), ['music.wav'])
+    assert.doesNotMatch(JSON.stringify(shown), /voice-memo|MEDIA:/)
+  }
+  assert.deepEqual(row, original)
+  const typed = { ...row, files: row.files?.filter((file) => !file.memo) }
+  assert.equal(memoAsText(typed).isVoiceMemo, undefined)
+  assert.equal(publicRows([typed])[0].isVoiceMemo, undefined)
+  const reply = { ...row, role: 'assistant' as const }
+  assert.equal(memoAsText(reply), reply)
+  for (const marker of [missingWords, offWords]) {
+    const caption = extractFiles(memoReference('/files/voice-memo.wav', marker) + '\nJust my caption.', true)
+    assert.equal(memoAsText({ ...row, ...caption }).text, 'Just my caption.')
+  }
+})
+
 test('copy, share and export keep memo words and caption without the transport path', () => {
   for (const path of [
     '/private/mock/files/voice-memo-3.m4a',

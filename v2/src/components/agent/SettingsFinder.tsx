@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Search, X, type LucideIcon } from 'lucide-react'
 import { configurationResults, gatewayResults, preferenceResults } from '../../settingsSearch'
 import { matchWords, words } from '../../shared/agent'
@@ -42,8 +42,9 @@ export function SettingsFinder({
       : status === 'connecting'
         ? 'Connecting…'
         : 'Offline'
-  const results: Result[] = []
-  if (term) {
+  const results = useMemo(() => {
+    const results: Result[] = []
+    if (!term) return results
     const query = words(term)
     function add(result: Result) {
       if (!results.some((item) => item.name === result.name && item.detail === result.detail))
@@ -100,7 +101,8 @@ export function SettingsFinder({
         icon: Search,
         open: () => visit({ page: 'settings', query: term }),
       })
-  }
+    return results
+  }, [term, prefs, host, bot, groups, directory, visit])
   const selected = Math.min(index, results.length - 1)
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })

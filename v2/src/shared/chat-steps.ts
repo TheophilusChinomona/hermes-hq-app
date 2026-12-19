@@ -47,7 +47,14 @@ function repeatsCard(m: Message, group: Chunk | undefined, options: Options) {
   })
 }
 
+// show_first asks the model to explain before retrying. Keep the original
+// failure in Tool Calls, but omit this internal retry from chat.
+const contextHold = 'Context not shown yet. Always give brief context in chat before asking a question'
 function quietStep(m: Message) {
+  if (m.name === 'clarify' && m.toolFailed && !m.pending && !m.stopped) {
+    const error = jsonRecord(m.result).error ?? m.result
+    return typeof error === 'string' && error.startsWith(contextHold)
+  }
   return !m.toolFailed && !m.stopped && quietTools.has(m.name || '')
 }
 function eligible(m: Message) {

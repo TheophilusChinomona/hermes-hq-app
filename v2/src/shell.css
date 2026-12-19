@@ -375,6 +375,29 @@
   height: var(--row-height);
   flex: 1;
 }
+.gateway-row .icon-button.plain {
+  width: var(--control-size);
+  height: var(--control-size);
+}
+.mac-shell .gateway-menu {
+  gap: 4px;
+  padding-right: 4px;
+}
+.gateway-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--positive);
+}
+.gateway-dot[data-status='connecting'] {
+  background: transparent;
+  border: 2px solid var(--muted);
+}
+.gateway-dot[data-status='offline'] {
+  border-radius: 2px;
+  background: var(--danger);
+}
 .gateway-menu svg,
 .gateway-menu small,
 .waiting-chats > svg {
@@ -391,7 +414,7 @@
   color: var(--blue);
   padding: 0 6px;
 }
-.gateway-row button:hover,
+.gateway-row button:is(:hover, [aria-expanded='true']),
 .waiting-chats:hover {
   background: var(--hover);
 }

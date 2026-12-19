@@ -96,10 +96,11 @@ with contextlib.redirect_stdout(sys.stderr):
 print(json.dumps(dict(url=url, protocols=protocols, profile_id=endpoint.profile_id, instance_id=endpoint.instance_id)))
 `
 
-async function grant(profile: string, start: boolean, rooms: boolean) {
+async function grant(profile: string, start: boolean, rooms: boolean, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const { bin, env, cwd } = localCommand()
   const flags = start ? ['--start'] : []
-  const options = { cwd, env, timeout: start ? 75000 : 18000, windowsHide: true }
+  const options = { cwd, env, timeout: start ? 75000 : 18000, windowsHide: true, signal }
   const fast = bootstrap(profile)
   if (fast) {
     try {
@@ -113,6 +114,7 @@ async function grant(profile: string, start: boolean, rooms: boolean) {
       })
       return { output: stdout, expected: realpathSync(fast.home) }
     } catch {
+      signal?.throwIfAborted()
       /* fall through to the installed CLI for other layouts */
     }
   }
@@ -122,11 +124,11 @@ async function grant(profile: string, start: boolean, rooms: boolean) {
 
 // A one-use grant is read from stdout and passed straight to the WebSocket.
 // Never forward the subprocess error object (it contains stdout) to the UI.
-export async function attach(profile = 'default', start = false, rooms = false): Promise<GatewayConnection> {
+export async function attach(profile = 'default', start = false, rooms = false, signal?: AbortSignal): Promise<GatewayConnection> {
   if (!validProfile(profile)) throw new Error('Invalid Hermes profile name.')
   let record: Awaited<ReturnType<typeof grant>>
   try {
-    record = await grant(profile, start, rooms)
+    record = await grant(profile, start, rooms, signal)
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT')
       throw new Error('Install Hermes Agent or set HQ_BOT_HERMES to the path of the Hermes CLI.')
@@ -169,8 +171,9 @@ export function clientFor(
     client: { name: 'hq-bot', version: pkg.version },
     connect:
       remote ??
-      (async (initial) => {
-        const grant = await attach(profile, start && initial, rooms)
+      (async (initial, _recover, signal) => {
+        const grant = await attach(profile, start && initial, rooms, signal)
+        signal?.throwIfAborted()
         const origin=new URL(grant.url).origin
         gatewayOrigin.set(client,origin)
         gatewayBinding.set(client,{origin:origin.replace(/^ws/,'http'),instance_id:grant.instance_id,profile_id:grant.profile_id})

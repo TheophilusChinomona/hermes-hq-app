@@ -353,14 +353,17 @@ export function expiresAt(card:Card){
  const explicit=millis(raw) || (typeof raw==='string' && raw.includes('T')?Date.parse(raw):0)
  return Math.min(explicit||Infinity,card.deadline??Infinity)
 }
+function sameIdentity(a?: string[], b?: string[]) {
+  return a === b || (!!a && !!b && a.length === b.length && a.every((part, i) => part === b[i]))
+}
 export function reviewWindow(card:Card, later:Message[]) {
  if(!['order','shopping','flight','hotel','proactive','ask','draft','clarify'].includes(card.kind))return {later,replaced:false}
  const boundary=later.findIndex(row=>(card.kind==='order' && row.role==='tool' && row.name==='order_card') ||
    cardsFor(row).some(c=>c.kind===card.kind &&
    (card.kind==='draft'?c.target===card.target:
-    card.kind==='shopping'?JSON.stringify(c.identity)===JSON.stringify(card.identity):
+    card.kind==='shopping'?sameIdentity(c.identity,card.identity):
     card.kind==='clarify'?c.fixedId===card.fixedId:
-    card.kind==='ask'?JSON.stringify(c.identity)===JSON.stringify(card.identity):true)))
+    card.kind==='ask'?sameIdentity(c.identity,card.identity):true)))
  return boundary<0?{later,replaced:false}:{later:later.slice(0,boundary),replaced:true}
 }
 export function bookings(cards:Card[],ids:string[],later:Message[],queued:string[]) {

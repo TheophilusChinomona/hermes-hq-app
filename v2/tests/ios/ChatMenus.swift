@@ -2,6 +2,38 @@ import XCTest
 
 extension PhoneDock {
     @MainActor
+    func checkSentVoiceMemo(_ app: XCUIApplication, shot: (String) -> Void) {
+        let tip = app.buttons["memo.tip.close"]
+        if tip.waitForExistence(timeout: 2) { tip.tap() }
+        let all = app.descendants(matching: .any)
+        func label(_ words: String) -> XCUIElement {
+            all.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+        }
+        XCTAssertTrue(label("You sent a voice memo. I prefer the darker finish.").waitForExistence(timeout: 8))
+        shot("Sent voice memo")
+        XCTAssertTrue(label("You sent a voice memo. My backup choice.").exists)
+        XCTAssertTrue(label("Compare the two samples.").exists)
+        XCTAssertFalse(label("You sent a voice memo. Compare the two samples.").exists)
+        XCTAssertTrue(label("Voice memo (no transcript)").exists)
+        XCTAssertFalse(label("MEDIA:").exists)
+        for id in ["memo.play", "memo.wave", "memo.speed", "memo.retry", "memo.transcript"] {
+            XCTAssertFalse(all[id].firstMatch.exists, id)
+        }
+        app.buttons["chat.more"].firstMatch.tap()
+        let find = app.buttons.matching(NSPredicate(format: "identifier == 'chat.more.find' OR label == 'Find'")).firstMatch
+        XCTAssertTrue(find.waitForExistence(timeout: 5))
+        find.tap()
+        let field = app.textFields["chat.find.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        dismissKeyboardTutorial(app)
+        field.typeText("darker finish")
+        XCTAssertTrue(app.staticTexts["chat.find.count"].wait(for: \.label, toEqual: "1 of 1", timeout: 6))
+        app.buttons["chat.find.done"].tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(label("I prefer the darker finish.").exists)
+    }
+
+    @MainActor
     func checkNameChat(_ app: XCUIApplication, composer: XCUIElement, shot: (String) -> Void) {
         func tap(_ item: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
             XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 10), file: file, line: line)

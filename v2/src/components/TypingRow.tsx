@@ -40,7 +40,8 @@ function Waiting({ bot, t, calls, onOpen }: Props) {
         <i />
         <i />
       </span>
-      <span className="ellipsis" role="status" title={t.waitingReason}>
+      {/* ChatAnnouncements owns live updates. Keep the current step available on demand. */}
+      <span className="ellipsis" title={t.waitingReason}>
         {label}
       </span>
       {clock && (

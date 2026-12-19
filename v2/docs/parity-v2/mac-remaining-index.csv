@@ -318,7 +318,7 @@ Y32,Preferences,New Chat shortcut project,Mac control,"QA06, QA20, OS01","hqn.ne
 Y33,Preferences,System shortcut Bot,Mac control,"QA06, QA20, OS01, OS04",hqn.shortcutDefaultBot / Use the selected default only when the shortcut has no explicit target.,mac-preferences.csv
 Y34,Preferences,Ask for a project,Mac control,"QA04, QA20","hqn.newChatAsksProject / Resolve the Bot, chat mode and project against current choices. Stale project references cannot confer file access.",mac-preferences.csv
 Y35,Preferences,Send while busy,Mac control,"QA11, QA20","hqn.sendWhileBusy / Choose automatic routing, steering or queuing during a reply.",mac-preferences.csv
-Y36,Preferences,Compact or classic composer,Mac control,"QA08, QA20",hqn.composerStyle / Compact and classic composer layouts preserve the current draft.,mac-preferences.csv
+Y36,Preferences,Legacy composer layout,Compatibility,"QA08, QA20",hqn.composerStyle / Keep the value for older clients. Always use the single-row layout and preserve the draft.,mac-preferences.csv
 Y37,Preferences,Wait for a fresh catalog,Mac control,"QA08, QA20",hq.models.waitForCatalog / Favorites can wait for the current catalog. Folded providers remain searchable.,mac-preferences.csv
 Y38,Preferences,Completion sound,Mac control,"QA20, OS09",hqn.completionSoundOn / 14 v1 presets retain their selection while muted. The two additional sounds stay local.,mac-preferences.csv
 Y39,Preferences,Completion sound variant,Mac control,"QA20, OS09",hqn.completionSoundVariant / 14 v1 presets retain their selection while muted. The two additional sounds stay local.,mac-preferences.csv

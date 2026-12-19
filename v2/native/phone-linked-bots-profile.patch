@@ -1,0 +1,148 @@
+--- a/App/Debug/AllGatewaysDemo.swift
++++ b/App/Debug/AllGatewaysDemo.swift
+@@ -76,6 +76,14 @@
+         CloudSleepTracker.shared.markSleeping(cloudAccount.baseURL)
+ 
+         let now = Date().timeIntervalSince1970
++        var triage: [(role: String, text: String)] = []
++        if linking, ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedStress") {
++            for row in 1...998 {
++                triage.append((row.isMultiple(of: 2) ? "assistant" : "user",
++                               "Review \(row) · " + (row.isMultiple(of: 2) ? "All studio lights are off." : "Check the lights.")))
++            }
++        }
++        triage += [("user", "Anything waiting in triage?"), ("assistant", "All clear — nothing urgent right now.")]
+         var fixtures: [String: DemoGatewayFixture] = [
+             studioAccount.id: DemoGatewayFixture(
+                 account: studioAccount,
+@@ -156,7 +164,7 @@
+                         name: "ivy", displayName: "Ivy", role: "Triage",
+                         pinned: false, sessionId: "home-ivy-s1",
+                         preview: "Queue is clear and sensors are green.",
+-                        lastActive: now - 2400, messageCount: 2
++                        lastActive: now - 2400, messageCount: triage.count
+                     ),
+                 ],
+                 activeProfiles: [],
+@@ -165,10 +173,7 @@
+                         ("user", "Status report from Home Server?"),
+                         ("assistant", "Promoted via MultiGatewayPool without closing Mac Studio's socket, and Tools refreshed to Home Server automatically."),
+                     ],
+-                    "home-ivy-s1": [
+-                        ("user", "Anything waiting in triage?"),
+-                        ("assistant", "All clear — nothing urgent right now."),
+-                    ],
++                    "home-ivy-s1": triage,
+                 ]
+             ),
+         ]
+@@ -391,8 +396,8 @@
+                 let sid = String(comps[idx + 1]).removingPercentEncoding ?? ""
+                 var rows = historyRows(for: sid)
+                 if sid == "home-ivy-s1", state.withLock({ $0.triageSent }) {
+-                    rows.append(["id": 3, "role": "user", "content": "Check triage"])
+-                    rows.append(["id": 4, "role": "assistant", "content": "Triage checked on Home Server."])
++                    rows.append(["id": rows.count + 1, "role": "user", "content": "Check triage"])
++                    rows.append(["id": rows.count + 1, "role": "assistant", "content": "Triage checked on Home Server."])
+                 }
+                 let obj: [String: Any] = ["messages": rows, "count": rows.count, "has_more": false]
+                 if let data = try? JSONSerialization.data(withJSONObject: obj) { return data }
+@@ -437,15 +442,31 @@
+                   params["text"]?.string == "Check triage" else {
+                 throw RPCError(code: -1, message: "Wrong linked chat")
+             }
+-            state.withLock { $0.triageSent = true }
+             let streams = state.withLock { Array($0.events.values) }
+             for stream in streams {
+                 stream.yield(GatewayEvent(type: "message.start", sessionId: id, seq: nil, payload: [:]))
+-                stream.yield(GatewayEvent(
+-                    type: "message.complete", sessionId: id, seq: nil,
+-                    payload: ["text": "Triage checked on Home Server.", "status": "complete"]
+-                ))
+             }
++            let stress = ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedStress")
++            Task {
++                if stress {
++                    for tick in 1...240 {
++                        try await Task.sleep(for: .milliseconds(50))
++                        guard !isShutDown else { return }
++                        let text = tick == 1 ? "Reviewing sensors " : "\(tick) "
++                        for stream in streams {
++                            stream.yield(GatewayEvent(type: "message.delta", sessionId: id, seq: nil,
++                                                      payload: ["text": .string(text)]))
++                        }
++                    }
++                }
++                state.withLock { $0.triageSent = true }
++                for stream in streams {
++                    stream.yield(GatewayEvent(
++                        type: "message.complete", sessionId: id, seq: nil,
++                        payload: ["text": "Triage checked on Home Server.", "status": "complete"]
++                    ))
++                }
++            }
+             return ["status": "started"]
+ 
+         case "session.history":
+--- a/App/Bots/LinkedBots.swift
++++ b/App/Bots/LinkedBots.swift
+@@ -753,6 +753,9 @@
+     @ObservationIgnored private var deadline: Task<Void, Never>?
+     @ObservationIgnored private var sending: Task<Void, Never>?
+ 
++    #if DEBUG && targetEnvironment(simulator)
++    private let profile = LinkedBotProfile.enabled ? LinkedBotProfile() : nil
++    #endif
+     let transcript = LinkedBotTranscript()
+     private(set) var loading = true
+     private(set) var error: String?
+@@ -771,7 +774,14 @@
+     var checking: Bool { validationToken != nil }
+     var draft: String {
+         get { composer?.text ?? "" }
+-        set { if visible { composer?.edit(newValue) } }
++        set {
++            guard visible else { return }
++            #if DEBUG && targetEnvironment(simulator)
++            let start = CACurrentMediaTime()
++            defer { profile?.edited(since: start) }
++            #endif
++            composer?.edit(newValue)
++        }
+     }
+ 
+     init(links: LinkedBots, source: LinkedBots.Source, row: LinkedBotRow, readOnly: Bool) {
+@@ -786,6 +796,9 @@
+     func start() async {
+         guard !Task.isCancelled else { return }
+         visible = true
++        #if DEBUG && targetEnvironment(simulator)
++        profile?.begin()
++        #endif
+         if let client {
+             if valid(client) { sync(.reset) }
+             return
+@@ -877,7 +890,13 @@
+             if receipt == nil { stop() }
+             return
+         }
++        #if DEBUG && targetEnvironment(simulator)
++        let start = CACurrentMediaTime()
++        #endif
+         transcript.apply(change, messages: live.messages, index: live.indexById)
++        #if DEBUG && targetEnvironment(simulator)
++        profile?.applied(change, rows: transcript.rows.count, since: start)
++        #endif
+         loading = !live.openSettled
+         hasOlder = live.hasOlder && !live.isLoadingOlder
+         status = sendStatus(live, client: client)
+@@ -1014,6 +1033,9 @@
+     }
+ 
+     func leave() {
++        #if DEBUG && targetEnvironment(simulator)
++        profile?.finish()
++        #endif
+         visible = false
+         if composer != nil { LinkedBotDrafts.shared.flush() }
+         if let live { checkReceipt(live) }

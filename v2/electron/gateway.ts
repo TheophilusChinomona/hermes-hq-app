@@ -45,7 +45,8 @@ import { cleanPreviewText } from '../src/hq/bot-preview'
 import { lastShownMessage } from '../src/shared/chatPreview'
 import { displayText, hiddenBody, hiddenMessage } from '../src/shared/displayContent'
 import { visibleRow } from '../src/shared/timeline'
-import { DisplayHistory } from './displayHistory'
+import { checkpoint, DisplayHistory } from './displayHistory'
+import { publicRows } from '../src/shared/continuity'
 import { compressionReceipt } from './compression'
 
 const TITLE = 'Bot Chat'
@@ -105,6 +106,9 @@ function sessionCreationError(error: unknown) {
     return new Error('This gateway doesn’t support working folders. Your message was not sent. Update Hermes or clear the default folder in Typing & shortcuts.')
   return error
 }
+class SessionChanged extends Error {}
+class RenamedSession extends Error {}
+
 export class Hermes {
   defaultFolder?: (profile:string)=>Promise<string>
   private async newChatFolder(profile:string){
@@ -115,7 +119,13 @@ export class Hermes {
   private clients = new Map<string, GatewayClient>()
   // A transport can reconnect without the wrapper object changing. Guard
   // delayed reads and sends against both a new account and a new socket.
-  private connections = new WeakMap<GatewayClient, symbol>()
+  private connections = new WeakMap<GatewayClient, number>()
+  private nextConnection = 0
+  // Reading a scope must never start a new client after logout or disposal.
+  connectionId(profile: string) {
+    const client = this.clients.get(profile)
+    return client && this.connections.get(client)
+  }
   private currentConnection(profile: string, client: GatewayClient) {
     const connection = this.connections.get(client)
     return () => this.clients.get(profile) === client && this.connections.get(client) === connection
@@ -137,6 +147,13 @@ export class Hermes {
   private compressions = new Set<string>()
   private compressionPlans = new Map<string, {focus:string;revision:number;generation:number;current:() => boolean}>()
   private subscriptions = new Map<string, string>()
+  private historyChecks = new Map<string, { token: string; stamp: string; until: number; current: () => boolean }>()
+  private historyVersion = new Map<string, number>()
+  private invalidateHistory(profile: string) {
+    this.historyVersion.set(profile, (this.historyVersion.get(profile) ?? 0) + 1)
+    this.previewCache.delete(profile)
+    for (const key of this.historyChecks.keys()) if (key.startsWith(profile + '::')) this.historyChecks.delete(key)
+  }
   private requests = new Map<string, { frame: ServerRequest; question: Question }>()
   private promptDeadlines = new Map<string, number>()
   private deadline(profile: string, sid: string, id: string, p: Record<string, unknown>) {
@@ -159,7 +176,19 @@ export class Hermes {
     private makeClient = clientFor,
     private browser?:{preview:(profile:string,frame:ServerRequest)=>Promise<void>;revoke:(profile?:string)=>void},
   ) {}
-  forgetProfile(profile:string){
+  // Only a confirmed rename may temporarily pair the old display handle
+  // with the same main chat. The session stays read-only during the rescan.
+  private renamed?: { from: string; to: string; sid: string; path: string; until: number }
+  forgetProfile(profile:string, renamedTo?:string){
+    if (this.renamed?.to === profile) this.renamed = undefined
+    if (renamedTo) {
+      const before = this.profiles.rows.get(profile)?.canonical_session
+      const after = this.profiles.rows.get(renamedTo)
+      const sid = before?.resolved_id || before?.id
+      if (sid && after?.path && sid === (after.canonical_session?.resolved_id || after.canonical_session?.id))
+        this.renamed = { from: profile, to: renamedTo, sid, path: after.path, until: Date.now() + 60_000 }
+    }
+    this.invalidateHistory(profile)
     this.commandHistory.disconnect(profile)
     this.creating.delete(profile)
     this.commands.clear(profile)
@@ -181,6 +210,7 @@ export class Hermes {
     this.profiles.local.delete(profile)
   }
   close() {
+    this.files.thumbnails?.clear()
     this.commands.clear()
     this.commandHistory.disconnect()
     this.finishedProcesses.clear()
@@ -193,6 +223,9 @@ export class Hermes {
     this.clients.forEach((c) => c.kill())
     this.clients.clear()
     this.subscriptions.clear()
+    this.historyChecks.clear()
+    this.historyVersion.clear()
+    this.renamed = undefined
     this.displayHistory.forget()
     this.workspaces.clear()
     this.compressionPlans.clear()
@@ -212,8 +245,12 @@ export class Hermes {
     if (prior) return prior
     const c = this.makeClient(profile, start)
     this.clients.set(profile, c)
+    this.connections.set(c, ++this.nextConnection)
+    let reconnecting = false
     c.on('event', (e: GatewayEvent) => {
       if (this.clients.get(profile) !== c) return
+      if (e.type === 'gateway.reconnecting') reconnecting = true
+      if (e.type === 'gateway.ready' || e.type === 'gateway.start_timeout') reconnecting = false
       if (e.type === 'gateway.ready')reachability(c).socket(true)
       if (e.type === 'gateway.reconnecting')reachability(c).reconnect()
       if (e.type === 'gateway.start_timeout')reachability(c).socket(false)
@@ -222,14 +259,15 @@ export class Hermes {
     c.on('request', (r: ServerRequest) => {
       if (this.clients.get(profile) === c) this.onRequest(profile, r)
     })
-    c.on('exit', () => this.offline(profile, c))
+    c.on('exit', () => this.offline(profile, c, reconnecting))
     c.start()
     c.drain()
     return c
   }
-  private offline(profile: string, c: GatewayClient) {
+  private offline(profile: string, c: GatewayClient, reconnecting = false) {
     if (this.clients.get(profile) !== c) return
-    this.connections.set(c, Symbol())
+    this.connections.set(c, ++this.nextConnection)
+    this.invalidateHistory(profile)
     this.creating.delete(profile)
     this.commandHistory.disconnect(profile)
     this.commands.clear(profile)
@@ -239,7 +277,9 @@ export class Hermes {
     for (const k of this.subscriptions.keys()) if (k.startsWith(profile + '::')) this.subscriptions.delete(k)
     for (const k of this.requests.keys()) if (JSON.parse(k)[0] === profile) this.requests.delete(k)
     this.browser?.revoke(profile)
-    this.emit({ kind: 'connection', profile, state: 'offline' })
+    // A transport exit follows gateway.reconnecting synchronously. Preserve
+    // that event so the renderer doesn't start a second recovery timer.
+    if (!reconnecting) this.emit({ kind: 'connection', profile, state: 'offline' })
   }
   private async processClosed(profile: string, sid: string, id: string) {
     const client = this.clients.get(profile)
@@ -264,11 +304,16 @@ export class Hermes {
   }
   private onEvent(profile: string, e: GatewayEvent) {
     const { type, session_id: sid } = e
+    if (type === 'sessions.changed' || type.startsWith('gateway.')) this.invalidateHistory(profile)
+    else if (sid && chatEvents.has(type)) {
+      this.historyChecks.delete(keyFor(profile, sid))
+      this.historyVersion.set(profile, (this.historyVersion.get(profile) ?? 0) + 1)
+    }
     if(type==='gateway.ready')this.outputs.ready(profile,record(e.payload).performance)
     if (type === 'gateway.ready' || type === 'gateway.reconnecting' || type === 'gateway.start_timeout') {
       if (type !== 'gateway.ready') {
         const client = this.clients.get(profile)
-        if (client) this.connections.set(client, Symbol())
+        if (client) this.connections.set(client, ++this.nextConnection)
         this.creating.delete(profile)
         this.commandHistory.disconnect(profile)
         this.commands.clear(profile)
@@ -752,6 +797,7 @@ export class Hermes {
     }
   }
   async preview(profile: string): Promise<Partial<Bot>> {
+    const version = this.historyVersion.get(profile)
     const row = await this.registry(profile),
       sid = storedId(row)
     if (!sid || !row) return {}
@@ -775,10 +821,11 @@ export class Hermes {
       preview: short(cleanPreviewText(last?.text), 200),
       lastActive: Math.max(rows.at(-1)?.time ?? 0, millis(row.last_active_at)),
     }
-    this.previewCache.set(profile, { stamp, preview })
+    if (version === this.historyVersion.get(profile)) this.previewCache.set(profile, { stamp, preview })
     return preview
   }
-  async page(profile: string, sid: string, cursor?: string, limit = HISTORY_PAGE_SIZE): Promise<Page> {
+  async page(profile: string, sid: string, cursor?: string, limit = HISTORY_PAGE_SIZE,
+    verified?: (page: Page) => void): Promise<Page> {
     const client = this.client(profile)
     const current = this.currentConnection(profile, client)
     const source = await readTranscriptPage(client, sid, limit, cursor)
@@ -788,7 +835,11 @@ export class Hermes {
     const rows = toMessages(source.rows,(row,text)=>this.outputs.capture(profile,sid,row,text),row=>this.shots?.capture(profile,sid,row))
     this.editCache.apply(profile,sid,rows)
     this.files.track(rows, this.workspaces.get(keyFor(profile, sid)),profile,sid)
-    if (limit === HISTORY_PAGE_SIZE) await this.files.thumbnails(rows, this.profiles.rows.get(profile)?.path)
+    if (source.session_id === sid) verified?.({ rows, next: source.next_cursor ?? undefined })
+    if (limit === HISTORY_PAGE_SIZE && this.files.thumbnails) {
+      const home = this.profiles.rows.get(profile)?.path
+      this.files.thumbnails.offer(rows, home, () => current() && this.profiles.rows.get(profile)?.path === home)
+    }
     return { rows, next: source.next_cursor ?? undefined, reset: source.reset }
   }
   // Only an explicit continuation of an attached conversation can request
@@ -838,11 +889,22 @@ export class Hermes {
       omit_messages: true,
     })
     if (snap.session_id !== sid || !current())
-      throw Error('The conversation changed. Reopen it before continuing.')
+      throw new SessionChanged('The conversation changed. Reopen it before continuing.')
+    if (snap.info?.profile_name && snap.info.profile_name !== profile) {
+      const move = this.renamed
+      const row = this.profiles.rows.get(profile)
+      if (move && move.from === snap.info.profile_name && move.to === profile && move.sid === sid &&
+          move.until > Date.now() && !this.profiles.rows.has(move.from) && row?.path === move.path &&
+          (row.canonical_session?.resolved_id || row.canonical_session?.id) === sid &&
+          (!snap.stored_session_id || snap.stored_session_id === sid))
+        throw new RenamedSession('Refresh when the gateway has finished updating the Bot handle.')
+      throw new SessionChanged('The conversation changed. Reopen it before continuing.')
+    }
+    if (this.renamed?.to === profile && this.renamed.sid === sid) this.renamed = undefined
     this.attachSession(profile, snap)
     return snap
   }
-  async open({ profile, sid: explicit, connect }: Ops['open'][0]): Promise<Chat> {
+  async open({ profile, sid: explicit, connect, historyToken, opening, background }: Ops['open'][0]): Promise<Chat> {
     if (connect) {
       const old = this.clients.get(profile)
       if (old) {
@@ -859,10 +921,59 @@ export class Hermes {
     const current = this.currentConnection(profile, client)
     const hold = client.holdAttach(sid)
     let snapshot: W.CanonicalSnapshot | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const key = keyFor(profile, sid)
+    const version = this.historyVersion.get(profile)
+    const saved = this.historyChecks.get(key)
+    const check = historyToken && saved?.token === historyToken && saved.until > Date.now() &&
+      saved.current() && this.hasChat(profile, sid) ? saved : undefined
+    // The canonical profile registry independently binds the main chat.
+    // For an explicit side chat wait for its authenticated attach first.
+    const scoped = !explicit || this.hasChat(profile, sid)
+    let attached = false, ahead = false, exact = false
+    const page = () => this.page(profile, sid, undefined, HISTORY_PAGE_SIZE, first => {
+      exact = true
+      ahead = !attached
+      if (!opening || (!scoped && !attached) || timer) return
+      // Publish only inert, public text from the requested profile and exact
+      // session. Fast opens avoid a second IPC and render altogether.
+      timer = setTimeout(() => {
+        if (!current() || version !== this.historyVersion.get(profile)) return
+        const rows = publicRows(first.rows).filter(row => row.text)
+        if (rows.length) this.emit({ kind: 'openingHistory', id: opening, profile, sid, rows })
+      }, 100)
+    })
     try {
-      const [read, attach] = await Promise.allSettled([this.page(profile, sid), this.subscribe(profile, sid)])
+      const resume = this.subscribe(profile, sid).then(snap => {
+        attached = true
+        return snap
+      })
+      if (background && explicit) {
+        const snap = await resume
+        if (!current()) throw Error('The connection changed. Reopen the chat.')
+        // Subscribe without certifying the retained rows. A non-idle snapshot
+        // needs the normal page, prompt reconciliation and recovery review.
+        if (!snap.running && !snap.prompts?.length && !snap.pending?.length && !snap.open_requests?.length &&
+            ![...this.requests].some(([key, r]) => key === ref(profile, sid, r.frame.id))) {
+          snapshot = snap
+          this.historyChecks.delete(key)
+          return { ...base, sid, subscriptionOnly: true, seq: snap.last_sequence,
+            epoch: snap.replay_epoch, generation: snap.execution_generation }
+        }
+      }
+      const history = check ? resume.then(snap => {
+        if (!current()) throw Error('The connection changed. Reopen the chat.')
+        if (this.historyChecks.get(key) === check && check.stamp === checkpoint(snap) &&
+            !snap.running && !snap.prompts?.length && !snap.pending?.length && !snap.open_requests?.length) {
+          return undefined
+        }
+        return page()
+      }, () => page()) : page()
+      const [read, attach] = await Promise.allSettled([history, resume])
       if (!current()) throw Error('The connection changed. Reopen the chat.')
       if (read.status === 'rejected') throw read.reason
+      if (attach.status === 'rejected' && (attach.reason instanceof SessionChanged ||
+          (attach.reason instanceof RenamedSession && !exact))) throw attach.reason
       if (attach.status === 'rejected')
         return {
           ...base,
@@ -871,15 +982,19 @@ export class Hermes {
           readonly: 'This conversation is available to read only. ' + (attach.reason as Error).message,
         }
       snapshot = attach.value
+      // A compact page has no revision. If it won the race with resume,
+      // fetch the authoritative page again behind the new replay fence.
+      const reuse = read.value === undefined && check && this.historyChecks.get(key) === check
+      const result = reuse ? { rows: [] } : !read.value || ahead ? await page() : read.value
       const { session_id, info, prompts = [], pending = [] } = snapshot
       if (session_id !== sid || (info.profile_name && info.profile_name !== profile))
         throw Error('The conversation changed. Reopen it before continuing.')
       // Retain the first attach fence so events during the optional read
       // are replayed. Discard any result from another snapshot or page.
-      await this.displayHistory.open(profile,read.value,snapshot,omit_messages =>
+      if (!reuse) await this.displayHistory.open(profile,result,snapshot,omit_messages =>
         client.request<W.CanonicalSnapshot>('session.resume',{session_id:sid,omit_messages}))
       if (!current()) throw Error('The connection changed. Reopen the chat.')
-      this.files.track(read.value.rows, info.cwd ?? undefined,profile,sid)
+      this.files.track(result.rows, info.cwd ?? undefined,profile,sid)
       if (Array.isArray(snapshot.open_requests)) {
         const open = new Set(snapshot.open_requests.map((row) => row.id))
         for (const [key, { frame }] of this.requests)
@@ -888,8 +1003,23 @@ export class Hermes {
       const requests = [...this.requests]
         .filter(([key, r]) => key === ref(profile, session_id, r.frame.id))
         .map(([, r]) => r.question)
+      const eligible = (reuse || exact) && version === this.historyVersion.get(profile) &&
+        info.profile_name === profile && Number.isSafeInteger(snapshot.authority_epoch) &&
+        !snapshot.running && !requests.length && !prompts.length && !pending.length &&
+        !snapshot.open_requests?.length && snapshot.subscription_id && snapshot.replay_epoch &&
+        snapshot.stored_session_id && [snapshot.revision, snapshot.message_count, snapshot.last_sequence,
+          snapshot.execution_generation].every(Number.isSafeInteger)
+      const verified = eligible ? (reuse ? check : {
+        token: crypto.randomUUID(), stamp: checkpoint(snapshot), until: Date.now() + 30_000, current,
+      }) : undefined
+      if (verified) {
+        this.historyChecks.set(key, verified)
+        if (this.historyChecks.size > 64) this.historyChecks.delete(this.historyChecks.keys().next().value!)
+      } else this.historyChecks.delete(key)
       return {
-        ...read.value,
+        ...result,
+        ...(verified && { historyToken: verified.token }),
+        ...(reuse && { reuseHistory: true }),
         sid: session_id,
         title: info.title ?? undefined,
         running: snapshot.running,
@@ -921,6 +1051,7 @@ export class Hermes {
         prompts: [...prompts.map((p) => this.pendingQuestion(profile, session_id, p)), ...requests],
       }
     } finally {
+      clearTimeout(timer)
       client.settleAttach(hold, snapshot)
     }
   }
@@ -965,6 +1096,7 @@ export class Hermes {
         throw new Error('Hermes could not confirm disconnection. Check the provider in interactive setup.')
       }
     } else throw new Error('Confirm the provider to disconnect.')
+    this.emit({ kind: 'usageChanged', profile: q.profile, accounts: true })
   }
   async sessionControl(q: Ops['sessionControl'][0]) {
     const { profile, sid, action, revision, args } = q

@@ -34,7 +34,7 @@ Y32,New Chat shortcut project,hqn.newChatKeyProject,Mac control,src/shared/synce
 Y33,System shortcut Bot,hqn.shortcutDefaultBot,Mac control,src/macShortcuts.ts,tests/mac-shortcuts.spec.ts,Use the selected default only when the shortcut has no explicit target.
 Y34,Ask for a project,hqn.newChatAsksProject,Mac control,src/shared/syncedControls.ts,tests/mac-controls.test.ts | tests/desktop-keys.spec.ts,"Resolve the Bot, chat mode and project against current choices. Stale project references cannot confer file access."
 Y35,Send while busy,hqn.sendWhileBusy,Mac control,src/shared/busyMode.ts,tests/busy-mode.test.ts,"Choose automatic routing, steering or queuing during a reply."
-Y36,Compact or classic composer,hqn.composerStyle,Mac control,src/components/Composer.tsx,tests/mac-themes.spec.ts,Compact and classic composer layouts preserve the current draft.
+Y36,Legacy composer layout,hqn.composerStyle,Compatibility,src/shared/sync.ts,tests/mac-themes.spec.ts | tests/mac-sync-matrix.test.ts,Keep the value for older clients. Always use the single-row layout and preserve the draft.
 Y37,Wait for a fresh catalog,hq.models.waitForCatalog,Mac control,src/components/Model.tsx,tests/model-controls.spec.ts,Favorites can wait for the current catalog. Folded providers remain searchable.
 Y38,Completion sound,hqn.completionSoundOn,Mac control,src/completionSound.ts,tests/mac-preferences.test.ts,14 v1 presets retain their selection while muted. The two additional sounds stay local.
 Y39,Completion sound variant,hqn.completionSoundVariant,Mac control,src/completionSound.ts,tests/mac-preferences.test.ts,14 v1 presets retain their selection while muted. The two additional sounds stay local.

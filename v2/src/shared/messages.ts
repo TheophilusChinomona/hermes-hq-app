@@ -7,7 +7,7 @@ import {parseMemo} from './voiceMemo'
 import type { Attachment, DesktopEvent, Message, Question, Thread } from './types'
 import {displayMetadata,rowReactions} from './reactions'
 import { displayText, hiddenBody, hiddenMessage, publicCommentary } from './displayContent'
-import { assistantMedia } from './mediaText'
+import { assistantMedia, placedMedia } from './mediaText'
 import {displayExtras} from './changedFiles'
 import { cardTool, conflictingOrderResult, deferredCard, jsonRecord } from './chatCards'
 import { hash, millis, record, string } from './identity'
@@ -89,13 +89,16 @@ export function attachmentOf(path: string): Attachment {
 }
 export function extractFiles(text: string, fromUser = false) {
   if (!fromUser) {
-    const media = assistantMedia(text)
+    const media = placedMedia(text)
+    const body = media.text.trim()
+    const lead = media.text.length - media.text.trimStart().length
     const files = media.paths.map(path => {
       const file = attachmentOf(path)
       if (media.folders?.has(path)) file.mime = 'inode/directory'
+      file.at = Math.min(body.length, Math.max(0, media.places.get(path)! - lead))
       return file
     })
-    return { text: media.text.trim(), files }
+    return { text: body, files }
   }
   const files: Attachment[] = []
   const memo = parseMemo(text)
@@ -361,6 +364,96 @@ export function withoutQueuedMessage(chat: Thread, id: string): Thread {
   }
 }
 
+type ChatEvent = Extract<DesktopEvent, { kind: 'chat' }>
+
+export const isStreamDelta = (ev: DesktopEvent): ev is ChatEvent =>
+  ev.kind === 'chat' && (ev.type === 'message.delta' || ev.type === 'thinking.delta' || ev.type === 'reasoning.delta')
+
+// Hold only the fields used by eventIn. A small public delta can accompany
+// an arbitrarily large private provider payload or reasoning trace.
+export function streamDelta(event: ChatEvent): ChatEvent {
+  const p = event.payload
+  const payload = hiddenBody(p) ? { display_kind: 'hidden' } :
+    event.type === 'message.delta' ? {
+      text: displayText(p),
+      replace: p.replace === true,
+      offset: typeof p.offset === 'number' ? p.offset : undefined,
+      segment: typeof p.segment === 'number' ? p.segment : undefined,
+      phase: p.phase === 'commentary' ? 'commentary' : undefined,
+    } : event.type === 'thinking.delta' ? { text: typeof p.text === 'string' ? p.text : '' } : {}
+  return { ...event, payload }
+}
+
+export class DeferredChat {
+  events: DesktopEvent[] = []
+  overflow = false
+  private chars = 0
+  destination?: Pick<ChatEvent, 'profile' | 'sid'>
+  push(event: DesktopEvent) {
+    if (event.kind === 'chat' && event.type === 'session.replay_gap') {
+      this.overflow = true
+      this.destination = { profile: event.profile, sid: event.sid }
+      this.events = this.events.filter(e => !isStreamDelta(e))
+      return
+    }
+    if (isStreamDelta(event)) {
+      if (this.overflow) return
+      // Charge each entry for its envelope as well as its content so even
+      // empty deltas are bounded. Do not merge across an unseen resume fence.
+      this.chars += 128 + (typeof event.payload.text === 'string' ? event.payload.text.length : 0)
+      if (this.chars > 2 * 1024 * 1024) {
+        // A truncated delta stream is not a valid transcript. Retain control
+        // events and receipts in order, then ask for the authoritative page.
+        this.overflow = true
+        this.destination = { profile: event.profile, sid: event.sid }
+        this.events = this.events.filter(e => !isStreamDelta(e))
+        return
+      }
+    }
+    this.events.push(event)
+  }
+}
+
+// Join only consecutive public appends with the same replay and segment
+// identity. Keep the first sequence for the bubble id and the last as cursor.
+// Overlap with the previous frame is resolved once by eventIn, in UTF-16.
+export function streamEvents(chat: Thread, events: ChatEvent[], now = Date.now()) {
+  for (let i = 0; i < events.length; i++) {
+    const first = events[i]
+    const p = first.payload
+    if (first.type !== 'message.delta' || hiddenBody(p) ||
+        (chat.streamId && chat.rows.at(-1)?.id !== chat.streamId) ||
+        (first.seq != null && chat.seq != null && first.epoch === chat.epoch && first.seq <= chat.seq)) {
+      chat = eventIn(chat, first, now)
+      continue
+    }
+    let text = displayText(p)
+    let end = i
+    while (text && end + 1 < events.length) {
+      const next = events[end + 1]
+      const q = next.payload
+      const seq = events[end].seq
+      if (next.type !== first.type || next.profile !== first.profile || next.sid !== first.sid ||
+          next.epoch !== first.epoch || next.run !== first.run || next.generation !== first.generation ||
+          next.seq !== (seq == null ? undefined : seq + 1) || q.replace || q.segment !== p.segment ||
+          q.phase !== p.phase || hiddenBody(q)) break
+      if (p.offset != null || q.offset != null) {
+        if (typeof p.offset !== 'number' || !Number.isSafeInteger(p.offset) || p.offset < 0 ||
+            q.offset !== p.offset + text.length) break
+      }
+      const append = displayText(q)
+      if (!append) break
+      text += append
+      end++
+    }
+    const next = eventIn(chat, end === i ? first :
+      { ...first, payload: { ...p, display_content: text } }, now)
+    chat = next !== chat && end > i && events[end].seq != null ? { ...next, seq: events[end].seq } : next
+    i = end
+  }
+  return chat
+}
+
 // Only the owning profile and session call this reducer. A reconnect may replay
 // part of a segment, including its last few UTF-16 code units.
 export function eventIn(
@@ -380,6 +473,14 @@ export function eventIn(
   }
   const cancelled = queueCancellation(chat, event)
   if (cancelled) return withoutQueuedMessage(next, cancelled)
+  // A previously stored receipt can be delivered again under a fresh sequence.
+  // It cannot settle the next admission or dismiss that admission's request.
+  if (type === 'message.complete') {
+    const active = chat.segmentBuffer?.run ?? chat.turn?.id
+    const saved = record(p.persisted_turn).final_assistant_row_id
+    if (active && active !== run && typeof saved === 'number' &&
+        chat.rows.some(m => m.role === 'assistant' && !m.pending && m.id === 'row:' + saved && m.run !== active)) return chat
+  }
   if (type.startsWith('subagent.')) {
     next.helpers = helperEvent(chat.helpers ?? [], type, p, now)
     return next
@@ -520,10 +621,15 @@ export function eventIn(
       // A gateway may revise an already streamed snapshot, including clearing it.
       let source = p.replace === true ? '' : old?.source ?? ''
       const offset = typeof p.offset === 'number' ? p.offset : source.length
-      source += delta.slice(Math.max(0, source.length - offset))
+      // A missing span can reverse the meaning of an answer. Only a replacement
+      // or an authoritative final body can make this segment trustworthy again.
+      const incomplete = p.replace !== true && (old?.incomplete || offset > source.length)
+      if (incomplete) source = ''
+      else source += delta.slice(Math.max(0, source.length - offset))
       const current = {
         id: old?.id ?? id,
         source,
+        ...(incomplete && { incomplete: true }),
         segment: segment ?? old?.segment,
         run: run ?? old?.run,
         since: old?.since ?? now,

@@ -1,5 +1,10 @@
+import { conversationFrame } from '../threadViews'
 import { composerMessage } from '../shared/backgroundText'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { shallow, useShallow } from 'zustand/shallow'
+import { cardReviews, cardRevision, reviewScope, reviewThread, type ReviewThread } from '../cardReview'
+import { useGatewayScope } from './sessionDirectory'
+import { gatewayScope } from '../sessionReads'
 import {
   ArrowUpRight,
   BadgeCheck,
@@ -72,6 +77,7 @@ function OfferPhotos({ card }: { card: Card }) {
     <div
       className="result-actions"
       role="group"
+      data-keep-history={index !== 0 || undefined}
       aria-label={'Photos of ' + card.title}
       onWheel={(event) => {
         if (event.ctrlKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return
@@ -279,8 +285,7 @@ function CardDetail({ card }: { card: Card }) {
 }
 
 function GoalResult(props: Context) {
-  const { card, chatKey } = props
-  const t = useHQ(s => s.threads[chatKey])
+  const { card, thread: t } = props
   const local = useHQ(s => !isRemote(s.host) && !isOpenClaw(s.host) && s.status === 'online')
   const canRead = local && !t.cachedAt && !t.loading && !t.error && !t.archived && !card.readOnly && !!t.sid
   const lookup = useResource(async () => {
@@ -308,8 +313,7 @@ function GoalResult(props: Context) {
   </>
 }
 
-function TaskActions({ card, chatKey }: { card: Card; chatKey: string }) {
-  const t = useHQ((s) => s.threads[chatKey])
+function TaskActions({ card, chatKey, thread: t }: Context) {
   const remote = useHQ((s) => isRemote(s.host))
   const [busy, wait] = useState(false)
   const [error, fail] = useState('')
@@ -330,7 +334,7 @@ function TaskActions({ card, chatKey }: { card: Card; chatKey: string }) {
   const disabled = !!card.readOnly || !online || readOnly || busy || !!t.readonly || !!t.archived || !!t.error || !!t.cachedAt || t.loading || t.submitting
   if (remote) return <small>Review this item on the gateway that owns Tasks.</small>
   async function act(action: 'accept' | 'decline' | 'undo' | 'done' | 'keep' | 'open' | 'move' | 'leave') {
-    if (disabled || get().threads[chatKey] !== t) return
+    if (disabled || !currentFrame(chatKey, t)) return
     wait(true)
     fail('')
     try {
@@ -338,7 +342,7 @@ function TaskActions({ card, chatKey }: { card: Card; chatKey: string }) {
       const current = await window.hq.call('tasks', { profile })
       const now=get()
       const owner=now.threads[chatKey]
-      if (!owner || owner.sid!==t.sid || owner.profile!==t.profile || owner.readonly || owner.archived ||
+      if (gatewayScope(now.host, now.gatewayTabs?.id) !== t.owner || !owner || owner.sid!==t.sid || owner.profile!==t.profile || owner.readonly || owner.archived ||
         owner.cachedAt || owner.loading || owner.error || owner.submitting || now.host?.readOnly || now.status!=='online' ||
         (now.key!==chatKey&&now.reply?.key!==chatKey))
         throw Error('Return to the original conversation.')
@@ -411,7 +415,7 @@ function TaskActions({ card, chatKey }: { card: Card; chatKey: string }) {
     <>
       {state && <p role="status">{state}</p>}
       {error && <p role="alert">{error}</p>}
-      <div className="result-actions">
+      <div className="result-actions" data-keep-history={!!(busy || state || error) || undefined}>
         {task ? (
           <>
             {data.closure === true && !state && (
@@ -461,7 +465,18 @@ function TaskActions({ card, chatKey }: { card: Card; chatKey: string }) {
   )
 }
 
+// Capture the full frame again at the start of an asynchronous trust check.
+function currentFrame(key: string, thread: ReviewThread) {
+  const state = get()
+  const frame = conversationFrame(state.threads[key])
+  const owner = gatewayScope(state.host, state.gatewayTabs?.id)
+  return frame && shallow(reviewThread(frame, owner), thread) ? frame : undefined
+}
+
 type Context = {
+  thread: ReviewThread
+  queued: string[]
+  latest: Message[]
   chatKey: string
   source: Message
   card: Card
@@ -474,7 +489,7 @@ type Context = {
 // The interoperable order ID excludes both options and the approval URL.
 // A receipt can be synced, but only the window that reviewed this exact
 // offer can resume its handoff. Store a digest, never the URL or account.
-async function handoffKey({ chatKey, source, card, token }: Context) {
+async function handoffKey({ chatKey, source, card, token }: Pick<Context, 'chatKey' | 'source' | 'card' | 'token'>) {
   const { host, threads } = get()
   const thread = threads[chatKey]
   const identity = [
@@ -493,7 +508,7 @@ async function handoffKey({ chatKey, source, card, token }: Context) {
   )
 }
 
-function ChoiceControls({ chatKey, source, card, token, previous, previousId, ids }: Context) {
+function ChoiceControls({ chatKey, source, card, token, previous, previousId, ids, thread, latest, queued }: Context) {
   const [selected, select] = useState<CardChoice>()
   const [entry, edit] = useState('')
   const questions=card.kind==='clarify'?words(card.data.questions):[]
@@ -505,13 +520,13 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
   const deciding = useRef(false)
   const [opened, setOpened] = useState(false)
   const [dismissing, setDismissing] = useState(false)
-  const thread = useHQ((s) => s.threads[chatKey])
   const online = useHQ((s) => s.status === 'online')
   const group = useRef<HTMLDivElement>(null)
   const returnTo = useRef<HTMLButtonElement | null>(null)
   const choices = cardChoices(card, previous)
   const expires = expiresAt(card)
-  const order = productOrder(card, thread.rows)
+  const reviews = cardReviews(thread.rows)
+  const order = productOrder(card, reviews.orderRows)
   const quote = order && cardsFor(order)[0]
   // A synced cancellation belongs to its own order, even on a gateway
   // which omitted the optional order ID from the tool response.
@@ -538,29 +553,33 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
     schedule()
     return () => clearTimeout(timer)
   }, [nextExpiry])
-  const at = thread.rows.indexOf(source)
-  const latest = thread.rows.slice(at + 1)
+  const at = reviews.positions.get(source) ?? -1
   const status = decisionState(
     card,
     token,
     latest,
-    thread.queued.filter(composerMessage).map((q) => q.text),
+    queued,
     Date.now(),
-    { orderId, ids, rows: thread.rows },
+    { orderId, ids, rows: reviews.orderRows },
   )
   const readOnly=useHQ(s=>s.host?.readOnly)
   const disabled =
-    readOnly || !token ||
+    readOnly || !token || at < 0 ||
     !online ||
     !thread.sid ||
     !!thread.readonly ||
     !!thread.archived ||
     !!thread.loading ||
+    !!thread.cachedAt ||
     !!thread.error ||
     !!thread.submitting ||
     sending || dismissing ||
-    !!thread.prompts.length ||
+    !!thread.prompts ||
     !!thread.held
+  useEffect(() => {
+    // A revoked or settled review must not reopen if its receipt disappears.
+    if (status && selected) select(undefined)
+  }, [status, selected])
   useEffect(() => {
     if (selected) group.current?.querySelector<HTMLElement>('textarea,button')?.focus({ preventScroll: true })
   }, [selected])
@@ -607,7 +626,7 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
   const blocked = needsIdle && (card.kind === 'order' || selected?.action === 'book')
   if (status && status !== 'Earlier request')
     return (
-      <small className="result-receipt">
+      <small className="result-receipt" data-keep-history={!!(sending || error || opened) || undefined}>
         <BadgeCheck size={14} />
         {status}
         {card.approval && status==='Sent to '+card.approval.service+' for approval' && expires>Date.now() &&
@@ -615,14 +634,15 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
           latest.filter(row => row.role === 'user' && row.decision?.id === token && row.delivery !== 'failed').length === 1 &&
           !reviewWindow(card,latest).replaced && <button type="button" className="result-link" disabled={disabled}
             onClick={async event=>{
-              if(!thread.sid || disabled || opening.current || event.detail > 1 || get().threads[chatKey]!==thread)return
+              const frame = currentFrame(chatKey, thread)
+              if(!thread.sid || disabled || opening.current || event.detail > 1 || !frame)return
               opening.current = true
               wait(true)
               fail('')
               try {
                 const key = await handoffKey({ chatKey, source, card, token })
                 const state = get()
-                if (state.threads[chatKey] !== thread || (state.key !== chatKey && state.reply?.key !== chatKey) ||
+                if (currentFrame(chatKey, thread) !== frame || (state.key !== chatKey && state.reply?.key !== chatKey) ||
                     !(Number(sessionStorage.getItem(key)) > Date.now())) {
                   fail('This window can’t verify the original approval. Check the service before requesting a new total.')
                   return
@@ -651,7 +671,8 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
     })
   }
   async function answer() {
-    if (!selected || disabled || blocked) return
+    const frame = currentFrame(chatKey, thread)
+    if (!selected || disabled || blocked || status || !frame) return
     if (['order', 'shopping', 'flight', 'hotel'].includes(card.kind)) {
       if (deciding.current) return
       deciding.current = true
@@ -661,7 +682,7 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
     try {
       const approval = card.approval && selected.action === 'pay'
         ? await handoffKey({ chatKey, source, card, token }) : undefined
-      if (approval && get().threads[chatKey] !== thread)
+      if (approval && currentFrame(chatKey, thread) !== frame)
         throw Error('The order changed. Review the latest total.')
       await answerCard(chatKey, source, card, token, selected, multiple?JSON.stringify(answers):entry, previousId)
       if (approval) sessionStorage.setItem(approval, String(expires))
@@ -676,7 +697,7 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
   }
   async function dismiss() {
     const { profile, sid } = thread
-    if (!sid || disabled || get().threads[chatKey] !== thread || at < 0) return
+    if (!sid || disabled || !currentFrame(chatKey, thread) || at < 0) return
     const stack = group.current?.closest('.result-stack')
     setDismissing(true)
     fail('')
@@ -717,6 +738,7 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
     <div
       ref={group}
       className="result-choice"
+      data-keep-history={!!(entry || answers.length || error || sending || dismissing) || undefined}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && selected && !sending) {
           e.preventDefault()
@@ -828,8 +850,8 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
   )
 }
 
-function Result({ card, chatKey, source, token, previous, previousId, ids }: Context) {
-  const t = useHQ((s) => s.threads[chatKey])
+function Result(props: Context) {
+  const { card, chatKey, source, token, thread: t } = props
   const claw = useHQ(s => isOpenClaw(s.host))
   const hidden = useHQ((s) => s.prefs.hiddenSuggestions)
   const Icon = glyphs[card.kind] || ClipboardList
@@ -839,7 +861,7 @@ function Result({ card, chatKey, source, token, previous, previousId, ids }: Con
   const legacy=hidden.includes(hiddenKey)
   if (source.questionDismissed) {
     // A real answer from another device takes precedence over local display state.
-    const { later } = reviewWindow(card, t.rows.slice(t.rows.indexOf(source) + 1))
+    const { later } = reviewWindow(card, props.latest)
     if (!later.some(row => row.decision?.id === token && row.delivery !== 'failed')) return (
       <DismissedQuestion detail={[card.title, ...card.details, card.body, card.note].filter(Boolean).join('\n')} />
     )
@@ -890,7 +912,7 @@ function Result({ card, chatKey, source, token, previous, previousId, ids }: Con
         {card.note && <small>{card.note}</small>}
       </div>
       <CardDetail card={card} />
-      {card.kind==='order' && <OrderLinks card={card} history={t.rows.slice(0, t.rows.indexOf(source))}/>}
+      {card.kind==='order' && <OrderLinks card={card} history={cardReviews(t.rows).catalogBefore(source)}/>}
       {card.kind==='proactive'&&deck.error&&<small>{deck.error} <button className="link" onClick={()=>void refreshDeck(t.profile,true)}>Refresh</button></small>}
       {card.link && (
         <button className="result-link" onClick={() => open(card.link!)}>
@@ -902,8 +924,8 @@ function Result({ card, chatKey, source, token, previous, previousId, ids }: Con
           <button className="secondary" onClick={() => showFile(img,undefined,chatKey)}>Open image</button>
         </InlineAttachment>
       )}
-      {!claw && ['task', 'offer', 'goal'].includes(card.kind) && <TaskActions card={card} chatKey={chatKey} />}
-      {!claw && (settled?<small className="result-receipt">{status==='expired'?'Expired':'Started'}</small>:<ChoiceControls {...{ chatKey, source, card, token, previous, previousId, ids }} />)}
+      {!claw && ['task', 'offer', 'goal'].includes(card.kind) && <TaskActions {...props} />}
+      {!claw && (settled?<small className="result-receipt">{status==='expired'?'Expired':'Started'}</small>:<ChoiceControls {...props} />)}
       {!claw && card.kind === 'proactive' && !card.readOnly && !settled && (
         <button className="result-link" disabled={!token||deck.readOnly} onClick={() => void deck.choose(token,'hide')}>
           Hide suggestion
@@ -913,21 +935,30 @@ function Result({ card, chatKey, source, token, previous, previousId, ids }: Con
   )
 }
 
-export function ResultCards({ chatKey, source, cards }: { chatKey: string; source: Message; cards: Card[] }) {
+export function ResultCards({ chatKey, source, cards }: CardStack) {
   if(cards.length&&cards.every(c=>c.kind==='files'))return <ChangedFiles cards={cards} chatKey={chatKey} source={source}/>
   return <ActionCards cards={cards} chatKey={chatKey} source={source}/>
 }
-function ActionCards({ chatKey, source, cards }: { chatKey: string; source: Message; cards: Card[] }) {
-  const [tokens, setTokens] = useState<{ source: Message; ids: string[] }>()
-  const thread = useHQ((s) => s.threads[chatKey])
-  const at = thread.rows.indexOf(source)
-  const later = thread.rows.slice(at + 1)
-  const ids = tokens?.source === source ? tokens.ids : []
+type CardStack = { chatKey: string; source: Message; cards: Card[] }
+function ActionCards(props: CardStack) {
+  const owner = useGatewayScope()
+  const thread = useHQ(useShallow(s => {
+    const frame = conversationFrame(s.threads[props.chatKey])
+    return frame && reviewThread(frame, owner)
+  }))
+  return thread ? <ReviewCards {...props} thread={thread} /> : null
+}
+function ReviewCards({ chatKey, source, cards, thread }: CardStack & { thread: ReviewThread }) {
+  const scope = reviewScope(thread.owner, chatKey, thread, source)
+  const revisions = cards.map(cardRevision)
+  const signature = JSON.stringify([scope, revisions])
+  const [tokens, setTokens] = useState<{ signature: string; ids: string[] }>()
+  const ids = tokens?.signature === signature ? tokens.ids : []
   useEffect(() => {
     let active = true
     Promise.all(cards.map(cardId))
       .then((ids) => {
-        if (active) setTokens({ source, ids })
+        if (active) setTokens({ signature, ids })
       })
       .catch(() => {
         if (active) toast('Reopen this result to verify it before answering.')
@@ -935,13 +966,16 @@ function ActionCards({ chatKey, source, cards }: { chatKey: string; source: Mess
     return () => {
       active = false
     }
-  }, [source])
-  const previousId = bookings(cards,ids,later,thread.queued.filter(composerMessage).map(q=>q.text)).at(-1)
+  }, [signature])
+  const reviews = cardReviews(thread.rows)
+  const later = useMemo(() => cards.map(card => reviews.later(source, card, ids)), [reviews, source, signature, ids])
+  const queued = useMemo(() => thread.queued.filter(composerMessage).map(q => q.text), [thread.queued])
+  const previousId = bookings(cards, ids, later[0] ?? [], queued).at(-1)
   const previous = previousId ? cards[ids.indexOf(previousId)] : undefined
   const comparison = ['shopping', 'flight', 'hotel'].includes(cards[0]?.kind)
   const duplicated = comparison && ids.length > new Set(ids).size
-  const followUps = source.questionDismissed || later.some((r) => r.role === 'user') ||
-    (comparison && thread.queued.some(composerMessage)) ? [] : words(cards[0]?.data.followUps).slice(0, 3)
+  const followUps = source.questionDismissed || reviews.lastUser > (reviews.positions.get(source) ?? -1) ||
+    (comparison && queued.length) ? [] : words(cards[0]?.data.followUps).slice(0, 3)
   return (
     <div className="result-stack" data-mid={source.id}>
       {duplicated && <small>Some offers share the same identifier. Ask for separate listings before selecting them.</small>}
@@ -956,11 +990,11 @@ function ActionCards({ chatKey, source, cards }: { chatKey: string; source: Mess
         </div>)}
        </details>}
       {cards.map((card, i) => (
-        <Fragment key={JSON.stringify([chatKey, source.callId || source.id, i, card, previousId])}>
+        <Fragment key={JSON.stringify([scope, i, revisions[i], previousId, card.kind === 'order' ? thread.generation : undefined])}>
           {card.before && <p className="step-note">{card.before}</p>}
           {card.kind === 'goal' && card.data.lookup === true ?
-            <GoalResult {...{chatKey, source, card, token: ''}} /> :
-            <Result {...{ chatKey, source, card, token: comparison && ids.indexOf(ids[i]) !== ids.lastIndexOf(ids[i])
+            <GoalResult {...{chatKey, source, card, thread, queued, latest: later[i], token: ''}} /> :
+            <Result {...{ chatKey, source, card, thread, queued, latest: later[i], token: comparison && ids.indexOf(ids[i]) !== ids.lastIndexOf(ids[i])
               ? '' : ids[i] || '', previous, previousId, ids }}/>}
           {card.after && <p className="step-note">{card.after}</p>}
         </Fragment>

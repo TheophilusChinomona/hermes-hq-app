@@ -1,3 +1,4 @@
+import { windowHidden, onVisibilityChange, offVisibilityChange } from '../../windowVisibility'
 import { inboxPage } from '../../shared/inbox'
 import {ordinaryChat} from '../../shared/sessionVisibility'
 import { useState, useEffect } from 'react'
@@ -22,6 +23,7 @@ import {alertsOn} from '../../shared/notifications'
 import { isRemote } from '../../shared/availability'
 import { millis } from '../../shared/identity'
 import { projectKey, treeChats } from '../../shared/projectChats'
+import { ProjectOptions } from '../ProjectOptions'
 import { ProjectLook } from '../SessionMarks'
 import { Face, faceSize } from '../Face'
 import { navigationIcons } from '../NavigationIcon'
@@ -40,10 +42,10 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
   const [unread, only] = useState(false)
   useEffect(() => {
     let timer: number | undefined
-    const refresh=()=>{if(document.visibilityState==='visible')list.reload()}
+    const refresh=()=>{if(!windowHidden())list.reload()}
     const poll=window.setInterval(refresh,30000)
     window.addEventListener('focus',refresh)
-    document.addEventListener('visibilitychange',refresh)
+    onVisibilityChange(refresh)
     const stop = window.hq.listen((ev) => {
       if (ev.kind === 'refresh' && ev.profile === profile && !ev.rooms) {
         window.clearTimeout(timer)
@@ -54,7 +56,7 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
       stop()
       window.clearInterval(poll)
       window.removeEventListener('focus',refresh)
-      document.removeEventListener('visibilitychange',refresh)
+      offVisibilityChange(refresh)
       window.clearTimeout(timer)
     }
   }, [profile])
@@ -140,7 +142,8 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
   )
 }
 
-function ProjectChats({ bot, id, open }: { bot: FeatureProps['bot']; id: string; open: (sid: string) => void }) {
+function ProjectDetails({ bot, item, open }: { bot: FeatureProps['bot']; item: ProjectInfo; open: (sid: string) => void }) {
+  const id = item.id
   const profile = bot.id
   const faces = useHQ(s => s.prefs.sessionFaces !== false)
   const [limit, more] = useState(24)
@@ -151,22 +154,25 @@ function ProjectChats({ bot, id, open }: { bot: FeatureProps['bot']; id: string;
   const p = result.value?.project
   const sessions=treeChats(p).filter(ordinaryChat)
   return (
-    <Section title="Project conversations">
-      <Feedback {...result} />
-      {result.value && !sessions.length && <Row>No conversations in this project yet.</Row>}
-      {sessions.map((s) => (
-        <Row
-          icon={MessageSquare}
-          leading={faces ? <Face bot={bot} size={faceSize.inline} still /> : undefined}
-          key={s.id}
-          detail={s.preview?.slice(0, 130) || s.model}
-          action={() => open(s.id)}
-        >
-          {s.title || 'Untitled chat'}
-        </Row>
-      ))}
-      {p?.hasMore && limit < 500 && <Row action={() => more((n) => n + 50)}>Show more</Row>}
-    </Section>
+    <>
+      {!item.archived && <ProjectOptions item={item} profile={profile} folders={p?.repos?.flatMap(repo => repo.path ? [repo.path] : []) ?? []} />}
+      <Section title="Project conversations">
+        <Feedback {...result} />
+        {result.value && !sessions.length && <Row>No conversations in this project yet.</Row>}
+        {sessions.map((s) => (
+          <Row
+            icon={MessageSquare}
+            leading={faces ? <Face bot={bot} size={faceSize.inline} still /> : undefined}
+            key={s.id}
+            detail={s.preview?.slice(0, 130) || s.model}
+            action={() => open(s.id)}
+          >
+            {s.title || 'Untitled chat'}
+          </Row>
+        ))}
+        {p?.hasMore && limit < 500 && <Row action={() => more((n) => n + 50)}>Show more</Row>}
+      </Section>
+    </>
   )
 }
 type Edit = { name: string; description: string; paths: string[]; id?: string }
@@ -435,8 +441,9 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
             {!current.folders?.length && <Row>No folders linked yet.</Row>}
           </Section>
           {remove && <p className="agent-copy">Unlinking a folder leaves the files on disk.</p>}
-          <ProjectChats
-            id={current.id}
+          <ProjectDetails
+            key={JSON.stringify([profile, current.id, projectKey(current, profile)])}
+            item={current}
             bot={bot}
             open={(sid) => leave(() => void selectBot(profile, sid))}
           />

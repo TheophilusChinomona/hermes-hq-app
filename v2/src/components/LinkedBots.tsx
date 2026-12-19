@@ -1,3 +1,4 @@
+import { windowHidden } from '../windowVisibility'
 import { useEffect, useState } from 'react'
 import { Plus, SlidersHorizontal } from 'lucide-react'
 import { defaultHead } from '../hq/heads/head'
@@ -30,7 +31,7 @@ export function useRefreshLinkedBots() {
     if (!enabled || active === undefined || window.hq.utility) return
     let live = true
     const refresh = async () => {
-      if (document.hidden) return
+      if (windowHidden()) return
       try {
         const { sources } = await window.hq.call('linkedBots', {})
         if (live && JSON.stringify(sources) !== JSON.stringify(get().linkedBots)) set({ linkedBots: sources })

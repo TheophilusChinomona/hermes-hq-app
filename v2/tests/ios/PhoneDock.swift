@@ -27,6 +27,7 @@ final class PhoneDock: XCTestCase {
         let background = Bundle(for: PhoneDock.self).url(forResource: "background", withExtension: "txt")
         let inputs = Bundle(for: PhoneDock.self).url(forResource: "page-inputs", withExtension: "txt")
         let menus = Bundle(for: PhoneDock.self).url(forResource: "menus", withExtension: "txt")
+        let memo = Bundle(for: PhoneDock.self).url(forResource: "memo", withExtension: "txt")
         let linkedBots = Bundle(for: PhoneDock.self).url(forResource: "linked-bots", withExtension: "txt")
         let gbrain = Bundle(for: PhoneDock.self).url(forResource: "gbrain", withExtension: "txt")
         let moreOnly = Bundle(for: PhoneDock.self).url(forResource: "more", withExtension: "txt")
@@ -37,14 +38,15 @@ final class PhoneDock: XCTestCase {
         let cards = Bundle(for: PhoneDock.self).url(forResource: "cards", withExtension: "txt")
         let appearanceControls = Bundle(for: PhoneDock.self).url(forResource: "controls", withExtension: "txt")
         let openClaw = Bundle(for: PhoneDock.self).url(forResource: "openclaw", withExtension: "txt") != nil
-        let modes = [parity, menus, thinking, faces, clawGateway, setup, cards, questions, nameChat, gbrain,
+        let modes = [linkedBots, parity, menus, memo, thinking, faces, clawGateway, setup, cards, questions, nameChat, gbrain,
                      themes, sessionsOnly, connections, tiles, icons, moreOnly, inputs, helpers, background]
         let appearance = try modes.compactMap { $0 }.first.map {
             try String(contentsOf: $0, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         // An argument-domain value would mask changes made through Light or Dark.
         if appearanceControls == nil { app.launchArguments = ["-hqn.appearance", appearance ?? "light"] }
-        if parity != nil || nameChat != nil || gbrain != nil || moreOnly != nil || menus != nil || thinking != nil || faces != nil || setup != nil || clawGateway != nil || inputs != nil || sessionsOnly != nil || themes != nil || appearanceControls != nil {
+        else { app.launchArguments = ["-hqn.composerStyle", "classic"] }
+        if parity != nil || nameChat != nil || gbrain != nil || moreOnly != nil || menus != nil || memo != nil || thinking != nil || faces != nil || setup != nil || clawGateway != nil || inputs != nil || sessionsOnly != nil || themes != nil || appearanceControls != nil {
             app.launchArguments += ["-HQDebugWelcome", "YES", "-HQFirstRunArrival", "YES"]
         }
         if openClaw {
@@ -62,9 +64,16 @@ final class PhoneDock: XCTestCase {
             XCTAssertEqual(URL(string: url)?.host, "127.0.0.1")
             app.launchEnvironment["HQN_COMPOSIO_BASE"] = url
         }
-        if let linkedBots {
-            let mode = try String(contentsOf: linkedBots, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            app.launchArguments += ["-HQDemoAllGateways", "-HQDemoLinkedBots", "-HQDebugAppearance", mode]
+        if linkedBots != nil {
+            app.launchArguments += ["-HQDemoAllGateways", "-HQDemoLinkedBots", "-HQDebugAppearance", appearance ?? "light"]
+            if Bundle(for: PhoneDock.self).url(forResource: "linked-stress", withExtension: "txt") != nil {
+                app.launchArguments.append("-HQDemoLinkedStress")
+                if Bundle(for: PhoneDock.self).url(forResource: "linked-a11y", withExtension: "txt") != nil {
+                    app.launchArguments += ["-HQA11yAudit", "YES", "-HQA11yReduceMotion", "YES",
+                                            "-HQA11yReduceTransparency", "YES", "-HQA11yContrast", "YES",
+                                            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+                }
+            }
         }
         app.launch()
         defer { app.terminate() }
@@ -110,7 +119,7 @@ final class PhoneDock: XCTestCase {
         XCTAssertTrue(password.waitForExistence(timeout: 10))
         if setup != nil { checkSetupRecovery(app, local: local) }
         // On the phone the keyboard can move the field during XCTest's automatic scroll.
-        if (parity != nil || nameChat != nil || gbrain != nil || menus != nil || moreOnly != nil || faces != nil) && app.frame.width < 600 {
+        if (parity != nil || nameChat != nil || gbrain != nil || menus != nil || memo != nil || moreOnly != nil || faces != nil) && app.frame.width < 600 {
             username.typeText("\n") // Next
         } else {
             password.tap()
@@ -156,6 +165,10 @@ final class PhoneDock: XCTestCase {
         }
         if menus != nil {
             checkChatMenus(app, composer: composer, shot: shot)
+            return
+        }
+        if memo != nil {
+            checkSentVoiceMemo(app, shot: shot)
             return
         }
         if setup != nil {
@@ -924,6 +937,20 @@ extension PhoneDock {
         XCTAssertTrue(match.waitForExistence(timeout: 6))
         XCTAssertEqual(field.value as? String, "Studio renovation")
         app.buttons["sessions.search.cancel"].tap()
+        XCTAssertTrue(studio.waitForExistence(timeout: 6))
+        let reviews = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'sessions.header' AND label CONTAINS 'Design reviews'")).firstMatch
+        XCTAssertTrue(reviews.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        reviews.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let lastReview = app.cells["session-row-review-23"]
+        for _ in 0..<6 {
+            if lastReview.isHittable { break }
+            app.collectionViews["sessions.list"].firstMatch.swipeUp()
+        }
+        XCTAssertTrue(lastReview.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        shot(appearance + " older project chats")
+        back.tap()
         XCTAssertTrue(studio.waitForExistence(timeout: 6))
         chats.tap()
         XCTAssertTrue(weekly.waitForExistence(timeout: 6))

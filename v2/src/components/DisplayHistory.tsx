@@ -1,3 +1,4 @@
+import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import {useEffect,useRef,useState} from 'react'
 import {ArrowLeft,ArrowRight,Images,RefreshCw,ZoomIn,ZoomOut} from 'lucide-react'
 import {addFiles,get,startDraft,toast,useHQ} from '../store'
@@ -38,7 +39,7 @@ function Gallery({single,profile,close}:{single?:string;profile?:string;close:()
    if(!profile)return
    let active=true,timer:ReturnType<typeof setTimeout>|undefined,working=false
    const read=async()=>{
-     if(!active||working||document.hidden)return
+     if(!active||working||windowHidden())return
      clearTimeout(timer)
      working=true
      try{
@@ -52,10 +53,10 @@ function Gallery({single,profile,close}:{single?:string;profile?:string;close:()
        if(active){loading(false);timer=setTimeout(()=>void read(),6500)}
      }
    }
-   const visibility=()=>{if(!document.hidden)void read()}
+   const visibility=()=>{if(!windowHidden())void read()}
    void read()
-   document.addEventListener('visibilitychange',visibility)
-   return ()=>{active=false;clearTimeout(timer);document.removeEventListener('visibilitychange',visibility)}
+   onVisibilityChange(visibility)
+   return ()=>{active=false;clearTimeout(timer);offVisibilityChange(visibility)}
  },[profile,tick])
  useEffect(()=>{scale(1);body.current?.scrollTo(0,0)},[token])
  function choose(i:number){
