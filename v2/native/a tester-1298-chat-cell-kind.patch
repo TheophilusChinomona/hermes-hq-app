@@ -1,0 +1,295 @@
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index 86be419..7a07391 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -3925,27 +3925,30 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         return indexPath.row < layouts.count ? layouts[indexPath.row].height : 0
+     }
+ 
++    /// One mapping for dequeuing and deciding whether an existing cell can be reconfigured.
++    private static func reuseIdentifier(for row: ChatRow) -> String {
++        switch row.kind {
++        case .bubble: return ChatBubbleCell.reuse
++        case .phoneResult: return PhoneResultCell.reuse
++        case .modelFallback: return ModelFallbackCell.reuse
++        case .toolRun, .thought, .backgroundResult: return ChatToolCell.reuse
++        case .day, .notice, .caption, .stoppedEarly, .sendState, .slashOutput, .contextLine: return ChatLineCell.reuse
++        case .error: return ChatErrorCell.reuse
++        case .waiting: return ChatWaitingCell.reuse
++        case .actions: return ChatActionsCell.reuse
++        case .prompt: return ChatPromptCell.reuse
++        case .reactions: return ChatReactionsCell.reuse
++        case .thread: return ChatThreadCell.reuse
++        case .activity(let kind): return ActivityCells.reuse(for: kind)
++        }
++    }
++
+     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+         #if DEBUG
+         if layouts[indexPath.row].key != nil { noteFirstCell() }
+         #endif
+         let row = rows[indexPath.row]
+-        var reuse: String
+-        switch row.kind {
+-        case .bubble: reuse = ChatBubbleCell.reuse
+-        case .phoneResult: reuse = PhoneResultCell.reuse
+-        case .modelFallback: reuse = ModelFallbackCell.reuse
+-        case .toolRun, .thought, .backgroundResult: reuse = ChatToolCell.reuse
+-        case .day, .notice, .caption, .stoppedEarly, .sendState, .slashOutput, .contextLine: reuse = ChatLineCell.reuse
+-        case .error: reuse = ChatErrorCell.reuse
+-        case .waiting: reuse = ChatWaitingCell.reuse
+-        case .actions: reuse = ChatActionsCell.reuse
+-        case .prompt: reuse = ChatPromptCell.reuse   // [questions]
+-        case .reactions: reuse = ChatReactionsCell.reuse
+-        case .thread: reuse = ChatThreadCell.reuse   // [threads]
+-        case .activity: reuse = ""          // [activity] set below
+-        }
+-        if case .activity(let kind) = row.kind { reuse = ActivityCells.reuse(for: kind) }    // [activity]
++        let reuse = Self.reuseIdentifier(for: row)
+         let cell = tableView.dequeueReusableCell(withIdentifier: reuse, for: indexPath)
+         if cell.alpha < 1 { cell.alpha = 1 }
+         let pending = layouts[indexPath.row].key == nil
+@@ -4723,9 +4726,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+ 
+     /// Updates the cells of rows that changed in place. `reconfigureRows` also reaches cells the table prepared
+     /// ahead of display (cell prefetching), which aren't among the visible rows and would keep stale content.
+-    private func reconfigure(_ changed: [Int]) {
+-        guard !changed.isEmpty else { return }
+-        tableView.reconfigureRows(at: changed.map { IndexPath(row: $0, section: 0) })
++    private func reconfigure(_ changed: [Int], reloading: Set<Int> = []) {
++        let reload = changed.filter { reloading.contains($0) }.map { IndexPath(row: $0, section: 0) }
++        let update = changed.filter { !reloading.contains($0) }.map { IndexPath(row: $0, section: 0) }
++        // Reconfiguration must dequeue the original reuse identifier, even for prefetched/offscreen cells.
++        // A retained row whose presentation changes needs a new cell instead.
++        if !reload.isEmpty { tableView.reloadRows(at: reload, with: .none) }
++        if !update.isEmpty { tableView.reconfigureRows(at: update) }
+     }
+ 
+     #if DEBUG
+@@ -4754,6 +4761,40 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         }
+         #endif
+         let oldCount = rows.count
++        // Compare before committing the new rows, including prefetched cells not in visibleCells.
++        // Streaming deltas keep IDs at matching indices: examine only changed rows, never hash the
++        // whole transcript. Structural changes need an ID lookup because changed indices are NEW indices.
++        #if DEBUG
++        kindComparisonIndicesForTests = []
++        kindLookupCountForTests = 0
++        #endif
++        var reloading = Set<Int>()
++        if !d.changed.isEmpty {
++            if d.inserts.isEmpty && d.deletes.isEmpty && d.front + d.back >= oldCount {
++                for i in d.changed {
++                    #if DEBUG
++                    kindComparisonIndicesForTests.append(i)
++                    #endif
++                    if rows[i].id == shown[i].id && Self.reuseIdentifier(for: rows[i]) != Self.reuseIdentifier(for: shown[i]) {
++                        reloading.insert(i)
++                    }
++                }
++            } else {
++                var previousReuse: [String: String] = [:]
++                for row in rows {
++                    #if DEBUG
++                    kindLookupCountForTests += 1
++                    #endif
++                    previousReuse[row.id] = Self.reuseIdentifier(for: row)
++                }
++                for i in d.changed {
++                    #if DEBUG
++                    kindComparisonIndicesForTests.append(i)
++                    #endif
++                    if previousReuse[shown[i].id] != Self.reuseIdentifier(for: shown[i]) { reloading.insert(i) }
++                }
++            }
++        }
+         // An async snapshot contains only the prefix referenced by this diff.
+         let targetCount = oldCount + d.inserts.count - d.deletes.count
+         // UIKit validates index paths against its own last snapshot, not the data source. After a
+@@ -4774,7 +4815,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+             if keepsHeights {
+                 for (i, l) in fresh { rows[i] = shown[i]; layouts[i] = l }
+                 UIView.performWithoutAnimation {
+-                    reconfigure(d.changed)
++                    reconfigure(d.changed, reloading: reloading)
+                     if let reading, d.changed.contains(reading.index) { _ = restore(reading) }
+                 }
+                 if Self.traceRows { print("[Rows] reconfigure chg=\(d.changed)") }
+@@ -4871,7 +4912,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+                     }
+                 }
+                 // Rows that changed in place (new indices): update their cells; the batch already re-read the heights.
+-                reconfigure(d.changed)
++                reconfigure(d.changed, reloading: reloading)
+                 arrived = d.inserts
+             }
+             if let reading, reading.text != nil, !holdingAnchor, restore(reading) {
+@@ -7170,7 +7211,14 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     var followingForTests: Bool { following }
+     var distanceFromBottomForTests: CGFloat { tableView.contentOffset.y - minOffset }
+     var holdingAnchorForTests: Bool { holdingAnchor }
++    private(set) var kindComparisonIndicesForTests: [Int] = []
++    private(set) var kindLookupCountForTests = 0
+     var tableViewForTests: UITableView { tableView }
++    /// Exercise the production diff/apply path with controlled presentation transitions.
++    func applyRowsForTests(_ next: [ChatRow], unchangedSuffix: Int = 0) {
++        apply(ChatRowDiff.make(old: rows, new: next[...], unchangedSuffix: unchangedSuffix), shown: next[...])
++        tableView.layoutIfNeeded()
++    }
+     var jumpNeighboursForTests: [String: CGRect] {
+         var out: [String: CGRect] = [:]
+         if let chip = promptChip, !chip.isHidden, chip.alpha > 0.01 { out["chip"] = chip.frame }
+diff --git a/Tests/Chat/ChatCellKindChangeTests.swift b/Tests/Chat/ChatCellKindChangeTests.swift
+new file mode 100644
+index 000000000..ac7a8dd76
+--- /dev/null
++++ b/Tests/Chat/ChatCellKindChangeTests.swift
+@@ -0,0 +1,147 @@
++import Testing
++import UIKit
++@testable import HermesHQNative
++
++@Suite(.serialized)
++@MainActor
++struct ChatCellKindChangeTests {
++    private let scope = "kind-transition-" + UUID().uuidString
++
++    private func row(_ kind: ChatRow.Kind, id: String = "same-row", fingerprint: Int = 0) -> ChatRow {
++        ChatRow(id: id, messageId: id, scope: scope, fingerprint: fingerprint,
++                kind: kind, gapAbove: 6, variant: 0)
++    }
++
++    private var tool: ChatRow.Kind { .toolRun(ToolRunRow(tools: [], live: false, expanded: false)) }
++    private var thread: ChatRow.Kind {
++        .thread(ThreadRow(key: "t", name: "Thread", tail: nil, problem: false, inner: [],
++                          tint: .accent(red: 0.2, green: 0.4, blue: 0.8)))
++    }
++
++    /// Row layouts are measured off the main thread, so a cell's words settle a beat after the update.
++    /// Waits up to two seconds for the cell at `path` to read `label`; returns what it read last.
++    private func settledLabel(_ screen: ChatViewController, at path: IndexPath, _ label: String) async -> String? {
++        let deadline = Date().addingTimeInterval(2)
++        var last: String?
++        while Date() < deadline {
++            screen.tableViewForTests.layoutIfNeeded()
++            last = screen.tableViewForTests.cellForRow(at: path)?.accessibilityLabel
++            if last == label { return last }
++            try? await Task.sleep(for: .milliseconds(20))
++        }
++        return last
++    }
++
++    private func host() throws -> (ChatViewController, UIWindow) {
++        let session = SpyChatSession()
++        session.messages = []
++        let screen = ChatViewController(session: session)
++        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
++        let window = UIWindow(windowScene: scene)
++        window.rootViewController = screen
++        window.isHidden = false
++        screen.view.layoutIfNeeded()
++        return (screen, window)
++    }
++
++    /// Same stable item ID, different dequeue identifier, in both directions. The original implementation throws
++    /// NSInternalInconsistencyException from UITableView.reconfigureRows rather than returning a wrong cell.
++    @Test func toolToThreadAndBack() throws {
++        let (screen, window) = try host()
++        defer { window.isHidden = true; window.rootViewController = nil }
++        screen.applyRowsForTests([row(tool)])
++        let path = IndexPath(row: 0, section: 0)
++        #expect(screen.tableViewForTests.cellForRow(at: path) is ChatToolCell)
++        screen.applyRowsForTests([row(thread, fingerprint: 1)])
++        #expect(screen.tableViewForTests.cellForRow(at: path) is ChatThreadCell)
++        screen.applyRowsForTests([row(tool, fingerprint: 2)])
++        #expect(screen.tableViewForTests.cellForRow(at: path) is ChatToolCell)
++    }
++
++    /// Changed indices are post-batch indices: the retained item moves as another item is inserted/deleted.
++    @Test func kindChangeAlongsideStructuralUpdates() throws {
++        let (screen, window) = try host()
++        defer { window.isHidden = true; window.rootViewController = nil }
++        screen.applyRowsForTests([row(tool)])
++        screen.applyRowsForTests([row(.notice("New"), id: "inserted"), row(thread, fingerprint: 1)])
++        #expect(screen.tableViewForTests.cellForRow(at: IndexPath(row: 1, section: 0)) is ChatThreadCell)
++        screen.applyRowsForTests([row(tool, fingerprint: 2)])
++        #expect(screen.tableViewForTests.cellForRow(at: IndexPath(row: 0, section: 0)) is ChatToolCell)
++    }
++
++    /// Cold paint before thread-media hydration uses a tool cell; attachment discovery changes the SAME
++    /// folded-thread ID (|thf:) into a thread cell. Exercise the real row builder, not a hand-renamed item.
++    @Test func coldFoldedThreadHydrationChangesCellKind() throws {
++        let anchor = ChatMessage(id: "anchor", role: .user, parts: [.text("Fixture chat")], timestamp: nil, rowId: nil)
++        let opening = ChatMessage(id: "opening", role: .user, parts: [.text("Fixture file")], timestamp: nil, rowId: nil)
++        var value = ChatThread(id: "fixture-thread", startedAt: .distantPast, messages: [opening], running: false,
++                               scope: scope)
++        let settled = ChatMessage(id: "settled", role: .assistant, parts: [.text("Fixture reply")], timestamp: nil, rowId: nil)
++        var input = ChatRowBuilder.Input(messages: [anchor, settled], isRunning: false, botName: "Hermes", expanded: [])
++        input.scope = scope
++        input.threads[anchor.id] = [.init(thread: value, open: false)]
++        let cold = ChatRowBuilder.build(input)
++        let index = try #require(cold.firstIndex { ThreadRows.isThread($0) })
++        guard case .backgroundResult = cold[index].kind else { Issue.record("Expected folded tool row"); return }
++        value.media.attachments[opening.id] = [.init(kind: .file, source: .gateway(path: "/fixture/notes.txt"), name: "notes.txt")]
++        input.threads[anchor.id] = [.init(thread: value, open: false)]
++        let hydrated = ChatRowBuilder.build(input)
++        #expect(cold.map(\.id) == hydrated.map(\.id))
++        guard case .thread = hydrated[index].kind else { Issue.record("Expected hydrated thread preview"); return }
++        let (screen, window) = try host()
++        defer { window.isHidden = true; window.rootViewController = nil }
++        screen.applyRowsForTests(cold)
++        let path = IndexPath(row: index, section: 0)
++        #expect(screen.tableViewForTests.cellForRow(at: path) is ChatToolCell)
++        screen.applyRowsForTests(hydrated)
++        #expect(screen.tableViewForTests.cellForRow(at: path) is ChatThreadCell)
++        screen.applyRowsForTests(cold)
++        #expect(screen.tableViewForTests.cellForRow(at: path) is ChatToolCell)
++    }
++
++    /// Same reuse identifier keeps the existing cell, including the equal-height fast path.
++    @Test func sameCellKindStillReconfigures() async throws {
++        let (screen, window) = try host()
++        defer { window.isHidden = true; window.rootViewController = nil }
++        screen.applyRowsForTests([row(.notice("Before"))])
++        let path = IndexPath(row: 0, section: 0)
++        #expect(await settledLabel(screen, at: path, "Before") == "Before")
++        let cell = try #require(screen.tableViewForTests.cellForRow(at: path))
++        screen.applyRowsForTests([row(.notice("After"), fingerprint: 1)])
++        #expect(screen.tableViewForTests.cellForRow(at: path) === cell)
++        #expect(cell is ChatLineCell)
++        #expect(await settledLabel(screen, at: path, "After") == "After")
++        #expect(screen.tableViewForTests.cellForRow(at: path) === cell)
++    }
++
++    /// The new cell-kind safety check must not rebuild an ID map on every streaming delta.
++    @Test func lastRowStreamingDeltaExaminesOnlyChangedIndex() async throws {
++        let (screen, window) = try host()
++        defer { window.isHidden = true; window.rootViewController = nil }
++        var transcript = (0..<2_000).map { row(.notice("Before"), id: "row-\($0)") }
++        screen.applyRowsForTests(transcript)
++        transcript[1_999] = row(.notice("After"), id: "row-1999", fingerprint: 1)
++        screen.applyRowsForTests(transcript)
++        #expect(screen.kindComparisonIndicesForTests == [1_999])
++        #expect(screen.kindLookupCountForTests == 0)
++        // Row 1999 is far off screen, so its layout (and cell words) is measured lazily; check the committed row instead.
++        // Same-kind rendering of new words is covered by sameCellKindStillReconfigures.
++        let committed = screen.rows[1_999]
++        #expect(committed.fingerprint == 1)
++        guard case .notice(let words) = committed.kind else { Issue.record("Expected a notice row"); return }
++        #expect(words == "After")
++    }
++
++    /// Production streaming keeps an untouched suffix out of its measured snapshot/diff work.
++    @Test func streamingKindChangePreservesUnchangedSuffix() throws {
++        let (screen, window) = try host()
++        defer { window.isHidden = true; window.rootViewController = nil }
++        var transcript = [row(tool)] + (1..<2_000).map { row(.notice("Unchanged"), id: "row-\($0)") }
++        screen.applyRowsForTests(transcript)
++        transcript[0] = row(thread, fingerprint: 1)
++        screen.applyRowsForTests(transcript, unchangedSuffix: 1_999)
++        #expect(screen.kindComparisonIndicesForTests == [0])
++        #expect(screen.kindLookupCountForTests == 0)
++        #expect(screen.tableViewForTests.cellForRow(at: IndexPath(row: 0, section: 0)) is ChatThreadCell)
++    }
++}

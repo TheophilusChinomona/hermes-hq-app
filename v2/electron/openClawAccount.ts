@@ -90,7 +90,7 @@ export class OpenClawSignIn {
         throw Error(
           'OpenClaw did not issue a device token. Check device pairing on your gateway and try again.',
         )
-      const id = accounts.addOpenClaw(base, client.credentials, name, gateway)
+      const id = accounts.addOpenClaw(base, client.credentials, name, gateway, input.stayInPicker === true)
       this.clear()
       return id
     } finally {
@@ -103,7 +103,7 @@ export class OpenClawSignIn {
 // This is a positive list. In particular, no Hermes RPC, plugin, host shell,
 // credential, profile editor or shared preference operation can fall through.
 export const openClawOperations = new Set<keyof Ops>([
-  'reviewAppUpdate', 'clawUpdates',
+  'reviewAppUpdate', 'clawUpdates', 'guideBookmark',
   'clawCommands','clawRead','clawAnalytics','clawUsageDetail','clawUsage','clawSide','clawTool','clawLive',
   'localRoster',
   'host',

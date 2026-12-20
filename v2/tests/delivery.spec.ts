@@ -80,3 +80,22 @@ test('a changed attachment can be removed without losing other files or sending 
   await expect(page.locator('.attachment-tray')).toContainText('one.txt')
   expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(1)
 })
+
+test('reopening checks past a long reply before offering to resend', async ({ hq: { page, server } }) => {
+  await jasper(page)
+  const draft = page.locator('#composer')
+  server.interruptSubmit = 'before'
+  await draft.fill('Review the build logs')
+  await draft.press('Enter')
+  await expect(page.locator('.delivery')).toContainText('Delivery unconfirmed')
+  const rows = server.threads.get('jasper-main')!
+  const send = server.calls.find(c => c.method === 'prompt.submit')!
+  rows.push({ row_id: rows.length + 1, role: 'user', text: send.params.text, input_id: send.params.input_id, timestamp: Date.now() / 1000 })
+  for (let i = 0; i < 100; i++)
+    rows.push({ row_id: rows.length + 1, role: 'assistant', text: 'Checked file ' + i, timestamp: Date.now() / 1000 })
+  await page.reload()
+  await expect(page.locator('.assistant .bubble').last()).toContainText('Checked file 99')
+  await expect(page.locator('.delivery')).toHaveCount(0)
+  expect(await page.evaluate(() => window.hq.call('recoveryList', undefined))).toEqual([])
+  expect(server.calls.filter(c => c.method === 'prompt.submit')).toHaveLength(1)
+})

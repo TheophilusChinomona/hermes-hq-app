@@ -8,6 +8,8 @@ import { Files } from '../electron/files'
 import { extensionOperations } from '../electron/extensions'
 import { Hermes } from '../electron/gateway'
 import { displayUrl, leaseOwner } from '../electron/screen'
+import { JsonRpcGatewayError } from '../vendor/hermes/json-rpc-channel'
+import { chatTitle, sanitizeChatTitle } from '../src/shared/sessionReview'
 import type { DesktopEvent, RpcName } from '../src/shared/types'
 
 type Params = Record<string, unknown>
@@ -73,7 +75,7 @@ test('the Bot preview reads across a page boundary before showing a reply to ano
     ] }
   })
   try {
-    assert.deepEqual(await service.preview('default'), { session: 'main', preview: 'Visible reply', lastActive: 40000 })
+    assert.deepEqual(await service.preview('default'), { session: 'main', preview: 'Visible reply', lastActive: 40000, unreadAt: 20000 })
   } finally {
     service.close()
   }
@@ -322,7 +324,7 @@ test('equal session and request ids in different profiles remain independent', a
     clients.at(-1)!.emit('request', {
       id: 'same',
       method: 'approval',
-      params: { session_id: 'stored', description: profile, choices: ['once', 'deny'] },
+      params: { session_id: 'stored', request_id: 'equal', description: profile, choices: ['once', 'deny'] },
       respond: () => {
         answers.push(profile)
       },
@@ -349,6 +351,33 @@ test('equal session and request ids in different profiles remain independent', a
   assert.deepEqual(answers, ['other'])
   service.close()
 })
+test('Bot Info refresh replaces only its profile snapshot and keeps the local hint off the wire', async (t) => {
+  let revision = 1
+  const { service, clients } = fixture((_, params) => ({ name: params.name, revision }))
+  t.after(() => service.close())
+  const describe = (name: string, refresh = false) => service.rpc(name, 'profiles.describe', { name, refresh })
+  await describe('default')
+  await describe('other')
+  revision++
+  assert.deepEqual(await describe('other', true), { name: 'other', revision: 2 })
+  assert.deepEqual(await describe('other'), { name: 'other', revision: 2 })
+  assert.deepEqual(await describe('default'), { name: 'default', revision: 1 })
+  assert.deepEqual(clients[0].calls.map(({ params }) => params), [
+    { name: 'default' }, { name: 'other' }, { name: 'other' },
+  ])
+})
+
+test('Inbox joins simultaneous reads and checks again after another device changes the receipt', async (t) => {
+  let unread = true
+  const { service, clients } = fixture(() => ({ unread }))
+  t.after(() => service.close())
+  const list = () => service.rpc('default', 'inbox.list', { limit: 200 })
+  assert.deepEqual(await Promise.all([list(), list()]), [{ unread: true }, { unread: true }])
+  unread = false
+  assert.deepEqual(await list(), { unread: false })
+  assert.equal(clients[0].calls.length, 2)
+})
+
 test('the host restricts profile selection, service methods and display privileges', async () => {
   const { service, clients } = fixture(() => ({}))
   assert.throws(() => service.client('../outside'), /Unknown/)
@@ -419,6 +448,31 @@ test('agent reports and controls require an open matching conversation and rejec
     !clients[0].calls.some((c) => ['session.mutate', 'session.control', 'slash.exec'].includes(c.method)),
   )
   service.close()
+})
+
+test('only the reviewed goal resumes with its exact continuation and gateway token', async t => {
+  const { service, clients } = fixture((method) => {
+    if (method === 'session.resume') return { ...newSession, revision: 6, execution_generation: 3 }
+    if (method === 'session.control.read') return { control: { revision: 'current' } }
+    if (method === 'session.control') return {
+      control: { revision: 'next' }, dispatch: { type: 'send', message: 'Continue the goal.\n' }, goal_resume: 'stamp',
+    }
+    if (method === 'prompt.submit') return { ref: { session_id: 'stored' }, status: 'queued' }
+    return { rows: [] }
+  })
+  t.after(() => service.close())
+  const target = { profile: 'default', sid: 'stored' }
+  await service.open(target)
+  await service.sessionControl({ ...target, action: 'goal.pause', revision: 'current' })
+  const result = await service.sessionControl({ ...target, action: 'goal.resume', revision: 'current' })
+  assert.doesNotMatch(JSON.stringify(result), /stamp|Continue the goal/)
+  const sends = clients[0].calls.filter(c => c.method === 'prompt.submit')
+  assert.equal(sends.length, 1)
+  assert.deepEqual(sends[0].params, {
+    session_id: 'stored', input_id: sends[0].params.input_id, display_kind: 'hidden',
+    text: 'Continue the goal.\n', goal_resume: 'stamp',
+  })
+  assert.ok(sends[0].params.input_id)
 })
 
 test('extension settings hide nested credentials, reject obsolete edits and limit server URLs', async () => {
@@ -911,6 +965,25 @@ test('the main chat follows a verified canonical ID, never the first lookalike o
   }
 })
 
+test('linked Hermes reads refuse hidden or foreign main and side chats before returning history', async () => {
+  for (const fields of [{ hidden: true }, { profile: 'other' }, { source: 'bot_room' }]) {
+    const { service, clients } = fixture((method) => {
+      if (method === 'session.list') return { sessions: [{ id: 'stored', title: 'Bot Chat', ...fields }] }
+      if (method === 'session.resume') return { ...newSession, info: { source: 'gui', ...fields } }
+      if (method === 'session.transcript') return { session_id: 'stored', rows: [] }
+      throw Error('Unexpected ' + method)
+    })
+    try {
+      await assert.rejects(service.mainSession('default', true), /no longer available/)
+      await assert.rejects(service.open({ profile: 'default' }, true), /no longer available/)
+      assert.deepEqual(clients[0].calls.map(c => c.method), ['session.list', 'session.list'])
+      await assert.rejects(service.open({ profile: 'default', sid: 'stored' }, true), /no longer available/)
+    } finally {
+      service.close()
+    }
+  }
+})
+
 test('a main chat lookup cannot reopen a previous profile after the account changes', async () => {
   const {service, clients} = fixture(() => ({sessions:[{id:'previous',title:'Bot Chat'}]}))
   const opening=service.open({profile:'default'})
@@ -1216,4 +1289,369 @@ test('a file delivered by a path in the working folder is granted and named befo
   assert.equal(next.rows.at(-1)?.files?.[0].path, '/profiles/default/work/notes.md')
   assert.equal(next.rows.at(-1)?.files?.[0].id, 'path:/profiles/default/work/notes.md')
   service.close()
+})
+
+test('rename explains Hermes -32603 internal error when another session holds the title', async () => {
+  const sid = 'current-chat'
+  const { service } = fixture((method, p) => {
+    if (method === 'session.resume') {
+      return { ...newSession, session_id: sid, revision: 3, execution_generation: 1, info: { source: 'gui', title: 'Draft notes' } }
+    }
+    if (method === 'session.mutate') {
+      throw new JsonRpcGatewayError('internal error', { code: -32603 })
+    }
+    if (method === 'session.list' && p.title === 'Studio notes') {
+      return { scope: 'stored', sessions: [{ session_id: 'other-chat', id: 'other-chat', title: 'Studio notes' }] }
+    }
+    return { scope: 'stored', sessions: [] }
+  })
+  try {
+    await assert.rejects(
+      service.rename({ profile: 'default', sid, title: 'Studio notes' }),
+      /already in use.*choose another/i,
+    )
+  } finally {
+    service.close()
+  }
+})
+
+test('first send of a named draft catches shadowed duplicate title on -32603 and does not submit', async () => {
+  const { service, clients } = fixture((method, p) => {
+    if (method === 'session.create') {
+      return { ...newSession, session_id: 'fresh-chat', message_count: 0, revision: 1, execution_generation: 0, info: { source: 'gui', title: null } }
+    }
+    if (method === 'session.mutate') {
+      throw new JsonRpcGatewayError('internal error', { code: -32603 })
+    }
+    if (method === 'session.list' && p.title === 'Studio notes') {
+      return { scope: 'stored', sessions: [{ session_id: 'other-2', id: 'other-2', title: 'Studio notes #2' }] }
+    }
+    if (method === 'session.list' && p.scope === 'stored' && p.query === 'Studio notes') {
+      return { scope: 'stored', sessions: [{ session_id: 'other-1', id: 'other-1', title: 'Studio notes' }] }
+    }
+    if (method === 'prompt.submit') throw Error('prompt.submit must not run')
+    return { scope: 'stored', sessions: [] }
+  })
+  try {
+    await assert.rejects(
+      service.send({ ...prompt('draft'), fresh: true, draftTitle: 'Studio notes' }),
+      /already in use.*choose another/i,
+    )
+    assert.equal(clients[0].calls.some((c) => c.method === 'prompt.submit'), false)
+  } finally {
+    service.close()
+  }
+})
+
+test('rename replaces -32603 internal error with plain fallback when no other session matches', async () => {
+  const sid = 'current-chat'
+  const { service } = fixture((method, p) => {
+    if (method === 'session.resume') {
+      return { ...newSession, session_id: sid, revision: 3, execution_generation: 1, info: { source: 'gui', title: 'Draft notes' } }
+    }
+    if (method === 'session.mutate') {
+      throw new JsonRpcGatewayError('internal error', { code: -32603 })
+    }
+    if (method === 'session.list' && p.title === 'Studio notes') {
+      return { scope: 'stored', sessions: [{ session_id: sid, id: sid, title: 'Studio notes' }] }
+    }
+    return { scope: 'stored', sessions: [] }
+  })
+  try {
+    await assert.rejects(
+      service.rename({ profile: 'default', sid, title: 'Studio notes' }),
+      (err: unknown) => {
+        assert.match(String(err), /couldn’t save that chat name/i)
+        assert.doesNotMatch(String(err), /internal error/i)
+        return true
+      },
+    )
+  } finally {
+    service.close()
+  }
+})
+
+test('chatTitle enforces 100 code points and sanitizes whitespace and invisible characters', () => {
+  assert.equal(sanitizeChatTitle('  Studio\u200b   notes\x07\n'), 'Studio notes')
+  assert.equal(chatTitle('  Studio\u200b   notes  '), 'Studio notes')
+  assert.equal(chatTitle('😀'.repeat(100)), '😀'.repeat(100))
+  assert.throws(() => chatTitle('a'.repeat(101)), /up to 100 characters/i)
+  assert.throws(() => chatTitle('😀'.repeat(101)), /up to 100 characters/i)
+})
+
+test('an approval sent through one alias cannot be sent again through a second alias', async t => {
+  const { service, clients, events } = fixture(() => ({}))
+  t.after(() => service.close())
+  const profile = 'default', sid = 'stored'
+  service.client(profile)
+  const replies: string[] = []
+  function ask(id: string, request = 'A', choices = ['once', 'deny']) {
+    clients[0].emit('request', {
+      id, method: 'approval', params: { session_id: sid, request_id: request, command: 'git status', choices },
+      respond: () => { replies.push(id) },
+    })
+    const event = events.at(-1)
+    if (event?.kind !== 'request') throw Error('Expected a request')
+    const q = event.request
+    return { profile, sid, id: q.id, generation: q.generation, frame: q.frame, review: promptReview(q),
+      type: q.type, rpc: true, value: 'once' }
+  }
+  const old = ask('first')
+  const live = ask('second')
+  await assert.rejects(service.answer(old))
+  await service.answer(live)
+  await assert.rejects(service.answer(old))
+  await assert.rejects(service.answer(ask('third')), /already sent/)
+  await service.answer(ask('first', 'B'))
+  assert.deepEqual(replies, ['second', 'first'])
+})
+
+test('an explicit empty list of approval choices cannot grant permission', async t => {
+  const { service, clients, events } = fixture(() => ({}))
+  t.after(() => service.close())
+  service.client('default')
+  const replies: unknown[] = []
+  clients[0].emit('request', {
+    id: 'demo', method: 'approval', params: { session_id: 'demo', request_id: 'A', choices: [] },
+    respond: (result: unknown) => { replies.push(result) },
+  })
+  const event = events.at(-1)
+  if (event?.kind !== 'request') throw Error('Expected a request')
+  const q = event.request
+  await assert.rejects(service.answer({ profile: 'default', sid: 'demo', id: q.id, generation: q.generation,
+    frame: q.frame, review: promptReview(q), type: q.type, rpc: true, value: 'once' }))
+  assert.deepEqual(replies, [])
+})
+
+test('a changed approval scope invalidates review and a lost denial receipt cannot trigger a retry', async t => {
+  const p = { prompt_id: 'A', kind: 'approval', command: 'git status', pattern_key: 'old', execution_generation: 7, choices: ['once', 'deny'] }
+  let writes = 0
+  const { service } = fixture(method => {
+    if (method === 'session.resume') return { ...newSession, execution_generation: 7, prompts: [p] }
+    if (method === 'approval.respond') { writes++; throw Error('timeout') }
+    return { rows: [] }
+  })
+  t.after(() => service.close())
+  const profile = 'default', sid = 'stored'
+  async function review() {
+    const q = (await service.open({profile,sid})).prompts[0]
+    return { profile, sid, id: q.id, frame: q.frame, generation: q.generation, review: promptReview(q), type: q.type, value: 'deny' }
+  }
+  const first = await review()
+  p.pattern_key = 'new'
+  await assert.rejects(service.answer(first), /changed/)
+  assert.equal(writes, 0)
+  const next = await review()
+  await assert.rejects(service.answer(next), /confirm/)
+  const replay = await review()
+  assert.equal((await service.open({profile,sid})).prompts[0].approvalSent, true)
+  await assert.rejects(service.answer(replay), /already sent/)
+  assert.equal(writes, 1)
+})
+
+test('neither a reconnect nor a settlement racing a resume can authorize an old approval', async t => {
+  const profile = 'default', sid = 'stored'
+  const prompt = { prompt_id: 'A', kind: 'approval', command: 'git status', execution_generation: 7, choices: ['once'] }
+  let settle = false
+  const { service, clients } = fixture(method => {
+    if (method !== 'session.resume') return { rows: [] }
+    if (settle) clients[0].emit('event', { type: 'approval.settled', session_id: sid, payload: {prompt_id: 'A'} })
+    return { ...newSession, execution_generation: 7, prompts: [prompt] }
+  })
+  t.after(() => service.close())
+  async function review() {
+    const q = (await service.open({profile,sid})).prompts[0]
+    return { profile, sid, id: q.id, frame: q.frame, generation: q.generation, review: promptReview(q), type: q.type, value: 'once' }
+  }
+  const old = await review()
+  clients[0].emit('event', { type: 'gateway.reconnecting' })
+  await assert.rejects(service.answer(old), /changed/)
+  const current = await review()
+  settle = true
+  await assert.rejects(service.answer(current), /changed/)
+  assert.equal(clients[0].calls.some(c => c.method === 'approval.respond'), false)
+})
+
+test('a transport ID alone cannot grant approval and a proven non-send can be retried', async t => {
+  const { service, clients, events } = fixture(() => ({}))
+  t.after(() => service.close())
+  const profile = 'default', sid = 'stored'
+  service.client(profile)
+  let attempts = 0
+  function ask(request_id?: string) {
+    clients[0].emit('request', {
+      id: 'frame', method: 'approval', params: { session_id: sid, request_id, command: 'git status' },
+      respond: () => ++attempts > 1,
+    })
+    const event = events.at(-1)
+    if (event?.kind !== 'request') throw Error('Expected a request')
+    const q = event.request
+    return {profile, sid, id:q.id, frame:q.frame, generation:q.generation, review:promptReview(q), type:q.type, rpc:true, value:'once'}
+  }
+  await assert.rejects(service.answer(ask()), /available decision/)
+  assert.equal(attempts, 0)
+  const bound = ask('A')
+  await assert.rejects(service.answer(bound), /Reconnect/)
+  await service.answer(bound)
+  assert.equal(attempts, 2)
+})
+
+test('unread work follows what the chat shows, independently of the last activity', async () => {
+  const updates = [
+    ['silent', [{ role: 'assistant', text: '[Cron delivery: daily-check]\n[SILENT]' }], 20000],
+    ['label', [{ role: 'assistant', text: '[Cron delivery: daily-check]\ndaily-check:' }], 20000],
+    ['prefixed', [{ role: 'assistant', text: '[Cron delivery: daily-check]\ndaily-check: [SILENT]' }], 20000],
+    ['no report', [{ role: 'assistant', text: '[Cron delivery: daily-check]\nNothing to report — this run was silent' }], 20000],
+    ['silent answer', [{ role: 'user', display_kind: 'internal_notification', text: '[Cron delivery: daily-check]\nReview the lamps.' },
+      { role: 'tool', name: 'terminal', text: 'Done' }, { role: 'assistant', text: 'NO_REPLY' }], 20000],
+    ['cached report', [{ role: 'user', display_kind: 'async_delegation_complete', text: '[Cron delivery: daily-check]\nReview the lamps.' }], 30000],
+    ['process', [{ role: 'user', display_kind: 'process_complete', text: 'Task complete' }], 20000],
+    ['aside', [{ role: 'user', display_kind: 'side_result', text: 'Side note' }], 20000],
+    ['error', [{ role: 'assistant', display_kind: 'failed_turn', text: 'Oops' }], 30000],
+    ['person', [{ role: 'user', text: 'NO_REPLY' }], 30000],
+    ['helper', [{ role: 'user', display_kind: 'async_delegation_complete', text: 'Background update' }], 20000],
+    ['wake', [{ role: 'user', text: '[Scheduled wake: daily-check]\nCheck lights.' }], 20000],
+    ['bot', [{ role: 'user', text: "Message from agent 'ivy': Internal request" },
+      { role: 'assistant', text: 'All clear, Ivy.' }], 20000],
+    ['job', [{ role: 'assistant', text: '[Cron delivery: daily-check]\nOpen the window.' }], 30000],
+    ['normal', [{ role: 'assistant', text: 'Visible reply' }], 30000],
+  ] as const
+  const actual = []
+  for (const [kind, tail] of updates) {
+    const rows = [
+      { role: 'user', row_id: 1, timestamp: 10, text: 'Question' },
+      { role: 'assistant', row_id: 2, timestamp: 20, text: 'Visible reply' },
+      ...tail.map((r, i) => ({ ...r, row_id: i + 3, timestamp: 30 + i * 10 })),
+    ]
+    const { service } = fixture((method) => {
+      if (method === 'session.list') return { sessions: [{ title: 'Bot Chat', id: 'main',
+        message_count: rows.length, last_active_at: rows.at(-1)!.timestamp }] }
+      if (method === 'session.transcript') return { rows }
+      throw Error(method)
+    })
+    try {
+      const bot = await service.preview('default')
+      actual.push([kind, bot.unreadAt ?? bot.lastActive])
+    } finally {
+      service.close()
+    }
+  }
+  assert.deepEqual(actual, updates.map(([kind, , time]) => [kind, time]))
+})
+
+test('a silent answer can arrive one page after the scheduled request', async () => {
+  const { service } = fixture((method, params) => {
+    if (method === 'session.list') return { sessions: [{ title: 'Bot Chat', id: 'main', message_count: 4, last_active_at: 40 }] }
+    if (!params.cursor) return { next_cursor: 'older', rows: [{ role: 'assistant', timestamp: 40, text: '[SILENT]' }] }
+    return { rows: [
+      { role: 'user', timestamp: 10, text: 'Check the lights.' },
+      { role: 'assistant', timestamp: 20, text: 'One lamp is on.' },
+      { role: 'user', timestamp: 30, display_kind: 'internal_notification', text: '[Cron delivery: daily-check]\nReview the lamps.' },
+    ] }
+  })
+  try {
+    assert.equal((await service.preview('default')).unreadAt, 20000)
+  } finally {
+    service.close()
+  }
+})
+
+test('Unread sessions check older pages, keep manual marks and preserve uncertain results', async () => {
+  const { service, clients } = fixture((method, params) => {
+    assert.equal(method, 'session.transcript')
+    const sid = params.session_id
+    if (sid === 'offline') throw Error('Unavailable')
+    if (sid === 'reset') return { rows: [{ role: 'assistant', row_id: 4, timestamp: 40, text: '[SILENT]' }],
+      next_cursor: 'again', reset: true }
+    if (!params.cursor) return { next_cursor: 'older', rows: [
+      { role: 'assistant', row_id: 4, timestamp: 40, text: '[Cron delivery: daily-check]\n[SILENT]' },
+    ] }
+    return { rows: [
+      { role: 'user', row_id: 1, timestamp: 10, text: 'Check the porch.' },
+      { role: 'assistant', row_id: 2, timestamp: 20, text: 'Checking now.' },
+      { role: 'assistant', row_id: 3, timestamp: 30, text: sid === 'report' ? 'One lamp is on.' : 'NO_REPLY' },
+    ] }
+  })
+  try {
+    const ids = ['quiet', 'manual', 'unknown', 'report', 'offline', 'reset']
+    const sessions = ids.map(id => ({ id, session_id: id, source: 'gui', started_at: 10, message_count: 4,
+      title: 'Porch', running: false, unread: true, last_read_at: id === 'manual' ? 0 : id === 'unknown' ? null : 20 }))
+    const result = await service.visibleSessions('other', { sessions, scope: 'stored', next_cursor: 'next' })
+    assert.deepEqual(result.sessions.map(s => s.id), ids.slice(1))
+    assert.equal(result.next_cursor, 'next')
+    assert.deepEqual(clients.map(c => c.profile), ['other'])
+    assert.equal(clients[0].calls.length, 7)
+  } finally {
+    service.close()
+  }
+})
+
+const completion = '[IMPORTANT: Background process proc_demo completed normally (exit code 0).\n' +
+  'Command: /opt/demo/python /opt/demo/dm_delivery.py --run-delivery peer dm ivy\n' +
+  'Output:\n{"reply":"Demo check complete.","status":"settled"}\n]\n\n' +
+  '[INTERNAL NOTIFICATION — generated by the Hermes gateway, not written by a human user.]'
+
+test('Bot Chat completions use the audience of the sending gateway, even with identical chat IDs', async () => {
+  const replies = ['Ivy, the check is complete.', 'Thanks, Ivy.', 'No user-facing update.', '[SILENT]', 'NO_REPLY',
+    'Ivy checked the porch for you.', 'A visible update for you.', 'Here is an example:\n' + completion]
+  for (const kind of ['process_complete', 'internal_notification', undefined]) {
+    for (const text of [completion, completion.replace('peer dm ivy', '--target ivy'),
+      completion.replace('dm_delivery.py', 'bot_mode_dm.py')]) {
+      const history = (note: string, reply: string) => fixture((method) => {
+        if (method === 'session.list') return { sessions: [{ id: 'main', title: 'Bot Chat', message_count: 4, last_active_at: 40 }] }
+        if (method !== 'session.transcript') throw Error(method)
+        return { rows: [
+          { row_id: 1, timestamp: 10, role: 'user', text: 'Question' },
+          { row_id: 2, timestamp: 20, role: 'assistant', text: 'Earlier reply' },
+          { row_id: 3, timestamp: 30, role: 'user', text: note, display_kind: kind },
+          { row_id: 4, timestamp: 40, role: 'assistant', text: reply },
+        ] }
+      }).service
+      for (const [i, reply] of replies.entries()) {
+        const service = history(text, reply)
+        try {
+          const bot = await service.preview('default')
+          assert.equal(bot.unreadAt, i < 5 ? 20000 : 40000, kind + ' ' + reply)
+          if (i < 5) assert.equal(bot.preview, 'Earlier reply')
+        } finally { service.close() }
+      }
+      const other = history(text.replace('dm ivy', 'dm otto').replace('--target ivy', '--target otto'), replies[0])
+      try {
+        assert.equal((await other.preview('default')).unreadAt, 40000)
+      } finally { other.close() }
+    }
+  }
+})
+
+test('Bot Chat completions without display metadata stay quiet, but quoting the marker is ordinary text', async () => {
+  for (const text of [completion, 'Message from 🤖 Ivy (@ivy): Demo check complete.', "Message from agent 'ivy': Demo."]) {
+    const { service } = fixture((method) => method === 'session.list'
+      ? { sessions: [{ title: 'Bot Chat', id: 'main', message_count: 2, last_active_at: 20 }] }
+      : { rows: [
+        { row_id: 1, timestamp: 10, role: 'assistant', text: 'Example:\n' + text },
+        { row_id: 2, timestamp: 20, role: 'assistant', text },
+      ] })
+    try {
+      const bot = await service.preview('default')
+      assert.equal(bot.unreadAt, 10000)
+      assert.match(bot.preview!, /^Example/)
+    } finally { service.close() }
+  }
+})
+
+test('Bot Chat completions do not send a duplicate work alert for the delivery process', async () => {
+  const { service, clients, events } = fixture(() => ({ processes: [
+    { session_id: 'peer', command: '/opt/demo/dm_delivery.py --run-delivery peer dm ivy', exit_code: 0 },
+    { session_id: 'legacy', command: 'python /opt/demo/bot_mode_dm.py --run-delivery peer dm ivy', exit_code: 0 },
+    { session_id: 'failed', command: 'python /opt/demo/dm_delivery.py --run-delivery peer dm ivy', exit_code: 1 },
+    { session_id: 'other', command: 'python /opt/demo/dm_delivery.py --help', exit_code: 0 },
+  ] }))
+  try {
+    service.client('default')
+    for (const process_id of ['peer', 'legacy', 'failed', 'other'])
+      clients[0].emit('event', { type: 'terminal.close', session_id: 'main', payload: { process_id } })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(events.flatMap(e => e.kind === 'chat' && e.type === 'process.finished' ? [e.payload] : []),
+      [{ process_id: 'failed', failed: true }, { process_id: 'other', failed: false }])
+  } finally { service.close() }
 })

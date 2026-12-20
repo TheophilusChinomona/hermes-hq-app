@@ -11,6 +11,7 @@ import {
   weekdays,
   type JobFields,
   type BlueprintReview,
+  type JobBlueprint,
   type JobModel,
   type JobResponse,
   type Timing,
@@ -26,6 +27,7 @@ const empty: JobFields = { name: '', prompt: '', schedule: '', deliver: 'bot-cha
 type Props = {
   bot: Bot
   id?: string
+  blueprint?: JobBlueprint
   preset?: JobFields
   beforeSave?:()=>Promise<void>
   onSave: (id?: string, model?:JobModel) => void
@@ -157,10 +159,15 @@ function Clock({ timing, change }: { timing: Timing; change: (timing: Timing) =>
   )
 }
 
+function blueprintDefaults(blueprint?: JobBlueprint): Record<string, string> {
+  return Object.fromEntries((blueprint?.fields ?? []).map((field) => [field.name, field.default ?? '']))
+}
+
 function Form({
   bot,
   id,
   preset,
+  blueprint,
   initial,
   details,
   protect,
@@ -178,9 +185,9 @@ function Form({
   const [draft, setDraft] = useState(initial)
   const [timing, clock] = useState(() => (initial.schedule ? readTiming(initial.schedule) : defaultTiming))
   // Keep the selected schema and revision together while the profile catalog loads.
-  const [template, choose] = useState<NonNullable<JobResponse['blueprints']>[number]>()
+  const [template, choose] = useState<JobBlueprint | undefined>(blueprint)
   const key = template?.key ?? ''
-  const [slots, fill] = useState<Record<string, string>>({})
+  const [slots, fill] = useState(() => blueprintDefaults(blueprint))
   const [skills, useSkills] = useState<string[]>(details.skills??[])
   const [immediate, runAfter] = useState(false)
   const action = useAction()
@@ -287,7 +294,7 @@ function Form({
                 setReview(undefined)
                 const entry = blueprints.find((b) => b.key === k)
                 choose(entry)
-                fill(Object.fromEntries((entry?.fields ?? []).map((f) => [f.name, f.default ?? ''])))
+                fill(blueprintDefaults(entry))
                 action.reset()
               }}
             />

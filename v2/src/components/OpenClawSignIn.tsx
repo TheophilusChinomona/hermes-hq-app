@@ -9,13 +9,14 @@ import { Dialog, Spinner } from './ui'
 import { Field } from './GatewaySignIn'
 
 type Props = {
+  stayInPicker?: boolean
   gateway?: RemoteGatewayState['gateways'][number]
   initialError: string
   cancel: () => void
   close: () => void
 }
 
-export function OpenClawSignIn({ gateway, initialError, cancel, close }: Props) {
+export function OpenClawSignIn({ gateway, initialError, cancel, close, stayInPicker }: Props) {
   const form = useId()
   const [address, setAddress] = useState(gateway?.base ?? '')
   const [checkedAddress, checkAddress] = useState(false)
@@ -136,6 +137,7 @@ export function OpenClawSignIn({ gateway, initialError, cancel, close }: Props) 
     fail('')
     try {
       const result = await window.hq.call('openClawAdd', {
+        stayInPicker,
         address: destination,
         name: name.trim(),
         method,

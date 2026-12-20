@@ -154,8 +154,8 @@
 -        // Wide (the Mac, iPad) has the room: the list and its page take up to 70 %.
 -        let open: CGFloat = shelfWidth >= SubagentsBody.wideWidth ? 0.7 : 0.6
 -        return (visible * (detailOpen && !keyboardUp ? open : 0.4)).rounded()
-+        let helperOpen = openPieces.contains(.subagents) && selectedSubagent != nil
-+        return (visible * (helperOpen && !keyboardUp ? 0.7 : 0.4)).rounded()
++        let detailOpen = (openPieces.contains(.subagents) && selectedSubagent != nil)
++        return (visible * (detailOpen && !keyboardUp ? 0.7 : 0.4)).rounded()
      }
  
      /// Every layout pass of the chat (the keyboard's included): an opened card's cap follows the room left, in the same

@@ -224,16 +224,17 @@
              DispatchQueue.main.async { [weak self] in self?.reload(animated: false) }
 --- a/App/Pages/Jobs/JobActions.swift
 +++ b/App/Pages/Jobs/JobActions.swift
-@@ -187,7 +187,7 @@
+@@ -187,7 +187,8 @@
      }
  
      /// One editor at a time, never over another sheet or alert.
 -    private func present(_ model: JobEditorModel, from controller: UIViewController, afterCreate: (() -> Void)? = nil) {
-+    private func present(_ model: JobEditorModel, from controller: UIViewController, afterCreate: ((CronJob?) -> Bool)? = nil) {
++    private func present(_ model: JobEditorModel, from controller: UIViewController, browseBlueprints: Bool = false,
++                         afterCreate: ((CronJob?) -> Bool)? = nil) {
          let presenter = Self.topmost(controller)
          guard openEditor?.presentingViewController == nil, !(presenter is UIAlertController), !presenter.isBeingDismissed else { return }
          let host = Self.resultHost(for: controller)
-@@ -195,9 +195,12 @@
+@@ -195,9 +196,12 @@
          let sheet = JobEditorSheet.make(model: model, head: { PagesNames.head($0, bots: bots) }) { [weak self] outcome in
              switch outcome {
              case .created(let key):
@@ -249,19 +250,31 @@
                  self?.onCreated?(key)
                  // Run Once Now: the first run starts at once, with Run Now's own answers (Run Started, a refusal). The
                  // gateway's answer stands in when the list read after it lacks the job (audit 863: another bot than the
-@@ -224,13 +227,13 @@
+@@ -218,19 +222,24 @@
+                 break
+             }
+         }
++        if browseBlueprints {
++            sheet.pushViewController(JobBlueprintPickerViewController(model: model), animated: false)
++        }
+         openEditor = sheet
+         presenter.present(sheet, animated: true)
+     }
  
      /// New Job, for the page's bot (the first bot under All Bots), optionally starting from a blueprint.
      func newJob(from controller: UIViewController, blueprint: Blueprint? = nil, prompt: String = "",
 -                afterCreate: (() -> Void)? = nil) {
-+                schedule: String? = nil, afterCreate: ((CronJob?) -> Bool)? = nil) {
++                schedule: String? = nil, browseBlueprints: Bool = false,
++                afterCreate: ((CronJob?) -> Bool)? = nil) {
          if store.readOnlyGateway { refusedNotice(controller); return }
          let bots = editorBots()
          let scope = currentScope?() ?? store.scope
-         let profile = blueprint != nil ? store.listProfile : (scope == PagesScope.all ? (bots.first?.id ?? "default") : scope)
+-        let profile = blueprint != nil ? store.listProfile : (scope == PagesScope.all ? (bots.first?.id ?? "default") : scope)
++        let profile = (browseBlueprints || blueprint != nil) ? store.listProfile : (scope == PagesScope.all ? (bots.first?.id ?? "default") : scope)
          present(JobEditorModel(store: store, mode: .create, bots: bots, profile: profile,
 -                               blueprint: blueprint, prompt: prompt), from: controller, afterCreate: afterCreate)
-+                               blueprint: blueprint, prompt: prompt, schedule: schedule), from: controller, afterCreate: afterCreate)
++                               blueprint: blueprint, prompt: prompt, schedule: schedule), from: controller,
++                browseBlueprints: browseBlueprints, afterCreate: afterCreate)
      }
  
      func edit(_ job: CronJob, from controller: UIViewController) {

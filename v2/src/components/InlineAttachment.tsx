@@ -1,22 +1,24 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Eye, EyeOff, SquarePlay } from 'lucide-react'
 import { errorText } from '../shared/identity'
+import { fitsPage } from '../shared/inlinePage'
 import type { Attachment, ChatRef, FilePreview } from '../shared/types'
 import { get, useHQ } from '../store'
 import { inspectAttachment } from './inspectAttachment'
+import { InlinePage, RunPageButton } from './InlinePage'
 import { MediaPlayer, releasePreview } from './MediaPlayer'
 import { Button, Spinner } from './ui'
 import './inlineAttachment.css'
 
-type Request = { file: Attachment; owner: ChatRef }
-type Result = { file: FilePreview; page?: string } | { error: string }
+type Request = { file: Attachment; owner: ChatRef; run?: string }
+type Result = { file: FilePreview; page?: string; interactive?: string } | { error: string }
 
 // Clicking an inline preview is the same explicit read as opening the viewer.
 // No document loads merely because a Bot mentioned a path in its reply.
 // Delivered pictures have their own, narrower read in ReplyImage.
 function Preview({ request, close }: { request: Request; close: () => void }) {
   const [result, show] = useState<Result>()
-  const { file, owner } = request
+  const { file, owner, run } = request
   useEffect(() => {
     let active = true,
       opened: FilePreview | undefined
@@ -24,8 +26,14 @@ function Preview({ request, close }: { request: Request; close: () => void }) {
       const value = await inspectAttachment(file, undefined, owner)
       if (!active) return releasePreview(value)
       opened = value
+      if (run && (value.type !== 'text' || !value.data || value.truncated || !fitsPage(value.data)))
+        throw Error('Ask the Bot for a complete HTML file under 2 MB.')
       if (!value.data || value.truncated) throw Error('Open the file to view it in full.')
       if (value.type === 'text' && file.mime === 'text/html') {
+        if (run) {
+          show({ file: value, interactive: value.data })
+          return
+        }
         const { staticPage } = await import('./TilePreview')
         if (active) show({ file: value, page: staticPage(value.data).text })
       } else if (['image', 'audio', 'video'].includes(value.type) && file.mime.startsWith(value.type + '/')) {
@@ -42,9 +50,10 @@ function Preview({ request, close }: { request: Request; close: () => void }) {
       active = false
       releasePreview(opened)
     }
-  }, [file, owner])
+  }, [file, owner, run])
   if (!result) return <Spinner />
   if ('error' in result) return <small role="alert">{result.error}</small>
+  if (result.interactive) return <InlinePage source={result.interactive} name={file.name} />
   if (result.page)
     return (
       <iframe
@@ -62,10 +71,12 @@ function Preview({ request, close }: { request: Request; close: () => void }) {
 export function InlineAttachment({
   file,
   chatKey,
+  reply,
   children,
 }: {
   file: Attachment
   chatKey: string
+  reply?: string
   children: ReactNode
 }) {
   const id = useId()
@@ -78,37 +89,55 @@ export function InlineAttachment({
     request.owner.profile === profile &&
     request.owner.sid === sid &&
     request.file.id === file.id &&
-    request.file.path === file.path
+    request.file.mime === file.mime &&
+    request.file.path === file.path &&
+    (!request.run || request.run === reply)
   const visible = same && canPreview && !file.cached && !file.missing
   useEffect(() => {
     if (request && !visible) select(undefined)
   }, [request, visible])
   if (!profile || !canPreview || file.cached || file.missing) return <>{children}</>
   const kind = file.mime === 'text/html' ? 'page' : file.mime.split('/')[0]
+  const playable = kind === 'page' && reply && file.path
+  const running = visible && !!request.run
+  function open(run?: string) {
+    const chat = get().threads[chatKey]
+    if (chat?.profile === profile && chat.sid === sid)
+      select({ file, owner: { profile: chat.profile, sid }, run })
+  }
   const Icon = visible ? EyeOff : kind === 'audio' || kind === 'video' ? SquarePlay : Eye
   const label = visible ? 'Close ' + kind + ' preview' : 'Preview ' + kind + ' in chat'
   return (
     <div className="inline-attachment">
       <div className="inline-attachment-bar">
         {children}
-        <Button
-          icon={Icon}
-          size={17}
-          label={label}
-          title={label + ' · ' + file.name}
-          aria-description={file.name}
-          aria-expanded={!!visible}
-          aria-controls={visible ? id : undefined}
-          onClick={() => {
-            if (visible) return select(undefined)
-            const chat = get().threads[chatKey]
-            if (chat?.profile === profile && chat.sid === sid) select({ file, owner: { profile, sid } })
-          }}
-        />
+        {playable && (
+          <RunPageButton
+            active={!!running}
+            name={file.name}
+            controls={id}
+            onClick={() => (running ? select(undefined) : open(reply))}
+          />
+        )}
+        {!running && (
+          <Button
+            icon={Icon}
+            size={17}
+            label={label}
+            title={label + ' · ' + file.name}
+            aria-description={file.name}
+            aria-expanded={!!visible}
+            aria-controls={visible ? id : undefined}
+            onClick={() => {
+              if (visible) return select(undefined)
+              open()
+            }}
+          />
+        )}
       </div>
       {visible && (
         <div className="inline-attachment-content" id={id}>
-          <Preview request={request} close={() => select(undefined)} />
+          <Preview key={request.run ? 'run' : 'preview'} request={request} close={() => select(undefined)} />
         </div>
       )}
     </div>

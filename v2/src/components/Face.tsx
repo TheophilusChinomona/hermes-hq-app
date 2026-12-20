@@ -103,6 +103,7 @@ export const Face = memo(function Face({
   front = false,
   working = false,
   thread,
+  pose: explicitPose,
   still = false,
   className = '',
 }: {
@@ -111,21 +112,22 @@ export const Face = memo(function Face({
   front?: boolean
   working?: boolean
   thread?: Thread
+  pose?: FaceActivity
   still?: boolean
   className?: string
 }) {
   const { shape, color, image } = bot
   const automatic = bot.usesDefaultFace && bot.id && !image && size >= 32
-  const main = useHQ((s) => !!automatic && mainBotProfile(s.bots, s.prefs.newChatKey?.profile) === bot.id)
+  const main = useHQ((s) => (automatic ? mainBotProfile(s.bots, s.prefs.newChatKey?.profile) === bot.id : false))
   const id = useId()
   const [, refresh] = useState(0)
-  const until = thread?.faceResult?.until
+  const until = explicitPose !== undefined ? undefined : thread?.faceResult?.until
   useEffect(() => {
     if (!until || until <= Date.now()) return
     const timer = setTimeout(() => refresh((n) => n + 1), until - Date.now() + 1)
     return () => clearTimeout(timer)
   }, [until])
-  const pose = faceActivity(thread)
+  const pose = explicitPose !== undefined ? explicitPose : faceActivity(thread)
   if (image)
     return (
       <img

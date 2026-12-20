@@ -1,6 +1,35 @@
 --- a/App/Pages/Jobs/JobsViewController.swift
 +++ b/App/Pages/Jobs/JobsViewController.swift
-@@ -217,7 +217,23 @@
+@@ -7,9 +7,8 @@
+ import UIKit
+ 
+ final class JobsViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating, PaneListEmptiness {
+-    // [jobs] `.empty` (the "No Jobs" words when blueprints follow them) and `.blueprints` (docs/spec/3x-jobs.md §6.6).
+-    private nonisolated enum Section: Hashable { case group(JobWords.Section), skeleton, count, empty, blueprints }
+-    private nonisolated enum Item: Hashable { case job(String), showCompleted, skeleton(Int), slow, count(String), emptyNote(String), blueprint(String) }
++    private nonisolated enum Section: Hashable { case group(JobWords.Section), skeleton, count }
++    private nonisolated enum Item: Hashable { case job(String), showCompleted, skeleton(Int), slow, count(String) }
+ 
+     let store: JobsStore
+     let scope: PagesScope
+@@ -171,7 +170,7 @@
+ 
+     private var observing = false
+     private let pull = ListPullCycle()
+-    // [jobs] New Job (docs/spec/3x-jobs.md §4.5) and the blueprints the list offers.
++    // [jobs] New Job (docs/spec/3x-jobs.md §4.5).
+     private lazy var addItem: UIBarButtonItem = {
+         // A symbol image, not `systemItem: .add`: the Desktop Look's quiet grey glyph needs an image to work on (#124).
+         let item = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in
+@@ -194,7 +193,6 @@
+         DesktopBars.markThin(item)
+         return item
+     }()
+-    private var blueprintRows: [String: Blueprint] = [:]
+     /// The count the folded "Show N Completed" row last drew (it keeps its identity, so a new count must reconfigure it).
+     private var shownCompletedCount = 0
+ 
+@@ -217,7 +215,23 @@
          hqPlaceMacEmptyTitle()   // [mac] Stress test 2026-10-28 round 7: the title level with the detail placeholder's
      }
  
@@ -25,7 +54,7 @@
  
      private func installStates() {
          let input: PhonePageInput
-@@ -243,18 +259,16 @@
+@@ -243,18 +257,16 @@
          }
          input.install(in: self)
          capture = input
@@ -49,7 +78,64 @@
              collectionView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
              collectionView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
              collectionView.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
-@@ -516,14 +530,13 @@
+@@ -377,14 +389,12 @@
+             config.showsSeparators = false
+             let section = self?.dataSource?.sectionIdentifier(for: index)
+             if case .group = section { config.headerMode = .supplementary }
+-            if section == .blueprints { config.headerMode = .supplementary }
+             config.headerTopPadding = 0
+             config.leadingSwipeActionsConfigurationProvider = { [weak self] path in self?.leadingSwipe(path) }
+             config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.trailingSwipe(path) }
+             let layout = NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
+             layout.boundarySupplementaryItems.forEach { $0.pinToVisibleBounds = false }
+-            // [backdrop-cards] The jobs' groups and the blueprints; the count line and the notes stay on the picture.
+-            let carded: Bool = switch section { case .group?, .blueprints?: true; default: false }
++            let carded: Bool = switch section { case .group?: true; default: false }
+             let onCards = carded && BackdropCards.on(self)
+             BackdropCards.card(layout, on: onCards, header: config.headerMode == .supplementary)
+             return ScrollBarLane.keep(layout)
+@@ -448,31 +458,11 @@
+             }.hqMargins().margins(.all, 0)
+             cell.backgroundConfiguration = .clear()
+         }
+-        let emptyCell = UICollectionView.CellRegistration<SoftCardListCell, String> { cell, _, text in
+-            cell.contentConfiguration = UIHostingConfiguration { JobsEmptyNoteView(text: text) }.hqMargins().margins(.all, 0)
+-            cell.accessibilityIdentifier = "jobs.empty"
+-            cell.backgroundConfiguration = .clear()
+-        }
+-        let blueprintCell = UICollectionView.CellRegistration<SoftCardListCell, String> { [weak self] cell, _, key in
+-            guard let self, let blueprint = self.blueprintRows[key] else { return }
+-            cell.contentConfiguration = UIHostingConfiguration { BlueprintRowView(blueprint: blueprint) }.hqMargins().margins(.all, 0)
+-            cell.accessibilityIdentifier = "blueprint-row-\(key)"
+-            cell.configurationUpdateHandler = { cell, state in
+-                #if targetEnvironment(macCatalyst)
+-                if DeviceWord.isMac { cell.backgroundConfiguration = MacListFocus.background(cell, state); return }   // [mac] Stress test 2026-10-28 #54
+-                #endif
+-                if Theme.isDesktop { cell.backgroundConfiguration = DesktopLayout.rowBackground(state); return }
+-                var background = UIBackgroundConfiguration.clear()
+-                background.backgroundColor = state.isHighlighted || state.isSelected ? HQPalette.cellPressed : .clear
+-                cell.backgroundConfiguration = background
+-            }
+-        }
+         let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
+             elementKind: UICollectionView.elementKindSectionHeader) { [weak self] header, _, path in
+             guard let self else { return }
+             switch self.dataSource.sectionIdentifier(for: path.section) {
+             case .group(let section)?: self.configureHeader(header, section)
+-            case .blueprints?: self.configureBlueprintsHeader(header)
+             default: break
+             }
+         }
+@@ -485,8 +475,6 @@
+             case .skeleton(let n): return cv.dequeueConfiguredReusableCell(using: skeletonCell, for: path, item: n)
+             case .slow: return cv.dequeueConfiguredReusableCell(using: slowCell, for: path, item: item)
+             case .count(let text): return cv.dequeueConfiguredReusableCell(using: countCell, for: path, item: text)
+-            case .emptyNote(let text): return cv.dequeueConfiguredReusableCell(using: emptyCell, for: path, item: text)
+-            case .blueprint(let key): return cv.dequeueConfiguredReusableCell(using: blueprintCell, for: path, item: key)
+             }
+         }
+         dataSource.supplementaryViewProvider = { cv, _, path in cv.dequeueConfiguredReusableSupplementary(using: header, for: path) }
+@@ -516,14 +504,13 @@
          let now = Date()
          let words = query.pgTrim.lowercased()
          let all = store.jobs
@@ -70,7 +156,7 @@
              }
          }
          let visible = words.isEmpty ? filtered : filtered.filter { job in
-@@ -552,14 +565,14 @@
+@@ -552,14 +539,14 @@
          sections = JobWords.Section.allCases.compactMap { section in grouped[section].map { (section, $0) } }
          // [jobs-badge] On screen, everything under Needs Attention has been seen (the tab's "When Seen" count), a search
          // or not: the list is the place the badge sends the person to.
@@ -87,16 +173,82 @@
          for (section, keys) in sections {
              snapshot.appendSections([.group(section)])
              if section == .completed && !open {
-@@ -573,7 +586,7 @@
+@@ -572,29 +559,13 @@
+             snapshot.appendSections([.count])
              snapshot.appendItems([.count(count)], toSection: .count)
          }
-         // [jobs] Blueprints follow the jobs (and the search); with no jobs the "No Jobs" words sit above them.
+-        // [jobs] Blueprints follow the jobs (and the search); with no jobs the "No Jobs" words sit above them.
 -        let blueprints = store.hasList && state <= 0 ? store.blueprints.filter { JobBlueprints.matches($0, words) } : []
-+        let blueprints = store.hasList && jobFilter == .all ? store.blueprints.filter { JobBlueprints.matches($0, words) } : []
-         if !blueprints.isEmpty {
-             if visible.isEmpty && words.isEmpty {
-                 snapshot.appendSections([.empty])
-@@ -679,8 +692,8 @@
+-        if !blueprints.isEmpty {
+-            if visible.isEmpty && words.isEmpty {
+-                snapshot.appendSections([.empty])
+-                snapshot.appendItems([.emptyNote(emptyText(blueprints: true))], toSection: .empty)
+-            }
+-            snapshot.appendSections([.blueprints])
+-            snapshot.appendItems(blueprints.map { .blueprint($0.key) }, toSection: .blueprints)
+-        }
+-        let nextBlueprints = Dictionary(blueprints.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+         var changed = snapshot.itemIdentifiers.compactMap { item -> Item? in
+             guard case .job(let key) = item, let old = rows[key], old != nextRows[key] else { return nil }
+             return item
+         }
+-        changed += blueprints.compactMap { blueprint -> Item? in
+-            guard let old = blueprintRows[blueprint.key], old != blueprint else { return nil }
+-            return .blueprint(blueprint.key)
+-        }
+         let completedCount = sections.first { $0.0 == .completed }?.1.count ?? 0
+         if completedCount != shownCompletedCount, snapshot.itemIdentifiers.contains(.showCompleted) { changed.append(.showCompleted) }
+         shownCompletedCount = completedCount
+-        blueprintRows = nextBlueprints
+         rows = nextRows
+         if !changed.isEmpty { snapshot.reconfigureItems(changed) }
+         dataSource.apply(snapshot, animatingDifferences: animated && !HQMotion.reduced)
+@@ -605,7 +576,7 @@
+         updateInboxItem()
+         let barExtras = inboxStore?.supported == true ? [inboxItem, addItem] : [addItem]
+         scopeItem.update(scope: scope, bots: services?.bots ?? [], on: navigationItem, extra: barExtras, search: searchCapsule?.searchItem)
+-        updateEmptyState(visibleCount: visible.count + blueprints.count)
++        updateEmptyState(visibleCount: visible.count)
+         // [mac-audit G] Owner 2026-11-02 (Mac audit #18): no jobs at all and nothing narrowing the list (no search, All
+         // Bots): All Bots and Search have nothing to act on and leave the bar. [Mac UI check 2026-11-13] Owner: one place
+         // per action: while the state offers its New Job… button, + leaves the bar too; it comes back with the first job.
+@@ -626,29 +597,18 @@
+                     as? UICollectionViewListCell,
+                   let identifier = dataSource.sectionIdentifier(for: path.section) else { continue }
+             if case .group(let section) = identifier { configureHeader(header, section) }
+-            if identifier == .blueprints { configureBlueprintsHeader(header) }
+-        }
+-    }
+-
+-    private func configureBlueprintsHeader(_ header: UICollectionViewListCell) {
+-        let onCard = BackdropCards.on(self)
+-        header.contentConfiguration = UIHostingConfiguration {
+-            JobsPlainHeaderView(title: "Blueprints", count: blueprintRows.count, onCard: onCard)
+-        }.hqMargins().margins(.all, 0)
+-        header.backgroundConfiguration = .clear()
+-        header.accessibilityIdentifier = "jobs.section.Blueprints"
+-    }
+-
+-    /// "Jobs run a prompt[ for {Bot}] on a schedule. \(DeviceWord.Tap) + to make one[, or start from a blueprint below]."
+-    private func emptyText(blueprints: Bool) -> String {
++        }
++    }
++
++    private func emptyText() -> String {
+         let current = scope.effective(bots: services?.bots ?? [])
+         let bot = current == PagesScope.all ? "" : " for \(PagesNames.botName(current, bots: services?.bots ?? []))"
+         // Audit 863 (08c-10): + is off while changes are: the words don't send you to it.
+         if store.readOnlyGateway { return "Jobs run a prompt\(bot) on a schedule. \(JobsStore.readOnlyNotice)" }
+         // [mac] Stress test 2026-10-28 round 8: the Mac's state has its New Job… button, so the words don't send you to +
+         // (they wrapped to leave "make one." alone on a second line in both looks).
+-        if DeviceWord.isMac, !blueprints { return "Jobs run a prompt\(bot) on a schedule." }
+-        return "Jobs run a prompt\(bot) on a schedule. \(DeviceWord.Tap) + to make one\(blueprints ? ", or start from a blueprint below" : "")."
++        if DeviceWord.isMac { return "Jobs run a prompt\(bot) on a schedule." }
++        return "Jobs run a prompt\(bot) on a schedule. \(DeviceWord.Tap) + to make one."
+     }
+ 
+     /// A job was made: its row is scrolled into view (when the page's bot shows it).
+@@ -679,8 +639,8 @@
      }
  
      private func updateEmptyState(visibleCount: Int) {
@@ -107,6 +259,49 @@
              return
          }
          switch PageStates.listState(hasList: store.hasList, loading: store.loading, error: store.loadError,
+@@ -694,7 +654,7 @@
+                 Task { await self?.store.refresh() }
+             }
+         case .empty:
+-            var empty = PageStates.empty(symbol: "clock.arrow.circlepath", title: "No Jobs", text: emptyText(blueprints: false))
++            var empty = PageStates.empty(symbol: "clock.arrow.circlepath", title: "No Jobs", text: emptyText())
+             // [mac] Stress test 2026-10-28 round 7: the words say + makes one but the state offered nothing to click,
+             // where Kanban, Prompts and Commands each have their button. On the Mac it has a New Job… push button that
+             // does what + does.
+@@ -706,6 +666,14 @@
+                     guard let self else { return }
+                     self.actions.newJob(from: self)
+                 }
++            } else if !store.readOnlyGateway, !store.blueprints.isEmpty {
++                var button = UIButton.Configuration.bordered()
++                button.title = "Browse Blueprints"
++                empty.button = button
++                empty.buttonProperties.primaryAction = UIAction { [weak self] _ in
++                    guard let self else { return }
++                    self.actions.newJob(from: self, browseBlueprints: true)
++                }
+             }
+             emptyConfiguration = empty
+         }
+@@ -820,9 +788,6 @@
+             toggleCompleted()
+         case .job(let key)?:
+             openDetail(key)
+-        case .blueprint(let key)?:
+-            collectionView.deselectItem(at: indexPath, animated: true)
+-            if let blueprint = blueprintRows[key] { actions.newJob(from: self, blueprint: blueprint) }
+         default:
+             collectionView.deselectItem(at: indexPath, animated: true)
+         }
+@@ -830,7 +795,7 @@
+ 
+     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+         switch dataSource.itemIdentifier(for: indexPath) {
+-        case .skeleton?, .slow?, .count?, .emptyNote?: return false
++        case .skeleton?, .slow?, .count?: return false
+         default: return true
+         }
+     }
 --- a/App/Pages/Artifacts/ArtifactsViewController.swift
 +++ b/App/Pages/Artifacts/ArtifactsViewController.swift
 @@ -1346,7 +1346,7 @@

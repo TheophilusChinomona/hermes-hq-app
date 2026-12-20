@@ -7,7 +7,7 @@ import {
   PhoneDenied,
   phoneID,
   digest,
-  Samplehost,
+  samplehost,
   safePhoneText,
   ringSeconds,
   callSeconds,
@@ -256,7 +256,7 @@ export function outcome(stored: StoredCall, status: Row | undefined, events: Row
   call.question = undefined
 }
 
-async function readConversation(api: Samplehost, stored: StoredCall) {
+async function readConversation(api: samplehost, stored: StoredCall) {
   stored.conversation ??= await api.conversation(stored.control!)
   if (!stored.conversation) return
   const messages = await api.messages(stored.conversation)
@@ -267,7 +267,7 @@ async function readConversation(api: Samplehost, stored: StoredCall) {
   stored.call.question = pending && { id: pending.id, question: pending.question, choices: pending.choices }
 }
 
-export async function checkCall(api: Samplehost, stored: StoredCall) {
+export async function checkCall(api: samplehost, stored: StoredCall) {
   const { call, control, leg } = stored
   if (!control) return
   const [status, events, conversation] = await Promise.allSettled([

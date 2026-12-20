@@ -59,12 +59,14 @@ const local = bootstrap('default')
 if (!local)
   throw new Error('This integration test needs a local Hermes source install with the gateway bootstrap.')
 const patchedProvider = providersOnly && process.argv[3] === '--patched'
-const root = patchedProvider ? resolve(process.argv[4]) : resolve(local.script, '../../..')
+const originalSource = resolve(local.script, '../../..')
+const bootstrapPython = local.python
+const root = patchedProvider ? resolve(process.argv[4]) : originalSource
 const dir = await realpath(await mkdtemp(join(tmpdir(), 'hq-sandbox-')))
 const home = join(dir, '.hermes')
 const version = 'hq-test-chat'
 const completedText = 'The test library closes at **six**.'
-const python = local.python
+const run = promisify(execFile)
 const args = ['-I', resolve('tests/support/isolated.py'), root, dir]
 const env = {
   HOME: homedir(),
@@ -74,6 +76,10 @@ const env = {
   LANG: 'en_US.UTF-8',
   TMPDIR: dir,
 }
+// The patched copy has no package-manager record of its own. Use the
+// interpreter already selected for the pristine fixture, keeping its imports
+// pointed at the patched tree through tests/support/isolated.py.
+const python = patchedProvider ? await dashboardPython() : bootstrapPython
 const decisions = process.argv[2] === '--decisions'
 const answered: string[] = []
 const referenceTurns: string[] = []
@@ -248,7 +254,26 @@ const service = new Hermes(new Files(dir), (e) => {
   events.push(e)
 })
 const delay = (ms: number) => new Promise((done) => setTimeout(done, ms))
-const run = promisify(execFile)
+
+// The dashboard starts fresh Python processes for maintenance. Once the fixture pins its own
+// install-state directory they cannot discover dependencies activated only in the parent process.
+async function dashboardPython() {
+  const { stdout } = await run(bootstrapPython, ['-I', '-c', `
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+try:
+    from pm.environments import project_python
+except ImportError:
+    pass  # Older source installs use the bootstrap interpreter.
+else:
+    interpreter = project_python(root)
+    if interpreter.is_file():
+        print(interpreter)
+`, originalSource], { cwd: dir, env, timeout: 10000 })
+  return stdout.trim() || bootstrapPython
+}
 const safeLog = (msg: string) => msg.replace(/\b(?:[a-z0-9_-]{25,})\b/gi, '[omitted]').slice(-2000)
 async function startGateway(name: string, expected: string) {
   const proc = gateway(name)
@@ -523,9 +548,8 @@ async function verifyHistory() {
   assert.deepEqual(files, ['early-plan.md', 'latest-report.md'])
   const delivery = new Delivery(journal(), service, { rpc: async () => assert.fail('Unexpected group call') })
   const review = await delivery.review(profile, paged)
-  assert.deepEqual(review.accepted, [latest])
-  assert.deepEqual(new Set(review.waiting.map((r) => r.payload.id)), new Set([earlier, absent]))
-  assert.equal(await delivery.check(profile, earlier), 'accepted')
+  assert.deepEqual(new Set(review.accepted), new Set([earlier, latest]))
+  assert.deepEqual(review.waiting.map((r) => r.payload.id), [absent])
   assert.equal(await delivery.check(profile, absent), 'unconfirmed')
   assert.deepEqual(
     journal()
@@ -1606,7 +1630,8 @@ try {
   if (process.argv[2] === '--remote' || process.argv[2] === '--mcp') {
     // A Hermes dashboard passes chat on to the gateway for the same home. It runs no turns itself.
     await startGateway('default', home)
-    await checkHermesRemote(dir,python,args,env,process.argv[2] === '--mcp')
+    const mcp = process.argv[2] === '--mcp'
+    await checkHermesRemote(dir, mcp ? python : await dashboardPython(), args, env, mcp)
   }
   else if (process.argv[2] === '--history') await verifyHistory()
   else if (process.argv[2] === '--commands') await verifyCommands()

@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow'
 import { canCancelQueuedMessage } from '../shared/messages'
 import { cancelQueuedMessage } from './Prompts'
 import {phoneProposal} from '../shared/phone'
@@ -11,7 +12,10 @@ import {UserText} from './DraftTools'
 import {InlineEdit} from './ChangedFiles'
 import {VideoThumb} from './MediaPlayer'
 import { InlineAttachment } from './InlineAttachment'
+import { FencedPage } from './InlinePage'
+import { htmlDocument, pageReply } from '../shared/inlinePage'
 import { HistoryImage } from './HistoryImage'
+import { replyParts } from '../shared/mediaText'
 import { ReplyImage } from './ReplyImage'
 import {messagePins} from './ArtifactPins'
 import {LinkChip} from './LinkChip'
@@ -22,6 +26,7 @@ import { previewWords, streamMarkdown } from './streamMarkdown'
 import { createContext,useContext,lazy, Suspense, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, isValidElement } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { remarkSessionReferences, sessionReference } from '../shared/sessionReference'
 import {
   Bookmark,
   BookmarkCheck,
@@ -95,7 +100,7 @@ import { string } from '../shared/identity'
 import { turnBoundary, type TurnAction } from '../shared/sessionTurns'
 import { ReviseTurn } from './ReviseTurn'
 import { branchChat } from '../sessionActions'
-import {memoAsText, memoFallback, messageWords} from '../shared/voiceMemo'
+import {memoAsText, memoFallback} from '../shared/voiceMemo'
 import { GBrainCitation, GBrainSave, privateBrainChat } from './GBrainChat'
 import {MemoPlayer} from './VoiceMemo'
 import {speak,stopSpeaking} from '../voice'
@@ -118,7 +123,7 @@ const textOf = (node: ReactNode): string =>
     : isValidElement<{ children: ReactNode }>(node)
       ? textOf(node.props.children)
       : String(node ?? '')
-const FileContext=createContext<{key:string;m:Message}|undefined>(undefined)
+const FileContext=createContext<{key:string;sid?:string;m:Message}|undefined>(undefined)
 function useOpenLink(){
   const context=useContext(FileContext)
   return (url:string)=>{
@@ -136,15 +141,23 @@ function useOpenLink(){
 }
 }
 
+const highlightCache = new Map<string, string>()
 const Code = memo(function Code({ text, language }: { text: string; language: string }) {
   const [copied, mark] = useState(false)
-  const html = useMemo(
-    () =>
-      language && hljs.getLanguage(language) && text.length < 64000
-        ? hljs.highlight(text, { language, ignoreIllegals: true }).value
-        : '',
-    [text, language],
-  )
+  const html = useMemo(() => {
+    if (!language || !hljs.getLanguage(language) || text.length >= 64000) return ''
+    const cacheKey = language + '\0' + text
+    const cached = highlightCache.get(cacheKey)
+    if (cached !== undefined) {
+      highlightCache.delete(cacheKey)
+      highlightCache.set(cacheKey, cached)
+      return cached
+    }
+    const rendered = hljs.highlight(text, { language, ignoreIllegals: true }).value
+    if (highlightCache.size >= 64) highlightCache.delete(highlightCache.keys().next().value!)
+    highlightCache.set(cacheKey, rendered)
+    return rendered
+  }, [text, language])
   return (
     <div className="code-block">
       <div>
@@ -164,15 +177,47 @@ const Code = memo(function Code({ text, language }: { text: string; language: st
     </div>
   )
 })
+function codeBlock(children: ReactNode) {
+  const code = isValidElement<{ className?: string }>(children) ? children.props.className : ''
+  const language = code?.replace('language-', '') || ''
+  const text = textOf(children).replace(/\n$/, '')
+  return { language, text, source: <Code language={language} text={text} /> }
+}
+
+// Linked replies can format public text and copy code. Never install the active
+// gateway's link previews, file viewer, phone proposals or share controls here.
+const displayOnly: Components = {
+  a: ({ children }) => <>{children}</>,
+  img: ({ alt }) => <>{alt || 'Image unavailable'}</>,
+  table: ({ children }) => <div className="table-scroll"><table>{children}</table></div>,
+  pre: ({ children }) => codeBlock(children).source,
+}
 const md: Components = {
   p:({children,node})=>{
     const first=node?.children.length===1?node.children[0]:undefined
     const href=first?.type==='element'&&first.tagName==='a'?first.properties.href:undefined
     return <><p>{children}</p>{typeof href==='string'&&/^https?:/i.test(href)&&textOf(children)===href&&<LinkChip href={href}/>}</>
   },
-  a: function MarkdownLink({href,children}){
+  a: function MarkdownLink({href,children,title}){
     const openLink=useOpenLink()
     const chat=useContext(FileContext)
+    if (href?.startsWith('#session/')) {
+      const ref = sessionReference(href)
+      if (!ref || chat?.m.role !== 'assistant' || chat.m.pending) return <>{children}</>
+      return <a href={ref.href} title={title} onClick={(e) => {
+        e.preventDefault()
+        const state = get()
+        const source = state.threads[chat.key]
+        if (!source || source.sid !== chat.sid || (state.key !== chat.key && state.reply?.key !== chat.key) ||
+            state.host?.engine === 'openclaw' || state.status !== 'online')
+          return toast('Open the original chat online to follow this link.')
+        const profile = ref.profile ?? source.profile
+        const bot = state.bots.find((bot) => bot.id === profile && !bot.members)
+        if (!bot) return toast('This Bot isn’t available on this gateway.')
+        if (state.recording) return toast('Finish recording before switching chats.')
+        void selectBot(profile, ref.sid)
+      }}>{children}</a>
+    }
     if(href&&phoneProposal(href)){
       if(chat?.m.role!=='assistant')return <>{children}</>
       return <button className="link phone-proposal" onClick={()=>openPhone(chat.key,href)}>Review call · {children}</button>
@@ -203,31 +248,39 @@ const md: Components = {
     </button>
   )},
   table: ({ children }) => <ChatTable>{children}</ChatTable>,
-  pre: ({ children, node }) => {
-    const code = isValidElement<{ className?: string }>(children) ? children.props.className : ''
-    const language=code?.replace('language-', '') || ''
-    const text=textOf(children).replace(/\n$/, '')
-    const source=<Code language={language} text={text}/>
+  pre: function ReplyCode({ children, node }) {
+    const { language, text, source } = codeBlock(children)
+    const chat = useContext(FileContext)
+    if (language.toLowerCase() === 'html' && chat && pageReply(chat.m) && htmlDocument(text))
+      return <FencedPage key={JSON.stringify([chat.key, chat.sid, chat.m.id])} html={text} source={source} />
     if (language.toLowerCase() !== 'mermaid') return source
     return <Diagram text={text} source={source} start={node?.position?.start.offset} end={node?.position?.end.offset}/>
   },
 }
 const plugins = [remarkGfm]
 const FormulaView=lazy(()=>import('./FormulaView'))
-export const MarkdownBody = memo(function MarkdownBody({ text }: { text: string }) {
-  const claw=useHQ(s=>s.host?.engine==='openclaw')
+const sessionPlugins = [...plugins, remarkSessionReferences]
+type MarkdownProps = { text: string; inert?: boolean; sessionLinks?: boolean }
+export const MarkdownBody = memo(function MarkdownBody({ text, inert, sessionLinks }: MarkdownProps) {
+  const claw=useHQ(s=>!inert && s.host?.engine==='openclaw')
   const prepared=useMemo(()=>extractMath(text),[text])
-  const components:Components=useMemo(()=>prepared.formulas.size?{...md,code:({children,...rest})=>{
+  const sessions = sessionLinks && !claw && !inert
+  const base = inert ? displayOnly : md
+  const components:Components=useMemo(()=>prepared.formulas.size?{...base,code:({children,...rest})=>{
     const value=prepared.formulas.get(textOf(children))
     if(!value)return <code className={rest.className}>{children}</code>
     return <Suspense fallback={<code>{value.source}</code>}><FormulaView value={value}/></Suspense>
-  }}:md,[prepared])
+  }}:base,[prepared,base])
   return (
     <DiagramMarkdown value={prepared.text}>
       <Markdown
         components={components}
-        remarkPlugins={plugins}
-        urlTransform={(url,property) => (!claw&&property==='href'&&phoneProposal(url) || /^(?:https?:\/\/|#)/i.test(url) || (!claw && /^(?:file:\/\/|sandbox:)?~?\//i.test(url)) ? url : '')}
+        remarkPlugins={sessions && text.includes('@session:') ? sessionPlugins : plugins}
+        urlTransform={inert ? () => '' : (url,property) => {
+          if (url.startsWith('#session/') || url.startsWith('@session:'))
+            return sessions && property === 'href' ? sessionReference(url)?.href ?? '' : ''
+          return !claw&&property==='href'&&phoneProposal(url) || /^(?:https?:\/\/|#)/i.test(url) || (!claw && /^(?:file:\/\/|sandbox:)?~?\//i.test(url)) ? url : ''
+        }}
       >
         {prepared.text}
       </Markdown>
@@ -237,15 +290,15 @@ export const MarkdownBody = memo(function MarkdownBody({ text }: { text: string 
 
 // Keep the changing tail inert and escaped. Only public Message.text reaches
 // this component. Never render from a segment buffer or retain a revised tail.
-function StreamingMarkdown({ text }: { text: string }) {
+export const StreamingMarkdown = memo(function StreamingMarkdown({ text, inert }: MarkdownProps) {
   const previous = useRef<ReturnType<typeof streamMarkdown> | undefined>(undefined)
   const preview = streamMarkdown(text, previous.current)
   useLayoutEffect(() => {
     previous.current = preview
   }, [preview])
   const settled = useMemo(
-    () => preview.blocks.map((block) => <MarkdownBody key={block.start} text={block.text} />),
-    [preview.blocks],
+    () => preview.blocks.map((block) => <MarkdownBody key={block.start} text={block.text} inert={inert} />),
+    [preview.blocks, inert],
   )
   const tail = text.slice(preview.start)
   const revision = useMemo(() => Symbol(), [tail])
@@ -257,7 +310,7 @@ function StreamingMarkdown({ text }: { text: string }) {
   }, [tail, revision])
   let changing: ReactNode
   const words = useMemo(() => preview.fence ? undefined : previewWords(tail), [tail, preview.fence])
-  if (tail && revision === paused && !words?.partial) changing = <MarkdownBody text={tail} />
+  if (tail && revision === paused && !words?.partial) changing = <MarkdownBody text={tail} inert={inert} />
   else if (preview.fence) {
     changing = (
       <div className="code-block">
@@ -275,7 +328,7 @@ function StreamingMarkdown({ text }: { text: string }) {
       {changing}
     </>
   )
-}
+})
 
 export const formatBytes = (bytes: number) =>
   bytes > 1048576
@@ -317,37 +370,31 @@ export function FileChip({ file, remove, repair, preview, chatKey, related, repl
       {remove && <Button plain icon={X} label={'Remove ' + file.name} size={14} onClick={remove} />}
     </div>
   )
-  if (reply && chatKey && file.path && !file.cached && file.mime.startsWith('image/'))
+  if (reply && chatKey && file.path && file.id.startsWith('path:') && file.mime.startsWith('image/') &&
+      !file.cached && !file.missing && !file.upload)
     return <ReplyImage file={file} chatKey={chatKey} message={reply} related={related}>{chip}</ReplyImage>
   return related && chatKey && !remove && !file.upload && (page || /^(video|audio)\//.test(file.mime))
-    ? <InlineAttachment key={chatKey} file={file} chatKey={chatKey}>{chip}</InlineAttachment> : chip
+    ? <InlineAttachment key={chatKey} file={file} chatKey={chatKey} reply={reply}>{chip}</InlineAttachment> : chip
 }
 // Draw each delivered file where the Bot put it, between the words around it.
 function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
-  const chip = (file: Attachment, i: number) => (
-    <FileChip file={file} key={file.id + i} chatKey={chatKey} related={m.files} reply={m.id} />
+  const parts = useMemo(() => replyParts(m.text, m.files), [m.text, m.files])
+  const related = useMemo(() => m.files?.length ? parts.flatMap((part) => part.files ?? []) : undefined, [parts, m.files])
+  if (!parts.length) return null
+  return (
+    <div className="markdown">
+      {parts.map((part, i) => {
+        if (part.files)
+          return part.files.map((file, j) => (
+            <FileChip file={file} key={file.id + j} chatKey={chatKey} related={related}
+              reply={m.pending || (file.mime === 'text/html' && !pageReply(m)) ? undefined : m.id} />
+          ))
+        const Body = m.pending && i === parts.length - 1 ? StreamingMarkdown : MarkdownBody
+        return <Body key={i} text={part.text}
+          sessionLinks={m.role === 'assistant' && !m.pending && !m.author && !m.protectedTurn && !chatKey.startsWith('room:')} />
+      })}
+    </div>
   )
-  const files = m.files ?? []
-  const placed = m.text ? files.filter((f) => f.at !== undefined).sort((a, b) => a.at! - b.at!) : []
-  const parts: ReactNode[] = []
-  let start = 0
-  const words = (end: number) => {
-    const text = m.text.slice(start, end)
-    if (text.trim()) {
-      const Body = m.pending && end === m.text.length ? StreamingMarkdown : MarkdownBody
-      parts.push(<Body key={'text:' + start} text={text} />)
-    }
-    start = end
-  }
-  for (const [i, file] of placed.entries()) {
-    words(Math.max(start, Math.min(file.at!, m.text.length)))
-    parts.push(chip(file, i))
-  }
-  words(m.text.length)
-  return <>
-    {files.filter((f) => !placed.includes(f)).map(chip)}
-    {m.text && <div className="markdown">{parts}</div>}
-  </>
 }
 export function ToolStatus({ call, size }: { call: Message; size: number }) {
   if (call.pending) return <Spinner size={size} />
@@ -424,6 +471,29 @@ export const ToolGroup = memo(function ToolGroup({
     </details>
   )
 })
+let childCache:
+  | { profile: string; sid: string; replyLinks: unknown; botThreads: unknown; result: boolean }
+  | undefined
+function isChildThread(
+  thread: Parameters<typeof mainFor>[0] | undefined,
+  replyLinks: unknown,
+  botThreads: unknown,
+) {
+  if (!thread?.sid) return false
+  if (
+    childCache &&
+    childCache.profile === thread.profile &&
+    childCache.sid === thread.sid &&
+    childCache.replyLinks === replyLinks &&
+    childCache.botThreads === botThreads
+  ) {
+    return childCache.result
+  }
+  const result = !!mainFor(thread)
+  childCache = { profile: thread.profile, sid: thread.sid, replyLinks, botThreads, result }
+  return result
+}
+
 export const Bubble = memo(function Bubble({
   m: source,
   join,
@@ -446,31 +516,69 @@ export const Bubble = memo(function Bubble({
   const [fact, reviewFact] = useState<{ text: string; key: string; profile: string }>()
   const [intent, revise] = useState<TurnAction>()
   const [manual, play] = useState(false)
-  const canShare=useHQ(s=>s.host?.platform==='darwin'||typeof navigator.share==='function')
-  const [dismissed,dismiss] = useState(false)
-  const [deliveryCheck,checking]=useState<'checking'|'review'>()
+  const [dismissed, dismiss] = useState(false)
+  const [deliveryCheck, checking] = useState<'checking' | 'review'>()
   const [cancelling, cancel] = useState<string>()
   const [cancellingQueue, setCancellingQueue] = useState(false)
   const [reveal]=useState(()=>!!m.revealAt && Date.now()-m.revealAt < 350)
-  const showThought = useHQ((s) => s.prefs.readableThoughts)
-  const profile = useHQ((s) => s.active)
-  const key = useHQ((s) => chatKey ?? s.key)
-  const automatic=useHQ(s=>s.readingReply?.key===key&&s.readingReply.id===m.id)
-  const playing=manual||automatic
-  const sid = useHQ((s) => s.threads[key]?.sid)
-  const canCancelQueued = useHQ(
-    (s) => m.delivery === 'queued' && canCancelQueuedMessage(s.threads[key], m.run, s.host?.readOnly),
+  const bubbleState = useHQ(
+    useShallow((s) => {
+      const profile = s.active
+      const key = chatKey ?? s.key
+      const thread = s.threads[key]
+      const sid = thread?.sid
+      const shelf = chatKey ?? libraryKey(s)
+      const favorites = s.prefs.favorites[shelf]
+      return {
+        canShare: s.host?.platform === 'darwin' || typeof navigator.share === 'function',
+        showThought: s.prefs.readableThoughts,
+        profile,
+        key,
+        automatic: s.readingReply?.key === key && s.readingReply.id === m.id,
+        sid,
+        canCancelQueued:
+          m.delivery === 'queued' && canCancelQueuedMessage(thread, m.run, s.host?.readOnly),
+        canSide: !chatKey && !!sid && s.host?.engine === 'openclaw' && s.status === 'online',
+        allowReaction:
+          s.host?.engine !== 'openclaw' &&
+          s.prefs.appearance['hqn.reactions'] === true &&
+          !s.host?.readOnly &&
+          s.status === 'online' &&
+          !!reactionTarget(m, thread),
+        speaker: m.reaction || m.reactions?.length
+          ? s.bots.find((b) => b.id === profile)?.name
+          : undefined,
+        child: !chatKey && isChildThread(thread, s.prefs.replyLinks, s.prefs.sessionPrefs.botThreads),
+        shelf,
+        saved: !!favorites?.some((x) => x.id === m.id),
+        language: s.prefs.language,
+        tz: s.prefs.timezone,
+      }
+    }),
   )
-  const canSide=useHQ(s=>!chatKey&&!!sid&&s.host?.engine==='openclaw'&&s.status==='online')
-  const allowReaction = useHQ(s=>s.host?.engine!=='openclaw' && s.prefs.appearance['hqn.reactions']===true && !s.host?.readOnly && s.status==='online' && !!reactionTarget(m,s.threads[key]))
-  const speaker=useHQ(s=>s.bots.find(b=>b.id===profile)?.name)
-  const badges=reactionChips(m,m.author||speaker||'Bot')
+  const {
+    canShare,
+    showThought,
+    profile,
+    key,
+    automatic,
+    sid,
+    canCancelQueued,
+    canSide,
+    allowReaction,
+    speaker,
+    child,
+    shelf,
+    saved,
+    language,
+    tz,
+  } = bubbleState
+  const playing = manual || automatic
+  const badges = m.reaction || m.reactions?.length ? reactionChips(m, m.author || speaker || 'Bot') : []
   const nested = usePlacements(m.id)
   const placements = markers ?? nested
   const link = placements?.[0]
-  const fileContext = useMemo(() => ({ key, m }), [key, m])
-  const child=useHQ(s=>!!s.threads[key]&&!!mainFor(s.threads[key]))
-  const shelf = useHQ((s) => chatKey ?? libraryKey(s))
+  const fileContext = useMemo(() => ({ key, sid, m }), [key, sid, m])
   const threadable =
     !chatKey && !child &&
     !profile.startsWith('room:') &&
@@ -480,10 +588,6 @@ export const Bubble = memo(function Bubble({
     !m.pending &&
     ['assistant', 'user'].includes(m.role)
   const focusBox = () => document.getElementById(chatKey ? 'reply-composer' : 'composer')?.focus()
-  const favorites = useHQ((s) => s.prefs.favorites[shelf])
-  const language = useHQ((s) => s.prefs.language)
-  const tz = useHQ((s) => s.prefs.timezone)
-  const saved = favorites?.some((x) => x.id === m.id)
   const user = m.role === 'user'
   const quote = () => {
     update(key, { quoted: m })
@@ -512,7 +616,7 @@ export const Bubble = memo(function Bubble({
       .finally(() => play(false))
   }
   const star = () => {
-    const list = favorites || []
+    const list = get().prefs.favorites[shelf] || []
     const stored = { ...m, files: m.files?.map((f) => ({ ...f, url: undefined, thumbnail: undefined })) }
     pref({
       favorites: {
@@ -581,7 +685,7 @@ export const Bubble = memo(function Bubble({
       !s.bots.some(b => b.id === t.profile && !b.hidden && !b.members && !b.gatewayReadOnly) ||
       m.pending || m.delivery || m.protectedTurn || m.decision || m.update || m.commentary ||
       !['user', 'assistant'].includes(m.role) || !m.text.trim()) return []
-    const text = at?.excerpt ?? messageWords(m)
+    const text = at?.excerpt ?? m.text
     return [{
       label: 'Save to GBrain',
       icon: BookmarkPlus,
@@ -749,7 +853,7 @@ export const Bubble = memo(function Bubble({
     <div
       className={`message ${user ? 'user' : 'assistant'} ${join ? 'joined' : ''} ${focus ? 'match' : ''} ${m.role === 'error' ? 'has-error' : ''}`}
       data-mid={m.id}
-      data-keep-history={!!(at || reuse || intent || playing || deliveryCheck || cancelling || cancellingQueue || dismissed) || undefined}
+      data-keep-history={!!(at || reuse || fact || intent || playing || deliveryCheck || cancelling || cancellingQueue || dismissed) || undefined}
     >
       {!!m.time && (
         <time dateTime={new Date(m.time).toISOString()}>

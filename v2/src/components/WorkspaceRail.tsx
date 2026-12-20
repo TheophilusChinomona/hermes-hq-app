@@ -30,7 +30,7 @@ const moreLinks = [
 ]
 
 export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact: boolean }) {
-  const { count, groups } = usePluginNotices()
+  const { badgeCount: count, groups } = usePluginNotices()
   const updates = count ? count + (count === 1 ? ' plugin update available' : ' plugin updates available') : undefined
   const drawer = useHQ((s) => s.sidebarOpen)
   const unread = useHQ(
@@ -367,6 +367,9 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
               />
             </div>
             {!claw && gatewayTools.filter(id => !appProviders.some(provider => provider === id) && !markets.some(item => item.id === id)).map(id => toolRow(id))}
+            <div className="place-option">
+              <button onClick={() => { close(); modal('hq2Guide') }}><navigationIcons.knowledge size={17} />HQ 2 guide</button>
+            </div>
             <div className="place-option">
               <button onClick={()=>{close();settings('About HQ Bot')}}><navigationIcons.about size={17}/>Help and community</button>
             </div>

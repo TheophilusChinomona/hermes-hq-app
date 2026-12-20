@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { DesktopEvent, Thread } from '../src/shared/types'
+import { promptDeadline } from '../src/shared/questions'
 import {
   canCancelQueuedMessage,
   DeferredChat,
@@ -33,6 +34,38 @@ const event = (
   run: 'run',
 })
 const fresh = () => ({ ...emptyThread('desk'), sid: 'thread-1' })
+
+test('a restored question never receives a fresh timeout on reconnect', () => {
+  assert.equal(promptDeadline({ deadline_at: 11, remaining_s: 5, timeout_s: 60 }, 10000), 11000)
+  assert.equal(promptDeadline({ remaining_s: 0, timeout_s: 60 }, 10000), 10000)
+  assert.equal(promptDeadline({ created_at: 5, timeout_s: 60 }, 10000), 65000)
+  assert.equal(promptDeadline({ timeout_s: 60 }, 10000), 70000)
+})
+
+test('an unknown reply never becomes a queued prompt, even after a detached worker exits', () => {
+  const row = { status: 'unknown', admission_id: 'first', text: 'hidden', execution_generation: 3 }
+  const chat = eventIn(fresh(), event('session.info', { pending: [{ ...row, detached_hold: { remaining_s: 0 } }] }))
+  assert.deepEqual(chat.interruptedReply, { admission: 'first', generation: 3, detached: true })
+  assert.deepEqual(chat.queued, [])
+  const released = eventIn(chat, event('session.info', { pending: [row] }, 2))
+  assert.equal(released.interruptedReply?.detached, false)
+  assert.equal(eventIn(released, event('session.info', { pending: [] }, 3)).interruptedReply, undefined)
+})
+
+test('a storage failure keeps the reply visible without offering history edits or exposing diagnostics', () => {
+  const frame = event('message.complete', { text: 'Finished', unsaved: 'disk', warning: 'private detail' })
+  const chat = eventIn(fresh(), frame)
+  assert.deepEqual(chat.rows.map(row => row.role), ['assistant', 'note'])
+  assert.equal(chat.rows[0].text, 'Finished')
+  assert.equal(chat.rows[0].protectedTurn, true)
+  assert.match(chat.rows[1].text, /couldn’t save/)
+  assert.doesNotMatch(JSON.stringify(chat.rows), /private detail|disk/)
+  assert.equal(eventIn(chat, frame), chat)
+  assert.deepEqual(eventIn(chat, { ...frame, seq: 2 }).rows, chat.rows)
+  const saved = eventIn(fresh(), event('message.complete', { text: 'Finished' }))
+  assert.equal(saved.rows.length, 1)
+  assert.ok(!saved.rows[0].protectedTurn)
+})
 
 test('deferred chat drops provider-only fields and resyncs overflows without losing requests or receipts', () => {
   const first = streamDelta(event('message.delta', { text: 'private', content: 'private', display_content: 'ok' }))

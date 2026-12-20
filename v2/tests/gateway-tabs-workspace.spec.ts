@@ -73,6 +73,47 @@ test('a second gateway enables the page switcher without moving the title', asyn
   }
 })
 
+test('Escape during the initial Cloud lookup returns to the gateway switcher in one press', async ({
+  hq: { app, page },
+}) => {
+  await jasper(page)
+  const draft = page.locator('#composer')
+  await draft.fill('Keep the blue cover')
+  const footer = page.locator('.side-footer').getByRole('button', { name: /^Switch gateway/ })
+  await footer.press('Enter')
+  const cloud = page.getByRole('menuitem', { name: 'Hermes Cloud' })
+  await expect(cloud).toBeVisible()
+
+  // Hold the first read until cancellation, independent of the host's sign-in state and IPC timing.
+  const win = await app.browserWindow(page)
+  const lookup = await win.evaluateHandle(({ webContents }) => {
+    let finish: (() => void) | undefined
+    const state = { cancelled: 0 }
+    webContents.ipc.handle('hq:call', (_event: unknown, method: string) => {
+      if (method === 'gatewayList') return { active: '', gateways: [] }
+      if (method === 'gatewayBackground') return false
+      if (method === 'cloud') return new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      if (method === 'gatewayCancel' && finish) {
+        state.cancelled++
+        finish()
+      }
+    })
+    return state
+  })
+  await cloud.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Hermes Cloud' })
+  await expect(dialog.getByRole('status')).toHaveText('Checking Hermes Cloud…')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(footer).toBeFocused()
+  await expect(draft).toHaveValue('Keep the blue cover')
+  await expect.poll(() => lookup.evaluate((s) => s.cancelled)).toBe(1)
+  await lookup.dispose()
+  await win.dispose()
+})
+
 test('Mac gateway menu switches windows, adds and manages without disturbing either draft', async ({
   hq: { app, page, resize, server },
 }, info) => {

@@ -22,6 +22,20 @@ const start = {
   history: [],
   sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n',
 }
+test('GPT-Live reports only the new funding source when the gateway switches credentials', async () => {
+  const voice = new LiveVoice(async q => q.path.endsWith('/status')
+    ? { engines: { 'gpt-live': { available: true } } }
+    : { transport: { type: 'webrtc', sdp: start.sdp }, auth_fallback: { to: 'nous', detail: 'private' } },
+    () => 'studio', () => {})
+  try {
+    assert.deepEqual(await voice.run(start), {
+      sdp: start.sdp, greeting: '', notice: 'GPT-Live switched to Nous credits for this call.',
+    })
+  } finally {
+    await voice.close()
+  }
+})
+
 test('GPT-Live preserves SDP but withholds credentials and releases a billed session exactly once after cancellation', async () => {
   const releases: unknown[] = []
   let resolve!: () => void, listing!: () => void

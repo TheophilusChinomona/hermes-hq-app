@@ -214,29 +214,39 @@ export const copy = async (text: string) => {
     toast(e)
   }
 }
-export function useResource<T>(load: () => Promise<T>, deps: unknown[], keepPrevious = false) {
+export function useResource<T>(load: (signal: AbortSignal) => Promise<T>, deps: unknown[], keepPrevious = false) {
   const [response, setResponse] = useState<{ value?: T; error?: string; loading: boolean }>({ loading: true })
   const [tick, refresh] = useState(0)
+  const mounted = useRef(false)
   useEffect(() => {
-    let active = true
-    setResponse((old) => ({ loading: true, ...(keepPrevious ? { value: old.value } : {}) }))
-    load()
+    const controller = new AbortController()
+    const { signal } = controller
+    if (mounted.current) {
+      setResponse((old) => ({ loading: true, ...(keepPrevious ? { value: old.value } : {}) }))
+    }
+    mounted.current = true
+    load(signal)
       .then((value) => {
-        if (active) setResponse({ value, loading: false })
+        if (!signal.aborted) setResponse({ value, loading: false })
       })
       .catch((error) => {
-        if (active) setResponse({ error: errorText(error), loading: false })
+        if (!signal.aborted)
+          setResponse((old) => ({
+            error: errorText(error),
+            loading: false,
+            ...(keepPrevious && old.value !== undefined ? { value: old.value } : {}),
+          }))
       })
     return () => {
-      active = false
+      controller.abort()
     }
   }, [...deps, tick])
-  const reload = () => refresh((v) => v + 1)
+  const reload = useCallback(() => refresh((v) => v + 1), [])
   // With keepPrevious, render an acknowledged write during the next read.
-  function reloadWith(value: T) {
+  const reloadWith = useCallback((value: T) => {
     setResponse({ value, loading: true })
-    reload()
-  }
+    refresh((v) => v + 1)
+  }, [])
   return { ...response, reload, reloadWith }
 }
 export function Feedback({

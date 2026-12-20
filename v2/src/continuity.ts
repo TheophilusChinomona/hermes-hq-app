@@ -11,7 +11,7 @@ type WriteState = (change:Partial<State>)=>void
 type Subscribe = (f:(s:State,before:State)=>void)=>()=>void
 type ReadDraft = (key:string)=>string
 
-export function warmStart(data: Shelf, readDraft:ReadDraft):Partial<State>|undefined {
+export function warmStart(data: Shelf, readDraft:ReadDraft, last?:string):Partial<State>|undefined {
   const threads: Record<string,Thread>={}
   for (const c of data.chats) {
     const fresh = c.key===keyFor(c.profile,'draft-new')
@@ -21,6 +21,15 @@ export function warmStart(data: Shelf, readDraft:ReadDraft):Partial<State>|undef
   }
   const active=threads[data.selected]?.profile
   if(!active || !data.bots.some(b=>b.id===active))return
+  // The Bot selection and draft are saved synchronously. Closing a gateway
+  // immediately after typing can leave the offline copy one selection behind.
+  if (last && last !== active && data.bots.some(b => b.id === last && !b.hidden)) {
+    const key = keyFor(last)
+    if (threads[key]?.draft ?? readDraft(key)) {
+      // Leave a missing thread absent so the live roster loads its history on boot.
+      return { bots: data.bots, active: last, key, threads }
+    }
+  }
   return {bots:data.bots,active,key:data.selected,threads}
 }
 export function shelfEntries(state:Pick<State,'threads'|'key'>) {
@@ -38,7 +47,7 @@ export async function readRecent(get:ReadState,set:WriteState,readDraft:ReadDraf
   if (!get().prefs.offlineChats || get().bots.length) return
   const data=await window.hq.call('recentChats',undefined)
   if(!data || get().bots.length || !get().prefs.offlineChats)return
-  const view=warmStart(data,readDraft)
+  const view=warmStart(data,readDraft,get().prefs.last)
   if(view) set(view)
 }
 let warned=false

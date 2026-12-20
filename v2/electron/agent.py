@@ -525,6 +525,41 @@ def clear_card_files(db, conn, slug, tid, files, stamps):
     return complete
 
 
+def chat_cards():
+    """Read all active boards without opening the editable store or migrating older databases."""
+    import sqlite3
+    from hermes_cli import kanban_db as db
+    cards = []
+    for board in db.list_boards(include_archived=False):
+        slug = board["slug"]
+        path = db.kanban_db_path(board=slug)
+        if not path.is_file() or path.is_symlink():
+            continue
+        with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
+            if not any(col[1] == "session_id" for col in conn.execute("pragma table_info(tasks)")):
+                continue
+            # Only a waiting todo needs its first unfinished parent. Keep the join on this board,
+            # even when another board has a task with the same id.
+            for tid, sid, title, status, assignee, started, created, parent in conn.execute("""
+                SELECT t.id, t.session_id, t.title, t.status, t.assignee,
+                       COALESCE(r.started_at, t.started_at), t.created_at,
+                       CASE WHEN t.status = 'todo' THEN (
+                           SELECT p.title FROM task_links l JOIN tasks p ON p.id = l.parent_id
+                           WHERE l.child_id = t.id AND p.status NOT IN ('done','archived') AND p.title != ''
+                           ORDER BY l.parent_id LIMIT 1
+                       ) END
+                FROM tasks t LEFT JOIN task_runs r ON r.id = t.current_run_id AND r.task_id = t.id
+                WHERE t.session_id IS NOT NULL AND t.session_id != ''
+                  AND (t.status IN ('running','review','ready')
+                       OR (t.status IN ('todo','scheduled') AND t.assignee != ''))
+                ORDER BY t.id
+            """):
+                cards.append({"board": slug, "id": tid, "sessionId": sid, "title": safe_text(title)[:512],
+                              "status": status, "assignee": assignee, "startedAt": started,
+                              "createdAt": created, "waitingOn": safe_text(parent)[:512] if parent else ""})
+    return cards
+
+
 def board(request):
     import sqlite3
     from hermes_cli import kanban_db as db
@@ -2041,6 +2076,8 @@ def run(request, root, home, op):
         return memories(request)
     if op in ("agentCommands", "agentRun"):
         return console(request, op == "agentCommands")
+    if op == "agentChatCards":
+        return chat_cards()
     if op in ("agentTask","agentCardEstimate","agentCardEvidence","agentBoard"):
         writing = any(request.get(k) is not None for k in ("newBoard", "create", "manage", "change"))
         with kanban_change() if writing else contextlib.nullcontext():

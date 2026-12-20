@@ -6,17 +6,17 @@ import {
   type PhoneSettings,
   type SavedPhone,
 } from '../src/shared/phone'
-import { digest, phoneWebhook, Samplehost } from './samplehost'
+import { digest, phoneWebhook, samplehost } from './samplehost'
 
 export type PhoneAccount = { key: string; setup?: SavedPhone; callback?: string }
 const changed = 'Phone settings changed. Refresh and review them again.'
 export const destinationList = (countries: string[]) =>
-  countries.length ? countries.join(', ') : 'Check allowed destinations in Samplehost'
+  countries.length ? countries.join(', ') : 'Check allowed destinations in samplehost'
 export const phoneRates =
-  'Samplehost charges may include voice minutes, AI, voicemail detection and recording. Check rates in the portal before continuing.'
+  'samplehost charges may include voice minutes, AI, voicemail detection and recording. Check rates in the portal before continuing.'
 
 export async function setupStatus(
-  api: Samplehost,
+  api: samplehost,
   account: PhoneAccount,
   directory: PhoneDirectory,
 ): Promise<PhoneSettings> {
@@ -67,14 +67,14 @@ export async function setupStatus(
     if (number?.country && outbound?.countries.length && !outbound.countries.includes(number.country))
       checks.push({ label: 'This profile does not allow calls to ' + number.country + '.', ok: false })
     if (assistant?.interruptions === false)
-      checks.push({ label: 'Recipient interruptions are off in Samplehost', ok: false })
+      checks.push({ label: 'Recipient interruptions are off in samplehost', ok: false })
   }
   return { connected: true, setup, checks, directory }
 }
 
 // Both reviews read the exact resources affected. A changing balance is informational and
 // unrelated account activity must not invalidate a review.
-export async function planSetup(api: Samplehost, account: PhoneAccount, choices: PhoneChoices) {
+export async function planSetup(api: samplehost, account: PhoneAccount, choices: PhoneChoices) {
   const { number, connection, assistant, recording } = choices
   if (!phoneText(choices.owner, 80) || typeof recording !== 'boolean')
     throw Error('Check the name and recording choice.')
@@ -129,7 +129,7 @@ export async function planSetup(api: Samplehost, account: PhoneAccount, choices:
       : []),
     agent ? 'Use ' + agent.name : 'Create HQ Bot Caller with telephony enabled.',
     ...(agent?.interruptions === false
-      ? ['Recipient interruptions are off for this assistant in Samplehost.']
+      ? ['Recipient interruptions are off for this assistant in samplehost.']
       : []),
     'Audio recording ' +
       (recording ? 'on' : 'off') +
@@ -176,7 +176,7 @@ export async function planSetup(api: Samplehost, account: PhoneAccount, choices:
         (profile && confirmed.outboundName !== profile.name) ||
         digest(confirmed.countries) !== digest(profile?.countries ?? [country])
       )
-        throw Error('Check the voice profile and event URL in Samplehost.')
+        throw Error('Check the voice profile and event URL in samplehost.')
       guard()
       const assistantID = agent?.id ?? (await api.createAssistant(recording, randomUUID()))
       if (agent && agent.recording !== recording) {
@@ -214,7 +214,7 @@ export async function planSetup(api: Samplehost, account: PhoneAccount, choices:
   }
 }
 
-export async function verifyPhone(api: Samplehost, account: PhoneAccount) {
+export async function verifyPhone(api: samplehost, account: PhoneAccount) {
   const saved = account.setup
   if (!saved) throw Error('Finish setting up Phone calls in Voice & microphone first.')
   const [line, agent, connection] = await Promise.all([

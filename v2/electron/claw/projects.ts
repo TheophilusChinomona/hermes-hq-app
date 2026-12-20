@@ -52,12 +52,12 @@ function add(p: Page, git: boolean, target = '', name = '') {
 }
 function find(p: Page) {
   return (
-    p.can('projects.searchRemote') &&
+    p.can('projects.searchRemote', 'write') &&
     p.link(
       'Search repositories',
       (v) =>
         screen('Search repositories', async (next) => {
-          const result = await next.call('projects.searchRemote', { query: v.query })
+          const result = await next.call('projects.searchRemote', { query: v.query }, 'write')
           const items = rows(result.projects)
           next.group(
             'Remote repositories',
@@ -115,15 +115,8 @@ export function removeProject(p: Page, d: Data) {
 }
 export async function projects(p: Page) {
   const { registered, observed } = await projectList(p)
-  p.group('Add project', [
-    row(
-      'Connect a repository',
-      'Clone a Git project, register a folder or search your linked account.',
-      add(p, true),
-      add(p, false),
-      find(p),
-    ),
-  ])
+  const connect = row('Connect a repository', '', add(p, true), add(p, false), find(p))
+  if (connect.actions?.length) p.group('Add project', [connect])
   p.group(
     'Projects',
     registered.length

@@ -20,7 +20,7 @@ export type VoiceControl = { profile: string; id: string } & (
   | { action: 'answer'; call: string; text: string }
   | { action: 'close' | 'interrupt' | 'clear' | 'respond' }
 )
-export type LiveVoiceOps = { liveVoice: [VoiceControl, { sdp?: string; greeting?: string; rate?: number }] }
+export type LiveVoiceOps = { liveVoice: [VoiceControl, { sdp?: string; greeting?: string; rate?: number; notice?: string }] }
 export type VoiceEvent = { kind: 'liveVoice'; profile: string; id: string; event: LiveEvent }
 
 export function voiceHistory(rows: Message[]): Spoken[] {

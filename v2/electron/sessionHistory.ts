@@ -46,7 +46,8 @@ with contextlib.redirect_stdout(sys.stderr):
                 rows.append(dict(session_id=sid, id=str(entry.lineage_root_id or sid), resolved_id=sid,
                                  title=s.title or "", preview=(entry.preview or "")[:180], source=s.source,
                                  started_at=s.started_at, last_active_at=entry.last_active, running=False,
-                                 message_count=s.message_count, pinned=bool(s.pinned), unread=bool(entry.unread)))
+                                 message_count=s.message_count, pinned=bool(s.pinned), unread=bool(entry.unread),
+                                 last_read_at=getattr(s, "last_read_at", None)))
                 if len(rows) == 50:
                     break
             more = len(rows) == 50 or len(page) == 100

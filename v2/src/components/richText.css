@@ -82,3 +82,4 @@
 .link-chip :is(strong,small){display:block;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .link-chip strong{font-size:var(--type-body);font-weight:550}
 .link-chip small{font-size:var(--type-caption);color:var(--muted)}
+

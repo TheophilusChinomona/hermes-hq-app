@@ -11,29 +11,63 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 BUILD = BASE / 'release/workspace'
 REV = '96104dafcd1227c34a49a52be01d16fe55af7d4c'
-ARCHIVE_REPO = BASE.parent if (BASE.parent / '.git').exists() else Path.home() / 'Projects/hermes-hq-app'
-SOURCE = Path(os.getenv('HQ_WORKSPACE_SOURCE', ARCHIVE_REPO)).expanduser().resolve()
+SOURCE = Path(os.getenv('HQ_WORKSPACE_SOURCE', Path.home() / 'Projects/hermes-hq-app'))
 NAME = 'HQ Workspace'
 FACE_PATCHES = [BASE / 'native' / patch for patch in
                 ('phone-faces.patch', 'hq-face-model.patch', 'hq-face-art.patch', 'hq-face-badges.patch')]
 
 
+# HQ 2 lives in a folder of a larger repository. Git run inside it would find that repository:
+# git apply then treats this folder as a subdirectory and skips hunks, and the source archive's own
+# checks read the outer repository's main. Stop repository discovery above HQ 2 for every step.
+GIT_ENV = dict(os.environ, GIT_CEILING_DIRECTORIES=str(BASE.parent))
+
+
 def run(*command, cwd=None):
-    # Apply patch paths relative to the extracted archive under v2, even
-    # when Git would otherwise discover the enclosing native repository.
-    env = None
-    if command[:2] == ('git', 'apply') and cwd == BASE:
-        env = {**os.environ, 'GIT_CEILING_DIRECTORIES': str(BASE.parent)}
-    subprocess.run(command, cwd=cwd, check=True, env=env)
+    subprocess.run(command, cwd=cwd, check=True, env=GIT_ENV)
 
 
-def check_phone_template(src):
-    """Keep the public source's non-routable phone and callback endpoints."""
-    client = (src / 'App/PhoneCalls/samplehostClient.swift').read_text()
+def configure_phone_provider(src):
+    """Fill the public archive's phone-provider template before XcodeGen.
+
+    Keep the client, tests and search vocabulary together. In particular, the
+    two deliberately unroutable callbacks stay unroutable. Credentials remain
+    scoped to this build's own Keychain service and to the signed-in account.
+    """
+    client = src / 'App/PhoneCalls/samplehostClient.swift'
+    if 'https://api.samplehost.invalid/v2' not in client.read_text():
+        raise ValueError('Unexpected phone provider template. Review the pinned archive.')
+    files = [
+        *(src / 'App/PhoneCalls').glob('*.swift'),
+        src / 'App/AppModel.swift', src / 'App/Debug/DebugHooks.swift',
+        src / 'App/Chat/Menus/ChatMenus.swift', src / 'HermesKit/Settings/SettingsSearch.swift',
+        *(src / 'Tests').glob('PhoneCalls*.swift'),
+        src / 'Tests/SecurityAppLogicTests.swift', src / 'Tests/OpenClaw/OpenClawSearchTests.swift',
+        src / 'Tests/Settings/SettingsOrganizationTests.swift',
+        src / 'Tests/StressRegressions/FeaturesPagesCallsStressRegressionTests.swift',
+        src / 'Tests/Pages/More/MoreSearchTests.swift',
+    ]
+    for path in (src / 'scripts/e2e-phone-simulation.sh',src / 'scripts/fixtures/fake-samplehost.py'):
+        source = path.read_text()
+        path.write_text(source.replace('HQ_SAMPLEHOST_BASE_URL', 'HQ_SAMPLEHOST_BASE_URL'))
+    for path in files:
+        source = path.read_text()
+        if 'samplehost' not in source.lower():
+            continue
+        text = source.replace('samplehost.invalid', 'samplehost.invalid').replace('SAMPLEHOST', 'SAMPLEHOST')
+        for suffix in ('HasValidWebhookURL', 'SessionID', '404WithJSONBody', 'SearchOpens'):
+            text = text.replace('samplehost' + suffix, 'samplehost' + suffix)
+        text = text.replace('.samplehost', '.samplehost').replace('samplehost-', 'samplehost-')
+        if path.name == 'SettingsSearch.swift':
+            text = text.replace('"samplehost", "samplehst"', '"samplehost", "samplehst"')
+        text = text.replace('samplehost', 'samplehost').replace('samplehst', 'samplehst')
+        if text != source:
+            path.write_text(text)
+    source = client.read_text()
     for required in ('https://api.samplehost.invalid/v2', 'https://voice-events.invalid/hermes-hq',
                      'https://ask-owner.invalid/hermes-hq', 'HQ_SAMPLEHOST_BASE_URL'):
-        if required not in client:
-            raise ValueError('Review the phone provider template in the pinned archive.')
+        if required not in source:
+            raise ValueError('Unexpected phone client endpoint configuration')
 
 
 def assemble(src, mobile, *, profile=False):
@@ -113,7 +147,8 @@ def assemble(src, mobile, *, profile=False):
                               if not line.startswith(('"CFBundleDisplayName"', '"CFBundleName"'))))
     shutil.copy2(BASE / 'native/AutoPrompt.swift', src / 'HermesKit/Chat/AutoPrompt.swift')
     shutil.copy2(BASE / 'tests/ios-models/AutoPromptTests.swift', src / 'Tests/Chat/AutoPromptTests.swift')
-    fixes = [BASE / 'native/auto-prompt.patch', BASE / 'native/common-parity.patch', BASE / 'native/connections.patch', BASE / 'native/native-themes.patch',
+    fixes = [BASE / 'native/attachment-runtime.patch',
+             BASE / 'native/auto-prompt.patch', BASE / 'native/common-parity.patch', BASE / 'native/connections.patch', BASE / 'native/native-themes.patch',
              BASE / 'native/soft-cards.patch', BASE / 'native/appearance-reset.patch', BASE / 'native/mac-appearance.patch']
     if mobile:
         fixes.extend([BASE / 'native/mobile-parity.patch', BASE / 'native/phone-page-input.patch',
@@ -121,6 +156,7 @@ def assemble(src, mobile, *, profile=False):
                       BASE / 'native/phone-icons.patch'])
     fixes.append(BASE / 'native/compact-composer.patch')
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), *fixes, cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/chat-cards.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-composio.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/ComposioBrowser.swift', src / 'App/ConnectApps/ComposioBrowser.swift')
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/hq-shared-themes.patch', cwd=BASE)
@@ -154,7 +190,7 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/tile-input.patch', BASE / 'native/chat-actions.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-page-input-preference.patch',
             BASE / 'native/phone-page-input-viewers.patch', BASE / 'native/phone-more-usage.patch', cwd=BASE)
-        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-marketplace.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-marketplace.patch', BASE / 'native/plugin-badge.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-soft-edge.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-feature-colors.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-more-updates.patch', cwd=BASE)
@@ -188,17 +224,53 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-chat-regressions.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-access-regressions.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-work-regressions.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-reply-photos.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-inline-page.patch', cwd=BASE)
+        for name in ('InlinePagePlayer.swift', 'InlinePageWebView.swift'):
+            shutil.copy2(BASE / 'native' / name, src / 'App/Chat/Cells' / name)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-hq2-guide.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-bot-swipe.patch',
+            BASE / 'native/phone-linked-chat-ui.patch',
+            BASE / 'native/phone-linked-bot-actions.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-chat-drawer.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/HQ2Guide.swift', src / 'App/WhatsNew/HQ2Guide.swift')
+        shutil.copy2(BASE / 'src/shared/hq2Guide.json', src / 'App/Resources/hq2Guide.json')
         shutil.copytree(BASE / 'tests/ios-regressions', src / 'Tests/HQBotRegression')
     shutil.copy2(BASE / 'native/SetupGuide.swift', src / 'App/Onboarding/WelcomeView.swift')
     run('node', BASE / 'scripts/setup-art.mjs', src, cwd=BASE)
-    check_phone_template(src)
+    configure_phone_provider(src)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-hermes-108.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+        BASE / 'native/openclaw-compatibility.patch', BASE / 'native/phone-group-hold.patch', cwd=BASE)
     if mobile:
-        # Apply test overlays after checking the public phone template.
+        # Keep the test overlays after the provider substitutions they exercise.
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
             BASE / 'native/phone-memo-questions.patch', BASE / 'native/phone-navigation-tests.patch',
             BASE / 'native/phone-theme-tests.patch', BASE / 'native/phone-layout-face-tests.patch',
             BASE / 'native/phone-loopback-tests.patch', cwd=BASE)
         run('node', '--import', 'tsx', BASE / 'tests/ios/faces/native-vectors.mjs', src, cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1298-chat-cell-kind.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1286-approval-safety.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-linked-prompts.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-login-autofill.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-session-references.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/SessionReference.swift', src / 'App/Chat/SessionReference.swift')
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1239-queued-delivery.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1273-send-again.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1307-covered-chat-alerts.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1299-gateway-read-sync.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-977-background-unread.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1297-internal-bot-alerts.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1264-gateway-chat-panes.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1266-gateway-chat-settings.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1275-gateway-chat-state.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1249-pinned-bot-chats.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1253-gateway-bot-photos.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1259-recent-bots.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1272-all-gateways-view.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1280-gateway-chats-under.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1287-gateway-approvals.patch', cwd=BASE)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
         'xcodegen', 'generate', '-q', cwd=src)
     project = src / 'HermesHQNative.xcodeproj'
@@ -228,6 +300,7 @@ def simulator(src, project, destination=None, *, debug=False, profile=False):
     product = BUILD / f'ios-derived/Build/Products/{configuration}-iphonesimulator/HermesHQNative.app'
     bundle = src / 'HQ Bot.app'
     run('/usr/bin/ditto', product, bundle)
+    assert (bundle / 'hq2Guide.json').read_bytes() == (BASE / 'src/shared/hq2Guide.json').read_bytes()
     extensions = {p.stem for p in (bundle / 'PlugIns').glob('*.appex')}
     assert extensions >= {'HermesHQNotifications', 'HermesHQShare', 'HermesHQTalkActivity'}, extensions
     # A picker preview can load even when iOS cannot switch to its icon.

@@ -10,6 +10,7 @@ import { isRemote } from '../shared/availability'
 import { attachmentLimitError, maxChatFiles } from '../shared/attachmentLimit'
 import { fixDictation } from '../shared/talk'
 import type { Attachment, FilePreview } from '../shared/types'
+import type { LinkedTarget } from '../shared/linkedBots'
 import { errorText } from '../shared/identity'
 import {
   canSendMemo,
@@ -90,18 +91,33 @@ function Review({ clip, rate, speed }: { clip: MemoClip; rate: number; speed: (r
   )
 }
 
-export function VoiceMemo({ profile }: { profile: string }) {
-  const [{ key, sid }] = useState(() => ({ key: get().key, sid: get().threads[get().key]?.sid }))
+type LinkedRecorder = {
+  target: LinkedTarget
+  label: string
+  canSend: boolean
+  close: () => void
+  keep: (take: MemoClip, sendNow: boolean, current: () => boolean) => Promise<void>
+}
+
+type RecorderProps = { profile: string; linked?: never } | { linked: LinkedRecorder; profile?: never }
+
+export function VoiceMemo({ profile, linked }: RecorderProps) {
+  const [{ key, sid }] = useState(() =>
+    linked ? { key: crypto.randomUUID() } : { key: get().key, sid: get().threads[get().key]?.sid },
+  )
+  const close = linked ? linked.close : () => modal()
   const prefs = useHQ((s) => s.prefs)
-  const remote = useHQ((s) => isRemote(s.host))
-  const name = useHQ((s) => s.bots.find((b) => b.id === profile)?.name)
+  const remote = useHQ((s) => !linked && isRemote(s.host))
+  const name = useHQ((s) => linked?.label ?? s.bots.find((b) => b.id === profile)?.name)
   const ready = useHQ(
     (s) =>
-      s.key === key &&
       !s.host?.readOnly &&
-      !s.threads[key]?.readonly &&
-      s.threads[key]?.profile === profile &&
-      s.threads[key]?.sid === sid,
+      (linked
+        ? s.modal === 'linkedChat' && s.linkedTarget === linked.target && !s.gatewayOpen
+        : s.key === key &&
+          !s.threads[key]?.readonly &&
+          s.threads[key]?.profile === profile &&
+          s.threads[key]?.sid === sid),
   )
   const [phase, show] = useState<Phase>('idle')
   const [rate, speed] = useState(() => memoSpeed(prefs.appearance[memoSpeedKey]))
@@ -114,7 +130,9 @@ export function VoiceMemo({ profile }: { profile: string }) {
   const [partial,preview]=useState('')
   const [transcript, type] = useState<string>()
   const [automatic, auto] = useState(
-    prefs.memoTranscription !== false && (!remote || !!prefs.gatewayTranscription || wordsMode(prefs,get().host?.platform==='darwin')==='mac'),
+    !linked &&
+      prefs.memoTranscription !== false &&
+      (!remote || !!prefs.gatewayTranscription || wordsMode(prefs, get().host?.platform === 'darwin') === 'mac'),
   )
   const gesture = useRef<Gesture | undefined>(undefined)
   const [cancelArmed, arm] = useState(false)
@@ -123,8 +141,8 @@ export function VoiceMemo({ profile }: { profile: string }) {
   const result = useRef<Result>('review')
   const live = ['starting', 'hold', 'locked'].includes(phase)
   const hasTake = phase !== 'idle'
-  const safeSend = useHQ((s) => canSendMemo(s.threads[key], s.status === 'online'))
-  const defaultSend = prefs.memoOnRelease !== false && safeSend
+  const safeSend = useHQ((s) => linked?.canSend ?? canSendMemo(s.threads[key], s.status === 'online'))
+  const defaultSend = !linked && prefs.memoOnRelease !== false && safeSend
   const sendOnRelease = useRef(false)
   const primary = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
@@ -158,7 +176,12 @@ export function VoiceMemo({ profile }: { profile: string }) {
       if (get().recording === key) set({ recording: undefined })
     }
   }, [key, live])
-  useLiveTool('note', live, () => finish('review'))
+  useLiveTool('note', live, () => {
+    if (linked) {
+      cancel()
+      close()
+    } else finish('review')
+  })
   useEffect(() => {
     if (!hasTake) return
     return watchAudioSession(() => {
@@ -170,7 +193,7 @@ export function VoiceMemo({ profile }: { profile: string }) {
   useEffect(() => {
     if (!ready) {
       cancel()
-      if (get().modal === 'voiceMemo') modal()
+      if (linked || get().modal === 'voiceMemo') close()
     }
   }, [ready])
   function finish(action: Result) {
@@ -198,7 +221,7 @@ export function VoiceMemo({ profile }: { profile: string }) {
       ask(true)
       return
     }
-    modal()
+    close()
   }
   function discard() {
     if ((clip?.seconds ?? seconds) >= guardTime) {
@@ -208,6 +231,14 @@ export function VoiceMemo({ profile }: { profile: string }) {
   }
   function stillHere(id: number) {
     const s = get()
+    if (linked)
+      return (
+        version.current === id &&
+        s.modal === 'linkedChat' &&
+        s.linkedTarget === linked.target &&
+        !s.host?.readOnly &&
+        !s.gatewayOpen
+      )
     const t = s.threads[key]
     return (
       version.current === id &&
@@ -221,6 +252,7 @@ export function VoiceMemo({ profile }: { profile: string }) {
     )
   }
   async function words(take: MemoClip) {
+    if (!profile) throw Error('Transcription is unavailable for this recording.')
     const limit = attachmentLimitError(take.data.byteLength, get().host?.attachmentLimitMB)
     if (limit) throw Error(limit)
     if(take.liveText)return memoWords(fixDictation(take.liveText,get().prefs.wordFixes))||noSpeech
@@ -256,6 +288,19 @@ export function VoiceMemo({ profile }: { profile: string }) {
     const id = version.current
     const limit = attachmentLimitError(take.data.byteLength, get().host?.attachmentLimitMB)
     if (limit) return fail(limit)
+    if (linked) {
+      if (action === 'release') return
+      wait(true)
+      fail('')
+      try {
+        await linked.keep(take, action === 'send', () => stillHere(id))
+      } catch (error) {
+        if (stillHere(id)) fail(errorText(error))
+      } finally {
+        wait(false)
+      }
+      return
+    }
     const origin = get().threads[key]
     if (origin.files.some((f) => f.memo) || origin.files.length >= maxChatFiles) {
       fail('Make space for a voice memo in the draft.')
@@ -318,6 +363,7 @@ export function VoiceMemo({ profile }: { profile: string }) {
   // Only an authenticated Record Voice Memo intent can arm a hands-free
   // take. A normal menu action still opens the idle recorder.
   useEffect(() => {
+    if (linked) return
     const request = get().shortcutMemo
     if (request?.key !== key) return
     const timer = window.setTimeout(() => {
@@ -429,7 +475,7 @@ export function VoiceMemo({ profile }: { profile: string }) {
               className="danger"
               onClick={() => {
                 cancel()
-                modal()
+                close()
               }}
             >
               Discard memo
@@ -442,7 +488,7 @@ export function VoiceMemo({ profile }: { profile: string }) {
               disabled={busy || phase === 'decoding'}
               onClick={() => {
                 if (clip || live) discard()
-                else modal()
+                else close()
               }}
             >
               {clip || live ? 'Discard' : 'Cancel'}
@@ -531,7 +577,7 @@ export function VoiceMemo({ profile }: { profile: string }) {
         {clip && !confirm && (
           <>
             <Review clip={clip} rate={rate} speed={speed} />
-            {transcript !== undefined ? (
+            {linked ? null : transcript !== undefined ? (
               <label>
                 Transcript
                 <textarea
@@ -563,7 +609,7 @@ export function VoiceMemo({ profile }: { profile: string }) {
           </>
         )}
         {busy && <Spinner />}
-        {!confirm && transcript === undefined && (
+        {!linked && !confirm && transcript === undefined && (
           <div className="memo-option">
             Include transcript
             <Toggle label="Include transcript" on={automatic} change={auto} disabled={busy || live} />
@@ -571,11 +617,15 @@ export function VoiceMemo({ profile }: { profile: string }) {
         )}
         {!confirm && (
           <small>
-            {transcript === undefined && automatic
-              ? wordsMode(prefs,get().host?.platform==='darwin')==='mac'?'This Mac transcribes while you record. ':remote
-                ? 'Transcription sends audio to this gateway’s speech service. '
-                : 'Hermes uses this Bot’s speech service for transcripts. '
-              : ''}
+            {linked
+              ? 'HQ sends audio only to the linked gateway, without a transcript. Closing this linked Bot discards unsent audio. '
+              : transcript === undefined && automatic
+                ? wordsMode(prefs, get().host?.platform === 'darwin') === 'mac'
+                  ? 'This Mac transcribes while you record. '
+                  : remote
+                    ? 'Transcription sends audio to this gateway’s speech service. '
+                    : 'Hermes uses this Bot’s speech service for transcripts. '
+                : ''}
             {safeSend ? 'Add to draft to include a caption.' : 'Review your draft before sending.'}
           </small>
         )}
@@ -589,33 +639,35 @@ export function VoiceMemo({ profile }: { profile: string }) {
   )
 }
 
-export function MemoPlayer({
-  file,
-  chatKey,
-  open,
-  remove,
-}: {
-  file: Attachment
-  chatKey?: string
-  open: () => void
-  remove?: () => void
-}) {
+type MemoPlayerProps =
+  | { file: Attachment; chatKey?: string; open: () => void; remove?: () => void }
+  | { take: MemoClip; remove?: () => void }
+
+export function MemoPlayer(props: MemoPlayerProps) {
+  const { file, chatKey, open } = 'file' in props ? props : {}
+  const take = 'take' in props ? props.take : undefined
+  const { remove } = props
   const audio = useRef<HTMLAudioElement>(null)
   const clip = useRef<FilePreview | undefined>(undefined)
   const epoch = useRef(0)
   const [playing, play] = useState(false)
   const [busy, wait] = useState(false)
-  const speed=useHQ(s=>memoSpeed(s.prefs.appearance[memoSpeedKey]))
+  const [localSpeed, changeSpeed] = useState(1)
+  const speed = useHQ((s) => (take ? localSpeed : memoSpeed(s.prefs.appearance[memoSpeedKey])))
   useEffect(()=>{if(audio.current)audio.current.playbackRate=speed},[speed])
   const [progress, update] = useState(0)
-  const [length, duration] = useState(file.memo?.seconds ?? 0)
-  const [wave, change] = useState(file.memo?.wave)
-  const text = file.memo?.transcript
+  const [length, duration] = useState(take?.seconds ?? file?.memo?.seconds ?? 0)
+  const [wave, change] = useState(take?.wave ?? file?.memo?.wave)
+  const text = file?.memo?.transcript
   const active = useHQ((s) => (chatKey ? s.key === chatKey || s.reply?.key === chatKey : true))
   useEffect(() => {
     if (!active) return
     const element = audio.current
     const release = element && pauseOnOutputChange(element)
+    // A linked draft can only play the in-memory take. It has no path,
+    // preview ticket or permission to inspect files in this window.
+    const url = take && URL.createObjectURL(new Blob([take.data], { type: 'audio/wav' }))
+    if (element && url) element.src = url
     return () => {
       release?.()
       ++epoch.current
@@ -626,13 +678,14 @@ export function MemoPlayer({
       }
       play(false)
       wait(false)
+      if (url) URL.revokeObjectURL(url)
       releasePreview(clip.current)
       clip.current = undefined
     }
-  }, [active, file.path])
+  }, [active, file?.path, take])
   async function listen() {
     const player = audio.current
-    if (!player || busy || !file.path || !active) return
+    if (!player || busy || (!take && !file?.path) || !active) return
     if (!player.paused) {
       player.pause()
       return
@@ -640,7 +693,7 @@ export function MemoPlayer({
     const id = epoch.current
     wait(true)
     try {
-      if (!clip.current) {
+      if (file?.path && !clip.current) {
         const { host, threads } = get(),
           t = threads[chatKey ?? get().key]
         const remote = isRemote(host) && file.id.startsWith('path:')
@@ -697,7 +750,7 @@ export function MemoPlayer({
         <Button
           label={playing ? 'Pause voice memo' : 'Play voice memo'}
           icon={playing ? Pause : Play}
-          disabled={busy || file.cached || !active}
+          disabled={busy || file?.cached || !active}
           onClick={() => void listen()}
         />
         <div className="memo-scrub">
@@ -708,7 +761,7 @@ export function MemoPlayer({
             min={0}
             step={0.1}
             max={length || 0}
-            disabled={!clip.current || !length}
+            disabled={(!take && !clip.current) || !length}
             value={progress}
             onChange={(e) => {
               if (audio.current) audio.current.currentTime = Number(e.target.value)
@@ -719,22 +772,27 @@ export function MemoPlayer({
         <Speed
           value={speed}
           change={(v) => {
-            pref({appearance:{...get().prefs.appearance,[memoSpeedKey]:v}})
+            if (take) changeSpeed(v)
+            else pref({appearance:{...get().prefs.appearance,[memoSpeedKey]:v}})
             if (audio.current) audio.current.playbackRate = v
           }}
         />
         {remove && <Button icon={X} plain label="Remove voice memo" onClick={remove} />}
       </div>
-      <button
-        className="memo-title"
-        disabled={file.cached}
-        onClick={() => {
-          audio.current?.pause()
-          open()
-        }}
-      >
-        Voice memo
-      </button>
+      {open ? (
+        <button
+          className="memo-title"
+          disabled={file?.cached}
+          onClick={() => {
+            audio.current?.pause()
+            open()
+          }}
+        >
+          Voice memo
+        </button>
+      ) : (
+        <span>Voice memo</span>
+      )}
       {text && (
         <details>
           <summary>Transcript</summary>

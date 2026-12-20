@@ -1,14 +1,72 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUp } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  ChevronDown,
+  Clipboard,
+  Download,
+  File,
+  Info,
+  Maximize2,
+  Mic,
+  Minimize2,
+  Pencil,
+  Plus,
+  X,
+} from 'lucide-react'
 import { errorText } from '../shared/identity'
-import type { LinkedTarget, LinkedView } from '../shared/linkedBots'
+import { maxChatFiles } from '../shared/attachmentLimit'
+import { memoFallback } from '../shared/voiceMemo'
+import type { MemoClip } from '../voice'
+import {
+  unconfirmedDelivery,
+  type LinkedBot,
+  type LinkedRequest,
+  type LinkedRow,
+  type LinkedDestination,
+  type LinkedView,
+} from '../shared/linkedBots'
 import { modal, useHQ } from '../store'
-import { Button, Dialog, Feedback, Spinner } from './ui'
+import { useDraftSize } from './DraftTools'
+import { Face, faceSize } from './Face'
+import { HistoryWindow, useTranscriptScroll } from './HistoryWindow'
+import { LinkedFace, openLinkedProfile } from './LinkedBots'
+import { LinkedDirectory } from './LinkedDirectory'
+import { MarkdownBody, StreamingMarkdown } from './Message'
+import { TypingContent } from './TypingRow'
+import { MemoPlayer, VoiceMemo } from './VoiceMemo'
+import { Button, copy, Dialog, Feedback } from './ui'
 import './linkedChat.css'
 
 // A draft belongs to this window and the exact source account + profile.
 // It never enters either gateway's normal chat or sync queue.
-const drafts = new Map<string, string>()
+type OmitOps<T> = T extends { action: 'send' | 'close' | 'open' } ? never : Omit<T, 'token' | 'scope'>
+type Draft = { text: string; unconfirmed?: boolean }
+const drafts = new Map<string, Draft>()
+
+function readDraft(key: string): Draft {
+  const cached = drafts.get(key)
+  if (cached) return cached
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) || 'null')
+    if (typeof saved?.text === 'string') return saved
+  } catch {
+    /* Session storage may be unavailable. */
+  }
+  return { text: '' }
+}
+
+function saveDraft(key: string, draft: Draft) {
+  if (draft.text || draft.unconfirmed) drafts.set(key, draft)
+  else drafts.delete(key)
+  try {
+    if (draft.text || draft.unconfirmed) sessionStorage.setItem(key, JSON.stringify(draft))
+    else sessionStorage.removeItem(key)
+  } catch {
+    /* Keep the in-memory copy when space is limited. */
+  }
+}
 
 export function LinkedChat() {
   const target = useHQ((s) => s.linkedTarget)
@@ -20,40 +78,74 @@ export function LinkedChat() {
         <div className="dialog-body">This link is no longer available.</div>
       </Dialog>
     )
-  const id = JSON.stringify([source.id, bot.profile])
-  return <MainChat key={id} draftKey={id} target={target} name={bot.name} gateway={source.name} />
+  const id = 'hq.linkedDraft:' + JSON.stringify([source.id, bot.profile])
+  return <MainChat key={id} draftKey={id} target={target} bot={bot} gateway={source.name} />
 }
 
 function MainChat({
   draftKey,
   target,
-  name,
+  bot,
   gateway,
 }: {
   draftKey: string
-  target: LinkedTarget
-  name: string
+  target: LinkedDestination
+  bot: LinkedBot
   gateway: string
 }) {
-  const commandSend = useHQ((s) => s.prefs.commandSend)
-  const [draft, edit] = useState(() => drafts.get(draftKey) ?? '')
+  const { name } = bot
+  const { commandSend, spellcheck, hideChatIntro } = useHQ((s) => s.prefs)
+  const [draft, edit] = useState(() => readDraft(draftKey))
+  const latest = useRef(draft.text)
+  const activeKey = useRef(draftKey)
+  const [choosing, choose] = useState(!!target.directory)
+  const [busy, wait] = useState(false)
+  const [reviewed, review] = useState('')
+  const operating = useRef<LinkedRequest['action'] | null>(null)
   const [view, show] = useState<LinkedView>()
   const [error, fail] = useState('')
-  const [sending, pending] = useState(false)
+  const [sending, pending] = useState<LinkedRow>()
+  const [recorder, record] = useState<{ token: string; scope?: string }>()
+  // Preview only the original take for a grant returned by this open link.
+  // Neither audio nor attachment IDs belong in the persisted text draft.
+  const takes = useRef(new Map<string, MemoClip>())
+  const micBusy = useHQ((s) => !!s.recording || !!s.gatewayOpen || !!s.host?.readOnly)
   const [attempt, retry] = useState(0)
   const current = useRef('')
-  const busy = useRef(false)
-  const log = useRef<HTMLDivElement>(null)
-  const follow = useRef(true)
+  const inFlight = useRef<string | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
+  const size = useDraftSize(input, keyFor(view?.session), draft.text, choosing || !!view?.blocked)
   useEffect(() => {
     const token = (current.current = crypto.randomUUID())
     const stop = window.hq.listen((event) => {
-      if (event.kind === 'linkedChat' && event.token === token) show(event.view)
+      if (event.kind !== 'linkedChat' || event.token !== token) return
+      // Hermes can assign a new chat ID before it begins transferring files.
+      // Keep any later failure or uncertain receipt with the assigned chat.
+      if (
+        inFlight.current !== null &&
+        activeKey.current === keyFor({ id: '', title: '' }) &&
+        event.view.session?.id
+      ) {
+        const key = keyFor(event.view.session)
+        saveDraft(key, readDraft(activeKey.current))
+        saveDraft(activeKey.current, { text: '' })
+        activeKey.current = key
+      }
+      show((previous) => {
+        if (!previous?.sessions || event.view.disconnected || event.view.scope !== previous.scope)
+          return event.view
+        return { ...event.view, sessions: previous.sessions, more: previous.more }
+      })
     })
     show(undefined)
+    record(undefined)
+    takes.current.clear()
+    activeKey.current = draftKey
+    const saved = readDraft(draftKey)
+    latest.current = saved.text
+    edit(saved)
+    choose(!!target.directory)
     fail('')
-    follow.current = true
     window.hq
       .call('linkedChat', { action: 'open', ...target, token })
       .then((value) => {
@@ -67,131 +159,556 @@ function MainChat({
       current.current = ''
       void window.hq.call('linkedChat', { action: 'close', token }).catch(() => {})
     }
-  }, [target, attempt])
-  useLayoutEffect(() => {
-    if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight
-  }, [view, error])
-  const ready = !!view && !view.blocked
+  }, [target, attempt, draftKey])
+  const ticket = view?.approval?.ticket
   useEffect(() => {
-    if (ready) input.current?.focus()
-  }, [ready])
-  function write(text: string) {
-    if (text) drafts.set(draftKey, text)
-    else drafts.delete(draftKey)
-    edit(text)
+    review('')
+    if (!ticket || choosing) return
+    const timer = setTimeout(() => review(ticket), 500)
+    return () => clearTimeout(timer)
+  }, [ticket, choosing])
+  const ready = !!view?.writable && !view.blocked && !choosing
+  const recordingHere =
+    ready && recorder && recorder.token === current.current && recorder.scope === view.scope
+  useLayoutEffect(() => {
+    if (recorder && !recordingHere) record(undefined)
+  }, [recorder, recordingHere])
+  useLayoutEffect(() => {
+    if (!ready || recorder) return
+    const active = document.activeElement
+    if (!active || active === document.body || active.matches('dialog, .dialog-close, .chat-title button'))
+      input.current?.focus({ preventScroll: true })
+  }, [ready, recorder, view?.scope])
+  function write(text: string, uncertain = !!text && draft.unconfirmed) {
+    latest.current = text
+    const next = { text, unconfirmed: uncertain }
+    edit(next)
+    // Reloading while a receipt is outstanding must recover both messages
+    // for review, never silently replay the first one.
+    saveDraft(
+      activeKey.current,
+      inFlight.current !== null
+        ? { text: [inFlight.current, text].filter(Boolean).join('\n'), unconfirmed: true }
+        : next,
+    )
   }
-  const canSend = ready && !view?.running && !sending && !!draft.trim()
-  async function send() {
-    if (busy.current || !canSend) return
-    busy.current = true
-    pending(true)
+  function keyFor(session?: LinkedView['session']) {
+    return session ? draftKey + ':' + JSON.stringify(session.id) : draftKey
+  }
+  async function act(request: OmitOps<LinkedRequest>) {
+    if (operating.current || inFlight.current !== null) return
+    const token = current.current
+    operating.current = request.action
+    wait(true)
+    fail('')
+    try {
+      const next = await window.hq.call('linkedChat', { ...request, scope: view?.scope, token })
+      if (current.current !== token || !next) return
+      if (request.action === 'select') {
+        activeKey.current = keyFor(next.session)
+        const saved = readDraft(activeKey.current)
+        latest.current = saved.text
+        edit(saved)
+        choose(false)
+      }
+      if (request.action === 'remove') takes.current.delete(request.file)
+      show(next)
+      return next
+    } catch (err) {
+      if (request.action === 'memo') throw err
+      if (current.current === token) fail(errorText(err))
+    } finally {
+      operating.current = null
+      wait(false)
+    }
+  }
+  const files = view?.attachments ?? []
+  const memo = files.find((file) => file.memo)
+  const canSend =
+    ready && !recorder && !busy && !view?.running && !sending && (!!draft.text.trim() || !!files.length)
+  const canSendMemo = ready && !view?.running && !draft.text && !draft.unconfirmed && !files.length
+  async function keepMemo(take: MemoClip, sendNow: boolean, stillHere: () => boolean) {
+    if (!recordingHere || !stillHere()) return
+    const next = await act({ action: 'memo', data: take.data, wave: take.wave })
+    const staged = next?.attachments?.find((file) => file.memo)
+    if (!next || !staged || current.current !== recorder.token || next.scope !== recorder.scope) return
+    takes.current.set(staged.id, take)
+    if (!stillHere()) return
+    record(undefined)
+    if (sendNow && canSendMemo && !latest.current && next.attachments?.length === 1) void send(next)
+  }
+  async function send(source = view) {
+    if (
+      (source === view && !canSend) ||
+      inFlight.current !== null ||
+      operating.current ||
+      !source?.writable ||
+      source.blocked ||
+      source.running
+    )
+      return
+    const text = latest.current
+    const attachments = source.attachments ?? []
+    if (!text.trim() && !attachments.length) return
+    const memoId = attachments.find((file) => file.memo)?.id
+    inFlight.current = text
+    input.current?.focus()
+    write('', false)
+    pending({
+      role: 'user',
+      text: text.trim() || (memoId ? memoFallback : attachments.map((f) => f.name).join(', ')),
+      isVoiceMemo: !!memoId,
+    })
     fail('')
     const token = current.current
     try {
-      const next = await window.hq.call('linkedChat', { action: 'send', token, text: draft })
+      const next = await window.hq.call('linkedChat', {
+        action: 'send',
+        token,
+        scope: source.scope,
+        text,
+        memoId,
+      })
       if (current.current !== token) return
-      follow.current = true
+      if (memoId) takes.current.delete(memoId)
+      inFlight.current = null
+      const key = keyFor(next?.session)
+      if (key !== activeKey.current) {
+        saveDraft(activeKey.current, { text: '' })
+        activeKey.current = key
+      }
       show(next)
-      write('')
-      input.current?.focus()
+      write(latest.current, false)
     } catch (err) {
-      if (current.current === token) fail(errorText(err))
+      if (current.current !== token) return
+      inFlight.current = null
+      const message = errorText(err)
+      const uncertain = message.includes(unconfirmedDelivery)
+      write([text, latest.current].filter(Boolean).join('\n'), uncertain || draft.unconfirmed)
+      if (!uncertain || !text) fail(message)
     } finally {
-      pending(false)
-      busy.current = false
+      pending(undefined)
     }
   }
-  return (
-    <Dialog
-      header
-      className="linked-chat"
-      label={name + ' · Main chat'}
-      onClose={() => {
-        if (!busy.current) modal()
-      }}
-      footer={
-        <>
-          <textarea
-            ref={input}
-            className="field"
-            rows={2}
-            value={draft}
-            aria-label={'Message ' + name}
-            placeholder={'Message ' + name}
-            readOnly={sending}
-            disabled={!ready}
-            onChange={(e) => write(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === 'Enter' &&
-                !e.shiftKey &&
-                !e.altKey &&
-                !e.nativeEvent.isComposing &&
-                (!commandSend || e.metaKey || e.ctrlKey)
-              ) {
-                e.preventDefault()
-                void send()
-              }
-            }}
-          />
-          <Button
-            icon={ArrowUp}
-            className="linked-send"
-            disabled={!canSend}
-            label="Send message"
-            onClick={() => void send()}
-          />
-        </>
-      }
-    >
-      <div className="linked-source">
-        {gateway} · @{target.profile}
-      </div>
-      <div
-        className="dialog-body"
-        ref={log}
-        onScroll={({ currentTarget: el }) => {
-          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
-        }}
-      >
-        <Feedback
-          loading={!view && !error}
-          error={error && !view ? error : undefined}
-          reload={() => retry((n) => n + 1)}
-        />
-        {view && (
-          <div role="log" aria-label={'Conversation with ' + name}>
-            {!view.rows.length && !view.blocked && (
-              <p className="hint">Send a message to start chatting with {name}.</p>
-            )}
-            {view.rows.map(({ role, text }, index) => (
-              <div key={index} className={'linked-line ' + role} aria-label={role === 'user' ? 'You' : name}>
-                {text}
-              </div>
-            ))}
-            {(view.running || sending) && !view.blocked && (
-              <span role="status">
-                <Spinner /> {sending ? 'Sending…' : 'Working…'}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-      {view && error && (
+  const label = name + ' · ' + (view?.session?.title || 'Main chat')
+  const source = gateway + ' · @' + target.profile
+  const working = !!view?.running && !view.blocked
+  const face = (size: number) =>
+    view?.face ? <Face bot={view.face} size={size} working={working} /> : <LinkedFace bot={bot} size={size} />
+  const direct = !!target.directory && !view?.scope
+  const browse = () => {
+    choose(true)
+    void act({ action: 'sessions' })
+  }
+  function close() {
+    if (operating.current === 'select') return
+    if (choosing && !direct) {
+      choose(false)
+      return
+    }
+    if (inFlight.current === null && (!operating.current || operating.current === 'sessions')) modal()
+  }
+  const notices = (
+    <>
+      {view && (error || draft.unconfirmed) && (
         <div role="alert" className="error">
-          {error}
+          {error || unconfirmedDelivery}
         </div>
       )}
       {view?.blocked && (
         <div className="linked-status" role="status">
           {view.blocked}{' '}
           {view.disconnected && (
-            <button className="link" disabled={sending} onClick={() => retry((n) => n + 1)}>
+            <button className="link" disabled={!!sending} onClick={() => retry((n) => n + 1)}>
               Reconnect
             </button>
           )}
         </div>
       )}
+    </>
+  )
+  return (
+    <Dialog
+      className={choosing ? 'linked-chat session-drawer' : 'linked-chat'}
+      label={choosing && direct ? 'Chats with ' + name : label}
+      onClose={close}
+    >
+      <div className="chat">
+        {choosing ? (
+          <LinkedDirectory
+            name={name}
+            source={source}
+            face={face(faceSize.header)}
+            view={view}
+            busy={busy}
+            error={error}
+            back={direct ? undefined : close}
+            reload={(more, search) => {
+              if (!view || view.disconnected) retry((n) => n + 1)
+              else void act({ action: 'sessions', more, search })
+            }}
+            select={(session) => void act({ action: 'select', session })}
+            create={() => void act({ action: 'select', fresh: true })}
+          />
+        ) : (
+          <>
+            <header className="chat-header">
+              {view?.session && (
+                <Button
+                  icon={ArrowLeft}
+                  className="head-left"
+                  label={'Back to ' + name}
+                  disabled={busy || !!sending || view.disconnected}
+                  onClick={() => void act({ action: 'select' })}
+                />
+              )}
+              <div className="chat-title">
+                {face(faceSize.header)}
+                <span className="chat-labels" role="heading" aria-level={2}>
+                  <span className="chat-name ellipsis">{view?.session?.title || name}</span>
+                  <small className="chat-subtitle">
+                    {view?.session && <span className="chat-owner ellipsis">{name} ·</span>}
+                    <span className="ellipsis">{source}</span>
+                    {working && <span>· Working…</span>}
+                  </small>
+                </span>
+                <button
+                  aria-label="Chats"
+                  aria-description={label + ' · ' + source}
+                  title={'Chats · ' + label + ' · ' + source}
+                  disabled={!view || busy || !!sending || view.disconnected}
+                  onClick={browse}
+                >
+                  <ChevronDown size={14} />
+                </button>
+              </div>
+              <div className="head-right" role="group" aria-label="Bot controls">
+                <Button
+                  plain
+                  icon={Pencil}
+                  label="Edit Bot"
+                  title={'Edit name and face in ' + gateway}
+                  aria-description={'Edit name and face in ' + gateway}
+                  disabled={!!recorder}
+                  onClick={() => openLinkedProfile(target, 'edit')}
+                />
+                <Button
+                  plain
+                  icon={Info}
+                  label="Bot Info"
+                  title={'Bot Info · Opens in ' + gateway}
+                  aria-description={'Opens in ' + gateway}
+                  disabled={!!recorder}
+                  onClick={() => openLinkedProfile(target, 'info')}
+                />
+              </div>
+            </header>
+            <button
+              className="session-edge"
+              aria-label={'Other chats with ' + name}
+              title={'Other chats with ' + name}
+              disabled={!view || busy || !!sending || view.disconnected}
+              onClick={browse}
+            />
+            <Conversation
+              draftKey={draftKey}
+              name={name}
+              view={view}
+              sending={sending}
+              busy={busy}
+              saveFile={(file) => void act({ action: 'saveFile', file })}
+              empty={
+                !view ? (
+                  <Feedback loading={!error} error={error || undefined} reload={() => retry((n) => n + 1)} />
+                ) : (
+                  !view.blocked &&
+                  !working &&
+                  !hideChatIntro && (
+                    <div className="empty-state intro">
+                      {face(84)}
+                      <h1>{name}</h1>
+                      <p>What can I help you with?</p>
+                    </div>
+                  )
+                )
+              }
+            >
+              {view?.approval && (
+                <section className="linked-approval" aria-label="Review approval">
+                  <strong>{view.approval.title}</strong>
+                  {view.approval.detail && <pre>{view.approval.detail}</pre>}
+                  <div className="linked-actions">
+                    {view.approval.choices.map((value) => (
+                      <button
+                        className="secondary"
+                        key={value}
+                        disabled={busy || !!sending || ticket !== reviewed}
+                        onClick={() => void act({ action: 'answer', ticket: view.approval!.ticket, value })}
+                      >
+                        {value === 'once' ? 'Allow once' : 'Deny'}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+              {notices}
+              <div className={'composer' + (size.expanded ? ' expanded' : '')}>
+                {size.expanded && size.grip}
+                {!!files.length && !sending && (
+                  <div className="attachment-tray">
+                    {files.map((file) => {
+                      const take = file.memo && takes.current.get(file.id)
+                      const remove = () => void act({ action: 'remove', file: file.id })
+                      return take ? (
+                        <MemoPlayer key={file.id} take={take} remove={busy ? undefined : remove} />
+                      ) : (
+                        <div className="file-chip" key={file.id}>
+                          <File size={18} />
+                          <strong title={file.name}>{file.name}</strong>
+                          <Button
+                            plain
+                            label={'Remove ' + file.name}
+                            icon={X}
+                            size={14}
+                            disabled={busy}
+                            onClick={remove}
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+                <div className="compose-bar">
+                  <Button
+                    icon={Plus}
+                    size={20}
+                    label="Attach files"
+                    disabled={!view?.writable || busy || !!sending}
+                    onClick={() => void act({ action: 'pick' })}
+                  />
+                  <textarea
+                    id="linked-composer"
+                    ref={input}
+                    rows={1}
+                    spellCheck={spellcheck}
+                    value={draft.text}
+                    aria-label={'Message ' + name}
+                    placeholder={'Message ' + name}
+                    disabled={!ready}
+                    onChange={(e) => write(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return
+                      if (e.key === 'Escape' && size.expanded) {
+                        e.preventDefault()
+                        size.toggle()
+                      }
+                      if (
+                        e.key === 'Enter' &&
+                        !e.shiftKey &&
+                        !e.altKey &&
+                        (!commandSend || e.metaKey || e.ctrlKey)
+                      ) {
+                        e.preventDefault()
+                        void send()
+                      }
+                    }}
+                  />
+                  {size.offer && ready && (
+                    <Button
+                      plain
+                      label={size.expanded ? 'Collapse draft' : 'Expand draft'}
+                      icon={size.expanded ? Minimize2 : Maximize2}
+                      size={15}
+                      onMouseDown={(e) => e.preventDefault()}
+                      aria-expanded={size.expanded}
+                      aria-controls="linked-composer"
+                      onClick={size.toggle}
+                    />
+                  )}
+                  <Button
+                    icon={Mic}
+                    label="Record voice memo"
+                    className="mic"
+                    size={16}
+                    disabled={
+                      !ready || busy || !!sending || micBusy || !!memo || files.length >= maxChatFiles
+                    }
+                    onClick={() => record({ token: current.current, scope: view?.scope })}
+                  />
+                  <Button
+                    icon={ArrowUp}
+                    size={20}
+                    className="send"
+                    disabled={!canSend}
+                    label="Send message"
+                    onClick={() => void send()}
+                  />
+                </div>
+              </div>
+            </Conversation>
+          </>
+        )}
+        {recordingHere && (
+          <VoiceMemo
+            linked={{
+              target,
+              label: name + ' · ' + gateway + ' · ' + (view.session?.title || 'Main chat'),
+              canSend: canSendMemo,
+              keep: keepMemo,
+              close: () => record(undefined),
+            }}
+          />
+        )}
+      </div>
     </Dialog>
+  )
+}
+
+// Only the presentation is shared with ChatPane. Never mount the ordinary
+// Composer, Bubble or FileChip with a linked profile in the active window.
+function Conversation({
+  draftKey,
+  name,
+  view,
+  sending,
+  busy,
+  saveFile,
+  empty,
+  children,
+}: {
+  draftKey: string
+  name: string
+  view?: LinkedView
+  sending?: LinkedRow
+  busy: boolean
+  saveFile: (id: string) => void
+  empty: ReactNode
+  children: ReactNode
+}) {
+  const log = useRef<HTMLDivElement>(null)
+  const { scroll, jump } = useTranscriptScroll(draftKey, view?.session?.id)
+  const rows = view?.rows ?? []
+  const groups = rows.map((row, index) => ({ id: String(index), join: !!row.joined, row }))
+  if (sending) groups.push({ id: 'sending', join: false, row: sending })
+  useLayoutEffect(() => {
+    if (sending && log.current) scroll.bottom(log.current)
+  }, [sending, scroll])
+  return (
+    <>
+      <div
+        className="transcript"
+        ref={log}
+        tabIndex={0}
+        role="log"
+        aria-label={'Conversation with ' + name}
+        aria-live="off"
+      >
+        <div className="transcript-inner">
+          {!groups.length && empty}
+          <HistoryWindow groups={groups} scroll={scroll}>
+            {(index) => (
+              <LinkedBubble
+                row={groups[index].row}
+                name={name}
+                disabled={busy || !!sending}
+                saveFile={saveFile}
+              />
+            )}
+          </HistoryWindow>
+          {(sending || view?.running) && !view?.blocked && !rows.some((r) => r.streaming) && (
+            <div className="working-indicator" role="status">
+              <TypingContent name={name} label={sending ? 'Sending…' : undefined} />
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="composer-dock">
+        {jump && (
+          <Button
+            className="jump"
+            icon={ArrowDown}
+            label="Scroll to bottom"
+            size={16}
+            onClick={() => log.current && scroll.bottom(log.current)}
+          />
+        )}
+        <div className="composer-container">{children}</div>
+      </div>
+    </>
+  )
+}
+
+function LinkedBubble({
+  row,
+  name,
+  disabled,
+  saveFile,
+}: {
+  row: LinkedRow
+  name: string
+  disabled: boolean
+  saveFile: (id: string) => void
+}) {
+  const user = row.role === 'user'
+  const Body = row.streaming ? StreamingMarkdown : MarkdownBody
+  const files = row.files?.map((file) => (
+    <div className="file-chip" key={file.id} title={file.name}>
+      {file.available ? (
+        <button disabled={disabled} aria-label={'Save ' + file.name} onClick={() => saveFile(file.id)}>
+          <Download size={18} />
+          <strong>{file.name}</strong>
+        </button>
+      ) : (
+        <>
+          <File size={18} />
+          <strong>{file.name}</strong>
+        </>
+      )}
+    </div>
+  ))
+  return (
+    <div
+      className={`message ${user ? 'user' : 'assistant'}${row.joined ? ' joined' : ''}${row.role === 'error' ? ' has-error' : ''}`}
+      role="group"
+      aria-label={user ? 'You' : name}
+    >
+      <div className="bubble-line">
+        <div className="bubble" tabIndex={0}>
+          {user && files}
+          {row.text &&
+            (row.role === 'assistant' ? (
+              <div className="markdown">
+                <Body text={row.text} inert />
+              </div>
+            ) : (
+              <div className="user-content">
+                {row.isVoiceMemo && (
+                  <Mic
+                    className="memo-indicator"
+                    size="1em"
+                    role="img"
+                    aria-label="Voice memo"
+                    aria-hidden={row.text === memoFallback}
+                    focusable="false"
+                  />
+                )}
+                {row.text}
+              </div>
+            ))}
+          {!user && files}
+        </div>
+        {row.text && !row.streaming && (
+          <span className="message-actions">
+            <Button
+              plain
+              icon={Clipboard}
+              label="Copy message"
+              size={15}
+              onClick={() => void copy(row.text)}
+            />
+          </span>
+        )}
+      </div>
+    </div>
   )
 }

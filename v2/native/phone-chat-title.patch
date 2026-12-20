@@ -1,12 +1,222 @@
+--- a/HermesKit/Chat/TitleMutation.swift
++++ b/HermesKit/Chat/TitleMutation.swift
+@@ -2,6 +2,13 @@
+ import Foundation
+ 
+ nonisolated enum TitleMutation {
++    static let maxLength = 100
++    static let duplicateReason = "That name is already in use by another chat. Choose another name."
++    static let tooLongReason = "Choose a shorter chat name, up to 100 characters."
++    static let reservedBotChatReason = "Choose a name other than Bot Chat."
++    static let canonicalBotChatReason = "Rename the Bot to change its main chat title."
++    static let genericFailureReason = "Hermes couldn’t save that chat name. Choose a different name or try again."
++
+     private struct Scope: Hashable, Sendable {
+         let account: String
+         let profile: String?
+@@ -14,14 +21,68 @@
+ 
+     private static let pending = Locked<[Scope: Pending]>([:])
+ 
++    static func sanitize(_ raw: String) -> String {
++        var scalars = String.UnicodeScalarView()
++        scalars.reserveCapacity(raw.unicodeScalars.count)
++        for scalar in raw.unicodeScalars {
++            let v = scalar.value
++            let isControl = (v <= 0x08) || v == 0x0B || v == 0x0C || (v >= 0x0E && v <= 0x1F) || v == 0x7F
++            let isInvisible = (v >= 0x200B && v <= 0x200F) || (v >= 0x2028 && v <= 0x202E)
++                || (v >= 0x2060 && v <= 0x2069) || v == 0xFEFF || v == 0xFFFC
++                || (v >= 0xFFF9 && v <= 0xFFFB)
++            if !isControl && !isInvisible { scalars.append(scalar) }
++        }
++        return String(scalars)
++            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
++            .trimmingCharacters(in: .whitespacesAndNewlines)
++    }
++
++    static func validate(_ raw: String) throws -> String {
++        let cleaned = sanitize(raw)
++        if cleaned.caseInsensitiveCompare(RosterRules.botChatTitle) == .orderedSame {
++            throw MenusError(reservedBotChatReason)
++        }
++        if cleaned.unicodeScalars.count > maxLength {
++            throw MenusError(tooLongReason)
++        }
++        return cleaned
++    }
++
++    static func isChoiceRefusal(_ reason: String) -> Bool {
++        if [duplicateReason, tooLongReason, reservedBotChatReason, canonicalBotChatReason].contains(reason) {
++            return true
++        }
++        return reason.localizedCaseInsensitiveContains("already in use")
++            || reason.localizedCaseInsensitiveContains("title too long")
++    }
++
++    static func friendlyText(_ raw: String, preserveShortDuplicate: Bool = false) -> String? {
++        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
++        let lower = trimmed.lowercased()
++        if lower == "title_in_use" || lower == "title_conflict"
++            || lower.contains("already in use by session")
++            || (!preserveShortDuplicate && lower.contains("already in use")) {
++            return duplicateReason
++        }
++        if lower.contains("title too long") {
++            return tooLongReason
++        }
++        if lower.contains("canonical bot chat") {
++            return canonicalBotChatReason
++        }
++        return nil
++    }
++
+     static func send(_ client: any GatewayClient, session: String, profile: String?, title: String) async throws -> JSONValue {
++        let cleaned = try validate(title)
+         var scope: [String: JSONValue] = ["session_id": .string(session), "omit_messages": true]
+         if let profile { scope["profile"] = .string(profile) }
+         let resumed = try await client.call("session.resume", .object(scope), timeout: .seconds(20))
+         let owner = resumed["session_id"]?.nonEmptyString ?? session
++        let excluding = Set([session, owner, resumed["stored_session_id"]?.nonEmptyString].compactMap { $0 })
+         let key = Scope(account: client.account.id, profile: profile, owner: owner)
+-        let identity: SessionWrite.Identity
+-        if let kept = pending.value[key], kept.title == title {
++        var identity: SessionWrite.Identity
++        if let kept = pending.value[key], kept.title == cleaned {
+             identity = kept.identity
+         } else if let revision = whole(resumed["revision"]) {
+             identity = SessionWrite.Identity(requestId: UUID().uuidString.lowercased(), revision: revision, generation: nil)
+@@ -32,27 +93,104 @@
+         }
+         // A different rename supersedes the previous retry, even when the user later
+         // changes back to its title. A late response cannot consume a newer retry.
+-        pending.mutate { $0[key] = Pending(title: title, identity: identity) }
++        pending.mutate { $0[key] = Pending(title: cleaned, identity: identity) }
+         func clearPending() {
+-            pending.mutate { if $0[key]?.identity.requestId == identity.requestId { $0[key] = nil } }
++            let currentRequestId = identity.requestId
++            pending.mutate { if $0[key]?.identity.requestId == currentRequestId { $0[key] = nil } }
+         }
+-        var params: [String: JSONValue] = [
+-            "session_id": .string(owner), "request_id": .string(identity.requestId),
+-            "expected_revision": .number(Double(identity.revision)), "operation": "rename",
+-            "payload": ["title": .string(title)],
++        for attempt in 0..<2 {
++            var params: [String: JSONValue] = [
++                "session_id": .string(owner), "request_id": .string(identity.requestId),
++                "expected_revision": .number(Double(identity.revision)), "operation": "rename",
++                "payload": ["title": .string(cleaned)],
++            ]
++            if let profile { params["profile"] = .string(profile) }
++            do {
++                let receipt = try await client.call("session.mutate", .object(params), timeout: .seconds(30))
++                clearPending()
++                return receipt
++            } catch let error as RPCError where attempt == 0 && ModelMutation.isFenceRefusal(error) {
++                guard let revision = error.data?["revision"]?.int else {
++                    clearPending()
++                    throw await explainFailure(error, client: client, excluding: excluding, profile: profile, title: cleaned, authority: true)
++                }
++                identity = SessionWrite.Identity(requestId: UUID().uuidString.lowercased(), revision: revision, generation: nil)
++                pending.mutate { $0[key] = Pending(title: cleaned, identity: identity) }
++            } catch let error as RPCError where error.isTimeout || error.isConnectionLost {
++                // Retry the same intent and fence after an uncertain outcome, never apply it a second time.
++                throw error
++            } catch {
++                clearPending()
++                throw await explainFailure(error, client: client, excluding: excluding, profile: profile, title: cleaned, authority: true)
++            }
++        }
++        throw RPCError(code: 4001, message: "revision_conflict", data: nil)
++    }
++
++    static func explainFailure(_ error: any Error, client: any GatewayClient, excluding: Set<String>,
++                               profile: String?, title: String, authority: Bool) async -> any Error {
++        if error is MenusError { return error }
++        if let rpc = error as? RPCError {
++            for candidate in [rpc.message, rpc.data?["reason"]?.string ?? "", rpc.data?["detail"]?.string ?? ""] {
++                if let mapped = friendlyText(candidate, preserveShortDuplicate: !authority) {
++                    return MenusError(mapped)
++                }
++            }
++            if rpc.code == -32603 || rpc.message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "internal error" {
++                if !title.isEmpty, await isTitleInUse(client, title: title, excluding: excluding, profile: profile) {
++                    return MenusError(duplicateReason)
++                }
++                return MenusError(genericFailureReason)
++            }
++            return rpc
++        }
++        if let http = error as? HTTPError {
++            let detail = SessionWrite.detail(http)?.trimmingCharacters(in: .whitespacesAndNewlines)
++            if let detail, let mapped = friendlyText(detail, preserveShortDuplicate: !authority) {
++                return MenusError(mapped)
++            }
++            if (http.status == 409 || http.status == 500), detail?.lowercased() == "internal error" {
++                if !title.isEmpty, await isTitleInUse(client, title: title, excluding: excluding, profile: profile) {
++                    return MenusError(duplicateReason)
++                }
++                return MenusError(genericFailureReason)
++            }
++            return http
++        }
++        return error
++    }
++
++    static func isTitleInUse(_ client: any GatewayClient, title: String, excluding ids: Set<String>, profile: String?) async -> Bool {
++        func matchesOther(_ row: JSONValue) -> Bool {
++            let rowIds = [row["session_id"], row["id"], row["resolved_id"], row["lineage_root"]]
++                .compactMap { $0?.nonEmptyString }
++            if !ids.isDisjoint(with: rowIds) { return false }
++            let rowTitle = row["title"]?.string.map(sanitize)
++            let rootTitle = row["root_title"]?.string.map(sanitize)
++            return rowTitle == title || rootTitle == title
++        }
++        var exactParams: [String: JSONValue] = ["title": .string(title)]
++        if let profile, !profile.isEmpty { exactParams["profile"] = .string(profile) }
++        if let exact = try? await client.call("session.list", .object(exactParams), timeout: .seconds(10)),
++           exact["sessions"]?.array?.contains(where: matchesOther) == true {
++            return true
++        }
++        var storedParams: [String: JSONValue] = [
++            "scope": "stored", "query": .string(title), "include_hidden": true, "limit": 200,
+         ]
+-        if let profile { params["profile"] = .string(profile) }
+-        do {
+-            let receipt = try await client.call("session.mutate", .object(params), timeout: .seconds(30))
+-            clearPending()
+-            return receipt
+-        } catch let error as RPCError where error.isTimeout || error.isConnectionLost {
+-            // Retry the same intent and fence after an uncertain outcome, never apply it a second time.
+-            throw error
+-        } catch {
+-            clearPending()
+-            throw error
++        if let profile, !profile.isEmpty { storedParams["profile"] = .string(profile) }
++        if let stored = try? await client.call("session.list", .object(storedParams), timeout: .seconds(10)),
++           stored["sessions"]?.array?.contains(where: matchesOther) == true {
++            return true
+         }
++        var query = [URLQueryItem(name: "q", value: title), URLQueryItem(name: "limit", value: "50")]
++        if let profile, !profile.isEmpty { query.append(URLQueryItem(name: "profile", value: profile)) }
++        if let data = try? await client.rest("GET", "/api/sessions/search", query: query, body: nil),
++           let json = try? JSONValue.parse(data) {
++            let rows = json["results"]?.array ?? json["sessions"]?.array ?? []
++            if rows.contains(where: matchesOther) { return true }
++        }
++        return false
+     }
+ 
+     private static func whole(_ value: JSONValue?) -> Int? {
 --- a/HermesKit/Chat/LiveChatSession+Menus.swift
 +++ b/HermesKit/Chat/LiveChatSession+Menus.swift
-@@ -243,9 +243,23 @@
+@@ -242,9 +242,28 @@
+ 
      @discardableResult
      func rename(to newTitle: String) async throws -> String {
-         let typed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-+        if !account.isOpenClaw, typed.caseInsensitiveCompare(RosterRules.botChatTitle) == .orderedSame {
-+            throw MenusError("Choose a name other than Bot Chat.")
-+        }
+-        let typed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
++        let typed = account.isOpenClaw
++            ? newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
++            : try TitleMutation.validate(newTitle)
 +        // Name Chat is available from the first frame. Join the open before choosing
 +        // the write queue so the manual name belongs to the real chat, even on a slow link.
 +        if startsNew, listsWhenStarted, !account.isOpenClaw, runtimeSessionId == nil {
@@ -20,8 +230,74 @@
 +                let result = try await TitleMutation.send(client, session: session, profile: profileParam, title: typed)
 +                return result["title"]?.string ?? typed
 +            }
-+            return try await storeTitle(typed)
++            do {
++                return try await storeTitle(typed)
++            } catch {
++                guard !account.isOpenClaw else { throw error }
++                let excluding = Set([runtimeSessionId, readSessionId, storedSessionId].compactMap { $0 })
++                throw await TitleMutation.explainFailure(error, client: client, excluding: excluding, profile: profileParam, title: typed, authority: false)
++            }
          }
      }
  
-     func reconsiderAutomaticTitle() {
+--- a/HermesKit/Store/SessionStore+Actions.swift
++++ b/HermesKit/Store/SessionStore+Actions.swift
+@@ -132,6 +132,7 @@
+ 
+     /// The gateway's words, with Hermes's bare refusal said plainly (for the chat's `owner` when it is known).
+     static func plain(_ text: String, owner: String? = nil) -> String {
+-        switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
++        if let mapped = TitleMutation.friendlyText(text, preserveShortDuplicate: true) { return mapped }
++        return switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+         case "permission_denied": refused(owner: owner)
+         case "session_busy": SessionWrite.busyWords
+@@ -399,7 +400,9 @@
+     @discardableResult
+     func rename(_ session: SessionSummary, to title: String) async throws -> String {
+         try refuseWhenReadOnly()
+-        let typed = title.trimmingCharacters(in: .whitespacesAndNewlines)
++        let typed = account.isOpenClaw
++            ? title.trimmingCharacters(in: .whitespacesAndNewlines)
++            : try TitleMutation.validate(title)
+         let before = storedRow(session)?.title
+         let tag = AppLog.tag(session.id)
+         let started = ContinuousClock.now
+@@ -416,7 +419,8 @@
+                     if storedRow(session)?.title == (typed.isEmpty ? nil : typed) {
+                         update(session) { $0.title = before }
+                     }
+-                    throw error
++                    guard !account.isOpenClaw else { throw error }
++                    throw await TitleMutation.explainFailure(error, client: client, excluding: [session.id], profile: session.profile, title: typed, authority: false)
+                 }
+             }
+             update(session) { $0.title = stored.isEmpty ? nil : stored }
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -1188,9 +1188,25 @@
+             } catch {
+                 Haptics.play(.error)
+                 if let self { AppLog.note("chatui", "rename chat \(AppLog.tag(self.logScope)) failed") }
+-                self?.failure(title: "Couldn’t Rename Chat", reason: SessionActionText.plain(MenusError.text(error), owner: self?.menuState().owner)) { [weak self] in self?.rename(actions, to: typed) }
++                let reason = SessionActionText.plain(MenusError.text(error), owner: self?.menuState().owner)
++                if TitleMutation.isChoiceRefusal(reason) {
++                    self?.renameChoiceFailure(reason: reason, prefill: typed)
++                } else {
++                    self?.failure(title: "Couldn’t Rename Chat", reason: reason) { [weak self] in self?.rename(actions, to: typed) }
++                }
+             }
++        }
++    }
++
++    private func renameChoiceFailure(reason: String, prefill: String) {
++        let alert = UIAlertController(title: "Couldn’t Rename Chat", message: reason, preferredStyle: .alert)
++        let choose = UIAlertAction(title: "Choose Another Name", style: .default) { [weak self] _ in
++            self?.promptRename(prefill)
+         }
++        alert.addAction(choose)
++        alert.preferredAction = choose
++        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
++        MenusSheet.top(screen)?.present(alert, animated: true)
+     }
+ 
+     // MARK: Sheets

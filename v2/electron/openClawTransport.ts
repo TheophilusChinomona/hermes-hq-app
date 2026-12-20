@@ -448,8 +448,18 @@ export class OpenClawTransport {
       throw protocolError()
     // Distinguish a legacy hello without scopes from an explicitly empty grant.
     // Even an owner token stays limited to chat unless the device explicitly opted into management.
-    const granted = auth.scopes
-    if (granted !== undefined && !Array.isArray(granted)) throw protocolError()
+    // Multi-role setup can return additional credentials. Only the operator
+    // entry belongs to this client. Explicit live scopes always take precedence.
+    const operators = Array.isArray(auth.deviceTokens)
+      ? auth.deviceTokens.map(record).filter((entry) => entry.role === 'operator')
+      : []
+    const operator = operators.length === 1 ? operators[0] : undefined
+    const token = auth.deviceToken ?? operator?.deviceToken
+    const granted = auth.scopes === undefined && auth.deviceTokens !== undefined
+      ? operator?.scopes ?? []
+      : auth.scopes
+    if (granted !== undefined && (!Array.isArray(granted) || granted.some((s) => typeof s !== 'string' || !s)))
+      throw protocolError()
     const scopes =
       granted === undefined
         ? this.current.scopes
@@ -458,10 +468,10 @@ export class OpenClawTransport {
           : deviceScopes.filter((scope) => granted.includes(scope))
     const management=this.current.management&&scopes?.includes('operator.admin')
     const downgraded=this.current.deviceToken&&this.current.management&&!management
-    if (secret(auth?.deviceToken) && (auth.deviceToken !== this.current.deviceToken || downgraded)) {
+    if (secret(token) && (token !== this.current.deviceToken || downgraded)) {
       const next = {
         privateKey: this.current.privateKey,
-        deviceToken: auth.deviceToken,
+        deviceToken: token,
         ...(management?{management:true as const}:{}),
         ...(this.current.tlsFingerprint ? { tlsFingerprint: this.current.tlsFingerprint } : {}),
         ...(scopes ? { scopes } : {}),

@@ -1,9 +1,11 @@
 # PDFs may start with plain text. Preserve their raw bytes in checkouts and merges.
-website/worker.patch -text whitespace=-blank-at-eol
+output/pdf/*.pdf binary
 
 # Unified diffs mark an empty context line with a single space.
 native/preview-*.patch -text whitespace=-blank-at-eol
+native/chat-cards.patch -text whitespace=-blank-at-eol
 native/phone-*.patch -text whitespace=-blank-at-eol
+"native/a tester-*.patch" -text whitespace=-blank-at-eol
 native/hq-face-*.patch -text whitespace=-blank-at-eol
 native/ios-more.patch -text whitespace=-blank-at-eol
 native/mobile-workspace.patch -text whitespace=-blank-at-eol
@@ -25,6 +27,7 @@ native/soft-cards.patch -text whitespace=-blank-at-eol
 native/appearance-reset.patch -text whitespace=-blank-at-eol
 native/onboarding.patch -text whitespace=-blank-at-eol
 native/openclaw-hq.patch -text whitespace=-blank-at-eol
+native/openclaw-compatibility.patch -text whitespace=-blank-at-eol
 native/question-context.patch -text whitespace=-blank-at-eol
 native/queue-cancellation.patch -text whitespace=-blank-at-eol
 native/voice-memo-text.patch -text whitespace=-blank-at-eol

@@ -146,3 +146,4 @@ export function CheckIns({bot,protect,leave,go}:FeatureProps){
  </Section>)}
  </div>
 }
+

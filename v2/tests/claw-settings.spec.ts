@@ -100,12 +100,9 @@ test('OpenClaw management reviews a private provider key and changes speech, sea
       })
     await view('decisions')
     await expect(button('Always allow')).toHaveCount(0)
-    await click('Deny')
-    await expect(page.getByText('Review · Deny')).toBeVisible()
-    await click('Deny')
-    await expect
-      .poll(() => called('approval.resolve')[0]?.params)
-      .toEqual({ id: 'cmd1', kind: 'exec', decision: 'deny' })
+    await expect(button('Deny')).toHaveCount(0)
+    await expect(page.getByText(/Respond in OpenClaw/).first()).toBeVisible()
+    expect(called('approval.resolve')).toHaveLength(0)
   } finally {
     studio.close()
   }

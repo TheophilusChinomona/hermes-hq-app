@@ -1,58 +1,104 @@
-.dialog.linked-chat {
-  width: 640px;
-  height: min(720px, 85dvh);
+.dialog.linked-chat:not(.session-drawer) {
+  width: 960px;
+  height: min(820px, 90dvh);
 }
-.linked-chat .dialog-header h2 {
+.linked-chat .chat {
+  min-height: 0;
+}
+.linked-chat .dialog-close.icon-button {
+  top: calc((var(--header-height) - var(--control-size)) / 2);
+  width: var(--control-size);
+  height: var(--control-size);
+}
+/* Keep the title centered until a longer source label needs the space
+   between Back and the profile controls. */
+.linked-chat .chat-header {
+  display: grid;
+  grid-template-columns:
+    minmax(calc(var(--control-size) + 20px), 1fr)
+    minmax(0, max-content)
+    minmax(calc(3 * var(--control-size) + 20px), 1fr);
+}
+.linked-chat .head-right {
+  right: calc(12px + var(--control-size));
+}
+.linked-chat .chat-title {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding-right: 35px;
+  grid-column: 2;
+  max-width: 100%;
+}
+/* The heading and Chats control have separate accessible names and one hit area. */
+.linked-chat .chat-title button {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  justify-content: flex-end;
+  padding-right: 14px;
+}
+.linked-chat .chat-title > svg,
+.linked-chat .linked-sessions svg,
+.linked-chat .file-chip svg {
+  flex: none;
+}
+.linked-chat .chat-subtitle {
   white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
 }
-.linked-chat .linked-source,
+.linked-chat .session-edge {
+  position: absolute;
+}
+/* Keep the Back button clear of the Mac window controls in narrow drawers. */
+body:has(.mac-shell) .linked-chat.session-drawer header {
+  padding-inline-start: max(88px, var(--session-gutter));
+}
+.linked-chat.session-drawer .chat-labels {
+  flex: 1;
+  line-height: 1.35;
+}
+.linked-chat.session-drawer .chat-labels small {
+  font-size: var(--type-caption);
+  color: var(--muted);
+}
+.linked-chat .linked-sessions fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.linked-chat .linked-sessions .row[aria-current='true'] {
+  background: var(--active);
+}
+.linked-chat .linked-approval,
 .linked-chat .linked-status,
-.linked-chat > .error {
+.linked-chat .error {
   padding: var(--inset-row);
+  max-height: 16dvh;
+  overflow: auto;
   overflow-wrap: anywhere;
 }
-.linked-chat .linked-source,
-.linked-chat .linked-status,
-.linked-chat [role='log'] [role='status'] {
+.linked-chat .linked-status {
   color: var(--muted);
   font-size: var(--type-control);
+}
+.linked-chat .linked-approval {
   background: var(--soft);
+  border-radius: var(--radius-group);
+  max-height: 30dvh;
 }
-.linked-chat .dialog-body {
-  flex: 1;
-  overflow-anchor: none;
+.linked-chat .compose-bar textarea:disabled {
+  max-height: var(--header-height);
 }
-.linked-chat [role='log'] {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--gap-standard);
+.linked-chat .linked-approval pre {
+  white-space: pre-wrap;
   user-select: text;
 }
-.linked-chat .linked-line {
-  max-width: 88%;
-  padding: var(--inset-row);
-  border-radius: var(--radius-message);
-  font-size: var(--type-message);
-  line-height: 1.45;
-  white-space: pre-wrap;
+.linked-chat .linked-actions {
+  display: flex;
+  gap: var(--gap-standard);
+  margin-top: var(--gap-compact);
+}
+.linked-chat .intro {
   overflow-wrap: anywhere;
-  background: var(--soft);
-}
-.linked-chat .linked-line.user,
-.linked-chat .linked-send:enabled {
-  background: var(--message-fill);
-  color: var(--message-text);
-}
-.linked-chat .linked-line.user {
-  align-self: flex-end;
-}
-.linked-chat textarea {
-  resize: none;
-  min-width: 0;
-}
-.linked-chat .linked-send {
-  border-radius: var(--radius-pill);
 }

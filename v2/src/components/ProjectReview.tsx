@@ -293,20 +293,23 @@ export function ProjectReview({
                     )}
                     {!!item.files.length && (
                       <Section title="Files">
-                        {item.files.map((file, j) => {
-                          const change = item.patches.find(
-                            (p) => file === p.path || file.startsWith(p.path + ' · '),
-                          )
-                          return change ? (
-                            <ReviewPatch
-                              key={j}
-                              change={change}
-                              request={!readonly && chat ? review : undefined}
-                            />
-                          ) : (
-                            <Row key={j}>{file}</Row>
-                          )
-                        })}
+                        {(() => {
+                          const patchByPath = new Map(item.patches.map((p) => [p.path, p]))
+                          return item.files.map((file, j) => {
+                            const sep = file.indexOf(' · ')
+                            const change =
+                              patchByPath.get(file) ?? (sep >= 0 ? patchByPath.get(file.slice(0, sep)) : undefined)
+                            return change ? (
+                              <ReviewPatch
+                                key={j}
+                                change={change}
+                                request={!readonly && chat ? review : undefined}
+                              />
+                            ) : (
+                              <Row key={j}>{file}</Row>
+                            )
+                          })
+                        })()}
                       </Section>
                     )}
                   </Section>

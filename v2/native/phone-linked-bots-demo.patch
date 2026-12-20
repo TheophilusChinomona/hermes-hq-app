@@ -7,21 +7,21 @@
 -        AllGatewaysMode.isOn = true
 +        let linking = ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedBots")
 +        AllGatewaysMode.isOn = !linking
- 
+
          // Mark the Cloud gateway as sleeping so we demonstrate the no-auto-wake guardrail with cached bots.
          CloudSleepTracker.shared.reset()
          CloudSleepTracker.shared.markSleeping(cloudAccount.baseURL)
- 
+
          let now = Date().timeIntervalSince1970
 -        let fixtures: [String: DemoGatewayFixture] = [
 +        var fixtures: [String: DemoGatewayFixture] = [
              studioAccount.id: DemoGatewayFixture(
                  account: studioAccount,
                  profiles: [
-@@ -179,9 +180,28 @@
+@@ -179,9 +180,29 @@
              RosterDisk.write(cacheFile, to: RosterDisk.url(AppModel.listsCacheDirectory, RosterDisk.rosterKind, cloudAccount))
          }
- 
+
 +        if linking, let lab = openClawStored.gatewayAccount {
 +            fixtures[lab.id] = DemoGatewayFixture(
 +                account: lab,
@@ -32,12 +32,13 @@
 +                                sessionId: "agent:maple:main", preview: "Sketch is ready.", lastActive: now, messageCount: 1),
 +                ], activeProfiles: [],
 +                transcripts: ["agent:main:main": [("assistant", "Ready for review.")],
-+                              "agent:maple:main": [("assistant", "Sketch is ready.")]]
++                              "agent:maple:main": [("assistant", "Sketch is ready.")],
++                              "agent:maple:ink": [("assistant", "Three inks are ready for proofing.")]]
 +            )
-+            for account in [homeAccount, lab] {
-+                guard let fixture = fixtures[account.id] else { continue }
++            // Seed only OpenClaw. The first picker visit must fetch Ivy without a disk cache.
++            if let fixture = fixtures[lab.id] {
 +                let roster = RosterCacheFile(at: now, profiles: fixture.profiles)
-+                RosterDisk.write(roster, to: RosterDisk.url(AppModel.listsCacheDirectory, RosterDisk.rosterKind, account))
++                RosterDisk.write(roster, to: RosterDisk.url(AppModel.listsCacheDirectory, RosterDisk.rosterKind, lab))
 +            }
 +        }
 +        let clients = fixtures
@@ -47,20 +48,65 @@
 +            guard let fixture = clients[account.id] else { return nil }
              return DemoMultiGatewayClient(fixture: fixture)
          }
- 
-@@ -346,6 +346,7 @@
+
+@@ -342,10 +363,27 @@
+     let transcripts: [String: [(role: String, text: String)]]
+ }
+
+-private nonisolated final class DemoMultiGatewayClient: GatewayClient, Sendable {
++private nonisolated final class DemoMultiGatewayClient: GatewayFileTransfers, OpenClawNativeRPC, Sendable {
++    var openClawHandshake: OpenClawHandshakeInfo {
++        guard account.isOpenClaw else { return .empty }
++        return OpenClawHandshakeInfo(grantedScopes: ["operator.read"], advertisedMethods: ["sessions.list"], isPopulated: true)
++    }
++
++    func openClawRequest(_ method: String, params: JSONValue, timeout: Duration, requestId: String?) async throws -> JSONValue {
++        try await call(method, params, timeout: timeout)
++    }
++    func handshakeUpdates() -> AsyncStream<OpenClawHandshakeInfo> {
++        AsyncStream { $0.yield(openClawHandshake); $0.finish() }
++    }
++    func openClawEvents(matching names: Set<String>) -> AsyncStream<OpenClawServerEvent> { AsyncStream { $0.finish() } }
++    func terminalDataStream() -> AsyncStream<OpenClawTerminalDataChunk> { AsyncStream { $0.finish() } }
++    func openClawRecentEvents() -> [JSONValue] { [] }
++
      private struct State: Sendable {
          var connection: ConnectionState = .ready
          var shutDown = false
 +        var triageSent = false
++        var denied = false
          var events: [UUID: AsyncStream<GatewayEvent>.Continuation] = [:]
          var states: [UUID: AsyncStream<ConnectionState>.Continuation] = [:]
      }
-@@ -364,11 +365,15 @@
+@@ -363,12 +401,39 @@
+     var isShutDown: Bool { state.withLock { $0.shutDown } }
      var latestReady: JSONValue? { ["heartbeat": true, "change_events": true] }
- 
+
++    func upload(_ path: String, query: [URLQueryItem], contentType: String, bodyFile: URL, timeout: TimeInterval,
++                priority: Float, progress: (@Sendable (Int64, Int64) -> Void)?) async throws -> Data {
++        guard fixture.account.label == "Home Server", path == "/api/files/upload-stream",
++              query.contains(where: { $0.name == "profile" && $0.value == "ivy" }),
++              try Data(contentsOf: bodyFile).range(of: Data("Fictional sensor readings".utf8)) != nil else {
++            throw GatewayFailure.connectionChanged
++        }
++        return Data(#"{"path":"/demo/linked-check.txt"}"#.utf8)
++    }
++
++    func download(_ path: String, query: [URLQueryItem], to file: URL, ceiling: Int64, priority: Float,
++                  progress: (@Sendable (Int64, Int64) -> Void)?) async throws -> HTTPURLResponse {
++        throw GatewayFailure.connectionChanged
++    }
++
      func rest(_ method: String, _ path: String, query: [URLQueryItem], body: Data?) async throws -> Data {
 -        if path.contains("/api/sessions/") && path.hasSuffix("/history") {
++        if path == "/api/files" { return Data(#"{"path":"/demo"}"#.utf8) }
++        if path == "/api/profiles/sessions", fixture.account.label == "Home Server",
++           query.first(where: { $0.name == "profile" })?.value == "ivy" {
++            let sessions = [["profile": "ivy", "id": "home-ivy-extra", "title": "Sensor notes", "source": "desktop"],
++                            ["profile": "otto", "id": "home-otto-extra", "title": "Other Bot"]]
++            return try JSONSerialization.data(withJSONObject: ["sessions": sessions])
++        }
++
 +        if path.contains("/api/sessions/") && (path.hasSuffix("/history") || path.hasSuffix("/messages")) {
              let comps = path.split(separator: "/")
              if let idx = comps.firstIndex(of: "sessions"), idx + 1 < comps.count {
@@ -75,10 +121,54 @@
                  let obj: [String: Any] = ["messages": rows, "count": rows.count, "has_more": false]
                  if let data = try? JSONSerialization.data(withJSONObject: obj) { return data }
              }
-@@ -406,6 +431,23 @@
+@@ -380,6 +445,16 @@
+         switch method {
+         case "profiles.list":
+             return .object(["profiles": .array(fixture.profiles)])
++        case "sessions.list" where account.isOpenClaw:
++            guard params["agentId"]?.string == "maple" else { throw GatewayFailure.connectionChanged }
++            if params["offset"]?.int == 0 {
++                return ["sessions": [["key": "agent:maple:main"], ["key": "agent:ivy:ink", "label": "Wrong Bot"],
++                                     ["key": "agent:maple:cron:report"], ["key": "agent:maple:private", "hidden": true]],
++                        "total": 6, "nextOffset": 4, "hasMore": true]
++            }
++            guard params["offset"]?.int == 4 else { throw GatewayFailure.connectionChanged }
++            return ["sessions": [["key": "agent:maple:ink", "label": "Ink palette", "pinned": true],
++                                 ["key": "agent:maple:paper", "label": "Paper samples"]], "hasMore": false]
+         case "session.active_list":
+             let rows: [JSONValue] = fixture.activeProfiles.map { profile in
+                 .object([
+@@ -406,6 +481,50 @@
                      "profile": .string(profile),
                  ]),
              ])
++        case "approval.pending" where params["session_id"]?.string == "rt-home-ivy-extra":
++            if state.withLock({ $0.denied }) { return ["approvals": []] }
++            return ["approvals": [["request_id": "check", "command": "echo lights", "description": "Check lights",
++                                    "choices": ["once", "deny"]]]]
++        case "approval.respond" where params["session_id"]?.string == "rt-home-ivy-extra":
++            guard params["request_id"]?.string == "check", params["choice"]?.string == "deny" else {
++                throw RPCError(code: -1, message: "Wrong decision")
++            }
++            state.withLock { $0.denied = true }
++            return ["ok": true]
++        case "file.attach" where params["session_id"]?.string == "rt-home-ivy-extra":
++            guard params["path"]?.string == "/demo/linked-check.txt" else { throw GatewayFailure.connectionChanged }
++            return ["attached": true, "ref_text": "@file:/demo/linked-check.txt"]
++        case "prompt.submit" where params["session_id"]?.string == "rt-home-ivy-extra":
++            guard fixture.account.label == "Home Server", state.withLock({ $0.denied }),
++                  params["text"]?.string?.contains("@file:/demo/linked-check.txt") == true else {
++                throw RPCError(code: -1, message: "Missing file or decision")
++            }
++            for stream in state.withLock({ Array($0.events.values) }) {
++                stream.yield(GatewayEvent(type: "message.start", sessionId: "rt-home-ivy-extra", seq: nil, payload: [:]))
++                stream.yield(GatewayEvent(type: "message.complete", sessionId: "rt-home-ivy-extra", seq: nil,
++                                          payload: ["text": "Sensor file received.", "status": "complete"]))
++            }
++            return ["status": "started"]
++        case "session.create" where fixture.account.label == "Home Server" && params["profile"]?.string == "ivy":
++            return ["stored_session_id": "home-ivy-new", "session_id": "rt-home-ivy-new", "profile": "ivy"]
++
 +        case "prompt.submit" where ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedBots"):
 +            let id = params["session_id"]?.string ?? ""
 +            guard fixture.account.label == "Home Server", id == "rt-home-ivy-s1",

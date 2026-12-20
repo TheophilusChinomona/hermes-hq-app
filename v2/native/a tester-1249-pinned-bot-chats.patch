@@ -1,0 +1,382 @@
+diff --git a/App/Bots/BotChatsUnder.swift b/App/Bots/BotChatsUnder.swift
+index 8aff68c10..14d4f10d2 100644
+--- a/App/Bots/BotChatsUnder.swift
++++ b/App/Bots/BotChatsUnder.swift
+@@ -161,6 +161,68 @@ nonisolated enum BotChatsUnder {
+         return (manual + shown, own.count - shown.count)
+     }
+ 
++    /// One chat row under a bot, as the list draws it.
++    struct ChatRow: Equatable, Sendable {
++        var session: SessionSummary
++        var first: Bool
++        var last: Bool
++        var showsPin: Bool
++    }
++
++    /// What the Bots list draws under one bot: the chat rows, then a "N more" row. The one place that decides it, for
++    /// the single-gateway list and for All Gateways alike. A bot with nothing to show gets no connector and no
++    /// "N more" (its chats are all for Sessions); "N more" is left out where it has nowhere to open (`opensMore`).
++    static func rows(for picked: (shown: [SessionSummary], more: Int), opensMore: Bool) -> (chats: [ChatRow], more: Int) {
++        guard !picked.shown.isEmpty else { return ([], 0) }
++        let more = opensMore ? picked.more : 0
++        let chats = picked.shown.enumerated().map { index, session in
++            ChatRow(session: session, first: index == 0, last: index == picked.shown.count - 1 && more == 0,
++                    showsPin: showsPin(for: session, among: picked.shown))
++        }
++        return (chats, more)
++    }
++
++    /// One entry of an All Gateways list block: the bot or group chat row, and under a bot its chat rows and \"N more\".
++    enum Entry: Equatable, Sendable {
++        case scopedBot(String)
++        case scopedRoom(String)
++        case chat(bot: String, row: ChatRow)
++        case more(bot: String, count: Int)
++    }
++
++    /// A bot's chat rows and \"N more\" as entries (`rows`), for whichever list asks.
++    static func entries(for bot: String, picked: (shown: [SessionSummary], more: Int), opensMore: Bool) -> [Entry] {
++        let laid = rows(for: picked, opensMore: opensMore)
++        var out: [Entry] = laid.chats.map { .chat(bot: bot, row: $0) }
++        if laid.more > 0 { out.append(.more(bot: bot, count: laid.more)) }
++        return out
++    }
++
++    /// An All Gateways bot row and, when it belongs to the gateway the app is on (the only one whose chats are loaded),
++    /// its chats under it, as the single-gateway list draws them. Hidden bots list none.
++    static func entries(for item: ScopedBotItem, primaryId: String?, opensMore: Bool,
++                        pick: (String) -> (shown: [SessionSummary], more: Int)) -> [Entry] {
++        var out: [Entry] = [.scopedBot(item.wireKey)]
++        if item.accountId == primaryId, !item.bot.hidden {
++            out += entries(for: item.bot.id, picked: pick(item.bot.id), opensMore: opensMore)
++        }
++        return out
++    }
++
++    /// What one gateway's section lists, bots and group chats merged by recent activity, each bot with its chats.
++    static func entries(for group: GatewayRosterGroup, roster: UnifiedGatewayRoster, primaryId: String?, opensMore: Bool,
++                        pick: (String) -> (shown: [SessionSummary], more: Int)) -> [Entry] {
++        group.mergedRows().flatMap { row -> [Entry] in
++            switch row {
++            case .bot(let wireKey):
++                guard let item = roster.botsByWireKey[wireKey] else { return [.scopedBot(wireKey)] }
++                return entries(for: item, primaryId: primaryId, opensMore: opensMore, pick: pick)
++            case .room(let wireKey):
++                return [.scopedRoom(wireKey)]
++            }
++        }
++    }
++
+     /// One menu action shared by Sessions (including a project's page), the Bots list and the open Mac sidebar.
+     @MainActor static func shortcutNode(_ session: SessionSummary, services: any AppServices) -> BotMenuNode? {
+         guard let store = (services as? SessionsServices)?.sessionStore else { return nil }
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+index 44053b787..84dfca923 100644
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -1455,17 +1455,34 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+             out.append(item)
+             guard case .row(let id) = item, let bot = botsByID[id], !bot.hidden else { continue }
+             let picked: (shown: [SessionSummary], more: Int) = shortcutsOnly ? (chatLists.shortcuts[id] ?? [], 0) : chatLists.pick(id)
+-            guard !picked.shown.isEmpty else { continue }
+-            for (index, session) in picked.shown.enumerated() {
+-                let key = id + "\u{1F}" + session.id
++            out.append(contentsOf: chatItems(for: id, picked: picked))
++        }
++        return out
++    }
++
++    /// [chats-under] A bot's chat rows and "N more" as list items, remembering what draws them. The rows come from
++    /// `BotChatsUnder.rows`; All Gateways (`BotChatsUnder.entries`) and the Mac rail call it too, with this list's
++    /// `canOpenChats`, so a bot gets the same rows in each.
++    private func chatItems(for id: String, picked: (shown: [SessionSummary], more: Int)) -> [Item] {
++        unifiedItems(BotChatsUnder.entries(for: id, picked: picked, opensMore: canOpenChats))
++    }
++
++    /// [all-gateways] [chats-under] `BotChatsUnder` entries as list items. A chat already listed in another block keeps
++    /// its first row.
++    private func unifiedItems(_ entries: [BotChatsUnder.Entry]) -> [Item] {
++        var out: [Item] = []
++        for entry in entries {
++            switch entry {
++            case .scopedBot(let key): out.append(.scopedRow(key))
++            case .scopedRoom(let key): out.append(.scopedRoom(key))
++            case .chat(let bot, let row):
++                let key = bot + "\u{1F}" + row.session.id
+                 guard chatRows[key] == nil else { continue }
+-                let last = index == picked.shown.count - 1 && (picked.more == 0 || !canOpenChats)
+-                chatRows[key] = (session, index == 0, last, BotChatsUnder.showsPin(for: session, among: picked.shown))
++                chatRows[key] = (row.session, row.first, row.last, row.showsPin)
+                 out.append(.chat(key))
+-            }
+-            if picked.more > 0, canOpenChats {
+-                moreCounts[id] = picked.more
+-                out.append(.more(id))
++            case .more(let bot, let count):
++                moreCounts[bot] = count
++                out.append(.more(bot))
+             }
+         }
+         return out
+@@ -1500,8 +1517,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+         let hidden = Set(services.bots.filter(\.hidden).map(\.id))
+         var out: [String: (shown: [SessionSummary], more: Int)] = [:]
+         for id in bots where !hidden.contains(id) {
+-            var picked = lists.pick(id)
+-            if !Self.sessionsListed { picked.more = 0 }   // [Mac UI check 2026-11-13] no Sessions for "N more" to open
++            let picked = lists.pick(id)
+             if !picked.shown.isEmpty { out[id] = picked }
+         }
+         return out
+@@ -1646,13 +1662,18 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+ 
+         sections = []
+         let pinsAsRows = BotPinnedLook.saved == .rows || large
++        let primaryId = services.account?.id
++        let entries: (ScopedBotItem) -> [BotChatsUnder.Entry] = { [self] in
++            BotChatsUnder.entries(for: $0, primaryId: primaryId, opensMore: canOpenChats, pick: chatLists.pick)
++        }
+         if !roster.pinnedBots.isEmpty || !roster.pinnedRooms.isEmpty {
+             if pinsAsRows {
+                 sections.append(BotListSection(id: .pinned, title: BotList.pinnedSectionName, bots: roster.pinnedBots.map(\.bot), rooms: roster.pinnedRooms.map(\.room)))
+                 snapshot.appendSections([.list(.pinned)])
+                 snapshot.appendItems([.header(.pinned)])
+                 if !collapsed.contains(.pinned) {
+-                    snapshot.appendItems(roster.pinnedBots.map { .scopedRow($0.wireKey) } + roster.pinnedRooms.map { .scopedRoom($0.wireKey) })
++                    // The pinned bots' chats sit under them, as in the single-gateway list (only the current gateway's).
++                    snapshot.appendItems(unifiedItems(roster.pinnedBots.flatMap(entries) + roster.pinnedRooms.map { .scopedRoom($0.wireKey) }))
+                 }
+             } else {
+                 let botTiles = Array(roster.pinnedBots.prefix(BotList.maxTiles))
+@@ -1664,55 +1685,42 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+                     sections.append(BotListSection(id: .tiles, title: nil, bots: botTiles.map(\.bot), rooms: roomTiles.map(\.room)))
+                     snapshot.appendSections([.list(.tiles)])
+                     snapshot.appendItems(botTiles.map { .scopedTile($0.wireKey) } + roomTiles.map { .scopedRoomTile($0.wireKey) })
++                    // As in the single-gateway list: a face has no row for a shortcut, so a bot with one gets a row of
++                    // its chats just below the grid.
++                    let owners = botTiles.filter { $0.accountId == primaryId && chatLists.shortcuts[$0.bot.id]?.isEmpty == false }
++                    if !owners.isEmpty {
++                        snapshot.appendSections([.tileShortcuts])
++                        snapshot.appendItems(unifiedItems(owners.flatMap { owner in
++                            BotChatsUnder.entries(for: owner, primaryId: primaryId, opensMore: canOpenChats,
++                                                  pick: { [chatLists] in (chatLists.shortcuts[$0] ?? [], 0) })
++                        }))
++                    }
+                 }
+                 if !overflowBots.isEmpty || !overflowRooms.isEmpty {
+                     sections.append(BotListSection(id: .pinned, title: BotList.pinnedSectionName, bots: overflowBots.map(\.bot), rooms: overflowRooms.map(\.room)))
+                     snapshot.appendSections([.list(.pinned)])
+                     snapshot.appendItems([.header(.pinned)])
+                     if !collapsed.contains(.pinned) {
+-                        snapshot.appendItems(overflowBots.map { .scopedRow($0.wireKey) } + overflowRooms.map { .scopedRoom($0.wireKey) })
++                        snapshot.appendItems(unifiedItems(overflowBots.flatMap(entries) + overflowRooms.map { .scopedRoom($0.wireKey) }))
+                     }
+                 }
+             }
+         }
+ 
+-        let primaryId = services.account?.id
+         for group in roster.gateways {
+             let sectionId = BotListSectionID.gateway(group.meta.accountId)
+             sections.append(BotListSection(id: sectionId, title: group.meta.title, bots: group.bots.map(\.bot), rooms: group.rooms.map(\.room)))
+             snapshot.appendSections([.list(sectionId)])
+             snapshot.appendItems([.header(sectionId)])
+             guard !GatewayGroupPrefs.isCollapsed(group.meta.accountId) else { continue }
+-            let rows = group.mergedRows()
++            let rows = BotChatsUnder.entries(for: group, roster: roster, primaryId: primaryId,
++                                            opensMore: canOpenChats, pick: chatLists.pick)
+             if rows.isEmpty {
+                 if group.meta.isHydrating || group.meta.statusLabel != nil {
+                     snapshot.appendItems([.gatewayStatus(group.meta.accountId)])
+                 }
+             } else {
+-                var items: [Item] = []
+-                for row in rows {
+-                    switch row {
+-                    case .bot(let wireKey):
+-                        items.append(.scopedRow(wireKey))
+-                        if group.meta.accountId == primaryId, let scoped = roster.botsByWireKey[wireKey], !scoped.bot.hidden {
+-                            let picked = chatLists.pick(scoped.bot.id)
+-                            for (index, session) in picked.shown.enumerated() {
+-                                let key = scoped.bot.id + "\u{1F}" + session.id
+-                                guard chatRows[key] == nil else { continue }
+-                                let last = index == picked.shown.count - 1 && (picked.more == 0 || !canOpenChats)
+-                                chatRows[key] = (session, index == 0, last, BotChatsUnder.showsPin(for: session, among: picked.shown))
+-                                items.append(.chat(key))
+-                            }
+-                            if picked.more > 0, canOpenChats {
+-                                moreCounts[scoped.bot.id] = picked.more
+-                                items.append(.more(scoped.bot.id))
+-                            }
+-                        }
+-                    case .room(let wireKey):
+-                        items.append(.scopedRoom(wireKey))
+-                    }
+-                }
+-                snapshot.appendItems(items)
++                snapshot.appendItems(unifiedItems(rows))
+             }
+         }
+ 
+diff --git a/App/Mac/MacSidebar.swift b/App/Mac/MacSidebar.swift
+index 917ad5fd7..bab51b528 100644
+--- a/App/Mac/MacSidebar.swift
++++ b/App/Mac/MacSidebar.swift
+@@ -1467,15 +1467,16 @@ final class MacSidebar: UIView {
+                 guard let bot = item.bot,
+                       (item.accountId == nil || item.accountId == primaryAccountId),
+                       let picked = chats[bot.id] else { continue }
+-                var looks: [(key: String, look: MacSidebarChat.Look)] = picked.shown.enumerated().map { index, session in
+-                    (bot.id + "\u{1F}" + session.id,
+-                     MacSidebarChat.Look(kind: .chat(session), botName: bot.name, tint: bot.chatsTint,
+-                                         first: index == 0, last: index == picked.shown.count - 1 && picked.more == 0, style: style,
+-                                         showsPin: BotChatsUnder.showsPin(for: session, among: picked.shown)))
++                // The list's rows (`BotChatsUnder.rows`), and its rule for where "N more" opens (`canOpenChats`).
++                let laid = BotChatsUnder.rows(for: picked, opensMore: bots.canOpenChats)
++                var looks: [(key: String, look: MacSidebarChat.Look)] = laid.chats.map { row in
++                    (bot.id + "\u{1F}" + row.session.id,
++                     MacSidebarChat.Look(kind: .chat(row.session), botName: bot.name, tint: bot.chatsTint,
++                                         first: row.first, last: row.last, style: style, showsPin: row.showsPin))
+                 }
+-                if picked.more > 0 {
+-                    looks.append((bot.id + "\u{1F}more", MacSidebarChat.Look(kind: .more(picked.more), botName: bot.name,
+-                                                                              tint: bot.chatsTint, first: picked.shown.isEmpty, last: true, style: style)))
++                if laid.more > 0 {
++                    looks.append((bot.id + "\u{1F}more", MacSidebarChat.Look(kind: .more(laid.more), botName: bot.name,
++                                                                              tint: bot.chatsTint, first: false, last: true, style: style)))
+                 }
+                 for (key, look) in looks {
+                     let existingRow = chatRows[key]
+diff --git a/Tests/BotsList/ChatsUnderBotsTests.swift b/Tests/BotsList/ChatsUnderBotsTests.swift
+index 388a06055..544868379 100644
+--- a/Tests/BotsList/ChatsUnderBotsTests.swift
++++ b/Tests/BotsList/ChatsUnderBotsTests.swift
+@@ -342,4 +342,127 @@ struct ChatsUnderBotsTests {
+         #expect(fill?.frame == midBox)
+         #endif
+     }
++
++    // MARK: - Same rows in the single-gateway list and All Gateways (issue 1248)
++
++    /// Bot 1 has a pinned and an unpinned chat, bot 2 only unpinned ones, bot 3 only an archived one, bot 4 none.
++    private var gatewayA: [SessionSummary] {
++        [chat("pin", "bot1", hoursAgo: 40, pinned: true), chat("b1new", "bot1", hoursAgo: 1),
++         chat("b2a", "bot2", hoursAgo: 2), chat("b2b", "bot2", hoursAgo: 4), chat("b2c", "bot2", hoursAgo: 6),
++         chat("gone", "bot3", hoursAgo: 3, archived: true)]
++    }
++
++    /// The rows the list draws under each bot, in list order, the way both lists ask for them.
++    private func drawn(_ choice: BotChatsChoice, opensMore: Bool) -> [(bot: String, chats: [String], more: Int, last: [Bool])] {
++        ["bot1", "bot2", "bot3", "bot4"].map { bot in
++            let picked = BotChatsUnder.pick(gatewayA, bot: bot, choice: choice)
++            let laid = BotChatsUnder.rows(for: picked, opensMore: opensMore)
++            return (bot, laid.chats.map(\.session.id), laid.more, laid.chats.map(\.last))
++        }
++    }
++
++    // The one fixture the two lists are compared on. The roster has two gateways; "gw-a" is the one the app is on,
++    // and it holds `gatewayA`'s bots (the only chats that are loaded).
++    private func bot(_ id: String, pinned: Bool = false, hidden: Bool = false) -> Bot {
++        Bot(id: id, name: id.capitalized, preview: nil, lastActive: nil, isWorking: false, unread: false,
++            pinned: pinned, hidden: hidden)
++    }
++
++    private func source(_ id: String, bots: [Bot]) -> GatewayRosterBuilder.Source {
++        .init(accountId: id, title: id, hostAndPort: "\(id).example.com", kind: .standard, tone: .online,
++              statusLabel: nil, isPrimary: id == "gw-a", isHydrating: false, bots: bots, rooms: [])
++    }
++
++    private func roster(_ a: [Bot], _ b: [Bot]) -> UnifiedGatewayRoster {
++        GatewayRosterBuilder.build(sources: [source("gw-a", bots: a), source("gw-b", bots: b)], savedOrder: ["gw-a", "gw-b"])
++    }
++
++    /// What the single-gateway list draws for bots `ids`: each bot's row (named by `row`), then its chats, as `withChats`
++    /// asks for them.
++    private func single(_ ids: [String], _ choice: BotChatsChoice, row: (String) -> String) -> [String] {
++        ids.flatMap { id -> [String] in
++            let picked = BotChatsUnder.pick(gatewayA, bot: id, choice: choice)
++            return [row(id)] + BotChatsUnder.entries(for: id, picked: picked, opensMore: true).map(Self.label)
++        }
++    }
++
++    private static func label(_ entry: BotChatsUnder.Entry) -> String {
++        switch entry {
++        case .scopedBot(let key): key
++        case .scopedRoom(let key): "room:" + key
++        case .chat(let bot, let row): "chat:\(bot):\(row.session.id)"
++        case .more(let bot, let count): "more:\(bot):\(count)"
++        }
++    }
++
++    /// The same Pinned Only fixture, in each mode: All Gateways lists, under the bots of the gateway it is on, what
++    /// the single-gateway list lists; the other gateway's bots get nothing.
++    @Test(arguments: BotChatsMode.allCases)
++    func allGatewaysListsWhatTheSingleGatewayListDoes(mode: BotChatsMode) throws {
++        let ids = ["bot1", "bot2", "bot3", "bot4"]
++        let roster = roster(ids.map { bot($0) }, [bot("bot1"), bot("other")])
++        let choice = BotChatsChoice(mode: mode, count: 2)
++        let all = BotChatsUnder.entries(for: roster.gateways[0], roster: roster, primaryId: "gw-a", opensMore: true) {
++            BotChatsUnder.pick(self.gatewayA, bot: $0, choice: choice)
++        }
++        let wire = Dictionary(uniqueKeysWithValues: roster.gateways[0].bots.map { ($0.bot.id, $0.wireKey) })
++        let want = single(ids, choice) { wire[$0]! }
++        #expect(all.map(Self.label) == want, "in \(mode)")
++        if mode == .pinned {
++            #expect(want == [wire["bot1"]!, "chat:bot1:pin", "more:bot1:1", wire["bot2"]!, wire["bot3"]!, wire["bot4"]!])
++        }
++        let other = BotChatsUnder.entries(for: roster.gateways[1], roster: roster, primaryId: "gw-a", opensMore: true) { _ in
++            Issue.record("the other gateway's chats are not loaded")
++            return ([], 0)
++        }
++        #expect(other.allSatisfy { if case .scopedBot = $0 { true } else { false } }, "gateway B has no chat items in \(mode)")
++    }
++
++    /// Pinned bots (their own block in All Gateways) list their chats too, as the single-gateway Pinned rows do.
++    @Test func pinnedBotsInAllGatewaysListTheirChats() {
++        let roster = roster([bot("bot1", pinned: true), bot("bot2")], [bot("far", pinned: true)])
++        let choice = BotChatsChoice(mode: .pinned, count: 2)
++        let pick: (String) -> (shown: [SessionSummary], more: Int) = { BotChatsUnder.pick(self.gatewayA, bot: $0, choice: choice) }
++        let rows = roster.pinnedBots.flatMap { BotChatsUnder.entries(for: $0, primaryId: "gw-a", opensMore: true, pick: pick) }
++        let keys = Dictionary(uniqueKeysWithValues: roster.pinnedBots.map { ($0.bot.id, $0.wireKey) })
++        #expect(rows.map(Self.label) == [keys["bot1"]!, "chat:bot1:pin", "more:bot1:1", keys["far"]!])
++    }
++
++    @Test func matchingPinnedBotsShowTheShortcutOnlyOnceOnItsOwnGateway() {
++        let roster = roster([bot("bot1", pinned: true)], [bot("bot1", pinned: true)])
++        let shortcut = chat("shortcut", "bot1", hoursAgo: 1)
++        for item in roster.pinnedBots {
++            let rows = BotChatsUnder.entries(for: item, primaryId: "gw-a", opensMore: true) { _ in ([shortcut], 0) }
++            let expected = item.accountId == "gw-a" ? [item.wireKey, "chat:bot1:shortcut"] : [item.wireKey]
++            #expect(rows.map(Self.label) == expected)
++        }
++        #expect(roster.pinnedBots.count == 2)
++    }
++
++    /// A hidden bot lists no chats.
++    @Test func hiddenBotsListNoChats() {
++        let roster = roster([bot("bot1", hidden: true)], [])
++        let item = roster.hiddenBots[0]
++        let rows = BotChatsUnder.entries(for: item, primaryId: "gw-a", opensMore: true) { _ in (self.gatewayA, 0) }
++        #expect(rows == [.scopedBot(item.wireKey)])
++    }
++
++    /// The pin shows only when the bot lists chats that are not all pinned (Pinned + Recent, bot 1: pin, then new).
++    @Test func showsPinOnlyWhereThereIsAnUnpinnedChat() {
++        let recent = BotChatsChoice(mode: .recent, count: 2)
++        let laid = BotChatsUnder.rows(for: BotChatsUnder.pick(gatewayA, bot: "bot1", choice: recent), opensMore: true)
++        #expect(laid.chats.map(\.session.id) == ["pin", "b1new"])
++        #expect(laid.chats.map(\.showsPin) == [true, false])
++        let pinned = BotChatsUnder.rows(for: BotChatsUnder.pick(gatewayA, bot: "bot1", choice: BotChatsChoice(mode: .pinned, count: 2)),
++                                        opensMore: true)
++        #expect(pinned.chats.map(\.first) == [true])
++        #expect(laid.chats.map(\.first) == [true, false])
++    }
++
++    @Test func lastChatEndsTheLineOnlyWithoutMoreRow() {
++        let pinnedOnly = BotChatsChoice(mode: .pinned, count: 2)
++        #expect(drawn(pinnedOnly, opensMore: true)[0].last == [false], "\"1 more\" follows, so the chat is not last")
++        let noSessions = drawn(pinnedOnly, opensMore: false)
++        #expect(noSessions[0].more == 0 && noSessions[0].last == [true], "no Sessions: no \"N more\", the chat ends the line")
++    }
+ }

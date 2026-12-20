@@ -1,0 +1,83 @@
+diff --git a/HermesKit/Chat/LiveChatSession+Prompts.swift b/HermesKit/Chat/LiveChatSession+Prompts.swift
+index 576abf5a4..bd8839eab 100644
+--- a/HermesKit/Chat/LiveChatSession+Prompts.swift
++++ b/HermesKit/Chat/LiveChatSession+Prompts.swift
+@@ -117,6 +117,12 @@ extension LiveChatSession: ChatPrompting {
+ 
+     var prompts: ChatPrompts {
+         var out = promptLink?.prompts ?? ChatPrompts()
++        if usesLinkedDraft {
++            for index in out.approvals.indices {
++                out.approvals[index].allowSession = false
++                out.approvals[index].allowAlways = false
++            }
++        }
+         // [clarify-context] A gateway-forwarded card has the call's context in front of its question; the context is
+         // its own bubble above the card, so the card keeps just the question.
+         out.clarify = out.clarify.map { ClarifyContext.presented($0, messages: messages) }
+@@ -142,22 +148,44 @@ extension LiveChatSession: ChatPrompting {
+     }
+ 
+     func answerApproval(_ id: String, _ choice: ApprovalChoice) async throws {
+-        try await requirePromptCenter().answerApproval(id, choice, reason: nil)
++        try await answerApproval(id, choice, reason: nil)
+     }
+ 
+     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?) async throws {
+-        try await requirePromptCenter().answerApproval(id, choice, reason: reason)
++        if usesLinkedDraft {
++            let digest = prompts.approvals.first { $0.id == id }?.digest
++            try await answerApproval(id, choice, reason: reason, expectedDigest: digest)
++        } else {
++            try await requirePromptCenter().answerApproval(id, choice, reason: reason)
++        }
+     }
+ 
+     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws {
+-        try await requirePromptCenter().answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
++        _ = try await answerApprovalOutcome(id, choice, reason: reason, expectedDigest: expectedDigest)
++    }
++
++    private func validateLinkedApproval(_ id: String, _ choice: ApprovalChoice, _ expectedDigest: String?) async throws {
++        guard usesLinkedDraft else { return }
++        guard choice == .once || choice == .deny, let expectedDigest else { throw linkedRequestError }
++        try await validateLinkedRequest(id, digest: expectedDigest)
++    }
++
++    private var linkedRequestError: PromptAnswerError {
++        PromptAnswerError(message: "Couldn’t verify this request. Check the source chat and try again.", offline: false)
++    }
++
++    private func validateLinkedRequest(_ id: String, digest: String? = nil) async throws {
++        guard usesLinkedDraft else { return }
++        guard !linkedDeliveryClosed, await linkedPromptAllowed?(id, digest) == true else { throw linkedRequestError }
+     }
+ 
+     func answerApprovalOutcome(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws -> ServerRequestCenter.AnswerOutcome {
++        try await validateLinkedApproval(id, choice, expectedDigest)
+         return try await requirePromptCenter().answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
+     }
+ 
+     func answerApprovalTarget(_ target: ServerRequestCenter.ApprovalTarget, _ choice: ApprovalChoice, reason: String?, source: ApprovalAnswerSource) async throws -> ServerRequestCenter.AnswerOutcome {
++        try await validateLinkedApproval(target.id, choice, target.digest)
+         return try await requirePromptCenter().answerApproval(target, choice, reason: reason, source: source)
+     }
+ 
+@@ -178,11 +206,16 @@ extension LiveChatSession: ChatPrompting {
+     func saveClarifyDraft(_ requestId: String, _ draft: ClarifyDraft) { ownedPromptCenter?.saveDraft(requestId, draft) }
+ 
+     func sendClarify(_ requestId: String, answers: [(qid: String, answer: String?)]) async throws {
++        try await validateLinkedRequest(requestId)
+         try await requirePromptCenter().sendClarify(requestId, answers: answers)
+     }
+ 
+-    func skipClarify(_ requestId: String) async throws { try await requirePromptCenter().skipClarify(requestId) }
++    func skipClarify(_ requestId: String) async throws {
++        try await validateLinkedRequest(requestId)
++        try await requirePromptCenter().skipClarify(requestId)
++    }
+ 
+     func answerValue(_ requestId: String, _ value: String) async throws {
++        try await validateLinkedRequest(requestId)
+         try await requirePromptCenter().answerValue(requestId, value)
+     }

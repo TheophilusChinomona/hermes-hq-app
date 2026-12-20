@@ -1,0 +1,637 @@
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+index 40a33a949..363b7ff05 100644
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -212,3 +212,6 @@ final class AppModel: AppServices {
+     /// [all-gateways] Secondary gateway pool kept live when All Gateways Together is on.
+-    private(set) lazy var gatewayPool = MultiGatewayPool(signIn: signIn, cacheDirectory: Self.ensureListsCacheDirectory(), readOnlyGateway: readOnlyGateway)
++    private(set) lazy var gatewayPool = MultiGatewayPool(signIn: signIn, cacheDirectory: Self.ensureListsCacheDirectory(),
++                                                        readOnlyGateway: readOnlyGateway, faces: faces, moods: moods)
++    private let faces: BotFaces
++    private let moods: BotMoods
+     /// [groups] Group chats: the account's rooms, their mirror and their rounds (App/Groups/AppModel+Groups.swift).
+@@ -220,5 +223,8 @@ final class AppModel: AppServices {
+ 
+-    init(signIn: SignInService = SignInService(), readOnlyGateway: Bool = false) {
++    init(signIn: SignInService = SignInService(), readOnlyGateway: Bool = false,
++         faces: BotFaces = .shared, moods: BotMoods = .shared) {
+         self.signIn = signIn
+         self.readOnlyGateway = readOnlyGateway
++        self.faces = faces
++        self.moods = moods
+         NewChatLast.migrate(savedAccountIds: signIn.savedAccounts.map(\.id))
+@@ -768,2 +774,7 @@ final class AppModel: AppServices {
+         if promoted == nil { tearDown(shutdownClient: true) }
++        startAccount(account, promoted: promoted, snapshot: snapshot)
++    }
++
++    /// The previous account has already been torn down. A second teardown would clear the other gateways' faces.
++    private func startAccount(_ account: GatewayAccount, promoted: GatewayRuntimeTransfer?, snapshot: LaunchStoreSnapshot? = nil) {
+         self.account = account
+@@ -992,4 +1003,4 @@ final class AppModel: AppServices {
+         sessionStore = sessions
+-        BotFaces.shared.use(bots.photos)       // [photoheads] every face draws this account's photos from here on
+-        BotMoods.shared.primaryAccountId = account.id   // [all-gateways] scope primary moods against secondary gateways
++        faces.use(bots.photos)       // [photoheads] every face draws this account's photos from here on
++        moods.switchPrimary(to: account.id)   // [all-gateways] scope primary moods against secondary gateways; none carry over
+         BotPhotoPicker.removeLeftoversAtLaunch()       // [photoheads] files a pick left when the app was last closed
+@@ -1102,7 +1113,8 @@ final class AppModel: AppServices {
+         }
+-        tearDown(shutdownClient: false, keepingPool: outgoing != nil)
++        tearDown(shutdownClient: false, keepingPool: true, demotingPrimary: outgoing != nil)
+         if let outgoing {
+             gatewayPool.adoptDemotedPrimary(outgoing)
++            faces.demotePrimary()   // [photoheads] its pictures stay: the new primary's `use(_:)` must not detach them
+         }
+-        activate(account, promoted: transfer)
++        startAccount(account, promoted: transfer)
+     }
+@@ -1110,3 +1122,3 @@ final class AppModel: AppServices {
+     /// Stops the stores and the watches; the client too unless sign-out or pool demotion keeps it.
+-    private func tearDown(shutdownClient: Bool, keepingPool: Bool = false) {
++    private func tearDown(shutdownClient: Bool, keepingPool: Bool = false, demotingPrimary: Bool = false) {
+         resumeRosterWaiters(teardown: true)
+@@ -1126,11 +1138,11 @@ final class AppModel: AppServices {
+         sessionStore?.onChange = nil
+-        if !keepingPool { botStore?.stop() }
++        // A disconnected primary cannot be reused, but other gateways can still be live.
++        if !demotingPrimary { botStore?.stop() }
+         sessionStore?.stop()
+         if !keepingPool {
+-            BotFaces.shared.use(nil)       // [photoheads] nothing of this account's pictures is drawn after it
+-            BotMoods.shared.primaryAccountId = nil
+-            BotMoods.shared.reset()        // [moods]
+-        } else if let leavingId = account?.id {
+-            BotMoods.shared.primaryAccountId = nil
+-            BotMoods.shared.reset(accountId: leavingId)
++            faces.use(nil)       // [photoheads] nothing of this account's pictures is drawn after it
++            moods.reset()        // [moods]
++            moods.primaryAccountId = nil
++        } else {
++            moods.switchPrimary(to: nil)   // [moods] only the leaving primary's moods go; the pool's keep theirs
+         }
+@@ -1154,3 +1166,3 @@ final class AppModel: AppServices {
+         workingLedger = nil
+-        if !keepingPool { liveStatus?.stop() }            // [live-status]
++        if !demotingPrimary { liveStatus?.stop() }            // [live-status]
+         liveStatus?.onChange = nil
+@@ -1521,3 +1533,3 @@ final class AppModel: AppServices {
+         presence?.handle(event)                       // [presence] screen tools: the row's line and the notice
+-        BotMoods.shared.handle(event, profile: presenceOwner(ofRuntime: event.sessionId))   // [moods] what its face acts out
++        moods.handle(event, profile: presenceOwner(ofRuntime: event.sessionId))   // [moods] what its face acts out
+         if liveSteps.handle(event, roster: DeliveryRoster.seats) { scheduleStepsPush() }       // [toolnow] the rows' step
+@@ -1671,3 +1683,3 @@ final class AppModel: AppServices {
+         let mine = waitingRuntimes.values.filter { $0.profile == profile }
+-        BotMoods.shared.setAsking(profile, !mine.isEmpty)   // [moods] its face looks at you and hops
++        moods.setAsking(profile, !mine.isEmpty)   // [moods] its face looks at you and hops
+         guard let botStore, botStore.bot(named: profile) != nil else { return }
+@@ -1685,3 +1697,3 @@ final class AppModel: AppServices {
+         // [moods] A turn began: its face thinks till its events say more; none runs: a step it was on ends.
+-        if running { BotMoods.shared.started(profile) } else if turnWorking.isIdle(profile) { BotMoods.shared.settle(profile) }
++        if running { moods.started(profile) } else if turnWorking.isIdle(profile) { moods.settle(profile) }
+         refreshWorking(profile)
+diff --git a/App/Gateways/MultiGatewayPool.swift b/App/Gateways/MultiGatewayPool.swift
+index 773346a61..0b3fd59b4 100644
+--- a/App/Gateways/MultiGatewayPool.swift
++++ b/App/Gateways/MultiGatewayPool.swift
+@@ -21,6 +21,9 @@ import Foundation
+     private let onUpdate: () -> Void
+     private let onAuthParked: (String) -> Void
+     private let onTurnEnd: (GatewayAccount, GatewayEvent, String, Bot?) -> Void
++    /// The face and mood stores this gateway registers with (the app's shared ones; a test hands in its own).
++    private let faces: BotFaces
++    private let moods: BotMoods
+ 
+     private(set) var client: (any GatewayClient)?
+     private(set) var botStore: BotStore?
+@@ -50,7 +53,11 @@ import Foundation
+          initialBots: [Bot]? = nil,
+          onUpdate: @escaping () -> Void,
+          onAuthParked: @escaping (String) -> Void,
+-         onTurnEnd: @escaping (GatewayAccount, GatewayEvent, String, Bot?) -> Void = { _, _, _, _ in }) {
++         onTurnEnd: @escaping (GatewayAccount, GatewayEvent, String, Bot?) -> Void = { _, _, _, _ in },
++         faces: BotFaces = .shared,
++         moods: BotMoods = .shared) {
++        self.faces = faces
++        self.moods = moods
+         self.account = account
+         self.cacheDirectory = cacheDirectory
+         self.readOnlyGateway = readOnlyGateway
+@@ -112,7 +119,7 @@ import Foundation
+         if !store.bots.isEmpty { cachedBots = store.bots }
+         store.onChange = { [weak self] in self?.botsChanged() }
+         self.botStore = store
+-        BotFaces.shared.registerSecondary(store.photos)
++        faces.registerSecondary(store.photos)
+ 
+         groupStore?.bots = store
+         groupStore?.isOnline = { [weak self] in self?.connection == .ready }
+@@ -151,7 +158,7 @@ import Foundation
+         transfer.botStore.onSlimReady = nil
+         transfer.botStore.onChange = { [weak self] in self?.botsChanged() }
+         transfer.botStore.setListVisible(listVisible)
+-        BotFaces.shared.registerSecondary(transfer.botStore.photos)
++        faces.registerSecondary(transfer.botStore.photos)
+ 
+         groupStore?.bots = transfer.botStore
+         groupStore?.isOnline = { [weak self] in self?.connection == .ready }
+@@ -249,8 +256,8 @@ import Foundation
+         liveStatus?.onChange = nil
+         liveStatus?.stop()
+         liveStatus = nil
+-        BotFaces.shared.unregisterSecondary(accountId: account.id)
+-        BotMoods.shared.reset(accountId: account.id)
++        faces.unregisterSecondary(accountId: account.id)
++        moods.reset(accountId: account.id)
+         if shutdownClient { client?.shutdown() }
+         client = nil
+         connection = nil
+@@ -302,7 +309,7 @@ import Foundation
+                     self.liveStatus?.sessionsChanged()
+                 } else {
+                     let profile = RosterText.trimmed(event.payload["profile"])
+-                    BotMoods.shared.handle(event, profile: profile, accountId: self.account.id)
++                    moods.handle(event, profile: profile, accountId: self.account.id)
+                     if event.type == "message.complete" || event.type == "error" {
+                         let resolvedProfile = profile ?? "default"
+                         let bot = self.botStore?.bot(named: resolvedProfile)
+@@ -363,6 +370,9 @@ import Foundation
+     let signIn: SignInService
+     let cacheDirectory: URL
+     let readOnlyGateway: Bool
++    /// The face and mood stores the pool's gateways register with (the app's shared ones; a test hands in its own).
++    let faces: BotFaces
++    let moods: BotMoods
+     /// Test injection hook: defaults to `signIn.pooledClient(for:)`.
+     var makeClient: ((GatewayAccount) -> any GatewayClient)?
+     /// Test injection hook: defaults to `CloudGatewayFlow.isCloud(_:)`.
+@@ -386,7 +396,10 @@ import Foundation
+     private var observers: [UUID: @MainActor () -> Void] = [:]
+     private var cloudSleepToken: NSObjectProtocol?
+ 
+-    init(signIn: SignInService, cacheDirectory: URL, readOnlyGateway: Bool = false) {
++    init(signIn: SignInService, cacheDirectory: URL, readOnlyGateway: Bool = false,
++         faces: BotFaces = .shared, moods: BotMoods = .shared) {
++        self.faces = faces
++        self.moods = moods
+         self.signIn = signIn
+         self.cacheDirectory = cacheDirectory
+         self.readOnlyGateway = readOnlyGateway
+@@ -491,7 +504,9 @@ import Foundation
+                     },
+                     onTurnEnd: { [weak self] account, event, profile, bot in
+                         self?.onSecondaryTurnEnd?(account, event, profile, bot)
+-                    }
++                    },
++                    faces: faces,
++                    moods: moods
+                 )
+                 contexts[account.id] = ctx
+             }
+@@ -563,7 +578,9 @@ import Foundation
+             },
+             onTurnEnd: { [weak self] account, event, profile, bot in
+                 self?.onSecondaryTurnEnd?(account, event, profile, bot)
+-            }
++            },
++            faces: faces,
++            moods: moods
+         )
+         contexts[account.id] = ctx
+         ctx.adoptDemoted(transfer, active: active, occluded: occluded, powerSaving: powerSaving, listVisible: listVisible)
+@@ -604,7 +621,7 @@ import Foundation
+         contexts.removeAll()
+         for ctx in all { ctx.tearDown(shutdownClient: true) }
+         signIn.releaseAllPooledClients()
+-        BotFaces.shared.clearSecondaryStores()
++        faces.clearSecondaryStores()
+         notify()
+     }
+ }
+diff --git a/App/Heads/BotFaces.swift b/App/Heads/BotFaces.swift
+index aec0af33a..fe1742f13 100644
+--- a/App/Heads/BotFaces.swift
++++ b/App/Heads/BotFaces.swift
+@@ -73,7 +73,7 @@ final class BotFaces {
+     func use(_ next: BotPhotoStore?) {
+         if let prev = store, prev !== next {
+             let prevId = prev.account.id
+-            // Keep `prev` intact only if it is explicitly registered as a secondary store.
++            // Keep `prev` intact only if it is explicitly registered as a secondary store (`demotePrimary()`).
+             if secondaryStores[prevId] !== prev {
+                 detach(prev)
+             }
+@@ -111,6 +111,15 @@ final class BotFaces {
+         for view in views.allObjects { view.syncPhoto() }
+     }
+ 
++    /// [all-gateways] The primary gateway is being demoted into the pool (focus moves to another gateway in All Gateways):
++    /// keep its store registered as a secondary so the `use(_:)` for the new primary that follows does not detach it and
++    /// purge its pictures. Call it after the pool adopted the runtime (adopting unregisters, then registers, the store).
++    /// Nothing is purged or decoded again: it is the same store, still attached.
++    func demotePrimary() {
++        guard let store else { return }
++        secondaryStores[store.account.id] = store
++    }
++
+     /// [all-gateways] Registers a secondary gateway's photo store alongside the primary store.
+     func registerSecondary(_ secondary: BotPhotoStore) {
+         let accountId = secondary.account.id
+diff --git a/App/Heads/BotMoods.swift b/App/Heads/BotMoods.swift
+index efddc24c4..940d9b008 100644
+--- a/App/Heads/BotMoods.swift
++++ b/App/Heads/BotMoods.swift
+@@ -135,6 +135,16 @@ import UIKit
+         }
+     }
+ 
++    /// The primary gateway changes (or goes, `nil`): the leaving primary's moods go with its bare keys, and the new
++    /// primary starts with none, so a same-named bot (such as "default") never inherits the other gateway's mood. The
++    /// order matters: `reset(accountId:)` reads `primaryAccountId` to tell bare keys from scoped ones.
++    func switchPrimary(to newId: String?) {
++        if let old = primaryAccountId, old != newId { reset(accountId: old) }
++        primaryAccountId = nil
++        if let newId { reset(accountId: newId) }
++        primaryAccountId = newId
++    }
++
+     /// Sign-out or another gateway: every mood goes.
+     func reset() {
+         let keys = Set(states.keys).union(asking)
+@@ -157,8 +167,15 @@ import UIKit
+ 
+     // MARK: Faces
+ 
++    // A row can stay on screen across a switch. Keep its subscription on the requested account,
++    // even while that account is primary. Only unqualified views follow the active gateway.
++    private func viewKey(_ profile: String, accountId: String?) -> String {
++        guard let accountId, !accountId.isEmpty else { return profile }
++        return ScopedBotKey(accountId: accountId, profile: profile).wireKey
++    }
++
+     func register(_ view: HeadView, profile: String, accountId: String? = nil) {
+-        let key = resolvedKey(profile, accountId: accountId)
++        let key = viewKey(profile, accountId: accountId)
+         let table = views[key] ?? {
+             let made = NSHashTable<HeadView>.weakObjects()
+             views[key] = made
+@@ -168,12 +185,18 @@ import UIKit
+     }
+ 
+     func unregister(_ view: HeadView, profile: String, accountId: String? = nil) {
+-        let key = resolvedKey(profile, accountId: accountId)
++        let key = viewKey(profile, accountId: accountId)
+         views[key]?.remove(view)
+     }
+ 
++    func listeningFaces(for key: String) -> [HeadView] {
++        let direct = views[key]?.allObjects ?? []
++        guard let primaryAccountId, ScopedBotKey(wireKey: key) == nil else { return direct }
++        return direct + (views[viewKey(key, accountId: primaryAccountId)]?.allObjects ?? [])
++    }
++
+     private func tell(_ key: String) {
+-        for view in views[key]?.allObjects ?? [] { view.moodChanged() }
++        for view in listeningFaces(for: key) { view.moodChanged() }
+     }
+ 
+     // MARK: Rules
+diff --git a/Tests/Gateways/AllGatewaysFoundationTests.swift b/Tests/Gateways/AllGatewaysFoundationTests.swift
+index ee4470f81..2a90af91f 100644
+--- a/Tests/Gateways/AllGatewaysFoundationTests.swift
++++ b/Tests/Gateways/AllGatewaysFoundationTests.swift
+@@ -38,6 +38,13 @@ struct AllGatewaysFoundationTests {
+         return store
+     }
+ 
++    /// The decoded photo, waiting for the off-main decode when the first-paint budget did not cover it.
++    private func settledPhoto(_ faces: BotFaces, _ profile: String, _ accountId: String) async -> UIImage? {
++        _ = faces.photo(for: profile, accountId: accountId)
++        await BotsTest.waitUntil(.seconds(5)) { faces.photo(for: profile, accountId: accountId) != nil }
++        return faces.photo(for: profile, accountId: accountId)
++    }
++
+     private func centerPixel(_ image: UIImage) -> PhotoTest.RGBA? {
+         guard let cg = image.cgImage else { return nil }
+         let w = cg.width, h = cg.height
+@@ -182,6 +189,111 @@ struct AllGatewaysFoundationTests {
+         #expect(!faces.hasStore(for: Self.accountB.id))
+     }
+ 
++    /// Focusing another gateway (opening a chat on it in All Gateways) demotes the old primary into the pool and promotes
++    /// the new one, in the order `AppModel.activatePromoted` does it: `demotePrimary()` first, then the new primary is
++    /// set. The old primary's bots must keep their own pictures, both ways.
++    @Test func botFacesKeepsDemotedPrimaryPicturesWhenAnotherGatewayIsFocused() async {
++        let storeA = await loadedPhotoStore(["otto": PhotoTest.photoA], account: Self.accountA)
++        let storeB = await loadedPhotoStore(["ivy": PhotoTest.photoB], account: Self.accountB)
++        defer { storeA.stop(); storeB.stop() }
++
++        let faces = BotFaces()
++        faces.use(storeA)
++        faces.registerSecondary(storeB)
++        let before = await settledPhoto(faces, "otto", Self.accountA.id)
++        #expect(before != nil)
++        _ = await settledPhoto(faces, "ivy", Self.accountB.id)
++
++        // Focus B: A is demoted into the pool, B becomes primary.
++        faces.demotePrimary()
++        faces.use(storeB)
++        #expect(faces.primaryAccountId == Self.accountB.id)
++        #expect(faces.hasStore(for: Self.accountA.id))
++        #expect(faces.showsPhoto("otto", accountId: Self.accountA.id))
++        #expect(faces.photo(for: "otto", accountId: Self.accountA.id) === before)
++        #expect(faces.photo(for: "ivy", accountId: Self.accountB.id) != nil)
++
++        // Focus A again: B is demoted, A is promoted back; neither loses its pictures.
++        faces.demotePrimary()
++        faces.use(storeA)
++        #expect(faces.primaryAccountId == Self.accountA.id)
++        #expect(faces.photo(for: "otto", accountId: Self.accountA.id) === before)
++        #expect(faces.photo(for: "ivy", accountId: Self.accountB.id) != nil)
++
++        // Dropping the pool still leaves the primary alone.
++        faces.clearSecondaryStores()
++        #expect(faces.photo(for: "otto", accountId: Self.accountA.id) != nil)
++        #expect(!faces.hasStore(for: Self.accountB.id))
++    }
++
++    /// Without `demotePrimary()` the old behaviour stays: `use(_:)` detaches the old primary (sign-out, a plain switch).
++    @Test func botFacesDropsThePrimaryItReplacesUnlessItWasDemoted() async {
++        let storeA = await loadedPhotoStore(["otto": PhotoTest.photoA], account: Self.accountA)
++        let storeB = await loadedPhotoStore(["ivy": PhotoTest.photoB], account: Self.accountB)
++        defer { storeA.stop(); storeB.stop() }
++
++        let faces = BotFaces()
++        faces.use(storeA)
++        faces.use(storeB)
++        #expect(!faces.hasStore(for: Self.accountA.id))
++        #expect(faces.photo(for: "otto", accountId: Self.accountA.id) == nil)
++        #expect(faces.photo(for: "ivy", accountId: Self.accountB.id) != nil)
++    }
++
++    /// The demoted gateway is removed from the pool (deleted, signed out): its pictures go, the new primary's stay.
++    @Test func botFacesUnregisterSecondaryDropsTheDemotedGateway() async {
++        let storeA = await loadedPhotoStore(["otto": PhotoTest.photoA], account: Self.accountA)
++        let storeB = await loadedPhotoStore(["ivy": PhotoTest.photoB], account: Self.accountB)
++        defer { storeA.stop(); storeB.stop() }
++
++        let faces = BotFaces()
++        faces.use(storeA)
++        faces.registerSecondary(storeB)
++        faces.demotePrimary()
++        faces.use(storeB)
++        #expect(faces.hasStore(for: Self.accountA.id))
++
++        faces.unregisterSecondary(accountId: Self.accountA.id)
++        #expect(!faces.hasStore(for: Self.accountA.id))
++        #expect(faces.photo(for: "otto", accountId: Self.accountA.id) == nil)
++        #expect(storeA.onChange == nil)
++        #expect(faces.primaryAccountId == Self.accountB.id)
++        #expect(faces.photo(for: "ivy") != nil)
++    }
++
++    /// The demoted store stays hooked up: when one of its bots' pictures changes, the faces are told and draw the new one.
++    @Test func botFacesDemotedStoreStillUpdatesItsFaces() async {
++        let gatewayA = PhotoGateway(account: Self.accountA, avatars: ["otto": PhotoTest.photoA])
++        let storeA = BotPhotoStore(client: gatewayA.client, account: Self.accountA, cacheDirectory: folder, timing: .fast)
++        storeA.start()
++        storeA.rowsArrived([PhotoGateway.profile("otto")], order: ["otto"], issuedAt: Date())
++        await BotsTest.waitUntil(.seconds(5)) { storeA.isIdle }
++        let storeB = await loadedPhotoStore(["ivy": PhotoTest.photoB], account: Self.accountB)
++        defer { storeA.stop(); storeB.stop() }
++
++        let faces = BotFaces()
++        faces.use(storeA)
++        faces.registerSecondary(storeB)
++        let before = await settledPhoto(faces, "otto", Self.accountA.id)
++        #expect(before != nil)
++        faces.demotePrimary()
++        faces.use(storeB)
++        #expect(storeA.onChange != nil)
++
++        // The bot's picture changes on its gateway; the demoted store hears the new roster.
++        gatewayA.set("otto", PhotoTest.photoB)
++        let version = faces.version
++        storeA.rowsArrived([PhotoGateway.profile("otto", bots: 2)], order: ["otto"], issuedAt: Date())
++        await BotsTest.waitUntil(.seconds(5)) { storeA.isIdle }
++        await BotsTest.waitUntil(.seconds(5)) {
++            faces.photo(for: "otto", accountId: Self.accountA.id).flatMap { self.centerPixel($0) }.map { $0.b > 200 && $0.r < 50 } ?? false
++        }
++        #expect(faces.version != version)
++        let after = faces.photo(for: "otto", accountId: Self.accountA.id)
++        #expect(after !== before)
++        #expect((after.flatMap { centerPixel($0) }?.b ?? 0) > 200)
++    }
++
+     @Test func botFacesUnregisterSecondaryLeavesPrimaryUntouched() async {
+         let storeA = await loadedPhotoStore(["otto": PhotoTest.photoA], account: Self.accountA)
+         let storeB = await loadedPhotoStore(["otto": PhotoTest.photoB], account: Self.accountB)
+@@ -221,6 +333,187 @@ struct AllGatewaysFoundationTests {
+         #expect(moods.mood(for: "default") == .thinking)
+     }
+ 
++    /// The primary changes: the leaving primary's moods go (its bare keys), the new primary starts with none, so its
++    /// "default" bot never inherits the other gateway's mood, and a third pooled gateway keeps its own.
++    @Test func botMoodsSwitchPrimaryClearsBothSidesAndKeepsThePool() {
++        let accountC = "https://third.example.com|user-c"
++        let moods = BotMoods()
++        moods.usesTimers = false
++        moods.switchPrimary(to: Self.accountA.id)
++        #expect(moods.primaryAccountId == Self.accountA.id)
++
++        moods.started("default")                                              // A's, bare key
++        moods.setAsking("default", true, accountId: Self.accountB.id)         // B's, scoped key
++        moods.setAsking("default", true, accountId: accountC)                 // C's, scoped key
++        #expect(moods.mood(for: "default", accountId: Self.accountA.id) == .thinking)
++
++        moods.switchPrimary(to: Self.accountB.id)
++        #expect(moods.primaryAccountId == Self.accountB.id)
++        #expect(moods.mood(for: "default") == nil)                                       // B does not inherit A's
++        #expect(moods.mood(for: "default", accountId: Self.accountB.id) == nil)
++        #expect(moods.mood(for: "default", accountId: Self.accountA.id) == nil)          // nothing of A's left behind
++        #expect(moods.mood(for: "default", accountId: accountC) == .asking)               // the pool is untouched
++
++        // And back: A starts clean, B's bare moods go.
++        moods.started("default")
++        moods.switchPrimary(to: Self.accountA.id)
++        #expect(moods.mood(for: "default") == nil)
++        #expect(moods.mood(for: "default", accountId: Self.accountB.id) == nil)
++        #expect(moods.mood(for: "default", accountId: accountC) == .asking)
++
++        moods.switchPrimary(to: nil)
++        #expect(moods.primaryAccountId == nil)
++        #expect(moods.mood(for: "default", accountId: accountC) == .asking)
++    }
++
++    @Test func visibleFacesFollowTheirOwnGatewayAfterFocusChanges() {
++        let moods = BotMoods()
++        let a = HeadView(side: 40), b = HeadView(side: 40), current = HeadView(side: 40)
++        moods.switchPrimary(to: Self.accountA.id)
++        moods.register(a, profile: "default", accountId: Self.accountA.id)
++        moods.register(b, profile: "default", accountId: Self.accountB.id)
++        moods.register(current, profile: "default")
++        moods.switchPrimary(to: Self.accountB.id)
++        let primary = moods.listeningFaces(for: "default")
++        #expect(primary.contains(b) && primary.contains(current) && !primary.contains(a))
++        let key = ScopedBotKey(accountId: Self.accountA.id, profile: "default").wireKey
++        #expect(moods.listeningFaces(for: key) == [a])
++        moods.unregister(a, profile: "default", accountId: Self.accountA.id)
++        moods.unregister(b, profile: "default", accountId: Self.accountB.id)
++        #expect(moods.listeningFaces(for: key).isEmpty)
++        #expect(moods.listeningFaces(for: "default") == [current])
++    }
++
++    // MARK: - Focus moving between gateways, through the real AppModel and pool
++
++    /// Three saved gateways with a session each, as the pool's reconcile reads them, and an app model on them.
++    private struct SavedGateways {
++        let vault: AccountVault
++        let model: AppModel
++        let a: GatewayAccount, b: GatewayAccount, c: GatewayAccount
++    }
++
++    private func savedGateways(faces: BotFaces, moods: BotMoods) throws -> SavedGateways {
++        let vault = AccountVault(service: "hqn.tests.faces.\(UUID().uuidString)", signedOutKey: "hqn.tests.faces.out.\(UUID().uuidString)")
++        let store = AccountStore(vault: vault)
++        func saved(_ host: String, _ user: String) throws -> GatewayAccount {
++            let stored = StoredAccount(url: "https://\(host).example.com", username: user,
++                                       cookies: [SavedCookie(name: "s", value: "1", domain: "\(host).example.com")])
++            try store.save(stored)
++            return try #require(stored.gatewayAccount)
++        }
++        let a = try saved("mac", "user-a"), b = try saved("cloud", "user-b"), c = try saved("third", "user-c")
++        let model = AppModel(signIn: SignInService(store: store), faces: faces, moods: moods)
++        model.gatewayPool.makeClient = { BotsFakeGatewayClient(account: $0) }
++        AllGatewaysMode.isOn = true
++        return SavedGateways(vault: vault, model: model, a: a, b: b, c: c)
++    }
++
++    /// A stand-in gateway that answers the roster too, so a bot store that refreshes (activation does) keeps its bots.
++    private func rosterGateway(_ avatars: [String: String], account: GatewayAccount) -> PhotoGateway {
++        let gateway = PhotoGateway(account: account, avatars: avatars)
++        let names = avatars.keys.sorted()
++        gateway.client.on("profiles.list") { _ in BotsTest.profilesResult(names.map { PhotoGateway.row($0) }) }
++        return gateway
++    }
++
++    private func warmRuntime(_ avatars: [String: String], account: GatewayAccount) async -> GatewayRuntimeTransfer {
++        let gateway = rosterGateway(avatars, account: account)
++        let bots = BotStore(client: gateway.client, account: account, cacheDirectory: folder, timing: .fast, photoTiming: .fast,
++                            autoStart: false)
++        bots.photos.start()
++        let names = avatars.keys.sorted()
++        bots.photos.rowsArrived(names.map { PhotoGateway.profile($0) }, order: names, issuedAt: Date())
++        await BotsTest.waitUntil(.seconds(5)) { bots.photos.isIdle }
++        BotPhotoDisk.shared.flush()
++        return GatewayRuntimeTransfer(account: account, client: gateway.client, botStore: bots, liveStatus: nil)
++    }
++
++    /// Opening a chat on a warm pooled gateway: `adoptDemotedPrimary`, `demotePrimary`, then `activate(promoted:)`, with
++    /// the face and mood stores handed in. The demoted gateway keeps its pictures and the promoted one has its own.
++    @Test func focusingAWarmPooledGatewayKeepsEveryGatewaysPictures() async throws {
++        defer { UserDefaults.standard.removeObject(forKey: AllGatewaysMode.key) }
++        let faces = BotFaces(), moods = BotMoods()
++        moods.usesTimers = false
++        let g = try savedGateways(faces: faces, moods: moods)
++        defer { g.model.gatewayPool.tearDownAll(); g.vault.removeAll() }
++
++        let runtimeB = await warmRuntime(["ivy": PhotoTest.photoB], account: g.b)
++        let runtimeA = await warmRuntime(["otto": PhotoTest.photoA], account: g.a)
++        // B is primary first, then A takes the focus and B drops into the pool.
++        g.model.activate(g.b, promoted: runtimeB)
++        g.model.activatePromoted(g.a, transfer: runtimeA)
++        #expect(faces.primaryAccountId == g.a.id)
++        #expect(faces.hasStore(for: g.b.id))
++        let ivy = await settledPhoto(faces, "ivy", g.b.id)
++        let otto = await settledPhoto(faces, "otto", g.a.id)
++        #expect(ivy != nil && otto != nil)
++
++        // Now B is focused again: its warm runtime comes out of the pool, A drops in.
++        let back = try #require(g.model.gatewayPool.takeForPromotion(accountId: g.b.id))
++        g.model.activatePromoted(g.b, transfer: back)
++        #expect(faces.primaryAccountId == g.b.id)
++        #expect(faces.hasStore(for: g.a.id))
++        #expect(faces.showsPhoto("otto", accountId: g.a.id))
++        #expect(faces.photo(for: "otto", accountId: g.a.id) === otto)
++        #expect(faces.photo(for: "ivy") != nil)
++        #expect(faces.photo(for: "ivy", accountId: g.b.id) != nil)
++    }
++
++    /// The target gateway is not live in the pool (nil transfer): `activate` builds it new. The demoted gateway and every
++    /// other pooled gateway keep their pictures and moods; the new primary's "default" inherits nothing.
++    @Test func focusingAGatewayThatIsNotInThePoolKeepsThePoolsPicturesAndMoods() async throws {
++        defer { UserDefaults.standard.removeObject(forKey: AllGatewaysMode.key) }
++        let faces = BotFaces(), moods = BotMoods()
++        moods.usesTimers = false
++        let g = try savedGateways(faces: faces, moods: moods)
++        defer { g.model.signIn.debugClientFactory = nil; g.model.gatewayPool.tearDownAll(); g.vault.removeAll() }
++
++        let runtimeA = await warmRuntime(["otto": PhotoTest.photoA, "default": PhotoTest.photoA], account: g.a)
++        let runtimeC = await warmRuntime(["wren": PhotoTest.photoB], account: g.c)
++        let gatewayB = rosterGateway(["ivy": PhotoTest.photoB], account: g.b)
++        let idB = g.b.id
++        g.model.signIn.debugClientFactory = { account in account.id == idB ? gatewayB.client : nil }
++
++        g.model.activate(g.a, promoted: runtimeA)
++        g.model.gatewayPool.adoptDemotedPrimary(runtimeC)          // C is a warm pooled gateway
++        #expect(faces.hasStore(for: g.c.id))
++        moods.started("default")                                   // A's "default" is working
++        moods.setAsking("default", true, accountId: g.c.id)
++        let otto = await settledPhoto(faces, "otto", g.a.id)
++        let wren = await settledPhoto(faces, "wren", g.c.id)
++        #expect(otto != nil && wren != nil)
++
++        g.model.activatePromoted(g.b, transfer: nil)
++
++        #expect(faces.primaryAccountId == g.b.id)
++        #expect(faces.hasStore(for: g.a.id))
++        #expect(faces.hasStore(for: g.c.id))
++        #expect(faces.photo(for: "otto", accountId: g.a.id) === otto)
++        #expect(faces.photo(for: "wren", accountId: g.c.id) === wren)
++        #expect(runtimeA.botStore.photos.onChange != nil)
++        #expect(runtimeC.botStore.photos.onChange != nil)
++        #expect(moods.mood(for: "default", accountId: g.c.id) == .asking)
++        #expect(moods.mood(for: "default") == nil)
++        #expect(moods.mood(for: "default", accountId: g.a.id) == nil)
++    }
++
++    @Test func focusingWithoutAnOutgoingClientKeepsOtherLiveGateways() async throws {
++        defer { UserDefaults.standard.removeObject(forKey: AllGatewaysMode.key) }
++        let faces = BotFaces(), moods = BotMoods()
++        let g = try savedGateways(faces: faces, moods: moods)
++        defer { g.model.gatewayPool.tearDownAll(); g.vault.removeAll() }
++        let third = await warmRuntime(["default": PhotoTest.photoA], account: g.c)
++        let target = await warmRuntime(["default": PhotoTest.photoB], account: g.b)
++        g.model.gatewayPool.adoptDemotedPrimary(third)
++        let photo = try #require(await settledPhoto(faces, "default", g.c.id))
++        moods.setAsking("default", true, accountId: g.c.id)
++        g.model.activatePromoted(g.b, transfer: target)
++        #expect(faces.photo(for: "default", accountId: g.c.id) === photo)
++        #expect(moods.mood(for: "default", accountId: g.c.id) == .asking)
++        #expect(moods.mood(for: "default") == nil)
++    }
++
+     // MARK: - Hermes-only AllGatewaysMode scoping
+ 
+     @Test func allGatewaysModeExcludesOpenClawAndSuspendsWhenOpenClawIsFocused() {
+diff --git a/Tests/PhotoHeads/BotPictureSaveTests.swift b/Tests/PhotoHeads/BotPictureSaveTests.swift
+index 5a39196f9..7628d7f5f 100644
+--- a/Tests/PhotoHeads/BotPictureSaveTests.swift
++++ b/Tests/PhotoHeads/BotPictureSaveTests.swift
+@@ -212,10 +212,13 @@ struct BotPictureSaveTests {
+         #expect(BotPictureWords.reason(RPCError(code: 5066, message: "", data: nil)) == BotWriteError.notSavedReason)
+         #expect(BotPictureWords.reason(URLError(.notConnectedToInternet)) == "The gateway didn’t answer. Check the connection and try again.")
+         #expect(BotPictureWords.reason(BotWriteError(title: "", reason: BotWriteError.readOnlyReason)) == BotWriteError.readOnlyReason)
+-        for code in [RPCError.timeoutCode, RPCError.connectionLostCode, RPCError.notConnectedCode] {
+-            #expect(BotPictureWords.reason(RPCError(code: code, message: "request timed out after 30s: profiles.set_asset", data: nil))
+-                    == "The gateway didn’t answer. Check the connection and try again.")
++        for error in [RPCError.timedOut("profiles.set_asset", after: .seconds(30)),
++                      RPCError.connectionLost("profiles.set_asset"), RPCError.notSent(.offline)] {
++            #expect(BotPictureWords.reason(error) == "The gateway didn’t answer. Check the connection and try again.")
+         }
++        // A server reply with the same code is not a local refusal to send (#1286).
++        let remote = RPCError(code: RPCError.notConnectedCode, message: "Picture rejected", data: nil)
++        #expect(BotPictureWords.reason(remote) == "Picture rejected")
+         for words in [BotPictureWords.failureTitle, BotPictureWords.noAnswer, BotPictureWords.unsupported, BotPictureWords.tooBig, BotPictureWords.refused,
+                       PhotoPickError.title, PhotoPickError.tooBig.message, PhotoPickError.unreadable.message, HeadNote.photoText] {
+             #expect(!words.lowercased().contains("dispatch"))

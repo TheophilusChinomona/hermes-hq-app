@@ -221,7 +221,12 @@ export class LiveVoice {
           /\bm=video |\0/.test(sdp)
         )
           throw Error('Invalid audio answer')
-        return { sdp, greeting }
+        const fallback = record(response.auth_fallback).to
+        const notice = fallback === 'nous' ? 'GPT-Live switched to Nous credits for this call.'
+          : fallback === 'api_key' ? 'GPT-Live switched to your API key for this call.'
+          : fallback === 'subscription' ? 'GPT-Live switched to your subscription for this call.'
+          : undefined
+        return { sdp, greeting, ...(notice ? { notice } : {}) }
       }
       const secret =
         string(response.token) ||

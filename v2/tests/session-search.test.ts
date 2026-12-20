@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {searchMessages} from '../electron/sessionSearch'
+import {botHistory, searchMessages} from '../electron/sessionSearch'
 import {searchExcerpt, searchRank, sessionMatchesText} from '../src/shared/sessionSearch'
 import type { CanonicalSessionListRow } from '../vendor/hermes/gateway-contract.generated'
 import type { HttpRequest } from '../electron/gatewayHttp'
@@ -19,6 +19,45 @@ const index=(stored:CanonicalSessionListRow[],live:CanonicalSessionListRow[]=[])
   assert.equal(profile,'jasper')
   return scope==='live'?{scope,sessions:live}:{scope:'stored',sessions:stored}
 }
+
+test('Bot history combines live and saved chats for one owner and pages only the saved picker', async () => {
+  const saved = [row('one'), row('scheduled', { source: 'cron' }), { ...row('other'), profile: 'atlas' }]
+  const live = [
+    row('old', { resolved_id: 'one', running: true }), row('scheduled'), row('two', { title: 'Hazel' }),
+    { ...row('foreign'), profile_name: 'atlas' }, { ...row('hidden'), hidden: true },
+    { ...row('archived'), archived: true },
+  ]
+  const list = index(saved, live)
+  const read = (query?: string) => botHistory(list, { profile: 'jasper', query })
+  const page = await read()
+  assert.deepEqual(page.sessions.map(r => r.resolved_id || r.id), ['one', 'scheduled', 'two'])
+  assert.equal(page.sessions[0].running, true)
+  assert.equal(page.sessions[1].source, 'cron')
+  assert.equal((await read('hazel')).sessions.at(-1)?.title, 'Hazel')
+  assert.equal((await read('other')).sessions.some(r => r.id === 'two'), false)
+  const older = await botHistory(async q => {
+    assert.deepEqual(q, { ...request, scope: 'stored', cursor: 'older' })
+    return { scope: 'stored', sessions: [row('three')], next_cursor: 'next' }
+  }, { ...request, cursor: 'older' })
+  assert.equal(older.next_cursor, 'next')
+  assert.deepEqual(older.sessions.map(r => r.id), ['three'])
+})
+
+test('Bot history keeps saved conversations when the live picker is unavailable', async () => {
+  const page = await botHistory(async ({ scope }) => {
+    if (scope === 'live') throw Error('Unavailable')
+    return { scope: 'stored', sessions: [row('one')] }
+  }, request)
+  assert.deepEqual(page.sessions, [row('one')])
+})
+
+test('the original live ID opens the saved continuation only once', async () => {
+  const list = index([row('prior', { resolved_id: 'current' })], [row('prior', { running: true, resolved_id: null })])
+  const page = await botHistory(list, { profile: 'jasper' })
+  assert.equal(page.sessions.length, 1)
+  assert.equal(page.sessions[0].resolved_id, 'current')
+  assert.equal(page.sessions[0].running, true)
+})
 
 test('full-text matches need an exact visible Bot and session, including a live conversation and an older branch', async()=>{
   const remote=(id:string)=>({session_id:id,snippet:'The >>>hazel<<< sample',profile:'jasper'})

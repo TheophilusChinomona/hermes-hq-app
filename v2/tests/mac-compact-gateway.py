@@ -15,8 +15,13 @@ CHECKS = ROOT / 'docs/parity-v2/checks'
 
 def check(source, report):
     original = source / 'gateway/session_controls.py'
-    assert hashlib.sha256(original.read_bytes()).hexdigest() == \
-        '7dc73fb68452be8587b497bdd6197b29165264fe5597f4abfd8ce7d29708e1a1'
+    if hashlib.sha256(original.read_bytes()).hexdigest() not in {
+        '7dc73fb68452be8587b497bdd6197b29165264fe5597f4abfd8ce7d29708e1a1',  # v1.0.4
+        'f0bbe8b047953d10610636986ff01826b9bc1b9e439c6b2391ef244b30308d2a',  # v1.0.5 and v1.0.6
+        '1539078f58a4d7cc47b49ca362f4c764ece14ed32e62850b2dbbb0bcf926d0c4',  # v1.0.7
+        'a1e19942961ea547a39608ac0e372b9365f1ad70bd47ece8eba6c4a7c9b45355',  # v1.0.8
+    }:
+        raise ValueError('Expected reviewed Hermes v1.0.4 through v1.0.8 session controls')
     with TemporaryDirectory(prefix='hq-compact-source-') as temp:
         target = Path(temp)
         # Bootstrap uses its resolved file location as the first import root.

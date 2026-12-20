@@ -1,0 +1,82 @@
+--- a/HermesKit/Groups/GroupTurn.swift
++++ b/HermesKit/Groups/GroupTurn.swift
+@@ -373,5 +373,6 @@
+     static let timeout: Duration = .seconds(15)
+ 
+-    static func interrupt(client: any GatewayClient, profile: String, storedId: String) async -> Bool {
++    static func interrupt(client: any GatewayClient, profile: String, storedId: String,
++                          onTemporaryHold: (@MainActor @Sendable () -> Void)? = nil) async -> Bool {
+         do {
+             let resumed = try await client.call("session.resume", ["session_id": .string(storedId), "omit_messages": true,
+@@ -379,6 +380,8 @@
+             let runtime = (resumed["session_id"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+             guard !runtime.isEmpty else { return false }
+-            let result = try await client.call("session.interrupt", ["session_id": .string(runtime), "profile": .string(profile)],
+-                                               timeout: timeout)
++            var params: [String: JSONValue] = ["session_id": .string(runtime), "profile": .string(profile)]
++            if resumed["queue_held"]?.bool != nil { params["hold_queue"] = true }
++            let result = try await client.call("session.interrupt", .object(params), timeout: timeout)
++            if result["hold_stored"]?.bool == false { await onTemporaryHold?() }
+             let status = result["status"]?.string
+             return status == "interrupted" || status == "not_interrupted"
+--- a/HermesKit/Groups/GroupRounds.swift
++++ b/HermesKit/Groups/GroupRounds.swift
+@@ -465,5 +465,5 @@
+     /// Stops the round here at once; then asks the gateway to stop the reply in flight. false = stopped here, the
+     /// gateway did not confirm.
+-    func stop(_ key: String) async -> Bool {
++    func stop(_ key: String, onTemporaryHold: (@MainActor @Sendable () -> Void)? = nil) async -> Bool {
+         guard let room = store.room(key) else { return true }
+         if room.isHosted { return await store.hostedRooms?.stop(key) ?? true }   // [hosted]
+@@ -491,5 +491,5 @@
+             return true
+         }
+-        return await GroupInterrupt.interrupt(client: client, profile: seat.name, storedId: stored)
++        return await GroupInterrupt.interrupt(client: client, profile: seat.name, storedId: stored, onTemporaryHold: onTemporaryHold)
+     }
+ 
+--- a/HermesKit/Contracts+groups.swift
++++ b/HermesKit/Contracts+groups.swift
+@@ -55,4 +55,5 @@
+     /// false: stopped here, the gateway did not confirm (row L467).
+     func stopRoom() async -> Bool
++    var temporaryQueueHold: Bool { get }
+     func resumeAll()
+     func retry(_ messageId: String)
+@@ -71,4 +72,5 @@
+ 
+ @MainActor extension ChatRoomSurface {
++    var temporaryQueueHold: Bool { false }
+     var hostedApprovals: [HostedPendingAction] { [] }
+     var hostedPausedDiscussion: HostedRoomPause? { nil }
+--- a/HermesKit/Groups/GroupRoomSession.swift
++++ b/HermesKit/Groups/GroupRoomSession.swift
+@@ -176,5 +176,9 @@
+     }
+ 
+-    func stopRoom() async -> Bool { await engine.stop(roomKey) }
++    private(set) var temporaryQueueHold = false
++    func stopRoom() async -> Bool {
++        temporaryQueueHold = false
++        return await engine.stop(roomKey) { [weak self] in self?.temporaryQueueHold = true }
++    }
+     func resumeAll() { engine.resumeAll(roomKey) }
+ 
+--- a/App/Groups/GroupRoomChrome.swift
++++ b/App/Groups/GroupRoomChrome.swift
+@@ -265,5 +265,14 @@
+             let confirmed = await self.room.stopRoom()
+             self.stopping = false
+-            guard !confirmed, let chat = self.chat else { return }
++            guard let chat = self.chat else { return }
++            if confirmed {
++                guard self.room.temporaryQueueHold else { return }
++                let notice = UIAlertController(title: "Messages Paused",
++                                               message: "Queued messages are paused for now. They may send if Hermes restarts.",
++                                               preferredStyle: .alert)
++                notice.addAction(UIAlertAction(title: "OK", style: .cancel))
++                chat.present(notice, animated: true)
++                return
++            }
+             let alert = UIAlertController(title: "Couldn’t Confirm Stop",
+                                           message: "The group chat is paused, but \(HostWord.phrase) couldn’t confirm that the current reply stopped.",

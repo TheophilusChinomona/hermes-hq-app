@@ -159,3 +159,4 @@ test('watch the selected Bot, take over, answer a page dialog and lose the lease
  await escapeViewer(child)
  await expect(page.locator('#composer')).toHaveValue('Keep my draft')
 })
+

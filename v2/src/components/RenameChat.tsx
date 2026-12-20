@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import type { ReviewStamp } from '../shared/sessionReview'
+import { maxChatTitleLength, type ReviewStamp } from '../shared/sessionReview'
+import { isOpenClaw } from '../shared/availability'
 import { errorText } from '../shared/identity'
 import type { Thread } from '../shared/types'
-import { get, modal, nameDraft, newDraftKey, update } from '../store'
+import { get, modal, nameDraft, newDraftKey, update, useHQ } from '../store'
 import { rememberChatTitle } from '../sessionActions'
 import { useSessionChanges } from '../sessionChanges'
 import { Dialog } from './ui'
@@ -25,6 +26,7 @@ export function RenameChat({
   close?: () => void
   listed?: ReviewStamp
 }) {
+  const claw = useHQ((s) => isOpenClaw(s.host))
   const draft = !t.requested && !t.sid
   const [name, type] = useState((draft ? t.draftTitle : t.title) ?? '')
   const [busy, wait] = useState(false)
@@ -67,7 +69,7 @@ export function RenameChat({
           aria-label="Chat title"
           className="field"
           value={name}
-          maxLength={120}
+          maxLength={claw ? 120 : maxChatTitleLength}
           onChange={(e) => type(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) void save()

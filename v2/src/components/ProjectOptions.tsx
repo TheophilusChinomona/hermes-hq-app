@@ -11,7 +11,7 @@ import { FolderBrowser } from './FolderBrowser'
 import { ProjectAppearance } from './ProjectIconPicker'
 import { ProjectReview } from './ProjectReview'
 import { saveView } from './SessionView'
-import { collect, projectBotChoice, useDirectory } from './sessionDirectory'
+import { DIRECTORY_CONCURRENCY, collect, fetchProjectsList, projectBotChoice, useDirectory } from './sessionDirectory'
 import { Dialog, Feedback, Row, Section, Select, Toggle, useResource } from './ui'
 
 export function ProjectOptions({
@@ -26,7 +26,7 @@ export function ProjectOptions({
   const id = projectKey(item, profile)
   const remote = useHQ((s) => isRemote(s.host))
   const p = useHQ((s) => s.prefs.sessionPrefs)
-  const { bots, profiles, signature } = useDirectory()
+  const { bots, profiles, signature, owner } = useDirectory()
   const [folder, browse] = useState<FolderGrant>()
   const [failure, fail] = useState('')
   const favorites = stringList(p.favoriteProjects)
@@ -34,13 +34,18 @@ export function ProjectOptions({
   // A shared folder can have a distinct project ID on each Bot. Look up
   // eligible Bots without reading their chat histories or changing the active Bot.
   const others = useResource(
-    () =>
-      collect(id.startsWith('/') ? profiles.filter((other) => other !== profile) : [], async (other) =>
-        (await window.hq.rpc(other, 'projects.list', {})).projects.some(
-          (project) => !project.archived && projectKey(project, other) === id,
-        ),
+    (signal) =>
+      collect(
+        id.startsWith('/') ? profiles.filter((other) => other !== profile) : [],
+        async (other) =>
+          (await fetchProjectsList(owner, other)).projects.some(
+            (project) => !project.archived && projectKey(project, other) === id,
+          ),
+        signal,
+        undefined,
+        { concurrency: DIRECTORY_CONCURRENCY },
       ),
-    [signature, id, profile],
+    [signature, id, profile, owner],
   )
   const holders = new Set([profile])
   for (const [other, available] of others.value?.results ?? []) if (available) holders.add(other)

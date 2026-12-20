@@ -1,5 +1,6 @@
 import type {GatewayClient} from '../vendor/hermes/node/gateway-client'
 import type {InboxListResult} from '../vendor/hermes/gateway-contract.generated'
+import { quietPreview } from '../src/shared/chatPreview'
 import {Profiles} from './profiles'
 import { inboxPage } from '../src/shared/inbox'
 import {safePresence,type GatewayPresence,type GatewayMarker} from '../src/shared/gateways'
@@ -9,6 +10,7 @@ import {safePresence,type GatewayPresence,type GatewayMarker} from '../src/share
 type AgentDirectory = { roster(input: {}): Promise<import('../src/shared/types').Bot[]>; close(): void }
 export class DirectoryReader{
   private clients=new Map<string,GatewayClient>()
+  private roster?: Promise<GatewayPresence>
   private flight?: Promise<GatewayPresence>
   private idle?:ReturnType<typeof setTimeout>
   private disposed=false
@@ -34,12 +36,16 @@ export class DirectoryReader{
     const rows = claw ? await claw.roster({}).finally(() => claw.close()) : await profiles.list()
     const bots=rows.filter(b=>!b.hidden).map(b=>{
       const mark=this.markers?.get(b.id)
-      const unread=mark && mark.mutedUntil<=Date.now() && (mark.unread || b.lastActive>mark.through+1000)
-      return {profile:b.id,name:b.name,working:false,unread:unread?1:0}
+      const preview = profiles.rows.get(b.id)?.canonical_session?.preview
+      const unread=mark && mark.mutedUntil<=Date.now() &&
+        (mark.unread || b.lastActive>mark.through+1000 && !(preview && quietPreview(preview)))
+      return {profile:b.id,name:b.name,working:false,unread:unread?1:0,face:b}
     })
-    // An opted-in, closed window needs just the roster. Don't open a client
-    // for every profile or fetch any job previews during a background check.
-    if(this.markers || claw)return safePresence({state:'online',bots})
+    return safePresence({state:'online',bots},true)
+  }
+  private async withInbox(roster:GatewayPresence):Promise<GatewayPresence>{
+    if(roster.state!=='online')return roster
+    const bots=roster.bots.map(bot=>({...bot}))
     const queue=[...bots]
     await Promise.all([0,1,2].map(async()=>{
       while(queue.length && !this.disposed) {
@@ -54,13 +60,19 @@ export class DirectoryReader{
     }))
     return safePresence({state:'online',bots})
   }
-  read(){
+  read(rosterOnly=false){
     clearTimeout(this.idle)
     this.idle=setTimeout(()=>this.reset(),90000)
-    this.flight??=this.rows().then(rows=>this.last=rows).catch(()=>{
+    if(!rosterOnly && this.flight)return this.flight
+    // All Gateways can share the roster with the picker. Only All Gateways
+    // needs to wait for per-profile inboxes, and it enriches its own copy.
+    this.roster??=this.rows().then(rows=>this.last=rows).catch(()=>{
       this.reset()
       return {state:'offline' as const,bots:this.last?.bots??[]}
-    }).finally(()=>{this.flight=undefined})
+    }).finally(()=>{this.roster=undefined})
+    if(rosterOnly || this.markers || this.openClaw)return this.roster
+    this.flight=this.roster.then(rows=>this.withInbox(rows)).then(rows=>this.last=rows)
+      .finally(()=>{this.flight=undefined})
     return this.flight
   }
   private current?: AgentDirectory

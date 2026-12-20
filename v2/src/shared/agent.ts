@@ -240,6 +240,7 @@ export type AgentOps = import('./tasks').TaskOps & {
   agentMemory: [Scope & { edit?: MemoryChange }, MemoryBook]
   agentCommands: [Scope, CommandInfo[]]
   agentRun: [Scope & { line: string; confirmed?: boolean }, CommandResult]
+  agentChatCards: [Scope, import('./kanbanCards').ChatCard[]]
   agentTask: [Scope & { board: string; id: string; change?: TaskChange }, TaskDetail]
   agentCardEstimate: [Scope & { board: string; id: string; revision: string }, CardEstimate]
   agentCardEvidence: [Scope & { board: string; id: string; file: number }, { name: string; data: string }]

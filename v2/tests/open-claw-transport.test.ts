@@ -238,6 +238,24 @@ test('saved keys have a stable per-device fingerprint, even when updating shared
     assert.equal(isOpenClawCredentials(value), false)
 })
 
+test('Multi-role pairing selects only the operator and never overrides an explicit empty grant', async (t) => {
+  const node = { role: 'node', deviceToken: 'node-only', scopes: ['operator.admin'] }
+  const operator = { role: 'operator', deviceToken: 'operator-only', scopes: ['operator.read'] }
+  const auths = [
+    { role: 'operator', deviceTokens: [node, operator] },
+    { role: 'operator', scopes: [], deviceTokens: [node, operator] },
+    { role: 'operator', deviceTokens: [node] },
+  ]
+  const url = await fake(t, (ws, frame) => ok(ws, frame.id, { ...hello, auth: auths.shift() }))
+  const client = new OpenClawTransport(url, createOpenClawCredentials({ bootstrapToken: 'setup' }))
+  t.after(() => client.close())
+  for (const expected of [operator.scopes, [], []]) {
+    assert.deepEqual((await client.connect()).auth.scopes, expected)
+    assert.equal(client.credentials.deviceToken, operator.deviceToken)
+    client.close()
+  }
+})
+
 test('live permissions stay distinct from the persisted grant and never request admin on reconnect', async (t) => {
   const grants = [['operator.admin'], ['operator.sessions.read'], []]
   const requested: string[][] = []

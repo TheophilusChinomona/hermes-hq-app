@@ -1,4 +1,5 @@
-import { threadList } from '../threadViews'
+import { chatWorking } from '../shared/kanbanCards'
+import { threadMeta } from '../threadViews'
 import { searchText } from '../shared/searchText'
 import { draftInList, listDraftTitle } from '../sessionMetadata'
 import { MutedBot } from './BotMute'
@@ -37,6 +38,8 @@ import { useSessionChanges } from '../sessionChanges'
 import { Button, Feedback, Row, Section, Select, useResource } from './ui'
 import {useAttention,shortcutAction} from './BotChats'
 import {AllChats,ChatProjects,SessionWorking,sessionDetail} from './ChatDirectory'
+import {fetchSessionsPage,useGatewayScope} from './sessionDirectory'
+import {pairKey} from '../sessionReads'
 import './sessions.css'
 
 const filters = {
@@ -93,9 +96,13 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
   const { pending, busy: edits, version, localRevision } = useSessionChanges()
   const readOnly = useHQ((s)=>s.host?.readOnly)
   const main = useHQ((s) => s.key === keyFor(bot.id))
-  const threads = useHQ(threadList)
+  const owner = useGatewayScope()
+  const threads = useHQ(threadMeta)
+  const cards = useHQ((s) => s.chatCards)
   const needs=useAttention(bot.id)
   const activeKey = useHQ((s) => s.key)
+  const pendingSet = useMemo(() => new Set(pending.map((x) => pairKey(x.profile, x.sid))), [pending])
+  const orderCompare = useMemo(() => (p.sortBy ? sessionOrder(p, bot.id) : undefined), [p, bot.id])
   const language = useHQ((s) => s.prefs.language)
   const timezone = useHQ((s) => s.prefs.timezone)
   const date = useMemo(
@@ -141,20 +148,24 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
 
   // Keep the docked list in place while refreshing it for the adjacent chat.
   const live = useResource(
-    async () => (archived ? undefined : window.hq.call('sessions', { profile: bot.id, scope: 'live' })),
-    [bot.id, archived, version, activeKey],
+    async () => (archived ? undefined : fetchSessionsPage(owner, bot.id, 'live')),
+    [owner, bot.id, archived, version, activeKey],
     mac,
   )
-  const stored = useResource(async () => {
+  const stored = useResource(async (signal) => {
     const scope = filter === 'archived' || filter === 'unread' || filter === 'pinned' ? filter : undefined
-    const result = await sessionIndex({
-      profile: bot.id,
-      scope,
-      query: page.query || undefined,
-      cursor: page.cursor,
-    }, filter==='all'?sources?.runs:['runs','scheduled','oneOff','background'].includes(filter))
+    const includeRuns = filter === 'all' ? sources?.runs : ['runs', 'scheduled', 'oneOff', 'background'].includes(filter)
+    const result =
+      !scope && !page.query && !page.cursor
+        ? { ...(await fetchSessionsPage(owner, bot.id, 'stored', { includeRuns, signal })), partial: false }
+        : await sessionIndex({
+            profile: bot.id,
+            scope,
+            query: page.query || undefined,
+            cursor: page.cursor,
+          }, includeRuns, signal)
     return { ...result, page }
-  }, [bot.id, page, version, activeKey,sources?.runs], mac)
+  }, [owner, bot.id, page, version, activeKey, sources?.runs], mac)
   const result = stored.value?.page === page ? stored.value : undefined
   const cursor = result?.next_cursor
   const busy = live.loading || stored.loading || searching || marking
@@ -179,7 +190,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
         const ids = [source.id, source.session_id, sid]
         const duplicate = ids.some((id) => id && seen.has(id))
         for (const id of ids) seen.add(id)
-        if (!sid || duplicate || pending.some((x) => x.profile === bot.id && ids.includes(x.sid))) return []
+        if (!sid || duplicate || ids.some((id) => id && pendingSet.has(pairKey(bot.id, id)))) return []
         const fromArchive=archived||!!extraRows?.includes(source)
         const storedRow = byId.get(sid)
         const row: SessionRow = {...mergeSession<SessionRow>(storedRow,source)}
@@ -193,7 +204,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
           if(run?!sources?.runs:!visibleSource(row,sources))return []
         }else if(filter==='runs'?!run:run!==(['scheduled','oneOff','background'].includes(filter)?filter:undefined))return []
         const external=outsideChat(row)
-        row.running = !!(row.running || thread?.running || thread?.submitting)
+        row.running = !!(row.running || thread?.running || thread?.submitting || chatWorking(cards, thread, ...ids))
         row.unread = storedRow?.unread ?? row.unread ?? marks[sid]?.unread ?? false
         row.pinned = row.pinned ?? marks[sid]?.pinned
         if(!q&&!isMain&&!draft&&!attention&&!row.running&&['all','recent','older'].includes(filter)&&
@@ -212,10 +223,11 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
           return []
         return [{ sid, row, time, isMain, draft, attention, fromArchive }]
       })
-      .sort(p.sortBy?sessionOrder(p,bot.id):(a, b) => Number(!!b.row.pinned) - Number(!!a.row.pinned) || b.time - a.time)
+      .sort(orderCompare ?? ((a, b) => Number(!!b.row.pinned) - Number(!!a.row.pinned) || b.time - a.time))
   }, [
     q,
     p,
+    orderCompare,
     includeProjects,membership,
     sources,extraRows,
     live.value,
@@ -229,26 +241,33 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
     bot.id,
     archived,
     filter,
-    pending, localRevision,
+    pendingSet, localRevision,
     threads,
+    cards,
     needs,
   ])
   const {filtered:sessions,control,count}=useSessionFilters(sourceRows,busy)
-  const groups = new Map<string, typeof sessions>()
-  const now = Date.now()
-  const today = date.format(now)
-  for (const entry of sessions) {
-    const label = flat?'':p.sortBy&&(!p.groupBy||p.groupBy==='date')?'Recent':p.groupBy==='status'?statusOf(entry):p.groupBy==='project'?sessionFolder(entry.row):
-      p.groupBy==='bot'?bot.id:entry.row.pinned
-      ? 'Pinned'
-      : entry.time && date.format(entry.time) === today
-        ? 'Today'
-        : entry.time >= now - 7 * 24 * 60 * 60 * 1000
-          ? 'Last 7 days'
-          : 'Earlier'
-    if (!groups.has(label)) groups.set(label, [])
-    groups.get(label)!.push(entry)
-  }
+  const {today, ordered} = useMemo(() => {
+    const map = new Map<string, typeof sessions>()
+    const now = Date.now()
+    const todayStr = date.format(now)
+    const weekAgo = now - 7 * 24 * 60 * 60 * 1000
+    for (const entry of sessions) {
+      const label = flat?'':p.sortBy&&(!p.groupBy||p.groupBy==='date')?'Recent':p.groupBy==='status'?statusOf(entry):p.groupBy==='project'?sessionFolder(entry.row):
+        p.groupBy==='bot'?bot.id:entry.row.pinned
+        ? 'Pinned'
+        : entry.time && date.format(entry.time) === todayStr
+          ? 'Today'
+          : entry.time >= weekAgo
+            ? 'Last 7 days'
+            : 'Earlier'
+      let bucket = map.get(label)
+      if (!bucket) { bucket = []; map.set(label, bucket) }
+      bucket.push(entry)
+    }
+    return { today: todayStr, ordered: orderedGroups(map, p), size: map.size }
+  }, [sessions, flat, p, bot.id, date])
+  const groupCount = ordered.length
   const eligible = sessions.filter((s) => !s.isMain && !s.row.running).map((s) => s.row)
   const clearUnread = async () => {
     mark(true)
@@ -328,8 +347,8 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
           </Row>
         </Section>
       )}
-      {orderedGroups(groups,p).map(({id:label,entries,action}) => (
-        <Section key={label} action={action} title={groups.size > 1 ? label : undefined}>
+      {ordered.map(({id:label,entries,action}) => (
+        <Section key={label} action={action} title={groupCount > 1 ? label : undefined}>
           {entries.map(({ sid, row, time, isMain, draft, attention,fromArchive }) => {
             const title =
               row.title ||

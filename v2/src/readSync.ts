@@ -3,6 +3,7 @@ import type {State,Preferences} from './store'
 import type {DesktopEvent} from './shared/types'
 import {syncConnectionChanged} from './sync'
 import {keyFor} from './shared/identity'
+import {isForeground} from './shared/notifications'
 import {readChoice,type LocalRead} from './shared/readMark'
 const enabled=(s:State)=>s.prefs.synced.includes('sessions')&&!!s.host&&s.host.engine!=='openclaw'&&!s.host.readOnly
 export function localMark(state:State,profile:string,unread:boolean,force=false):Partial<Preferences>{
@@ -74,11 +75,9 @@ export function startReadSync(get:()=>State,save:(p:Partial<Preferences>)=>void,
        probe.due=round+300000
        continue
      }
-     // Settings can enable sync over the current chat. Importing an older
-     // watermark there should not mark the chat being read as unread.
-     const inFront = !windowHidden() && document.hasFocus() && s.key === keyFor(profile) &&
-       !s.workspace && !s.noChat
-     const action=readChoice(result,fresh.lastActive,inFront,old?.watermark)
+     // Only a chat the person can actually see overrides an older remote read mark.
+     const inFront = isForeground(keyFor(profile), s, !windowHidden() && document.hasFocus())
+     const action=readChoice(result,fresh.lastActive,inFront,old?.watermark,fresh.unreadAt)
      const item:LocalRead={sid,watermark:result.watermark}
      const change:Partial<Preferences>={}
      if(action==='read'){

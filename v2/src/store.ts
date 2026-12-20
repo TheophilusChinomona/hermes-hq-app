@@ -4,9 +4,10 @@ import { displayIdle, resumedInteraction, windowHidden, onVisibilityChange, offV
 import { publicRows } from './shared/continuity'
 import { messageWords } from './shared/voiceMemo'
 import { forgetMetadata, storageChanged } from './sessionMetadata'
-import { editDraft, presenceChanged } from './threadViews'
+import { headKey } from './hq/heads/head'
+import { editDraft, markStream, presenceChanged } from './threadViews'
 import { create } from 'zustand'
-import type { LinkedSource, LinkedTarget } from './shared/linkedBots'
+import type { LinkedSource, LinkedDestination } from './shared/linkedBots'
 import { isViewer, type GatewayEntry } from './shared/utilityWindows'
 import { flushSync } from 'react-dom'
 import { handleIssue } from './shared/botHandle'
@@ -22,7 +23,7 @@ import { trimHistory } from './historyBudget'
 import {migrateControls} from './shared/syncedControls'
 import {startSync} from './sync'
 import {nativeFavoriteGateway,quickReply,readQuickBoard,type QuickBoard} from './shared/quickActions'
-import { accessMessage, approvalRequest } from './shared/hermesCommands'
+import { accessMessage, approvalRequest, queueHoldWarning } from './shared/hermesCommands'
 import {busyMode,typedSend,type BusyMode} from './shared/busyMode'
 import {syncNames,type AdvancedPreferences,type SyncName,type SyncStatus} from './shared/sync'
 import { watchDeliveries,markDelivery } from './deliveries'
@@ -70,7 +71,7 @@ import { chatOrigin, mergeSession, runKind, type SessionOrigin } from './shared/
 import { record, errorText, isHeadMirror, keyFor, mainBotProfile, millis, roomAuthor, roomBot, string } from './shared/identity'
 import { DeferredChat, emptyThread, eventIn, isStreamDelta, streamDelta, streamEvents, mergeMessages, queueCancellation, short, updateQuestion } from './shared/messages'
 import { cleanPreviewText, previewSource } from './hq/bot-preview'
-import { lastShownMessage } from './shared/chatPreview'
+import { lastShownMessage, unreadMessages, unreadTime } from './shared/chatPreview'
 import { notificationPreview } from './shared/notificationPreview'
 import { decisionMark } from './shared/conversationText'
 import { reviewDetails, type Card, type CardChoice } from './shared/chatCards'
@@ -78,6 +79,7 @@ import { responseText, requestText } from './shared/conversationText'
 import { voiceRecordMessage } from './shared/voiceRecord'
 
 export type Modal =
+  | 'hq2Guide'
   | 'linkedChat'
   | import('./shared/gatewayTools').GatewayTool
   | 'newChatWith' | 'newBotChatWith' | 'archiveCurrent' | 'deleteCurrent'
@@ -251,7 +253,7 @@ export type Preferences = NotificationPrefs & {
 export interface State {
   restoringFiles?: 'index' | ReadonlySet<string>
   linkedBots?: LinkedSource[]
-  linkedTarget?: LinkedTarget
+  linkedTarget?: LinkedDestination
   windowTabs: WindowTab[]
   windowHistory: WindowHistory
   gatewayTabs?: GatewayTabSnapshot
@@ -269,7 +271,8 @@ export interface State {
   quickNativeGateway?:string
   quickDrafts?:Record<string,{profile:string;text:string}>
   quickReplies?:Record<string,{question:string;profile:string;sid:string;run:string;at:number;id:string}>
-  quickBoardTarget?:{profile:string;board:string;column?:string}
+  chatCards: import('./shared/kanbanCards').CardIndex
+  quickBoardTarget?:{profile:string;board:string;column?:string;card?:string}
   artifactRevision?:number
   tileMonitor?:{id:string;page:string}
   quickTile?:string
@@ -310,7 +313,8 @@ export interface State {
   target?: string
   info: 'activity' | 'library' | 'tools' | 'helpers' | 'sessions'
   sessionsVisit: number
-  manage: boolean
+  // Linked Bot Info is owned by this window, independently of its selected chat.
+  manage: boolean | { profile: string }
   guardSettingsClose?: (action: () => void) => void
   guardBotInfoClose?: () => Promise<boolean>
   find: false | { selection: string }
@@ -324,14 +328,66 @@ export interface State {
   sectionName?: string
   focusMessage?: string
 }
+let pendingSettings: Preferences | undefined
+const pendingBulkKeys = new Set<keyof Preferences>()
+let settingsTimer: ReturnType<typeof setTimeout> | undefined
+const bulkPrefKeys = new Set<keyof Preferences>([
+  'seen',
+  'readMarks',
+  'projectMembership',
+  'projectRoots',
+  'sidebarWidth',
+  'infoWidth',
+  'browserWidth',
+])
 function read<T>(key: string, otherwise: T): T {
   try {
-    return JSON.parse(localStorage.getItem('hq.' + key) ?? 'null') ?? otherwise
+    const stored = JSON.parse(localStorage.getItem('hq.' + key) ?? 'null')
+    if (key === 'settings' && pendingSettings && pendingBulkKeys.size) {
+      const base = stored && typeof stored === 'object' ? { ...stored } : { ...pendingSettings }
+      for (const k of pendingBulkKeys) base[k] = pendingSettings[k]
+      return base as T
+    }
+    return stored ?? otherwise
   } catch {
+    if (key === 'settings' && pendingSettings) return pendingSettings as T
     return otherwise
   }
 }
+function flushSettings() {
+  if (settingsTimer !== undefined) clearTimeout(settingsTimer)
+  settingsTimer = undefined
+  if (!pendingSettings) return
+  const next = pendingSettings
+  const dirty = [...pendingBulkKeys]
+  pendingSettings = undefined
+  pendingBulkKeys.clear()
+  let merged: Preferences = next
+  if (dirty.length) {
+    try {
+      const raw = localStorage.getItem('hq.settings')
+      const stored = raw ? JSON.parse(raw) : null
+      if (stored && typeof stored === 'object') {
+        const patched = { ...stored } as Record<string, unknown>
+        for (const k of dirty) patched[k] = next[k]
+        merged = patched as unknown as Preferences
+      }
+    } catch {
+      merged = next
+    }
+  }
+  save('settings', merged)
+}
+export function flushPersistence() {
+  flushSettings()
+}
 function save(key: string, value: unknown) {
+  if (key === 'settings') {
+    if (settingsTimer !== undefined) clearTimeout(settingsTimer)
+    settingsTimer = undefined
+    pendingSettings = undefined
+    pendingBulkKeys.clear()
+  }
   try {
     localStorage.setItem('hq.' + key, JSON.stringify(value))
     if (key.startsWith('draft:')) forgetMetadata('hq.' + key)
@@ -446,6 +502,7 @@ export const useHQ = create<State>(() => ({
   active: prefs.last,
   key: keyFor(prefs.last),
   threads: {},
+  chatCards: { cards: [], running: new Set<string>() },
   status: 'connecting',
   info: 'activity',
   sessionsVisit: 0,
@@ -500,13 +557,22 @@ export function muteBot(profile:string,hours?:number|'forever'){
 }
 export function pref(changes: Partial<Preferences>) {
   const prev=get().prefs
-  const prefs = { ...prev, ...changes }
   const {key,host}=get()
+  const keys = Object.keys(changes) as (keyof Preferences)[]
+  let inspectorChanged = false
+  let inspectorVisible = prev.inspectorVisible
   if(typeof changes.inspector==='boolean'&&key&&host?.platform==='darwin'){
-    const open={...prev.inspectorVisible}
-    delete open[key]
-    prefs.inspectorVisible={...Object.fromEntries(Object.entries(open).slice(-99)),[key]:changes.inspector}
+    const prevEntries = prev.inspectorVisible ? Object.entries(prev.inspectorVisible) : []
+    const lastEntry = prevEntries.at(-1)
+    if (!lastEntry || lastEntry[0] !== key || lastEntry[1] !== changes.inspector) {
+      const open={...prev.inspectorVisible}
+      delete open[key]
+      inspectorVisible={...Object.fromEntries(Object.entries(open).slice(-99)),[key]:changes.inspector}
+      inspectorChanged = true
+    }
   }
+  if (!inspectorChanged && keys.every(k => Object.is(prev[k], changes[k]))) return
+  const prefs = { ...prev, ...changes, ...(inspectorChanged ? { inspectorVisible } : {}) }
   if(prefs.restoreBrowserTabs!==prev.restoreBrowserTabs)rememberPages(prefs.restoreBrowserTabs)
   if(changes.notifications===false || changes.showBody===false)clearNotices({includeReminders:true})
   if(changes.approvalActions===false)clearNotices({category:'approvals'})
@@ -515,7 +581,11 @@ export function pref(changes: Partial<Preferences>) {
     if(isMuted(prefs,profile))clearNotices({profile,includeReminders:true})
   set({ prefs })
   if(typeof window!=='undefined'&&window.hq?.utility)void window.hq.windowAction({action:'focusOwner',intent:{type:'preferences',changes}}).catch(toast)
-  else save('settings', prefs)
+  else if (keys.length && keys.every(k => bulkPrefKeys.has(k)) && !inspectorChanged) {
+    pendingSettings = prefs
+    for (const k of keys) pendingBulkKeys.add(k)
+    if (settingsTimer === undefined) settingsTimer = setTimeout(flushSettings, 150)
+  } else save('settings', prefs)
 }
 export const toggle = <T extends string>(list: T[], key: T) =>
   list.includes(key) ? list.filter((k) => k !== key) : [...list, key]
@@ -562,13 +632,32 @@ export async function guardBotInfo(action: () => void) {
   if (!guard || (await guard())) action()
 }
 
+// A linked profile can differ from the chat underneath it. Protect its
+// instructions before returning to the selected Bot’s own Info page.
+export function openBotInfo(profile: string) {
+  const { manage, active, noChat, modal: dialog, workspace } = get()
+  const switching = noChat || active !== profile
+  const show = () => {
+    // Reselecting the active Bot would replace a side chat or draft with its main chat.
+    if (switching) void selectBot(profile)
+    else if (dialog === 'search' || workspace) navigate('chat')
+    set({ manage: true, sidebarOpen: false, floatInfo: false })
+  }
+  if (switching || (typeof manage === 'object' && manage.profile !== profile)) void guardBotInfo(show)
+  else show()
+}
+
 export function requestCloseBotInfo() {
-  void guardBotInfo(() => set({ manage: false, sidebarOpen: false }))
+  void guardBotInfo(() => {
+    const close = () => set({ manage: false, sidebarOpen: false })
+    if (typeof get().manage === 'object') showConversation(close)
+    else close()
+  })
 }
 
 export function workProfile() {
-  const { workspace, active, bots } = get()
-  const id = workspace?.profile || active
+  const { workspace, active, bots, manage } = get()
+  const id = workspace?.profile || (typeof manage === 'object' ? manage.profile : active)
   return bots.some((b) => b.id === id && !b.members) ? id : 'default'
 }
 
@@ -636,10 +725,8 @@ export function navigate(page: Destination | 'sessions' | 'chat', profile?: stri
       target: undefined,
       sidebarOpen: false,
     })
-    if (page === 'chat') {
-      showConversation(change)
-      if (s.workspace && !get().noChat) markSeen(get().active)
-    } else change()
+    if (page === 'chat') showConversation(change)
+    else change()
   })
 }
 
@@ -882,16 +969,19 @@ export async function changeBotHandle(bot: Bot, confirmation: string, next: stri
   if (Object.values(state.threads).some(t => t.profile === next))
     throw Error('A previous Bot used this handle. Close its chats or use another handle.')
   const move = prepareTextDrafts(localStorage, profile, next)
+  flushPersistence()
   renamePreferences(state.prefs, profile, next, state.host?.gatewayId, state.quickNativeGateway) // Check for conflicting local data before the network write.
   // A registry rescan can briefly contain both handles. A normal polling
   // update must not route the active conversation or draft to another Bot.
   changingHandle = true
   ++rosterVersion
+  ++rosterEpoch
   const {bot:renamed,cleanupFailed} = await window.hq.call('changeBotHandle', {
     profile, confirmation, next, displayName: bot.name,
   }).finally(() => { changingHandle = false })
   if (renamed.id !== next) throw Error('Refresh Bots to check the changed handle.')
   ++rosterVersion
+  ++rosterEpoch
   const s = get()
   let warning = cleanupFailed
   try { move() } catch { warning = true } finally { forgetMetadata() }
@@ -911,6 +1001,7 @@ export async function changeBotHandle(bot: Bot, confirmation: string, next: stri
   set({
     bots: [...s.bots.filter(b => b.id !== next && b.id !== profile), renamed],
     active: s.active === profile ? next : s.active, key, threads,
+    manage: typeof s.manage === 'object' && s.manage.profile === profile ? { profile: next } : s.manage,
     workspace: s.workspace?.profile === profile ? {...s.workspace, profile:next} : s.workspace,
     browserOpen: s.active === profile ? false : s.browserOpen,
     modal: undefined, target: undefined,
@@ -935,6 +1026,7 @@ export async function removeBot(bot:Bot,confirmation:string){
   if(!result.removed)throw Error('The gateway did not confirm deletion.')
   creditClaims.forget(id)
   ++rosterVersion
+  ++rosterEpoch
   const {active,bots,threads,prefs}=get()
   const rest=bots.filter(b=>b.id!==id)
   const prefix=keyFor(id)
@@ -953,9 +1045,24 @@ export async function removeBot(bot:Bot,confirmation:string){
   const destination=rest.find(b=>b.id==='default')??rest.find(b=>!b.hidden)
   if(id===active&&destination)await selectBot(destination.id)
   removeTabDestination(id)
-  set({bots:rest,threads:omit(get().threads),modal:undefined,target:undefined})
+  const { manage } = get()
+  set({bots:rest,threads:omit(get().threads),modal:undefined,target:undefined,
+    manage: typeof manage === 'object' && manage.profile === id ? false : manage})
   if(result.cleanupFailed)toast('Bot deleted. Some local data could not be cleared. Unlock secure storage and clear offline data in Settings.')
   void loadRoster('poll')
+}
+export function readVisibleChats(main = true, reply = true) {
+  if ((!main && !reply) || !document.hasFocus() || windowHidden()) return
+  const s = get()
+  if (main && isForeground(s.key, s, true)) {
+    markSeen(s.active)
+    if (s.threads[s.key]?.requested) noteSeen(s.key)
+  }
+  if (reply && s.reply && isForeground(s.reply.key, s, true)) {
+    const thread = s.threads[s.reply.key]
+    noteSeen(s.reply.key)
+    if (thread?.sid) clearNotices({profile:thread.profile, sid:thread.sid})
+  }
 }
 export function markSeen(profile: string, time = Date.now(), all = false, visit = false) {
   const { seen, unread } = get().prefs
@@ -980,10 +1087,11 @@ export function markUnread(profile:string){
   pref({unread:[...new Set([...s.prefs.unread,profile])],...localMark(s,profile,true,true)})
 }
 export function hasUnread(b: Bot, p: Preferences) {
-  return p.unread.includes(b.id) || (p.seen[b.id] !== undefined && b.lastActive > p.seen[b.id] + 1000)
+  return p.unread.includes(b.id) || (p.seen[b.id] !== undefined && (b.unreadAt ?? b.lastActive) > p.seen[b.id] + 1000)
 }
 
 let rosterVersion = 0
+let rosterEpoch = 0
 let setupRequest:string|undefined
 let setupPaused=false
 export function cancelSetup(){
@@ -992,13 +1100,33 @@ export function cancelSetup(){
   setupRequest=undefined
   setupPaused=true
   ++rosterVersion
+  ++rosterEpoch
   set({status:'offline',error:undefined})
   void window.hq.call('cancelSetup',{id}).catch(toast)
 }
+const portraitInFlight = new Map<string, Promise<void>>()
+const portraitWaiters: (() => void)[] = []
+let portraitActive = 0
+function runPortraitSlot<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      portraitActive++
+      task().then(resolve, reject).finally(() => {
+        portraitActive--
+        portraitWaiters.shift()?.()
+      })
+    }
+    if (portraitActive < 3) start()
+    else portraitWaiters.push(start)
+  })
+}
 // A native save changes the face record first, then replaces the shared image.
 // If we catch it halfway through, check the same revision once more.
-async function fetchPortrait(bot: Bot, version: number, followUp = false) {
+function fetchPortrait(bot: Bot, version: number, followUp = false): Promise<void> {
   const { id, avatarRevision } = bot
+  const dedupeKey = id + ':' + (avatarRevision ?? '') + ':' + (followUp ? 'f' : 'i')
+  const existing = portraitInFlight.get(dedupeKey)
+  if (existing) return existing
   function matches() {
     const current = get().bots.find((row) => row.id === id)
     return (
@@ -1010,23 +1138,30 @@ async function fetchPortrait(bot: Bot, version: number, followUp = false) {
       current.image === bot.image
     )
   }
-  if (!matches()) return
-  try {
-    const asset = await window.hq.rpc(id, 'profiles.get_asset', { name: id, asset: 'avatar' })
-    if (
-      !matches() ||
-      !asset.found ||
-      !asset.data ||
-      !/^data:image\/(png|jpeg|webp|gif);base64,/.test(asset.data)
-    )
-      return
-    const photo = !avatarRevision || !isHeadMirror(asset.data)
-    const image = photo ? asset.data : undefined
-    patchBot(id, { photo, avatarChecked: true, image })
-    if (followUp && image === bot.image) window.setTimeout(() => void fetchPortrait(bot, version), 10000)
-  } catch {
-    // Leave the saved face visible and retry on the next preview refresh.
-  }
+  if (!matches()) return Promise.resolve()
+  const run = runPortraitSlot(async () => {
+    if (!matches()) return
+    try {
+      const asset = await window.hq.rpc(id, 'profiles.get_asset', { name: id, asset: 'avatar' })
+      if (
+        !matches() ||
+        !asset.found ||
+        !asset.data ||
+        !/^data:image\/(png|jpeg|webp|gif);base64,/.test(asset.data)
+      )
+        return
+      const photo = !avatarRevision || !isHeadMirror(asset.data)
+      const image = photo ? asset.data : undefined
+      patchBot(id, { photo, avatarChecked: true, image })
+      if (followUp && image === bot.image) window.setTimeout(() => void fetchPortrait(bot, version), 10000)
+    } catch {
+      // Leave the saved face visible and retry on the next preview refresh.
+    }
+  }).finally(() => {
+    portraitInFlight.delete(dedupeKey)
+  })
+  portraitInFlight.set(dedupeKey, run)
+  return run
 }
 
 let refreshingFaces = false
@@ -1098,7 +1233,37 @@ async function refreshRosterPreviews() {
 // session by title. Session events always bypass hints, including edits.
 const previewEpochs = new Map<string, number>()
 const verifiedPreviews = new Map<string, { stamp: string; at: number }>()
-async function hydrate(b: Bot, version: number) {
+function sameRecord(a?: Record<string, string>, b?: Record<string, string>) {
+  if (a === b) return true
+  if (!a || !b) return false
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && a[k] === b[k])
+}
+function sameBot(a: Bot, b: Bot) {
+  return a === b || (
+    a.id === b.id && a.name === b.name && a.description === b.description &&
+    a.section === b.section && a.hidden === b.hidden && a.pinned === b.pinned &&
+    a.primary === b.primary && a.shape === b.shape && a.color === b.color &&
+    a.photo === b.photo && a.image === b.image && a.avatarChecked === b.avatarChecked &&
+    a.avatarRevision === b.avatarRevision && a.headRevision === b.headRevision &&
+    a.model === b.model && a.provider === b.provider && a.session === b.session &&
+    a.preview === b.preview && a.lastActive === b.lastActive &&
+    a.sessionStamp === b.sessionStamp && a.pendingSave === b.pendingSave &&
+    a.gatewayReadOnly === b.gatewayReadOnly && a.roomRevision === b.roomRevision &&
+    a.roomSeq === b.roomSeq && a.localRoom === b.localRoom && a.appRoom === b.appRoom &&
+    a.members?.length === b.members?.length &&
+    (!a.members || a.members.every((id, i) => id === b.members![i])) &&
+    sameRecord(a.handles, b.handles) &&
+    sameRecord(a.memberIds, b.memberIds) &&
+    sameRecord(a.linkedMembers, b.linkedMembers) &&
+    (a.head === b.head || (!!a.head && !!b.head && headKey(a.head) === headKey(b.head))) &&
+    a.usesDefaultFace === b.usesDefaultFace
+  )
+}
+function sameBots(a: Bot[], b: Bot[]) {
+  return a.length === b.length && a.every((bot, i) => sameBot(bot, b[i]))
+}
+async function hydrate(b: Bot, version: number, initialSeen: Record<string, number>) {
   if (b.members) return
   const { id } = b
   const epoch = previewEpochs.get(id)
@@ -1112,27 +1277,36 @@ async function hydrate(b: Bot, version: number) {
       verifiedPreviews.set(id, { stamp: b.sessionStamp, at: Date.now() })
     else verifiedPreviews.delete(id)
     patchBot(id, summary)
-    const seen = get().prefs.seen
-    if (summary.lastActive && seen[id] == null) pref({ seen: { ...seen, [id]: summary.lastActive } })
+    if (summary.lastActive && get().prefs.seen[id] == null) initialSeen[id] = summary.lastActive
   } catch {
     /* A sleeping bot still has its saved identity and an explicit retry on open. */
   }
 }
 async function previews(bots: Bot[], version: number) {
-  const pool = bots.filter((b) => !b.hidden)
+  const active = get().active
+  const pool = bots
+    .filter((b) => !b.hidden && !b.members)
+    .sort((a, b) => Number(b.id === active) - Number(a.id === active))
+  const initialSeen: Record<string, number> = {}
   await Promise.all(
     [0, 1, 2].map(async () => {
       while (pool.length && version === rosterVersion) {
-        await hydrate(pool.shift()!, version)
+        await hydrate(pool.shift()!, version, initialSeen)
       }
     }),
   )
+  if (version !== rosterVersion) return
+  const entries = Object.entries(initialSeen).filter(([id]) => get().prefs.seen[id] == null)
+  if (entries.length) pref({ seen: { ...get().prefs.seen, ...Object.fromEntries(entries) } })
 }
 export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' | 'start' | 'poll' = 'refresh') {
   if (changingHandle) return
   const version = ++rosterVersion
-  verifiedPreviews.clear()
-  roomPreviews.clear()
+  if (mode !== 'poll') {
+    ++rosterEpoch
+    verifiedPreviews.clear()
+    roomPreviews.clear()
+  }
   setupPaused=false
   setupRequest=!get().bots.length&&mode!=='poll'?crypto.randomUUID():undefined
   if (mode !== 'poll') set({ error: undefined, status: get().bots.length && get().status==='online' ? 'online' : 'connecting' })
@@ -1152,8 +1326,10 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
       if (version !== rosterVersion) return
       set({host:policy})
     }
+    const previousBots = get().bots
+    const oldById = new Map(previousBots.map((b) => [b.id, b]))
     const bots = roster.map((b) => {
-      const old = get().bots.find((x) => x.id === b.id)
+      const old = oldById.get(b.id)
       return {
         ...b,
         ...(b.avatarRevision && b.avatarRevision === old?.avatarRevision && old.avatarChecked
@@ -1161,9 +1337,15 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
           : b.photo && !b.avatarRevision ? { image: b.image ?? old?.image } : {}),
         preview: old && old.session===b.session && (!b.preview || old.lastActive>=b.lastActive) ? old.preview : b.preview,
         session: b.session || old?.session,
+        unreadAt: old && old.session === b.session && old.lastActive >= b.lastActive ? old.unreadAt : b.unreadAt,
         lastActive: Math.max(old?.lastActive||0,b.lastActive||0),
       }
     })
+    if (mode === 'poll') {
+      const oldVisible = previousBots.filter((b) => !b.members)
+      if (oldVisible.length !== bots.length || bots.some((b, i) => b.id !== oldVisible[i]?.id || b.hidden !== oldVisible[i]?.hidden))
+        ++rosterEpoch
+    }
     let existing = get().bots.filter((b) => b.members)
     const restoreRoom = get().active.startsWith('room:')
     const rooms = isOpenClaw(get().host) ? Promise.resolve([]) : window.hq
@@ -1181,8 +1363,18 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
       bots.find((b) => !b.hidden) ||
       bots[0]
     if (!destination) throw new Error('No Bots found. Check your gateway and sign-in.')
+    // A removed profile must never retarget an open editor or history to the current chat.
+    const { manage, target, modal: view } = get()
+    if (typeof manage === 'object' && !bots.some(b => b.id === manage.profile && !b.hidden))
+      set({ manage: false })
+    if (target && (view === 'sessions' || typeof manage === 'object' || view === 'edit') &&
+        !bots.some(b => b.id === target && (typeof manage !== 'object' || !b.hidden))) modal()
     const warm=current()?.cachedAt
-    set({ bots:rosterNow, localBots: [], localGuide: false, installation: undefined, status: 'online', error: undefined })
+    if (mode !== 'poll' || !sameBots(get().bots, rosterNow) || get().status !== 'online' ||
+        get().error || get().localBots.length || get().localGuide || get().installation) {
+      set({ bots:rosterNow, localBots: [], localGuide: false, installation: undefined, status: 'online', error: undefined })
+    }
+    let openingActiveMain = false
     if (
       !current() || warm ||
       mode === 'retry' || mode === 'recover' ||
@@ -1194,13 +1386,19 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
       if (get().key.startsWith(keyFor(destination.id,'draft-')) && current()) {
         // Local new-chat drafts have no session to resume yet.
       } else if ((mode === 'recover' || get().workspace || get().noChat || isOpenClaw(get().host)) && current() && get().active === destination.id) {
-        if (!current().submitting && !get().key.includes('::draft-')) void loadChat(get().key, true)
-      } else
+        if (!current().submitting && !get().key.includes('::draft-')) {
+          openingActiveMain = !current().requested && !get().workspace && !get().noChat
+          void loadChat(get().key, true)
+        }
+      } else {
+        openingActiveMain = !destination.members && !get().noChat && !get().workspace &&
+          !(get().active === destination.id && current()?.requested)
         void selectBot(
           destination.id,
           get().active === destination.id ? current()?.requested : undefined,
           true,
         )
+      }
     }
     if (mode !== 'poll') {
       const valid = () => get().status === 'online'
@@ -1214,10 +1412,25 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
       if (profile === 'default' || bots.some(b => b.id === profile)) resumeProfile(profile)
     }
     pendingReady.clear()
-    void refreshPreviews(bots.map(b => b.id), new Map(bots.map(b => [b.id, b])))
+    const previewBots = bots.filter(b => {
+      if (openingActiveMain && b.id === destination.id) {
+        if (!b.avatarChecked && (b.avatarRevision || (b.photo && !b.image))) void fetchPortrait(b, version)
+        return false
+      }
+      if (mode === 'poll') {
+        const last = verifiedPreviews.get(b.id)
+        if (b.sessionStamp && last && last.stamp === b.sessionStamp && Date.now() - last.at < 180_000) return false
+      }
+      return true
+    })
+    void refreshPreviews(previewBots.map(b => b.id), new Map(previewBots.map(b => [b.id, b])))
     if (!restoreRoom)
       void rooms.then((rows) => {
-        if (version === rosterVersion) set((s) => ({ bots: [...s.bots.filter((b) => !b.members), ...rows] }))
+        if (version !== rosterVersion) return
+        const currentBots = get().bots
+        const priorRooms = currentBots.filter((b) => b.members)
+        if (!sameBots(priorRooms, rows))
+          set((s) => ({ bots: [...s.bots.filter((b) => !b.members), ...rows] }))
       })
   } catch (error) {
     if (version === rosterVersion) {
@@ -1366,7 +1579,7 @@ const accountChanges = new Map<string, number>()
 export function sessionDirectoryScope(profile: string) {
   const host = get().host
   return JSON.stringify([profile, host?.gatewayId, host?.favoriteAccountDigest, host?.account?.provider,
-    host?.account?.user, !!host?.readOnly, rosterVersion, accountChanges.get(profile), previewEpochs.get(profile)])
+    host?.account?.user, !!host?.readOnly, rosterEpoch, accountChanges.get(profile), previewEpochs.get(profile)])
 }
 const reloadAfter = new Set<string>()
 const pendingReady = new Set<string>()
@@ -1439,26 +1652,82 @@ function stopFrame() {
   streamFallback = undefined
 }
 
+function sameThreadMeta(a: Thread, b: Thread) {
+  return (
+    a.profile === b.profile &&
+    a.sid === b.sid &&
+    a.requested === b.requested &&
+    a.title === b.title &&
+    a.running === b.running &&
+    a.submitting === b.submitting &&
+    a.unread === b.unread &&
+    a.archived === b.archived &&
+    a.error === b.error &&
+    a.loading === b.loading &&
+    a.cachedAt === b.cachedAt &&
+    a.readonly === b.readonly &&
+    a.activity === b.activity &&
+    a.cwd === b.cwd &&
+    a.projectId === b.projectId &&
+    a.draftProject?.id === b.draftProject?.id &&
+    a.source === b.source &&
+    a.prompts === b.prompts &&
+    a.queued === b.queued &&
+    a.groupActions === b.groupActions &&
+    a.draft === b.draft &&
+    a.draftTitle === b.draftTitle &&
+    a.files === b.files &&
+    a.links === b.links &&
+    a.quoted === b.quoted &&
+    a.branch === b.branch &&
+    a.modelOverride === b.modelOverride &&
+    a.modelSession === b.modelSession &&
+    a.autoGuidance === b.autoGuidance &&
+    a.roomFiles === b.roomFiles &&
+    a.model === b.model &&
+    a.provider === b.provider
+  )
+}
+
 function flushDeltas(only?: string) {
   if (!streamDeltas.size) return
+  let pending: [string, ChatFrame[]][]
   if (only) {
     const batch = streamDeltas.get(only)
     if (!batch?.length) return
     streamDeltas.delete(only)
     if (!streamDeltas.size) stopFrame()
-    if (get().threads[only]) {
-      update(only, (old) => streamEvents(old, batch))
-    }
-    return
+    pending = [[only, batch]]
+  } else {
+    stopFrame()
+    pending = [...streamDeltas.entries()]
+    streamDeltas.clear()
   }
-  stopFrame()
-  const pending = [...streamDeltas.entries()]
-  streamDeltas.clear()
-  for (const [k, batch] of pending) {
-    if (batch.length && get().threads[k]) {
-      update(k, (old) => streamEvents(old, batch))
+  set((state) => {
+    let threads = state.threads
+    let changed = false
+    let metaOnly = true
+    for (const [k, batch] of pending) {
+      if (!batch.length) continue
+      const old = threads[k]
+      if (!old) continue
+      const reduced = streamEvents(old, batch)
+      if (reduced === old) continue
+      const next = old.busyThread && !reduced.running
+        ? { ...reduced, busyThread: undefined, returning: !old.busyThread.optedOut }
+        : reduced
+      if (!changed) {
+        threads = { ...threads }
+        changed = true
+      }
+      threads[k] = next
+      if (metaOnly && (!sameThreadMeta(old, next) || batch.some((ev) => ev.type !== 'message.delta')))
+        metaOnly = false
     }
-  }
+    if (!changed) return state
+    if (metaOnly) markStream(state.threads, threads)
+    return { threads }
+  })
 }
 
 function needsStream(item: ChatFrame) {
@@ -1500,12 +1769,14 @@ function recoverGap({ profile, sid }: Pick<ChatFrame, 'profile' | 'sid'>, receip
     if (!thread || thread.sid !== sid || thread.profile !== profile || thread.error || thread.cachedAt ||
         thread.loading || accountChanges.get(profile) !== account || state.host?.gatewayId !== gateway ||
         isForeground(target, state, document.hasFocus() && !windowHidden())) return
+    const visible = isOpenClaw(state.host) || profile.startsWith('room:') ? undefined :
+      new Set(unreadMessages(thread.rows).map(m => m.id))
     const announced = new Set<string>()
     for (const event of receipts) {
       const stored = record(event.payload.persisted_turn).final_assistant_row_id
-      const row = thread.rows.findLast(m => m.role === 'assistant' && !m.pending && !m.commentary &&
+      const row = thread.rows.findLast(m => (m.role === 'assistant' || m.update?.kind === 'job') && !m.pending && !m.commentary &&
         (typeof stored === 'number' ? m.id === 'row:' + stored : !!event.run && m.run === event.run))
-      if (!row || !row.text.trim() || announced.has(row.id)) continue
+      if (!row || !row.text.trim() || announced.has(row.id) || (visible && !visible.has(row.id))) continue
       announced.add(row.id)
       if (thread.requested) {
         update(target, {unread:true})
@@ -1676,6 +1947,7 @@ export async function loadChat(key: string, quiet = false, connect?: 'retry' | '
       }
       patchBot(profile, {
         preview: short(cleanPreviewText(last?.text), 200),
+        unreadAt: profile.startsWith('room:') || isOpenClaw(get().host) ? undefined : unreadTime(rows, !!chat.next),
         lastActive: chat.rows.at(-1)?.time ?? 0,
         session: chat.sid,
       })
@@ -1743,7 +2015,7 @@ export async function reviseTurn(
   if (same?.sid !== sid) return
   if (action !== 'rewind' && !same.draft) setDraft(prompt, key)
   update(key, { rows: thread.rows.slice(0, boundary.start), next: undefined, revision: undefined })
-  if (!thread.requested) patchBot(profile, { preview: '', lastActive: 0 })
+  if (!thread.requested) patchBot(profile, { preview: '', lastActive: 0, unreadAt: undefined })
   await loadChat(key)
   const head = get().threads[key]
   if (action === 'rewind') return
@@ -1794,7 +2066,7 @@ export async function selectBot(profile: string, sid?: string, force = false, or
     ? { ...initial, source: mergeSession(origin, chatOrigin(initial)).source ?? undefined }
     : initial
   const change = () => set((s) => ({
-    ...(s.host?.platform==='darwin'&&s.info!=='sessions'&&typeof s.prefs.inspectorVisible?.[key]==='boolean'?
+    ...(s.host?.platform==='darwin'&&s.info!=='sessions'&&typeof s.prefs.inspectorVisible?.[key]==='boolean'&&s.prefs.inspectorVisible[key]!==s.prefs.inspector?
       {prefs:{...s.prefs,inspector:s.prefs.inspectorVisible[key]}}:{}),
     workspace: undefined,
     ...(fromDirectory ? { sessionPanel: 'open' as const } : {}),
@@ -2230,9 +2502,15 @@ function forgetRetry(id: string) {
 }
 const removedSends = new Set<string>()
 const savedSends = new Map<string,()=>void>()
-function lastStoredRow(rows:Message[]){
-  const ids=rows.flatMap(m=>/^row:\d+$/.test(m.id)?[Number(m.id.slice(4))]:[])
-  return ids.length?ids.reduce((a,n)=>Math.max(a,n),0):rows.length?undefined:0
+function sendPoint(rows: Message[]) {
+  let after = 0, afterAt = 0
+  for (const message of rows) {
+    if (!/^row:\d+$/.test(message.id)) continue
+    after = Math.max(after, Number(message.id.slice(4)))
+    // A copied row can have a newer number and an older timestamp.
+    afterAt = Math.max(afterAt, message.time || 0)
+  }
+  return { after: after || (rows.length ? undefined : 0), afterAt: afterAt || undefined }
 }
 const checkingReferences=new Set<string>()
 export async function sendTyped(key:string,picked?:BusyMode){
@@ -2307,7 +2585,7 @@ export async function send(
   // Redirects have no idempotent input ID. Even an explicit retry must be a new queued admission.
   const payload: Outgoing = retry ? {...retry,steerGeneration:undefined} : {
     ...typedOptions,
-    after:lastStoredRow(thread.rows),
+    ...sendPoint(thread.rows),
     ...(linked?.[1].seeded?{seedThread:true}:{}),
     ...(note?{threadNote:note.text}:{}),
     profile: thread.profile,
@@ -2424,7 +2702,8 @@ export async function send(
       // Promote the draft as soon as Hermes assigns a session. Both Search
       // and the history picker can now reuse the same live conversation.
       const finished = get().threads[key]
-      const source: Thread = { ...finished, requested: receipt.sid, draftProject: undefined, draftTitle: undefined }
+      const source: Thread = { ...finished, requested: receipt.sid, projectId: finished.draftProject?.id ?? finished.projectId,
+        draftProject: undefined, draftTitle: undefined }
       set((state) => {
         const threads = { ...state.threads, [nextKey]: source }
         delete threads[key]
@@ -2602,15 +2881,20 @@ export async function interrupt(key = get().key) {
   stops.add(token)
   try {
     if (t.profile.startsWith('room:')) {
-      await window.hq.rpc('default', 'groups.stop', { room_id: t.sid })
+      const stopped = await window.hq.rpc('default', 'groups.stop', { room_id: t.sid })
+      // App-managed groups forward the member's pause warning. Older hosted rooms only return a count.
+      if (stopped && 'hold_stored' in stopped && stopped.hold_stored === false &&
+          get().key === key && get().threads[key]?.sid === t.sid) toast(queueHoldWarning)
       await loadChat(key,true)
     }
-    else
-      await window.hq.rpc(t.profile, 'session.interrupt', {
+    else {
+      const stopped = await window.hq.rpc(t.profile, 'session.interrupt', {
         session_id: t.sid,
         execution_generation: t.generation,
         hold_queue: true,
       })
+      if (stopped?.hold_stored === false && get().key === key && get().threads[key]?.sid === t.sid) toast(queueHoldWarning)
+    }
     if (get().threads[key]?.running) update(key, { activity: 'Stopping…' })
     window.setTimeout(() => {
       if (get().threads[key]?.running) void loadChat(key, true)
@@ -2725,7 +3009,7 @@ export async function syncGroups() {
     }
     for (const id of roomAlerts.keys()) if (!rooms.some(room => room.id === id)) roomAlerts.delete(id)
     const prior = [...previous.values()]
-    if (rooms.length !== prior.length || rooms.some((room,i) => JSON.stringify(room) !== JSON.stringify(prior[i])))
+    if (!sameBots(prior, rooms))
       set((state) => ({ bots: [...state.bots.filter((b) => !b.members), ...rooms] }))
     const openRoom = () => get().noChat ? undefined : get().active
     if (openRoom()?.startsWith('room:')) revalidate(get().key)
@@ -2745,32 +3029,42 @@ export async function syncGroups() {
         seq: old.roomSeq, appRevision: old.appRoom ? old.roomRevision : undefined, time: old.lastActive || 0,
       })
     }
-    for (const bot of queue) {
-      if (generation !== groupVersion || version !== rosterVersion) break
-      const page = await roomPage(bot.id.slice(5), bot.roomSeq!, 24).catch(() => null)
-      const last = page?.rows.findLast((m) => m.role === 'assistant' || m.role === 'user')
-      if (!page || generation !== groupVersion || version !== rosterVersion || bot.id === openRoom())
-        continue
-      roomPreviews.set(bot.id, stamps.get(bot.id)!)
-      if (!last) continue
-      const preview = [
-        last.author || 'You',
-        short(cleanPreviewText(messageWords(last)) || last.files?.[0]?.name || 'Attachment'),
-      ].join(': ')
-      patchBot(bot.id, { preview, lastActive: last.time })
-      const { prefs } = get()
-      const old = roomAlerts.get(bot.id)
-      roomAlerts.delete(bot.id)
-      if (
-        old &&
-        last.role === 'assistant' &&
-        last.time > old.time &&
-        (!old.carried || last.time > (prefs.seen[bot.id] ?? 0)) &&
-        (old.seq !== bot.roomSeq ||
-          (bot.appRoom && old.appRevision !== undefined && old.appRevision !== bot.roomRevision))
-      ) {
-        notifyRoom(bot, last)
-      } else if (prefs.seen[bot.id] === undefined) pref({ seen: { ...prefs.seen, [bot.id]: last.time } })
+    const work = [...queue]
+    const seenUpdates: Record<string, number> = {}
+    await Promise.all(
+      Array.from({ length: Math.min(3, work.length) }, async () => {
+        while (work.length && generation === groupVersion && version === rosterVersion) {
+          const bot = work.shift()!
+          const page = await roomPage(bot.id.slice(5), bot.roomSeq!, 24).catch(() => null)
+          const last = page?.rows.findLast((m) => m.role === 'assistant' || m.role === 'user')
+          if (!page || generation !== groupVersion || version !== rosterVersion || bot.id === openRoom())
+            continue
+          roomPreviews.set(bot.id, stamps.get(bot.id)!)
+          if (!last) continue
+          const preview = [
+            last.author || 'You',
+            short(cleanPreviewText(messageWords(last)) || last.files?.[0]?.name || 'Attachment'),
+          ].join(': ')
+          patchBot(bot.id, { preview, lastActive: last.time })
+          const { prefs } = get()
+          const old = roomAlerts.get(bot.id)
+          roomAlerts.delete(bot.id)
+          if (
+            old &&
+            last.role === 'assistant' &&
+            last.time > old.time &&
+            (!old.carried || last.time > (prefs.seen[bot.id] ?? 0)) &&
+            (old.seq !== bot.roomSeq ||
+              (bot.appRoom && old.appRevision !== undefined && old.appRevision !== bot.roomRevision))
+          ) {
+            notifyRoom(bot, last)
+          } else if (prefs.seen[bot.id] === undefined) seenUpdates[bot.id] = last.time
+        }
+      }),
+    )
+    if (generation === groupVersion && version === rosterVersion) {
+      const missing = Object.entries(seenUpdates).filter(([id]) => get().prefs.seen[id] === undefined)
+      if (missing.length) pref({ seen: { ...get().prefs.seen, ...Object.fromEntries(missing) } })
     }
   } catch {
     /* Keep the last room list during reconnects and on older gateways. */
@@ -2804,7 +3098,7 @@ function showOpeningPage(id: string, profile: string, sid: string, rows: Message
 
 export function receive(ev: DesktopEvent) {
   if (ev.kind === 'openingHistory') return showOpeningPage(ev.id, ev.profile, ev.sid, ev.rows)
-  if (ev.kind === 'linkedChat') return
+  if (ev.kind === 'linkedChat' || ev.kind === 'linkedBotsChanged') return
   if (ev.kind === 'usageChanged' && ev.accounts) {
     accountChanges.set(ev.profile, (accountChanges.get(ev.profile) ?? 0) + 1)
     replyPictures.clear()
@@ -2860,13 +3154,6 @@ export function receive(ev: DesktopEvent) {
   }
   if(ev.kind==='watch'||ev.kind==='shells'||ev.kind==='liveVoice'||ev.kind==='commandHistory')return
   if(ev.kind==='noticeError')return toast(ev.detail)
-  if(ev.kind==='noticeAnswer'){
-    const key=eventKey(ev.profile,ev.sid)
-    if(key && get().threads[key]?.sid===ev.sid)update(key,t=>({...t,
-      rows:insertReceipt(t.rows,ev.receipt,ev.anchor),
-      prompts:t.prompts.filter(q=>q.id!==ev.id||q.generation!==ev.generation||q.frame!==ev.frame)}))
-    return
-  }
   if (ev.kind==='releaseTools' || ev.kind==='audioInterrupted') {
     window.speechSynthesis?.cancel()
     return
@@ -2890,15 +3177,30 @@ export function receive(ev: DesktopEvent) {
     return
   }
   if(ev.kind==='upload'){
-    for (const [key,t] of Object.entries(get().threads)) {
-      const rows = uploadProgress(t.rows, ev)
-      if (rows !== t.rows) update(key, { rows })
-    }
+    set((state) => {
+      let threads = state.threads
+      let changed = false
+      for (const [key, t] of Object.entries(state.threads)) {
+        const rows = uploadProgress(t.rows, ev)
+        if (rows === t.rows) continue
+        if (!changed) {
+          threads = { ...state.threads }
+          changed = true
+        }
+        threads[key] = { ...t, rows }
+      }
+      return changed ? { threads } : state
+    })
     return
   }
   if (ev.kind === 'attachmentLimit') {
     const { host } = get()
     if (host) set({ host: { ...host, attachmentLimitMB: ev.mb } })
+    return
+  }
+  if (ev.kind === 'guideBookmark') {
+    const { host } = get()
+    if (host) set({ host: { ...host, guideBookmark: ev.topic } })
     return
   }
   if (ev.kind === 'appUpdate') {
@@ -2928,6 +3230,16 @@ export function receive(ev: DesktopEvent) {
     )
   }
   if (ev.kind === 'navigate') {
+    if (ev.action === 'editLinkedBot' || ev.action === 'infoLinkedBot') {
+      const state = get()
+      if (state.modal || state.gatewayOpen || state.recording || state.discardWork ||
+          (ev.action === 'infoLinkedBot' && (state.workspace || state.manage)))
+        return toast('Finish the open action in this window first.')
+      const bot = state.bots.find(b => b.id === ev.profile && !b.hidden && !b.members)
+      if (!bot || state.status !== 'online') return toast('Refresh Bots and choose an available Bot.')
+      if (ev.action === 'editLinkedBot') return modal('edit', bot.id)
+      return set({ manage: { profile: bot.id }, sidebarOpen: false })
+    }
     // A new device grant can arrive while Gateways is still open. Reconnect
     // without dismissing settings, changing the selection or clearing a draft.
     if (ev.action === 'reauthenticated' && isOpenClaw(get().host)) {
@@ -3079,8 +3391,13 @@ export function receive(ev: DesktopEvent) {
   if (next === t || queueCancellation(t, ev)) return
   if (isOpenClaw(get().host) && next.revision === undefined && t.running && !next.running &&
       ['message.complete','turn.interrupted','error'].includes(ev.type)) void loadChat(key, true)
-  for(const old of t.prompts)if(!next.prompts.some(q=>q.id===old.id && q.generation===old.generation && q.frame===old.frame))
-    clearNotices({profile:ev.profile,sid:ev.sid,eventId:'request:'+old.id+':'+old.generation})
+  // Approval alerts open the conversation. Replaying the same request changes
+  // its review frame, but the existing alert still points to the right chat.
+  for (const old of t.prompts) {
+    const pending = next.prompts.some(q => q.id === old.id && q.generation === old.generation &&
+      (q.frame === old.frame || (old.type === 'approval' && q.type === 'approval')))
+    if (!pending) clearNotices({profile:ev.profile,sid:ev.sid,eventId:'request:'+old.id+':'+old.generation})
+  }
   if(ev.type==='notification.clear'){
     const id=string(ev.payload.key??ev.payload.id)
     if(creditKey(id)){
@@ -3108,7 +3425,7 @@ export function receive(ev: DesktopEvent) {
   if (ev.type === 'message.complete' || ev.type === 'approval.request' || ev.type === 'clarify.request') {
     const last = next.rows.findLast(
       (r) =>
-        (r.role === 'assistant' || r.role === 'error') &&
+        (r.role === 'assistant' || r.role === 'error' || r.update?.kind === 'job') &&
         (!ev.run || r.run === ev.run || (r.role === 'error' && !t.rows.includes(r))),
     )
     if (
@@ -3120,6 +3437,8 @@ export function receive(ev: DesktopEvent) {
           displayText(ev.payload, t.streamId && ev.payload.text == null ? t.segmentBuffer?.source : ''))).trim()))
     )
       return
+    if (ev.type === 'message.complete' && last && !isOpenClaw(get().host) && !ev.profile.startsWith('room:') &&
+        !unreadMessages(next.rows).some(m => m.id === last.id)) return
     const shown = ev.type === 'message.complete' && last && lastShownMessage(next.rows)?.id === last.id
     const body = ev.type === 'message.complete'
       ? (shown ? short(cleanPreviewText(last.text)) : '') : 'Waiting for your reply'
@@ -3127,7 +3446,7 @@ export function receive(ev: DesktopEvent) {
     // The sidebar derives its waiting label from live prompts. Preserve the
     // conversation preview for a dismissal that produces no follow-up text.
     if (!next.requested && !key.includes('::draft-') && body)
-      patchBot(ev.profile, { ...(ev.type === 'message.complete' ? { preview: body } : {}), lastActive: when })
+      patchBot(ev.profile, { ...(ev.type === 'message.complete' ? { preview: body } : {}), lastActive: when, unreadAt: when })
     const state=get()
     const cue=completionSound(state.prefs)
     if(shown&&last.role==='assistant'&&!state.recording&&state.modal!=='voice'&&
@@ -3186,6 +3505,9 @@ export async function refreshPreviews(profiles?: string[], roster?: Map<string, 
   }
 }
 export function command(action: string, profile?: string, sid?: string) {
+  // The linked conversation owns its draft and outstanding delivery.
+  // A global shortcut must not replace that dialog underneath a send.
+  if (get().modal === 'linkedChat') return
   if (action === 'find' || action === 'refresh') {
     if (get().modal === 'agent' && action === 'find' && !get().gatewayOpen &&
         !get().discardWork && document.querySelectorAll('dialog[open]').length === 1 &&
@@ -3303,8 +3625,13 @@ export function start() {
     return
   }
   const stop = window.hq.listen(receive)
-  const flushOnVisibility = () => flushDeltas()
+  const flushOnVisibility = () => {
+    flushDeltas()
+    if (windowHidden()) flushPersistence()
+  }
   onVisibilityChange(flushOnVisibility)
+  window.addEventListener('pagehide', flushPersistence)
+  window.addEventListener('beforeunload', flushPersistence)
   window.addEventListener('storage', storageChanged)
   const stopMarks=startReadSync(get,pref,useHQ.subscribe)
   const stopSync=startSync(get,set,pref,useHQ.subscribe)
@@ -3324,7 +3651,7 @@ export function start() {
   let signature=''
   const stopPresence=useHQ.subscribe((s,old)=>{
     if(publish|| (s.bots===old.bots && !presenceChanged(s, old) && s.status===old.status && s.prefs.seen===old.prefs.seen && s.prefs.unread===old.prefs.unread && s.prefs.muteUntil===old.prefs.muteUntil && s.prefs.muted===old.prefs.muted &&
-      s.prefs.notifications===old.prefs.notifications && s.prefs.disabledAlerts===old.prefs.disabledAlerts && s.host?.macPush===old.host?.macPush))return
+      s.prefs.newChatKey===old.prefs.newChatKey && s.prefs.notifications===old.prefs.notifications && s.prefs.disabledAlerts===old.prefs.disabledAlerts && s.host?.macPush===old.host?.macPush))return
     publish=setTimeout(()=>{
       publish=undefined
       const state=get()
@@ -3339,13 +3666,16 @@ export function start() {
         profile:b.id,
         through:state.prefs.seen[b.id]??b.lastActive,
         mutedUntil:state.prefs.muted.includes(b.id)?Number.MAX_SAFE_INTEGER:state.prefs.muteUntil[b.id]||0,
-        unread:state.prefs.unread.includes(b.id),
+        unread:hasUnread(b,state.prefs),
       }))
       const alerts=state.host?.macPush?{notifications:state.prefs.notifications,disabledAlerts:state.prefs.disabledAlerts}:undefined
+      const main = mainBotProfile(state.bots, state.prefs.newChatKey?.profile)
       const data={state:state.status,markers,alerts,bots:visible.map(b=>{
         const own=chats.get(b.id) ?? []
         const needs=own.find(t=>t.prompts.length || t.groupActions?.length)
+        const head = b.usesDefaultFace && b.head ? { ...b.head, accentDot: main === b.id } : b.head
         return {profile:b.id,name:b.name,working:own.some(t=>t.running),
+          face:b.members ? undefined : {shape:b.shape,color:b.color,head},
           attention:needs?.sid,unread:!isMuted(state.prefs,b.id)&&hasUnread(b,state.prefs)?1:0}
       })}
       const next=JSON.stringify(data)
@@ -3400,21 +3730,23 @@ export function start() {
   const watchMutes=useHQ.subscribe((s,old)=>{if(s.prefs.muteUntil!==old.prefs.muteUntil)expireMutes()})
   expireMutes()
   let lastCheck = Date.now()
+  let pendingFocus: number | undefined
   const refreshAfterIdle = () => {
+    window.clearTimeout(pendingFocus)
     if (windowHidden()) return
     expireMutes()
-    if (Date.now() - lastCheck < 500) return
+    // Coalesce focus and visibility events without dropping a change from another device.
+    const remaining = 500 - (Date.now() - lastCheck)
+    if (remaining > 0) {
+      pendingFocus = window.setTimeout(refreshAfterIdle, remaining)
+      return
+    }
     lastCheck = Date.now()
     void refreshRosterPreviews()
     void syncGroups()
   }
   const onFocus = () => {
-    const s = get()
-    if (isForeground(s.key, s, document.hasFocus() && !windowHidden())) {
-      markSeen(s.active)
-      if (s.threads[s.key]?.requested) noteSeen(s.key)
-      if (s.reply?.key) noteSeen(s.reply.key)
-    }
+    readVisibleChats()
     refreshAfterIdle()
   }
   window.addEventListener('focus', onFocus)
@@ -3462,7 +3794,10 @@ export function start() {
   return () => {
     stop()
     offVisibilityChange(flushOnVisibility)
+    window.removeEventListener('pagehide', flushPersistence)
+    window.removeEventListener('beforeunload', flushPersistence)
     flushDeltas()
+    flushPersistence()
     window.removeEventListener('storage', storageChanged)
     mounted=false
     stopDeliveries()
@@ -3488,6 +3823,7 @@ export function start() {
     changedProfiles.clear()
     pendingPreviews.clear()
     clearTimeout(groupTimer)
+    window.clearTimeout(pendingFocus)
     window.removeEventListener('focus', onFocus)
     offVisibilityChange(onFocus)
     document.removeEventListener(resumedInteraction, refreshAfterIdle)

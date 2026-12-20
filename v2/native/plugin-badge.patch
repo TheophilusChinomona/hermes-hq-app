@@ -1,0 +1,130 @@
+--- a/App/Capabilities/PluginUpdates.swift
++++ b/App/Capabilities/PluginUpdates.swift
+@@ -30,6 +30,7 @@
+     nonisolated struct Saved: Codable, Equatable, Sendable {
+         var items: [String: [Item]] = [:]
+         var read: [String: Double] = [:]
++        var badgeDismissed: Bool?
+         /// [plugin-update-run] Plugin → the version Hermes would only take on its computer (it adds Python packages):
+         /// not counted, since there is nothing to tap here for it, until a newer version is out.
+         var computer: [String: String]? = nil
+@@ -278,14 +279,15 @@
+ 
+     private func show(_ value: Saved) {
+         guard value != saved else { return }
+-        if saved.items == value.items, saved.computer == value.computer, saved.confirmedCurrent == value.confirmedCurrent {
++        if saved.badgeDismissed == value.badgeDismissed, saved.items == value.items, saved.computer == value.computer, saved.confirmedCurrent == value.confirmedCurrent {
+             saved = value
+             return
+         }
+         let before = names
++        let previousBadge = badgeCount
+         saved = value
+         // The tab's count, More's Settings row and the Mac's gear follow the add-on reminder's notice.
+-        if names != before { NotificationCenter.default.post(name: AddOnReminder.didChange, object: nil) }
++        if names != before || badgeCount != previousBadge { NotificationCenter.default.post(name: AddOnReminder.didChange, object: nil) }
+     }
+ 
+     // MARK: Words
+@@ -298,7 +300,16 @@
+     }
+ 
+     var count: Int { names.count }
+-    var badged: Bool { count > 0 }
++    var badgeCount: Int { saved.badgeDismissed == true ? 0 : count }
++    var badged: Bool { badgeCount > 0 }
++
++    func setBadgeDismissed(_ dismissed: Bool) {
++        guard !account.isEmpty, dismissed != (saved.badgeDismissed == true) else { return }
++        var next = saved
++        next.badgeDismissed = dismissed ? true : nil
++        store(next, account)
++        show(next)
++    }
+ 
+     /// The row at the top of Settings.
+     var title: String? {
+@@ -319,7 +330,7 @@
+ 
+     /// For VoiceOver on the tab and More's Settings row.
+     var spoken: String? {
+-        switch count {
++        switch badgeCount {
+         case 0: nil
+         case 1: "Plugin update available"
+         default: "\(count) plugin updates available"
+@@ -666,6 +677,10 @@
+         defer { running = false }
+         // Don't let an automatic background launch sweep compete with a user-initiated check/update.
+         cancelLaunchCheck()
++        if target == nil, !preferCached, let account = model.account?.id {
++            PluginUpdateReminder.shared.use(account: account)
++            PluginUpdateReminder.shared.setBadgeDismissed(false)
++        }
+         lastTarget = target
+         update.beginPlugins(model: model)
+         guard let store = model.settingsHub.capabilitiesStore else {
+--- a/App/Integration/M2Wiring.swift
++++ b/App/Integration/M2Wiring.swift
+@@ -47,7 +47,7 @@
+             row.badge = { [weak model] in
+                 guard model?.account?.isOpenClaw != true else { return nil }
+                 let addOn = AddOnReminder.shared.spoken, plugins = PluginUpdateReminder.shared
+-                let count = (addOn == nil ? 0 : 1) + plugins.count
++                let count = (addOn == nil ? 0 : 1) + plugins.badgeCount
+                 return count > 0 ? (count, [addOn, plugins.spoken].compactMap { $0 }.joined(separator: ", ")) : nil
+             }
+             return row
+--- a/App/Root/MainTabController.swift
++++ b/App/Root/MainTabController.swift
+@@ -767,7 +767,7 @@
+         let issues = ServerIssues.shared, reminder = AddOnReminder.shared
+         // [plugin-updates] Plugins with an update count beside the add-on's: one each.
+         let plugins = PluginUpdateReminder.shared
+-        let reminders = (reminder.badged ? 1 : 0) + plugins.count
++        let reminders = (reminder.badged ? 1 : 0) + plugins.badgeCount
+         let spoken = [reminder.spoken, plugins.spoken].compactMap { $0 }.joined(separator: ", ").nilIfEmpty
+         // [addon-reminder] The add-on reminder counts on the tab that holds Settings: Settings' own tab when Settings ›
+         // Tabs made it one, otherwise More (beside the connectors that need the owner).
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -1087,6 +1087,14 @@
+                 .hqMacRowHover()   // [Mac AAA 2026-11-16]
+                 .accessibilityAddTraits(.isButton)
+                 .accessibilityIdentifier("settings.plugin-update")
++                if !busy && reminder.badged {
++                    Button("Dismiss plugin update badge") {
++                        reminder.setBadgeDismissed(true)
++                    }
++                    .hqMacFormRowHeight()
++                    .accessibilityHint("Hides the badge until you check for plugin updates manually.")
++                    .accessibilityIdentifier("settings.dismiss-plugin-badge")
++                }
+             } footer: {
+                 if let footer = busy ? update.rowStatus : reminder.footer { HQSectionFooter { Text(footer) } }
+             }
+--- a/Tests/Capabilities/PluginUpdatesTests.swift
++++ b/Tests/Capabilities/PluginUpdatesTests.swift
+@@ -52,6 +52,22 @@
+         for own in [PushPolicy.pluginName, PushSetupOffer.browserPlugin, PushSetupOffer.oldPlugin, "dispatch-browser"] {
+             #expect(!PluginUpdateReminder.counts(Self.plugin(own)), "\(own) is the add-on update's")
+         }
++    }
++
++    @Test func dismissalSurvivesRefreshAndRelaunchUntilManualCheck() throws {
++        let defaults = try #require(UserDefaults(suiteName: "plugin-updates-\(UUID().uuidString)"))
++        let reminder = PluginUpdateReminder(defaults: defaults)
++        reminder.report(account: "A", profile: "default", list: [Self.plugin("notes")])
++        reminder.setBadgeDismissed(true)
++        let restored = PluginUpdateReminder(defaults: defaults)
++        restored.report(account: "A", profile: "default", list: [Self.plugin("notes"), Self.plugin("mail")])
++        #expect(restored.badgeCount == 0 && restored.spoken == nil && restored.count == 2)
++        restored.report(account: "B", profile: "default", list: [Self.plugin("notes")])
++        #expect(restored.badgeCount == 1)
++        restored.use(account: "A")
++        #expect(!restored.badged)
++        restored.setBadgeDismissed(false)
++        #expect(restored.badgeCount == 2 && restored.spoken != nil)
+     }
+ 
+     @Test func countsEachPluginOnceAcrossBots() throws {

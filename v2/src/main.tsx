@@ -1,4 +1,6 @@
+import { useShallow } from 'zustand/react/shallow'
 import { conversationFrame } from './threadViews'
+import { chatLayout, narrowQuery, overlayQuery } from './shared/notifications'
 import { startReplyReader } from './replyReader'
 import { messageColors, presentation } from './shared/macTheme'
 import {usePluginUpdateChecks} from './pluginUpdates'
@@ -16,6 +18,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type PointerEvent,
@@ -34,6 +37,7 @@ import {
   returnToBots,
   openOtherChats,
   pref,
+  readVisibleChats,
   requestCloseBotInfo,
   set,
   showConversation,
@@ -41,6 +45,7 @@ import {
   toggleInfo,
   useHQ,
 } from './store'
+import { useKanbanCards } from './components/KanbanCards'
 import { destinations } from './workspace'
 import { WorkspaceRail, ConfirmWorkspaceExit } from './components/WorkspaceRail'
 import { WindowTabs, EmptyChat } from './components/WindowTabs'
@@ -234,18 +239,38 @@ function applyColors(value: string, dark: boolean, face?: HeadColor) {
 }
 function App() {
   useTaskReminders()
+  useKanbanCards()
   useRefreshLinkedBots()
   const monitor=useHQ(s=>s.tileMonitor)
   const noChat=useHQ(s=>s.noChat)
   const gatewayOpen = useHQ((s) => s.gatewayOpen)
   const gatewayName = useHQ((s) => s.host?.gatewayName)
-  const prefs = useHQ((s) => s.prefs)
+  const prefs = useHQ(
+    useShallow((s) => ({
+      compact: s.prefs.compact,
+      theme: s.prefs.theme,
+      accent: s.prefs.accent,
+      appearance: s.prefs.appearance,
+      chatStyle: s.prefs.chatStyle,
+      interfaceStyle: s.prefs.interfaceStyle,
+      inspector: s.prefs.inspector,
+      sidebarWidth: s.prefs.sidebarWidth,
+      infoWidth: s.prefs.infoWidth,
+      browserWidth: s.prefs.browserWidth,
+    })),
+  )
   const key = useHQ((s) => s.key),
     t = useHQ((s) => conversationFrame(s.threads[s.key])),
     bot = useHQ((s) => s.bots.find((b) => b.id === s.active))
   const manage = useHQ((s) => s.manage),
     sidebarOpen = useHQ((s) => s.sidebarOpen),
     floatInfo = useHQ((s) => s.floatInfo)
+  const linkedProfile = useHQ((s) => {
+    const target = s.manage
+    if (typeof target === 'object')
+      return s.bots.find((b) => b.id === target.profile && !b.hidden && !b.members)
+  })
+  const managed = manage === true && !noChat && !bot?.members ? bot : linkedProfile
   const workspace = useHQ((s) => s.workspace)
   const sessionPanel = useHQ((s) => s.sessionPanel)
   const sessionOrigin = useHQ((s) => s.sessionOrigin)
@@ -257,10 +282,8 @@ function App() {
   const reconnecting=useHQ(s=>s.status==='connecting')
   const systemContrast = useMedia('(prefers-contrast: more)')
   const systemDark = useMedia('(prefers-color-scheme: dark)')
-  const narrow = useMedia('(max-width:759px)'),
-    overlay = useMedia('(max-width:1049px)')
-  const docked = !narrow && (sessionPanel ? sessionPanel === 'open' : !prefs.compact)
-  const drawer = !docked && sidebarOpen && !workspace
+  const narrow = useMedia(narrowQuery),
+    overlay = useMedia(overlayQuery)
   const claw = useHQ(s=>s.host?.engine==='openclaw')
   const preferDark = prefs.theme === 'system' ? systemDark : prefs.theme === 'dark'
   const contrast = systemContrast || (prefs.appearance['hqn.theme.highContrast'] ?? prefs.chatStyle?.contrast)===true
@@ -272,7 +295,17 @@ function App() {
   const browserOpen = useHQ((s) => s.browserOpen)
   const showInfo = !browserOpen && !reply && (overlay ? floatInfo : sessionOrigin ? !!sessionOrigin.inspector : prefs.inspector)
   const sessionsOpen = useHQ((s) => showInfo && s.info === 'sessions')
-  const covered = overlay && (browserOpen || !!reply || showInfo)
+  const modal = useHQ(s => !!s.modal)
+  const { docked, drawer, covered, mainVisible, replyVisible } = chatLayout({
+    prefs, sessionPanel, sidebarOpen, workspace, browserOpen, reply, floatInfo, modal, gatewayOpen, manage, noChat,
+  }, narrow, overlay)
+  const previous = useRef({ mainVisible, replyVisible })
+  useLayoutEffect(() => {
+    const prior = previous.current
+    previous.current = { mainVisible, replyVisible }
+    if (window.hq.utility) return
+    readVisibleChats(mainVisible && !prior.mainVisible, replyVisible && !prior.replyVisible)
+  }, [mainVisible, replyVisible])
   useLayoutEffect(() => {
     if (!covered || drawer || workspace || manage) return
     const pane = document.querySelector('.conversation-panes .inspector')
@@ -453,9 +486,9 @@ function App() {
             {!sessionPanel && <Sidebar narrow={narrow} />}
             {docked && !sessionsPage && <Resizer />}
             <div className="conversation-panes" inert={drawer || sessionsPage}>
-              {noChat ? sessionOrigin ? <ChooseSessionBot /> : <EmptyChat docked={docked} /> : manage && !bot.members ? (
-                <Manage key={bot.id} bot={bot} />
-              ) : (
+              {managed ? (
+                <Manage key={managed.id} bot={managed} />
+              ) : noChat ? sessionOrigin ? <ChooseSessionBot /> : <EmptyChat docked={docked} /> : (
                 <>
                   <ChatPane key={key} t={t} bot={bot} showInfo={showInfo} covered={covered} />
                   {!bot.members && !reply && !drawer && !workspace && !browserOpen && (mac ? (

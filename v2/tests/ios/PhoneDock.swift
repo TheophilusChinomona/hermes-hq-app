@@ -31,6 +31,7 @@ final class PhoneDock: XCTestCase {
         let linkedBots = Bundle(for: PhoneDock.self).url(forResource: "linked-bots", withExtension: "txt")
         let gbrain = Bundle(for: PhoneDock.self).url(forResource: "gbrain", withExtension: "txt")
         let moreOnly = Bundle(for: PhoneDock.self).url(forResource: "more", withExtension: "txt")
+        let guide = Bundle(for: PhoneDock.self).url(forResource: "guide", withExtension: "txt")
         let icons = Bundle(for: PhoneDock.self).url(forResource: "icons", withExtension: "txt")
         let tiles = Bundle(for: PhoneDock.self).url(forResource: "tiles", withExtension: "txt")
         let connections = Bundle(for: PhoneDock.self).url(forResource: "connections", withExtension: "txt")
@@ -46,6 +47,11 @@ final class PhoneDock: XCTestCase {
         // An argument-domain value would mask changes made through Light or Dark.
         if appearanceControls == nil { app.launchArguments = ["-hqn.appearance", appearance ?? "light"] }
         else { app.launchArguments = ["-hqn.composerStyle", "classic"] }
+        if Bundle(for: PhoneDock.self).url(forResource: "guide-a11y", withExtension: "txt") != nil ||
+            Bundle(for: PhoneDock.self).url(forResource: "drawer-a11y", withExtension: "txt") != nil {
+            app.launchArguments += ["-HQA11yContrast", "YES",
+                                    "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        }
         // Every real sign-in walkthrough asserts the first-run choice and arrival.
         // Debug previews otherwise start on the address form and skip arrival.
         if linkedBots == nil {
@@ -67,6 +73,8 @@ final class PhoneDock: XCTestCase {
             app.launchArguments += ["-HQDemoAllGateways", "-HQDemoLinkedBots", "-HQDebugAppearance", appearance ?? "light"]
             if Bundle(for: PhoneDock.self).url(forResource: "linked-stress", withExtension: "txt") != nil {
                 app.launchArguments.append("-HQDemoLinkedStress")
+                app.launchArguments += ["-HQDebugMemoFixture", "granted", "-HQDebugMemoProbe", "YES",
+                                        "-HQDebugMicButtonMode", "dictate", "-HQDebugNoDrag", "YES"]
                 if Bundle(for: PhoneDock.self).url(forResource: "linked-a11y", withExtension: "txt") != nil {
                     app.launchArguments += ["-HQA11yAudit", "YES", "-HQA11yReduceMotion", "YES",
                                             "-HQA11yReduceTransparency", "YES", "-HQA11yContrast", "YES",
@@ -92,6 +100,7 @@ final class PhoneDock: XCTestCase {
         let address = app.buttons["onboarding.welcome.address"]
         XCTAssertTrue(address.waitForExistence(timeout: 20), "Missing first-run gateway choice")
         shot("Native first run")
+        if guide != nil { checkWelcomeGuide(app, shot: shot) }
         if clawGateway != nil {
             try checkOpenClawGateway(app, shot: shot)
             return
@@ -144,6 +153,10 @@ final class PhoneDock: XCTestCase {
         hello.tap()
         let composer = app.textViews["composer.text"]
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        if guide != nil {
+            checkUpgradeGuide(app, composer: composer, shot: shot)
+            return
+        }
         if parity != nil {
             checkGatewayParity(app, shot: shot)
             return
@@ -250,10 +263,18 @@ final class PhoneDock: XCTestCase {
         }
 
         if sessionsOnly != nil {
+            if Bundle(for: PhoneDock.self).url(forResource: "drawer", withExtension: "txt") != nil {
+                checkBotDrawer(app, allBots: true, shot: shot)
+                return
+            }
             checkBotDrawer(app, shot: shot)
             if app.frame.width >= 600, app.buttons["BackButton"].firstMatch.isHittable {
                 app.buttons["BackButton"].firstMatch.tap()
+            } else {
+                let bots = app.frame.width < 600 ? app.buttons["tab-bots"] : app.buttons["Bots"].firstMatch
+                bots.tap()
             }
+            checkBotRowSwipe(app, shot: shot)
             let tab = app.frame.width < 600 ? app.buttons["tab-sessions"] : app.buttons["Sessions"].firstMatch
             XCTAssertTrue(tab.wait(for: \.isHittable, toEqual: true, timeout: 8))
             tab.tap()
@@ -760,7 +781,43 @@ final class PhoneDock: XCTestCase {
 
 extension PhoneDock {
     @MainActor
-    func checkBotDrawer(_ app: XCUIApplication, shot: (String) -> Void) {
+    func checkBotRowSwipe(_ app: XCUIApplication, shot: (String) -> Void) {
+        let ivy = app.cells["bot-row-ivy"]
+        let scope = app.buttons["bot-chats-drawer.scope"]
+        let overlay = app.otherElements["bot-chats-drawer.overlay"]
+        let close = app.buttons["bot-chats-drawer.close"]
+        XCTAssertTrue(ivy.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        shot("Bot list before swipe")
+        let start = ivy.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5))
+        let end = ivy.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.5))
+        start.press(forDuration: 0.03, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.05)
+        XCTAssertTrue(scope.waitForExistence(timeout: 5))
+        XCTAssertEqual(scope.label, "Ivy")
+        XCTAssertEqual(overlay.frame, app.frame)
+        XCTAssertTrue(app.cells["bot-chats-drawer.chat.finish"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.cells["bot-chats-drawer.chat.floor"].exists)
+        XCTAssertFalse(app.cells["bot-chats-drawer.chat.photos"].exists, "The other Bot shares the project only")
+        XCTAssertFalse(app.cells["bot-chats-drawer.chat.weekly"].exists)
+        shot("Full swipe on Ivy")
+        close.tap()
+        XCTAssertTrue(overlay.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(ivy.isHittable)
+
+        let reveal = ivy.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        reveal.press(forDuration: 0.05, thenDragTo: reveal.withOffset(CGVector(dx: -150, dy: 0)))
+        let buttons = app.collectionViews["bots.list"].buttons
+        XCTAssertTrue(buttons["Mute"].waitForExistence(timeout: 5), "The full swipe left Ivy unmuted")
+        XCTAssertTrue(buttons["More"].exists)
+        shot("Short swipe on Ivy")
+        buttons["Chats"].tap()
+        XCTAssertTrue(scope.waitForExistence(timeout: 5))
+        XCTAssertEqual(scope.label, "Ivy")
+        close.tap()
+        XCTAssertTrue(overlay.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func checkBotDrawer(_ app: XCUIApplication, allBots: Bool = false, shot: (String) -> Void) {
         let tip = app.buttons["memo.tip.close"]
         if tip.waitForExistence(timeout: 1.5) { tip.tap() }
         let composer = app.textViews["composer.text"]
@@ -775,6 +832,42 @@ extension PhoneDock {
         XCTAssertFalse(app.buttons["tab-sessions"].isHittable)
         XCTAssertFalse(composer.isHittable)
         shot("Bot sessions over navigation")
+        if allBots {
+            let scope = app.buttons["bot-chats-drawer.scope"]
+            scope.tap()
+            let all = app.buttons["bot-chats-drawer.all-bots"]
+            XCTAssertTrue(all.waitForExistence(timeout: 5))
+            all.tap()
+            XCTAssertTrue(scope.wait(for: \.label, toEqual: "All Bots", timeout: 5))
+            let ivy = app.cells["bot-chats-drawer.primary.ivy"]
+            let research = app.cells["bot-chats-drawer.primary.research"]
+            XCTAssertTrue(ivy.waitForExistence(timeout: 10))
+            XCTAssertTrue(research.waitForExistence(timeout: 10))
+            XCTAssertGreaterThanOrEqual(ivy.frame.height, 44)
+            XCTAssertFalse(ivy.frame.intersects(research.frame))
+            let project = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'bot-chats-drawer.project.'")).firstMatch
+            XCTAssertTrue(project.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            shot("All Chats drawer")
+            let working = app.buttons["bot-chats-drawer.filter.working"]
+            working.tap()
+            XCTAssertTrue(working.wait(for: \.isSelected, toEqual: true, timeout: 5))
+            XCTAssertTrue(ivy.exists)
+            XCTAssertEqual(scope.value as? String, "Working · 1")
+            XCTAssertFalse(project.exists)
+            shot("Working filter")
+            working.tap()
+            XCTAssertTrue(project.waitForExistence(timeout: 5))
+            app.buttons["bot-chats-drawer.search"].tap()
+            let query = app.descendants(matching: .any)["bot-chats-drawer.query"].firstMatch
+            XCTAssertTrue(query.waitForExistence(timeout: 5))
+            dismissKeyboardTutorial(app)
+            query.typeText("Ivy")
+            XCTAssertTrue(research.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(ivy.exists)
+            app.buttons["bot-chats-drawer.back"].tap()
+            XCTAssertTrue(research.waitForExistence(timeout: 5))
+        }
         close.tap()
         XCTAssertTrue(overlay.waitForNonExistence(timeout: 5))
         XCTAssertTrue(composer.isHittable)

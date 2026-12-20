@@ -122,3 +122,4 @@ export function allowedSetting(key:string) {
 export type LocalSetting=string|boolean|number|string[]|Record<string,unknown>|Record<string,unknown>[]
 export type AdvancedPreferences=Record<string,LocalSetting>
 export const libraryKeys=new Set(['hq.prompts.library','hq.voice.wordFixes'])
+

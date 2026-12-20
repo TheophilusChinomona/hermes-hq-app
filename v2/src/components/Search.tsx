@@ -3,9 +3,10 @@ import { appProviders, marketplaceGroup, openRail, providerDetail, railItem } fr
 import { clawPinLabels, clawPlaces, clawSearchText, type ClawSection } from '../shared/clawSections'
 import {gatewayTools} from '../shared/gatewayTools'
 import {sessionPage} from '../sessionPage'
-import {ordinaryChat} from '../shared/sessionVisibility'
+import {mergeHistory, ordinaryChat} from '../shared/sessionVisibility'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { collect, useGatewayScope } from './sessionDirectory'
+import { DIRECTORY_CONCURRENCY, collect, useGatewayScope } from './sessionDirectory'
+import { currentReadEpoch, readCached, writeCached } from '../sessionReads'
 import { threadList } from '../threadViews'
 import {
   ArrowLeft,
@@ -33,6 +34,7 @@ import {
   modal,
   newChat,
   openAgent,
+  openBotInfo,
   openInspectorTab,
   selectBot,
   loadChat,
@@ -59,7 +61,7 @@ import { nativeEntries, openGateways, openNative, workspaceAliases } from '../na
 import { messageWords } from '../shared/voiceMemo'
 import { workPages, destinations } from '../workspace'
 import { GroupFace } from './Sidebar'
-import { LinkedFace, openLinkedBot, showLinkedBots } from './LinkedBots'
+import { LinkedFace, openLinkedBot, openLinkedProfile, showLinkedBots } from './LinkedBots'
 
 type Hit = {
   key?: string
@@ -111,16 +113,45 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         action: () => void selectBot(b.id),
       })
     }
+    const linkedActions: Hit[] = []
     for (const source of linkedBots ?? []) {
       for (const bot of source.bots) {
-        if (q && !matchWords([bot.name, '@' + bot.profile, source.name].join(' '), q)) continue
-        hits.push({
+        const identity = [bot.name, '@' + bot.profile, source.name].join(' ')
+        if (!q || matchWords(identity, q)) hits.push({
+          key: JSON.stringify(['linked', source.id, bot.profile]),
           section: 'Linked Bots',
           name: bot.name,
           detail: source.name + ' · @' + bot.profile,
-          icon: <LinkedFace profile={bot.profile} size={28} />,
+          icon: <LinkedFace bot={bot} size={28} />,
           action: () => void openLinkedBot(source.id, bot.profile),
         })
+        if (q && /\b(chats?|history|sessions?)\b/.test(q) &&
+          matchWords('Chats with Chat history sessions ' + identity, q)) hits.push({
+          key: JSON.stringify(['linked-history', source.id, bot.profile]),
+          section: 'Linked Bots',
+          name: 'Chats with ' + bot.name,
+          detail: source.name + ' · @' + bot.profile,
+          icon: <navigationIcons.history size={20} />,
+          action: () => openLinkedBot(source.id, bot.profile, true),
+        })
+        if (q && /\b(edit|face|avatar|photo|rename|info|manage|instructions|model|profile)\b/.test(q)) {
+          for (const [action, label, terms] of [
+            ['edit', 'Edit Bot', 'name face avatar photo rename'],
+            ['info', 'Bot Info', 'manage profile instructions model'],
+          ] as const) {
+            // Leave generic model and profile searches scoped to the current gateway.
+            if (matchWords(label + ' ' + terms, q) ||
+              !matchWords([label, terms, 'linked', identity].join(' '), q)) continue
+            linkedActions.push({
+              key: JSON.stringify(['linked', action, source.id, bot.profile]),
+              section: 'Linked Bots',
+              name: label + ' · ' + bot.name,
+              detail: 'Opens in ' + source.name + ' · @' + bot.profile,
+              icon: <LinkedFace bot={bot} size={28} />,
+              action: () => openLinkedProfile({ id: source.id, profile: bot.profile }, action),
+            })
+          }
+        }
       }
     }
     if (q) {
@@ -151,12 +182,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
             name: 'Bot Info',
             detail: active.name,
             icon: <GroupFace bot={active} size={28} />,
-            action: () =>
-              guardWorkspace(() => {
-                if (get().noChat) void selectBot(active.id)
-                else navigate('chat')
-                set({ manage: true, floatInfo: false })
-              }),
+            action: () => guardWorkspace(() => openBotInfo(active.id)),
           })
         if (!openClaw && matchWords('Compare Bots profiles handles skills folders',q))
           hits.push({
@@ -287,7 +313,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
       // “Main Bot” belongs to the new-chat preference. Keep the gateway
       // suggestion below settings while exact action names still win below.
       if (/bot|link|add open|main chat/.test(q) &&
-        matchWords('Add Bots from gateways linked individual OpenClaw Hermes main chat', q))
+        matchWords('Add Bots from another gateway other gateways linked individual OpenClaw Hermes main chat', q))
         hits.push({
           section: 'Gateways',
           name: 'Add Bots from gateways',
@@ -314,6 +340,14 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         })
       }
       const actions: (Hit & { aliases?: string })[] = [
+        {
+          section: 'Actions',
+          name: 'HQ 2 guide',
+          detail: 'Moving from HQ 1 to HQ 2',
+          aliases: 'v1 to v2 HQ 1 migration walkthrough tour upgrade',
+          icon: <BookOpen size={21} />,
+          action: () => modal('hq2Guide'),
+        },
         { section: 'Actions', name: 'New Bot', icon: <Plus />, action: () => modal('new') },
         { section: 'Actions', name: 'New chat', icon: <MessageCircle />, action: newChat },
         {
@@ -412,6 +446,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         }
       }
     }
+    hits.push(...linkedActions)
   }
   return <SearchMatches local={hits} {...{ search, profile, query, type, bots, botSettings, remote, openClaw }} />
 })
@@ -497,15 +532,28 @@ function SearchHistory(props: Palette) {
       show(undefined)
       return
     }
+    const cacheKey = 'search.history:' + JSON.stringify([profileId ?? '', q, search.ids])
+    const cached = readCached<{ rows: Found[]; cursor?: string }>(search.owner, cacheKey, {
+      maxAgeMs: 10_000,
+      profile: profileId,
+      domain: 'search',
+    })
+    if (cached) {
+      show({ search, rows: cached.value.rows, cursor: cached.value.cursor, busy: cached.stale })
+      if (!cached.stale) return
+    }
     const read = new AbortController()
     controller.current = read
     const { signal } = read
     const timer = setTimeout(() => {
-      show({ search, rows: [], busy: true })
+      if (!cached) show({ search, rows: [], busy: true })
+      const startedEpoch = currentReadEpoch()
       let error = ''
       void collect(search.ids, async (id) => {
         try {
-          const data = await sessionPage({ profile: id, query: q || undefined }, !!q, signal)
+          const data = await sessionPage({
+            profile: id, scope: profileId ? 'history' : undefined, query: q || undefined,
+          }, !!q, signal)
           const rows = q ? data.sessions : data.sessions.filter(ordinaryChat)
           return {
             matches: (profileId ? rows : rows.slice(0, 5)).map(row => ({ row, profile: id })),
@@ -516,12 +564,16 @@ function SearchHistory(props: Palette) {
           throw e
         }
       }, signal, ({ results, failures }, done) => {
+        const rows = [...results.values()].flatMap(r => r.matches)
+        const cursor = profileId ? results.get(profileId)?.cursor : undefined
+        if (done && !failures.length && !error) {
+          writeCached(search.owner, cacheKey, { rows, cursor }, { profile: profileId, domain: 'search', startedEpoch })
+        }
         show({
-          search, busy: !done, rows: [...results.values()].flatMap(r => r.matches),
-          cursor: profileId ? results.get(profileId)?.cursor : undefined,
+          search, busy: !done, rows, cursor,
           error: !profileId && failures.length ? 'Some Bots couldn’t load their history.' : error,
         })
-      })
+      }, { concurrency: DIRECTORY_CONCURRENCY, prioritize: get().active })
     }, profileId && !q ? 0 : 220)
     return () => {
       clearTimeout(timer)
@@ -535,10 +587,16 @@ function SearchHistory(props: Palette) {
     if (!profileId || !current?.cursor || current.busy || !signal) return
     show({ ...current, busy: true, error: undefined })
     try {
-      const data = await sessionPage({ profile: profileId, query: q || undefined, cursor: current.cursor }, !!q, signal)
+      const data = await sessionPage({
+        profile: profileId, scope: 'history', query: q || undefined, cursor: current.cursor,
+      }, !!q, signal)
       if (signal.aborted) return
-      const rows = data.sessions.filter(row => q || ordinaryChat(row)).map(row => ({ row, profile: profileId }))
-      show({ search, rows: [...current.rows, ...rows], cursor: data.next_cursor || undefined, busy: false })
+      // A live continuation may resolve to a scheduled parent on a later page.
+      const previous = new Map(current.rows.map(found => [found.row, found]))
+      const rows = mergeHistory([...previous.keys(), ...data.sessions])
+        .filter(row => q || ordinaryChat(row))
+        .map(row => previous.get(row) ?? { row, profile: profileId })
+      show({ search, rows, cursor: data.next_cursor || undefined, busy: false })
     } catch (e) {
       if (!signal.aborted) show({ ...current, error: errorText(e), busy: false })
     }

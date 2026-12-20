@@ -47,8 +47,7 @@ index 9abd39d..a2dc902 100644
  
      # Legacy ``custom_providers:`` list entries the migration left behind are
      # still routed at runtime (get_compatible_custom_providers), so they need a
-@@ -962,13 +980,32 @@ def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] =
-         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+@@ -963,12 +981,31 @@ def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] =
              cfg = load_config()
              providers = cfg.get("providers")
 -            created = _resolve_custom_endpoint_entry(

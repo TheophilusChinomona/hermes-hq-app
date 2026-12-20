@@ -8,7 +8,7 @@ import { Feedback, Section, Spinner, useResource } from './ui'
 export function useBotInstructions(profile: string, revision = 0) {
   const data = useResource(
     async () => {
-      const result = await window.hq.rpc(profile, 'profiles.describe', { name: profile })
+      const result = await window.hq.rpc(profile, 'profiles.describe', { name: profile, refresh: true })
       if (result.name !== profile) throw Error('This Bot changed. Reload its instructions.')
       return result
     },

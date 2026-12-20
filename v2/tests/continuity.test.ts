@@ -29,6 +29,30 @@ function fixture(t: TestContext) {
 const profile='echo', sid='lesson',key=keyFor(profile,sid)
 const ref={profile,key}
 
+test('a fast gateway reopen preserves the last Bot draft ahead of a stale offline selection', () => {
+  const last = 'ivy', main = keyFor(last)
+  const bots = [profile, last].map(name => toBot({name} as never))
+  const offline = snapshot({key, bots, threads: {
+    [key]: {...emptyThread(profile, sid), sid},
+    [main]: {...emptyThread(last), sid: 'garden'},
+  }} as unknown as State)
+  const read = (k:string) => k === main ? 'Water the garden' : ''
+  const view = warmStart(offline, read, last)!
+  assert.equal(view.active, last)
+  assert.equal(view.key, main)
+  assert.equal(view.threads?.[main].draft, 'Water the garden')
+  assert.equal(view.threads?.[key].draft, '')
+  const older = {...offline, chats: offline.chats.filter(c => c.key !== main)}
+  const uncached = warmStart(older, read, last)!
+  assert.equal(uncached.key, main)
+  assert.equal(uncached.threads?.[main], undefined)
+  assert.equal(warmStart(offline, () => '', last)?.key, key)
+  assert.equal(warmStart(offline, () => 'another draft', profile)?.key, key)
+  assert.equal(warmStart(offline, () => 'another draft', 'removed')?.key, key)
+  const hidden = bots.map(b => ({...b, hidden: b.id === last}))
+  assert.equal(warmStart({...offline, bots: hidden}, read, last)?.key, key)
+})
+
 test('offline copy is bounded and includes only settled, public text and inert labels', t=>{
   const {dir,continuity}=fixture(t)
   const file={id:'local-id',name:'brief.pdf',mime:'application/pdf',bytes:434,path:'/secret-location',url:'data:secret-body'}

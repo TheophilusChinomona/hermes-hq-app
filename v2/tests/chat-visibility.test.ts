@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chunks } from '../src/shared/chat-steps'
-import { assistantMedia, mediaWords } from '../src/shared/mediaText'
+import { assistantMedia, mediaWords, replyParts } from '../src/shared/mediaText'
+import { fitsPage, htmlDocument, pageReply } from '../src/shared/inlinePage'
+import { withoutImageEcho } from '../src/shared/generatedImage'
 import { emptyThread, eventIn, extractFiles, toMessages } from '../src/shared/messages'
 import type { Message } from '../src/shared/types'
 
@@ -162,6 +164,19 @@ test('a reply to another bot stays with its message, while a report back to the 
   assert.equal(chunks([{ ...peer, roomThread: 'room' }, reply], true).groups.length, 2)
 })
 
+test('only complete Bot replies can run HTML and page limits count UTF-8 bytes', () => {
+  const html = '<!doctype html>\n<HTML lang="en"><canvas></canvas></HTML>'
+  assert.ok(pageReply(assistant(html)) && htmlDocument(html))
+  assert.ok(!pageReply(person(html)))
+  for (const extra of [{ pending: true }, { protectedTurn: true }, { stopped: true }, { author: 'Ivy' },
+    { commentary: true }, { partialOutput: true }])
+    assert.ok(!pageReply(assistant(html, extra)))
+  for (const example of ['<button>Example</button>', '<html>unfinished', 'prefix\n<html></html>'])
+    assert.ok(!htmlDocument(example))
+  assert.ok(fitsPage('a'.repeat(2 * 1024 * 1024 - 1)))
+  assert.ok(!fitsPage('é'.repeat(1024 * 1024)))
+})
+
 test('assistant media and page directives become attached files, never raw paths or preview labels', () => {
   const source = [
     'File [Preview: hidden label](#preview:demo)',
@@ -298,4 +313,69 @@ test('legacy background completions fold with their replies and retain a visible
   assert.match(groups[2].activity![2].message!.text, /exit code 65/)
   assert.doesNotMatch(JSON.stringify(groups), /INTERNAL NOTIFICATION/)
   assert.equal(groups[3].message?.text, 'Everything passed on the latest run.')
+})
+
+test('delivered files keep their place in the reply', () => {
+  const layout = (text: string) => {
+    const reply = extractFiles(text)
+    return replyParts(reply.text, reply.files).map((p) => p.files?.map((f) => f.name) ?? p.text?.trim())
+  }
+  assert.deepEqual(
+    layout(
+      '**Ready.**\n\nMEDIA:/tmp/desktop.png\n\n**Open the page:**\n\nMEDIA:/tmp/index.html\n\n' +
+        '**Phone:**\n\nMEDIA:/tmp/phone.png\n\nTested.',
+    ),
+    [
+      '**Ready.**',
+      ['desktop.png'],
+      '**Open the page:**',
+      ['index.html'],
+      '**Phone:**',
+      ['phone.png'],
+      'Tested.',
+    ],
+  )
+  assert.deepEqual(layout('\n\nMEDIA:/tmp/a.png\nFirst\nMEDIA:/tmp/b.png\nMEDIA:/tmp/c.png'), [
+    ['a.png'],
+    'First',
+    ['b.png', 'c.png'],
+  ])
+  // A name inside a sentence stays there and its file follows the paragraph.
+  assert.deepEqual(layout('See /tmp/a.png for\nthe finish.\n\nThen rest.'), [
+    'See a.png for\nthe finish.',
+    ['a.png'],
+    'Then rest.',
+  ])
+  assert.deepEqual(layout('See /tmp/a.png now\n```\none\n\ntwo\n```'), [
+    'See a.png now\n```\none\n\ntwo\n```',
+    ['a.png'],
+  ])
+  // A spot of its own wins over an earlier mention.
+  assert.deepEqual(layout('I saved /tmp/a.png.\n\nHere:\nMEDIA:/tmp/a.png\nDone.'), [
+    'I saved a.png.\n\nHere:',
+    ['a.png'],
+    'Done.',
+  ])
+  // Definitions apply to the whole reply, so it stays in one piece.
+  assert.deepEqual(layout('See [this][1].\nMEDIA:/tmp/a.png\n\n[1]: https://example.test/'), [
+    'See [this][1].\n\n\n[1]: https://example.test/',
+    ['a.png'],
+  ])
+  const [file] = extractFiles('MEDIA:/tmp/a.png').files
+  for (const at of [-1, 1.5, 3, 99, NaN])
+    assert.deepEqual(
+      replyParts('First\nSecond', [{ ...file, at }]).map((p) => p.text),
+      [undefined, 'First\nSecond'],
+    )
+})
+
+test('removing a generated image echo keeps other files beside the same words', () => {
+  const reply = extractFiles(
+    'Made ![Oak](/tmp/oak.png) today.\n/tmp/oak.png\nNotes:\nMEDIA:/tmp/notes.pdf\nEnd.',
+  )
+  const row = withoutImageEcho({ id: 'a', role: 'assistant', time: 1, ...reply }, new Set(['/tmp/oak.png']))!
+  assert.deepEqual(
+    replyParts(row.text, row.files).map((p) => p.files?.map((f) => f.name) ?? p.text?.trim()),
+    ['Made  today.\n\nNotes:', ['notes.pdf'], 'End.'],
+  )
 })

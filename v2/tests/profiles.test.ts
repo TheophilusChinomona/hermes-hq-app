@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { editParams, Profiles } from '../electron/profiles'
-import { slug, toBot } from '../src/shared/identity'
+import { botSortTime, slug, toBot } from '../src/shared/identity'
+import { rosterCopy } from '../src/shared/continuity'
 import { validProfile } from '../electron/connection'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 import type { CanonicalProfileRow } from '../vendor/hermes/gateway-contract.generated'
@@ -56,6 +57,19 @@ test('bot appearance changes preserve the other HQ settings and use per-namespac
     { name: 'Editor', shape: 'heart', pinned: true, section: 'Work' },
   )
 })
+test('recent order uses mobile creation time only until the first chat, including offline', () => {
+  const created = 1_800_000_000_000
+  const row = { ...sample, ui_meta: { 'hermes-bots': { created } } }
+  const renamed = toBot({ ...row, ui_meta: editParams(row, { name: 'Iris' }).ui_meta })
+  assert.equal(renamed.lastActive, 0)
+  assert.equal(botSortTime(renamed), created)
+  assert.equal(botSortTime(rosterCopy([renamed])[0]), created)
+  assert.equal(botSortTime({ ...renamed, lastActive: created - 5000 }), created - 5000)
+  for (const value of [undefined, '1800000000000', -1, Infinity]) {
+    assert.equal(botSortTime(toBot({ ...sample, ui_meta: { 'hermes-bots': { created: value } } })), 0)
+  }
+})
+
 test('the primary profile stays reachable and unsafe names never reach a subprocess', () => {
   const row = { ...sample, name: 'default' }
   const edited = editParams(row, { pinned: false, hidden: true })
@@ -114,7 +128,10 @@ test('profile creation shares Hermes sign-in without duplicating messaging chann
   } as unknown as GatewayClient
   const manager = new Profiles(() => client)
   const args = { id: 'writer', color: '#112233', shape: 'sun', name: 'Writer', description: 'Notes' }
+  const start = Date.now()
   const bot = await manager.create(args)
+  assert.ok(bot.createdAt && bot.createdAt >= start && bot.createdAt <= Date.now())
+  assert.equal(bot.lastActive, 0)
   assert.equal(bot.shape, 'sun')
   await assert.rejects(manager.create(args), /unique profile/)
 })

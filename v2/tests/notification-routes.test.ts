@@ -10,7 +10,8 @@ import { planReminders } from '../src/shared/taskReminders'
 import type { Notice } from '../src/shared/notifications'
 
 const ctx = { gateway: 'studio', scope: 'a'.repeat(64), generation: () => 'first' }
-const notice: Notice = {
+// A notice saved by an older version may still carry a decision.
+const notice: Notice & { decision: unknown } = {
   profile: 'jasper',
   sid: 'example-session',
   eventId: 'private-event',

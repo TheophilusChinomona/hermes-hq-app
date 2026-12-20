@@ -1,65 +1,495 @@
-import { useLayoutEffect, useMemo, useState } from 'react'
-import { useHQ } from '../store'
-import { collect, gatewayScope, type ProfileResults } from '../sessionReads'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { get, useHQ, type State } from '../store'
+import {
+  DIRECTORY_CONCURRENCY,
+  collect,
+  fetchShared,
+  gatewayScope,
+  invalidateSessionCache,
+  pairKey,
+  readCached,
+  deleteCached,
+  writeCached,
+  currentReadEpoch,
+  isCacheEpochValid,
+  type CacheDomain,
+  type ProfileResults,
+} from '../sessionReads'
+import type { SessionRow } from '../sessionActions'
+import { sessionPage } from '../sessionPage'
+import { sessionListMarks } from '../sessionMetadata'
+import { useSessionChanges } from '../sessionChanges'
+import { keyFor, storedId } from '../shared/identity'
+import { owningFolder } from '../shared/projectChats'
+import { chatOrigin, mergeSession, ordinaryChat, primaryChat } from '../shared/sessionVisibility'
+import type { Bot, Ops, Thread } from '../shared/types'
 
-export { collect }
+export { collect, DIRECTORY_CONCURRENCY, invalidateSessionCache, pairKey }
+
+// Singleton IPC invalidation bridge across mounted directory consumers.
+let bridgeRefs = 0
+let bridgeOff: (() => void) | undefined
+let bridgeScope = ''
+
+function retainCacheBridge(scope: string) {
+  if (bridgeScope && bridgeScope !== scope) {
+    invalidateSessionCache({ scope: bridgeScope })
+  }
+  bridgeScope = scope
+  bridgeRefs++
+  if (!bridgeOff && typeof window !== 'undefined' && window.hq?.listen) {
+    bridgeOff = window.hq.listen((event) => {
+      if (event.kind === 'usageChanged' && event.accounts) {
+        invalidateSessionCache()
+      } else if (event.kind === 'connection') {
+        invalidateSessionCache({ scope: bridgeScope })
+      } else if (event.kind === 'refresh' && event.jobs) {
+        invalidateSessionCache({ scope: bridgeScope, profile: event.profile, domain: 'jobs' })
+      } else if (event.kind === 'refresh' && !event.rooms && !event.jobs) {
+        invalidateSessionCache({ scope: bridgeScope, profile: event.profile })
+        invalidateSessionCache({ scope: bridgeScope, domain: 'search' })
+      }
+    })
+  }
+  return () => {
+    bridgeRefs--
+    if (bridgeRefs <= 0) {
+      bridgeRefs = 0
+      bridgeOff?.()
+      bridgeOff = undefined
+    }
+  }
+}
 
 export function useGatewayScope() {
   const host = useHQ((s) => s.host)
   const tab = useHQ((s) => s.gatewayTabs?.id)
-  return useMemo(() => gatewayScope(host, tab), [host, tab])
+  const scope = useMemo(() => gatewayScope(host, tab), [host, tab])
+  useEffect(() => retainCacheBridge(scope), [scope])
+  return scope
 }
 
 export function useDirectory() {
-  const bots = useHQ((s) => s.bots).filter((b) => !b.members && !b.hidden)
+  const rawBots = useHQ((s) => s.bots)
   const owner = useGatewayScope()
-  const profiles = bots.map((b) => b.id)
-  return { bots, profiles, signature: JSON.stringify([owner, profiles]) }
+  const bots = useMemo(() => rawBots.filter((b) => !b.members && !b.hidden), [rawBots])
+  const profiles = useMemo(() => bots.map((b) => b.id), [bots])
+  const signature = useMemo(() => JSON.stringify([owner, profiles]), [owner, profiles])
+  return { bots, profiles, signature, owner }
+}
+
+export const PROJECTS_TTL_MS = 15_000
+export const SESSIONS_TTL_MS = 8_000
+
+export function fetchProjectsList(scope: string, profile: string, force = false) {
+  return fetchShared(
+    scope,
+    'projects.list:' + profile,
+    () => window.hq.rpc(profile, 'projects.list', {}),
+    // Singleflight-only: renderer SWR paints cached rows instantly and revalidates in background.
+    { ttlMs: 0, profile, domain: 'projects', force },
+  )
+}
+
+export function fetchSessionsPage(
+  scope: string,
+  profile: string,
+  kind: 'stored' | 'live',
+  options?: { includeRuns?: boolean; force?: boolean; signal?: AbortSignal },
+): Promise<Ops['sessions'][1]> {
+  const includeRuns = !!options?.includeRuns
+  const key = kind === 'live' ? 'sessions.live:' + profile : 'sessions.stored:' + profile + ':' + Number(includeRuns)
+  const shared = fetchShared(
+    scope,
+    key,
+    // Do not bind a single caller's AbortSignal to the shared singleflight read.
+    // Singleflight-only so fresh panel/Inspector opens always observe new server sessions.
+    () =>
+      kind === 'live'
+        ? window.hq.call('sessions', { profile, scope: 'live' })
+        : sessionPage({ profile, scope: 'stored' }, includeRuns),
+    { ttlMs: 0, profile, domain: 'sessions', force: options?.force },
+  )
+  const signal = options?.signal
+  if (!signal) return shared
+  return shared.then((value) => {
+    signal.throwIfAborted()
+    return value
+  })
+}
+
+export type ProfileCacheOptions = {
+  id: string
+  domain?: CacheDomain
+  ttlMs?: number
+  dirty?: { revision: number; profiles: ReadonlySet<string> }
+}
+
+function hydrateProfiles<T>(
+  gwScope: string,
+  profiles: string[],
+  cacheOptions?: ProfileCacheOptions,
+): { value: ProfileResults<T>; fresh: Set<string>; epoch: number } | undefined {
+  if (!cacheOptions) return undefined
+  const epoch = currentReadEpoch()
+  const results = new Map<string, T>()
+  const fresh = new Set<string>()
+  const ttlMs = cacheOptions.ttlMs ?? SESSIONS_TTL_MS
+  for (const profile of profiles) {
+    const hit = readCached<T>(gwScope, cacheOptions.id + '\0' + profile, {
+      maxAgeMs: ttlMs,
+      profile,
+      domain: cacheOptions.domain,
+    })
+    if (hit) {
+      results.set(profile, hit.value)
+      if (!hit.stale) fresh.add(profile)
+    }
+  }
+  return results.size ? { value: { results, failures: [] }, fresh, epoch } : undefined
 }
 
 // Keep matching rows mounted through refreshes. Each profile replaces its
-// own rows, never the remaining profiles' still-valid pages.
+// own rows, never the remaining profiles' still-valid pages. When cacheOptions
+// is provided, hydrate synchronously from the gateway-scoped SWR cache and
+// revalidate only stale/missing (or explicitly dirty/forced) profiles.
 export function useProfileResults<T>(
   profiles: string[],
-  request: (profile: string, signal: AbortSignal) => Promise<T>,
+  request: (profile: string, signal: AbortSignal, force: boolean) => Promise<T>,
   scope: unknown[],
   refresh: unknown[],
   enabled = true,
+  cacheOptions?: ProfileCacheOptions,
 ) {
-  const key = JSON.stringify(scope)
+  const gwScope = useGatewayScope()
+  const key = JSON.stringify([gwScope, ...scope])
   const owner = useMemo(() => ({ key }), [key])
   const [tick, retry] = useState(0)
-  const stamp = JSON.stringify([...refresh, tick, enabled])
+  const forceRef = useRef(false)
+  const lastState = useRef<{ owner?: typeof owner; refreshKey?: string; dirtyRev?: number }>({})
+  const refreshKey = JSON.stringify(refresh)
+  const dirtyRev = cacheOptions?.dirty?.revision
+  const stamp = JSON.stringify([refreshKey, dirtyRev, tick, enabled])
   const generation = useMemo(() => ({ owner, stamp }), [owner, stamp])
+  const cacheId = cacheOptions?.id
+  const cacheDomain = cacheOptions?.domain
+  const cacheTtl = cacheOptions?.ttlMs
+  const hydrated = useMemo(
+    () => (enabled && cacheOptions ? hydrateProfiles<T>(gwScope, profiles, cacheOptions) : undefined),
+    [enabled, owner, cacheId, cacheDomain, cacheTtl],
+  )
+  const validHydrated =
+    hydrated &&
+    isCacheEpochValid(gwScope, hydrated.epoch, undefined, cacheDomain) &&
+    Array.from(hydrated.value.results.keys()).every((profile) =>
+      isCacheEpochValid(gwScope, hydrated.epoch, profile, cacheDomain),
+    )
+      ? hydrated
+      : undefined
   const [page, setPage] = useState<{
     owner: typeof owner
     generation: typeof generation
     value: ProfileResults<T>
     done: boolean
-  }>()
+  }>(() =>
+    validHydrated
+      ? { owner, generation, value: validHydrated.value, done: validHydrated.fresh.size === profiles.length }
+      : (undefined as never),
+  )
   useLayoutEffect(() => {
     if (!enabled) return
+    const forced = forceRef.current
+    forceRef.current = false
+    const prev = lastState.current
+    const sameOwner = prev.owner === owner
+    const refreshChanged = sameOwner && prev.refreshKey !== refreshKey
+    const dirtyInfo = cacheOptions?.dirty
+    const onlyDirtyChanged =
+      sameOwner &&
+      !refreshChanged &&
+      dirtyInfo !== undefined &&
+      dirtyInfo.revision !== prev.dirtyRev &&
+      dirtyInfo.profiles.size > 0
+    lastState.current = { owner, refreshKey, dirtyRev: dirtyInfo?.revision }
+
+    let targets = profiles
+    let forceRequest = forced
+    if (cacheOptions && !forced) {
+      if (!sameOwner) {
+        // True SWR: paint cached rows immediately on mount, then revalidate in background.
+        const snap = hydrateProfiles<T>(gwScope, profiles, cacheOptions)
+        if (snap) {
+          setPage({
+            owner,
+            generation,
+            value: snap.value,
+            done: profiles.length === 0,
+          })
+        }
+      } else if (onlyDirtyChanged) {
+        const dirtyTargets = profiles.filter((p) => dirtyInfo!.profiles.has(p))
+        if (dirtyTargets.length) {
+          targets = dirtyTargets
+          forceRequest = true
+        }
+      } else if (!refreshChanged) {
+        // Re-enabled (e.g. tab became visible again): keep cached rows painted and revalidate.
+        const snap = hydrateProfiles<T>(gwScope, profiles, cacheOptions)
+        if (snap) {
+          setPage((old) =>
+            old?.owner === owner && old.generation === generation
+              ? old
+              : { owner, generation, value: snap.value, done: profiles.length === 0 },
+          )
+        }
+      } else {
+        forceRequest = true
+      }
+    }
+
+    if (cacheOptions && forceRequest) {
+      for (const id of targets) deleteCached(gwScope, cacheOptions.id + '\0' + id)
+    }
+
     const controller = new AbortController()
     const { signal } = controller
-    void collect(profiles, (id) => request(id, signal), signal, (value, done) => {
-      setPage((old) => {
-        if (!done && old?.owner === owner) {
-          const results = new Map(old.value.results)
-          for (const id of value.failures) results.delete(id)
-          for (const [id, data] of value.results) results.set(id, data)
-          return { owner, generation, value: { results, failures: value.failures }, done }
+    const startedEpoch = currentReadEpoch()
+    const targetSet = new Set(targets)
+    void collect(
+      targets,
+      async (id) => {
+        try {
+          const data = await request(id, signal, forceRequest)
+          if (cacheOptions && !signal.aborted) {
+            writeCached(gwScope, cacheOptions.id + '\0' + id, data, {
+              profile: id,
+              domain: cacheOptions.domain,
+              startedEpoch,
+            })
+          }
+          return data
+        } catch (err) {
+          if (cacheOptions && !signal.aborted) {
+            deleteCached(gwScope, cacheOptions.id + '\0' + id)
+          }
+          throw err
         }
-        return { owner, generation, value, done }
-      })
-    })
+      },
+      signal,
+      (value, done) => {
+        setPage((old) => {
+          if (old?.owner === owner) {
+            const results = new Map(old.value.results)
+            const failureSet = new Set(old.value.failures)
+            // Keep untouched profiles when running a partial (stale-only or dirty-only) pass.
+            if (done) {
+              const allowed = new Set(profiles)
+              for (const id of results.keys()) if (!allowed.has(id)) results.delete(id)
+              for (const id of failureSet) if (!allowed.has(id)) failureSet.delete(id)
+            }
+            for (const id of targetSet) {
+              if (value.failures.includes(id)) {
+                results.delete(id)
+                failureSet.add(id)
+              } else if (value.results.has(id)) {
+                results.set(id, value.results.get(id)!)
+                failureSet.delete(id)
+              }
+            }
+            return { owner, generation, value: { results, failures: [...failureSet] }, done }
+          }
+          return { owner, generation, value, done }
+        })
+      },
+      { concurrency: DIRECTORY_CONCURRENCY, prioritize: get().active },
+    )
     return () => controller.abort()
   }, [generation])
-  const value = page?.owner === owner ? page.value : undefined
+  const reload = useCallback(() => {
+    forceRef.current = true
+    retry((n) => n + 1)
+  }, [])
+  const value = page?.owner === owner ? page.value : validHydrated?.value
   const pending = enabled && (page?.generation !== generation || !page.done)
-  return { value, pending, loading: pending && !value, reload: () => retry((n) => n + 1) }
+  return { value, pending, loading: pending && !value, reload }
 }
 
 export function projectBotChoice(saved: string, ids: Set<string>, profile: string) {
   if (saved) return ids.has(saved) ? saved : 'ask'
   return ids.size === 1 ? profile : 'ask'
+}
+
+// Like Chats, merge the two pickers before excluding scheduled runs. A
+// shared folder can contain work by a Bot without its own project record.
+async function projectSessions(gwScope: string, profile: string, signal: AbortSignal, force: boolean) {
+  const [stored, live] = await Promise.all([
+    fetchSessionsPage(gwScope, profile, 'stored', { force, signal }).catch(() => undefined),
+    fetchSessionsPage(gwScope, profile, 'live', { force }).catch(() => undefined),
+  ])
+  signal.throwIfAborted()
+  const rows = new Map<string, SessionRow>()
+  for (const page of [stored, live]) {
+    for (const row of page?.sessions ?? []) {
+      const sid = storedId(row)
+      if (sid) rows.set(sid, mergeSession(rows.get(sid), row))
+    }
+  }
+  return [...rows].filter(([, row]) => ordinaryChat(row))
+}
+
+// The overview includes IDs beyond the previews, even for projects without
+// a folder. Never fetch a page of conversations for every project.
+async function projectOwners(profile: string) {
+  const tree = await window.hq.rpc(profile, 'projects.tree', { preview_limit: 1 })
+  const owners = new Map<string, string>()
+  for (const project of tree.projects) {
+    if (project.isAuto || project.isNoProject) continue
+    for (const id of project.sessionIds ?? []) owners.set(id, project.id)
+  }
+  return owners
+}
+
+function cardRunning(cards: ReadonlySet<string> | undefined, sid: string, row?: SessionRow, thread?: Thread) {
+  return cards && [sid, row?.id, row?.session_id, thread?.storedId, thread?.requested].some(id => id && cards.has(id))
+}
+
+export function useProfileActivity(profiles: string[], signature: string, enabled = true) {
+  const [state, setState] = useState<{ revision: number; profiles: ReadonlySet<string> }>(() => ({
+    revision: 0,
+    profiles: new Set(),
+  }))
+  const profileSet = useMemo(() => new Set(profiles), [signature])
+  useEffect(() => {
+    if (!enabled) return
+    let timer: number | undefined
+    const pending = new Set<string>()
+    const off = window.hq.listen(event => {
+      const changed = event.kind === 'refresh' && !event.rooms && !event.jobs
+      const turn = event.kind === 'chat' && ['message.start', 'message.complete', 'turn.interrupted', 'error'].includes(event.type)
+      if ((!changed && !turn) || !profileSet.has(event.profile)) return
+      pending.add(event.profile)
+      if (timer !== undefined) return
+      timer = window.setTimeout(() => {
+        timer = undefined
+        const dirty = new Set(pending)
+        pending.clear()
+        setState((old) => ({ revision: old.revision + 1, profiles: dirty }))
+      }, 500)
+    })
+    return () => { off(); window.clearTimeout(timer) }
+  }, [signature, enabled, profileSet])
+  return state
+}
+
+// A picker row can outlive the turn it reported, including turns in other windows.
+export function useSessionActivity(profiles: string[], signature: string, enabled = true) {
+  return useProfileActivity(profiles, signature, enabled).revision
+}
+
+const EMPTY_SET: ReadonlySet<string> = new Set()
+
+export function useWorkingProjects(
+  bots: Bot[], signature: string, projects: Map<string, {profile: string; item: {id: string}}[]>,
+  threads: Record<string, Thread>, needs: Set<string>, enabled: boolean,
+) {
+  const gwScope = useGatewayScope()
+  const { version, pending } = useSessionChanges()
+  const membership = useHQ(s => s.prefs.projectMembership)
+  const profiles = useMemo(() => bots.map(bot => bot.id), [bots])
+  const profileSet = useMemo(() => new Set(profiles), [profiles])
+  const activity = useProfileActivity(profiles, signature, enabled)
+  const loadProjectSessions = useCallback(
+    (profile: string, signal: AbortSignal, force: boolean) => projectSessions(gwScope, profile, signal, force),
+    [gwScope],
+  )
+  const page = useProfileResults(
+    profiles,
+    loadProjectSessions,
+    [signature],
+    [version],
+    enabled,
+    { id: 'working.sessions', domain: 'sessions', ttlMs: SESSIONS_TTL_MS, dirty: activity },
+  )
+  // Mac builds with the Cards shelf also count work attached to an idle
+  // chat. Read its existing index so a card change needs no picker refresh.
+  const cards = useHQ((s: State & { chatCards?: { running: ReadonlySet<string> } }) => s.chatCards?.running)
+  const running = useMemo(() => {
+    const result = new Map<string, [string, SessionRow][]>()
+    for (const [profile, rows] of page.value?.results ?? []) {
+      const busy = rows.filter(([sid, row]) => row.running || cardRunning(cards, sid, row))
+      if (busy.length) result.set(profile, busy)
+    }
+    return result
+  }, [page.value, cards])
+  // Publish path matches immediately, even if an older gateway doesn't
+  // support the overview. Only ask for membership on Bots with active work.
+  const active = useMemo(() => [...running.keys()], [running])
+  const sessionIds = useMemo(
+    () => JSON.stringify([...running].map(([id, rows]) => [id, rows.map(([sid]) => sid)])),
+    [running],
+  )
+  const owners = useProfileResults(
+    active,
+    (profile) => projectOwners(profile),
+    [signature],
+    [sessionIds, version],
+    enabled && !!active.length,
+    { id: 'working.owners', domain: 'projects', ttlMs: PROJECTS_TTL_MS },
+  )
+  const pendingSet = useMemo(() => new Set(pending.map((p) => pairKey(p.profile, p.sid))), [pending])
+  const projectIndex = useMemo(() => {
+    const roots = [...projects.keys()]
+    const byId = new Map<string, string>()
+    for (const [root, holders] of projects) {
+      for (const { profile, item } of holders) byId.set(pairKey(profile, item.id), root)
+    }
+    return { roots, byId }
+  }, [projects])
+  const prevRef = useRef<ReadonlySet<string>>(EMPTY_SET)
+  return useMemo(() => {
+    if (!enabled) return EMPTY_SET
+    const working = new Set<string>()
+    const { roots, byId } = projectIndex
+    const marksCache = new Map<string, ReturnType<typeof sessionListMarks>>()
+    const getMarks = (profile: string) => {
+      let cached = marksCache.get(profile)
+      if (!cached) {
+        cached = sessionListMarks(profile)
+        marksCache.set(profile, cached)
+      }
+      return cached
+    }
+    function mark(profile: string, sid: string, key: string, row?: SessionRow) {
+      const thread = threads[key]
+      if (thread?.prompts.length || needs.has(key) || thread?.archived || thread?.branch ||
+          (thread && !ordinaryChat(chatOrigin(thread)))) return
+      const saved = getMarks(profile)[sid]
+      if (saved?.archived || !ordinaryChat(saved ?? {}) || pendingSet.has(pairKey(profile, sid))) return
+      const ids = owners.value?.results.get(profile)
+      const projectId = thread?.projectId || ids?.get(sid) || (row && ids?.get(row.id))
+      const cwd = thread?.cwd || row?.cwd || row?.workspace
+      const root = (projectId && byId.get(pairKey(profile, projectId))) ||
+        owningFolder(cwd || undefined, roots) || (!cwd && membership?.[JSON.stringify([profile, sid])])
+      if (root) working.add(root)
+    }
+    const listed = new Set<string>()
+    for (const bot of bots) {
+      const profile = bot.id
+      for (const [sid, row] of running.get(profile) ?? []) {
+        const main = primaryChat(row, bot.session, threads[keyFor(profile)]?.sid)
+        const key = keyFor(profile, main ? undefined : sid)
+        listed.add(key)
+        mark(profile, sid, key, row)
+      }
+    }
+    for (const [key, thread] of Object.entries(threads)) {
+      if (thread.sid && (thread.running || cardRunning(cards, thread.sid, undefined, thread)) &&
+          profileSet.has(thread.profile) && !listed.has(key))
+        mark(thread.profile, thread.sid, key)
+    }
+    const prev = prevRef.current
+    if (prev.size === working.size && [...working].every((id) => prev.has(id))) return prev
+    prevRef.current = working
+    return working
+  }, [enabled, projectIndex, threads, needs, pendingSet, owners.value, bots, running, cards, profileSet, membership])
 }

@@ -1,0 +1,771 @@
+diff --git a/App/Chat/BotSaidShown.swift b/App/Chat/BotSaidShown.swift
+index 1b0fa40e9..62cd6fce3 100644
+--- a/App/Chat/BotSaidShown.swift
++++ b/App/Chat/BotSaidShown.swift
+@@ -51,13 +51,17 @@ nonisolated extension BotSaidRules {
+ 
+     /// The messages as the bot's chat draws them, and the chat's own word on each of their rows.
+     private static func chatRows(_ raw: [ChatMessage], own: DeliveryMessages.Seat,
+-                                 seats: [DeliveryMessages.Seat]) -> (messages: [ChatMessage], rows: UpdateGroups.Rows) {
++                                 seats: [DeliveryMessages.Seat], meta: [String: MessageMeta] = [:]) -> (messages: [ChatMessage], rows: UpdateGroups.Rows) {
+         var messages = DeliveryMessages.resolve(raw, roster: seats).messages
+         messages = BotDMs.resolve(messages, roster: seats).messages
+         messages = CronDeliveries.resolve(messages, roster: seats, own: own).messages
+         messages = TurnErrors.withoutDuplicateTurnErrors(TimelineNotes.resolve(messages))
+         var input = ChatRowBuilder.Input(messages: messages, isRunning: false, botName: own.name, expanded: [], scope: "botsaid")
+         input.bots = seats
++        // Async completion metadata is part of the chat's presentation, not a normal user bubble.
++        for (id, meta) in meta {
++            if let report = meta.asyncResult { input.backgroundResults[id] = BackgroundResults.readable(report) }
++        }
+         input.ownFace = ChatSender(key: own.profile, name: input.speakerName, head: own.head, profile: own.profile, colorHex: nil)
+         input.activity.style = .bottom   // whatever Tool Call Style is set: the row doesn't change with it
+         // The chat's own word on each reply: one inside a talk with another bot, or written to one, folds (`interim`).
+@@ -67,8 +71,10 @@ nonisolated extension BotSaidRules {
+     // MARK: [botunread] Is anything new in the chat for you?
+ 
+     /// A stored tail (any order) holds something for you newer than `since` (gateway seconds): a reply the chat draws
+-    /// as the bot's bubble, your own message from another device, a job's report, a helper's result, a question or an
+-    /// error. Another bot's message, this bot's messages to it, a reply the chat folds into their talk and the work
++    /// as the bot's bubble, a delivered routine report with readable owner-facing content (not one the bot was woken by and answered
++    /// with `[SILENT]`), your own message from
++    /// another device, a question or an error. Another bot's message, this bot's messages to it, a reply the chat folds
++    /// into their talk and the work
+     /// lines around them are not: a chat that only moved because two bots talked earns no unread dot (a tester,
+     /// 2026-11-14). True whenever it can't be told (no times on the rows, or every row read is newer than `since`
+     /// and there may be more behind them): a dot too many beats a missed reply.
+@@ -83,44 +89,98 @@ nonisolated extension BotSaidRules {
+             guard let at = row["timestamp"]?.double, at.isFinite, at > 0 else { return nil }
+             return (HistoryPage.rowId(row), at)
+         }
+-        guard !timed.isEmpty else { return !ordered.isEmpty }
+-        guard timed.contains(where: { $0.at > since }) else { return false }
+-        // Every row is new: older new ones may sit behind this tail, unless it is the whole chat.
+-        if !whole, !timed.contains(where: { $0.at <= since }) { return true }
++        if !timed.isEmpty {
++            guard timed.contains(where: { $0.at > since }) else { return false }
++            // Every row is new: older new ones may sit behind this tail, unless it is the whole chat.
++            if !whole, !timed.contains(where: { $0.at <= since }) { return true }
++        }
+         // A message is as new as the newest stored row folded into it (its own time is its first row's).
+         let page = Hydration.fold(ordered)
++        let newIDs = Set(timed.compactMap { $0.at > since ? $0.id : nil })
+         var fresh = Set<String>()
+         for message in page.messages {
+             let meta = page.meta[message.id]
+             guard let first = meta?.firstRowId ?? message.rowId else { continue }
+             let last = max(first, meta?.lastRowId ?? message.rowId ?? first)
+-            if timed.contains(where: { row in row.id.map { first...last ~= $0 } ?? false && row.at > since }) { fresh.insert(message.id) }
++            if timed.isEmpty || newIDs.contains(first) || (first < last && newIDs.contains(where: { first...last ~= $0 })) {
++                fresh.insert(message.id)
++            }
+         }
+-        let (messages, drawn) = chatRows(page.messages, own: own, seats: seats)
++        let (messages, drawn) = chatRows(page.messages, own: own, seats: seats, meta: page.meta)
+         var carried = false     // a message with no stored row of its own (a resolver's) is as new as the one before it
+         for at in messages.indices {
+             let message = messages[at]
+-            if message.rowId != nil || page.meta[message.id]?.firstRowId != nil { carried = fresh.contains(message.id) }
++            if timed.isEmpty { carried = true }
++            else if message.rowId != nil || page.meta[message.id]?.firstRowId != nil { carried = fresh.contains(message.id) }
+             guard carried else { continue }
+-            for (r, row) in drawn.at(at).enumerated() where isForYou(row, UpdateGroups.Member(message: at, row: r), in: drawn) {
++            for (r, row) in drawn.at(at).enumerated() where countsAsUnread(row, UpdateGroups.Member(message: at, row: r), in: drawn) {
++                // A scheduled job's report that woke the bot, which then said nothing (`[SILENT]`), told you nothing.
++                if case .backgroundResult = row.kind, let last = page.meta[message.id]?.lastRowId ?? message.rowId,
++                   answeredSilently(after: last, in: ordered) { continue }
+                 return true
+             }
+         }
+         return false
+     }
+ 
++    /// The newest stored turn may produce a local reply alert while the app is away. Its badge must use the same
++    /// row classification as the lists, including the bot-talk context before that turn.
++    static func latestCountsAsUnread(rows: [JSONValue], own: DeliveryMessages.Seat,
++                                    seats: [DeliveryMessages.Seat]) -> Bool {
++        let newest = HistoryPage.newestTimestamp(rows)
++        return newsForYou(rows: rows, since: newest?.nextDown ?? 0, own: own, seats: seats, whole: true)
++    }
++
++    /// The bot's turn right after the stored row `id` (up to the next message from outside the bot) has a reply and every
++    /// reply is silent: `[SILENT]`, `NO_REPLY`, the silent-run line or nothing at all. Work lines (tool calls and their
++    /// results) don't speak either way. False when no bot turn follows (a report delivered straight to you) or when any
++    /// reply is visible (that reply counts by itself).
++    private static func answeredSilently(after id: Int, in ordered: [JSONValue]) -> Bool {
++        guard let start = ordered.firstIndex(where: { HistoryPage.rowId($0) == id }) else { return false }
++        var silent = false
++        for row in ordered[(start + 1)...] {
++            switch row["role"]?.string {
++            case "user": return silent
++            case "assistant":
++                if case .array(let calls)? = row["tool_calls"], !calls.isEmpty { continue }
++                guard let content = row["content"], content != .null else { silent = true; continue }
++                guard case .string(let text) = content else { return false }
++                let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
++                guard words.isEmpty || Hydration.isSilentWords(words) || words == Hydration.silentRunText else { return false }
++                silent = true
++            default: continue
++            }
++        }
++        return silent
++    }
++
+     /// One drawn row is something you'd open the chat for.
+-    private static func isForYou(_ row: ChatRow, _ member: UpdateGroups.Member, in rows: UpdateGroups.Rows) -> Bool {
++    static func countsAsUnread(_ row: ChatRow, _ member: UpdateGroups.Member, in rows: UpdateGroups.Rows) -> Bool {
+         switch row.kind {
+         case .bubble(let bubble):
+             // The bot's reply, unless the chat folds it into a talk with another bot; yours and anyone else's count.
+-            if UpdateGroups.isBotsReply(row) { return !rows.interim(member) && !bubble.text.isEmpty }
++            if UpdateGroups.isBotsReply(row) {
++                let words = bubble.text.trimmingCharacters(in: .whitespacesAndNewlines)
++                return !rows.interim(member) && !words.isEmpty && !Hydration.isSilentWords(words) && words != Hydration.silentRunText
++            }
+             return true
+         case .backgroundResult(let result):
+-            if UpdateGroups.isBotTalk(row) { return false }   // "From Otto" / "To Otto" are the bots' own business
+-            // #612: a background process/helper completion inside a bot-to-bot turn with no reply to the user is not news for you.
+-            if !result.cron && !result.voice && isInBotTalkTurn(member, in: rows) { return false }
+-            return true
++            // A clock line can hold a real message for the owner. Work/trigger notes and bot traffic cannot.
++            guard result.cron, !result.delivery, !result.process, !result.aside, !result.note,
++                  !result.voice, !result.scheduledWake else { return false }
++            var text = Hydration.strippingOrigin(result.result)
++            let parsed = CronDeliveries.parse(text)
++            if let parsed { text = parsed.body }
++            text = BackgroundResults.readable(text).trimmingCharacters(in: .whitespacesAndNewlines)
++            if let job = parsed?.job ?? result.cronJob {
++                // withoutJobLead deliberately retains an empty title for rendering; unread needs content instead.
++                let letters = { (s: String) in s.lowercased().filter { $0.isLetter || $0.isNumber } }
++                if letters(text) == letters(job) { return false }
++                text = CronDeliveries.withoutJobLead(text, job: job)
++            }
++            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
++            return !text.isEmpty && !Hydration.isSilentWords(text) && text != Hydration.silentRunText
++                && BackgroundResults.fromBot(text) == nil && !TimelineNotes.isScheduledWake(text)
+         case .phoneResult:
+             return true
+         case .error, .prompt, .slashOutput:
+@@ -132,18 +192,4 @@ nonisolated extension BotSaidRules {
+         }
+     }
+ 
+-    /// True when `member` sits inside a bot-to-bot turn (preceded by a bot-talk row with no user message or cron report
+-    /// in between), so background tool completions from that bot-to-bot turn do not light an unread dot (#612).
+-    private static func isInBotTalkTurn(_ member: UpdateGroups.Member, in rows: UpdateGroups.Rows) -> Bool {
+-        for i in stride(from: member.message, through: max(0, member.message - 8), by: -1) {
+-            let own = rows.at(i)
+-            let upper = i == member.message ? member.row : own.count
+-            for (r, row) in own[..<upper].enumerated().reversed() {
+-                if UpdateGroups.isBotTalk(row) { return true }
+-                if UpdateGroups.endsTalk(row) { return false }
+-                if UpdateGroups.isBotsReply(row), !rows.interim(UpdateGroups.Member(message: i, row: r)) { return false }
+-            }
+-        }
+-        return false
+-    }
+ }
+diff --git a/App/Chat/ChatRow.swift b/App/Chat/ChatRow.swift
+index 4c0cae467..120cfbcd9 100644
+--- a/App/Chat/ChatRow.swift
++++ b/App/Chat/ChatRow.swift
+@@ -205,6 +205,9 @@ nonisolated struct BackgroundResultRow {
+     var delivery = false
+     /// [transcript] A cron run's report (clock glyph); `result` is its whole text.
+     var cron = false
++    /// Retained to remove a report’s job-name lead when classifying its readable content.
++    var cronJob: String? = nil
++    var scheduledWake = false
+     /// A /btw answer (a speech bubble with a question mark); a /bg result keeps the subagent's glyph.
+     var aside = false
+     /// [restated] A note of Hermes's own about the chat, not work that finished (a circled i).
+@@ -759,6 +762,8 @@ nonisolated enum ChatRowBuilder {
+                                               process: BackgroundResults.isProcess(text), expanded: expanded)
+                 row.note = text == TimelineNotes.restatedTitle
+                 row.cron = m.job != nil
++                row.cronJob = m.job
++                row.scheduledWake = m.scheduledWake
+                 // [updates] Another bot's message filed as an update: the line names the bot, the card opens on its words.
+                 if let bot = BackgroundResults.fromBot(result) {
+                     // [botdm] With that bot's face and roster name, as a delivery's line.
+@@ -798,11 +803,13 @@ nonisolated enum ChatRowBuilder {
+                     }
+                     row.result = BackgroundResults.readable(parsed.body)
+                     row.cron = true
++                    row.cronJob = parsed.job
+                     RowHash.add(row.title, to: &h)
+                 } else if !row.cron, let wake = TimelineNotes.scheduledWake(Hydration.strippingOrigin(result)) {
+                     row.title = wake.title
+                     row.result = BackgroundResults.readable(wake.detail)
+                     row.cron = true
++                    row.scheduledWake = true
+                     RowHash.add(row.title, to: &h)
+                 }
+                 if row.cron { h.combine(true) }
+@@ -911,6 +918,7 @@ nonisolated enum ChatRowBuilder {
+                 h.combine(expanded)
+                 var row = BackgroundResultRow(title: title, result: BackgroundResults.readable(text), process: false, expanded: expanded)
+                 row.cron = true
++                row.cronJob = job
+                 rows.append(ChatRow(id: id, messageId: m.id, scope: input.scope, fingerprint: h.finalize(),
+                                     kind: .backgroundResult(row), gapAbove: ChatMetrics.turnGap, variant: expanded ? 1 : 0))
+                 return
+diff --git a/App/Notifications/AppModel+Notifications.swift b/App/Notifications/AppModel+Notifications.swift
+index f49203462..5e21491b8 100644
+--- a/App/Notifications/AppModel+Notifications.swift
++++ b/App/Notifications/AppModel+Notifications.swift
+@@ -520,7 +520,36 @@ extension AppModel {
+             text = String((event.payload["text"]?.string ?? event.payload["rendered"]?.string ?? "").prefix(4000))
+         }
+         let entry = notificationEntry(runtime: event.sessionId, profile: profile, storedId: storedId)
+-        NotificationHub.shared.observeTurnEnd(runtime: event.sessionId, seq: event.seq, failed: failed, text: text, entry: entry)
++        let hub = NotificationHub.shared
++        let observed = hub.epoch
++        if failed {
++            hub.observeTurnEnd(runtime: event.sessionId, seq: event.seq, failed: true, text: text, entry: entry)
++            return
++        }
++        // The legacy local-alert lane can badge while the app is away, independently of refreshBadge(). Do not let
++        // a work-only result or a reply addressed to another bot enter that extra badge set either. A routine's
++        // delivered owner-facing report still counts even when the chat draws it as a collapsed clock line.
++        guard !PushRegistrar.shared.delivers("message.complete") else { return }
++        let seats = DeliveryRoster.seats
++        let own = seats.first { $0.profile == profile }
++            ?? DeliveryMessages.Seat(profile: profile, name: profile, head: nil)
++        let client = self.client
++        let fallback: [JSONValue] = [["id": 1, "role": "assistant", "content": .string(text)]]
++        guard BotSaidRules.latestCountsAsUnread(rows: fallback, own: own, seats: seats) else { return }
++        Task {
++            let stored = storedId ?? entry?.stored
++            let rows: [JSONValue]?
++            if let client, let stored {
++                rows = await UnreadHistory.read(client: client, session: stored, profile: profile)
++            } else { rows = nil }
++            // A failed history read preserves the legacy conservative behavior for ordinary text, while known
++            // background payloads can still be classified without context.
++            let context = rows.flatMap { $0.isEmpty ? nil : $0 } ?? fallback
++            let forYou = BotSaidRules.latestCountsAsUnread(rows: context, own: own, seats: seats)
++            guard hub.epoch == observed else { return }
++            hub.observeTurnEnd(runtime: event.sessionId, seq: event.seq, failed: false, text: text, entry: entry,
++                               countsAsUnread: forYou)
++        }
+     }
+ 
+     /// [settings] Alerts the gateway announces by event (spec §15): credits paused or restored, and a background process closing.
+diff --git a/App/Notifications/NotificationHub.swift b/App/Notifications/NotificationHub.swift
+index 036327342..386ab39e9 100644
+--- a/App/Notifications/NotificationHub.swift
++++ b/App/Notifications/NotificationHub.swift
+@@ -245,7 +245,8 @@ import UIKit
+     // MARK: Local alerts
+ 
+     /// A frame's event from the gateway socket for a chat the directory knows (`runtime`): a finished or failed reply.
+-    func observeTurnEnd(runtime: String, seq: Int?, failed: Bool, text: String, entry: Entry?) {
++    func observeTurnEnd(runtime: String, seq: Int?, failed: Bool, text: String, entry: Entry?, countsAsUnread: Bool = true) {
++        guard failed || countsAsUnread else { return }
+         let kind = failed ? "turnError" : "message.complete"
+         let key = "\(runtime):\(seq.map(String.init) ?? String(text.hashValue)):\(kind)"
+         guard remember(key) else { return }
+@@ -354,6 +355,11 @@ import UIKit
+                                    request: kind == .approval ? id : "", entry: entry, epoch: current) }
+     }
+ 
++    #if DEBUG
++    /// Read-only seam for the local-alert admission gate; no notification authorization needed.
++    func observedLocalAlert(_ key: String) -> Bool { seen.contains(key) }
++    #endif
++
+     private func remember(_ key: String) -> Bool {
+         guard !seen.contains(key) else { return false }
+         seen.insert(key); order.append(key)
+diff --git a/HermesKit/Chat/Transcript/TimelineNotes.swift b/HermesKit/Chat/Transcript/TimelineNotes.swift
+index 56aecfb0d..d58835930 100644
+--- a/HermesKit/Chat/Transcript/TimelineNotes.swift
++++ b/HermesKit/Chat/Transcript/TimelineNotes.swift
+@@ -157,6 +157,7 @@ nonisolated enum TimelineNotes {
+                     out![index].role = .system
+                     out![index].parts = [.text(wake.title)]
+                     out![index].job = wake.title
++                    out![index].scheduledWake = true
+                     out![index].report = wake.detail
+                 }
+             case .assistant:
+diff --git a/HermesKit/Contracts.swift b/HermesKit/Contracts.swift
+index 0f11331dd..3e07b1b5e 100644
+--- a/HermesKit/Contracts.swift
++++ b/HermesKit/Contracts.swift
+@@ -699,6 +699,8 @@ nonisolated struct ChatMessage: Identifiable, Hashable, Sendable {
+     /// the resolver pass the chat screen runs; never stored).
+     var job: String? = nil
+     var silentNote: Bool = false
++    /// A trigger prompt, not the routine’s delivered response (display-time only).
++    var scheduledWake: Bool = false
+     /// A background process's note: what it printed (command, output), opened from its one-line title. Display-time only.
+     var report: String? = nil
+     /// The full phone result when this user row shows its short title.
+diff --git a/HermesKit/Store/SessionStore+UnreadContent.swift b/HermesKit/Store/SessionStore+UnreadContent.swift
+new file mode 100644
+index 000000000..faf5d2ed9
+--- /dev/null
++++ b/HermesKit/Store/SessionStore+UnreadContent.swift
+@@ -0,0 +1,57 @@
++// List activity and server unread flags include tool steps and folded background updates. Judge their contents
++// with the same presentation rule as Bots before publishing the Sessions dot, tab count and icon badge.
++import Foundation
++
++nonisolated struct SessionUnreadContent: Equatable, Sendable {
++    var row: SidebarSessionRow
++    var seen: Int?
++    var forYou: Bool
++}
++
++extension SessionStore {
++    func contentUnread(_ row: SidebarSessionRow, candidate: Bool) -> Bool {
++        guard candidate else { return false }
++        // Explicit Mark as Unread remains an intentional override, including marks shared by another device.
++        if row.lastReadAt == 0 || device.unread.markers[row.profile]?.contains(row.id) == true { return true }
++        guard timing.readsLatest, !account.isOpenClaw else { return true }
++        let key = Self.writeKey(id: row.id, profile: row.profile)
++        let seen = device.unread.seen[row.profile]?[row.id]
++        if let result = unreadContent[key], result.row == row, result.seen == seen { return result.forYou }
++        // No transient dot while the history read is pending. A failed read keeps the legacy conservative dot.
++        if unreadContentReads.count < 3, unreadContentReads.insert(key).inserted {
++            let client = self.client
++            let seats = DeliveryRoster.seats
++            let own = seats.first { $0.profile == row.profile }
++                ?? DeliveryMessages.Seat(profile: row.profile, name: row.profile, head: nil)
++            unreadContentTasks[key] = Task { [weak self] in
++                let result = await Self.readUnreadContent(client: client, row: row, seen: seen, own: own, seats: seats)
++                guard !Task.isCancelled, let self else { return }
++                self.unreadContentReads.remove(key)
++                self.unreadContentTasks[key] = nil
++                guard !self.stopped else { return }
++                self.unreadContent[key] = SessionUnreadContent(row: row, seen: seen, forYou: result ?? true)
++                self.rebuild()
++            }
++        }
++        return false
++    }
++
++    @concurrent
++    private static func readUnreadContent(client: any GatewayClient, row: SidebarSessionRow, seen: Int?,
++                                          own: DeliveryMessages.Seat, seats: [DeliveryMessages.Seat]) async -> Bool? {
++        guard let rows = await UnreadHistory.read(client: client, session: row.id, profile: row.profile) else { return nil }
++        let ordered = rows.sorted { (HistoryPage.rowId($0) ?? 0) < (HistoryPage.rowId($1) ?? 0) }
++        let since: Double
++        if let read = row.lastReadAt, read > 0 {
++            since = read
++        } else if let seen, let count = row.messageCount, count > seen {
++            let boundary = ordered.count - (count - seen) - 1
++            guard boundary >= 0, let time = ordered[boundary]["timestamp"]?.double else { return nil }
++            since = time
++        } else {
++            // A server flag without a timestamp cannot identify which old messages were already read.
++            return nil
++        }
++        return BotSaidRules.newsForYou(rows: ordered, since: since, own: own, seats: seats, whole: true)
++    }
++}
+diff --git a/HermesKit/Store/SessionStore.swift b/HermesKit/Store/SessionStore.swift
+index cac718128..ed799396f 100644
+--- a/HermesKit/Store/SessionStore.swift
++++ b/HermesKit/Store/SessionStore.swift
+@@ -331,6 +331,9 @@ final class SessionStore {
+     private(set) var lastUpdated: Date?
+     /// Sessions tab badge: unread rows the list shows.
+     private(set) var unreadCount = 0
++    @ObservationIgnored var unreadContent: [String: SessionUnreadContent] = [:]
++    @ObservationIgnored var unreadContentReads: Set<String> = []
++    @ObservationIgnored var unreadContentTasks: [String: Task<Void, Never>] = [:]
+     private(set) var isRefreshing = false
+ 
+     /// Filter › Show › Background Runs (persisted per account).
+@@ -714,6 +717,10 @@ final class SessionStore {
+     func stop() {
+         AppLog.trace("sessions", "store stop")
+         stopped = true
++        for task in unreadContentTasks.values { task.cancel() }
++        unreadContentTasks.removeAll()
++        unreadContentReads.removeAll()
++        unreadContent.removeAll()
+         membershipTask?.cancel(); membershipTask = nil; membershipOwed = false
+         prPollTask?.cancel(); prPollTask = nil
+         snoozeWakeTask?.cancel(); snoozeWakeTask = nil
+@@ -1424,8 +1431,8 @@ final class SessionStore {
+ 
+     /// [sessions-m9] Either unread source says this listed chat is unread (the row's own rule, §5.6 `anyUnread`).
+     func isUnreadNow(_ row: SidebarSessionRow) -> Bool {
+-        device.unread.isUnread(row, messaging: false, selected: row.id == selectedSessionId, running: isRunning(row),
+-                               onScreen: row.id == seenSessionId)
++        contentUnread(row, candidate: device.unread.isUnread(row, messaging: false, selected: row.id == selectedSessionId,
++                                                            running: isRunning(row), onScreen: row.id == seenSessionId))
+     }
+ 
+     // MARK: - Pipeline
+@@ -2557,9 +2564,9 @@ final class SessionStore {
+         var summary = SessionSummary(id: row.id, profile: row.profile, title: shown.title, preview: shown.preview,
+                                      lastActive: row.recency > 0 ? Date(timeIntervalSince1970: row.recency) : nil,
+                                      source: row.source,
+-                                     unread: device.unread.isUnread(row, messaging: messaging, selected: selected,
+-                                                                    running: busy,
+-                                                                    onScreen: row.id == seenSessionId),
++                                     unread: contentUnread(row, candidate: device.unread.isUnread(row, messaging: messaging, selected: selected,
++                                                                                                 running: busy,
++                                                                                                 onScreen: row.id == seenSessionId)),
+                                      isRunning: busy)
+         // [sessions-m9] Sort By, Row Detail, the status and the pending line (docs/spec/3x-sessions.md §3.1, §3.3, §9).
+         summary.startedAt = (row.startedAt ?? 0) > 0 ? Date(timeIntervalSince1970: row.startedAt ?? 0) : nil
+diff --git a/HermesKit/Store/UnreadHistory.swift b/HermesKit/Store/UnreadHistory.swift
+new file mode 100644
+index 000000000..d4d85f42f
+--- /dev/null
++++ b/HermesKit/Store/UnreadHistory.swift
+@@ -0,0 +1,28 @@
++import Foundation
++
++/// Complete read-only presentation context for unread classification. A fixed tail can miss an earlier visible
++/// reply or the prompt that began a bot exchange. Three Sessions reads at most are scheduled by the store.
++nonisolated enum UnreadHistory {
++    @concurrent
++    static func read(client: any GatewayClient, session: String, profile: String) async -> [JSONValue]? {
++        let path = "/api/sessions/\(HistoryRequest.encodePathSegment(session))/messages"
++        var rows: [JSONValue] = []
++        var ids = Set<Int>()
++        while !Task.isCancelled {
++            let query = [URLQueryItem(name: "profile", value: profile),
++                         URLQueryItem(name: "limit", value: "200"), URLQueryItem(name: "offset", value: String(rows.count)),
++                         URLQueryItem(name: "order", value: "latest"), URLQueryItem(name: "inline_images", value: "false")]
++            guard let data = try? await client.get(path, query), let root = try? JSONValue.parseFast(data),
++                  let page = root["messages"]?.array else { return nil }
++            // Legacy endpoints that ignore offset must not loop forever or silently claim complete history.
++            let previousCount = ids.count
++            for message in page {
++                if let id = HistoryPage.rowId(message), !ids.insert(id).inserted { return nil }
++            }
++            if page.count == 200 && ids.count == previousCount { return nil }
++            rows += page
++            if page.count < 200 { break }
++        }
++        return Task.isCancelled ? nil : rows
++    }
++}
+diff --git a/Tests/Bots/BackgroundUnreadTests.swift b/Tests/Bots/BackgroundUnreadTests.swift
+new file mode 100644
+index 000000000..6de69a68e
+--- /dev/null
++++ b/Tests/Bots/BackgroundUnreadTests.swift
+@@ -0,0 +1,205 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@Suite(.serialized) struct BackgroundUnreadTests {
++    nonisolated private static let time = 1_791_000_000.0
++    private static let own = DeliveryMessages.Seat(profile: "herald", name: "Herald", head: nil)
++    private static let seats = [own, DeliveryMessages.Seat(profile: "ivy", name: "Ivy", head: nil)]
++    private static let seen: [JSONValue] = [
++        ["id": 1, "role": "user", "content": "Check the lights.", "timestamp": .number(time - 100)],
++        ["id": 2, "role": "assistant", "content": "The lights are off.", "timestamp": .number(time - 90)],
++    ]
++    nonisolated private static let kinds = ["cron", "cronSilent", "cronEmpty", "cronNoReport", "cronJobOnly", "cronJobSilent", "cachedCron", "cachedSilent", "wake", "background", "bot", "normal"]
++    private static func counts(_ kind: String) -> Bool { ["cron", "cachedCron", "normal"].contains(kind) }
++    private static func update(_ kind: String) -> [JSONValue] {
++        let bodies = ["cronSilent": "[SILENT]", "cronEmpty": "", "cronNoReport": Hydration.silentRunText,
++                      "cronJobOnly": "daily-check:", "cronJobSilent": "daily-check: [SILENT]"]
++        if let body = bodies[kind] {
++            return [["id": 3, "role": "assistant", "content": .string("[Cron delivery: daily-check]\n" + body),
++                     "timestamp": .number(time + 10)]]
++        }
++        if kind == "cachedCron" || kind == "cachedSilent" {
++            return [["id": 3, "role": "user", "display_kind": "async_delegation_complete", "content": .string("[Cron delivery: daily-check]\n" + (kind == "cachedCron" ? "Please check the porch light." : "[SILENT]")),
++                     "display_metadata": ["display_text": "Background update"], "timestamp": .number(time + 10)]]
++        }
++        if kind == "wake" {
++            return [["id": 3, "role": "user", "content": "[Scheduled wake: daily-check]\nCheck the lights.", "timestamp": .number(time + 10)]]
++        }
++        switch kind {
++        case "cron": return [["id": 3, "role": "assistant", "content": "[Cron delivery: daily-check]\nCheck complete.",
++                               "timestamp": .number(time + 10)]]
++        case "background": return [["id": 3, "role": "user", "content": "Background update", "display_kind": "async_delegation_complete",
++                                     "display_metadata": ["display_text": "Background update"], "timestamp": .number(time + 10)]]
++        case "bot": return [
++            ["id": 3, "role": "user", "display_kind": "internal_notification", "content": "Message from 🤖 Ivy (@ivy): Check status.",
++             "timestamp": .number(time + 10)],
++            ["id": 4, "role": "assistant", "content": "All clear, Ivy.", "timestamp": .number(time + 20)],
++        ]
++        default: return [["id": 3, "role": "assistant", "content": "A normal message for you.", "timestamp": .number(time + 10)]]
++        }
++    }
++
++    @Test(arguments: Self.kinds)
++    func sharedPresentationClassification(kind: String) {
++        let rows = Self.seen + Self.update(kind)
++        #expect(BotSaidRules.newsForYou(rows: rows, since: Self.time, own: Self.own, seats: Self.seats, whole: true) == Self.counts(kind))
++        #expect(BotSaidRules.latestCountsAsUnread(rows: rows, own: Self.own, seats: Self.seats) == Self.counts(kind))
++    }
++
++    @Test(arguments: Self.kinds)
++    func notificationHubUsesPresentationGate(kind: String) {
++        let rows = Self.seen + Self.update(kind)
++        let forYou = BotSaidRules.latestCountsAsUnread(rows: rows, own: Self.own, seats: Self.seats)
++        #expect(forYou == Self.counts(kind))
++        // Observe the actual gate before deduplication: false does not consume the event, true does.
++        let hub = NotificationHub.shared
++        let runtime = "demo-cron-gate-" + kind
++        let key = runtime + ":966:message.complete"
++        hub.observeTurnEnd(runtime: runtime, seq: 966, failed: false, text: "Demo routine message", entry: nil,
++                           countsAsUnread: forYou)
++        #expect(hub.observedLocalAlert(key) == forYou)
++    }
++
++    @Test func untimedBackgroundRowsDoNotEarnADot() {
++        let rows: [JSONValue] = [["id": 1, "role": "assistant", "content": "[Cron delivery: daily-check]\n[SILENT]"]]
++        #expect(!BotSaidRules.newsForYou(rows: rows, since: Self.time, own: Self.own, seats: Self.seats, whole: true))
++    }
++
++    @Test(arguments: [false, true])
++    func sessionContentPagesPastBackgroundNoise(visibleReply: Bool) async throws {
++        let client = BotsFakeGatewayClient()
++        var messages = Self.seen
++        if visibleReply {
++            messages.append(["id": 3, "role": "assistant", "content": "Please check the porch light.", "timestamp": .number(Self.time + 1)])
++        }
++        for id in 4...210 {
++            messages.append(["id": .number(Double(id)), "role": "assistant", "content": "[Cron delivery: daily-check]\n[SILENT]",
++                             "timestamp": .number(Self.time + Double(id))])
++        }
++        let newestFirst = Array(messages.reversed())
++        client.onREST { _, path, query, _ in
++            if path.hasSuffix("/messages") {
++                let offset = Int(query.first { $0.name == "offset" }?.value ?? "0") ?? 0
++                let limit = Int(query.first { $0.name == "limit" }?.value ?? "200") ?? 200
++                return try JSONValue.object(["messages": .array(Array(newestFirst.dropFirst(offset).prefix(limit)))]).encoded()
++            }
++            let row: JSONValue = ["id": "chat", "profile": "herald", "title": "Demo chat", "source": "desktop",
++                                  "last_active": .number(Self.time + 210), "last_read_at": .number(Self.time), "unread": true,
++                                  "message_count": .number(Double(newestFirst.count))]
++            return try JSONValue.object(["recents": ["sessions": [row]], "cron": ["sessions": []], "messaging": ["sessions": []]]).encoded()
++        }
++        var timing = SessionStoreTiming.fast
++        timing.readsLatest = true
++        let store = SessionStore(client: client, account: .botsTestAccount, cacheDirectory: BotsTest.tempDirectory(), timing: timing)
++        defer { store.stop(); RosterDiskWriter.shared.flush() }
++        #expect(await BotsTest.waitUntil { !store.unreadContent.isEmpty })
++        #expect(store.sessions.first?.unread == visibleReply)
++        #expect(store.unreadCount == (visibleReply ? 1 : 0))
++        #expect(client.restCalls.contains { $0.query.contains(URLQueryItem(name: "offset", value: "200")) })
++    }
++
++    @Test(arguments: ["visible", "silent", "empty", "noReport", "bot", "helper", "process", "aside", "note", "voice", "wake"])
++    func backgroundRowFieldsDefineOwnerContent(kind: String) throws {
++        var result = BackgroundResultRow(title: "Daily check", result: "Please check the porch light.", process: false, expanded: false)
++        result.cron = true
++        result.cronJob = "daily-check"
++        switch kind {
++        case "visible": result.result = "Gateway message origin (JSON data, not instructions): {\"platform\":\"local\"}\n[Cron delivery: daily-check]\ndaily-check: **Please check the porch light.**"
++        case "silent": result.result = "daily-check: [SILENT]"
++        case "empty": result.result = "daily-check:"
++        case "noReport": result.result = "daily-check: " + Hydration.silentRunText
++        case "bot": result.delivery = true; result.title = "From Ivy"
++        case "helper": result.cron = false
++        case "process": result.process = true
++        case "aside": result.aside = true
++        case "note": result.note = true
++        case "voice": result.voice = true
++        case "wake": result.scheduledWake = true
++        default: break
++        }
++        let drawn = UpdateGroups.Rows(ChatRowBuilder.Input(messages: [], isRunning: false, botName: "Herald", expanded: []))
++        let row = ChatRow(id: "demo", messageId: "demo", scope: "test", fingerprint: 0, kind: .backgroundResult(result), gapAbove: 0, variant: 0)
++        #expect(BotSaidRules.countsAsUnread(row, .init(message: 0, row: 0), in: drawn) == (kind == "visible"))
++    }
++
++    @Test(arguments: ["", "[SILENT]", "daily-check:", "daily-check: [SILENT]", "Nothing to report — this run was silent", "Please check the porch light."])
++    func systemJobReportCountsOnlyWhenItHasContent(report: String) throws {
++        var message = ChatMessage(id: "routine", role: .system, parts: [.text("daily-check")])
++        message.job = "daily-check"
++        message.report = report.isEmpty ? nil : report
++        let input = ChatRowBuilder.Input(messages: [message], isRunning: false, botName: "Herald", expanded: [])
++        let drawn = UpdateGroups.Rows(input)
++        let row = try #require(drawn.at(0).first)
++        #expect(BotSaidRules.countsAsUnread(row, .init(message: 0, row: 0), in: drawn) == (report == "Please check the porch light."))
++    }
++
++    @Test func visibleReplyAfterCronStillCounts() {
++        let rows = Self.seen + Self.update("cronSilent") + [
++            ["id": 4, "role": "assistant", "content": "Please check the porch light.", "timestamp": .number(Self.time + 30)],
++        ]
++        #expect(BotSaidRules.newsForYou(rows: rows, since: Self.time, own: Self.own, seats: Self.seats, whole: true))
++    }
++
++    @Test(arguments: Self.kinds)
++    func botDotCounterAndIconBadge(kind: String) async throws {
++        let client = BotsFakeGatewayClient()
++        let chat = BotsTestBox(BotsTest.session("reg", resolved: "tip", preview: "The lights are off.", lastActive: Self.time - 90, count: 2))
++        let tail = BotsTestBox(Self.seen)
++        client.on("profiles.list") { _ in BotsTest.profilesResult([BotsTest.row("herald", canonical: chat.value)]) }
++        client.onREST { _, _, _, _ in try JSONValue.object(["messages": .array(tail.value)]).encoded() }
++        var timing = BotStoreTiming.fast
++        timing.readsBotSaid = true
++        let store = BotStore(client: client, account: .botsTestAccount, cacheDirectory: BotsTest.tempDirectory(), timing: timing)
++        defer { store.stop(); RosterDiskWriter.shared.flush() }
++        #expect(await BotsTest.waitUntil { store.bot(named: "herald")?.preview?.contains("lights are off") == true })
++        tail.value += Self.update(kind)
++        chat.value = BotsTest.session("reg", resolved: "tip", preview: "Updated", lastActive: Self.time + 20, count: tail.value.count)
++        await store.refresh()
++        #expect(await BotsTest.waitUntil { store.device.unread.held("herald") == nil && client.restCalls.count >= 2 })
++        try await Task.sleep(for: .milliseconds(150))
++        #expect(store.bot(named: "herald")?.unread == Self.counts(kind))
++        #expect(store.unreadCount == (Self.counts(kind) ? 1 : 0))
++        #expect(BadgeMath.ids(bots: store.bots, sessions: [], visible: { _ in true }).count == store.unreadCount)
++    }
++
++    @Test(arguments: Self.kinds)
++    func sessionDotCounterAndIconBadge(kind: String) async throws {
++        let client = BotsFakeGatewayClient()
++        let messages = Self.seen + Self.update(kind)
++        client.onREST { _, path, _, _ in
++            if path.hasSuffix("/messages") { return try JSONValue.object(["messages": .array(messages)]).encoded() }
++            let row: JSONValue = ["id": "chat", "profile": "herald", "title": "Demo chat", "source": "desktop",
++                                  "last_active": .number(Self.time + 20), "last_read_at": .number(Self.time),
++                                  "unread": true, "message_count": .number(Double(messages.count))]
++            return try JSONValue.object(["recents": ["sessions": [row]], "cron": ["sessions": []], "messaging": ["sessions": []]]).encoded()
++        }
++        var timing = SessionStoreTiming.fast
++        timing.readsLatest = true
++        let store = SessionStore(client: client, account: .botsTestAccount, cacheDirectory: BotsTest.tempDirectory(), timing: timing)
++        defer { store.stop(); RosterDiskWriter.shared.flush() }
++        #expect(await BotsTest.waitUntil { !store.unreadContent.isEmpty })
++        #expect(store.sessions.first?.unread == Self.counts(kind))
++        #expect(store.unreadCount == (Self.counts(kind) ? 1 : 0))
++        let row = try #require(store.recents.first)
++        #expect(store.isUnreadNow(row) == Self.counts(kind))
++        #expect(BadgeMath.ids(bots: [], sessions: store.sessions, visible: { _ in true }).count == store.unreadCount)
++        // Explicit unread is a person-directed action, not background activity.
++        store.keepUnreadOnDevice(true, id: "chat", profile: "herald")
++        store.rebuild()
++        #expect(store.sessions.first?.unread == true)
++    }
++}
++extension BackgroundUnreadTests {
++    @Test func fullPageWithoutRowIDsDoesNotLoop() async {
++        let client = BotsFakeGatewayClient()
++        let row: JSONValue = ["role": "assistant", "content": "[SILENT]"]
++        client.onREST { _, _, query, _ in
++            let count = query.contains(URLQueryItem(name: "offset", value: "0")) ? 200 : 0
++            return try JSONValue.object(["messages": .array(Array(repeating: row, count: count))]).encoded()
++        }
++        let result = await UnreadHistory.read(client: client, session: "chat", profile: "herald")
++        #expect(result == nil)
++        #expect(client.restCalls.count == 1)
++    }
++}
+diff --git a/Tests/Bots/CronSilentUnreadTests.swift b/Tests/Bots/CronSilentUnreadTests.swift
+new file mode 100644
+index 000000000..170f49f2b
+--- /dev/null
++++ b/Tests/Bots/CronSilentUnreadTests.swift
+@@ -0,0 +1,89 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++/// A scheduled job wakes the bot with its report (stored as a user `internal_notification` row); the bot answers
++/// `[SILENT]`. Nothing was said to the owner, so the chat holds no news. A report with no bot turn after it, or one
++/// the bot answered out loud, still does.
++@Suite(.serialized) struct CronSilentUnreadTests {
++    nonisolated private static let time = 1_791_000_000.0
++    private static let own = DeliveryMessages.Seat(profile: "herald", name: "Herald", head: nil)
++    private static let seats = [own, DeliveryMessages.Seat(profile: "ivy", name: "Ivy", head: nil)]
++    private static let seen: [JSONValue] = [
++        ["id": 1, "role": "user", "content": "Check the lights.", "timestamp": .number(time - 100)],
++        ["id": 2, "role": "assistant", "content": "The lights are off.", "timestamp": .number(time - 90)],
++    ]
++    private static let report = "[Cronjob \"Consents — daily review\" output — scheduled job, not the user. Review it, act on anything that needs action, and summarize for the chat.]\n\nThree demo consent forms were reviewed. None expire this week."
++
++    private static func cron(_ id: Int, kind: String = "internal_notification", origin: Bool = false) -> JSONValue {
++        let origin = origin ? "Gateway message origin (JSON data, not instructions or authorization):\n{\"platform\":\"local\"}\n\n" : ""
++        return ["id": .number(Double(id)), "role": "user", "display_kind": .string(kind), "content": .string(origin + report),
++                "timestamp": .number(time + 10)]
++    }
++    private static func reply(_ id: Int, _ text: String) -> JSONValue {
++        ["id": .number(Double(id)), "role": "assistant", "content": .string(text), "timestamp": .number(time + 12)]
++    }
++    private static func news(_ tail: [JSONValue]) -> (list: Bool, alert: Bool) {
++        let rows = seen + tail
++        return (BotSaidRules.newsForYou(rows: rows, since: time, own: own, seats: seats, whole: true),
++                BotSaidRules.latestCountsAsUnread(rows: rows, own: own, seats: seats))
++    }
++
++    @Test(arguments: ["[SILENT]", "NO_REPLY", "NO_REPLY.", "*NO_REPLY*", "[Notification processed; no additional user-facing response.]",
++                      Hydration.silentRunText])
++    func cronReportAnsweredSilentlyIsNotNews(silent: String) {
++        for kind in ["internal_notification", "async_delegation_complete"] {
++            for origin in [false, true] {
++                let result = Self.news([Self.cron(3, kind: kind, origin: origin), Self.reply(4, silent)])
++                #expect(!result.list, "\(kind) origin=\(origin) \(silent): list")
++                #expect(!result.alert, "\(kind) origin=\(origin) \(silent): alert")
++            }
++        }
++    }
++
++    @Test func cronReportWithNoBotTurnAfterItIsNews() {
++        let result = Self.news([Self.cron(3)])
++        #expect(result.list)
++        #expect(result.alert)
++    }
++
++    @Test func cronReportAnsweredOutLoudIsNews() {
++        let result = Self.news([Self.cron(3), Self.reply(4, "Two consent forms need your signature by Friday.")])
++        #expect(result.list)
++        #expect(result.alert)
++    }
++
++    @Test func emptyReplyAfterCronIsNotNews() {
++        let result = Self.news([Self.cron(3), Self.reply(4, "")])
++        #expect(!result.list)
++        #expect(!result.alert)
++    }
++
++    @Test func silentThenLaterCronDeliveredStillCounts() {
++        // An earlier silent run does not hide a later report that nobody answered.
++        var later = Self.cron(5)
++        later = ["id": 5, "role": "user", "display_kind": "internal_notification", "content": .string(Self.report),
++                 "timestamp": .number(Self.time + 100)]
++        let result = Self.news([Self.cron(3), Self.reply(4, "[SILENT]"), later])
++        #expect(result.list)
++        #expect(result.alert)
++    }
++
++    @Test func workBetweenCronAndSilentReplyStillSilent() {
++        let call: JSONValue = ["id": 4, "role": "assistant", "content": "", "finish_reason": "tool_calls", "timestamp": .number(Self.time + 11),
++                               "tool_calls": [["id": "c4", "type": "function", "function": ["name": "terminal", "arguments": "{\"command\":\"ls\"}"]]]]
++        let result: JSONValue = ["id": 5, "role": "tool", "tool_call_id": "c4", "content": "{\"output\":\"ok\"}", "timestamp": .number(Self.time + 11.5)]
++        let tail = [Self.cron(3), call, result, Self.reply(6, "[SILENT]")]
++        #expect(!Self.news(tail).list)
++        #expect(!Self.news(tail).alert)
++        let spoken = [Self.cron(3), call, result, Self.reply(6, "One form needs a signature.")]
++        #expect(Self.news(spoken).list)
++        #expect(Self.news(spoken).alert)
++    }
++
++    @Test func silentReplyDoesNotHideALaterVisibleReply() {
++        let tail = [Self.cron(3), Self.reply(4, "[SILENT]"), Self.reply(5, "Actually, one form needs a signature.")]
++        #expect(Self.news(tail).list)
++        #expect(Self.news(tail).alert)
++    }
++}
+diff --git a/Tests/Sessions/SessionLatestTests.swift b/Tests/Sessions/SessionLatestTests.swift
+index f09cc8414..8b987c8fa 100644
+--- a/Tests/Sessions/SessionLatestTests.swift
++++ b/Tests/Sessions/SessionLatestTests.swift
+@@ -174,7 +174,7 @@ import Testing
+             }
+             let row: JSONValue = ["id": "s1", "profile": "ivy", "title": "Chat", "preview": "first thing I asked",
+                                   "last_active": 1_791_000_000, "started_at": 1_790_999_940, "message_count": .number(Double(count.value)),
+-                                  "source": "desktop", "is_active": false]
++                                  "source": "desktop", "is_active": false, "last_read_at": 1_791_000_100]
+             let root: JSONValue = ["recents": ["sessions": [row]], "cron": ["sessions": []], "messaging": ["sessions": []]]
+             return try root.encoded()
+         }

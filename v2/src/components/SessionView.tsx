@@ -1,5 +1,5 @@
 import { sessionOrderKey } from '../shared/sessionVisibility'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, ListFilter } from 'lucide-react'
 import { millis, record } from '../shared/identity'
 import { stringList, type AdvancedPreferences } from '../shared/sync'
@@ -77,14 +77,26 @@ export function saveView(change: AdvancedPreferences) {
 }
 export function useSessionFilters<T extends Entry>(source: T[], loading = false) {
   const filtersPref = useHQ((s) => s.prefs.sessionFilters)
-  const states = stringList(filtersPref?.states).filter((v) => statuses.includes(v))
-  const folders = stringList(filtersPref?.folders)
-  const choices = [...new Set([...folders, ...source.map((c) => sessionFolder(c.row))])].sort()
-  const filtered = source.filter(
-    (c) =>
-      (!states.length || states.includes(statusOf(c))) &&
-      (!folders.length || folders.includes(sessionFolder(c.row))),
+  const states = useMemo(
+    () => stringList(filtersPref?.states).filter((v) => statuses.includes(v)),
+    [filtersPref?.states],
   )
+  const folders = useMemo(() => stringList(filtersPref?.folders), [filtersPref?.folders])
+  const choices = useMemo(
+    () => [...new Set([...folders, ...source.map((c) => sessionFolder(c.row))])].sort(),
+    [folders, source],
+  )
+  const filtered = useMemo(() => {
+    if (!states.length && !folders.length) return source
+    const stateSet = states.length ? new Set(states) : undefined
+    const folderSet = folders.length ? new Set(folders) : undefined
+    return source.filter(
+      (c) =>
+        (!stateSet || stateSet.has(statusOf(c))) &&
+        (!folderSet || folderSet.has(sessionFolder(c.row))),
+    )
+  }, [source, states, folders])
+  const rows = useMemo(() => source.map((c) => c.row), [source])
   const count = states.length + folders.length
   const filters: Action[] = [
     {
@@ -112,7 +124,7 @@ export function useSessionFilters<T extends Entry>(source: T[], loading = false)
   return {
     filtered,
     count,
-    control: <SessionView rows={source.map((c) => c.row)} filters={filters} count={count} />,
+    control: <SessionView rows={rows} filters={filters} count={count} />,
   }
 }
 function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Action[]; count: number }) {

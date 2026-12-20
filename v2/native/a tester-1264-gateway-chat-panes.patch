@@ -1,0 +1,341 @@
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+index b0ef2cc88..51beec8d3 100644
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -1950,14 +1950,15 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+         // [botslist] The pick may come while this list has never been on screen (a launch that lands on Sessions or in a
+         // chat; Bot Info › Bot Chat from there): its own rows are then stale or empty, so the bot is looked up in the
+         // roster itself, and a pick made before the first roster arrives waits for it (parity §3 L227).
+-        guard let bot = botsByID[id] ?? services.bots.first(where: { $0.id == id }) else {
++        // A gateway promotion can precede the list reload. Its old row may have the same profile and a different chat.
++        guard let bot = services.bots.first(where: { $0.id == id }) else {
+             if !services.botsLoaded { pendingOpen = (id, Date().addingTimeInterval(Self.pendingOpenWait)) }
+             return
+         }
+         pendingOpen = nil
+         ChatViewController.dropHeldPush()   // [mac-feel] the Mac opens the newest pick; a chat still held gives way
+         guard let navigation = navigationController, !opening else { return }
+-        if paneKeepsSelection, onShowKey == id { return }   // [m9/ipad] already on show beside the list: nothing is built
++        if paneKeepsSelection, onShowKey == ScopedBotKey(accountId: services.account?.id ?? "", profile: id) { return }
+         // [botslist] Asked while another tab shows (and this page was perhaps never built): the chat opens where it can
+         // be seen, on the Bots tab (L227).
+         if !isViewLoaded || view.window == nil, let tabs = navigation.tabBarController, tabs.selectedViewController !== navigation,
+@@ -2015,7 +2016,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+     /// Two panes: the row of the chat on show stays marked while the list shows.
+     private var paneKeepsSelection = false
+     /// The bot whose chat the right pane shows (kept so the mark comes back after the list reloads).
+-    private var onShowKey: String?
++    private var onShowKey: ScopedBotKey?
+     /// [groups] The group chat the right pane shows (its room key), marked like a bot's row.
+     private var onShowRoom: String?
+ 
+@@ -2027,14 +2028,16 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+     }
+ 
+     /// Marks the row (and tile) of the bot whose chat the right pane shows, or of the group chat (`room`); nil clears it.
+-    func markOnShow(_ id: String?, room: String? = nil, keepsSelection: Bool) {
++    func markOnShow(_ id: ScopedBotKey?, room: String? = nil, keepsSelection: Bool) {
+         // [more-bots] The copies beside the pane (the Mac's Tools › Bots, the iPad's More › Bots) mark the row too.
+         if !inMore { for copy in Self.moreCopies.allObjects { copy.markOnShow(id, room: room, keepsSelection: keepsSelection) } }
+         paneKeepsSelection = keepsSelection
+         onShowKey = keepsSelection ? id : nil
+         onShowRoom = keepsSelection ? room : nil
+         guard isViewLoaded, dataSource != nil else { return }
+-        let items = (id.map { [Item.row($0), Item.tile($0)] } ?? []) + (room.map { [Item.room($0), Item.roomTile($0)] } ?? [])
++        let items = (id.map { key in
++            [Item.row(key.profile), Item.tile(key.profile), Item.scopedRow(key.wireKey), Item.scopedTile(key.wireKey)]
++        } ?? []) + (room.map { [Item.room($0), Item.roomTile($0)] } ?? [])
+         let paths = items.compactMap { dataSource.indexPath(for: $0) }
+         for path in collectionView.indexPathsForSelectedItems ?? [] where !paths.contains(path) {
+             collectionView.deselectItem(at: path, animated: false)
+diff --git a/App/Root/PaneRouter.swift b/App/Root/PaneRouter.swift
+index d133973b1..bc5884a45 100644
+--- a/App/Root/PaneRouter.swift
++++ b/App/Root/PaneRouter.swift
+@@ -178,7 +178,8 @@ extension ChatViewController {
+     /// The same conversation (the same bot's own chat, or the same stored chat).
+     func isSameChat(as other: ChatViewController) -> Bool {
+         if session === other.session { return true }
+-        guard let a = session as? LiveChatSession, let b = other.session as? LiveChatSession, a.profile == b.profile,
++        guard let a = session as? LiveChatSession, let b = other.session as? LiveChatSession,
++              a.account.id == b.account.id, a.profile == b.profile,
+               a.menus.isBotChat == b.menus.isBotChat else { return false }
+         if a.menus.isBotChat { return true }
+         guard let left = a.storedSessionId ?? a.resolvedStoredId, let right = b.storedSessionId ?? b.resolvedStoredId else { return false }
+@@ -190,8 +191,9 @@ extension ChatViewController {
+     var paneMemoryKey: String? {
+         if let live = session as? LiveChatSession {
+             let profile = live.profile.isEmpty ? "default" : live.profile
+-            if live.menus.isBotChat { return "bot:" + profile }
+-            return (live.storedSessionId ?? live.resolvedStoredId).map { "chat:\(profile):\($0)" }
++            let key = ScopedBotKey(accountId: live.account.id, profile: profile).wireKey
++            if live.menus.isBotChat { return "bot:" + key }
++            return (live.storedSessionId ?? live.resolvedStoredId).map { "chat:\(key):\($0)" }
+         }
+         #if DEBUG
+         return session.title.isEmpty ? nil : "demo:" + session.title   // the demo's stand-in chats
+@@ -264,11 +266,11 @@ extension MainTabController {
+ 
+     /// The lists mark the row of the chat, job or More page on show in the right pane (cleared in the phone layout).
+     func paneSelectionChanged() {
+-        var bot: String?, session: String?, room: String?
++        var bot: ScopedBotKey?, session: String?, room: String?
+         let root = split.flatMap { $0.isDouble ? $0.detail.viewControllers.first : nil }
+         if let chat = root as? ChatViewController, let live = chat.session as? LiveChatSession {
+             if live.menus.isBotChat {
+-                bot = live.profile
++                bot = ScopedBotKey(accountId: live.account.id, profile: live.profile)
+             } else if let id = live.storedSessionId ?? live.resolvedStoredId {
+                 session = live.profile + "\u{1F}" + id
+             }
+@@ -277,7 +279,7 @@ extension MainTabController {
+         } else if let chat = root as? ChatViewController {
+             #if DEBUG
+             if let match = services.bots.first(where: { $0.name == chat.session.title }) {
+-                bot = match.id
++                bot = ScopedBotKey(accountId: services.account?.id ?? "", profile: match.id)
+             } else if let match = services.sessions.first(where: { SessionRowView.title($0) == chat.session.title || $0.title == chat.session.title }) {
+                 session = match.profile + "\u{1F}" + match.id
+             }
+@@ -299,7 +301,7 @@ extension MainTabController {
+         #if targetEnvironment(macCatalyst)
+         // [bots-rail] the rail's head [rail-more] or room [chats-under] or a chat listed under its bot
+         if split?.isViewLoaded == true {
+-            split?.macSidebar.markOpen(bot: double ? bot : nil, room: double ? room : nil, chat: double ? session : nil)
++            split?.macSidebar.markOpen(bot: double ? bot?.profile : nil, room: double ? room : nil, chat: double ? session : nil)
+             split?.macWorkspaceBar.sync()
+         }
+         // [start-page] A start page not yet written on has nothing for the inspector: it stays put away until then.
+diff --git a/Tests/Chat/FakeGatewayClient.swift b/Tests/Chat/FakeGatewayClient.swift
+index 4e26fb4fb..0abdac9a3 100644
+--- a/Tests/Chat/FakeGatewayClient.swift
++++ b/Tests/Chat/FakeGatewayClient.swift
+@@ -28,8 +28,8 @@ nonisolated final class FakeGatewayClient: GatewayClient, Sendable {
+     let account: GatewayAccount
+     private let state = Mutex(State())
+ 
+-    init(ready: JSONValue? = ["heartbeat": true, "change_events": true, "replay_epoch": "fixture-epoch"]) {
+-        account = GatewayAccount(id: "http://127.0.0.1:9717|tester", baseURL: URL(string: "http://127.0.0.1:9717")!,
++    init(account: GatewayAccount? = nil, ready: JSONValue? = ["heartbeat": true, "change_events": true, "replay_epoch": "fixture-epoch"]) {
++        self.account = account ?? GatewayAccount(id: "http://127.0.0.1:9717|tester", baseURL: URL(string: "http://127.0.0.1:9717")!,
+                                  kind: .password, username: "tester", label: "fixture")
+         state.withLock { $0.ready = ready }
+     }
+diff --git a/Tests/Gateways/GatewayPaneTests.swift b/Tests/Gateways/GatewayPaneTests.swift
+new file mode 100644
+index 000000000..01afdba3a
+--- /dev/null
++++ b/Tests/Gateways/GatewayPaneTests.swift
+@@ -0,0 +1,181 @@
++import Testing
++import UIKit
++@testable import HermesHQNative
++
++@MainActor @Suite(.serialized)
++struct GatewayPaneTests {
++    private func gateway(_ name: String, store: AccountStore) throws -> FakeGatewayClient {
++        // Keep cached drafts and queued sends isolated across routes and repeated runs.
++        let host = "\(UUID().uuidString.lowercased()).example.com"
++        let saved = StoredAccount(url: "https://\(host)", username: "demo",
++                                  cookies: [SavedCookie(name: "session", value: "fixture", domain: host, secure: true)],
++                                  label: name, engine: .hermes)
++        try store.save(saved)
++        let account = try #require(saved.gatewayAccount)
++        let client = FakeGatewayClient(account: account)
++        let id = "\(host)-chat"
++        client.onCall { method, _ in
++            switch method {
++            case "profiles.list":
++                return ["profiles": [["name": "default", "display_name": .string(name), "is_default": true,
++                                      "canonical_session": ["id": .string(id), "title": .string(RosterRules.botChatTitle)],
++                                      "ui_meta": ["hermes-bots": ["title": .string(name), "pinned": .bool(name == "Otto")]]]]]
++            case "session.resume", "session.activate":
++                return ["session_id": .string(id), "stored_session_id": .string(id), "profile": "default",
++                        "running": false, "messages": [], "info": ["profile": "default", "model": "demo"]]
++            case "session.active_list", "session.list": return ["sessions": []]
++            case "prompt.submit": return ["status": "streaming"]
++            default: return [:]
++            }
++        }
++        return client
++    }
++
++    @Test func paneIdentityIncludesAccountForBotsAndStoredChats() throws {
++        let cache = makeTempCache()
++        func pane(_ id: String, bot: Bool) -> ChatViewController {
++            var account = FakeGatewayClient().account
++            account.id = id
++            let live = LiveChatSession(client: FakeGatewayClient(account: account), account: account, profile: "default",
++                                       storedSessionId: "same-id", title: "Demo", head: nil, cache: cache, resolveSessionId: nil)
++            live.menus.isBotChat = bot
++            return ChatViewController(session: live)
++        }
++        for bot in [true, false] {
++            let a = pane("a", bot: bot), b = pane("b", bot: bot), again = pane("a", bot: bot)
++            #expect(!a.isSameChat(as: b))
++            #expect(a.isSameChat(as: again))
++            let key = try #require(a.paneMemoryKey)
++            #expect(key != b.paneMemoryKey)
++            #expect(key == again.paneMemoryKey)
++        }
++    }
++
++    private func gateways(in vault: AccountVault) throws -> (AppModel, FakeGatewayClient, FakeGatewayClient) {
++        let store = AccountStore(vault: vault)
++        let a = try gateway("Otto", store: store)
++        let b = try gateway("Ivy", store: store)
++        _ = try store.select(a.account)
++        let signIn = SignInService(store: store)
++        signIn.debugClientFactory = { account in account.id == a.account.id ? a : b }
++        let model = AppModel(signIn: signIn)
++        model.activate(a.account)
++        return (model, a, b)
++    }
++
++    @Test func aSecondTapDuringASwitchNeverOpensThePreviousGateway() async throws {
++        let vault = AccountVault(service: "hq.tests.pane.\(UUID())", signedOutKey: UUID().uuidString)
++        defer { vault.removeAll() }
++        let old = AllGatewaysMode.isOn
++        defer { AllGatewaysMode.isOn = old }
++        AllGatewaysMode.isOn = true
++        let (model, _, b) = try gateways(in: vault)
++        defer { model.gatewayPool.tearDownAll() }
++        var opened = [String?]()
++        for _ in 0..<2 {
++            model.focusGatewayForUnifiedOpen(accountId: b.account.id, from: nil) {
++                opened.append(model.account?.id)
++            }
++        }
++        try #require(await waitUntil { model.account?.id == b.account.id && !opened.isEmpty })
++        #expect(opened.allSatisfy { $0 == b.account.id })
++    }
++
++    #if targetEnvironment(macCatalyst)
++    nonisolated private static let routes = ["sidebar", "list"]
++    #else
++    nonisolated private static let routes = ["list"]
++    #endif
++
++    @Test(arguments: Self.routes)
++    func switchDefaultBotAndSend(route: String) async throws {
++        let vault = AccountVault(service: "hq.tests.pane.\(UUID())", signedOutKey: UUID().uuidString)
++        defer { vault.removeAll() }
++        #if targetEnvironment(macCatalyst)
++        let old = (AllGatewaysMode.isOn, MacSidebar.botsInSidebar, MacSidebar.pinnedOnly)
++        defer { (AllGatewaysMode.isOn, MacSidebar.botsInSidebar, MacSidebar.pinnedOnly) = old }
++        MacSidebar.botsInSidebar = route == "sidebar"
++        MacSidebar.pinnedOnly = false
++        #else
++        let old = AllGatewaysMode.isOn
++        defer { AllGatewaysMode.isOn = old }
++        #endif
++        AllGatewaysMode.isOn = true
++        let (model, a, b) = try gateways(in: vault)
++        defer { model.gatewayPool.tearDownAll() }
++        let rig = try PaneRouterTests.rig(services: model)
++        defer { rig.close() }
++        rig.tabs.select(.bots)
++        let list = rig.tabs.botsViewController
++        list.loadViewIfNeeded()
++        var keys = [String]()
++        for (step, target) in [a, b, a].enumerated() {
++            let account = target.account
++            let key = ScopedBotKey(accountId: account.id, profile: "default").wireKey
++            try #require(await waitUntil { model.unifiedRoster().botsByWireKey[key] != nil })
++            if route == "sidebar" {
++                #if targetEnvironment(macCatalyst)
++                let sidebar = rig.split.macSidebar
++                sidebar.botsChanged()
++                try #require(await waitUntil { sidebar.row(forBot: key) != nil })
++                let row = try #require(sidebar.row(forBot: key) as? UIControl)
++                row.sendActions(for: .touchUpInside)
++                #endif
++            } else {
++                rig.split.setListHidden(false, animated: false)
++                list.reload(animated: false)
++                let collection = try #require(list.collectionView)
++                let item = try #require(model.unifiedRoster().botsByWireKey[key])
++                let row = try #require(await findRow(collection, title: item.gatewayTitle))
++                list.collectionView(collection, didSelectItemAt: row)
++            }
++            try #require(await waitUntil { model.account?.id == account.id })
++            let switched = await waitUntil {
++                guard let live = rig.tabs.chatOnShow?.session as? LiveChatSession else { return false }
++                return live.account.id == account.id && live.openSettled
++            }
++            #expect(switched)
++            let pane = try #require(rig.tabs.chatOnShow)
++            let live = try #require(pane.session as? LiveChatSession)
++            #expect(live.account.id == account.id)
++            let stored = "\(try #require(account.baseURL.host))-chat"
++            #expect(live.storedSessionId == stored)
++            keys.append(try #require(pane.paneMemoryKey))
++            guard step > 0 else { continue }
++            let text = "dummy-\(route)-\(step)"
++            pane.composer.text = text
++            pane.debugSendComposer()
++            func recipients() -> [String] {
++                [a, b].flatMap { client in
++                    client.calls("prompt.submit").filter { $0.params["text"]?.string == text }.map { _ in client.account.label }
++                }
++            }
++            _ = await waitUntil { !recipients().isEmpty }
++            #expect(recipients() == [account.label])
++            for client in [a, b] where recipients().contains(client.account.label) {
++                let call = try #require(client.calls("prompt.submit").last)
++                let runtime = try #require(call.params["session_id"]?.string)
++                #expect(runtime == stored)
++                client.emit(GatewayEvent(type: "message.complete", sessionId: runtime, seq: step,
++                                         payload: ["text": "Done", "status": "complete"]))
++            }
++            #expect(await waitUntil { !live.isRunning })
++        }
++        #expect(a.calls("prompt.submit").map { $0.params["text"]?.string } == ["dummy-\(route)-2"])
++        #expect(b.calls("prompt.submit").map { $0.params["text"]?.string } == ["dummy-\(route)-1"])
++        #expect(keys[0] != keys[1])
++        #expect(keys[0] == keys[2])
++    }
++
++    private func findRow(_ collection: UICollectionView, title: String) async -> IndexPath? {
++        var result: IndexPath?
++        _ = await waitUntil {
++            collection.layoutIfNeeded()
++            result = collection.visibleCells.first {
++                ["bot-row-\(title)-default", "bot-tile-\(title)-default"].contains($0.accessibilityIdentifier ?? "")
++            }.flatMap { collection.indexPath(for: $0) }
++            return result != nil
++        }
++        return result
++    }
++}
+diff --git a/Tests/IPad/PaneRouterTests.swift b/Tests/IPad/PaneRouterTests.swift
+index 929b304fc..29bc7a3ec 100644
+--- a/Tests/IPad/PaneRouterTests.swift
++++ b/Tests/IPad/PaneRouterTests.swift
+@@ -46,11 +46,11 @@ import UIKit
+         }
+     }
+     #endif
+-    static func rig() throws -> Rig {
++    static func rig(services: any AppServices = FakeAppServices()) throws -> Rig {
+         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+         let window = UIWindow(windowScene: scene)
+         window.frame = CGRect(x: 0, y: 0, width: 1366, height: 1024)
+-        let tabs = MainTabController(services: FakeAppServices()) { ChatViewController(session: $0) }
++        let tabs = MainTabController(services: services) { ChatViewController(session: $0) }
+         let split = RootSplitController(tabs: tabs, size: window.bounds.size)
+         split.setDebugSize(width: nil, height: nil)
+         window.rootViewController = split
+diff --git a/App/Gateways/AppModel+AllGateways.swift b/App/Gateways/AppModel+AllGateways.swift
+index 2c81a6760..cb524903c 100644
+--- a/App/Gateways/AppModel+AllGateways.swift
++++ b/App/Gateways/AppModel+AllGateways.swift
+@@ -137,6 +137,8 @@ extension AppModel {
+                 guard let self else { return }
+                 do {
+                     try await self.settingsHub.switchTo(accountId, preserveLists: true)
++                    // A second tap while another switch is in progress can return without switching.
++                    guard self.account?.id == accountId else { return }
+                     openTarget()
+                 } catch GatewaySwitchError.needsSignIn(let needsAccount) {
+                     AddGatewayFlow.present(from: presenter, services: self, prefill: needsAccount)

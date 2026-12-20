@@ -52,6 +52,25 @@ export function mergeSession<T extends SessionOrigin>(previous: T | undefined, l
   else if (kind && !runKind(merged)) merged.source = previous.source
   return merged
 }
+
+// Within one Bot, a compressed conversation can be listed under its old ID
+// in the live picker and its continuation in saved history (or vice versa).
+export function mergeHistory<T extends SessionOrigin>(rows: T[]) {
+  const positions = new Map<string, number>()
+  const result: T[] = []
+  for (const row of rows) {
+    const ids = [row.resolved_id, row.session_id, row.id]
+    const existing = ids.find(id => id && positions.has(id))
+    const index = existing ? positions.get(existing)! : result.length
+    const previous = result[index]
+    const merged = mergeSession(previous, row)
+    if (previous?.resolved_id && !merged.resolved_id) merged.resolved_id = previous.resolved_id
+    result[index] = merged
+    for (const id of ids) if (id) positions.set(id, index)
+  }
+  return result
+}
+
 export function outsideChat(row: SessionOrigin) {
   return (
     !!row.source &&

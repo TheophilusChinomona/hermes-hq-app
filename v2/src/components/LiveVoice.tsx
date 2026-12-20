@@ -281,6 +281,9 @@ export function LiveVoice({
       (message) => {
         if (active.current === call) pause(message)
       },
+      (message) => {
+        if (active.current === call) toast(message)
+      },
     )
     active.current = call
     void call.start(get().prefs.microphone, share ? voiceHistory(t.rows) : [])

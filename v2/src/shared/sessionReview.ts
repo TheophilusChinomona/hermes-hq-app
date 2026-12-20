@@ -7,10 +7,21 @@ export const reviewStamp=(row:CanonicalSessionListRow):ReviewStamp=>({
    ? {markedUnreadAt:row.markedUnreadAt} : {}),
 })
 const changed='The conversation changed. Refresh and review it before trying again.'
+export const maxChatTitleLength = 100
+const titleControlChars = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g
+const titleInvisibleChars = /[\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufffc\ufff9-\ufffb]/g
+export function sanitizeChatTitle(value: string) {
+  if (typeof value !== 'string') return ''
+  return value
+    .replace(titleControlChars, '')
+    .replace(titleInvisibleChars, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
 export function chatTitle(value: string) {
-  const title = typeof value === 'string' ? value.trim() : ''
-  if (!title || title.length > 120 || title.toLowerCase() === 'bot chat')
-    throw Error('Choose another chat title, up to 120 characters.')
+  const title = sanitizeChatTitle(value)
+  if (!title || [...title].length > maxChatTitleLength || title.toLowerCase() === 'bot chat')
+    throw Error('Choose another chat title, up to 100 characters.')
   return title
 }
 export function protectedChat(info:unknown){

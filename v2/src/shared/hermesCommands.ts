@@ -5,6 +5,7 @@ import type {
 import { chatPrompts, chatReports } from './agent'
 
 export type CommandCatalog = CommandsCatalogResult
+export const queueHoldWarning = 'Queued messages are paused for now. They may send if Hermes restarts.'
 export type CommandRequest = {
   profile: string
   sid: string
@@ -60,7 +61,7 @@ const dedicated = new Set([
   'save',
   'approvals',
 ])
-const executor = new Set(['cron', 'curator', 'kanban', 'insights', 'fast', 'toolsets'])
+const executor = new Set(['goal', 'cron', 'curator', 'kanban', 'insights', 'fast', 'toolsets'])
 const kanbanReads = new Set([
   'help',
   '--help',
@@ -182,6 +183,10 @@ export function resolveCommand(
   return unavailable('Use the matching control or the interactive client for ' + key + '.')
 }
 
+export function resumesGoal(arg: string) {
+  return /^(?:continue|resume)(?:\s|$)/i.test(arg)
+}
+
 export function commandRefusal(catalog: CommandCatalog, match: CommandMatch, arg: string) {
   if (match.refusal) return match.refusal
   const { name } = match
@@ -202,6 +207,10 @@ export function commandRefusal(catalog: CommandCatalog, match: CommandMatch, arg
     /[\r\n]/.test(arg)
   )
     return 'Use a single line for this command.'
+  if (name === 'goal')
+    return !arg || /^(?:status|show)$/i.test(arg) || resumesGoal(arg)
+      ? undefined
+      : 'Use /goal continue to resume the current goal or /goal status to inspect it.'
   if (name === 'toolsets' && arg) return 'Use /toolsets without arguments to inspect tool sets.'
   if (name === 'tools' || name === 'cron')
     return arg && arg !== 'list' ? 'Only /' + name + ' list is available here.' : undefined

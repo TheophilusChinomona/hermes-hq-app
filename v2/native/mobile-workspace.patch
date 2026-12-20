@@ -1747,15 +1747,16 @@
  
  import Foundation
  
-@@ -21,7 +21,6 @@
+@@ -21,7 +21,7 @@
      }
  
      nonisolated static let maxEntries = 20
 -    nonisolated static let maxCharacters = 2_000
++    nonisolated static let maxCharacters = Int.max  // Keep the full message for Send Again.
      /// Device and gateway clocks may differ slightly; row ids break ties only within this window.
      nonisolated static let clockSkewTolerance: TimeInterval = 60
  
-@@ -46,13 +45,13 @@
+@@ -46,8 +46,8 @@
  
      /// A send was marked: kept (an entry with the same id is replaced; the oldest goes past twenty).
      func note(accountId: String, profile: String, chatId: String, entry: Entry) {
@@ -1766,21 +1767,6 @@
          loadIfNeeded(accountId)
          let key = Self.key(profile: profile, chatId: chatId)
          var list = accounts[accountId]?[key] ?? []
-         list.removeAll { $0.id == entry.id }
--        list.append(Entry(id: entry.id, text: String(text.prefix(Self.maxCharacters)), at: entry.at, after: entry.after))
-+        list.append(Entry(id: entry.id, text: text, at: entry.at, after: entry.after))
-         if list.count > Self.maxEntries { list.removeFirst(list.count - Self.maxEntries) }
-         accounts[accountId, default: [:]][key] = list
-         changed(accountId)
-@@ -141,7 +140,7 @@
-               let shape = try? JSONDecoder().decode(FileShape.self, from: data), shape.v == 1 else { return [:] }
-         return shape.chats.compactMapValues { list in
-             let kept = list.filter { !$0.text.isEmpty }.suffix(maxEntries)
--                .map { Entry(id: $0.id, text: String($0.text.prefix(maxCharacters)), at: $0.at, after: $0.after) }
-+                .map { Entry(id: $0.id, text: $0.text, at: $0.at, after: $0.after) }
-             return kept.isEmpty ? nil : Array(kept)
-         }
-     }
 --- a/HermesKit/Pages/KanbanStore.swift
 +++ b/HermesKit/Pages/KanbanStore.swift
 @@ -747,7 +747,7 @@

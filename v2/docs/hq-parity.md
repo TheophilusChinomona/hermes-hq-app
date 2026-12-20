@@ -1644,7 +1644,7 @@ SHA-256 over sorted relative paths and bytes in `src`, `electron`, `scripts`, `t
 
 **M47 · Phone service provisioning** · Missing · Extended · Service
 
-- **HQ** Samplehost setup and readiness checks for account, number, resources and voice settings with guided repair.
+- **HQ** samplehost setup and readiness checks for account, number, resources and voice settings with guided repair.
 - **HQ Bot** Generic Hermes voice settings provide no equivalent phone provisioning workflow.
 - **Check** Use a test configuration to detect missing resources, exercise repair and verify the selected number without placing a real call.
 - **Evidence** HQ `App/PhoneCalls/PhoneSettingsModel.swift:100` · HQ Bot `src/shared/agent.ts:416`

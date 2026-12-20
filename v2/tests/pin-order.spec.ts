@@ -62,3 +62,4 @@ test('Edit pins restores one mixed order, keeps a route to Chat and leaves pendi
  await expect.poll(sequence).toEqual(['Chat','Kanban','Jobs','Files','More'])
  await expect(page.locator('#composer')).toHaveValue('Unsent meeting notes')
 })
+

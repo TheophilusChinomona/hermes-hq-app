@@ -46,6 +46,11 @@ test('sidebar choices are scoped, the shared pinned layout keeps order and direc
 test('browse and filter across Bots, group the same folder and send via its chosen Bot with the project attached',async({hq:{page,server,resize}})=>{
  seed(server)
  server.active.set('atlas-side','running')
+ const answer=server.answer.bind(server)
+ server.answer=(profile,method,params)=>{
+   if(method==='projects.tree'&&profile==='atlas')return {projects:[{id:'book-atlas',sessionIds:['atlas-side']}]}
+   return answer(profile,method,params)
+ }
  for(const id of ['atlas','jasper']){
    server.projectLists.set(id,[{id:'book-'+id,slug:'book',name:'Book release',primary_path:'/Studio/Book/',created_at:100}])
    server.projectRows.set(id+'/book-'+id,[{id:id+'-side',title:server.titles.get(id+'-side'),is_active:id==='atlas',preview:server.sessionPreviews.get(id+'-side')}])
@@ -79,6 +84,9 @@ test('browse and filter across Bots, group the same folder and send via its chos
  await expect(drawer.getByRole('button',{name:'Favorite Book release',exact:true})).toHaveCount(1,{timeout:30000})
  await button('Favorite Book release').click()
  const project=drawer.getByRole('button',{name:/^Book release/})
+ await expect(project.locator('.session-working')).toHaveText('Working')
+ await expect(project).toContainText('@atlas')
+ await expect(project).toContainText('@jasper')
  await expect(project.locator('.row-body')).toHaveCSS('font-size','13px')
  await drawer.getByRole('searchbox').fill('Book')
  await expect(drawer).not.toContainText('Poster review')

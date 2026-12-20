@@ -32,6 +32,7 @@ export class LiveCall {
     private engine: VoiceEngine,
     private incoming: (event: LiveEvent) => void,
     private failure: (message: string) => void,
+    private notice: (message: string) => void,
   ) {}
   private get scope() {
     return { id: this.id, profile: this.profile }
@@ -160,6 +161,7 @@ export class LiveCall {
       sdp: pc.localDescription?.sdp,
     })
     if (this.ended) return
+    if (answer.notice) this.notice(answer.notice)
     this.greeting = answer.greeting || ''
     if (!answer.sdp) throw Error(interrupted)
     await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp })

@@ -18,7 +18,9 @@ export function ReplyImage(props: Props) {
   const { chatKey, file, message } = props
   const profile = useHQ((s) => s.threads[chatKey]?.profile)
   const sid = useHQ((s) => s.threads[chatKey]?.sid)
+  const allowed = useHQ((s) => s.host?.engine !== 'openclaw')
   const epoch = useSyncExternalStore(replyPictures.subscribe, replyPictures.snapshot)
+  if (!allowed) return <>{props.children}</>
   const cacheKey = JSON.stringify([epoch, profile, sid, message, file.path])
   return <ScopedPicture key={cacheKey} {...props} cacheKey={cacheKey} profile={profile} sid={sid} epoch={epoch} />
 }
@@ -33,6 +35,10 @@ function ScopedPicture({
   const [failed, fail] = useState(false)
   const [interacting, hold] = useState(false)
   const settled = !!picture || failed
+  useEffect(() => {
+    // A failed gateway read can succeed after reconnection.
+    if (!online && !picture) fail(false)
+  }, [online, picture])
   useEffect(() => {
     if (!marker.current || settled || !online || !profile || !sid || !path) return
     let active = true

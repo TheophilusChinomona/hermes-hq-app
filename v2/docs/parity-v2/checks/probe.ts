@@ -233,6 +233,7 @@ test('reasoning in text handoffs', async ({ hq: { page, server, app, dir } }) =>
   await target.hover()
   await target.getByRole('button', { name: 'Message actions' }).click()
   await page.getByRole('menuitem', { name: 'Read aloud' }).click()
+  await expect.poll(() => page.evaluate(() => document.body.dataset.testSpeech)).toContain('VisibleAnswer0')
   const [copy, speech] = await page.evaluate(() => [
     document.body.dataset.testCopy || '',
     document.body.dataset.testSpeech || '',
@@ -249,6 +250,9 @@ test('reasoning in text handoffs', async ({ hq: { page, server, app, dir } }) =>
   await input.fill(literal)
   await expect(status).toHaveText('1 / 1')
   await input.fill(marker)
+  // Flush the deferred search before reading a result that can legitimately
+  // match the preceding literal query's count.
+  await input.press('Enter')
   // A partial fix can leave any subset of the seven examples searchable.
   await expect(status).toHaveText(/^(0|[1-7] \/ [1-7])$/)
   const cleanFind = (await status.innerText()) === '0'
@@ -615,7 +619,8 @@ test('stream reasoning, repeated offsets and final preview', async ({ hq: { page
   const event = { tool_id: 'sample-boundary', name: 'read_file', args: { path: 'sample.txt' } }
   emit('tool.start', event)
   await expect(chat).toContainText('Opening visible.')
-  await expect(chat.getByRole('status').filter({ hasText: 'sample.txt' }).first()).toBeVisible()
+  const indicator = chat.locator('.working-indicator').or(chat.getByRole('status'))
+  await expect(indicator.filter({ hasText: 'sample.txt' }).first()).toBeVisible()
   const interim = await chat.innerText()
   emit('tool.complete', { ...event, result_text: 'Done.' })
   emit('message.complete', { text: '<think>FinalPrivateDemo</think>PublicReplyDemo', status: 'completed' })

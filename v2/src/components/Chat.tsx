@@ -1,4 +1,5 @@
-import {openSide} from '../store'
+import { useShallow } from 'zustand/react/shallow'
+import {openSide, get} from '../store'
 import { visibleQuestions } from '../shared/questions'
 import { ChatAnnouncements } from './ChatAnnouncements'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
@@ -52,6 +53,8 @@ import { foldVoiceTurns } from '../shared/voiceRecord'
 import { viewingActions } from './chatViewing'
 import {folderActions} from './ChangedFiles'
 import { ResultCards } from './ResultCards'
+import { KanbanCards } from './KanbanCards'
+import { cardsFor, cardRunning } from '../shared/kanbanCards'
 import { Helpers } from './Helpers'
 import {WorkShelf} from './WorkShelf'
 import { TypingRow } from './TypingRow'
@@ -140,15 +143,32 @@ function cachedFormat(format: Intl.DateTimeFormat) {
 }
 
 export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; showInfo: boolean; covered: boolean }) {
-  const prefs = useHQ((s) => s.prefs),
-    key = useHQ((s) => s.key)
+  const prefs = useHQ(
+    useShallow((s) => ({
+      replyLinks: s.prefs.replyLinks,
+      sessionPrefs: s.prefs.sessionPrefs,
+      timezone: s.prefs.timezone,
+      language: s.prefs.language,
+      showSteps: s.prefs.showSteps,
+      toolLayout: s.prefs.toolLayout,
+      richCards: s.prefs.richCards,
+      fileChanges: s.prefs.fileChanges,
+      providerPrefs: s.prefs.providerPrefs,
+      hideChatIntro: s.prefs.hideChatIntro,
+      hideChatTips: s.prefs.hideChatTips,
+      reactionTouched: s.prefs.appearance['hqn.reactions.touched'] === true,
+      reactionEnabled: s.prefs.appearance['hqn.reactions'] === true,
+      fileBrowser: s.prefs.appearance['hqn.fileBrowser'] === true,
+      sessionStrip: s.prefs.appearance['hqn.sessionStrip'] !== false,
+    })),
+  )
+  const key = useHQ((s) => s.key)
   const find = useHQ((s) => s.find),
     focusMessage = useHQ((s) => s.focusMessage)
   const claw=useHQ(s=>s.host?.engine==='openclaw')
   const readOnly=useHQ(s=>s.host?.readOnly)
   const canConnect=useHQ(s=>s.host?.engine!=='openclaw'&&s.status==='online'&&!s.host?.readOnly)
-  const reactionTouched=prefs.appearance['hqn.reactions.touched']===true
-  const reactionEnabled=prefs.appearance['hqn.reactions']===true
+  const { reactionTouched, reactionEnabled } = prefs
   useEffect(()=>{
     if(reactionTouched&&canConnect&&t.sid&&!t.profile.startsWith('room:')&&!t.cachedAt&&!t.loading&&!t.error&&!t.readonly)
       reflectReactions(t.profile,t.sid,reactionEnabled)
@@ -156,7 +176,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
   const [at, menu] = useState<MenuPoint>()
   const reading=useHQ(s=>!!s.readingReply)
   const hasFolder=!!(t.cwd||t.draftProject||t.projectId)
-  const filesButton=hasFolder&&prefs.appearance['hqn.fileBrowser']===true
+  const filesButton=hasFolder&&prefs.fileBrowser
   const botActions = at && botInfoActions(bot)
   const folders = (at||filesButton) && !claw && !bot.members ? folderActions(key) : []
   const scroller = useRef<HTMLDivElement>(null),
@@ -301,7 +321,13 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
     () => headerModel(bot, t),
     [bot.members, bot.model, bot.provider, t.modelOverride, t.model, t.provider],
   )
-  const working = !bot.members && t.running && !model
+  const index = useHQ((s) => s.chatCards)
+  const cards = useMemo(
+    () => (!bot.members && t.sid && !t.loading ? cardsFor(index, t) : []),
+    [bot.members, t.sid, t.loading, index, t.storedId, t.requested, t.profile],
+  )
+  const busy = t.running || cards.some(cardRunning)
+  const working = !bot.members && busy && !model
   const pinned = live.length > 0 && !replyOpen && t.running && !t.streamId && !t.prompts.length
   const inHeader = pinned && prefs.toolLayout === 'header'
   const atBottom = pinned && prefs.toolLayout === 'bottom'
@@ -356,7 +382,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
           }}
           onClick={toggleInfo}
         >
-          {bot.members ? <GroupFace bot={bot} size={faceSize.header} /> : <Face bot={bot} size={faceSize.header} working={t.running} thread={t} />}
+          {bot.members ? <GroupFace bot={bot} size={faceSize.header} /> : <Face bot={bot} size={faceSize.header} working={busy} thread={t} />}
           <span className="chat-labels">
             <span className="chat-name ellipsis">{title}</span>
             {(owner || working || model) && (
@@ -415,7 +441,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
         </div>
         {inHeader && <div className="header-activity">{indicator}</div>}
       </header>
-      {!starting&&!bot.members&&prefs.appearance['hqn.sessionStrip']!==false&&!find&&<ChatTabs bot={bot} t={t}/>}
+      {!starting&&!bot.members&&prefs.sessionStrip&&!find&&<ChatTabs bot={bot} t={t}/>}
       {at && botActions && (
         <Menu
           at={at}
@@ -434,7 +460,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
             ...(((t.requested && t.sid) || canNameDraft) && !readOnly && !t.readonly
               ? [{ label: canNameDraft && !t.draftTitle ? 'Name chat' : 'Rename chat', icon: Pencil, action: () => modal('renameChat') }]
               : []),
-            ...(!claw ? threadActions(t, prefs) : []),
+            ...(!claw ? threadActions(t, get().prefs) : []),
             ...(folders.length ? [{ label: 'Files', icon: FolderOpen, sub: folders }] : []),
           ], viewingActions(bot), botStatusActions(bot, true))}
           close={() => menu(undefined)}
@@ -556,6 +582,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
         {!bot.members && t.sid && !t.profile.startsWith('room:') && !t.loading && (
           <>
              <WorkShelf key={'work:'+JSON.stringify([key,t.profile,t.sid])} t={t} sid={t.sid} chatKey={key}/>
+             {!!cards.length && <KanbanCards key={'cards:' + t.sid} cards={cards} profile={t.profile} threadKey={key} />}
              <Helpers key={JSON.stringify([key, t.profile, t.sid])} threadKey={key} t={t} sid={t.sid} />
           </>
         )}

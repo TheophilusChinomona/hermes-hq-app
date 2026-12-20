@@ -253,6 +253,7 @@ export function agentOperations(profiles: Profiles) {
         approvals.set(q.profile, { line: q.line, expires: Date.now() + 120000 })
       return result
     },
+    agentChatCards: (q) => call(profiles, 'agentChatCards', { profile: q.profile }),
     agentTask: (q) => {
       if (q.change?.action === 'assign' && q.change.assignee && !profiles.known(q.change.assignee)) {
         return Promise.reject(new Error('Choose an existing Bot.'))

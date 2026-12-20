@@ -1,0 +1,545 @@
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+index caf3c2515..57331546a 100644
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -49,6 +49,15 @@ final class AppModel: AppServices {
+     /// [questions] The account's open approvals, questions and password prompts (spec 1x §3.2); nil under the
+     /// `HQNNoServerRequests` kill switch (M1 behaviour).
+     private(set) var serverRequests: ServerRequestCenter?
++
++    func requestCenter(for accountID: String) -> ServerRequestCenter? {
++        let primary = account?.id == accountID
++        let context = primary ? nil : gatewayPool.context(for: accountID)
++        guard let owner = primary ? client : context?.client, !owner.isShutDown, owner.account.id == accountID,
++              let center = primary ? serverRequests : context?.serverRequests, center.owns(owner) else { return nil }
++        return center
++    }
++
+     /// [preview-tab] Bots' Browser tabs (App/Browser/PreviewTab.swift).
+     private(set) var previewTabs: PreviewTabCenter?
+     /// [questions] The account's kept password sheets (typed text survives a tuck and leaving the chat, spec 1x §4.5).
+@@ -170,6 +179,9 @@ final class AppModel: AppServices {
+     private var stepsPush: Task<Void, Never>?
+     /// [sessions-m9] Stored ids of the chats where an approval, a question or a password prompt waits (3x-sessions §3.3).
+     private var needsInputSessions: Set<String> = []
++    #if DEBUG
++    var debugNeedsInputSessions: Set<String> { needsInputSessions }
++    #endif
+     /// The Bots list (or the Mac sidebar holding the bots) is showing: `BotStore` uses its on-screen cadence and
+     /// `LiveStatusWatch` checks at the visible-list pace while it is.
+     private var botsListShown = true
+@@ -821,7 +833,7 @@ final class AppModel: AppServices {
+         }
+         // [questions] Before any chat: it subscribes to the events every request arrives on.
+         if ServerRequestsSwitch.enabled {
+-            let center = ServerRequestCenter(client: client)
++            let center = promoted?.ownedRequests ?? ServerRequestCenter(client: client)
+             let sheets = PromptSheetStore()
+             center.onNeedsInput = { [weak self] runtime, profile, storedId, kind, detail in
+                 self?.needsInputChanged(runtime, profile, storedId, kind, detail)
+@@ -1080,6 +1092,7 @@ final class AppModel: AppServices {
+         }
+         settingsDidActivate(account, client: client)  // settings stream
+         notificationsDidActivate(account, client: client)   // [notifications]
++        serverRequests?.republishProjection()
+         shareActivated(account)                       // [share] roster for the sheet; a share made while away opens its chat
+         intentsDidActivate(account, refreshCatalog: !holdingIntentCatalog)   // [intents]
+         _ = PhoneCallController.shared(for: account.id)   // [phone-calls] calls left unfinished are checked again
+@@ -1114,7 +1127,8 @@ final class AppModel: AppServices {
+         if let prevAccount = self.account, prevAccount.id != account.id,
+            let prevClient = self.client, !prevClient.isShutDown,
+            let prevBots = self.botStore {
+-            outgoing = GatewayRuntimeTransfer(account: prevAccount, client: prevClient, botStore: prevBots, liveStatus: self.liveStatus, sessionStore: self.sessionStore)
++            outgoing = GatewayRuntimeTransfer(account: prevAccount, client: prevClient, botStore: prevBots, liveStatus: self.liveStatus,
++                                              sessionStore: self.sessionStore, serverRequests: self.serverRequests)
+         }
+         tearDown(shutdownClient: false, keepingPool: true, demotingPrimary: outgoing != nil)
+         if let outgoing {
+@@ -1178,7 +1192,14 @@ final class AppModel: AppServices {
+         HistoryFlights.shared.removeAll()
+         previewTabs?.shutdown()      // [preview-tab]
+         previewTabs = nil
+-        serverRequests?.shutdown()   // [questions] drafts and kept sheets go too (rule 9)
++        if !demotingPrimary { serverRequests?.shutdown() }
++        else {
++            serverRequests?.onNeedsInput = nil
++            serverRequests?.onRemoved = nil
++            serverRequests?.onArrived = nil
++            serverRequests?.previewReader = nil
++            serverRequests?.previewActor = nil
++        }
+         serverRequests = nil
+         promptSheets?.removeAll()
+         promptSheets = nil
+@@ -1861,7 +1882,8 @@ final class AppModel: AppServices {
+             self.runningChats[new] = (chat.profile, chat.storedSessionId)
+         }
+         chat.onRosterStale = { [weak self] in self?.refreshBots() }
+-        if let serverRequests, serverRequests.owns(chat.client) { chat.attachPrompts(serverRequests) }   // [questions]
++        // Resolve by the chat's owning client, never by whichever gateway currently has focus.
++        if let center = requestCenter(for: chat.account.id), center.owns(chat.client) { chat.attachPrompts(center) }
+         // MENUS (spec 1x §4.5): a rename shows on the Sessions row at once (and rolls back with it).
+         chat.menus.onTitleApplied = { [weak self, weak chat] title in
+             guard let self, let id = chat?.storedSessionId else { return }
+diff --git a/App/QuickActions/FavoritesLiveModel.swift b/App/QuickActions/FavoritesLiveModel.swift
+index 25a61e002..b0f29a900 100644
+--- a/App/QuickActions/FavoritesLiveModel.swift
++++ b/App/QuickActions/FavoritesLiveModel.swift
+@@ -316,21 +316,35 @@ final class FavoritesLiveModel {
+         bump()
+     }
+ 
+-    func openApprovals() -> [ApprovalItem] {
++    func openApprovals(includeOtherGateways: Bool = true) -> [ApprovalItem] {
+         _ = tick
+-        guard let center = (MainTabController.current?.services as? AppModel)?.serverRequests else { return [] }
+-        return center.allOpenPrompts().compactMap { summary in
+-            let b = summary.profile.flatMap { bot($0) }
+-            let name = b?.name ?? summary.profile.map { botName($0) } ?? "Hermes"
++        guard let model = MainTabController.current?.services as? AppModel, let primary = model.account?.id else { return [] }
++        let combined = includeOtherGateways && model.isAllGatewaysActive
++        var accounts = [primary]
++        if combined { accounts += model.gatewayPool.contexts.keys.filter { $0 != primary }.sorted() }
++        return accounts.compactMap { model.requestCenter(for: $0) }.flatMap { center in
++            let id = center.client.account.id
++            let roster = id == primary ? bots : model.gatewayPool.context(for: id)?.bots ?? []
++            return openApprovals(center, secondary: id != primary, combined: combined, roster: roster)
++        }.sorted { $0.approvalTarget != nil && $1.approvalTarget == nil }
++    }
++
++    private func openApprovals(_ center: ServerRequestCenter, secondary: Bool, combined: Bool, roster: [Bot]) -> [ApprovalItem] {
++        center.allOpenPrompts().compactMap { summary in
++            guard !secondary || summary.approval != nil else { return nil }
++            let b = roster.first { $0.id == summary.profile }
++            let name = b?.name ?? summary.profile.map { PagesNames.botName($0, bots: roster) } ?? "Hermes"
+             if let approval = summary.approval {
++                let account = center.client.account
++                let gateway = GatewayNaming.title(url: account.baseURL, label: account.label)
+                 let text = approval.showsDescription && !approval.description.isEmpty ? approval.description : approval.command
+                 return ApprovalItem(
+-                    id: approval.id,
+-                    profile: summary.profile,
++                    id: "\(center.client.account.id)|\(approval.id)",
++                    profile: secondary ? nil : summary.profile,
+                     botName: name,
+                     head: b?.head,
+                     title: text.isEmpty ? "Approval needed" : text,
+-                    detail: name,
++                    detail: combined ? "\(gateway) · \(name)" : name,
+                     isApproval: true,
+                     allowSession: approval.allowSession,
+                     answering: approval.target.map(answeringApprovals.contains) == true || approval.answering != nil,
+@@ -353,7 +367,7 @@ final class FavoritesLiveModel {
+                 )
+             }
+             return nil
+-        }.sorted { $0.approvalTarget != nil && $1.approvalTarget == nil }
++        }
+     }
+ 
+     private(set) var approvalFeedback: String?
+@@ -366,9 +380,13 @@ final class FavoritesLiveModel {
+ 
+     func answerApproval(_ target: ServerRequestCenter.ApprovalTarget?, choice: ApprovalChoice) {
+         feedbackTarget = target
+-        guard let target,
+-              let center = (MainTabController.current?.services as? AppModel)?.serverRequests,
+-              center.client.account.id == target.account,
++        guard let target, let model = MainTabController.current?.services as? AppModel else {
++            approvalFeedback = "This approval is no longer available. Open chat to review it."
++            bump()
++            return
++        }
++        guard model.account?.id == target.account || model.isAllGatewaysActive,
++              let center = model.requestCenter(for: target.account),
+               !answeringApprovals.contains(target) else {
+             approvalFeedback = "This approval is no longer available. Open chat to review it."
+             bump()
+@@ -881,7 +899,8 @@ final class FavoritesLiveModel {
+         var items: [AttentionItem] = []
+ 
+         // 1. Live server approvals & clarify questions
+-        for prompt in openApprovals() {
++        // Needs You opens by profile only, so keep that shortcut on the focused gateway.
++        for prompt in openApprovals(includeOtherGateways: false) {
+             items.append(AttentionItem(
+                 id: "prompt:\(prompt.id)",
+                 kind: .botInput(profile: prompt.profile ?? "default"),
+@@ -1046,6 +1065,16 @@ final class FavoritesLiveModel {
+                 }
+             }
+         }
++        // A prompt can change while the card is visible, including on a background gateway.
++        for name in [ServerRequestCenter.promptsDidChange, .hqGatewayDidFocus] {
++            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
++                MainActor.assumeIsolated {
++                    guard let self, self.visible,
++                          self.observedTiles.contains(where: { $0.known == .approvals || $0.known == .needsYou }) else { return }
++                    self.bump()
++                }
++            })
++        }
+     }
+ 
+     private func removeObservers() {
+diff --git a/HermesKit/Chat/ServerRequests.swift b/HermesKit/Chat/ServerRequests.swift
+index ad4181d92..ff49f025d 100644
+--- a/HermesKit/Chat/ServerRequests.swift
++++ b/HermesKit/Chat/ServerRequests.swift
+@@ -2039,6 +2039,31 @@ import Synchronization
+         return value
+     }
+ 
++    /// Rebuild account-scoped waiting/arrival projections when a pooled authority changes presentation owner.
++    /// Existing cards and their decision capabilities stay on the same center.
++    func promptsForOwner(_ profile: String) -> ChatPrompts {
++        let routes = approvalOwners.filter { $0.value.profile == profile }.keys
++        let profiles = Dictionary(routes.map { ($0.session, $0.profile ?? "") }, uniquingKeysWith: { first, _ in first })
++        return prompts(for: Array(profiles.keys), profiles: profiles)
++    }
++
++    static let promptsDidChange = Notification.Name("ServerRequestCenter.promptsDidChange")
++    var waitingSessionIds: Set<String> { Set(toldNeeds.values.compactMap(\.storedId)) }
++
++    /// Rebuild indicators for the new owner without losing the original request or its answer in flight.
++    func republishProjection() {
++        guard !shutDown else { return }
++        toldNeeds.removeAll()
++        for (route, metadata) in approvalOwners {
++            let runtime = route.session
++            if prompts(for: [runtime], profiles: [runtime: route.profile ?? ""]).needsInput == nil && waitingCards[runtime] == nil {
++                onNeedsInput?(runtime, metadata.profile, metadata.storedId, nil, nil)
++            }
++        }
++        for session in Set(approvalOwners.keys.map(\.session)) { changed(session) }
++        for entry in entries where entry.state == .open { onArrived?(entry, runtime(for: entry)) }
++    }
++
+     // MARK: Change fan-out
+ 
+     /// [waiting-cards] A chat's newest reply holds a card that waits on you (`WaitingCards.detail`), or no longer does.
+@@ -2134,6 +2159,8 @@ import Synchronization
+             }
+         }
+         let ids = Set(entries.lazy.map(\.id))
++        // A replacement can reuse a request ID. Favorites also needs to redraw in that case.
++        NotificationCenter.default.post(name: Self.promptsDidChange, object: nil)
+         guard ids != knownIds else { return }
+         let gone = knownIds.subtracting(ids)
+         knownIds = ids
+diff --git a/Tests/Gateways/AllGatewaysApprovalOwnerTests.swift b/Tests/Gateways/AllGatewaysApprovalOwnerTests.swift
+new file mode 100644
+index 000000000..bb91844fa
+--- /dev/null
++++ b/Tests/Gateways/AllGatewaysApprovalOwnerTests.swift
+@@ -0,0 +1,80 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@MainActor struct AllGatewaysApprovalOwnerTests {
++    func context(_ client: PromptFakeClient) -> SecondaryGatewayContext {
++        SecondaryGatewayContext(account: client.account, cacheDirectory: BotsTest.tempDirectory(), readOnlyGateway: false,
++                                hasSession: true, isSleepingCloud: false, isParkedAuth: false,
++                                onUpdate: {}, onAuthParked: { _ in })
++    }
++
++    @Test func secondaryHasItsOwnAuthorityAndPromotionPreservesPendingCards() async throws {
++        let a = PromptFakeClient(accountId: "gateway-a"), b = PromptFakeClient(accountId: "gateway-b")
++        let primary = ServerRequestCenter(client: a, enabled: true)
++        let secondary = context(b)
++        secondary.attachLive(client: b, active: true, occluded: false, powerSaving: false, listVisible: false)
++        defer { primary.shutdown(); secondary.tearDown(shutdownClient: true) }
++        let owner = try #require(secondary.serverRequests)
++        #expect(owner.owns(b) && !owner.owns(a))
++        let fixture = ApprovalReceiptProvenanceTests()
++        fixture.deliver(primary)
++        owner.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: "default", storedId: "stored")
++        fixture.deliver(owner)
++        #expect(owner.promptsForOwner("default").approvals.count == 1)
++        #expect(owner.promptsForOwner("other").approvals.isEmpty)
++        let chat = LiveChatSession(client: b, account: b.account, profile: "default", storedSessionId: "stored", title: "Demo",
++                                   head: nil, cache: makeTempCache(), resolveSessionId: nil, frameMode: .manual)
++        chat.runtimeSessionId = "runtime"
++        chat.attachPrompts(owner)
++        chat.attachPrompts(primary)
++        chat.promptsCameOnScreen()
++        #expect(chat.prompts.approvals.map(\.id) == ["srq-live"])
++        let promoted = try #require(secondary.detachForPromotion())
++        #expect(promoted.serverRequests === owner)
++        #expect(owner.owns(b), "promotion must not shut down the request authority")
++        secondary.adoptDemoted(promoted, active: true, occluded: false, powerSaving: false, listVisible: false)
++        #expect(secondary.serverRequests === owner)
++        #expect(chat.prompts.approvals.map(\.id) == ["srq-live"])
++        try await chat.answerApproval("srq-live", .deny)
++        #expect(a.answers.isEmpty)
++        #expect(a.calls("approval.pending").isEmpty && a.calls("session.events.since").isEmpty)
++        #expect(b.answers.map(\.id) == ["srq-live"])
++        #expect(primary.prompts(for: ["runtime"]).approvals.count == 1)
++    }
++
++    @Test func groupAnswersOnlyItsOwnRequestAfterGatewayChanges() async throws {
++        let a = PromptFakeClient(accountId: "gateway-a"), b = PromptFakeClient(accountId: "gateway-b")
++        let primary = ServerRequestCenter(client: a, enabled: true)
++        let secondary = context(b)
++        secondary.attachLive(client: b, active: true, occluded: false, powerSaving: false, listVisible: false)
++        defer { primary.shutdown(); secondary.tearDown(shutdownClient: true) }
++        let owner = try #require(secondary.serverRequests)
++
++        let directory = BotsTest.tempDirectory()
++        var room = GroupRoom(name: "Launch", roomId: "r1")
++        room.members = [GroupMember(name: "default"), GroupMember(name: "ivy")]
++        RosterDisk.write([room], to: RosterDisk.url(directory, GroupStore.roomsKind, b.account))
++        RosterDiskWriter.shared.flush()
++        let store = GroupStore(account: b.account, directory: directory, bots: nil)
++        let engine = GroupEngine(store: store, client: b)
++        defer { engine.shutdown() }
++        let key = try #require(store.rooms.first?.key)
++        let session = try #require(GroupRoomSession(key: key, store: store, engine: engine, accountId: b.account.id))
++        session.attachPrompts(primary)
++        #expect(session.promptLink == nil)
++        session.attachPrompts(owner)
++        session.bind(runtime: "runtime", profile: "default", stored: "stored")
++        let fixture = ApprovalReceiptProvenanceTests()
++        fixture.deliver(primary); fixture.deliver(owner)
++        let foreign = try #require(primary.approvalTarget("srq-live"))
++        let own = try #require(session.approvalTarget("srq-live"))
++        let transfer = try #require(secondary.detachForPromotion())
++        secondary.adoptDemoted(transfer, active: true, occluded: false, powerSaving: false, listVisible: false)
++        _ = try await session.answerApprovalTarget(foreign, .once, reason: nil, source: .group)
++        #expect(a.answers.isEmpty && b.answers.isEmpty)
++        _ = try await session.answerApprovalTarget(own, .deny, reason: nil, source: .group)
++        #expect(a.answers.isEmpty && b.answers.map(\.id) == ["srq-live"])
++        #expect(primary.entry("srq-live")?.state == .open)
++    }
++}
+diff --git a/App/Gateways/MultiGatewayPool.swift b/App/Gateways/MultiGatewayPool.swift
+index cd154a3e5..ec197432a 100644
+--- a/App/Gateways/MultiGatewayPool.swift
++++ b/App/Gateways/MultiGatewayPool.swift
+@@ -12,6 +12,12 @@ import Foundation
+     let botStore: BotStore
+     let liveStatus: LiveStatusWatch?
+     var sessionStore: SessionStore? = nil
++    var serverRequests: ServerRequestCenter? = nil
++
++    var ownedRequests: ServerRequestCenter? {
++        guard account.id == client.account.id, let serverRequests, serverRequests.owns(client) else { return nil }
++        return serverRequests
++    }
+ }
+ 
+ /// One non-primary saved gateway tracked by `MultiGatewayPool`.
+@@ -29,6 +35,7 @@ import Foundation
+     private(set) var client: (any GatewayClient)?
+     private(set) var botStore: BotStore?
+     private(set) var sessionStore: SessionStore?
++    private(set) var serverRequests: ServerRequestCenter?
+     private(set) var groupStore: GroupStore?
+     private(set) var liveStatus: LiveStatusWatch?
+     /// Last settled roster (from disk cache at init, updated whenever `botStore` has bots) so transient disconnects
+@@ -118,10 +125,22 @@ import Foundation
+         return !client.isShutDown
+     }
+ 
++    private func wirePromptProjection() {
++        guard let center = serverRequests, let client, center.owns(client) else { return }
++        center.onNeedsInput = { [weak self, weak center] _, profile, _, _, _ in
++            guard let self, let center, self.serverRequests === center, let client = self.client, center.owns(client) else { return }
++            self.sessionStore?.setNeedsInput(center.waitingSessionIds.union(self.liveStatus?.waiting ?? []))
++            self.botStore?.setNeedsInput(profile, center.promptsForOwner(profile).needsInput)
++            self.onUpdate()
++        }
++        center.republishProjection()
++    }
++
+     /// Starts a live WebSocket + `BotStore` + `LiveStatusWatch` for this secondary gateway.
+     func attachLive(client: any GatewayClient, active: Bool, occluded: Bool, powerSaving: Bool, listVisible: Bool) {
+         guard self.client == nil || self.client?.isShutDown == true else { return }
+         self.client = client
++        if ServerRequestsSwitch.enabled { serverRequests = ServerRequestCenter(client: client) }
+         self.connection = client.connectionState
+         self.isHydrating = true
+         updateStatus()
+@@ -138,6 +157,7 @@ import Foundation
+                                     label: { ModelNames.displayModelName($0) })
+         self.sessionStore = sessions
+         wireSessions(sessions, bots: store)
++        wirePromptProjection()
+         sessions.setListVisible(listVisible, previews: false)
+         sessions.start()
+         if !active || occluded { sessions.appDidEnterBackground() }
+@@ -182,6 +202,8 @@ import Foundation
+         sessions.start()
+         if !active || occluded { sessions.appDidEnterBackground() }
+         self.liveStatus = transfer.liveStatus
++        self.serverRequests = transfer.ownedRequests ?? (ServerRequestsSwitch.enabled ? ServerRequestCenter(client: transfer.client) : nil)
++        wirePromptProjection()
+         self.connection = transfer.client.connectionState
+         self.isHydrating = false
+         if !transfer.botStore.bots.isEmpty { cachedBots = transfer.botStore.bots }
+@@ -218,7 +240,10 @@ import Foundation
+         eventsTask?.cancel(); eventsTask = nil
+         botStore.onChange = nil
+         liveStatus?.onChange = nil
+-        let transfer = GatewayRuntimeTransfer(account: account, client: client, botStore: botStore, liveStatus: liveStatus, sessionStore: sessionStore)
++        let transfer = GatewayRuntimeTransfer(account: account, client: client, botStore: botStore, liveStatus: liveStatus,
++                                              sessionStore: sessionStore, serverRequests: serverRequests)
++        serverRequests?.onNeedsInput = nil
++        serverRequests = nil
+         sessionStore?.onChange = nil
+         sessionStore = nil
+         self.client = nil
+@@ -285,6 +310,8 @@ import Foundation
+     }
+ 
+     func stopLive(shutdownClient: Bool) {
++        serverRequests?.shutdown()
++        serverRequests = nil
+         statesTask?.cancel(); statesTask = nil
+         eventsTask?.cancel(); eventsTask = nil
+         // Keep settled rows for offline display without polling the stopped client.
+@@ -406,7 +433,7 @@ import Foundation
+     private func liveStatusChanged() {
+         guard let liveStatus else { return }
+         sessionStore?.setRunning(liveStatus.working)
+-        sessionStore?.setNeedsInput(liveStatus.waiting)
++        sessionStore?.setNeedsInput(liveStatus.waiting.union(serverRequests?.waitingSessionIds ?? []))
+         botStore?.setLiveStatus(working: liveStatus.working, waiting: liveStatus.waiting)
+     }
+ 
+diff --git a/Tests/Gateways/AllGatewaysFoundationTests.swift b/Tests/Gateways/AllGatewaysFoundationTests.swift
+index 2a90af91f..fe43f80e9 100644
+--- a/Tests/Gateways/AllGatewaysFoundationTests.swift
++++ b/Tests/Gateways/AllGatewaysFoundationTests.swift
+@@ -514,6 +514,93 @@ struct AllGatewaysFoundationTests {
+         #expect(moods.mood(for: "default") == nil)
+     }
+ 
++    @Test func productionApprovalWireSurvivesAToBToAWithCollidingTransportIds() async throws {
++        let old = UserDefaults.standard.object(forKey: AllGatewaysMode.key)
++        defer { UserDefaults.standard.set(old, forKey: AllGatewaysMode.key) }
++        let faces = BotFaces(), moods = BotMoods()
++        moods.usesTimers = false
++        let g = try savedGateways(faces: faces, moods: moods)
++        let a = PromptFakeClient(accountId: g.a.id), b = PromptFakeClient(accountId: g.b.id)
++        let ca = ServerRequestCenter(client: a, enabled: true), cb = ServerRequestCenter(client: b, enabled: true)
++        let ba = BotStore(client: a, account: g.a, cacheDirectory: folder, autoStart: false)
++        let bb = BotStore(client: b, account: g.b, cacheDirectory: folder, autoStart: false)
++        defer { g.model.gatewayPool.tearDownAll(); ca.shutdown(); cb.shutdown(); ba.stop(); bb.stop(); g.vault.removeAll() }
++        ca.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: "default", storedId: "stored")
++        cb.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: "default", storedId: "stored")
++        let fixture = ApprovalReceiptProvenanceTests()
++        fixture.deliver(ca); fixture.deliver(cb)
++        let ra = GatewayRuntimeTransfer(account: g.a, client: a, botStore: ba, liveStatus: nil, serverRequests: ca)
++        let rb = GatewayRuntimeTransfer(account: g.b, client: b, botStore: bb, liveStatus: nil, serverRequests: cb)
++        g.model.activate(g.a, promoted: ra)
++        g.model.gatewayPool.adoptDemotedPrimary(rb)
++        let chat = LiveChatSession(client: b, account: g.b, profile: "default", storedSessionId: "stored", title: "Demo",
++                                   head: nil, cache: makeTempCache(), resolveSessionId: nil, frameMode: .manual)
++        chat.runtimeSessionId = "runtime"
++        g.model.wire(chat)
++        #expect(chat.promptLink?.center === cb)
++        g.model.activatePromoted(g.b, transfer: try #require(g.model.gatewayPool.takeForPromotion(accountId: g.b.id)))
++        #expect(g.model.serverRequests === cb)
++        #expect(g.model.debugNeedsInputSessions.contains("stored"))
++        g.model.activatePromoted(g.a, transfer: try #require(g.model.gatewayPool.takeForPromotion(accountId: g.a.id)))
++        #expect(g.model.serverRequests === ca)
++        #expect(g.model.debugNeedsInputSessions.contains("stored"))
++        #expect(g.model.gatewayPool.context(for: g.b.id)?.serverRequests === cb)
++        try await chat.answerApproval("srq-live", .deny)
++        #expect(a.answers.isEmpty)
++        #expect(b.answers.map(\.id) == ["srq-live"])
++        #expect(ca.entry("srq-live")?.state == .open)
++    }
++
++    @Test func favoritesRejectsAnOldCardAfterTheSameGatewayReconnects() async throws {
++        let old = UserDefaults.standard.object(forKey: AllGatewaysMode.key)
++        defer { UserDefaults.standard.set(old, forKey: AllGatewaysMode.key) }
++        let g = try savedGateways(faces: BotFaces(), moods: BotMoods())
++        let a = PromptFakeClient(accountId: g.a.id), b = PromptFakeClient(accountId: g.b.id)
++        let ba = BotStore(client: a, account: g.a, cacheDirectory: folder, autoStart: false)
++        let bb = BotStore(client: b, account: g.b, cacheDirectory: folder, autoStart: false)
++        defer {
++            g.model.gatewayPool.tearDownAll()
++            g.model.serverRequests?.shutdown()
++            ba.stop(); bb.stop(); g.vault.removeAll()
++        }
++
++        func deliver(_ center: ServerRequestCenter) {
++            center.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: "default", storedId: "stored")
++            ApprovalReceiptProvenanceTests().deliver(center)
++        }
++        g.model.activate(g.b, promoted: .init(account: g.b, client: b, botStore: bb, liveStatus: nil))
++        let original = try #require(g.model.serverRequests)
++        deliver(original)
++        g.model.activatePromoted(g.a, transfer: .init(account: g.a, client: a, botStore: ba, liveStatus: nil))
++        let primary = try #require(g.model.serverRequests)
++        deliver(primary)
++        let rig = try PaneRouterTests.rig(services: g.model)
++        defer { rig.close() }
++        let live = FavoritesLiveModel()
++        let cards = live.openApprovals()
++        #expect(Set(cards.map(\.id)).count == 2)
++        #expect(live.openApprovals(includeOtherGateways: false).count == 1)
++        let stale = try #require(cards.compactMap(\.approvalTarget).first { $0.account == g.b.id })
++        let context = try #require(g.model.gatewayPool.context(for: g.b.id))
++        #expect(context.sessionStore?.needsInput.contains("stored") == true)
++        context.stopLive(shutdownClient: true)
++        #expect(live.openApprovals().count == 1)
++        let replacement = PromptFakeClient(accountId: g.b.id)
++        context.attachLive(client: replacement, active: true, occluded: false, powerSaving: false, listVisible: false)
++        let current = try #require(context.serverRequests)
++        deliver(current)
++        live.answerApproval(stale, choice: .once)
++        try #require(await BotsTest.waitUntil { live.feedback(for: stale) != nil })
++        #expect(replacement.answers.isEmpty && b.answers.isEmpty && a.answers.isEmpty)
++        let fresh = try #require(live.openApprovals().compactMap(\.approvalTarget).first { $0.account == g.b.id })
++        live.answerApproval(fresh, choice: .deny)
++        try #require(await BotsTest.waitUntil { live.feedback(for: fresh) != nil })
++        #expect(replacement.answers.map(\.id) == ["srq-live"])
++        #expect(context.sessionStore?.needsInput.contains("stored") == false)
++        #expect(a.answers.isEmpty && b.answers.isEmpty)
++        #expect(primary.entry("srq-live")?.state == .open)
++    }
++
+     // MARK: - Hermes-only AllGatewaysMode scoping
+ 
+     @Test func allGatewaysModeExcludesOpenClawAndSuspendsWhenOpenClawIsFocused() {
+diff --git a/App/QuickActions/FavoriteLiveCards.swift b/App/QuickActions/FavoriteLiveCards.swift
+index e0ad850fc..a4edfc6e2 100644
+--- a/App/QuickActions/FavoriteLiveCards.swift
++++ b/App/QuickActions/FavoriteLiveCards.swift
+@@ -1283,7 +1283,7 @@ struct FavoriteApprovalsCard: View {
+                     Spacer(minLength: 0)
+ 
+                     if first.isApproval {
+-                        FavoriteApprovalControls(target: first.approvalTarget, busy: first.answering) { target, choice in
++                        FavoriteApprovalControls(target: first.approvalTarget, busy: first.answering, owner: first.detail) { target, choice in
+                             model.answerApproval(target, choice: choice)
+                         }
+                         .frame(height: dp(34))
+@@ -1327,10 +1327,13 @@ struct FavoriteApprovalsCard: View {
+ private struct FavoriteApprovalControls: UIViewRepresentable {
+     var target: ServerRequestCenter.ApprovalTarget?
+     var busy: Bool
++    var owner: String
+     var answer: (ServerRequestCenter.ApprovalTarget?, ApprovalChoice) -> Void
+     func makeUIView(context: Context) -> FavoriteApprovalButtons { FavoriteApprovalButtons() }
+     func updateUIView(_ view: FavoriteApprovalButtons, context: Context) {
+         view.configure(target: target, busy: busy, answer: answer)
++        view.allow.accessibilityValue = owner
++        view.deny.accessibilityValue = owner
+     }
+ }
+ 
+@@ -1359,6 +1362,9 @@ final class FavoriteApprovalButtons: UIView {
+             var config = UIButton.Configuration.filled()
+             config.title = title
+             button.configuration = config
++            button.isAccessibilityElement = true
++            button.accessibilityLabel = title
++            button.accessibilityTraits.insert(.button)
+             button.addTarget(self, action: #selector(began), for: .touchDown)
+             button.addAction(UIAction { [weak self] _ in self?.activate(choice) }, for: .touchUpInside)
+         }

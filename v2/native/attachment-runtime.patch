@@ -1,0 +1,85 @@
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -1762,6 +1762,14 @@
+                 // Reclaimed while waiting: the send hasn't gone out, so resume again rather than give up.
+                 AppLog.trace("send", "send \(lid): runtime reclaimed while waiting for the owner, resuming again")
+                 do { try await resumeNow() } catch { AppLog.swallowed("send", "send \(lid): resume while waiting for the owner", error) }   // [diagnostics]
++            }
++            // A reconnect can replace the runtime while the attach RPCs are in flight.
++            // A submit on its replacement would succeed without the queued photos.
++            if !attached.photos.isEmpty, !attached.viaAuthority, attached.photoRuntime != runtimeSessionId {
++                await detachPhotos(attached)
++                endOwnerWait()
++                refuse("Couldn’t reach this chat.")
++                return
+             }
+             guard let rid = runtimeSessionId else {
+                 AppLog.note("send", "send \(lid): no runtime to send to, refused \"Couldn’t reach this chat.\"")
+--- a/HermesKit/Chat/LiveChatSession+Attachments.swift
++++ b/HermesKit/Chat/LiveChatSession+Attachments.swift
+@@ -22,6 +22,8 @@
+     var submitAttachments: [JSONValue] = []
+     /// [authority] Sent through a session authority: nothing to detach, nothing to re-attach on a new runtime.
+     var viaAuthority = false
++    /// Classic image.attach queues photos only on the runtime that received it.
++    var photoRuntime: String?
+ }
+ 
+ enum AttachOutcome {
+@@ -157,6 +159,7 @@
+             guard let rid = runtimeSessionId else { center.sendEnded(ids); return .refused("Couldn’t reach this chat.") }
+             var sent = AttachedSend()
+             sent.viaAuthority = ModelMutation.isAuthority(client)   // [authority]
++            if !sent.viaAuthority { sent.photoRuntime = rid }
+             var stale = false
+             // No negotiated atomic batch in the gateway contract. Serial attaches preserve
+             // tray order and give us the exact prefix to detach on refusal.
+@@ -281,6 +284,7 @@
+     func reattachPhotos(_ sent: inout AttachedSend) async -> String? {
+         if sent.viaAuthority { return nil }   // [authority] the photos ride on the submit itself: nothing was queued
+         guard let rid = runtimeSessionId else { return "Couldn’t reach this chat." }
++        sent.photoRuntime = rid
+         var attached: [(id: String, path: String)] = []
+         let ids = sent.photos.map(\.id)
+         let center = liveAttachmentCenter
+@@ -311,7 +315,7 @@
+ 
+     /// `image.detach` for each photo attached in a send that won't be submitted (A6), errors ignored.
+     func detachPhotos(_ sent: AttachedSend) async {
+-        guard !sent.photos.isEmpty, !sent.viaAuthority, let rid = runtimeSessionId else { return }   // [authority] nothing queued
++        guard !sent.photos.isEmpty, !sent.viaAuthority, let rid = sent.photoRuntime else { return }   // [authority] nothing queued
+         for photo in sent.photos {
+             await AttachmentSender.detachImage(client: client, session: rid, path: photo.path, profile: profileParam)
+         }
+--- a/Tests/Attachments/AttachmentPipelineTests.swift
++++ b/Tests/Attachments/AttachmentPipelineTests.swift
+@@ -604,6 +604,29 @@
+         #expect(await waitUntil { t.h.lastUser?.isPending == false })
+         #expect(t.h.client.calls("session.resume").count == resumesBefore + 1)
+         #expect(methods(t.h) == ["image.attach", "image.attach", "file.attach", "image.attach", "prompt.submit"])
++    }
++
++    @Test func runtimeChangesDuringAttachReturnsTheWholeDraft() async throws {
++        let t = try await setup()
++        let resume = try ChatFixtures.json("perf-resume.json")["result"]!
++        let gate = Latch()
++        t.h.client.onCall { method, params in
++            if method == "file.attach" { try await gate.wait() }
++            return try Self.answer(method, params, resume: resume)
++        }
++        let taken = t.center.takeForSend(t.scope).attachments
++        t.s.send("look", attachments: taken)
++        #expect(await waitUntil { t.h.client.calls("file.attach").count == 1 })
++        let original = try #require(t.s.runtimeSessionId)
++        t.s.runtimeSessionId = "replacement"
++        gate.open()
++        #expect(await waitUntil { !t.h.drafts.isEmpty || !t.h.client.calls("prompt.submit").isEmpty })
++        #expect(t.h.client.calls("prompt.submit").isEmpty)
++        #expect(t.h.drafts.first?.0 == "look")
++        #expect(t.center.draft(t.scope).attachments.map(\.id) == taken.map(\.id))
++        let detached = t.h.client.calls("image.detach")
++        #expect(!detached.isEmpty)
++        #expect(detached.allSatisfy { $0.params["session_id"]?.string == original })
+     }
+ 
+     @Test func stopDuringTheAttachesDetachesAndReturnsTheDraft() async throws {

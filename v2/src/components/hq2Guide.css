@@ -1,0 +1,94 @@
+.guide-invitation {
+  display: flex;
+  align-items: center;
+  margin-bottom: var(--gap-compact);
+  border-radius: var(--radius-field);
+  background: var(--soft);
+  padding: 2px;
+}
+.guide-invitation > button:first-child {
+  flex: 1;
+  justify-content: flex-start;
+  gap: var(--gap-compact);
+  min-width: 0;
+  min-height: var(--control-size);
+  padding-inline: var(--gap-standard);
+  color: var(--text);
+  font-size: var(--type-control);
+  font-weight: 550;
+  text-align: left;
+  border-radius: var(--radius-small);
+}
+.guide-invitation > button:first-child:hover {
+  background: var(--hover);
+}
+.guide-invitation .lucide-book-open {
+  color: var(--accent-ink);
+  flex: none;
+}
+.hq2-guide {
+  width: 560px;
+  height: min(710px, calc(100dvh - 48px));
+}
+.hq2-guide .dialog-body {
+  flex: 1;
+  padding: clamp(16px, 4vw, 28px);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.hq2-guide .guide-portrait {
+  width: 46px;
+  height: 46px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+}
+.hq2-guide .guide-portrait img {
+  width: 200%;
+  transform: translate(-25%, -19%);
+}
+.hq2-guide .dialog-body h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-standard);
+  font-size: var(--type-name);
+  line-height: 1.2;
+  margin-bottom: var(--gap-standard);
+  text-wrap: balance;
+}
+.hq2-guide .dialog-body section {
+  margin-top: 20px;
+}
+.hq2-guide .dialog-body h3 {
+  font-size: var(--type-message);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.hq2-guide .dialog-body p {
+  font-size: var(--type-body);
+  color: var(--muted);
+  line-height: 1.55;
+}
+.hq2-guide .dialog-body .guide-position {
+  color: var(--accent-ink);
+  font-weight: 600;
+  font-size: var(--type-control);
+  font-variant-numeric: tabular-nums;
+}
+.hq2-guide p.guide-position {
+  margin-bottom: var(--gap-compact);
+}
+.hq2-guide .row {
+  font-size: var(--type-body);
+  min-height: 42px;
+  user-select: none;
+}
+.hq2-guide .row .guide-position {
+  width: 2ch;
+  text-align: center;
+}
+.hq2-guide .guide-topics {
+  margin-right: auto;
+  min-height: var(--action-height);
+  padding-inline: var(--gap-compact);
+}

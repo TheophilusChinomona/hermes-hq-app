@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
   Brain,
@@ -90,32 +90,34 @@ function Learning({ profile }: { profile: string }) {
     () => window.hq.rpc(profile, 'learning.frames', { cols: 80, rows: 18, frames: 1 }),
     [profile],
   )
-  const buckets = resource.value?.buckets || []
+  const buckets = useMemo(() => {
+    const raw = resource.value?.buckets || []
+    return raw
+      .slice()
+      .reverse()
+      .map((b) => ({
+        bucket: b,
+        nodes: b.nodes.filter((n) => matchWords(n.fullLabel + ' ' + n.meta + ' ' + n.body, q)),
+      }))
+      .filter(({ nodes }) => nodes.length > 0)
+  }, [resource.value, q])
   return (
     <>
       <AgentSearch label="Search learning history" value={q} change={type} />
       <Feedback {...resource} />
       {resource.value && <p className="agent-copy">{resource.value.count} entries from memory and skills</p>}
-      {buckets
-        .slice()
-        .reverse()
-        .map((b) => {
-          const nodes = b.nodes.filter((n) => matchWords(n.fullLabel + ' ' + n.meta + ' ' + n.body, q))
-          return (
-            nodes.length > 0 && (
-              <Section title={b.label + ' · ' + b.date} key={b.index}>
-                {nodes.map((n) => (
-                  <details key={n.id} className="agent-disclosure">
-                    <summary>{n.fullLabel || n.label}</summary>
-                    <small>{n.meta}</small>
-                    <p>{n.body}</p>
-                  </details>
-                ))}
-              </Section>
-            )
-          )
-        })}
-      {resource.value && !buckets.length && <p className="agent-empty">No learning history yet.</p>}
+      {buckets.map(({ bucket: b, nodes }) => (
+        <Section title={b.label + ' · ' + b.date} key={b.index}>
+          {nodes.map((n) => (
+            <details key={n.id} className="agent-disclosure">
+              <summary>{n.fullLabel || n.label}</summary>
+              <small>{n.meta}</small>
+              <p>{n.body}</p>
+            </details>
+          ))}
+        </Section>
+      ))}
+      {resource.value && !resource.value.buckets?.length && <p className="agent-empty">No learning history yet.</p>}
     </>
   )
 }
@@ -135,7 +137,7 @@ function ProfileMemory({ bot, go, query, protect, local }: FeatureProps) {
   const [q, type] = useState('')
   const action = useAction()
   const store = tab !== 'learning' ? data.value?.[tab] : undefined
-  const notes = store?.entries.filter((text) => matchWords(text, q))
+  const notes = useMemo(() => store?.entries.filter((text) => matchWords(text, q)), [store, q])
   const items = [
     ['memory', 'Bot notes', Brain],
     ['user', 'About you', UserRound],
@@ -322,7 +324,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
   const [offset, page] = useState(0)
   const [managing, manage] = useState(false)
   const estimates = useRef(new Map<string, Promise<CardEstimate>>())
-  const [selected, view] = useState('')
+  const [selected, view] = useState(destination.current?.card || '')
   const [newBoard, createBoard] = useState<{ name: string; slug: string }>()
   const [query, type] = useState(destination.current?.column||'')
   const [assignee, filter] = useState('')
@@ -372,9 +374,9 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
   }, [current, board, task, selected, managing])
 
   useEffect(() => {
-    if (selected) detail.current?.focus()
+    if (selected && current) detail.current?.focus()
     if (selected || managing || newBoard || task || archived) remember(undefined)
-  }, [selected, managing, newBoard, task, archived])
+  }, [selected, !!current, managing, newBoard, task, archived])
   useEffect(() => remember(undefined), [board, profile])
   function undoArchive() {
     if (!undo || !current?.writable || current.instance !== undo.instance || profile !== undo.profile) return
@@ -397,13 +399,15 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
     target?.focus()
     restoreCard.current = ''
   }, [current])
-  const filtered =
-    current?.tasks.filter(
-      (row) =>
-        (!assignee || assignee === (row.assignee || '-')) &&
-        matchWords([row.id, row.title, row.assignee, row.status, row.body].join(' '), query),
-    ) || []
-  const states = [...new Set(filtered.map((row) => row.status))]
+  const { filtered, states } = useMemo(() => {
+    const list =
+      current?.tasks.filter(
+        (row) =>
+          (!assignee || assignee === (row.assignee || '-')) &&
+          matchWords([row.id, row.title, row.assignee, row.status, row.body].join(' '), query),
+      ) || []
+    return { filtered: list, states: [...new Set(list.map((row) => row.status))] }
+  }, [current, assignee, query])
   if (managing && current)
     return (
       <BoardManager
@@ -421,6 +425,11 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
         }}
       />
     )
+  if (selected && current && board && current.board !== board) {
+    // The board reader falls back to default if the requested board was archived.
+    // Never use a matching id on that other board.
+    return <p role="status">This board is no longer available.</p>
+  }
   if (selected && current) {
     const details = (
       <Task

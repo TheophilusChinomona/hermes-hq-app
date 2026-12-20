@@ -28,9 +28,10 @@ function validPhoto(data: unknown): data is string {
   )
 }
 
-export function editParams(row: W.CanonicalProfileRow, changes: BotEdit): W.ProfilesConfigureParams {
+export function editParams(row: W.CanonicalProfileRow, changes: BotEdit, createdAt?: number): W.ProfilesConfigureParams {
   const original = record(row.ui_meta?.[hubKey])
   const meta = { ...original }
+  if (createdAt !== undefined) meta.created = createdAt
   const own = { ...record(row.ui_meta?.[localKey]) }
   const out: W.ProfilesConfigureParams = { name: row.name }
   const revision = row.ui_meta_revisions?.[HEAD_KEY] ?? 0
@@ -166,7 +167,7 @@ export class Profiles {
     if (soul != null && !result.applied.soul) throw new Error('Hermes did not save the instructions.')
     return result
   }
-  async edit({ profile, changes }: Ops['edit'][0]) {
+  async edit({ profile, changes }: Ops['edit'][0], createdAt?: number) {
     // Pin the version the editor opened, including a missing (revision 0)
     // record. Retrying a concurrent pin or rename mustn't advance this guard.
     const opened = this.rows.get(profile)
@@ -175,7 +176,7 @@ export class Profiles {
       const row = (await this.read()).find((r) => r.name === profile)
       if (!row) throw new Error('This bot is no longer available.')
       headRevision ??= row.ui_meta_revisions?.[HEAD_KEY] ?? 0
-      const params = editParams(row, { ...changes, headRevision })
+      const params = editParams(row, { ...changes, headRevision }, createdAt)
       const result = await this.primary().request<W.ProfilesConfigureResult>('profiles.configure', {
         ...params,
       })
@@ -309,12 +310,14 @@ export class Profiles {
       210000,
     )
     if (result.ok === false || result.name!==id) throw new Error('Could not create this Hermes profile.')
+    // Match the mobile roster timestamp, including when the source of a clone was made much earlier.
+    const createdAt = Date.now()
     try {
-      return await this.edit({ profile: result.name, changes })
+      return await this.edit({ profile: result.name, changes }, createdAt)
     } catch {
       // Preserve the exact new identity. A retry must never create a second Bot.
       const bot = toBot({ name: id, path: result.path, description, ui_meta: validated.ui_meta })
-      return { ...bot, image: photoData || undefined, pendingSave: 'appearance' }
+      return { ...bot, createdAt, image: photoData || undefined, pendingSave: 'appearance' }
     }
   }
 }

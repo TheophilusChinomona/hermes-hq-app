@@ -3,7 +3,7 @@ import { SealedFile,type VaultCipher } from './continuity'
 import type { FileGrant, Files } from './files'
 import type { Outgoing, RecoveryItem, Receipt } from '../src/shared/types'
 
-export type SendEvidence = RecoveryItem & { after?: number; submitted?: string }
+export type SendEvidence = RecoveryItem & { after?: number; afterAt?: number; submitted?: string }
 type Saved = SendEvidence & {
   owner: string
   grants?: (FileGrant|null)[]
@@ -50,7 +50,7 @@ export class Recovery {
       .map(({owner:_owner,grants:_grants,options:_options,...row})=>row)
   }
   list(): RecoveryItem[] {
-    return this.visible().map(({owner:_owner,grants:_grants,options:_options,after:_after,submitted:_submitted,...row})=>row)
+    return this.visible().map(({owner:_owner,grants:_grants,options:_options,after:_after,afterAt:_afterAt,submitted:_submitted,...row})=>row)
   }
   async draft(profile:string,id:string):Promise<Outgoing> {
     const entry=this.visible().find(r=>r.profile===profile&&r.id===id)
@@ -63,7 +63,7 @@ export class Recovery {
     if(this.live.has(id)||this.owner(profile)!==entry.owner||!this.visible().some(r=>
       r.id===id&&r.profile===profile&&r.time===entry.time&&r.sid===entry.sid))
       throw Error('The message changed. Open the original chat again.')
-    return {...entry.options,profile,id,text:entry.text,sid:entry.sid,after:entry.after,
+    return {...entry.options,profile,id,text:entry.text,sid:entry.sid,after:entry.after,afterAt:entry.afterAt,
       roomThread:entry.roomThread,fresh:!entry.sid&&entry.options?.fresh,files}
   }
   forget(profile:string){
@@ -102,6 +102,7 @@ export class Recovery {
         try {return this.files?.grant(f.id)??null} catch {return null}
       }),
       after:payload.after,
+      afterAt:payload.afterAt,
       options:payload.cardSource?undefined:{
         fresh:payload.fresh,draftTitle:payload.draftTitle,project:payload.project,model:payload.model,command:payload.command,
         queued:payload.queued,voice:payload.voice,seedThread:payload.seedThread,threadNote:payload.threadNote
@@ -119,6 +120,7 @@ export class Recovery {
           entry.admission ||= previous.admission
           entry.submitted ??=previous.submitted
           entry.after ??= previous.after
+          entry.afterAt ??= previous.afterAt
           entry.time=previous.time
         }
         const old = all.filter((r) => r.id !== id || r.owner !== owner)

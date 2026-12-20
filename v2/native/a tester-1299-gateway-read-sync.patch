@@ -1,0 +1,881 @@
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+index 0bae83c07..3d1e24033 100644
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -123,9 +123,9 @@ final class AppModel: AppServices {
+     /// [viewing] Says which chat is in front of the person to the add-on (App/Notifications/ViewingBeat.swift).
+     lazy var viewingBeat: ViewingBeat = {
+         let beat = ViewingBeat()
+-        beat.chat = { [weak self] in
++        beat.target = { [weak self] in
+             guard let chat = self?.visibleFocusedChat, let id = chat.readSessionId else { return nil }
+-            return ViewingRules.Chat(session: id, profile: chat.profile)
++            return ChatReadReporter.Target(chat: ViewingRules.Chat(session: id, profile: chat.profile), client: chat.client)
+         }
+         return beat
+     }()
+@@ -764,6 +764,7 @@ final class AppModel: AppServices {
+         MemoAccountStores.shared.activate(accountId: account.id)   // VOICE
+         let client = promoted?.client ?? signIn.client(for: account)
+         self.client = client
++        viewingBeat.resume(client)
+         // [offline] (review) A read-only gateway session writes nothing at all, the app's own performance log included.
+         // Both read-only switches are DEBUG launch arguments today (`-HQDebugReadOnly`, the pages' `-HQPagesReadOnly`).
+         var readOnly = readOnlyGateway
+@@ -1161,7 +1162,10 @@ final class AppModel: AppServices {
+         threadStore.reset()                     // [threads]
+         MemoUploader.resetCaches()
+         MemoAccountStores.shared.deactivate(purge: false)
+-        if shutdownClient { client?.shutdown() }
++        if shutdownClient, let leavingClient = client {
++            let retirement = viewingBeat.retire(account: leavingClient.account.id)
++            Task { await retirement.value; leavingClient.shutdown() }
++        }
+         // Verify round 3: chats sending their queue off screen stop (what is left waits in the account's stash).
+         awayChats.forEach { $0.abandonAwayDrain() }
+         awayChats = []
+diff --git a/App/Notifications/AppModel+Notifications.swift b/App/Notifications/AppModel+Notifications.swift
+index 8287f9356..f49203462 100644
+--- a/App/Notifications/AppModel+Notifications.swift
++++ b/App/Notifications/AppModel+Notifications.swift
+@@ -255,6 +255,7 @@ extension AppModel {
+     /// A switch that didn't happen (the next gateway couldn't be made current): push talks to the current one again.
+     func notificationsResume() {
+         guard let client else { return }
++        viewingBeat.resume(client)
+         PushRegistrar.shared.call = Self.pushCall(client)
+         PushRegistrar.shared.sync()
+         viewingBeat.poke()   // [viewing]
+@@ -290,6 +291,12 @@ extension AppModel {
+ 
+     /// Before a sign-out or a switch: this device leaves the gateway it is on (at most 4 s), alerts and badge clear.
+     func notificationsLeaving(signingOut: Bool) async {
++        // Sign-out also closes pooled clients; a focus-only handoff does not use this path.
++        if signingOut {
++            await viewingBeat.retireAll()
++        } else if let account {
++            await viewingBeat.retire(account: account.id).value
++        }
+         cancelPendingAlert(keepingFocus: !signingOut)
+         let push = PushRegistrar.shared
+         let leaving = push.owner
+@@ -364,6 +371,7 @@ extension AppModel {
+ 
+     /// A saved gateway removed from this phone (not the one in use).
+     func notificationsForget(_ account: GatewayAccount, stored: StoredAccount?) async {
++        await viewingBeat.retire(account: account.id).value
+         let owner = PushPolicy.owner(url: stored?.url ?? account.baseURL.absoluteString, username: stored?.username ?? account.username ?? "")
+         // Sent with its own session, before its sign-out ends that session.
+         await PushRegistrar.shared.forget(owner, call: stored.map { Self.pushCall($0, vault: signIn.store.vault) })
+@@ -568,7 +576,7 @@ extension AppModel {
+         NotificationHub.shared.viewing = runtime
+         NotificationHub.shared.viewingStored = stored
+         // UX study #257: the chat is read, so its alerts leave Notification Center, as Messages' do.
+-        if let stored { NotificationHub.shared.withdrawDelivered(thread: stored) }
++        if let visible, let stored { withdrawReadAlerts(visible, stored: stored) }
+         viewingBeat.poke()   // [viewing] the add-on hears which chat is in front, so no other device alerts for it
+     }
+ 
+@@ -577,7 +585,15 @@ extension AppModel {
+     func notificationsReadOnReturn() {
+         guard let chat = visibleFocusedChat,
+               let stored = chat.storedSessionId ?? chat.resolvedStoredId else { return }
+-        NotificationHub.shared.withdrawDelivered(thread: stored)
++        withdrawReadAlerts(chat, stored: stored)
++    }
++
++    private func withdrawReadAlerts(_ chat: LiveChatSession, stored: String) {
++        let account = chat.client.account
++        let saved = signIn.store.stored(account)
++        let owner = PushPolicy.owner(url: saved?.url ?? account.baseURL.absoluteString,
++                                     username: saved?.username ?? account.username ?? "")
++        NotificationHub.shared.withdrawDelivered(thread: stored, owner: owner, profile: chat.profile, accountId: account.id)
+     }
+ 
+     /// Issue 784: the chat on screen was covered or uncovered. Uncovered it is read again (its alerts go); either way the
+diff --git a/App/Notifications/ChatReadReporter.swift b/App/Notifications/ChatReadReporter.swift
+new file mode 100644
+index 000000000..c367d479b
+--- /dev/null
++++ b/App/Notifications/ChatReadReporter.swift
+@@ -0,0 +1,90 @@
++// The read signal belongs to the displayed chat's gateway, not the push registrar.
++import Foundation
++
++@MainActor final class ChatReadReporter {
++    struct Target {
++        let chat: ViewingRules.Chat
++        let client: any GatewayClient
++
++        func matches(_ other: Target?) -> Bool {
++            client === other?.client && chat == other?.chat
++        }
++    }
++
++    private(set) var reported: Target?
++    private(set) var accounts: Set<String> = []
++    private var absentUntil: [String: Date] = [:]
++    private var routes: [String: String] = [:]
++    private var clients: [String: WeakBox<AnyObject>] = [:]
++    private var retired: [String: [WeakBox<AnyObject>]] = [:]
++    private var versions: [String: Int] = [:]
++
++    /// A failed switch or a pool promotion can reuse the very same connection.
++    /// Only release that instance. Old requests still have their original version.
++    func resume(_ client: any GatewayClient) {
++        let account = client.account.id
++        absentUntil[account] = nil
++        retired[account]?.removeAll { $0.value == nil || $0.value === client }
++    }
++
++    /// Fence pending intents synchronously, before waiting for an in-flight call.
++    func invalidate(account: String, candidate: Target?) {
++        versions[account, default: 0] += 1
++        var old = (retired[account] ?? []).filter { $0.value != nil }
++        if let client = clients[account]?.value { old.append(WeakBox(client)) }
++        if let candidate, candidate.client.account.id == account {
++            old.append(WeakBox(candidate.client as AnyObject))
++        }
++        retired[account] = old
++    }
++
++    /// ViewingBeat serializes withdrawals with updates, while the old client is still alive.
++    func clear(account: String? = nil) async {
++        guard let old = reported, account == nil || old.client.account.id == account else { return }
++        reported = nil
++        _ = await send(old.client, method: "DELETE", body: nil)
++    }
++
++    /// Re-sample visibility after every suspension, including route fallback.
++    func update(_ target: Target?, latest: @escaping () -> Target?) async {
++        let account = target?.client.account.id ?? ""
++        if let target {
++            accounts.insert(account)
++            clients[account] = WeakBox(target.client as AnyObject)
++        }
++        let version = versions[account, default: 0]
++        let current = {
++            guard let target else { return false }
++            return self.versions[account, default: 0] == version
++                && !(self.retired[account] ?? []).contains { $0.value === (target.client as AnyObject) }
++                && target.matches(latest())
++        }
++        if let old = reported, target == nil || old.client !== target?.client {
++            await clear()
++        }
++        guard let target, current(), !target.client.isShutDown, !target.chat.session.isEmpty,
++              !target.chat.profile.isEmpty, target.chat.profile != "all", target.chat.profile != "*",
++              target.client.capabilities.contains(.pushRelay) else { return }
++        guard Date() >= (absentUntil[account] ?? .distantPast) else { return }
++        let body: [String: Any] = ["session": target.chat.session, "profile": target.chat.profile, "ttl": ViewingRules.ttl]
++        let status = await send(target.client, method: "PUT", body: body, allowed: current)
++        if status == 404 || status == 405 { absentUntil[account] = Date().addingTimeInterval(3600) }
++        // Track even a PUT overtaken by retirement: retirement must withdraw it.
++        if status == 200 { reported = target }
++    }
++
++    private func send(_ client: any GatewayClient, method: String, body: [String: Any]?,
++                      allowed: () -> Bool = { true }) async -> Int {
++        let account = client.account.id
++        for route in PushPolicy.routes(preferring: routes[account]) {
++            guard allowed() else { return 0 }
++            let answer = await AppModel.pushCall(client, path: route + "/viewing/" + PushRegistrar.deviceID,
++                                                 method: method, body: body)
++            if answer.status != 404 {
++                if answer.status == 200 { routes[account] = route }
++                return answer.status
++            }
++        }
++        return 404
++    }
++}
+diff --git a/App/Notifications/PushRegistrar.swift b/App/Notifications/PushRegistrar.swift
+index 075cb93c1..0e7493dfa 100644
+--- a/App/Notifications/PushRegistrar.swift
++++ b/App/Notifications/PushRegistrar.swift
+@@ -178,12 +178,6 @@ import UserNotifications
+         return result
+     }
+ 
+-    /// [viewing] An add-on without the route isn't asked again before this.
+-    var viewingAbsentUntil = Date.distantPast
+-    func sendViewing(_ call: Call, account: String, _ method: String, _ body: [String: Any]?) async -> Int {
+-        await send(call, account: account, "/viewing/" + Self.deviceID, method, body).status
+-    }
+-
+     static var deviceID: String { UIDevice.current.identifierForVendor?.uuidString ?? "unknown-device" }
+     private var environment: String {
+         #if DEBUG
+diff --git a/App/Notifications/ViewingBeat.swift b/App/Notifications/ViewingBeat.swift
+index 66eb38e8e..62e69fae7 100644
+--- a/App/Notifications/ViewingBeat.swift
++++ b/App/Notifications/ViewingBeat.swift
+@@ -1,20 +1,20 @@
+-// [viewing] Tells the add-on which chat this device has in front of its person (HermesKit/Push/ViewingRules.swift),
+-// so a reply being read here alerts no other device. Only the chat's id and its bot's name leave the device.
+-
++// Reports the chat actually visible, independently of the focused push registrar.
+ import UIKit
+ #if targetEnvironment(macCatalyst)
+ import CoreGraphics
+ #endif
+ 
+ @MainActor final class ViewingBeat {
+-    /// The chat on screen right now (nil on a list).
+-    var chat: () -> ViewingRules.Chat? = { nil }
++    var target: () -> ChatReadReporter.Target? = { nil }
++    private let reporter = ChatReadReporter()
+     private var timer: Timer?
+-    private var reported: ViewingRules.Chat?
+     private var sending = false
+     private var again = false
++    private var operation: Task<Void, Never>?
++    private var retirements = 0
++    /// Injectable app-state sample; production reads actual visibility.
++    var active: () -> Bool = { ViewingBeat.inFront && !AppVisibility.shared.isOccludedOrAway }
+ 
+-    /// Something changed (a chat came or went, the app came to the front or left it): say so now.
+     func poke() {
+         watchFront()
+         let desiredInterval: TimeInterval = PowerState.shared.saving ? min(ViewingRules.ttl - 10, ViewingRules.beat * 1.75) : ViewingRules.beat
+@@ -22,7 +22,7 @@ import CoreGraphics
+             existing.invalidate()
+             timer = nil
+         }
+-        if timer == nil, Self.inFront, !AppVisibility.shared.isOccludedOrAway {
++        if timer == nil, active() {
+             let timer = Timer(timeInterval: desiredInterval, repeats: true) { [weak self] _ in
+                 Task { @MainActor in self?.tick() }
+             }
+@@ -33,15 +33,33 @@ import CoreGraphics
+         tick()
+     }
+ 
+-    /// Signed out, or another gateway: what was reported belonged to the old one.
+-    func reset() {
+-        timer?.invalidate()
+-        timer = nil
+-        reported = nil
++    func resume(_ client: any GatewayClient) { reporter.resume(client) }
++
++    /// Fence now, then withdraw after any already-started call finishes.
++    /// Callers await this task before shutting down this owner's client/session.
++    @discardableResult func retire(account: String) -> Task<Void, Never> {
++        reporter.invalidate(account: account, candidate: target())
++        retirements += 1
++        let previous = operation
++        let task = Task { [self] in
++            await previous?.value
++            await reporter.clear(account: account)
++            retirements -= 1
++            if retirements == 0 { tick() }
++        }
++        operation = task
++        return task
++    }
++
++    /// Full sign-out closes pooled clients as well as the primary client.
++    func retireAll() async {
++        var accounts = reporter.accounts
++        if let candidate = target() { accounts.insert(candidate.client.account.id) }
++        // Invalidate every owner before the first suspension.
++        let tasks = accounts.map { retire(account: $0) }
++        await tasks.last?.value
+     }
+ 
+-    /// The app is in front. On the Mac UIKit's own state stays "active" while another app is in front and this one's
+-    /// window shows behind it (measured 2026-11-19), so AppKit is asked.
+     static var inFront: Bool {
+         #if targetEnvironment(macCatalyst)
+         if let app = (NSClassFromString("NSApplication") as? NSObject.Type)?.value(forKey: "sharedApplication") as? NSObject,
+@@ -60,7 +78,6 @@ import CoreGraphics
+         for observer in frontObservers { NotificationCenter.default.removeObserver(observer) }
+     }
+ 
+-    /// Stops/re-arms the heartbeat across visibility (iOS background / Mac occlusion) and power-state transitions.
+     private func watchFront() {
+         guard !watching else { return }
+         watching = true
+@@ -73,7 +90,6 @@ import CoreGraphics
+ 
+     private var idle: TimeInterval? {
+         #if targetEnvironment(macCatalyst)
+-        // Any key, click or pointer move on this Mac, in any app.
+         guard let any = CGEventType(rawValue: ~0) else { return nil }
+         return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
+         #else
+@@ -81,49 +97,35 @@ import CoreGraphics
+         #endif
+     }
+ 
++    private func latest() -> ChatReadReporter.Target? {
++        let candidate = target()
++        return ViewingRules.shown(active: active(), chat: candidate?.chat,
++                                  mac: DeviceWord.isMac, idle: idle) == nil ? nil : candidate
++    }
++
+     private func tick() {
+-        guard !sending else { again = true; return }
+-        let shown = ViewingRules.shown(active: Self.inFront, chat: chat(),
+-                                       mac: DeviceWord.isMac, idle: idle)
+-        let step = ViewingRules.step(shown: shown, reported: reported)
+-        guard step != .nothing else {
+-            // Nothing on show and nothing to take back: the timer rests until the next poke.
+-            if chat() == nil || !Self.inFront || AppVisibility.shared.isOccludedOrAway {
++        guard !sending, retirements == 0 else { again = true; return }
++        again = false
++        let candidate = latest()
++        guard candidate != nil || reporter.reported != nil else {
++            // An idle Mac needs the timer to notice activity in the same chat.
++            if target() == nil || !active() {
+                 timer?.invalidate()
+                 timer = nil
+             }
+             return
+         }
+         sending = true
+-        Task { [weak self] in
+-            switch step {
+-            case .report(let chat):
+-                if await PushRegistrar.shared.reportViewing(chat) { self?.reported = chat } else { self?.reported = nil }
+-            case .clear:
+-                await PushRegistrar.shared.clearViewing()
+-                self?.reported = nil
+-            case .nothing: break
+-            }
++        operation = Task { [weak self, reporter] in
++            await reporter.update(candidate, latest: { self?.latest() })
+             guard let self else { return }
+             self.sending = false
+-            if self.again { self.again = false; self.tick() }
++            if self.again { self.tick() }
+         }
+     }
+-}
+-
+-extension PushRegistrar {
+-    /// PUT /viewing/<device>. False when the add-on has no such route (older than 0.9.66: asked again in an hour) or
+-    /// can't be reached. Works whether or not this device takes alerts itself.
+-    func reportViewing(_ chat: ViewingRules.Chat) async -> Bool {
+-        guard let call, let owner, Date() >= viewingAbsentUntil else { return false }
+-        let body: [String: Any] = ["session": chat.session, "profile": chat.profile, "ttl": ViewingRules.ttl]
+-        let result = await sendViewing(call, account: owner, "PUT", body)
+-        if result == 404 || result == 405 { viewingAbsentUntil = Date().addingTimeInterval(3600) }
+-        return result == 200
+-    }
+ 
+-    func clearViewing() async {
+-        guard let call, let owner, Date() >= viewingAbsentUntil else { return }
+-        _ = await sendViewing(call, account: owner, "DELETE", nil)
++    /// Wait for serialized work, including any coalesced follow-up beat.
++    func settle() async {
++        repeat { await operation?.value } while sending || retirements > 0
+     }
+ }
+diff --git a/HermesKit/Store/SessionStore.swift b/HermesKit/Store/SessionStore.swift
+index 32f6614c2..cac718128 100644
+--- a/HermesKit/Store/SessionStore.swift
++++ b/HermesKit/Store/SessionStore.swift
+@@ -1578,8 +1578,11 @@ final class SessionStore {
+             var rows: [SidebarSessionRow] = []
+             var offset = 0
+             while true {
+-                let data = try await client.rest("GET", PushPolicy.route + "/sessions/unread", query: [
+-                    URLQueryItem(name: "profile", value: allBots ? "all" : routingProfile),
++                // `all` is a core sidebar selector, not a real profile. The core
++                // plugin dispatcher intercepts ?profile=all and 404s before the
++                // plugin can see it. No profile means this gateway's full scope.
++                let profileQuery = allBots ? [] : [URLQueryItem(name: "profile", value: routingProfile)]
++                let data = try await client.rest("GET", PushPolicy.route + "/sessions/unread", query: profileQuery + [
+                     URLQueryItem(name: "exclude_sources", value: Self.recentsExclude),
+                     URLQueryItem(name: "offset", value: String(offset)), URLQueryItem(name: "limit", value: "200")], body: nil)
+                 let decoded = try await Self.decodeUnreadPage(data)
+diff --git a/Tests/Notifications/AllGatewaysReadSyncTests.swift b/Tests/Notifications/AllGatewaysReadSyncTests.swift
+new file mode 100644
+index 000000000..4222d47a2
+--- /dev/null
++++ b/Tests/Notifications/AllGatewaysReadSyncTests.swift
+@@ -0,0 +1,117 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@Suite(.serialized) struct AllGatewaysReadSyncTests {
++    private func client(_ id: String) -> BotsFakeGatewayClient {
++        let account = GatewayAccount(id: id, baseURL: URL(string: "http://127.0.0.1:9715")!,
++                                     kind: .password, username: "fixture", label: id)
++        let client = BotsFakeGatewayClient(account: account)
++        client.onREST { _, _, _, _ in try JSONValue.object(["ok": true]).encoded() }
++        return client
++    }
++
++    private func target(_ client: BotsFakeGatewayClient, profile: String = "default") -> ChatReadReporter.Target {
++        .init(chat: .init(session: "same-session", profile: profile), client: client)
++    }
++
++    @Test func readUsesTheDisplayedGatewayAndRealProfile() async throws {
++        let a = client("gateway-a"), b = client("gateway-b")
++        let reporter = ChatReadReporter()
++        for (gateway, profile) in [(a, "default"), (b, "sam")] {
++            await reporter.update(target(gateway, profile: profile))
++            let put = try #require(gateway.restCalls.last { $0.method == "PUT" })
++            let body = try JSONValue.parse(try #require(put.body))
++            #expect(put.path == PushPolicy.route + "/viewing/" + PushRegistrar.deviceID)
++            #expect(put.query.isEmpty)
++            #expect(body["session"]?.string == "same-session")
++            #expect(body["profile"]?.string == profile)
++        }
++        #expect(a.restCalls.map(\.method) == ["PUT", "DELETE"])
++        #expect(b.restCalls.map(\.method) == ["PUT"])
++    }
++
++    @Test func identicalProfileAndSessionStillSwitchGateway() async {
++        let a = client("gateway-a"), b = client("gateway-b")
++        let reporter = ChatReadReporter()
++        await reporter.update(target(a))
++        await reporter.update(target(b))
++        await reporter.update(nil)
++        #expect(a.restCalls.map(\.method) == ["PUT", "DELETE"])
++        #expect(b.restCalls.map(\.method) == ["PUT", "DELETE"])
++        #expect(reporter.reported == nil)
++    }
++
++    @Test func heartbeatAndProfileSwitchStayOnTheirGateway() async throws {
++        let b = client("gateway-b")
++        let reporter = ChatReadReporter()
++        await reporter.update(target(b))
++        await reporter.update(target(b))
++        await reporter.update(target(b, profile: "sam"))
++        #expect(b.restCalls.map(\.method) == ["PUT", "PUT", "PUT"])
++        #expect(try b.restCalls.map { try JSONValue.parse($0.body!)["profile"]?.string } == ["default", "default", "sam"])
++    }
++
++    @Test func MissingRouteOnADoesNotDisableB() async {
++        let a = client("gateway-a"), b = client("gateway-b")
++        a.onREST { _, _, _, _ in throw HTTPError(status: 404, body: nil) }
++        let reporter = ChatReadReporter()
++        await reporter.update(target(a))
++        await reporter.update(target(a))
++        await reporter.update(target(b))
++        #expect(a.restCalls.count == PushPolicy.routes(preferring: nil).count)
++        #expect(b.restCalls.count == 1)
++        #expect(reporter.reported?.client === b)
++    }
++
++    @Test func failedReadIsRetried() async {
++        let b = client("gateway-b")
++        b.onREST { _, _, _, _ in throw HTTPError(status: 503, body: nil) }
++        let reporter = ChatReadReporter()
++        await reporter.update(target(b))
++        b.onREST { _, _, _, _ in try JSONValue.object(["ok": true]).encoded() }
++        await reporter.update(target(b))
++        #expect(b.restCalls.map(\.method) == ["PUT", "PUT"])
++        #expect(reporter.reported?.client === b)
++    }
++
++    @Test(arguments: ["all", "*"])
++    func pseudoProfilesNeverLeaveTheApp(profile: String) async {
++        let b = client("gateway-b")
++        await ChatReadReporter().update(target(b, profile: profile))
++        #expect(b.restCalls.isEmpty)
++    }
++
++    @Test(arguments: [true, false])
++    func unreadRequestsAreGatewayScopedWithoutPseudoProfile(allBots: Bool) async throws {
++        let a = client("gateway-a"), b = client("gateway-b")
++        var stores: [SessionStore] = []
++        defer { stores.forEach { $0.stop() } }
++        for (gateway, profile) in [(a, "default"), (b, "sam")] {
++            gateway.onREST { _, path, query, _ in
++                if path.hasSuffix("/status") { return try JSONValue.object(["sessionUnread": true]).encoded() }
++                if path.hasSuffix("/sessions/unread") {
++                    if query.contains(where: { $0.name == "profile" && $0.value == "all" }) {
++                        throw HTTPError(status: 404, body: "Profile 'all' does not exist.")
++                    }
++                    return try JSONValue.object(["sessions": [], "count": 0, "has_more": false]).encoded()
++                }
++                return try JSONValue.object(["recents": ["sessions": []], "cron": ["sessions": []], "messaging": ["sessions": []]]).encoded()
++            }
++            var timing = SessionStoreTiming.fast
++            timing.readsLatest = false
++            timing.readsUnreadMembership = true
++            let store = SessionStore(client: gateway, account: gateway.account, cacheDirectory: BotsTest.tempDirectory(),
++                                     routingProfile: profile, timing: timing)
++            stores.append(store)
++            store.allBots = allBots
++            await store.refreshUnreadMembership()
++            let calls = gateway.restCalls.filter { $0.path.hasSuffix("/sessions/unread") }
++            #expect(!calls.isEmpty)
++            for call in calls {
++                #expect(call.query.first { $0.name == "profile" }?.value == (allBots ? nil : profile))
++                #expect(call.query.first { $0.name == "limit" }?.value == "200")
++            }
++        }
++    }
++}
+diff --git a/Tests/Notifications/ReadSyncAwaitRegressionTests.swift b/Tests/Notifications/ReadSyncAwaitRegressionTests.swift
+new file mode 100644
+index 000000000..8ccc6d567
+--- /dev/null
++++ b/Tests/Notifications/ReadSyncAwaitRegressionTests.swift
+@@ -0,0 +1,203 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++// Pure reporter tests intentionally keep their supplied screen fixed. Production
++// always supplies ViewingBeat's live visibility/target sampler.
++extension ChatReadReporter {
++    func update(_ target: Target?) async { await update(target, latest: { target }) }
++}
++
++extension AllGatewaysReadSyncTests {
++    private func round2Client(_ id: String) -> BotsFakeGatewayClient {
++        let c = BotsFakeGatewayClient(account: GatewayAccount(id: id,
++            baseURL: URL(string: "http://127.0.0.1:9715")!, kind: .password, username: "fixture", label: id))
++        c.onREST { _, _, _, _ in Data("{}".utf8) }
++        return c
++    }
++
++    private func round2Chat(_ client: BotsFakeGatewayClient, profile: String = "default") -> LiveChatSession {
++        let chat = LiveChatSession(client: client, account: client.account, profile: profile,
++                                   storedSessionId: "same-session", title: "Fixture", head: nil,
++                                   cache: makeTempCache(), resolveSessionId: nil)
++        chat.observing = true
++        return chat
++    }
++
++    @Test func delayedDeleteReturningToADropsB() async throws {
++        let a = round2Client("a"), b = round2Client("b")
++        let model = AppModel()
++        let ca = round2Chat(a), cb = round2Chat(b)
++        let beat = model.viewingBeat
++        beat.active = { true }
++        model.focusedChat = ca
++        beat.poke(); await beat.settle()
++        let gate = AsyncStream<Void>.makeStream()
++        defer { gate.continuation.finish() }
++        a.onREST { method, _, _, _ in
++            if method == "DELETE" { for await _ in gate.stream {} }
++            return Data("{}".utf8)
++        }
++        model.focusedChat = cb
++        beat.poke()
++        try #require(await BotsTest.waitUntil { a.restCalls.contains { $0.method == "DELETE" } })
++        model.focusedChat = ca
++        beat.poke()
++        gate.continuation.finish()
++        await beat.settle()
++        #expect(b.restCalls.isEmpty)
++        #expect(a.restCalls.map(\.method) == ["PUT", "DELETE", "PUT"])
++        model.focusedChat = nil
++        beat.poke(); await beat.settle()
++    }
++
++    @Test func backgroundDuringDeleteDropsB() async throws {
++        let a = round2Client("a"), b = round2Client("b")
++        let model = AppModel()
++        let ca = round2Chat(a), cb = round2Chat(b)
++        let beat = model.viewingBeat
++        var active = true
++        beat.active = { active }
++        model.focusedChat = ca
++        beat.poke(); await beat.settle()
++        let gate = AsyncStream<Void>.makeStream()
++        defer { gate.continuation.finish() }
++        a.onREST { method, _, _, _ in
++            if method == "DELETE" { for await _ in gate.stream {} }
++            return Data("{}".utf8)
++        }
++        model.focusedChat = cb
++        beat.poke()
++        try #require(await BotsTest.waitUntil { a.restCalls.contains { $0.method == "DELETE" } })
++        active = false
++        beat.poke()
++        gate.continuation.finish()
++        await beat.settle()
++        #expect(b.restCalls.isEmpty)
++        #expect(a.restCalls.map(\.method) == ["PUT", "DELETE"])
++        model.focusedChat = nil
++    }
++
++    @Test func productionTargetIgnoresFocusedRegistrar() async throws {
++        let a = round2Client("registrar-a"), b = round2Client("displayed-b")
++        let model = AppModel()
++        let chat = round2Chat(b, profile: "sam")
++        let push = PushRegistrar.shared
++        let oldCall = push.call
++        let oldOwner = push.owner
++        defer { push.call = oldCall; push.setOwner(oldOwner) }
++        push.setOwner(a.account.id)
++        push.call = { path, method, body in await AppModel.pushCall(a, path: path, method: method, body: body) }
++        model.viewingBeat.active = { true }
++        model.focusedChat = chat
++        model.viewingBeat.poke(); await model.viewingBeat.settle()
++        chat.covered = true
++        model.viewingBeat.poke(); await model.viewingBeat.settle()
++        #expect(a.restCalls.isEmpty)
++        #expect(b.restCalls.map(\.method) == ["PUT", "DELETE"])
++        let put = try #require(b.restCalls.first)
++        let body = try JSONValue.parse(try #require(put.body))
++        #expect(body["session"]?.string == "same-session")
++        #expect(body["profile"]?.string == "sam")
++        #expect(body["ttl"]?.double == ViewingRules.ttl)
++        for call in b.restCalls {
++            #expect(call.path == PushPolicy.route + "/viewing/" + PushRegistrar.deviceID)
++            #expect(call.query.isEmpty)
++        }
++        #expect(b.restCalls.last?.body == nil)
++        model.focusedChat = nil
++    }
++
++    @Test func legacyRouteIsCachedForHeartbeatAndWithdrawal() async {
++        let b = round2Client("legacy")
++        let legacy = PushPolicy.routes(preferring: nil).last!
++        b.onREST { _, path, _, _ in
++            guard path.hasPrefix(legacy + "/") else { throw HTTPError(status: 404, body: nil) }
++            return Data("{}".utf8)
++        }
++        let reporter = ChatReadReporter()
++        let target = ChatReadReporter.Target(chat: .init(session: "s", profile: "default"), client: b)
++        await reporter.update(target)
++        await reporter.update(target)
++        await reporter.update(nil)
++        #expect(b.restCalls.map(\.method) == ["PUT", "PUT", "PUT", "DELETE"])
++        #expect(b.restCalls.dropFirst().allSatisfy { $0.path.hasPrefix(legacy + "/") })
++    }
++
++    @Test func retirementFencesPendingPutAndWaitsForDelete() async throws {
++        let b = round2Client("retiring")
++        let chat = round2Chat(b)
++        let model = AppModel()
++        model.focusedChat = chat
++        let beat = model.viewingBeat
++        beat.active = { true }
++        beat.poke(); await beat.settle()
++        let gate = AsyncStream<Void>.makeStream()
++        defer { gate.continuation.finish() }
++        b.onREST { method, _, _, _ in
++            if method == "DELETE" { for await _ in gate.stream {} }
++            return Data("{}".utf8)
++        }
++        let retirement = beat.retire(account: b.account.id)
++        var finished = false
++        let shutdown = Task { await retirement.value; finished = true }
++        try #require(await BotsTest.waitUntil { b.restCalls.contains { $0.method == "DELETE" } })
++        beat.poke()
++        #expect(!finished)
++        gate.continuation.finish()
++        await shutdown.value
++        await beat.settle()
++        #expect(finished)
++        #expect(b.restCalls.map(\.method) == ["PUT", "DELETE"])
++        model.focusedChat = nil
++    }
++
++    @Test func retiringPendingOwnerDuringDeleteNeverPutsIt() async throws {
++        let a = round2Client("a"), b = round2Client("b")
++        let ca = round2Chat(a), cb = round2Chat(b)
++        let model = AppModel()
++        let beat = model.viewingBeat
++        beat.active = { true }
++        model.focusedChat = ca
++        beat.poke(); await beat.settle()
++        let gate = AsyncStream<Void>.makeStream()
++        defer { gate.continuation.finish() }
++        a.onREST { method, _, _, _ in
++            if method == "DELETE" { for await _ in gate.stream {} }
++            return Data("{}".utf8)
++        }
++        model.focusedChat = cb
++        beat.poke()
++        try #require(await BotsTest.waitUntil { a.restCalls.contains { $0.method == "DELETE" } })
++        let retirement = beat.retire(account: b.account.id)
++        gate.continuation.finish()
++        await retirement.value
++        await beat.settle()
++        #expect(b.restCalls.isEmpty)
++        model.focusedChat = nil
++    }
++
++    @Test func staleCanonical404DoesNotFallBackToLegacyPut() async throws {
++        let b = round2Client("b")
++        let chat = round2Chat(b)
++        let model = AppModel()
++        let beat = model.viewingBeat
++        var active = true
++        beat.active = { active }
++        model.focusedChat = chat
++        let gate = AsyncStream<Void>.makeStream()
++        defer { gate.continuation.finish() }
++        b.onREST { _, _, _, _ in
++            for await _ in gate.stream {}
++            throw HTTPError(status: 404, body: nil)
++        }
++        beat.poke()
++        try #require(await BotsTest.waitUntil { !b.restCalls.isEmpty })
++        active = false
++        beat.poke()
++        gate.continuation.finish()
++        await beat.settle()
++        #expect(b.restCalls.count == 1)
++        model.focusedChat = nil
++    }
++}
+diff --git a/App/AppDelegate.swift b/App/AppDelegate.swift
+index 164f83db7..76a02b97a 100644
+--- a/App/AppDelegate.swift
++++ b/App/AppDelegate.swift
+@@ -147,9 +147,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
+         // Issue 784: a chat was read on another device (the add-on's silent kind "read"): its alerts leave this one.
+         if let remote = opened["dispatch"] as? [String: Any], remote["kind"] as? String == "read",
+            let session = remote["session"] as? String {
++            let owner = NotificationRules.account(opened)
++            let profile = NotificationRules.target(opened)?.profile
+             let done = UnsafeTransfer(completionHandler)
+             Task { @MainActor in
+-                await NotificationHub.shared.withdrawDeliveredNow(thread: session)
++                await NotificationHub.shared.withdrawDeliveredNow(thread: session, owner: owner, profile: profile)
+                 done.value(.newData)
+             }
+             return
+diff --git a/App/Notifications/NotificationHub.swift b/App/Notifications/NotificationHub.swift
+index 5cae5c3af..036327342 100644
+--- a/App/Notifications/NotificationHub.swift
++++ b/App/Notifications/NotificationHub.swift
+@@ -501,17 +501,34 @@ import UIKit
+     }
+ 
+     /// UX study #257: a chat came on screen: its delivered alerts (by thread, the chat's stored id) go.
+-    func withdrawDelivered(thread: String) {
++    func withdrawDelivered(thread: String, owner: String, profile: String, accountId: String) {
+         guard NotificationRules.valid(thread) else { return }
+-        Task { await withdrawDeliveredNow(thread: thread) }
++        Task { await withdrawDeliveredNow(thread: thread, owner: owner, profile: profile, accountId: accountId) }
+     }
+ 
+     /// Issue 784: the same, finished before it returns (the add-on's silent "read" push: the chat was read on another
+     /// device, and iOS may suspend the app right after).
+-    func withdrawDeliveredNow(thread: String) async {
++    func withdrawDeliveredNow(thread: String, owner: String?, profile: String?, accountId: String? = nil) async {
+         guard NotificationRules.valid(thread) else { return }
+-        let ids = await deliveredRequests().filter { $0.content.threadIdentifier == thread }
+-            .map(\.identifier)
++        // The same stored id can exist on two gateways. Capture the owner before awaiting the inventory.
++        let primary = PushRegistrar.shared.owner
++        let scoped = accountId.map { "gw:\($0):\(thread)" }
++        var keys: [Data]?
++        let ids = await deliveredRequests().filter { request in
++            let content = request.content
++            guard content.threadIdentifier == thread || content.threadIdentifier == scoped else { return false }
++            var info = content.userInfo
++            if info["seal"] != nil {
++                if keys == nil { keys = PushSealKeys.all() }
++                info = PushSeal.opened(info, keys: keys ?? [])
++                guard info["seal"] == nil else { return false }
++            }
++            if let profile, let other = NotificationRules.target(info)?.profile, profile != other { return false }
++            if let tag = NotificationRules.account(info) { return tag == owner }
++            if let id = info["gatewayAccountId"] as? String { return id == accountId }
++            // Older alerts have no account tag. A secondary gateway must not clear the primary's alerts.
++            return scoped == content.threadIdentifier || owner == nil || primary == nil || owner == primary
++        }.map(\.identifier)
+         if !ids.isEmpty { removeDeliveredRequests(ids) }
+         AppLog.note("notify", "read: \(ids.count) withdrawn")
+     }
+@@ -564,7 +581,11 @@ import UIKit
+             // Issue 784: a chat read on another device reached the app on screen as a presented push (silent from the
+             // add-on; a simulator only delivers it with words): its alerts go, and nothing shows.
+             if remote["kind"] as? String == "read" {
+-                if let session = remote["session"] as? String { Task { await self.withdrawDeliveredNow(thread: session) } }
++                if let session = remote["session"] as? String {
++                    let owner = NotificationRules.account(info)
++                    let profile = NotificationRules.target(info)?.profile
++                    Task { await self.withdrawDeliveredNow(thread: session, owner: owner, profile: profile) }
++                }
+                 return suppressPresentation("read receipt", session: remote["session"] as? String)
+             }
+             // [tasks] The list changed on the computer: read it again (the alert still shows).
+diff --git a/Tests/Notifications/ReadOwnerTests.swift b/Tests/Notifications/ReadOwnerTests.swift
+new file mode 100644
+index 000000000..193b1ea07
+--- /dev/null
++++ b/Tests/Notifications/ReadOwnerTests.swift
+@@ -0,0 +1,77 @@
++import Foundation
++import Testing
++import UserNotifications
++@testable import HermesHQNative
++
++@MainActor @Suite(.serialized) struct ReadOwnerTests {
++    private func connection(_ id: String) -> BotsFakeGatewayClient {
++        let account = GatewayAccount(id: id, baseURL: URL(string: "https://\(id).example.invalid")!,
++                                     kind: .password, username: "fixture", label: id)
++        let client = BotsFakeGatewayClient(account: account)
++        client.onREST { _, _, _, _ in Data("{}".utf8) }
++        return client
++    }
++
++    @Test func resumingOnePooledConnectionLeavesItsReplacementFenced() async {
++        let first = connection("a"), second = connection("a")
++        let beat = ViewingBeat()
++        beat.active = { true }
++        let chat = ViewingRules.Chat(session: "same-session", profile: "sam")
++        beat.target = { .init(chat: chat, client: first) }
++        beat.poke()
++        await beat.settle()
++        await beat.retire(account: "a").value
++        await beat.settle()
++        beat.target = { .init(chat: chat, client: second) }
++        await beat.retire(account: "a").value
++        await beat.settle()
++        beat.resume(first)
++        beat.poke()
++        await beat.settle()
++        #expect(second.restCalls.isEmpty)
++        beat.target = { .init(chat: chat, client: first) }
++        beat.poke()
++        await beat.settle()
++        #expect(first.restCalls.map(\.method) == ["PUT", "DELETE", "PUT"])
++    }
++
++    @Test(arguments: [false, true])
++    func matchingSessionIdsDoNotDismissAnotherGatewaysAlert(silentRead: Bool) async throws {
++        let hub = NotificationHub.shared
++        let previous = (hub.deliveredInventory, hub.removeDelivered)
++        defer { (hub.deliveredInventory, hub.removeDelivered) = previous }
++        let a = connection("a"), b = connection("b")
++        let owner = PushPolicy.owner(a.account, storedUsername: nil)
++        let other = PushPolicy.owner(b.account, storedUsername: nil)
++        let thread = "same-session"
++        func notice(_ id: String, owner: String, profile: String = "sam") -> UNNotificationRequest {
++            let content = UNMutableNotificationContent()
++            content.threadIdentifier = thread
++            content.userInfo = ["dispatch": ["account": owner, "session": thread, "profile": profile]]
++            return UNNotificationRequest(identifier: id, content: content, trigger: nil)
++        }
++        let scoped = UNMutableNotificationContent()
++        scoped.threadIdentifier = "gw:a:" + thread
++        scoped.userInfo = ["gatewayAccountId": "a", "stored": thread, "profile": "sam"]
++        let alerts = [notice("a-sam", owner: owner), notice("b-sam", owner: other),
++                      notice("a-other", owner: owner, profile: "ivy"),
++                      UNNotificationRequest(identifier: "a-local", content: scoped, trigger: nil)]
++        var removed: [String] = []
++        hub.deliveredInventory = { alerts }
++        hub.removeDelivered = { removed.append(contentsOf: $0) }
++        if silentRead {
++            let receipt = UNMutableNotificationContent()
++            receipt.userInfo = ["dispatch": ["kind": "read", "account": owner, "session": thread, "profile": "sam"]]
++            #expect(hub.present(receipt, isRemote: true).isEmpty)
++        } else {
++            let model = AppModel()
++            let chat = LiveChatSession(client: a, account: a.account, profile: "sam", storedSessionId: thread,
++                                       title: "Fixture", head: nil, cache: makeTempCache(), resolveSessionId: nil)
++            chat.observing = true
++            model.focusedChat = chat
++            model.notificationsReadOnReturn()
++        }
++        try #require(await BotsTest.waitUntil { !removed.isEmpty })
++        #expect(removed == (silentRead ? ["a-sam"] : ["a-sam", "a-local"]))
++    }
++}

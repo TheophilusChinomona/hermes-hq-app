@@ -105,7 +105,7 @@ index 2c1633f..52f8c20 100644
 +    if ok: print(f'Default app icon: {(from_main or {}).get("icon", "HQ Bot")} (locked).')
      sys.exit(0 if ok else 1)
 diff --git a/scripts/default-app-icon.lock b/scripts/default-app-icon.lock
-index 57dc569..ab13787 100644
+index 57dc569..8e8de9f 100644
 --- a/scripts/default-app-icon.lock
 +++ b/scripts/default-app-icon.lock
 @@ -1,20 +1,20 @@
@@ -126,21 +126,21 @@ index 57dc569..ab13787 100644
 -    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@1x.png": "f429a303de354255f41ac423b5f6db04e35ba6d10f3ab938a9fd70be1f988844",
 -    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@2x.png": "31e38b9f93f30f04660f7e2a95615ddfc15238bbdcda8f77c64325b3f9a88bdf",
 -    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@3x.png": "f7b7ceb7c9f1a5600e0a954eafb3d1eeda44867b42dde47671077ce6f5f28456"
-+    "App/Resources/Assets.xcassets/AppIcon-Dark.appiconset/AppIcon-Dark-Tinted.png": "beab3ada69e1dfa511ffad10d917d2f3c50fb6acd51cc55a240ced9af0dd2ec2",
-+    "App/Resources/Assets.xcassets/AppIcon-Dark.appiconset/AppIcon-Dark.png": "d50f4713fef811b0db454f7a1d85c0e164b7e8162d08d2b61eb327b792a6706a",
-+    "App/Resources/Assets.xcassets/AppIcon-Light.appiconset/AppIcon-Light-Tinted.png": "beab3ada69e1dfa511ffad10d917d2f3c50fb6acd51cc55a240ced9af0dd2ec2",
-+    "App/Resources/Assets.xcassets/AppIcon-Light.appiconset/AppIcon-Light.png": "0f6059c8ccecf3595f4b6668ad9d4c9e4c44d5020fc40266c4236b730ec30062",
-+    "App/Resources/Assets.xcassets/AppIcon-Preview.imageset/AppIcon-Preview-Dark.png": "d50f4713fef811b0db454f7a1d85c0e164b7e8162d08d2b61eb327b792a6706a",
-+    "App/Resources/Assets.xcassets/AppIcon-Preview.imageset/AppIcon-Preview.png": "0f6059c8ccecf3595f4b6668ad9d4c9e4c44d5020fc40266c4236b730ec30062",
-+    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png": "0f6059c8ccecf3595f4b6668ad9d4c9e4c44d5020fc40266c4236b730ec30062",
-+    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Dark-512@2x.png": "d50f4713fef811b0db454f7a1d85c0e164b7e8162d08d2b61eb327b792a6706a",
-+    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Tinted-512@2x.png": "beab3ada69e1dfa511ffad10d917d2f3c50fb6acd51cc55a240ced9af0dd2ec2",
-+    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@1x.png": "aca8ac73833fbf06a06fc435927c7d3d3b0755771ab546d3d997df39a38c09da",
-+    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@2x.png": "7bbb2cc59c74cc0fb4526349dfe108a3356b164a9e6233f95fb678d0ffed9eb3",
-+    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@3x.png": "7ce77555fe7414b498e438080b1cdb5196e3e933c58406856f32e468a392be60",
-+    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@1x.png": "3e7da05fd4342ac3c6c340417a58a34822155363a99472cec9748b2b9a10abd0",
-+    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@2x.png": "897ccb92fead70e6399c4634cd3f689d0c86f2e0e98ce7cafd127565572f2303",
-+    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@3x.png": "f630842fffafee3a99570a06364fdd10c2ba06e279bd4f3a300cbbafd8ca904f"
++    "App/Resources/Assets.xcassets/AppIcon-Dark.appiconset/AppIcon-Dark-Tinted.png": "3dc40cf3e71ca94f7254aca29caa6a3729b1f84c1aff40a8826baf9cdf7c5fce",
++    "App/Resources/Assets.xcassets/AppIcon-Dark.appiconset/AppIcon-Dark.png": "a285f400de0b4eec9f51dabccb010557adf2b710848fd4653f813aa37f4ed780",
++    "App/Resources/Assets.xcassets/AppIcon-Light.appiconset/AppIcon-Light-Tinted.png": "3dc40cf3e71ca94f7254aca29caa6a3729b1f84c1aff40a8826baf9cdf7c5fce",
++    "App/Resources/Assets.xcassets/AppIcon-Light.appiconset/AppIcon-Light.png": "4c038baa586480c3ae99e5edc830b432b7515cb05d86a8e7304b5f7756ea2f5a",
++    "App/Resources/Assets.xcassets/AppIcon-Preview.imageset/AppIcon-Preview-Dark.png": "a285f400de0b4eec9f51dabccb010557adf2b710848fd4653f813aa37f4ed780",
++    "App/Resources/Assets.xcassets/AppIcon-Preview.imageset/AppIcon-Preview.png": "4c038baa586480c3ae99e5edc830b432b7515cb05d86a8e7304b5f7756ea2f5a",
++    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png": "4c038baa586480c3ae99e5edc830b432b7515cb05d86a8e7304b5f7756ea2f5a",
++    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Dark-512@2x.png": "a285f400de0b4eec9f51dabccb010557adf2b710848fd4653f813aa37f4ed780",
++    "App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Tinted-512@2x.png": "3dc40cf3e71ca94f7254aca29caa6a3729b1f84c1aff40a8826baf9cdf7c5fce",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@1x.png": "6bf249af80613521f9396b8a9a14935f9906e37266775cea30922622a82ac527",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@2x.png": "c0e9f6f46e1e5d6db5a866f602fda8f6f7e86284b38dc16bd4f0d0c51ad3be39",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon-dark@3x.png": "dfc139027e5caeb9255832da9e31fa50e93d8fbd3702b055b109549313b078ef",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@1x.png": "8e3f9246fd8034fca36f3e790c5a6d48cfe954b7a23b72097c03b88dc65d30a7",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@2x.png": "f2247dc1a4e97391c7a10b670d9d7725a35f7f7c05c1163af9681c4b0ce06ded",
++    "App/Resources/Assets.xcassets/LaunchIcon.imageset/launch-icon@3x.png": "69dd37457e699a934049b61560f831c131a8435c0f1811c342e5d50b90a5bfcb"
    },
 -  "icon": "Halo"
 +  "icon": "HQ Bot"

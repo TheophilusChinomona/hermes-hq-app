@@ -114,10 +114,8 @@ struct GBrainSave: View {
                     if original != nil {
                         Text(audience.label)
                     } else {
-                        Picker("Visibility", selection: $visibility) {
-                            Text("Private").tag(GBrainAPI.Visibility.private)
-                            Text("Shared").tag(GBrainAPI.Visibility.shared)
-                        }.pickerStyle(.segmented)
+                        HQSegmentedPicker("Visibility", options: [("Private", GBrainAPI.Visibility.private),
+                                                                ("Shared", .shared)], selection: $visibility)
                     }
                 } header: { HQSectionLabel { Text("Visibility") } } footer: { Text(audience.explanation) }
                 Section {

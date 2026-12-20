@@ -359,3 +359,19 @@ test('pairing codes use only the verified destination, reject expired and ambigu
     )
   }
 })
+
+test('both picker sign-ins keep the active gateway across relaunch and reject a self-link', (t) => {
+  const { open } = vault(t)
+  const app = open()
+  const owner = app.add(hermes, 'Studio')
+  const from = app.add({ ...hermes, userId: 'someone-else' }, 'Office', owner)
+  const claw = app.addOpenClaw(base, device(), 'Lab', undefined, true)
+  assert.throws(() => app.add(hermes, 'Renamed', owner), /current gateway/)
+  assert.equal(open().list().active, owner)
+  assert.equal(open().name(owner), 'Studio')
+  assert.equal(open().name(from), 'Office')
+  assert.equal(open().name(claw), 'Lab')
+  app.select('')
+  app.add(hermes, 'Studio', '')
+  assert.equal(open().list().active, '')
+})

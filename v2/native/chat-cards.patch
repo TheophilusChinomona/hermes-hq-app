@@ -1,0 +1,1807 @@
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+index 8b1cd3add..fbd7852ca 100644
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -38,6 +38,9 @@ final class AppModel: AppServices {
+     private var warmer: ChatWarmer?
+     /// [activity] Subagents, tasks and goals of the account's chats (docs/spec/1x-activity.md §3.2).
+     private(set) var activityStore: ActivityStore?
++    /// [chat-cards] The Kanban cards chats started, by chat (docs: proposals/chat-cards): the shelf's Cards and Working.
++    private(set) var chatCards: ChatCardsStore?
++    private var chatCardsObserver: UUID?
+     /// [activity] Profiles whose chat runs a turn (a bot says Working… for a turn or a live child, §8.4).
+     private var turnWorking = TurnWorking()
+     private(set) var connection: ConnectionState = .connecting
+@@ -583,6 +586,7 @@ final class AppModel: AppServices {
+         sessionStore?.setChatFocused(focusedChat != nil && !sessionsSeen)
+         workingLedger?.setWanted(ledgerAppActive && sessionsSeen)
+         liveStatus?.setListVisible(sessionsSeen || botsSeen)
++        chatCards?.setWanted(ledgerAppActive && (sessionsSeen || botsSeen || focusedChat != nil))   // [chat-cards]
+         gatewayPool.setListVisible(botsSeen)
+     }
+ 
+@@ -591,7 +595,20 @@ final class AppModel: AppServices {
+     private func pushRunning() {
+         sessionStore?.setRunning(runningSessions.union(activityStore?.liveWorkStoredIds ?? [])
+             .union(workingLedger?.storedIds ?? []).union(workingLedger?.backgroundIds ?? [])   // [roster-working]
+-            .union(liveStatus?.working ?? []))
++            .union(liveStatus?.working ?? [])
++            .union(chatCards?.workingSessionIds ?? []))       // [chat-cards] a card of the chat is running
++    }
++
++    /// [chat-cards] The ids a chat's cards may carry: the chat's own, and the earlier segments of its lineage (a card
++    /// made before the chat was compacted still carries the id it had then).
++    func chatCardIds(for chat: LiveChatSession) -> Set<String> {
++        var ids = Set([chat.storedSessionId, chat.readSessionId, chat.resolvedStoredId, chat.pageSessionId].compactMap { $0 })
++        for id in ids {
++            guard let row = sessionStore?.row(for: id) else { continue }
++            ids.formUnion(row.lineageIds ?? [])
++            if let root = row.lineageRootId { ids.insert(root) }
++        }
++        return ids
+     }
+ 
+     /// [live-status] The gateway's word changed: the Sessions rows and the bots follow.
+@@ -956,6 +973,15 @@ final class AppModel: AppServices {
+         activity.start()
+         activity.setAppActive(!macOccluded)
+         activityStore = activity
++        chatCards?.reset()
++        if let old = chatCardsObserver { chatCards?.removeObserver(old) }
++        if account.isOpenClaw {
++            chatCards = nil
++        } else {
++            let cards = ChatCardsStore(client: client)        // [chat-cards]
++            chatCardsObserver = cards.addObserver { [weak self] in self?.pushRunning() }
++            chatCards = cards
++        }
+         if client.capabilities.contains(.pushRelay) {
+             let ledger = WorkingLedgerWatch(client: client)       // [working-ledger]
+             ledger.onChange = { [weak self] in self?.pushRunning(); self?.pushSteps() }
+@@ -1095,6 +1121,8 @@ final class AppModel: AppServices {
+         screen?.shutdown()               // [screen] an open Screen leaves by its rules (hand back, release)
+         screen = nil
+         activityStore = nil
++        chatCards?.reset()               // [chat-cards]
++        chatCards = nil
+         workingLedger?.stop()            // [working-ledger]
+         workingLedger = nil
+         if !keepingPool { liveStatus?.stop() }            // [live-status]
+diff --git a/App/Chat/Activity/ActivityShelfView.swift b/App/Chat/Activity/ActivityShelfView.swift
+index e63aabe7b..20ee5ce7a 100644
+--- a/App/Chat/Activity/ActivityShelfView.swift
++++ b/App/Chat/Activity/ActivityShelfView.swift
+@@ -199,7 +199,7 @@ final class ActivityShelfView: UIView {
+ 
+     private func cardWidth(_ width: CGFloat) -> CGFloat {
+         if traitCollection.preferredContentSizeCategory.isAccessibilityCategory { return width }
+-        if detail?.kind == .subagents || detail?.kind == .background || detail?.kind == .teammates { return width }
++        if detail?.kind == .subagents || detail?.kind == .cards || detail?.kind == .background || detail?.kind == .teammates { return width }
+         return min(width, 300)
+     }
+ 
+diff --git a/App/Chat/Activity/ChatActivityController.swift b/App/Chat/Activity/ChatActivityController.swift
+--- a/App/Chat/Activity/ChatActivityController.swift
++++ b/App/Chat/Activity/ChatActivityController.swift
+@@ -102,6 +102,15 @@
+         return body
+     }()
+ 
++    // [chat-cards] The Kanban cards this chat started.
++    private var cardsObserver: UUID?
++    private weak var cardsStoreHeld: ChatCardsStore?
++    private lazy var cardsBody: ChatCardsBody = {
++        let body = ChatCardsBody()
++        body.onOpen = { [weak self] card in self?.openCard(card) }
++        return body
++    }()
++
+     // Steps (Hide fold, Show Steps)
+     private var revealedFallback: Set<String> = []
+     /// Replies whose steps were brought back (Show Steps): kept by the session while the app runs (§10.5).
+@@ -171,6 +180,7 @@
+         teammatesPollToken = nil
+         teammatesPoll?.cancel()
+         teammatesPoll = nil
++        attachCards(false)              // [chat-cards]
+     }
+ 
+     isolated deinit {
+@@ -214,12 +224,15 @@
+                     if let urgent = self.shelf.summary.singleAttentionKind {
+                         if urgent == .goal { self.openPieces = [.goal] }
+                         if urgent == .teammates { self.openPieces = [.teammates] }
++                        if urgent == .cards { self.openPieces = [.cards] }
+                         if urgent == .subagents {
+                             self.openPieces = [.subagents]
+                             self.selectedSubagent = self.unreadHelperFailures.values.sorted { $0.id < $1.id }.first?.id
+                         }
+                     } else if self.shelf.visiblePieces.map(\.kind) == [.teammates] {
+                         self.openPieces = [.teammates]
++                    } else if self.shelf.visiblePieces.map(\.kind) == [.cards] {
++                        self.openPieces = [.cards]
+                     }
+                 }
+             }
+@@ -265,6 +278,26 @@
+         updateStatusTap()
+         #if DEBUG
+         if UserDefaults.standard.bool(forKey: "HQDebugMotionProbe") { motionProbe = ActivityMotionProbe(controller: self) }
++        // [chat-cards] `-HQDemoShelfOpen overview|cards`: the shelf open (the overview, or the Cards card) a moment after
++        // the chat opens, for captures.
++        if let open = UserDefaults.standard.string(forKey: "HQDemoShelfOpen") {
++            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
++                guard let self else { return }
++                self.shelf.expanded = true
++                if open == "cards" { self.openPieces = [.cards] }
++                self.updateShelf(animated: false)
++            }
++            // `-HQDemoShelfShot <path.png>`: the window as a picture 5 s after the chat opens (the Mac can't be recorded).
++            if let path = UserDefaults.standard.string(forKey: "HQDemoShelfShot") {
++                DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) { [weak self] in
++                    guard let window = self?.chat?.view.window else { return }
++                    let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
++                        _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
++                    }
++                    try? image.pngData()?.write(to: URL(fileURLWithPath: path))
++                }
++            }
++        }
+         #endif
+     }
+ 
+@@ -277,6 +310,7 @@
+         reportVisibility(force: true)
+         if on { updateShelf(animated: false) } else { ActivityClock.shared.unsubscribe(self) }
+         if on { pollBackground() } else { backgroundPoll?.cancel(); backgroundPoll = nil }   // [background]
++        attachCards(on)                 // [chat-cards]
+         if on {
+             pollTeammates(immediate: true)
+         } else {
+@@ -320,6 +354,48 @@
+         pollBackground()            // [background] a turn that starts may start a command; one that ends may leave one
+         let readyNow = (chat?.session as? LiveChatSession)?.connection == .ready
+         pollTeammates(immediate: readyNow && teammatesAwaitingReady)
++    }
++
++    // MARK: Cards [chat-cards]
++
++    /// The account's cards store, and the ids this chat's cards carry (the demo chat has its own).
++    private var cardsSource: (store: ChatCardsStore, ids: Set<String>)? {
++        #if DEBUG
++        if let demo = chat?.session as? DemoChatCardsProviding { return (demo.cardsStore, demo.cardIds) }
++        #endif
++        guard let live = chat?.session as? LiveChatSession, let model = M2Wiring.model, let store = model.chatCards else { return nil }
++        return (store, model.chatCardIds(for: live))
++    }
++
++    /// The chat is on screen: hear card changes and let the store use its fast beat and sockets.
++    private func attachCards(_ on: Bool) {
++        if on {
++            guard cardsObserver == nil, let store = cardsSource?.store else { return }
++            cardsStoreHeld = store
++            cardsObserver = store.addObserver { [weak self] in self?.updateShelf(animated: true) }
++            store.chatOpened()
++        } else {
++            guard let id = cardsObserver else { return }
++            cardsObserver = nil
++            cardsStoreHeld?.removeObserver(id)
++            cardsStoreHeld?.chatClosed()
++            cardsStoreHeld = nil
++        }
++    }
++
++    private func cardAssigneeName(_ name: String) -> String {
++        guard !name.isEmpty else { return "" }
++        let bots = M2Wiring.model?.bots ?? []
++        return bots.first(where: { $0.id == name })?.name ?? bots.first(where: { $0.id.caseInsensitiveCompare(name) == .orderedSame })?.name ?? name
++    }
++
++    /// Tap on a card's row: its task page, as a sheet over the chat.
++    private func openCard(_ card: ChatCard) {
++        guard let chat else { return }
++        guard let root = chat.view.window.flatMap(AppRoot.tabs) ?? MainTabController.current, let pages = root.pages else { return }
++        var host: UIViewController = chat
++        while let up = host.presentedViewController { host = up }
++        pages.presentCard(board: card.board, taskId: card.taskId, from: host)
+     }
+ 
+     // MARK: Waiting on teammates [v0.23.3]
+@@ -1019,6 +1095,7 @@
+             case .goal: body = goalBody
+             case .tasks: body = tasksBody
+             case .subagents: body = subagentsBody
++            case .cards: body = cardsBody               // [chat-cards]
+             case .previousTasks: body = previousBody
+             case .background: body = backgroundBody     // [background]
+             case .teammates: body = teammatesBody       // [v0.23.3]
+@@ -1083,11 +1160,14 @@
+     func updateShelf(animated: Bool) {
+         guard installed, let chat, let p = provider else { return }
+         let a = p.activity
++        if attached { attachCards(true) }
++        let source = cardsSource
++        let shownCards = source.map { $0.store.shown(for: $0.ids) } ?? []
+         // A reply can finish before its helpers or commands. Count them even when the transcript already
+         // shows them inline and they won't get a separate shelf entry.
+         if let face = chat.titleAccessoryView as? HeadView, face.moodProfile == chat.session.profile {
+             face.chatHasLiveWork = chat.session.isRunning || (chat.session as? ChatExternalWork)?.externalWorking == true
+-                || a.hasLiveSubagents || !backgroundTasks.isEmpty
++                || a.hasLiveSubagents || !backgroundTasks.isEmpty || ChatCardRules.isWorking(shownCards)
+         }
+         rememberHelpers(a)
+         let hasHelpers = !a.subagents.isEmpty || !a.liveSubagents.isEmpty || !a.unreadHelperFailures.isEmpty || !unreadHelperFailures.isEmpty
+@@ -1171,6 +1251,7 @@
+         if goal != nil { present.insert(.goal) }
+         if a.liveTodos != nil { present.insert(.tasks) }
+         if !shown.isEmpty { present.insert(.subagents) }
++        if !shownCards.isEmpty { present.insert(.cards) }         // [chat-cards]
+         if previousShown { present.insert(.previousTasks) }
+         if !backgroundTasks.isEmpty { present.insert(.background) }   // [background]
+         if !visibleTeammates.isEmpty { present.insert(.teammates) }   // [v0.23.3]
+@@ -1234,6 +1315,13 @@
+                                      : selectedSubagent.flatMap { steerFeedback[$0] },
+                                  busy: ended != nil || (selectedSubagent.map { steerBusy.contains($0) } ?? false),
+                                  wide: wide, width: shelfWidth - dp(12), now: now)
++        }
++        if !shownCards.isEmpty {                                // [chat-cards]
++            let piece = pieceView(.cards)
++            let working = ChatCardRules.isWorking(shownCards)
++            piece.header.set(words: shownCards.count == 1 ? "Card" : "Cards", value: ChatCardRules.value(shownCards),
++                             spoken: ChatCardRules.pillWords(shownCards), spinner: working ? ChatPalette.label2 : nil)
++            cardsBody.update(shownCards, assigneeName: { [weak self] in self?.cardAssigneeName($0) ?? $0 }, now: source?.store.serverNow(now) ?? now)
+         }
+         if !backgroundTasks.isEmpty {                           // [background]
+             let piece = pieceView(.background)
+@@ -1312,6 +1400,10 @@
+             var attention = false
+             var historical = false
+             switch kind {
++            case .cards:
++                words = ChatCardRules.pillWords(shownCards)
++                accessibilityWords = words
++                running = ChatCardRules.isWorking(shownCards)
+             case .background:
+                 words = "\(backgroundTasks.count) background"
+                 accessibilityWords = words
+@@ -1373,13 +1465,17 @@
+         let subagentsOpen = openPieces.contains(.subagents) && present.contains(.subagents)
+         let backgroundOpen = openPieces.contains(.background) && present.contains(.background)
+         let teammatesOpen = openPieces.contains(.teammates) && present.contains(.teammates)
+-        if attached && (subagentsOpen || backgroundOpen || teammatesOpen) {
++        let cardsOpen = openPieces.contains(.cards) && present.contains(.cards)
++        if attached && (subagentsOpen || backgroundOpen || teammatesOpen || cardsOpen) {
+             ActivityClock.shared.subscribe(self) { [weak self] in
+                 guard let self else { return }
+                 let now = Date().timeIntervalSince1970
+                 if self.openPieces.contains(.subagents) { self.subagentsBody.tick(now: now) }
+                 if self.openPieces.contains(.background) { self.backgroundBody.tick(now: now) }
+                 if self.openPieces.contains(.teammates) { self.teammatesBody.tick(now: now) }
++                if self.openPieces.contains(.cards) {
++                    self.cardsBody.tick(now: self.cardsSource?.store.serverNow(now) ?? now, assigneeName: { [weak self] in self?.cardAssigneeName($0) ?? $0 })
++                }
+             }
+         } else {
+             ActivityClock.shared.unsubscribe(self)
+@@ -1479,2 +1575,5 @@
+             || (subagentsBody.isEditingSteer && !DeviceWord.isMac)
++        if openPieces.contains(.cards), !keyboardUp {
++            return (visible * (shelfWidth >= SubagentsBody.wideWidth ? 0.7 : 0.6)).rounded()
++        }
+         let detailOpen = (openPieces.contains(.subagents) && selectedSubagent != nil)
+diff --git a/App/Chat/Activity/ChatCardsBody.swift b/App/Chat/Activity/ChatCardsBody.swift
+new file mode 100644
+index 000000000..f3969282c
+--- /dev/null
++++ b/App/Chat/Activity/ChatCardsBody.swift
+@@ -0,0 +1,176 @@
++import UIKit
++
++// Cards card on the chat's activity shelf: the Kanban cards this chat started, one row each (the helpers' card's
++// sibling). A row names the card and says who runs it and for how long, or what it waits for (dimmed). Cards that
++// finished or got blocked are not here: the chat already got their message. Tap opens the card. Read-only here: moving or stopping a card is the task page's job.
++
++final class ChatCardsBody: UIView, ShelfMeasuredBody {
++    private var revision = ShelfRevision()
++    var layoutRevision: Int { revision.value }
++    var onOpen: ((ChatCard) -> Void)?
++
++    private let list = UIStackView()
++    private var rows: [String: ChatCardRow] = [:]
++    private var lastCards: [ChatCard] = []
++
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        list.axis = .vertical
++        list.spacing = dp(2)
++        list.translatesAutoresizingMaskIntoConstraints = false
++        addSubview(list)
++        NSLayoutConstraint.activate([
++            list.topAnchor.constraint(equalTo: topAnchor, constant: dp(2)),
++            list.leadingAnchor.constraint(equalTo: leadingAnchor, constant: dp(6)),
++            list.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -dp(6)),
++            list.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -dp(8)),
++        ])
++        accessibilityIdentifier = "chat.cards.list"
++    }
++
++    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
++
++    func update(_ cards: [ChatCard], assigneeName: (String) -> String, now: Double) {
++        lastCards = cards
++        var h = Hasher()
++        for c in cards {
++            h.combine(c.id); h.combine(c.title); h.combine(c.status); h.combine(c.assignee); h.combine(c.waitingOn)
++        }
++        revision.note(h.finalize())
++
++        let ids = Set(cards.map(\.id))
++        for (id, view) in rows where !ids.contains(id) {
++            view.removeFromSuperview()
++            rows[id] = nil
++        }
++        var arranged: [UIView] = []
++        for (index, card) in cards.enumerated() {
++            let row = rows[card.id] ?? {
++                let r = ChatCardRow()
++                r.onOpen = { [weak self] card in self?.onOpen?(card) }
++                rows[card.id] = r
++                return r
++            }()
++            row.update(card, assigneeName: assigneeName(card.assignee ?? ""), showsDivider: index < cards.count - 1, now: now)
++            arranged.append(row)
++        }
++        if list.arrangedSubviews != arranged {
++            for view in list.arrangedSubviews { list.removeArrangedSubview(view); view.removeFromSuperview() }
++            for view in arranged { list.addArrangedSubview(view) }
++        }
++    }
++
++    /// Once a second while the card is open: the run time.
++    func tick(now: Double, assigneeName: (String) -> String) {
++        for card in lastCards { rows[card.id]?.updateLine(card, assigneeName: assigneeName(card.assignee ?? ""), now: now) }
++    }
++}
++
++private final class ChatCardRow: ShelfRowControl {
++    var onOpen: ((ChatCard) -> Void)?
++
++    private let spinner = GlyphSpinner(style: .braille, color: GlyphFrames.purple, size: HQFont.symbolSize(15, like: .subheadline, cap: 24))
++    private let mark = UIImageView()
++    private let title = ShelfText.label(ShelfText.footnoteBold, color: ChatPalette.label, lines: 1)
++    private let line = ShelfText.label(ShelfText.footnote, color: ChatPalette.label2, lines: 1)
++    private let chevron = UIImageView()
++    private let col = UIStackView()
++    private let divider = UIView()
++    private var dividerHeight: NSLayoutConstraint?
++    private var card: ChatCard?
++
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        backgroundColor = .clear
++        layer.cornerRadius = HQShape.radius(12, .card)
++        layer.cornerCurve = .continuous
++
++        spinner.isUserInteractionEnabled = false
++        mark.contentMode = .center
++        mark.isUserInteractionEnabled = false
++        title.lineBreakMode = .byTruncatingTail
++        title.isUserInteractionEnabled = false
++        line.isUserInteractionEnabled = false
++
++        chevron.image = UIImage(systemName: "chevron.right")
++        chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: HQFont.symbolSize(11, like: .footnote, cap: 18), weight: .semibold)
++        chevron.tintColor = ChatPalette.label2.withAlphaComponent(0.6)
++        chevron.contentMode = .center
++        chevron.isUserInteractionEnabled = false
++        chevron.setContentHuggingPriority(.required, for: .horizontal)
++
++        for v: UIView in [title, line] { col.addArrangedSubview(v) }
++        col.axis = .vertical
++        col.spacing = dp(2)
++        col.isUserInteractionEnabled = false
++
++        divider.backgroundColor = ChatPalette.separator
++        divider.isUserInteractionEnabled = false
++
++        for v: UIView in [spinner, mark, col, chevron, divider] {
++            v.translatesAutoresizingMaskIntoConstraints = false
++            addSubview(v)
++        }
++        let dHeight = divider.heightAnchor.constraint(equalToConstant: HQShape.pixel(traitCollection.displayScale))
++        dividerHeight = dHeight
++        registerForTraitChanges([UITraitDisplayScale.self]) { (row: ChatCardRow, _) in
++            row.dividerHeight?.constant = HQShape.pixel(row.traitCollection.displayScale)
++        }
++        addTarget(self, action: #selector(rowTapped), for: .touchUpInside)
++
++        NSLayoutConstraint.activate([
++            spinner.leadingAnchor.constraint(equalTo: leadingAnchor, constant: dp(10)),
++            spinner.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
++            spinner.widthAnchor.constraint(equalToConstant: dp(16)),
++            mark.centerXAnchor.constraint(equalTo: spinner.centerXAnchor),
++            mark.centerYAnchor.constraint(equalTo: title.firstBaselineAnchor, constant: -ShelfText.footnote.capHeight / 2),
++            col.topAnchor.constraint(equalTo: topAnchor, constant: dp(8)),
++            col.leadingAnchor.constraint(equalTo: spinner.trailingAnchor, constant: dp(10)),
++            col.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -dp(8)),
++            col.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -dp(8)),
++            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -dp(12)),
++            chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
++            divider.leadingAnchor.constraint(equalTo: col.leadingAnchor),
++            divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -dp(10)),
++            divider.bottomAnchor.constraint(equalTo: bottomAnchor),
++            dHeight,
++        ])
++    }
++
++    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
++
++    @objc private func rowTapped() {
++        guard let card else { return }
++        Haptics.play(.selection)
++        onOpen?(card)
++    }
++
++    func update(_ card: ChatCard, assigneeName: String, showsDivider: Bool, now: Double) {
++        self.card = card
++        layer.cornerRadius = HQShape.radius(12, .card)
++        title.text = card.title.isEmpty ? card.taskId : card.title
++        updateLine(card, assigneeName: assigneeName, now: now)
++        divider.isHidden = !showsDivider
++
++        // Running looks like a running helper (the same braille spinner); waiting is the same row, dimmed.
++        let running = ChatCardRules.isRunning(card.status)
++        spinner.isHidden = !running
++        mark.isHidden = running
++        if !running {
++            mark.image = SubagentLook.image(card.waitingOn == nil ? "clock" : "hourglass", size: HQFont.symbolSize(14, like: .footnote, cap: 22))
++            mark.tintColor = ChatPalette.label2
++        }
++        let dim: CGFloat = running ? 1 : 0.6
++        for v: UIView in [spinner, mark, col] { v.alpha = dim }
++
++        accessibilityIdentifier = "chat.cards.row.\(card.taskId)"
++        accessibilityLabel = title.text
++        accessibilityValue = line.text
++        accessibilityTraits = .button
++        accessibilityHint = "Opens the card"
++    }
++
++    func updateLine(_ card: ChatCard, assigneeName: String, now: Double) {
++        line.text = ChatCardRules.line(card, assigneeName: assigneeName, now: now)
++    }
++}
+diff --git a/App/Debug/DemoHelpersSession.swift b/App/Debug/DemoHelpersSession.swift
+index 63a73cb8b..a45cefc4d 100644
+--- a/App/Debug/DemoHelpersSession.swift
++++ b/App/Debug/DemoHelpersSession.swift
+@@ -4,7 +4,59 @@ import Foundation
+ /// [mac-layout] `-HQDemoHelpers YES` (with -HQDemoRealChat): the demo chat has three helpers this turn (one running,
+ /// one done, one failed), so the shelf's Subagents card and the Mac inspector's Helpers tab can be looked at without a
+ /// gateway. Steer and Stop do nothing here (no store).
+-final class DemoHelpersSession: FakeChatSession, ChatActivityProviding {
++/// [chat-cards] `-HQDemoChatCards YES` (with -HQDemoRealChat): the demo chat started four Kanban cards, two running, one
++/// waiting on another card and one waiting to start. `-HQDemoHelpers YES` is the helpers card; either flag alone shows only its own.
++@MainActor protocol DemoChatCardsProviding: AnyObject {
++    var cardsStore: ChatCardsStore { get }
++    var cardIds: Set<String> { get }
++}
++
++/// What the demo gateway answers for Kanban: one board with four cards of the chat `demo-chat` (two running, one waiting
++/// on another card, one waiting to start) and one finished card, which the strip must not show. Times are relative to now.
++private struct DemoCardsSource: ChatCardsSource {
++    func boards() async throws -> KanbanBoards {
++        KanbanBoards(boards: [KanbanBoardMeta(slug: "hq", name: "Hermes HQ", total: 5, isCurrent: true,
++                                              counts: ["running": 2, "todo": 2, "done": 1])], current: "hq")
++    }
++
++    func board(_ slug: String) async throws -> KanbanBoard {
++        let now = Date().timeIntervalSince1970
++        func task(_ id: String, _ title: String, _ status: String, assignee: String, run: Double? = nil, parents: Int = 0) -> KanbanTask {
++            var t = KanbanTask(id: id, title: title, status: status)
++            t.assignee = assignee; t.sessionId = "demo-chat"
++            t.currentRunStartedAt = run; t.startedAt = run; t.createdAt = now - 600; t.parentCount = parents
++            return t
++        }
++        let tasks = [
++            task("t_demo1", "Build the upload retry fix", "running", assignee: "Otto", run: now - 254),
++            task("t_demo2", "Check the price page for broken links", "running", assignee: "Wren", run: now - 71),
++            task("t_demo3", "Write the release notes", "todo", assignee: "Ivy", parents: 1),
++            task("t_demo4", "Summarise yesterday's crash reports", "ready", assignee: "Juno"),
++            task("t_demo5", "Pick the price page layout", "done", assignee: "Wren"),
++        ]
++        var byStatus: [String: [KanbanTask]] = [:]
++        for t in tasks { byStatus[t.status, default: []].append(t) }
++        return KanbanBoard(columns: byStatus.map { KanbanColumn(name: $0.key, tasks: $0.value) }, serverNow: now)
++    }
++
++    func task(_ id: String, board: String) async throws -> KanbanTaskDetail {
++        let json = try JSONValue.parse(Data(#"{"task":{"id":"\#(id)","title":"x","status":"todo"},"links":{"parents":["t_demo1"],"children":[]},"link_tasks":[{"id":"t_demo1","title":"Build the upload retry fix"}]}"#.utf8))
++        guard let detail = KanbanTaskDetail(json: json) else { throw GatewayFailure.connectionChanged }
++        return detail
++    }
++}
++
++final class DemoHelpersSession: FakeChatSession, ChatActivityProviding, DemoChatCardsProviding {
++    private static var demoStore: ChatCardsStore?
++    var cardsStore: ChatCardsStore {
++        if let store = Self.demoStore { return store }
++        let store = ChatCardsStore(source: DemoCardsSource(), timing: .init(beatOpen: .seconds(4), backstop: 3))
++        store.setWanted(true)
++        Self.demoStore = store
++        return store
++    }
++    var cardIds: Set<String> { UserDefaults.standard.bool(forKey: "HQDemoChatCards") ? ["demo-chat"] : [] }
++
+     var onActivityChange: (() -> Void)?
+     var liveStep: ToolLine? { nil }
+     var statusIsWorking: Bool { true }
+@@ -25,7 +77,7 @@ final class DemoHelpersSession: FakeChatSession, ChatActivityProviding {
+         }
+         var a = ChatActivity()
+         a.nativeSubagentEvents = true
+-        a.subagents = [
++        a.subagents = !UserDefaults.standard.bool(forKey: "HQDemoHelpers") ? [] : [
+             SubagentProgress(id: "sa-1", goal: "Read the upload tests and find why the flaky one fails", model: "claude-sonnet-4-5",
+                              status: .running, taskCount: 3, taskIndex: 0, startedAt: now - 74, updatedAt: now - 2, toolCount: 6,
+                              filesRead: ["Tests/UploadTests.swift", "App/Upload/Uploader.swift"],
+diff --git a/App/Debug/ListsDemo.swift b/App/Debug/ListsDemo.swift
+index 3b27fa409..d907f720c 100644
+--- a/App/Debug/ListsDemo.swift
++++ b/App/Debug/ListsDemo.swift
+@@ -35,7 +35,7 @@ enum ListsDemo {
+             // [mac-layout] `-HQDemoRealChat`: a real chat screen (generated messages, the bot's face in the title) in
+             // place of the placeholder, so the chat's bar can be judged in the Mac's root.
+             guard UserDefaults.standard.bool(forKey: "HQDemoRealChat") else { return DemoChatViewController(model: model) }
+-            let session = UserDefaults.standard.bool(forKey: "HQDemoHelpers")
++            let session = UserDefaults.standard.bool(forKey: "HQDemoHelpers") || UserDefaults.standard.bool(forKey: "HQDemoChatCards")
+                 ? DemoHelpersSession(count: 24, title: model.title) : FakeChatSession(count: 24, title: model.title)
+             session.openedHead = model.head
+             let chat = ChatViewController(session: session)
+diff --git a/App/Pages/PagesTabs.swift b/App/Pages/PagesTabs.swift
+index 5f97c9bd6..02a70f5b1 100644
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -118,6 +118,14 @@ final class PagesTabs {
+         madeKanban = store
+         return store
+     }
++    /// A chat's card, from the chat: its task page as a sheet, on the board the card lives on (not the Kanban tab's pick).
++    func presentCard(board: String, taskId: String, from host: UIViewController) {
++        guard let account, !account.isOpenClaw, let client, let services else { return }
++        let store = KanbanStore(api: KanbanAPI(client: client), account: account, directory: directory, pinnedBoard: board)
++        store.readOnlyGateway = services.readOnlyGateway || Self.debugReadOnly
++        host.present(KanbanTaskSheet.make(taskId: taskId, store: store, services: services), animated: true)
++    }
++
+     /// Artifacts' store, made on first use; its index is read when its page draws (P-NAV-6).
+     var artifactsStore: ArtifactsStore? {
+         if let madeArtifacts { return madeArtifacts }
+diff --git a/HermesKit/Activity/ActivityPill.swift b/HermesKit/Activity/ActivityPill.swift
+index 13e919b20..785139a70 100644
+--- a/HermesKit/Activity/ActivityPill.swift
++++ b/HermesKit/Activity/ActivityPill.swift
+@@ -1,6 +1,6 @@
+ // Presentation only: a plan is not evidence of live work. All categories stay available in the overview.
+ nonisolated enum ShelfPieceKind: Int, CaseIterable, Hashable, Sendable {
+-    case goal, tasks, subagents, background, teammates, previousTasks, browser, phone
++    case goal, tasks, subagents, cards, background, teammates, previousTasks, browser, phone
+ }
+ 
+ nonisolated struct ActivityPill: Equatable, Sendable {
+@@ -24,7 +24,7 @@ nonisolated struct ActivityPill: Equatable, Sendable {
+             func rank(_ entry: Entry) -> Int {
+                 if entry.needsAttention { return 0 }
+                 if entry.kind == .tasks || (entry.kind == .previousTasks && !entry.isHistorical) { return 1 }
+-                if entry.isRunning, entry.kind == .subagents || entry.kind == .background || entry.kind == .teammates { return 2 }
++                if entry.isRunning, entry.kind == .subagents || entry.kind == .cards || entry.kind == .background || entry.kind == .teammates { return 2 }
+                 if entry.isRunning { return 3 }
+                 return 4
+             }
+diff --git a/HermesKit/Activity/ChatCards.swift b/HermesKit/Activity/ChatCards.swift
+new file mode 100644
+index 000000000..ed34514f1
+--- /dev/null
++++ b/HermesKit/Activity/ChatCards.swift
+@@ -0,0 +1,466 @@
++// Chat cards: the Kanban cards a chat started, shown on that chat the way its helpers are.
++//
++// How a card finds its chat: Hermes stamps every card a chat creates with `tasks.session_id`, the stored id of that
++// chat (the id the app opens it by; a card made from the board or the CLI has none). Cards a card creates inherit it.
++// The Kanban REST API returns it on every task (`session_id`); it has no filter for it, so the app reads each board
++// that changed and matches the id itself. Pure value rules here; `ChatCardsStore` below does the reading.
++
++import Foundation
++
++nonisolated struct ChatCard: Hashable, Sendable, Identifiable {
++    var board: String
++    var boardName: String
++    var taskId: String
++    var sessionId: String
++    var title: String
++    var status: String
++    var assignee: String?
++    /// When the run now going started (seconds, gateway clock).
++    var runStartedAt: Double?
++    var createdAt: Double?
++    /// Title of the unfinished card this one waits on (a `todo` card gated by a parent); nil when it just waits to start.
++    var waitingOn: String?
++
++    var id: String { board + "/" + taskId }
++
++    init(board: String, boardName: String, task: KanbanTask, waitingOn: String? = nil) {
++        self.board = board
++        self.boardName = boardName
++        taskId = task.id
++        sessionId = task.sessionId ?? ""
++        title = task.title
++        status = task.status
++        assignee = task.assignee
++        runStartedAt = task.currentRunStartedAt ?? task.startedAt
++        createdAt = task.createdAt
++        self.waitingOn = waitingOn
++    }
++
++    init(board: String, boardName: String = "", taskId: String, sessionId: String, title: String, status: String,
++         assignee: String? = nil, runStartedAt: Double? = nil, createdAt: Double? = nil, waitingOn: String? = nil) {
++        self.board = board; self.boardName = boardName; self.taskId = taskId; self.sessionId = sessionId
++        self.title = title; self.status = status; self.assignee = assignee
++        self.runStartedAt = runStartedAt; self.createdAt = createdAt; self.waitingOn = waitingOn
++    }
++}
++
++/// The strip shows work that is still going and nothing else: cards that run, and cards that wait to start. A card that
++/// finished or got blocked has already told the chat in its own message, so it leaves the strip at once.
++nonisolated enum ChatCardRules {
++    /// Statuses the strip shows. `review` is a bot checking the work, so it counts as running.
++    static let shownStatuses: Set<String> = ["running", "review", "ready", "todo", "scheduled"]
++
++    static func isRunning(_ status: String) -> Bool { status == "running" || status == "review" }
++
++    /// A card the chat started that the strip shows. A `todo`/`scheduled` card with nobody assigned never starts on
++    /// its own, so it is not work in flight.
++    static func isActive(_ task: KanbanTask) -> Bool {
++        guard shownStatuses.contains(task.status) else { return false }
++        if task.status == "todo" || task.status == "scheduled" { return !(task.assignee ?? "").isEmpty }
++        return true
++    }
++
++    /// Which tasks of a board belong in the store: stamped with a chat, and running or waiting.
++    static func tracked(_ task: KanbanTask) -> Bool {
++        guard let sid = task.sessionId, !sid.isEmpty else { return false }
++        return isActive(task)
++    }
++
++    /// What a chat shows: running cards first (longest-running first), then the waiting ones in the order they were made.
++    static func shown(_ cards: [ChatCard]) -> [ChatCard] {
++        func rank(_ c: ChatCard) -> Int {
++            switch c.status {
++            case "running": return 0
++            case "review": return 1
++            case "ready": return 2
++            default: return 3
++            }
++        }
++        return cards.filter { shownStatuses.contains($0.status) }.sorted { a, b in
++            let l = rank(a), r = rank(b)
++            if l != r { return l < r }
++            let la = a.runStartedAt ?? a.createdAt ?? 0, lb = b.runStartedAt ?? b.createdAt ?? 0
++            return la == lb ? a.taskId < b.taskId : la < lb
++        }
++    }
++
++    /// The chat counts as working only while a card of it runs; a card that waits is not work happening.
++    static func isWorking(_ cards: [ChatCard]) -> Bool { cards.contains { isRunning($0.status) } }
++
++    static func counts(_ cards: [ChatCard]) -> (running: Int, waiting: Int) {
++        var running = 0, waiting = 0
++        for c in cards where shownStatuses.contains(c.status) {
++            if isRunning(c.status) { running += 1 } else { waiting += 1 }
++        }
++        return (running, waiting)
++    }
++
++    /// The header's value and the pill's words: "2 running · 1 waiting", "1 running", "3 waiting".
++    static func value(_ cards: [ChatCard]) -> String {
++        let c = counts(cards)
++        var parts: [String] = []
++        if c.running > 0 { parts.append("\(c.running) running") }
++        if c.waiting > 0 { parts.append("\(c.waiting) waiting") }
++        return parts.joined(separator: " · ")
++    }
++
++    static func pillWords(_ cards: [ChatCard]) -> String { value(cards) }
++
++    /// A row's second line: who and how long it has run, or what it waits for.
++    static func line(_ card: ChatCard, assigneeName: String, now: Double) -> String {
++        var parts: [String] = []
++        if isRunning(card.status) {
++            if !assigneeName.isEmpty { parts.append(assigneeName) }
++            let run = runTime(card.runStartedAt, now: now)
++            parts.append(run.isEmpty ? "Running" : "Running \(run)")
++        } else if let parent = card.waitingOn, !parent.isEmpty, card.status == "todo" {
++            parts.append("Waiting on \(oneLine(parent, max: 60))")
++        } else {
++            parts.append("Waiting to start")
++        }
++        return parts.joined(separator: " · ")
++    }
++
++    /// "12s", "4m", "1h 5m".
++    static func runTime(_ start: Double?, now: Double) -> String {
++        guard let start, start > 0 else { return "" }
++        let s = max(0, Int(now - start))
++        if s < 60 { return "\(s)s" }
++        if s < 3600 { return "\(s / 60)m" }
++        let m = (s % 3600) / 60
++        return m == 0 ? "\(s / 3600)h" : "\(s / 3600)h \(m)m"
++    }
++
++    /// Whitespace collapsed to a single line, at most `max` characters.
++    static func oneLine(_ text: String, max: Int = 140) -> String {
++        let line = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
++        return line.count > max ? String(line.prefix(max - 1)) + "…" : line
++    }
++
++    /// The first unfinished parent's title among a card's parents (nil when none still holds it).
++    /// `status` and `title` read the parent from its board; a parent the board no longer lists is archived, so it
++    /// doesn't hold anything.
++    static func waitingOn(parents: [String], titles: [String: String], status: (String) -> String?) -> String? {
++        for id in parents {
++            guard let s = status(id), s != "done", s != "archived" else { continue }
++            if let title = titles[id], !title.isEmpty { return title }
++        }
++        return nil
++    }
++}
++
++// MARK: - Store
++
++/// What the store reads. `KanbanAPI` is the live one.
++nonisolated protocol ChatCardsSource: Sendable {
++    func boards() async throws -> KanbanBoards
++    func board(_ slug: String) async throws -> KanbanBoard
++    /// One card with its links (the board answer has only their counts).
++    func task(_ id: String, board: String) async throws -> KanbanTaskDetail
++}
++
++nonisolated struct LiveChatCardsSource: ChatCardsSource {
++    let api: KanbanAPI
++    func boards() async throws -> KanbanBoards { try await api.boards(timeout: 15) }
++    func board(_ slug: String) async throws -> KanbanBoard { try await api.board(slug) }
++    func task(_ id: String, board: String) async throws -> KanbanTaskDetail { try await api.task(id, board: board) }
++}
++
++/// Every chat's cards for one gateway: one reader for the account, kept cheap.
++///  - `/boards` (counts only) is read on a short beat; a board is read in full only when its counts changed since the
++///    last look, or every minute while it holds work in flight (that keeps titles and updates fresh).
++///  - While a chat is on screen, the boards that hold work in flight also open the plugin's `/events` socket: any
++///    event reads that board again within half a second. Without sockets the beat is the fallback.
++///  - A board nobody made a card on for is never read after its first `/boards` answer says it has nothing in flight.
++@MainActor
++final class ChatCardsStore {
++    typealias Dialer = @Sendable ([URLQueryItem]) async throws -> any KanbanEventsSocketing
++
++    struct Timing: Sendable {
++        var beatOpen: Duration = .seconds(8)
++        var beatIdle: Duration = .seconds(30)
++        var beatLive: Duration = .seconds(30)
++        var backstop: Double = 60
++        var eventCoalesce: Duration = .milliseconds(500)
++        var retryBase: Duration = .seconds(2)
++        var retryMax: Duration = .seconds(30)
++        static let standard = Timing()
++    }
++
++    private let source: ChatCardsSource
++    private let dial: Dialer?
++    private let timing: Timing
++    private let clock: () -> Double
++    private let sleep: @Sendable (Duration) async -> Void
++
++    /// Cards by board, as the last read of each board left them.
++    private(set) var byBoard: [String: [ChatCard]] = [:]
++    private var seenCounts: [String: [String: Int]?] = [:]
++    private var scannedAt: [String: Double] = [:]
++    private var boardNames: [String: String] = [:]
++    private struct ParentLinks { var ids: [String]; var titles: [String: String] }
++    private var parentLinks: [String: ParentLinks] = [:]
++    /// Gateway clock minus this device's clock at the last board read.
++    private(set) var clockOffset: Double = 0
++
++    private var observers: [UUID: () -> Void] = [:]
++    private var wanted = false
++    private var chatsOpen = 0
++    private var loop: Task<Void, Never>?
++    private var wake: Task<Void, Never>?
++    private var watchers: [String: Task<Void, Never>] = [:]
++    private var liveBoards: Set<String> = []
++    private var socketsUnsupported = false
++    /// The gateway has no Kanban (404/403): nothing is read until `reset()`.
++    private(set) var unavailable = false
++    private var rescanning: Set<String> = []
++    /// Counts how many polls ran (tests).
++    private(set) var polls = 0
++
++    init(source: ChatCardsSource, dial: Dialer? = nil, timing: Timing = .standard,
++         clock: @escaping () -> Double = { Date().timeIntervalSince1970 },
++         sleep: @escaping @Sendable (Duration) async -> Void = { await PowerPolls.wait($0, floor: .zero) }) {
++        self.source = source
++        self.dial = dial
++        self.timing = timing
++        self.clock = clock
++        self.sleep = sleep
++    }
++
++    convenience init(client: any GatewayClient) {
++        var dial: Dialer?
++        if let sockets = client as? any GatewayKanbanSockets {
++            dial = { @Sendable query in try await sockets.kanbanEventsSocket(query: query) }
++        }
++        self.init(source: LiveChatCardsSource(api: KanbanAPI(client: client)), dial: dial)
++    }
++
++    // MARK: Reading
++
++    /// The device's guess at the gateway's clock.
++    func serverNow(_ local: Double? = nil) -> Double { (local ?? clock()) + clockOffset }
++
++    /// Every card of any of these chats (a chat can carry more than one id: its stored id, its read id), as stored.
++    func cards(for ids: Set<String>) -> [ChatCard] {
++        guard !ids.isEmpty else { return [] }
++        return byBoard.values.flatMap { $0 }.filter { ids.contains($0.sessionId) }
++    }
++
++    /// What the chat's strip shows right now.
++    func shown(for ids: Set<String>) -> [ChatCard] {
++        ChatCardRules.shown(cards(for: ids))
++    }
++
++    /// Stored ids of the chats with a card in flight (the chat list's Working).
++    var workingSessionIds: Set<String> {
++        var out: Set<String> = []
++        for (id, group) in Dictionary(grouping: byBoard.values.flatMap { $0 }, by: \.sessionId) where ChatCardRules.isWorking(group) {
++            out.insert(id)
++        }
++        return out
++    }
++
++    /// `handler` runs on the main actor whenever any chat's cards changed.
++    @discardableResult
++    func addObserver(_ handler: @escaping () -> Void) -> UUID {
++        let id = UUID()
++        observers[id] = handler
++        return id
++    }
++
++    func removeObserver(_ id: UUID) { observers[id] = nil }
++
++    private func notify() { for handler in Array(observers.values) { handler() } }
++
++    // MARK: Lifecycle
++
++    /// Reads while wanted (a list or a chat is on screen and the app is active).
++    func setWanted(_ on: Bool) {
++        guard on != wanted, !(on && unavailable) else { return }
++        wanted = on
++        if on { startLoop() } else { stopLoop() }
++    }
++
++    /// A chat is on screen: sockets open for boards holding work, and the beat is faster.
++    func chatOpened() {
++        chatsOpen += 1
++        if chatsOpen == 1 { syncWatchers(); nudge() }
++    }
++
++    func chatClosed() {
++        chatsOpen = max(0, chatsOpen - 1)
++        if chatsOpen == 0 { stopWatchers() }
++    }
++
++    /// Reads now rather than at the next beat.
++    func nudge() {
++        guard wanted else { return }
++        wake?.cancel()
++        wake = Task { [weak self] in await self?.pollOnce() }
++    }
++
++    func reset() {
++        stopLoop()
++        wanted = false
++        unavailable = false
++        byBoard = [:]; seenCounts = [:]; scannedAt = [:]; parentLinks = [:]
++        notify()
++    }
++
++    private func startLoop() {
++        loop?.cancel()
++        loop = Task { [weak self] in
++            while !Task.isCancelled {
++                guard let self else { return }
++                await self.pollOnce()
++                guard !Task.isCancelled, self.wanted else { return }
++                let beat: Duration = self.chatsOpen > 0 ? (self.socketsLive ? self.timing.beatLive : self.timing.beatOpen)
++                    : self.timing.beatIdle
++                await self.sleep(beat)
++            }
++        }
++    }
++
++    private func stopLoop() {
++        loop?.cancel(); loop = nil
++        wake?.cancel(); wake = nil
++        stopWatchers()
++    }
++
++    private var socketsLive: Bool { !liveBoards.isEmpty && liveBoards.count >= watchers.count && !watchers.isEmpty }
++
++    // MARK: One poll
++
++    /// `/boards`, then a full read of each board that changed.
++    func pollOnce() async {
++        polls += 1
++        let list: KanbanBoards
++        do { list = try await source.boards() } catch {
++            if let status = PagesREST.status(error), status == 404 || status == 403 {
++                // No Kanban on this gateway: stop asking until the app reconnects.
++                unavailable = true
++                stopLoop()
++            }
++            return
++        }
++        let now = clock()
++        var changed = false
++        let slugs = Set(list.boards.map(\.slug))
++        for gone in byBoard.keys where !slugs.contains(gone) { byBoard[gone] = nil; seenCounts[gone] = nil; changed = true }
++        for meta in list.boards {
++            boardNames[meta.slug] = KanbanModel.boardTitle(slug: meta.slug, name: meta.name)
++            if shouldRead(meta, now: now), await read(meta.slug) { changed = true }
++            seenCounts[meta.slug] = .some(meta.counts)
++        }
++        if changed { notify() }
++        if wanted { syncWatchers() }
++    }
++
++    private func shouldRead(_ meta: KanbanBoardMeta, now: Double) -> Bool {
++        guard let counts = meta.counts else { return true }          // no counts from this gateway: read every beat
++        let inFlight = counts.filter { ChatCardRules.shownStatuses.contains($0.key) && $0.value > 0 }.isEmpty == false
++        if let seen = seenCounts[meta.slug] {
++            if seen != counts { return true }
++            let holds = byBoard[meta.slug]?.contains { ChatCardRules.shownStatuses.contains($0.status) } == true
++            return holds && now - (scannedAt[meta.slug] ?? 0) >= timing.backstop
++        }
++        return inFlight                                              // first look: only a board with work in flight
++    }
++
++    /// Reads one board in full. True when its cards changed.
++    @discardableResult
++    private func read(_ slug: String) async -> Bool {
++        guard let board = try? await source.board(slug) else { return false }
++        let now = clock()
++        if let remote = board.serverNow { clockOffset = remote - now }
++        let name = boardNames[slug] ?? KanbanModel.boardTitle(slug: slug, name: nil)
++        var cards: [ChatCard] = []
++        for task in board.allTasks where ChatCardRules.tracked(task) {
++            let waiting = task.status == "todo" && (task.parentCount ?? 0) > 0 ? await waitingOn(task, board: slug, in: board) : nil
++            cards.append(ChatCard(board: slug, boardName: name, task: task, waitingOn: waiting))
++        }
++        scannedAt[slug] = now
++        guard cards != (byBoard[slug] ?? []) else { return false }
++        byBoard[slug] = cards.isEmpty ? nil : cards
++        return true
++    }
++
++    /// Which unfinished parent holds a `todo` card. The board answer has only the number of parents, so the links are
++    /// read once per card (they don't change while it waits) and each parent's state comes from the board itself.
++    private func waitingOn(_ task: KanbanTask, board slug: String, in board: KanbanBoard) async -> String? {
++        let key = slug + "/" + task.id
++        var links = parentLinks[key]
++        if links == nil, let detail = try? await source.task(task.id, board: slug) {
++            links = ParentLinks(ids: detail.parents, titles: detail.linkTitles)
++            parentLinks[key] = links
++        }
++        guard let links else { return nil }
++        var titles = links.titles
++        for id in links.ids where (titles[id] ?? "").isEmpty { titles[id] = board.task(id)?.title }
++        return ChatCardRules.waitingOn(parents: links.ids, titles: titles) { board.task($0)?.status }
++    }
++
++    // MARK: Sockets
++
++    private func syncWatchers() {
++        guard chatsOpen > 0, dial != nil, !socketsUnsupported else { return }
++        let want = Set(byBoard.filter { $0.value.contains { ChatCardRules.shownStatuses.contains($0.status) } }.keys)
++        for (slug, task) in watchers where !want.contains(slug) { task.cancel(); watchers[slug] = nil; liveBoards.remove(slug) }
++        for slug in want where watchers[slug] == nil {
++            watchers[slug] = Task { [weak self] in await self?.watch(slug) }
++        }
++    }
++
++    private func stopWatchers() {
++        for task in watchers.values { task.cancel() }
++        watchers = [:]
++        liveBoards = []
++    }
++
++    private func watch(_ slug: String) async {
++        guard let dial else { return }
++        var failures = 0
++        var cursor: Int?
++        while !Task.isCancelled, chatsOpen > 0, !socketsUnsupported {
++            var opened: (any KanbanEventsSocketing)?
++            var sawFrame = false
++            do {
++                let socket = try await dial(KanbanEventsWire.query(board: slug, since: cursor))
++                opened = socket
++                while !Task.isCancelled, chatsOpen > 0 {
++                    let text = try await socket.receive()
++                    guard let frame = KanbanEventsWire.parse(text) else { continue }
++                    if !sawFrame { sawFrame = true; liveBoards.insert(slug) }
++                    failures = 0
++                    if let c = frame.cursor { cursor = max(cursor ?? c, c) }
++                    if !frame.events.isEmpty { scheduleRescan(slug) }
++                }
++            } catch {}
++            let code = opened?.closeCode, refused = opened?.refusedStatus
++            opened?.close()
++            liveBoards.remove(slug)
++            guard !Task.isCancelled else { return }
++            if KanbanEventsWire.ending(code: code, refused: refused) == .unsupported {
++                socketsUnsupported = true
++                stopWatchers()
++                return
++            }
++            failures += 1
++            let factor = 1 << min(failures - 1, 5)
++            await sleep(min(timing.retryBase * factor, timing.retryMax))
++        }
++        liveBoards.remove(slug)
++    }
++
++    private func scheduleRescan(_ slug: String) {
++        guard !rescanning.contains(slug) else { return }
++        rescanning.insert(slug)
++        Task { [weak self] in
++            guard let self else { return }
++            try? await Task.sleep(for: self.timing.eventCoalesce)
++            self.rescanning.remove(slug)
++            if await self.read(slug) { self.notify() }
++            if self.wanted { self.syncWatchers() }
++        }
++    }
++}
+diff --git a/HermesKit/Pages/KanbanStore.swift b/HermesKit/Pages/KanbanStore.swift
+index 45374e5fc..30f267354 100644
+--- a/HermesKit/Pages/KanbanStore.swift
++++ b/HermesKit/Pages/KanbanStore.swift
+@@ -100,8 +100,10 @@ final class KanbanStore {
+ 
+     nonisolated static func slugKey(_ account: GatewayAccount) -> String { "pages.kanbanBoard.\(account.id)" }
+ 
++    /// `pinnedBoard`: a store for one board that isn't the person's pick (a chat's card opened from its chat). It never
++    /// writes the Kanban tab's board choice, because nothing calls `select`.
+     init(api: KanbanAPI, account: GatewayAccount, directory: URL?, timing: KanbanStoreTiming = .standard,
+-         dialEvents: EventsDialer? = nil) {
++         dialEvents: EventsDialer? = nil, pinnedBoard: String? = nil) {
+         self.api = api
+         self.account = account
+         self.directory = directory
+@@ -113,7 +115,7 @@ final class KanbanStore {
+         } else {
+             self.dialEvents = nil
+         }
+-        slug = UserDefaults.standard.string(forKey: Self.slugKey(account)) ?? ""
++        slug = pinnedBoard ?? UserDefaults.standard.string(forKey: Self.slugKey(account)) ?? ""
+         eventThrottle = ChangeThrottle(
+             gap: { [timing] in timing.eventCoalesce },
+             allowed: { [weak self] in
+diff --git a/HermesKit/Pages/PagesWire.swift b/HermesKit/Pages/PagesWire.swift
+index 9e0f6199c..3a66650c4 100644
+--- a/HermesKit/Pages/PagesWire.swift
++++ b/HermesKit/Pages/PagesWire.swift
+@@ -413,6 +413,10 @@ nonisolated struct KanbanTask: Codable, Sendable, Hashable, Identifiable {
+     var latestSummary: String?
+     var result: String?
+     var createdBy: String?
++    /// The chat this card came from (`session_id`, the stored id of the chat that made it; nil from the board or CLI).
++    var sessionId: String?
++    /// How many cards this one waits on (`link_counts.parents`; the board answer has the count, not the ids).
++    var parentCount: Int?
+     var workspacePath: String?
+     var workspaceKind: String?
+     var modelOverride: String?
+@@ -442,6 +446,8 @@ nonisolated struct KanbanTask: Codable, Sendable, Hashable, Identifiable {
+         latestSummary = json["latest_summary"]?.string
+         result = json["result"]?.string
+         createdBy = json["created_by"]?.string
++        sessionId = json["session_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
++        parentCount = json["link_counts"]?["parents"]?.int
+         workspacePath = json["workspace_path"]?.string
+         workspaceKind = json["workspace_kind"]?.string
+         modelOverride = json["model_override"]?.string
+@@ -461,9 +467,11 @@ nonisolated struct KanbanBoard: Codable, Sendable, Hashable {
+     var columns: [KanbanColumn]
+     var assignees: [String] = []
+     var latestEventId: Int?
++    /// The gateway's clock when it answered (`now`, seconds), for ages that must not depend on this device's clock.
++    var serverNow: Double?
+ 
+-    init(columns: [KanbanColumn], assignees: [String] = [], latestEventId: Int? = nil) {
+-        self.columns = columns; self.assignees = assignees; self.latestEventId = latestEventId
++    init(columns: [KanbanColumn], assignees: [String] = [], latestEventId: Int? = nil, serverNow: Double? = nil) {
++        self.columns = columns; self.assignees = assignees; self.latestEventId = latestEventId; self.serverNow = serverNow
+     }
+ 
+     init(json: JSONValue) {
+@@ -473,6 +481,7 @@ nonisolated struct KanbanBoard: Codable, Sendable, Hashable {
+         }
+         assignees = (json["assignees"]?.array ?? []).compactMap(\.string)
+         latestEventId = json["latest_event_id"]?.int
++        serverNow = json["now"]?.pgSeconds
+     }
+ 
+     var allTasks: [KanbanTask] { columns.flatMap(\.tasks) }
+@@ -484,6 +493,8 @@ nonisolated struct KanbanBoardMeta: Codable, Sendable, Hashable, Identifiable {
+     var name: String?
+     var total: Int?
+     var isCurrent: Bool = false
++    /// Cards per status (`counts`; nil from a gateway that doesn't send it). Chat cards compares it to see a board change.
++    var counts: [String: Int]?
+     var id: String { slug }
+ }
+ 
+@@ -497,11 +508,16 @@ nonisolated struct KanbanBoards: Codable, Sendable, Hashable {
+         boards = (json["boards"]?.array ?? []).compactMap { meta in
+             guard let slug = meta["slug"]?.string else { return nil }
+             return KanbanBoardMeta(slug: slug, name: meta["name"]?.string, total: meta["total"]?.int,
+-                                   isCurrent: meta["is_current"]?.bool ?? false)
++                                   isCurrent: meta["is_current"]?.bool ?? false, counts: Self.counts(meta["counts"]))
+         }
+         current = json["current"]?.string ?? boards.first(where: \.isCurrent)?.slug ?? ""
+     }
+ 
++    private static func counts(_ json: JSONValue?) -> [String: Int]? {
++        guard let object = json?.object else { return nil }
++        return object.compactMapValues { $0.int }
++    }
++
+     /// Σ total (§4.2's "a board holds a task").
+     var taskCount: Int { boards.reduce(0) { $0 + ($1.total ?? 0) } }
+ }
+diff --git a/Tests/Activity/ChatCardsFixtureTests.swift b/Tests/Activity/ChatCardsFixtureTests.swift
+new file mode 100644
+index 000000000..a01c49e82
+--- /dev/null
++++ b/Tests/Activity/ChatCardsFixtureTests.swift
+@@ -0,0 +1,34 @@
++// The plugin's own answers (captured from the Kanban plugin's `/board` and `/boards` handlers on a scratch board: one
++// card made by a chat, one blocked, one made on the board) decode into the chat-cards store's world.
++
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++struct ChatCardsFixtureTests {
++    private func fixture(_ name: String) throws -> JSONValue {
++        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
++            .appendingPathComponent("Fixtures/kanban/\(name)")
++        return try JSONValue.parse(try Data(contentsOf: url))
++    }
++
++    @Test func theRealBoardAnswerCarriesTheChatThatMadeEachCard() throws {
++        let board = KanbanBoard(json: try fixture("plugin-board.json"))
++        #expect(board.serverNow != nil)
++        let stamped = board.allTasks.filter { $0.sessionId == "local-demo0001" }
++        #expect(stamped.count == 2)
++        #expect(board.allTasks.filter { $0.sessionId == nil }.count == 1, "a card made on the board has no chat")
++        let blocked = try #require(stamped.first { $0.status == "blocked" })
++        #expect(blocked.title == "Pick the price layout")
++        let cards = board.allTasks.filter { ChatCardRules.tracked($0) }
++        #expect(cards.map(\.status) == ["ready"], "the blocked card is not shown; the board-made one has no chat")
++        #expect(board.allTasks.allSatisfy { $0.parentCount == 0 }, "the real answer carries link_counts")
++    }
++
++    @Test func theRealBoardsAnswerCarriesCounts() throws {
++        let boards = KanbanBoards(json: try fixture("plugin-boards.json"))
++        let meta = try #require(boards.boards.first)
++        #expect(meta.counts == ["blocked": 1, "ready": 2])
++        #expect(meta.total == 3)
++    }
++}
+diff --git a/Tests/Activity/ChatCardsTests.swift b/Tests/Activity/ChatCardsTests.swift
+new file mode 100644
+index 000000000..f7cf7c81e
+--- /dev/null
++++ b/Tests/Activity/ChatCardsTests.swift
+@@ -0,0 +1,344 @@
++// Chat cards: the plugin's real task JSON carries `session_id`; a chat's cards are matched by that id; the strip's fold
++// and ordering rules; and the store reads only the boards that changed.
++
++import Foundation
++import Synchronization
++import Testing
++@testable import HermesHQNative
++
++private func taskJSON(_ id: String, status: String, session: String?, assignee: String? = "worker", completed: Double? = nil,
++                      summary: String? = nil, block: String? = nil, run: Double? = nil, title: String? = nil,
++                      parents: Int = 0) -> String {
++    // The keys `_task_dict` (asdict(Task) + latest_summary + current_run_started_at) sends.
++    let sid = session.map { "\"\($0)\"" } ?? "null"
++    let who = assignee.map { "\"\($0)\"" } ?? "null"
++    return """
++    {"id":"\(id)","title":"\(title ?? "Card \(id)")","body":null,"assignee":\(who),"status":"\(status)","priority":0,
++     "created_by":"default","created_at":1000,"started_at":\(run.map { String($0) } ?? "null"),
++     "completed_at":\(completed.map { String($0) } ?? "null"),"workspace_kind":"scratch","workspace_path":null,
++     "tenant":null,"result":null,"session_id":\(sid),"block_kind":\(block.map { "\"\($0)\"" } ?? "null"),
++     "latest_summary":\(summary.map { "\"\($0)\"" } ?? "null"),"current_run_started_at":\(run.map { String($0) } ?? "null"),
++     "comment_count":0,"link_counts":{"parents":\(parents),"children":0},"age":{"created_age_seconds":5}}
++    """
++}
++
++private func boardJSON(now: Double, _ tasks: [(String, String)]) -> JSONValue {
++    var columns: [String: [String]] = [:]
++    for (status, task) in tasks { columns[status, default: []].append(task) }
++    let cols = columns.map { "{\"name\":\"\($0.key)\",\"tasks\":[\($0.value.joined(separator: ","))]}" }
++    return try! JSONValue.parse(Data("{\"columns\":[\(cols.joined(separator: ","))],\"assignees\":[],\"latest_event_id\":4,\"now\":\(now)}".utf8))
++}
++
++private func card(_ id: String, _ status: String, session: String = "chat-1", run: Double? = nil, created: Double? = 1000,
++                  waitingOn: String? = nil) -> ChatCard {
++    ChatCard(board: "hq", boardName: "HQ", taskId: id, sessionId: session, title: id, status: status,
++             runStartedAt: run, createdAt: created, waitingOn: waitingOn)
++}
++
++struct ChatCardsWireTests {
++    @Test func taskDecodesSessionIdFromThePluginsJSON() throws {
++        let json = try JSONValue.parse(Data(taskJSON("t_1", status: "running", session: "local-2ab30256939b", summary: "Building",
++                                                      run: 1200).utf8))
++        let task = try #require(KanbanTask(json: json))
++        #expect(task.sessionId == "local-2ab30256939b")
++        #expect(task.currentRunStartedAt == 1200)
++        #expect(task.latestSummary == "Building")
++    }
++
++    @Test func aCardFromTheBoardOrCLIHasNoChat() throws {
++        let json = try JSONValue.parse(Data(taskJSON("t_2", status: "ready", session: nil).utf8))
++        #expect(try #require(KanbanTask(json: json)).sessionId == nil)
++        let blank = try JSONValue.parse(Data(taskJSON("t_3", status: "ready", session: "").utf8))
++        #expect(try #require(KanbanTask(json: blank)).sessionId == nil)
++    }
++
++    @Test func boardsCarryCountsAndTheBoardItsClock() throws {
++        let boards = KanbanBoards(json: try JSONValue.parse(Data(#"{"boards":[{"slug":"hq","name":"HQ","total":3,"is_current":true,"counts":{"running":1,"done":2}}],"current":"hq"}"#.utf8)))
++        #expect(boards.boards[0].counts == ["running": 1, "done": 2])
++        let old = KanbanBoards(json: try JSONValue.parse(Data(#"{"boards":[{"slug":"hq"}],"current":"hq"}"#.utf8)))
++        #expect(old.boards[0].counts == nil)
++        #expect(KanbanBoard(json: boardJSON(now: 5000, [])).serverNow == 5000)
++    }
++
++    @Test func aSavedSnapshotKeepsOrLacksTheField() throws {
++        var task = KanbanTask(id: "t", title: "x", status: "done")
++        let without = try JSONDecoder().decode(KanbanTask.self, from: try JSONEncoder().encode(task))
++        #expect(without.sessionId == nil, "a snapshot written before the field existed has no key for it")
++        task.sessionId = "local-1"
++        #expect(try JSONDecoder().decode(KanbanTask.self, from: try JSONEncoder().encode(task)).sessionId == "local-1")
++    }
++}
++
++struct ChatCardRulesTests {
++    @Test func onlyRunningAndWaitingCardsOfAChatAreTracked() throws {
++        func task(_ status: String, session: String? = "s", assignee: String? = "w") throws -> KanbanTask {
++            try #require(KanbanTask(json: try JSONValue.parse(Data(taskJSON("t", status: status, session: session, assignee: assignee,
++                                                                            completed: status == "done" ? 1900 : nil).utf8))))
++        }
++        for status in ["running", "review", "ready", "todo", "scheduled"] { #expect(ChatCardRules.tracked(try task(status)), "\(status)") }
++        for status in ["done", "blocked", "archived", "triage"] { #expect(!ChatCardRules.tracked(try task(status)), "\(status) leaves the strip") }
++        #expect(!ChatCardRules.tracked(try task("todo", assignee: nil)), "a todo card nobody will pick up isn't work in flight")
++        #expect(!ChatCardRules.tracked(try task("running", session: nil)), "board and CLI cards belong to no chat")
++    }
++
++    @Test func aCardThatFinishedOrGotBlockedLeavesAtOnce() {
++        let cards = [card("a", "done"), card("b", "blocked"), card("c", "running", run: 900), card("d", "archived"), card("e", "triage")]
++        #expect(ChatCardRules.shown(cards).map(\.taskId) == ["c"])
++        #expect(ChatCardRules.shown([card("a", "done"), card("b", "blocked")]).isEmpty)
++    }
++
++    @Test func runningFirstThenCheckedThenReadyThenWaiting() {
++        let cards = [card("wait", "todo"), card("ready", "ready"), card("run", "running"), card("rev", "review"), card("sched", "scheduled")]
++        #expect(ChatCardRules.shown(cards).map(\.taskId) == ["run", "rev", "ready", "sched", "wait"])
++        let runs = [card("new", "running", run: 1200), card("old", "running", run: 900)]
++        #expect(ChatCardRules.shown(runs).map(\.taskId) == ["old", "new"], "longest-running first")
++    }
++
++    @Test func aChatIsWorkingOnlyWhileACardRuns() {
++        #expect(ChatCardRules.isWorking([card("a", "running")]))
++        #expect(ChatCardRules.isWorking([card("a", "review")]))
++        #expect(!ChatCardRules.isWorking([card("a", "ready"), card("b", "todo", waitingOn: "x"), card("c", "scheduled")]))
++        #expect(!ChatCardRules.isWorking([]))
++    }
++
++    @Test func theFirstUnfinishedParentNamesWhatACardWaitsOn() {
++        let status = ["p1": "done", "p2": "running", "p3": "ready"]
++        let titles = ["p1": "Done one", "p2": "Build it", "p3": "Test it"]
++        #expect(ChatCardRules.waitingOn(parents: ["p1", "p2", "p3"], titles: titles) { status[$0] } == "Build it")
++        #expect(ChatCardRules.waitingOn(parents: ["p1"], titles: titles) { status[$0] } == nil, "all parents done: it just waits to start")
++        #expect(ChatCardRules.waitingOn(parents: ["gone"], titles: titles) { status[$0] } == nil, "a parent the board dropped is archived")
++        #expect(ChatCardRules.waitingOn(parents: ["p2"], titles: [:]) { status[$0] } == nil, "no title to show: plain wording")
++        #expect(ChatCardRules.waitingOn(parents: [], titles: [:]) { _ in nil } == nil)
++    }
++
++    @Test func wordsAreShortAndPlain() {
++        let cards = [card("a", "running"), card("b", "running"), card("c", "todo"), card("d", "ready"), card("e", "done"), card("f", "blocked")]
++        #expect(ChatCardRules.counts(cards) == (2, 2))
++        #expect(ChatCardRules.value(cards) == "2 running · 2 waiting", "finished and blocked cards are not counted")
++        #expect(ChatCardRules.pillWords(cards) == "2 running · 2 waiting")
++        #expect(ChatCardRules.value([card("a", "running")]) == "1 running")
++        #expect(ChatCardRules.value([card("a", "todo")]) == "1 waiting")
++        #expect(ChatCardRules.value([card("a", "running"), card("b", "todo")]) == "1 running · 1 waiting")
++        #expect(ChatCardRules.value([]) == "")
++        #expect(ChatCardRules.runTime(1000, now: 1012) == "12s")
++        #expect(ChatCardRules.runTime(1000, now: 1000 + 4 * 60 + 5) == "4m")
++        #expect(ChatCardRules.runTime(1000, now: 1000 + 3600 + 300) == "1h 5m")
++        #expect(ChatCardRules.runTime(nil, now: 1) == "")
++        #expect(ChatCardRules.line(card("a", "running", run: 1000), assigneeName: "Otto", now: 1260) == "Otto · Running 4m")
++        #expect(ChatCardRules.line(card("a", "running", run: 1000), assigneeName: "", now: 1260) == "Running 4m")
++        #expect(ChatCardRules.line(card("a", "review", run: 1000), assigneeName: "Otto", now: 1260) == "Otto · Running 4m")
++        #expect(ChatCardRules.line(card("a", "ready"), assigneeName: "Otto", now: 1) == "Waiting to start")
++        #expect(ChatCardRules.line(card("a", "todo"), assigneeName: "Otto", now: 1) == "Waiting to start")
++        #expect(ChatCardRules.line(card("a", "todo", waitingOn: "Build it"), assigneeName: "Otto", now: 1) == "Waiting on Build it")
++        #expect(ChatCardRules.line(card("a", "scheduled"), assigneeName: "", now: 1) == "Waiting to start")
++        #expect(ChatCardRules.oneLine("  a\n\n b   c ") == "a b c")
++        #expect(ChatCardRules.oneLine(String(repeating: "x", count: 300)).count == 140)
++    }
++}
++
++private final class FakeSource: ChatCardsSource, @unchecked Sendable {
++    struct State {
++        var boards: [KanbanBoardMeta] = []
++        var data: [String: JSONValue] = [:]
++        var boardReads: [String] = []
++        var boardsReads = 0
++        var parents: [String: [String]] = [:]
++        var taskReads: [String] = []
++    }
++    private let state = Mutex(State())
++    func set(_ edit: (inout State) -> Void) { state.withLock { edit(&$0) } }
++    var reads: [String] { state.withLock { $0.boardReads } }
++    func boards() async throws -> KanbanBoards {
++        state.withLock { $0.boardsReads += 1; return KanbanBoards(boards: $0.boards, current: "hq") }
++    }
++    func board(_ slug: String) async throws -> KanbanBoard {
++        try state.withLock { s in
++            s.boardReads.append(slug)
++            guard let json = s.data[slug] else { throw GatewayFailure.connectionChanged }
++            return KanbanBoard(json: json)
++        }
++    }
++    func task(_ id: String, board: String) async throws -> KanbanTaskDetail {
++        try state.withLock { s in
++            s.taskReads.append(id)
++            let parents = (s.parents[id] ?? []).map { "\"\($0)\"" }.joined(separator: ",")
++            let json = try JSONValue.parse(Data(#"{"task":{"id":"\#(id)","title":"x","status":"todo"},"links":{"parents":[\#(parents)],"children":[]},"link_tasks":[]}"#.utf8))
++            return try #require(KanbanTaskDetail(json: json))
++        }
++    }
++    var taskReads: [String] { state.withLock { $0.taskReads } }
++}
++
++@MainActor
++struct ChatCardsStoreTests {
++    private func store(_ source: FakeSource, now: @escaping () -> Double = { 2000 }) -> ChatCardsStore {
++        ChatCardsStore(source: source, timing: .init(), clock: now, sleep: { _ in try? await Task.sleep(for: .seconds(3600)) })
++    }
++
++    private func meta(_ slug: String, _ counts: [String: Int]?, name: String? = nil) -> KanbanBoardMeta {
++        KanbanBoardMeta(slug: slug, name: name, total: counts?.values.reduce(0, +), isCurrent: false, counts: counts)
++    }
++
++    @Test func matchesACardToItsChatAndNoOther() async {
++        let source = FakeSource()
++        source.set {
++            $0.boards = [meta("hq", ["running": 1, "todo": 1])]
++            $0.data["hq"] = boardJSON(now: 2000, [
++                ("running", taskJSON("t_a", status: "running", session: "chat-1", run: 1900)),
++                ("todo", taskJSON("t_b", status: "todo", session: "chat-2")),
++                ("todo", taskJSON("t_c", status: "todo", session: nil)),
++            ])
++        }
++        let s = store(source)
++        await s.pollOnce()
++        #expect(s.cards(for: ["chat-1"]).map(\.taskId) == ["t_a"])
++        #expect(s.cards(for: ["chat-2"]).map(\.taskId) == ["t_b"])
++        #expect(s.cards(for: ["chat-1", "chat-2"]).count == 2, "a chat holding two ids sees both")
++        #expect(s.cards(for: ["nobody"]).isEmpty)
++        #expect(s.cards(for: []).isEmpty)
++        #expect(s.workingSessionIds == ["chat-1"], "the waiting-on-deps card of chat-2 isn't working")
++    }
++
++    @Test func readsAllBoardsAndKeepsTheirNames() async {
++        let source = FakeSource()
++        source.set {
++            $0.boards = [meta("hq", ["running": 1], name: "HQ"), meta("video-stack", ["todo": 1]), meta("old", ["done": 40])]
++            $0.data["hq"] = boardJSON(now: 2000, [("running", taskJSON("t_a", status: "running", session: "c"))])
++            $0.data["video-stack"] = boardJSON(now: 2000, [("todo", taskJSON("t_b", status: "todo", session: "c"))])
++            $0.data["old"] = boardJSON(now: 2000, [])
++        }
++        let s = store(source)
++        await s.pollOnce()
++        #expect(Set(s.cards(for: ["c"]).map(\.boardName)) == ["HQ", "Video Stack"])
++        #expect(!source.reads.contains("old"), "a board with nothing in flight is not read on the first look")
++    }
++
++    @Test func aQuietBoardIsNotReadAgainButAChangedOneIs() async {
++        let source = FakeSource()
++        source.set {
++            $0.boards = [meta("hq", ["running": 1])]
++            $0.data["hq"] = boardJSON(now: 2000, [("running", taskJSON("t_a", status: "running", session: "c", run: 1900))])
++        }
++        var changes = 0
++        let s = store(source)
++        s.addObserver { changes += 1 }
++        await s.pollOnce(); await s.pollOnce(); await s.pollOnce()
++        #expect(source.reads == ["hq"], "same counts, inside the minute: no second read")
++        #expect(changes == 1)
++        source.set {
++            $0.boards = [meta("hq", ["done": 1])]
++            $0.data["hq"] = boardJSON(now: 2010, [("done", taskJSON("t_a", status: "done", session: "c", completed: 2008, summary: "Shipped"))])
++        }
++        await s.pollOnce()
++        #expect(source.reads == ["hq", "hq"])
++        #expect(s.shown(for: ["c"]).isEmpty, "a finished card leaves the strip the moment it is done")
++        #expect(s.workingSessionIds.isEmpty)
++        #expect(changes == 2)
++    }
++
++    @Test func aBlockedCardLeavesAtOnceToo() async {
++        let source = FakeSource()
++        source.set {
++            $0.boards = [meta("hq", ["running": 1])]
++            $0.data["hq"] = boardJSON(now: 2000, [("running", taskJSON("t_a", status: "running", session: "c", run: 1900))])
++        }
++        let s = store(source)
++        await s.pollOnce()
++        #expect(s.shown(for: ["c"]).map(\.status) == ["running"])
++        source.set {
++            $0.boards = [meta("hq", ["blocked": 1])]
++            $0.data["hq"] = boardJSON(now: 2010, [("blocked", taskJSON("t_a", status: "blocked", session: "c", block: "needs_input"))])
++        }
++        await s.pollOnce()
++        #expect(s.shown(for: ["c"]).isEmpty)
++    }
++
++    @Test func aTodoCardNamesTheUnfinishedParentItWaitsOn() async {
++        let source = FakeSource()
++        source.set {
++            $0.boards = [meta("hq", ["running": 1, "todo": 2])]
++            $0.parents = ["t_child": ["t_run"], "t_late": ["t_done"]]
++            $0.data["hq"] = boardJSON(now: 2000, [
++                ("running", taskJSON("t_run", status: "running", session: "c", run: 1900, title: "Build it")),
++                ("todo", taskJSON("t_child", status: "todo", session: "c", title: "Ship it", parents: 1)),
++                ("todo", taskJSON("t_late", status: "todo", session: "c", title: "Late", parents: 1)),
++                ("done", taskJSON("t_done", status: "done", session: nil, completed: 1990, title: "Done one")),
++            ])
++        }
++        let s = store(source)
++        await s.pollOnce()
++        let cards = s.shown(for: ["c"])
++        #expect(cards.map(\.taskId) == ["t_run", "t_child", "t_late"])
++        #expect(cards.first { $0.taskId == "t_child" }?.waitingOn == "Build it")
++        #expect(cards.first { $0.taskId == "t_late" }?.waitingOn == nil, "its parent is done: it just waits to start")
++        #expect(source.taskReads.sorted() == ["t_child", "t_late"], "only todo cards with parents are looked up")
++        #expect(s.workingSessionIds == ["c"])
++    }
++
++    @Test func aBoardWithWorkInFlightIsReadAgainAfterTheBackstopMinute() async {
++        let source = FakeSource()
++        var clock = 2000.0
++        source.set {
++            $0.boards = [meta("hq", ["running": 1])]
++            $0.data["hq"] = boardJSON(now: 2000, [("running", taskJSON("t_a", status: "running", session: "c"))])
++        }
++        let s = store(source, now: { clock })
++        await s.pollOnce()
++        clock = 2030; await s.pollOnce()
++        #expect(source.reads.count == 1)
++        clock = 2061; await s.pollOnce()
++        #expect(source.reads.count == 2)
++    }
++
++    @Test func aGatewayWithoutCountsIsReadEveryBeat() async {
++        let source = FakeSource()
++        source.set {
++            $0.boards = [meta("hq", nil)]
++            $0.data["hq"] = boardJSON(now: 2000, [("running", taskJSON("t_a", status: "running", session: "c"))])
++        }
++        let s = store(source)
++        await s.pollOnce(); await s.pollOnce()
++        #expect(source.reads.count == 2)
++    }
++
++    @Test func runTimeComesFromTheGatewayNotThisDevice() async {
++        let source = FakeSource()
++        source.set {
++            $0.boards = [meta("hq", ["running": 1])]
++            $0.data["hq"] = boardJSON(now: 5000, [("running", taskJSON("t_a", status: "running", session: "c", run: 4700))])
++        }
++        let s = store(source, now: { 8600 })
++        await s.pollOnce()
++        // The gateway says it is 5000 and the run began at 4700; this device's clock is an hour off.
++        let device = 8600.0
++        let line = ChatCardRules.line(s.shown(for: ["c"])[0], assigneeName: "", now: s.serverNow(device))
++        #expect(line == "Running 5m")
++    }
++
++    @Test func aBoardThatWentAwayTakesItsCardsWithIt() async {
++        let source = FakeSource()
++        source.set {
++            $0.boards = [meta("hq", ["running": 1])]
++            $0.data["hq"] = boardJSON(now: 2000, [("running", taskJSON("t_a", status: "running", session: "c"))])
++        }
++        let s = store(source)
++        await s.pollOnce()
++        #expect(s.cards(for: ["c"]).count == 1)
++        source.set { $0.boards = [] }
++        await s.pollOnce()
++        #expect(s.cards(for: ["c"]).isEmpty)
++    }
++
++    @Test func aFailedReadKeepsWhatItKnew() async {
++        let source = FakeSource()
++        source.set {
++            $0.boards = [meta("hq", ["running": 1])]
++            $0.data["hq"] = boardJSON(now: 2000, [("running", taskJSON("t_a", status: "running", session: "c"))])
++        }
++        let s = store(source)
++        await s.pollOnce()
++        source.set { $0.boards = [meta("hq", ["running": 2])]; $0.data["hq"] = nil }
++        await s.pollOnce()
++        #expect(s.cards(for: ["c"]).count == 1)
++    }
++}
+diff --git a/Tests/Fixtures/kanban/plugin-board.json b/Tests/Fixtures/kanban/plugin-board.json
+new file mode 100644
+index 000000000..2c433ac7e
+--- /dev/null
++++ b/Tests/Fixtures/kanban/plugin-board.json
+@@ -0,0 +1,206 @@
++{
++ "assignees": [
++  "demo-worker"
++ ],
++ "columns": [
++  {
++   "name": "triage",
++   "tasks": []
++  },
++  {
++   "name": "todo",
++   "tasks": []
++  },
++  {
++   "name": "scheduled",
++   "tasks": []
++  },
++  {
++   "name": "ready",
++   "tasks": [
++    {
++     "age": {
++      "created_age_seconds": 0,
++      "started_age_seconds": null,
++      "time_to_complete_seconds": null
++     },
++     "assignee": "demo-worker",
++     "block_kind": null,
++     "block_recurrences": 0,
++     "body": "x",
++     "branch_name": null,
++     "claim_expires": null,
++     "claim_lock": null,
++     "comment_count": 0,
++     "completed_at": null,
++     "completion_contract": "local-only",
++     "consecutive_failures": 0,
++     "created_at": 1797213732,
++     "created_by": null,
++     "current_run_id": null,
++     "current_run_started_at": null,
++     "current_step_key": null,
++     "goal_max_turns": null,
++     "goal_mode": false,
++     "id": "t_55f24613",
++     "idempotency_key": null,
++     "last_failure_error": null,
++     "last_heartbeat_at": null,
++     "latest_summary": null,
++     "link_counts": {
++      "children": 0,
++      "parents": 0
++     },
++     "max_retries": null,
++     "max_runtime_seconds": null,
++     "model_override": null,
++     "priority": 0,
++     "progress": null,
++     "project_id": null,
++     "provider_override": null,
++     "reasoning_effort": null,
++     "result": null,
++     "scheduled_until": null,
++     "session_id": "local-demo0001",
++     "skills": null,
++     "started_at": null,
++     "status": "ready",
++     "tenant": null,
++     "title": "Build the upload retry fix",
++     "worker_pid": null,
++     "workflow_template_id": null,
++     "workspace_kind": "scratch",
++     "workspace_path": null
++    },
++    {
++     "age": {
++      "created_age_seconds": 0,
++      "started_age_seconds": null,
++      "time_to_complete_seconds": null
++     },
++     "assignee": "demo-worker",
++     "block_kind": null,
++     "block_recurrences": 0,
++     "body": null,
++     "branch_name": null,
++     "claim_expires": null,
++     "claim_lock": null,
++     "comment_count": 0,
++     "completed_at": null,
++     "completion_contract": "local-only",
++     "consecutive_failures": 0,
++     "created_at": 1797213732,
++     "created_by": null,
++     "current_run_id": null,
++     "current_run_started_at": null,
++     "current_step_key": null,
++     "goal_max_turns": null,
++     "goal_mode": false,
++     "id": "t_0a5ff033",
++     "idempotency_key": null,
++     "last_failure_error": null,
++     "last_heartbeat_at": null,
++     "latest_summary": null,
++     "link_counts": {
++      "children": 0,
++      "parents": 0
++     },
++     "max_retries": null,
++     "max_runtime_seconds": null,
++     "model_override": null,
++     "priority": 0,
++     "progress": null,
++     "project_id": null,
++     "provider_override": null,
++     "reasoning_effort": null,
++     "result": null,
++     "scheduled_until": null,
++     "session_id": null,
++     "skills": null,
++     "started_at": null,
++     "status": "ready",
++     "tenant": null,
++     "title": "Made on the board",
++     "worker_pid": null,
++     "workflow_template_id": null,
++     "workspace_kind": "scratch",
++     "workspace_path": null
++    }
++   ]
++  },
++  {
++   "name": "running",
++   "tasks": []
++  },
++  {
++   "name": "blocked",
++   "tasks": [
++    {
++     "age": {
++      "created_age_seconds": 0,
++      "started_age_seconds": null,
++      "time_to_complete_seconds": null
++     },
++     "assignee": "demo-worker",
++     "block_kind": null,
++     "block_recurrences": 1,
++     "body": null,
++     "branch_name": null,
++     "claim_expires": null,
++     "claim_lock": null,
++     "comment_count": 0,
++     "completed_at": null,
++     "completion_contract": "local-only",
++     "consecutive_failures": 0,
++     "created_at": 1797213732,
++     "created_by": null,
++     "current_run_id": null,
++     "current_run_started_at": null,
++     "current_step_key": null,
++     "goal_max_turns": null,
++     "goal_mode": false,
++     "id": "t_9685f34c",
++     "idempotency_key": null,
++     "last_failure_error": null,
++     "last_heartbeat_at": null,
++     "latest_summary": "Which layout?",
++     "link_counts": {
++      "children": 0,
++      "parents": 0
++     },
++     "max_retries": null,
++     "max_runtime_seconds": null,
++     "model_override": null,
++     "priority": 0,
++     "progress": null,
++     "project_id": null,
++     "provider_override": null,
++     "reasoning_effort": null,
++     "result": null,
++     "scheduled_until": null,
++     "session_id": "local-demo0001",
++     "skills": null,
++     "started_at": null,
++     "status": "blocked",
++     "tenant": null,
++     "title": "Pick the price layout",
++     "worker_pid": null,
++     "workflow_template_id": null,
++     "workspace_kind": "scratch",
++     "workspace_path": null
++    }
++   ]
++  },
++  {
++   "name": "review",
++   "tasks": []
++  },
++  {
++   "name": "done",
++   "tasks": []
++  }
++ ],
++ "latest_event_id": 4,
++ "now": 1797213732,
++ "tenants": []
++}
+\ No newline at end of file
+diff --git a/Tests/Fixtures/kanban/plugin-boards.json b/Tests/Fixtures/kanban/plugin-boards.json
+new file mode 100644
+index 000000000..4e39709cd
+--- /dev/null
++++ b/Tests/Fixtures/kanban/plugin-boards.json
+@@ -0,0 +1,27 @@
++{
++ "boards": [
++  {
++   "archived": false,
++   "color": "",
++   "counts": {
++    "blocked": 1,
++    "ready": 2
++   },
++   "created_at": 1797213732,
++   "db_path": "/Users/me/.hermes/kanban/boards/zz-scratch-chatcards/kanban.db",
++   "default_workdir": null,
++   "default_workspace_kind": "scratch",
++   "description": "",
++   "icon": "",
++   "is_current": false,
++   "name": "Scratch",
++   "project_id": null,
++   "project_name": null,
++   "project_owner_missing": false,
++   "project_profile": null,
++   "slug": "scratch",
++   "total": 3
++  }
++ ],
++ "current": "default"
++}
+\ No newline at end of file

@@ -82,13 +82,29 @@ export function watchDeliveries(
       pending.delete(profile)
     }
   }
+  const queue: string[] = []
+  let active = 0
+  function drain() {
+    while (active < 2 && queue.length && !closed) {
+      const profile = queue.shift()!
+      if (pending.has(profile) || !owner(profile)) continue
+      active++
+      void check(profile).finally(() => {
+        active--
+        drain()
+      })
+    }
+  }
   function schedule(profile: string) {
-    if (!owner(profile) || timers.has(profile)) return
+    if (!owner(profile) || timers.has(profile) || pending.has(profile) || queue.includes(profile)) return
     timers.set(
       profile,
       window.setTimeout(() => {
         timers.delete(profile)
-        void check(profile)
+        if (!closed && owner(profile) && !pending.has(profile) && !queue.includes(profile)) {
+          queue.push(profile)
+          drain()
+        }
       }, 1200),
     )
   }

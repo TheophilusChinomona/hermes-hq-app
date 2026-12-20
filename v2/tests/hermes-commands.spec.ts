@@ -82,6 +82,7 @@ import { join } from 'node:path'
 function commands(server: Fixture) {
   const base = server.answer.bind(server)
   const pairs = [
+    'goal',
     'btw',
     'bg',
     'notes',
@@ -119,7 +120,7 @@ function commands(server: Fixture) {
         retired: { '/gone': 'This command was retired.' },
         skills: { '/notes': {} },
         commands: Object.fromEntries(
-          ['status', 'cron', 'kanban', 'curator', 'toolsets', 'insights', 'fast'].map((n) => [
+          ['goal', 'status', 'cron', 'kanban', 'curator', 'toolsets', 'insights', 'fast'].map((n) => [
             '/' + n,
             { slash_exec: true },
           ]),
@@ -166,6 +167,41 @@ async function close(page: Page) {
   await expect(dialog(page)).toHaveCount(0)
 }
 const delivered = (server: Fixture) => server.calls.filter((c) => c.method === 'prompt.submit')
+
+test('goal continuation reviews the exact command and sends the prepared turn only once', async ({
+  hq: { page, server },
+}) => {
+  commands(server)
+  const base = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (method === 'slash.exec')
+      return { type: 'send', message: 'Private continuation', goal_resume: 'stamp', notice: 'Goal resumed.' }
+    return base(profile, method, params)
+  }
+  await jasper(page)
+  const command = '/goal Continue building'
+  await review(page, command)
+  await expect(dialog(page).getByLabel('Command instructions')).toHaveValue('Continue building')
+  await expect(button(page, 'Resume goal')).toBeEnabled()
+  await close(page)
+  await expect(prompt(page)).toHaveValue(command)
+  expect(server.calls.some((c) => c.method === 'slash.exec')).toBe(false)
+  await review(page, '/goal Continue')
+  await button(page, 'Resume goal').click()
+  await expect(dialog(page)).toContainText('Goal resumed.')
+  expect(delivered(server)).toHaveLength(0)
+  await button(page, 'Send /goal').click()
+  await expect.poll(() => delivered(server).length).toBe(1)
+  expect(delivered(server)[0].params).toMatchObject({
+    text: 'Private continuation',
+    display_kind: 'hidden',
+    goal_resume: 'stamp',
+  })
+  expect(delivered(server)[0].params.api_text).toBeUndefined()
+  expect(server.calls.filter((c) => c.method === 'slash.exec').map((c) => c.params)).toEqual([
+    { session_id: 'jasper-main', command: '/goal Continue' },
+  ])
+})
 
 test('full access requires review of the exact Bot and session, Cancel, stale and refusal preserve policy', async ({
   hq: { page, server, resize },
@@ -463,6 +499,11 @@ test('reviewed stop affects only processes in this chat and holds a running repl
   await jasper(page)
   const stop = () => dialog(page).getByRole('button', { name: 'Stop work in this chat' })
   const requests = () => server.calls.filter((c) => ['session.interrupt', 'process.stop'].includes(c.method))
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    const result = answer(profile, method, params)
+    return method === 'session.interrupt' ? { hold_stored: false } : result
+  }
   await review(page, '/stop')
   await expect(dialog(page)).toContainText('Jasper · jasper-main')
   await close(page)
@@ -478,6 +519,7 @@ test('reviewed stop affects only processes in this chat and holds a running repl
   await review(page, '/stop')
   await stop().click()
   await expect(dialog(page)).toContainText('Stop requested for this reply')
+  await expect(dialog(page)).toContainText('They may send if Hermes restarts.')
   await close(page)
   expect(requests().map((c) => c.method)).toEqual(['process.stop', 'session.interrupt', 'process.stop'])
   expect(requests().every((c) => c.profile === 'jasper' && c.params.session_id === 'jasper-main')).toBe(true)

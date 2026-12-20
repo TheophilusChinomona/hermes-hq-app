@@ -84,6 +84,20 @@ test('an interrupted send survives restart and belongs to the original profile a
   )
   assert.equal(existsSync(path), false)
 })
+test('a restarted delivery check keeps its gateway timestamp private and reuses it on retry', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-recovery-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const open = () => new Recovery(dir, cipher, () => '/one')
+  const send = { ...message, sid: 'chat', files: [], after: 27, afterAt: 1717500000000 }
+  await open().track(send, async () => ({ accepted: false }), () => assert.fail())
+  const restored = open()
+  assert.equal('afterAt' in restored.list()[0], false)
+  const retry = await restored.draft(send.profile, send.id)
+  assert.equal(retry.afterAt, send.afterAt)
+  await restored.track({ ...retry, afterAt: undefined }, async () => ({ accepted: false }), () => assert.fail())
+  assert.equal(open().evidence(send.profile, send.sid)[0].afterAt, send.afterAt)
+})
+
 test('a new project draft is released only after Hermes assigns its session', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'hq-project-recovery-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

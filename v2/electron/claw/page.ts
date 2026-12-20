@@ -8,7 +8,6 @@ export type ClawWire = {
   session?: string
   sideChats?: import('../clawSide').ClawSideChats
   sessionBusy?: (key: string) => boolean
-  settled?: (id: string, kind: import('./decision').ApprovalFamily) => void
   changedAgent?: () => void
   busyAgent?: (id: string) => boolean
   changedSession?: (key: string, action: 'metadata' | 'history' | 'delete' | 'new') => void

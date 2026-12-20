@@ -65,12 +65,9 @@ struct GBrainReader: View {
             if let status, status.ready, !asking || status.enabled == true {
                 Section {
                     if !asking {
-                        Picker("Browse GBrain", selection: $tab) {
-                            Text("Pages").tag(GBrainAPI.Collection.pages)
-                            Text("Facts").tag(GBrainAPI.Collection.facts)
-                        }
-                        .pickerStyle(.segmented)
-                        .onChange(of: tab) { submit() }
+                        HQSegmentedPicker("Browse GBrain", options: [("Pages", GBrainAPI.Collection.pages),
+                                                                   ("Facts", .facts)], selection: $tab)
+                            .onChange(of: tab) { submit() }
                     }
                     searchField
                     if !asking, status.supportsPrivateFacts, api.writable {

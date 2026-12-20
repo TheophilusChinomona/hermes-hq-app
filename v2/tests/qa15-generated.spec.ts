@@ -9,7 +9,7 @@ async function reply({ server, page }: Session, paths: string[]) {
   message.text = message.content = paths.map((path) => 'MEDIA: ' + path).join('\n')
   await jasper(page)
   await page.locator('#composer').fill('Original outline')
-  await page.locator('.message .file-chip button').first().press('Enter')
+  await page.locator('.message :is(.file-chip button, .photo-tile)').first().press('Enter')
   return page.locator('.file-dialog')
 }
 
@@ -296,4 +296,65 @@ test('page snapshots are inert and inline video is scoped to its chat and explic
   await expect(page.locator('.inline-attachment-content')).toHaveCount(0)
   expect(requests).toEqual([])
   expect(server.calls.filter((c) => c.method === 'prompt.submit')).toEqual([])
+})
+
+test('delivered pictures and pages stand where the Bot put them, and a missing picture keeps its chip', async ({
+  hq,
+}, info) => {
+  const { page, server, dir, resize } = hq
+  const path = (name: string) => join(dir, '.hermes/profiles/jasper', name)
+  await writeFile(path('desktop.png'), Buffer.from(await swatch(page, 480), 'base64'))
+  await writeFile(path('phone.png'), Buffer.from(await swatch(page, 90), 'base64'))
+  await writeFile(path('index.html'), '<h1>Oak samples</h1>')
+  const message = server.threads.get('jasper-main')!.at(-1)!
+  message.text = message.content = [
+    '**The first redesign is ready.**',
+    'MEDIA:' + path('desktop.png'),
+    '**Open the interactive website:**',
+    'MEDIA:' + path('index.html'),
+    '**Mobile preview:**',
+    'MEDIA:' + path('phone.png'),
+    'Both sizes have been tested.',
+    'MEDIA:' + path('gone.png'),
+  ].join('\n\n')
+  await jasper(page)
+  const reply = page.locator('.message.assistant').last()
+  const photos = reply.locator('.photo-tile img')
+  await expect(photos).toHaveCount(2)
+  await expect
+    .poll(() => photos.evaluateAll((all) => all.map((el) => (el as HTMLImageElement).naturalWidth)))
+    .toEqual([480, 90])
+  await expect(reply.locator('.file-chip strong')).toHaveText(['index.html', 'gone.png'])
+  await expect(reply.locator('.inline-attachment-content')).toHaveCount(0)
+  const order = await reply
+    .locator('.markdown > *')
+    .evaluateAll((all) =>
+      all.map(
+        (el) =>
+          [...el.querySelectorAll('.photo-tile img')].map((i) => i.getAttribute('alt')).join() ||
+          el.querySelector('.file-chip strong')?.textContent ||
+          el.textContent,
+      ),
+    )
+  expect(order).toEqual([
+    'The first redesign is ready.',
+    'desktop.png',
+    'Open the interactive website:',
+    'index.html',
+    'Mobile preview:',
+    'phone.png',
+    'Both sizes have been tested.',
+    'gone.png',
+  ])
+  // A picture arriving late must not leave the newest words out of view.
+  await expect(reply.getByText('gone.png')).toBeInViewport()
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+    await page.screenshot({ path: info.outputPath('reply-media-' + colorScheme + '.png'), scale: 'css' })
+  }
+  await resize(520, 500)
+  await expect.poll(() => reply.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await reply.getByRole('button', { name: 'Open phone.png' }).press('Enter')
+  await expect(page.locator('.file-dialog')).toContainText('2 of 3')
+  expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
 })

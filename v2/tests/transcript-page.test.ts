@@ -74,6 +74,27 @@ test('a matching first page settles an interrupted send, a stale or unavailable 
   await assert.rejects(check({ ...page, session_id: 'other' }), /original chat/)
 })
 
+test('reconnect stops at the original row, a repeated cursor or the page limit without clearing an uncertain send', async () => {
+  async function review(...pages: StoredTranscriptResult[]) {
+    const { hermes, requests } = gateway(...pages)
+    const journal = {
+      evidence: () => [entry],
+      draft: async () => entry,
+      dismiss: () => assert.fail('The original send is still unconfirmed'),
+    } as unknown as Recovery
+    const delivery = new Delivery(journal, hermes, { rpc: async () => assert.fail('Unexpected group call') })
+    const result = await delivery.review(entry.profile, entry.sid)
+    assert.deepEqual(result.waiting.map(r => r.payload.id), [entry.id])
+    return requests.length
+  }
+  const previous = { ...page.rows[0], row_id: entry.after }
+  assert.equal(await review({ ...first, rows: [previous] }), 1)
+  assert.equal(await review(first, { ...first, reset: false }), 2)
+  assert.equal(await review(...Array.from({ length: 11 }, (_, i) => ({
+    ...first, reset: false, next_cursor: String(i + 1),
+  }))), 10)
+})
+
 test('a stale continuation never seeds a side thread or creates a chat', async () => {
   const { requests, hermes } = gateway(first, page)
   const snapshot = { session_id: entry.sid, info: { profile_name: entry.profile } } as CanonicalSnapshot

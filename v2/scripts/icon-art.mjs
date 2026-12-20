@@ -7,15 +7,14 @@ const [definitions] = source.match(/<defs>[\s\S]*?<\/defs>/)
 const [face] = source.match(/<g filter="url\(#lift\)">[\s\S]*<\/g>/)
 export const [tile] = source.match(/<path d="[^"]+"/)
 
-// Light and dark grounds, four petal stops and two dot stops. The primary uses
-// the original petal and dot directly from the desktop artwork.
+// Light and dark grounds, then four petal stops. The primary uses the SVG's gradient.
 export const themes = {
   AppIcon: ['f4efff', '1b1920'],
-  'AppIcon-Lagoon': ['eaf5ff', '0b1a32', 'bcfaff', '62d8ff', '3786ff', '374add', 'fff9be', 'ffc542'],
-  'AppIcon-Mint': ['e6faf3', '0a2424', 'caffdf', '66edbd', '18c39f', '008778', 'fff4bf', 'ff9065'],
-  'AppIcon-Ember': ['fff1df', '2a1819', 'fff5ac', 'ffbb62', 'ff7148', 'df3951', 'b9f9ff', '50cfff'],
-  'AppIcon-Rose': ['ffedf3', '291525', 'ffe3f1', 'ff9acc', 'f85891', 'cc397d', 'fffbc2', 'ffd143'],
-  'AppIcon-Slate': ['edf0f5', '15181e', 'ffffff', 'd6dfea', '929fb5', '68768d', 'dbffde', '59ed97'],
+  'AppIcon-Lagoon': ['eaf5ff', '0b1a32', 'bcfaff', '62d8ff', '3786ff', '374add'],
+  'AppIcon-Mint': ['e6faf3', '0a2424', 'caffdf', '66edbd', '18c39f', '008778'],
+  'AppIcon-Ember': ['fff1df', '2a1819', 'fff5ac', 'ffbb62', 'ff7148', 'df3951'],
+  'AppIcon-Rose': ['ffedf3', '291525', 'ffe3f1', 'ff9acc', 'f85891', 'cc397d'],
+  'AppIcon-Slate': ['edf0f5', '15181e', 'ffffff', 'd6dfea', '929fb5', '68768d'],
 }
 
 function svg(body, size = 1024) {
@@ -28,19 +27,17 @@ export function artwork(colors, look, size, layer = false) {
   const ground = tinted ? '000000' : colors[light ? 0 : 1]
   let defs = definitions
   for (const [i, color] of colors.slice(2).entries()) {
-    const original = ['eee6ff', 'c4a6ff', 'a678ff', '8861dc', 'ffcaed', 'fb50ac'][i]
+    const original = ['eee6ff', 'c4a6ff', 'a678ff', '8861dc'][i]
     defs = defs.replace('#' + original, '#' + color)
   }
-  let body = face.replace('#16141a', '#' + ground)
+  let body = face
   if (light) defs = defs.replace('flood-opacity=".48"', 'flood-opacity=".15"')
   if (tinted) {
-    // Cut the eyes and the space around the dot out of the glass layer.
+    // Cut the eyes out of the glass layer.
     const stencil = face
       .replace(' filter="url(#lift)"', '')
       .replace('url(#petal)', 'white')
       .replace('#171520', 'black')
-      .replace('#16141a', 'black')
-      .replace('url(#warm)', 'white')
     defs = `<defs><mask id="mark">${stencil}</mask></defs>`
     body = '<rect width="1024" height="1024" fill="white" mask="url(#mark)"/>'
   }

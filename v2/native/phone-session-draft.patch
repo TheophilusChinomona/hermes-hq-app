@@ -131,7 +131,7 @@
 +        let choices = store.newChatEntries().filter {
 +            !store.archivedProjects.contains($0.key) && !projectBotChoices(key: $0.key).isEmpty
 +        }
-+        presentNewChat(projects: choices, picked: profile)
++        presentNewChat(projects: choices, picked: profile, choosingProject: true)
 +    }
 +
      private var isOpenClaw: Bool { services.account?.isOpenClaw == true }
@@ -157,24 +157,6 @@
              box.delivered = true
              // New Project…: the New Project alert for the lit bot, then the chat starts in the project made.
              if project == NewChatSheetView.newProjectTag {
-@@ -591,7 +614,7 @@
-                 self?.newProject(profile: bot, startsChat: true)
-                 return
-             }
--            if self?.drawerOpen == nil || project == nil { NewChatLast.note(bot: bot, project: project) }
-+            if self?.requiresProjectHolder == false || project == nil { NewChatLast.note(bot: bot, project: project) }
-             if let project { self?.newChat(inProject: project, profile: bot) } else { self?.newChat(profile: bot) }
-         }
-         let opensOn = NewChatLast.opensOn(picked: picked, last: NewChatLast.bot, among: ordered.map(\.id))
-@@ -628,7 +651,7 @@
-         }
-         box.bot = opensOn
-         let view = NewChatSheetView(bots: ordered, projects: projects, looks: looks, bot: opensOn, recent: recent, start: pick, showAll: showAll,
--                                    onBot: { box.bot = $0 })
-+                                    onBot: { box.bot = $0 }, choosingProject: draftChoice != nil)
-         let page = NewChatKeysPage(rootView: AnyView(HQScaledRoot(view)))
-         // [Mac UI check 2026-11-13] C2: Return starts the chat with the lit bot, as the Start Chat button at the foot does.
-         page.onReturn = { pick(box.bot, nil) }
 @@ -646,7 +669,7 @@
              PanePopover.hangNext(on: list.composeAnchor?.bar, rect: list.composeAnchor?.rect, arrow: .up, from: list,
                                   size: CGSize(width: dp(400), height: dp(640)), bar: false)
@@ -234,15 +216,7 @@
          if drawerOpen != nil {
              guard let store, !store.readOnlyGateway, drawerSurface?.window != nil else { return }
          }
-@@ -1369,6 +1394,7 @@
-     var showAll: (_ bot: String) -> Void = { _ in }
-     /// The lit bot changed (the sheet's Return starts the chat with it).
-     var onBot: (_ bot: String) -> Void = { _ in }
-+    var choosingProject = false
- 
-     private var faceSize: CGFloat { Theme.isDesktop ? HQFont.scaled(20) : HQFont.scaled(24) }
-     /// A sheet card's row margin: the Mac's one list gutter; 16 pt on the iPhone and iPad, as its form rows.
-@@ -1496,7 +1522,7 @@
+@@ -1496,7 +1521,7 @@
          // Start Chat stays at the foot of the sheet, under the thumb, however long the list is (owner 2026-11-11).
          .safeAreaInset(edge: .bottom, spacing: 0) {
              Button { start(bot, nil) } label: {
@@ -251,7 +225,7 @@
                      .font(Font.hq(.body, weight: .semibold))
                      .frame(maxWidth: .infinity)
                      .frame(height: HQFont.scaled(34))
-@@ -1506,7 +1532,7 @@
+@@ -1506,7 +1531,7 @@
              .padding(.horizontal, ListGutter.side)
              .padding(.top, dp(8))
              .padding(.bottom, dp(6))

@@ -65,6 +65,7 @@ export class GatewayReachability {
 }
 
 const gates = new WeakMap<object, GatewayReachability>()
+const remoteTargets = new WeakMap<object, Map<string, object>>()
 export function reachability(client: object) {
   let gate = gates.get(client)
   if (!gate) {
@@ -72,4 +73,22 @@ export function reachability(client: object) {
     gates.set(client, gate)
   }
   return gate
+}
+export function remoteProfileTarget(owner: object, profile: string) {
+  let map = remoteTargets.get(owner)
+  if (!map) {
+    map = new Map()
+    remoteTargets.set(owner, map)
+  }
+  let target = map.get(profile)
+  if (!target) {
+    target = {}
+    map.set(profile, target)
+  }
+  return target
+}
+export function wakeRemote(owner: object) {
+  const map = remoteTargets.get(owner)
+  if (!map) return
+  for (const target of map.values()) reachability(target).wake()
 }

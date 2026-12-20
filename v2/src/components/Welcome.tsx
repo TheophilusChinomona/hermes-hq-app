@@ -21,7 +21,8 @@ import {
 import scene from '../../assets/hq-dawn.svg'
 import { isRemote } from '../shared/availability'
 import { openNative } from '../native'
-import { cancelSetup, get, loadRoster, openAgent, set, useHQ } from '../store'
+import { cancelSetup, get, loadRoster, modal, openAgent, set, useHQ } from '../store'
+import { HQ2Guide } from './HQ2Guide'
 import { AgentHub } from './Modals'
 import { Button, copy, Dialog, Spinner, useMedia } from './ui'
 import '../welcome.css'
@@ -284,6 +285,7 @@ function LocalGuide({
 }
 
 export function Welcome() {
+  const upgrade = useHQ((s) => s.modal === 'hq2Guide')
   const still = useMedia('(prefers-reduced-motion: reduce)')
   const host = useHQ((s) => s.host)
   const remote = isRemote(host)
@@ -573,6 +575,9 @@ export function Welcome() {
                     <button className="link" onClick={() => openNative('gateway')}>
                       Gateways
                     </button>
+                    <button className="link" onClick={() => modal('hq2Guide')}>
+                      HQ 2 guide
+                    </button>
                     {host?.nativeWorkspace && (
                       <button className="link" onClick={() => openNative('workspace-gateways')}>
                         HQ Workspace <ArrowUpRight size={14} />
@@ -603,6 +608,7 @@ export function Welcome() {
           )}
         </div>
       </div>
+      {upgrade && <HQ2Guide />}
       {local && (
         <Suspense
           fallback={

@@ -1,0 +1,2668 @@
+diff --git a/App/Chat/Cells/ChatCells.swift b/App/Chat/Cells/ChatCells.swift
+index 23c30aa61..fe4fc13cf 100644
+--- a/App/Chat/Cells/ChatCells.swift
++++ b/App/Chat/Cells/ChatCells.swift
+@@ -2546,6 +2546,10 @@ final class ChatLineCell: ChatBaseCell {
+                 accessibilityLabel = "Cancel queued message"
+                 accessibilityHint = nil
+                 accessibilityIdentifier = "chat.queue.cancel"
++            } else if case .sendState(let state) = row.kind, state.cancelsSendAgain {
++                accessibilityLabel = "\(state.text), Cancel Send Again"
++                accessibilityHint = "Keeps the message in this chat without retrying."
++                accessibilityIdentifier = "chat.send-again.cancel"
+             }
+         } else {
+             tap.isHidden = true
+diff --git a/App/Chat/Render/TextLayout.swift b/App/Chat/Render/TextLayout.swift
+index d41548bc7..322910050 100644
+--- a/App/Chat/Render/TextLayout.swift
++++ b/App/Chat/Render/TextLayout.swift
+@@ -955,10 +955,11 @@ nonisolated enum TextLayout {
+             return errorCard(e, gap: gap, width: width, style: style)
+         case .sendState(let state):
+             // One line under your bubble, trailing, Footnote: red and a button when it offers Check (spec 06 §5.6.4).
+-            let color = state.cancelFollowUp != nil ? ChatPalette.tintText : (state.actionable ? ChatPalette.red : ChatPalette.lineInk)
++            let canCancel = state.cancelFollowUp != nil || state.cancelsSendAgain
++            let color = canCancel ? ChatPalette.tintText : (state.actionable ? ChatPalette.red : ChatPalette.lineInk)
+             let w = width - 2 * ChatMetrics.sideInset - dp(12)
+             let tk = TextKitLayout(line(state.text, font: style.notice, color: color, align: .right), width: w)
+-            let rowH = max(state.cancelFollowUp == nil ? 32 : 44, tk.size.height + dp(8))
++            let rowH = max(canCancel ? 44 : 32, tk.size.height + dp(8))
+             let frame = CGRect(x: ChatMetrics.sideInset + dp(6), y: gap + (rowH - tk.size.height) / 2, width: w, height: tk.size.height)
+             let textW = min(w, tk.lastLineMaxX > 0 ? tk.size.width - tk.inkMinX : w)
+             let tapW = max(44, textW + 24)
+diff --git a/App/Chat/ChatRow.swift b/App/Chat/ChatRow.swift
+index 59d1fc2fe..4c0cae467 100644
+--- a/App/Chat/ChatRow.swift
++++ b/App/Chat/ChatRow.swift
+@@ -159,6 +159,7 @@ nonisolated struct SendStateRow {
+     var text: String
+     var actionable: Bool
+     var cancelFollowUp: String?
++    var cancelsSendAgain = false
+ }
+ 
+ nonisolated struct ToolRunRow {
+@@ -385,6 +386,9 @@ nonisolated enum ChatRowBuilder {
+         var streamingVoiceFold: Set<Int>?
+         /// [groups] Set for a room: typing rows, "Not Delivered".
+         var room: RoomRowsInput? = nil
++        /// Send Again presses that wait (message id → what the bubble says): "Waiting for connection" until the link is back
++        /// (or the reply ends), a tap cancels. Read from the chat, so a rebuilt screen shows them too.
++        var waitingSends: [String: String] = [:]
+         /// The chat's own bot as a sender, for the face before its name when other senders have spoken.
+         var ownFace: ChatSender? = nil
+         /// [transcript] Seconds the turn took, by the id of the reply it ended in (§6.6); only turns this device saw run.
+@@ -992,9 +996,10 @@ nonisolated enum ChatRowBuilder {
+             } else if m.error != nil {
+                 // The send may not have reached the gateway (spec 04 §2.5): say so under the bubble, with a read-only Check.
+                 let checking = input.expanded.contains(ChatRowBuilder.checkingKey(m.id))
+-                let words = checking ? "Checking Delivery…" : "Delivery Unconfirmed · Check"
++                let waiting = input.waitingSends[m.id]
++                let words = waiting ?? (checking ? "Checking Delivery…" : "Delivery Unconfirmed · Check")
+                 rows.append(ChatRow(id: "\(m.id)|send", messageId: m.id, scope: input.scope, fingerprint: RowHash.of(words),
+-                                    kind: .sendState(SendStateRow(text: words, actionable: !checking)), gapAbove: 2, variant: 0))
++                                    kind: .sendState(SendStateRow(text: words, actionable: waiting != nil || !checking, cancelsSendAgain: waiting != nil)), gapAbove: 2, variant: 0))
+             } else if m.isPending, let sent = m.timestamp, input.now.timeIntervalSince(sent) >= ChatRowBuilder.sendingDelay {
+                 // Nothing for the first 2 s of a send, then "Sending…" (spec 06 §5.6.4, `SENDING_DELAY`).
+                 let words = "Sending…"
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index 079f86d99..d9ff2026d 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -974,6 +974,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+                 live.isInlineFollowUpCancelling(item.id) ? item.id : nil
+             })
+         }
++        input.waitingSends = (session as? ChatSessionMoreActions)?.heldSendAgain ?? [:]
+         input.media = (session as? ChatAttachmentSending)?.mediaSnapshot ?? .empty             // [attachments]
+         input.openClaw = (session as? LiveChatSession)?.client.account.isOpenClaw == true      // [openclaw-chat] work line counts
+         #if DEBUG
+@@ -7018,6 +7019,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         if let roomChrome, let row = rows.first(where: { $0.id == rowId }) { roomChrome.retry(row.messageId); return }
+         guard let row = rows.first(where: { $0.id == rowId }), let checker = session as? ChatDeliveryChecking else { return }
+         let messageId = row.messageId
++        // A Send Again that waits (for the link, or for a reply to end): a tap on it cancels the press.
++        if let actions = session as? ChatSessionMoreActions, actions.heldSendAgain[messageId] != nil {
++            Haptics.play(.selection)
++            actions.cancelSendAgain(messageId)
++            return
++        }
+         let key = ChatRowBuilder.checkingKey(messageId)
+         guard !expanded.contains(key) else { return }
+         expanded.insert(key)
+@@ -7039,6 +7046,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         }
+     }
+ 
++    /// Send Again looks in the stored chat first (or waits for the link to): the bubble says so as Check does.
++    func setSendChecking(_ messageId: String, _ checking: Bool) {
++        let key = ChatRowBuilder.checkingKey(messageId)
++        if checking { expanded.insert(key) } else { expanded.remove(key) }
++        rebuildMessage(messageId)
++    }
++
+     /// The error card's ✕: the card goes from this screen (the transcript keeps the turn).
+     func chatCellDismissError(rowId: String) {
+         guard let row = rows.first(where: { $0.id == rowId }) else { return }
+diff --git a/App/Chat/Menus/ChatMenus+Actions.swift b/App/Chat/Menus/ChatMenus+Actions.swift
+index ee82c3677..ac9e70834 100644
+--- a/App/Chat/Menus/ChatMenus+Actions.swift
++++ b/App/Chat/Menus/ChatMenus+Actions.swift
+@@ -335,6 +335,7 @@ extension ChatMenus {
+         case .rewind: confirmRewind(messageId)
+         case .retry:
+             Haptics.play(.selection)
++            installSendAgainHooks()
+             actions.sendAgain(messageId)
+         case .delete:
+             Haptics.play(.warning)
+@@ -395,6 +396,29 @@ extension ChatMenus {
+         })
+     }
+ 
++    /// The screen's side of Send Again: the bubble's checking state, and the confirm when no look could be made. Set when
++    /// the screen is built, so a press carried out later (after the link is back) still reaches a rebuilt screen.
++    func installSendAgainHooks() {
++        guard let actions = session as? ChatSessionMoreActions else { return }
++        actions.onSendAgainChecking = { [weak self] id, checking in self?.screen?.setSendChecking(id, checking) }
++        actions.onSendAgainUncheckable = { [weak self] id in self?.confirmSendAnyway(id) }
++    }
++
++    /// Send Again could not look in the stored chat (the read failed): sending now could run the message twice, so the
++    /// person decides.
++    private func confirmSendAnyway(_ messageId: String) {
++        guard let screen, session.messages.contains(where: { $0.id == messageId && $0.error != nil }) else { return }
++        Haptics.play(.warning)
++        let alert = UIAlertController(title: "Couldn’t check whether \(HostWord.phrase) has it",
++                                      message: "If it already arrived, sending it again runs it twice.",
++                                      preferredStyle: .alert)
++        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: "Send Anyway", style: .default) { [weak self] _ in
++            (self?.session as? ChatSessionMoreActions)?.sendAnyway(messageId)
++        })
++        MenusSheet.top(screen)?.present(alert, animated: true)
++    }
++
+     /// Rewind to Here: a confirm first (S:ui-chat/message-actions.ts `REWIND`).
+     private func confirmRewind(_ messageId: String) {
+         guard let screen else { return }
+diff --git a/App/Chat/Menus/ChatMenus.swift b/App/Chat/Menus/ChatMenus.swift
+index 7e852ab73..e6fb49fbd 100644
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -48,6 +48,7 @@ final class ChatMenus: NSObject, ModelSwitchUI {
+             context = nil
+         }
+         super.init()
++        installSendAgainHooks()
+         if let context { switcher = ModelSwitcher(context: context, ui: self) }
+     }
+ 
+diff --git a/HermesKit/Attachments/AttachmentStager.swift b/HermesKit/Attachments/AttachmentStager.swift
+index b29fce3a9..7ef4b93d9 100644
+--- a/HermesKit/Attachments/AttachmentStager.swift
++++ b/HermesKit/Attachments/AttachmentStager.swift
+@@ -13,6 +13,9 @@ nonisolated struct StagedFile: Hashable, Sendable, Codable {
+ 
+ /// Why a stage failed, in the words the tray and the refusal card show (spec §3.3 table, §6.3).
+ nonisolated struct AttachmentUploadError: Error, Equatable, Sendable, LocalizedError {
++    /// What a send that waits for the link says (an upload, and a Send Again that was pressed while the link was away).
++    static let waitingForConnection = "Waiting for connection"
++
+     enum Kind: Equatable, Sendable {
+         /// No connection (offline, Tailscale off): the upload waits and starts by itself when it is back.
+         case waiting
+@@ -190,7 +193,7 @@ actor AttachmentStager {
+         }
+         if let failure = error as? GatewayFailure {
+             switch failure {
+-            case .offline, .tailscaleOff: return AttachmentUploadError(kind: .waiting, reason: "Waiting for connection")
++            case .offline, .tailscaleOff: return AttachmentUploadError(kind: .waiting, reason: AttachmentUploadError.waitingForConnection)
+             case .sessionEnded: return AttachmentUploadError(kind: .sessionEnded, reason: "Your session ended. Sign in again to send this.")
+             case .responseTooLarge: return reading ? AttachmentUploadError.noFolder : AttachmentUploadError.notStored(name)
+             default: return reading ? AttachmentUploadError(kind: .retryable, reason: "Couldn’t reach your gateway. Try again.")
+@@ -200,7 +203,7 @@ actor AttachmentStager {
+         if let url = error as? URLError {
+             if url.code == .cancelled { return CancellationError() }
+             if url.code == .notConnectedToInternet {
+-                return AttachmentUploadError(kind: .waiting, reason: "Waiting for connection")
++                return AttachmentUploadError(kind: .waiting, reason: AttachmentUploadError.waitingForConnection)
+             }
+         }
+         return reading ? AttachmentUploadError(kind: .retryable, reason: "Couldn’t reach your gateway. Try again.")
+diff --git a/HermesKit/Chat/LiveChatSession+ChatActions.swift b/HermesKit/Chat/LiveChatSession+ChatActions.swift
+index e6b9b4f86..1f20a7fa1 100644
+--- a/HermesKit/Chat/LiveChatSession+ChatActions.swift
++++ b/HermesKit/Chat/LiveChatSession+ChatActions.swift
+@@ -41,8 +41,17 @@ protocol ChatSessionMoreActions: AnyObject {
+     @discardableResult func edit(_ messageId: String, to text: String, onFailed: @escaping (String) -> Void) -> Bool
+     /// Everything after your message removed; it runs again from there (Rewind to Here).
+     @discardableResult func rewind(to messageId: String, onFailed: @escaping (String) -> Void) -> Bool
+-    /// Your unconfirmed send, sent once more as a new message (its old bubble goes). Delete drops it from the screen.
++    /// Retry an unconfirmed message under its original ID when supported, or check for delivery first.
+     func sendAgain(_ messageId: String)
++    /// Send Again that could not look in the stored chat: the person chose to send it anyway.
++    func sendAnyway(_ messageId: String)
++    /// The screen's hooks for Send Again: a checking state on the bubble, and the confirm when no look could be made.
++    var onSendAgainChecking: ((_ messageId: String, _ checking: Bool) -> Void)? { get set }
++    /// The Send Again presses that wait (for the link, or for a running reply to end), by message id, with what the bubble
++    /// says; a tap on the bubble cancels the press (`cancelSendAgain`). Read again when the screen is rebuilt.
++    var heldSendAgain: [String: String] { get }
++    func cancelSendAgain(_ messageId: String)
++    var onSendAgainUncheckable: ((_ messageId: String) -> Void)? { get set }
+     func deleteUndelivered(_ messageId: String)
+     /// Whether this message can be edited / rewound to: your stored text message (not a voice memo, nothing attached).
+     func canRewind(_ messageId: String) -> Bool
+@@ -286,6 +295,7 @@ extension LiveChatSession: ChatSessionMoreActions {
+                 updateMessage(m.id) { $0.rowId = mapped }
+             }
+             loadedRowIds = Set(loadedRowIds.compactMap { map[$0] ?? $0 })
++            checkedThrough = [:]                          // the rows were renumbered: nothing read before holds
+         }
+         menus.wholeReloadOwed = true
+     }
+@@ -330,6 +340,7 @@ extension LiveChatSession: ChatSessionMoreActions {
+     func reloadWholeIfOwed() async -> Bool {
+         guard menus.wholeReloadOwed, let stored = readSessionId else { return false }
+         menus.wholeReloadOwed = false
++        checkedThrough = [:]                              // the rows are rewritten: nothing read before holds
+         let request = HistoryRequest(storedSessionId: stored, profile: profileParam, limit: 24)
+         guard let (page, folded, _) = try? await HistoryAPI.fetchAndFold(client: client, request: request, features: perfFeatures, cut: true)
+         else {
+@@ -345,12 +356,85 @@ extension LiveChatSession: ChatSessionMoreActions {
+ 
+     // MARK: Send Again / Delete (an unconfirmed send)
+ 
++    /// Sends the message again without sending it twice.
++    /// - An authority gateway keeps one admission per submission id, so the same words go out under the original id
++    ///   (`hq-<local id>`): the gateway replays that admission whether or not the first copy arrived. No read.
++    /// - Otherwise the stored chat is looked in first: when Hermes holds the message the mark goes and nothing is sent;
++    ///   when no read can be made the person chooses (Send Anyway) rather than a second copy running on its own.
++    /// - Link away: the press is kept (and says "Waiting for connection"; a tap on the bubble cancels it, two minutes or
++    ///   leaving the chat drop it), and carried out when the reconnect ends and the link is up. A second press says so.
++    /// - A reply of another message running: nothing is sent ("Wait for the reply to finish."). The message's own running turn
++    ///   is resubmitted in place, under its id.
++    /// - A chat with no stored id yet has nothing to look in: the message goes out at once.
+     func sendAgain(_ messageId: String) {
+         guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
++        guard !sendAgainChecking.contains(messageId) else { onNotice?("Still checking."); return }
++        if let waiting = heldSendAgain[messageId] {
++            onNotice?("\(waiting). Tap the message to cancel.")                                  // a second press is not lost silently
++            return
++        }
++        if canResubmitSameAdmission(messageId) {
++            if linkIsAway { holdSendAgain(messageId) } else { resend(messageId) }
++            return
++        }
++        guard readSessionId != nil else {
++            AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(logIds): no stored chat id to look in, sent at once")
++            resend(messageId)
++            return
++        }
++        if linkIsAway { holdSendAgain(messageId); return }
++        sendAgainChecking.insert(messageId)
++        onSendAgainChecking?(messageId, true)
++        let watching = observing
++        Task { [weak self] in
++            guard let self else { return }
++            let verdict = await self.settleDeliveries([messageId])[messageId] ?? .unknown
++            self.sendAgainChecking.remove(messageId)
++            self.onSendAgainChecking?(messageId, false)
++            if watching && !self.observing { return }                  // the chat closed during the read: nothing is sent or held
++            self.finishSendAgain(messageId, verdict)
++        }
++    }
++
++    /// The person chose to send it although nothing could be checked.
++    func sendAnyway(_ messageId: String) { resend(messageId) }
++
++    func resend(_ messageId: String) {
++        guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
++        if canResubmitSameAdmission(messageId), let record = sentRecords[messageId] {
++            // The normal send path under the original submission id: the gateway replays an admission it already holds
++            // (before its busy gate), and admits an unstored one under the usual busy rules (steer, queue, thread) when no reply is running.
++            if turn.busy, turn.userAnchorId != messageId {
++                onNotice?("Wait for the reply to finish.")      // another reply is running: beginSend would take its turn over
++                return
++            }
++            AppLog.trace("send", "send again \(AppLog.tag(messageId)) in \(logIds): resubmitted under its own submission id")
++            clearLostSend(messageId)                    // [sessions-m9]
++            if turn.busy {
++                // This message's own turn is running: its state stays, the call goes out again as it was.
++                updateMessage(messageId) { m in m.error = nil; m.isPending = true }
++                changes.markState()
++                scheduleFlush()
++                let epoch = stopEpoch
++                Task { [weak self] in
++                    await self?.submit(record.text, draft: record.display ?? record.text, localId: messageId, queued: record.queued,
++                                       holdForStop: false, epoch: epoch, inPlaceResubmit: true)
++                }
++                return
++            }
++            removeMessage(messageId)
++            changes.markState()
++            beginSend(record.text, display: record.display, queued: record.queued, resending: messageId)
++            scheduleFlush()
++            return
++        }
+         let text = ChatTranscript.messageText(messages[index])
+         AppLog.trace("send", "send again \(AppLog.tag(messageId)) in \(logIds): unconfirmed bubble replaced by a new send")
+         removeMessage(messageId)
+         clearLostSend(messageId)                        // [sessions-m9]
++        sendPoints[messageId] = nil
++        sentRecords[messageId] = nil
++        checkedThrough[messageId] = nil
+         changes.markState()
+         send(text)
+         scheduleFlush()
+@@ -361,6 +445,10 @@ extension LiveChatSession: ChatSessionMoreActions {
+         AppLog.trace("send", "unconfirmed send \(AppLog.tag(messageId)) deleted in \(logIds)")
+         removeMessage(messageId)
+         clearLostSend(messageId)                        // [sessions-m9]
++        sendPoints[messageId] = nil
++        sentRecords[messageId] = nil
++        releaseSendAgainHold(messageId)
++        checkedThrough[messageId] = nil
+         changes.markState()
+         scheduleFlush()
+     }
+diff --git a/HermesKit/Chat/LiveChatSession+DeliveryCheck.swift b/HermesKit/Chat/LiveChatSession+DeliveryCheck.swift
+new file mode 100644
+index 000000000..e15216b5f
+--- /dev/null
++++ b/HermesKit/Chat/LiveChatSession+DeliveryCheck.swift
+@@ -0,0 +1,437 @@
++// "Delivery unconfirmed" (docs/spec/04-send-stream-stop.md §2.5, docs/spec/3x-sessions.md §9.4): the read-only look in the
++// stored chat that clears a mark Hermes already holds, and what Send Again does with it. Never resends by itself.
++//
++// One rule decides whether a stored row is a send: `SendPoint.judge` (the same one `storedCopy` uses): past the rows the
++// chat showed when the send was made, and written after the newest row the gateway itself stamped (its own clock, so a
++// gateway clock behind the phone's changes nothing). A row with the send's words past those rows whose time can't be
++// trusted is "couldn't tell", never "not stored". Each stored row answers at most one send, the oldest send first, so two
++// lost "yes" with one stored row clear one mark, and an earlier "yes" whose answer carried no row number is not taken
++// for the proof of a later one.
++
++import Foundation
++
++/// What the stored chat says about one send.
++nonisolated enum DeliveryVerdict: Sendable, Equatable {
++    case delivered(row: Int?)   // Hermes holds it (row: its stored row id, nil when its copy is already shown)
++    case absent                 // the stored chat was read back to the send's point and it is not there
++    case unknown                // couldn't tell: no read, or the read never reached the send's point
++}
++
++/// The answer of one read of the stored chat for a set of sends.
++struct DeliverySettlement {
++    var verdicts: [String: DeliveryVerdict]
++    /// A page could not be read (a failed read is worth trying again; a read that hit the page cap is not).
++    var readFailed: Bool
++}
++
++extension LiveChatSession {
++    /// Reads of the stored chat at a mark: first page, then pages this size, up to `maxPages` in all.
++    nonisolated static let deliveryPageRows = 120
++    nonisolated static let deliveryMaxPages = 25
++    nonisolated static let reconcileRetries = 2
++    /// A mark older than this is read for in the stored chat only at a reconnect's end (once), or when asked for with Check
++    /// and Send Again: reading far back on every tail read costs more than it is worth. The free look at what the chat already
++    /// shows (step 1 of `settle`) is never held to it.
++    nonisolated static let autoReconcileWindow: TimeInterval = 600
++    /// A Send Again press that waits for the link is dropped after this.
++    nonisolated static let sendAgainHoldSeconds = 120
++    /// How long the gateway keeps an admission its submission id can replay: for the life of its chat, and seven days after
++    /// the chat is deleted (`RETRY_HORIZON_S`). A send older than a week reads the stored chat instead.
++    nonisolated static let admissionRetention: TimeInterval = 7 * 86_400
++
++    // MARK: What is waiting for a stored row
++
++    /// Where a send was made: kept at send time, else the point its kept entry has, else its own time.
++    func sendPointOf(_ message: ChatMessage) -> SendPoint {
++        if var point = sendPoints[message.id] {
++            if let floor = lostSendEntry(message.id)?.after, floor > (point.row ?? 0) { point.row = floor }
++            return point
++        }
++        if let entry = lostSendEntry(message.id) { return SendPoint(row: entry.after, at: entry.at, rowAt: entry.afterAt) }
++        return SendPoint(row: nil, at: message.timestamp ?? Date())
++    }
++
++    private var markedSendIds: [String] {
++        messages.filter { $0.role == .user && $0.isLocal && $0.error == Self.unconfirmedMark }.map(\.id)
++    }
++
++    private struct Waiting {
++        var id: String
++        var words: String
++        var point: SendPoint
++        /// Read for in the stored chat now (a mark inside the window, or an old one at a reconnect's end, once).
++        var marked: Bool
++        /// A mark kept out of the read (too old): only the on-screen twin can settle it, and the read need not reach it.
++        var stale: Bool
++        /// The newest stored row an earlier read found this send's words not in (rows up to it need no second look).
++        var checked: Int
++    }
++
++    /// This screen's sends that no stored row has been matched to yet, oldest first: the marked ones (all of them, for the
++    /// free on-screen twin match; the window only decides which are read for), and the earlier ones with no row number of
++    /// their own (they may hold the stored rows a marked send's words would also match).
++    private func waitingSends(including wanted: Set<String>, readOld: Bool) -> [Waiting] {
++        messages.compactMap { message in
++            guard message.role == .user, message.isLocal, message.rowId == nil else { return nil }
++            let point = sendPointOf(message)
++            let isMark = message.error == Self.unconfirmedMark
++            guard isMark || wanted.contains(message.id) || (sendPoints[message.id] != nil && message.error == nil) else { return nil }
++            let recent = Date().timeIntervalSince(point.at) < Self.autoReconcileWindow
++            let reads = isMark && (recent || (readOld && checkedThrough[message.id] == nil))
++            let sentText = Self.sentTitles.prompt(forTitle: message.plainText) ?? message.plainText     // [presence]
++            return Waiting(id: message.id, words: Hydration.userDisplayKey(sentText), point: point, marked: reads,
++                           stale: isMark && !reads && !wanted.contains(message.id), checked: checkedThrough[message.id] ?? 0)
++        }
++    }
++
++    // MARK: The read
++
++    /// The stored user rows from the newest back to the oldest send point asked for, paged by `next_cursor` /
++    /// `next_offset` until a row at or before that point appears or the chat has no more. `complete`: the rows reach it.
++    /// `failed`: a page could not be read. nil: no page could be read. A page holds tool rows too (and the performance
++    /// route's is capped by bytes), so one page can hold fewer rows than asked and none of the user's.
++    private func readStoredRows(stored: String, covers: ([JSONValue]) -> Bool) async -> (rows: [JSONValue], complete: Bool, failed: Bool)? {
++        var request = HistoryRequest(storedSessionId: stored, profile: profileParam, limit: 24)
++        var rows: [JSONValue] = []
++        var pages = 0
++        while true {
++            guard let (page, usedPlugin) = try? await HistoryAPI.fetch(client: client, request: request, features: perfFeatures) else {
++                AppLog.note("send", "check delivery in \(logIds): read failed after \(pages) page(s), couldn't tell")
++                return pages == 0 ? nil : (rows, false, true)
++            }
++            pages += 1
++            rows += page.rows
++            if covers(rows) { return (rows, true, false) }
++            guard page.possiblyTruncated else { return (rows, true, false) }   // the whole chat was read
++            guard pages < Self.deliveryMaxPages else { break }
++            // The plugin route pages by offset only; the core route also gives an opaque cursor.
++            if !usedPlugin, let cursor = page.pagination?.nextCursor, cursor != request.beforeCursor {
++                request.beforeCursor = cursor
++                request.offset = 0
++            } else if page.nextOffset > request.offset {
++                request.beforeCursor = nil
++                request.offset = page.nextOffset
++            } else {
++                break
++            }
++            request.limit = Self.deliveryPageRows
++        }
++        AppLog.note("send", "check delivery in \(logIds): \(pages) pages read and the send's point not reached, couldn't tell")
++        return (rows, false, false)
++    }
++
++    /// Whether `rows` (a read from the newest end) reach back to a send's point: a row at or before the newest row it was
++    /// sent below (or one an earlier read already went through), or one the gateway wrote no later than the newest row it
++    /// stamped when the send was made. Only a send that knew no row at all falls back to the phone's clock.
++    private static func reaches(_ point: SendPoint, checked: Int, _ rows: [JSONValue]) -> Bool {
++        let floorRow = max(point.row ?? 0, checked)
++        if floorRow > 0 { return rows.contains { (HistoryPage.rowId($0) ?? Int.max) <= floorRow } }
++        func written(_ row: JSONValue) -> Double? { row["timestamp"]?.double.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } }
++        if let rowAt = point.rowAt {
++            return rows.contains { written($0).map { $0 <= rowAt.timeIntervalSince1970 } ?? false }
++        }
++        guard point.row == nil else { return false }
++        let floor = point.at.addingTimeInterval(-LostSends.clockSkewTolerance).timeIntervalSince1970
++        return rows.contains { written($0).map { $0 < floor } ?? false }
++    }
++
++    // MARK: Settling
++
++    /// Looks for each of `wanted` (sends of this screen) in the stored chat with one read, and clears the marks Hermes
++    /// holds. Read-only: nothing is sent.
++    func settleDeliveries(_ wanted: Set<String>) async -> [String: DeliveryVerdict] {
++        await settle(wanted).verdicts
++    }
++
++    func settle(_ wanted: Set<String>, readOld: Bool = false) async -> DeliverySettlement {
++        var verdicts: [String: DeliveryVerdict] = [:]
++        let waiting = waitingSends(including: wanted, readOld: readOld)
++        guard !(wanted.isEmpty && waiting.isEmpty) else { return DeliverySettlement(verdicts: verdicts, readFailed: false) }
++        guard let stored = readSessionId else {
++            AppLog.note("send", "check delivery in \(logIds): no stored chat id to look in")
++            return DeliverySettlement(verdicts: Dictionary(uniqueKeysWithValues: wanted.map { ($0, .unknown) }), readFailed: false)
++        }
++        var taken = Set(messages.compactMap { $0.role == .user ? $0.rowId : nil })    // rows a bubble already shows
++        var delivered: [String: (row: Int?, twin: ChatMessage?)] = [:]
++        var copies = Set<Int>()
++        var open: [Waiting] = []
++        var readFailed = false
++        // 1. A Hermes copy of the send already drawn (a stored row on screen with the same words past its point).
++        for send in waiting {
++            guard let message = indexById[send.id].map({ messages[$0] }) else { continue }
++            let text = Self.sentTitles.prompt(forTitle: message.plainText) ?? message.plainText
++            if let copy = storedCopy(of: text, after: send.point.row, since: send.point.at, rowAt: send.point.rowAt, skipping: copies) {
++                if let row = copy.rowId { copies.insert(row) }
++                delivered[send.id] = (copy.rowId, copy)
++            } else {
++                open.append(send)
++            }
++        }
++        // 2. The stored chat, read once for them all.
++        var complete = false
++        var rows: [JSONValue] = []
++        if open.contains(where: { wanted.contains($0.id) || $0.marked }) {
++            let sends = open.filter { !$0.stale }
++            if let read = await readStoredRows(stored: stored, covers: { rows in sends.allSatisfy { Self.reaches($0.point, checked: $0.checked, rows) } }) {
++                rows = read.rows
++                complete = read.complete
++                readFailed = read.failed
++            } else {
++                rows = []
++                readFailed = true
++            }
++            // An old mark's one read is spent whatever came of it (cap, failure, absent): it is not read again at every reconnect.
++            for send in open where send.marked && Date().timeIntervalSince(send.point.at) >= Self.autoReconcileWindow {
++                checkedThrough[send.id] = checkedThrough[send.id] ?? 0
++            }
++            let fetched = !rows.isEmpty || complete
++            let newest = rows.compactMap { HistoryPage.rowId($0) }.max()
++            let users: [(id: Int, words: String, at: Date?)] = rows.compactMap { row in
++                guard row["role"]?.string == "user", let id = HistoryPage.rowId(row) else { return nil }
++                let words = Hydration.userDisplayKey(Hydration.displayContent(role: "user", content: row["content"]))     // [attachments]
++                return (id, words, row["timestamp"]?.double.flatMap { $0.isFinite && $0 > 0 ? Date(timeIntervalSince1970: $0) : nil })
++            }.sorted { $0.id < $1.id }
++            for send in open {
++                var match: Int?
++                var doubtful = false
++                for user in users where user.words == send.words && !taken.contains(user.id) {
++                    switch send.point.judge(row: user.id, timestamp: user.at) {
++                    case .yes: match = user.id
++                    case .doubtful: doubtful = true
++                    case .no: break
++                    }
++                    if match != nil { break }
++                }
++                if let match {
++                    taken.insert(match)
++                    delivered[send.id] = (match, nil)
++                } else if doubtful {
++                    // The words are stored past the rows this send knew, but their time can't be held against the send's
++                    // (a gateway clock behind the phone's): never "not stored", so Send Again asks instead of resending.
++                    AppLog.note("send", "check delivery \(AppLog.tag(send.id)) in \(logIds): the words are stored past the send's rows but their time doesn't fit, couldn't tell")
++                    verdicts[send.id] = .unknown
++                } else if fetched, complete || Self.reaches(send.point, checked: send.checked, rows) {
++                    verdicts[send.id] = .absent
++                    if let newest { checkedThrough[send.id] = max(checkedThrough[send.id] ?? 0, newest) }
++                } else {
++                    verdicts[send.id] = .unknown
++                }
++            }
++        } else {
++            for send in open { verdicts[send.id] = .unknown }
++        }
++        // 3. Apply: a send that still stands as it was.
++        for (id, found) in delivered {
++            guard let index = indexById[id], messages[index].error != nil || wanted.contains(id) else { continue }
++            let marked = messages[index].error == Self.unconfirmedMark
++            if let twin = found.twin, indexById[twin.id] != nil {       // the copy may be gone while the read ran
++                AppLog.note("send", "send \(AppLog.tag(id)) in \(logIds): Hermes' copy (row \(found.row.map(String.init) ?? "-")) is already shown; unconfirmed mark and its twin bubble go")
++                if turn.userAnchorId == id { turn.userAnchorId = twin.id }
++                removeMessage(id)
++            } else {
++                AppLog.trace("send", "check delivery \(AppLog.tag(id)) in \(logIds): delivered as row \(found.row.map(String.init) ?? "-") (mark cleared)")
++                updateMessage(id) { m in m.error = nil; m.rowId = found.row ?? m.rowId }
++                if marked { startRefresh(force: true) }
++            }
++            sendPoints[id] = nil
++            sentRecords[id] = nil
++            checkedThrough[id] = nil
++            clearLostSend(id, deliveredRow: found.row)
++            verdicts[id] = .delivered(row: found.row)
++        }
++        if !delivered.isEmpty { changes.markState(); scheduleFlush() }
++        for id in wanted where verdicts[id] == nil { verdicts[id] = .unknown }
++        return DeliverySettlement(verdicts: verdicts, readFailed: readFailed)
++    }
++
++    /// The read-only "Check" for a "Delivery unconfirmed" message (04 §2.5): looks for it in the stored transcript.
++    /// `true` = delivered (the mark is cleared), `false` = not there, `nil` = couldn't tell. Never resends.
++    func checkDelivery(_ messageId: String) async -> Bool? {
++        guard indexById[messageId] != nil else { return nil }
++        switch await settleDeliveries([messageId])[messageId] ?? .unknown {
++        case .delivered: return true
++        case .absent: return false
++        case .unknown: return nil
++        }
++    }
++
++    // MARK: When to look
++
++    /// Looks in the stored chat once for every send marked "Delivery unconfirmed" and clears the marks Hermes already
++    /// holds (read-only, never resends). Runs when a mark is drawn, when a reconnect ends, when a turn ends and after a
++    /// tail read: any can come after the others. Every mark gets the free look at what the chat already shows; the read of
++    /// the stored chat is for marks inside `autoReconcileWindow`, and, at a reconnect's end (`reconnectEnd`), once for an
++    /// older one too. A mark whose read FAILED is tried again, a few times, by one retry that the next look replaces; a
++    /// read that only stopped at the page cap is not repeated. At a reconnect's end the Send Again presses that waited for
++    /// the link are carried out too, once the link is up.
++    func reconcileUnconfirmedSends(retries: Int = LiveChatSession.reconcileRetries, reconnectEnd: Bool = false) {
++        sendPoints = sendPoints.filter { indexById[$0.key] != nil }
++        sentRecords = sentRecords.filter { indexById[$0.key] != nil }
++        checkedThrough = checkedThrough.filter { indexById[$0.key] != nil }
++        let owed = reconnectEnd && !linkIsAway ? pendingSendAgain : []
++        owed.forEach { releaseSendAgainHold($0, notify: false) }          // the bubble's state goes on from here
++        let todo = markedSendIds.filter { reconcilingSends.insert($0).inserted }
++        // Send Again waiting on the link: an authority gateway replays the same admission (no look needed).
++        var checking: [String] = []
++        for id in owed {
++            if let index = indexById[id], messages[index].error != nil {
++                if canResubmitSameAdmission(id) { onSendAgainChecking?(id, false); resend(id) } else { checking.append(id) }
++            } else {
++                // Settled while it waited (the stored chat held it: another read cleared the mark).
++                onSendAgainChecking?(id, false)
++                finishSendAgain(id, .delivered(row: nil))
++            }
++        }
++        guard !todo.isEmpty || !checking.isEmpty else { return }
++        reconcileRetryTask?.cancel()                    // this look replaces a retry that was waiting
++        reconcileRetryTask = nil
++        checking.forEach { sendAgainChecking.insert($0) }          // its bubble already says it is checking
++        let watching = observing
++        Task { [weak self] in
++            guard let self else { return }
++            let settlement = await self.settle(Set(checking), readOld: reconnectEnd)
++            let verdicts = settlement.verdicts
++            self.reconcilingSends.subtract(todo)
++            for id in todo {
++                if case .delivered = verdicts[id] ?? .unknown {
++                    AppLog.note("send", "send \(AppLog.tag(id)): the stored chat holds it after all; unconfirmed mark cleared")
++                }
++            }
++            for id in checking {
++                self.sendAgainChecking.remove(id)
++                self.onSendAgainChecking?(id, false)
++                if watching && !self.observing { continue }                // the chat closed during the read: nothing is sent or held
++                self.finishSendAgain(id, verdicts[id] ?? .unknown)
++            }
++            let unsettled = todo.filter { id in
++                verdicts[id] == .unknown && self.indexById[id].map { self.messages[$0].error == Self.unconfirmedMark } == true
++            }
++            if settlement.readFailed, !unsettled.isEmpty, retries > 0 { self.scheduleReconcileRetry(retries - 1) }
++        }
++    }
++
++    /// One retry at a time: a new one replaces the one waiting, and it holds the chat only weakly.
++    private func scheduleReconcileRetry(_ retries: Int) {
++        reconcileRetryTask?.cancel()
++        reconcileRetryCount += 1
++        let delay = reconcileRetryDelay
++        reconcileRetryTask = Task { [weak self] in
++            try? await Task.sleep(for: delay)
++            guard !Task.isCancelled, let self else { return }
++            self.reconcileRetryTask = nil
++            self.reconcileUnconfirmedSends(retries: retries)
++        }
++    }
++
++    /// A turn ended. Its end names the stored row of the prompt it answered (`persisted_turn.user_row_id`): when the
++    /// turn is a marked send's own, that is the exact row, no words to compare. It counts only as the end of that send's
++    /// own turn: behind a Stop it is the stopped send's turn, and only for a row past the rows the send was made below (an
++    /// older or another turn's end names an older row). Any other mark is looked for in the chat, now that the turn's rows
++    /// are stored.
++    func settleMarksAtTurnEnd(userRow: Int?) {
++        guard !markedSendIds.isEmpty else { return }
++        if let userRow, let anchor = turn.submitHeld ? turn.stoppedAnchorId : turn.userAnchorId, let index = indexById[anchor], messages[index].isLocal,
++           messages[index].error == Self.unconfirmedMark, messages[index].rowId == nil,
++           userRow > (sendPointOf(messages[index]).row ?? 0),
++           !messages.contains(where: { $0.role == .user && $0.rowId == userRow }) {
++            AppLog.note("send", "send \(AppLog.tag(anchor)) in \(logIds): its turn ended naming user row \(userRow); unconfirmed mark cleared")
++            updateMessage(anchor) { m in m.error = nil; m.rowId = userRow }
++            sendPoints[anchor] = nil
++            sentRecords[anchor] = nil
++            checkedThrough[anchor] = nil
++            clearLostSend(anchor, deliveredRow: userRow)
++        }
++        reconcileUnconfirmedSends()
++    }
++
++    // MARK: Send Again
++
++    /// Whether the link is away for now (a reconnect will end it): a look or a send made now would never go out.
++    var linkIsAway: Bool {
++        switch connection {
++        case .connecting, .reconnecting, .offline: return true
++        case .ready, .signedOut: return false
++        }
++    }
++
++    /// An authority gateway keeps one admission per submission id: sending the same words again under the original id
++    /// replays that admission whether or not the first copy arrived (before its busy checks: `admit_session_input` answers
++    /// an exact retry from the stored row first), so no look is needed (and none can mislead). The row outlives the send by
++    /// the life of its chat, so only a send older than the retention is read for instead.
++    func canResubmitSameAdmission(_ messageId: String) -> Bool {
++        guard ModelMutation.isAuthority(client), sentRecords[messageId] != nil, let index = indexById[messageId] else { return false }
++        return Date().timeIntervalSince(sendPointOf(messages[index]).at) < Self.admissionRetention
++    }
++
++    // MARK: A Send Again that waits
++
++    /// What the bubble of a held Send Again says, by message id.
++    var heldSendAgain: [String: String] {
++        Dictionary(uniqueKeysWithValues: pendingSendAgain.map { ($0, AttachmentUploadError.waitingForConnection) })
++    }
++
++    /// The press is kept for the link (carried out when the reconnect ends and the link is up). It expires after two
++    /// minutes; a tap on the bubble, a delete or leaving the chat cancels it.
++    func holdSendAgain(_ messageId: String) {
++        AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(logIds): link away, kept until it is back")
++        if !pendingSendAgain.contains(messageId) { pendingSendAgain.append(messageId) }
++        sendAgainExpiry[messageId]?.cancel()
++        let limit = sendAgainHoldLimit
++        sendAgainExpiry[messageId] = Task { [weak self] in
++            try? await Task.sleep(for: limit)
++            guard !Task.isCancelled, let self, self.pendingSendAgain.contains(messageId) else { return }
++            AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(self.logIds): waited too long, dropped")
++            self.releaseSendAgainHold(messageId)
++            self.onNotice?("Send Again didn’t go out. Try it again.")
++        }
++        onSendAgainChecking?(messageId, true)
++        onNotice?(AttachmentUploadError.waitingForConnection)
++    }
++
++    /// The hold ends (carried out, cancelled, expired): the bubble goes back to "Delivery Unconfirmed · Check".
++    func releaseSendAgainHold(_ messageId: String, notify: Bool = true) {
++        sendAgainExpiry[messageId]?.cancel()
++        sendAgainExpiry[messageId] = nil
++        guard pendingSendAgain.contains(messageId) else { return }
++        pendingSendAgain.removeAll { $0 == messageId }
++        if notify { onSendAgainChecking?(messageId, false) }
++    }
++
++    /// A tap on the waiting bubble: the press is dropped.
++    func cancelSendAgain(_ messageId: String) {
++        guard pendingSendAgain.contains(messageId) else { return }
++        AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(logIds): cancelled by the person")
++        releaseSendAgainHold(messageId)
++    }
++
++    /// The chat left the screen: nothing it waits for is carried out unseen.
++    func dropHeldSendAgain() {
++        for id in pendingSendAgain { releaseSendAgainHold(id) }
++    }
++
++    /// The answer to a Send Again that looked first (or waited for the link to).
++    func finishSendAgain(_ messageId: String, _ verdict: DeliveryVerdict) {
++        switch verdict {
++        case .delivered:
++            AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(logIds): the stored chat holds it, not sent again")
++            // Said only while its bubble is still there and its mark is gone; a bubble that was replaced by Hermes' own
++            // copy (or deleted) says nothing.
++            if let index = indexById[messageId], messages[index].error == nil {
++                onNotice?("\(HostWord.sentence) already has this message.")
++            }
++        case .absent:
++            resend(messageId)
++        case .unknown:
++            guard let index = indexById[messageId], messages[index].error != nil else { return }   // gone meanwhile
++            if linkIsAway {
++                holdSendAgain(messageId)
++            } else if let ask = onSendAgainUncheckable {
++                AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(logIds): couldn't check the stored chat, asking")
++                ask(messageId)
++            } else {
++                AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(logIds): couldn't check the stored chat, not sent")
++                onNotice?("Couldn’t check right now. Try again in a moment.")
++            }
++        }
++    }
++}
+diff --git a/HermesKit/Chat/LiveChatSession+Events.swift b/HermesKit/Chat/LiveChatSession+Events.swift
+index 662ff07cc..04671d6ea 100644
+--- a/HermesKit/Chat/LiveChatSession+Events.swift
++++ b/HermesKit/Chat/LiveChatSession+Events.swift
+@@ -771,6 +771,7 @@ extension LiveChatSession {
+             return
+         }
+         terminalRevision += 1
++        settleMarksAtTurnEnd(userRow: userRow)          // a send whose answer was lost: this turn may be its own
+         if turn.busy, !turn.submitHeld { invalidateIdleProbe() }
+         if !turn.submitHeld { awaitingTurnComplete = false }
+         if !replayedEnd, let finalRow, let stored = readSessionId { lastCompletedRow = (stored, finalRow) }
+@@ -904,7 +905,9 @@ extension LiveChatSession {
+         }
+         // `persisted_turn.user_row_id` belongs to this turn's own prompt only.
+         let ownPrompt = heldBehindStop ? turn.stoppedAnchorId : turn.userAnchorId
++        // A bubble still marked "Delivery unconfirmed" here was not cleared by `settleMarksAtTurnEnd`: the end names an
++        // older or another turn's row, which must not become this send's row (it would hide the mark from every later look).
+         if let userRow, let anchor = ownPrompt, let index = indexById[anchor], messages[index].isLocal,
+-           messages[index].role == .user {
++           messages[index].role == .user, messages[index].error != Self.unconfirmedMark {
+             updateMessage(anchor) { m in if m.rowId == nil { m.rowId = userRow }; m.isPending = false }
+         }
+diff --git a/HermesKit/Chat/LiveChatSession+ServerQueue.swift b/HermesKit/Chat/LiveChatSession+ServerQueue.swift
+index 2c6ec4e4f..fd5480e84 100644
+--- a/HermesKit/Chat/LiveChatSession+ServerQueue.swift
++++ b/HermesKit/Chat/LiveChatSession+ServerQueue.swift
+@@ -189,7 +189,7 @@ extension LiveChatSession {
+     /// stored row past the send's own point settles it; otherwise the bubble and its kept entry keep that point.
+     private func unconfirmedQueueSubmission(_ item: QueuedMessage, sent: SendPoint) {
+         queuedMessages.removeAll { $0.id == item.id }
+-        if let stored = storedCopy(of: item.text, after: sent.row, since: sent.at) {
++        if let stored = storedCopy(of: item.text, after: sent.row, since: sent.at, rowAt: sent.rowAt) {
+             AppLog.note("send", "queued \(AppLog.tag(item.id)) in \(logIds): answer lost, but stored row \(stored.rowId.map(String.init) ?? "-") (\(AppLog.tag(stored.id))) holds it; delivered, no mark")
+             changes.markState()
+             scheduleFlush()
+@@ -199,6 +199,7 @@ extension LiveChatSession {
+         var bubble = ChatMessage(id: id, role: .user, parts: [.text(item.text)], timestamp: sent.at, rowId: nil)
+         bubble.error = Self.unconfirmedMark
+         appendMessage(bubble)
++        sendPoints[id] = sent
+         noteLostSend(id, memo: false, sent: sent)
+     }
+ 
+diff --git a/HermesKit/Chat/LiveChatSession+Sync.swift b/HermesKit/Chat/LiveChatSession+Sync.swift
+index 06fb29687..eb9ff9afc 100644
+--- a/HermesKit/Chat/LiveChatSession+Sync.swift
++++ b/HermesKit/Chat/LiveChatSession+Sync.swift
+@@ -713,6 +713,7 @@ extension LiveChatSession {
+         if !cutsLiveTurn, page.isLatestTail, !readFailed { reconcileGap(stored: stored, version: version) }
+         if ThreadRules.hasNewFinishedReply(before: previousMessages, after: messages) { onMainReplyLanded?() }   // [threads] §9
+         settleLostSends()                               // [sessions-m9] a marked send the page now holds did arrive
++        reconcileUnconfirmedSends()                     // and one the page doesn't show may be in the rows below it
+         AppLog.trace("history", "tail read applied \(lids): \(before) → \(messages.count) rows, \(keptOlder ? "older rows kept" : "page replaced the screen, paging restarts at offset \(page.nextOffset)")")
+         if !keptOlder {
+             // The page replaced what was shown: cancel any stale older-page load and restart paging from its oldest row.
+@@ -1214,6 +1215,7 @@ extension LiveChatSession {
+                 reconnectEnded(caughtUp: caughtUp, snapshot: snapshot, activateTimedOut: activateTimedOut)   // [offline] §6.3, §6.5
+                 parking = false
+                 releaseParked()
++                reconcileUnconfirmedSends(reconnectEnd: true)   // a send whose answer was lost may be stored by now
+                 if let snap = settleAfterParked {
+                     flushDeltas()
+                     if turn.busy && (!turn.awaitingResponse || turn.turnLive) {
+diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
+index dd1e3e839..d1760ae90 100644
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -248,2 +248,27 @@ final class LiveChatSession: ChatSessionModel {
+     private(set) var acceptedSends = 0
++    /// Sends marked "Delivery unconfirmed" whose stored copy is being looked for, and those whose Send Again checks first.
++    var reconcilingSends = Set<String>()
++    var sendAgainChecking = Set<String>()
++    /// Where each of this screen's sends was made (the newest stored row shown and the time), kept per local id until
++    /// its bubble leaves or learns its stored row: the one test a stored row must pass to be that send (`SendPoint`).
++    var sendPoints: [String: SendPoint] = [:]
++    /// What a plain typed send put on the wire, so Send Again on an authority gateway can resubmit it under the
++    /// same submission id (`hq-<local id>`: the gateway replays that admission rather than adding a second turn).
++    var sentRecords: [String: SentRecord] = [:]
++    /// Send Again pressed while the link is away: look (or, on an authority gateway, resubmit) once it is back.
++    var pendingSendAgain: [String] = []
++    /// Each held press drops itself after `sendAgainHoldLimit`.
++    var sendAgainExpiry: [String: Task<Void, Never>] = [:]
++    var sendAgainHoldLimit: Duration = .seconds(LiveChatSession.sendAgainHoldSeconds)
++    /// Per marked send: the newest stored row an earlier read found its words not in. The next read stops at it. Hermes row
++    /// ids only grow (AUTOINCREMENT), which is what makes "nothing at or below this" stay true.
++    var checkedThrough: [String: Int] = [:]
++    /// The one retry of a read that failed (a new look replaces it; leaving the chat cancels it).
++    var reconcileRetryTask: Task<Void, Never>?
++    var reconcileRetryCount = 0
++    /// The screen's hooks for Send Again: a checking state on the bubble, and the confirm when no check could be made.
++    var onSendAgainChecking: ((_ messageId: String, _ checking: Bool) -> Void)?
++    var onSendAgainUncheckable: ((_ messageId: String) -> Void)?
++    /// How long to wait between reads of the stored chat for a mark that could not be settled (a read that failed).
++    var reconcileRetryDelay: Duration = .seconds(3)
+     /// `4064 Profile '<name>' does not exist.`: the roster is stale — refetch `/api/profiles`, never retry (04 §1.4).
+@@ -904,2 +929,4 @@ final class LiveChatSession: ChatSessionModel {
+         changedPassTask?.cancel(); changedPassTask = nil
++        reconcileRetryTask?.cancel(); reconcileRetryTask = nil     // a retry of a look nobody is watching
++        dropHeldSendAgain()                                         // a press that waited is not carried out unseen
+         targetedPassOwed = false
+@@ -1553,3 +1580,4 @@ final class LiveChatSession: ChatSessionModel {
+                    retryItem: QueuedMessage? = nil, allowBusyThread: Bool = false,
+-                   carriedContextNote: String? = nil, auto: Bool = false) {   // [talk] interrupted
++                   carriedContextNote: String? = nil, auto: Bool = false,
++                   resending sameId: String? = nil) {   // [talk] interrupted; `resending`: Send Again's own local id (same submission id)
+         openIfWaiting()   // [tasks] a memo as a task's first message makes its chat as it stages
+@@ -1557,3 +1585,3 @@ final class LiveChatSession: ChatSessionModel {
+         localCounter += 1
+-        let localId = "local-user-" + (retryItem?.id ?? "\(localCounter)-\(UInt32.random(in: 0...UInt32.max))")
++        let localId = sameId ?? "local-user-" + (retryItem?.id ?? "\(localCounter)-\(UInt32.random(in: 0...UInt32.max))")
+         AppLog.trace("send", "send \(AppLog.tag(localId)) in \(logIds): queued=\(queued), attachments=\(attachments.count), memo=\(memo != nil), voice=\(voiceContext != nil), interrupted=\(interrupted), waits for stop=\(turn.stopTerminalPending), \(memo.map(Self.memoLogWords) ?? "\(text.count) chars")")
+@@ -1573,3 +1601,8 @@ final class LiveChatSession: ChatSessionModel {
+         let draftScopeBefore = draftScope
+-        var bubble = ChatMessage(id: localId, role: .user, parts: [.text(shown)], timestamp: Date(), rowId: nil)
++        let sentAt = Date()
++        sendPoints[localId] = sendPoint(at: sentAt)            // before the bubble: the rows it was said below
++        if attachments.isEmpty, memo == nil, voiceContext == nil, !interrupted, rewindParams(for: localId) == nil {
++            sentRecords[localId] = SentRecord(text: text, display: display, queued: queued)
++        }
++        var bubble = ChatMessage(id: localId, role: .user, parts: [.text(shown)], timestamp: sentAt, rowId: nil)
+         bubble.isPending = true
+@@ -1636,4 +1669,21 @@ final class LiveChatSession: ChatSessionModel {
+                 retryItem: QueuedMessage? = nil, allowBusyThread: Bool = false,
+-                carriedContextNote: String? = nil, auto: Bool = false) async {   // [talk] interrupted
++                carriedContextNote: String? = nil, auto: Bool = false, inPlaceResubmit: Bool = false) async {   // [talk] interrupted
+         let draft = draft ?? text
++        func restoreInPlaceResubmit() -> Bool {
++            guard inPlaceResubmit else { return false }
++            // Replaying a possibly admitted send is not a new message. A local refusal or Stop cannot
++            // prove non-delivery: keep its bubble and turn instead of offering a fresh send.
++            updateMessage(localId) { m in
++                m.isPending = false
++                m.error = LiveChatSession.unconfirmedMark
++            }
++            noteLostSend(localId, memo: false, sent: sendPoints[localId])
++            changes.markState()
++            scheduleFlush()
++            return true
++        }
++        func withdrawStoppedSend(localId: String, text: String, attachments: [DraftAttachment]) {
++            if restoreInPlaceResubmit() { return }
++            self.withdrawStoppedSend(localId: localId, text: text, attachments: attachments)
++        }
+         // A send turned down. One that Stop overtook never went out either: its words come back as stopped, with no
+@@ -1641,2 +1691,3 @@ final class LiveChatSession: ChatSessionModel {
+         func refuse(_ reason: String) {
++            if restoreInPlaceResubmit() { return }
+             if let carriedContextNote { restoreThreadContextNote?(carriedContextNote) }
+@@ -2023,2 +2074,23 @@ final class LiveChatSession: ChatSessionModel {
+         }
++        // Send Again resubmitted under the original submission id and the gateway replayed an admission that had already
++        // settled (`status: terminal`): its turn ended while the answer was lost, and no stream will come. A completed one
++        // is read from the stored chat; a failed or cancelled one keeps the mark and says so.
++        if result["status"]?.string == "terminal", turn.userAnchorId == localId, !turn.turnLive, !turn.sawAssistantPayload, turn.streamId == nil {
++            let outcome = result["outcome"]?.string
++            AppLog.note("send", "send \(AppLog.tag(localId)) in \(logIds): the gateway replayed an admission that already settled (\(outcome ?? "-")); no stream will come, turn settled")
++            awaitingTurnComplete = false
++            settleFlags()
++            turn.idleConfirmed = true
++            if outcome == "completed" {
++                startRefresh(force: true)
++            } else {
++                updateMessage(localId) { m in m.error = LiveChatSession.unconfirmedMark }
++                noteLostSend(localId, memo: false, sent: sendPoints[localId])
++                localCounter += 1
++                var card = ChatMessage(id: "local-error-\(localCounter)", role: .assistant, parts: [], timestamp: Date(), rowId: nil)
++                card.error = "Hermes didn’t finish this message (\(outcome ?? "no outcome"))."
++                appendMessage(card)
++            }
++            changes.markState()
++        }
+         scheduleFlush()
+@@ -2350,3 +2422,3 @@ final class LiveChatSession: ChatSessionModel {
+         }
+-        noteLostSend(localId, memo: memo)               // [sessions-m9] its Sessions row says "Not Delivered:" (3x-sessions §9.4)
++        noteLostSend(localId, memo: memo, sent: sendPoints[localId])   // [sessions-m9] its Sessions row says "Not Delivered:" (3x-sessions §9.4)
+         parkQueue()
+@@ -2357,32 +2429,5 @@ final class LiveChatSession: ChatSessionModel {
+         scheduleFlush()
+-    }
+-
+-    /// The read-only "Check" for a "Delivery unconfirmed" message (04 §2.5): looks for it in the stored transcript —
+-    /// by its `user_row_id` when one came back, else a user row after the last known row with the same text.
+-    /// `true` = delivered (the mark is cleared), `false` = not there, `nil` = couldn't tell. Never resends.
+-    func checkDelivery(_ messageId: String) async -> Bool? {
+-        guard let stored = readSessionId, let index = indexById[messageId] else { return nil }
+-        let message = messages[index]
+-        let knownRow = messages[..<index].compactMap(\.rowId).max() ?? 0
+-        // [presence] A titled request is stored as the request it stands for, not as its bubble's words.
+-        let sentText = LiveChatSession.sentTitles.prompt(forTitle: message.plainText) ?? message.plainText
+-        let request = HistoryRequest(storedSessionId: stored, profile: profileParam, limit: 24)
+-        guard let (page, _) = try? await HistoryAPI.fetch(client: client, request: request, features: perfFeatures) else {
+-            AppLog.note("send", "check delivery \(AppLog.tag(messageId)): read failed, couldn't tell")
+-            return nil
+-        }
+-        let found = page.rows.contains { row in
+-            guard row["role"]?.string == "user", let id = HistoryPage.rowId(row) else { return false }
+-            if let mine = message.rowId { return id == mine }
+-            return id > knownRow && Hydration.userDisplayKey(Hydration.displayContent(role: "user", content: row["content"]))
+-                == Hydration.userDisplayKey(sentText)                                                             // [attachments]
+-        }
+-        AppLog.trace("send", "check delivery \(AppLog.tag(messageId)) in \(logIds): \(found ? "delivered (mark cleared)" : "not in the newest \(page.rows.count) rows") (by \(message.rowId != nil ? "row id" : "text after row \(knownRow)"))")
+-        if found {
+-            updateMessage(messageId) { m in m.error = nil }
+-            clearLostSend(messageId)                    // [sessions-m9]
+-            scheduleFlush()
+-            startRefresh(force: true)
+-        }
+-        return found
++        // The answer can be lost after the link came back and the reconnect's read already ran (the call waited on the
++        // new socket, then the close or the timeout hit it): nothing would read the chat again. Look now.
++        reconcileUnconfirmedSends()
+     }
+diff --git a/HermesKit/Chat/LostSends.swift b/HermesKit/Chat/LostSends.swift
+index d6b54788e..a25d1e3d2 100644
+--- a/HermesKit/Chat/LostSends.swift
++++ b/HermesKit/Chat/LostSends.swift
+@@ -20,2 +20,4 @@ import Foundation
+         var after: Int? = nil
++        /// When the gateway wrote the newest stored row the chat showed (its own clock), when it knew one.
++        var afterAt: Date? = nil
+     }
+@@ -54,3 +56,3 @@ import Foundation
+         list.removeAll { $0.id == entry.id }
+-        list.append(Entry(id: entry.id, text: String(text.prefix(Self.maxCharacters)), at: entry.at, after: entry.after))
++        list.append(Entry(id: entry.id, text: String(text.prefix(Self.maxCharacters)), at: entry.at, after: entry.after, afterAt: entry.afterAt))
+         if list.count > Self.maxEntries { list.removeFirst(list.count - Self.maxEntries) }
+@@ -61,7 +63,15 @@ import Foundation
+     /// The mark cleared (delivered after all, sent again, deleted).
+-    func clear(accountId: String, profile: String, chatId: String, id: String) {
++    func clear(accountId: String, profile: String, chatId: String, id: String, deliveredRow: Int? = nil) {
+         loadIfNeeded(accountId)
+         let key = Self.key(profile: profile, chatId: chatId)
+-        guard var list = accounts[accountId]?[key], list.contains(where: { $0.id == id }) else { return }
+-        list.removeAll { $0.id == id }
++        guard var list = accounts[accountId]?[key], let index = list.firstIndex(where: { $0.id == id }) else { return }
++        let cleared = list.remove(at: index)
++        // One saved "yes" cannot clear a second "yes" on the next open. Keep the consumed row
++        // as a lower bound for the later sends, even after the first entry has gone.
++        if let deliveredRow {
++            let words = Hydration.userDisplayKey(cleared.text)
++            for i in list.indices where list[i].at >= cleared.at && Hydration.userDisplayKey(list[i].text) == words {
++                list[i].after = max(list[i].after ?? 0, deliveredRow)
++            }
++        }
+         accounts[accountId]?[key] = list.isEmpty ? nil : list
+@@ -143,3 +153,3 @@ import Foundation
+             let kept = list.filter { !$0.text.isEmpty }.suffix(maxEntries)
+-                .map { Entry(id: $0.id, text: String($0.text.prefix(maxCharacters)), at: $0.at, after: $0.after) }
++                .map { Entry(id: $0.id, text: String($0.text.prefix(maxCharacters)), at: $0.at, after: $0.after, afterAt: $0.afterAt) }
+             return kept.isEmpty ? nil : Array(kept)
+@@ -198,2 +208,35 @@ nonisolated struct SendPoint: Sendable, Equatable {
+     var at: Date
++    /// When the gateway wrote the newest stored row this chat showed from the gateway itself (its own clock, not the
++    /// phone's): the skew-free test for "written after the send was made".
++    var rowAt: Date? = nil
++
++    /// How a stored row stands against this send.
++    enum Admission: Sendable, Equatable {
++        case yes        // it is this send's
++        case no         // it is older than the send, or already shown
++        case doubtful   // past the send's rows, but its time can't be trusted against the send (a gateway clock behind the phone)
++    }
++
++    /// The one rule for a stored row to be this send's. Its id must be past the newest row the chat showed when the send was
++    /// made (when it knew one). Then its time: written after the newest row the gateway itself stamped (compaction copies
++    /// old rows under higher ids, but they keep their old times). Both times use the gateway's clock.
++    /// With no gateway time kept, the phone's clock decides, less a minute of skew, and a row that fails it is `doubtful`,
++    /// not `no`: it may be this send's on a clock that runs behind. That holds for a send that knew no row too: its
++    /// same-words row with no or an old time is a question for the person (Send Anyway), never "not stored".
++    func judge(row stored: Int, timestamp: Date?) -> Admission {
++        if let row, stored <= row { return .no }
++        guard let timestamp else { return row == nil && rowAt != nil ? .no : .doubtful }
++        if let rowAt { return timestamp > rowAt ? .yes : .no }
++        return timestamp >= at.addingTimeInterval(-LostSends.clockSkewTolerance) ? .yes : .doubtful
++    }
++
++    /// Whether a stored row is surely this send's.
++    func admits(row stored: Int, timestamp: Date?) -> Bool { judge(row: stored, timestamp: timestamp) == .yes }
++}
++
++/// What a plain typed send put on the wire (Send Again on an authority gateway resubmits it as it was).
++nonisolated struct SentRecord: Sendable, Equatable {
++    var text: String
++    var display: String?
++    var queued: Bool
+ }
+@@ -217,3 +260,3 @@ extension LiveChatSession {
+         lostSends.note(accountId: account.id, profile: profile, chatId: chatId,
+-                       entry: LostSends.Entry(id: localId, text: text, at: point.at, after: known))
++                       entry: LostSends.Entry(id: localId, text: text, at: point.at, after: known, afterAt: point.rowAt))
+     }
+@@ -224,2 +267,6 @@ extension LiveChatSession {
+         let numbered = messages[..<end].compactMap(\.rowId).max()
++        // The gateway's own time of the newest stored row shown: the LARGEST time among the rows drawn from its record (a
++        // compaction copy has a higher id and an old time, so the newest id is not the newest time), never a bubble this
++        // phone made (its time is the phone's clock).
++        let stamped = messages[..<end].filter { !$0.isLocal && $0.rowId != nil }.compactMap(\.timestamp).max()
+         // Earlier messages with no stored row number yet: "after row 0" would let any older message with the same words
+@@ -227,3 +274,3 @@ extension LiveChatSession {
+         // nothing earlier, so row 0 holds there.
+-        return SendPoint(row: numbered ?? (end == 0 ? 0 : nil), at: at)
++        return SendPoint(row: numbered ?? (end == 0 ? 0 : nil), at: at, rowAt: stamped)
+     }
+@@ -231,6 +278,6 @@ extension LiveChatSession {
+     /// The mark cleared: Check found it, the gateway holds it, Send Again, Delete.
+-    func clearLostSend(_ messageId: String) {
++    func clearLostSend(_ messageId: String, deliveredRow: Int? = nil) {
+         guard let lostSends, let chatId = lostSendChatId else { return }
+         AppLog.trace("send", "lost send cleared \(AppLog.tag(messageId)) for \(AppLog.tag(chatId))")
+-        lostSends.clear(accountId: account.id, profile: profile, chatId: chatId, id: messageId)
++        lostSends.clear(accountId: account.id, profile: profile, chatId: chatId, id: messageId, deliveredRow: deliveredRow)
+     }
+@@ -242,7 +289,9 @@ extension LiveChatSession {
+         guard let lostSends, let chatId = lostSendChatId else { return }
+-        for entry in lostSends.entries(accountId: account.id, profile: profile, chatId: chatId) {
+-            let settled = indexById[entry.id].map { messages[$0].error == nil } ?? lostSendArrived(entry)
+-            if settled {
+-                AppLog.trace("send", "lost send \(AppLog.tag(entry.id)) arrived after all (\(indexById[entry.id] != nil ? "its bubble lost the mark" : "a stored row past \(entry.after.map(String.init) ?? "-") holds its words")); cleared")
+-                lostSends.clear(accountId: account.id, profile: profile, chatId: chatId, id: entry.id)
++        let entries = lostSends.entries(accountId: account.id, profile: profile, chatId: chatId)
++        for saved in entries.sorted(by: { $0.at < $1.at }) {
++            if let index = indexById[saved.id] {
++                if messages[index].error == nil { clearLostSend(saved.id, deliveredRow: messages[index].rowId) }
++            } else if let entry = lostSendEntry(saved.id),
++                      let copy = storedCopy(of: entry.text, after: entry.after, since: entry.at, rowAt: entry.afterAt) {
++                clearLostSend(entry.id, deliveredRow: copy.rowId)
+             }
+@@ -257,6 +306,2 @@ extension LiveChatSession {
+ 
+-    private func lostSendArrived(_ entry: LostSends.Entry) -> Bool {
+-        storedCopy(of: entry.text, after: entry.after, since: entry.at) != nil
+-    }
+-
+     /// A stored user row with `text`'s words past a send's point (`after`, else its time alone): Hermes holds that send.
+@@ -264,11 +309,11 @@ extension LiveChatSession {
+     /// device/gateway clock skew. The bubble of another of this chat's sends doesn't count (the same words sent twice are
+-    /// two messages); Hermes' own copies (a turn's prompt or steer drawn from its record) do.
+-    func storedCopy(of text: String, after: Int?, since at: Date) -> ChatMessage? {
++    /// two messages); Hermes' own copies (a turn's prompt or steer drawn from its record) do. `skipping`: rows another
++    /// send already took (two sends with the same words need two rows).
++    func storedCopy(of text: String, after: Int?, since at: Date, rowAt: Date? = nil, skipping: Set<Int> = []) -> ChatMessage? {
+         let words = Hydration.userDisplayKey(text)
++        let point = SendPoint(row: after, at: at, rowAt: rowAt)
+         return messages.first { message in
+-            guard message.role == .user, let row = message.rowId, !Self.isOwnSendBubble(message.id),
+-                  Hydration.userDisplayKey(message.plainText) == words,
+-                  let timestamp = message.timestamp,
+-                  timestamp >= at.addingTimeInterval(-LostSends.clockSkewTolerance) else { return false }
+-            return after.map { row > $0 } ?? true
++            guard message.role == .user, let row = message.rowId, !skipping.contains(row), !Self.isOwnSendBubble(message.id),
++                  Hydration.userDisplayKey(message.plainText) == words else { return false }
++            return point.admits(row: row, timestamp: message.timestamp)
+         }
+@@ -276,2 +321,8 @@ extension LiveChatSession {
+ 
++    /// The entry kept for a marked bubble (its send point, when the bubble was put back from a past visit).
++    func lostSendEntry(_ localId: String) -> LostSends.Entry? {
++        guard let lostSends, let chatId = lostSendChatId else { return nil }
++        return lostSends.entries(accountId: account.id, profile: profile, chatId: chatId).first { $0.id == localId }
++    }
++
+     /// A bubble this phone drew for one of its own sends (not one drawn from Hermes' record of the turn).
+diff --git a/HermesKit/Contracts+composer.swift b/HermesKit/Contracts+composer.swift
+index 6efa2f5fc..2f34e607f 100644
+--- a/HermesKit/Contracts+composer.swift
++++ b/HermesKit/Contracts+composer.swift
+@@ -333,7 +333,7 @@ extension LiveChatSession {
+                 message.isPending = false
+                 message.error = Self.unconfirmedMark
+             }
+-            noteLostSend(id, memo: memoSends[id] != nil)
++            noteLostSend(id, memo: memoSends[id] != nil, sent: sendPoints[id])
+         case .failed:
+             turn.correctionIds.remove(id)
+             removeMessage(id)
+diff --git a/Tests/Chat/SendAgainDeliveryTests.swift b/Tests/Chat/SendAgainDeliveryTests.swift
+new file mode 100644
+index 000000000..e1e88b760
+--- /dev/null
++++ b/Tests/Chat/SendAgainDeliveryTests.swift
+@@ -0,0 +1,216 @@
++// Send Again on a "Delivery unconfirmed" message: an authority gateway gets the same submission id back (the gateway
++// replays that admission, no read); the plain sidecar is looked in first; a look that can't be made asks; a link that is
++// away keeps the press and carries it out when the reconnect ends. Fixtures only.
++
++import Foundation
++import Synchronization
++import Testing
++@testable import HermesHQNative
++
++@Suite("Send Again resubmits or looks first", .serialized)
++@MainActor
++struct SendAgainDeliveryTests {
++    nonisolated private static let sidecar: JSONValue = ["heartbeat": true, "change_events": true, "replay_epoch": "e1"]
++    nonisolated private static let authority: JSONValue = ["heartbeat": true, "change_events": true, "replay_epoch": "e1", "session_authority": true]
++    private let text = "check the build logs"
++    private let now = Date().timeIntervalSince1970
++
++    private func earlier() -> [JSONValue] {
++        [ChatRows.user(10, "hello", at: now - 600), ChatRows.assistant(11, "hi", at: now - 599)]
++    }
++
++    private func open(_ ready: JSONValue) async throws -> (ChatHarness, LiveChatSession, PagedChatStore) {
++        let h = try ChatHarness(ready: ready)
++        let store = PagedChatStore(stored: h.stored, rows: earlier(), cursors: true)
++        h.client.onRest { _, query in try store.data(query) }
++        let s = h.make()
++        s.reconcileRetryDelay = .milliseconds(50)
++        #expect(await h.open())
++        return (h, s, store)
++    }
++
++    /// `prompt.submit` loses its answer the first `losses` times, then the gateway answers.
++    private func losing(_ h: ChatHarness, losses: Int = 1) {
++        let count = Mutex(0)
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit":
++                let n = count.withLock { $0 += 1; return $0 }
++                if n <= losses { throw RPCError.timedOut("prompt.submit", after: .seconds(20)) }
++                return ["status": "streaming", "user_row_id": 40]
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++    }
++
++    private func marked(_ s: LiveChatSession) -> Bool { s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } }
++    private func copies(_ s: LiveChatSession) -> [ChatMessage] { s.messages.filter { $0.role == .user && $0.plainText == text } }
++
++    private func submissionIds(_ h: ChatHarness) -> [String] {
++        h.client.calls("prompt.submit").compactMap { $0.params["submission_id"]?.string }
++    }
++
++    private func reads(_ h: ChatHarness) -> Int { h.client.restLog.filter { $0.path.hasSuffix("/messages") }.count }
++
++    private func cameBack(_ h: ChatHarness, _ s: LiveChatSession, ready: JSONValue) async {
++        h.client.setConnection(.reconnecting(attempt: 1))
++        _ = await waitUntil { s.linkIsAway }
++        h.client.setConnection(.ready)
++        h.client.setReady(ready)
++    }
++
++    // MARK: Authority
++
++    /// The gateway keeps one admission per submission id: Send Again names the original, and reads nothing.
++    @Test func anAuthorityGatewayGetsTheOriginalSubmissionId() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        losing(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        let first = try #require(submissionIds(h).first)
++        #expect(first.hasPrefix("hq-local-user-"))
++        let readsBefore = reads(h)
++        let id = try #require(copies(s).first).id
++        s.sendAgain(id)
++        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
++        #expect(submissionIds(h) == [first, first], "the same admission, replayed")
++        #expect(reads(h) == readsBefore, "no look in the stored chat")
++        #expect(await waitUntil { copies(s).first?.isPending == false })
++        #expect(copies(s).count == 1 && copies(s).first?.id == id && copies(s).first?.rowId == 40)
++        #expect(!marked(s))
++    }
++
++    /// Two quick taps are one send.
++    @Test func aDoubleTapSendsOnce() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        losing(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        let id = try #require(copies(s).first).id
++        s.sendAgain(id)
++        s.sendAgain(id)
++        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
++        #expect(await waitUntil { copies(s).first?.isPending == false })
++        #expect(h.client.calls("prompt.submit").count == 2)
++        #expect(copies(s).count == 1)
++    }
++
++    /// With the link away the press is kept; the reconnect's end resubmits it under the same id.
++    @Test func anAuthorityPressWhileTheLinkIsAwayWaitsForTheReconnect() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        losing(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        let id = try #require(copies(s).first).id
++        var states: [Bool] = []
++        s.onSendAgainChecking = { _, on in states.append(on) }
++        h.client.setConnection(.reconnecting(attempt: 1))
++        #expect(await waitUntil { s.linkIsAway })
++        s.sendAgain(id)
++        s.sendAgain(id)
++        #expect(h.client.calls("prompt.submit").count == 1, "not while the link is away")
++        #expect(s.pendingSendAgain == [id])
++        #expect(states == [true])
++        h.client.setConnection(.ready)
++        h.client.setReady(Self.authority)
++        #expect(await waitUntil(timeout: .seconds(15)) { h.client.calls("prompt.submit").count == 2 })
++        let ids = submissionIds(h)
++        #expect(ids.count == 2 && ids[0] == ids[1])
++        #expect(s.pendingSendAgain.isEmpty)
++        #expect(states == [true, false])
++    }
++
++    // MARK: The plain sidecar
++
++    /// The plain sidecar takes no submission id: it is looked in first, and goes out once when it is not there.
++    @Test func theSidecarLooksFirstThenSendsOnce() async throws {
++        let (h, s, _) = try await open(Self.sidecar)
++        losing(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        var states: [Bool] = []
++        s.onSendAgainChecking = { _, on in states.append(on) }
++        let readsBefore = reads(h)
++        s.sendAgain(try #require(copies(s).first).id)
++        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
++        #expect(reads(h) > readsBefore, "looked first")
++        #expect(states == [true, false], "a checking state while the read runs")
++        #expect(await waitUntil { copies(s).first?.isPending == false })
++        #expect(copies(s).count == 1 && !marked(s))
++    }
++
++    /// A read that fails: the person is asked; Send Anyway sends, Cancel (nothing) leaves the mark.
++    @Test func aReadThatFailsAsksBeforeSending() async throws {
++        let (h, s, _) = try await open(Self.sidecar)
++        losing(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        h.client.onRest { path, _ in throw HTTPError(status: 503, body: "down \(path)") }
++        var asked: [String] = []
++        s.onSendAgainUncheckable = { asked.append($0) }
++        let id = try #require(copies(s).first).id
++        s.sendAgain(id)
++        s.sendAgain(id)                                      // a double tap is one question
++        #expect(await waitUntil { !asked.isEmpty && s.sendAgainChecking.isEmpty })
++        #expect(asked == [id])
++        #expect(h.client.calls("prompt.submit").count == 1, "nothing is sent until the person says so")
++        #expect(marked(s))
++        s.sendAnyway(id)
++        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
++        s.sendAnyway(id)                                     // the second answer finds no mark
++        #expect(await waitUntil { copies(s).first?.isPending == false })
++        #expect(h.client.calls("prompt.submit").count == 2)
++        #expect(copies(s).count == 1)
++    }
++
++    /// Link away: the press is kept (a checking state on the bubble), and the reconnect's end looks, then sends.
++    @Test func aPressWhileTheLinkIsAwayLooksAtTheReconnectsEnd() async throws {
++        let (h, s, store) = try await open(Self.sidecar)
++        losing(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        let id = try #require(copies(s).first).id
++        var states: [Bool] = []
++        s.onSendAgainChecking = { _, on in states.append(on) }
++        h.client.setConnection(.reconnecting(attempt: 1))
++        #expect(await waitUntil { s.linkIsAway })
++        let readsBefore = reads(h)
++        s.sendAgain(id)
++        #expect(reads(h) == readsBefore && h.client.calls("prompt.submit").count == 1, "no read, no send while away")
++        #expect(states == [true])
++        #expect(marked(s))
++        _ = store
++        h.client.setConnection(.ready)
++        h.client.setReady(Self.sidecar)
++        #expect(await waitUntil(timeout: .seconds(15)) { h.client.calls("prompt.submit").count == 2 })
++        #expect(states == [true, false])
++        #expect(copies(s).count == 1)
++    }
++
++    /// The same press, and Hermes took the message while the link was away: nothing is sent.
++    @Test func aKeptPressFindsTheMessageStoredAndSendsNothing() async throws {
++        let (h, s, store) = try await open(Self.sidecar)
++        losing(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        let id = try #require(copies(s).first).id
++        h.client.setConnection(.reconnecting(attempt: 1))
++        #expect(await waitUntil { s.linkIsAway })
++        s.sendAgain(id)
++        store.set(earlier() + [ChatRows.user(12, text, at: now + 1)])
++        h.client.setConnection(.ready)
++        h.client.setReady(Self.sidecar)
++        #expect(await waitUntil(timeout: .seconds(15)) { !marked(s) && s.pendingSendAgain.isEmpty && s.sendAgainChecking.isEmpty })
++        #expect(h.client.calls("prompt.submit").count == 1)
++        #expect(h.notices.contains { $0.hasSuffix("already has this message.") })
++        #expect(copies(s).count == 1)
++    }
++}
+diff --git a/Tests/Chat/SendAgainHoldTests.swift b/Tests/Chat/SendAgainHoldTests.swift
+new file mode 100644
+index 000000000..3565fd2f7
+--- /dev/null
++++ b/Tests/Chat/SendAgainHoldTests.swift
+@@ -0,0 +1,386 @@
++// Send Again: a resubmit goes through the normal send path under the original submission id (busy or not), a replay of a
++// settled admission settles the chat without a stream (a failed one keeps the mark), and a press that waits for the link
++// can be seen, cancelled and expires. Fixtures only.
++
++import Foundation
++import Synchronization
++import Testing
++@testable import HermesHQNative
++
++@Suite("Send Again: replay, busy chat, waiting press", .serialized)
++@MainActor
++struct SendAgainHoldTests {
++    nonisolated private static let authority: JSONValue = ["heartbeat": true, "change_events": true, "replay_epoch": "e1", "session_authority": true]
++    nonisolated private static let sidecar: JSONValue = ["heartbeat": true, "change_events": true, "replay_epoch": "e1"]
++    private let text = "check the build logs"
++    private let now = Date().timeIntervalSince1970
++
++    private func earlier() -> [JSONValue] {
++        [ChatRows.user(10, "hello", at: now - 600), ChatRows.assistant(11, "hi", at: now - 599)]
++    }
++
++    private func open(_ ready: JSONValue) async throws -> (ChatHarness, LiveChatSession, PagedChatStore) {
++        let h = try ChatHarness(ready: ready)
++        let store = PagedChatStore(stored: h.stored, rows: earlier(), cursors: true)
++        h.client.onRest { _, query in try store.data(query) }
++        let s = h.make()
++        s.reconcileRetryDelay = .milliseconds(50)
++        #expect(await h.open())
++        return (h, s, store)
++    }
++
++    /// `prompt.submit` loses its answer the first time, then streams.
++    private func losing(_ h: ChatHarness) {
++        let count = Mutex(0)
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit":
++                let n = count.withLock { $0 += 1; return $0 }
++                if n == 1 { throw RPCError.timedOut("prompt.submit", after: .seconds(20)) }
++                return ["status": "streaming", "user_row_id": .number(Double(40 + n))]
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++    }
++
++    private func marked(_ s: LiveChatSession) -> Bool { s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } }
++    private func copies(_ s: LiveChatSession) -> [ChatMessage] { s.messages.filter { $0.role == .user && $0.plainText == text } }
++    private func reads(_ h: ChatHarness) -> Int { h.client.restLog.filter { $0.path.hasSuffix("/messages") }.count }
++    private func submissionIds(_ h: ChatHarness) -> [String] { h.client.calls("prompt.submit").compactMap { $0.params["submission_id"]?.string } }
++
++    private func lose(_ h: ChatHarness, _ s: LiveChatSession) async -> String? {
++        losing(h)
++        s.send(text)
++        guard await waitUntil({ marked(s) }), await waitUntil({ s.reconcilingSends.isEmpty }) else { return nil }
++        return copies(s).first?.id
++    }
++
++    private func linkAway(_ h: ChatHarness, _ s: LiveChatSession) async {
++        h.client.setConnection(.reconnecting(attempt: 1))
++        _ = await waitUntil { s.linkIsAway }
++    }
++
++    // MARK: S2: the replay
++
++    /// The first copy ran to its end while the answer was lost. The replay comes back `terminal`: no stream will follow, so
++    /// the chat settles at once and reads the stored turn instead of showing Stop for ever.
++    @Test func aReplayOfACompletedTurnWithNoStreamSettlesTheChat() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let count = Mutex(0)
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit":
++                let n = count.withLock { $0 += 1; return $0 }
++                if n == 1 { throw RPCError.timedOut("prompt.submit", after: .seconds(20)) }
++                return ["admission_id": "adm1", "status": "terminal", "outcome": "completed", "seq": 1]
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        let id = try #require(copies(s).first).id
++        let readsBefore = reads(h)
++        s.sendAgain(id)
++        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
++        #expect(await waitUntil { copies(s).first?.isPending == false })
++        #expect(await waitUntil { !s.isRunning }, "no stream will come: the chat is not left busy")
++        #expect(!s.awaitingTurnComplete)
++        #expect(!marked(s))
++        let ids = submissionIds(h)
++        #expect(ids.count == 2 && ids[0] == ids[1])
++        #expect(await waitUntil { reads(h) > readsBefore }, "the stored turn is read")
++    }
++
++    /// A replay of a turn that failed or was cancelled is not a delivery: the mark stays, the failure card says so, and the
++    /// chat is not left busy.
++    @Test func aReplayOfAFailedTurnKeepsTheMarkAndShowsTheFailureCard() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let count = Mutex(0)
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit":
++                let n = count.withLock { $0 += 1; return $0 }
++                if n == 1 { throw RPCError.timedOut("prompt.submit", after: .seconds(20)) }
++                return ["admission_id": "adm1", "status": "terminal", "outcome": "failed", "seq": 1]
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        let id = try #require(copies(s).first).id
++        s.sendAgain(id)
++        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
++        #expect(await waitUntil { !s.isRunning })
++        #expect(await waitUntil { marked(s) }, "a failed replay is not a delivery")
++        #expect(s.messages.contains { $0.id.hasPrefix("local-error-") && $0.error != nil }, "the failure card")
++        #expect(!s.awaitingTurnComplete)
++    }
++
++    /// Another message's reply is running: Send Again is a no-op with a notice (a send would take that turn over).
++    @Test func aSendAgainWhileAForeignReplyRunsIsRefusedAndLeavesItsTurnAlone() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let id = try #require(await lose(h, s))
++        s.send("another question")
++        #expect(await waitUntil { h.client.calls("prompt.submit").count == 2 && s.isRunning })
++        let anchor = s.turn.userAnchorId
++        let stream = s.turn.streamId
++        let messagesBefore = s.messages.map(\.id)
++        #expect(anchor != id)
++        var notice: String?
++        s.onNotice = { notice = $0 }
++        s.sendAgain(id)
++        #expect(notice == "Wait for the reply to finish.")
++        #expect(s.pendingSendAgain.isEmpty, "nothing is held")
++        #expect(h.client.calls("prompt.submit").count == 2, "nothing is submitted over the running reply")
++        #expect(s.turn.userAnchorId == anchor, "its anchor stays")
++        #expect(s.turn.streamId == stream)
++        #expect(s.isRunning && s.turn.busy)
++        #expect(s.messages.map(\.id) == messagesBefore, "no bubble moved")
++        #expect(marked(s), "the mark stays")
++    }
++
++    /// The message's own turn is the one running: it is resubmitted in place under its id, the bubble stays and the reply
++    /// is not split.
++    @Test func aSendAgainDuringItsOwnRunningTurnResubmitsInPlace() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let id = try #require(await lose(h, s))
++        s.turn.busy = true
++        s.turn.userAnchorId = id
++        let order = s.messages.map(\.id)
++        s.sendAgain(id)
++        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
++        let ids = submissionIds(h)
++        #expect(ids[1] == ids[0], "the original submission id")
++        #expect(s.messages.map(\.id) == order, "the bubble does not move")
++        #expect(s.turn.userAnchorId == id, "the anchor stays")
++        #expect(s.isRunning, "the chat keeps running")
++        #expect(copies(s).count == 1 && !marked(s))
++    }
++
++    /// A replay refusal does not establish that the original send failed. In particular a failed
++    /// resume after 4001/4007 must not remove the running message or offer its words as a new send.
++    @Test(arguments: [4001, 4007, 4064])
++    func aRefusedInPlaceResubmitKeepsTheBubbleAndTurn(code: Int) async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let id = try #require(await lose(h, s))
++        s.turn.busy = true
++        s.turn.userAnchorId = id
++        let order = s.messages.map(\.id)
++        h.client.onCall { method, _ in
++            if method == "prompt.submit" {
++                throw RPCError(code: code, message: "session no longer live", data: nil)
++            }
++            if method == "session.resume" { throw RPCError.connectionLost("session.resume") }
++            return [:]
++        }
++        s.sendAgain(id)
++        #expect(await waitUntil { h.client.calls("prompt.submit").count == 2 && marked(s) })
++        #expect(s.messages.map(\.id) == order)
++        #expect(copies(s).count == 1 && copies(s).first?.isPending == false)
++        #expect(s.turn.userAnchorId == id && s.turn.busy)
++        #expect(s.sendFailure == nil && h.drafts.isEmpty)
++    }
++
++    @Test func aStoppedInPlaceResubmitKeepsTheBubbleAndTurn() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let id = try #require(await lose(h, s))
++        s.turn.busy = true
++        s.turn.userAnchorId = id
++        let order = s.messages.map(\.id)
++        s.sendAgain(id)
++        // Stop wins before the scheduled resubmit starts. Its withdrawal must not touch the live turn.
++        s.stopEpoch += 1
++        #expect(await waitUntil { marked(s) && copies(s).first?.isPending == false })
++        #expect(h.client.calls("prompt.submit").count == 1)
++        #expect(s.messages.map(\.id) == order)
++        #expect(s.turn.userAnchorId == id && s.turn.busy)
++        #expect(s.sendFailure == nil && h.drafts.isEmpty)
++    }
++
++    /// The chat closes while a read started by a held press is out: its answer sends nothing and holds nothing.
++    @Test func aReadAnsweredAfterTheChatClosedSendsAndHoldsNothing() async throws {
++        let (h, s, _) = try await open(Self.sidecar)
++        let id = try #require(await lose(h, s))
++        let calls = h.client.calls("prompt.submit").count
++        s.sendAgain(id)               // the look starts (the stored chat does not hold it: the verdict is .absent)
++        s.stopObserving()             // the chat closes before the answer is back
++        #expect(await waitUntil(timeout: .seconds(1)) { h.client.calls("prompt.submit").count > calls } == false)
++        #expect(s.pendingSendAgain.isEmpty)
++    }
++
++    /// The link drops while a reply ends: a press kept for the link is not carried out by the turn's end.
++    @Test func aHeldPressIsNotSentAtATurnEndWhileTheLinkIsAway() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let id = try #require(await lose(h, s))
++        s.send("another question")
++        #expect(await waitUntil { h.client.calls("prompt.submit").count == 2 && s.isRunning })
++        await linkAway(h, s)
++        s.sendAgain(id)
++        #expect(s.pendingSendAgain == [id])
++        await h.emit([h.event("message.complete", ["text": "Done.", "status": "complete"])])
++        #expect(await waitUntil(timeout: .seconds(1)) { h.client.calls("prompt.submit").count > 2 } == false, "nothing is sent while offline")
++        #expect(s.pendingSendAgain == [id])
++    }
++
++    /// A send older than the gateway's retention for an admission is looked for in the stored chat like the sidecar's.
++    @Test func aSendOlderThanTheAdmissionRetentionReadsTheStoredChatFirst() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let id = try #require(await lose(h, s))
++        s.sendPoints[id] = SendPoint(row: 11, at: Date().addingTimeInterval(-LiveChatSession.admissionRetention - 60))
++        #expect(!s.canResubmitSameAdmission(id))
++        let readsBefore = reads(h)
++        s.sendAgain(id)
++        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
++        #expect(reads(h) > readsBefore, "looked first")
++        let ids = submissionIds(h)
++        #expect(ids[0] != ids[1], "a new send, not a replay")
++    }
++
++    // MARK: S1: one retry at a time
++
++    @Test func aFailedLookIsRetriedByOneRetryThatTheNextLookReplaces() async throws {
++        let (h, s, _) = try await open(Self.sidecar)
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit": throw RPCError.timedOut("prompt.submit", after: .seconds(20))
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++        h.client.onRest { path, _ in throw HTTPError(status: 503, body: "down \(path)") }
++        s.reconcileRetryDelay = .seconds(30)
++        let before = reads(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty && s.reconcileRetryTask != nil })
++        #expect(reads(h) - before == 1)
++        let first = try #require(s.reconcileRetryTask)
++        s.reconcileUnconfirmedSends()                           // another look: replaces the waiting retry
++        #expect(await waitUntil { reads(h) - before == 2 && s.reconcilingSends.isEmpty && s.reconcileRetryTask != nil })
++        #expect(first.isCancelled, "one retry waits at a time")
++        s.reconcileRetryDelay = .milliseconds(20)
++        s.reconcileUnconfirmedSends()
++        #expect(await waitUntil(timeout: .seconds(10)) { reads(h) - before == 5 && s.reconcileRetryTask == nil && s.reconcilingSends.isEmpty })
++        #expect(await waitUntil(timeout: .milliseconds(500)) { reads(h) - before > 5 } == false, "the chain ended after its retries")
++    }
++
++    /// Leaving the screen cancels the waiting retry.
++    @Test func leavingTheChatCancelsTheWaitingRetry() async throws {
++        let (h, s, _) = try await open(Self.sidecar)
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit": throw RPCError.timedOut("prompt.submit", after: .seconds(20))
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++        h.client.onRest { path, _ in throw HTTPError(status: 503, body: "down \(path)") }
++        s.reconcileRetryDelay = .seconds(30)
++        s.send(text)
++        #expect(await waitUntil { marked(s) && s.reconcilingSends.isEmpty && s.reconcileRetryTask != nil })
++        let task = try #require(s.reconcileRetryTask)
++        s.stopObserving()
++        #expect(task.isCancelled)
++        #expect(s.reconcileRetryTask == nil)
++    }
++
++    // MARK: S4: a press that waits for the link
++
++    @Test func aHeldPressIsShownCancelledByATapAndNotCarriedOutLater() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let id = try #require(await lose(h, s))
++        await linkAway(h, s)
++        s.sendAgain(id)
++        #expect(s.heldSendAgain == [id: "Waiting for connection"], "read from the chat, so a rebuilt screen shows it too")
++        let notices = h.notices.count
++        s.sendAgain(id)                                         // a second tap is not lost silently
++        #expect(h.notices.count == notices + 1)
++        #expect(h.notices.last == "Waiting for connection. Tap the message to cancel.")
++        #expect(s.pendingSendAgain == [id])
++        var states: [Bool] = []
++        s.onSendAgainChecking = { _, on in states.append(on) }
++        s.cancelSendAgain(id)                                   // a tap on the waiting bubble
++        #expect(s.heldSendAgain.isEmpty && s.pendingSendAgain.isEmpty)
++        #expect(states == [false])
++        #expect(marked(s))
++        h.client.setConnection(.ready)
++        h.client.setReady(Self.authority)
++        #expect(await waitUntil(timeout: .seconds(1)) { h.client.calls("prompt.submit").count > 1 } == false, "a cancelled press is not carried out")
++        #expect(marked(s))
++    }
++
++    @Test func aHeldPressExpiresAfterItsLimit() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let id = try #require(await lose(h, s))
++        s.sendAgainHoldLimit = .milliseconds(150)
++        await linkAway(h, s)
++        s.sendAgain(id)
++        #expect(s.heldSendAgain[id] != nil)
++        #expect(await waitUntil { s.heldSendAgain.isEmpty })
++        #expect(h.notices.contains { $0.hasPrefix("Send Again didn’t go out") })
++        #expect(marked(s))
++        h.client.setConnection(.ready)
++        h.client.setReady(Self.authority)
++        #expect(await waitUntil(timeout: .seconds(1)) { h.client.calls("prompt.submit").count > 1 } == false)
++    }
++
++    @Test func leavingTheChatDropsAHeldPress() async throws {
++        let (h, s, _) = try await open(Self.authority)
++        let id = try #require(await lose(h, s))
++        await linkAway(h, s)
++        s.sendAgain(id)
++        #expect(s.heldSendAgain[id] != nil)
++        s.stopObserving()
++        #expect(s.heldSendAgain.isEmpty && s.pendingSendAgain.isEmpty)
++        #expect(marked(s))
++    }
++
++    /// The bubble says what it waits for, and a tap on it is live.
++    @Test func theWaitingBubbleSaysWaitingForConnectionAndIsTappable() {
++        var message = ChatMessage(id: "local-user-1", role: .user, parts: [.text("lost ack")], timestamp: Date(), rowId: nil)
++        message.error = LiveChatSession.unconfirmedMark
++        var input = ChatRowBuilder.Input(messages: [message], isRunning: false, botName: "Hermes", expanded: [])
++        input.waitingSends = [message.id: "Waiting for connection"]
++        guard case .sendState(let state)? = ChatRowBuilder.build(input).last?.kind else { Issue.record("expected the caption"); return }
++        #expect(state.text == "Waiting for connection")
++        #expect(state.actionable)
++    }
++}
++
++extension SendAgainHoldTests {
++    @Test func deletingWhileCheckingCannotSendTheMessage() async throws {
++        let (h, s, _) = try await open(Self.sidecar)
++        let id = try #require(await lose(h, s))
++        s.sendAgain(id)
++        #expect(s.sendAgainChecking.contains(id))
++        s.deleteUndelivered(id)
++        #expect(await waitUntil { s.sendAgainChecking.isEmpty })
++        #expect(h.client.calls("prompt.submit").count == 1)
++        #expect(copies(s).isEmpty && s.pendingSendAgain.isEmpty)
++    }
++}
++
++import UIKit
++
++extension SendAgainHoldTests {
++    @Test func aWaitingRetryAnnouncesCancellationAndRevertsToCheckOnReuse() throws {
++        var message = ChatMessage(id: "local-user-1", role: .user, parts: [.text("example")], timestamp: Date(), rowId: nil)
++        message.error = LiveChatSession.unconfirmedMark
++        var input = ChatRowBuilder.Input(messages: [message], isRunning: false, botName: "Hermes", expanded: [])
++        let cell = ChatLineCell(style: .default, reuseIdentifier: nil)
++        for waiting in [true, false] {
++            input.waitingSends = waiting ? [message.id: "Waiting for connection"] : [:]
++            let row = try #require(ChatRowBuilder.build(input).last)
++            let layout = TextLayout.make(row, width: 320, style: ChatStyleCache.shared.style(for: .large))
++            cell.configure(row, layout: layout)
++            if waiting { #expect(layout.height >= 44) }
++            #expect(cell.accessibilityIdentifier == (waiting ? "chat.send-again.cancel" : "chat.delivery-check"))
++            #expect(cell.accessibilityLabel?.contains("Cancel Send Again") == waiting)
++        }
++    }
++}
+diff --git a/Tests/Chat/UnconfirmedAfterReconnectTests.swift b/Tests/Chat/UnconfirmedAfterReconnectTests.swift
+new file mode 100644
+index 000000000..ba6ad5504
+--- /dev/null
++++ b/Tests/Chat/UnconfirmedAfterReconnectTests.swift
+@@ -0,0 +1,177 @@
++// An idle send whose answer is lost because the link closed (1001) under it. The gateway took the message and started
++// a turn, so after the link is back the chat shows it once, unmarked, and Send Again does not send it a second time.
++
++import Foundation
++import Synchronization
++import Testing
++@testable import HermesHQNative
++
++@Suite("An idle send Hermes took across a reconnect shows once", .serialized)
++@MainActor
++struct UnconfirmedAfterReconnectTests {
++    /// What the gateway says when the app asks again after the link is back.
++    enum Server: String, CaseIterable, Sendable {
++        case runningWithPrompt      // the snapshot names the turn's prompt
++        case runningToolsOnly       // running, nothing streamed yet, the snapshot carries no prompt
++        case runningOtherPrompt     // running, but the snapshot's prompt is a different, earlier one
++        case turnEnded              // the whole turn finished meanwhile
++        case runtimeGone            // the runtime was reaped: resume answers
++    }
++
++    nonisolated private static let ready: JSONValue = ["heartbeat": true, "change_events": true, "replay_epoch": "e1"]
++    nonisolated private static let text = "check the build logs"
++    private let now = Date().timeIntervalSince1970
++
++    private func earlier() -> [JSONValue] {
++        [["role": "user", "content": "hello", "row_id": 10, "timestamp": .number(now - 600)],
++         ["role": "assistant", "content": "hi", "row_id": 11, "timestamp": .number(now - 599), "finish_reason": "stop"]]
++    }
++
++    /// The chat as Hermes stores it once it took the message: the prompt, then a tool step (and, ended, the reply).
++    private func stored(ended: Bool) -> [JSONValue] {
++        var rows = earlier() + [
++            ["role": "user", "content": .string(Self.text), "row_id": 12, "timestamp": .number(now + 1)],
++            ["role": "assistant", "content": "", "row_id": 13, "timestamp": .number(now + 2), "finish_reason": "tool_calls",
++             "tool_calls": [["id": "t1", "type": "function", "function": ["name": "terminal", "arguments": "{\"command\":\"ls\"}"]]]],
++            ["role": "tool", "content": "{\"output\":\"ok\",\"exit_code\":0}", "tool_call_id": "t1", "row_id": 14, "timestamp": .number(now + 3)],
++        ]
++        if ended { rows.append(["role": "assistant", "content": "All clean.", "row_id": 15, "timestamp": .number(now + 4), "finish_reason": "stop"]) }
++        return rows
++    }
++
++    private func setAll(_ h: ChatHarness, _ rows: [JSONValue]) {
++        h.setPage("24", rows: rows)
++        h.setPage("120", rows: rows)
++        h.setPage("1", rows: [rows.last!])
++    }
++
++    nonisolated private static func snapshot(_ server: Server) -> JSONValue {
++        switch server {
++        case .runningWithPrompt:
++            return ["session_id": "5cc537d1", "running": true, "inflight": ["user": .string(Self.text), "assistant": "", "streaming": true]]
++        case .runningToolsOnly:
++            return ["session_id": "5cc537d1", "running": true]
++        case .runningOtherPrompt:
++            return ["session_id": "5cc537d1", "running": true, "inflight": ["user": "hello", "assistant": "", "streaming": true]]
++        case .turnEnded, .runtimeGone:
++            return ["session_id": "5cc537d1", "running": .bool(server == .runtimeGone)]
++        }
++    }
++
++    /// Sends, loses the answer to a close, and returns the chat with the link back and the gateway holding the message.
++    private func lostIdleSend(_ server: Server, store: LostSends, reconnectFirst: Bool = false) async throws -> (ChatHarness, LiveChatSession) {
++        let h = try ChatHarness(ready: Self.ready)
++        setAll(h, earlier())
++        let s = h.make()
++        s.lostSends = store
++        #expect(await h.open())
++        let hold = Mutex(true)
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit":
++                while hold.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
++                throw RPCError.connectionLost("prompt.submit")
++            case "session.activate":
++                if server == .runtimeGone { throw RPCError(code: 4001, message: "session not found", data: nil) }
++                return Self.snapshot(server)
++            case "session.resume": return Self.snapshot(server)
++            default: return [:]
++            }
++        }
++        s.send(Self.text)
++        #expect(await waitUntil { h.client.calls("prompt.submit").count == 1 })
++        func comeBack() async {
++            h.client.setConnection(.reconnecting(attempt: 1))
++            _ = await waitUntil { s.linkIsAway }
++            h.client.setConnection(.ready)
++            h.client.setReady(Self.ready)
++            let before = h.client.calls("session.activate").count
++            _ = await waitUntil(timeout: .seconds(10)) { h.client.calls("session.activate").count > before }
++            _ = await waitUntil(timeout: .seconds(10)) { !ChatReconnectState.of(s).running }       // the reconnect has ended
++        }
++        if reconnectFirst {
++            // The reconnect lands first; the answer's loss is only noticed after it (the call waited on the new socket).
++            setAll(h, stored(ended: server == .turnEnded))      // the gateway took it: stored, and a turn runs (or ran)
++            await comeBack()
++            hold.withLock { $0 = false }
++        } else {
++            hold.withLock { $0 = false }       // the close fails the call at once …
++            #expect(await waitUntil { s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } })
++            _ = await waitUntil { s.reconcilingSends.isEmpty }  // (the read at the mark finds nothing stored yet)
++            setAll(h, stored(ended: server == .turnEnded))      // the gateway took it
++            await comeBack()                   // … and the link comes back
++        }
++        _ = await waitUntil(timeout: .seconds(15)) { !s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } && s.reconcilingSends.isEmpty }
++        s.flushChanges()
++        return (h, s)
++    }
++
++    private func copies(_ s: LiveChatSession) -> [ChatMessage] { s.messages.filter { $0.role == .user && $0.plainText == Self.text } }
++
++    @Test(arguments: Server.allCases, [false, true])
++    func theGatewaysCopyClearsTheMark(server: Server, reconnectFirst: Bool) async throws {
++        let store = LostSends(base: BotsTest.tempDirectory())
++        let (h, s) = try await lostIdleSend(server, store: store, reconnectFirst: reconnectFirst)
++        #expect(copies(s).count == 1, "\(server) first=\(reconnectFirst)")
++        #expect(copies(s).first?.error == nil, "\(server) first=\(reconnectFirst)")
++        #expect(store.entries(accountId: h.client.account.id, profile: h.profile, chatId: h.stored).isEmpty, "\(server) first=\(reconnectFirst)")
++        #expect(h.client.calls("prompt.submit").count == 1)
++    }
++
++    /// Send Again on a mark that is still shown looks first and does not send what the gateway holds.
++    @Test func sendAgainLooksFirst() async throws {
++        let h = try ChatHarness(ready: Self.ready)
++        setAll(h, earlier())
++        let s = h.make()
++        #expect(await h.open())
++        h.client.onCall { method, _ in
++            if method == "prompt.submit" { throw RPCError.connectionLost("prompt.submit") }
++            return [:]
++        }
++        s.send(Self.text)
++        #expect(await waitUntil { s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } })
++        setAll(h, stored(ended: false))       // Hermes took it, nothing told this screen
++        let bubble = try #require(h.lastUser)
++        s.sendAgain(bubble.id)
++        _ = await waitUntil(timeout: .seconds(15)) { copies(s).first?.error == nil && s.sendAgainChecking.isEmpty }
++        #expect(h.client.calls("prompt.submit").count == 1, "no second copy sent")
++        #expect(copies(s).count == 1 && copies(s).first?.error == nil)
++
++        // Not stored: it goes out again, once.
++        let h2 = try ChatHarness(ready: Self.ready)
++        setAll(h2, earlier())
++        let s2 = h2.make()
++        #expect(await h2.open())
++        let lose = Mutex(true)
++        h2.client.onCall { method, _ in
++            if method == "prompt.submit", lose.withLock({ $0 }) { throw RPCError.connectionLost("prompt.submit") }
++            return method == "prompt.submit" ? ["status": "streaming", "user_row_id": 12] : [:]
++        }
++        s2.send(Self.text)
++        #expect(await waitUntil { s2.messages.contains { $0.error == LiveChatSession.unconfirmedMark } })
++        lose.withLock { $0 = false }
++        s2.sendAgain(try #require(h2.lastUser).id)
++        #expect(await waitUntil { h2.client.calls("prompt.submit").count == 2 })
++        #expect(await waitUntil { h2.lastUser?.isPending == false })
++        #expect(copies(s2).count == 1 && copies(s2).first?.error == nil)
++    }
++
++    /// A read that fails says nothing about delivery: the message is not sent a second time, and the person is told.
++    @Test func sendAgainWaitsWhenTheStoredChatCannotBeRead() async throws {
++        let h = try ChatHarness(ready: Self.ready)
++        setAll(h, earlier())
++        let s = h.make()
++        #expect(await h.open())
++        h.client.onCall { method, _ in
++            if method == "prompt.submit" { throw RPCError.connectionLost("prompt.submit") }
++            return [:]
++        }
++        s.send(Self.text)
++        #expect(await waitUntil { s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } })
++        h.client.onRest { path, _ in throw HTTPError(status: 503, body: "down \(path)") }
++        s.sendAgain(try #require(h.lastUser).id)
++        #expect(await waitUntil { h.notices.contains { $0.hasPrefix("Couldn’t check") } })
++        #expect(h.client.calls("prompt.submit").count == 1)
++        #expect(copies(s).count == 1 && copies(s).first?.error == LiveChatSession.unconfirmedMark)
++    }
++}
+diff --git a/Tests/Chat/UnconfirmedDeliveryReadTests.swift b/Tests/Chat/UnconfirmedDeliveryReadTests.swift
+new file mode 100644
+index 000000000..df275c3a6
+--- /dev/null
++++ b/Tests/Chat/UnconfirmedDeliveryReadTests.swift
+@@ -0,0 +1,383 @@
++// A send marked "Delivery unconfirmed" is looked for in the stored chat the way the chat stores it: a tool-heavy turn puts
++// more rows than one read holds between the prompt and the newest row, a byte-capped page holds fewer than asked, and two
++// sends with the same words are two rows. Only fixtures: no real chat text anywhere.
++
++import Foundation
++import Synchronization
++import Testing
++@testable import HermesHQNative
++
++/// A stored chat served the way the gateway pages it: newest first, `limit` rows (fewer when `cap` says the page is
++/// byte-capped), with `has_more`, `next_offset` and (the core route) `next_cursor`.
++nonisolated final class PagedChatStore: Sendable {
++    private struct State { var rows: [JSONValue] = []; var cap: Int?; var cursors = false; var failOlder = false }
++    private let state = Mutex(State())
++    private let stored: String
++
++    init(stored: String, rows: [JSONValue], cap: Int? = nil, cursors: Bool = false) {
++        self.stored = stored
++        state.withLock { $0.rows = rows; $0.cap = cap; $0.cursors = cursors }
++    }
++
++    func set(_ rows: [JSONValue]) { state.withLock { $0.rows = rows } }
++    func failOlderPages(_ on: Bool) { state.withLock { $0.failOlder = on } }
++
++    func data(_ query: [URLQueryItem]) throws -> Data {
++        func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
++        let limit = Int(value("limit") ?? "500") ?? 500
++        let offset = Int(value("offset") ?? "0") ?? 0
++        let cursor = value("before_cursor")
++        return try state.withLock { st in
++            if st.failOlder, offset > 0 || cursor != nil { throw HTTPError(status: 503, body: "older pages unavailable") }
++            let total = st.rows.count
++            let end = cursor.flatMap { Int($0.dropFirst()) } ?? max(0, total - offset)
++            let count = min(limit, st.cap ?? limit, end)
++            var pagination: [String: JSONValue] = [
++                "limit": .number(Double(limit)), "offset": .number(Double(offset)), "order": "latest",
++                "returned": .number(Double(count)), "has_more": .bool(end - count > 0),
++                "next_offset": .number(Double(total - (end - count)))]
++            if st.cursors, end - count > 0 { pagination["next_cursor"] = .string("c\(end - count)") }
++            return encodeJSON(["session_id": .string(stored), "profile": "default",
++                               "messages": .array(Array(st.rows[(end - count)..<end])), "pagination": .object(pagination)])
++        }
++    }
++}
++
++enum ChatRows {
++    static func user(_ id: Int, _ text: String, at time: Double) -> JSONValue {
++        ["role": "user", "content": .string(text), "row_id": .number(Double(id)), "timestamp": .number(time)]
++    }
++
++    static func assistant(_ id: Int, _ text: String, at time: Double) -> JSONValue {
++        ["role": "assistant", "content": .string(text), "row_id": .number(Double(id)), "timestamp": .number(time), "finish_reason": "stop"]
++    }
++
++    /// An assistant tool call and its result: two stored rows, `id` and `id + 1`.
++    static func toolPair(_ id: Int, at time: Double) -> [JSONValue] {
++        [["role": "assistant", "content": "", "row_id": .number(Double(id)), "timestamp": .number(time), "finish_reason": "tool_calls",
++          "tool_calls": [["id": .string("t\(id)"), "type": "function", "function": ["name": "terminal", "arguments": "{\"command\":\"ls\"}"]]]],
++         ["role": "tool", "content": "{\"output\":\"ok\",\"exit_code\":0}", "tool_call_id": .string("t\(id)"), "row_id": .number(Double(id + 1)),
++          "timestamp": .number(time + 0.1)]]
++    }
++}
++
++@Suite("A marked send is looked for past the first page", .serialized)
++@MainActor
++struct UnconfirmedAfterReconnectReadTests {
++    nonisolated private static let ready: JSONValue = ["heartbeat": true, "change_events": true, "replay_epoch": "e1"]
++    nonisolated private static let pluginReady: JSONValue = [
++        "heartbeat": true, "change_events": true, "replay_epoch": "e1",
++        "performance": ["version": 1, "history_path": "hermes-hq-performance.v1", "history_display": 1]]
++    private let text = "check the build logs"
++    private let now = Date().timeIntervalSince1970
++
++    private func earlier() -> [JSONValue] {
++        [ChatRows.user(10, "hello", at: now - 600), ChatRows.assistant(11, "hi", at: now - 599)]
++    }
++
++    /// The stored chat once Hermes took the prompt: its row, then `pairs` tool steps (two rows each), still running.
++    private func toolOnlyTurn(prompt: String? = nil, pairs: Int) -> [JSONValue] {
++        var rows = earlier() + [ChatRows.user(12, prompt ?? text, at: now + 1)]
++        for index in 0..<pairs { rows += ChatRows.toolPair(13 + index * 2, at: now + 2 + Double(index)) }
++        return rows
++    }
++
++    private func open(ready: JSONValue = Self.ready, store: PagedChatStore? = nil, rows: [JSONValue]? = nil, cap: Int? = nil,
++                      cursors: Bool = false, lostSends: LostSends? = nil) async throws -> (ChatHarness, LiveChatSession, PagedChatStore) {
++        let h = try ChatHarness(ready: ready)
++        let paged = store ?? PagedChatStore(stored: h.stored, rows: rows ?? earlier(), cap: cap, cursors: cursors)
++        h.client.onRest { _, query in try paged.data(query) }
++        let s = h.make()
++        s.lostSends = lostSends
++        s.reconcileRetryDelay = .milliseconds(50)
++        #expect(await h.open())
++        return (h, s, paged)
++    }
++
++    /// `prompt.submit` that never answers in time (the gateway may be taking it).
++    private func timingOut(_ h: ChatHarness) {
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit": throw RPCError.timedOut("prompt.submit", after: .seconds(20))
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++    }
++
++    private func copies(_ s: LiveChatSession, _ words: String? = nil) -> [ChatMessage] {
++        s.messages.filter { $0.role == .user && $0.plainText == (words ?? text) }
++    }
++
++    private func marked(_ s: LiveChatSession) -> Bool { s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } }
++
++    // MARK: The send point can be many rows back
++
++    enum Route: String, CaseIterable, Sendable {
++        case coreCursor         // the core route pages by cursor
++        case pluginByteCapped   // the performance route pages by offset, and a 64 KiB page holds only a few rows
++    }
++
++    /// More than 24 tool rows after the prompt: the newest 24 rows hold none of the user's, and neither does a page cut
++    /// short by its byte cap. The read goes on until it passes the row the send was made below.
++    @Test(arguments: Route.allCases)
++    func aToolOnlyTurnLongerThanOnePageClearsTheMark(route: Route) async throws {
++        let plugin = route == .pluginByteCapped
++        let (h, s, store) = try await open(ready: plugin ? Self.pluginReady : Self.ready, cap: plugin ? 5 : nil, cursors: !plugin)
++        timingOut(h)
++        store.set(toolOnlyTurn(pairs: 16))                          // 32 tool rows after the prompt: row 12 is 33 back
++        s.send(text)
++        #expect(await waitUntil(timeout: .seconds(15)) { copies(s).first?.rowId == 12 && !marked(s) }, "\(route)")
++        #expect(copies(s).count == 1)
++        #expect(h.client.calls("prompt.submit").count == 1)
++        let reads = h.client.restLog.filter { $0.path.hasSuffix("/messages") }
++        #expect(reads.contains { $0.query.contains { $0.name == "offset" || $0.name == "before_cursor" } }, "paged back, \(route)")
++        #expect(plugin == reads.contains { $0.path.contains("/api/plugins/") })
++    }
++
++    /// Send Again on a turn like that looks first and finds it: nothing is sent a second time.
++    @Test func sendAgainFindsAPromptMoreThanOnePageBack() async throws {
++        let (h, s, store) = try await open(cursors: true)
++        timingOut(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        store.set(toolOnlyTurn(pairs: 16))
++        let id = try #require(copies(s).first).id
++        s.sendAgain(id)
++        #expect(await waitUntil(timeout: .seconds(15)) { !marked(s) && s.sendAgainChecking.isEmpty })
++        #expect(h.client.calls("prompt.submit").count == 1, "no second copy sent")
++        #expect(copies(s).count == 1)
++        #expect(h.notices.contains { $0.hasSuffix("already has this message.") })
++    }
++
++    /// A read that stops before it reaches the send's point proves nothing: unknown, not "not stored".
++    @Test func aReadThatNeverReachesTheSendIsUnknownNotAbsent() async throws {
++        let (h, s, store) = try await open(cap: 5)
++        timingOut(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        store.set(toolOnlyTurn(pairs: 16))
++        store.failOlderPages(true)                                  // the first (newest) page reads, the older ones fail
++        let id = try #require(copies(s).first).id
++        let verdict = await s.checkDelivery(id)
++        #expect(verdict == nil, "couldn't tell")
++        s.sendAgain(id)
++        #expect(await waitUntil(timeout: .seconds(10)) { s.sendAgainChecking.isEmpty && h.notices.contains { $0.hasPrefix("Couldn’t check") } })
++        #expect(h.client.calls("prompt.submit").count == 1, "nothing is sent on a read that didn't reach the send")
++        #expect(marked(s))
++    }
++
++    /// The whole chat read and the words not in it: absent (false), so Send Again may send.
++    @Test func aWholeChatReadWithoutTheWordsIsAbsent() async throws {
++        let (h, s, _) = try await open(cursors: true)
++        timingOut(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        let id = try #require(copies(s).first).id
++        #expect(await s.checkDelivery(id) == false)
++        #expect(marked(s))
++    }
++
++    // MARK: Two sends with the same words are two rows
++
++    /// Two lost "yes" with one stored: the older send takes the row, the newer stays marked.
++    @Test func twoLostYesWithOneStoredRowClearsOnlyTheOlder() async throws {
++        let (h, s, store) = try await open(cursors: true)
++        timingOut(h)
++        s.send("yes")
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        s.send("yes")
++        #expect(await waitUntil { s.messages.filter { $0.error == LiveChatSession.unconfirmedMark }.count == 2 })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        store.set(earlier() + [ChatRows.user(12, "yes", at: now + 1)])
++        s.reconcileUnconfirmedSends(retries: 0)
++        let yes = { self.copies(s, "yes") }
++        #expect(await waitUntil(timeout: .seconds(15)) { yes().filter { $0.error == LiveChatSession.unconfirmedMark }.count == 1 && s.reconcilingSends.isEmpty })
++        #expect(await waitUntil { s.sendAgainChecking.isEmpty })
++        let all = yes()
++        let still = all.filter { $0.error == LiveChatSession.unconfirmedMark }
++        #expect(still.count == 1, "one stored row answers one send")
++        #expect(still.first?.rowId == nil)
++        #expect(all.first { $0.error == nil }?.rowId == 12)
++        #expect(all.firstIndex { $0.error == nil } ?? 99 < all.firstIndex { $0.error != nil } ?? -1, "the older send is the one that arrived")
++    }
++
++    /// An earlier "yes" whose answer carried no row number takes the stored "yes" that is its own: it is not the proof
++    /// of a later, lost "yes".
++    @Test func anEarlierYesWithoutARowIdIsNotTheProofOfALaterLostYes() async throws {
++        let (h, s, store) = try await open(cursors: true)
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit": return ["status": "streaming"]                  // accepted, no user_row_id
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++        s.send("yes")
++        #expect(await waitUntil { h.lastUser?.isPending == false })
++        #expect(h.lastUser?.rowId == nil)
++        await h.emit([h.event("message.complete", ["text": "Done.", "status": "complete"])])
++        #expect(await waitUntil { !s.isRunning })
++        store.set(earlier() + [ChatRows.user(12, "yes", at: now + 1), ChatRows.assistant(13, "Done.", at: now + 2)])   // the first one only
++        timingOut(h)
++        s.send("yes")
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil(timeout: .seconds(15)) { s.reconcilingSends.isEmpty })
++        #expect(marked(s), "the stored row is the first send's, not the lost one's")
++        let lost = try #require(s.messages.last { $0.error == LiveChatSession.unconfirmedMark })
++        #expect(await s.checkDelivery(lost.id) == false)
++        #expect(h.client.calls("prompt.submit").count == 2)
++    }
++
++    // MARK: The turn's end, the tail read, a restored bubble
++
++    /// `prompt.submit` times out while the gateway is still taking the message: nothing stored at the mark, the turn
++    /// runs and ends, its end names the prompt's row: the mark goes, with no second send.
++    @Test func aTimeoutWhileTheGatewayStillTakesTheMessageClearsAtTheTurnEnd() async throws {
++        let (h, s, store) = try await open(cursors: true)
++        timingOut(h)
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        #expect(marked(s), "not stored yet")
++        store.set(toolOnlyTurn(pairs: 1) + [ChatRows.assistant(15, "All clean.", at: now + 4)])
++        await h.emit([h.event("message.complete", ["text": "All clean.", "status": "complete",
++                                                   "persisted_turn": ["user_row_id": 12, "final_assistant_row_id": 15]])])
++        #expect(await waitUntil(timeout: .seconds(15)) { !marked(s) && s.reconcilingSends.isEmpty })
++        #expect(copies(s).count == 1)
++        #expect(h.client.calls("prompt.submit").count == 1)
++    }
++
++    /// The mark clears while the chat still shows the running turn: busy, with Stop.
++    @Test func theRunningTurnStaysBusyAfterTheMarkClears() async throws {
++        let (h, s, store) = try await open(cursors: true)
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit": throw RPCError.connectionLost("prompt.submit")
++            case "session.activate", "session.resume": return ["session_id": "5cc537d1", "running": true]
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++        s.send(text)
++        #expect(await waitUntil { marked(s) })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        store.set(toolOnlyTurn(pairs: 1))
++        h.client.setConnection(.reconnecting(attempt: 1))
++        #expect(await waitUntil { s.linkIsAway })
++        let before = h.client.calls("session.activate").count
++        h.client.setConnection(.ready)
++        h.client.setReady(Self.ready)
++        #expect(await waitUntil(timeout: .seconds(15)) { h.client.calls("session.activate").count > before && !marked(s) })
++        #expect(await waitUntil { s.isRunning }, "the tool-only turn is still running: Stop stays")
++        #expect(copies(s).count == 1)
++        #expect(h.client.calls("prompt.submit").count == 1)
++    }
++
++    /// A bubble put back from an earlier visit (its entry kept) clears when the reconnect finds the row.
++    @Test func aRestoredLostSendClearsAtTheNextReconnect() async throws {
++        let store = LostSends(base: BotsTest.tempDirectory())
++        let h0 = try ChatHarness(ready: Self.ready)
++        store.note(accountId: h0.client.account.id, profile: h0.profile, chatId: h0.stored,
++                   entry: LostSends.Entry(id: "local-user-77", text: text, at: Date(), after: 11))
++        let (h, s, paged) = try await open(cursors: true, lostSends: store)
++        _ = h0
++        s.lostSends = store
++        s.restoreLostSends()
++        let restored = try #require(s.messages.first { $0.id.hasPrefix("local-user-lost-") })
++        #expect(restored.error == LiveChatSession.unconfirmedMark)
++        paged.set(earlier() + [ChatRows.user(12, text, at: Date().timeIntervalSince1970 + 1)])
++        h.client.onCall { method, _ in method == "session.active_list" ? ["sessions": []] : [:] }
++        h.client.setConnection(.reconnecting(attempt: 1))
++        #expect(await waitUntil { s.linkIsAway })
++        h.client.setConnection(.ready)
++        h.client.setReady(Self.ready)
++        #expect(await waitUntil(timeout: .seconds(15)) { !marked(s) && s.reconcilingSends.isEmpty })
++        #expect(copies(s).count == 1)
++        #expect(store.entries(accountId: h.client.account.id, profile: h.profile, chatId: h.stored).isEmpty)
++    }
++
++    /// Two marked sends, one read.
++    @Test func oneReadSettlesEveryMarkedSend() async throws {
++        let (h, s, store) = try await open(cursors: true)
++        timingOut(h)
++        s.send("first words")
++        #expect(await waitUntil { marked(s) })
++        s.send("second words")
++        #expect(await waitUntil { s.messages.filter { $0.error == LiveChatSession.unconfirmedMark }.count == 2 })
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        store.set(earlier() + [ChatRows.user(12, "first words", at: now + 1), ChatRows.user(13, "second words", at: now + 2)])
++        let ids = Set(s.messages.filter { $0.error == LiveChatSession.unconfirmedMark }.map(\.id))
++        let before = h.client.restLog.count
++        let verdicts = await s.settleDeliveries(ids)
++        #expect(h.client.restLog.count - before == 1, "one read for both")
++        #expect(verdicts.values.allSatisfy { if case .delivered = $0 { return true } else { return false } })
++        #expect(await waitUntil(timeout: .seconds(15)) { !marked(s) })
++    }
++
++    /// No stored id yet: nothing to look in, it goes out at once (and says so in the log).
++    @Test func aChatWithNoStoredIdSendsAgainAtOnce() async throws {
++        let h = try ChatHarness(ready: Self.ready)
++        h.client.onCall { method, _ in method == "prompt.submit" ? ["status": "streaming", "user_row_id": 40] : [:] }
++        let s = LiveChatSession(client: h.client, account: h.client.account, profile: "default", storedSessionId: nil, title: "New chat",
++                                head: nil, cache: h.cache, resolveSessionId: nil, frameMode: .manual)
++        var lost = ChatMessage(id: "local-user-5", role: .user, parts: [.text("Lost words")], timestamp: Date(), rowId: nil)
++        lost.error = LiveChatSession.unconfirmedMark
++        s.messages = [lost]
++        s.rebuildIndex()
++        #expect(s.readSessionId == nil)
++        #expect(await s.checkDelivery("local-user-5") == nil)
++        s.sendAgain("local-user-5")
++        #expect(await waitUntil { !s.messages.contains { $0.id == "local-user-5" } })
++        #expect(h.client.restLog.isEmpty, "nothing to read")
++    }
++
++    /// A busy send that went on in a thread is the thread's chat: its mark is looked for in the thread's stored chat.
++    @Test func aThreadsSendIsLookedForInTheThreadsChat() async throws {
++        let main = try ChatHarness(stored: "20261001_090000_main0001", ready: Self.ready)
++        let thread = try ChatHarness(stored: "20261001_090500_thread01", ready: Self.ready)
++        let mainStore = PagedChatStore(stored: main.stored, rows: earlier(), cursors: true)
++        main.client.onRest { _, query in try mainStore.data(query) }
++        let sm = main.make()
++        #expect(await main.open())
++        let mainReads = main.client.restLog.count
++        let threadStore = PagedChatStore(stored: thread.stored, rows: earlier(), cursors: true)
++        thread.client.onRest { _, query in try threadStore.data(query) }
++        let st = thread.make()
++        #expect(await thread.open())
++        timingOut(thread)
++        st.send("what time is the flight?")
++        #expect(await waitUntil { marked(st) })
++        #expect(await waitUntil { st.reconcilingSends.isEmpty })
++        threadStore.set(earlier() + [ChatRows.user(12, "what time is the flight?", at: now + 1)])
++        st.reconcileUnconfirmedSends(retries: 0)
++        #expect(await waitUntil(timeout: .seconds(15)) { !marked(st) })
++        #expect(thread.client.restLog.contains { $0.path.hasSuffix("/messages") }, "read through the thread's own connection")
++        #expect(main.client.restLog.count == mainReads, "the main chat was not read for the thread's send")
++        #expect(!marked(sm))
++    }
++}
++
++extension UnconfirmedAfterReconnectReadTests {
++    @Test func reopeningTwiceCannotSpendOneStoredRowOnTwoLostSends() async throws {
++        let store = LostSends(base: BotsTest.tempDirectory())
++        let h = try ChatHarness(ready: Self.ready)
++        for n in 1...2 {
++            store.note(accountId: h.client.account.id, profile: h.profile, chatId: h.stored,
++                       entry: .init(id: "local-user-\(n)", text: "yes", at: Date(timeIntervalSince1970: now + Double(n)), after: 11))
++        }
++        let rows = earlier() + [ChatRows.user(12, "yes", at: now + 3)]
++        for _ in 0..<2 {
++            let (_, session, _) = try await open(rows: rows, lostSends: store)
++            #expect(copies(session, "yes").count == 2)
++            let pending = try #require(copies(session, "yes").first { $0.error == LiveChatSession.unconfirmedMark })
++            #expect(session.lostSendEntry(pending.id)?.after == 12)
++            #expect(await session.checkDelivery(pending.id) == false)
++            session.stopObserving()
++        }
++    }
++}
+diff --git a/Tests/Chat/UnconfirmedSecondRoundTests.swift b/Tests/Chat/UnconfirmedSecondRoundTests.swift
+new file mode 100644
+index 000000000..7de0212ee
+--- /dev/null
++++ b/Tests/Chat/UnconfirmedSecondRoundTests.swift
+@@ -0,0 +1,249 @@
++// Second review of the "Delivery unconfirmed" look: a gateway clock behind the phone's must not make Send Again send a
++// second copy (B1); the look costs few reads (S1); a turn's end only clears the mark it is the end of (S3); the "already
++// has this message" notice is for a bubble that is still there (S5). Fixtures only: no real chat text anywhere.
++
++import Foundation
++import Synchronization
++import Testing
++@testable import HermesHQNative
++
++@Suite("A look at a marked send: clock skew, cost, turn end", .serialized)
++@MainActor
++struct UnconfirmedSecondRoundTests {
++    nonisolated private static let ready: JSONValue = ["heartbeat": true, "change_events": true, "replay_epoch": "e1"]
++    private let text = "check the build logs"
++    private let now = Date().timeIntervalSince1970
++    /// The gateway's clock runs five minutes behind the phone's.
++    private let behind = 300.0
++
++    private func earlier(skew: Double = 0) -> [JSONValue] {
++        [ChatRows.user(10, "hello", at: now - skew - 600), ChatRows.assistant(11, "hi", at: now - skew - 599)]
++    }
++
++    private func tools(_ pairs: Int, skew: Double = 0) -> [JSONValue] {
++        (0..<pairs).flatMap { ChatRows.toolPair(13 + $0 * 2, at: now - skew + 2 + Double($0)) }
++    }
++
++    private func open(rows: [JSONValue], cap: Int? = nil, lostSends: LostSends? = nil) async throws -> (ChatHarness, LiveChatSession, PagedChatStore) {
++        let h = try ChatHarness(ready: Self.ready)
++        let paged = PagedChatStore(stored: h.stored, rows: rows, cap: cap, cursors: true)
++        h.client.onRest { _, query in try paged.data(query) }
++        let s = h.make()
++        s.lostSends = lostSends
++        s.reconcileRetryDelay = .milliseconds(50)
++        #expect(await h.open())
++        return (h, s, paged)
++    }
++
++    private func timingOut(_ h: ChatHarness) {
++        h.client.onCall { method, _ in
++            switch method {
++            case "prompt.submit": throw RPCError.timedOut("prompt.submit", after: .seconds(20))
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++    }
++
++    private func copies(_ s: LiveChatSession) -> [ChatMessage] { s.messages.filter { $0.role == .user && $0.plainText == text } }
++    private func marked(_ s: LiveChatSession) -> Bool { s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } }
++    private func reads(_ h: ChatHarness) -> Int { h.client.restLog.filter { $0.path.hasSuffix("/messages") }.count }
++
++    private func sendAndLose(_ h: ChatHarness, _ s: LiveChatSession) async -> Bool {
++        timingOut(h)
++        s.send(text)
++        let drawn = await waitUntil { marked(s) }
++        let settled = await waitUntil { s.reconcilingSends.isEmpty }
++        return drawn && settled
++    }
++
++    // MARK: B1: a gateway clock behind the phone's
++
++    /// The gateway wrote the row five minutes "earlier" than the phone sent it. Its clock is the one that counts: the row
++    /// is stamped after the newest row the chat showed, so it is the send's, and the mark goes.
++    @Test func aGatewayClockFiveMinutesBehindStillClearsTheMark() async throws {
++        let (h, s, store) = try await open(rows: earlier(skew: behind))
++        #expect(await sendAndLose(h, s))
++        store.set(earlier(skew: behind) + [ChatRows.user(12, text, at: now - behind + 1)])
++        s.reconcileUnconfirmedSends(retries: 0)
++        #expect(await waitUntil(timeout: .seconds(15)) { !marked(s) && s.reconcilingSends.isEmpty })
++        #expect(copies(s).count == 1)
++        #expect(copies(s).first?.rowId == 12)
++        #expect(h.client.calls("prompt.submit").count == 1)
++    }
++
++    /// Send Again on such a chat finds the stored prompt and sends nothing a second time.
++    @Test func sendAgainOnAChatWhoseGatewayClockIsBehindDoesNotDuplicate() async throws {
++        let (h, s, store) = try await open(rows: earlier(skew: behind))
++        #expect(await sendAndLose(h, s))
++        store.set(earlier(skew: behind) + [ChatRows.user(12, text, at: now - behind + 1)])
++        s.sendAgain(try #require(copies(s).first).id)
++        #expect(await waitUntil(timeout: .seconds(15)) { !marked(s) && s.sendAgainChecking.isEmpty })
++        #expect(h.client.calls("prompt.submit").count == 1, "no second copy sent")
++        #expect(copies(s).count == 1)
++        #expect(h.notices.contains { $0.hasSuffix("already has this message.") })
++    }
++
++    /// A mark that carries no gateway time (kept by an older build) can't tell a stored row of a slow gateway clock from an
++    /// old one: the words are there, past the send's rows, so it is "couldn't tell", and Send Again asks.
++    @Test func aStoredRowWithTheWordsAndATimeThatDoesNotFitIsCouldntTellNotAbsent() async throws {
++        let kept = LostSends(base: BotsTest.tempDirectory())
++        let h0 = try ChatHarness(ready: Self.ready)
++        kept.note(accountId: h0.client.account.id, profile: h0.profile, chatId: h0.stored,
++                  entry: LostSends.Entry(id: "local-user-77", text: text, at: Date(), after: 11))
++        let (h, s, store) = try await open(rows: earlier(skew: behind), lostSends: kept)
++        _ = h0
++        s.restoreLostSends()
++        let restored = try #require(s.messages.first { $0.id.hasPrefix("local-user-lost-") })
++        store.set(earlier(skew: behind) + [ChatRows.user(12, text, at: now - behind + 1)])
++        #expect(await s.checkDelivery(restored.id) == nil, "stored past the send's rows, but its time doesn't fit: couldn't tell")
++        var asked: [String] = []
++        s.onSendAgainUncheckable = { asked.append($0) }
++        s.sendAgain(restored.id)
++        #expect(await waitUntil { !asked.isEmpty && s.sendAgainChecking.isEmpty })
++        #expect(asked == [restored.id], "the person is asked")
++        #expect(h.client.calls("prompt.submit").isEmpty, "nothing is sent on its own")
++    }
++
++    /// A copy of an older row (compaction writes them under higher ids) keeps its old time: not the send's.
++    @Test func aCompactionCopyOfAnOlderRowIsNotTheSend() async throws {
++        let (h, s, store) = try await open(rows: earlier())
++        #expect(await sendAndLose(h, s))
++        store.set(earlier() + [ChatRows.user(12, text, at: now - 700)])      // older than the newest row shown (row 11)
++        let id = try #require(copies(s).first).id
++        #expect(await s.checkDelivery(id) == false)
++        #expect(marked(s))
++    }
++
++    /// With the gateway clock right, a row written after the send still counts (the rule did not turn off).
++    @Test func aRowWrittenAfterTheSendStillClearsTheMarkOnAnAccurateClock() async throws {
++        let (h, s, store) = try await open(rows: earlier())
++        #expect(await sendAndLose(h, s))
++        store.set(earlier() + [ChatRows.user(12, text, at: now + 1)])
++        #expect(await s.checkDelivery(try #require(copies(s).first).id) == true)
++    }
++
++    /// A send whose words Hermes did not number and whose time is old or missing is a question for the person, never "not stored".
++    @Test func aSameWordsRowWithNoOrAnOldTimeOnASendThatKnewNoRowIsDoubtful() {
++        let point = SendPoint(row: nil, at: Date())
++        #expect(point.judge(row: 5, timestamp: nil) == .doubtful)
++        #expect(point.judge(row: 5, timestamp: Date().addingTimeInterval(-3600)) == .doubtful)
++        #expect(point.judge(row: 5, timestamp: Date()) == .yes)
++        #expect(SendPoint(row: nil, at: Date(), rowAt: Date()).judge(row: 5, timestamp: nil) == .no, "a gateway time is kept: that decides")
++    }
++
++    /// The gateway's time kept for a send is the LARGEST time of the rows shown, not the time of the newest row id: a
++    /// compaction copy has the highest id and an old time.
++    @Test func theSendPointKeepsTheLargestGatewayTimeNotTheNewestRowsTime() async throws {
++        let (_, s, _) = try await open(rows: earlier() + [ChatRows.user(12, "an old question", at: now - 3000)])
++        let rowAt = try #require(s.sendPoint().rowAt)
++        #expect(s.sendPoint().row == 12)
++        #expect(abs(rowAt.timeIntervalSince1970 - (now - 599)) < 1)
++    }
++
++    /// A reconnect long after the send, Hermes' own copy already on screen: the mark and its twin go with no read of the
++    /// stored chat (the ten minutes bound only that read).
++    @Test func aReconnectAfterTenMinutesWithTheTwinOnScreenLeavesOneBubbleAndNoMark() async throws {
++        let (h, s, _) = try await open(rows: earlier())
++        #expect(await sendAndLose(h, s))
++        let id = try #require(copies(s).first).id
++        s.sendPoints[id]?.at = Date().addingTimeInterval(-3600)       // sent an hour ago, as after a long sleep
++        s.appendMessage(ChatMessage(id: "stored-12", role: .user, parts: [.text(text)], timestamp: Date(timeIntervalSince1970: now + 1), rowId: 12))
++        #expect(copies(s).count == 2, "the twin: the stored copy and the marked bubble")
++        let before = reads(h)
++        s.reconcileUnconfirmedSends(reconnectEnd: true)
++        #expect(await waitUntil { !marked(s) && s.reconcilingSends.isEmpty })
++        #expect(copies(s).count == 1)
++        #expect(copies(s).first?.rowId == 12)
++        #expect(reads(h) == before, "no read of the stored chat for it")
++    }
++
++    // MARK: S1: what a look costs
++
++    /// A restored mark older than ten minutes is left to Check and Send Again: tail reads and reconnects don't page back for it.
++    @Test func anOldRestoredMarkCostsNoReadsOnRepeatedTailReads() async throws {
++        let kept = LostSends(base: BotsTest.tempDirectory())
++        let h0 = try ChatHarness(ready: Self.ready)
++        kept.note(accountId: h0.client.account.id, profile: h0.profile, chatId: h0.stored,
++                  entry: LostSends.Entry(id: "local-user-77", text: text, at: Date().addingTimeInterval(-3600), after: 11))
++        let (h, s, _) = try await open(rows: earlier() + tools(30), lostSends: kept)
++        _ = h0
++        s.restoreLostSends()
++        let restored = try #require(s.messages.first { $0.id.hasPrefix("local-user-lost-") })
++        let before = reads(h)
++        for _ in 0..<5 { s.reconcileUnconfirmedSends() }
++        #expect(await waitUntil(timeout: .milliseconds(500)) { reads(h) > before } == false, "no read for an old mark unasked")
++        #expect(s.reconcilingSends.isEmpty)
++        // Asked for, it looks.
++        #expect(await s.checkDelivery(restored.id) == false)
++        #expect(reads(h) > before)
++    }
++
++    /// A mark remembers the newest row a read went through: the next look starts there.
++    @Test func aSecondLookReadsOnlyTheRowsSinceTheFirst() async throws {
++        let (h, s, store) = try await open(rows: earlier())
++        #expect(await sendAndLose(h, s))
++        let id = try #require(copies(s).first).id
++        store.set(earlier() + tools(20))                        // 42 rows: row 11 is two pages back
++        let first = reads(h)
++        #expect(await s.checkDelivery(id) == false)
++        let firstCost = reads(h) - first
++        #expect(firstCost >= 2)
++        store.set(earlier() + tools(21))
++        let second = reads(h)
++        #expect(await s.checkDelivery(id) == false)
++        #expect(reads(h) - second == 1, "one page: it reaches the row the first look went through")
++    }
++
++    /// A read that stopped at the page cap is not repeated; only a read that failed is.
++    @Test func aReadThatHitThePageCapIsNotRetried() async throws {
++        let (h, s, store) = try await open(rows: earlier(), cap: 1)          // pages of one row
++        store.set(earlier() + tools(30))
++        let before = reads(h)
++        #expect(await sendAndLose(h, s))
++        #expect(reads(h) - before == LiveChatSession.deliveryMaxPages)
++        #expect(await waitUntil(timeout: .seconds(1)) { reads(h) - before > LiveChatSession.deliveryMaxPages } == false, "no retry of a read that only hit the cap")
++        #expect(marked(s))
++    }
++
++    // MARK: S3: a turn's end clears only its own send
++
++    /// The end of an older (or another) turn names a row at or before the rows the send was made below: not this send's.
++    @Test func aTurnEndNamingAnOlderRowDoesNotClearTheMark() async throws {
++        let (h, s, _) = try await open(rows: earlier())
++        #expect(await sendAndLose(h, s))
++        await h.emit([h.event("message.complete", ["text": "Hi.", "status": "complete",
++                                                   "persisted_turn": ["user_row_id": 10, "final_assistant_row_id": 11]])])
++        #expect(await waitUntil(timeout: .seconds(1)) { !marked(s) } == false, "row 10 is an earlier turn's")
++        #expect(copies(s).first?.rowId == nil)
++        #expect(h.client.calls("prompt.submit").count == 1)
++    }
++
++    /// Its own end still does.
++    @Test func aTurnEndNamingARowPastTheSendsPointClearsTheMark() async throws {
++        let (h, s, store) = try await open(rows: earlier())
++        #expect(await sendAndLose(h, s))
++        store.set(earlier() + [ChatRows.user(12, text, at: now + 1), ChatRows.assistant(13, "Done.", at: now + 2)])
++        await h.emit([h.event("message.complete", ["text": "Done.", "status": "complete",
++                                                   "persisted_turn": ["user_row_id": 12, "final_assistant_row_id": 13]])])
++        #expect(await waitUntil(timeout: .seconds(15)) { !marked(s) })
++        #expect(copies(s).first?.rowId == 12)
++    }
++
++    // MARK: S5: the notice
++
++    /// Hermes' copy replaced the bubble, or it is gone: nothing is said. A bubble that lost its mark says so.
++    @Test func theAlreadyHasThisMessageNoticeIsForABubbleThatIsStillThere() async throws {
++        let (h, s, _) = try await open(rows: earlier())
++        s.finishSendAgain("local-user-gone", .delivered(row: nil))
++        #expect(!h.notices.contains { $0.hasSuffix("already has this message.") })
++        s.appendMessage(ChatMessage(id: "local-user-here", role: .user, parts: [.text("still here")], timestamp: Date(), rowId: nil))
++        s.finishSendAgain("local-user-here", .delivered(row: nil))
++        #expect(h.notices.filter { $0.hasSuffix("already has this message.") }.count == 1)
++        var marks = ChatMessage(id: "local-user-marked", role: .user, parts: [.text("not cleared")], timestamp: Date(), rowId: nil)
++        marks.error = LiveChatSession.unconfirmedMark
++        s.appendMessage(marks)
++        s.finishSendAgain("local-user-marked", .delivered(row: nil))
++        #expect(h.notices.filter { $0.hasSuffix("already has this message.") }.count == 1, "its mark is still there: nothing is said")
++    }
++}
+diff --git a/Tests/Menus/ChatActionsTests.swift b/Tests/Menus/ChatActionsTests.swift
+index f3b826b0f..6b29dd6a2 100644
+--- a/Tests/Menus/ChatActionsTests.swift
++++ b/Tests/Menus/ChatActionsTests.swift
+@@ -499,8 +499,8 @@ struct ChatUndeliveredTests {
+         f.session.messages = [lost]
+         f.session.rebuildIndex()
+         f.script.on("prompt.submit") { _, _ in ["status": "streaming", "user_row_id": 40] }
+-        f.session.sendAgain("local-user-9")
+-        #expect(!f.session.messages.contains { $0.id == "local-user-9" })
++        f.session.sendAgain("local-user-9")        // looks in the stored chat first (empty here), then sends
++        #expect(await waitUntil { !f.session.messages.contains { $0.id == "local-user-9" } })
+         #expect(f.session.messages.last?.plainText == "Lost on the way")
+         #expect(await waitUntil { f.params("prompt.submit").first?["text"] == "Lost on the way" })
+         #expect(f.params("prompt.submit").first?["truncate_before_row_id"] == nil, "a plain send")
+diff --git a/docs/spec/3x-sessions.md b/docs/spec/3x-sessions.md
+index cae5bd004..864cf70e8 100644
+--- a/docs/spec/3x-sessions.md
++++ b/docs/spec/3x-sessions.md
+@@ -1058,7 +1058,57 @@ Native sources, wired in `AppModel` as the Bots row's draft already is (`NAT/App
+     already shows a stored user row with the same words past that point, Hermes ran it: no mark, no entry (a tester's
+     phone showed the stored message above the reply and a marked twin under it that Check could never clear).
+   - Cleared when the mark clears: Check finds it (`checkDelivery`), the gateway's inflight state proves it
+-    (`NAT/HermesKit/Chat/LiveChatSession+Sync.swift:577`), Send Again, Delete.
++    (`NAT/HermesKit/Chat/LiveChatSession+Sync.swift:577`), Send Again, Delete. **Reading the stored chat for a mark**
++    (`reconcileUnconfirmedSends`, `settleDeliveries`; read-only, never resends). It runs when a mark is drawn, when a
++    reconnect ends, when a turn ends, and after a tail read is applied while a mark stands. The answer can be lost after
++    the reconnect's own read, and a tool-only turn streams nothing that would prove the send, so the mark is cleared
++    when Hermes already holds the message. A mark that could not be settled (the read failed) is tried again twice.
++    - **One rule.** A stored row is a send's when it passes `SendPoint.judge`, the rule `storedCopy` uses: its id is past
++      the newest row the chat showed when the send was made (`sendPoint()`, captured at send time and kept per local id; a
++      restored bubble has its entry's point) and it was written after the newest row the gateway itself stamped then
++      (`SendPoint.rowAt`, kept with the entry as `afterAt`). Both times are the gateway's, so a gateway clock behind the
++      phone's changes nothing; compaction's copies of old rows keep their old times and fail it. With no gateway time kept
++      (an entry from an older build) the phone's clock decides, less a minute of skew, and a row with the send's words past
++      the send's rows that fails that is "couldn't tell", never "not stored": Send Again asks instead of resending. A
++      bubble this phone made never gives a gateway time (its time is the phone's). There is no "after row 0" fallback.
++    - **Each stored row answers one send.** Sends are settled oldest first; a row a visible bubble already shows, or
++      an earlier send took, is skipped. Two lost "yes" with one stored "yes" clear the older mark only, and an earlier
++      "yes" whose answer carried no row number takes the stored row that is its own. The matched row id is recorded on
++      the bubble. A Hermes copy of the send already drawn on screen settles it too, and its marked twin goes.
++    - **The read goes back to the send.** One read serves every marked send. It pages (`next_cursor`, else
++      `next_offset`; the performance route pages by offset and a 64 KiB page can hold fewer than 24 rows, tool rows
++      count) until a row at or before the send's point appears (or one the gateway wrote no later than the newest row it
++      stamped then) or the chat has no more. A read that never reaches the point (failed page, 25 pages) is "couldn't
++      tell" (nil), never "not stored". Each mark remembers the newest row a read found its words not in, and the next
++      read stops there. Only a read that FAILED is tried again (twice, one retry at a time, cancelled when the chat leaves
++      the screen); a read that stopped at the page cap is not repeated. A mark older than ten minutes is not read for
++      unasked (every tail read would page far back for it): Check and Send Again do, and a reconnect's end reads once for
++      it. The ten minutes bound only that read: the free look at a Hermes copy already drawn on screen runs for every mark
++      (after a long sleep the tail read draws the stored copy and the mark and its twin go). Hermes row ids only grow
++      (AUTOINCREMENT), which the "remembered newest row" relies on. The gateway time kept for a send is the largest time
++      among the stored rows shown, not the time of the newest id (a compaction copy has the highest id and an old time).
++    - **A turn's end names its prompt.** `persisted_turn.user_row_id` on `message.complete` is the exact row of the
++      marked send whose turn it was (behind a Stop, the stopped send's); no words are compared. It counts only
++      for a row past the rows the send was made below (the end of an older or another turn names an older row). Other
++      marks are read for.
++    - **Send Again** never sends a message twice. On an authority gateway it resubmits under the original submission id
++      (`hq-<local id>`): `admit_session_input` answers an exact retry (same principal, chat, id and payload) from the stored
++      admission before the queue cap and the busy gate, so it never adds a second turn, and the receipt it returns carries
++      the admission's own status (`queued`, `started`, or `terminal` when the turn already ended: no stream follows, the
++      chat settles and reads the stored turn when its outcome is `completed`; a failed or cancelled replay keeps the mark and
++      shows the failure card). The admission lives as long as its chat (a deleted chat's keeps a tombstone for seven days);
++      a send older than a week reads the stored chat like the plain sidecar. It is the normal send path
++      (`beginSend(resending:)`). A reply of another message running makes it wait: "Wait for the reply to finish.", nothing is sent
++      (a send would take that turn over). The message's own running turn is resubmitted in place under its id. When no reply
++      runs, the gateway replays a stored admission before its busy gate and admits an unstored one under the usual rules. On the plain sidecar (which refuses the key) it reads first:
++      stored → not sent ("<HostWord.sentence> already has this message.", said only while the bubble is still there with
++      its mark gone); not stored → sent once; the read can't be made, or a row with its words can't be placed in time → a
++      confirm, "Couldn’t check whether <HostWord.phrase> has it", with Send Anyway and Cancel. The bubble shows
++      "Checking Delivery…" while the read runs, as Check does. With the link away the press is kept: the bubble says
++      "Waiting for connection" (also after the screen is rebuilt: it is read from the chat), a tap on it cancels, two
++      minutes or leaving the chat drop it, and the reconnect's end carries it out (a read then the send, or the
++      resubmit). A second press says so ("Still checking." / "Waiting for connection. Tap the message to cancel.").
++      A chat with no stored id has nothing to look in and sends at once.
+   - **So the row never points at nothing:** when a chat opens and `LostSends` holds entries for it, each is put back
+     as the user's bubble with the "Delivery unconfirmed" mark after the first history page lands, unless that page
+     already holds a user row with the same text at or after `entry.at − 5 s` (then it was delivered: the entry is

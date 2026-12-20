@@ -4,9 +4,6 @@ export const approvalFamilies = ['exec', 'plugin', 'system-agent'] as const
 export type ApprovalFamily = (typeof approvalFamilies)[number]
 export const prefix = (family: ApprovalFamily) => (family === 'system-agent' ? 'openclaw' : family)
 export const decisionId = (item: Data) => label(item, 'id', 'requestId') || text(at(item, 'request', 'id'))
-export function decisionMethod(family: ApprovalFamily, canonical: boolean) {
-  return canonical ? 'approval.resolve' : family === 'system-agent' ? '' : family + '.approval.resolve'
-}
 export function decisionRows(d: Data) {
   const list = d.items ?? d.approvals ?? d.pending
   return Array.isArray(list) ? rows(list) : undefined
@@ -45,7 +42,11 @@ export function decisionInfo(item: Data, family: ApprovalFamily) {
     label(shown, 'description') ||
     label(request, 'description', 'reason') ||
     label(item, 'description', 'reason')
-  const scope = item.scope ?? shown.scope
+  const layers = [item, request, shown, record(request.presentation)]
+  const scope = item.scope ?? shown.scope ?? request.scope
+  // A participant grant changes who can act in a session. An ordinary
+  // command confirmation cannot describe or authorize that change.
+  const participant = layers.some((value) => record(value.scope).kind === 'participant-session-grant')
   const warnings = strings(
     at(request, 'commandAnalysis', 'warningLines') ?? at(item, 'commandAnalysis', 'warningLines'),
   )
@@ -66,11 +67,10 @@ export function decisionInfo(item: Data, family: ApprovalFamily) {
     .join('\n')
   const expiry = item.expiresAtMs ?? item.expiresAt ?? request.expiresAtMs
   const expiresAt = millis(expiry) || (typeof expiry === 'string' ? Date.parse(expiry) || 0 : 0)
-  const allowed = [request.allowedDecisions, item.allowedDecisions, shown.allowedDecisions].filter(
-    (v) => v !== undefined && v !== null,
-  )
+  const allowed = layers.map((value) => value.allowedDecisions).filter((v) => v !== undefined)
   const accepts = (id: string) =>
-    allowed.length ? allowed.every((items) => strings(items).includes(id)) : id !== 'allow-always'
+    (!participant || id === 'deny') &&
+    (allowed.length ? allowed.every((items) => Array.isArray(items) && items.includes(id)) : id !== 'allow-always')
   const choices = [accepts('allow-once') && 'once', accepts('deny') && 'deny'].filter((s): s is string => !!s)
   return {
     id,
@@ -82,7 +82,6 @@ export function decisionInfo(item: Data, family: ApprovalFamily) {
     title: parts(title || command || description || id),
     detail,
     choices,
-    canGrant: family !== 'system-agent' && accepts('allow-always'),
     expiresAt,
     expired: expiry != null && expiresAt <= Date.now(),
   }

@@ -53,6 +53,8 @@ function setup() {
         return { id: 'demo' }
       }
       if (method === 'vault.update') {
+        if (q.expected_revision !== items[0].revision)
+          throw Object.assign(Error('private-conflict'), { code: 5195 })
         Object.assign(items[0], q)
         return { id: 'demo' }
       }
@@ -99,6 +101,7 @@ test('website scope is canonical and exact, including port, and item secrets nev
     vault({ profile, edit: { ...edit, record: { ...edit.record, origin: 'https://different.test' } } }),
   )
   const after = await vault({ profile, edit })
+  assert.equal('expected_revision' in writes[1], false)
   assert.equal(writes[1].secret, undefined)
   assert.equal(after.items[0].label, 'New label')
   items[0].backend = 'other'
@@ -124,6 +127,35 @@ test('website scope is canonical and exact, including port, and item secrets nev
   )
   assert.equal(allowsRead('vault', { profile, edit }), false)
 })
+test('vault edits bind the gateway revision even when a password change leaves the label unchanged', async () => {
+  const { items, writes, vault } = setup()
+  items.push({ ...login, backend: 'local', id: 'demo', revision: 0 })
+  const { revision } = await vault({ profile })
+  const edit = { action: 'update', id: 'demo', record: { ...login, label: 'Updated', secret: {} }, revision } as const
+  const next = await vault({ profile, edit })
+  assert.equal(writes[0].expected_revision, 0)
+  items[0].revision = 1
+  await assert.rejects(vault({ profile, edit: { ...edit, revision: next.revision } }), /vault changed/)
+  assert.equal(writes.length, 1)
+  const current = await vault({ profile })
+  await vault({ profile, edit: { ...edit, revision: current.revision } })
+  assert.equal(writes[1].expected_revision, 1)
+})
+
+test('a concurrent gateway refusal is safe to show and never retried without the revision', async () => {
+  const calls: unknown[] = []
+  const vault = vaultManager(async (_, method, params) => {
+    if (method === 'vault.sources') return { sources: [] }
+    if (method === 'vault.list') return { items: [{ ...login, backend: 'local', id: 'demo', revision: 2 }] }
+    calls.push(params.expected_revision)
+    throw Object.assign(Error('private-conflict'), { code: 5195 })
+  }, () => profile, () => assert.fail('unconfirmed edit'))
+  const { revision } = await vault({ profile })
+  await assert.rejects(vault({ profile, edit: { action: 'update', id: 'demo', record: login, revision } }),
+    { message: 'The vault changed. Refresh and review the item again.' })
+  assert.deepEqual(calls, [2])
+})
+
 test('locking and disabling immediately filter a source even if the gateway returns stale logins', async () => {
   const { items, source, vault } = setup()
   items.push({ ...login, id: 'other', backend: source.name })

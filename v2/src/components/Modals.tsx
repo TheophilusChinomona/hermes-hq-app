@@ -9,6 +9,7 @@ import { Computer, Library } from './Inspector'
 import { Model } from './Model'
 import { LinkedChat } from './LinkedChat'
 import { Search } from './Search'
+import { HQ2Guide } from './HQ2Guide'
 import {ChatChoice,RemoveChat} from './ChatKeys'
 import { PinEditor } from './PinEditor'
 import { RecoveryView, Snippets } from './Writing'
@@ -59,6 +60,8 @@ function ActiveModal({
     )
   const content = (() => {
   switch (view) {
+    case 'hq2Guide':
+      return <HQ2Guide />
     case 'connect-apps':case 'composio':case 'plugin-page.hermes-hq-gbrain':case 'marketplace':case 'spawn-tree':case 'star-map':case 'import-sessions':
       return <GatewayTools key={view+profile.id} tool={view} bot={profile}/>
     case 'newChatWith':case 'newBotChatWith':return <ChatChoice main={view==='newBotChatWith'}/>

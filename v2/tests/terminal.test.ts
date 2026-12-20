@@ -147,3 +147,4 @@ test('Special key and multiline paste rules keep hidden escape sequences out of 
  for(const action of ['open','allow','end','keys','attach','lock','add','rename','font','unknown'])assert.equal(allowsRead('shells',{action}),false)
  for(const action of ['close','inspect','forget'])assert.equal(allowsRead('shells',{action}),true)
 })
+

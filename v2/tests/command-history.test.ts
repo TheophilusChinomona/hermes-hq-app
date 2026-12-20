@@ -82,13 +82,13 @@ function commands() {
       calls.push(method)
       if (method === 'commands.catalog')
         return {
-          pairs: ['plugin', 'yolo', 'notes', 'status', 'cron', 'bg', 'btw', 'queue', 'reasoning'].map((k) => [
+          pairs: ['goal', 'plugin', 'yolo', 'notes', 'status', 'cron', 'bg', 'btw', 'queue', 'reasoning'].map((k) => [
             '/' + k,
             k,
           ]),
           plugin_commands: { plugin: 'Plugin' },
           skills: { '/notes': {} },
-          commands: { '/cron': { slash_exec: true } },
+          commands: { '/cron': { slash_exec: true }, '/goal': { slash_exec: true } },
           retired: enabled ? {} : { '/plugin': 'Retired' },
         }
       return response
@@ -120,13 +120,26 @@ function commands() {
   }
 }
 
+test('goal continuation requires current review and cannot run unrelated goal operations', async () => {
+  const { service, q, answer, calls } = commands()
+  const request = { ...q, name: 'goal', command: '/goal Continue building' }
+  await assert.rejects(service.run({ ...request, reviewed: false }), /Review/)
+  await assert.rejects(service.run({ ...request, revision: 0 }))
+  for (const command of ['/goal gate add echo', '/goal clear', '/goal continue\nclear'])
+    await assert.rejects(service.run({ ...request, command }))
+  assert.equal(calls.includes('slash.exec'), false)
+  answer({ type: 'exec', output: 'No goal to resume.' })
+  assert.deepEqual(await service.run(request), { kind: 'output', text: 'No goal to resume.' })
+  assert.equal(calls.filter((v) => v === 'slash.exec').length, 1)
+})
+
 test('plugin expansion is model-only, requires a specific review, expires on revocation and cannot be replayed as a new input', async () => {
   const { service, q, answer, calls, history, retire } = commands()
   answer({ type: 'send', message: 'Hidden model instructions', notice: 'Review first.' })
   const reply = await service.run(q)
   assert.equal(reply.kind, 'message')
   assert.doesNotMatch(JSON.stringify([reply, history.list('a', 'main')]), /Hidden model/)
-  assert.equal(await service.expand('a', 'main', q.command, 'once', reply.token), 'Hidden model instructions')
+  assert.equal((await service.expand('a', 'main', q.command, 'once', reply.token)).body, 'Hidden model instructions')
   await assert.rejects(service.expand('a', 'main', q.command, 'twice', reply.token), /expired/)
   await assert.rejects(service.expand('a', 'main', '/plugin other', 'once', reply.token), /expired/)
   await assert.rejects(service.expand('a', 'main', q.command, 'once'), /available/)

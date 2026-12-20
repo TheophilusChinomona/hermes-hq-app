@@ -23,26 +23,30 @@ export function TypingRow({ bot, t, calls, onOpen }: Props) {
   return <Waiting key={t.turn?.id} bot={bot} t={t} calls={calls} onOpen={onOpen} />
 }
 
-function Waiting({ bot, t, calls, onOpen }: Props) {
-  const layout = useHQ((s) => s.prefs.toolLayout)
-  const seconds = useElapsed(t.turn?.since)
+export function TypingContent({
+  name,
+  calls = [],
+  label,
+  title,
+  since,
+}: {
+  name: string
+  calls?: Message[]
+  label?: string
+  title?: string
+  since?: number
+}) {
+  const seconds = useElapsed(since)
   const clock = waitClock(seconds)
-  const label =
-    t.activity === 'Stopping…'
-      ? t.activity
-      : bot.members
-        ? 'Thinking…'
-        : t.compacting?'Summarizing earlier messages…':t.waitingReason||waitingText(bot.name, calls, seconds)
-  const content = (
+  return (
     <>
       <span className="typing-dots" aria-hidden="true">
         <i />
         <i />
         <i />
       </span>
-      {/* ChatAnnouncements owns live updates. Keep the current step available on demand. */}
-      <span className="ellipsis" title={t.waitingReason}>
-        {label}
+      <span className="ellipsis" title={title}>
+        {label || waitingText(name, calls, seconds)}
       </span>
       {clock && (
         <span className="typing-clock" aria-hidden="true">
@@ -50,6 +54,28 @@ function Waiting({ bot, t, calls, onOpen }: Props) {
         </span>
       )}
     </>
+  )
+}
+
+function Waiting({ bot, t, calls, onOpen }: Props) {
+  const layout = useHQ((s) => s.prefs.toolLayout)
+  const label =
+    t.activity === 'Stopping…'
+      ? t.activity
+      : bot.members
+        ? 'Thinking…'
+        : t.compacting
+          ? 'Summarizing earlier messages…'
+          : t.waitingReason
+  // ChatAnnouncements owns live updates. Keep the current step available on demand.
+  const content = (
+    <TypingContent
+      name={bot.name}
+      calls={calls}
+      label={label}
+      title={t.waitingReason}
+      since={t.turn?.since}
+    />
   )
   if (!calls.length) return <div className="working-indicator">{content}</div>
   if (layout === 'rows' || layout === 'bubbles') {

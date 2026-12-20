@@ -113,7 +113,6 @@ const sections: Record<SettingsTab, Section> = {
       ['Desktop notifications', 'alerts banners'],
       ['Show notification previews', 'show message previews notification text'],
       ...Object.values(notificationCategories).map((label):[string,string]=>[label,'alert notifications for '+label]),
-      ['Answer approvals with Touch ID','biometric notification actions'],
     ],
   },
   'Device Access': {
@@ -129,7 +128,7 @@ const sections: Record<SettingsTab, Section> = {
   },
   'Voice & microphone': {
     aliases: 'voice chat speaking speed read aloud',
-    controls: [['Read replies aloud','automatic speech read aloud'],['Microphone button','voice memo dictate'],['Memo playback speed','voice memo rate'],['Default voice engine','GPT Live Grok Live realtime'],['Live words','preview dictation partial audio transcript recognition'],['Voice chat engine','GPT Live Grok Live realtime'],['Phone calls','Samplehost assistant recording number call history'],['Dictation shortcut','record voice keyboard'],['Microphone', 'audio input device'], ['Gateway transcription', 'speech to text dictate'],
+    controls: [['Read replies aloud','automatic speech read aloud'],['Microphone button','voice memo dictate'],['Memo playback speed','voice memo rate'],['Default voice engine','GPT Live Grok Live realtime'],['Live words','preview dictation partial audio transcript recognition'],['Voice chat engine','GPT Live Grok Live realtime'],['Phone calls','samplehost assistant recording number call history'],['Dictation shortcut','record voice keyboard'],['Microphone', 'audio input device'], ['Gateway transcription', 'speech to text dictate'],
       ['Gateway speech','text to speech synthesis'],['Test microphone','check input level'],['Play test sound','speaker diagnostics'], ['Send memo on release','record audio message'],
       ['Include memo transcript','voice note transcription'], ['Dictation corrections','word fixes heard as replace with'], ['Check live voice','speech diagnostics engines']],
   },
@@ -209,7 +208,6 @@ function settingsMatches(
             'Import from HQ',
             'Message reactions',
             'Gateway settings backup',
-            'Answer approvals with Touch ID',
             'Dictation button',
             'Voice chat button',
           ].includes(name)
@@ -276,7 +274,6 @@ export function preferenceResults(query: string, prefs: Preferences, host?: Host
     }
     if (!canOpenPreference(host, tab)) return false
     if (host?.readOnly && name === 'Default project folder') return false
-    if (!host?.touchID && name === 'Answer approvals with Touch ID') return false
     if (name === 'Ask for a project' && prefs.newChatKey?.mode === 'botChat') return false
     return (
       host?.platform === 'darwin' ||

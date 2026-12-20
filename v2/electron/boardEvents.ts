@@ -12,7 +12,30 @@ export class BoardEvents {
     private connect: ConnectPlugin<{ board: string }>,
     private changed: (board: string) => void,
   ) {}
+  // The chat shelf can span several boards. Do not replace the Kanban page's own subscription.
+  private cards = new Map<string, BoardEvents>()
+  async watchCards(boards: string[]) {
+    if (!Array.isArray(boards)) throw Error('Choose available boards.')
+    // Bound sockets even for a large installation. The periodic read still covers every board.
+    const wanted = new Set(boards.slice(0, 8))
+    for (const [slug, events] of this.cards) {
+      if (wanted.has(slug)) continue
+      events.close()
+      this.cards.delete(slug)
+    }
+    for (const slug of wanted) {
+      if (this.cards.has(slug)) continue
+      const events = new BoardEvents(this.connect, this.changed)
+      this.cards.set(slug, events)
+      void events.watch(slug).catch(() => {})
+    }
+  }
   close() {
+    for (const events of this.cards.values()) events.close()
+    this.cards.clear()
+    this.closeBoard()
+  }
+  private closeBoard() {
     this.generation++
     clearTimeout(this.timer)
     this.timer = undefined
@@ -22,7 +45,7 @@ export class BoardEvents {
     this.active = undefined
   }
   async watch(board?: string) {
-    this.close()
+    this.closeBoard()
     if (!board) return
     if (typeof board !== 'string' || !/^([a-z0-9][a-z0-9_-]{0,63})$/.test(board))
       throw Error('Choose an available board.')

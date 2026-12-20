@@ -64,6 +64,27 @@ test('name a new chat before sending and keep its draft separate from the main c
   expect(writes()).toHaveLength(3)
 })
 
+test('renaming to an existing title replaces Hermes internal error with duplicate copy', async ({
+  hq: { page, server },
+}) => {
+  server.threads.set('jasper-notes', [{ row_id: 1, role: 'user', content: 'Previous notes', timestamp: 1 }])
+  server.titles.set('jasper-notes', 'Studio notes')
+  await jasper(page)
+  const heading = page.locator('.chat-title .chat-name')
+  const field = page.getByRole('textbox', { name: 'Chat title' })
+  await page.getByRole('button', { name: 'Chat actions' }).press('Enter')
+  await page.getByRole('menuitem', { name: /^New chat/ }).press('Enter')
+  await page.locator('#composer').fill('Check samples')
+  await page.getByRole('button', { name: 'Chat actions' }).press('Enter')
+  await page.getByRole('menuitem', { name: /^Name chat/ }).press('Enter')
+  await field.fill('Studio notes')
+  await field.press('Enter')
+  await expect(heading).toHaveText('Studio notes')
+  await page.locator('#composer').press('Enter')
+  await expect(page.getByText(/already in use.*choose another/i).first()).toBeVisible()
+  await expect(page.getByText(/^internal error$/i)).toHaveCount(0)
+})
+
 test('the three chat controls stay visible at rest and Share opens from Chat actions', async ({
   hq: { page, resize },
 }) => {

@@ -1,0 +1,317 @@
+--- a/App/Chat/PhoneBotChatsDrawer.swift
++++ b/App/Chat/PhoneBotChatsDrawer.swift
+@@ -1222,7 +1222,7 @@
+         table.delegate = self
+         table.separatorStyle = .none
+         table.register(DrawerRowCell.self, forCellReuseIdentifier: DrawerRowCell.reuse)
+-        table.register(UITableViewCell.self, forCellReuseIdentifier: "DrawerProject")
++        table.register(DrawerListCell.self, forCellReuseIdentifier: "DrawerProject")
+         table.register(UITableViewCell.self, forCellReuseIdentifier: "DrawerCommand")
+         table.rowHeight = UITableView.automaticDimension
+         table.estimatedRowHeight = 60
+@@ -1746,8 +1746,8 @@
+         NSLayoutConstraint.activate([
+             label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: DrawerRowCell.contentInset),
+             label.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -DrawerRowCell.contentInset),
+-            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 18),
+-            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -4),
++            label.topAnchor.constraint(equalTo: container.topAnchor, constant: section == 0 ? 4 : 14),
++            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -3),
+         ])
+         return container
+     }
+@@ -1790,18 +1790,20 @@
+     }
+ 
+     private func projectCell(_ project: BotChatProject, at indexPath: IndexPath) -> UITableViewCell {
+-        let cell = table.dequeueReusableCell(withIdentifier: "DrawerProject", for: indexPath)
++        let cell = table.dequeueReusableCell(withIdentifier: "DrawerProject", for: indexPath) as! DrawerListCell
+         cell.backgroundConfiguration = .clear()
+         cell.accessoryType = .disclosureIndicator
+         var content = UIListContentConfiguration.valueCell()
+         content.directionalLayoutMargins.leading = DrawerRowCell.contentInset
+         content.image = icon(for: project)
+-        content.imageProperties.reservedLayoutSize = CGSize(width: 24, height: 24)
++        content.imageProperties.reservedLayoutSize = CGSize(width: 22, height: 22)
++        content.imageToTextPadding = 10
++        cell.ruleInset = indexPath.row == 0 ? nil : DrawerRowCell.contentInset + 32
+         content.text = project.entry.displayName
+         if app?.sessionStore?.favoriteProjects.contains(project.entry.key) == true {
+             content.text = (content.text ?? "") + "  ★"
+         }
+-        content.textProperties.font = HQFont.preferred(.body)
++        content.textProperties.font = HQFont.preferred(.callout).pagesWeight(.medium)
+         content.textProperties.color = HQPalette.label
+         content.textProperties.numberOfLines = 2
+         content.secondaryText = project.summary
+@@ -1824,6 +1826,7 @@
+         default: break
+         }
+         let cell = tableView.dequeueReusableCell(withIdentifier: DrawerRowCell.reuse, for: indexPath) as! DrawerRowCell
++        cell.ruleInset = indexPath.row == 0 ? nil : DrawerRowCell.contentInset + DrawerRowCell.chatIndent
+         if case .thread(let thread) = row {
+             let last = thread.messages.last { $0.role != .system }
+             let time = ListTime.string(last?.timestamp ?? thread.startedAt)
+@@ -1872,7 +1875,9 @@
+                 look.detail = primary?.preview ?? "Main chat with \(botName)"
+             }
+             if isCurrent { look.accessibilityValue = [look.accessibilityValue, "Current"].compactMap { $0 }.joined(separator: ", ") }
+-            cell.configureBot(look)
++            if indexPath.row > 0 { cell.ruleInset = DrawerRowCell.contentInset + DrawerRowCell.botIndent }
++            cell.configureBot(look, bot: bot, profile: bot?.id ?? profile ?? "default",
++                              accountID: drawer?.linked?.accountID ?? accountID)
+             cell.accessibilityIdentifier = primary.map { "bot-chats-drawer.primary." + $0.id } ?? "bot-chats-drawer.bot"
+         } else if case .chat(let chat) = row {
+             let isCurrent = chat.id == currentSessionId && SessionStripRules.sameBot(chat.profile, screen?.session.profile ?? "")
+@@ -2272,9 +2277,16 @@
+             }
+             subtitleLabel.text = BotChatsDrawerRules.subtitle(otherChatCount: activity.rows.count, projectCount: projectRows.count)
+         }
++        var counts = activity.counts
++        let mainBots = projectKey == nil ? bots.filter { profile == nil || $0.id == profile } : []
++        let available = mainBots.filter { bot in
++            let kind: DrawerChatFilter? = bot.needsInput != nil ? .needsYou : bot.isWorking ? .working : bot.unread ? .unread : nil
++            if let kind { counts[kind, default: 0] += 1 }
++            return (filter == nil || filter == kind) && (query.isEmpty ? kind != nil : bot.name.localizedStandardContains(query))
++        }
+         if !normal {
+             let title = filter.map { $0 == .archived ? archiveTitle : $0.title } ?? "Matches"
+-            subtitleLabel.text = activity.searching ? "Searching…" : "\(title) · \(activity.rows.count)"
++            subtitleLabel.text = activity.searching ? "Searching…" : "\(title) · \(activity.rows.count + available.count)"
+         }
+         scopeButton.accessibilityLabel = name
+         scopeButton.accessibilityValue = subtitleLabel.text
+@@ -2285,13 +2297,6 @@
+         newChatButton.isHidden = projectKey.map(archived.contains) == true
+         newChatButton.isEnabled = !store.readOnlyGateway && (profile == nil || currentBot != nil)
+         newChatButton.accessibilityLabel = selected.map { profile == nil ? "New Chat in \($0.entry.label)" : "New Chat with \(botName) in \($0.entry.label)" } ?? "New Chat"
+-        var counts = activity.counts
+-        let mainBots = projectKey == nil ? bots.filter { profile == nil || $0.id == profile } : []
+-        let available = mainBots.filter { bot in
+-            let kind: DrawerChatFilter? = bot.needsInput != nil ? .needsYou : bot.isWorking ? .working : bot.unread ? .unread : nil
+-            if let kind { counts[kind, default: 0] += 1 }
+-            return (filter == nil || filter == kind) && (query.isEmpty ? kind != nil : bot.name.localizedStandardContains(query))
+-        }
+         activity.globalNeeds += bots.filter { $0.needsInput != nil }.count
+         toolbar.update(counts: counts, selected: filter, placeholder: profile == nil && selected == nil ? "Search all chats" : "Search \(name)")
+         var next: [Section] = []
+@@ -2367,18 +2372,55 @@
+ 
+ // MARK: - Row cell
+ 
++/// Draw a single inset pixel between siblings. Grouped table separators also outline
++/// whole sections, which would put lines across the drawer's translucent background.
++private class DrawerListCell: UITableViewCell {
++    private let rule = UIView()
++    var ruleInset: CGFloat? { didSet { setNeedsLayout() } }
++
++    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
++        super.init(style: style, reuseIdentifier: reuseIdentifier)
++        rule.isUserInteractionEnabled = false
++        rule.backgroundColor = HQPalette.separator
++        addSubview(rule)
++    }
++
++    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
++
++    override func layoutSubviews() {
++        super.layoutSubviews()
++        rule.isHidden = ruleInset == nil
++        guard let ruleInset else { return }
++        let end = DrawerRowCell.contentInset
++        rule.frame = CGRect(x: effectiveUserInterfaceLayoutDirection == .rightToLeft ? end : ruleInset,
++                            y: 0, width: max(0, bounds.width - ruleInset - end),
++                            height: HQShape.pixel(traitCollection.displayScale))
++    }
++}
++
+ /// One drawer row: a rounded highlight that hugs the panel's edges, a leading mark (the bot's tile for Bot Chat, a
+ /// status dot for a chat), the title with its time across from it, and one line of detail underneath.
+-private final class DrawerRowCell: UITableViewCell {
++private final class DrawerRowCell: DrawerListCell {
+     static let reuse = "DrawerRowCell"
+     /// Inset of the rounded highlight from the panel's edges.
+     static let pillInset: CGFloat = 10
+     /// Where row content (and the section headers, and the header's face) starts.
+-    static let contentInset: CGFloat = 22
++    static let contentInset: CGFloat = 18
++    static let chatIndent: CGFloat = 16
++    static let botIndent: CGFloat = 44
+ 
+     private let pill = UIView()
+     private let tile = UIView()
+-    private let tileGlyph = UIImageView()
++    // Most cells are ordinary chats. Only mount the live face renderer for a Bot row.
++    private lazy var face: HeadView = {
++        let view = HeadView(side: 34)
++        view.isAccessibilityElement = false
++        view.isUserInteractionEnabled = false
++        view.frame = tile.bounds
++        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        tile.insertSubview(view, at: 0)
++        return view
++    }()
+     private let tileBadge = UIView()
+     private let dotView = UIImageView()
+     private let titleLabel = UILabel()
+@@ -2389,7 +2431,6 @@
+     private let textColumn = UIView()
+ 
+     private var isCurrentRow = false
+-    private var tileWidth: NSLayoutConstraint!
+     private var dotWidth: NSLayoutConstraint!
+     private var markGap: NSLayoutConstraint!
+     private var detailTop: NSLayoutConstraint!
+@@ -2417,13 +2458,7 @@
+         pill.translatesAutoresizingMaskIntoConstraints = false
+         contentView.addSubview(pill)
+ 
+-        tile.layer.cornerRadius = 20
+-        tile.layer.cornerCurve = .continuous
+         tile.translatesAutoresizingMaskIntoConstraints = false
+-        tileGlyph.contentMode = .center
+-        tileGlyph.image = SessionStrip.robot(side: 20)
+-        tileGlyph.translatesAutoresizingMaskIntoConstraints = false
+-        tile.addSubview(tileGlyph)
+         tileBadge.layer.cornerRadius = 6
+         tileBadge.layer.borderWidth = 2
+         tileBadge.translatesAutoresizingMaskIntoConstraints = false
+@@ -2461,13 +2496,15 @@
+         contentView.addSubview(textColumn)
+ 
+         let inset = Self.contentInset
+-        tileWidth = tile.widthAnchor.constraint(equalToConstant: 40)
+         dotWidth = dotView.widthAnchor.constraint(equalToConstant: 10)
+-        markGap = textColumn.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 8)
++        markGap = textColumn.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: inset + Self.chatIndent)
+         detailTop = detailLabel.topAnchor.constraint(equalTo: titleRow.bottomAnchor, constant: 2)
+         dotCenter = dotView.centerYAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor, constant: -5)
+ 
++        let padding = textColumn.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8)
++        padding.priority = .defaultLow
+         NSLayoutConstraint.activate([
++            padding,
+             pill.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Self.pillInset),
+             pill.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Self.pillInset),
+             pill.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1),
+@@ -2475,10 +2512,8 @@
+ 
+             tile.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: inset),
+             tile.centerYAnchor.constraint(equalTo: textColumn.centerYAnchor),
+-            tileWidth,
++            tile.widthAnchor.constraint(equalToConstant: 34),
+             tile.heightAnchor.constraint(equalTo: tile.widthAnchor),
+-            tileGlyph.centerXAnchor.constraint(equalTo: tile.centerXAnchor),
+-            tileGlyph.centerYAnchor.constraint(equalTo: tile.centerYAnchor),
+             tileBadge.widthAnchor.constraint(equalToConstant: 12),
+             tileBadge.heightAnchor.constraint(equalToConstant: 12),
+             tileBadge.trailingAnchor.constraint(equalTo: tile.trailingAnchor, constant: 1),
+@@ -2490,8 +2525,9 @@
+ 
+             markGap,
+             textColumn.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -inset),
+-            textColumn.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 11),
+-            textColumn.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -11),
++            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
++            textColumn.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 8),
++            textColumn.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+ 
+             titleRow.leadingAnchor.constraint(equalTo: textColumn.leadingAnchor),
+             titleRow.trailingAnchor.constraint(equalTo: textColumn.trailingAnchor),
+@@ -2505,14 +2541,12 @@
+     }
+ 
+     /// The Bot Chat row: the bot's tile leads, with a corner badge while it works or has a reply not read.
+-    func configureBot(_ look: DrawerRowLook) {
++    func configureBot(_ look: DrawerRowLook, bot: Bot?, profile: String, accountID: String?) {
+         tile.isHidden = false
+-        tileWidth.constant = 40
++        face.configure(raw: bot?.head, profile: profile, accountId: accountID, follows: false)
+         dotView.isHidden = true
+         dotView.image = nil
+-        markGap.isActive = false
+-        markGap = textColumn.leadingAnchor.constraint(equalTo: tile.trailingAnchor, constant: 12)
+-        markGap.isActive = true
++        markGap.constant = Self.contentInset + Self.botIndent
+         if case .dot(let color) = look.mark {
+             tileBadge.isHidden = false
+             tileBadge.backgroundColor = color
+@@ -2533,16 +2567,14 @@
+         } else {
+             dotView.image = nil
+         }
+-        markGap.isActive = false
+-        markGap = textColumn.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 8)
+-        markGap.isActive = true
++        markGap.constant = Self.contentInset + Self.chatIndent
+         apply(look)
+     }
+ 
+     private func apply(_ look: DrawerRowLook) {
+         isCurrentRow = look.current
+-        let weight: UIFont.Weight = look.current || look.emphasized ? .semibold : .regular
+-        titleLabel.font = HQFont.preferred(.body).pagesWeight(weight)
++        let weight: UIFont.Weight = look.current || look.emphasized ? .semibold : .medium
++        titleLabel.font = HQFont.preferred(.callout).pagesWeight(weight)
+         titleLabel.text = look.title
+         titleLabel.textColor = HQPalette.label
+ 
+@@ -2556,10 +2588,8 @@
+         detailLabel.text = look.detail
+         detailLabel.textColor = look.detailColor
+         detailLabel.isHidden = look.detail == nil
+-        detailTop.constant = look.detail == nil ? 0 : 2
+-
+-        tile.backgroundColor = HQPalette.tint.withAlphaComponent(look.current ? 0.18 : 0.12)
+-        tileGlyph.tintColor = HQPalette.tint
++        detailTop.constant = look.detail == nil ? 0 : 1
++
+         tileBadge.layer.borderColor = HQPalette.plainPage.resolvedColor(with: traitCollection).cgColor
+ 
+         accessibilityValue = look.accessibilityValue
+--- a/App/Chat/DrawerToolbar.swift
++++ b/App/Chat/DrawerToolbar.swift
+@@ -103,7 +103,7 @@
+         cancel.heightAnchor.constraint(equalToConstant: 44).isActive = true
+         field.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+         heightAnchor.constraint(equalToConstant: 44).isActive = true
+-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self]) { (view: DrawerToolbar, _) in
++        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, ThemeGenerationTrait.self]) { (view: DrawerToolbar, _) in
+             view.render()
+         }
+         render()
+@@ -157,6 +157,13 @@
+     }
+ 
+     private func render() {
++        let traits = traitCollection
++        let set = ThemeTable.set(generation: traits[ThemeGenerationTrait.self])
++        let high = traits.accessibilityContrast == .high || HQAccessibility.overrides.contrast
++        let dark = traits.userInterfaceStyle == .dark
++        let tokens = set.isStandardLook && high
++            ? (dark ? ThemedColor.increasedDark : ThemedColor.increasedLight)
++            : set.tokens(dark: dark, increaseContrast: high)
+         for (kind, view) in zip(filters, countsBar.arrangedSubviews) {
+             guard let button = view as? UIButton else { continue }
+             let picked = selected == kind
+@@ -169,10 +176,18 @@
+             config.imagePadding = 5
+             config.contentInsets = .init(top: 0, leading: 3, bottom: 0, trailing: 3)
+             config.titleLineBreakMode = .byClipping
+-            config.baseForegroundColor = picked ? HQPalette.label : (count == 0 ? HQPalette.label2 : HQPalette.label)
++            let accent: RGBA = switch kind {
++            case .needsYou: tokens.orange
++            case .working: tokens.green
++            default: tokens.tint
++            }
++            let opacity = picked ? 0.18 : (count > 0 ? 0.10 : 0.065)
++            let fill = accent.alpha(opacity).over(tokens.page.over(.white))
++            config.baseForegroundColor = count == 0 && !picked ? HQPalette.label2
++                : ThemeMath.readable(accent, text: tokens.label, on: [fill], ratio: high ? 7 : 4.5).uiColor
+             config.background.cornerRadius = 16
+             config.background.backgroundInsets = .init(top: 6, leading: 0, bottom: 6, trailing: 0)
+-            config.background.backgroundColor = ink.withAlphaComponent(picked ? 0.23 : count > 0 ? 0.1 : 0.065)
++            config.background.backgroundColor = ink.withAlphaComponent(opacity)
+             config.background.strokeColor = picked ? ink : .clear
+             config.background.strokeWidth = picked ? 1 : 0
+             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in

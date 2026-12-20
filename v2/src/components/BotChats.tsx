@@ -1,11 +1,12 @@
+import { chatWorking } from '../shared/kanbanCards'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
-import { threadList } from '../threadViews'
+import { threadMeta } from '../threadViews'
 import {useChatMenu} from './SessionMenu'
-import {sessionPage,shortcutRows} from '../sessionPage'
-import {useGatewayScope,useProfileResults} from './sessionDirectory'
+import {shortcutRows} from '../sessionPage'
+import {fetchSessionsPage,SESSIONS_TTL_MS,useGatewayScope,useProfileResults} from './sessionDirectory'
 import {mergeSession,ordinaryChat,primaryChat} from '../shared/sessionVisibility'
 import { composerMessage } from '../shared/backgroundText'
-import {useEffect,useState} from 'react'
+import {useEffect,useMemo,useState} from 'react'
 import {History,CornerDownRight,Pin,MinusCircle,MessageCircle} from 'lucide-react'
 import {get,modal,pref,selectBot,useHQ,type Preferences} from '../store'
 import {cardsFor,cardId} from '../shared/chatCards'
@@ -49,9 +50,11 @@ function needsChoice(t: Thread) {
 export async function awaitingChoice(t: Thread) {
  return (await needsChoice(t)) > Date.now()
 }
-export function useAttention(profile?:string){
- const [keys,apply]=useState<Set<string>>(()=>new Set())
+const EMPTY_KEYS: Set<string> = new Set()
+export function useAttention(profile?:string, enabled = true){
+ const [keys,apply]=useState<Set<string>>(()=>EMPTY_KEYS)
  useEffect(()=>{
+  if (!enabled) return
   let version=0
   let soon: ReturnType<typeof setTimeout> | undefined
   let expiry: ReturnType<typeof setTimeout> | undefined
@@ -79,7 +82,7 @@ export function useAttention(profile?:string){
   const schedule=()=>{soon ??= setTimeout(run,140)}
   schedule()
   const off=useHQ.subscribe((s,old)=>{
-   if(soon || windowHidden() || threadList(s)===threadList(old))return
+   if(soon || windowHidden() || threadMeta(s)===threadMeta(old))return
    const entries=Object.entries(s.threads)
    if(entries.length!==Object.keys(old.threads).length || entries.some(([key,t])=>{
     const prior=old.threads[key]
@@ -90,8 +93,8 @@ export function useAttention(profile?:string){
   })
   onVisibilityChange(run)
   return ()=>{version++;off();clearTimeout(soon);clearTimeout(expiry);offVisibilityChange(run)}
- },[profile])
- return keys
+ },[profile, enabled])
+ return enabled ? keys : EMPTY_KEYS
 }
 export function ChatPlacement(){
  const p=useHQ(s=>s.prefs)
@@ -121,9 +124,14 @@ export function shortcutAction(bot:Bot,id:string):Action{
  }}
 }
 export function BotChats({bot}:{bot:Bot}){
- const prefs=useHQ(s=>s.prefs)
- const mode=placement(prefs.botChats[bot.id]??prefs.chatsUnder)
- const ids=shortcuts(prefs.sessionPrefs.botChatShortcuts).filter(r=>r.profile===bot.id).map(r=>r.id)
+ const botChat=useHQ(s=>s.prefs.botChats[bot.id])
+ const chatsUnder=useHQ(s=>s.prefs.chatsUnder)
+ const savedShortcuts=useHQ(s=>s.prefs.sessionPrefs.botChatShortcuts)
+ const mode=placement(botChat??chatsUnder)
+ const ids=useMemo(
+  ()=>shortcuts(savedShortcuts).filter(r=>r.profile===bot.id).map(r=>r.id),
+  [savedShortcuts,bot.id],
+ )
  if(mode==='off'&&!ids.length)return null
  return <Children bot={bot} mode={mode} ids={ids}/>
 }
@@ -133,32 +141,41 @@ function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
  const {pending,version}=useSessionChanges()
  const selected=useHQ(s=>s.noChat ? undefined : s.key)
  const online=useHQ(s=>s.status==='online')
- const threads=useHQ(threadList)
- const needs=useAttention(profile)
+ const threads=useHQ(threadMeta)
+ const cards=useHQ(s=>s.chatCards)
+ const needs=useAttention(profile,online)
  const owner=useGatewayScope()
- const directory=useProfileResults([profile],async (profile,signal)=>{
-   const [stored,live]=await Promise.all([sessionPage({profile},false,signal),window.hq.call('sessions',{profile,scope:'live'}).catch(()=>({sessions:[]}))])
+ const idsKey=useMemo(()=>ids.join('\0'),[ids])
+ const directory=useProfileResults([profile],async (profile,signal,force)=>{
+   const [stored,live]=await Promise.all([
+     fetchSessionsPage(owner,profile,'stored',{force,signal}),
+     fetchSessionsPage(owner,profile,'live',{force}).catch(()=>({sessions:[]})),
+   ])
    const rows=[...stored.sessions,...live.sessions]
    const more=!!stored.next_cursor
    if(ids.length)rows.push(...await shortcutRows(profile,ids,rows,stored.next_cursor,signal))
    return {rows,more}
- },[owner,profile],[version,ids,bot.lastActive],online)
+ },[owner,profile,idsKey],[version],online,{id:'botchats:'+idsKey,domain:'sessions',ttlMs:SESSIONS_TTL_MS})
  const page=directory.value?.results.get(profile)
- if(!online||!page)return null
- const marks=sessionListMarks(profile)
- const rows=new Map<string,SessionRow>()
- for(const row of page.rows){
-   const sid=storedId(row)
-   if(!sid||primaryChat(row,bot.session,threads[keyFor(profile)]?.sid)||pending.some(p=>p.profile===profile&&p.sid===sid))continue
-   rows.set(sid,mergeSession(rows.get(sid),row))
- }
- const {shown,more}=underBot([...rows].filter(([id,r])=>ordinaryChat(r)&&ordinaryChat({id,source:threads[keyFor(profile,id)]?.source||marks[id]?.source})).map(([sid,row])=>{
-   const key=keyFor(profile,sid),thread=threads[key]
-   return {sid,name:row.title||'Untitled chat',time:millis(row.last_active_at??row.started_at),
-    running:!!(row.running||thread?.running),unread:!!(row.unread??marks[sid]?.unread),
-    pinned:!!(row.pinned??marks[sid]?.pinned),attention:!!thread?.prompts.length||needs.has(key)}
- }),mode,ids)
- if(!shown.length)return null
+ const {rows,shown,more}=useMemo(()=>{
+   if(!page)return {rows:new Map<string,SessionRow>(),shown:[],more:0}
+   const marks=sessionListMarks(profile)
+   const map=new Map<string,SessionRow>()
+   const mainSid=threads[keyFor(profile)]?.sid
+   for(const row of page.rows){
+     const sid=storedId(row)
+     if(!sid||primaryChat(row,bot.session,mainSid)||pending.some(p=>p.profile===profile&&p.sid===sid))continue
+     map.set(sid,mergeSession(map.get(sid),row))
+   }
+   const list=underBot([...map].filter(([id,r])=>ordinaryChat(r)&&ordinaryChat({id,source:threads[keyFor(profile,id)]?.source||marks[id]?.source})).map(([sid,row])=>{
+     const key=keyFor(profile,sid),thread=threads[key]
+     return {sid,name:row.title||'Untitled chat',time:millis(row.last_active_at??row.started_at),
+      running:!!(row.running||thread?.running||chatWorking(cards,thread,sid,row.id,row.session_id)),unread:!!(row.unread??marks[sid]?.unread),
+      pinned:!!(row.pinned??marks[sid]?.pinned),attention:!!thread?.prompts.length||needs.has(key)}
+   }),mode,ids)
+   return {rows:map,...list}
+ },[page,profile,bot.session,threads,pending,cards,needs,mode,ids])
+ if(!online||!page||!shown.length)return null
  return <div className="bot-children" role="group" aria-label={'Chats under '+bot.name}>
   {menu.view}
   {shown.map(c=><button type="button" key={c.sid} aria-current={selected===keyFor(profile,c.sid)}

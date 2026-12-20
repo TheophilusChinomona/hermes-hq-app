@@ -90,6 +90,11 @@ export function silentAnswer(value: string) {
   return /^(?:\[[^\[\]()]+\]|\([^\[\]()]+\))$/.test(s) && standIn.test(s)
 }
 
+// History may spell out the silent marker instead of returning its token.
+export function silentRun(value: string) {
+  return value.trim() === 'Nothing to report — this run was silent' || silentAnswer(value)
+}
+
 export function responseText(text: string, streaming = false) {
   const safe = publicAnswer(text, streaming)
   if (silentAnswer(safe)) return ''

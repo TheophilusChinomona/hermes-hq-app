@@ -1,0 +1,232 @@
+diff --git a/App/Chat/Attachments/AttachmentBubbleLayout.swift b/App/Chat/Attachments/AttachmentBubbleLayout.swift
+--- a/App/Chat/Attachments/AttachmentBubbleLayout.swift
++++ b/App/Chat/Attachments/AttachmentBubbleLayout.swift
+@@ -198,7 +198,10 @@
+             guard case .media(let r) = block, r.allSatisfy({ $0.kind == .image }) else { return nil }
+             refs += r
+         }
+-        guard !refs.isEmpty else { return nil }
++        // A failed picture needs the normal media layout even in a photo-only reply.
++        guard !refs.isEmpty, !refs.contains(where: { ref in
++            ref.attachment.gatewayPath.flatMap { b.mediaUnavailable[$0] } != nil
++        }) else { return nil }
+         var photo = b
+         photo.media = refs.map { MediaItem(attachment: sized($0.attachment, b.mediaSizes), index: -1, context: b.mediaContext, label: $0.label) }
+         photo.text = ""
+diff --git a/App/Chat/Attachments/MarkdownMedia.swift b/App/Chat/Attachments/MarkdownMedia.swift
+--- a/App/Chat/Attachments/MarkdownMedia.swift
++++ b/App/Chat/Attachments/MarkdownMedia.swift
+@@ -169,7 +169,9 @@
+     static func words(_ error: MediaLoadError) -> String {
+         switch error {
+         case .forbidden: return "Image · your gateway keeps this file private"
+-        default: return "Image · not on your gateway"
++        case .notFound: return "Image · not on your gateway"
++        case .tooLarge: return "Image · too large to preview"
++        default: return "Image · preview unavailable"
+         }
+     }
+ }
+diff --git a/App/Chat/Attachments/MediaTileView.swift b/App/Chat/Attachments/MediaTileView.swift
+--- a/App/Chat/Attachments/MediaTileView.swift
++++ b/App/Chat/Attachments/MediaTileView.swift
+@@ -11,7 +11,7 @@
+ @MainActor protocol MediaTileHost: AnyObject {
+     func tileTapped(_ tile: MediaTileView)
+     func tileLearnedSize(_ tile: MediaTileView, width: Int, height: Int)
+-    /// The gateway answered that it has no such file, or keeps it private: a reply's picture becomes a file row.
++    /// A reply photo without a usable image becomes a file row.
+     func tileUnavailable(_ tile: MediaTileView, error: MediaLoadError)
+ }
+ 
+@@ -327,8 +327,8 @@
+                 self.spinner.stopAnimating()
+                 let mapped = error as? MediaLoadError
+                 if mapped == .tooLarge { self.showTooLarge() } else if self.imageView.image == nil { self.showFailure() }
+-                if let mapped, mapped == .notFound || mapped == .forbidden, item.attachment.gatewayPath != nil, item.index < 0, item.generated == nil {
+-                    self.host?.tileUnavailable(self, error: mapped)
++                if self.imageView.image == nil, item.attachment.gatewayPath != nil, item.index < 0, item.generated == nil {
++                    self.host?.tileUnavailable(self, error: mapped ?? .unreachable)
+                 }
+             }
+         }
+diff --git a/App/Chat/Cells/PageCardView.swift b/App/Chat/Cells/PageCardView.swift
+--- a/App/Chat/Cells/PageCardView.swift
++++ b/App/Chat/Cells/PageCardView.swift
+@@ -12,7 +12,8 @@
+     nonisolated static let pictureHeight: CGFloat = MacIdiom.pt(260)
+     nonisolated static let widest: CGFloat = MacIdiom.pt(480)
+     #else
+-    nonisolated static let pictureHeight: CGFloat = MacIdiom.pt(200)
++    // HQ 2 opens the page from its caption. Even a snapshot would read the file.
++    nonisolated static let pictureHeight: CGFloat = 0
+     nonisolated static let widest: CGFloat = MacIdiom.pt(340)
+     #endif
+     nonisolated static let padH: CGFloat = MacIdiom.pt(12)
+@@ -117,7 +118,7 @@
+     private func showPinned() {
+         guard let context, let path = ref?.attachment.gatewayPath else { pinBadge.isHidden = true; return }
+         let pinned = ArtifactPins.of(accountId: context.accountId).isPinned(profile: context.profile, value: path)
+-        pinBadge.isHidden = !pinned || folded
++        pinBadge.isHidden = !pinned || folded || Self.pictureHeight == 0
+         accessibilityValue = pinned ? "Pinned" : nil
+     }
+ 
+@@ -145,15 +146,16 @@
+         watchOpening(ref, context: context)
+         showName(ref, context: context)
+         openGlyph.image = UIImage(systemName: folded ? "arrow.down" : "arrow.up.left.and.arrow.down.right")
+-        for view in [pictureFrame, rule] as [UIView] { view.isHidden = folded }
+-        if folded { skeleton.vanish(animated: false) }
++        let captionOnly = folded || Self.pictureHeight == 0
++        for view in [pictureFrame, rule] as [UIView] { view.isHidden = captionOnly }
++        if captionOnly { skeleton.vanish(animated: false) }
+         setNeedsLayout()
+         guard !same else { showPinned(); return }
+         self.ref = ref
+         self.context = context
+         themeKey = nextThemeKey
+         showPinned()
+-        if folded { return }
++        if captionOnly { return }
+         if building, picture.image == nil { show(nil) } else { loadPicture() }
+     }
+ 
+@@ -205,6 +207,7 @@
+     }
+ 
+     private func loadPicture() {
++        guard Self.pictureHeight > 0 else { return }
+         // [page-fail] No chat context (a group room) or no gateway path: nothing will ever be pictured, so no shimmer.
+         guard let ref, let context, let path = ref.attachment.gatewayPath else { show(nil, failed: true); return }
+         #if DEBUG
+diff --git a/App/Chat/Cells/VideoCardView.swift b/App/Chat/Cells/VideoCardView.swift
+--- a/App/Chat/Cells/VideoCardView.swift
++++ b/App/Chat/Cells/VideoCardView.swift
+@@ -370,7 +370,14 @@
+             return
+         }
+ 
+-        loadPoster()
++        // A reply alone cannot start a video download, even for a poster.
++        if let context, let path = ref.attachment.gatewayPath,
++           let hit = VideoThumbnails.shared.cached(path: path, name: ref.attachment.name, context: context) {
++            applyPoster(hit)
++        } else {
++            state = .idle
++            updateVisuals()
++        }
+     }
+ 
+     func reset() {
+@@ -421,55 +428,6 @@
+     }
+ 
+     // MARK: Poster loading
+-
+-    private func loadPoster() {
+-        guard let ref, let context, let path = ref.attachment.gatewayPath else {
+-            state = .failed
+-            updateVisuals()
+-            return
+-        }
+-        let name = ref.attachment.name
+-        if let hit = VideoThumbnails.shared.cached(path: path, name: name, context: context) {
+-            applyPoster(hit)
+-            if hit.fileURL != nil { return }
+-        } else {
+-            state = .loadingPoster
+-            updateVisuals()
+-        }
+-
+-        posterTask?.cancel()
+-        posterTask = Task { [weak self] in
+-            do {
+-                let poster = try await VideoThumbnails.shared.load(path: path, name: name, context: context, prefetch: true)
+-                guard let self, !Task.isCancelled, self.ref?.attachment.gatewayPath == path else { return }
+-                self.applyPoster(poster)
+-                if poster.fileURL == nil, (poster.meta.byteSize ?? 0) <= MediaLoader.videoPrefetchCeiling,
+-                   let url = try? await MediaLoader.shared.prefetchVideo(path: path, name: name, context: context),
+-                   !Task.isCancelled, self.ref?.attachment.gatewayPath == path {
+-                    self.fileURL = url
+-                }
+-            } catch is CancellationError {
+-            } catch let error as MediaLoadError {
+-                guard let self, !Task.isCancelled, self.ref?.attachment.gatewayPath == path else { return }
+-                switch error {
+-                case .tooLarge:
+-                    // Bigger than the 64 MB prefetch ceiling: stay clean and wait for an explicit tap.
+-                    self.state = .needsTapToLoad
+-                case .forbidden:
+-                    self.state = .unavailable("Video · your gateway keeps this file private")
+-                case .notFound:
+-                    self.state = .unavailable("Video · not on your gateway")
+-                default:
+-                    self.state = .failed
+-                }
+-                self.updateVisuals()
+-            } catch {
+-                guard let self, !Task.isCancelled, self.ref?.attachment.gatewayPath == path else { return }
+-                self.state = .failed
+-                self.updateVisuals()
+-            }
+-        }
+-    }
+ 
+     private func applyPoster(_ poster: VideoPoster) {
+         meta = poster.meta
+diff --git a/App/Chat/Render/MarkdownRenderer.swift b/App/Chat/Render/MarkdownRenderer.swift
+--- a/App/Chat/Render/MarkdownRenderer.swift
++++ b/App/Chat/Render/MarkdownRenderer.swift
+@@ -470,39 +470,19 @@
+             if phoneProposals && appendPhoneProposals(in: p) { return }
+             if let refs = MarkdownMedia.mediaOnly(p) {                       // [attachments] spec §7.5
+                 flush()
+-                // A settled reply's pages: each a page card (the desktop draws them live in the reply).
+-                if pageCards, refs.allSatisfy(MarkdownRenderer.isPage) {
+-                    out.append(contentsOf: refs.map(MarkdownBlock.pageCard))
+-                    return
+-                }
+-                // Videos in a reply: rich inline player cards (`VideoCardView`). Mixed paragraphs keep images/files in `.media`.
+-                if pageCards, refs.contains(where: MarkdownRenderer.isVideo) {
+-                    var pending: [MediaRef] = []
+-                    func flushPending() {
+-                        guard !pending.isEmpty else { return }
+-                        if case .media(let before)? = out.last {
+-                            out[out.count - 1] = .media(before + pending)
+-                        } else {
+-                            out.append(.media(pending))
+-                        }
+-                        pending = []
++                // Keep an album together, but never move a picture ahead of a
++                // page, recording or other file delivered on the preceding line.
++                for ref in refs {
++                    if pageCards, MarkdownRenderer.isPage(ref) {
++                        out.append(.pageCard(ref))
++                    } else if pageCards, MarkdownRenderer.isVideo(ref) {
++                        out.append(.videoCard(ref))
++                    } else if case .media(let before)? = out.last,
++                              (before.last?.kind == .image) == (ref.kind == .image) {
++                        out[out.count - 1] = .media(before + [ref])
++                    } else {
++                        out.append(.media([ref]))
+                     }
+-                    for ref in refs {
+-                        if MarkdownRenderer.isVideo(ref) {
+-                            flushPending()
+-                            out.append(.videoCard(ref))
+-                        } else {
+-                            pending.append(ref)
+-                        }
+-                    }
+-                    flushPending()
+-                    return
+-                }
+-                // Pictures one paragraph after another, nothing between, are one set (a grid; the viewer pages them).
+-                if case .media(let before)? = out.last {
+-                    out[out.count - 1] = .media(before + refs)
+-                } else {
+-                    out.append(.media(refs))
+                 }
+                 return
+             }

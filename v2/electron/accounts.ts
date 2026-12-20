@@ -148,7 +148,7 @@ export class GatewayAccounts {
     if (id !== '') this.find(id)
     if (this.read().active !== id) this.save({ ...this.read(), active: id })
   }
-  add(credentials: RemoteCredentials, name: string) {
+  add(credentials: RemoteCredentials, name: string, linkingFrom?: string) {
     if (!isRemoteCredentials(credentials)) throw new Error('Incomplete gateway sign-in.')
     const { accounts } = this.read()
     const prior = accounts.find(
@@ -156,9 +156,11 @@ export class GatewayAccounts {
         (a.credentials.provider??'nous')===(credentials.provider??'nous'),
     )
     const id = prior?.id ?? randomUUID()
+    if (id === linkingFrom) throw Error('This is the current gateway. Sign in to a different gateway.')
     const label = name.trim().slice(0, 64) || prior?.name || new URL(credentials.base).hostname
     const entry = { id, credentials, name: label }
-    this.save({ active: id, accounts: [entry, ...accounts.filter((a) => a !== prior)] })
+    const active = linkingFrom === undefined ? id : this.read().active
+    this.save({ active, accounts: [entry, ...accounts.filter((a) => a !== prior)] })
     this.dropSession(id)
     return id
   }
@@ -209,7 +211,7 @@ export class GatewayAccounts {
   }
   // Adding another device on an existing endpoint must never inherit its
   // chats or approvals. Only an explicit sign-in for that saved device can.
-  addOpenClaw(base: string, device: OpenClawCredentials, name: string, existing?: string) {
+  addOpenClaw(base: string, device: OpenClawCredentials, name: string, existing?: string, stayInPicker = false) {
     if (openClawAddress(base) !== base || !isDeviceGrant(device)) throw Error('Incomplete OpenClaw sign-in.')
     if (existing) {
       const previous = this.openClaw(existing)
@@ -219,7 +221,7 @@ export class GatewayAccounts {
     const id = existing || randomUUID()
     const label = name.trim().slice(0, 64) || (existing && this.name(existing)) || new URL(base).hostname
     const entry = {id, name: label, credentials: {base,device}}
-    this.save({active:id,accounts:[entry,...this.read().accounts.filter(a=>a.id!==id)]})
+    this.save({active:stayInPicker ? this.read().active : id,accounts:[entry,...this.read().accounts.filter(a=>a.id!==id)]})
     return id
   }
   rotateOpenClaw(id: string, previous: ClawAccount, device: OpenClawCredentials) {

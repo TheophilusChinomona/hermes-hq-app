@@ -122,6 +122,12 @@
   align-items: center;
   gap: var(--gap-compact);
 }
+.other-sessions .session-pair,
+.sessions-surface.sidebar .session-conversation:not(.project-conversation),
+.project-directory .session-pair {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
 .other-sessions .session-filters {
   justify-content: space-between;
   margin: 10px 0;

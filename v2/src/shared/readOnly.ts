@@ -7,7 +7,7 @@ export const readOnlyMessage='Read-only gateway. Open Gateways to allow changes.
 const reads=new Set<keyof Ops>([
   'historyThumbnail',
   'commandHistory','referenceList','referenceReview','cancelUpload',
-  'reviewAppUpdate', 'clawUpdates',
+  'reviewAppUpdate', 'clawUpdates', 'guideBookmark',
   'dockIcon','speechStatus','systemChat','shareMenuSettings','desktopMenu','closeWindow','host','gatewayInfo','localRoster','preview','history','sessions','searchMessages','taskReminders','reminderSchedule','taskPage','tasks',
   'connectorHealth','marketplace','skillInfo','serverFilters','toolOptions','toolModels','toolsetUsage','endpoints','skillContent','learningGraph','learningRecord','clawCommands','clawRead','clawAnalytics','clawUsageDetail','clawUsage','maintenanceCheck','maintenanceReceipt','maintenanceStatus','billing','gatewayUsage','mergedChats','projectReview','agentUsage','agentLogs','agentConfig','agentCommands','agentCardEvidence','artifactList','remotePreview','replyImage','artifactPreview','tilePreview','tileWindow','getGroupFile',
   'toolOutput','modelContext','modelControls','recentChats','keepChats','clearChats','draftIndex','draftFiles','restoreFiles','recoveryList',
@@ -19,7 +19,7 @@ const reads=new Set<keyof Ops>([
 ])
 const queries=new Set<RpcName>([
   'complete.slash',
-  'profiles.describe','profiles.get_asset','projects.list','projects.project_sessions','session.context_breakdown',
+  'profiles.describe','profiles.get_asset','projects.list','projects.tree','projects.project_sessions','session.context_breakdown',
   'session.control.read','rollback.list','rollback.diff','inbox.list','subagent.tail','learning.frames','insights.get',
   'bot_delivery.list','delegation.status','session.foreign.list','session.foreign.preview','subagent.list','process.list','plugins.list','mcp.servers.status','commands.catalog','setup.status','setup.runtime_check','mcp.catalog',
   'model.options','session.stats','usage.bars','connectors.catalog','connectors.list','connectors.operation.status',
@@ -30,7 +30,7 @@ export function allowsRead(key:keyof Ops,payload:unknown){
   const q=record(payload)
   switch(key){
     case 'linkedBots':return true
-    case 'linkedChat':return q.action==='open'||q.action==='close'
+    case 'linkedChat':return ['open','close','sessions','saveFile','remove'].includes(String(q.action))||(q.action==='select'&&!q.fresh)
     case 'favoriteStatus':return true
     // A local, already authorized call can always be stopped, including after a mode switch.
     case 'macShortcut':return q.action==='ready'||q.action==='reply'
@@ -66,7 +66,7 @@ export function allowsRead(key:keyof Ops,payload:unknown){
     case 'managePlugin':return q.action==='summary'||q.action==='updates'||q.action==='cancel'
     case 'checkins':return q.action==='overview'
     case 'deck':return q.action==='read'
-    case 'watchBoard':return true
+    case 'agentChatCards':case 'watchBoard':return true
     case 'agentBoard':return !q.manage&&!q.newBoard&&!q.create
     case 'agentTask':case 'pluginAction':return !q.change
     case 'agentPairing':case 'agentKeys':case 'agentWebhooks':case 'agentAdvanced':case 'agentChannels':case 'agentMemory':return !q.edit

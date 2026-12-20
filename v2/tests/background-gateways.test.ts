@@ -132,3 +132,28 @@ test('a failed or late background read cannot cross into a replacement window or
   bg.closed('', [mark('default')])
   assert.equal(bg.refresh(''), undefined)
 })
+
+test('unread work in a closed gateway uses only its roster and respects manual marks', async (t) => {
+  const samples = [
+    ['silent', '[Cron delivery: daily-check]\n[SILENT]'],
+    ['report', '[Cron delivery: daily-check]\nOpen the window.'],
+    ['wake', '[Scheduled wake: daily-check]\nCheck lights.'],
+    ['internal', "Message from agent 'ivy': Internal request"],
+    ['manual', 'NO_REPLY'],
+    ['unknown', ''],
+  ]
+  const bg = new BackgroundGateways(() => () => ({
+    start() {}, drain() {}, kill() {},
+    async request(method: string) {
+      assert.equal(method, 'profiles.list')
+      return { profiles: samples.map(([name, preview]) => ({
+        name, canonical_session: { id: name, last_active: now + 5000, preview },
+      })) }
+    },
+  }) as unknown as GatewayClient, () => {})
+  t.after(() => bg.quit())
+  bg.option('studio', true)
+  bg.closed('studio', samples.map(([id]) => mark(id, id === 'manual')))
+  await bg.refresh('studio')
+  assert.deepEqual(bg.last('studio')?.bots.map(b => b.unread), [0, 1, 0, 0, 1, 1])
+})

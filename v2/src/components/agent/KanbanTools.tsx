@@ -23,8 +23,10 @@ export function useBoardUpdates<T extends { writable: boolean; board?: string }>
     let closed = false
     let reading = false
     let pending = false
+    let lastFocusRefresh = 0
     async function refresh() {
       if (closed || reading || windowHidden()) return
+      lastFocusRefresh = Date.now()
       reading = true
       try {
         const current = await read()
@@ -38,6 +40,10 @@ export function useBoardUpdates<T extends { writable: boolean; board?: string }>
           void refresh()
         }
       }
+    }
+    function focusRefresh() {
+      if (Date.now() - lastFocusRefresh < 300) return
+      void refresh()
     }
     function watch() {
       if (watching) void window.hq.call('watchBoard', { board: watching }).catch(() => {})
@@ -58,15 +64,15 @@ export function useBoardUpdates<T extends { writable: boolean; board?: string }>
     })
     watch()
     const id = setInterval(refresh, 8000)
-    window.addEventListener('focus', refresh)
-    onVisibilityChange(refresh)
+    window.addEventListener('focus', focusRefresh)
+    onVisibilityChange(focusRefresh)
     return () => {
       closed = true
       stop()
       if (watching) void window.hq.call('watchBoard', {}).catch(() => {})
       clearInterval(id)
-      window.removeEventListener('focus', refresh)
-      offVisibilityChange(refresh)
+      window.removeEventListener('focus', focusRefresh)
+      offVisibilityChange(focusRefresh)
     }
   }, [initial, paused, watching])
   // The helper reports file permissions. The gateway can also be read only

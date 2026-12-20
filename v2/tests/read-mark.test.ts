@@ -32,6 +32,9 @@ test('read sync drops an offline read on new activity, scopes writes, and never 
  await assert.rejects(gatewayReadMark(async p=>{if(p.method==='PATCH')throw Error('stale revision');return row},q,verify),/stale revision/)
 })
 test('an explicit unread differs from never read and an old watermark does not hide a later reply',()=>{
+ assert.equal(readChoice({watermark:1000,activity:11000},11000,false,undefined,900),'read')
+ assert.equal(readChoice({watermark:1000,activity:12000},11000,false,undefined,900),'unread')
+ assert.equal(readChoice({watermark:0,activity:11000},11000,false,undefined,0),'unread')
  assert.equal(readChoice({watermark:-1,activity:10},10,false),undefined)
  assert.equal(readChoice({watermark:0,activity:10},10,false),'unread')
  assert.equal(readChoice({watermark:0,activity:10},10,true),undefined)

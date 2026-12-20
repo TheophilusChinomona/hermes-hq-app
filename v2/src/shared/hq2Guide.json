@@ -1,0 +1,256 @@
+[
+  {
+    "id": "start",
+    "title": "Keep your existing work",
+    "steps": [
+      {
+        "label": "Start with the same gateway",
+        "text": "Your gateway is the computer or service that runs your Bots. HQ 2 can open the chats it still has. You don’t need to create a replacement Bot or set up another server."
+      },
+      {
+        "label": "Protect anything you haven’t sent",
+        "mac": "HQ 2 Preview has its own sign-ins and local files. Keep HQ 1 installed. Check its drafts, parked messages, voice memos and attachments. Keep a private copy of anything you still need.",
+        "mobile": "Update HQ in place. Check drafts, unsent messages and recordings on the device where you made them. Sign Out and Remove Gateway delete those local copies. Keep the app installed while you check your work."
+      },
+      {
+        "label": "Pick a conversation you recognize",
+        "text": "Remember its gateway, Bot, project and last reply. If two Bots have the same name, check the handle. You’ll use this chat to confirm you’re in the right account."
+      },
+      {
+        "label": "Treat changes as live",
+        "text": "Both versions can reach the same gateway. Sending a message, editing a Bot or changing a schedule there can affect your other devices. Reading this guide sends nothing."
+      }
+    ]
+  },
+  {
+    "id": "connect",
+    "title": "Reconnect to your Bots",
+    "steps": [
+      {
+        "label": "Already in a chat?",
+        "mac": "Check the gateway name at the bottom of Bots. Click it to switch windows or choose Add gateway. If a login expired, use Manage gateways → Sign in again. HQ Workspace, if installed, has its own sign-in.",
+        "mobile": "Check the name under the page title. To switch, tap the title when you have several gateways. In More → Settings, tap the gateway card for Sign In Again or Add Gateway. If HQ can’t read your saved sign-in, try again before removing anything."
+      },
+      {
+        "label": "Hermes on this Mac",
+        "mac": "If HQ already shows your local Bots, carry on. Otherwise choose Start Hermes, or Try again if you started it elsewhere. Local Hermes and an address pointing to a different computer can show different Bots."
+      },
+      {
+        "label": "Hermes at an address",
+        "text": "On Welcome, choose I have an address. Enter the same HTTPS address and port you used before, then sign in with the same account. If you used a private network, reconnect to it first. Keep the host awake."
+      },
+      {
+        "label": "Missing the address?",
+        "text": "Choose Help me connect my Bot → Copy message for Hermes. Paste it into your existing Hermes chat and review it before sending. Or ask whoever runs your gateway. Use Advanced setup for Cloud or SSH."
+      },
+      {
+        "label": "OpenClaw",
+        "mac": "Choose Connect to OpenClaw on Welcome or in More → Gateways. Use your setup code or gateway address. Verify the destination and approve only the matching pairing request. OpenClaw keeps its own history.",
+        "mobile": "Choose Connect to OpenClaw. Scan the gateway QR code, paste a setup code or enter the address. Verify the destination and approve only the matching pairing request. Pair each device separately."
+      }
+    ]
+  },
+  {
+    "id": "chats",
+    "title": "Find an old conversation",
+    "steps": [
+      {
+        "label": "Bots or Sessions?",
+        "mac": "Chat on the left brings back your Bot list. Press ⌘B if the list is hidden. Click a Bot for its main chat. Swipe left on its row or right-click and choose Chat history to see its conversations. For all Bots, use More → Sessions → Chats.",
+        "mobile": "Tap a Bot for its main chat. On Hermes, swipe left all the way on a Bot row to see its chats. Swipe partway for Chats, Mute or Unmute, and More. For all Bots, open Sessions. If the tab is hidden, look in More for Sessions or All Chats. On OpenClaw, look under Active and Archived in Sessions."
+      },
+      {
+        "label": "Search for a detail you remember",
+        "mac": "Press ⇧⌘F to search Sessions on this gateway. Try a title or a phrase from a reply. Open the matching chat and press ⌘F to search inside it. A blank New chat beside the list is a place to start another conversation.",
+        "mobile": "Open Sessions and use the magnifier to search. On Hermes, switch between Chats and Projects. On iPad, select a conversation in the list to see it alongside your work."
+      },
+      {
+        "label": "If the list looks empty",
+        "mac": "Clear the search and filters. Check All chats → Archived and Sessions → Projects. Under Sort and group chats, check Project chats in Recent. For a scheduled conversation, look in Inspector → Sessions → Filter sessions → Scheduled runs.",
+        "mobile": "Clear the search and filters. On Hermes, check the project, Other chats and the archive. For a scheduled run, look in Jobs. A missing shortcut or filtered list doesn’t mean the chat was deleted."
+      },
+      {
+        "label": "Check the last reply",
+        "text": "Compare it with the conversation you picked in HQ 1. If it’s different, check the gateway, Bot and chat again before sending anything or starting a new project."
+      }
+    ]
+  },
+  {
+    "id": "import",
+    "title": "Bring over local Mac drafts",
+    "steps": [
+      {
+        "label": "When to use Import from HQ",
+        "mac": "Skip this if you only need your gateway’s chats. To browse saved HQ 1 copies or recover unsent work, sign in to the original HTTPS Hermes gateway. Local Hermes, SSH and OpenClaw can’t match this import."
+      },
+      {
+        "label": "Make a private copy first",
+        "mac": "Quit HQ 1. In Finder, choose Go → Go to Folder and try ~/Library/Containers/com.charlesmcdowell.dispatch/Data/Library/. Copy its Application Support folder to a private location. Look for folders such as lists, drafts or transcripts. If they’re missing, stop and check your HQ 1 backup."
+      },
+      {
+        "label": "Review one account at a time",
+        "mac": "Open Settings → Backup & recovery → Import from HQ → Choose HQ folder. Select the copied Application Support folder. Check the gateway, counts, skipped items and incomplete histories. Some files appear by name only. Retrieve those from the original chat."
+      },
+      {
+        "label": "Choose any extras",
+        "mac": "Under Also restore on this Mac, select only the lists, preferences or read markers you want. Lists merge. Existing edits to matching items stay in place. Check sync first if you want these changes to stay local. Choose Import a copy or Cancel."
+      },
+      {
+        "label": "Read or restore",
+        "mac": "Reopen Import from HQ to search the local copy, including groups. Choose Open chat when available. For an unsent item, use Restore draft in an empty, writable chat or Use in new chat. Check the Bot, text, links and files. Nothing is sent automatically."
+      },
+      {
+        "label": "Undo a copy",
+        "mac": "Choose Undo last import → Undo import. This removes the latest copy and restores eligible preferences you haven’t edited since. Original files and drafts you’ve opened stay in place. Undo can’t take back sent messages or changes on the gateway."
+      }
+    ]
+  },
+  {
+    "id": "navigation",
+    "title": "Put shortcuts where you want them",
+    "steps": [
+      {
+        "label": "Find a page",
+        "mac": "More lists work for this gateway. Press ⌘K to find a Bot, destination or setting. The gear or ⌘, opens Settings. In a narrow window, use Settings navigation to reveal the list of pages.",
+        "mobile": "Open More. The old grid is now a list. Pull down to search or use the magnifier. The gear at the top opens Settings. More → HQ 2 guide brings you back here."
+      },
+      {
+        "label": "Keep work one tap away",
+        "mac": "Use the pin beside a page in More. More → Edit pins changes the order. Keep Chat or Sessions visible. A pinned destination, a pinned Bot and a tab above a chat are three separate shortcuts.",
+        "mobile": "Open More → Settings → Edit Tabs to rearrange up to four choices alongside More. Keep Bots or Sessions. On iPhone, hold an available row in More and choose Pin to Tab Bar. On iPad, use the system tab bar."
+      },
+      {
+        "label": "Make the list familiar",
+        "mac": "Right-click a Bot to pin it. Right-click blank space in the list for Show hidden Bots, Chats under Bots and sorting. If a work pin disappears, check the gateway. HQ hides tools that connection can’t use.",
+        "mobile": "A returning iPhone can keep its previous fourth tab. A new Hermes layout starts with Bots, Sessions, Jobs and More. If your layout looks different, check Edit Tabs for this account before resetting it."
+      },
+      {
+        "label": "Choose the main Bot",
+        "mac": "Right-click a Bot to set it as your main Bot. In Settings → Typing & shortcuts, check Bot for new chats and what ⌘N opens. Choose Ask Every Time if you switch often.",
+        "mobile": "Hold a Bot and choose Set as Main Bot. For a choice each time, open More → Settings → Chat → Sending & New Chats → Main Bot and choose Ask Every Time. This choice stays on this device."
+      }
+    ]
+  },
+  {
+    "id": "message",
+    "title": "Start a chat and choose a model",
+    "steps": [
+      {
+        "label": "Start a separate conversation",
+        "mac": "In a direct chat, use Chat actions → New chat or ⌥⌘N for the current Bot and project. ⇧⌘N opens the chooser. In the Hermes Bot list, the + button creates a Bot. Its adjacent arrow offers New chat.",
+        "mobile": "Use New Chat in Sessions for a separate conversation. Check the Bot and project above the draft. On Hermes you can name an empty conversation with Name Chat. Choosing a starter lets you edit it before sending."
+      },
+      {
+        "label": "Look beside the message field",
+        "mac": "The message bar starts on one line and grows as you type. Open + for files, Prompt library, Chat commands and Model. Return normally sends. ⇧Return adds a line. Change this in Settings → Typing & shortcuts.",
+        "mobile": "The message bar grows as you type. Use + for attachments and writing tools. Missing the field on other pages? Go to More → Settings → Appearance → Quick Actions by Page and turn on Show Quick Action Field."
+      },
+      {
+        "label": "Change just this conversation",
+        "mac": "Choose + → Model to pick a model. For a supported model, open + → Quick thinking, choose the effort and apply it. A star adds a favorite without changing the model.",
+        "mobile": "Tap the chat title for All Models or Thinking & Controls. With a supported model, use Quick thinking above the message field. Slide across the choices and release to set the effort."
+      },
+      {
+        "label": "Change the Bot’s default",
+        "text": "Open Bot Info → Brain → Default model. This can affect other chats and devices. Check the Bot’s name before saving. If the setting is read-only, ask the gateway owner about access."
+      }
+    ]
+  },
+  {
+    "id": "review",
+    "title": "Follow replies and review requests",
+    "steps": [
+      {
+        "label": "See what the Bot did",
+        "mac": "Open Inspector with ⌘I. Activity shows the current work. Library holds shared files and links. In a direct chat, Tool calls shows individual actions. Load earlier messages to find older items.",
+        "mobile": "On iPhone, open Chat Actions → Inspector. On iPad, use Inspector in the chat header. Check activity and files for that conversation. Return to the chat to answer a question or review a request."
+      },
+      {
+        "label": "Check before approving",
+        "text": "Read the requesting Bot, action, files and destination. If you only want one action and Allow once is offered, choose it. Deny an unexpected request. Open the original gateway for approvals from a linked Bot."
+      },
+      {
+        "label": "While a reply is running",
+        "mac": "Check Send while replying in Typing & shortcuts. Queue waits. Steer redirects the current reply. Auto can start background work. Use Cancel on a waiting message to remove just that item.",
+        "mobile": "A waiting bubble is still queued. Use Cancel on that bubble if you change your mind. Stopping a running reply is a separate action. Check what already happened before requesting it again."
+      },
+      {
+        "label": "Take care with audio",
+        "text": "Dictation fills a draft. Talk can send after a pause. For a voice memo, tap to record, stop and review it. Holding and releasing can send immediately. The Bot receives the audio even when transcription is off."
+      }
+    ]
+  },
+  {
+    "id": "work",
+    "title": "Find projects, tasks and schedules",
+    "steps": [
+      {
+        "label": "Resume a project",
+        "mac": "In Sessions → Projects, open the project and choose an existing conversation or New chat. Use More → Projects to change defaults. Check the folder before sending. A synced folder path still needs permission on this Mac.",
+        "mobile": "In Sessions → Projects, open a project and choose an existing conversation or start a new one there. For defaults, open the project menu → Project Settings. Check the project and Bot before sending."
+      },
+      {
+        "label": "Pick the right list",
+        "mac": "On Local Hermes, More → Tasks is the shared to-do list. Kanban is a separate board. Memory opens notes. These pages are hidden in remote Hermes windows. OpenClaw has its own work tools, such as Workboard.",
+        "mobile": "On Hermes, More → Tasks opens the shared to-do list. Kanban keeps separate boards. OpenClaw has its own work tools, such as Workboard. The gateway and your access determine what you see."
+      },
+      {
+        "label": "Check a schedule without running it",
+        "text": "Open More → Jobs when available. Check the Bot, schedule and previous runs. On Hermes, look in Inbox for delivered results. Running a job again can repeat its actions. Check the existing job before creating a replacement."
+      },
+      {
+        "label": "Find saved actions and dashboards",
+        "text": "On Hermes, look for Favorites in More for the Quick Actions you saved. Tiles opens your dashboard. A synced tile can point to a file that only exists on another device. Check its source before allowing a preview."
+      }
+    ]
+  },
+  {
+    "id": "settings",
+    "title": "Choose what to share",
+    "steps": [
+      {
+        "label": "Start with device settings",
+        "mac": "Open Settings → Appearance for text, layout and backgrounds. Check Notifications and microphone access again in HQ 2 Preview. Back up appearance, layout and pins saves selected Mac preferences only.",
+        "mobile": "Go to More → Settings → Appearance for text, backgrounds and the app icon. Use Chat for sending and gestures. Review notification previews and microphone access on each device."
+      },
+      {
+        "label": "Check shared preferences",
+        "mac": "For Hermes, open Settings → Backup & recovery → Sync with this gateway. Choose categories individually. First sync merges lists and gives gateway preferences priority. Saved prompts and Favorites can contain private text. Turning sync off keeps both copies.",
+        "mobile": "Review sync choices on each device. Shared preferences and lists can include saved prompt text or project names. On Hermes, Backup & Reset → Export Settings saves gateway configuration. It can’t restore chats, local drafts or sign-ins."
+      },
+      {
+        "label": "Check which Bot gets access",
+        "text": "Bot instructions, tools and default models can be shared through the gateway. On Hermes, More → Connect Apps lets you connect an account. Granting a Bot access is a separate decision. Review the services it will be able to use."
+      },
+      {
+        "label": "Keep accounts separate",
+        "text": "Sign-ins, unsent drafts and device permissions stay local. If you add Bots from another gateway, a linked Bot opens its main text chat. Switch to its own gateway for files, other conversations and approvals."
+      }
+    ]
+  },
+  {
+    "id": "recovery",
+    "title": "Check delivery and recover safely",
+    "steps": [
+      {
+        "label": "A message may already have arrived",
+        "mac": "Check the original chat first. For Delivery unconfirmed, choose Check delivery before Send again. After a restart, open Settings → Backup & recovery → Unconfirmed messages. Use Review in chat and reattach missing files before sending.",
+        "mobile": "If Sessions shows Not Delivered, open that conversation. For Delivery Unconfirmed, tap Check and compare the latest messages. Try Again can resend the message. Review attachments before trying again."
+      },
+      {
+        "label": "A tool or chat is missing",
+        "text": "Reconnect to the original account, clear filters and check the Bot and project. Look in More and search by name. Older gateways and read-only connections can offer fewer actions. Don’t reset a Bot to fix a missing shortcut."
+      },
+      {
+        "label": "Before you rely on HQ 2",
+        "mac": "Open a familiar chat, check a file and a scheduled job, then type an unsent draft. Switch to More and back to Chat. Check that your draft is still there. Keep HQ 1 available until you’ve verified what matters to you.",
+        "mobile": "Open a familiar chat, check a file and a scheduled job, then type an unsent draft. Visit More and return to that same chat. Check the draft, your tabs and any pending requests. Keep the original device available while you verify."
+      },
+      {
+        "label": "If you need help",
+        "mac": "Open Settings → About HQ Bot → Support. Include your app version, gateway type, the step you tried and the error. Leave out private chats, sign-in codes, keys and backup folders. Reopen this guide from More → HQ 2 guide.",
+        "mobile": "Open More → Settings → About → Support. Include the app version, device, gateway type, step and error. Leave out private chats, sign-in codes and keys. Reopen this guide from More → HQ 2 guide."
+      }
+    ]
+  }
+]

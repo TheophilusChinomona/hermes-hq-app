@@ -1,0 +1,223 @@
+diff --git a/App/Questions/LoginWebFields.swift b/App/Questions/LoginWebFields.swift
+index 4e5ade8..5e6d1e5 100644
+--- a/App/Questions/LoginWebFields.swift
++++ b/App/Questions/LoginWebFields.swift
+@@ -28,6 +28,7 @@ import WebKit
+     private var heightConstraint: NSLayoutConstraint!
+     private(set) var currentAddress: URL
+     private var loaded = false
++    private var pendingSiteFocus = false
+ 
+     /// Clean origin URL (`https://host[:port]/`) for an external site login; nil when the address isn't https.
+     nonisolated static func address(_ origin: String) -> URL? {
+@@ -106,7 +107,24 @@ import WebKit
+           if (initialU) { u.value = initialU; }
+           var last = {u: u.value, p: '', at: 0};
+           function tell(filled) { window.webkit.messageHandlers.login.postMessage({u: u.value, p: p.value, filled: !!filled}); }
++          // AutoFill can finish writing the pair after the first input event, or while
++          // the picker covers the app. Read the visible pair again when it returns.
++          var site = \(style == .site ? "true" : "false");
++          function syncPair() {
++            if (u.value !== last.u || p.value !== last.p) changed();
++          }
++          if (site) {
++            window.addEventListener('focus', syncPair);
++            document.addEventListener('visibilitychange', syncPair);
++            window.__hqSyncPair = syncPair;
++          }
+           function changed() {
++            if (site) {
++              last.u = u.value; last.p = p.value;
++              tell(false);
++              requestAnimationFrame(syncPair);
++              return;
++            }
+             var now = Date.now(), jumpU = u.value.length - last.u.length > 2, jumpP = p.value.length - last.p.length > 2;
+             var autoP = false;
+             try { autoP = p.matches(':-webkit-autofill'); } catch (e) {}
+@@ -122,7 +140,12 @@ import WebKit
+           u.addEventListener('input', changed); p.addEventListener('input', changed);
+           u.addEventListener('change', changed); p.addEventListener('change', changed);
+           u.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); p.focus(); } });
+-          p.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); window.webkit.messageHandlers.login.postMessage({go: true}); } });
++          p.addEventListener('keydown', function (e) {
++            if (e.key !== 'Enter' || e.isComposing) return;
++            e.preventDefault();
++            if (site) syncPair();
++            window.webkit.messageHandlers.login.postMessage({go: true});
++          });
+         })();
+         </script></body></html>
+         """
+@@ -156,6 +179,10 @@ import WebKit
+             heightConstraint,
+         ])
+         loadPage(address: address, initialUsername: initialUsername)
++        if style == .site {
++            NotificationCenter.default.addObserver(self, selector: #selector(syncAfterAutoFill),
++                name: UIApplication.didBecomeActiveNotification, object: nil)
++        }
+     }
+ 
+     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+@@ -185,6 +212,7 @@ import WebKit
+ 
+     /// Empties both boxes (the request went).
+     func clear() {
++        pendingSiteFocus = false
+         web.evaluateJavaScript("if(window.__hqReset){window.__hqReset(true);}else{var u=document.getElementById('u'),p=document.getElementById('p');if(u)u.value='';if(p)p.value='';}")
+     }
+ 
+@@ -193,6 +221,26 @@ import WebKit
+         web.evaluateJavaScript("if(window.__hqReset){window.__hqReset(false);}else{var p=document.getElementById('p');if(p)p.value='';}")
+     }
+ 
++    @objc private func syncAfterAutoFill() {
++        guard window != nil, onChange != nil else { return }
++        web.evaluateJavaScript("window.__hqSyncPair?.()")
++    }
++
++    /// The sheet can appear before the local page is ready. Never move focus
++    /// away from a field the user has already picked or a login under review.
++    func focusSiteIfEmpty() {
++        pendingSiteFocus = web.isLoading
++        guard !pendingSiteFocus, window != nil, onChange != nil else { return }
++        web.evaluateJavaScript("""
++            if (document.activeElement === document.body && !document.getElementById('u').value &&
++                !document.getElementById('p').value) document.getElementById('u').focus();
++            """)
++    }
++
++    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
++        if pendingSiteFocus { focusSiteIfEmpty() }
++    }
++
+     /// Moves keyboard focus into either the username or password box.
+     func focusField(password: Bool) {
+         let id = password ? "p" : "u"
+diff --git a/App/Questions/PromptSheets.swift b/App/Questions/PromptSheets.swift
+index e131693..ed19029 100644
+--- a/App/Questions/PromptSheets.swift
++++ b/App/Questions/PromptSheets.swift
+@@ -81,6 +81,6 @@ nonisolated struct PromptSheetCopy: Sendable, Equatable {
+                 text: DeviceWord.isMac
+                     ? "\(botStart) reached a sign-in page at \(origin) and has no login for it. Enter it once here; it is encrypted on \(HostWord.phrase) and filled into the page without \(bot) ever seeing the password."
+-                    : "\(botStart) needs your \(OnePasswordAllowWire.site(origin)) login. Tap a box, then your login above the keyboard. It’s kept for this site and \(bot) never sees the password.",
++                    : "\(botStart) needs your \(OnePasswordAllowWire.site(origin)) login. Choose a login above the keyboard or enter it below, then tap Save and Sign In. It’s kept for this site and \(bot) never sees the password.",
+                 command: nil, commandMissing: nil, fields: [.username, .password], primary: "Save and Sign In", decline: "Don’t Save",
+                 chip: site.map { "Save login for \($0)?" } ?? "Save login?")
+         case .vaultCode:
+@@ -127,6 +127,7 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+     /// [1password-allow] The login boxes as a page of the site, so the phone's password manager offers its login.
+     private weak var fieldGroup: UIStackView?
+     private var webFields: LoginWebFields?
++    private var webLogin: (username: String, password: String)?
+ 
+     /// A sheet in its frame (`ChatSheet.wrap`). The caller keeps the navigation controller; it holds the sheet.
+     static func make(_ prompt: ValuePrompt, botName: String? = nil) -> (sheet: PromptSheetController, navigation: UINavigationController) {
+@@ -337,18 +338,20 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+               fields.allSatisfy({ ($0.text ?? "").isEmpty }),
+               let address = LoginWebFields.address(prompt.params["origin"]?.string ?? "") else { return }
+         view.endEditing(true)
+-        group.arrangedSubviews.forEach { $0.isHidden = true }
++        // Only the visible form should participate in keyboard focus and Password AutoFill.
++        group.arrangedSubviews.forEach { $0.removeFromSuperview() }
++        fields.removeAll()
+         let boxes = LoginWebFields(address: address)
+-        boxes.onChange = { [weak self] username, password, filled in
+-            guard let self, self.fields.count > 1 else { return }
+-            self.fields[0].text = username
+-            self.fields[1].text = password
++        boxes.onChange = { [weak self] username, password, _ in
++            guard let self else { return }
++            // A fill can arrive in multiple events. Only Save or Go confirms the reviewed login.
++            self.webLogin = (username, password)
+             self.updatePrimary()
+-            if filled, self.value != nil { self.primaryTapped() }   // filled by 1Password or Passwords: nothing more to tap
+         }
+         boxes.onGo = { [weak self] in self?.primaryTapped() }
+         group.addArrangedSubview(boxes)
+         webFields = boxes
++        if view.window != nil { boxes.focusSiteIfEmpty() }
+     }
+ 
+     private weak var moveButton: UIButton?
+@@ -451,6 +454,10 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+         super.viewDidAppear(animated)
+         // [1password-allow] Under the Allow in 1Password page nothing is typed.
+         if allowOpened, (navigationController ?? navigation)?.topViewController !== self { return }
++        if let webFields {
++            webFields.focusSiteIfEmpty()
++            return
++        }
+         if fields.allSatisfy({ !$0.isFirstResponder }) { (fields.first { ($0.text ?? "").isEmpty } ?? fields.first)?.becomeFirstResponder() }
+     }
+ 
+@@ -515,7 +522,7 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+ 
+     /// The value the primary sends, or nil while it isn't valid (Q9: never an empty sudo password from Send).
+     var value: String? {
+-        let texts = fields.map { $0.text ?? "" }
++        let texts = webLogin.map { [$0.username, $0.password] } ?? fields.map { $0.text ?? "" }
+         switch prompt.kind {
+         case .vaultSaveLogin:
+             let identifier = texts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+@@ -562,6 +569,9 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+     func clear() {
+         guard isViewLoaded else { return }
+         fields.forEach { $0.text = nil }
++        webFields?.onChange = nil
++        webFields?.onGo = nil
++        webLogin = nil
+         webFields?.clear()
+         updatePrimary()
+     }
+diff --git a/Tests/Questions/OnePasswordAllowTests.swift b/Tests/Questions/OnePasswordAllowTests.swift
+index 69765ef..c71d18c 100644
+--- a/Tests/Questions/OnePasswordAllowTests.swift
++++ b/Tests/Questions/OnePasswordAllowTests.swift
+@@ -321,7 +321,7 @@ struct OnePasswordAllowTests {
+         #expect(model.phase == .signIn("1Password didn’t take that password. Try again."))
+     }
+ 
+-    @Test func theLoginSheetIsTheSitesOwnBoxesAndAFillSendsItWithMovingAsTheOtherWay() {
++    @Test func theLoginSheetKeepsAutoFillForReviewAndStillOffersMove() throws {
+         let asks = ValuePrompt(id: "srq-9", kind: .vaultSaveLogin, params: ["origin": "https://www.shop.example", "site": "www.shop.example"])
+         #expect(PromptSheetCopy.offersMove(asks))
+         #expect(!PromptSheetCopy.offersMove(ValuePrompt(id: "", kind: .vaultUnlock, params: [:])))
+@@ -351,8 +351,18 @@ struct OnePasswordAllowTests {
+         sheet.sheet.debugWebFill("m", "", filled: false)                       // typing: nothing is sent
+         sheet.sheet.debugWebFill("me@example.com", "hunter2", filled: false)
+         #expect(caught.answers.isEmpty && sheet.sheet.value?.contains("hunter2") == true)
+-        sheet.sheet.debugWebFill("me@example.com", "hunter2", filled: true)    // a password manager filled both: sent at once
+-        #expect(caught.answers.count == 1 && caught.answers[0].contains("me@example.com"))
++        sheet.sheet.debugWebFill("ivy@example.com", "demo-password", filled: true)
++        let save = try #require(sheet.sheet.navigationItem.rightBarButtonItem)
++        #expect(caught.answers.isEmpty && save.isEnabled)
++        sheet.sheet.setSending(true)
++        #expect(!save.isEnabled)
++        sheet.sheet.setSending(false)
++        let action = try #require(save.action)
++        UIApplication.shared.sendAction(action, to: save.target, from: save, for: nil)
++        #expect(caught.answers == [#"{"identifier":"ivy@example.com","password":"demo-password"}"#])
++        sheet.sheet.clear()
++        sheet.sheet.debugWebFill("ivy@example.com", "late-fill", filled: true)
++        #expect(!save.isEnabled && sheet.sheet.value == nil && caught.answers.count == 1)
+ 
+         // An address that isn't https, and the Mac, keep plain fields.
+         #expect(LoginWebFields.address("http://shop.example") == nil && LoginWebFields.address("shop") == nil)
+diff --git a/Tests/Questions/PromptUITests.swift b/Tests/Questions/PromptUITests.swift
+index a37fa81..379c739 100644
+--- a/Tests/Questions/PromptUITests.swift
++++ b/Tests/Questions/PromptUITests.swift
+@@ -151,7 +151,9 @@ struct PromptUITests {
+             func all(_ v: UIView) -> [UITextField] { (v as? UITextField).map { [$0] } ?? v.subviews.flatMap(all) }
+             return (sheet, all(sheet.view))
+         }
+-        let (login, loginFields) = fields(.vaultSaveLogin, ["origin": "https://shop.example.com", "site": "Example Shop"])
++        // No HTTPS origin uses the native fallback, even when a password manager is available.
++        let (login, loginFields) = fields(.vaultSaveLogin, ["site": "Example Shop"])
++        try #require(loginFields.count == 2)
+         #expect(loginFields.map(\.textContentType) == [.username, .password])
+         #expect(loginFields[0].keyboardType == .emailAddress && loginFields[1].isSecureTextEntry)
+         #expect(loginFields.allSatisfy { $0.autocorrectionType == .no && $0.autocapitalizationType == .none && $0.smartQuotesType == .no })

@@ -178,7 +178,7 @@ function main() {
   const files = base
     ? execFileSync(
         'git',
-        ['diff', '--relative', '--name-only', '--no-renames', '-z', '--end-of-options', base, 'HEAD', '--'],
+        ['diff', '--name-only', '--no-renames', '-z', '--end-of-options', base, 'HEAD', '--'],
         { encoding: 'utf8' },
       ).split('\0')
     : []

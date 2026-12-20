@@ -135,7 +135,9 @@ export async function gateway(pair = true, readOnly = false, serve?: RequestList
       calls.push({ method, params })
       if (!Object.hasOwn(methods, method))
         return ws.send(JSON.stringify({ type: 'res', id, ok: false, error: { code: 'UNAVAILABLE' } }))
-      reply(methods[method](params))
+      const result = methods[method](params)
+      if (result instanceof Promise) void result.then(reply)
+      else reply(result)
     })
   })
   return {

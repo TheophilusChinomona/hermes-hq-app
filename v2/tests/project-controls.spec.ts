@@ -27,6 +27,80 @@ async function workspace(page:Page) {
   return page.getByRole('main',{name:'Sessions'})
 }
 
+test('Projects shows active work on the folder before opening it and clears it when the chat finishes', async ({
+  hq: { page, server, resize },
+}) => {
+  project(server)
+  server.projectLists.get('jasper')!.push({id:'studio', slug:'studio', name:'Studio', primary_path:'/Studio', created_at:90})
+  server.projectFolders.set('jasper-main', {project:{id:'book'}})
+  server.liveSessions.add(sid)
+  server.active.set(sid, 'printing')
+  await jasper(page)
+  await resize(1060, 610)
+  await page.emulateMedia({colorScheme:'dark', reducedMotion:'no-preference'})
+  await page.getByRole('button', {name:'More', exact:true}).press('Enter')
+  await page.getByRole('group', {name:'More destinations'}).getByRole('button', {name:'Sessions', exact:true}).press('Enter')
+  const panel = page.getByRole('complementary', {name:'Sessions'})
+  await expect(panel.locator('.session-conversation').filter({hasText:'Poster print'}).locator('.session-working')).toBeVisible()
+  await panel.getByRole('button', {name:'Projects', exact:true}).press('Enter')
+  const book = panel.getByRole('button', {name:/^Bookmark designs/})
+  const working = book.locator('.session-working')
+  await expect(book).toContainText('@jasper')
+  await expect(working).toHaveText('Working')
+  await expect(book).toHaveAccessibleName(/Bookmark designs.*Working.*@jasper/)
+  await expect(working.locator('.spin')).toHaveCSS('animation-name', 'spin')
+  await panel.screenshot({path:'test-results/project-activity-dark.png', scale:'css'})
+  await expect(panel.locator('.project-directory .session-working')).toHaveCount(1)
+  await panel.getByRole('button', {name:'Favorite Bookmark designs'}).press('Enter')
+  await expect(panel.locator('section').filter({hasText:'Favorites'}).locator('.session-working')).toBeVisible()
+  await panel.getByRole('button', {name:'Expand Sessions'}).press('Enter')
+  await page.emulateMedia({colorScheme:'light', reducedMotion:'reduce'})
+  await resize(520, 500)
+  const compact = page.getByRole('main', {name:'Sessions'})
+  const mark = compact.locator('.project-directory .session-working')
+  await expect(mark.locator('.spin')).toHaveCSS('animation-name', 'none')
+  await compact.screenshot({path:'test-results/project-activity-light.png', scale:'css'})
+  server.active.delete(sid)
+  server.send('jasper', sid, 'sessions.changed', {})
+  await expect(mark).toHaveCount(0)
+  await expect(compact.getByRole('button', {name:/^Bookmark designs/})).toBeVisible()
+  // A second window starts a turn in a chat this window last saw idle.
+  server.active.set('jasper-main', 'printing-again')
+  server.send('jasper', 'jasper-main', 'sessions.changed', {})
+  await expect(mark).toBeVisible()
+  server.active.delete('jasper-main')
+  server.send('jasper', 'jasper-main', 'sessions.changed', {})
+  await expect(mark).toHaveCount(0)
+  expect(server.calls.some(c => c.method === 'projects.project_sessions')).toBe(false)
+})
+
+test('a new chat in a project without a folder shows work until the local turn completes', async ({
+  hq: { page, server, resize },
+}) => {
+  server.projectLists.set('jasper', [{id:'proofs', slug:'proofs', name:'Proofs', created_at:100}])
+  await jasper(page)
+  await resize(520, 500)
+  const open = () => page.getByRole('button', {name:'Other chats with Jasper'}).click()
+  const drawer = otherChats(page)
+  const projects = drawer.getByRole('button', {name:'Projects', exact:true})
+  const folder = drawer.getByRole('button', {name:/^Proofs/})
+  await open()
+  await projects.press('Enter')
+  await folder.press('Enter')
+  await drawer.getByRole('button', {name:'New chat in Proofs'}).press('Enter')
+  const composer = page.locator('#composer')
+  await composer.fill('Please hold this proof')
+  await composer.press('Enter')
+  await expect.poll(() => server.active.size).toBe(1)
+  const [active] = server.active.keys()
+  await open()
+  await projects.press('Enter')
+  await expect(folder.locator('.session-working')).toBeVisible()
+  server.complete('jasper', 'Proof reviewed.', active)
+  await expect(folder.locator('.session-working')).toHaveCount(0)
+  await expect(folder).toBeVisible()
+})
+
 test('project icon styles preview, persist and reset from the Sessions project header', async ({
   hq: { page, server, resize },
 }, info) => {
@@ -317,6 +391,8 @@ test('a single project header keeps chats visible and loads older rows on scroll
 }, info) => {
   const name = 'Book release and illustration samples'
   server.projectLists.set('jasper', [{ id: 'book', slug: 'book', name, created_at: 100 }])
+  server.threads.set('jasper-proof', [{row_id: 1, role: 'user', text: 'Review the cover.'}])
+  server.active.set('jasper-proof', 'review')
   const chats = Array.from({ length: 45 }, (_, index) => ({
     id: 'proof-' + index, title: 'Print proof ' + (index + 1), preview: 'Check the spine width.',
     last_active: Math.floor(Date.now() / 1000) - index * 60, git_branch: 'layout/cover',
@@ -324,6 +400,7 @@ test('a single project header keeps chats visible and loads older rows on scroll
   const limits: number[] = []
   const answer = server.answer.bind(server)
   server.answer = (profile, method, params) => {
+    if (method === 'projects.tree' && profile === 'jasper') return {projects: [{id: 'book', sessionIds: ['jasper-proof']}]}
     if (method === 'projects.project_sessions' && profile === 'jasper' && params.project_id === 'book') {
       const limit = Number(params.session_limit)
       limits.push(limit)
@@ -351,7 +428,10 @@ test('a single project header keeps chats visible and loads older rows on scroll
   await page.getByRole('group', { name: 'More destinations' }).getByRole('button', { name: 'Sessions', exact: true }).press('Enter')
   const panel = page.getByRole('complementary', { name: 'Sessions' })
   await panel.getByRole('button', { name: 'Projects', exact: true }).press('Enter')
-  await panel.getByRole('button', { name: /^Book release/ }).press('Enter')
+  const book = panel.getByRole('button', { name: /^Book release/ })
+  await expect(book.locator('.session-working')).toBeInViewport({ratio:1})
+  await expect(book.locator('.session-working .spin')).toHaveCSS('animation-name', 'none')
+  await book.press('Enter')
   const heading = panel.locator('.project-heading')
   await expect(heading.getByRole('button', { name: 'Back to projects' })).toBeFocused()
   await expect(heading.getByRole('button', { name: 'New chat in ' + name, exact: true })).toContainText('New chat')

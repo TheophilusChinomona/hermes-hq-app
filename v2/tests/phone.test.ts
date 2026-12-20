@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Phone } from '../electron/phone'
-import { Samplehost, phoneID, phoneWebhook } from '../electron/samplehost'
+import { samplehost, phoneID, phoneWebhook } from '../electron/samplehost'
 import { record } from '../src/shared/identity'
 import { phoneProposal, phoneResult, phoneNumber, type PhoneChoices } from '../src/shared/phone'
 import { allowsRead } from '../src/shared/readOnly'
@@ -43,7 +43,7 @@ async function example(ready = true) {
       },
       async () => {},
       () => state.writable,
-      (key) => new Samplehost(key, service.fetch),
+      (key) => new samplehost(key, service.fetch),
     )
   const phone = open()
   const response = await phone.run({ profile, action: 'connect', key: testPhoneKey })

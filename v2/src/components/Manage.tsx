@@ -28,7 +28,7 @@ import { botActions, workRoute } from '../shared/gatewayActions'
 import { openWork, openWorkRoute } from '../rail'
 import { botStatus } from '../hq/bot-status'
 import { isMuted } from '../shared/notifications'
-import { modal, openAgent, requestCloseBotInfo, set, settings, useHQ, muteBot } from '../store'
+import { modal, openAgent, requestCloseBotInfo, selectBot, set, settings, useHQ, muteBot } from '../store'
 import { Editable } from './Inspector'
 import { Face } from './Face'
 import { Button, Dialog, Feedback, Row, Section, useResource } from './ui'
@@ -43,9 +43,12 @@ const tabId = (tab: (typeof sections)[number]) => 'manage-' + sections.indexOf(t
 function Profile({ bot }: { bot: Bot }) {
   const quiet = useHQ((s) => isMuted(s.prefs, bot.id))
   const pin = pinAction(bot)
-  const thread = useHQ((s) => s.threads[s.key])
+  const readOnly = useHQ((s) => !!s.host?.readOnly && s.host.engine !== 'openclaw')
+  const thread = useHQ((s) =>
+    !s.noChat && s.threads[s.key]?.profile === bot.id ? s.threads[s.key] : undefined,
+  )
   const working = !!thread?.running
-  const prompt = useHQ((s) => s.threads[s.key]?.prompts[0]?.type)
+  const prompt = thread?.prompts[0]?.type
   const status = botStatus(
     {
       lastActive: bot.lastActive,
@@ -74,12 +77,12 @@ function Profile({ bot }: { bot: Bot }) {
         </Editable>
       </div>
       <div className="manage-actions">
-        <button className="primary" onClick={requestCloseBotInfo}>
+        <button className="primary" onClick={thread ? requestCloseBotInfo : () => void selectBot(bot.id)}>
           <MessageCircle size={16} />
           Chat
         </button>
         {!bot.primary && bot.id !== 'default' && (
-          <Button icon={pin.icon} label={pin.label} onClick={pin.action} />
+          <Button icon={pin.icon} label={pin.label} onClick={pin.action} disabled={readOnly} />
         )}
         <Button
           icon={quiet ? BellOff : Bell}
@@ -144,6 +147,7 @@ function InfoLayout({
   children: (view: InfoSection) => ReactNode
 }) {
   const [view, choose] = useState<InfoSection>('Brain')
+  const linked = useHQ((s) => typeof s.manage === 'object')
   return (
     <main className="manage" aria-label="Bot Info">
       <header className="manage-toolbar window-drag">
@@ -156,6 +160,7 @@ function InfoLayout({
           <div role="tablist" className="manage-tabs" aria-label="Bot Info">
             {sections.map((tab, i) => (
               <button
+                autoFocus={linked && tab === 'Brain'}
                 aria-selected={view === tab}
                 role="tab"
                 key={tab}
@@ -237,7 +242,7 @@ function OpenClawInstructions({
 
 function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBotInstructions> }) {
   const host = useHQ((s) => s.host)
-  const chat = useHQ((s) => s.threads[s.key])
+  const chat = useHQ((s) => (s.noChat ? undefined : s.threads[s.key]))
   const actions = botActions(host)
   const result = editor?.data
   const profile = result?.value

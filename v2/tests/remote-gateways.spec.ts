@@ -12,7 +12,7 @@ const signInAttempts = (app: ElectronApplication) =>
 
 test.use({ withWorkspace: true })
 
-async function checkRemoteSettings(page: Page) {
+async function checkRemoteSettings(page: Page, studio: Fixture) {
   await button(page, 'Settings').click()
   const panel = page.getByRole('dialog', { name: 'Settings', exact: true })
   const nav = panel.getByRole('navigation')
@@ -54,6 +54,8 @@ async function checkRemoteSettings(page: Page) {
   await expect(rail.getByRole('button', { name: 'Kanban' })).toHaveCount(0)
   await rail.getByRole('button', { name: 'Jobs', exact: true }).click()
   await expect(page.getByRole('main', { name: 'Jobs' })).toContainText('Morning briefing')
+  const browse = page.getByRole('button', { name: /Browse Blueprints/ })
+  await expect(browse).toHaveCount(0)
   await button(page,'New job').click()
   const jobs=page.locator('.jobs-workspace')
   await jobs.getByLabel('Blueprint',{exact:true}).selectOption('agenda')
@@ -74,6 +76,19 @@ async function checkRemoteSettings(page: Page) {
   await expect(jobs.locator('.job-editor')).toHaveCount(0)
   const result=await page.evaluate(()=>window.hq.call('jobDetails',{id:'studio-0',profile:'jasper',action:'get'}))
   expect(result.job?.name).toBe('Room counts')
+
+  studio.jobs.set('jasper', [])
+  await button(page, 'Refresh jobs').click()
+  await expect(browse).toBeVisible()
+  const search = jobs.getByRole('searchbox')
+  await search.fill('Agenda')
+  await expect(browse).toHaveCount(0)
+  await search.clear()
+  await browse.click()
+  await page.getByRole('menuitem', { name: 'Agenda' }).click()
+  await expect(jobs.getByLabel('Blueprint', { exact: true })).toHaveValue('agenda')
+  await expect(jobs.getByLabel('Team', { exact: true })).toBeVisible()
+  await button(page, 'Cancel').click()
   await rail.getByRole('button', { name: 'Chat', exact: true }).click()
 }
 
@@ -127,7 +142,7 @@ test('More → Gateways signs into a separate HQ chat and preserves the local dr
     await expect(remote.getByTitle('Hermes', { exact: true })).toContainText('Main Bot')
     await expect(page.getByTitle('Atlas', { exact: true })).toContainText('Main Bot')
     await checkRemoteChat(remote)
-    await checkRemoteSettings(remote)
+    await checkRemoteSettings(remote, studio)
     await expect(remote.locator('#composer')).toHaveValue('')
     await remote.locator('#composer').fill('Remote only')
     await remote.locator('#composer').press('Enter')

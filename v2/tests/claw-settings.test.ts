@@ -150,11 +150,29 @@ test('execution policy preserves unknown fields, scopes allowlist changes and pr
     },
   })
   const pending = await a.open('decisions')
-  const review = await a.review(pending, 'Allow once')
-  a.methods['exec.approval.list'] = () => ({ items: [{ id: 'req1', request: { command: 'changed' } }] })
-  await assert.rejects(a.confirm(pending, review.token), /changed/)
+  assert.match(JSON.stringify(pending), /Respond in OpenClaw/)
+  assert.equal(a.actions(pending).some(c=>/Allow|Deny/.test(c.label)), false)
   assert.equal(a.sent('approval.resolve').length, 0)
 })
+test('Participant grants cannot be approved as ordinary commands and empty decisions stay empty', async () => {
+  const allowedDecisions = ['allow-once', 'allow-always', 'deny']
+  const a = workbench({
+    'plugin.approval.list': () => ({ items: [
+      { id: 'grant', request: { title: 'Tool access', allowedDecisions,
+        presentation: { scope: { kind: 'participant-session-grant' } } } },
+      { id: 'blocked', allowedDecisions: [], request: { title: 'Blocked' } },
+      { id: 'temporary', allowedDecisions, presentation: { allowAlways: false, title: 'Temporary' } },
+    ] }),
+    'approval.resolve': () => ({ applied: true }),
+  })
+  const page = await a.open('decisions')
+  assert.match(JSON.stringify(page), /participant-session-grant/)
+  assert.match(JSON.stringify(page), /Respond in OpenClaw/)
+  assert.deepEqual(a.actions(page), [])
+  assert.deepEqual(a.sent('approval.resolve'), [])
+  a.service.clear()
+})
+
 test('Wake phrases and telemetry use the gateway limits and scrub protected values', () => {
   assert.deepEqual(wakePhrases('  \n'), [])
   assert.throws(() => wakePhrases('a'.repeat(65)))
@@ -178,9 +196,9 @@ test('Pending approvals respect nested restrictions and legacy plugin methods wi
   'exec.approval.resolve':()=>({ok:true})
  })
  const page=await a.open('decisions')
- assert.deepEqual(a.actions(page).map(c=>c.label),['Deny'])
- await a.apply(page,'Deny')
- assert.deepEqual(a.sent('plugin.approval.resolve'),[{id:'p',decision:'deny'}])
+ assert.match(JSON.stringify(page),/Respond in OpenClaw/)
+ assert.deepEqual(a.actions(page),[])
+ assert.deepEqual(a.sent('plugin.approval.resolve'),[])
  assert.deepEqual(a.sent('exec.approval.resolve'),[])
  a.service.clear()
 })

@@ -17,6 +17,15 @@ test('delivery compares the original cursor, clock, role and private display fla
   assert.equal(delivered([{...entry,submitted:sendDigest('Yes\n@file:one')}],[echo]).size,0)
   assert.deepEqual([...delivered([{...entry,files:['one'],submitted:sendDigest('Yes\n@file:one')}],[{...echo,text:'Yes\r\n@file:one'}])],['a'])
 })
+test('a gateway five minutes behind can confirm a newer message but not a copied old one', () => {
+  const afterAt = entry.time - 301_000
+  const send = { ...entry, afterAt }
+  const recent = { ...echo, timestamp: (afterAt + 1000) / 1000 }
+  assert.deepEqual([...delivered([send], [recent])], [entry.id])
+  assert.equal(delivered([send], [{ ...recent, timestamp: afterAt / 1000 }]).size, 0)
+  assert.equal(delivered([send], [{ ...recent, row_id: entry.after }]).size, 0)
+  assert.equal(delivered([entry], [recent]).size, 0)
+})
 test('delivery rejects a stale, replaced, cancelled or unrelated acknowledgement',()=>{
   const send={...entry,admission:'token'}
   const ack={admission_id:'token',ref:{session_id:'s',profile_id:'f'},sequence:12,authority_epoch:1,execution_generation:3,status:'terminal',outcome:'completed'} as PromptReceiptResult

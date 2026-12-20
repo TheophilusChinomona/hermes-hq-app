@@ -339,3 +339,27 @@ test('reading a chat below the fold preserves the list when the inspector opens'
   expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
   expect(server.unreadSessions.has(sid)).toBe(false)
 })
+
+test('Sessions clears Working when a listed turn finishes and keeps other runs visible', async ({
+  hq: { page, server },
+}) => {
+  await jasper(page)
+  server.threads.set('jasper-side', [])
+  server.titles.set('jasper-side', 'Book outline')
+  server.active.set('jasper-side', 'outline')
+  server.active.set('jasper-main', 'review')
+  server.send('jasper', 'jasper-main', 'message.start', {})
+  await expect(page.getByRole('button', { name: 'Stop reply' })).toBeVisible()
+  await openSessions(page)
+  const rows = page.locator('#session-list .session-subject')
+  const main = rows.filter({ hasText: 'Jasper' })
+  const side = rows.filter({ hasText: 'Book outline' })
+  await expect(main).toContainText('Working')
+  await expect(side).toContainText('Working')
+  server.complete('jasper', 'Review finished.')
+  await expect(main).toHaveText('Jasper')
+  await expect(side).toContainText('Working')
+  server.active.delete('jasper-side')
+  server.send('jasper', 'jasper-side', 'sessions.changed', {})
+  await expect(side).toHaveText('Book outline')
+})

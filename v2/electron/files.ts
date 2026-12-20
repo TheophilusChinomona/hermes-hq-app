@@ -1,8 +1,8 @@
-import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import type { Upload } from './uploads'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, stat, writeFile, realpath, open } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile, realpath, open, rmdir, unlink } from 'node:fs/promises'
 import {memoReference,type Memo} from '../src/shared/voiceMemo'
 import { attachmentOf, fileLinks } from '../src/shared/messages'
 import { safeName } from '../src/shared/identity'
@@ -191,6 +191,24 @@ export class Files {
     file.memo=memo
     this.picks.set(file.id,file)
     return file
+  }
+  // Linked drafts have no recovery journal. Revoke the grant immediately
+  // and remove only the unchanged recording from its private staging folder.
+  async temporaryMemo(data: ArrayBuffer, memo: Memo) {
+    const file = await this.memo(data, memo)
+    const grant = this.grant(file.id)
+    const release = async () => {
+      if (!this.picks.delete(file.id)) return
+      this.stamps.delete(file.id)
+      try {
+        const path = await this.checked(grant)
+        await unlink(path)
+        await rmdir(dirname(path))
+      } catch {
+        /* Leave replaced files and nonempty folders alone. */
+      }
+    }
+    return { file, release }
   }
   async stage(name: string, data: ArrayBuffer) {
     if (!(data instanceof ArrayBuffer) || data.byteLength > 25 * MiB)

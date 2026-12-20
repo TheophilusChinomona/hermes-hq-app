@@ -37,7 +37,7 @@ import {ConversationModes} from './conversationModes'
 import { Delivery } from './delivery'
 import {PreferenceSync} from './sync'
 import { Continuity, SealedFile } from './continuity'
-import {canAuthenticate,DesktopAlerts} from './notifications'
+import {DesktopAlerts} from './notifications'
 import {AnswerBook} from './answers'
 import { cardAnswers, orderCheckout } from './cardAnswers'
 import { CardCapabilities } from './cardCapabilities'
@@ -45,8 +45,10 @@ import {dockCommands,goCommands,menuState,restoreWindow} from './desktopMenu'
 import type {DesktopMenu} from '../src/shared/desktop'
 import { betaUpdates } from './betaUpdates'
 import { MediaWindows } from './mediaWindows'
+import { bindInlinePage } from './inlinePage'
 import { Files, replyImageBytes, replyImageType } from './files'
 import { DeviceAttachmentLimit } from './attachmentLimit'
+import guideTopics from '../src/shared/hq2Guide.json'
 import { hasWorkspace, openWorkspace, workspaceMenu, screenSetupArchive } from './workspace'
 import { jobOperations } from './jobs'
 import {modelSettings} from './modelSetup'
@@ -112,7 +114,7 @@ import {dashboardManager} from './dashboard'
 import {dashboardTransport,gatewayHttp,captureDownload,GatewayHttpError,responseJSON} from './gatewayHttp'
 import { gbrainService } from './gbrain'
 import {replyCSV} from '../src/shared/replyTable'
-import {searchMessages} from './sessionSearch'
+import {botHistory, searchMessages} from './sessionSearch'
 import {createHash,randomUUID} from 'node:crypto'
 import {Suggestions} from './suggestions'
 import {pluginManager} from './plugins'
@@ -319,6 +321,17 @@ function setSystemKey(enabled?:boolean,restore=false){
  return systemKeyOn=enabled
 }
 const attachmentLimit = new DeviceAttachmentLimit(root)
+// One invitation across windows, including when Welcome opens a different gateway.
+// An empty bookmark means the invitation is dismissed and no topic is in progress.
+const guideFile = join(root, 'hq2-guide-topic')
+const validGuideTopic = (value: string) => value === '' || guideTopics.some(({ id }) => id === value)
+let guideBookmark: string | undefined
+try {
+  const saved = readFileSync(guideFile, 'utf8')
+  if (validGuideTopic(saved)) guideBookmark = saved
+} catch {
+  // First launch or unavailable local storage.
+}
 const hardwarePath = join(root, 'software-rendering')
 const startupHardware = !existsSync(hardwarePath)
 if (!startupHardware) app.disableHardwareAcceleration()
@@ -354,9 +367,10 @@ function forgetReader(id:string){
   directory.get(id)?.close()
   directory.delete(id)
 }
-async function gatewayDirectory(refresh:boolean):Promise<GatewaySection[]>{
+async function gatewayDirectory(refresh:boolean, linkedSource?:string):Promise<GatewaySection[]>{
   const roots=[{id:'',name:'Local Hermes',engine:undefined},...accounts.list().gateways]
-  return Promise.all(roots.map(async({id,name,engine})=>{
+  const requested = linkedSource === undefined ? roots : roots.filter(g => g.id === linkedSource)
+  return Promise.all(requested.map(async({id,name,engine})=>{
     const source = {id,name,...(engine ? {engine} : {})}
     const open=windows.get(id)
     if(open)return {...source,...open.presence()}
@@ -369,7 +383,7 @@ async function gatewayDirectory(refresh:boolean):Promise<GatewaySection[]>{
       let reader=directory.get(id)
       if(!reader) {reader=directoryFor(id);directory.set(id,reader)}
       const current=reader
-      return reader.read().then(status=>directory.get(id)===current?status:closed).finally(()=>{
+      return reader.read(linkedSource !== undefined).then(status=>directory.get(id)===current?status:closed).finally(()=>{
         if(!windows.has(id)&&directory.get(id)===current&&accounts.sshRecord(id)){
           forgetReader(id)
           releaseGateway(id)
@@ -386,9 +400,16 @@ async function gatewayDirectory(refresh:boolean):Promise<GatewaySection[]>{
     } finally{clearTimeout(timer)}
   }))
 }
-function openDesktop(id: string, refresh = false) {
+function openDesktop(id: string, refresh = false, stayInPicker = false) {
   if (refresh) for (const window of windows.values()) window.linked.invalidate(id)
   forgetReader(id)
+  // Signing in from Add Bots should leave the picker in front. Refresh an
+  // existing source's credentials without opening or activating its window.
+  if (stayInPicker) {
+    windows.get(id)?.refresh()
+    if (background.refreshing(id)) void background.refresh(id)
+    return
+  }
   background.opened(id)
   const prior = windows.get(id)
   if (prior) {
@@ -480,10 +501,13 @@ function desktop(id: string) {
     catch(error){writing--;throw error}
   }
   let navigation:DesktopMenu={places:[],ready:false}
-  let launchAction=''
-  function action(action:string){
-    if(!navigation.ready){launchAction=action;return}
-    emit({kind:'navigate',action})
+  let launchAction: (() => void) | undefined
+  function action(action:string, profile?:string, valid?:()=>boolean){
+    const deliver = () => {
+      if (!valid || valid()) emit({kind:'navigate', action, profile})
+    }
+    if(!navigation.ready){launchAction=deliver;return}
+    deliver()
   }
   const live = new Map<string, string>()
   let pending: AbortController | undefined
@@ -498,7 +522,7 @@ function desktop(id: string) {
   })
   function emit(event: DesktopEvent) {
     if (event.kind === 'gatewaySwitching' || event.kind === 'attachmentLimit' || event.kind === 'hardware' ||
-        event.kind === 'macPushChanged')
+        event.kind === 'macPushChanged' || event.kind === 'guideBookmark')
       utilities.send(event)
     if(event.kind==='watch' && utilities.route('watchBrowser','hq:event',event))return
     if(id&&event.kind==='preview'&&event.url){
@@ -544,7 +568,8 @@ function desktop(id: string) {
   const uploads = new Uploads()
   const files = new Files(dataRoot, !!id, (message, file, state) => emit({ kind: 'upload', message, file, state }), attachmentLimit.read)
   files.stream=(path,mime)=>media.open(path,mime)
-  const hermes = new Hermes(files,emit,connectionFor(id),browser)
+  const remoteRequest:import('./remoteTransport').AuthenticatedFetch|undefined=id?(route,init)=>accounts.session(id).authenticatedFetch(route,init):undefined
+  const hermes = new Hermes(files,emit,connectionFor(id),browser,remoteRequest)
   const claw = accounts.isOpenClaw(id) ? openClawClient(accounts,id,emit,files) : undefined
   const clawTools = claw && clawService(profile => claw.tools(profile), {
     // A section open in the separate Settings window saves, copies and uploads from there.
@@ -613,11 +638,13 @@ function desktop(id: string) {
     {root:dataRoot,cipher:safeStorage},
     detail => emit({kind:'noticeError',detail}),
   )
-  const remoteRequest:import('./remoteTransport').AuthenticatedFetch|undefined=id?(route,init)=>accounts.session(id).authenticatedFetch(route,init):undefined
   const service=gatewayHttp(hermes,remoteRequest)
   hermes.displayHistory.source=service
-  const listSessions=(q:Ops['sessions'][0])=>
-    id && ['archived','pinned','unread'].includes(q.scope??'') ? scopedHistory(service,q) : hermes.sessions(q)
+  const listSessions=async (q:Ops['sessions'][0])=>{
+    if (!['archived','pinned','unread'].includes(q.scope??'')) return hermes.sessions(q)
+    const list = await (id ? scopedHistory(service,q) : hermes.sessions(q))
+    return hermes.visibleSessions(q.profile, list, q.scope === 'unread')
+  }
   const dashboard=new DashboardWindows(dashboardTransport(hermes,remoteRequest),()=>readOnly||deviceReadOnly,()=>win??undefined)
   function vaultChanged(profile?:string){
     browser.revokeLogin(profile)
@@ -688,21 +715,83 @@ function desktop(id: string) {
       read: () => readLinkedBots(linkFile.read()).map(s => s.id === localSource ? { ...s, id: '' } : s),
       save: rows => linkFile.save(rows.map(s => s.id ? s : { ...s, id: localSource })),
     },
-    gatewayDirectory,
+    // The link picker needs identities only. Keep activity and pending
+    // request identifiers in the separate All Gateways directory.
+    async (refresh, source) => (await gatewayDirectory(refresh, source)).map(section => ({
+      ...section,
+      bots: section.bots.map(({profile, name, face}) => ({profile, name, face, unread: 0, working: false})),
+    })),
     (source, notify) => {
       if (source) accounts.name(source) // Validate the saved account before deriving a path.
       const path = source ? join(root, 'gateways', source) : root
       const appearance = accounts.isOpenClaw(source) ? new OpenClawProfiles(path, safeStorage) : undefined
-      const client = appearance ? openClawClient(accounts, source, notify)
-        : new Hermes(new Files(path, !!source), notify, connectionFor(source))
+      const sourceFiles = new Files(path, !!source, undefined, attachmentLimit.read)
+      const client = appearance ? openClawClient(accounts, source, notify, sourceFiles)
+        : new Hermes(sourceFiles, notify, connectionFor(source))
+      const fetch: import('./remoteTransport').AuthenticatedFetch = (route, init) =>
+        accounts.session(source).authenticatedFetch(route, init)
+      const remote = source && client instanceof Hermes
+        ? new RemoteFiles(gatewayHttp(client, fetch), fetch, media, profile => {
+            const bot = client.profiles.rows.get(profile)
+            if (bot) return JSON.stringify([source, profile, bot.path])
+          }) : undefined
+      if (remote) sourceFiles.trackRemote = remote.track.bind(remote)
       return {
+        hermes: client instanceof Hermes,
         roster: async () => {
           const bots = await client.roster({})
           return appearance ? appearance.apply(bots) : bots
         },
-        mainSession: async bot => client instanceof Hermes ? client.mainSession(bot.id) : bot.session,
-        open: input => client.open(input),
-        send: (input, assigned) => client.send(input, assigned),
+        mainSession: async bot => client instanceof Hermes ? client.mainSession(bot.id, true) : bot.session,
+        open: input => client.open(input, true),
+        sessions: async (profile, cursor) => {
+          if (!(client instanceof Hermes)) return client.sessions({ profile, cursor, scope: 'stored' }, true)
+          // Keep excluded parents until the linked directory has reconciled
+          // aliases across pages. Only stored history has a cursor.
+          const stored = await client.sessions({ profile, cursor, scope: 'stored' })
+          if (stored.next_cursor) return stored
+          const live = await client.sessions({ profile, scope: 'live' }).catch(() => undefined)
+          return live ? { ...stored, sessions: [...stored.sessions, ...live.sessions] } : stored
+        },
+        answer: input => client.answer(input),
+        memo: (data, metadata) => sourceFiles.temporaryMemo(data, metadata),
+        pick: async remaining => {
+          const result = await dialog.showOpenDialog(win!, { properties: ['openFile', 'multiSelections'] })
+          if (result.canceled) return []
+          if (result.filePaths.length > remaining) throw Error('Choose up to ' + remaining + ' more files.')
+          const picked = []
+          for (const path of result.filePaths) {
+            const attachment = await sourceFiles.pick(path)
+            if (attachment.mime === 'inode/directory') throw Error('Choose a file to attach.')
+            picked.push(sourceFiles.grant(attachment.id).file)
+          }
+          return picked
+        },
+        save: async (profile, sid, file, check) => {
+          await exportFile(file.name, async () => {
+            check()
+            const read = async () => {
+              if (file.url && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(file.url)) {
+                const bytes = Buffer.from(file.url.split(',')[1], 'base64')
+                sourceFiles.checkSize(bytes.length)
+                return bytes
+              }
+              if (file.path && file.id.startsWith('path:')) {
+                if (remote) return remote.bytes(remote.check({profile,sid,path:file.path}), sourceFiles.maxBytes())
+                if (!source) {
+                  const path = await sourceFiles.validate(file.path)
+                  sourceFiles.checkSize((await stat(path)).size)
+                  return readFile(path)
+                }
+              }
+              return sourceFiles.bytesFor(file)
+            }
+            const bytes = await read()
+            check()
+            return bytes
+          })
+        },
+        send: (input, assigned, upload) => client.send(input, assigned, upload),
         close: () => {
           client.close()
           if (source && !windows.has(source) && !directory.has(source) && !background.refreshing(source)) releaseGateway(source)
@@ -881,7 +970,7 @@ function desktop(id: string) {
     return row&&(ownerRoot(profile)??JSON.stringify(['local',process.env.HERMES_HOME||homedir(),profile,generation(profile)]))
   })
   const answers=new AnswerBook(dataRoot,safeStorage,localOwnerRoot,chat)
-  const alerts=new DesktopAlerts(()=>win,()=>show(),emit,answers,!!id,
+  const alerts=new DesktopAlerts(()=>show(),emit,!!id,
     notificationRoutes?.bind({gateway:id,scope:alertScope(id),generation}))
   let pendingAlert:RestoredAlert|string|undefined
   function deliverAlert(){
@@ -1052,7 +1141,7 @@ function desktop(id: string) {
       if (deviceReadOnly) return true
       if(typeof enabled!=='boolean' || forcedReadOnly || readOnly===enabled)return readOnly
       if(!win || win.isDestroyed())throw Error('Reopen Gateways to change read-only mode.')
-      if(writing || live.size || alerts.busy || appGroups.driver.busy)throw Error('Finish pending changes and live activity before changing access.')
+      if(writing || live.size || appGroups.driver.busy)throw Error('Finish pending changes and live activity before changing access.')
       if(enabled){
         mkdirSync(dataRoot,{recursive:true,mode:0o700})
         writeFileSync(lockFile,'1',{mode:0o600})
@@ -1084,6 +1173,7 @@ function desktop(id: string) {
         }
       }
       for (const window of windows.values()) window.linked.accessChanged(id)
+      hermes.invalidateReadCache()
       utilities.send({kind:'utilityAccess',readOnly})
       return readOnly
     },
@@ -1111,8 +1201,8 @@ function desktop(id: string) {
       if(id===last)updateMenus()
       if(navigation.ready&&launchAction){
         const pending=launchAction
-        launchAction=''
-        action(pending)
+        launchAction=undefined
+        pending()
       }
     },
     liveTool: ({token,tool,active})=>{
@@ -1191,7 +1281,8 @@ function desktop(id: string) {
     },
     gatewayAdd: async (input) => {
       const {address,name,access}=input
-      if(!releaseTools()) throw Error('Gateway change cancelled.')
+      const linking = input.stayInPicker === true
+      if(!linking && !releaseTools()) throw Error('Gateway change cancelled.')
       if (pending) throw new Error('Finish or cancel the sign-in in progress.')
       if (typeof name !== 'string' || typeof address !== 'string')
         throw new Error('Check the gateway address and name.')
@@ -1203,12 +1294,12 @@ function desktop(id: string) {
         if(access && input.method!=='password' && win)popup=accessSignIn(win,address,access,attempt)
         const verified = await signInRemote(address, popup?.open??((url) => shell.openExternal(url)), attempt.signal,input)
         if (attempt.signal.aborted || !win || win.isDestroyed()) throw new Error('Sign-in cancelled.')
-        const gateway = accounts.add(verified, name)
+        const gateway = accounts.add(verified, name, linking ? id : undefined)
         gatewayTabs.accountsChanged()
         gatewayPrefill = undefined
         gatewayStage('sign-in-ok')
         if (mac) app.focus({ steal: true })
-        openDesktop(gateway, true)
+        openDesktop(gateway, true, linking)
       } catch (error) {
         if (pending === attempt) gatewayStage('sign-in-failed')
         throw error
@@ -1230,7 +1321,9 @@ function desktop(id: string) {
       finally{if(pending===attempt)pending=undefined}
     },
     openClawAdd: async (input) => {
-      if (!releaseTools()) throw Error('Gateway change cancelled.')
+      const linking = input.stayInPicker === true
+      if (linking && input.gateway) throw Error('Reconnect an existing gateway from Gateways.')
+      if (!linking && !releaseTools()) throw Error('Gateway change cancelled.')
       if (pending) throw Error('Finish or cancel the sign-in in progress.')
       const attempt = new AbortController()
       pending = attempt
@@ -1238,7 +1331,7 @@ function desktop(id: string) {
         if(input.management===true)await approveDevice('management')
         attempt.signal.throwIfAborted()
         const gateway = await pairing.connect(accounts,input,attempt.signal)
-        if (!attempt.signal.aborted && win && !win.isDestroyed()) openDesktop(gateway,true)
+        if (!attempt.signal.aborted && win && !win.isDestroyed()) openDesktop(gateway, true, linking)
       } catch (error) {
         if (error instanceof OpenClawError && error.code === 'PAIRING_REQUIRED')
           return { pairing: error.message }
@@ -1262,18 +1355,39 @@ function desktop(id: string) {
     },
     gatewayBackground: ({enabled})=>background.option(id,enabled),
     gatewayPresence: state=>{
-      summary=safePresence(state)
+      summary=safePresence(state, true)
+      // Wake only windows with stale linked identities. No roster travels in the signal.
+      if (windows.size > 1 && summary.state === 'online') {
+        const roster = new Map(summary.bots.map(b => [b.profile, b]))
+        for (const other of windows.values())
+          if (other.linked.needsRefresh(id, roster)) other.emit({ kind: 'linkedBotsChanged' })
+      }
       deliverAlert()
       markers=Array.isArray(state.markers)?state.markers.slice(0,500).filter(m=>
         typeof m?.profile==='string' && m.profile.length<=512 && Number.isFinite(m.through) &&
         Number.isFinite(m.mutedUntil) && typeof m.unread==='boolean'
       ).map(({profile,through,mutedUntil,unread})=>({profile,through,mutedUntil,unread})):[]
-      push?.presence({...summary,markers,alerts:state.alerts})
+      push?.presence({...safePresence(summary),markers,alerts:state.alerts})
       updateBadge()
       deliverSelection()
     },
-    gatewayDirectory: ({refresh})=>gatewayDirectory(refresh===true),
-    linkedBots: q => linked.list(q),
+    gatewayDirectory: async ({refresh})=>(await gatewayDirectory(refresh===true))
+      .map(section => ({...section, ...safePresence(section)})),
+    linkedBots: async q => {
+      const target = q.edit ?? q.info
+      if (!target) return linked.list(q)
+      // Only the two source-owned destinations are available. Recheck membership
+      // on delivery too, since a cold window can finish launching after unlink.
+      const { id: source, profile } = target
+      const result = await linked.list({})
+      const valid = () => windows.get(id)?.linked === linked && linked.includes(target)
+      if (!valid()) throw Error('This link changed. Reopen the Bot from the list.')
+      if (source) accounts.name(source)
+      if (!releaseTools()) throw Error('Gateway change cancelled.')
+      openDesktop(source)
+      windows.get(source)?.action(q.edit ? 'editLinkedBot' : 'infoLinkedBot', profile, valid)
+      return result
+    },
     linkedChat: q => linked.request(q),
     gatewayTabs: request => {
       if (!mac) throw Error('Shared window tabs are available on Mac.')
@@ -1349,9 +1463,16 @@ function desktop(id: string) {
       return suggestions.apply(q)
     },
     reviewAppUpdate: () => updates?.review(),
+    guideBookmark: (topic) => {
+      if (!validGuideTopic(topic) || topic === guideBookmark) return
+      writeFileSync(guideFile, topic, { mode: 0o600 })
+      guideBookmark = topic
+      for (const window of windows.values()) window.emit({ kind: 'guideBookmark', topic })
+    },
     host: () => ({
+      guideBookmark,
       appUpdate: updates?.phase,
-      touchID:canAuthenticate(),readOnly:readOnly || deviceReadOnly,forcedReadOnly,deviceReadOnly,
+      readOnly:readOnly || deviceReadOnly,forcedReadOnly,deviceReadOnly,
       attachmentLimitMB: attachmentLimit.read(),
       hardware: !existsSync(hardwarePath),
       startupHardware,
@@ -1424,7 +1545,7 @@ function desktop(id: string) {
     modelChange:q=>chat.modelChange(q),
     moveProjectChat: q=>hermes.moveProjectChat(q),
     sessionChange: (q) => chat.sessionChange(q),
-    watchBoard:({board})=>boardEvents.watch(board),
+    watchBoard:({board,cards})=>cards ? boardEvents.watchCards(cards) : boardEvents.watch(board),
     mcpPolicies:mcpPolicies(service,serviceRpc,localOwnerRoot),
     composio:q=>composio.run(q),
     nous:q=>nous.run(q),
@@ -1510,7 +1631,11 @@ function desktop(id: string) {
       if(claw)throw Error('This gateway includes message results in its chat list.')
       return searchMessages(service,listSessions,q)
     },
-    sessions: (q) => claw ? claw.sessions(q) : listSessions(q),
+    sessions: (q) => {
+      // OpenClaw's stored listing already includes active chats.
+      if (q.scope === 'history') return claw ? claw.sessions({ ...q, scope: 'stored' }) : botHistory(listSessions, q)
+      return claw ? claw.sessions(q) : listSessions(q)
+    },
     branch: (q) => hermes.branch(q),
     withdrawQueued:q=>withdrawQueued(hermes,q),
     rename: (q) => chat.rename(q),
@@ -1670,10 +1795,13 @@ function desktop(id: string) {
       return result
     },
     instructions:q=>instructions.perform(q),
-    photo:q=>hermes.profiles.photo(q),
+    photo:async q=>{
+      try{return await hermes.profiles.photo(q)}
+      finally{hermes.invalidateProfiles(q.profile)}
+    },
     changeBotHandle:async q=>{
       const {profile,next}=q
-      if(live.size||writing>1||alerts.busy||appGroups.driver.busy)
+      if(live.size||writing>1||appGroups.driver.busy)
         throw Error('Finish pending changes and live activity before changing a handle.')
       phone.assertIdle(profile)
       if(!hermes.profiles.rows.has(profile))throw Error('Refresh Bots before changing this handle.')
@@ -1742,9 +1870,18 @@ function desktop(id: string) {
         return {removed:true,cleanupFailed}
       }finally{changingHandle=false}
     },
-    create: (q) => hermes.profiles.create(q),
-    edit: (q) => profiles ? profiles.edit(q.profile,q.changes) : hermes.profiles.edit(q),
-    configure: (q) => hermes.profiles.configure(q),
+    create: async (q) => {
+      try{return await hermes.profiles.create(q)}
+      finally{hermes.invalidateProfiles()}
+    },
+    edit: async (q) => {
+      try{return await (profiles ? profiles.edit(q.profile,q.changes) : hermes.profiles.edit(q))}
+      finally{hermes.invalidateProfiles(q.profile)}
+    },
+    configure: async (q) => {
+      try{return await hermes.profiles.configure(q)}
+      finally{hermes.invalidateProfiles(q.profile)}
+    },
     folderOpen: async ({ profile, sid, projectId, startAt, favorite }) => {
       if (favorite) {
         if (claw || sid || projectId) throw Error('Choose a Favorites folder on a Hermes gateway.')
@@ -1884,7 +2021,7 @@ function desktop(id: string) {
       if(action!=='disable'&&action!=='enable')throw Error('Choose a notification setting.')
       return push.set(action==='enable')
     },
-    notify: (n)=>{if(!push?.covers(n))alerts.send(readOnly || claw ? {...n,decision:undefined}:n)},
+    notify: (n)=>{if(!push?.covers(n))alerts.send(n)},
     clearNotices:(target)=>alerts.clear(target),
     attachmentLimit: ({ mb }) => {
       attachmentLimit.set(mb)
@@ -2072,6 +2209,7 @@ function desktop(id: string) {
     w.on('focus', focus)
     w.on('focus',()=>hermes.wakeReads())
     media.bind(w.webContents.session)
+    bindInlinePage(w.webContents)
     configureDesktopPermissions(w.webContents.session)
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     w.webContents.on('will-navigate', (e) => e.preventDefault())
@@ -2183,7 +2321,7 @@ function desktop(id: string) {
     owns: (web: Electron.WebContents) => web === win?.webContents||utilities.has(web),
     refresh: () => {
       continuity.endRestore()
-      linked.close()
+      linked.invalidate(id)
       reveal.clear()
       passwords.clear();wallet.clear();mcpAccounts.clear();nous.clear();composio.clear();dashboard.clear()
       providerAuth.clear()
@@ -2230,7 +2368,7 @@ function configureDesktopPermissions(storage: Electron.Session) {
     done(
       isDesktop(web) &&
         (canCopy(permission, details) ||
-          (permission === 'media' &&
+          (permission === 'media' && details.isMainFrame &&
             'mediaTypes' in details &&
             !!details.mediaTypes &&
             details.mediaTypes.includes('audio') &&
@@ -2238,7 +2376,7 @@ function configureDesktopPermissions(storage: Electron.Session) {
     )
   })
   storage.setPermissionCheckHandler(
-    (web, permission, _origin, details) => isDesktop(web) && (canCopy(permission, details) || permission === 'media'),
+    (web, permission, _origin, details) => isDesktop(web) && (canCopy(permission, details) || (permission === 'media' && details.isMainFrame)),
   )
 }
 function setup() {

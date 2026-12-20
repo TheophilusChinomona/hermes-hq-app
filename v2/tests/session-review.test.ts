@@ -26,7 +26,7 @@ test('the last live row and the snapshot must still describe what was shown befo
 })
 
 test('remote pin, unread and archive scopes page by raw offset, suppress foreign and hidden rows, and expose no private payloads',async()=>{
- const all=Array.from({length:148},(_,i)=>({id:'s'+i,_lineage_root_id:i===6?'original':null,profile:i===2?'other':'studio',archived:i===3,hidden:i===4,pinned:i%2===0,unread:i!==0,title:'Meeting '+i,source:'gui',last_active:200+i,message_count:1,system_prompt:'hidden sentinel'}))
+ const all=Array.from({length:148},(_,i)=>({id:'s'+i,_lineage_root_id:i===6?'original':null,profile:i===2?'other':'studio',archived:i===3,hidden:i===4,pinned:i%2===0,unread:i!==0,last_read_at:i===6?0:100,title:'Meeting '+i,source:'gui',last_active:200+i,message_count:1,system_prompt:'hidden sentinel'}))
  const offsets:number[]=[]
  const read=(scope:'pinned'|'unread'|'archived',cursor?:string,query?:string)=>scopedHistory(async q=>{
   assert.equal(q.profile,'studio')
@@ -43,6 +43,8 @@ test('remote pin, unread and archive scopes page by raw offset, suppress foreign
  assert.equal(new Set(ids).size,72)
  assert.deepEqual(offsets,[0,100,103])
  assert.equal(a.sessions.find(r=>r.session_id==='s6')?.id,'original')
+ assert.equal(Reflect.get(a.sessions.find(r=>r.session_id==='s6')!, 'last_read_at'),0)
+ assert.equal(Reflect.get(a.sessions[0], 'last_read_at'),100)
  assert.ok(!JSON.stringify(a).includes('sentinel'))
  assert.equal((await read('unread',undefined,'Meeting 0')).sessions.length,0)
  assert.deepEqual((await read('archived')).sessions.map(r=>r.id),['s3'])

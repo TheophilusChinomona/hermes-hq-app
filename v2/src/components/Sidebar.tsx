@@ -1,13 +1,20 @@
-import { conversationFrame, threadList } from '../threadViews'
+import { useShallow } from 'zustand/react/shallow'
+import { faceActivity } from '../shared/faceActivity'
+import { chatWorking } from '../shared/kanbanCards'
+import { conversationFrame, threadMeta } from '../threadViews'
 import { openWork } from '../rail'
 import { workRoute } from '../shared/gatewayActions'
 import { navigationIcons } from './NavigationIcon'
 import { PageHeading } from './PageHeading'
 import { GatewaySwitcher } from './GatewaySwitcher'
-import { LinkedBotRows, showLinkedBots } from './LinkedBots'
+import { showLinkedBots } from './LinkedBots'
+import { useLinkedBotRows } from './LinkedBotActions'
+import { linkedRows } from '../shared/linkedBots'
+import { GuideInvitation } from './HQ2Guide'
+import { useBotSwipe } from './useBotSwipe'
 import { hasUnreadSideChat, chatOrigin, ordinaryChat } from '../shared/sessionVisibility'
 import {placements} from '../shared/chatPlacement'
-import { memo, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type DragEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type DragEvent } from 'react'
 import {
   UserRound as UserIcon,
   Archive,
@@ -50,7 +57,7 @@ import {
   command,
   editBot,
   get,
-  guardBotInfo,
+  openBotInfo,
   hasUnread,
   loadRoster,
   markSeen,
@@ -70,15 +77,25 @@ import {
 } from '../store'
 import type { Bot, Thread } from '../shared/types'
 import { canOpenAgent, isRemote, isOpenClaw } from '../shared/availability'
-import { keyFor } from '../shared/identity'
+import { botSortTime, keyFor } from '../shared/identity'
 import { botStatus } from '../hq/bot-status'
 import { pinnedTiles } from '../hq/pinned-model'
 import { botPreview, previewLine } from '../hq/bot-preview'
 
 export const GroupFace = memo(function GroupFace({ bot, size = 36 }: { bot: Bot; size?: number }) {
-  const bots = useHQ((s) => s.bots)
+  const members = useHQ(
+    useShallow((s) => {
+      if (!bot.members || bot.image) return []
+      const found: Bot[] = []
+      for (const id of bot.members) {
+        const match = s.bots.find((b) => b.id === id)
+        if (match) found.push(match)
+        if (found.length === 2) break
+      }
+      return found
+    }),
+  )
   if (!bot.members || bot.image) return <Face bot={bot} size={size} />
-  const members = bot.members.map((id) => bots.find((b) => b.id === id)).filter((b): b is Bot => !!b)
   if (members.length < 2) return <Face bot={bot} size={size} />
   return (
     <span className="group-face" style={{ width: size, height: size }}>
@@ -92,7 +109,9 @@ export function pinAction(bot: Bot) {
     label: bot.members?(bot.pinned?'Unpin group':'Pin group'):bot.pinned ? 'Unpin Bot' : 'Pin Bot',
     icon: bot.pinned ? PinOff : Pin,
     action: () => {
-      if (!bot.pinned && get().bots.filter((b) => b.pinned && !b.hidden).length >= 6) {
+      const { bots, linkedBots } = get()
+      const local = bots.filter((b) => b.pinned && !b.hidden).length
+      if (!bot.pinned && local + linkedRows(linkedBots ?? [], true).length >= 6) {
         toast('Unpin a bot before adding another.')
         return
       }
@@ -111,26 +130,11 @@ export function botInfoActions(bot: Bot): [Action, ...Action[]] {
         ? [{ label: 'Edit group members', icon: Users, action: () => modal('members', bot.id) }]
         : []),
     ]
-  return [
-    {
-      label: 'Bot Info',
-      leading,
-      action: () => {
-        // Selecting the active Bot again would replace a side chat or draft with its main chat.
-        const show = () => set({ manage: true, sidebarOpen: false, floatInfo: false })
-        if (!get().noChat && get().active === bot.id) show()
-        else
-          void guardBotInfo(() => {
-            void selectBot(bot.id)
-            show()
-          })
-      },
-    },
-  ]
+  return [{ label: 'Bot Info', leading, action: () => openBotInfo(bot.id) }]
 }
 
-const unreadProfiles = new WeakMap<ReturnType<typeof threadList>, Set<string>>()
-function unreadSideChats(threads: ReturnType<typeof threadList>) {
+const unreadProfiles = new WeakMap<ReturnType<typeof threadMeta>, Set<string>>()
+function unreadSideChats(threads: ReturnType<typeof threadMeta>) {
   const previous = unreadProfiles.get(threads)
   if (previous) return previous
   const profiles = new Set(Object.values(threads).filter(t =>
@@ -230,8 +234,24 @@ function orderedPins(visible: Bot[], order: string[]) {
 }
 
 const BotPortrait = memo(function BotPortrait({ bot, tile, unread, main }: { bot: Bot; tile?: boolean; unread: boolean; main: boolean }) {
-  const thread = useHQ((s) => conversationFrame(s.threads[keyFor(bot.id)]))
-  const working = thread?.running
+  const [tick, refresh] = useState(0)
+  const { running, pose, until, cardActive } = useHQ(
+    useShallow((s) => {
+      const thread = conversationFrame(s.threads[keyFor(bot.id)])
+      return {
+        running: !!thread?.running,
+        pose: faceActivity(thread),
+        until: thread?.faceResult?.until,
+        cardActive: chatWorking(s.chatCards, thread, bot.session),
+      }
+    }),
+  )
+  useEffect(() => {
+    if (!until || until <= Date.now()) return
+    const timer = setTimeout(() => refresh((n) => n + 1), until - Date.now() + 1)
+    return () => clearTimeout(timer)
+  }, [until, tick])
+  const working = running || cardActive
   const size = tile ? 60 : 40
   // Make room for the main star or live pin badge without changing the saved face.
   const badge = unread || working ? tile : main
@@ -240,7 +260,7 @@ const BotPortrait = memo(function BotPortrait({ bot, tile, unread, main }: { bot
     : bot
   return (
     <span className="bot-portrait">
-      {bot.members ? <GroupFace bot={bot} size={size} /> : <Face bot={portrait} working={working} thread={thread} size={size} />}
+      {bot.members ? <GroupFace bot={bot} size={size} /> : <Face bot={portrait} working={working} pose={pose} size={size} />}
       {(unread || working || main) && (
         <span aria-hidden="true" className={`badge ${working ? 'busy' : !unread ? 'main-star' : ''}`}>
           {!working && !unread ? '★' : ''}
@@ -263,26 +283,41 @@ const BotRow = memo(function BotRow({
   open: (at: MenuPoint, items: Action[]) => void
   drop: (e: DragEvent, bot: Bot) => void
 }) {
-  const prefs = useHQ((s) => s.prefs),
-    active = useHQ((s) => !s.noChat && s.active === bot.id)
-  const thread = useHQ((s) => s.threads[keyFor(bot.id)])
-  const sideUnread = useHQ((s) => unreadSideChats(threadList(s)).has(bot.id))
-  const unread = hasUnread(bot, prefs)||sideUnread
-  const working = thread?.running
+  const muted = useHQ((s) => isMuted(s.prefs, bot.id))
+  const ownUnread = useHQ((s) => hasUnread(bot, s.prefs))
+  const active = useHQ((s) => !s.noChat && s.active === bot.id)
+  const rowState = useHQ(
+    useShallow((s) => {
+      const t = s.threads[keyFor(bot.id)]
+      return {
+        draft: t?.draft || '',
+        activity: t?.activity || '',
+        running: !!t?.running,
+        approval: t?.prompts[0]?.type === 'approval' || !!t?.groupActions?.some((a) => a.kind === 'approval'),
+        awaitingReply: !!(t?.prompts.length || t?.groupActions?.length),
+        hasPrompts: !!t?.prompts.length,
+        cardActive: chatWorking(s.chatCards, t, bot.session),
+      }
+    }),
+  )
+  const sideUnread = useHQ((s) => unreadSideChats(threadMeta(s)).has(bot.id))
+  const unread = ownUnread || sideUnread
+  const swipe = useBotSwipe(() => modal('sessions', bot.id))
+  const working = rowState.running || rowState.cardActive
   const fallback = bot.description || bot.provider || 'No messages yet'
   const preview = previewLine(
-    botPreview({ text: thread?.draft || bot.preview, draft: !!thread?.draft, role: fallback }),
+    botPreview({ text: rowState.draft || bot.preview, draft: !!rowState.draft, role: fallback }),
   )
   const status = botStatus(
     {
       preview,
-      approval: thread?.prompts[0]?.type === 'approval'||thread?.groupActions?.some(a=>a.kind==='approval') ? {} : undefined,
-      awaitingReply: !!(thread?.prompts.length||thread?.groupActions?.length),
+      approval: rowState.approval ? {} : undefined,
+      awaitingReply: rowState.awaitingReply,
       working: working ? 'thinking' : null,
     },
     'row',
   )
-  const summary = thread?.prompts.length||thread?.groupActions?.length ? status.text : thread?.activity || status.text
+  const summary = rowState.awaitingReply ? status.text : rowState.activity || status.text
   const more = (e: MouseEvent<HTMLElement>) => {
     e.preventDefault()
     e.stopPropagation()
@@ -304,6 +339,7 @@ const BotRow = memo(function BotRow({
     >
       <button
         className="bot-button"
+        {...(!bot.hidden && !bot.members && swipe)}
         onKeyDown={keyboardContext}
         data-hidden={bot.hidden||undefined}
         data-profile={bot.id}
@@ -319,9 +355,9 @@ const BotRow = memo(function BotRow({
         <span className="bot-text">
           <span className="bot-name">
             {bot.name}
-            {isMuted(prefs,bot.id) && <BellOff size={12} />}
+            {muted && <BellOff size={12} />}
           </span>{' '}
-          {!tile && <small className={thread?.prompts.length ? 'attention' : ''}>{summary}</small>}
+          {!tile && <small className={rowState.hasPrompts ? 'attention' : ''}>{summary}</small>}
           {main && <span className="sr-only"> Main Bot</span>}
           {unread && <span className="sr-only"> Unread activity</span>}
         </span>
@@ -366,10 +402,32 @@ export function SidebarToggle({ narrow, expanded }: { narrow: boolean; expanded:
   )
 }
 export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
-  const bots = useHQ((s) => s.bots),
-    prefs = useHQ((s) => s.prefs),
-    status = useHQ((s) => s.status)
+  const bots = useHQ((s) => s.bots)
+  const status = useHQ((s) => s.status)
   const claw = useHQ(s=>isOpenClaw(s.host))
+  const prefs = useHQ(
+    useShallow((s) => ({
+      compact: s.prefs.compact,
+      botVisibility: s.prefs.botVisibility,
+      showHiddenBots: s.prefs.showHiddenBots,
+      flatBots: s.prefs.flatBots,
+      pinnedLook: s.prefs.pinnedLook,
+      botSort: s.prefs.botSort,
+      chatsUnder: s.prefs.chatsUnder,
+      newChatKey: s.prefs.newChatKey,
+      sections: s.prefs.sections,
+      collapsed: s.prefs.collapsed,
+      pinned: s.prefs.pinned,
+      rowOrder: s.prefs.rowOrder,
+    })),
+  )
+  const unreadKey = useHQ((s) => {
+    const side = unreadSideChats(threadMeta(s))
+    return s.bots
+      .filter((b) => !b.hidden && (hasUnread(b, s.prefs) || side.has(b.id)))
+      .map((b) => b.id)
+      .join('\0')
+  })
   const scroller = useRef<HTMLDivElement>(null)
   const [unreadAbove, above] = useState<HTMLElement>(),
     [unreadBelow, below] = useState<HTMLElement>()
@@ -402,7 +460,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       ro.disconnect()
       el.removeEventListener('scroll', schedule)
     }
-  }, [bots, prefs])
+  }, [bots, unreadKey, prefs.botVisibility, prefs.showHiddenBots, prefs.flatBots, prefs.collapsed, prefs.pinned, prefs.rowOrder, prefs.botSort, prefs.pinnedLook])
   const jump = (item: HTMLElement) =>
     item.scrollIntoView({
       block: 'center',
@@ -411,15 +469,30 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
   const [menu, showMenu] = useState<{ at: MenuPoint; items: Action[]; creation?: boolean }>()
   const open = (at: MenuPoint, items: Action[], creation = false) =>
     showMenu(old => at.trigger && old?.at.trigger === at.trigger ? undefined : { at, items, creation })
-  const visible = bots.filter((b) => !b.hidden)
-  const main = newChatChoice(bots, prefs.newChatKey).profile
-  const pins = prefs.botVisibility==='none'?[]:orderedPins(visible, prefs.pinned)
-  // Sorting or dragging the flat list should move Bots without reordering their sections.
-  const members = visible.filter((b) => !pins.includes(b))
-  const rows = [...members].sort((a, b) => prefs.botSort==='recent'?b.lastActive-a.lastActive:(prefs.rowOrder.indexOf(a.id) + 1 || 1e5) - (prefs.rowOrder.indexOf(b.id) + 1 || 1e5))
-  const hidden = bots.filter((b) => b.hidden)
-  const groups = prefs.botVisibility && prefs.botVisibility!=='all'?[]:prefs.flatBots?['All Bots']:[...new Set([...prefs.sections, ...members.map((b) => b.section)])]
-  if (hidden.length && prefs.showHiddenBots!==false && (!prefs.botVisibility||prefs.botVisibility==='all')) groups.push('Hidden Bots')
+  const { main, pins, rows, hidden, groups } = useMemo(() => {
+    const visible = bots.filter((b) => !b.hidden)
+    const main = newChatChoice(bots, prefs.newChatKey).profile
+    const pins = prefs.botVisibility === 'none' ? [] : orderedPins(visible, prefs.pinned)
+    const pinnedSet = new Set(pins)
+    // Sorting or dragging the flat list should move Bots without reordering their sections.
+    const members = visible.filter((b) => !pinnedSet.has(b))
+    const rows = [...members].sort((a, b) =>
+      prefs.botSort === 'recent'
+        ? botSortTime(b) - botSortTime(a)
+        : (prefs.rowOrder.indexOf(a.id) + 1 || 1e5) - (prefs.rowOrder.indexOf(b.id) + 1 || 1e5),
+    )
+    const hidden = bots.filter((b) => b.hidden)
+    const groups =
+      prefs.botVisibility && prefs.botVisibility !== 'all'
+        ? []
+        : prefs.flatBots
+          ? ['All Bots']
+          : [...new Set([...prefs.sections, ...members.map((b) => b.section)])]
+    if (hidden.length && prefs.showHiddenBots !== false && (!prefs.botVisibility || prefs.botVisibility === 'all'))
+      groups.push('Hidden Bots')
+    return { main, pins, rows, hidden, groups }
+  }, [bots, prefs.newChatKey, prefs.botVisibility, prefs.pinned, prefs.botSort, prefs.rowOrder, prefs.flatBots, prefs.sections, prefs.showHiddenBots])
+  const linked = useLinkedBotRows(pins.length)
   const rearrange = (section: string, by: number) => {
     const next = groups.filter((g) => g !== 'Hidden Bots'),
       i = next.indexOf(section)
@@ -434,7 +507,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     e.stopPropagation()
     e.preventDefault()
     const toPins = target?.pinned || pin
-    if (toPins && !b.pinned && pins.length >= 6) return toast('You can pin up to six bots.')
+    if (toPins && !b.pinned && linked.pins.length >= 6) return toast('You can pin up to six bots.')
     const order = (toPins ? pins : rows).map((x) => x.id).filter((x) => x !== id)
     const to = target ? order.indexOf(target.id) : order.length
     order.splice(Math.max(toPins ? 1 : 0, to), 0, id)
@@ -569,6 +642,8 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       <div
         className="side-scroll"
         ref={scroller}
+        onDragOver={linked.dragOver}
+        onDrop={e => linked.drop(e, false)}
         onContextMenu={(e) => {
           if (!e.defaultPrevented && !(e.target as HTMLElement).closest('button,.bot-entry,.group-title')) {
             e.preventDefault()
@@ -576,12 +651,23 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
           }
         }}
       >
-        {prefs.botVisibility&&prefs.botVisibility!=='all'&&!pins.length&&
+        <GuideInvitation />
+        {prefs.botVisibility&&prefs.botVisibility!=='all'&&!linked.pins.length&&
           <button className="secondary" onClick={()=>pref({botVisibility:'all'})}>Show all Bots</button>}
-        <div className={prefs.pinnedLook==='rows'?'pin-rows':'pin-grid'} onDragOver={enter} onDrop={(e) => drop(e, undefined, undefined, true)}>
-          {pins.map((b) => (
-            <BotRow key={b.id} bot={b} main={main === b.id} tile={prefs.pinnedLook!=='rows'} open={open} drop={drop} />
-          ))}
+        <div className={prefs.pinnedLook==='rows'?'pin-rows':'pin-grid'} onDragOver={enter}
+          onDrop={e => {
+            linked.drop(e, true)
+            if (!e.defaultPrevented) drop(e, undefined, undefined, true)
+          }}>
+          {linked.pins.map((entry, slot) => {
+            if (typeof entry !== 'number') return entry
+            const b = pins[entry]
+            return <BotRow key={b.id} bot={b} main={main === b.id} tile={prefs.pinnedLook!=='rows'} open={open}
+              drop={e => {
+                linked.drop(e, true, slot)
+                if (!e.defaultPrevented) drop(e, b)
+              }} />
+          })}
         </div>
         {groups.map((section, index) => {
           const isHidden = section === 'Hidden Bots',
@@ -672,7 +758,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
             </section>
           )
         })}
-        {(!prefs.botVisibility || prefs.botVisibility === 'all') && <LinkedBotRows />}
+        {linked.group}
         {!claw && status === 'online' && !rows.length && (
           <button className="side-create" onClick={() => modal('new')}>
             <Plus size={16} />
@@ -694,11 +780,12 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
         <BotFooter />
       </div>
       {menu && <Menu {...menu} close={() => showMenu(undefined)} />}
+      {linked.confirmation}
     </aside>
   )
 })
 
-function chatActivity(bots: Bot[], threads: Record<string, Thread>, now: number) {
+function chatActivity(bots: Bot[], threads: Record<string, Thread>, cards: import('../shared/kanbanCards').CardIndex, now: number) {
   const visible = new Map(bots.filter((bot) => !bot.hidden).map((bot) => [bot.id, bot]))
   const working = new Set<string>()
   const requests = []
@@ -710,7 +797,7 @@ function chatActivity(bots: Bot[], threads: Record<string, Thread>, now: number)
     const q = t.prompts[0]
     const group = t.groupActions?.some((a) => a.kind === 'approval')
     if (!group && !q) {
-      if (t.running || t.submitting) working.add(t.profile)
+      if (t.running || t.submitting || chatWorking(cards, t)) working.add(t.profile)
       continue
     }
     if (!t.sid || (q?.expiresAt && q.expiresAt <= now)) continue
@@ -726,9 +813,13 @@ function BotFooter() {
   const host = useHQ((s) => s.host)
   const status = useHQ((s) => s.status)
   const bots = useHQ((s) => s.bots)
-  const threads = useHQ(threadList)
+  const threads = useHQ(threadMeta)
   const [tick, refresh] = useState(0)
-  const { requests, working, deadline } = chatActivity(bots, threads, Date.now())
+  const cards = useHQ((s) => s.chatCards)
+  const { requests, working, deadline } = useMemo(
+    () => chatActivity(bots, threads, cards, Date.now()),
+    [bots, threads, cards, tick],
+  )
   useEffect(() => {
     if (!Number.isFinite(deadline)) return
     const timer = setTimeout(() => refresh((n) => n + 1), Math.min(2_000_000_000, deadline - Date.now() + 1))

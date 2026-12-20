@@ -63,6 +63,7 @@ export function Editable({
   placeholder?: string
 }) {
   const [editing, edit] = useState(false)
+  const readOnly = useHQ((s) => !!s.host?.readOnly && !isOpenClaw(s.host))
   const [text, type] = useState(bot[field])
   const [busy, saving] = useState(false)
   async function commit() {
@@ -79,13 +80,13 @@ export function Editable({
     }
   }
   const label = bot.members ? 'Rename group' : field === 'name' ? 'Rename Bot' : 'Change description'
-  if (!editing)
+  if (!editing || readOnly)
     return (
       <button
         className={'editable ' + field}
         aria-label={(bot[field] || placeholder || '') + ', ' + label}
         title={label}
-        disabled={busy}
+        disabled={busy || readOnly}
         onClick={() => {
           type(bot[field])
           edit(true)

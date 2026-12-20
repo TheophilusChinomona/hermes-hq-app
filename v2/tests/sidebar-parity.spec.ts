@@ -138,6 +138,25 @@ test('blank-space Bot menu changes sorting, grouping and visibility without losi
   expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(0)
 })
 
+test('Recent activity places a newly created Bot above older chats after restart', async ({
+  hq: { page, relaunch },
+}) => {
+  await jasper(page)
+  await page.evaluate(() => window.hq.call('create', {
+    id: 'nova', name: 'Nova', shape: 'sun', color: '#334499', section: 'Home',
+  }))
+  const { page: next } = await relaunch()
+  const rows = next.locator('.side-scroll .bot-group .bot-button:not([data-hidden])')
+  await expect(next.locator('.bot-button[data-profile="nova"]')).toBeVisible()
+  for (const [menu, choice] of [['Group by', 'None'], ['Sort by', 'Recent activity']]) {
+    await next.locator('.side-top').getByRole('button', { name: 'New Bot', exact: true }).press('Shift+F10')
+    await command(next, menu).press('ArrowRight')
+    await next.getByRole('menuitemradio', { name: choice, exact: true }).press('Enter')
+  }
+  await expect(rows.first()).toHaveAttribute('data-profile', 'nova')
+  await expect(next.locator('.chat-title')).toContainText('Jasper')
+})
+
 test('switch gateways on a collapsed rail and return to each account’s unsent draft',async({
   hq:{page,app,server,resize},
 })=>{

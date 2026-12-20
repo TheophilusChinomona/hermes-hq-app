@@ -36,7 +36,7 @@ function legacyTitle(title:string,room:AppRoom,thread:string){
 function questionsFor(member:string,t:RoomTurn,questions:Question[]){
  return questions.map(source=>{
    const title=member+' · '+source.title
-   const choices=source.type==='approval'?(source.choices?.length?source.choices:['deny','once']).filter(c=>c==='deny'||(c==='once'&&(source.detail||source.title!=='Allow this action?'))):source.choices
+   const choices=source.type==='approval'?(source.choices??['deny','once']).filter(c=>c==='deny'||(c==='once'&&(source.detail||source.title!=='Allow this action?'))):source.choices
    return {source,display:{...source,title,choices,id:digest([t.id,source.id])},turn:t.id}
  })
 }
@@ -46,7 +46,7 @@ export class AppGroupDriver {
  private generation=0
  private questions=new Map<string,LiveQuestion[]>()
  private submissions=new Map<string,{stopped:boolean}>()
- private stops=new Map<string,Promise<{cancelled:number}>>()
+ private stops=new Map<string,Promise<{cancelled:number;hold_stored?:false}>>()
  constructor(private store:GroupRepository,private hermes:Hermes,private refresh:()=>void){}
  get busy(){return !!(this.drives.size||this.submissions.size||this.stops.size)}
  close(){
@@ -199,9 +199,12 @@ export class AppGroupDriver {
      this.store.guard()
      if(state.waiting!==t||this.store.saved(id)!==state||this.store.account(t.author)!==t.owner)throw Error(roomChanged)
      if(!info.running||!matchesTurn(t,info)||!Number.isSafeInteger(info.execution_generation))return {cancelled:0}
-     await this.hermes.client(t.author).request('session.interrupt',{
+     const stopped=await this.hermes.client(t.author).request<{hold_stored?:boolean}>('session.interrupt',{
        session_id:t.session,execution_generation:info.execution_generation,hold_queue:true,
      })
+     if(stopped?.hold_stored===false&&current()&&state.waiting===t&&this.store.saved(id)===state&&
+        this.store.available(t.author)&&this.store.account(t.author)===t.owner)
+       return {cancelled:1,hold_stored:false as const}
      return {cancelled:1}
    }finally{
      if(current()&&state.waiting===t&&this.store.saved(id)===state){

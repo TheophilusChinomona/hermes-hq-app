@@ -184,7 +184,9 @@ export class Fixture {
           if(result instanceof Promise)void result.then(reply,()=>ws.send(JSON.stringify({jsonrpc:'2.0',id,error:{code:-32000,message:'Fixture request failed'}})))
           else reply(result)
         } catch (e) {
-          ws.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: String(e) } }))
+          const code = typeof (e as { code?: unknown })?.code === 'number' ? (e as { code: number }).code : -32000
+          const message = e instanceof Error && (e as { code?: unknown }).code !== undefined ? e.message : String(e)
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }))
         }
       })
     })
@@ -402,6 +404,9 @@ export class Fixture {
           }
         if (p.operation === 'reasoning') return { status: 'ok', session_id: sid, revision: 1 }
         if (p.operation === 'rename') {
+          if ([...this.titles.entries()].some(([id, title]) => id !== sid && id.startsWith(profile + '-') && title === p.payload.title)) {
+            throw Object.assign(new Error('internal error'), { code: -32603 })
+          }
           this.titles.set(sid, p.payload.title)
           return { title: p.payload.title, revision: 2, session_id: sid }
         }

@@ -1,6 +1,6 @@
 import { windowHidden } from '../windowVisibility'
 import { placeTone } from '../icons/catalog'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CalendarClock,
   History,
@@ -20,10 +20,11 @@ import type { CronJobRow, CronManageParams } from '../../vendor/hermes/gateway-c
 import type { Bot } from '../shared/types'
 import { errorText } from '../shared/identity'
 import { toast, useHQ } from '../store'
-import { Button, Dialog, Feedback, Row, ViewMenu, useResource } from './ui'
+import { Button, Dialog, Feedback, Row, useResource, ViewMenu } from './ui'
+import { useProfileResults } from './sessionDirectory'
 import { JobEditor } from './JobEditor'
 import { JobHistory } from './JobHistory'
-import {unchangedJob} from '../shared/jobs'
+import { type JobBlueprint, unchangedJob } from '../shared/jobs'
 import {hash} from '../shared/identity'
 import { isRemote } from '../shared/availability'
 import { jobIssue } from '../shared/jobs'
@@ -71,9 +72,23 @@ export function Routines(props: Props) {
   return <Jobs key={props.bot.id} {...props} />
 }
 
+function BrowseBlueprints({ bot, choose }: { bot: Bot; choose: (blueprint: JobBlueprint) => void }) {
+  const catalog = useResource(() => window.hq.call('jobDetails', { profile: bot.id, action: 'catalog' }), [bot.id])
+  const blueprints = catalog.value?.blueprints
+  if (!blueprints?.length) return null
+  return (
+    <ViewMenu
+      as="span"
+      label={bot.name}
+      title="Browse Blueprints"
+      items={blueprints.map((blueprint) => ({ label: blueprint.title, action: () => choose(blueprint) }))}
+    />
+  )
+}
+
 function Jobs({ bot, workspace = false, protect }: Props) {
   const remote = useHQ((s) => isRemote(s.host))
-  const [editing, edit] = useState<{ bot: Bot; id?: string }>()
+  const [editing, edit] = useState<{ bot: Bot; id?: string; blueprint?: JobBlueprint }>()
   const [busy, wait] = useState(false)
   const [history, showHistory] = useState('')
   const [run, confirmRun] = useState('')
@@ -87,8 +102,13 @@ function Jobs({ bot, workspace = false, protect }: Props) {
     }
   })
   const bots = useHQ((s) => s.bots)
-  const scope = combined ? bots.filter((b) => !b.members && !b.hidden) : [bot]
-  const scopeKey = JSON.stringify(scope.map((b) => b.id))
+  const scope = useMemo(
+    () => (combined ? bots.filter((b) => !b.members && !b.hidden) : [bot]),
+    [combined, bots, bot],
+  )
+  const scopeProfiles = useMemo(() => scope.map((b) => b.id), [scope])
+  const scopeKey = useMemo(() => JSON.stringify(scopeProfiles), [scopeProfiles])
+  const botById = useMemo(() => new Map(scope.map((b) => [b.id, b])), [scope])
   const [query, type] = useState('')
   const [filter, select] = useState<State>('All')
   const [error, fail] = useState('')
@@ -109,83 +129,129 @@ function Jobs({ bot, workspace = false, protect }: Props) {
   )
   const time = (value?: string | null) =>
     value && Number.isFinite(Date.parse(value)) ? date.format(new Date(value)) : ''
-  const resource = useResource(
-    async () => {
-      const failed: string[] = []
-      const warnings: string[] = []
-      const queue = [...scope]
-      const groups = new Map<string, CronJobRow[]>()
-      async function next() {
-        while (queue.length) {
-          const owner = queue.shift()!
-          try {
-            const res = await window.hq.rpc(owner.id, 'cron.manage', {
-              action: 'list',
-              include_disabled: true,
-            })
-            if (res.success === false || res.error)
-              throw new Error(res.error || 'Unable to load scheduled jobs.')
-            groups.set(owner.id, res.jobs ?? [])
-            if (res.warning || res.gateway_running === false)
-              warnings.push(owner.name + ' · ' + (res.warning || 'Start the gateway to run jobs.'))
-          } catch (e) {
-            if (!combined) throw e
-            failed.push(owner.name)
-          }
-        }
+  const jobErrorsRef = useRef(new Map<string, string>())
+  const loadJobs = useCallback(
+    async (profile: string) => {
+      const owner = botById.get(profile)
+      try {
+        const res = await window.hq.rpc(profile, 'cron.manage', {
+          action: 'list',
+          include_disabled: true,
+        })
+        if (res.success === false || res.error)
+          throw new Error(res.error || 'Unable to load scheduled jobs.')
+        jobErrorsRef.current.delete(profile)
+        const warning =
+          res.warning || res.gateway_running === false
+            ? (owner?.name || profile) + ' · ' + (res.warning || 'Start the gateway to run jobs.')
+            : undefined
+        return { jobs: res.jobs ?? [], warning }
+      } catch (e) {
+        jobErrorsRef.current.set(profile, errorText(e))
+        throw e
       }
-      // Avoid opening a socket for every known Bot at once on large rosters.
-      await Promise.all(Array.from({ length: Math.min(3, scope.length) }, next))
-      if (failed.length) warnings.push('Could not load jobs for ' + failed.join(', ') + '.')
-      return { groups, warnings }
     },
-    [scopeKey, combined],
-    true,
+    [botById],
   )
+  const resource = useProfileResults(
+    scopeProfiles,
+    loadJobs,
+    [combined, scopeKey],
+    [],
+    true,
+    { id: 'jobs:' + Number(combined), domain: 'jobs', ttlMs: 15_000 },
+  )
+  const resourceError = useMemo(() => {
+    if (!combined && resource.value?.failures.includes(bot.id))
+      return jobErrorsRef.current.get(bot.id) || 'Unable to load scheduled jobs.'
+    return undefined
+  }, [combined, resource.value, bot.id])
+  const warnings = useMemo(() => {
+    const out: string[] = []
+    const failed: string[] = []
+    for (const owner of scope) {
+      if (resource.value?.failures.includes(owner.id)) {
+        failed.push(owner.name)
+        continue
+      }
+      const entry = resource.value?.results.get(owner.id)
+      if (entry?.warning) out.push(entry.warning)
+    }
+    if (failed.length) out.push('Could not load jobs for ' + failed.join(', ') + '.')
+    return out
+  }, [scope, resource.value])
+  const loadingRef = useRef(resource.pending)
+  loadingRef.current = resource.pending
+  const reloadRef = useRef(resource.reload)
+  reloadRef.current = resource.reload
   useEffect(() => {
-    if (editing || busy || resource.loading) return
+    if (editing || busy) return
     let timer: ReturnType<typeof setTimeout>
     const stop = window.hq.listen((ev) => {
-      if (ev.kind === 'refresh' && ev.jobs && scope.some((b) => b.id === ev.profile)) {
+      if (ev.kind === 'refresh' && ev.jobs && !loadingRef.current && scope.some((b) => b.id === ev.profile)) {
         clearTimeout(timer)
-        timer = setTimeout(resource.reload, 400)
+        timer = setTimeout(() => reloadRef.current(), 400)
       }
     })
     const poll = setInterval(() => {
-      if (!windowHidden()) resource.reload()
+      if (!windowHidden() && !loadingRef.current) reloadRef.current()
     }, 60000)
     return () => {
       clearInterval(poll)
       clearTimeout(timer)
       stop()
     }
-  }, [editing, busy, resource.loading, scopeKey])
+  }, [editing, busy, scopeKey, scope])
 
-  const all = scope.flatMap((owner) =>
-    (resource.value?.groups.get(owner.id) ?? []).map((job) => {
-      const key = JSON.stringify([owner.id, job.job_id])
-      const revision = JSON.stringify([job.last_run_at, job.next_run_at, job.last_status, job.state, hash(jobIssue(job))])
-      const issue = ignored[key] === revision ? '' : jobIssue(job)
-      return { owner, job, key, issue, revision }
-    }),
+  const all = useMemo(
+    () =>
+      scope.flatMap((owner) =>
+        (resource.value?.results.get(owner.id)?.jobs ?? []).map((job) => {
+          const key = JSON.stringify([owner.id, job.job_id])
+          const rawIssue = jobIssue(job)
+          const revision = JSON.stringify([job.last_run_at, job.next_run_at, job.last_status, job.state, hash(rawIssue)])
+          const issue = ignored[key] === revision ? '' : rawIssue
+          const searchBlob = [
+            owner.name,
+            owner.id,
+            job.name,
+            job.job_id,
+            job.prompt_preview,
+            job.schedule,
+            scheduleLabel(job.schedule),
+          ]
+            .join(' ')
+            .toLocaleLowerCase()
+          return { owner, job, key, issue, revision, state: status(job), searchBlob }
+        }),
+      ),
+    [scope, resource.value, ignored],
   )
   const search = query.trim().toLocaleLowerCase()
-  const jobs = all.filter(
-    ({ owner, job, issue }) =>
-      (filter === 'All' || (filter === 'Issues' ? issue : status(job) === filter)) &&
-      [
-        owner.name,
-        owner.id,
-        job.name,
-        job.job_id,
-        job.prompt_preview,
-        job.schedule,
-        scheduleLabel(job.schedule),
-      ]
-        .join(' ')
-        .toLocaleLowerCase()
-        .includes(search),
+  const jobs = useMemo(
+    () =>
+      all.filter(
+        ({ state, issue, searchBlob }) =>
+          (filter === 'All' || (filter === 'Issues' ? issue : state === filter)) &&
+          (!search || searchBlob.includes(search)),
+      ),
+    [all, filter, search],
   )
+  const stateCounts = useMemo(() => {
+    const counts: Record<State, number> = {
+      All: all.length,
+      Active: 0,
+      Paused: 0,
+      Completed: 0,
+      Error: 0,
+      Issues: 0,
+    }
+    for (const item of all) {
+      counts[item.state]++
+      if (item.issue) counts.Issues++
+    }
+    return counts
+  }, [all])
   function resetSelection() {
     expand('')
     confirm('')
@@ -274,8 +340,10 @@ function Jobs({ bot, workspace = false, protect }: Props) {
   )
   const feedback = (
     <>
-      {(!resource.value || resource.error) && <Feedback {...resource} />}
-      {resource.value?.warnings.map((warning, i) => (
+      {(!resource.value || resourceError) && (
+        <Feedback loading={resource.loading} error={resourceError} reload={resource.reload} />
+      )}
+      {warnings.map((warning, i) => (
         <p className="hint" key={i}>
           {warning}
         </p>
@@ -506,11 +574,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
               label="Filter jobs"
               title={filter === 'All' ? 'All jobs' : filter}
               items={states.flatMap((state) => {
-                const count =
-                  state === 'All'
-                    ? all.length
-                    : all.filter(({ job, issue }) => (state === 'Issues' ? issue : status(job) === state))
-                        .length
+                const count = stateCounts[state]
                 if (!count && state !== 'All' && filter !== state) return []
                 return [
                   {
@@ -585,7 +649,12 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                   Clear filters
                 </button>
               ) : (
-                <p>Choose New job to schedule a recurring task.</p>
+                <>
+                  <p>Choose New job to schedule a recurring task.</p>
+                  {!search && filter === 'All' && !resource.pending && !resource.value.failures.length && (
+                    <BrowseBlueprints bot={bot} choose={(blueprint) => edit({ bot, blueprint })} />
+                  )}
+                </>
               )}
             </div>
           )}

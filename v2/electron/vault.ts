@@ -35,6 +35,9 @@ export function itemMetadata(raw: unknown): VaultItem[] {
         id,
         backend,
         kind,
+        ...(typeof item.revision === 'number' && Number.isSafeInteger(item.revision) && item.revision >= 0
+          ? { revision: item.revision }
+          : {}),
         label: clean(item.label) || 'Untitled',
         identifier: clean(item.identifier),
         identifier_type: clean(item.identifier_type),
@@ -127,7 +130,8 @@ export function vaultManager(
         const result = record(await rpc(profile, 'vault.' + method, { ...payload, profile }))
         check()
         return result
-      } catch {
+      } catch (error) {
+        if (method === 'update' && record(error).code === 5195) throw Error(stale)
         throw Error('Hermes could not confirm this vault request. Check access and refresh.')
       }
     }
@@ -194,7 +198,12 @@ export function vaultManager(
           const answer =
             edit.action === 'add'
               ? await call('add', { ...payload, kind: edit.record.kind })
-              : await call('update', { ...payload, id: edit.id })
+              : await call('update', {
+                  ...payload,
+                  id: edit.id,
+                  // Use the revision bound to the reviewed metadata, never a renderer-supplied number.
+                  ...(prior?.revision != null ? { expected_revision: prior.revision } : {}),
+                })
           if (!answer.id || (prior && prior.id !== answer.id)) throw Error(stale)
           verify = (next) =>
             next.items.some(

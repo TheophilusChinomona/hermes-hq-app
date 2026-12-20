@@ -8,9 +8,17 @@ const titles = new Map<string, string | undefined>()
 const marks = new Map<string, unknown>()
 const limit = 4096
 function cached<T>(entries: Map<string, T>, key: string, read: () => T) {
-  if (entries.has(key)) return entries.get(key)!
+  if (entries.has(key)) {
+    const value = entries.get(key)!
+    entries.delete(key)
+    entries.set(key, value)
+    return value
+  }
   const result = read()
-  if (entries.size >= limit) return result
+  if (entries.size >= limit) {
+    const oldest = entries.keys().next().value
+    if (oldest !== undefined) entries.delete(oldest)
+  }
   entries.set(key, result)
   return result
 }

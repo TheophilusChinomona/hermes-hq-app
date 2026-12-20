@@ -1,3 +1,4 @@
+import { chatWorking } from '../shared/kanbanCards'
 import { threadList } from '../threadViews'
 import {sessionPage} from '../sessionPage'
 import {ordinaryChat,primaryChat} from '../shared/sessionVisibility'
@@ -82,6 +83,7 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
  const online=useHQ(s=>s.status==='online')
  const readonly=useHQ(s=>!!s.host?.readOnly)
  const threads=useHQ(threadList)
+ const cards=useHQ(s=>s.chatCards)
  const unread=useHQ(s=>hasUnread(bot,s.prefs))
  const {version,pending,busy}=useSessionChanges()
  const [menu,open]=useState<{id:string;at:MenuPoint}>()
@@ -109,7 +111,7 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
  for(const [id,row] of listed){
    const local=threads[keyFor(profile,id)]
    if(blocked.has(id)||local?.archived||!ordinaryChat({id,source:local?.source||marks[id]?.source}))continue
-   all.set(id,{id,title:local?.title||row.title||'Untitled chat',working:local?.running??row.running,
+   all.set(id,{id,title:local?.title||row.title||'Untitled chat',working:(local?.running??row.running)||chatWorking(cards,local,id,row.id,row.session_id),
     needs:!!local?.prompts.length,unread:current!==id&&!!(local?.unread??row.unread??marks[id]?.unread),
     pinned:!!(row.pinned??marks[id]?.pinned),at:sortTime(row),
     detail:local?.rows.length?tabPreview(local.rows):preview(row.last_reply??row.preview??undefined)})
@@ -118,8 +120,8 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
  for(const local of Object.values(threads)){
    const id=local.sid
    if(!id||!ordinaryChat({id,source:local.source||marks[id]?.source})||!local.requested||local.profile!==profile||local.archived||blocked.has(id)||all.has(id)||
-     (id!==current&&!local.running&&!local.unread&&!order.kept.has(id)))continue
-   all.set(id,{id,title:local.title||'New chat',working:local.running,needs:!!local.prompts.length,
+     (id!==current&&!local.running&&!chatWorking(cards,local)&&!local.unread&&!order.kept.has(id)))continue
+   all.set(id,{id,title:local.title||'New chat',working:local.running||chatWorking(cards,local),needs:!!local.prompts.length,
     unread:current!==id&&!!local.unread,pinned:!!marks[id]?.pinned,at:local.rows.at(-1)?.time??0,detail:tabPreview(local.rows)})
  }
  const selection=selectTabs([...all.values()],current,order)
@@ -132,7 +134,7 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
    track.current?.querySelector('[aria-current="true"]')?.scrollIntoView({inline:'nearest',block:'nearest'})
  },[position,current])
  if(!all.size&&!current)return null
- const mainTab:ChatTab={id:'',title:bot.name,working:!!main?.running,needs:!!main?.prompts.length,
+ const mainTab:ChatTab={id:'',title:bot.name,working:!!main?.running||chatWorking(cards,main,bot.session),needs:!!main?.prompts.length,
    unread:key!==keyFor(profile)&&unread,pinned:true,at:bot.lastActive,detail:preview(bot.preview)}
  const onMain=key===keyFor(profile)
  const switchTo=(id?:string)=>{

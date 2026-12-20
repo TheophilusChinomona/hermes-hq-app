@@ -1,3 +1,5 @@
+import { threadMeta } from '../threadViews'
+import { useShallow } from 'zustand/react/shallow'
 import { useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type Ref } from 'react'
 import {
   ArrowUp,
@@ -87,7 +89,21 @@ function pictureOfText(data: DataTransfer, files: File[]) {
 }
 
 export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thread; bot: Bot; chatKey?: string; starting?: boolean }) {
-  const prefs = useHQ((s) => s.prefs)
+  const prefs = useHQ(
+    useShallow((s) => ({
+      spellcheck: s.prefs.spellcheck,
+      commandSend: s.prefs.commandSend,
+      dictationKey: s.prefs.dictationKey,
+      hideSessionProjects: s.prefs.hideSessionProjects,
+      providerPrefs: s.prefs.providerPrefs,
+      toolbarDictate: s.prefs.toolbar?.dictate,
+      toolbarVoice: s.prefs.toolbar?.voice,
+      toolbarFiles: s.prefs.toolbar?.files,
+      toolbarModel: s.prefs.toolbar?.model,
+      micButtonMode: s.prefs.appearance['hq.voice.micButtonMode'],
+      mode: sendMode(s.prefs),
+    })),
+  )
   const local = useHQ((s) => !!s.host && !isRemote(s.host))
   const input = useRef<HTMLTextAreaElement>(null)
   const pull = useRef({ at: 0, distance: 0 })
@@ -100,7 +116,18 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   const capture = useRef<Recording | null>(null)
   const attempt = useRef(0)
   const key = chatKey ?? get().key
-  const t = useHQ((s) => s.threads[key]) ?? frame
+  const meta = useHQ((s) => threadMeta(s)[key])
+  const draft = useHQ((s) => s.threads[key]?.draft)
+  const liveRows = useHQ((s) => {
+    const cur = s.threads[key]
+    return cur && (cur.prompts.length || cur.queued.length || bot.members) ? cur.rows : undefined
+  })
+  const t = useMemo(() => {
+    const base = meta ?? frame
+    const nextDraft = draft ?? base.draft
+    if (!liveRows && base.draft === nextDraft) return base
+    return { ...base, draft: nextDraft, ...(liveRows ? { rows: liveRows } : {}) }
+  }, [meta, draft, liveRows, frame])
   const owner = useGatewayScope()
   const scope = useMemo(() => suggestionScope(get(), key, t), [owner, key, t.profile, t.sid, t.cwd, t.draftProject?.id])
   const revision = useMemo(() => draftRevision(scope, t.draft), [scope, t.draft])
@@ -148,12 +175,12 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     attachments.push({ icon: FolderOpen, label: 'Add folder', action: () => void chooseFiles(true, key) })
   attachments.push(link)
   const speech = useHQ((s) => canUseMicrophone(s.host,s.prefs))
-  const memoMic=!chatKey&&!bot.members&&prefs.appearance['hq.voice.micButtonMode']==='memo'
+  const memoMic=!chatKey&&!bot.members&&prefs.micButtonMode==='memo'
   const voice: Action[] = []
   if (speech) {
-    if (prefs.toolbar?.dictate === false || memoMic)
+    if (prefs.toolbarDictate === false || memoMic)
       voice.push({ icon: Mic, label: 'Start voice input', disabled: blocked, action: () => void mic() })
-    if (canSend || prefs.toolbar?.voice === false)
+    if (canSend || prefs.toolbarVoice === false)
       voice.push({
         icon: AudioLines,
         label: 'Start voice chat',
@@ -168,7 +195,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     })
   }
   if (!claw && t.sid) voice.push({ icon: Phone, label: 'Phone call', action: () => openPhone(key) })
-  const plus = chatKey
+  const plus = menu ? (chatKey
     ? attachments
     : bot.members
       ? menuGroups(t.roomFiles ? [files, link] : [link], [prompts])
@@ -195,7 +222,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
                 },
               ]
             : []),
-        ])
+        ])) : []
   useEffect(() => {
     if (!get().modal && !get().find) input.current?.focus({ preventScroll: true })
   }, [])
@@ -329,7 +356,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     }
   }
   const inThread=!claw&&!chatKey&&!slash&&!!busyDestination(t)
-  const mode=sendMode(prefs)
+  const mode=prefs.mode
   const plain=!claw&&!blocked&&canSend&&!inThread&&!bot.members&&!chatKey&&!slash&&typedSend(t,mode)
   const steer=plain&&plain.steerGeneration!==undefined
   const alternate=oppositeMode(mode)
@@ -362,7 +389,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     else if (!blocked) void sendTyped(key,plain?picked??mode:'queue')
     input.current?.focus()
   }
-  if(plain&&t.sid&&t.modelSession){
+  if (menu && plain && t.sid && t.modelSession) {
     const modes:BusyMode[]=t.autoGuidance?['auto','steer']:['steer']
     if(t.running)modes.push('queue')
     if(modes.length>1)plus.push({label:'Send this message',icon:ArrowUp,divider:true,
@@ -525,9 +552,9 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
           {size.offer && !listening && <Button plain label={size.expanded?'Collapse draft':'Expand draft'}
             icon={size.expanded?Minimize2:Maximize2} size={15} onMouseDown={e=>e.preventDefault()}
             aria-expanded={size.expanded} aria-controls={chatKey?'reply-composer':'composer'} onClick={size.toggle}/>}
-          {!listening&&!transcribing&&prefs.toolbar?.files&&<Button plain icon={Paperclip} label="Attach files" disabled={!!t.readonly||readOnly} onClick={()=>void chooseFiles(false,key)}/>}
-          {!starting&&!listening&&!transcribing&&prefs.toolbar?.model&&!bot.members&&!chatKey&&<Button plain icon={Cpu} label="Model selector" onClick={()=>modal('model')}/>}
-          {speech && (prefs.toolbar?.dictate!==false||listening||transcribing) &&
+          {!listening&&!transcribing&&prefs.toolbarFiles&&<Button plain icon={Paperclip} label="Attach files" disabled={!!t.readonly||readOnly} onClick={()=>void chooseFiles(false,key)}/>}
+          {!starting&&!listening&&!transcribing&&prefs.toolbarModel&&!bot.members&&!chatKey&&<Button plain icon={Cpu} label="Model selector" onClick={()=>modal('model')}/>}
+          {speech && (prefs.toolbarDictate!==false||listening||transcribing) &&
             !bot.members &&
             (memoMic&&!listening&&!transcribing ? (
               <Button icon={Mic} label="Record voice memo" className="mic" size={16}
@@ -564,7 +591,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
               size={20}
             />
           ) : (
-            speech && prefs.toolbar?.voice!==false &&
+            speech && prefs.toolbarVoice!==false &&
             !chatKey &&
             !t.running &&
             !bot.members && (

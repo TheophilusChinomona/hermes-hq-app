@@ -108,18 +108,32 @@ export class RemoteFolders{
     const {root,files,branch,head}=await this.changed(q)
     const selected=[...files.values()].filter(item=>item.code!=='??' && item.code[staged?0:1]!==' ')
     if(selected.length>100)throw Error('Review a smaller set of changes before attaching it.')
-    const parts:string[]=[]
-    let bytes=0
-    for (const item of selected) {
-      const reply=await this.read(q,'git/review/diff',{path:root,file:item.file,scope:'uncommitted',staged:String(staged)})
-      if(typeof reply.diff!=='string'||reply.truncated||reply.binary||reply.error||
-          reply.file&&reply.file!==item.file||typeof reply.staged==='boolean'&&reply.staged!==staged)
-        throw Error('This change cannot be reviewed in full. Check the file on the gateway.')
-      bytes+=Buffer.byteLength(reply.diff)
-      if(bytes>256*1024)throw Error('These changes are too large. Choose a smaller folder.')
-      if(reply.diff.trim())parts.push(reply.diff)
+    const results:string[]=new Array(selected.length)
+    let cursor=0,bytes=0
+    const abort=new AbortController()
+    let failure:unknown
+    const worker=async()=>{
+      while(!abort.signal.aborted && cursor<selected.length){
+        const index=cursor++
+        const item=selected[index]
+        try{
+          const reply=await this.read(q,'git/review/diff',{path:root,file:item.file,scope:'uncommitted',staged:String(staged)})
+          if(abort.signal.aborted)return
+          if(typeof reply.diff!=='string'||reply.truncated||reply.binary||reply.error||
+              reply.file&&reply.file!==item.file||typeof reply.staged==='boolean'&&reply.staged!==staged)
+            throw Error('This change cannot be reviewed in full. Check the file on the gateway.')
+          bytes+=Buffer.byteLength(reply.diff)
+          if(bytes>256*1024)throw Error('These changes are too large. Choose a smaller folder.')
+          results[index]=reply.diff
+        }catch(err){
+          if(!abort.signal.aborted){failure=err;abort.abort()}
+          return
+        }
+      }
     }
-    return {text:parts.join('\n'),repository:JSON.stringify([root,branch,head])}
+    await Promise.all(Array.from({length:Math.min(4,selected.length)},worker))
+    if(failure!==undefined)throw failure
+    return {text:results.filter(diff=>diff?.trim()).join('\n'),repository:JSON.stringify([root,branch,head])}
   }
   async changes(q:FolderRef){return [...(await this.changed(q)).files.values()].map(({name,code})=>({name,code}))}
   async diff(q:FolderRef&{name:string}){

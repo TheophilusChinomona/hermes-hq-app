@@ -1,7 +1,7 @@
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../../windowVisibility'
 import { inboxPage } from '../../shared/inbox'
 import {ordinaryChat} from '../../shared/sessionVisibility'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import {
   Archive,
   ArchiveRestore,
@@ -24,6 +24,7 @@ import { isRemote } from '../../shared/availability'
 import { millis } from '../../shared/identity'
 import { projectKey, treeChats } from '../../shared/projectChats'
 import { ProjectOptions } from '../ProjectOptions'
+import { fetchProjectsList, invalidateSessionCache, useGatewayScope } from '../sessionDirectory'
 import { ProjectLook } from '../SessionMarks'
 import { Face, faceSize } from '../Face'
 import { navigationIcons } from '../NavigationIcon'
@@ -42,7 +43,11 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
   const [unread, only] = useState(false)
   useEffect(() => {
     let timer: number | undefined
-    const refresh=()=>{if(!windowHidden())list.reload()}
+    // Focus and visibility can arrive together just after opening Inbox.
+    const refresh = () => {
+      window.clearTimeout(timer)
+      if (!windowHidden()) timer = window.setTimeout(list.reload, 150)
+    }
     const poll=window.setInterval(refresh,30000)
     window.addEventListener('focus',refresh)
     onVisibilityChange(refresh)
@@ -152,7 +157,7 @@ function ProjectDetails({ bot, item, open }: { bot: FeatureProps['bot']; item: P
     [id, profile, limit],
   )
   const p = result.value?.project
-  const sessions=treeChats(p).filter(ordinaryChat)
+  const sessions = useMemo(() => treeChats(p).filter(ordinaryChat), [p])
   return (
     <>
       {!item.archived && <ProjectOptions item={item} profile={profile} folders={p?.repos?.flatMap(repo => repo.path ? [repo.path] : []) ?? []} />}
@@ -178,8 +183,19 @@ function ProjectDetails({ bot, item, open }: { bot: FeatureProps['bot']; item: P
 type Edit = { name: string; description: string; paths: string[]; id?: string }
 export function Projects({ bot, leave, go, protect,query:initialProject }: FeatureProps) {
   const profile = bot.id
+  const owner = useGatewayScope()
   const remote = useHQ((s) => isRemote(s.host))
-  const list = useResource(() => window.hq.rpc(profile, 'projects.list', {}), [profile])
+  const forceList = useRef(false)
+  const list = useResource(() => {
+    const force = forceList.current
+    forceList.current = false
+    return fetchProjectsList(owner, profile, force)
+  }, [owner, profile], true)
+  const reloadProjects = () => {
+    forceList.current = true
+    invalidateSessionCache({ scope: owner, profile, domain: 'projects' })
+    list.reload()
+  }
   const [selected, show] = useState(initialProject?.startsWith('view:')?initialProject.slice(5):'')
   const [draft, edit] = useState<Edit|undefined>(initialProject==='new'?{name:'',description:'',paths:[]}:undefined)
   useEffect(() => {
@@ -191,10 +207,14 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
   const [remove, confirm] = useState('')
   const action = useAction()
   const current = list.value?.projects.find((p) => p.id === selected)
-  const rows = list.value?.projects.filter(
-    (p) =>
-      Boolean(p.archived) === archived &&
-      matchWords([p.name, p.slug, p.description, p.primary_path].join(' '), query),
+  const rows = useMemo(
+    () =>
+      list.value?.projects.filter(
+        (p) =>
+          Boolean(p.archived) === archived &&
+          matchWords([p.name, p.slug, p.description, p.primary_path].join(' '), query),
+      ),
+    [list.value, archived, query],
   )
   function save() {
     if (!draft || !draft.name.trim()) return
@@ -217,7 +237,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
       show(response.project.id)
       type('')
       archive(false)
-      list.reload()
+      reloadProjects()
     })
   }
   function folders() {
@@ -230,7 +250,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
           for (const path of paths)
             await window.hq.rpc(profile, 'projects.add_folder', { id: selected, path })
         } finally {
-          list.reload()
+          reloadProjects()
         }
       }
     })
@@ -254,7 +274,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
           <small>Multi-folder workspaces for {bot.name}</small>
         )}
         <span className="spacer" />
-        <Refresh label="projects" refresh={list.reload} />
+        <Refresh label="projects" refresh={reloadProjects} />
         {!draft && !selected && (
           <button className="primary" onClick={() => edit({ name: '', description: '', paths: [] })}>
             <Plus size={15} />
@@ -341,7 +361,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                 action={() =>
                   void action.run(async () => {
                     await window.hq.rpc(profile, 'projects.set_active', { id: active ? null : current.id })
-                    list.reload()
+                    reloadProjects()
                   })
                 }
                 right={active ? <Check size={15} /> : undefined}
@@ -359,7 +379,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                   })
                   archive(!current.archived)
                   view()
-                  list.reload()
+                  reloadProjects()
                 })
               }
             >
@@ -397,7 +417,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                               path: f.path,
                             })
                             confirm('')
-                            list.reload()
+                            reloadProjects()
                           })
                         }
                       >
@@ -418,7 +438,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                               id: current.id,
                               path: f.path,
                             })
-                            list.reload()
+                            reloadProjects()
                           })
                         }
                       />

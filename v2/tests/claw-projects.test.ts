@@ -49,6 +49,20 @@ test('New worktrees follow the selected repository, list its branches, permit th
   view = await a.apply(view, 'Clean up now')
   assert.match(view.notice!, /4 protected.*Limits not satisfied.*Live session/)
 })
+test('Revoking write access keeps the project list and blocks a previously opened search', async () => {
+  const a = workbench({
+    'projects.list': () => ({ projects: [{ id: 'one', path: '/Books', displayName: 'Typesetting' }] }),
+    'projects.searchRemote': () => ({ projects: [] }),
+  })
+  const before = await a.open('projects')
+  a.state.writable = false
+  await assert.rejects(a.visit(before, 'Search repositories', { query: 'bundle' }), /permission/)
+  const after = await a.open('projects')
+  assert.match(JSON.stringify(after), /Typesetting/)
+  assert.doesNotMatch(JSON.stringify(after), /Search repositories/)
+  assert.deepEqual(a.sent('projects.searchRemote'), [])
+})
+
 test('Project registry distinguishes retaining a checkout, validates remote addresses and notices repurposed IDs', async () => {
   const d = { id: 'one', path: '/Books', displayName: 'Typesetting' }
   const a = workbench({

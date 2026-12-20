@@ -1,0 +1,145 @@
+--- a/App/Chat/Render/TextLayout.swift
++++ b/App/Chat/Render/TextLayout.swift
+@@ -613,6 +613,8 @@
+     /// [page-fold] The card is folded to its caption ("Updated below"); [page-cards] the reply is still arriving.
+     var pageFolded = false
+     var pageBuilding = false
++    var inlinePage: InlinePageSource?
++    var playerHeight: CGFloat = 0
+ }
+ 
+ /// [attachments] What a `.media` block draws (docs/spec/1x-attachments.md §7.5), relative to the block.
+@@ -1552,6 +1554,17 @@
+                 contentWidth = max(contentWidth, laid.size.width)
+                 y += laid.size.height
+             }
++            // Reserve space independently of the source code clamp. The player
++            // alone handles the user's request to read and run the page.
++            if let page = InlinePageSource.source(block, in: b), !placed.isEmpty {
++                let viewing = b.openCode.contains(~i)
++                let height = InlinePageSource.bar + (viewing ? min(480, max(240, screenHeight * 0.46)) : 0)
++                let last = placed.count - 1
++                placed[last].inlinePage = page
++                placed[last].playerHeight = height
++                placed[last].frame.size.height += height
++                y += height
++            }
+             // [attachments] a reply ending in file rows keeps the time on the last row's line (no extra line)
+             let endsInRows: Bool = { if case .media = block, placed.last?.media?.rows.isEmpty == false { return true } else { return false } }()
+             if isLast && !endsInRows && (showMore || (reserve > 0 && !block.isProse)) {
+--- a/App/Chat/Cells/ChatTextViews.swift
++++ b/App/Chat/Cells/ChatTextViews.swift
+@@ -157,6 +157,8 @@
+     private var copyResetWork: DispatchWorkItem?
+     /// The code clamp's toggle (spec 06 §2.6).
+     var onToggleCode: (() -> Void)?
++    var onTogglePage: (() -> Void)?
++    private var player: InlinePagePlayer?
+     /// [transcript] The table's expand button (docs/spec/3x-transcript.md §3.4, L309).
+     var onExpandTable: ((MarkdownTable) -> Void)?
+     /// [mermaid] Opens the expanded Mermaid diagram sheet with zoom and Copy PNG.
+@@ -186,6 +188,7 @@
+         if !expandButton.isHidden, expandButton.isEnabled { views.append(expandButton) }
+         if let chip, !chip.isHidden { views.append(chip) }
+         if let pageCard, !pageCard.isHidden { views.append(pageCard) }
++        if let player, !player.isHidden { views.append(player) }
+         if let videoCard, !videoCard.isHidden { views.append(videoCard) }
+         if let phoneCard, !phoneCard.isHidden { views.append(phoneCard) }
+         if let mermaidCard, !mermaidCard.isHidden { views.append(mermaidCard) }
+@@ -554,12 +557,21 @@
+                 return made
+             }()
+             view.isHidden = false
+-            view.frame = CGRect(origin: .zero, size: placed.frame.size)
++            view.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height - placed.playerHeight)
+             view.configure(ref, context: placed.pageContext, style: ChatStyleCache.shared.style(for: traitCollection.preferredContentSizeCategory),
+                            folded: placed.pageFolded, building: placed.pageBuilding)
+         } else if let pageCard {
+             pageCard.isHidden = true
+             pageCard.reset()
++        }
++        if let page = placed.inlinePage, let onTogglePage {
++            let live = player ?? InlinePagePlayer(frame: .zero)
++            if player == nil { addSubview(live); player = live }
++            live.frame = CGRect(x: 0, y: bounds.height - placed.playerHeight, width: bounds.width, height: placed.playerHeight)
++            live.toggleSpace = onTogglePage
++            live.configure(page, row: rowID, scope: scope)
++        } else {
++            resetPage()
+         }
+         if case .videoCard(let ref) = placed.block {
+             let view = videoCard ?? {
+@@ -782,7 +794,7 @@
+         let fadeHeight = DeviceWord.isMac ? ChatMetrics.codeFade : max(ChatMetrics.codeFade, ceil(caption.lineHeight + MacIdiom.pt(2)) * 2)
+         let fade = min(placed.textFrame.height, fadeHeight)
+         fadeView.isHidden = open
+-        fadeView.frame = CGRect(x: 0, y: bounds.height - fade, width: bounds.width, height: fade)
++        fadeView.frame = CGRect(x: 0, y: bounds.height - placed.playerHeight - fade, width: bounds.width, height: fade)
+ 
+         var remaining: String?
+         if !open, let first = placed.pieces.first, first.text.length > 0, let bottom = placed.pieces.last?.frame.maxY,
+@@ -820,7 +832,7 @@
+         #else
+         let width = min(max(44, ceil(toggleButton.intrinsicContentSize.width) + dp(8)), max(0, bounds.width - dp(4)))
+         #endif
+-        toggleButton.frame = CGRect(x: bounds.width - dp(4) - width, y: bounds.height - height, width: width, height: height)
++        toggleButton.frame = CGRect(x: bounds.width - dp(4) - width, y: bounds.height - placed.playerHeight - height, width: width, height: height)
+     }
+ 
+     // MARK: Find in chat
+@@ -1063,7 +1075,15 @@
+         return link(at: point)
+     }
+ 
++    func resetPage() {
++        player?.reset()
++        player?.removeFromSuperview()
++        player = nil
++    }
++
+     func prepareForReuse() {
++        resetPage()
++        pageCard?.reset()
+         videoCard?.reset()
+         if pieces.count > 1 {
+             for view in pieceViews.values { park(view) }
+@@ -1081,6 +1101,7 @@
+     /// What one tap here copies: the inline code under the point, or a whole code card (Telegram copies a code block
+     /// on a tap; the card's own buttons keep their taps).
+     func copyable(at point: CGPoint) -> String? {
++        if let player, player.frame.contains(point) { return nil }
+         if case .code? = block, bounds.contains(point), !copyText.isEmpty { return copyText }
+         for (_, view) in pieceViews where !view.isHidden {
+             let p = convert(point, to: view)
+--- a/App/Chat/Cells/ChatCells.swift
++++ b/App/Chat/Cells/ChatCells.swift
+@@ -883,6 +883,12 @@
+             let v = BlockView()
+             if !isStandIn {
+                 let index = blockViews.count
++                // Negative indices share the existing row expansion machinery
++                // without colliding with the code view's own toggle.
++                v.onTogglePage = { [weak self] in
++                    guard let self else { return }
++                    self.delegate?.chatCellToggleCode(rowId: self.rowId, block: ~index)
++                }
+                 v.onToggleCode = { [weak self] in
+                     guard let self else { return }
+                     self.delegate?.chatCellToggleCode(rowId: self.rowId, block: index)
+@@ -911,6 +917,7 @@
+                 v.setStreaming(!isStandIn && spec.streaming && !b.mine, key: "\(row.id):\(i)")
+             } else {
+                 v.isHidden = true
++                v.resetPage()
+                 v.setStreaming(false, key: "")
+             }
+         }
+@@ -1527,7 +1534,7 @@
+         var view = touch.view
+         while let v = view, v !== contentView {
+             if let scroll = v as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1 { return false }
+-            if v is UISlider { return false }
++            if v is UISlider || v is InlinePagePlayer { return false }
+             view = v.superview
+         }
+         return true

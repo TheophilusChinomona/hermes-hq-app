@@ -15,7 +15,7 @@ templates = {
     "verify": classifier["build_fill_verify_js"](controls, expected_origin=origin, nonce=nonce, unstamp=False),
     "remove": classifier["build_unstamp_js"](nonce),
 }
-out = """// Hermes Agent 0d114645, agent/vault_login_classifier.py (MIT, see LICENSE).
+out = """// Hermes Agent a6a70598, agent/vault_login_classifier.py (MIT, see LICENSE).
 // Regenerate with scripts/vendor-vault-login.py after reviewing an upstream change.
 // Tokens are replaced only with locally validated data. No gateway script runs.
 """
@@ -25,3 +25,4 @@ for key, script in templates.items():
         assert script.count("@FIELDS@") == 1 and "@ORIGIN@" in script and "@NONCE@" in script
     out += "export const " + key + " = " + json.dumps(script) + "\n"
 Path("vendor/hermes/vault-login.generated.ts").write_text(out)
+

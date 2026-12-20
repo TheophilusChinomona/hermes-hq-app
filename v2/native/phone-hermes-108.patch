@@ -1,0 +1,873 @@
+--- a/HermesKit/Net/GatewayConnection.swift
++++ b/HermesKit/Net/GatewayConnection.swift
+@@ -103,6 +103,7 @@
+     private var everReady = false
+     private var heartbeat = false
+     private var supportsClarifyBatch = false
++    private var supportsReplySurface = false
+     private var sessionAuthority = false   // [authority] this socket's `gateway.ready` named the session authority
+     private var generations = BoundedLRU<String, Int>(limit: 256)   // [authority] session → its latest turn (`execution_generation`)
+     private var lastInbound = ContinuousClock.now
+@@ -301,6 +302,7 @@
+         nextId += 1
+         // [authority] The frame as this socket's server takes it; the caller (and `pending`) keep the app's own verb.
+         let wire = AuthorityWire.adapt(method, params, authority: sessionAuthority, clarifyBatch: supportsClarifyBatch,
++                                       replySurface: supportsReplySurface,
+                                        generation: params["session_id"]?.string.flatMap { generations.value(for: $0) })
+         let text = RPCFrame.request(id: id, method: wire.method, params: wire.params)
+         return try await withTaskCancellationHandler {
+@@ -881,6 +883,7 @@
+         helloCallId = nil                   // [v1.0.0 client.hello]
+         helloSessions = []
+         supportsClarifyBatch = false
++        supportsReplySurface = false
+         declinesNotShown.set(false)
+         supportsClientActivity.set(false)
+         supportsClientActivityConnection.set(false)
+@@ -908,6 +911,7 @@
+         connectTimer?.cancel(); connectTimer = nil
+         out.ready.set(payload)
+         heartbeat = payload["heartbeat"]?.bool == true
++        supportsReplySurface = payload["reply_surface"]?.bool == true
+         sessionAuthority = payload["session_authority"]?.bool == true   // [authority]
+         if let etag = payload["skin_etag"]?.nonEmptyString { skinEtag.set(etag) }
+         profileSkins.mutate { $0.reconcileReady(payload) }
+--- a/HermesKit/Net/AuthorityWire.swift
++++ b/HermesKit/Net/AuthorityWire.swift
+@@ -18,7 +18,7 @@
+     static let turnControls: Set<String> = ["session.redirect", "session.steer", "session.interrupt", "approval.respond"]
+ 
+     /// The frame as this socket takes it: `generation` is the session's latest known turn (nil when none was seen).
+-    static func adapt(_ method: String, _ params: JSONValue, authority: Bool, clarifyBatch: Bool = false, generation: Int? = nil) -> (method: String, params: JSONValue) {
++    static func adapt(_ method: String, _ params: JSONValue, authority: Bool, clarifyBatch: Bool = false, replySurface: Bool = false, generation: Int? = nil) -> (method: String, params: JSONValue) {
+         guard var object = params.object else { return (method, params) }
+         guard authority else {
+             if method == "prompt.submit", object["submission_id"] != nil { object["submission_id"] = nil; return (method, .object(object)) }
+@@ -60,6 +60,10 @@
+         default:
+             break
+         }
++        // Hermes calls the graphical reply format "desktop". Keep voice and other explicit modes.
++        if replySurface, method == "prompt.submit" || method == "prompt.replace_queued", object["surface"] == nil {
++            object["surface"] = "desktop"
++        }
+         if turnControls.contains(method), object["execution_generation"] == nil, let generation {
+             object["execution_generation"] = .number(Double(generation))
+         }
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -140,6 +140,7 @@
+     // MENUS (spec 1x §8.3): a skill send's bubble shows its invocation; `text` (the expanded body) goes on the wire.
+     // [activity] For a hidden continuation, the words Hermes gave it.
+     var display: String? = nil
++    var goalResume: String? = nil
+     /// [threads] Queued while the link was away: if the chat is held by another run when the link returns, it may go on
+     /// in a thread instead of waiting behind that run.
+     var queuedOffline: Bool? = nil
+@@ -318,6 +319,8 @@
+     var refusedBusyQueueId: String?
+     var queueTransitionsDuringSubmit: Set<String> = []
+     var serverAdmissions: [PendingAdmission] = []
++    var interruptedReply: InterruptedReply?
++    var checkingInterruptedReply = false
+     var serverQueueRevision = 0
+     var cancellingQueueIds: Set<String> = []
+     var activeAdmissionId: String?
+@@ -2171,7 +2174,7 @@
+         let next = queuedMessages.removeFirst()
+         AppLog.trace("send", "queue drain \(logIds): \(AppLog.tag(next.id)) goes out (\(next.hidden ? "hidden goal" : next.memo != nil ? "memo" : "message"), \(queuedMessages.count) left, \(observing ? "on screen" : "off screen"))")
+         changes.markState()
+-        if next.hidden { submitHidden(next.text, queued: true); return }    // [activity] goal continuation
++        if next.hidden { submitHidden(next.text, queued: true, goalResume: next.goalResume); return }    // [activity] goal continuation
+         if let memo = next.memo {
+             beginMemoSend(memo, typed: next.text, queued: true, attachments: next.attachments,
+                           inlineItem: next.isInlineFollowUp ? next : nil)
+@@ -2193,8 +2196,8 @@
+     }
+ 
+     /// [activity] Queues a hidden goal continuation behind the running reply (docs/spec/1x-activity.md §6.4).
+-    func enqueueHidden(_ text: String, display: String?) {
+-        queuedMessages.append(QueuedMessage(id: nextQueuedId(), text: text, hidden: true, display: display))
++    func enqueueHidden(_ text: String, display: String?, goalResume: String? = nil) {
++        queuedMessages.append(QueuedMessage(id: nextQueuedId(), text: text, hidden: true, display: display, goalResume: goalResume))
+         changes.markState()
+         scheduleFlush()
+         if !turn.busy { drainQueueHead() }
+@@ -2429,6 +2432,11 @@
+         }
+     }
+ 
++    private func checkQueueHold(_ answer: JSONValue, for runtime: String) {
++        guard runtime == runtimeSessionId, answer["hold_stored"]?.bool == false else { return }
++        onNotice?("Queued messages are paused for now. They may send if Hermes restarts.")
++    }
++
+     private func sendInterrupt() async {
+         if runtimeSessionId == nil {
+             let snap: JSONValue
+@@ -2446,7 +2454,8 @@
+         if let profileParam { params["profile"] = .string(profileParam) }
+         if queueHoldSupported && holdQueueOnInterrupt { params["hold_queue"] = true }
+         do {
+-            _ = try await client.call("session.interrupt", .object(params), timeout: interruptTimeout)
++            let answer = try await client.call("session.interrupt", .object(params), timeout: interruptTimeout)
++            checkQueueHold(answer, for: rid)
+ 
+             AppLog.trace("turn", "stop: interrupt accepted on rt \(AppLog.tag(rid))")
+         } catch let error as RPCError where error.code == 4064 {
+@@ -2471,7 +2480,10 @@
+                 if let profileParam { p2["profile"] = .string(profileParam) }
+                 if queueHoldSupported && holdQueueOnInterrupt { p2["hold_queue"] = true }
+                 AppLog.trace("turn", "stop: resumed rt \(AppLog.tag(rid2)) still running, interrupting it")
+-                do { _ = try await client.call("session.interrupt", .object(p2), timeout: interruptTimeout) } catch {   // [diagnostics]
++                do {
++                    let answer = try await client.call("session.interrupt", .object(p2), timeout: interruptTimeout)
++                    checkQueueHold(answer, for: rid2)
++                } catch {   // [diagnostics]
+                     AppLog.swallowed("turn", "stop: second interrupt on rt \(AppLog.tag(rid2))", error)
+                 }
+             } else {
+@@ -2497,7 +2509,8 @@
+         let timeout = interruptTimeout
+         Task { [weak self] in
+             do {
+-                _ = try await client.call("session.interrupt", .object(params), timeout: timeout)
++                let answer = try await client.call("session.interrupt", .object(params), timeout: timeout)
++                self?.checkQueueHold(answer, for: rid)
+             } catch let error as RPCError where error.code == 4064 {
+                 self?.onRosterStale?()
+             } catch let error as RPCError where error.code == 5032 || error.isTimeout || error.isConnectionLost || error.isNotConnected {
+@@ -2521,7 +2534,8 @@
+         let timeout = interruptTimeout
+         Task { [weak self] in
+             do {
+-                _ = try await client.call("session.interrupt", .object(params), timeout: timeout)
++                let answer = try await client.call("session.interrupt", .object(params), timeout: timeout)
++                self?.checkQueueHold(answer, for: rid)
+             } catch {
+                 // Still couldn't stop it: stop hiding the turn; never drop a completed reply.
+                 AppLog.note("turn", "stop: second interrupt on rt \(AppLog.tag(rid)) failed (\(LiveChatSession.logError(error))); turn shown again, end read forced")
+--- a/HermesKit/Chat/LiveChatSession+Events.swift
++++ b/HermesKit/Chat/LiveChatSession+Events.swift
+@@ -908,7 +908,9 @@
+            messages[index].role == .user {
+             updateMessage(anchor) { m in if m.rowId == nil { m.rowId = userRow }; m.isPending = false }
+         }
+-        if let warning = p["warning"]?.nonEmptyString { onNotice?(warning) }
++        if p["unsaved"]?.nonEmptyString != nil {
++            onNotice?("Hermes couldn’t save this reply. Copy it before leaving this chat.")
++        } else if let warning = p["warning"]?.nonEmptyString { onNotice?(warning) }
+         // The turn's end landed: a reply sealed early by a heartbeat is done with, so a later end that comes without a
+         // start of its own (a cut-short replay) never writes into it.
+         turn.heartbeatSettledStreamId = nil
+--- a/App/Settings/Config/VaultBillingPages.swift
++++ b/App/Settings/Config/VaultBillingPages.swift
+@@ -18,6 +18,7 @@
+     var identifier: String?
+     var backend: String?
+     var created: String
++    var revision: Int?
+ 
+     init?(_ value: JSONValue) {
+         guard let id = value["id"]?.string else { return nil }
+@@ -28,6 +29,7 @@
+         identifier = RosterText.trimmed(value["identifier"])
+         backend = value["backend"]?.string
+         created = value["created_at"]?.string ?? ""
++        revision = value["revision"]?.int
+     }
+ 
+     var kindTitle: String {
+--- a/HermesKit/Settings/GatewaySettingsAPI.swift
++++ b/HermesKit/Settings/GatewaySettingsAPI.swift
+@@ -331,13 +331,14 @@
+     /// [v1.0.0] Edits a local vault item in place (`vault.update`). Fields left out (including `password` inside
+     /// `secret`) preserve their stored values on the gateway.
+     @discardableResult
+-    func updateVaultItem(id: String?, label: String? = nil, origin: String? = nil, secret: [String: JSONValue]? = nil) async throws -> String {
++    func updateVaultItem(id: String?, expectedRevision: Int? = nil, label: String? = nil, origin: String? = nil, secret: [String: JSONValue]? = nil) async throws -> String {
+         var params: [String: JSONValue] = [:]
+         if let profile, !profile.isEmpty { params["profile"] = .string(profile) }
+         if let id, !id.isEmpty { params["id"] = .string(id) }
+         if let label { params["label"] = .string(label) }
+         if let origin { params["origin"] = .string(origin) }
+         if let secret { params["secret"] = .object(secret) }
++        if let expectedRevision { params["expected_revision"] = .number(Double(expectedRevision)) }
+         let answer = try await rpc("vault.update", .object(params))
+         return RosterText.trimmed(answer["id"]) ?? id ?? ""
+     }
+--- a/Tests/Chat/ServerQueueTests.swift
++++ b/Tests/Chat/ServerQueueTests.swift
+@@ -676,6 +676,67 @@
+         #expect(h.client.calls("prompt.submit").first?.params["text"]?.string == "later")
+     }
+ 
++    @Test func neverEndADetachedOrChangedReply() async throws {
++        let (h, s) = try await busy()
++        let rid = try #require(s.runtimeSessionId)
++        var row: [String: JSONValue] = ["admission_id": "lost", "status": "unknown", "execution_generation": 7,
++                                        "display_kind": "hidden", "text": "private", "detached_hold": ["remaining_s": 0]]
++        s.applyServerQueue(from: ["pending": [.object(row)]])
++        let held = try #require(s.interruptedReply)
++        #expect(held.detached && s.serverQueuedMessages.isEmpty)
++        h.client.onCall { method, _ in
++            if method == "prompt.recheck_detached_hold" { return ["status": "unverified"] }
++            return [:]
++        }
++        await s.recoverReply(held)
++        #expect(h.client.calls("prompt.recheck_detached_hold").first?.params["session_id"]?.string == rid)
++        #expect(h.client.calls("prompt.resolve_unknown").isEmpty && s.interruptedReply == held)
++        row["detached_hold"] = nil
++        s.applyServerQueue(from: ["pending": [.object(row)]])
++        let released = try #require(s.interruptedReply)
++        #expect(!released.detached)
++        await s.recoverReply(held)
++        #expect(h.client.calls("prompt.recheck_detached_hold").count == 1)
++        await s.recoverReply(released)
++        let sent = try #require(h.client.calls("prompt.resolve_unknown").first?.params)
++        #expect(sent["admission_id"] == "lost" && sent["execution_generation"] == 7)
++        s.clearServerQueue()
++        await s.recoverReply(released)
++        #expect(s.interruptedReply == nil && h.client.calls("prompt.resolve_unknown").count == 1)
++        #expect(h.client.calls("prompt.submit").isEmpty)
++    }
++
++    @Test func queuedGoalKeepsItsOriginalTextAndToken() async throws {
++        let (h, s) = try await busy()
++        s.sendHidden("Continue.\n", display: "Resume", goalResume: "stamp")
++        #expect(s.queuedMessages.first?.goalResume == "stamp")
++        await h.emit([h.event("message.complete", ["admission_id": "running", "text": "Ready."])])
++        try #require(await waitUntil { !h.client.calls("prompt.submit").isEmpty })
++        let params = try #require(h.client.calls("prompt.submit").first?.params)
++        #expect(params["goal_resume"] == "stamp" && params["text"] == "Continue.\n")
++        #expect(params["queued"] == true && params["display_kind"] == "hidden")
++    }
++
++    @Test func stopWarnsWhenTheHoldWillNotSurviveARestart() async throws {
++        let (h, s) = try await busy()
++        h.client.onCall { method, _ in
++            if method == "session.interrupt" { return ["hold_stored": false] }
++            return [:]
++        }
++        s.queuedMessages = [QueuedMessage(id: "local", text: "later")]
++        s.stop()
++        #expect(await waitUntil { h.notices.contains(where: { $0.contains("if Hermes restarts") }) })
++        #expect(s.isQueueParked && h.client.calls("session.interrupt").count == 1)
++        #expect(h.client.calls("prompt.submit").isEmpty)
++    }
++
++    @Test func unsavedReplyUsesALocalWarning() async throws {
++        let (h, _) = try await busy()
++        await h.emit([h.event("message.complete", ["text": "Finished", "unsaved": "disk", "warning": "private detail"])])
++        #expect(h.notices.contains(where: { $0.contains("couldn’t save this reply") }))
++        #expect(!h.notices.contains("private detail"))
++    }
++
+     @Test func stopRequestsAHoldWhileStopAndSendDoesNot() async throws {
+         for explicitStop in [true, false] {
+             let (h, s) = try await busy()
+--- a/HermesKit/Activity/ActivityModels.swift
++++ b/HermesKit/Activity/ActivityModels.swift
+@@ -162,6 +162,7 @@
+     var notice: String?
+     var message: String?
+     var display: String?
++    var goalResume: String?
+ }
+ 
+ nonisolated enum SteerOutcome: Hashable, Sendable {
+--- a/HermesKit/Activity/ActivityStore.swift
++++ b/HermesKit/Activity/ActivityStore.swift
+@@ -873,7 +873,9 @@
+                 markDirty(runtimeId)
+             }
+             AppLog.trace("jobs", "control \(action) \(tag): succeeded in \(AppLog.ms(since: started)) ms")
+-            return ControlRules.parseDispatch(result["dispatch"])
++            var dispatch = ControlRules.parseDispatch(result["dispatch"])
++            dispatch.goalResume = result["goal_resume"]?.nonEmptyString
++            return dispatch
+         } catch {
+             let message = ControlRules.actionFailure((error as? RPCError)?.message ?? error.localizedDescription)
+             AppLog.note("jobs", "control \(action) \(tag): failed, \(message)")
+--- a/App/Chat/Activity/ChatActivityController.swift
++++ b/App/Chat/Activity/ChatActivityController.swift
+@@ -1932,7 +1932,8 @@
+                 guard let self, let chat = self.chat else { return }
+                 if dispatch.type == "send", let message = dispatch.message, !message.isEmpty {
+                     let busy = chat.session.isRunning
+-                    p.sendHidden(message, display: dispatch.display)
++                    guard p.activityRuntimeId == rid else { return }
++                    p.sendHidden(message, display: dispatch.display, goalResume: dispatch.goalResume)
+                     if busy {
+                         HQAnnounce.say("Goal resumed. It continues after the current reply.")
+                     }
+--- a/HermesKit/Contracts+activity.swift
++++ b/HermesKit/Contracts+activity.swift
+@@ -16,7 +16,7 @@
+     /// The status words are a working state (not Offline / Reconnecting / Waiting for your approval…).
+     var statusIsWorking: Bool { get }
+     /// Submits a goal continuation with no bubble (`display_kind: "hidden"`), queued behind a running reply.
+-    func sendHidden(_ text: String, display: String?)
++    func sendHidden(_ text: String, display: String?, goalResume: String?)
+ 
+     /// The explained provider wait the waiting capsule shows instead of "Waiting for <model>" (§8.2).
+     var providerWait: String? { get }
+@@ -35,3 +35,9 @@
+     /// Replies whose hidden steps were brought back with Show Steps, kept while the app runs (§10.5).
+     var revealedSteps: Set<String> { get set }
+ }
++
++extension ChatActivityProviding {
++    func sendHidden(_ text: String, display: String?) {
++        sendHidden(text, display: display, goalResume: nil)
++    }
++}
+--- a/App/Debug/DemoHelpersSession.swift
++++ b/App/Debug/DemoHelpersSession.swift
+@@ -8,7 +8,7 @@
+     var onActivityChange: (() -> Void)?
+     var liveStep: ToolLine? { nil }
+     var statusIsWorking: Bool { true }
+-    func sendHidden(_ text: String, display: String?) {}
++    func sendHidden(_ text: String, display: String?, goalResume: String?) {}
+     var providerWait: String? { nil }
+     var displayFlags: DisplayFlags { DisplayFlags() }
+     func reasoningSeconds(messageId: String) -> [Int: Double] { [:] }
+--- a/Tests/Chat/ActivityClockLifecycleTests.swift
++++ b/Tests/Chat/ActivityClockLifecycleTests.swift
+@@ -219,7 +219,7 @@
+     func loadOlder() {}
+     func send(_ text: String) {}
+     func stop() {}
+-    func sendHidden(_ text: String, display: String?) {}
++    func sendHidden(_ text: String, display: String?, goalResume: String?) {}
+     func reasoningSeconds(messageId: String) -> [Int: Double] { [:] }
+     func setActivityVisible(_ visible: Bool, openSubagent: String?) {}
+ }
+--- a/Tests/Chat/ChatInitialLayoutTests.swift
++++ b/Tests/Chat/ChatInitialLayoutTests.swift
+@@ -35,7 +35,7 @@
+     func loadOlder() {}
+     func stop() {}
+     func send(_ text: String) {}
+-    func sendHidden(_ text: String, display: String?) {}
++    func sendHidden(_ text: String, display: String?, goalResume: String?) {}
+     func reasoningSeconds(messageId: String) -> [Int: Double] { [:] }
+     func setActivityVisible(_ visible: Bool, openSubagent: String?) {}
+ }
+--- a/Tests/Chat/HelperStatusSheetTests.swift
++++ b/Tests/Chat/HelperStatusSheetTests.swift
+@@ -247,7 +247,7 @@
+     func loadOlder() {}
+     func send(_ text: String) {}
+     func stop() {}
+-    func sendHidden(_ text: String, display: String?) {}
++    func sendHidden(_ text: String, display: String?, goalResume: String?) {}
+     func reasoningSeconds(messageId: String) -> [Int: Double] { [:] }
+     func setActivityVisible(_ visible: Bool, openSubagent: String?) {}
+ }
+--- a/Tests/Chat/KeyboardOpenScrollTests.swift
++++ b/Tests/Chat/KeyboardOpenScrollTests.swift
+@@ -34,7 +34,7 @@
+     func stopObserving() {}
+     func loadOlder() {}
+     func stop() { isRunning = false; onChange?(.state) }
+-    func sendHidden(_ text: String, display: String?) {}
++    func sendHidden(_ text: String, display: String?, goalResume: String?) {}
+     func reasoningSeconds(messageId: String) -> [Int: Double] { [:] }
+     func setActivityVisible(_ visible: Bool, openSubagent: String?) {}
+ 
+--- a/HermesKit/Activity/LiveChatSession+Activity.swift
++++ b/HermesKit/Activity/LiveChatSession+Activity.swift
+@@ -217,18 +217,18 @@
+ 
+     // MARK: Hidden goal continuation (§6.4)
+ 
+-    func sendHidden(_ text: String, display: String?) {
++    func sendHidden(_ text: String, display: String?, goalResume: String? = nil) {
+         guard !ChatText.trimmed(text).isEmpty else { return }
+         flushDeltas()
+         if turn.busy || (!queuedMessages.isEmpty && !isQueueParked) {
+-            enqueueHidden(text, display: display)
++            enqueueHidden(text, display: display, goalResume: goalResume)
+             return
+         }
+-        submitHidden(text, queued: false)
++        submitHidden(text, queued: false, goalResume: goalResume)
+     }
+ 
+     /// `prompt.submit {…, display_kind: "hidden"}` with no bubble: the reply arrives like a turn another device started.
+-    func submitHidden(_ text: String, queued: Bool) {
++    func submitHidden(_ text: String, queued: Bool, goalResume: String? = nil) {
+         activityLink.hiddenTurnAnchor = messages.last?.id
+         turn.busy = true
+         turn.awaitingResponse = true
+@@ -259,9 +259,19 @@
+             guard let rid = self.runtimeSessionId else { self.hiddenFailed(epoch: epoch); return }
+             var params: [String: JSONValue] = ["session_id": .string(rid), "text": .string(text), "display_kind": "hidden"]
+             if let profile = self.profileParam { params["profile"] = .string(profile) }
++            if let goalResume { params["goal_resume"] = .string(goalResume) }
+             if queued { params["queued"] = true }
+             do {
+                 let result = try await self.client.call("prompt.submit", .object(params), timeout: self.submitTimeout)
++                if result["outcome"]?.string == "cancelled" || result["status"]?.string == "cancelled" {
++                    if self.stopEpoch == epoch, self.runtimeSessionId == rid, !self.turn.turnLive, !self.turn.sawAssistantPayload {
++                        self.settleFlags()
++                        self.changes.markState()
++                        self.scheduleFlush()
++                        self.onNotice?("The goal changed before it could resume.")
++                    }
++                    return
++                }
+                 if self.stopEpoch != epoch, result["status"]?.string != "queued" {
+                     AppLog.trace("send", "hidden goal continuation on \(self.logIds) accepted after Stop: interrupting it again")
+                     self.interruptAgain()
+--- a/HermesKit/Chat/SlashRunner.swift
++++ b/HermesKit/Chat/SlashRunner.swift
+@@ -395,6 +395,13 @@
+             out.finish("/\(name): \(type == "skill" ? "skill payload missing message" : "empty message")")
+             return
+         }
++        // Hermes verifies the exact continuation before running it, including after a queue drain.
++        if name == "goal", type == "send", let token = d["goal_resume"]?.nonEmptyString,
++           let original = d["message"]?.string {
++            sendHidden(original, display: d["display"]?.string, goalResume: token)
++            if !noticed { out.cancel() }
++            return
++        }
+         // The expanded skill body is model-facing: the bubble shows the invocation (projected, or read back from it).
+         let projected = d["display"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+         let display = projected.isEmpty ? Hydration.skillInvocationText(message) : projected
+--- a/HermesKit/Voice/VoiceGateway.swift
++++ b/HermesKit/Voice/VoiceGateway.swift
+@@ -340,7 +340,7 @@
+ 
+     /// `LiveVoiceWire.sessionPath`: trades the phone's offer for OpenAI's answer. Throws `VoiceFailure` with
+     /// the gateway's own words (no key: 503; OpenAI refused: 502).
+-    static func liveSession(client: any GatewayClient, profile: String?, sdp: String, history: JSONValue) async throws -> String {
++    static func liveSession(client: any GatewayClient, profile: String?, sdp: String, history: JSONValue, lease: LiveVoiceLease? = nil) async throws -> String {
+         guard let transfers = client as? any GatewayTransfers else { throw VoiceFailure(reason: "This gateway can’t start GPT-Live.", detail: nil) }
+         let data: Data
+         do {
+@@ -351,14 +351,51 @@
+             AppLog.note("voice", "gpt-live session start failed: \(GatewayFailure.from(error).code)")
+             throw VoiceWire.failure(error, doing: "start GPT-Live")
+         }
++        await lease?.register(data, client: client, profile: profile)
+         guard let answer = LiveVoiceWire.answerSDP(data) else {
++            await lease?.close()
+             let said = (try? JSONValue.parse(data)).flatMap { $0["detail"]?.string ?? $0["error"]?.string }
+             AppLog.note("voice", "gpt-live session start: answer not understood")
+             throw VoiceFailure(reason: said ?? "Your gateway’s answer wasn’t understood.",
+-                               detail: VoiceReport.scrub(String(decoding: data.prefix(300), as: UTF8.self)))
++                               detail: nil)
+         }
+         AppLog.trace("voice", "gpt-live session started")
+         return answer
++    }
++}
++
++/// One exchange per call. A late answer after hang-up still belongs to the original gateway and profile.
++@MainActor final class LiveVoiceLease {
++    private var ended = false
++    private var release: (() -> Void)?
++    private(set) var notice: String?
++
++    func register(_ data: Data, client: any GatewayClient, profile: String?) {
++        guard let response = try? JSONValue.parse(data) else { return }
++        if !ended {
++            switch response["auth_fallback"]?["to"]?.string {
++            case "nous": notice = "GPT-Live switched to Nous credits for this call."
++            case "api_key": notice = "GPT-Live switched to your API key for this call."
++            case "subscription": notice = "GPT-Live switched to your subscription for this call."
++            default: notice = nil
++            }
++        }
++        guard let id = response["release_id"]?.nonEmptyString, id.utf8.count <= 256,
++              let body = try? JSONValue.object(["engine": "gpt-live", "release_id": .string(id)]).encoded() else { return }
++        release = {
++            Task {
++                _ = try? await client.rest("POST", "/api/audio/voice-live/release",
++                                          query: VoiceWire.profileQuery(profile), body: body)
++            }
++        }
++        if ended { close() }
++    }
++
++    func close() {
++        ended = true
++        notice = nil
++        release?()
++        release = nil
+     }
+ }
+ 
+--- a/App/Chat/Voice/TalkController.swift
++++ b/App/Chat/Voice/TalkController.swift
+@@ -49,6 +49,7 @@
+         var engine: TalkEngine = .standard
+         var liveState = LiveTalkState()
+         var transport: (any LiveVoiceTransport)?
++        var liveLease: LiveVoiceLease?
+         var seedTask: Task<Void, Never>?
+         /// The bot's question already handed to the live voice.
+         var voicedQuestion: String?
+@@ -122,9 +123,7 @@
+     var loadLiveStatus: @MainActor (any ChatVoiceTurns) async -> LiveVoiceStatus? = { chat in
+         await VoiceGateway.liveStatus(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile)
+     }
+-    var exchangeLive: @MainActor (any ChatVoiceTurns, String, JSONValue) async throws -> String = { chat, sdp, history in
+-        try await VoiceGateway.liveSession(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile, sdp: sdp, history: history)
+-    }
++    var exchangeLive: (@MainActor (any ChatVoiceTurns, String, JSONValue) async throws -> String)?
+     /// The conversation's Speak Replies, read when a conversation starts and whenever the switch changes (rule 7).
+     var speaksReplies: @MainActor () -> Bool = { TalkController.speaksInConversation }
+     /// Voice works only while the app is on screen (§5.7).
+@@ -812,6 +811,8 @@
+         conversation.seedTask?.cancel()
+         conversation.seedTask = nil
+         conversation.transport = nil
++        conversation.liveLease?.close()
++        conversation.liveLease = nil
+         let previous = shuttingDown
+         shuttingDown = Task {
+             await previous?.value
+@@ -1222,7 +1223,7 @@
+             AppLog.trace("talk", "voice seed \(AppLog.tag(chat.memoScope)): \(wide.array?.count ?? 0) of \(turns.count) turns")
+             return (wide, LiveVoiceWire.history(turns, budget: LiveVoiceWire.narrowSeed))
+         }
+-        let exchange = exchangeLive, openGrok = openGrokSession
++        let openGrok = openGrokSession
+         do {
+             try validate()
+             if engine == .grokLive {
+@@ -1236,6 +1237,14 @@
+                     try await transport.start(history: try await resolve().wide, exchange: open)
+                 }
+             } else {
++                let lease = LiveVoiceLease()
++                conversation.liveLease = lease
++                let exchange: @MainActor (any ChatVoiceTurns, String, JSONValue) async throws -> String = exchangeLive ?? { chat, sdp, history in
++                    let answer = try await VoiceGateway.liveSession(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile,
++                                                                    sdp: sdp, history: history, lease: lease)
++                    if let notice = lease.notice { (chat as? LiveChatSession)?.onNotice?(notice) }
++                    return answer
++                }
+                 try await transport.start(history: .array([])) { sdp in
+                     let history = try await resolve()
+                     do {
+@@ -1281,6 +1290,8 @@
+         conversation.seedTask?.cancel()
+         conversation.seedTask = nil
+         conversation.transport = nil
++        conversation.liveLease?.close()
++        conversation.liveLease = nil
+         let previous = shuttingDown
+         let closeTask = Task {
+             await previous?.value
+--- a/HermesKit/Chat/LiveChatSession+ServerQueue.swift
++++ b/HermesKit/Chat/LiveChatSession+ServerQueue.swift
+@@ -1,6 +1,24 @@
+ // The local FIFO contains work HQ still owes Hermes. The authority's pending list contains work
+ // Hermes already owns. Never drain a snapshot back into prompt.submit.
+ import Foundation
++
++/// Only retain the authority's identity and hold state. An interrupted input is never a draft.
++nonisolated struct InterruptedReply: Equatable, Sendable {
++    let session: String
++    let admission: String
++    let generation: Int
++    let detached: Bool
++
++    init?(_ pending: JSONValue, session: String?) {
++        guard let session, let row = pending.array?.first(where: { $0["status"]?.string == "unknown" }),
++              let id = row["admission_id"]?.nonEmptyString, let generation = row["execution_generation"]?.int,
++              generation >= 0 else { return nil }
++        self.session = session
++        admission = id
++        self.generation = generation
++        detached = row["detached_hold"]?.object != nil
++    }
++}
+ 
+ extension ChatQueueing {
+     /// A paused message needs the card's Resume, Edit and Delete controls.
+@@ -52,8 +70,9 @@
+     }
+ 
+     func clearServerQueue() {
+-        let had = !serverAdmissions.isEmpty || serverQueueHeld || !cancellingQueueIds.isEmpty
++        let had = !serverAdmissions.isEmpty || serverQueueHeld || !cancellingQueueIds.isEmpty || interruptedReply != nil
+         serverAdmissions = []
++        interruptedReply = nil
+         serverQueueHeld = false
+         cancellingQueueIds = []
+         if had {
+@@ -73,6 +92,12 @@
+         applyQueueHeld(from: snapshot)
+         guard let pending = snapshot["pending"], pending.array != nil else { return }
+         serverQueueRevision &+= 1
++        let recovery = InterruptedReply(pending, session: runtimeSessionId)
++        if interruptedReply != recovery {
++            interruptedReply = recovery
++            changes.markState()
++            scheduleFlush()
++        }
+         let rows = PendingAdmissions.parse(pending)
+         if snapshot["running"]?.bool == true,
+            let active = rows.first(where: { $0.status == "started" && !$0.steering }) {
+@@ -103,6 +128,34 @@
+             serverAdmissions = next
+             changes.markState()
+             scheduleFlush()
++        }
++    }
++
++    func recoverReply(_ reply: InterruptedReply) async {
++        guard reply == interruptedReply, runtimeSessionId == reply.session, !checkingInterruptedReply else { return }
++        checkingInterruptedReply = true
++        defer { checkingInterruptedReply = false }
++        let params: JSONValue = ["session_id": .string(reply.session), "admission_id": .string(reply.admission),
++                                 "execution_generation": .number(Double(reply.generation))]
++        do {
++            let method = reply.detached ? "prompt.recheck_detached_hold" : "prompt.resolve_unknown"
++            let result = try await client.call(method, params, timeout: .seconds(15))
++            guard reply == interruptedReply, runtimeSessionId == reply.session else { return }
++            if reply.detached {
++                switch result["status"]?.string {
++                case "alive": onNotice?("The reply is still running."); return
++                case "dead": break
++                default: onNotice?("Hermes can’t confirm the reply stopped. Check again later."); return
++                }
++            } else if result["status"]?.string != "terminal" || result["admission_id"]?.string != reply.admission ||
++                      result["ref"]?["session_id"]?.string != reply.session {
++                onNotice?("Couldn’t confirm the reply ended. Refresh this chat.")
++                return
++            }
++            // A worker check never resolves a reply. Wait for a fresh snapshot before offering that choice.
++            _ = try await resumeNow()
++        } catch {
++            if reply == interruptedReply { onNotice?("Couldn’t check the interrupted reply. Reopen this chat.") }
+         }
+     }
+ 
+--- a/App/Chat/ChatQueueCard.swift
++++ b/App/Chat/ChatQueueCard.swift
+@@ -7,6 +7,8 @@
+ final class ChatQueueCard: UIView {
+     var onSendNow: ((String) -> Void)?
+     var onResume: (() -> Void)?
++    var onRecovery: ((InterruptedReply) -> Void)?
++    private var recovery: InterruptedReply?
+     /// Edit (spec §15.5): the screen puts the row's words in the composer with the edit strip.
+     var onEdit: ((String) -> Void)?
+     /// L463: Stop and Send (a reply runs), Delete (throw it away), and whether Send Now is offered for a row.
+@@ -50,7 +52,8 @@
+         }
+         let button = QueueRowButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+             Haptics.play(.selection)
+-            self?.onResume?()
++            if let recovery = self?.recovery { self?.onRecovery?(recovery) }
++            else { self?.onResume?() }
+         }).hqPad()
+         button.accessibilityLabel = "Resume queue"
+         button.accessibilityIdentifier = "queue.resume"
+@@ -138,18 +141,19 @@
+     /// Controls can change independently of the row text, for example as a reply starts or a question opens.
+     @discardableResult
+     func update(_ local: [QueuedMessage], parked: Bool, running: Bool, sending: Set<String> = [], editing: String? = nil,
+-                server: [QueuedMessage] = [], serverHeld: Bool = false, cancelling: Set<String> = []) -> Bool {
++                server: [QueuedMessage] = [], serverHeld: Bool = false, cancelling: Set<String> = [], recovery: InterruptedReply? = nil) -> Bool {
+         let items = server + local
+         var next: [String: Controls] = [:]
+         for (index, item) in items.enumerated() {
+             let remote = index < server.count
+-            let sendNow = !serverHeld && (!remote || running) && (canSendNow?(item) ?? !remote)
++            let sendNow = recovery == nil && !serverHeld && (!remote || running) && (canSendNow?(item) ?? !remote)
+             next[item.id] = Controls(server: remote, sendNow: sendNow, delete: canDelete?(item) ?? !remote,
+                                      cancelling: cancelling.contains(item.id))
+         }
+-        let showResume = (serverHeld && !items.isEmpty) || QueueWords.showsResume(count: local.count, paused: parked)
+-        let headerText = QueueWords.header(count: items.count, paused: showResume, running: running)
+-        guard items != self.items || header.text != headerText || resume.isHidden == showResume || running != self.running
++        let showResume = recovery != nil || (serverHeld && !items.isEmpty) || QueueWords.showsResume(count: local.count, paused: parked)
++        let headerText = recovery.map { $0.detached ? "Reply may still be running" : "Reply interrupted" }
++            ?? QueueWords.header(count: items.count, paused: showResume, running: running)
++        guard recovery != self.recovery || items != self.items || header.text != headerText || resume.isHidden == showResume || running != self.running
+                 || sending != self.sending || editing != self.editing || next != controls else { return false }
+         controls = next
+         self.running = running
+@@ -157,7 +161,12 @@
+         self.sending = sending
+         self.editing = editing
+         header.text = headerText
+-        header.accessibilityLabel = items.isEmpty ? headerText : QueueWords.spokenHeader(count: items.count, paused: showResume, running: running)
++        self.recovery = recovery
++        let title = recovery.map { $0.detached ? "Check again" : "Review" } ?? "Resume"
++        resume.configuration?.title = title
++        resume.accessibilityLabel = recovery == nil ? "Resume queue" : title
++        header.numberOfLines = recovery == nil ? 1 : 0
++        header.accessibilityLabel = recovery != nil || items.isEmpty ? headerText : QueueWords.spokenHeader(count: items.count, paused: showResume, running: running)
+         resume.isHidden = !showResume
+         rebuildRows()
+         return true
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -1465,6 +1465,23 @@
+         composer.onHardwareReturnEmpty = { [weak self] in self?.hardwareReturnInEmptyField() }
+         // [m9/composer] Resume on a paused queue (docs/spec/3x-composer.md §16).
+         queueCard.onResume = { [weak self] in (self?.session as? ChatQueueResuming)?.resumeQueue() }
++        queueCard.onRecovery = { [weak self] reply in
++            guard let self, !self.chatUnavailable, let live = self.session as? LiveChatSession,
++                  live.interruptedReply == reply, !live.checkingInterruptedReply else { return }
++            if reply.detached {
++                Task { await live.recoverReply(reply) }
++                return
++            }
++            let alert = UIAlertController(title: "End the interrupted reply?",
++                                          message: "Queued messages can continue. The original won’t be resent.",
++                                          preferredStyle: .alert)
++            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++            alert.addAction(UIAlertAction(title: "End reply", style: .destructive) { [weak self] _ in
++                guard let self, !self.chatUnavailable, self.session === live else { return }
++                Task { await live.recoverReply(reply) }
++            })
++            self.present(alert, animated: true)
++        }
+         // Show N More / Show Less: the card grows or shrinks in place; the dock above it and the insets follow.
+         queueCard.onResize = { [weak self] in
+             guard let self else { return }
+@@ -3511,11 +3528,12 @@
+         guard let queue = session as? ChatQueueing, isViewLoaded else { return }
+         let server = queue.serverQueuedMessages
+         let local = queue.queueCardMessages
+-        let show = !local.isEmpty || !server.isEmpty
++        let recovery = (queue as? LiveChatSession)?.interruptedReply
++        let show = !local.isEmpty || !server.isEmpty || recovery != nil
+         let sending = Set((server + local).lazy.map(\.id).filter { queue.isQueuedSending($0) })
+         let changed = queueCard.update(local, parked: queue.isQueueParked, running: queue.isReplyRunning, sending: sending,
+                                        editing: queue.queueEditingId, server: server, serverHeld: queue.serverQueueHeld,
+-                                       cancelling: (queue as? LiveChatSession)?.cancellingQueueIds ?? [])
++                                       cancelling: (queue as? LiveChatSession)?.cancellingQueueIds ?? [], recovery: recovery)
+         guard changed || show == queueCard.isHidden else { return }
+         let animate = view.window != nil && !HQMotion.reduced && UIView.areAnimationsEnabled
+         if show && queueCard.isHidden { queueCard.alpha = 0; queueCard.isHidden = false }
+--- a/HermesKit/Contracts+questions.swift
++++ b/HermesKit/Contracts+questions.swift
+@@ -141,6 +141,34 @@
+             if !text.isEmpty, !questions.contains(where: { $0.question == text }) { return text }
+         }
+         return nil
++    }
++
++    struct Timing: Equatable, Sendable {
++        var restored: Bool
++        var deadline: Date?
++
++        init?(_ payload: JSONValue, now: Date) {
++            restored = payload["restored"]?.bool == true
++            if let stamp = payload["deadline_at"]?.double, stamp > 0 {
++                deadline = Date(timeIntervalSince1970: stamp)
++            } else if let remaining = payload["remaining_s"]?.double {
++                deadline = now.addingTimeInterval(max(0, remaining))
++            } else if let start = payload["created_at"]?.double, let seconds = payload["timeout_s"]?.double, seconds > 0 {
++                deadline = Date(timeIntervalSince1970: start + seconds)
++            }
++            if !restored && deadline == nil { return nil }
++        }
++    }
++    var timing: Timing? = nil
++
++    // Keep timing out of the public explanation and the local answer's review identity.
++    var displayExplanation: String? {
++        guard let timing else { return explanation }
++        var lines: [String] = []
++        if timing.restored { lines.append("Restored after Hermes restarted") }
++        if let deadline = timing.deadline { lines.append("Expires at " + deadline.formatted(date: .omitted, time: .standard)) }
++        if let explanation { lines.append(explanation) }
++        return lines.joined(separator: "\n")
+     }
+ 
+     /// Answers the gateway already holds (a reconnect replay's `answers`): qid → answer (nil = skipped).
+--- a/HermesKit/Chat/ServerRequests.swift
++++ b/HermesKit/Chat/ServerRequests.swift
+@@ -69,6 +69,7 @@
+     struct SharedPrompt: Equatable {
+         let promptId: String
+         let generation: Int
++        var timing: ClarifyPrompt.Timing? = nil
+     }
+ 
+     /// What a runtime id belongs to (fed by every chat's runtime bind).
+@@ -322,6 +323,7 @@
+                 let questions = ClarifyText.normalize(entry.params["questions"])
+                 let prompt = ClarifyPrompt(id: entry.id, questions: questions,
+                                            explanation: ClarifyPrompt.explanation(entry.params, questions: questions),
++                                           timing: entry.prompt?.timing,
+                                            lockedAnswers: ClarifyText.lockedAnswers(entry.params["answers"]),
+                                            sending: entry.state == .answering,
+                                            owner: entry.clarifyOwner)
+@@ -379,6 +381,7 @@
+                 let questions = ClarifyText.normalize(entry.params["questions"])
+                 let prompt = ClarifyPrompt(id: entry.id, questions: questions,
+                                            explanation: ClarifyPrompt.explanation(entry.params, questions: questions),
++                                           timing: entry.prompt?.timing,
+                                            lockedAnswers: ClarifyText.lockedAnswers(entry.params["answers"]),
+                                            sending: entry.state == .answering,
+                                            owner: entry.clarifyOwner)
+@@ -685,11 +688,20 @@
+         let session = event.sessionId
+         guard let promptId = p["prompt_id"]?.string, !promptId.isEmpty, let generation = p["execution_generation"]?.int,
+               !session.isEmpty, !alreadyAnswered(promptId, deliveredOn: 0) else { return }
++        var timing = ClarifyPrompt.Timing(p, now: now())
+         if let i = entries.firstIndex(where: { $0.id == promptId }) {
++            guard entries[i].sessionId == session, entries[i].prompt?.generation == generation else { return }
+             entries[i].unconfirmedSince = nil
++            if let earlier = entries[i].prompt?.timing?.deadline, let current = timing?.deadline {
++                timing?.deadline = min(earlier, current)
++            }
++            if let timing, timing != entries[i].prompt?.timing {
++                entries[i].prompt?.timing = timing
++                changed(session)
++            }
+             return
+         }
+-        let prompt = SharedPrompt(promptId: promptId, generation: generation)
++        let prompt = SharedPrompt(promptId: promptId, generation: generation, timing: timing)
+         let question: JSONValue = ["qid": .string(promptId), "question": p["question"] ?? .null,
+                                    "choices": p["choices"] ?? .array([]), "multi_select": p["multi_select"] ?? .bool(false)]
+         let params: JSONValue = ["session_id": .string(session), "questions": .array([question]),
+@@ -1132,7 +1144,11 @@
+         if let profile = runtimes[session]?.profileParam { params["profile"] = .string(profile) }
+         noteAnswered(id)
+         do {
+-            _ = try await client.call("clarify.respond", .object(params), timeout: timing.lockTimeout)
++            let receipt = try await client.call("clarify.respond", .object(params), timeout: timing.lockTimeout)
++            // Earlier gateways may omit the receipt. Never show a stale or another viewer's answer as ours.
++            if let status = receipt["status"]?.string, status != "resolved" {
++                throw PromptAnswerError(message: Self.clarifyFailed, offline: false)
++            }
+         } catch {
+             forgetAnswered(id)
+             if let rpc = error as? RPCError, rpc.isNotConnected { throw PromptAnswerError(message: Self.offline, offline: true) }
+@@ -1299,6 +1315,9 @@
+         let profile = runtimes[entry.sessionId]?.profileParam
+         do {
+             if let prompt = entry.prompt {
++                if let deadline = prompt.timing?.deadline, deadline <= now() {
++                    throw PromptAnswerError(message: "This request expired.", offline: false)
++                }
+                 // One question per shared prompt; a blank answer is a skip.
+                 let answer = answers.first(where: { $0.qid == prompt.promptId })?.answer ?? nil
+                 try await sharedRespond(requestId, session: entry.sessionId, prompt: prompt, answer: answer ?? "")
+--- a/App/Questions/QuestionDockView.swift
++++ b/App/Questions/QuestionDockView.swift
+@@ -226,7 +226,7 @@
+         var pageConstraints: [NSLayoutConstraint] = []
+         for (index, question) in prompt.questions.enumerated() {
+             let page = QuestionPageView(question: question, stage: draft.stages[question.qid] ?? ClarifyStage(),
+-                                        last: index == prompt.questions.count - 1, explanation: prompt.explanation, live: !later)
++                                        last: index == prompt.questions.count - 1, explanation: prompt.displayExplanation, live: !later)
+             page.translatesAutoresizingMaskIntoConstraints = false
+             page.accessibilityIdentifier = "question.page.\(index)"
+             page.onStage = { [weak self] stage in self?.stageChanged(question.qid, stage) }

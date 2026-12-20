@@ -182,3 +182,4 @@ export function verifiedLink(input:unknown){
    if((url.protocol==='https:'||url.protocol==='http:') && !url.username&&!url.password)return url.href
  }catch{/* Keep the original action for repair. */}
 }
+

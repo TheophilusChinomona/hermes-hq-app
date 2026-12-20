@@ -157,9 +157,10 @@ test('Caretaker respects locked choices and only the decisions offered by the re
   })
   const pane = await a.apply(await a.open('custodian'), 'New session')
   assert.doesNotMatch(JSON.stringify(pane), /Send message|Allow once|Skip question|use-a4/)
-  await a.apply(await a.apply(pane, 'Choose A4'), 'Deny')
+  await a.apply(pane, 'Choose A4')
+  assert.match(JSON.stringify(pane),/Respond in OpenClaw/)
   assert.equal(a.sent('openclaw.chat').at(-1)?.message, 'use-a4')
-  assert.deepEqual(a.sent('approval.resolve'), [{ id: 'a', kind: 'system-agent', decision: 'deny' }])
+  assert.deepEqual(a.sent('approval.resolve'), [])
   a.state.admin = false
   assert.equal(a.actions(await a.open('custodian')).length, 0)
 })

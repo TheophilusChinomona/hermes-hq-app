@@ -1,23 +1,58 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import {
+  linkChoices,
+  linkedFace,
   linkedSources,
+  placeLinkedBot,
+  unconfirmedDelivery,
   type LinkedRequest,
   type LinkedSource,
+  type LinkedTarget,
   type LinkedView,
 } from '../src/shared/linkedBots'
-import { emptyThread, eventIn, updateQuestion } from '../src/shared/messages'
-import type { Bot, Chat, DesktopEvent, Ops, Outgoing, Receipt, Thread } from '../src/shared/types'
-import type { GatewaySection } from '../src/shared/gateways'
+import { emptyThread, eventIn, fileLinks, updateQuestion } from '../src/shared/messages'
+import { joinsPrevious } from '../src/shared/chat-steps'
+import { ordinaryChat } from '../src/shared/sessionVisibility'
+import { record } from '../src/shared/identity'
+import { historyPage, visibleLinkedChat, type Listed, type LinkedHistory } from './linkedHistory'
+import { promptReview } from '../src/shared/questions'
+import { maxChatFiles, chatFileLimitMessage } from '../src/shared/attachmentLimit'
+import { memoAsText, missingWords, type Memo } from '../src/shared/voiceMemo'
+import { memoMeta } from './speech'
+import type { Upload } from './uploads'
+import type { Attachment, Bot, Chat, DesktopEvent, Ops, Outgoing, Receipt, Thread } from '../src/shared/types'
+import type { GatewayBot, GatewaySection } from '../src/shared/gateways'
 import type { SealedFile } from './continuity'
 
 type Client = {
+  hermes?: boolean
   roster(): Promise<Bot[]>
   mainSession(bot: Bot): Promise<string | undefined>
-  open(input: { profile: string }): Promise<Chat>
-  send(input: Outgoing, assigned: (sid: string) => void): Promise<Receipt>
+  open(input: { profile: string; sid?: string }): Promise<Chat>
+  sessions?(profile: string, cursor?: string): Promise<Ops['sessions'][1]>
+  pick?(remaining: number): Promise<Attachment[]>
+  memo?(data: ArrayBuffer, metadata: Memo): Promise<{ file: Attachment; release: () => void }>
+  save?(profile: string, sid: string, file: Attachment, check: () => void): Promise<void>
+  answer?(input: Ops['answer'][0]): Promise<unknown>
+  send(input: Outgoing, assigned: (sid: string) => void, upload: Upload): Promise<Receipt>
   close(): void
 }
 type Link = {
+  face?: LinkedView['face']
+  scope?: string
+  main?: string
+  selected?: Listed
+  directory?: boolean
+  history?: LinkedHistory
+  files: Attachment[]
+  fileDrafts: Map<string, Attachment[]>
+  memos: Map<string, () => void>
+  downloads: Map<string, Attachment>
+  tickets: WeakMap<Attachment, string>
+  references?: WeakMap<object, Attachment[]>
+  upload?: AbortController
+  review?: { ticket: string; review: string; frame?: string; since: number }
   id: string
   profile: string
   token: string
@@ -25,72 +60,425 @@ type Link = {
   thread?: Thread
   early: DesktopEvent[]
   sending?: boolean
+  awaitingReceipt?: boolean
   offline?: boolean
   readOnly?: boolean
   timer?: ReturnType<typeof setTimeout>
 }
 const changed = 'This link changed. Reopen the Bot from the list.'
 
-// One private client per open view. Only visible text crosses into the host
-// window. The renderer cannot choose a side session, a command or a file grant.
+function checkChat(chat: Chat, profile: string) {
+  if (
+    !visibleLinkedChat(record(chat), profile) ||
+    !ordinaryChat({ id: chat.sid, session_id: chat.storedId, source: chat.source })
+  )
+    throw Error(changed)
+}
+
+// One private client per open view. The renderer can select an offered chat,
+// an exact approval or an attachment ticket, never a path or a command.
 export class LinkedChats {
   private link?: Link
   private choices: GatewaySection[] = []
   private revision = 0
+  private presence = 0
+  private reads = new Map<string, symbol>()
   private saved?: LinkedSource[]
   constructor(
     private owner: string,
     private file: Pick<SealedFile<LinkedSource[]>, 'read' | 'save'>,
-    private directory: (refresh: boolean) => Promise<GatewaySection[]>,
+    private directory: (refresh: boolean, source?: string) => Promise<GatewaySection[]>,
     private create: (id: string, emit: (event: DesktopEvent) => void) => Client,
     private readOnly: (id: string) => boolean,
     private publish: (token: string, view: LinkedView) => void,
   ) {}
 
-  async list({ refresh, change }: Ops['linkedBots'][0]) {
+  async list({ refresh, source, change, placement }: Ops['linkedBots'][0]) {
     const saved = (this.saved ??= this.file.read() ?? [])
-    if (!refresh && !change && !saved.length) return { sources: saved, directory: [] }
-    if (change && (typeof change.enabled !== 'boolean' || !this.choices.some((s) => s.id === change.id)))
-      throw Error('Refresh the list and choose a gateway.')
-    const revision = ++this.revision
-    const directory = change ? this.choices : await this.directory(refresh === true)
-    if (revision !== this.revision) return { sources: this.saved!, directory: this.choices }
-    if (refresh) this.choices = directory
-    const sources = linkedSources(saved, directory, this.owner, change)
-    if (JSON.stringify(sources) !== JSON.stringify(this.saved)) {
-      this.file.save(sources)
-      this.saved = sources
-      if (this.link && !this.includes(this.link)) this.invalidate(this.link.id)
+    if (placement) {
+      if (!this.includes(placement)) throw Error(changed)
+      this.presence++
+      return this.commit(placeLinkedBot(saved, placement), [])
     }
-    return { sources, directory: refresh ? directory : [] }
+    if (!refresh && !change && !saved.length) return { sources: saved, directory: [] }
+    // The picker first gets open windows, then checks each closed gateway
+    // separately. A slow connection must never hold up another selection.
+    const id = change ? change.id : source
+    const presence = ++this.presence
+    let directory: GatewaySection[]
+    if (id !== undefined) {
+      const choice = this.choices.find((s) => s.id === id && id !== this.owner)
+      if (!choice) throw Error('Refresh the list and choose a gateway.')
+      if (change) {
+        const prior = saved.find((s) => s.id === id)
+        if (
+          typeof change.enabled !== 'boolean' ||
+          (change.profile === undefined
+            ? choice.engine !== 'openclaw'
+            : prior?.all || !linkChoices(choice, prior).some((b) => b.profile === change.profile))
+        )
+          throw Error('Refresh the list and choose an available Bot.')
+        directory = [choice]
+      } else {
+        if (!refresh) throw Error('Refresh the list and choose a gateway.')
+        const ticket = Symbol()
+        this.reads.set(id, ticket)
+        const result = await this.directory(true, id)
+        if (this.reads.get(id) !== ticket) return { sources: this.saved!, directory: this.choices }
+        this.reads.delete(id)
+        directory = result.filter((s) => s.id === id)
+        this.choices = this.choices.flatMap((s) => (s.id === id ? directory : [s]))
+      }
+    } else {
+      if (change) throw Error('Refresh the list and choose a gateway.')
+      const revision = refresh ? ++this.revision : this.revision
+      if (refresh) this.reads.clear()
+      directory = await this.directory(false)
+      if (revision !== this.revision || (!refresh && presence !== this.presence))
+        return { sources: this.saved!, directory: refresh ? this.choices : [] }
+      if (refresh) this.choices = directory
+      else {
+        // Passive window presence can retire a Bot. Don't let a subsequent
+        // switch in an old picker bring it back from the previous roster.
+        this.choices = this.choices.flatMap((s) => {
+          const current = directory.find((g) => g.id === s.id)
+          return !current ? [] : [current.state === 'online' ? current : s]
+        })
+      }
+    }
+    const current = this.saved!
+    const updated = linkedSources(current, directory, this.owner, change)
+    // Reconcile just the source that was read or changed, against the latest
+    // saved choices. Other gateways may have changed while awaiting the read.
+    let sources = updated
+    if (id !== undefined) {
+      sources = current.flatMap((s) => (s.id === id ? updated : [s]))
+      if (!current.some((s) => s.id === id)) sources.push(...updated)
+    }
+    return this.commit(sources, refresh ? directory : [])
   }
 
-  private includes({ id, profile }: { id: string; profile: string }) {
+  private commit(sources: LinkedSource[], directory: GatewaySection[]) {
+    if (!isDeepStrictEqual(sources, this.saved)) {
+      const link = this.link
+      const previous = link && this.member(link)?.face
+      this.file.save(sources)
+      this.saved = sources
+      if (link) {
+        const bot = this.member(link)
+        if (!bot) this.disconnect()
+        else if (bot.face && !isDeepStrictEqual(bot.face, previous)) {
+          // Keep the open session, grants, approval ticket and composer in place.
+          link.face = bot.face
+          if (link.thread) this.publish(link.token, this.state(link))
+        }
+      }
+    }
+    return { sources, directory }
+  }
+
+  private member({ id, profile }: LinkedTarget) {
+    if (id === this.owner) return
+    return this.saved?.find((s) => s.id === id)?.bots.find((b) => b.profile === profile)
+  }
+
+  includes(target: LinkedTarget) {
+    return !!this.member(target)
+  }
+
+  private writable(link: Link) {
     return (
-      id !== this.owner && this.saved?.some((s) => s.id === id && s.bots.some((b) => b.profile === profile))
+      !link.offline &&
+      !link.readOnly &&
+      !this.readOnly(link.id) &&
+      !link.thread?.readonly &&
+      !link.thread?.archived
     )
   }
 
-  private state(link: Link): LinkedView {
+  private state(link: Link, listing = false): LinkedView {
     const thread = link.thread!
     const rows: LinkedView['rows'] = []
-    for (const { role, text } of thread.rows) {
-      if ((role === 'assistant' || role === 'user' || role === 'error') && text) rows.push({ role, text })
+    const downloads = new Map<string, Attachment>()
+    let previous: Thread['rows'][number] | undefined
+    for (const message of thread.rows) {
+      const { role, text, isVoiceMemo, files: visible } = memoAsText(message)
+      let files = visible
+      if (link.client.hermes && message.text.includes('](')) {
+        const cache = (link.references ??= new WeakMap())
+        let links = cache.get(message)
+        if (!links) {
+          links = fileLinks(message.text).filter(
+            (ref) => !message.files?.some((file) => file.path === ref.path),
+          )
+          cache.set(message, links)
+        }
+        if (links.length) files = [...(files ?? []), ...links]
+      }
+      if (role !== 'assistant' && role !== 'user' && role !== 'error') continue
+      if (!text && !files?.length) continue
+      const row: LinkedView['rows'][number] = { role, text }
+      if (isVoiceMemo) row.isVoiceMemo = true
+      // Send presentation flags only. Message IDs, authors and turn data stay here.
+      if (joinsPrevious(message, previous)) row.joined = true
+      if (role === 'assistant' && message.pending && thread.streamId === message.id) row.streaming = true
+      previous = message
+      if (files?.length)
+        row.files = files.map((file) => {
+          const id = link.tickets.get(file) ?? randomUUID()
+          link.tickets.set(file, id)
+          const available = !!link.client.save && !!(file.path || file.url?.startsWith('data:image/'))
+          if (available) downloads.set(id, file)
+          return { id, name: file.name, available }
+        })
+      rows.push(row)
     }
+    link.downloads = downloads
+    const writable = this.writable(link)
+    const prompt = thread.prompts[0]
+    let approval: LinkedView['approval']
+    if (prompt?.type === 'approval' && writable && thread.sid && link.client.answer) {
+      const review = promptReview(prompt)
+      if (!link.review || link.review.frame !== prompt.frame || link.review.review !== review)
+        link.review = { ticket: randomUUID(), frame: prompt.frame, review, since: Date.now() }
+      const choices = (prompt.choices?.length ? prompt.choices : ['once', 'deny']).filter(
+        (choice): choice is 'once' | 'deny' => choice === 'once' || choice === 'deny',
+      )
+      if (choices.length)
+        approval = { ticket: link.review.ticket, title: prompt.title, detail: prompt.detail, choices }
+    } else link.review = undefined
     const blocked = link.offline
       ? 'Connection lost. Reopen the chat to reconnect.'
-      : link.readOnly || this.readOnly(link.id) || thread.readonly || thread.archived
+      : !writable
         ? 'This chat is read-only.'
-        : thread.prompts.length
-          ? 'Open the original gateway to review a pending request.'
+        : prompt
+          ? approval
+            ? 'Approval required.'
+            : 'Open the original gateway to review a pending request.'
           : undefined
-    return { rows, running: thread.running, blocked, disconnected: link.offline }
+    return {
+      rows,
+      face: link.face,
+      running: thread.running,
+      blocked,
+      disconnected: link.offline,
+      writable,
+      approval,
+      scope: link.scope,
+      session: link.selected && { id: link.selected.id, title: link.selected.title },
+      // Avoid re-sending the whole directory with every streamed reply.
+      ...(listing && {
+        sessions: link.history?.items.map(({ cursor: _, ...item }) => item),
+        more: !!link.history?.next,
+      }),
+      attachments: link.files.map(({ id, name, memo }) => ({ id, name, ...(memo && { memo: true }) })),
+    }
+  }
+
+  private async page(link: Link, previous?: LinkedHistory, cursor = previous?.next) {
+    if (!link.client.sessions) throw Error('This gateway cannot list chats.')
+    const result = await link.client.sessions(link.profile, cursor)
+    if (this.link !== link || link.offline) throw Error(changed)
+    return historyPage(result, link.profile, link.main, previous, cursor)
+  }
+
+  private async owns(link: Link, selected: Listed) {
+    if (!selected.id) return !!selected.created
+    const first = await this.page(link)
+    // A new reply can move an older chat to the front. Otherwise recheck
+    // the actual source page that offered it, never a renderer-supplied cursor.
+    if (first.items.some((item) => item.id === selected.id)) return true
+    if (!selected.cursor || !first.next) return false
+    const page = await this.page(link, first, selected.cursor)
+    return page.items.some((item) => item.id === selected.id)
+  }
+
+  private async bot(link: Link) {
+    const roster = await link.client.roster()
+    const bot = roster.find((b) => b.id === link.profile && !b.hidden && !b.members)
+    if (this.link !== link || link.offline) throw Error(changed)
+    if (!bot) {
+      this.disconnect()
+      throw Error(changed)
+    }
+    link.readOnly = roster.some((b) => b.gatewayReadOnly)
+    return bot
+  }
+
+  private async verify(link: Link, selected = link.selected) {
+    const bot = await this.bot(link)
+    const valid = selected
+      ? await this.owns(link, selected)
+      : (await link.client.mainSession(bot)) === link.thread?.sid
+    if (this.link !== link || link.offline) throw Error(changed)
+    if (!valid) {
+      if (selected === link.selected) this.disconnect()
+      throw Error(changed)
+    }
+  }
+
+  private async action(link: Link, q: Exclude<LinkedRequest, { action: 'send' | 'open' | 'close' }>) {
+    const thread = link.thread!
+    const check = () => {
+      if (this.link !== link || link.offline || link.scope !== q.scope) throw Error(changed)
+    }
+    const write = () => {
+      check()
+      if (!this.writable(link)) throw Error('This chat is read-only.')
+    }
+    const profile = link.profile
+    switch (q.action) {
+      case 'sessions': {
+        if (q.more && !link.history?.next) break
+        await this.bot(link)
+        let page = q.more ? link.history : undefined
+        const prior = page?.items.length ?? 0
+        // Filtered pages can contain zero conversations. Search can read
+        // ahead, but keep a manual continuation for very long histories.
+        for (let i = 0; i < 10; i++) {
+          page = await this.page(link, page)
+          if (!page.next || (!q.search && page.items.length > prior)) break
+        }
+        check()
+        link.history = page
+        break
+      }
+      case 'select': {
+        const previous = JSON.stringify([!!link.selected, thread.sid])
+        const selected = q.fresh
+          ? { id: '', title: 'New chat', created: true }
+          : link.history?.items.find((item) => item.id === q.session)
+        if (q.session !== undefined && (!selected || q.fresh)) throw Error(changed)
+        if (q.fresh) write()
+        if (selected) await this.verify(link, selected)
+        else await this.bot(link)
+        check()
+        if (q.fresh) write()
+        link.awaitingReceipt = true
+        try {
+          const chat = q.fresh
+            ? emptyThread(profile)
+            : await link.client.open(selected ? { profile, sid: selected.id } : { profile })
+          check()
+          checkChat(chat, profile)
+          if (selected && !q.fresh && chat.sid !== selected.id) throw Error(changed)
+          link.directory = false
+          // File grants live only on this isolated client, scoped by the
+          // actual conversation even if the gateway replaces its main chat.
+          if (link.files.length) link.fileDrafts.set(previous, link.files)
+          const current = JSON.stringify([!!selected, chat.sid])
+          link.files = link.fileDrafts.get(current) ?? []
+          link.fileDrafts.delete(current)
+          if (!selected) link.main = chat.sid
+          link.thread = { ...emptyThread(profile), ...chat }
+          link.scope = randomUUID()
+          link.selected = selected
+          link.review = undefined
+          link.downloads.clear()
+        } finally {
+          this.replay(link)
+        }
+        break
+      }
+      case 'remove':
+        if (link.files.some((file) => file.id === q.file)) this.releaseMemo(link, q.file)
+        link.files = link.files.filter((file) => file.id !== q.file)
+        break
+      case 'memo': {
+        const checkDraft = () => {
+          write()
+          if (link.thread!.prompts.length) throw Error('Review the pending request first.')
+          if (link.files.length >= maxChatFiles) throw Error(chatFileLimitMessage)
+          if (link.files.some((file) => file.memo)) throw Error('Send one voice memo at a time.')
+        }
+        checkDraft()
+        if (!link.client.memo) throw Error('Voice memos are unavailable on this gateway.')
+        const metadata = memoMeta(q.data, q.wave, missingWords)
+        await this.verify(link)
+        if (!this.writable(link)) this.publish(link.token, this.state(link))
+        checkDraft()
+        const { file, release } = await link.client.memo(q.data, metadata)
+        try {
+          checkDraft()
+          link.memos.set(file.id, release)
+          link.files.push(file)
+        } catch (error) {
+          release()
+          throw error
+        }
+        break
+      }
+      case 'pick': {
+        write()
+        if (!link.client.pick || link.files.length >= maxChatFiles) throw Error(chatFileLimitMessage)
+        const files = await link.client.pick(maxChatFiles - link.files.length)
+        write()
+        if (link.files.length + files.length > maxChatFiles) throw Error(chatFileLimitMessage)
+        link.files.push(...files)
+        break
+      }
+      case 'saveFile': {
+        const file = link.downloads.get(q.file)
+        if (!file || !link.client.save || !thread.sid) throw Error('Open the attachment again.')
+        await link.client.save(profile, thread.sid, file, check)
+        break
+      }
+      case 'answer': {
+        write()
+        const prompt = thread.prompts[0]
+        const review = link.review
+        if (
+          !prompt ||
+          prompt.type !== 'approval' ||
+          !thread.sid ||
+          !review ||
+          !link.client.answer ||
+          q.ticket !== review.ticket ||
+          !this.state(link).approval?.choices.includes(q.value) ||
+          (q.value === 'once' && Date.now() - review.since < 500)
+        )
+          throw Error('Review the current request first.')
+        await this.verify(link)
+        write()
+        const current = link.thread!.prompts[0]
+        if (
+          !current ||
+          current.frame !== review.frame ||
+          promptReview(current) !== review.review ||
+          (current.expiresAt && current.expiresAt <= Date.now()) ||
+          this.state(link).approval?.ticket !== q.ticket
+        )
+          throw Error('The request changed or expired. Review the current request.')
+        await link.client.answer({
+          profile,
+          sid: thread.sid,
+          id: current.id,
+          type: 'approval',
+          generation: current.generation,
+          rpc: current.rpc,
+          frame: current.frame,
+          review: review.review,
+          value: q.value,
+        })
+        check()
+        link.thread!.prompts = link.thread!.prompts.filter(
+          (p) => p.frame !== review.frame || promptReview(p) !== review.review,
+        )
+        link.review = undefined
+        break
+      }
+      default:
+        throw Error(changed)
+    }
+    if (q.action !== 'select') check()
+    return this.state(link, q.action === 'sessions')
   }
 
   private event(link: Link, event: DesktopEvent) {
     if (this.link !== link || link.offline || !('profile' in event) || event.profile !== link.profile) return
     if (event.kind !== 'chat' && event.kind !== 'request' && event.kind !== 'connection') return
-    if (!link.thread) {
+    if (link.directory && !link.awaitingReceipt && event.kind !== 'connection') return
+    if (!link.thread || (link.awaitingReceipt && event.kind !== 'connection')) {
       link.early.push(event)
       return
     }
@@ -121,16 +509,36 @@ export class LinkedChats {
       this.close()
       const { id, profile, token } = q
       const client = this.create(id, (event) => this.event(link, event))
-      const link: Link = { id, profile, token, client, early: [] }
+      const link: Link = {
+        id,
+        profile,
+        token,
+        client,
+        early: [],
+        files: [],
+        fileDrafts: new Map(),
+        memos: new Map(),
+        downloads: new Map(),
+        tickets: new WeakMap(),
+      }
       this.link = link
       try {
-        const roster = await client.roster()
-        if (this.link !== link || !roster.some((b) => b.id === profile && !b.hidden && !b.members))
-          throw Error(changed)
-        link.readOnly = roster.some((b) => b.gatewayReadOnly)
-        const chat = await client.open({ profile })
+        const bot = await this.bot(link)
+        // Reuse the source's drawn face without sharing photo data or fetching an asset.
+        link.face = linkedFace(bot, profile)
+        if (q.directory) {
+          // Listing from Bots must not attach to a transcript or authorize
+          // a send. Only a subsequent explicit selection opens a chat.
+          link.directory = true
+          link.main = await client.mainSession(bot)
+          link.thread = emptyThread(profile)
+        } else {
+          const chat = await client.open({ profile })
+          checkChat(chat, profile)
+          link.main = chat.sid
+          link.thread = { ...emptyThread(profile), ...chat }
+        }
         if (this.link !== link) throw Error(changed)
-        link.thread = { ...emptyThread(profile), ...chat }
         for (const event of link.early.splice(0)) this.event(link, event)
         return this.state(link)
       } catch (error) {
@@ -139,77 +547,182 @@ export class LinkedChats {
       }
     }
     const link = this.link
-    if (q.action !== 'send' || !link?.thread || q.token !== link.token || !this.includes(link))
+    if (!link?.thread || q.token !== link.token || q.scope !== link.scope || !this.includes(link))
       throw Error(changed)
+    if (link.directory && q.action !== 'sessions' && q.action !== 'select') throw Error(changed)
+    if (link.sending) throw Error('Wait for the reply to finish.')
+    if (q.action !== 'send') {
+      if (link.offline) throw Error(changed)
+      link.sending = true
+      try {
+        return await this.action(link, q)
+      } finally {
+        link.sending = false
+      }
+    }
     const view = this.state(link)
     if (view.blocked || view.running || link.sending)
       throw Error(view.blocked || 'Wait for the reply to finish.')
-    if (typeof q.text !== 'string' || !q.text.trim() || q.text.length > 100000)
+    // A stale text send must never carry a newly staged recording. Likewise a
+    // delayed memo send cannot silently fall back to sending just its caption.
+    const memo = link.files.find((file) => file.memo)
+    if (q.memoId !== memo?.id) throw Error('Review the voice memo in this chat before sending.')
+    if (typeof q.text !== 'string' || (!q.text.trim() && !link.files.length) || q.text.length > 100000)
       throw Error('Check your message.')
     link.sending = true
     const id = randomUUID()
     const text = q.text.trim()
-    const before = link.thread.rows.length
     try {
-      const roster = await link.client.roster()
-      const bot = roster.find((b) => b.id === link.profile && !b.hidden && !b.members)
-      if (this.link !== link) throw Error(changed)
-      if (!bot || (await link.client.mainSession(bot)) !== link.thread.sid) {
-        if (this.link === link) this.invalidate(link.id)
-        throw Error(changed)
-      }
-      if (this.link !== link) throw Error(changed)
-      link.readOnly = roster.some((b) => b.gatewayReadOnly)
+      await this.verify(link)
       const checked = this.state(link)
       if (checked.blocked || checked.running) {
         this.publish(link.token, checked)
         throw Error(checked.blocked || 'Wait for the reply to finish.')
       }
+      // A fast gateway can stream the entire answer before acknowledging
+      // the submission. Apply those frames after installing its user row.
+      link.awaitingReceipt = true
+      const files = link.files
+      const fresh = !!link.selected && !link.selected.id
+      link.upload = new AbortController()
       const receipt = await link.client.send(
-        { profile: link.profile, sid: link.thread.sid, text, files: [], id },
+        { profile: link.profile, sid: link.thread.sid, text, files, id, ...(fresh ? { fresh: true } : {}) },
         (sid) => {
-          if (link.thread) link.thread.sid = sid
+          if (link.thread && !link.thread.sid) {
+            link.thread.sid = sid
+            if (fresh && link.selected) {
+              link.selected = { ...link.selected, id: sid }
+              if (this.link === link) this.publish(link.token, this.state(link))
+            } else link.main = sid
+          }
+        },
+        {
+          signal: link.upload.signal,
+          commit: () => {
+            const interrupted = link.early.some(
+              (event) =>
+                (event.kind === 'request' ||
+                  (event.kind === 'chat' &&
+                    ['session.replay_gap', 'approval.request', 'clarify.request', 'message.start'].includes(
+                      event.type,
+                    ))) &&
+                event.sid === link.thread?.sid,
+            )
+            if (
+              this.link !== link ||
+              !this.writable(link) ||
+              link.thread?.prompts.length ||
+              link.offline ||
+              interrupted
+            )
+              throw Error(changed)
+          },
         },
       )
-      if (this.link !== link || receipt.status === 'unknown') {
+      if (
+        this.link !== link ||
+        !['started', 'queued', 'terminal'].includes(receipt.status) ||
+        !receipt.run ||
+        !receipt.sid ||
+        (link.thread.sid && receipt.sid !== link.thread.sid)
+      ) {
         link.offline = true
         if (this.link === link) this.publish(link.token, this.state(link))
-        throw Error('Delivery is unconfirmed. Check the original chat before sending again.')
+        throw Error(unconfirmedDelivery)
       }
-      const rows = link.thread.rows
+      link.files = []
+      if (memo) this.releaseMemo(link, memo.id)
+      if (fresh && link.selected) link.selected = { ...link.selected, id: receipt.sid }
+      const terminal = receipt.status === 'terminal'
+      const finished = () =>
+        link.early.some(
+          (event) =>
+            event.kind === 'chat' &&
+            event.sid === receipt.sid &&
+            (!event.run || event.run === receipt.run) &&
+            (event.type === 'message.complete' || event.type === 'error'),
+        )
       link.thread = {
         ...link.thread,
         sid: receipt.sid,
-        rows: [...rows.slice(0, before), { id, role: 'user', text, time: Date.now() }, ...rows.slice(before)],
+        running: !terminal,
+        generation: Math.max(link.thread.generation, receipt.generation ?? 0),
+        rows: [
+          ...link.thread.rows,
+          { id, role: 'user', text, ...(files.length ? { files } : {}), run: receipt.run, time: Date.now() },
+        ],
       }
-      if (receipt.status === 'terminal') {
+      if (terminal && !finished() && !link.offline) {
         try {
-          const chat = await link.client.open({ profile: link.profile })
+          const beforeHistory = link.early.length
+          const chat = await link.client.open({
+            profile: link.profile,
+            ...(link.selected ? { sid: receipt.sid } : {}),
+          })
+          checkChat(chat, link.profile)
           if (chat.sid !== receipt.sid) throw Error(changed)
-          link.thread = { ...emptyThread(link.profile), ...chat }
+          if (!finished()) {
+            // This snapshot supersedes progress from before the terminal
+            // receipt. Keep frames that arrived during the read itself.
+            link.early.splice(0, beforeHistory)
+            link.thread = { ...emptyThread(link.profile), ...chat }
+          }
         } catch {
           // The send succeeded. Reconnect to check history without resending.
           link.offline = true
         }
       }
+      if (this.link !== link) throw Error(unconfirmedDelivery)
+      this.replay(link)
       return this.state(link)
     } finally {
+      link.upload = undefined
+      if (link.awaitingReceipt) this.replay(link)
       link.sending = false
     }
+  }
+
+  private releaseMemo(link: Link, id: string) {
+    link.memos.get(id)?.()
+    link.memos.delete(id)
+  }
+
+  private replay(link: Link) {
+    link.awaitingReceipt = false
+    for (const event of link.early.splice(0)) this.event(link, event)
   }
 
   uses(source: string) {
     return this.link?.id === source
   }
 
+  needsRefresh(source: string, roster: Map<string, GatewayBot>) {
+    const saved = this.saved?.find((s) => s.id === source)
+    return saved?.bots.some((bot) => {
+      const current = roster.get(bot.profile)
+      return !current || current.name !== bot.name || !isDeepStrictEqual(current.face, bot.face)
+    })
+  }
+
   accessChanged(source: string) {
     const link = this.link
-    if (link?.thread && (source === this.owner || source === link.id))
-      this.publish(link.token, this.state(link))
+    if (link?.thread && (source === this.owner || source === link.id)) {
+      const view = this.state(link)
+      if (!view.writable) link.upload?.abort(Error('This chat is read-only.'))
+      this.publish(link.token, view)
+    }
   }
 
   invalidate(source: string) {
-    if (this.link?.id !== source) return
+    this.revision++
+    this.reads.delete(source)
+    this.choices = this.choices.filter((s) => s.id !== source)
+    if (!this.link || (this.link.id !== source && source !== this.owner)) return
+    this.disconnect()
+  }
+
+  private disconnect() {
+    if (!this.link) return
     const { token } = this.link
     this.close()
     this.publish(token, { rows: [], running: false, blocked: changed, disconnected: true })
@@ -219,6 +732,8 @@ export class LinkedChats {
     const link = this.link
     this.link = undefined
     clearTimeout(link?.timer)
+    link?.upload?.abort()
+    if (link) for (const release of link.memos.values()) release()
     link?.client.close()
   }
 }

@@ -26,6 +26,23 @@ export function processNotice(text: string) {
   )
 }
 
+// Treat only an actual delivery command as internal work. Its output can
+// mention any script, including an example of a different Bot's command.
+export function botDeliveryCommand(command: string) {
+  return /(?:^|[\/\\\s'"])(?:dm_delivery|bot_mode_dm)\.py['"]?\s+--run-delivery(?:\s|$)/.test(command)
+}
+
+// An empty target still identifies a delivery. In that case only an
+// explicit internal acknowledgement can be folded into it.
+export function deliveryTarget(note: string) {
+  const command = /^Command:\s*([^\r\n]+)/m.exec(note)?.[1]
+  if (!command || !botDeliveryCommand(command)) return
+  const target = /\bpeer\s+dm\s+['"]?([^\s'"]+)/.exec(command) ??
+    /(?:^|\s)--target(?:=|\s+)['"]?([^\s'"]+)/.exec(command) ??
+    /\/hermes\s+-p\s+['"]?([^\s'"]+)['"]?\s*$/.exec(command)
+  return target?.[1].split('/').at(-1) ?? ''
+}
+
 // Keep admissions available to the session for ordering, reconciliation and
 // busy state. Only messages from people can be edited, steered or moved.
 export function composerMessage(row: CanonicalPendingAdmission) {

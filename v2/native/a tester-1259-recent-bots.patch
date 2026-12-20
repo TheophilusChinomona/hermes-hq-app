@@ -1,0 +1,542 @@
+diff --git a/App/Bots/BotListModel.swift b/App/Bots/BotListModel.swift
+index 9d4c4ccd3..35674e4ca 100644
+--- a/App/Bots/BotListModel.swift
++++ b/App/Bots/BotListModel.swift
+@@ -44,7 +44,7 @@ nonisolated struct BotListSection: Hashable, Sendable {
+         var out: [BotListRow] = []
+         var b = bots[...], r = rooms[...]
+         while let bot = b.first, let room = r.first {
+-            let botTime = bot.lastActive?.timeIntervalSince1970 ?? 0
++            let botTime = bot.sortTime
+             if botTime >= room.lastAt / 1000 { out.append(.bot(bot.id)); b = b.dropFirst() }
+             else { out.append(.room(room.id)); r = r.dropFirst() }
+         }
+@@ -60,7 +60,7 @@ nonisolated enum BotList {
+     static func sorted(_ bots: [Bot]) -> [Bot] {
+         bots.enumerated().sorted { a, b in
+             if a.element.pinned != b.element.pinned { return a.element.pinned }
+-            let ta = a.element.lastActive?.timeIntervalSince1970 ?? 0, tb = b.element.lastActive?.timeIntervalSince1970 ?? 0
++            let ta = a.element.sortTime, tb = b.element.sortTime
+             return ta != tb ? ta > tb : a.offset < b.offset
+         }.map(\.element)
+     }
+diff --git a/App/Bots/BotListSections.swift b/App/Bots/BotListSections.swift
+index 2b24c1897..33fba0a60 100644
+--- a/App/Bots/BotListSections.swift
++++ b/App/Bots/BotListSections.swift
+@@ -92,7 +92,7 @@ nonisolated enum BotListLayout {
+         }
+         // Activity alone (pins included): the point of None is everything by when it last moved.
+         let byActivity = bots.enumerated().sorted { a, b in
+-            let ta = a.element.lastActive?.timeIntervalSince1970 ?? 0, tb = b.element.lastActive?.timeIntervalSince1970 ?? 0
++            let ta = a.element.sortTime, tb = b.element.sortTime
+             return ta != tb ? ta > tb : a.offset < b.offset
+         }.map(\.element)
+         let everything = BotListSection(id: .everything, title: nil, bots: byActivity,
+diff --git a/App/Gateways/AppModel+AllGateways.swift b/App/Gateways/AppModel+AllGateways.swift
+index cb524903c..ba2071870 100644
+--- a/App/Gateways/AppModel+AllGateways.swift
++++ b/App/Gateways/AppModel+AllGateways.swift
+@@ -57,7 +57,8 @@ extension AppModel {
+                     isPrimary: true,
+                     isHydrating: !botsLoaded && bots.isEmpty,
+                     bots: bots,
+-                    rooms: groupStore?.rows() ?? []
++                    rooms: groupStore?.rows() ?? [],
++                    manualOrder: botStore?.rowsManual ?? false
+                 ))
+             } else if let ctx = gatewayPool.context(for: acc.id) {
+                 sources.append(GatewayRosterBuilder.Source(
+@@ -70,7 +71,8 @@ extension AppModel {
+                     isPrimary: false,
+                     isHydrating: ctx.isHydrating && ctx.bots.isEmpty,
+                     bots: ctx.bots,
+-                    rooms: ctx.rooms
++                    rooms: ctx.rooms,
++                    manualOrder: ctx.manualOrder
+                 ))
+             } else {
+                 let hasSession = settingsHub.switcher.hasUsableSession(acc)
+@@ -81,7 +83,7 @@ extension AppModel {
+                     isParkedAuth: gatewayPool.parkedAuthAccounts.contains(acc.id),
+                     connection: nil
+                 )
+-                let cached = GatewayPoolPolicy.cachedBots(for: acc, directory: Self.listsCacheDirectory)
++                let cached = GatewayPoolPolicy.cachedRoster(for: acc, directory: Self.listsCacheDirectory)
+                 sources.append(GatewayRosterBuilder.Source(
+                     accountId: acc.id,
+                     title: title,
+@@ -91,8 +93,9 @@ extension AppModel {
+                     statusLabel: status.shortLabel,
+                     isPrimary: false,
+                     isHydrating: false,
+-                    bots: cached,
+-                    rooms: []
++                    bots: cached.bots,
++                    rooms: [],
++                    manualOrder: cached.manual
+                 ))
+             }
+         }
+diff --git a/App/Gateways/MultiGatewayPool.swift b/App/Gateways/MultiGatewayPool.swift
+index 0b3fd59b4..b6a8ae4f4 100644
+--- a/App/Gateways/MultiGatewayPool.swift
++++ b/App/Gateways/MultiGatewayPool.swift
+@@ -32,6 +32,8 @@ import Foundation
+     /// Last settled roster (from disk cache at init, updated whenever `botStore` has bots) so transient disconnects
+     /// never blank the gateway's section.
+     private(set) var cachedBots: [Bot] = []
++    /// Last known sort preference while the gateway has no live store.
++    private(set) var cachedManual = false
+     private(set) var connection: ConnectionState?
+     private(set) var status: SecondaryGatewayStatus = .offline
+     /// True after a socket connects until the first roster answer settles, preventing an empty-state flash.
+@@ -67,7 +69,14 @@ import Foundation
+         self.onUpdate = onUpdate
+         self.onAuthParked = onAuthParked
+         self.onTurnEnd = onTurnEnd
+-        self.cachedBots = initialBots ?? GatewayPoolPolicy.cachedBots(for: account, directory: cacheDirectory)
++        if let initialBots {
++            // A live store is about to supply the order. Avoid decoding the roster a second time.
++            self.cachedBots = initialBots
++        } else {
++            let cached = GatewayPoolPolicy.cachedRoster(for: account, directory: cacheDirectory)
++            self.cachedBots = cached.bots
++            self.cachedManual = cached.manual
++        }
+         // Load cached group rooms synchronously for offline/parked display too.
+         let groups = GroupStore(account: account, directory: cacheDirectory, bots: nil)
+         self.groupStore = groups
+@@ -89,6 +98,9 @@ import Foundation
+         GatewayPoolPolicy.settledBots(live: botStore?.bots ?? [], cached: cachedBots)
+     }
+ 
++    /// Sort By › Manual for this gateway: the live store's answer, else the disk cache's.
++    var manualOrder: Bool { botStore?.rowsManual ?? cachedManual }
++
+     var rooms: [GroupRowModel] {
+         groupStore?.rows() ?? []
+     }
+@@ -251,6 +263,7 @@ import Foundation
+         statesTask?.cancel(); statesTask = nil
+         eventsTask?.cancel(); eventsTask = nil
+         botStore?.onChange = nil
++        if let botStore { cachedManual = botStore.rowsManual }
+         botStore?.stop()
+         botStore = nil
+         liveStatus?.onChange = nil
+diff --git a/HermesKit/Contracts.swift b/HermesKit/Contracts.swift
+index 3e07b1b5e..8c25ef63f 100644
+--- a/HermesKit/Contracts.swift
++++ b/HermesKit/Contracts.swift
+@@ -394,6 +394,12 @@ nonisolated struct Bot: Identifiable, Hashable, Sendable {
+     /// [toolnow] Its Bot Chat's running step in a few words ("reading package.json", LiveSteps): the row's live line
+     /// names it instead of "Working…". Display only.
+     var step: String? = nil
++    /// When the bot was made (`ui_meta` `created`): the sort time of a bot with no chat yet (spec 02 §7.2).
++    var created: Date? = nil
++
++    /// The recency sort key (spec 02 §7.2): its last chat message, else when it was made, else 0 (sinks). Every
++    /// recency order of the list reads it: Group By › None, the filter results, and All Gateways.
++    var sortTime: TimeInterval { (lastActive ?? created)?.timeIntervalSince1970 ?? 0 }
+ }
+ 
+ nonisolated struct SessionPRStatus: Hashable, Sendable {
+diff --git a/HermesKit/Gateways/GatewayPoolState.swift b/HermesKit/Gateways/GatewayPoolState.swift
+index c227be4..3fda110 100644
+--- a/HermesKit/Gateways/GatewayPoolState.swift
++++ b/HermesKit/Gateways/GatewayPoolState.swift
+@@ -80,7 +80,14 @@ nonisolated enum GatewayPoolPolicy {
+                            modelLabel: (String) -> String = { ModelNames.displayModelName($0) }) -> [Bot] {
++        cachedRoster(for: account, directory: directory, modelLabel: modelLabel).bots
++    }
++
++    /// `cachedBots` plus whether Sort By › Manual is on for the account on this device (`BotStore.rowsManual`:
++    /// a saved `rowOrder`), so a gateway with no live store keeps the owner's order.
++    static func cachedRoster(for account: GatewayAccount, directory: URL,
++                             modelLabel: (String) -> String = { ModelNames.displayModelName($0) }) -> (bots: [Bot], manual: Bool) {
+         guard let cached = RosterDisk.read(RosterCacheFile.self, from: RosterDisk.url(directory, RosterDisk.rosterKind, account)),
+-              !cached.profiles.isEmpty else { return [] }
++              !cached.profiles.isEmpty else { return ([], false) }
+         var seen = Set<String>()
+         let profiles = cached.profiles.compactMap { RosterProfile(json: $0) }.filter { seen.insert($0.name).inserted }
+-        guard !profiles.isEmpty else { return [] }
++        guard !profiles.isEmpty else { return ([], false) }
+         let device = RosterDisk.read(BotDeviceState.self, from: RosterDisk.url(directory, RosterDisk.botStateKind, account)) ?? BotDeviceState()
+@@ -89,3 +96,3 @@ nonisolated enum GatewayPoolPolicy {
+         input.rowOrder = device.rowOrder
+-        return RosterBuilder.build(input, model: modelLabel).layout.flat
++        return (RosterBuilder.build(input, model: modelLabel).layout.flat, device.rowOrder != nil)
+     }
+diff --git a/HermesKit/Gateways/GatewayRosterModel.swift b/HermesKit/Gateways/GatewayRosterModel.swift
+index a5e24721e..f986a5f41 100644
+--- a/HermesKit/Gateways/GatewayRosterModel.swift
++++ b/HermesKit/Gateways/GatewayRosterModel.swift
+@@ -84,7 +84,7 @@ nonisolated struct GatewayRosterGroup: Hashable, Sendable {
+         var out: [ScopedListRow] = []
+         var b = bots[...], r = rooms[...]
+         while let bot = b.first, let room = r.first {
+-            let botTime = bot.bot.lastActive?.timeIntervalSince1970 ?? 0
++            let botTime = bot.bot.sortTime
+             if botTime >= room.room.lastAt / 1000 {
+                 out.append(.bot(bot.wireKey)); b = b.dropFirst()
+             } else {
+@@ -134,6 +134,21 @@ nonisolated enum GatewayRosterBuilder {
+         var isHydrating: Bool
+         var bots: [Bot]
+         var rooms: [GroupRowModel]
++        /// Sort By › Manual is on for this gateway: its bots arrive in the owner's saved order and stay there.
++        var manualOrder: Bool = false
++    }
++
++    /// A gateway section is one block with no user-section headers, so under Recent Activity its bots go newest
++    /// first by their last chat message (a bot with no chat, by its creation time). `Source.bots` comes in
++    /// `RosterLayout.flat` order (user sections, then Unassigned), which would otherwise leave a bot filed in a
++    /// section above a busier bot with no section. Equal or missing times keep their incoming order.
++    /// `pinnedFirst` is the filter results' rule (`BotList.sorted`).
++    static func recentFirst(_ bots: [ScopedBotItem], pinnedFirst: Bool = false) -> [ScopedBotItem] {
++        bots.enumerated().sorted { a, b in
++            if pinnedFirst, a.element.bot.pinned != b.element.bot.pinned { return a.element.bot.pinned }
++            let ta = a.element.bot.sortTime, tb = b.element.bot.sortTime
++            return ta != tb ? ta > tb : a.offset < b.offset
++        }.map(\.element)
+     }
+ 
+     static func build(sources: [Source],
+@@ -175,7 +190,7 @@ nonisolated enum GatewayRosterBuilder {
+             let uniqueRooms = source.rooms.filter { seenRooms.insert($0.id).inserted }
+ 
+             var groupBots: [ScopedBotItem] = []
+-            var groupRooms: [ScopedRoomItem] = []
++            var visibleRooms: [GroupRowModel] = []
+ 
+             if kind != .groups {
+                 // Match the gateway switcher for identically named gateways. Never expose an account ID.
+@@ -216,11 +231,17 @@ nonisolated enum GatewayRosterBuilder {
+                     } else if room.pinned {
+                         roster.pinnedRooms.append(scoped)
+                     } else {
+-                        groupRooms.append(scoped)
++                        visibleRooms.append(room)
+                     }
+                 }
+             }
+ 
++            // Only rows merged into the gateway need sorting. Keep pins, hidden rooms and search in their own order.
++            let groupRooms = GroupList.sorted(visibleRooms).compactMap { room in
++                roster.roomsByWireKey[ScopedRoomKey(accountId: source.accountId, roomId: room.id).wireKey]
++            }
++            if !source.manualOrder { groupBots = recentFirst(groupBots) }
++
+             let meta = GatewaySectionMeta(
+                 accountId: source.accountId,
+                 title: source.title,
+@@ -239,7 +260,7 @@ nonisolated enum GatewayRosterBuilder {
+         if filtering {
+             let needle = trimmedQuery.lowercased()
+             if kind != .groups {
+-                roster.searchBots = allBots.filter { item in
++                let found = allBots.filter { item in
+                     guard showHiddenInSearch || !item.bot.hidden else { return false }
+                     if !matchesActivity(item.bot, activity: activity) { return false }
+                     if needle.isEmpty { return true }
+@@ -248,6 +269,8 @@ nonisolated enum GatewayRosterBuilder {
+                         || item.gatewayTitle.lowercased().contains(needle)
+                         || (item.bot.preview?.lowercased().contains(needle) ?? false)
+                 }
++                // A filter with no text lists by recency, as the single list does; a search keeps its match order.
++                roster.searchBots = needle.isEmpty ? recentFirst(found, pinnedFirst: true) : found
+             }
+             if kind != .bots {
+                 roster.searchRooms = allRooms.filter { item in
+diff --git a/HermesKit/Model/RosterLayout.swift b/HermesKit/Model/RosterLayout.swift
+index af87aedc5..2103731e1 100644
+--- a/HermesKit/Model/RosterLayout.swift
++++ b/HermesKit/Model/RosterLayout.swift
+@@ -177,7 +177,8 @@ nonisolated enum RosterBuilder {
+                        needsInput: input.needsInput[profile.name], previewPrefix: parts.isFallback ? nil : parts.prefix,
+                        presence: input.presence[profile.name].flatMap { $0.isEmpty ? nil : $0 },   // [presence]
+                        waking: input.waking.contains(profile.name), attention: input.attention[profile.name],   // [botslist]
+-                       step: input.steps[profile.name])   // [toolnow]
++                       step: input.steps[profile.name],   // [toolnow]
++                       created: meta.created.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0 / 1000) : nil })
+         }
+ 
+         var layout = RosterLayout()
+diff --git a/Tests/Gateways/GatewayRosterModelTests.swift b/Tests/Gateways/GatewayRosterModelTests.swift
+index c8c0f8b26..024eb2316 100644
+--- a/Tests/Gateways/GatewayRosterModelTests.swift
++++ b/Tests/Gateways/GatewayRosterModelTests.swift
+@@ -210,4 +210,197 @@ struct GatewayRosterModelTests {
+         #expect(groupsOnly.searchBots.isEmpty)
+         #expect(groupsOnly.searchRooms.map(\.room.id) == ["r1"])
+     }
++
++    // MARK: Recent Activity inside a gateway section (#1254)
++
++    /// The single-gateway list with Sort By › Recent Activity and Group By › None, from the code the Bots list runs:
++    /// `BotListLayout.compose` then `.flat`; the one block that holds every bot but the tiles and the hidden.
++    private func groupByNone(_ layout: RosterLayout, records: [RosterSectionRecord]) -> [String] {
++        let sections = BotListLayout.flat(BotListLayout.compose(layout: layout, records: records), loose: [])
++        return sections.first { $0.id == .everything }?.bots.map(\.id) ?? []
++    }
++
++    /// The roster rows of a gateway, built the way the app builds them: `RosterBuilder` lays the bots out (user
++    /// sections first, then Unassigned) and `layout.flat` is what `AppModel.bots` and a pool context hand over.
++    private func flatBots(rowOrder: [String]? = nil) -> (bots: [Bot], singleList: [String]) {
++        let work: [String: JSONValue] = ["sectionId": "sec-work", "sectionName": "Work"]
++        let rows: [JSONValue] = [
++            // Bot A: filed in a section, last message days ago.
++            BotsTest.row("bot-a", canonical: BotsTest.session("s1", lastActive: 1_000), meta: work),
++            // Bot B: unassigned, chatted with minutes ago.
++            BotsTest.row("bot-b", canonical: BotsTest.session("s2", lastActive: 9_000)),
++            BotsTest.row("bot-c", canonical: BotsTest.session("s3", lastActive: 8_000)),
++            BotsTest.row("bot-d", canonical: BotsTest.session("s4", lastActive: 5_000), meta: work),
++        ]
++        var input = RosterBuilder.Input(profiles: rows.compactMap { RosterProfile(json: $0) },
++                                        sections: [RosterSectionRecord(id: "sec-work", name: "Work")])
++        input.rowOrder = rowOrder
++        let layout = RosterBuilder.build(input).layout
++        return (layout.flat, groupByNone(layout, records: input.sections))
++    }
++
++    private func source(_ id: String, bots: [Bot], manual: Bool = false, primary: Bool = false) -> GatewayRosterBuilder.Source {
++        .init(accountId: id, title: id, hostAndPort: "\(id).example.com", kind: .standard, tone: .online,
++              statusLabel: nil, isPrimary: primary, isHydrating: false, bots: bots, rooms: [], manualOrder: manual)
++    }
++
++    @Test func allGatewaysRecentActivityOrdersBotsByLastChatLikeTheSingleList() {
++        let (bots, single) = flatBots()
++        #expect(single == ["bot-b", "bot-c", "bot-d", "bot-a"])
++        // What the app hands over starts with the section's bots: the cause of the wrong order.
++        #expect(bots.map(\.id) != single)
++        let roster = GatewayRosterBuilder.build(sources: [source("gw-one", bots: bots, primary: true),
++                                                         source("gw-two", bots: bots)], savedOrder: [])
++        #expect(roster.gateways[0].bots.map(\.bot.id) == single)
++        #expect(roster.gateways[1].bots.map(\.bot.id) == single)
++    }
++
++    @Test func allGatewaysRecentActivityKeepsRoomsMergedByTime() {
++        let (bots, single) = flatBots()
++        var src = source("gw-one", bots: bots, primary: true)
++        src.rooms = [makeRoom("room-1", name: "Ops", lastAtMs: 6_000_000)]
++        let rows = GatewayRosterBuilder.build(sources: [src], savedOrder: []).gateways[0].mergedRows()
++        let key = { (id: String) in ScopedListRow.bot(ScopedBotKey(accountId: "gw-one", profile: id).wireKey) }
++        #expect(rows == [key(single[0]), key(single[1]), .room(ScopedRoomKey(accountId: "gw-one", roomId: "room-1").wireKey),
++                         key(single[2]), key(single[3])])
++    }
++
++    @Test func allGatewaysManualOrderIsLeftAlone() {
++        let saved = ["bot-a", "bot-d", "bot-c", "bot-b"]
++        let (bots, _) = flatBots(rowOrder: saved)
++        let roster = GatewayRosterBuilder.build(sources: [source("gw-one", bots: bots, manual: true, primary: true)], savedOrder: [])
++        #expect(roster.gateways[0].bots.map(\.bot.id) == bots.map(\.id))
++    }
++
++    // MARK: Review items of #1254
++
++    private func botKey(_ gw: String, _ id: String) -> String { ScopedBotKey(accountId: gw, profile: id).wireKey }
++    private func roomKey(_ gw: String, _ id: String) -> String { ScopedRoomKey(accountId: gw, roomId: id).wireKey }
++
++    /// Spec 02 §7.2: a bot with no chat yet sorts by when it was made, not at the bottom.
++    @Test func allGatewaysBotWithNoChatSortsByCreationTime() {
++        let rows: [JSONValue] = [
++            BotsTest.row("bot-a", canonical: BotsTest.session("s1", lastActive: 1_000)),
++            BotsTest.row("bot-b", canonical: BotsTest.session("s2", lastActive: 9_000)),
++            // Bot C: made at 5_000 s, never chatted with.
++            BotsTest.row("bot-c", meta: ["created": .number(5_000_000)]),
++            // Bot D: no chat and no creation time.
++            BotsTest.row("bot-d"),
++        ]
++        let layout = RosterBuilder.build(.init(profiles: rows.compactMap { RosterProfile(json: $0) })).layout
++        let c = layout.flat.first { $0.id == "bot-c" }
++        #expect(c?.lastActive == nil)
++        #expect(c?.created == Date(timeIntervalSince1970: 5_000))
++        #expect(layout.flat.first { $0.id == "bot-d" }?.created == nil)
++        let roster = GatewayRosterBuilder.build(sources: [source("gw-one", bots: layout.flat, primary: true)], savedOrder: [])
++        #expect(roster.gateways[0].bots.map(\.bot.id) == ["bot-b", "bot-c", "bot-a", "bot-d"])
++    }
++
++    @Test func allGatewaysCreationTimeMergesWithRooms() {
++        var made = makeBot("bot-c"); made.created = Date(timeIntervalSince1970: 5_000)
++        var src = source("gw-one", bots: [made, makeBot("bot-d")], primary: true)
++        src.rooms = [makeRoom("room-1", name: "Ops", lastAtMs: 6_000_000), makeRoom("room-2", name: "Dev", lastAtMs: 4_000_000)]
++        let rows = GatewayRosterBuilder.build(sources: [src], savedOrder: []).gateways[0].mergedRows()
++        #expect(rows == [.room(roomKey("gw-one", "room-1")), .bot(botKey("gw-one", "bot-c")),
++                         .room(roomKey("gw-one", "room-2")), .bot(botKey("gw-one", "bot-d"))])
++    }
++
++    @Test func singleGatewayAlsoMergesANewBotByCreationTime() {
++        var made = makeBot("new")
++        made.created = Date(timeIntervalSince1970: 5_000)
++        let section = BotListSection(id: .everything, title: nil, bots: [made],
++                                     rooms: [makeRoom("older", name: "Ops", lastAtMs: 4_000_000)])
++        #expect(section.rows() == [.bot("new"), .room("older")])
++    }
++
++    @Test func sortingGatewayRowsPreservesRoomPinsAndTypedSearchOrder() {
++        var src = source("gw", bots: [], primary: true)
++        src.rooms = [makeRoom("p1", name: "Room A", pinned: true, lastAtMs: 1_000),
++                     makeRoom("p2", name: "Room B", pinned: true, lastAtMs: 2_000),
++                     makeRoom("r1", name: "Room C", lastAtMs: 3_000),
++                     makeRoom("r2", name: "Room D", lastAtMs: 4_000)]
++        let roster = GatewayRosterBuilder.build(sources: [src], savedOrder: [], query: "Room")
++        #expect(roster.pinnedRooms.map(\.room.id) == ["p1", "p2"])
++        #expect(roster.searchRooms.map(\.room.id) == ["p1", "p2", "r1", "r2"])
++        #expect(roster.gateways[0].rooms.map(\.room.id) == ["r2", "r1"])
++    }
++
++    /// `GroupStore.rows()` hands rooms over in storage order; the merge needs them newest first.
++    @Test func allGatewaysRoomsGivenOutOfOrderStillMergeByTime() {
++        var src = source("gw-one", bots: [makeBot("bot-a", lastActive: Date(timeIntervalSince1970: 5_000)),
++                                          makeBot("bot-b", lastActive: Date(timeIntervalSince1970: 1_000))], primary: true)
++        src.rooms = [makeRoom("room-old", name: "Old", lastAtMs: 2_000_000), makeRoom("room-new", name: "New", lastAtMs: 9_000_000)]
++        let rows = GatewayRosterBuilder.build(sources: [src], savedOrder: []).gateways[0].mergedRows()
++        #expect(rows == [.room(roomKey("gw-one", "room-new")), .bot(botKey("gw-one", "bot-a")),
++                         .room(roomKey("gw-one", "room-old")), .bot(botKey("gw-one", "bot-b"))])
++    }
++
++    @Test func allGatewaysEqualTimesKeepIncomingOrder() {
++        let same = Date(timeIntervalSince1970: 3_000)
++        let bots = ["bot-a", "bot-b", "bot-c", "bot-d"].map { id -> Bot in
++            var bot = makeBot(id, lastActive: id == "bot-d" ? nil : same)
++            bot.created = id == "bot-d" ? same : nil   // bot D has no chat, but was made at the same moment
++            return bot
++        }
++        let roster = GatewayRosterBuilder.build(sources: [source("gw-one", bots: bots, primary: true)], savedOrder: [])
++        #expect(roster.gateways[0].bots.map(\.bot.id) == ["bot-a", "bot-b", "bot-c", "bot-d"])
++        let reversed = GatewayRosterBuilder.build(sources: [source("gw-one", bots: bots.reversed(), primary: true)], savedOrder: [])
++        #expect(reversed.gateways[0].bots.map(\.bot.id) == ["bot-d", "bot-c", "bot-b", "bot-a"])
++    }
++
++    @Test func allGatewaysAllTimesMissingKeepIncomingOrder() {
++        var bots = ["bot-c", "bot-a", "bot-b"].map { makeBot($0) }
++        for i in bots.indices { bots[i].created = nil }
++        var src = source("gw-one", bots: bots, primary: true)
++        // Rooms with no time either: the storage order is not trusted, names break the tie (as the Groups list does).
++        src.rooms = [makeRoom("room-1", name: "Zed"), makeRoom("room-2", name: "Alpha")]
++        let group = GatewayRosterBuilder.build(sources: [src], savedOrder: []).gateways[0]
++        #expect(group.bots.map(\.bot.id) == ["bot-c", "bot-a", "bot-b"])
++        #expect(group.mergedRows() == [.bot(botKey("gw-one", "bot-c")), .bot(botKey("gw-one", "bot-a")),
++                                       .bot(botKey("gw-one", "bot-b")), .room(roomKey("gw-one", "room-2")),
++                                       .room(roomKey("gw-one", "room-1"))])
++    }
++
++    /// Nit: an Activity filter with no search text listed the old flat order.
++    @Test func allGatewaysActivityFilterWithNoTextListsByRecency() {
++        var made = makeBot("bot-c"); made.created = Date(timeIntervalSince1970: 7_000)
++        let bots = [makeBot("bot-a", lastActive: Date(timeIntervalSince1970: 1_000)),
++                    makeBot("bot-b", lastActive: Date(timeIntervalSince1970: 9_000)), made]
++        let roster = GatewayRosterBuilder.build(sources: [source("gw-one", bots: bots, primary: true)], savedOrder: [],
++                                                activity: .all, kind: .all)
++        #expect(roster.searchBots.isEmpty)   // no filter: the grouped list is what shows
++        let filtered = GatewayRosterBuilder.build(sources: [source("gw-one", bots: bots, primary: true)], savedOrder: [],
++                                                  query: "", activity: .older)
++        #expect(filtered.searchBots.map(\.bot.id) == ["bot-b", "bot-c", "bot-a"])
++        // A typed search keeps its match order.
++        let typed = GatewayRosterBuilder.build(sources: [source("gw-one", bots: bots, primary: true)], savedOrder: [], query: "bot")
++        #expect(typed.searchBots.map(\.bot.id) == ["bot-a", "bot-b", "bot-c"])
++    }
++
++    /// #1254: All Gateways ignored Group By › None and kept the user sections' order. Each gateway section must list
++    /// exactly what the single-gateway list lists with Group By › None, including a bot that has no chat yet.
++    @Test func allGatewaysMatchesTheSingleListUnderGroupByNone() {
++        let work: [String: JSONValue] = ["sectionId": "sec-work", "sectionName": "Work"]
++        let play: [String: JSONValue] = ["sectionId": "sec-play", "sectionName": "Play"]
++        let rows: [JSONValue] = [
++            BotsTest.row("bot-a", canonical: BotsTest.session("s1", lastActive: 1_000), meta: work),
++            BotsTest.row("bot-b", canonical: BotsTest.session("s2", lastActive: 4_000), meta: work),
++            // The newest bot sits in the LATER user section.
++            BotsTest.row("bot-c", canonical: BotsTest.session("s3", lastActive: 9_000), meta: play),
++            BotsTest.row("bot-d", canonical: BotsTest.session("s4", lastActive: 6_000)),
++            // Made at 5_000 s, no chat.
++            BotsTest.row("bot-e", meta: ["created": .number(5_000_000)]),
++            BotsTest.row("bot-f"),
++        ]
++        let records = [RosterSectionRecord(id: "sec-work", name: "Work"), RosterSectionRecord(id: "sec-play", name: "Play")]
++        let layout = RosterBuilder.build(RosterBuilder.Input(profiles: rows.compactMap { RosterProfile(json: $0) },
++                                                             sections: records)).layout
++        let single = groupByNone(layout, records: records)
++        #expect(single == ["bot-c", "bot-d", "bot-e", "bot-b", "bot-a", "bot-f"])
++        #expect(layout.flat.map(\.id) != single)   // the section blocks' order: the bug
++        let roster = GatewayRosterBuilder.build(sources: [source("gw-one", bots: layout.flat, primary: true),
++                                                         source("gw-two", bots: layout.flat)], savedOrder: [])
++        #expect(roster.gateways[0].bots.map(\.bot.id) == single)
++        #expect(roster.gateways[1].bots.map(\.bot.id) == single)
++    }
+ }
+diff --git a/Tests/Gateways/MultiGatewayPoolTests.swift b/Tests/Gateways/MultiGatewayPoolTests.swift
+index 03708eff0..888d825e7 100644
+--- a/Tests/Gateways/MultiGatewayPoolTests.swift
++++ b/Tests/Gateways/MultiGatewayPoolTests.swift
+@@ -275,6 +275,70 @@ struct MultiGatewayPoolTests {
+         #expect(createdClients[cloudAcc.id]?.isShutDown == true)
+     }
+ 
++    /// Sort By › Manual is a saved `rowOrder`; a gateway with no live store (offline, asleep, parked) keeps it.
++    private func seedManualCache(_ dir: URL, _ account: GatewayAccount, rowOrder: [String]?) throws {
++        let roster = RosterCacheFile(at: 1000, profiles: [
++            ["name": "bot-a", "display_name": "Bot A"], ["name": "bot-b", "display_name": "Bot B"],
++        ])
++        try JSONEncoder().encode(roster).write(to: RosterDisk.url(dir, RosterDisk.rosterKind, account))
++        var device = BotDeviceState()
++        device.rowOrder = rowOrder
++        try JSONEncoder().encode(device).write(to: RosterDisk.url(dir, RosterDisk.botStateKind, account))
++    }
++
++    @Test func cachedRosterReportsManualOrderForAnOfflineGateway() throws {
++        let stored = StoredAccount(url: "http://127.0.0.1:9831", username: "qa", cookies: [SavedCookie(name: "s", value: "1", domain: "127.0.0.1")], label: "Gateway A")
++        let other = StoredAccount(url: "http://127.0.0.1:9832", username: "qa", cookies: [SavedCookie(name: "s", value: "1", domain: "127.0.0.1")], label: "Gateway B")
++        let acc = try #require(stored.gatewayAccount), recent = try #require(other.gatewayAccount)
++        let dir = BotsTest.tempDirectory()
++        try seedManualCache(dir, acc, rowOrder: ["bot-b", "bot-a"])
++        try seedManualCache(dir, recent, rowOrder: nil)
++        let manual = GatewayPoolPolicy.cachedRoster(for: acc, directory: dir)
++        #expect(manual.manual)
++        #expect(manual.bots.map(\.id) == ["bot-b", "bot-a"])
++        #expect(GatewayPoolPolicy.cachedRoster(for: recent, directory: dir).manual == false)
++        #expect(GatewayPoolPolicy.cachedRoster(for: acc, directory: BotsTest.tempDirectory()).manual == false)
++        // Wired into the roster, a manual gateway keeps its order while a recent one is sorted.
++        let bots = manual.bots.enumerated().map { i, bot -> Bot in
++            var bot = bot; bot.lastActive = Date(timeIntervalSince1970: Double(1_000 + i)); return bot   // bot A newer
++        }
++        func source(_ manual: Bool) -> GatewayRosterBuilder.Source {
++            .init(accountId: "gw", title: "Gateway", hostAndPort: "", kind: .standard, tone: .offline, statusLabel: nil,
++                  isPrimary: false, isHydrating: false, bots: bots, rooms: [], manualOrder: manual)
++        }
++        #expect(GatewayRosterBuilder.build(sources: [source(manual.manual)], savedOrder: []).gateways[0].bots.map(\.bot.id) == ["bot-b", "bot-a"])
++        #expect(GatewayRosterBuilder.build(sources: [source(false)], savedOrder: []).gateways[0].bots.map(\.bot.id) == ["bot-a", "bot-b"])
++    }
++
++    @Test func sleepingGatewayKeepsTheLatestLiveSortChoice() throws {
++        let stored = StoredAccount(url: "https://studio.example.com", username: "qa", cookies: [], label: "Studio")
++        let acc = try #require(stored.gatewayAccount)
++        let context = SecondaryGatewayContext(account: acc, cacheDirectory: BotsTest.tempDirectory(), readOnlyGateway: false,
++                                              hasSession: true, isSleepingCloud: false, isParkedAuth: false, initialBots: [],
++                                              onUpdate: {}, onAuthParked: { _ in })
++        context.attachLive(client: PoolFakeClient(account: acc), active: true, occluded: false, powerSaving: false, listVisible: true)
++        let store = try #require(context.botStore)
++        store.setRowsManual(true)
++        context.updatePolicyFlags(hasSession: true, isSleepingCloud: true, isParkedAuth: false)
++        #expect(context.botStore == nil)
++        #expect(context.manualOrder)
++    }
++
++    @Test func pooledContextWithoutALiveStoreAnswersManualFromTheCache() throws {
++        let stored = StoredAccount(url: "http://127.0.0.1:9841", username: "qa", cookies: [SavedCookie(name: "s", value: "1", domain: "127.0.0.1")], label: "Gateway A")
++        let acc = try #require(stored.gatewayAccount)
++        let dir = BotsTest.tempDirectory()
++        try seedManualCache(dir, acc, rowOrder: ["bot-b", "bot-a"])
++        let context = SecondaryGatewayContext(account: acc, cacheDirectory: dir, readOnlyGateway: false, hasSession: true,
++                                              isSleepingCloud: true, isParkedAuth: false, onUpdate: {}, onAuthParked: { _ in })
++        #expect(context.botStore == nil)
++        #expect(context.manualOrder)
++        #expect(context.bots.map(\.id) == ["bot-b", "bot-a"])
++        let plain = SecondaryGatewayContext(account: acc, cacheDirectory: BotsTest.tempDirectory(), readOnlyGateway: false,
++                                            hasSession: true, isSleepingCloud: true, isParkedAuth: false, onUpdate: {}, onAuthParked: { _ in })
++        #expect(plain.manualOrder == false)
++    }
++
+     @Test func switcherSkipsRestProbesForLivePooledGatewaysAndReadsLiveUnread() async throws {
+         let a = StoredAccount(url: "http://127.0.0.1:9821", username: "qa", cookies: [SavedCookie(name: "s", value: "1", domain: "127.0.0.1")])
+         let b = StoredAccount(url: "http://127.0.0.1:9822", username: "qa", cookies: [SavedCookie(name: "s", value: "2", domain: "127.0.0.1")])

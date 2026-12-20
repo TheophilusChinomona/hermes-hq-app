@@ -9,3 +9,4 @@
 .check-save{position:sticky;top:0;z-index:2;background:var(--surface);border:1px solid var(--line);padding:12px;border-radius:14px;max-height:42vh;overflow:auto;justify-content:space-between}
 .check-save ul{padding-left:20px}
 .check-ins .row .check-buttons{margin-left:auto}
+

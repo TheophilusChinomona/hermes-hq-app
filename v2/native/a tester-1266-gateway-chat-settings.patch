@@ -1,0 +1,385 @@
+diff --git a/App/Bots/BotChatsUnder.swift b/App/Bots/BotChatsUnder.swift
+index 44e50d218..8aff68c10 100644
+--- a/App/Bots/BotChatsUnder.swift
++++ b/App/Bots/BotChatsUnder.swift
+@@ -70,6 +70,7 @@ nonisolated struct BotChatsChoice: Hashable, Sendable {
+ @MainActor enum BotChatsPrefs {
+     static let key = "hq.bots.chatsUnder"
+     static let botsKey = "hq.bots.chatsUnder.bots"
++    private static let followAll = "all"
+     /// [mac] Posted when a choice changes: the Mac's sidebar, which lists the bots there, draws their chats again.
+     static let changed = Notification.Name("BotChatsPrefs.changed")
+ 
+@@ -83,22 +84,38 @@ nonisolated struct BotChatsChoice: Hashable, Sendable {
+ 
+     /// Any bot lists chats: all bots' choice, or one bot's own.
+     static var inUse: Bool {
+-        all.mode != .off || (UserDefaults.standard.dictionary(forKey: botsKey)?.values.contains { ($0 as? String) != BotChatsMode.off.rawValue } ?? false)
++        if all.mode != .off { return true }
++        let choices = UserDefaults.standard.dictionary(forKey: botsKey) as? [String: String]
++        return choices?.values.contains { $0 != followAll && $0 != BotChatsMode.off.rawValue } ?? false
+     }
+ 
+-    /// A bot's own choice; nil follows `all`.
+-    static func own(_ bot: String) -> BotChatsChoice? {
+-        (UserDefaults.standard.dictionary(forKey: botsKey)?[bot] as? String).flatMap(BotChatsChoice.init(stored:))
++    /// [#1263] The stored key of a bot's own choice. Two gateways can each have a bot named `default`, so the choice is
++    /// kept per gateway (`<gateway>␟<profile>`); `account` nil is the old, profile-only key.
++    nonisolated static func entryKey(_ bot: String, account: String?) -> String {
++        guard let account, !account.isEmpty else { return bot }
++        return ScopedBotKey(accountId: account, profile: bot).wireKey
+     }
+ 
+-    static func setOwn(_ choice: BotChatsChoice?, for bot: String) {
++    /// A bot's own choice; nil follows `all`. A choice saved before gateways were told apart (the bare profile) still
++    /// counts until that bot's choice is next changed.
++    static func own(_ bot: String, account: String? = nil) -> BotChatsChoice? {
++        let stored = UserDefaults.standard.dictionary(forKey: botsKey)
++        let value = stored?[entryKey(bot, account: account)] ?? stored?[bot]
++        guard let value = value as? String, value != followAll else { return nil }
++        return BotChatsChoice(stored: value)
++    }
++
++    static func setOwn(_ choice: BotChatsChoice?, for bot: String, account: String? = nil) {
+         var stored = UserDefaults.standard.dictionary(forKey: botsKey) as? [String: String] ?? [:]
+-        stored[bot] = choice?.stored
++        // Keep a legacy choice for other gateways. An explicit reset masks it only for this bot.
++        let key = entryKey(bot, account: account)
++        let overridesLegacy = key != bot && stored[bot] != nil
++        stored[key] = choice?.stored ?? (overridesLegacy ? followAll : nil)
+         UserDefaults.standard.set(stored, forKey: botsKey)
+         NotificationCenter.default.post(name: changed, object: nil)
+     }
+ 
+-    static func choice(for bot: String) -> BotChatsChoice { own(bot) ?? all }
++    static func choice(for bot: String, account: String? = nil) -> BotChatsChoice { own(bot, account: account) ?? all }
+ }
+ 
+ /// Which chats a bot lists, and how many it leaves for “N more”.
+diff --git a/App/Bots/BotExtras.swift b/App/Bots/BotExtras.swift
+index edb34ec9c..b821d00e0 100644
+--- a/App/Bots/BotExtras.swift
++++ b/App/Bots/BotExtras.swift
+@@ -206,13 +206,15 @@ nonisolated enum BotExtrasRules {
+ 
+     private static func performDelete(_ bot: Bot, editing: any BotEditing, from host: UIViewController?, done: (() -> Void)?) {
+         let title = "Couldn’t Delete \(bot.name)"
++        // The editor stays with the bot even if focus changes during confirmation or a retry.
++        let account = (editing as? StoreBotEditing)?.store.account.id
+         Task { [weak host] in
+             do {
+                 try await editing.delete(bot)
+                 BotMuteCenter.shared.clear(bot.id)
+                 BotMenuHooks.botDeleted?(bot)   // [groups] its seat leaves its group chats
+                 Haptics.play(.success)
+-                MainTabController.current?.leaveDetailChat(profile: bot.id, sessionId: nil)   // [m9/ipad]
++                MainTabController.current?.leaveDetailChat(profile: bot.id, sessionId: nil, account: account)   // [m9/ipad]
+                 done?()
+             } catch {
+                 FailureAlert.present(error, fallbackTitle: title, from: host) { [weak host] in
+diff --git a/App/Bots/BotsOrganizer.swift b/App/Bots/BotsOrganizer.swift
+index 64a23ad2f..00309899c 100644
+--- a/App/Bots/BotsOrganizer.swift
++++ b/App/Bots/BotsOrganizer.swift
+@@ -237,11 +237,12 @@ import UIKit
+ 
+     /// [chats-under] "Chats Under <bot>": Same as All Bots, Off, Pinned Only, Pinned + Recent, and the recent count.
+     func chatsUnderNode(for bot: Bot) -> BotMenuNode {
+-        let own = BotChatsPrefs.own(bot.id)
++        let account = services.account?.id
++        let own = BotChatsPrefs.own(bot.id, account: account)
+         let all = BotChatsPrefs.all
+         let current = own ?? all
+         let children = BotChatsChoice.menuNodes(current: current, own: own != nil, all: all) { [weak self] picked in
+-            self?.host?.setChatsUnder(picked, for: bot.id)
++            self?.host?.setChatsUnder(picked, for: bot.id, account: account)
+         }
+         var node = BotMenuNode(title: "Chats Under \(bot.name)", image: "bubble.left.and.bubble.right", kind: .submenu(children))
+         node.identifier = "bot-menu.chats-under"
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+index 51beec8d3..44053b787 100644
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -164,9 +164,12 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+     private struct ChatLists {
+         var automatic: [String: [SessionSummary]] = [:]
+         var shortcuts: [String: [SessionSummary]] = [:]
++        /// [#1263] The gateway these chats belong to: a bot's own choice is kept per gateway.
++        var account: String?
+ 
+         func pick(_ id: String) -> (shown: [SessionSummary], more: Int) {
+-            BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: BotChatsPrefs.choice(for: id), shortcuts: shortcuts[id] ?? [])
++            BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: BotChatsPrefs.choice(for: id, account: account),
++                               shortcuts: shortcuts[id] ?? [])
+         }
+     }
+     private var chatLists = ChatLists()
+@@ -181,7 +184,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+             rows = services.sessionsOutsideKeptProjects
+         }
+         return ChatLists(automatic: Dictionary(grouping: rows, by: \.profile),
+-                         shortcuts: Dictionary(grouping: shortcuts, by: \.profile))
++                         shortcuts: Dictionary(grouping: shortcuts, by: \.profile), account: services.account?.id)
+     }
+     private var groupBlockCount = 0
+     /// Accessibility sizes with pins past the six: the faces shown as rows under the Pinned header (`reload`).
+@@ -2370,10 +2373,10 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+     }
+ 
+     /// [chats-under] A bot's own choice from its hold menu (nil: same as all bots).
+-    func setChatsUnder(_ next: BotChatsChoice?, for bot: String) {
+-        guard next != BotChatsPrefs.own(bot) else { return }
++    func setChatsUnder(_ next: BotChatsChoice?, for bot: String, account: String?) {
++        guard let account, next != BotChatsPrefs.own(bot, account: account) else { return }
+         Haptics.play(.selection)
+-        BotChatsPrefs.setOwn(next, for: bot)
++        BotChatsPrefs.setOwn(next, for: bot, account: account)
+         AppLog.trace("bots", "chats under bot \(AppLog.tag(bot)): \(next?.stored ?? "same as all")")
+         reload(animated: true)
+     }
+diff --git a/App/Root/PaneRouter.swift b/App/Root/PaneRouter.swift
+index bc5884a45..2f51d4095 100644
+--- a/App/Root/PaneRouter.swift
++++ b/App/Root/PaneRouter.swift
+@@ -250,9 +250,11 @@ extension MainTabController {
+ 
+     /// Two panes: a chat deleted or archived from its list row (or its bot deleted) while it shows on the right gives
+     /// the pane back to the placeholder (§6). `sessionId` nil: any chat of that bot.
+-    func leaveDetailChat(profile: String, sessionId: String?) {
++    /// Never close a different gateway's chat, even if both the profile and stored ID match.
++    func leaveDetailChat(profile: String, sessionId: String?, account: String?) {
+         guard let split, split.isDouble, let chat = split.detail.viewControllers.first as? ChatViewController,
+-              let live = chat.session as? LiveChatSession, live.profile == profile else { return }
++              let live = chat.session as? LiveChatSession, live.profile == profile,
++              live.account.id == account else { return }
+         if let sessionId, (live.storedSessionId ?? live.resolvedStoredId) != sessionId { return }
+         AppLog.trace("nav", "right pane's chat \(AppLog.tag(sessionId)) gone from its list, closing the pane")
+         leave(chat, animated: true)
+diff --git a/App/Sessions/SessionsOrganizer.swift b/App/Sessions/SessionsOrganizer.swift
+index fc340d27d..390cc3480 100644
+--- a/App/Sessions/SessionsOrganizer.swift
++++ b/App/Sessions/SessionsOrganizer.swift
+@@ -89,15 +89,16 @@ extension AppModel: SessionsServices {}
+         }
+     }
+ 
+-    private func leaveRemovedChat(_ session: SessionSummary) {
+-        guard drawerOpen == nil || store != nil else { return }
++    // The selected gateway can change while an archive or deletion is in flight.
++    private func leaveRemovedChat(_ session: SessionSummary, from store: SessionStore) {
++        guard drawerOpen == nil || self.store === store else { return }
+         if drawerOpen != nil, let screen = presenter as? ChatViewController,
+-           let live = screen.session as? LiveChatSession, live.account.id == store?.account.id,
++           let live = screen.session as? LiveChatSession, live.account.id == store.account.id,
+            !live.isBotChat, SessionStripRules.sameBot(live.profile, session.profile),
+            (live.storedSessionId ?? live.resolvedStoredId) == session.id {
+             MainTabController.current?.leave(screen, animated: true)
+         } else {
+-            MainTabController.current?.leaveDetailChat(profile: session.profile, sessionId: session.id)
++            MainTabController.current?.leaveDetailChat(profile: session.profile, sessionId: session.id, account: store.account.id)
+         }
+     }
+ 
+@@ -986,7 +987,7 @@ extension AppModel: SessionsServices {}
+             do {
+                 try await archiving.value
+                 self?.drawerSearch?.invalidate(session)
+-                self?.leaveRemovedChat(session)
++                self?.leaveRemovedChat(session, from: store)
+             } catch {
+                 pill?.dismiss(animated: true)
+                 guard let self else { return }
+@@ -1007,7 +1008,7 @@ extension AppModel: SessionsServices {}
+         Haptics.play(.selection)
+         DeferredDelete.run(in: surface, hide: {
+             store.hideForDelete(id: session.id, profile: session.profile)
+-            leaveRemovedChat(session)
++            leaveRemovedChat(session, from: store)
+         }, restore: {
+             store.keepAfterDelete(id: session.id, profile: session.profile)
+         }, commit: { [weak self] in
+@@ -1030,7 +1031,7 @@ extension AppModel: SessionsServices {}
+             done: { [weak self] in
+                 Haptics.play(.success)
+                 self?.host?.setBusy(key, false)
+-                self?.leaveRemovedChat(session)
++                self?.leaveRemovedChat(session, from: store)
+             },
+             failed: { [weak self] in self?.host?.setBusy(key, false) },
+             retry: { [weak self] in self?.deleteNow(session) })
+diff --git a/Tests/BotsList/ChatsUnderBotsTests.swift b/Tests/BotsList/ChatsUnderBotsTests.swift
+index e59678187..388a06055 100644
+--- a/Tests/BotsList/ChatsUnderBotsTests.swift
++++ b/Tests/BotsList/ChatsUnderBotsTests.swift
+@@ -236,6 +236,43 @@ struct ChatsUnderBotsTests {
+         #expect(BotChatsPrefs.own("otto") == nil, "Same as All Bots clears it")
+     }
+ 
++    /// [#1263] All Gateways: two gateways can each have a bot named `default`. A bot's own choice is kept per gateway;
++    /// a choice saved before (the bare profile) still counts, until that bot's choice is changed.
++    @Test func aBotsOwnChoiceIsPerGateway() {
++        let defaults = UserDefaults.standard
++        let saved = (defaults.object(forKey: BotChatsPrefs.key), defaults.object(forKey: BotChatsPrefs.botsKey))
++        defer {
++            defaults.set(saved.0, forKey: BotChatsPrefs.key)
++            defaults.set(saved.1, forKey: BotChatsPrefs.botsKey)
++        }
++        let a = "http://127.0.0.1:9711|a", b = "http://127.0.0.1:9712|b"
++        defaults.removeObject(forKey: BotChatsPrefs.botsKey)
++        BotChatsPrefs.all = BotChatsChoice(mode: .recent, count: 3)
++        BotChatsPrefs.setOwn(BotChatsChoice(mode: .off, count: 2), for: "default", account: a)
++        #expect(BotChatsPrefs.choice(for: "default", account: a).mode == .off)
++        #expect(BotChatsPrefs.choice(for: "default", account: b) == BotChatsChoice(mode: .recent, count: 3),
++                "the other gateway's bot of the same name follows All Bots")
++        BotChatsPrefs.setOwn(BotChatsChoice(mode: .pinned, count: 2), for: "default", account: b)
++        #expect(BotChatsPrefs.choice(for: "default", account: a).mode == .off)
++        #expect(BotChatsPrefs.choice(for: "default", account: b).mode == .pinned)
++        BotChatsPrefs.setOwn(nil, for: "default", account: a)
++        #expect(BotChatsPrefs.own("default", account: a) == nil)
++        #expect(BotChatsPrefs.own("default", account: b)?.mode == .pinned)
++
++        // Saved before gateways were told apart: read for either gateway, and a cleared choice stays cleared.
++        defaults.set(["default": BotChatsChoice(mode: .off, count: 2).stored], forKey: BotChatsPrefs.botsKey)
++        #expect(BotChatsPrefs.own("default", account: a)?.mode == .off)
++        #expect(BotChatsPrefs.own("default")?.mode == .off)
++        BotChatsPrefs.setOwn(nil, for: "default", account: a)
++        #expect(BotChatsPrefs.own("default", account: a) == nil)
++        #expect(BotChatsPrefs.choice(for: "default", account: a) == BotChatsPrefs.all)
++        #expect(BotChatsPrefs.own("default", account: b)?.mode == .off)
++        BotChatsPrefs.all = .initial
++        #expect(!BotChatsPrefs.inUse)
++        BotChatsPrefs.setOwn(.standard, for: "default", account: a)
++        #expect(BotChatsPrefs.own("default", account: b)?.mode == .off)
++    }
++
+     /// [mac] The Mac's sidebar lists chats only while some bot does, and hears each change of choice.
+     @Test func inUseAndChanges() {
+         let defaults = UserDefaults.standard
+diff --git a/Tests/IPad/PaneSameProfileGatewaysTests.swift b/Tests/IPad/PaneSameProfileGatewaysTests.swift
+new file mode 100644
+index 000000000..e058b1650
+--- /dev/null
++++ b/Tests/IPad/PaneSameProfileGatewaysTests.swift
+@@ -0,0 +1,122 @@
++import Testing
++import UIKit
++@testable import HermesHQNative
++
++/// [#1263] All Gateways: two saved gateways can each have a bot with the same profile name (`default`). The right pane
++/// must tell their chats apart; it used to match them by profile alone and kept the first gateway's chat on show.
++@Suite("Panes: same profile on two gateways", .serialized) @MainActor struct PaneSameProfileGatewaysTests {
++    private static let accountA = GatewayAccount(id: "http://127.0.0.1:9711|a", baseURL: URL(string: "http://127.0.0.1:9711")!,
++                                                 kind: .password, username: "a", label: "gateway-a")
++    private static let accountB = GatewayAccount(id: "http://127.0.0.1:9712|b", baseURL: URL(string: "http://127.0.0.1:9712")!,
++                                                 kind: .password, username: "b", label: "gateway-b")
++
++    /// A bot's own chat (`default`) or one stored chat of it, on `account`.
++    private static func live(_ account: GatewayAccount, profile: String = "default", stored: String? = nil,
++                             botChat: Bool = true) -> LiveChatSession {
++        let client = FakeGatewayClient(account: account)
++        let session = LiveChatSession(client: client, account: account, profile: profile, storedSessionId: stored,
++                                      title: account.label, head: nil, cache: makeTempCache(), resolveSessionId: nil,
++                                      frameMode: .manual)
++        session.menus.isBotChat = botChat
++        return session
++    }
++
++    @Test func theSameProfileOnTwoGatewaysIsNotTheSameChat() {
++        let a = ChatViewController(session: Self.live(Self.accountA))
++        let b = ChatViewController(session: Self.live(Self.accountB))
++        let aAgain = ChatViewController(session: Self.live(Self.accountA))
++        #expect(!a.isSameChat(as: b))
++        #expect(a.isSameChat(as: aAgain))
++        let storedA = ChatViewController(session: Self.live(Self.accountA, stored: "s1", botChat: false))
++        let storedB = ChatViewController(session: Self.live(Self.accountB, stored: "s1", botChat: false))
++        #expect(!storedA.isSameChat(as: storedB))
++        #expect(a.paneMemoryKey != b.paneMemoryKey)
++        #expect(storedA.paneMemoryKey != storedB.paneMemoryKey)
++    }
++
++    @Test func showingGatewayBsDefaultBotReplacesGatewayAsChat() throws {
++        let rig = try PaneRouterTests.rig()
++        defer { rig.close() }
++        let a = ChatViewController(session: Self.live(Self.accountA))
++        a.loadViewIfNeeded()
++        rig.split.show([a], from: rig.bots, animated: false)
++        let b = ChatViewController(session: Self.live(Self.accountB))
++        b.loadViewIfNeeded()
++        rig.split.show([b], from: rig.bots, animated: false)
++        #expect(rig.split.detail.viewControllers.first === b)
++    }
++
++    /// The list's pick (`BotsViewController.open`) after the other gateway took focus: the row asks for `default`
++    /// again, and the pane's mark (profile name only) used to answer "already on show".
++    @Test func openingTheOtherGatewaysDefaultBotBuildsItsChat() throws {
++        let rig = try PaneRouterTests.rig()
++        defer { rig.close() }
++        let services = try #require(rig.tabs.services as? FakeAppServices)
++        let botId = try #require(services.bots.first?.id)
++        services.account = Self.accountA
++        let first = ChatViewController(session: Self.live(Self.accountA, profile: botId))
++        first.loadViewIfNeeded()
++        rig.tabs.botsViewController.openDetail(first, animated: false)
++        #expect(rig.split.detail.viewControllers.first === first)
++
++        // Gateway B takes focus (the list's focus step), then its bot with the same profile name is picked.
++        services.account = Self.accountB
++        rig.tabs.botsViewController.open(botId)
++        let shown = rig.split.detail.viewControllers.first
++        #expect(shown !== first)
++        #expect(rig.tabs.chatOnShow !== first)
++    }
++
++    /// Deleting gateway B's `default` bot (or archiving its chat) must not close the pane that shows gateway A's.
++    @Test func leavingGatewayBsChatKeepsGatewayAsOnShow() throws {
++        let rig = try PaneRouterTests.rig()
++        defer { rig.close() }
++        let a = ChatViewController(session: Self.live(Self.accountA))
++        a.loadViewIfNeeded()
++        rig.split.show([a], from: rig.bots, animated: false)
++        rig.tabs.leaveDetailChat(profile: "default", sessionId: nil, account: Self.accountB.id)
++        #expect(rig.split.detail.viewControllers.first === a, "another gateway's bot of the same name was removed")
++        rig.tabs.leaveDetailChat(profile: "default", sessionId: nil, account: Self.accountA.id)
++        #expect(rig.split.detail.viewControllers.first !== a)
++    }
++
++    @Test func archivingAStoredChatChecksTheGatewayAndChatID() throws {
++        let rig = try PaneRouterTests.rig()
++        defer { rig.close() }
++        let a = ChatViewController(session: Self.live(Self.accountA, stored: "s1", botChat: false))
++        a.loadViewIfNeeded()
++        rig.split.show([a], from: rig.bots, animated: false)
++        a.composer.text = "Draft for A"
++        rig.tabs.leaveDetailChat(profile: "default", sessionId: "s1", account: Self.accountB.id)
++        rig.tabs.leaveDetailChat(profile: "default", sessionId: "s1", account: nil)
++        rig.tabs.leaveDetailChat(profile: "default", sessionId: "s2", account: Self.accountA.id)
++        #expect(rig.split.detail.viewControllers.first === a)
++        #expect(a.composer.text == "Draft for A")
++        rig.tabs.leaveDetailChat(profile: "default", sessionId: "s1", account: Self.accountA.id)
++        #expect(rig.split.detail.viewControllers.first !== a)
++    }
++
++    @Test func aMenuChoiceStaysWithTheBotThatOpenedTheMenu() throws {
++        let defaults = UserDefaults.standard
++        let saved = defaults.object(forKey: BotChatsPrefs.botsKey)
++        defer { defaults.set(saved, forKey: BotChatsPrefs.botsKey) }
++        defaults.removeObject(forKey: BotChatsPrefs.botsKey)
++        let rig = try PaneRouterTests.rig()
++        defer { rig.close() }
++        let services = try #require(rig.tabs.services as? FakeAppServices)
++        let bot = try #require(services.bots.first)
++        let settings = CapabilitiesFakeServices(CapabilitiesStore(client: BotsFakeGatewayClient()))
++        let organizer = BotsOrganizer(host: rig.tabs.botsViewController, services: services, settings: settings)
++        services.account = Self.accountA
++        let menu = organizer.chatsUnderNode(for: bot)
++        guard case .submenu(let groups) = menu.kind, case .inline(let modes) = groups.first?.kind,
++              case .action(let choose) = modes.first(where: { $0.identifier == "chats-under.pinned" })?.kind else {
++            Issue.record("Missing Pinned Only action")
++            return
++        }
++        services.account = Self.accountB
++        choose()
++        #expect(BotChatsPrefs.own(bot.id, account: Self.accountA.id)?.mode == .pinned)
++        #expect(BotChatsPrefs.own(bot.id, account: Self.accountB.id) == nil)
++    }
++}

@@ -103,7 +103,7 @@
 +            let items = [addItem, searchCapsule?.searchItem].compactMap { $0 }
 +            if navigationItem.rightBarButtonItems != items { navigationItem.rightBarButtonItems = items }
 +        }
-         updateEmptyState(visibleCount: visible.count + blueprints.count)
+         updateEmptyState(visibleCount: visible.count)
          // [mac-audit G] Owner 2026-11-02 (Mac audit #18): no jobs at all and nothing narrowing the list (no search, All
          // Bots): All Bots and Search have nothing to act on and leave the bar. [Mac UI check 2026-11-13] Owner: one place
 --- a/App/Pages/Kanban/KanbanViewController.swift

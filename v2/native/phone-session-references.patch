@@ -1,0 +1,37 @@
+--- a/App/Chat/Render/MarkdownRenderer.swift
++++ b/App/Chat/Render/MarkdownRenderer.swift
+@@ -1050,3 +1050,4 @@
+         if filePaths, ctx.link == nil { linkBarePaths(out) }
++        if filePaths, !streaming, ctx.link == nil { SessionReference.link(in: out, color: theme.link) }
+         return out
+     }
+@@ -1137,3 +1138,5 @@
+             c.dest = l.destination   // [morepages]
+-            if let dest = l.destination, let ref = MarkdownMedia.ref(destination: dest, title: l.plainText, image: false) {
++            if filePaths, !streaming, let dest = l.destination, let ref = SessionReference(dest) {
++                c.link = ref.url
++            } else if let dest = l.destination, let ref = MarkdownMedia.ref(destination: dest, title: l.plainText, image: false) {
+                 // [attachments] an inline media or file link: a glyph, then the link (taps open the viewer / preview)
+--- a/App/Chat/Cells/ChatCells.swift
++++ b/App/Chat/Cells/ChatCells.swift
+@@ -1061,3 +1061,10 @@
+                 guard let url = value as? URL, seen.insert(url).inserted else { return }
++                if let ref = SessionReference(url.absoluteString) {
++                    actions.append(UIAccessibilityCustomAction(name: ref.label) { [weak self] _ in
++                        self?.delegate?.chatCellOpen(url: url)
++                        return true
++                    })
++                    return
++                }
+                 if let proposal = PhoneProposal.parse(url) {   // [phone-calls] an agent's call proposal
+                     actions.append(UIAccessibilityCustomAction(name: "Call \(proposal.name ?? phoneShown(proposal.to))") { [weak self] _ in
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -7007,3 +7007,7 @@
+     func chatCellOpen(url: URL) {
++        if url.absoluteString.hasPrefix(SessionReference.prefix) {
++            menus?.openSessionReference(url)
++            return
++        }
+         if url.absoluteString.hasPrefix("#gbrain/") {
+             menus?.openGBrainSource(url)

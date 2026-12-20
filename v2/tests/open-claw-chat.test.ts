@@ -214,6 +214,18 @@ test('A read-only or explicitly unscoped grant allows history but no writes or a
   }
 })
 
+test('Remote project search requires a gateway write grant when scopes are advertised', async () => {
+  for (const [scopes, expected] of [
+    [undefined, true], [[], false], [['operator.read'], false], [['operator.sessions.write'], false],
+    [['operator.write'], true], [['operator.admin'], true],
+  ] as [string[] | undefined, boolean][]) {
+    const { chat } = fixture(undefined, scopes, ['projects.searchRemote'])
+    await chat.roster()
+    assert.equal(chat.catalogs?.projects, expected)
+    chat.close()
+  }
+})
+
 test('Chat history separates literal user text, model-only blocks, tools, attachments and physical offsets', async () => {
   const { chat, calls, mock } = fixture()
   await chat.roster()
@@ -666,7 +678,7 @@ test('Delivery stays uncertain across disconnect until the matching gateway rece
   assert.equal(calls.filter((c) => c.method === 'chat.send').length, 1)
 })
 
-test('Only this device’s live, matching command decision can be applied once', async () => {
+test('Even a matching live command is review-only in HQ', async () => {
   const { chat, event, calls, events, sockets } = fixture()
   await chat.roster()
   await chat.open(base)
@@ -688,7 +700,7 @@ test('Only this device’s live, matching command decision can be applied once',
   const first = events.find((e) => e.kind === 'request')
   assert.ok(first?.kind === 'request')
   const q = first.request
-  assert.deepEqual(q.choices, ['once', 'deny'])
+  assert.deepEqual(q.choices, [])
   const answer: Ops['answer'][0] = {
     ...base,
     id: q.id,
@@ -708,18 +720,30 @@ test('Only this device’s live, matching command decision can be applied once',
     { value: 'always' },
   ])
     await assert.rejects(chat.answer({ ...answer, ...invalid }))
-  const decision = chat.answer(answer)
-  await assert.rejects(chat.answer(answer))
-  await decision
-  assert.deepEqual(calls.at(-1), {
-    method: 'approval.resolve',
-    params: { kind: 'exec', id: 'ask-1', decision: 'allow-once' },
-  })
-  await assert.rejects(chat.answer(answer))
+  await assert.rejects(chat.answer(answer), /respond in OpenClaw/)
+  assert.equal(calls.some(c=>c.method==='approval.resolve'),false)
   event('exec.approval.requested', { ...request, id: 'ask-2' })
   sockets[0].onGap()
   assert.equal((await chat.open(base)).prompts.length, 0)
-  assert.equal(calls.filter((c) => c.method === 'approval.resolve').length, 1)
+  assert.equal(calls.filter((c) => c.method === 'approval.resolve').length, 0)
+})
+
+test('Withdrawing the last approval choice invalidates an already displayed prompt', async () => {
+  const { chat, event, calls, events } = fixture()
+  await chat.roster()
+  await chat.open(base)
+  const item = { sessionKey: sid, id: 'revoked', expiresAtMs: Date.now() + 60000, request: { command: 'echo demo' } }
+  event('exec.approval.requested', item)
+  const first = events.find((e) => e.kind === 'request')
+  assert.ok(first?.kind === 'request')
+  const q = first.request
+  event('exec.approval.requested', { ...item, presentation: { allowedDecisions: [] } })
+  await assert.rejects(chat.answer({
+    ...base, id: q.id, type: q.type, review: promptReview(q), frame: q.frame,
+    generation: q.generation, value: 'once', rpc: q.rpc,
+  }), /respond in OpenClaw/)
+  assert.equal((await chat.open(base)).prompts.length, 0)
+  assert.ok(!calls.some((call) => call.method === 'approval.resolve'))
 })
 
 test('a read receipt cannot erase a newer unread mark from another device', async () => {
@@ -894,7 +918,7 @@ test('Explicit gateway search uses the message index alongside titles without cr
  assert.equal((await chat.sessions({profile,query:'proof'})).sessions.length,1)
 })
 
-test('Plugin and system decisions stay bound to their kind, expiry, agent and explicit choices',async()=>{
+test('Plugin and system requests stay review-only and bound to their kind, expiry and agent',async()=>{
  const {chat,event,events,calls}=fixture()
  await chat.roster()
  await chat.open(base)
@@ -910,12 +934,13 @@ test('Plugin and system decisions stay bound to their kind, expiry, agent and ex
  const q=request.request
  assert.match(q.detail!,/Release the proof/)
  event('exec.approval.resolved',{id:item.id})
- await chat.answer({...base,id:q.id,review:promptReview(q),frame:q.frame,type:q.type,rpc:true,generation:q.generation,value:'once'})
- assert.deepEqual(calls.at(-1),{method:'approval.resolve',params:{id:'proof',kind:'plugin',decision:'allow-once'}})
+ await assert.rejects(chat.answer({...base,id:q.id,review:promptReview(q),frame:q.frame,type:q.type,rpc:true,generation:q.generation,value:'once'}))
+ assert.equal(calls.some(c=>c.method==='approval.resolve'),false)
+ event('plugin.approval.resolved',{id:item.id})
  event('openclaw.approval.requested',{...item,id:'change',allowedDecisions:['deny']})
  const last=events.filter(e=>e.kind==='request').at(-1)
  assert.ok(last?.kind==='request')
- assert.deepEqual(last.request.choices,['deny'])
+ assert.deepEqual(last.request.choices,[])
  event('openclaw.approval.resolved',{id:'change'})
  assert.equal((await chat.open(base)).prompts.length,0)
 })
@@ -937,8 +962,8 @@ test('Reconnect reads pending requests, with live removal taking precedence over
  const requests=events.filter(e=>e.kind==='request')
  assert.equal(requests.length,1)
  const q=requests[0].request
- await chat.answer({...base,id:q.id,review:promptReview(q),frame:q.frame,type:q.type,rpc:true,generation:q.generation,value:'deny'})
- assert.deepEqual(calls.at(-1),{method:'plugin.approval.resolve',params:{id:'one',decision:'deny'}})
+ await assert.rejects(chat.answer({...base,id:q.id,review:promptReview(q),frame:q.frame,type:q.type,rpc:true,generation:q.generation,value:'deny'}))
+ assert.equal(calls.some(c=>c.method==='plugin.approval.resolve'),false)
 })
 
 test('opening an OpenClaw run keeps scheduled provenance after a generic history refresh', async () => {
@@ -1008,4 +1033,37 @@ test('OpenClaw progress follows the opened session and ignores stale or foreign 
   assert.equal(await updated(),'Review samples')
   event('progressCard.changed',{sessionKey:sid})
   assert.equal(await updated(),undefined)
+})
+
+test('linked OpenClaw history filters raw private rows and pages by source offsets before projection', async () => {
+  const { chat, mock, calls } = fixture()
+  await chat.roster()
+  mock['sessions.list'] = ({ offset }) => offset ? {
+    sessions: [{ key: other, agentId: profile, label: 'Weekend' }], total: 10,
+  } : {
+    sessions: [
+      { key: sid, agentId: profile, hidden: true },
+      { key: other, isHidden: true },
+      { key: other, visibility: 'internal' },
+      { key: other, kind: 'system' },
+      { key: other, archived: true },
+      { key: other, status: 'archived' },
+      { key: other, profile_name: 'nova' },
+      { key: other, agentId: 'nova' },
+      { key: 'agent:nova:other', agentId: profile },
+    ],
+    total: 10,
+  }
+  const page = await chat.sessions({ profile }, true)
+  assert.deepEqual(page.sessions, [])
+  assert.equal(page.next_cursor, '9')
+  const next = await chat.sessions({ profile, cursor: page.next_cursor! }, true)
+  assert.equal(next.next_cursor, undefined)
+  assert.deepEqual(next.sessions.map(row => row.title), ['Weekend'])
+  assert.equal(calls.at(-1)?.params.offset, 9)
+  mock['chat.history'] = () => ({ sessionKey: other, sessionInfo: { hidden: true }, messages: [] })
+  await assert.rejects(chat.open({ profile, sid: other }, true), /changed/)
+  mock['sessions.list'] = () => ({ sessions: [], nextOffset: 9, hasMore: true })
+  await assert.rejects(chat.sessions({ profile, cursor: '9' }, true), /list changed/)
+  chat.close()
 })

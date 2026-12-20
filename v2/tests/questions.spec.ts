@@ -258,3 +258,19 @@ test.describe('Hermes with batch clarification', () => {
     await expect(card).toHaveCount(0)
   })
 })
+
+test('a replacement approval only shows the decisions the gateway still offers', async ({ hq: { page, server } }) => {
+  await jasper(page)
+  const card = page.getByRole('group', { name: 'Hermes request' })
+  const prompt = { prompt_id: 'request', command: 'git status' }
+  server.send('jasper', sid, 'approval.request', { ...prompt, choices: ['once', 'deny'] })
+  await expect(card.getByRole('button', { name: 'Allow once' })).toBeEnabled()
+  server.send('jasper', sid, 'approval.request', { ...prompt, choices: ['deny'] })
+  await expect(card.getByRole('button', { name: 'Allow once' })).toHaveCount(0)
+  await expect(card.getByRole('button', { name: 'Deny' })).toBeEnabled()
+  server.send('jasper', sid, 'approval.request', { ...prompt, choices: [] })
+  await expect(card).toContainText('No decisions are available')
+  await expect(card.getByRole('button', { name: 'Deny' })).toHaveCount(0)
+  await expect(card.getByRole('button', { name: 'Allow once' })).toHaveCount(0)
+  expect(server.calls.some(c => c.method === 'approval.respond')).toBe(false)
+})

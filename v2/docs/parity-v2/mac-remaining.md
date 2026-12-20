@@ -2,7 +2,7 @@
 
 This is the December 16 checkpoint. See the [later Mac verification record](mac-verification.md) for implementation, test evidence and the replacement decision.
 
-16 December 2026 · Source `5a05562a5e` · [Screenshot walkthrough](evidence/mac-walkthrough-20261216.html) · [Evidence index](mac-remaining-index.csv)
+16 December 2026 · Source `5a05562a5e` · [Editable workbook](../../outputs/mac-review-20261216/HQ-Bot-Mac-remaining.xlsx) · [Screenshot walkthrough](evidence/mac-walkthrough-20261216.html) · [Evidence index](mac-remaining-index.csv)
 
 **90 open items.** The comparison identified **28 product differences**. The other **62** items cover verification, scope and release. For each product item I checked v1 source and observed representative v2 behavior with fictional data, including the [project drawer at narrow widths](evidence/mac-project-emoji-20261216.png). A sample shows what happened on that path. Confirm the full behavior with the same accounts on both apps before choosing a fix.
 
@@ -722,7 +722,7 @@ Use authorized test environments for migration, provider access and external eff
 
 - [ ] **INT18 · Verify provisioning, call review, supervision and history** · P0 · Phone service
 
-  The prior package check located the Samplehost endpoint. It did not establish provisioning or a real supervised call.
+  The prior package check located the samplehost endpoint. It did not establish provisioning or a real supervised call.
 
   Use a test line and authorized endpoint. Check account and number setup, calling limits, exact recipient review, cancel, failure, connect, supervise, interrupt and hang up. Reconcile one result with history after restart. Use non-billable test paths unless a live charge is specifically approved.
 

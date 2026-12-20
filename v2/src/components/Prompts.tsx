@@ -24,6 +24,7 @@ function QuestionHeading({ text }: { text: string }) {
 export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; chatKey?: string; dictating?: boolean }) {
   const key = chatKey ?? get().key
   const review = promptReview(q)
+  const reviewKey = JSON.stringify([t.profile, t.sid, q.frame, review])
   const [secret, protect] = useState('')
   const [identifier,identify]=useState('')
   const [reviewed,ready]=useState('')
@@ -47,9 +48,9 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
   }
   useEffect(()=>{
     if(!approval||q.minimized)return
-    const timer=setTimeout(()=>ready(review),500)
+    const timer=setTimeout(()=>ready(reviewKey),600)
     return ()=>{clearTimeout(timer);ready('')}
-  },[approval,review,q.minimized,q.frame])
+  },[approval,reviewKey,q.minimized])
   const [now, clock] = useState(Date.now)
   const [sending, working] = useState(false)
   const expired = !!q.expiresAt && q.expiresAt <= now
@@ -113,7 +114,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
     const dismiss = action === 'dismiss'
     if (action === 'explain' && !canExplain) return
     const latest = get().threads[key]
-    if (busy || (approval && value!=='deny' && reviewed!==review) || latest?.sid !== t.sid || latest?.prompts[0] !== q) return
+    if (busy || (approval && reviewed!==reviewKey) || latest?.sid !== t.sid || latest?.prompts[0] !== q) return
     if (q.expiresAt && q.expiresAt <= Date.now()) {
       clock(Date.now())
       return
@@ -170,7 +171,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
       working(false)
     }
   }
-  const choices = q.choices?.length ? q.choices : approval ? ['once', 'deny'] : []
+  const choices = q.approvalSent ? [] : q.choices ?? (approval ? ['once', 'deny'] : [])
   const labels: Record<string, string> = {
     once: 'Allow once',
     session: 'Allow this session',
@@ -240,8 +241,9 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
         </div>
       ) : (
         <>
+          {q.restored && <small>Restored after Hermes restarted</small>}
           {!!q.expiresAt && <small>Expires at {new Date(q.expiresAt).toLocaleTimeString()}</small>}
-          {q.reasonAllowed && (
+          {q.reasonAllowed && choices.includes('deny') && (
             <input
               className="field"
               disabled={busy}
@@ -308,6 +310,12 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
               </div>
             ))}
           <div className="prompt-options">
+            {approval && !choices.length && (
+              <small role="status">
+                {q.approvalSent ? 'Response sent. Waiting for confirmation.' :
+                  claw ? 'Respond in OpenClaw.' : 'No decisions are available for this request.'}
+              </small>
+            )}
             {q.multi && <small>Choose all that apply</small>}
             {choices.map((choice) =>
               q.multi ? (
@@ -315,7 +323,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
               ) : (
                 <button
                   key={choice}
-                  disabled={busy || (approval && choice!=='deny' && reviewed!==review)}
+                  disabled={busy || (approval && reviewed!==reviewKey)}
                   aria-pressed={approval?undefined:answer===bareChoice(choice)}
                   className={
                     choice === 'once' || (!approval&&answer===bareChoice(choice)) ? 'primary' : choice === 'deny' ? 'secondary danger' : 'secondary'
@@ -407,6 +415,51 @@ export async function cancelQueuedMessage(key: string, admissionId: string) {
   )
   return true
 }
+function InterruptedReply({ t, chatKey }: { t: Thread; chatKey: string }) {
+  const [confirming, confirm] = useState(false)
+  const [busy, working] = useState(false)
+  const online = useHQ(s => s.status === 'online' && !s.host?.readOnly)
+  const reply = t.interruptedReply
+  if (!reply || !t.sid) return null
+  const disabled = busy || !online || !!(t.loading || t.readonly || t.cachedAt || t.error || t.archived)
+  async function recover() {
+    const live = get().threads[chatKey]
+    if (disabled || !t.sid || !reply || live?.sid !== t.sid || live.profile !== t.profile ||
+        live.interruptedReply !== reply) return
+    const params = { session_id: t.sid, admission_id: reply.admission, execution_generation: reply.generation }
+    working(true)
+    try {
+      if (reply.detached) {
+        const result = await window.hq.rpc(t.profile, 'prompt.recheck_detached_hold', params)
+        if (result.status !== 'dead') {
+          toast(result.status === 'alive' ? 'The reply is still running.' : 'Hermes can’t confirm the reply stopped. Check again later.')
+          return
+        }
+      } else if (confirming) {
+        const result = await window.hq.rpc(t.profile, 'prompt.resolve_unknown', params)
+        if (result.status !== 'terminal' || result.admission_id !== reply.admission || result.ref.session_id !== t.sid)
+          throw Error('Couldn’t confirm the reply ended. Refresh this chat.')
+      } else return
+      if (get().threads[chatKey]?.sid === t.sid) await loadChat(chatKey, true)
+    } catch (e) {
+      toast(e)
+    } finally {
+      working(false)
+      confirm(false)
+    }
+  }
+  return (
+    <div>
+      <span>{reply.detached ? 'A reply may still be running.' : confirming
+        ? 'End the interrupted reply? Queued messages can continue. The original won’t be resent.'
+        : 'An interrupted reply is holding the queue.'}</span>
+      {confirming && <button disabled={busy} onClick={() => confirm(false)}>Cancel</button>}
+      <button disabled={disabled} onClick={() => reply.detached || confirming ? void recover() : confirm(true)}>
+        {reply.detached ? 'Check again' : confirming ? 'End reply' : 'Review'}
+      </button>
+    </div>
+  )
+}
 export function Queue({ t, chatKey }: { t: Thread; chatKey?: string }) {
   const [busy, working] = useState(false)
   const readOnly = useHQ((s) => s.host?.readOnly)
@@ -485,9 +538,13 @@ export function Queue({ t, chatKey }: { t: Thread; chatKey?: string }) {
     }
   }
   const messages = t.queued.filter(composerMessage)
-  if (!messages.length) return null
+  if (!messages.length && !t.interruptedReply) return null
   return (
     <div className="queue">
+      {t.interruptedReply && (
+        <InterruptedReply t={t} chatKey={chatKey ?? get().key}
+          key={JSON.stringify([t.profile, t.sid, t.interruptedReply])} />
+      )}
       {messages.map((row) => (
         <div key={row.admission_id}>
           {edit?.id === row.admission_id ? (
@@ -551,7 +608,7 @@ export function Queue({ t, chatKey }: { t: Thread; chatKey?: string }) {
                 <button aria-label="Send queued message in thread" className="queue-to-thread" disabled={busy||!!edit}
                   onClick={()=>{working(true);void moveToThread(chatKey??get().key,row.admission_id).catch(toast).finally(()=>working(false))}}>In thread</button>
               )}
-              {t.held ? (
+              {t.interruptedReply ? null : t.held ? (
                 <button disabled={busy} onClick={() => void act(row.admission_id, 'resume')}>
                   Resume
                 </button>

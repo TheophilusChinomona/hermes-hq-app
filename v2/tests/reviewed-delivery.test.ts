@@ -45,7 +45,9 @@ test('Hermes routes messages to a fake adapter and a stubbed GitHub CLI in an is
       install.python,
       ['-I', resolve('tests/support/test-delivery.py'), install.root, resolve('electron/agent.py'), temp],
       {
-        env: { PATH: '/usr/bin:/bin', HERMES_DISABLE_LAZY_INSTALLS: '1' },
+        // Let bootstrap find the fixture's selected dependency environment.
+        // test-delivery.py switches to the empty home before importing adapters.
+        env: { HOME: resolve(install.base, '..'), PATH: '/usr/bin:/bin', HERMES_DISABLE_LAZY_INSTALLS: '1' },
         timeout: 80000,
         encoding: 'utf8',
       },

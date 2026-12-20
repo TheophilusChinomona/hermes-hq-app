@@ -159,6 +159,36 @@ async function openCloud(app: ElectronApplication, page: Page, management = fals
   await expect(panel).toContainText('Studio 1')
   return panel
 }
+test('Escape during the initial Cloud check returns to the gateway button and preserves the draft', async ({
+  hq: { app, page },
+}) => {
+  const panel = await openCloud(app, page)
+  await panel.getByRole('button', { name: 'Done' }).click()
+  await page.keyboard.press('Escape')
+  // Hold just the next Cloud read until dismissal, independent of network timing.
+  await app.evaluate(() => {
+    const net = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      if (!String(init?.body).includes('tools/call')) return net(input, init)
+      globalThis.fetch = net
+      const signal = init!.signal!
+      signal.throwIfAborted()
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    }
+  })
+  const trigger = page.locator('.side-footer').getByRole('button', { name: /Switch gateway/ })
+  await trigger.press('Enter')
+  await page.getByRole('menuitem', { name: 'Hermes Cloud' }).press('Enter')
+  await expect(panel.getByRole('status')).toContainText('Checking Hermes Cloud')
+  await expect(panel.getByRole('button', { name: 'Sign in with Nous' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+  await expect(page.locator('#composer')).toHaveValue('An unsent local draft')
+})
+
 test('Cloud sign-in, review and refresh use the authorized account without sharing gateway drafts', async ({
   hq: { app, page, resize },
 }) => {

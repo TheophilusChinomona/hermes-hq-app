@@ -102,6 +102,9 @@ struct WelcomeView: View {
             .font(Font.hq(.subheadline, weight: .medium))
             .multilineTextAlignment(.center)
             .foregroundStyle(Color.hqTintText)
+            #if !targetEnvironment(macCatalyst)
+            HQ2GuideLink()
+            #endif
         }
         .frame(maxWidth: dp(440))
         .padding(.horizontal, dp(20))

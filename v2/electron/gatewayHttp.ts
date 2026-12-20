@@ -1,4 +1,4 @@
-import {reachability} from './gatewayReachability'
+import {reachability,remoteProfileTarget} from './gatewayReachability'
 import {execFile} from 'node:child_process'
 import {record,string} from '../src/shared/identity'
 import {gatewayBinding,localCommand,validProfile} from './connection'
@@ -116,8 +116,12 @@ async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefin
       query && 'profile' in query)throw Error('Invalid gateway operation.')
    const changed=()=>new GatewayHttpError(0,'The connection changed. Reopen this page.')
    if(current&&!current())throw changed()
-   const client=hermes.client(profile)
-   const note=method==='GET'?reachability(client).admit():undefined
+   // Never spawn a cold per-profile WebSocket for a remote HTTP read on a real
+   // Hermes instance; keep legacy `{ client }` mocks on their per-Bot client gates.
+   const hasPeek=typeof hermes.peekClient==='function'
+   const client=remote&&hasPeek?undefined:hermes.client(profile)
+   const reachTarget=remote&&hasPeek?(hermes.peekClient(profile)??remoteProfileTarget(remote,profile)):client!
+   const note=method==='GET'?reachability(reachTarget).admit():undefined
    if(note==='offline')throw new GatewayHttpError(0,'The gateway is offline. Reconnect or try again shortly.')
    if(note==='stall')throw new GatewayHttpError(0,'The gateway is taking too long to respond. Try again shortly.')
    const params=new URLSearchParams(query)
@@ -134,31 +138,32 @@ async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefin
    let sent=!!remote
    try{
     if(remote)return await receive(await remote(route,init))
+    const localClient=client!
     const id=hermes.connectionId(profile)
     const check=()=>{
       if(init.signal?.aborted)throw new GatewayHttpError(0,'The gateway is taking too long to respond. Try again shortly.')
       if(hermes.connectionId(profile)!==id||current&&!current())throw changed()
     }
-    if(!gatewayBinding.has(client)){
-      let probe=connecting.get(client)
+    if(!gatewayBinding.has(localClient)){
+      let probe=connecting.get(localClient)
       if(!probe||probe.id!==id||probe.profile!==profile){
-        const ready:Promise<void>=client.request('plugins.list',{},20000).then(()=>{}).finally(()=>{
-          if(connecting.get(client)?.ready===ready)connecting.delete(client)
+        const ready:Promise<void>=localClient.request('plugins.list',{},20000).then(()=>{}).finally(()=>{
+          if(connecting.get(localClient)?.ready===ready)connecting.delete(localClient)
         })
         probe={profile,id,ready}
-        connecting.set(client,probe)
+        connecting.set(localClient,probe)
       }
       await probe.ready
       check()
     }
-    const owner=gatewayBinding.get(client)
+    const owner=gatewayBinding.get(localClient)
     if(!owner)throw new GatewayHttpError(0,'Connect to this Bot first.')
     headers['x-hermes-gateway-ticket']=await localTicket(profile,owner,purpose)
     // Hermes can take seconds to issue a ticket on a busy Mac, and that has its own limit.
     // The request gets its full time, and a slow ticket is not a slow gateway.
     init.signal=AbortSignal.timeout(timeout)
     check()
-    if(owner!==gatewayBinding.get(client)||hermes.client(profile)!==client)throw changed()
+    if(owner!==gatewayBinding.get(localClient)||hermes.client(profile)!==localClient)throw changed()
     sent=true
     return await receive(await fetch(owner.origin+route,init))
    }catch(e){

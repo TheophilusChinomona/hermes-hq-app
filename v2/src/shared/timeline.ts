@@ -4,7 +4,7 @@ import { decisionMark, publicAnswer, requestText, responseText, scheduled, resta
 import type { Message } from './types'
 import { assistantText, displayText, hiddenBody, hiddenMessage, typedRequest } from './displayContent'
 import { mediaWords } from './mediaText'
-import { backgroundResult, processNotice } from './backgroundText'
+import { backgroundResult, deliveryTarget, processNotice } from './backgroundText'
 export { contentText } from './displayContent'
 export {reactionList} from './reactions'
 import {displayMetadata} from './reactions'
@@ -190,7 +190,9 @@ export function visibleRow(row: Record<string, unknown>, raw: string): Visible |
       ? { ...notice(cron.body), update: { kind: 'job', title: cron.title, question: cron.questions } }
       : undefined
   const from = /^\[?Message from (?:agent '([^'\n]+)'|🤖\s*([^:\]\n]+))\]?:?\s*([\s\S]+)$/i.exec(ask)
-  if (from && (speaker !== 'assistant' || kind === 'internal_notification')) {
+  // A text-only completion may echo a gateway wake-up on the assistant
+  // role. Only recognize the anchored envelope, never a quoted example.
+  if (from) {
     const body = responseText(from[3]).trim()
     return body
       ? { role: 'assistant', text: body, author: (from[1] || from[2]).trim(), authorID: safeID(meta.sender_id) || (from[1] || from[2]).trim(), protectedTurn: true }
@@ -199,7 +201,7 @@ export function visibleRow(row: Record<string, unknown>, raw: string): Visible |
   if (
     kind === 'async_delegation_complete' ||
     kind === 'internal_notification' ||
-    kind === 'process_complete' || (speaker==='user' && (processNotice(ask) || /^\[ASYNC DELEGATION(?: BATCH)?\b/.test(ask)))
+    kind === 'process_complete' || processNotice(ask) || (speaker === 'user' && /^\[ASYNC DELEGATION(?: BATCH)?\b/.test(ask))
   ) {
     const subprocess = kind === 'process_complete' || ask.startsWith('[IMPORTANT:')
     const n = Number(meta.task_count) || Number(/—\s*(\d+)\s+subagent/i.exec(ask)?.[1])
@@ -217,7 +219,9 @@ export function visibleRow(row: Record<string, unknown>, raw: string): Visible |
       : label || (n ? n + ' helper' + (n === 1 ? '' : 's') + ' finished'
         : kind === 'internal_notification' ? 'Background update' : attention ? 'Helper failed' : 'Helpers finished')
     const body = backgroundResult(ask)
-    return { ...notice(body || title), update: { kind: subprocess ? 'process' : 'helper', title, attention, failed } }
+    const target = subprocess ? deliveryTarget(ask) : undefined
+    return { ...notice(body || title), update: { kind: subprocess ? 'process' : 'helper', title, attention, failed,
+      ...(target !== undefined && { deliveryTarget: target }) } }
   }
   if (
     kind &&

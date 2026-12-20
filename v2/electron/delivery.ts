@@ -35,7 +35,9 @@ export function delivered(entries:SendEvidence[],rows:StoredTranscriptRow[]){
         if(input?input===entry.id:admission===entry.admission)accepted.add(entry.id)
         continue
       }
-      if(!digest||!at||at<entry.time-(entry.after===undefined?0:60000)||n<=(entry.after??0))continue
+      if(!digest||!at||n<=(entry.after??0))continue
+      // Compare gateway times when possible. Older recovery entries only have the device clock.
+      if(entry.afterAt!==undefined ? at<=entry.afterAt : at<entry.time-(entry.after===undefined?0:60000))continue
       // Older journals don't have an exact digest for files or private cards.
       if(!entry.submitted&&(entry.cardSource||entry.files.length))continue
       if(digest!==(entry.submitted??sendDigest(entry.text)))continue
@@ -78,12 +80,20 @@ export class Delivery{
     if(result.size===entries.length)return result
     const cursors=new Set<string>()
     let cursor:string|undefined
-    for(let i=0;i<(manual?10:1);i++){
+    // A long reply can push the original prompt off the first page before
+    // reconnect. Use the same bounded search as Check delivery, stopping at
+    // the rows already visible when the outstanding messages were sent.
+    for(let i=0;i<10;i++){
       const history=await readTranscriptPage(client,sid,90,cursor)
       if(history.session_id&&history.session_id!==sid)throw Error('The returned conversation changed. Check the original chat.')
       if(history.reset||history.available===false)break
       for(const id of delivered(entries,history.rows))result.add(id)
       if(!history.next_cursor||result.size===entries.length||cursors.has(history.next_cursor))break
+      if (!manual) {
+        const oldest = history.rows.reduce((min, { row_id }) =>
+          row_id != null && row_id > 0 ? Math.min(min, row_id) : min, Infinity)
+        if (entries.every(e => result.has(e.id) || (e.after !== undefined && oldest <= e.after))) break
+      }
       cursor=history.next_cursor
       cursors.add(cursor)
     }

@@ -147,7 +147,7 @@ test('quoted mentions and email addresses cannot pause or release a member', () 
   assert.deepEqual(holdChanges(['jasper', 'atlas'], room, '@all resume'), [])
 })
 
-function running() {
+function running(interruptResult: Record<string, unknown> = { ok: true }) {
   const room = studio()
   const turn: RoomTurn = {
     id: 'review',
@@ -182,7 +182,7 @@ function running() {
   const client = {
     request: async (method: string, params: unknown) => {
       calls.push([method, params])
-      return { ok: true }
+      return interruptResult
     },
   }
   const hermes = {
@@ -290,6 +290,17 @@ test('two concurrent stops interrupt the same hidden session and generation at m
   ])
   assert.equal(state.waiting, undefined)
   assert.deepEqual(state.pending, [])
+})
+
+test('group Stop reports a temporary queue pause without leaking the hidden member response or resending', async () => {
+  for (const hold_stored of [false, true, undefined]) {
+    const { driver, calls } = running({ hold_stored, ref: { session_id: 'hidden' } })
+    const result = await Promise.all([driver.stop('studio'), driver.stop('studio')])
+    const expected = hold_stored === false ? { cancelled: 1, hold_stored: false } : { cancelled: 1 }
+    assert.deepEqual(result, [expected, expected])
+    assert.deepEqual(await driver.stop('studio'), { cancelled: 0 })
+    assert.equal(calls.length, 1)
+  }
 })
 
 test('a stopped turn without a receipt cannot interrupt a different prompt in the same member session', async () => {

@@ -1,5 +1,6 @@
 import { draftURL } from './draftLinks'
 import { record, string } from './identity'
+import { lineStarts } from './mediaText'
 import type { Message } from './types'
 
 const picture = /\.(?:png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i
@@ -93,34 +94,41 @@ export function withoutImageEcho(m: Message, aliases: Set<string>) {
     m.replyContext
   )
     return m
-  const files = m.files?.filter((f) => !f.path || !aliases.has(f.path))
+  let files = m.files?.filter((f) => !f.path || !aliases.has(f.path))
   let text = m.text
   if (text.includes('/') && [...aliases].some((alias) => text.includes(alias))) {
     let fence = ''
-    text = text
-      .split('\n')
-      .map((line) => {
-        const start = /^ {0,3}(\x60{3,}|~{3,})/.exec(line)?.[1]
-        if (fence) {
-          if (start?.startsWith(fence) && line.trim() === start) fence = ''
-          return line
-        }
-        if (start) {
-          fence = start
-          return line
-        }
-        if (/^(?:    |\t|>)/.test(line)) return line
-        if (aliases.has(line.trim())) return ''
-        return line.replace(
-          /(\x60+)([^\x60]*?)\1|!?\[[^\]\n]*\]\(\s*(?:#media:)?([^\s)\n]+)\s*\)/g,
-          (match, code, _body, link) => (!code && aliases.has(link) ? '' : match),
-        )
-      })
-      .join('\n')
-      .trim()
+    const lines = text.split('\n')
+    const kept = lines.map((line) => {
+      const start = /^ {0,3}(\x60{3,}|~{3,})/.exec(line)?.[1]
+      if (fence) {
+        if (start?.startsWith(fence) && line.trim() === start) fence = ''
+        return line
+      }
+      if (start) {
+        fence = start
+        return line
+      }
+      if (/^(?:    |\t|>)/.test(line)) return line
+      if (aliases.has(line.trim())) return ''
+      return line.replace(
+        /(\x60+)([^\x60]*?)\1|!?\[[^\]\n]*\]\(\s*(?:#media:)?([^\s)\n]+)\s*\)/g,
+        (match, code, _body, link) => (!code && aliases.has(link) ? '' : match),
+      )
+    })
+    const joined = kept.join('\n')
+    text = joined.trim()
+    // Keep the remaining files beside the same words.
+    const before = lineStarts(lines)
+    const after = lineStarts(kept)
+    const lead = joined.length - joined.trimStart().length
+    files = files?.map((file) => {
+      if (!file.at) return file
+      const offset = after[before.indexOf(file.at)] ?? 0
+      return { ...file, at: Math.max(0, Math.min(text.length, offset - lead)) }
+    })
   }
   if (text === m.text && files?.length === m.files?.length) return m
   if (!text && !files?.length && !m.reaction && !m.reactions?.length) return
-  // Offsets into the original words no longer apply once a line is removed.
-  return { ...m, text, files: text === m.text ? files : files?.map(({ at: _, ...f }) => f) }
+  return { ...m, text, files }
 }

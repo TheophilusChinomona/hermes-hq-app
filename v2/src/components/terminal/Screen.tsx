@@ -146,3 +146,4 @@ export function Screen(props:Props){
    onPasteCapture={e=>{e.preventDefault();e.stopPropagation();handlers.current.onPaste(e.clipboardData.getData('text/plain'))}}
    onKeyDown={e=>{if(e.key==='Escape'&&!e.shiftKey)e.stopPropagation()}}/>
 }
+

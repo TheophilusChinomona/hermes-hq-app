@@ -94,7 +94,7 @@ test('page three photos, zoom, mark the second and attach a copy with numbered n
     ctx.fillStyle='#9a673a';ctx.fillRect(240,0,240,240)
     return sample.toDataURL('image/png').split(',')[1]
   })
-  const names=['First','Second','Third'].map(s=>join(dir,s+'.png'))
+  const names=['First','Second','Third'].map(s=>join(dir,'.hermes/profiles/jasper',s+'.png'))
   await Promise.all(names.map(path=>writeFile(path,Buffer.from(data,'base64'))))
   reply(server,names.map(f=>'MEDIA: '+f).join('\n'))
   const saved=join(dir,'review-copy.png')
@@ -108,7 +108,7 @@ test('page three photos, zoom, mark the second and attach a copy with numbered n
   await jasper(page)
   const draft=page.locator('#composer')
   await draft.fill('Please preserve this')
-  await page.locator('.message .file-chip button').filter({hasText:'Second.png'}).press('Enter')
+  await page.locator('.message').getByRole('button',{name:'Open Second.png'}).press('Enter')
   const dialog=page.locator('.file-dialog')
   await expect(dialog).toContainText('2 of 3')
   await page.keyboard.press('ArrowRight')
@@ -214,3 +214,4 @@ test('a picked video gets a thumbnail, opens in chat, expands and cleans up with
   await expect(clip).toContainText('Swatches.webm')
   expect(server.calls.some(c=>c.method==='prompt.submit')).toBe(false)
 })
+

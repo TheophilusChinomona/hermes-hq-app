@@ -248,10 +248,10 @@ diff --git a/HermesKit/Net/SignInService.swift b/HermesKit/Net/SignInService.swi
  
 +    /// Borrow a live secondary connection when available. Otherwise give the view a client of
 +    /// its own, using the same credentials, tunnel and DEBUG fixture factory as the pool.
-+    func linkedBotClient(for account: GatewayAccount) -> (client: any GatewayClient, owned: Bool)? {
++    func linkedBotClient(for account: GatewayAccount, dedicated: Bool = false) -> (client: any GatewayClient, owned: Bool)? {
 +        guard activeAccountID != account.id, savedAccounts.contains(account),
 +              store.stored(account)?.hasSession == true else { return nil }
-+        if let existing = existingPooledClient(accountId: account.id) { return (existing, false) }
++        if !dedicated, let existing = existingPooledClient(accountId: account.id) { return (existing, false) }
 +        let client = makeClient(for: account)
 +        guard client !== activeClient else { return nil }
 +        return (client, true)
@@ -264,7 +264,7 @@ diff --git a/Tests/Bots/LinkedBotsTests.swift b/Tests/Bots/LinkedBotsTests.swift
 new file mode 100644
 --- /dev/null
 +++ b/Tests/Bots/LinkedBotsTests.swift
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,410 @@
 +import Foundation
 +import Testing
 +@testable import HermesHQNative
@@ -380,6 +380,43 @@ new file mode 100644
 +        #expect(reads == 3)
 +    }
 +
++    @Test func primaryLookupRejectsAmbiguityAndOtherProfiles() {
++        let one: JSONValue = ["title": "Bot Chat", "id": "one", "resolved_id": "tip"]
++        let alias: JSONValue = ["title": "Bot Chat", "id": "tip"]
++        let other: JSONValue = ["title": "Bot Chat", "id": "other", "profile": "wren"]
++        let two: JSONValue = ["title": "Bot Chat", "id": "two"]
++        #expect(LinkedBotRoster.uniquePrimary(["sessions": [one, alias, other]], profile: "ivy") == "tip")
++        #expect(LinkedBotRoster.uniquePrimary(["sessions": [one, two]], profile: "ivy") == nil)
++        #expect(LinkedBotRoster.uniquePrimary(["sessions": [other]], profile: "ivy") == nil)
++        #expect(LinkedBotRoster.uniquePrimary(["sessions": [one], "next_cursor": "more"], profile: "ivy") == nil)
++    }
++
++    @MainActor @Test func unlinkingOneBotDoesNotCancelOtherChecks() async throws {
++        let checks = LinkedBotValidation()
++        let client = FakeGatewayClient()
++        var started = Set<String>()
++        var resume = false
++        func read(_ name: String) async throws -> String? {
++            let source = ScopedBotKey(accountId: "studio", profile: name)
++            let key = LinkedBotValidation.Key(destination: "home", source: source, transport: ObjectIdentifier(client))
++            return try await checks.check(key) {
++                started.insert(name)
++                while !resume { try await Task.sleep(for: .milliseconds(5)) }
++                return ([], name)
++            }.primary
++        }
++        let removed = Task { try await read("ivy") }
++        let kept = Task { try await read("wren") }
++        #expect(await waitUntil { started.count == 2 })
++        checks.invalidate { $0.source.profile == "ivy" }
++        resume = true
++        do {
++            _ = try await removed.value
++            Issue.record("An unlinked Bot completed a check")
++        } catch is CancellationError {}
++        #expect(try await kept.value == "wren")
++    }
++
 +    @MainActor @Test func linkedDispatchRechecksAuthorityAfterStarting() async throws {
 +        let h = try ChatHarness()
 +        try h.setPage("24", "perf-page-latest-24.json")
@@ -389,54 +426,121 @@ new file mode 100644
 +        #expect(await h.open())
 +        var permitted = true
 +        session.linkedCanSubmit = { permitted }
-+        session.send("Keep these words", display: "Keep these words")
++        session.sendLinked("Keep these words", attachments: [], mode: .steer)
 +        permitted = false
 +        #expect(await waitUntil { h.drafts.count == 1 })
 +        #expect(h.drafts.first?.0 == "Keep these words")
 +        #expect(h.client.calls("prompt.submit").isEmpty)
 +    }
 +
-+    @MainActor @Test func linkedUpdatesMatchARebuildAcrossPrependAndStreaming() {
-+        let transcript = LinkedBotTranscript()
-+        func message(_ i: Int) -> ChatMessage {
-+            ChatMessage(id: "m-\(i)", role: i % 7 == 0 ? .system : i % 2 == 0 ? .assistant : .user,
-+                        parts: [.text("Row \(i)")], timestamp: nil, rowId: i)
++    @MainActor @Test func nativeLinkedInputRequiresItsSourceOwner() async throws {
++        let h = try ChatHarness()
++        try h.setPage("24", "perf-page-latest-24.json")
++        let session = h.make()
++        session.usesLinkedDraft = true
++        session.linkedDraftScope = "linked." + UUID().uuidString
++        defer { session.stopObserving() }
++        #expect(await h.open())
++        var sent: [String] = []
++        session.linkedSend = { text, _ in sent.append(text) }
++        session.send("From the composer")
++        session.send("From a shortcut", mode: .queue)
++        session.linkedDeliveryClosed = true
++        session.send("After unlink")
++        #expect(sent == ["From the composer", "From a shortcut"])
++        #expect(session.linkedSubmission == nil)
++        #expect(h.client.calls("prompt.submit").isEmpty)
++    }
++
++    @MainActor @Test func linkedPromptsFailClosedWhenTheOwnerChanges() async throws {
++        let h = try ChatHarness()
++        let session = h.make()
++        session.usesLinkedDraft = true
++        var checks = [String]()
++        session.linkedPromptAllowed = { id, _ in checks.append(id); return false }
++        do {
++            try await session.answerApproval("prompt", .always, reason: nil, expectedDigest: "digest")
++            Issue.record("Persistent approval was accepted")
++        } catch is PromptAnswerError {}
++        do {
++            try await session.answerApproval("prompt", .once, reason: nil, expectedDigest: "digest")
++            Issue.record("Unverified approval was accepted")
++        } catch is PromptAnswerError {}
++        do {
++            try await session.answerValue("value", "example")
++            Issue.record("Unverified value was accepted")
++        } catch is PromptAnswerError {}
++        #expect(checks == ["prompt", "value"])
++        #expect(h.client.calls("approval.respond").isEmpty)
++    }
++
++    @Test func linkPlacementAndIndividualRemovalSurviveReload() throws {
++        let owner = account("one"), other = account("two"), source = account("claw", claw: true)
++        let old = Data(#"{"all":true,"profiles":[]}"#.utf8)
++        var choice = try JSONDecoder().decode(LinkedBotLinks.Selection.self, from: old)
++        #expect(choice.includes("maple", openClaw: true))
++        var links = LinkedBotLinks()
++        links.set(choice, for: other, from: source)
++        choice.placements = ["maple": .init(pinned: true, index: 1), "oak": .init(pinned: false, section: "Work", index: 2)]
++        links.set(choice, for: owner, from: source)
++        links = try JSONDecoder().decode(LinkedBotLinks.self, from: JSONEncoder().encode(links))
++        #expect(links.selection(for: owner.id, from: source.id).placements?["maple"]?.index == 1)
++        #expect(links.selection(for: other.id, from: source.id).placements == nil)
++        choice.unlink("maple")
++        links.set(choice, for: owner, from: source)
++        let saved = links.selection(for: owner.id, from: source.id)
++        #expect(saved.placements?["maple"] == nil && saved.placements?["oak"]?.section == "Work")
++        #expect(!saved.includes("maple", openClaw: true))
++        #expect(saved.includes("new", openClaw: true) && !saved.includes("new", openClaw: false))
++        #expect(links.selection(for: other.id, from: source.id).includes("maple", openClaw: true))
++    }
++
++    @MainActor @Test func linkedMemoCannotEscapeItsDraftOrSendAfterRemoval() async throws {
++        let h = try ChatHarness()
++        let session = h.make()
++        defer { session.stopObserving() }
++        let center = session.attachmentCenter
++        let scope = "linked." + UUID().uuidString
++        session.usesLinkedDraft = true
++        session.linkedDraftScope = scope
++        #expect(LinkedMemoDestination(session) == nil)
++        var linked = true
++        session.linkedMemoAllowed = { linked }
++        session.linkedReadOnlyReason = "Read only"
++        #expect(LinkedMemoDestination(session) == nil)
++        session.linkedReadOnlyReason = nil
++        let target = try #require(LinkedMemoDestination(session))
++        func recording() throws -> MemoFile {
++            let url = MemoPaths.newRecording(target.accountKey, ext: "m4a")
++            MemoPaths.ensure(url.deletingLastPathComponent())
++            try Data(repeating: 1, count: 1024).write(to: url)
++            return MemoFile(path: url.path, seconds: 2, peaks: [], mime: "audio/x-m4a")
 +        }
-+        var messages = (1...5_000).map(message)
-+        func index() -> [String: Int] { Dictionary(uniqueKeysWithValues: messages.indices.map { (messages[$0].id, $0) }) }
-+        func verify() {
-+            let clean = messages.filter { $0.role != .system }
-+            #expect(transcript.rows.map(\.id) == clean.map(\.id))
-+            #expect(transcript.rows.map(\.text) == clean.map(\.plainText))
-+            #expect(transcript.rows.map(\.error) == clean.map(\.error))
-+        }
-+        transcript.reset(messages)
-+        let stable = transcript.rows[2]
-+        var byID = index()
-+        for turn in 0..<60 {
-+            if turn == 30 {
-+                messages.insert(contentsOf: (-40...0).map(message), at: 0)
-+                byID = index()
-+                transcript.apply(.prependedOlder(count: 41), messages: messages, index: byID)
-+            }
-+            let tool = ToolCall(id: "again", name: "clarify", title: "Question", argsText: nil, summary: nil,
-+                                state: .running, durationSeconds: nil)
-+            messages[messages.count - 1].parts = [.tool(tool), .text("Streaming \(turn)")]
-+            transcript.apply(.updated(ids: ["m-5000"]), messages: messages, index: byID)
-+            transcript.apply(.state, messages: messages, index: byID)
-+        }
-+        #expect(transcript.rows.first { $0.id == stable.id } === stable)
-+        verify()
-+        messages.append(message(5001))
-+        transcript.apply(.appended(ids: ["m-5001"]), messages: messages, index: index())
-+        messages.removeAll { $0.id == "m-3" || $0.id == "m-7" }
-+        transcript.apply(.removed(ids: ["m-3", "m-7"]), messages: messages, index: index())
-+        messages[1].error = "Failed"
-+        transcript.apply(.updated(ids: [messages[1].id]), messages: messages, index: index())
-+        verify()
-+        messages.reverse()
-+        transcript.apply(.reset, messages: messages, index: index())
-+        verify()
++        var sends = 0
++        target.stage(try recording()) { sends += 1 }
++        #expect(await waitUntil { sends == 1 })
++        let audio = try #require(center.draft(scope).attachments.first)
++        #expect(audio.defersUpload && !audio.isPreparing)
++        #expect(audio.isLinkedMemo == true)
++        session.noteLocalAttachments("memo", [audio])
++        let item = try #require(session.mediaSnapshot.attachments["memo"]?.first)
++        #expect(item.linkedMemoID == audio.id)
++        var plain = audio
++        plain.isLinkedMemo = nil
++        session.noteLocalAttachments("ordinary", [plain])
++        #expect(session.mediaSnapshot.attachments["ordinary"]?.first?.linkedMemoID == nil)
++        center.remove(audio.id, scope: scope)
++        let cancelled = try recording()
++        target.stage(cancelled) { sends += 1 }
++        let pending = try #require(center.draft(scope).attachments.first)
++        center.remove(pending.id, scope: scope)
++        #expect(await waitUntil { !FileManager.default.fileExists(atPath: cancelled.path) })
++        linked = false
++        let revoked = try recording()
++        target.stage(revoked) { sends += 1 }
++        #expect(!FileManager.default.fileExists(atPath: revoked.path))
++        #expect(LinkedMemoDestination(session) == nil)
++        #expect(sends == 1 && center.draft(scope).attachments.isEmpty)
 +    }
 +
 +    @Test func deviceLinksAreScopedAndForgetBothDirections() throws {
@@ -497,6 +601,79 @@ new file mode 100644
 +        #expect(!LinkedBotRow.validPrimary("agent:main:", for: "main", openClaw: true))
 +        #expect(!LinkedBotRow.validPrimary("", for: "main", openClaw: false))
 +    }
++
++    @Test func linkedSessionListFiltersOtherProfilesAndKeepsCursorAfterFilteredPage() throws {
++        let first = try LinkedSessionDirectory.parse([
++            "sessions": [["id": "primary"], ["id": "hidden", "hidden": true], ["id": "other", "profile": "otto"],
++                         ["id": "scheduled", "source": "cron"], ["id": "old", "archived": true]],
++            "total": 7
++        ], profile: "ivy", primary: "primary")
++        #expect(first.items.isEmpty)
++        let cursor = try #require(first.next)
++        let page = try LinkedSessionDirectory.parse([
++            "sessions": [["id": "studio", "profile": "ivy", "title": "Studio notes", "source": "desktop"],
++                         ["id": "studio", "profile": "ivy", "title": "Duplicate"]], "total": 7
++        ], profile: "ivy", primary: "primary", cursor: cursor)
++        #expect(page.items.map(\.id) == ["studio"])
++        #expect(page.next == nil)
++        #expect(throws: (any Error).self) {
++            _ = try LinkedSessionDirectory.parse(["sessions": []], profile: "otto", primary: "primary", cursor: cursor)
++        }
++    }
++
++    @Test func linkedOpenClawListRejectsForeignKeysAndBackgroundWork() throws {
++        let page = try LinkedSessionDirectory.parse([
++            "sessions": [["key": "agent:ivy:main"], ["key": "agent:other:studio"],
++                         ["key": "agent:ivy:wrong", "agentId": "other"],
++                         ["key": "agent:ivy:archived", "archived": true],
++                         ["key": "agent:ivy:studio", "agentId": "ivy", "label": "Studio notes"]]
++        ], profile: "ivy", primary: "agent:ivy:main", engine: .openclaw)
++        #expect(page.items.map(\.id) == ["agent:ivy:studio"])
++    }
++
++    @Test func linkedChatSummariesPreserveSourceActivityAndPreview() throws {
++        let result = try LinkedSessionDirectory.parse([
++            "sessions": [["id": "garden", "profile": "ivy", "title": "Garden", "preview": "Water on Friday",
++                          "pinned": true, "unread": true, "last_active": 1730000000, "source": "desktop"]]
++        ], profile: "ivy", primary: "home")
++        let row = try #require(result.items.first).summary(profile: "ivy")
++        #expect(row.id == "garden" && row.profile == "ivy" && row.title == "Garden")
++        #expect(row.pinned && row.unread)
++        #expect(row.lastActive?.timeIntervalSince1970 == 1730000000)
++        #expect(row.preview == "Water on Friday")
++    }
++
++    @Test func olderOpenClawGatewaysPagePastTheFirstFiftyChats() throws {
++        let rows: [JSONValue] = (0..<212).map { i in
++            ["key": .string("agent:ivy:notes-\(i)"), "label": .string("Notebook \(i)")]
++        }
++        let main = "agent:ivy:main"
++        let window = try LinkedSessionDirectory.slicePrefix(["sessions": .array(Array(rows.prefix(200)))], offset: 0, requested: 200)
++        let first = try LinkedSessionDirectory.parse(window, profile: "ivy", primary: main, engine: .openclaw)
++        #expect(first.items.count == 200)
++        let cursor = try #require(first.next)
++        let rest = try LinkedSessionDirectory.slicePrefix(["sessions": .array(rows)], offset: 200, requested: 400)
++        let last = try LinkedSessionDirectory.parse(rest, profile: "ivy", primary: main, engine: .openclaw, cursor: cursor)
++        #expect(last.items.count == 12 && last.items.last?.id == "agent:ivy:notes-211")
++        #expect(last.next == nil)
++        let capped = try LinkedSessionDirectory.slicePrefix(["sessions": .array(Array(rows.prefix(200)))], offset: 200, requested: 400)
++        let end = try LinkedSessionDirectory.parse(capped, profile: "ivy", primary: main, engine: .openclaw, cursor: cursor)
++        #expect(end.items.isEmpty && end.next == nil)
++    }
++
++    @MainActor @Test func fileOnlyReceiptKeepsLaterWordsAndCannotSettleAnotherUpload() throws {
++        let draft = LinkedBotDraft("", notice: nil) { _, _ in }
++        #expect(draft.begin(at: draft.revision) == nil)
++        let first = try #require(draft.begin(at: draft.revision, hasAttachments: true))
++        #expect(draft.validated(first, primary: "s", expected: "s", current: "s") == "")
++        draft.settle(first)
++        let second = try #require(draft.begin(at: draft.revision, hasAttachments: true))
++        draft.edit("Later")
++        draft.settle(first, returning: "Stale")
++        #expect(draft.pending == second)
++        draft.cancelValidation(second, reason: "Try again")
++        #expect(draft.text == "Later")
++    }
 +}
 diff --git a/App/Pages/More/MoreSearchUI.swift b/App/Pages/More/MoreSearchUI.swift
 --- a/App/Pages/More/MoreSearchUI.swift
@@ -543,10 +720,11 @@ diff --git a/App/Pages/More/MoreSearchUI.swift b/App/Pages/More/MoreSearchUI.swi
 diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
 --- a/HermesKit/Chat/LiveChatSession.swift
 +++ b/HermesKit/Chat/LiveChatSession.swift
-@@ -204,4 +204,9 @@
+@@ -204,4 +204,10 @@
      // MARK: Extra API for the chat screen / app model
 
 +    var usesLinkedDraft = false
++    var linkedDraftScope: String?
 +    var linkedDeliveryClosed = false
 +    var linkedCanSubmit: (() -> Bool)?
 +    private(set) var linkedSubmission: String?
@@ -556,16 +734,21 @@ diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSessi
 @@ -1549,4 +1554,5 @@
          localCounter += 1
          let localId = "local-user-" + (retryItem?.id ?? "\(localCounter)-\(UInt32.random(in: 0...UInt32.max))")
-+        if usesLinkedDraft { linkedSubmission = localId }
          AppLog.trace("send", "send \(AppLog.tag(localId)) in \(logIds): queued=\(queued), attachments=\(attachments.count), memo=\(memo != nil), voice=\(voiceContext != nil), interrupted=\(interrupted), waits for stop=\(turn.stopTerminalPending), \(memo.map(Self.memoLogWords) ?? "\(text.count) chars")")
++        if usesLinkedDraft { linkedSubmission = localId }
          if let voiceContext {
-@@ -1792,4 +1798,13 @@
+@@ -1792,4 +1799,18 @@
              }
              do {
 +                // The linked owner may have left during a busy retry on a borrowed client.
 +                if usesLinkedDraft {
-+                    guard !linkedDeliveryClosed, linkedSubmission == localId, let linkedCanSubmit else { endOwnerWait(); return }
++                    guard !linkedDeliveryClosed, linkedSubmission == localId, let linkedCanSubmit else {
++                        await detachPhotos(attached)
++                        if !attachments.isEmpty { returnAttachments(attachments, text: nil) }
++                        endOwnerWait(); return
++                    }
 +                    guard linkedCanSubmit() else {
++                        await detachPhotos(attached)
 +                        endOwnerWait()
 +                        refuse("Message not sent. Check the linked chat and try again.")
 +                        return
@@ -585,6 +768,44 @@ diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSessi
 +        if usesLinkedDraft && linkedSubmission != localId { return }
          if isCard { onDraftReturned?("", CardWire.refusedNotice(reason)); return }
          onDraftReturned?(text, reason.isEmpty ? "Your message wasn’t sent." : reason)
+diff --git a/HermesKit/Attachments/AttachmentCenter.swift b/HermesKit/Attachments/AttachmentCenter.swift
+--- a/HermesKit/Attachments/AttachmentCenter.swift
++++ b/HermesKit/Attachments/AttachmentCenter.swift
+@@ -54,4 +54,13 @@
+     static func existing(_ accountId: String) -> AttachmentCenter? { centers[accountId] }
+
++    static func forgetLinkedDrafts(destination: String) {
++        let prefix = "linked." + destination + "."
++        for center in centers.values {
++            for scope in Array(center.drafts.keys) where scope.hasPrefix(prefix) {
++                for file in center.draft(scope).attachments { center.remove(file.id, scope: scope) }
++            }
++        }
++    }
++
+     /// Sign-out / account removal (spec §6.6): uploads and preparations stop; the account's phone copies, drafts file
+     /// and media cache go. Gateway staging folders of unsent drafts stay (unreachable after sign-out).
+diff --git a/HermesKit/Chat/LiveChatSession+Attachments.swift b/HermesKit/Chat/LiveChatSession+Attachments.swift
+--- a/HermesKit/Chat/LiveChatSession+Attachments.swift
++++ b/HermesKit/Chat/LiveChatSession+Attachments.swift
+@@ -395,5 +395,6 @@
+         center.sendEnded(attachments.map(\.id))
+         // The chat's scope now (`ensureStoredId` moved an early draft to the resolved id): where the tray looks.
+-        center.returnToDraft(draftScope, profile: profile, text: text, attachments: current, setTextIfEmpty: !observing)
++        guard !linkedDeliveryClosed else { return }
++        center.returnToDraft(draftScope, profile: profile, text: text, attachments: current, setTextIfEmpty: !observing && !usesLinkedDraft)
+     }
+
+@@ -431,3 +432,4 @@
+     var draftScope: String {
++        if let linkedDraftScope { return linkedDraftScope }
+         if startsNew, listsWhenStarted, let pendingScope, messages.isEmpty, !turn.busy, queuedMessages.isEmpty {
+             return "\(account.id)|\(profile)|\(pendingScope)"
+@@ -441,3 +443,4 @@
+     func adoptEarlierDraft() {
++        guard !usesLinkedDraft else { return }
+         guard storedSessionId != nil, pendingScope == nil else { return }
+         AttachmentCenter.existing(account.id)?.moveDraft(from: "\(account.id)|\(profile)|", to: draftScope, keepTargetText: true)
 diff --git a/HermesKit/Chat/LiveChatSession+Away.swift b/HermesKit/Chat/LiveChatSession+Away.swift
 --- a/HermesKit/Chat/LiveChatSession+Away.swift
 +++ b/HermesKit/Chat/LiveChatSession+Away.swift

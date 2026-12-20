@@ -57,7 +57,7 @@ function SetupFields({
   if (!directory.numbers.length)
     return (
       <p className="settings-note">
-        Activate a voice number in the Samplehost portal. Check the price and monthly charge there, then refresh.
+        Activate a voice number in the samplehost portal. Check the price and monthly charge there, then refresh.
       </p>
     )
   return (
@@ -196,7 +196,7 @@ function SetupFields({
           Phone assistant
         </Row>
         <Row
-          detail="Applies to this assistant in Samplehost. Get permission to record. Transcripts are separate."
+          detail="Applies to this assistant in samplehost. Get permission to record. Transcripts are separate."
           right={
             <Toggle
               label="Record calls"
@@ -333,9 +333,9 @@ function AccountSettings({ profile, back }: SettingsProps) {
           <Row
             icon={ArrowUpRight}
             action={readOnly ? undefined : () => void request.run({ profile, action: 'portal' })}
-            detail="Create a Samplehost account, check rates, activate a number and get your API key."
+            detail="Create a samplehost account, check rates, activate a number and get your API key."
           >
-            Open Samplehost portal
+            Open samplehost portal
           </Row>
           {!data && !request.error && (
             <Row>
@@ -348,19 +348,19 @@ function AccountSettings({ profile, back }: SettingsProps) {
                 detail={
                   replacing
                     ? 'The current key stays in place until the new key verifies this setup. Call history stays on this Mac.'
-                    : 'Encrypted on this Mac for this gateway. The key goes only to Samplehost.'
+                    : 'Encrypted on this Mac for this gateway. The key goes only to samplehost.'
                 }
               >
                 <label>
-                  Samplehost API key
+                  samplehost API key
                   <input
                     autoFocus={replacing}
                     disabled={busy}
                     className="field"
                     autoComplete="off"
                     type="password"
-                    aria-label="Samplehost API key"
-                    placeholder="Samplehost API key"
+                    aria-label="samplehost API key"
+                    placeholder="samplehost API key"
                     value={key}
                     onChange={(e) => enter(e.target.value)}
                   />
@@ -398,7 +398,7 @@ function AccountSettings({ profile, back }: SettingsProps) {
                         }
                       }}
                     >
-                      {replacing ? 'Verify and replace' : 'Connect Samplehost'}
+                      {replacing ? 'Verify and replace' : 'Connect samplehost'}
                     </button>
                   </>
                 }
@@ -424,7 +424,7 @@ function AccountSettings({ profile, back }: SettingsProps) {
                   )
                 }
               >
-                {setup?.from || 'Samplehost connected'}
+                {setup?.from || 'samplehost connected'}
               </Row>
               {directory && <Row right={directory.balance}>Balance</Row>}
               {data.checks?.map((check) => (
@@ -446,7 +446,7 @@ function AccountSettings({ profile, back }: SettingsProps) {
                     action={busy || data.active ? undefined : () => ask('disconnect')}
                     detail="Remove the key and phone settings from this Mac. Numbers, subscriptions and local call history stay in place."
                   >
-                    Disconnect Samplehost
+                    Disconnect samplehost
                   </Row>
                 </>
               )}
@@ -456,7 +456,7 @@ function AccountSettings({ profile, back }: SettingsProps) {
             <Row action={() => void returnToCall(data.current!, data.current!.id)}>Return to active call</Row>
           )}
           {data?.active && !data.current && (
-            <Row>A call belongs to a Bot that is unavailable. Check Samplehost and reopen the original Bot.</Row>
+            <Row>A call belongs to a Bot that is unavailable. Check samplehost and reopen the original Bot.</Row>
           )}
           {readOnly && <Row>Phone setup is read-only.</Row>}
         </Section>
@@ -510,7 +510,7 @@ function AccountSettings({ profile, back }: SettingsProps) {
           <PhoneHistory calls={data.calls} choose={(call) => void returnToCall(call, call.id)} />
           {!readOnly && !data.active && (
             <Row
-              detail="Remove this Bot’s call details and transcripts on this Mac. Samplehost keeps its own records."
+              detail="Remove this Bot’s call details and transcripts on this Mac. samplehost keeps its own records."
               action={() => ask('forget')}
             >
               Clear call history

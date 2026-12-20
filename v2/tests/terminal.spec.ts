@@ -165,3 +165,4 @@ test('Terminal separates consent, keeps two tabs through a reconnect, reviews pa
  expect(sessions[5]).toEqual(sessions[0])
  expect(ended).toEqual([second])
 })
+

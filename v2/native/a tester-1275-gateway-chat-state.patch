@@ -1,0 +1,884 @@
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+index 3d1e24033..40a33a949 100644
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -221,6 +221,7 @@ final class AppModel: AppServices {
+     init(signIn: SignInService = SignInService(), readOnlyGateway: Bool = false) {
+         self.signIn = signIn
+         self.readOnlyGateway = readOnlyGateway
++        NewChatLast.migrate(savedAccountIds: signIn.savedAccounts.map(\.id))
+         offlineHub.model = self                       // [offline]
+         // [live words] The bots' names are words every memo, Dictate and Talk take can write as spelled.
+         LiveWordsVocabulary.botNames = { [weak self] in self?.bots.map(\.name) ?? [] }
+@@ -244,6 +245,16 @@ final class AppModel: AppServices {
+         }
+     }
+ 
++    #if DEBUG
++    /// Exercise thread creation without starting the account's background services or signing the test host out.
++    convenience init(testingThreadParent parent: LiveChatSession, cacheDirectory: URL) {
++        self.init()
++        account = parent.account
++        client = parent.client
++        botStore = BotStore(client: parent.client, account: parent.account, cacheDirectory: cacheDirectory, autoStart: false)
++    }
++    #endif
++
+     private var powerObserver: NSObjectProtocol?
+     private var allGatewaysObserver: NSObjectProtocol?
+ 
+@@ -920,6 +931,7 @@ final class AppModel: AppServices {
+         sessions.onProbeStats = { DebugHooks.recordText($0.text, as: "probe.txt") }
+         if DebugHooks.resetSessionsView {          // UI tests: Filter and Sort from its defaults, no lost send or draft kept
+             UserDefaults.standard.removeObject(forKey: NewChatLast.botKey)       // the New Chat sheet remembers nothing
++            UserDefaults.standard.removeObject(forKey: NewChatLast.botsKey)
+             UserDefaults.standard.removeObject(forKey: NewChatLast.projectsKey)
+             UserDefaults.standard.removeObject(forKey: NewChatLast.recentsKey)
+             sessions.setView { $0 = SessionsViewPrefs() }
+diff --git a/App/Bots/BotMuteCenter.swift b/App/Bots/BotMuteCenter.swift
+index 4d910e58f..3f10b39dc 100644
+--- a/App/Bots/BotMuteCenter.swift
++++ b/App/Bots/BotMuteCenter.swift
+@@ -75,8 +75,10 @@ final class BotMuteCenter {
+     #endif
+ 
+     /// Whether a local alert (or the peek) of `kind` for `profile` may show.
+-    func allows(kind: String, profile: String) -> Bool {
+-        guard let account = account() else { return true }
++    /// [#1263] `account` is the PushPolicy.owner tag, not GatewayAccount.id. Secondary alerts carry their own tag;
++    /// nil keeps the signed-in gateway's behavior and old mute storage remains readable.
++    func allows(kind: String, profile: String, account gateway: String? = nil) -> Bool {
++        guard let account = gateway.flatMap({ $0.isEmpty ? nil : $0 }) ?? account() else { return true }
+         return BotMutes.allows(kind: kind, account: account, profile: profile, mutes: mutes, now: now())
+     }
+ 
+diff --git a/App/Chat/Threads/AppModel+Threads.swift b/App/Chat/Threads/AppModel+Threads.swift
+index 252165a4a..28606ae48 100644
+--- a/App/Chat/Threads/AppModel+Threads.swift
++++ b/App/Chat/Threads/AppModel+Threads.swift
+@@ -11,20 +11,27 @@ final class BotChatThreads: ChatThreadsHost {
+         self.model = model
+         self.chat = chat
+         model.threadStore.observe(profile: chat.profile, owner: self) { [weak self] in
+-            self?.onChange?()
+-            self?.model?.threadPanelRenamed()
++            guard let self, self.isCurrent else { return }
++            self.onChange?()
++            self.model?.threadPanelRenamed()
+         }
+     }
+ 
++    /// Screens can stay parked after focus moves to another gateway. Never use that gateway's store for this host.
++    private var isCurrent: Bool {
++        guard let chat, let model else { return false }
++        return model.threadStore.owns(chat)
++    }
++
+     /// Every id this parent chat goes by: the one it was opened with, the one the gateway resolved it to (its newest
+     /// part after a compression), and (for bot chats only) the roster's canonical session id.
+     private var parentIds: Set<String> {
+-        guard let chat, let model else { return [] }
++        guard isCurrent, let chat, let model else { return [] }
+         return model.threadStore.parentIds(for: chat)
+     }
+ 
+     func threads() -> [ChatThread] {
+-        guard let chat, let model else { return [] }
++        guard isCurrent, let chat, let model else { return [] }
+         return model.threadStore.threads(profile: chat.profile, parentIds: parentIds, isBotChat: chat.menus.isBotChat)
+     }
+ 
+@@ -33,40 +40,42 @@ final class BotChatThreads: ChatThreadsHost {
+     }
+ 
+     func start(text: String, memo: MemoFile?, under anchor: ChatMessage?) -> String? {
+-        guard let chat, let model, let bot = model.botStore?.bot(named: chat.profile) else { return nil }
++        guard isCurrent, let chat, let model, let bot = model.botStore?.bot(named: chat.profile) else { return nil }
+         return model.threadStore.start(text: text, memo: memo, in: chat, bot: bot, anchor: anchor)
+     }
+ 
+     func startQueued(_ item: QueuedMessage, under anchor: ChatMessage?) async -> Bool {
+-        guard let chat, let model, let bot = model.botStore?.bot(named: chat.profile) else { return false }
++        guard isCurrent, let chat, let model, let bot = model.botStore?.bot(named: chat.profile) else { return false }
+         return await model.threadStore.startQueued(item, in: chat, bot: bot, anchor: anchor)
+     }
+ 
+     func open(_ key: String, from screen: ChatViewController) {
++        guard isCurrent else { return }
+         model?.openThread(key, from: screen)
+     }
+ 
+     func markSeen(_ keys: [String]) {
++        guard isCurrent else { return }
+         model?.threadStore.markSeen(keys)
+     }
+ 
+     func busyRoutingBanner() -> ThreadBusyBanner? {
+-        guard let chat, let model else { return nil }
++        guard isCurrent, let chat, let model else { return nil }
+         return model.threadStore.busyBanner(for: chat, botName: chat.botName)
+     }
+ 
+     func optOutBusyRouting() {
+-        guard let chat else { return }
++        guard isCurrent, let chat else { return }
+         model?.threadStore.optOutBusyRouting(for: chat)
+     }
+ 
+     func removeFailed(_ key: String) -> String? {
+-        guard let chat else { return nil }
++        guard isCurrent, let chat else { return nil }
+         return model?.threadStore.removeFailed(key, in: chat)
+     }
+ 
+     var tint: ThreadTint {
+-        guard let chat else { return .label2 }
++        guard isCurrent, let chat else { return .label2 }
+         let color = Head.resolve(chat.head, profile: chat.profile).color
+         // Ink and paper faces are drawn black or white (as the page asks), not in their accent (`Bot.chatsTint`).
+         if color == .ink { return .label }
+diff --git a/App/Chat/Threads/ChatViewController+Threads.swift b/App/Chat/Threads/ChatViewController+Threads.swift
+index 281444d7b..bb8cbce3c 100644
+--- a/App/Chat/Threads/ChatViewController+Threads.swift
++++ b/App/Chat/Threads/ChatViewController+Threads.swift
+@@ -218,3 +218,8 @@ extension ChatViewController {
+         // Replying in a thread is going into it: its own chat opens (the message it hangs under may be far up).
+-        if let key = host.start(text: text, under: anchor) { openThread(key: key) }
++        if let key = host.start(text: text, under: anchor) {
++            openThread(key: key)
++        } else {
++            composer.text = text
++            showNotice("Couldn’t start a thread. Your draft is still here.")
++        }
+         return true
+@@ -229,3 +234,9 @@ extension ChatViewController {
+         AppLog.trace("composer", "thread memo reply sent \(logTag): under \(AppLog.tag(anchorId))")
+-        if let key = host.start(text: text, memo: memo, under: anchor) { openThread(key: key) }
++        if let key = host.start(text: text, memo: memo, under: anchor) {
++            openThread(key: key)
++        } else {
++            composer.text = text
++            (session as? LiveChatSession)?.setMemoDraft(memo)
++            showNotice("Couldn’t start a thread. Your draft is still here.")
++        }
+         return true
+diff --git a/App/Chat/Threads/ThreadStore.swift b/App/Chat/Threads/ThreadStore.swift
+index cdf68d9e4..254e08240 100644
+--- a/App/Chat/Threads/ThreadStore.swift
++++ b/App/Chat/Threads/ThreadStore.swift
+@@ -91,2 +91,8 @@ final class ThreadStore {
+ 
++    /// Both identity checks matter: a reconnect can replace the client without changing the saved account.
++    func owns(_ parent: LiveChatSession) -> Bool {
++        guard let model, let client = model.client else { return false }
++        return parent.account.id == model.account?.id && parent.client === client
++    }
++
+     // MARK: Observing
+@@ -185,3 +191,4 @@ final class ThreadStore {
+             let result = try? await ThreadFetch.load(client: client, storedId: stored, profile: profile.isEmpty ? nil : profile)
+-            guard let self, let entry else { return }
++            guard let self, let entry, self.model?.client === client,
++                  self.entries.contains(where: { $0 === entry }) else { return }
+             entry.reading = false
+@@ -212,3 +219,3 @@ final class ThreadStore {
+                leavingOut localId: String? = nil, busyReason: String? = nil) -> String? {
+-        guard let model else { return nil }
++        guard owns(parent), let model else { return nil }
+         let parentId = parent.readSessionId
+@@ -241,4 +248,4 @@ final class ThreadStore {
+         let folder = parent.menus.cwd.flatMap { $0.isEmpty ? nil : $0 }
+-        let chat = model.freshChat(for: bot, folder: folder, shownTitle: ThreadRules.defaultTitle, extra: [:], allowsThreads: false, threadSeed: seed) { [weak self, weak entry] stored in
+-            guard let self, let entry else { return }
++        let chat = model.freshChat(for: bot, folder: folder, shownTitle: ThreadRules.defaultTitle, extra: [:], allowsThreads: false, threadSeed: seed) { [weak self, weak entry, client = parent.client, accountId = parent.account.id] stored in
++            guard let self, let entry, self.model?.client === client, self.model?.account?.id == accountId else { return }
+             entry.storedId = stored
+@@ -468,2 +475,3 @@ final class ThreadStore {
+     func takeBusySend(_ payload: BusyThreadPayload, from parent: LiveChatSession, bot: Bot) -> Bool {
++        guard owns(parent) else { return false }
+         let now = Date()
+diff --git a/App/Notifications/AppModel+Notifications.swift b/App/Notifications/AppModel+Notifications.swift
+index d3e709afd..2c18bdeee 100644
+--- a/App/Notifications/AppModel+Notifications.swift
++++ b/App/Notifications/AppModel+Notifications.swift
+@@ -478,12 +478,15 @@ extension AppModel {
+             ?? bot?.canonicalSessionId
+             ?? (NotificationRules.valid(event.sessionId) ? event.sessionId : "bot:\(profile)")
+         let who = NotificationWho(sender: sender, chat: gatewayTitle, group: "", bot: false)
++        let saved = signIn.store.stored(secondaryAccount)
+         let entry = NotificationHub.Entry(
+             who: who,
+             stored: stored,
+             profile: profile,
+             badge: "gw:\(secondaryAccount.id):\(stored)",
+-            accountId: secondaryAccount.id
++            accountId: secondaryAccount.id,
++            muteOwner: PushPolicy.owner(url: saved?.url ?? secondaryAccount.baseURL.absoluteString,
++                                        username: saved?.username ?? secondaryAccount.username ?? "")
+         )
+         let hub = NotificationHub.shared
+         let observed = hub.epoch
+diff --git a/App/Notifications/NotificationHub.swift b/App/Notifications/NotificationHub.swift
+index 5b509a7c2..adfde2492 100644
+--- a/App/Notifications/NotificationHub.swift
++++ b/App/Notifications/NotificationHub.swift
+@@ -22,6 +22,8 @@ import UIKit
+         var badge: String
+         /// [all-gateways] Owning gateway account id when the alert comes from a pooled secondary gateway.
+         var accountId: String? = nil
++        /// PushPolicy.owner, the identity used by existing mute storage (not the navigation account id).
++        var muteOwner: String? = nil
+     }
+ 
+     /// Opens a chat (stored id, bot profile). Nil until the signed-in app is up: a tap that cold-launched waits in `pending`.
+@@ -391,12 +393,12 @@ import UIKit
+         let active = UIApplication.shared.applicationState == .active
+         let entry = entry ?? directory[session]
+         // Per-bot Mute on this iPhone: a muted bot's finished replies neither alert nor peek; approvals still do.
+-        guard BotMuteCenter.shared.allows(kind: kind, profile: entry?.profile ?? "") else {
++        guard BotMuteCenter.shared.allows(kind: kind, profile: entry?.profile ?? "", account: entry?.muteOwner) else {
+             AppLog.note("notify", "muted \(kind) \(AppLog.tag(session))")
+             return false
+         }
+         // [project-mute] The chat's project is on Only When It Needs Me or Mute: no alert and no peek for what it quiets.
+-        guard ProjectMuteCenter.shared.allows(kind: kind, session: entry?.stored ?? session) else {
++        guard ProjectMuteCenter.shared.allows(kind: kind, session: entry?.stored ?? session, account: entry?.muteOwner) else {
+             AppLog.note("notify", "project quiets \(kind) \(AppLog.tag(session))")
+             return false
+         }
+@@ -421,7 +423,7 @@ import UIKit
+             content.threadIdentifier = entryAccountId.map { "gw:\($0):\(stored)" } ?? stored
+         }
+         content.userInfo = NotificationText.localInfo(session: session, stored: stored, request: request, kind: kind,
+-                                                      profile: entry?.profile ?? "", accountId: entryAccountId)
++                                                      profile: entry?.profile ?? "", accountId: entryAccountId, muteOwner: entry?.muteOwner)
+         let command = kind == "approval.request" ? NotificationText.commandSummary(text ?? "") : ""
+         if prefs.previews, NotificationText.approvable(command), NotificationRules.valid(session), !request.isEmpty {
+             content.categoryIdentifier = Self.localApprovalCategory
+@@ -620,12 +622,14 @@ import UIKit
+         // Only local notifications carry a trusted gateway id. Remote taps use the push owner check.
+         let gatewayAccountId = isRemote || info["dispatch"] != nil
+             ? nil : (info["gatewayAccountId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
++        let muteOwner = gatewayAccountId == nil ? nil : info["botMuteOwner"] as? String
+         // Per-bot Mute: a muted bot's finished reply shows nothing while the app is open (the extension already made it quiet).
+-        if let profile = target?.profile ?? (gatewayAccountId == nil ? directory[session]?.profile : nil), !BotMuteCenter.shared.allows(kind: muteKind, profile: profile) {
++        if let profile = target?.profile ?? (gatewayAccountId == nil ? directory[session]?.profile : nil),
++           !BotMuteCenter.shared.allows(kind: muteKind, profile: profile, account: muteOwner) {
+             return suppressPresentation("bot muted", session: session)
+         }
+         // [project-mute] As a muted bot's: the extension already made it quiet, and it shows nothing in the open app.
+-        if !projectMutes.allows(kind: muteKind, session: session) {
++        if !projectMutes.allows(kind: muteKind, session: session, account: muteOwner) {
+             return suppressPresentation("project quiets it", session: session)
+         }
+         // [mac] Stress test 2026-10-28 #31: a Mac app runs while another app is in front, where the window (and a peek in
+diff --git a/App/Root/PaneRouter.swift b/App/Root/PaneRouter.swift
+index 2f51d4095..cb5d024cf 100644
+--- a/App/Root/PaneRouter.swift
++++ b/App/Root/PaneRouter.swift
+@@ -274,7 +274,8 @@ extension MainTabController {
+             if live.menus.isBotChat {
+                 bot = ScopedBotKey(accountId: live.account.id, profile: live.profile)
+             } else if let id = live.storedSessionId ?? live.resolvedStoredId {
+-                session = live.profile + "\u{1F}" + id
++                session = SessionsViewController.onShowKey(profile: live.profile, storedId: id, chatAccount: live.account.id,
++                                                           listAccount: services.account?.id)   // [#1263] only this gateway's rows
+             }
+         } else if let chat = root as? ChatViewController, let group = chat.session as? ChatRoomSurface {
+             room = group.roomKey   // [groups] a group chat marks its row in the Bots list too
+diff --git a/App/Sessions/ProjectMuteCenter.swift b/App/Sessions/ProjectMuteCenter.swift
+index 4cb94e04a..9083ecf7b 100644
+--- a/App/Sessions/ProjectMuteCenter.swift
++++ b/App/Sessions/ProjectMuteCenter.swift
+@@ -47,8 +47,8 @@ final class ProjectMuteCenter {
+     }
+ 
+     /// Whether a local alert (or the peek) of `kind` for the chat `session` (its stored id) may show.
+-    func allows(kind: String, session: String) -> Bool {
+-        guard let account = account() else { return true }
++    func allows(kind: String, session: String, account owner: String? = nil) -> Bool {
++        guard let account = owner ?? account() else { return true }
+         return ProjectMutes.allows(kind: kind, account: account, session: session, levels: levels)
+     }
+ }
+diff --git a/App/Sessions/SessionsOrganizer.swift b/App/Sessions/SessionsOrganizer.swift
+index d2c2b47ba..87b787360 100644
+--- a/App/Sessions/SessionsOrganizer.swift
++++ b/App/Sessions/SessionsOrganizer.swift
+@@ -596,3 +596,3 @@ extension AppModel: SessionsServices {}
+     /// The New Chat sheet. The sheet itself is dismissed, and the pick delivered once, as `chooseBot` does.
+-    private func presentNewChat(projects: [SessionProjectEntry], picked: String?) {
++    private func presentNewChat(projects: [SessionProjectEntry], picked: String?, choosingProject: Bool = false) {
+         // Hidden bots are left out, as the chips leave them out (Hermes and the picked chip's bot are always offered).
+@@ -602,2 +602,3 @@ extension AppModel: SessionsServices {}
+         guard let host = presenter, !ordered.isEmpty else { newChat(profile: picked ?? "default"); return }
++        guard let account = store?.account.id ?? services.account?.id, !account.isEmpty else { return }
+         final class Box { weak var sheet: UINavigationController?; var delivered = false; var bot = "" }
+@@ -611,12 +612,18 @@ extension AppModel: SessionsServices {}
+             box.delivered = true
++            // A pending dismissal must not start a chat on a newly focused gateway.
++            guard let self, self.services.account?.id == account else { return }
+             // New Project…: the New Project alert for the lit bot, then the chat starts in the project made.
+             if project == NewChatSheetView.newProjectTag {
+-                NewChatLast.note(bot: bot, project: NewChatLast.project(for: bot).flatMap { $0 == NewChatLast.none ? nil : $0 })
+-                self?.newProject(profile: bot, startsChat: true)
++                let last = NewChatLast.project(for: bot, account: account)
++                NewChatLast.note(bot: bot, project: last == NewChatLast.none ? nil : last, account: account)
++                self.newProject(profile: bot, startsChat: true)
+                 return
+             }
+-            if self?.drawerOpen == nil || project == nil { NewChatLast.note(bot: bot, project: project) }
+-            if let project { self?.newChat(inProject: project, profile: bot) } else { self?.newChat(profile: bot) }
++            // A project chosen from the drawer or a draft is remembered after its bot is resolved.
++            if project == nil || (!choosingProject && self.drawerOpen == nil) {
++                NewChatLast.note(bot: bot, project: project, account: account)
++            }
++            if let project { self.newChat(inProject: project, profile: bot) } else { self.newChat(profile: bot) }
+         }
+-        let opensOn = NewChatLast.opensOn(picked: picked, last: NewChatLast.bot, among: ordered.map(\.id))
++        let opensOn = NewChatLast.opensOn(picked: picked, last: NewChatLast.bot(account: account), among: ordered.map(\.id))
+         let pick: (String, String?) -> Void = { bot, project in
+@@ -632,3 +639,3 @@ extension AppModel: SessionsServices {}
+         let recent: (String) -> [String] = { bot in
+-            favorites + NewChatLast.recents(for: bot) + chats.filter { $0.profile == bot }.map {
++            favorites + NewChatLast.recents(for: bot, account: account) + chats.filter { $0.profile == bot }.map {
+                 SessionProjects.key(cwd: $0.cwd, profile: bot, projectsByProfile: byProfile)
+@@ -642,3 +649,3 @@ extension AppModel: SessionsServices {}
+             let all = NewChatKeysPage(rootView: AnyView(HQScaledRoot(NewChatAllProjectsView(projects: projects, looks: looks, botName: name,
+-                                                                                           last: NewChatLast.project(for: bot)) { pick(bot, $0) })))
++                                                                                           last: NewChatLast.project(for: bot, account: account)) { pick(bot, $0) })))
+             let allTitle = NewChatSheetView.allTitle(projects)
+@@ -653,4 +660,4 @@ extension AppModel: SessionsServices {}
+         box.bot = opensOn
+-        let view = NewChatSheetView(bots: ordered, projects: projects, looks: looks, bot: opensOn, recent: recent, start: pick, showAll: showAll,
+-                                    onBot: { box.bot = $0 })
++        let view = NewChatSheetView(bots: ordered, projects: projects, looks: looks, bot: opensOn, recent: recent, start: pick, showAll: showAll, account: account,
++                                    onBot: { box.bot = $0 }, choosingProject: choosingProject)
+         let page = NewChatKeysPage(rootView: AnyView(HQScaledRoot(view)))
+@@ -717,3 +724,3 @@ extension AppModel: SessionsServices {}
+                       ProjectSheets.canStartChat(store: store, key: key, hasBots: true) else { return }
+-                NewChatLast.note(bot: id, project: key)
++                NewChatLast.note(bot: id, project: key, account: store.account.id)
+                 self.newChat(profile: id, folder: folder, start: store.projectNewChat(key).createParams)
+@@ -1395,4 +1402,6 @@ struct NewChatSheetView: View {
+     var showAll: (_ bot: String) -> Void = { _ in }
++    let account: String
+     /// The lit bot changed (the sheet's Return starts the chat with it).
+     var onBot: (_ bot: String) -> Void = { _ in }
++    var choosingProject = false
+ 
+@@ -1453,3 +1462,3 @@ struct NewChatSheetView: View {
+         let listed = NewChatLast.shown(all: projects.map(\.key), recent: recent(bot))
+-        let last = NewChatLast.project(for: bot)
++        let last = NewChatLast.project(for: bot, account: account)
+         // [own-folder] Saved projects under their heading; folders Hermes found (nobody saved them) under their own.
+diff --git a/App/Sessions/SessionsViewController.swift b/App/Sessions/SessionsViewController.swift
+index b51d0c749..e55b80573 100644
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -2604,7 +2604,15 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+     /// Two panes: the row of the chat on show stays marked while the list shows.
+     private var paneKeepsSelection = false
+     /// The chat the right pane shows (kept so the mark comes back after the list reloads).
+-    private var onShowKey: String?
++    private(set) var onShowKey: String?
++
++    /// [#1263] The row key the list marks "on show" for the chat in the right pane: nil unless that chat is on the
++    /// gateway this list shows. Two gateways can hold a bot of the same profile name (and the same stored id), and a
++    /// row's key carries no gateway.
++    nonisolated static func onShowKey(profile: String, storedId: String, chatAccount: String, listAccount: String?) -> String? {
++        guard !chatAccount.isEmpty, chatAccount == listAccount else { return nil }
++        return profile + "\u{1F}" + storedId
++    }
+ 
+     /// Marks the row of the chat the right pane shows (`key`: profile + stored id); nil clears it.
+     func markOnShow(_ key: String?, keepsSelection: Bool) {
+diff --git a/App/Settings/AppPreferences.swift b/App/Settings/AppPreferences.swift
+index c401e0e25..97ad1cc52 100644
+--- a/App/Settings/AppPreferences.swift
++++ b/App/Settings/AppPreferences.swift
+@@ -155,27 +155,79 @@ enum NewChatLast {
+     /// The stored word for No Project (a project's key is a folder path, never empty).
+     nonisolated static let none = ""
+ 
+-    static var bot: String? { UserDefaults.standard.string(forKey: botKey) }
++    static let botsKey = "hqn.newChat.lastBotsByAccount"
++
++    private static func entryKey(_ bot: String, account: String?) -> String {
++        guard let account, !account.isEmpty else { return bot }
++        return ScopedBotKey(accountId: account, profile: bot).wireKey
++    }
++
++    /// Run at launch, before a sheet can read these choices. Only one saved gateway proves legacy ownership.
++    static func migrate(savedAccountIds: [String], defaults: UserDefaults = .standard) {
++        let account = savedAccountIds.count == 1 ? savedAccountIds[0] : nil
++        let oldProjects = defaults.dictionary(forKey: projectsKey) as? [String: String] ?? [:]
++        var projects = oldProjects
++        for (profile, project) in oldProjects where ScopedBotKey(wireKey: profile) == nil {
++            if let account {
++                let key = entryKey(profile, account: account)
++                if projects[key] == nil { projects[key] = project }
++            }
++            projects[profile] = nil
++        }
++        if projects != oldProjects { defaults.set(projects, forKey: projectsKey) }
++        let oldRecents = defaults.dictionary(forKey: recentsKey) as? [String: [String]] ?? [:]
++        var recents = oldRecents
++        for (profile, recent) in oldRecents where ScopedBotKey(wireKey: profile) == nil {
++            if let account {
++                let key = entryKey(profile, account: account)
++                if recents[key] == nil { recents[key] = recent }
++            }
++            recents[profile] = nil
++        }
++        if recents != oldRecents { defaults.set(recents, forKey: recentsKey) }
++        if let old = defaults.string(forKey: botKey) {
++            if let account {
++                var bots = defaults.dictionary(forKey: botsKey) as? [String: String] ?? [:]
++                if bots[account] == nil {
++                    bots[account] = old
++                    defaults.set(bots, forKey: botsKey)
++                }
++            }
++            defaults.removeObject(forKey: botKey)
++        }
++    }
+ 
+-    /// The project `bot` last started in: a key, `none`, or nil when it has started nothing from the sheet.
+-    static func project(for bot: String) -> String? {
+-        (UserDefaults.standard.dictionary(forKey: projectsKey) as? [String: String])?[bot]
++    static func bot(account: String? = nil, defaults: UserDefaults = .standard) -> String? {
++        guard let account, !account.isEmpty else { return defaults.string(forKey: botKey) }
++        return (defaults.dictionary(forKey: botsKey) as? [String: String])?[account]
+     }
+ 
+-    static func note(bot: String, project: String?) {
+-        UserDefaults.standard.set(bot, forKey: botKey)
+-        var all = (UserDefaults.standard.dictionary(forKey: projectsKey) as? [String: String]) ?? [:]
+-        all[bot] = project ?? none
+-        UserDefaults.standard.set(all, forKey: projectsKey)
++    /// The project `bot` last started in on this gateway: a key, `none`, or nil when never used.
++    static func project(for bot: String, account: String? = nil, defaults: UserDefaults = .standard) -> String? {
++        return (defaults.dictionary(forKey: projectsKey) as? [String: String])?[entryKey(bot, account: account)]
++    }
++
++    static func note(bot: String, project: String?, account: String? = nil, defaults: UserDefaults = .standard) {
++        if let account, !account.isEmpty {
++            var bots = defaults.dictionary(forKey: botsKey) as? [String: String] ?? [:]
++            bots[account] = bot
++            defaults.set(bots, forKey: botsKey)
++        } else {
++            defaults.set(bot, forKey: botKey)
++        }
++        let key = entryKey(bot, account: account)
++        var all = (defaults.dictionary(forKey: projectsKey) as? [String: String]) ?? [:]
++        all[key] = project ?? none
++        defaults.set(all, forKey: projectsKey)
+         guard let project else { return }
+-        var recents = (UserDefaults.standard.dictionary(forKey: recentsKey) as? [String: [String]]) ?? [:]
+-        recents[bot] = Array(([project] + (recents[bot] ?? []).filter { $0 != project }).prefix(8))
+-        UserDefaults.standard.set(recents, forKey: recentsKey)
++        var recents = (defaults.dictionary(forKey: recentsKey) as? [String: [String]]) ?? [:]
++        recents[key] = Array(([project] + (recents[key] ?? []).filter { $0 != project }).prefix(8))
++        defaults.set(recents, forKey: recentsKey)
+     }
+ 
+-    /// The projects `bot` started chats in from the sheet, newest first.
+-    static func recents(for bot: String) -> [String] {
+-        ((UserDefaults.standard.dictionary(forKey: recentsKey) as? [String: [String]]) ?? [:])[bot] ?? []
++    /// The projects `bot` started chats in on this gateway, newest first.
++    static func recents(for bot: String, account: String? = nil, defaults: UserDefaults = .standard) -> [String] {
++        return (defaults.dictionary(forKey: recentsKey) as? [String: [String]])?[entryKey(bot, account: account)] ?? []
+     }
+ 
+     /// The projects the sheet lists, from `all` (their keys, in the list's own order): every one while there are few;
+diff --git a/HermesKit/Push/NotificationText.swift b/HermesKit/Push/NotificationText.swift
+index 78e051363..32059ef1f 100644
+--- a/HermesKit/Push/NotificationText.swift
++++ b/HermesKit/Push/NotificationText.swift
+@@ -38,10 +38,11 @@ nonisolated enum NotificationText {
+     /// A local alert's userInfo: the chat a tap opens, the request an Approve/Deny answers and (D22) the bot's profile
+     /// (its avatar key, as the renderer names it), so the answer goes to that bot's own profile.
+     static func localInfo(session: String, stored: String, request: String, kind: String, profile: String,
+-                          accountId: String? = nil) -> [String: String] {
++                          accountId: String? = nil, muteOwner: String? = nil) -> [String: String] {
+         var info = ["session": session, "stored": stored, "request": request, "kind": kind, "profile": profile]
+         if let accountId, !accountId.isEmpty {
+             info["gatewayAccountId"] = accountId
++            if let muteOwner, !muteOwner.isEmpty { info["botMuteOwner"] = muteOwner }
+         }
+         return info
+     }
+diff --git a/Tests/Chat/FailedThreadRemovalTests.swift b/Tests/Chat/FailedThreadRemovalTests.swift
+index 771e98ffe..d6d046126 100644
+--- a/Tests/Chat/FailedThreadRemovalTests.swift
++++ b/Tests/Chat/FailedThreadRemovalTests.swift
+@@ -4,17 +4,27 @@ import Testing
+ 
+ @Suite(.serialized) @MainActor struct FailedThreadRemovalTests {
+     @Test func removingLocalFailureReturnsTextAndNotifiesItsParent() async throws {
+-        let model = AppModel()
+-        let store = ThreadStore(model: model)
+         let h = try ChatHarness(stored: "demo-parent")
+         let parent = h.make()
++        let model = AppModel(testingThreadParent: parent, cacheDirectory: BotsTest.tempDirectory())
++        defer { model.threadStore.reset(); model.botStore?.stop() }
++        let client = try #require(parent.client as? FakeGatewayClient)
++        client.onCall { method, _ in
++            if method == "session.create" { throw RPCError(code: 4001, message: "invalid_params", data: nil) }
++            return [:]
++        }
++        let store = model.threadStore
+         let other = try ChatHarness(stored: "demo-other").make()
+         let bot = Bot(id: "default", name: "Otto", role: nil, preview: nil, lastActive: nil,
+                       isWorking: false, unread: false, pinned: false, pinOrder: nil, sectionName: nil,
+                       hidden: false, canonicalSessionId: "demo-parent", head: nil)
+         let key = try #require(store.start(text: "Keep the blue kite", in: parent, bot: bot, anchor: nil))
+-        // No connected client: a local failed line, not a stored session to delete.
++        // A refused create remains a local failure, not a stored session to delete.
++        try #require(await waitUntil {
++            store.threads(profile: "default", parentIds: ["demo-parent"], isBotChat: false).first?.problem != nil
++        })
+         let failed = try #require(store.threads(profile: "default", parentIds: ["demo-parent"], isBotChat: false).first)
++        #expect(!client.calls("session.create").isEmpty)
+         #expect(failed.storedId == nil && failed.problem != nil)
+         #expect(store.removeFailed(key, in: other) == nil)
+         // Let the start notification drain before watching removal.
+diff --git a/Tests/Gateways/SameProfileFollowUpsTests.swift b/Tests/Gateways/SameProfileFollowUpsTests.swift
+new file mode 100644
+index 000000000..72b3187ce
+--- /dev/null
++++ b/Tests/Gateways/SameProfileFollowUpsTests.swift
+@@ -0,0 +1,187 @@
++import Testing
++import UIKit
++@testable import HermesHQNative
++
++/// [#1263] Follow-ups: two saved gateways can each have a bot named `default`. What was keyed by the profile name alone
++/// (the Sessions list's "on show" row, what the New Chat sheet remembers, a Mute for an alert from a second gateway)
++/// must tell the two apart. Old saved data, which has no gateway in it, stays readable.
++@Suite("Same profile on two gateways: follow-ups", .serialized) @MainActor struct SameProfileFollowUpsTests {
++    private static let accountA = GatewayAccount(id: "http://127.0.0.1:9711|a", baseURL: URL(string: "http://127.0.0.1:9711")!,
++                                                 kind: .password, username: "a", label: "gateway-a")
++    private static let accountB = GatewayAccount(id: "http://127.0.0.1:9712|b", baseURL: URL(string: "http://127.0.0.1:9712")!,
++                                                 kind: .password, username: "b", label: "gateway-b")
++
++    private static func live(_ account: GatewayAccount, stored: String) -> LiveChatSession {
++        let session = LiveChatSession(client: FakeGatewayClient(), account: account, profile: "default", storedSessionId: stored,
++                                      title: account.label, head: nil, cache: makeTempCache(), resolveSessionId: nil,
++                                      frameMode: .manual)
++        session.menus.isBotChat = false
++        return session
++    }
++
++    private static func defaults(_ name: String) -> UserDefaults {
++        let suite = "hqn.tests.1263.\(name)"
++        let defaults = UserDefaults(suiteName: suite)!
++        defaults.removePersistentDomain(forName: suite)
++        return defaults
++    }
++
++    // MARK: Sessions' "already on show"
++
++    @Test func onShowRowIsMarkedOnlyOnTheListsOwnGateway() {
++        let key = SessionsViewController.onShowKey(profile: "default", storedId: "s1", chatAccount: Self.accountA.id, listAccount: Self.accountA.id)
++        #expect(key == "default\u{1F}s1")
++        #expect(SessionsViewController.onShowKey(profile: "default", storedId: "s1", chatAccount: Self.accountB.id, listAccount: Self.accountA.id) == nil,
++                "gateway B's chat with the same profile and stored id is not a row of A's list")
++        #expect(SessionsViewController.onShowKey(profile: "default", storedId: "s1", chatAccount: Self.accountA.id, listAccount: nil) == nil)
++    }
++
++    @Test func paneMarksOnlyTheFocusedGatewaysRow() throws {
++        let rig = try PaneRouterTests.rig()
++        defer { rig.close() }
++        let services = try #require(rig.tabs.services as? FakeAppServices)
++        services.account = Self.accountA
++        let b = ChatViewController(session: Self.live(Self.accountB, stored: "same-id"))
++        b.loadViewIfNeeded()
++        rig.tabs.sessionsViewController.openDetail(b, animated: false)
++        rig.tabs.paneSelectionChanged()
++        #expect(rig.tabs.sessionsViewController.onShowKey == nil, "B's chat is on show, the list is A's")
++
++        let a = ChatViewController(session: Self.live(Self.accountA, stored: "same-id"))
++        a.loadViewIfNeeded()
++        rig.tabs.sessionsViewController.openDetail(a, animated: false)
++        rig.tabs.paneSelectionChanged()
++        #expect(rig.tabs.sessionsViewController.onShowKey == "default\u{1F}same-id")
++
++        services.account = Self.accountB   // focus moves to B while A's chat stays on the right
++        rig.tabs.paneSelectionChanged()
++        #expect(rig.tabs.sessionsViewController.onShowKey == nil)
++    }
++
++    // MARK: New Chat's memory
++
++    @Test func newChatRemembersPerGateway() {
++        let defaults = Self.defaults("newchat")
++        let a = Self.accountA.id, b = Self.accountB.id
++        NewChatLast.note(bot: "default", project: "/work/alpha", account: a, defaults: defaults)
++        #expect(NewChatLast.project(for: "default", account: a, defaults: defaults) == "/work/alpha")
++        #expect(NewChatLast.project(for: "default", account: b, defaults: defaults) == nil, "B's default has started nothing")
++        #expect(NewChatLast.recents(for: "default", account: b, defaults: defaults).isEmpty)
++        #expect(NewChatLast.bot(account: a, defaults: defaults) == "default")
++        #expect(NewChatLast.bot(account: b, defaults: defaults) == nil, "the last bot was on A")
++
++        NewChatLast.note(bot: "default", project: "/work/beta", account: b, defaults: defaults)
++        NewChatLast.note(bot: "default", project: nil, account: a, defaults: defaults)
++        #expect(NewChatLast.project(for: "default", account: b, defaults: defaults) == "/work/beta")
++        #expect(NewChatLast.project(for: "default", account: a, defaults: defaults) == NewChatLast.none, "A's last was No Project")
++        #expect(NewChatLast.recents(for: "default", account: a, defaults: defaults) == ["/work/alpha"])
++        #expect(NewChatLast.recents(for: "default", account: b, defaults: defaults) == ["/work/beta"])
++        #expect(NewChatLast.bot(account: a, defaults: defaults) == "default" && NewChatLast.bot(account: b, defaults: defaults) == "default")
++    }
++
++    @Test func newChatKeepsReadingWhatAnOlderBuildSaved() {
++        let defaults = Self.defaults("legacy")
++        defaults.set("default", forKey: NewChatLast.botKey)
++        defaults.set(["default": "/work/old"], forKey: NewChatLast.projectsKey)
++        defaults.set(["default": ["/work/old", "/work/older"]], forKey: NewChatLast.recentsKey)
++        let a = Self.accountA.id
++        NewChatLast.migrate(savedAccountIds: [a], defaults: defaults)
++        // B can read first: migration still belongs to the only saved gateway, A.
++        #expect(NewChatLast.bot(account: Self.accountB.id, defaults: defaults) == nil)
++        #expect(NewChatLast.bot(account: a, defaults: defaults) == "default")
++        #expect(NewChatLast.project(for: "default", account: a, defaults: defaults) == "/work/old")
++        #expect(NewChatLast.recents(for: "default", account: a, defaults: defaults) == ["/work/old", "/work/older"])
++        #expect(NewChatLast.bot(account: Self.accountB.id, defaults: defaults) == nil)
++        #expect(NewChatLast.project(for: "default", account: Self.accountB.id, defaults: defaults) == nil,
++                "the single saved gateway, not the first reader, owns the legacy choice")
++        #expect(NewChatLast.recents(for: "default", account: Self.accountB.id, defaults: defaults).isEmpty)
++        // New choices retain the migrated history only on the gateway that claimed it.
++        NewChatLast.note(bot: "default", project: "/work/new", account: a, defaults: defaults)
++        #expect(NewChatLast.recents(for: "default", account: a, defaults: defaults) == ["/work/new", "/work/old", "/work/older"])
++        #expect(NewChatLast.project(for: "default", account: Self.accountB.id, defaults: defaults) == nil)
++        #expect(NewChatLast.recents(for: "default", account: Self.accountB.id, defaults: defaults).isEmpty)
++    }
++
++    @Test func legacyNoProjectAndRecentsMigrateWithoutReplacingScopedChoices() {
++        let defaults = Self.defaults("legacy-none")
++        let a = Self.accountA.id, b = Self.accountB.id
++        NewChatLast.note(bot: "default", project: "/work/new", account: a, defaults: defaults)
++        var projects = defaults.dictionary(forKey: NewChatLast.projectsKey) as! [String: String]
++        projects["default"] = NewChatLast.none
++        defaults.set(projects, forKey: NewChatLast.projectsKey)
++        var recents = defaults.dictionary(forKey: NewChatLast.recentsKey) as! [String: [String]]
++        recents["default"] = ["/work/old"]
++        defaults.set(recents, forKey: NewChatLast.recentsKey)
++        NewChatLast.migrate(savedAccountIds: [a], defaults: defaults)
++        #expect(NewChatLast.project(for: "default", account: a, defaults: defaults) == "/work/new")
++        #expect(NewChatLast.recents(for: "default", account: a, defaults: defaults) == ["/work/new"])
++        #expect(NewChatLast.project(for: "default", account: b, defaults: defaults) == nil)
++
++        let old = Self.defaults("legacy-no-project")
++        old.set(["default": NewChatLast.none], forKey: NewChatLast.projectsKey)
++        old.set(["default": ["/work/old"]], forKey: NewChatLast.recentsKey)
++        NewChatLast.migrate(savedAccountIds: [a], defaults: old)
++        #expect(NewChatLast.project(for: "default", account: a, defaults: old) == NewChatLast.none)
++        #expect(NewChatLast.recents(for: "default", account: a, defaults: old) == ["/work/old"])
++        #expect(NewChatLast.recents(for: "default", account: b, defaults: old).isEmpty)
++    }
++
++    // ThreadStore is account-local, not a persisted global map. Both switch paths call reset before activation.
++    @Test func threadStoreResetDropsThePreviousGatewaysSameProfileState() {
++        let model = AppModel()
++        let store = model.threadStore
++        let a = Self.live(Self.accountA, stored: "same-id")
++        let b = Self.live(Self.accountB, stored: "same-id")
++        a.menus.isBotChat = true
++        b.menus.isBotChat = true
++        store.restoreReconciliationNote(for: a, note: "gateway A note")
++        #expect(store.consumeReconciliationNote(for: a) == "gateway A note")
++        store.restoreReconciliationNote(for: a, note: "gateway A note")
++        store.reset() // AppModel.tearDown, used by activateSwitched and activatePromoted.
++        #expect(store.consumeReconciliationNote(for: b) == nil)
++        #expect(store.threads(profile: "default", parentIds: ["same-id"]).isEmpty)
++        store.restoreReconciliationNote(for: b, note: "gateway B note")
++        #expect(store.consumeReconciliationNote(for: b) == "gateway B note")
++        store.reset()
++        #expect(store.consumeReconciliationNote(for: a) == nil)
++    }
++
++    // MARK: Mute on an alert from a second gateway
++
++    private final class Memory: @unchecked Sendable { var data: Data? }
++
++    @Test func aSecondGatewaysAlertIsMutedByItsOwnMute() {
++        let memory = Memory()
++        let defaults = Self.defaults("mute")
++        let center = BotMuteCenter(storage: .init(load: { memory.data }, save: { memory.data = $0 }), defaults: defaults)
++        let ownerA = PushPolicy.owner(url: Self.accountA.baseURL.absoluteString, username: Self.accountA.username ?? "")
++        let ownerB = PushPolicy.owner(url: Self.accountB.baseURL.absoluteString, username: Self.accountB.username ?? "")
++        #expect(ownerA != Self.accountA.id && ownerB != Self.accountB.id && ownerA != ownerB)
++        // Gateway B's `default` was muted while B had focus. Mute storage uses push-owner hashes, not routing IDs.
++        center.account = { ownerB }
++        center.set("default", .forever)
++        let entry = NotificationHub.Entry(who: NotificationWho(), stored: "same-id", profile: "default", badge: "secondary",
++                                          accountId: Self.accountB.id, muteOwner: ownerB)
++        let info = NotificationText.localInfo(session: "runtime", stored: entry.stored, request: "", kind: "message.complete",
++                                               profile: entry.profile, accountId: entry.accountId, muteOwner: entry.muteOwner)
++        #expect(info["gatewayAccountId"] == Self.accountB.id)
++        #expect(info["botMuteOwner"] == ownerB, "foreground presentation keeps the mute identity separate from navigation")
++        #expect(BotMutes.decode(memory.data)[BotMutes.key(account: ownerB, profile: "default")] == .forever)
++        // Now A has focus and B is a pooled secondary gateway.
++        center.account = { ownerA }
++        #expect(!center.allows(kind: "message.complete", profile: entry.profile, account: entry.muteOwner), "B's muted default stays quiet")
++        #expect(!center.allows(kind: "message.complete", profile: entry.profile, account: info["botMuteOwner"]))
++        #expect(center.allows(kind: "message.complete", profile: "default", account: ownerA), "A's default is not muted")
++        #expect(center.allows(kind: "message.complete", profile: "default"), "no gateway named: the focused one's")
++        #expect(center.allows(kind: "approval.request", profile: "default", account: ownerB), "approvals still alert")
++        #expect(center.allows(kind: "turnError", profile: "default", account: ownerB), "failures still alert")
++
++        // And the other way round: A's mute must not silence B's alert.
++        center.set("default", .forever)
++        center.account = { ownerB }
++        center.set("default", nil)
++        center.account = { ownerA }
++        #expect(center.allows(kind: "message.complete", profile: "default", account: ownerB))
++        #expect(!center.allows(kind: "message.complete", profile: "default"))
++    }
++}
+diff --git a/Tests/Gateways/SameProfileReviewTests.swift b/Tests/Gateways/SameProfileReviewTests.swift
+new file mode 100644
+index 000000000..f4132eb1a
+--- /dev/null
++++ b/Tests/Gateways/SameProfileReviewTests.swift
+@@ -0,0 +1,139 @@
++import Testing
++import UIKit
++import UserNotifications
++@testable import HermesHQNative
++
++@Suite(.serialized) @MainActor struct SameProfileReviewTests {
++    private func gateway(_ label: String, store: AccountStore) throws -> FakeGatewayClient {
++        let host = "\(UUID().uuidString.lowercased()).example.com"
++        let saved = StoredAccount(url: "https://\(host)", username: "demo",
++                                  cookies: [SavedCookie(name: "session", value: "fixture", domain: host, secure: true)], label: label)
++        try store.save(saved)
++        let client = FakeGatewayClient(account: try #require(saved.gatewayAccount))
++        client.onRest { path, _ in
++            if path.contains("messages") {
++                return Data(#"{"session_id":"same-id","messages":[{"role":"assistant","content":"A demo reply","id":1}],"total":1}"#.utf8)
++            }
++            return Data(#"{"sessions":[]}"#.utf8)
++        }
++        client.onCall { method, _ in
++            switch method {
++            case "profiles.list": return ["profiles": [["name": "default", "display_name": .string(label),
++                                                          "canonical_session": ["id": "same-id"]]]]
++            case "session.list", "session.active_list": return ["sessions": []]
++            case "session.resume", "session.activate":
++                return ["session_id": "same-id", "stored_session_id": "same-id", "profile": "default",
++                        "messages": [["role": "assistant", "content": "A demo reply", "row_id": 1]], "info": [:]]
++            default: return [:]
++            }
++        }
++        return client
++    }
++
++    @Test func retainedHostRefusesAfterRealPromotionAndKeepsDraftAndQueue() async throws {
++        let vault = AccountVault(service: "hq.tests.thread-owner.\(UUID())", signedOutKey: UUID().uuidString)
++        defer { vault.removeAll() }
++        let store = AccountStore(vault: vault)
++        let a = try gateway("gateway A", store: store), b = try gateway("gateway B", store: store)
++        _ = try store.select(a.account)
++        let signIn = SignInService(store: store)
++        signIn.debugClientFactory = { $0.id == a.account.id ? a : b }
++        let model = AppModel(signIn: signIn)
++        model.activate(a.account)
++        defer { model.signOut(); model.gatewayPool.tearDownAll() }
++        try #require(await waitUntil { model.botStore?.bot(named: "default") != nil })
++        let botA = try #require(model.botStore?.bot(named: "default"))
++        let chat = try #require(model.chat(for: botA) as? LiveChatSession)
++        let screen = try #require(model.makeChatScreen(chat) as? ChatViewController)
++        screen.loadViewIfNeeded()
++        let host = try #require(screen.threadsHost)
++        chat.start()
++        try #require(await waitUntil { !chat.messages.isEmpty })
++        defer { chat.stopObserving(); chat.stopListening() }
++        #expect(model.threadStore.owns(chat))
++        let anchor = try #require(chat.messages.last)
++        let queued = QueuedMessage(id: "demo-queued", text: "Keep the queued draft")
++        chat.queuedMessages = [queued]
++        model.activatePromoted(b.account, transfer: nil)
++        try #require(await waitUntil { model.botStore?.bot(named: "default") != nil })
++        #expect(model.client === b)
++        #expect(!model.threadStore.owns(chat))
++        let sessions = try #require(model.sessionStore)
++        sessions.listStartedChat(id: "demo-thread", profile: "default", firstMessage: "A gateway B thread")
++        sessions.recordBotThread(BotThreadLink(storedId: "demo-thread", profile: "default", parentId: "same-id",
++                                               startedAt: Date().timeIntervalSince1970, anchorRow: nil))
++        let replaced = LiveChatSession(client: FakeGatewayClient(account: b.account), account: b.account, profile: "default",
++                                       storedSessionId: "same-id", title: "Demo", head: nil, cache: makeTempCache(), resolveSessionId: nil)
++        #expect(!model.threadStore.owns(replaced), "the account alone cannot validate a host with a replaced client")
++        #expect(host.threads().isEmpty)
++        #expect(host.start(text: "Keep the draft", under: anchor) == nil)
++        screen.beginThreadReply(anchor.id)
++        screen.composer.text = "Keep the draft"
++        screen.debugSendComposer()
++        #expect(screen.composer.text == "Keep the draft")
++        #expect(!(await chat.moveQueuedToThread(queued.id) { await host.startQueued($0, under: anchor) }))
++        #expect(chat.queuedMessages.contains { $0.id == queued.id })
++        let botB = try #require(model.botStore?.bot(named: "default"))
++        #expect(model.threadStore.start(text: "No seed crosses gateways", in: chat, bot: botB, anchor: anchor) == nil)
++        #expect(!model.threadStore.takeBusySend("No send crosses gateways", from: chat, bot: botB, leavingOut: "demo"))
++        #expect(!b.restLog.contains { $0.path.contains("demo-thread") })
++        #expect(b.calls("session.create").isEmpty)
++        #expect(b.calls("prompt.submit").isEmpty)
++        #expect(b.calls("session.resume").isEmpty)
++        // The current gateway really does have a readable thread; the retained host did not merely see an empty list.
++        #expect(model.threadStore.threads(profile: "default", parentIds: ["same-id"]).count == 1)
++        #expect(await waitUntil { b.restLog.contains { $0.path.contains("demo-thread") } })
++    }
++
++    @Test func ambiguousLegacyChoicesAreDroppedBeforeBReadsFirst() {
++        let suite = "hq.tests.migration.\(UUID())"
++        let defaults = UserDefaults(suiteName: suite)!
++        defer { defaults.removePersistentDomain(forName: suite) }
++        defaults.set("default", forKey: NewChatLast.botKey)
++        defaults.set(["default": "/work/old"], forKey: NewChatLast.projectsKey)
++        defaults.set(["default": ["/work/old"]], forKey: NewChatLast.recentsKey)
++        NewChatLast.note(bot: "default", project: "/work/scoped", account: "A", defaults: defaults)
++        NewChatLast.migrate(savedAccountIds: ["A", "B"], defaults: defaults)
++        for account in ["B", "A"] {
++            #expect(NewChatLast.bot(account: account, defaults: defaults) == (account == "A" ? "default" : nil))
++            #expect(NewChatLast.project(for: "default", account: account, defaults: defaults) == (account == "A" ? "/work/scoped" : nil))
++            #expect(NewChatLast.recents(for: "default", account: account, defaults: defaults) == (account == "A" ? ["/work/scoped"] : []))
++        }
++        #expect(defaults.string(forKey: NewChatLast.botKey) == nil)
++        #expect((defaults.dictionary(forKey: NewChatLast.projectsKey) as? [String: String])?["default"] == nil)
++        #expect((defaults.dictionary(forKey: NewChatLast.recentsKey) as? [String: [String]])?["default"] == nil)
++        // A later launch with only B saved cannot claim the discarded values.
++        NewChatLast.migrate(savedAccountIds: ["B"], defaults: defaults)
++        #expect(NewChatLast.bot(account: "B", defaults: defaults) == nil)
++    }
++
++    @Test func emptyMigrationAndLookupsDoNotCreateDictionaries() {
++        let suite = "hq.tests.migration-empty.\(UUID())"
++        let defaults = UserDefaults(suiteName: suite)!
++        defer { defaults.removePersistentDomain(forName: suite) }
++        NewChatLast.migrate(savedAccountIds: ["A"], defaults: defaults)
++        _ = NewChatLast.bot(account: "A", defaults: defaults)
++        _ = NewChatLast.project(for: "default", account: "A", defaults: defaults)
++        _ = NewChatLast.recents(for: "default", account: "A", defaults: defaults)
++        #expect(defaults.persistentDomain(forName: suite)?.isEmpty != false)
++    }
++
++    @Test func projectMutePresentationUsesTheAlertsGatewayInBothDirections() {
++        let center = ProjectMuteCenter(storage: .init(load: { nil }, save: { _ in }))
++        let ownerA = PushPolicy.owner(url: "https://gateway-a.example.com", username: "demo")
++        let ownerB = PushPolicy.owner(url: "https://gateway-b.example.com", username: "demo")
++        center.account = { ownerA }
++        center.update(["same-id": .mute])
++        let content = UNMutableNotificationContent()
++        content.userInfo = NotificationText.localInfo(session: "runtime", stored: "same-id", request: "", kind: "message.complete",
++                                                      profile: "default", accountId: "B", muteOwner: ownerB)
++        let hub = NotificationHub()
++        #expect(!hub.present(content, isRemote: false, projectMutes: center).isEmpty,
++                "A's mute must not suppress B's reply with the same stored id")
++        center.account = { ownerB }
++        center.update(["same-id": .mute])
++        center.account = { ownerA }
++        #expect(hub.present(content, isRemote: false, projectMutes: center).isEmpty,
++                "B's own project mute is honoured while A has focus")
++    }
++}

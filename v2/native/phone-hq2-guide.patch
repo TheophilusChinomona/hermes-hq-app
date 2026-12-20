@@ -1,0 +1,43 @@
+--- a/App/WhatsNew/WhatsNewView.swift
++++ b/App/WhatsNew/WhatsNewView.swift
+@@ -18,6 +18,8 @@
+                     .padding(.top, dp(24))
+                     .padding(.bottom, dp(24))
+ 
++                HQ2GuideLink().padding(.bottom, dp(16))
++
+                 VStack(alignment: .leading, spacing: dp(16)) {
+                     ForEach(Array(release.features.enumerated()), id: \.element.id) { index, feature in
+                         featureRow(feature)
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -623,7 +623,7 @@
+     func quickActionChoices() -> [MoreSection] {
+-        var seen: Set<String> = [QuickTileStore.rowID]
++        var seen: Set<String> = [QuickTileStore.rowID, "hq2-guide"]
+         return moreSections().compactMap { section in
+             let rows = section.rows().filter { $0.card == nil && seen.insert($0.id).inserted }
+             return rows.isEmpty ? nil : MoreSection(id: section.id, header: section.header) { rows }
+         }
+     }
+@@ -697,6 +697,10 @@
+                 all["channels"] = MoreSection(id: "channels", header: "Chats") { (rest?.rows() ?? []) + [chats] }
+             }
+         }
++        let system = all["system"]
++        all["system"] = MoreSection(id: "system", header: system?.header ?? "Help") { [weak self] in
++            (system?.rows() ?? []) + [HQ2Guide.row(in: self?.more)]
++        }
+         // An unknown section would otherwise silently land at the bottom of More.
+         assert(Set(all.keys).isSubset(of: Self.sectionOrder),
+                "Choose a place in PagesTabs.sectionOrder for \(Set(all.keys).subtracting(Self.sectionOrder))")
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -411,6 +411,7 @@
+     private func authorizedRows(_ context: MorePages.Context) -> (pages: [MoreSearch.Item], settings: [SettingsSearchEntry], actions: [MoreSearch.Item]) {
+         let isOpenClaw = context.account.isOpenClaw
+         func pageKeywords(_ id: String) -> [String] {
++            if id == "hq2-guide" { return ["v1", "v2", "HQ 1", "walkthrough", "migration", "upgrade", "tour"] }
+             let words = MorePages.keywords(for: id) + (isOpenClaw ? SettingsSearch.openClawMoreKeywords[id] ?? [] : [])
+             guard isOpenClaw else { return words }
+             let market = context.client.openClawMarketplace

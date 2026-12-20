@@ -1,0 +1,921 @@
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -90,7 +90,7 @@
+     nonisolated private enum Section: Hashable, Sendable { case list(BotListSectionID), tileShortcuts, loading, token, notice }
+     nonisolated private enum Item: Hashable, Sendable {
+         case tile(String), row(String), header(BotListSectionID), skeleton(Int)
+-        case linked(ScopedBotKey)
++        case linked(ScopedBotKey), linkedTile(ScopedBotKey)
+         case notice(String)          // [offline] the slow-load or stale-list card ("slow" / "stale"), spec 3x-offline §4
+         case token(String)           // the filter token under the bar (what it names)
+         case hint(String)            // settings stream: an empty user section's hint row (section id)
+@@ -105,6 +105,7 @@
+     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
+     private var botsByID: [String: Bot] = [:]
+     private var linkedRows: [ScopedBotKey: LinkedBotRow] = [:]
++    private var linkedCounts: [BotListSectionID: Int] = [:]
+     private var sections: [BotListSection] = []
+     /// Collapsed sections, for this session only (Hidden starts collapsed, `HB/hidden-bots.ts`).
+     private var collapsed: Set<BotListSectionID> = {
+@@ -686,6 +687,18 @@
+         }
+         config.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
+             guard let self else { return nil }
++            if let row = self.linkedRow(at: indexPath) {
++                let chats = UIContextualAction(style: .normal, title: "Chats") { [weak self] _, _, done in
++                    guard let self, self.linkedRows[row.key]?.destination == row.destination else { done(false); return }
++                    done(true)
++                    self.openLinkedChats(row)
++                }
++                chats.image = UIImage(systemName: BotsOrganizer.chatsSwipeSymbol)
++                chats.backgroundColor = Theme.inkSwipe(.systemBlue)
++                let actions = UISwipeActionsConfiguration(actions: [chats])
++                actions.performsFirstActionWithFullSwipe = true
++                return actions
++            }
+             // [groups] A room: More and Mute (full swipe).
+             if let room = self.rowRoom(at: indexPath), let groups = self.groups {
+                 return GroupActions.trailingSwipes(for: room, services: groups, list: self)
+@@ -785,6 +798,7 @@
+         let headerRegistration = UICollectionView.CellRegistration<SoftCardListCell, BotListSectionID> { [weak self] cell, _, id in
+             guard let self, let section = self.sections.first(where: { $0.id == id }) else { return }
+             let collapsed = self.collapsed.contains(id)
++            let linkedCount = self.linkedCounts[id] ?? 0
+             if case .user(let sectionId) = id, let organizer = self.organizer {
+                 // Settings stream: a user section's header; [botsminimal] its menu is a hold on the name
+                 // (`organizer.sectionContextMenu`), VoiceOver gets the same items as actions. The drop target highlights.
+@@ -794,7 +808,7 @@
+                     return .init(name: node.title, run: run)
+                 }
+                 cell.contentConfiguration = UIHostingConfiguration {
+-                    BotSectionHeaderView(title: section.title ?? "", count: section.bots.count + section.rooms.count, collapsed: collapsed,
++                    BotSectionHeaderView(title: section.title ?? "", count: section.bots.count + section.rooms.count + linkedCount, collapsed: collapsed,
+                                          unit: section.rooms.isEmpty ? ("bot", "bots") : ("chat", "chats"), actions: actions)
+                         .background(highlighted ? Color.hqTint.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: dp(12), style: .continuous))
+                 }.hqMargins()
+@@ -805,7 +819,7 @@
+                 // [bots-groupby] Unassigned, once there are sections: its bots and group chats; a drop target lights up.
+                 let highlighted = self.organizer?.dropTarget == id
+                 cell.contentConfiguration = UIHostingConfiguration {
+-                    BotSectionHeaderView(title: section.title ?? "", count: section.bots.count + section.rooms.count, collapsed: collapsed,
++                    BotSectionHeaderView(title: section.title ?? "", count: section.bots.count + section.rooms.count + linkedCount, collapsed: collapsed,
+                                          unit: section.rooms.isEmpty ? ("bot", "bots") : ("chat", "chats"))
+                         .background(highlighted ? Color.hqTint.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: dp(12), style: .continuous))
+                 }.hqMargins()
+@@ -853,7 +867,7 @@
+             } else {
+                 // The folded faces count too; under Hidden, its rooms (UX study #254), and under Pinned the pinned rooms
+                 // past the tiles (audit 05-6). With rooms among them VoiceOver says "chats", not "bots" (audit 05-9).
+-                let count = section.bots.count + (id == .pinned ? self.foldedTileCount : 0) + section.rooms.count
++                let count = linkedCount + section.bots.count + (id == .pinned ? self.foldedTileCount : 0) + section.rooms.count
+                 cell.contentConfiguration = UIHostingConfiguration {
+                     BotSectionHeaderView(title: section.title ?? "", count: count, collapsed: collapsed,
+                                          unit: section.rooms.isEmpty ? ("bot", "bots") : ("chat", "chats"))
+@@ -965,7 +979,8 @@
+         }
+         let linkedRegistration = UICollectionView.CellRegistration<SoftCardListCell, ScopedBotKey> { [weak self] cell, _, key in
+             guard let self, let row = self.linkedRows[key] else { return }
+-            let actions = BotRowActions(open: { [weak self] in self?.openLinked(key) }, markRead: {})
++            let moves = self.linkedActions(row)
++            let actions = BotRowActions(open: { [weak self] in self?.openLinked(key) }, markRead: {}, moves: moves)
+             cell.contentConfiguration = UIHostingConfiguration {
+                 BotRowView(bot: row.bot, time: "", actions: actions, muted: false, accountId: key.accountId)
+             }.hqMargins().margins(.all, 0)
+@@ -976,6 +991,16 @@
+                 background.backgroundColor = state.isHighlighted || state.isSelected ? HQPalette.cellPressed : .clear
+                 cell.backgroundConfiguration = background
+             }
++        }
++        let linkedTile = UICollectionView.CellRegistration<UICollectionViewCell, ScopedBotKey> { [weak self] cell, _, key in
++            guard let self, let row = self.linkedRows[key] else { return }
++            let press = TilePress(cell.configurationState, marks: self.paneKeepsSelection)
++            let moves = self.linkedActions(row)
++            cell.contentConfiguration = UIHostingConfiguration {
++                PinnedTileView(bot: row.bot, press: press, muted: false, moves: moves, accountId: key.accountId)
++            }.hqMargins().margins(.all, 0)
++            cell.accessibilityIdentifier = "bots.linked.tile.\(RosterDisk.accountKey(id: key.accountId)).\(key.profile)"
++            cell.configurationUpdateHandler = { [weak self] _, state in press.update(state, marks: self?.paneKeepsSelection ?? false) }
+         }
+         // [all-gateways] Scoped multi-gateway cell registrations (used only when All Gateways Together is on).
+         let scopedRowRegistration = UICollectionView.CellRegistration<SoftCardListCell, String> { [weak self] cell, _, wireKey in
+@@ -1113,6 +1138,7 @@
+             case .roomTile(let id): collectionView.dequeueConfiguredReusableCell(using: roomTileRegistration, for: indexPath, item: id)  // [groups]
+             case .chat(let key): collectionView.dequeueConfiguredReusableCell(using: chatRegistration, for: indexPath, item: key)       // [chats-under]
+             case .more(let id): collectionView.dequeueConfiguredReusableCell(using: moreRegistration, for: indexPath, item: id)          // [chats-under]
++            case .linkedTile(let key): collectionView.dequeueConfiguredReusableCell(using: linkedTile, for: indexPath, item: key)
+             case .linked(let key): collectionView.dequeueConfiguredReusableCell(using: linkedRegistration, for: indexPath, item: key)
+             case .scopedRow(let key): collectionView.dequeueConfiguredReusableCell(using: scopedRowRegistration, for: indexPath, item: key)
+             case .scopedTile(let key): collectionView.dequeueConfiguredReusableCell(using: scopedTileRegistration, for: indexPath, item: key)
+@@ -1213,7 +1239,7 @@
+             snapshot.appendSections([.token])
+             snapshot.appendItems([.token(token)])
+         }
+-        let linked: [LinkedBotRow] = kind == .groups || DeviceWord.isMac ? [] : appModel?.linkedBots.rows(query: query, activity: activity, unified: isAllGatewaysActive) ?? []
++        let linked: [LinkedBotRow] = kind == .groups || DeviceWord.isMac ? [] : appModel?.linkedBots.rows(query: query, activity: activity, unified: false) ?? []
+         linkedRows = Dictionary(linked.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+         if let appModel, appModel.isAllGatewaysActive {
+             let roster = appModel.unifiedRoster(query: query, activity: activity, kind: kind, showHiddenInSearch: !collapsed.contains(.hidden))
+@@ -1239,7 +1265,8 @@
+             // [offline] §4.2: the last refresh failed and the last good list is still on show.
+             if !bots.isEmpty, rosterStates?.rosterFailure != nil { snapshot.appendSections([.notice]); snapshot.appendItems([.notice("stale")]) }
+             else { noticeRetryAt = nil }
+-            let composed = composeSections(bots: bots, rooms: rooms, kind: kind)
++            let reserved = large || BotPinnedLook.saved == .rows ? 0 : min(BotList.maxTiles, linked.filter { $0.bot.pinned && ($0.placement?.index ?? 0) < BotList.maxTiles }.count)
++            let composed = composeSections(bots: bots, rooms: rooms, kind: kind, reserved: reserved)
+             sections = composed.sections
+             groupBlockCount = composed.groupCount
+             // [morepages] §6: every bot hidden and Hidden folded: the empty state stands in for the lone "Hidden" header.
+@@ -1314,19 +1341,7 @@
+             }
+         }
+         }
+-        // Keep links out of local sections, pin order, swipe actions and the Main Bot picker.
+-        // Search and Return use the same result section and activation path as ordinary rows.
+-        if !linked.isEmpty {
+-            let results = Section.list(.results)
+-            if snapshot.indexOfSection(results) == nil {
+-                if snapshot.indexOfSection(.list(.hidden)) != nil {
+-                    snapshot.insertSections([results], beforeSection: .list(.hidden))
+-                } else {
+-                    snapshot.appendSections([results])
+-                }
+-            }
+-            snapshot.appendItems(linked.map { .linked($0.key) }, toSection: results)
+-        }
++        addLinked(linked, to: &snapshot, large: large)
+         let pinnedIndex = Dictionary(pinnedTileIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+         let sectionsByID = Dictionary(sections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+         var next: [Item: Int] = [:]
+@@ -1362,7 +1377,7 @@
+     /// The list's blocks for `bots` and `rooms` under Show › `kind`, unfiltered by search or Activity: the tiles, Pinned,
+     /// the user sections, the unassigned rows, Group Chats and its sub-blocks, Hidden. Also the Group Chats header's
+     /// count. [bots-rail] The Mac's folded rail draws the same blocks (`railSections`).
+-    private func composeSections(bots: [Bot], rooms: [GroupRowModel], kind: BotKindFilter) -> (sections: [BotListSection], groupCount: Int) {
++    private func composeSections(bots: [Bot], rooms: [GroupRowModel], kind: BotKindFilter, reserved: Int = 0) -> (sections: [BotListSection], groupCount: Int) {
+         var groupCount = 0
+         let pinsAsRows = BotPinnedLook.saved == .rows   // [pinned-rows]
+         var sections = organizer?.sections() ?? BotList.compose(bots)       // settings stream: by id, empty sections kept
+@@ -1372,6 +1387,17 @@
+             sections.removeAll { $0.id == .tiles || $0.id == .pinned }
+             sections.insert(BotListSection(id: .pinned, title: nil, bots: pins), at: 0)
+         }
++        if reserved > 0, let index = sections.firstIndex(where: { $0.id == .tiles }) {
++            let extra = Array(sections[index].bots.dropFirst(BotList.maxTiles - reserved))
++            sections[index].bots.removeLast(extra.count)
++            if !extra.isEmpty {
++                if let overflow = sections.firstIndex(where: { $0.id == .pinned }) {
++                    sections[overflow].bots.insert(contentsOf: extra, at: 0)
++                } else {
++                    sections.insert(BotListSection(id: .pinned, title: BotList.pinnedSectionName, bots: extra), at: index + 1)
++                }
++            }
++        }
+         // [groups] Pinned rooms are tiles after the bots' tiles; the Group Chats block sits before Hidden.
+         // Show › Group Chats keeps the user sections, without their bots, so the rooms are filed in them as under Show ›
+         // All (audit 05-7: it fell back to the old Group Chats block); the sections no room is in are dropped below.
+@@ -1386,7 +1412,7 @@
+         if kind != .bots, !rooms.isEmpty {
+             let botTiles = sections.first { $0.id == .tiles }?.bots.count ?? 0
+             let records = (organizer?.editing?.sectionRecords ?? []).filter { $0.id != RosterRules.pinnedSectionId }.map { (id: $0.id, name: $0.name) }
+-            let plan = GroupList.plan(rooms, freeTiles: pinsAsRows ? 0 : BotList.maxTiles - botTiles, sections: records,
++            let plan = GroupList.plan(rooms, freeTiles: pinsAsRows ? 0 : BotList.maxTiles - botTiles - reserved, sections: records,
+                                       draggingRoom: organizer?.draggingRoom ?? false)
+             groupCount = plan.count
+             if !plan.tiles.isEmpty {
+@@ -1576,6 +1602,7 @@
+             let section = sectionsByID?[id] ?? sections.first { $0.id == id }
+             hasher.combine(section?.title)
+             hasher.combine(section?.bots.count)
++            hasher.combine(linkedCounts[id])
+             hasher.combine(section?.rooms.count)                                    // [groups]
+             if id == .groups { hasher.combine(groupBlockCount) }
+             if id == .pinned { hasher.combine(foldedTileCount) }
+@@ -1601,7 +1628,7 @@
+             hasher.combine(moreCounts[id])
+             hasher.combine(BotChatsStyle.saved)
+             hasher.combine(botsByID[id]?.name)
+-        case .linked(let key):
++        case .linked(let key), .linkedTile(let key):
+             hasher.combine(linkedRows[key])
+         case .scopedRow(let key), .scopedTile(let key):
+             let item = unifiedRoster?.botsByWireKey[key]
+@@ -2523,7 +2550,7 @@
+ 
+     func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
+         switch dataSource.itemIdentifier(for: indexPath) {
+-        case .row, .tile, .room, .roomTile, .chat, .more, .linked, .scopedRow, .scopedTile, .scopedRoom, .scopedRoomTile, .gatewayStatus: return true
++        case .row, .tile, .room, .roomTile, .chat, .more, .linked, .linkedTile, .scopedRow, .scopedTile, .scopedRoom, .scopedRoomTile, .gatewayStatus: return true
+         // Settings stream fix: a collection view selects only what it may highlight, so a header tap never toggled its
+         // section (Hidden stayed shut). Its background is clear: nothing shows.
+         case .header: return true
+@@ -2542,6 +2569,262 @@
+         bar?.bottomSearch?.resultHighlight.willDisplay(cell, at: indexPath)
+     }
+ 
++    // Positions are local to the destination. Linked items keep scoped IDs throughout,
++    // including while moving past ordinary rows whose profile handles may match.
++    private func linkedBlock(_ row: LinkedBotRow) -> BotListSectionID {
++        if row.bot.pinned { return .pinned }
++        if isAllGatewaysActive, !row.openClaw, sections.contains(where: { $0.id == .gateway(row.key.accountId) }) {
++            return .gateway(row.key.accountId)
++        }
++        if let id = row.placement?.section, sections.contains(where: { $0.id == .user(id) }) { return .user(id) }
++        if sections.contains(where: { $0.id == .everything }) { return .everything }
++        return .unassigned
++    }
++
++    private func linkedItems(in block: BotListSectionID, snapshot: NSDiffableDataSourceSnapshot<Section, Item>) -> [Item] {
++        let ids: [BotListSectionID] = block == .pinned ? [.tiles, .pinned] : [block]
++        return ids.flatMap { id -> [Item] in
++            guard snapshot.indexOfSection(.list(id)) != nil else { return [] }
++            return snapshot.itemIdentifiers(inSection: .list(id)).filter {
++                switch $0 {
++                case .row, .tile, .scopedRow, .scopedTile, .linked, .linkedTile: true
++                default: false
++                }
++            }
++        }
++    }
++
++    private func addLinked(_ rows: [LinkedBotRow], to snapshot: inout NSDiffableDataSourceSnapshot<Section, Item>, large: Bool) {
++        linkedCounts.removeAll()
++        guard !rows.isEmpty else { return }
++        if isAllGatewaysActive {
++            // Explicit links replace the matching scoped entry, including in search.
++            let duplicates = rows.flatMap { [Item.scopedRow($0.key.wireKey), .scopedTile($0.key.wireKey)] }
++            snapshot.deleteItems(duplicates.filter { snapshot.indexOfItem($0) != nil })
++        }
++        if !query.isEmpty || activity != .all {
++            let results = Section.list(.results)
++            if snapshot.indexOfSection(results) == nil { snapshot.appendSections([results]) }
++            snapshot.appendItems(rows.map { .linked($0.key) }, toSection: results)
++            return
++        }
++        let groups = Dictionary(grouping: rows, by: { linkedBlock($0) })
++        for (block, members) in groups {
++            if block != .pinned {
++                linkedCounts[block] = members.count
++                if snapshot.indexOfSection(.list(block)) != nil, isFolded(block) { continue }
++            }
++            if case .user(let id) = block, snapshot.indexOfItem(.hint(id)) != nil { snapshot.deleteItems([.hint(id)]) }
++            let pins = block == .pinned
++            let tiles = pins && !large && BotPinnedLook.saved != .rows
++            let grid = Section.list(.tiles)
++            let gridCount = snapshot.indexOfSection(grid) == nil ? 0 : snapshot.numberOfItems(inSection: grid)
++            let spaces = tiles ? max(0, BotList.maxTiles - gridCount) : 0
++            if pins { linkedCounts[.pinned] = max(0, members.count - spaces) }
++            var order = linkedItems(in: block, snapshot: snapshot)
++            var used = 0
++            for row in members.sorted(by: { ($0.placement?.index ?? Int.max) < ($1.placement?.index ?? Int.max) }) {
++                let tile = used < spaces
++                if pins && !tile && snapshot.indexOfSection(.list(.pinned)) != nil && isFolded(block) { continue }
++                let item = tile ? Item.linkedTile(row.key) : Item.linked(row.key)
++                let target = tile ? grid : Section.list(block)
++                if snapshot.indexOfSection(target) == nil {
++                    if tile || pins {
++                        if !tile, snapshot.indexOfSection(grid) != nil {
++                            snapshot.insertSections([target], afterSection: grid)
++                        } else if let first = snapshot.sectionIdentifiers.first(where: { if case .list = $0 { true } else { false } }) {
++                            snapshot.insertSections([target], beforeSection: first)
++                        } else { snapshot.appendSections([target]) }
++                    } else if snapshot.indexOfSection(.list(.hidden)) != nil {
++                        snapshot.insertSections([target], beforeSection: .list(.hidden))
++                    } else { snapshot.appendSections([target]) }
++                }
++                let desired = min(order.count, max(0, row.placement?.index ?? order.count))
++                let siblings = order.prefix(desired).filter { snapshot.sectionIdentifier(containingItem: $0) == target }.count
++                let here = order.filter { snapshot.sectionIdentifier(containingItem: $0) == target }
++                if here.indices.contains(siblings) { snapshot.insertItems([item], beforeItem: here[siblings]) }
++                else if tile, let room = snapshot.itemIdentifiers(inSection: target).first(where: {
++                    switch $0 { case .roomTile, .scopedRoomTile: true; default: false }
++                }) { snapshot.insertItems([item], beforeItem: room) }
++                else if pins && !tile && snapshot.indexOfItem(.hint(Self.pinnedOverflowHint)) != nil {
++                    snapshot.insertItems([item], beforeItem: .hint(Self.pinnedOverflowHint))
++                } else { snapshot.appendItems([item], toSection: target) }
++                order.insert(item, at: desired)
++                used += 1
++            }
++        }
++    }
++
++    private func placeLinked(_ row: LinkedBotRow, in block: BotListSectionID, at index: Int) {
++        guard let links = appModel?.linkedBots, linkedRows[row.key]?.destination == row.destination else { return }
++        let snapshot = dataSource.snapshot()
++        let source = linkedBlock(row)
++        let block = block == .unassigned && isAllGatewaysActive && !row.openClaw ? BotListSectionID.gateway(row.key.accountId) : block
++        var positions: [ScopedBotKey: LinkedBotLinks.Placement] = [:]
++        for id in Set([source, block]) {
++            var order = linkedItems(in: id, snapshot: snapshot).filter { $0 != .linked(row.key) && $0 != .linkedTile(row.key) }
++            if id == block { order.insert(.linked(row.key), at: max(0, min(index, order.count))) }
++            let section: String? = if case .user(let key) = id { key } else { nil }
++            for (slot, item) in order.enumerated() {
++                let key: ScopedBotKey
++                switch item {
++                case .linked(let id), .linkedTile(let id): key = id
++                default: continue
++                }
++                positions[key] = .init(pinned: id == .pinned, section: section, index: slot)
++            }
++            if id == block { collapsed.remove(id) }
++        }
++        links.arrange(row, placements: positions)
++        Haptics.play(.light)
++        setNeedsReload()
++    }
++
++    private func openLinkedChats(_ row: LinkedBotRow) {
++        guard let current = linkedRows[row.key], current.destination == row.destination else { return }
++        let show: @MainActor () -> Void = { [weak self] in
++            guard let self, self.services.account?.id == current.destination else { return }
++            self.endSearchForPick()
++            self.appModel?.linkedBots.open(current, from: self, chats: true)
++        }
++        if searchController.isActive, searchController.presentingViewController != nil {
++            searchController.dismiss(animated: false) { show() }
++        } else { show() }
++    }
++
++    private func linkedEditors(_ row: LinkedBotRow) -> [BotAccessibilityAction] {
++        LinkedBotPage.allCases.map { page in
++            BotAccessibilityAction(name: page.rawValue) { [weak self] in
++                guard let self else { return }
++                let show: @MainActor () -> Void = { [weak self] in
++                    guard let self, self.services.account?.id == row.destination else { return }
++                    self.appModel?.linkedBots.edit(row, from: self, page: page)
++                }
++                if self.searchController.isActive, self.searchController.presentingViewController != nil {
++                    self.searchController.dismiss(animated: false) { show() }
++                } else { show() }
++            }
++        }
++    }
++
++    private func linkedActions(_ row: LinkedBotRow) -> [BotAccessibilityAction] {
++        var actions = [BotAccessibilityAction(name: row.bot.pinned ? "Unpin" : "Pin") { [weak self] in
++            self?.placeLinked(row, in: row.bot.pinned ? .unassigned : .pinned, at: 0)
++        }, BotAccessibilityAction(name: "View Chats") { [weak self] in
++            self?.openLinkedChats(row)
++        }] + linkedEditors(row)
++        if query.isEmpty, activity == .all {
++            let block = linkedBlock(row)
++            let order = linkedItems(in: block, snapshot: dataSource.snapshot())
++            if let at = order.firstIndex(of: .linked(row.key)) ?? order.firstIndex(of: .linkedTile(row.key)) {
++                for delta in [-1, 1] where order.indices.contains(at + delta) {
++                    let label = row.bot.pinned ? (delta < 0 ? "Move Earlier" : "Move Later") : BotRowOrder.moveTitle(delta)
++                    actions.append(BotAccessibilityAction(name: label) { [weak self] in
++                        self?.placeLinked(row, in: block, at: at + delta)
++                    })
++                }
++            }
++        }
++        return actions
++    }
++
++    private func linkedMenu(_ row: LinkedBotRow) -> UIMenu {
++        let icons = ["View Chats": "bubble.left.and.bubble.right",
++                     "Pin": "pin", "Unpin": "pin.slash", "Edit Bot": "pencil", "Move Up": "arrow.up",
++                     "Move Down": "arrow.down", "Move Earlier": "arrow.backward", "Move Later": "arrow.forward"]
++        var items: [UIMenuElement] = linkedActions(row).map { action in
++            let icon = LinkedBotPage(rawValue: action.name)?.icon ?? icons[action.name] ?? "arrow.up.arrow.down"
++            return UIAction(title: action.name, image: UIImage(systemName: icon)) { _ in action.run() }
++        }
++        var sections = (isAllGatewaysActive ? [] : organizer?.editing?.sectionRecords ?? []).filter { $0.id != RosterRules.pinnedSectionId }.map { section in
++            UIAction(title: section.name, image: UIImage(systemName: "folder")) { [weak self] _ in
++                self?.placeLinked(row, in: .user(section.id), at: 0)
++            }
++        }
++        if row.placement?.section != nil {
++            sections.append(UIAction(title: "Remove from Section", image: UIImage(systemName: "tray")) { [weak self] _ in
++                self?.placeLinked(row, in: .unassigned, at: 0)
++            })
++        }
++        if !sections.isEmpty { items.append(UIMenu(title: "Move to Section", image: UIImage(systemName: "folder"), children: sections)) }
++        items.append(UIAction(title: "Remove Link", image: UIImage(systemName: "link.badge.minus"), attributes: .destructive) { [weak self] _ in
++            guard let self, self.linkedRows[row.key]?.destination == row.destination else { return }
++            let alert = UIAlertController(title: "Remove link to \(row.bot.name)?",
++                                          message: "This Bot and its chats will stay on the original gateway.",
++                                          preferredStyle: .alert)
++            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++            alert.addAction(UIAlertAction(title: "Remove Link", style: .destructive) { [weak self] _ in
++                self?.appModel?.linkedBots.unlink(row)
++            })
++            self.present(alert, animated: true)
++        })
++        return UIMenu(title: row.bot.name, children: items)
++    }
++
++    func linkedDrag(at path: IndexPath) -> LinkedBotRow? {
++        guard query.isEmpty, activity == .all else { return nil }
++        return linkedRow(at: path)
++    }
++
++    private func linkedRow(at path: IndexPath) -> LinkedBotRow? {
++        switch dataSource.itemIdentifier(for: path) {
++        case .linked(let key), .linkedTile(let key): linkedRows[key]
++        default: nil
++        }
++    }
++
++    func linkedDrop(_ row: LinkedBotRow, at path: IndexPath?, commit: Bool) -> Bool {
++        guard let path, query.isEmpty, activity == .all, linkedRows[row.key]?.destination == row.destination,
++              let block = listSectionID(at: path) else { return false }
++        switch block {
++        case .tiles, .pinned, .user, .unassigned, .everything: break
++        case .gateway(let id) where id == row.key.accountId: break
++        default: return false
++        }
++        let id: BotListSectionID = block == .tiles ? .pinned : block
++        let snapshot = dataSource.snapshot()
++        let entries = snapshot.itemIdentifiers(inSection: .list(block)).filter { $0 != .linked(row.key) && $0 != .linkedTile(row.key) }
++        let order = linkedItems(in: id, snapshot: snapshot).filter { $0 != .linked(row.key) && $0 != .linkedTile(row.key) }
++        let prefix = Set(entries.prefix(max(0, path.item)))
++        let slot = order.filter { prefix.contains($0) || (block == .pinned && snapshot.sectionIdentifier(containingItem: $0) == .list(.tiles)) }.count
++        if commit { placeLinked(row, in: id, at: slot) }
++        return true
++    }
++
++    // The organizer persists only local IDs. Move the whole visible tile sequence first,
++    // then project it into local pin order and the linked positions for this gateway.
++    var botTileCount: Int {
++        let snapshot = dataSource.snapshot()
++        guard snapshot.indexOfSection(.list(.tiles)) != nil else { return 0 }
++        return snapshot.itemIdentifiers(inSection: .list(.tiles)).filter {
++            switch $0 { case .tile, .linkedTile: true; default: false }
++        }.count
++    }
++
++    func moveOrdinaryTile(from source: IndexPath, to index: Int) -> [String]? {
++        var snapshot = dataSource.snapshot()
++        guard case .tile(let id) = dataSource.itemIdentifier(for: source),
++              snapshot.indexOfSection(.list(.tiles)) != nil else { return nil }
++        var order = snapshot.itemIdentifiers(inSection: .list(.tiles))
++        guard order.indices.contains(index), order.indices.contains(source.item), source.item != index else { return nil }
++        let item = order.remove(at: source.item)
++        if source.item < index { snapshot.moveItem(.tile(id), afterItem: order[index - 1]) }
++        else { snapshot.moveItem(.tile(id), beforeItem: order[index]) }
++        order.insert(item, at: index)
++        dataSource.apply(snapshot, animatingDifferences: false)
++        var positions: [ScopedBotKey: LinkedBotLinks.Placement] = [:]
++        for (slot, item) in order.enumerated() {
++            if case .linkedTile(let key) = item {
++                positions[key] = .init(pinned: true, section: nil, index: slot)
++            }
++        }
++        if let key = positions.keys.first, let row = linkedRows[key] {
++            appModel?.linkedBots.arrange(row, placements: positions)
++        }
++        remarkOnShow()
++        return order.compactMap { if case .tile(let id) = $0 { id } else { nil } }
++    }
++
+     private func openLinked(_ key: ScopedBotKey) {
+         guard !opening, let row = linkedRows[key] else { return }
+         appModel?.linkedBots.open(row, from: self)
+@@ -2549,7 +2832,7 @@
+ 
+     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+         switch dataSource.itemIdentifier(for: indexPath) {
+-        case .linked(let key):
++        case .linked(let key), .linkedTile(let key):
+             collectionView.deselectItem(at: indexPath, animated: false)
+             openLinked(key)
+         case .row(let id), .tile(let id): open(id)
+@@ -2596,6 +2879,12 @@
+ 
+     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+                         point: CGPoint) -> UIContextMenuConfiguration? {
++        if let path = indexPaths.first, let row = linkedRow(at: path) {
++            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
++                guard let self, let current = self.linkedRows[row.key], current.destination == row.destination else { return nil }
++                return self.linkedMenu(current)
++            }
++        }
+         if let at = indexPaths.first, case .chat(let key) = dataSource.itemIdentifier(for: at), let session = chatRows[key]?.session {
+             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                 guard let self, let node = BotChatsUnder.shortcutNode(session, services: self.services) else { return nil }
+@@ -2641,6 +2930,13 @@
+                         actions.append(UIAction(title: "View Chats", image: UIImage(systemName: "bubble.left.and.bubble.right")) { [weak self] _ in
+                             self?.openScopedChats(scoped.key)
+                         })
++                    }
++                    if let self, let row = self.appModel?.linkedBots.linkedRow(scoped.bot, accountId: scoped.accountId) {
++                        actions += self.linkedEditors(row).map { item in
++                            UIAction(title: item.name, image: UIImage(systemName: LinkedBotPage(rawValue: item.name)?.icon ?? "pencil")) { _ in
++                                item.run()
++                            }
++                        }
+                     }
+                     return UIMenu(title: scoped.actionName, children: actions)
+                 }
+@@ -2883,9 +3179,14 @@
+         let current = tileIDs
+         guard Set(ids) == Set(current), ids != current else { return }
+         // [groups] Room tiles keep their place after the bots' tiles.
+-        let roomTiles = snapshot.itemIdentifiers(inSection: .list(.tiles)).filter { if case .roomTile = $0 { true } else { false } }
+-        snapshot.deleteItems(current.map { .tile($0) } + roomTiles)
+-        snapshot.appendItems(ids.map { .tile($0) } + roomTiles, toSection: .list(.tiles))
++        let original = snapshot.itemIdentifiers(inSection: .list(.tiles))
++        var replacements = ids.makeIterator()
++        let tiles = original.map { item -> Item in
++            if case .tile = item, let id = replacements.next() { return .tile(id) }
++            return item
++        }
++        snapshot.deleteItems(original)
++        snapshot.appendItems(tiles, toSection: .list(.tiles))
+         dataSource.apply(snapshot, animatingDifferences: false)
+         remarkOnShow()   // [m9/ipad]
+     }
+--- a/App/Bots/BotsOrganizer.swift
++++ b/App/Bots/BotsOrganizer.swift
+@@ -695,10 +695,16 @@
+     func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession,
+                         at indexPath: IndexPath) -> [UIDragItem] {
+         guard let host else { return [] }
++        if let row = host.linkedDrag(at: indexPath) {
++            session.localContext = row
++            let item = UIDragItem(itemProvider: NSItemProvider())
++            item.localObject = row.key
++            return [item]
++        }
+         // Rearranging the pinned tiles (`S/ui-bots/pinned-drag.ts`): hold a tile until its menu shows, then move the
+         // finger; the menu closes and the tile follows, the other tiles slide out of the way.
+         if let bot = host.tileBot(at: indexPath) {
+-            guard host.tileIDs.count > 1 else { return [] }
++            guard host.botTileCount > 1 else { return [] }
+             session.localContext = tileDrag
+             tileSlot = indexPath.item
+             let item = UIDragItem(itemProvider: NSItemProvider())
+@@ -761,6 +767,10 @@
+         if session.localDragSession == nil {
+             return UICollectionViewDropProposal(operation: host?.fileDrop.update(session) ?? .cancel, intent: .unspecified)
+         }
++        if let row = session.localDragSession?.localContext as? LinkedBotRow {
++            let valid = host?.linkedDrop(row, at: destinationIndexPath, commit: false) == true
++            return UICollectionViewDropProposal(operation: valid ? .move : .cancel, intent: .insertAtDestinationIndexPath)
++        }
+         if isTileDrag(session) {
+             // Only among the tiles; a tick each time the others slide to make room in a new slot.
+             guard let destination = destinationIndexPath, host?.isTileSlot(destination) == true else {
+@@ -815,6 +825,13 @@
+     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
+         if coordinator.session.localDragSession == nil {   // [spring-drop] files let go on a bot's row or a chat's
+             host?.fileDrop.perform(coordinator.session)
++            return
++        }
++        if let row = coordinator.session.localDragSession?.localContext as? LinkedBotRow {
++            if let item = coordinator.items.first, let path = coordinator.destinationIndexPath,
++               host?.linkedDrop(row, at: path, commit: true) == true {
++                coordinator.drop(item.dragItem, toItemAt: path)
++            }
+             return
+         }
+         if isTileDrag(coordinator.session) {
+@@ -870,13 +887,11 @@
+         guard let host, let item = coordinator.items.first, let source = item.sourceIndexPath,
+               let destination = coordinator.destinationIndexPath, host.isTileSlot(destination) else { return }
+         let before = host.tileIDs
+-        let to = min(destination.item, before.count - 1)
+-        guard source.item != to, before.indices.contains(source.item) else { return }
+-        let after = PinOrder.moved(before, from: source.item, to: to)
+-        host.showTiles(after)
++        let to = min(destination.item, host.botTileCount - 1)
++        guard let after = host.moveOrdinaryTile(from: source, to: to) else { return }
+         coordinator.drop(item.dragItem, toItemAt: IndexPath(item: to, section: destination.section))
+         Haptics.play(.light)
+-        editing?.placeTiles(before: before, after: after)
++        if before != after { editing?.placeTiles(before: before, after: after) }
+     }
+ }
+ 
+--- a/App/Chat/PhoneBotChatsDrawer.swift
++++ b/App/Chat/PhoneBotChatsDrawer.swift
+@@ -223,6 +223,7 @@
+ @MainActor final class PhoneBotChatsDrawer: NSObject, UIGestureRecognizerDelegate {
+     private weak var screen: ChatViewController?
+     private weak var app: AppModel?
++    fileprivate private(set) var linked: LinkedChatDirectory?
+     private weak var launcher: DrawerLauncher?
+     fileprivate var presenter: UIViewController? { launcher ?? screen }
+     private var explicitChats = false
+@@ -268,6 +269,10 @@
+     /// Whether `mode` has anything to open on this chat.
+     private func available(_ mode: ChatSwipeLeft) -> Bool {
+         guard let screen else { return false }
++        if let linked {
++            return mode == .chats && screen.session.profile == linked.bot.id
++                && (screen.session as? LiveChatSession)?.account.id == linked.accountID
++        }
+         switch mode {
+         case .chats:
+             guard let live = screen.session as? LiveChatSession else { return false }
+@@ -295,6 +300,14 @@
+         guard let grabber, let screen, let app else { return }
+         guard mode == .chats, available(.chats) else {
+             grabber.setStatus(.none, unreadCount: 0)
++            return
++        }
++        if let linked {
++            let live = screen.session as? LiveChatSession
++            let id = live?.storedSessionId
++            let status = BotChatsDrawerRules.grabberStatus(chats: linked.rows, currentSessionId: id, bot: linked.bot, onBotChat: live?.isBotChat == true)
++            let count = BotChatsDrawerRules.grabberUnreadCount(chats: linked.rows, currentSessionId: id, bot: linked.bot, onBotChat: live?.isBotChat == true)
++            grabber.setStatus(status, unreadCount: count)
+             return
+         }
+         let live = screen.session as? LiveChatSession
+@@ -335,7 +348,8 @@
+         super.init()
+     }
+ 
+-    init(launcher: DrawerLauncher, app: AppModel) {
++    init(launcher: DrawerLauncher, app: AppModel, linked: LinkedChatDirectory? = nil) {
++        self.linked = linked
+         self.launcher = launcher
+         self.app = app
+         super.init()
+@@ -361,13 +375,14 @@
+         animator?.stopAnimation(true)
+         overlay?.removeFromSuperview()
+         drawerStore?.setBotChatsDrawer(self, shown: false)
+-        app?.setChatList(self, shown: false)
++        if linked == nil { app?.setChatList(self, shown: false) }
+     }
+ 
+     /// Installs the right-edge swipe recognizer onto `screen.view`.
+     @discardableResult
+-    static func install(on screen: ChatViewController, app: AppModel) -> PhoneBotChatsDrawer {
++    static func install(on screen: ChatViewController, app: AppModel, linked: LinkedChatDirectory? = nil) -> PhoneBotChatsDrawer {
+         let drawer = PhoneBotChatsDrawer(screen: screen, app: app)
++        drawer.linked = linked
+         drawer.attachEdgeGesture(to: screen)
+         drawer.attachGrabber(to: screen)
+         return drawer
+@@ -458,7 +473,8 @@
+ 
+     private var canOpenFromEdge: Bool {
+         guard let screen, let navigation = screen.navigationController else { return false }
+-        guard navigation.topViewController === screen,
++        let owner = linked == nil ? screen : (screen.parent ?? screen)
++        guard navigation.topViewController === owner, owner.presentedViewController == nil,
+               screen.presentedViewController == nil,
+               screen.transitionCoordinator == nil,
+               screen.menus?.isTaskChat != true,
+@@ -735,8 +751,12 @@
+         overlay = view
+         navigatesAway = false
+         holdSwipeBack(true)
++        startObserving()
++        if let linked {
++            linked.reload(in: self)
++            return view
++        }
+         app.setChatList(self, shown: true)
+-        startObserving()
+         if mode == .chats, let store = app.sessionStore, !store.account.isOpenClaw,
+            store.account.id == app.account?.id {
+             drawerStore = store
+@@ -746,6 +766,7 @@
+     }
+ 
+     private func teardownOverlay() {
++        linked?.cancel()
+         let hadOverlay = overlay != nil
+         stopObserving()
+         overlay?.removeFromSuperview()
+@@ -759,7 +780,7 @@
+         holdSwipeBack(false)
+         drawerStore?.setBotChatsDrawer(self, shown: false)
+         drawerStore = nil
+-        app?.setChatList(self, shown: false)
++        if linked == nil { app?.setChatList(self, shown: false) }
+         let after = pendingAfterClose
+         pendingAfterClose = []
+         pickCommitted = false
+@@ -898,6 +919,16 @@
+     fileprivate private(set) var pickCommitted = false
+ 
+     // MARK: Actions
++
++    func refreshLinked() {
++        overlay?.invalidateList()
++    }
++
++    func closeLinked(then action: (() -> Void)?) {
++        guard linked != nil, overlay != nil, !pickCommitted, !closing else { return }
++        if action != nil { commitPick() }
++        close(haptic: action == nil, completion: action)
++    }
+ 
+     fileprivate func openBotChat(_ profile: String) {
+         guard let app, let bot = app.botStore?.bot(named: profile) else { return }
+@@ -1080,7 +1111,7 @@
+     init(frame: CGRect, host: UIViewController, profile: String?, app: AppModel, drawer: PhoneBotChatsDrawer, isRTL: Bool, content: Content) {
+         self.screen = host as? ChatViewController
+         self.profile = profile
+-        self.enhanced = content == .chats && app.account?.isOpenClaw == false
++        self.enhanced = content == .chats && (drawer.linked != nil || app.account?.isOpenClaw == false)
+         self.accountID = app.account?.id
+         self.app = app
+         self.drawer = drawer
+@@ -1091,7 +1122,7 @@
+         accessibilityViewIsModal = true
+         build()
+         applyLook()
+-        if enhanced {
++        if enhanced, drawer.linked == nil {
+             actions = DrawerActions(app: app, host: host, surface: self) { [weak drawer] model in drawer?.openModel(model) }
+             actions?.search = chatList
+             chatList.onChange = { [weak self] in self?.invalidateList() }
+@@ -1242,6 +1273,12 @@
+             chevron.tintColor = HQPalette.label2
+             chevron.translatesAutoresizingMaskIntoConstraints = false
+             titlePill.contentView.addSubview(chevron)
++            if drawer?.linked != nil {
++                scopeButton.isHidden = true
++                chevron.isHidden = true
++                titleLabel.isAccessibilityElement = true
++                subtitleLabel.isAccessibilityElement = true
++            }
+             scopeButton.translatesAutoresizingMaskIntoConstraints = false
+             titlePill.contentView.addSubview(scopeButton)
+             table.keyboardDismissMode = .interactive
+@@ -1506,6 +1543,7 @@
+     }
+ 
+     private func reload(initial: Bool = true) {
++        if let linked = drawer?.linked { reloadLinked(linked, initial: initial); return }
+         if enhanced { reloadChats(initial: initial); return }
+         guard let screen, let app else { return }
+         let profile = screen.session.profile.isEmpty ? "default" : screen.session.profile
+@@ -1682,6 +1720,7 @@
+ 
+     private var currentBot: Bot? {
+         guard let profile else { return nil }
++        if let linked = drawer?.linked { return linked.bot }
+         return app?.botStore?.bot(named: profile) ?? app?.bots.first(where: { $0.id == profile })
+     }
+ 
+@@ -1984,7 +2023,17 @@
+     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+         tableView.deselectRow(at: indexPath, animated: true)
+         guard drawer?.pickCommitted != true, app?.account?.id == accountID else { return }
+-        switch sections[indexPath.section].rows[indexPath.row] {
++        let row = sections[indexPath.section].rows[indexPath.row]
++        if let drawer, let linked = drawer.linked {
++            switch row {
++            case .bot: linked.pick()
++            case .chat(let chat): linked.pick(chat.id)
++            case .retry: linked.reload(in: drawer, retry: true)
++            default: break
++            }
++            return
++        }
++        switch row {
+         case .bot: if let profile { drawer?.openBotChat(profile) }
+         case .primary(let bot): drawer?.openBotChat(bot.id)
+         case .archive: toggle(.archived)
+@@ -2029,6 +2078,7 @@
+ 
+     func compose() {
+         guard let app, app.account?.id == accountID, drawer?.pickCommitted != true else { return }
++        if let linked = drawer?.linked { linked.pick(create: true); return }
+         guard enhanced else {
+             drawer?.startNewChat(projectKey: projectKey)
+             return
+@@ -2078,6 +2128,11 @@
+     var archiveTitle: String { projectKey == nil ? "Archived" : "Done" }
+ 
+     func options() -> [UIMenuElement] {
++        if let drawer, let linked = drawer.linked {
++            return [UIAction(title: "Refresh Chats", image: UIImage(systemName: "arrow.clockwise")) { [weak drawer, weak linked] _ in
++                if let drawer { linked?.reload(in: drawer) }
++            }]
++        }
+         guard let app, app.account?.id == accountID, let store = app.sessionStore, let actions else { return [] }
+         let sorts = SessionSortBy.allCases.filter { $0 != .manual || activity.manualAvailable || activity.rows.count > 1 }
+         let sortItems = sorts.map { order in
+@@ -2133,6 +2188,52 @@
+             }
+         })
+         return groups
++    }
++
++    /// Use the shared drawer controls and row views without consulting the host's session store.
++    func reloadLinked(_ linked: LinkedChatDirectory, initial: Bool) {
++        guard app?.account?.id == accountID, linked.bot.id == profile else { drawer?.dismissImmediately(); return }
++        let bot = linked.bot
++        titleLabel.text = bot.name
++        headView.configure(raw: bot.head, profile: bot.id, accountId: linked.accountID, follows: false)
++        subtitleLabel.text = linked.busy ? "Opening chat…" : linked.source
++        newChatButton.isHidden = !linked.canCreate && !linked.busy
++        newChatButton.isEnabled = linked.canCreate
++        let back = filter != nil || toolbar.searching
++        closeButton.glyph = back ? .back : .close
++        closeButton.accessibilityIdentifier = back ? "bot-chats-drawer.back" : "bot-chats-drawer.close"
++        let query = toolbar.query
++        func matches(_ title: String, _ preview: String?) -> Bool {
++            query.isEmpty || title.localizedStandardContains(query) || preview?.localizedStandardContains(query) == true
++        }
++        var counts: [DrawerChatFilter: Int] = [:]
++        func include(_ kind: DrawerChatFilter?) -> Bool {
++            if let kind { counts[kind, default: 0] += 1 }
++            return filter == nil || filter == kind
++        }
++        var next: [Section] = []
++        if linked.hasPrimary, include(bot.needsInput != nil ? .needsYou : bot.isWorking ? .working : bot.unread ? .unread : nil),
++           matches("Bot Chat Main chat " + bot.name, bot.preview) {
++            next.append(Section(rows: [.bot]))
++        }
++        let chats = linked.rows.filter { chat in
++            include(chat.status == .needsInput ? .needsYou : chat.isRunning ? .working : chat.unread ? .unread : nil)
++                && matches(chat.title, chat.preview)
++        }
++        toolbar.update(counts: counts, selected: filter, placeholder: "Search " + bot.name)
++        let urgent = chats.filter { $0.status == .needsInput }
++        if !urgent.isEmpty { next.append(Section(title: "Needs You", rows: urgent.map(Row.chat))) }
++        next += SessionStripRules.groups(chats.filter { $0.status != .needsInput }).map {
++            Section(title: $0.title, rows: $0.chats.map(Row.chat))
++        }
++        var message: String?
++        if let failure = linked.failure {
++            next.append(Section(rows: [.retry]))
++            message = failure
++        } else if linked.loading { message = "Loading chats…" }
++        else if chats.isEmpty { message = next.isEmpty ? "No matching chats." : "No other chats yet." }
++        if next.isEmpty { next.append(Section(rows: [])) }
++        apply(next, empty: message, initial: initial)
+     }
+ 
+     func reloadChats(initial: Bool) {
+--- a/App/Heads/EditHeadView.swift
++++ b/App/Heads/EditHeadView.swift
+@@ -27,15 +27,26 @@
+     var notice: String?
+     var saving = false
+     var style: HeadRecord? = EditHeadModel.readStyle()
+-    @ObservationIgnored let editing: any BotEditing
++    @ObservationIgnored private let commit: (HeadRecord?, Int) async throws -> Int
+ 
+     static let styleKey = "hqn.head.style"
+ 
+-    init(bot: Bot, editing: any BotEditing) {
++    convenience init(bot: Bot, editing: any BotEditing) {
++        self.init(bot: bot, description: editing.botDescription(bot), opened: editing.headState(bot)) { record, revision in
++            let saved = try await editing.saveHead(bot, record: record?.stored, revision: revision)
++            let png = record.flatMap { Self.mirrorPNG($0.head) }
++            Task { await editing.mirrorHead(bot, png: png) }
++            return saved
++        }
++    }
++
++    // Linked Bots supply a writer bound to the source instead of using the foreground Bot store.
++    init(bot: Bot, description: String?, opened: StoredHeadState,
++         commit: @escaping (HeadRecord?, Int) async throws -> Int) {
+         self.bot = bot
+-        self.editing = editing
+-        about = "\(bot.name) \(editing.botDescription(bot) ?? "")"
+-        opened = editing.headState(bot)
++        self.commit = commit
++        about = "\(bot.name) \(description ?? "")"
++        self.opened = opened
+         if opened.saved, let record = HeadRecord.parse(opened.record) {
+             otherTheme = record.theme == "persona" ? HeadLabels.themes["persona"] : nil
+             start = record.forSaving
+@@ -163,11 +174,8 @@
+         defer { saving = false }
+         notice = nil
+         do {
+-            revision = try await editing.saveHead(bot, record: record?.forSaving.stored, revision: revision)
++            revision = try await commit(record?.forSaving, revision)
+             Haptics.play(.success)
+-            let png = record.flatMap { Self.mirrorPNG($0.forSaving.head) }
+-            let bot = self.bot, editing = self.editing
+-            Task { await editing.mirrorHead(bot, png: png) }
+             return true
+         } catch HeadSaveError.conflict(let actual) {
+             revision = actual
+--- a/HermesKit/Gateways/GatewayPoolState.swift
++++ b/HermesKit/Gateways/GatewayPoolState.swift
+@@ -84,7 +84,7 @@
+         let profiles = cached.profiles.compactMap { RosterProfile(json: $0) }.filter { seen.insert($0.name).inserted }
+         guard !profiles.isEmpty else { return [] }
+         let device = RosterDisk.read(BotDeviceState.self, from: RosterDisk.url(directory, RosterDisk.botStateKind, account)) ?? BotDeviceState()
+-        var input = RosterBuilder.Input(profiles: profiles, meta: device.meta, sections: device.sections,
++        var input = RosterBuilder.Input(profiles: device.applyingFaces(to: profiles), meta: device.meta, sections: device.sections,
+                                         pinOrder: device.pinOrder, unread: device.unread)
+         input.rowOrder = device.rowOrder
+         return RosterBuilder.build(input, model: modelLabel).layout.flat
+--- a/HermesKit/Store/BotStore+Editing.swift
++++ b/HermesKit/Store/BotStore+Editing.swift
+@@ -111,8 +111,8 @@
+ 
+ extension RosterProfile {
+     /// `ui_meta_revisions[key]` (0 when absent; spec 1x-settings §7.2).
+-    func uiMetaRevision(_ key: String) -> Int {
+-        guard let value = raw["ui_meta_revisions"]?[key], case .number(let n) = value, n >= 0, n.rounded() == n else { return 0 }
+-        return Int(n)
++    nonisolated func uiMetaRevision(_ key: String) -> Int {
++        guard let value = raw["ui_meta_revisions"]?[key], case .number(let n) = value, n >= 0 else { return 0 }
++        return Int(exactly: n) ?? 0
+     }
+ }

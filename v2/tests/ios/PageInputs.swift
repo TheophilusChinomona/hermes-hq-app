@@ -126,7 +126,25 @@ extension PhoneDock {
                 XCTAssertEqual(bar.buttons.count, 2)
             }
             XCTAssertFalse(app.navigationBars.buttons["pages.scope"].exists)
+            let browse = app.buttons["Browse Blueprints"].firstMatch
+            XCTAssertFalse(browse.exists)
             shot("Jobs filters at rest")
+
+            // A catalog-only match belongs in New Job, even when browsing All jobs.
+            choose("jobs.new")
+            let catalog = app.descendants(matching: .any)["job.editor.card.orchard"].firstMatch
+            XCTAssertTrue(catalog.waitForExistence(timeout: 8))
+            choose("sheet.close")
+            choose("jobs.search")
+            let search = app.descendants(matching: .any)["jobs.search.field"].firstMatch
+            XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            search.tap()
+            search.typeText("orchard")
+            XCTAssertTrue(app.staticTexts["No Results for “orchard”"].waitForExistence(timeout: 6))
+            XCTAssertFalse(app.cells["blueprint-row-orchard"].exists)
+            XCTAssertFalse(browse.exists)
+            choose("jobs.search.cancel")
+
             choose("jobs.states")
             // The dock also exposes a Bots button behind the menu.
             let bots = app.buttons.matching(NSPredicate(
@@ -137,6 +155,11 @@ extension PhoneDock {
             bots.tap()
             choose("Ivy")
             XCTAssertTrue(filter.wait(for: \.label, toEqual: "All jobs · Ivy", timeout: 5))
+            choose("Browse Blueprints")
+            XCTAssertTrue(app.navigationBars["Blueprints"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.descendants(matching: .any)["job.editor.start.orchard"].firstMatch.exists)
+            choose("job.editor.start.custom")
+            choose("sheet.close")
             choose("jobs.states")
             bots.tap()
             choose("All Bots")

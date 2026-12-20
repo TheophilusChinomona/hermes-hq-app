@@ -229,12 +229,14 @@ export type MemoClip = {
 }
 export async function memoRecording(
   meter: (n: number) => void,
-  profile: string,
+  profile: string | undefined,
   automatic: boolean,
   partial: (text: string) => void,
   current: () => boolean,
 ) {
-  const live = automatic ? target(profile, false, partial) : undefined
+  // A linked take has no speech profile in this window, even if live
+  // recognition is enabled for the foreground account.
+  const live = profile && automatic ? target(profile, false, partial) : undefined
   const clip = await captureAudio('memo', profile, current, meter, undefined, undefined, live)
   return {
     stop: clip.stop,
@@ -251,7 +253,8 @@ export async function memoRecording(
         liveText: clip.words(),
         interrupted: clip.interrupted(),
         onDevice:
-          wordsMode(get().prefs, get().host?.platform === 'darwin') === 'mac' || live?.source === 'mac',
+          !!profile &&
+          (wordsMode(get().prefs, get().host?.platform === 'darwin') === 'mac' || live?.source === 'mac'),
         data: wav(samples),
         seconds: samples.length / memoRate,
         wave: peaks(samples),
@@ -261,7 +264,7 @@ export async function memoRecording(
 }
 async function captureAudio(
   mode: 'dictation' | 'talk' | 'memo',
-  profile: string,
+  profile: string | undefined,
   current: () => boolean,
   meter?: (v: number) => void,
   transcribe?: (data: ArrayBuffer) => Promise<string>,

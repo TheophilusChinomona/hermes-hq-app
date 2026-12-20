@@ -1,4 +1,5 @@
 import { CompressionReview } from './CompressionReview'
+import { windowHidden } from '../../windowVisibility'
 import { useEffect, useState } from 'react'
 import {
   Activity as Pulse,
@@ -322,7 +323,11 @@ function Activity({ bot, sid, t, go }: ActiveProps) {
       !subs.some((x) => x.status === 'running')
     )
       return
-    const timer = setTimeout(update, 10000)
+    let timer = setTimeout(tick, 10000)
+    function tick() {
+      if (windowHidden()) timer = setTimeout(tick, 10000)
+      else update()
+    }
     return () => clearTimeout(timer)
   }, [version, t.running, workers.length, subs.length, c?.revision])
   return (

@@ -1,4 +1,5 @@
 import { draftURL } from './draftLinks'
+import type { Attachment } from './types'
 
 // Keep paths on message attachments. The existing FileChip handles opening
 // and previewing them. Copy and read-aloud get only the accompanying prose.
@@ -77,9 +78,8 @@ function webFile(path: string, namesOnly: boolean) {
 // would split a code block, a table or an indented list item into two documents.
 function placeFiles(lines: string[], fenced: boolean[], found: Map<string, number>) {
   const places = new Map<string, number>()
-  const starts = [0]
-  for (const line of lines) starts.push(starts.at(-1)! + line.length + 1)
-  const end = starts.at(-1)! - 1
+  const starts = lineStarts(lines)
+  const end = starts.at(-1)!
   // Links and footnotes can be defined in a later paragraph of the same text.
   const whole = lines.some((line, i) => !fenced[i] && /^ {0,3}\[[^\]]+\]:/.test(line))
   for (const [path, line] of found) {
@@ -99,12 +99,17 @@ function placeFiles(lines: string[], fenced: boolean[], found: Map<string, numbe
 function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media & { places: Map<string, number> } {
   if (!/[\/\\]|media:|::preview\{|\[Preview:/i.test(text)) return { text, paths: [], places: new Map() }
   const paths = new Map<string, number>()
+  // Prefer a dedicated delivery line over an earlier mention in prose.
+  const alone = new Set<string>()
   const fenced: boolean[] = []
   const folders = new Set<string>()
   let fence = ''
   const lines = text.split('\n')
   const shown = lines.map((line, index) => {
-    const add = (path: string) => paths.has(path) || paths.set(path, index)
+    const add = (path: string, standalone: boolean) => {
+      if (!paths.has(path) || (standalone && !alone.has(path))) paths.set(path, index)
+      if (standalone) alone.add(path)
+    }
     fenced.push(!!fence)
     const edge = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
     if (fence) {
@@ -123,16 +128,16 @@ function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media
     const ref = /^(@file|@image|@folder):[ \t]*(.+)$/.exec(line)
     const path = file ? (file[1] || file[2] || file[3]).trim() : ref && unquote(ref[2].trim())
     if (path && deliverable(path, !!file) && (ref?.[1] !== '@image' || image.test(path))) {
-      add(path)
+      add(path, true)
       if (ref?.[1] === '@folder') folders.add(path)
       return namesOnly ? filename(path) : ''
     }
     if (file && path) return webFile(path, namesOnly) ?? line
 
+    const found: string[] = []
     let result = '',
       prose = '',
-      start = 0,
-      delivered = false
+      start = 0
     for (const match of line.matchAll(token)) {
       const { marker, code, tag, link } = match.groups!
       if (link) continue
@@ -152,8 +157,8 @@ function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media
         )
           return result + before
         if (deliverable(path, !!tag)) {
-          add(path)
-          delivered = true
+          add(path, false)
+          found.push(path)
           name = filename(path)
         } else {
           const web = tag && webFile(path, namesOnly)
@@ -169,7 +174,9 @@ function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media
     // Don't flash a partial quoted file path or preview label while streaming.
     let tail = line.slice(start)
     if (last) tail = tail.replace(/\[Preview:.*$|\bMEDIA:\s*(?:["'`][^"'`]*|~?)$/i, '')
-    return delivered && (!namesOnly || last) && fileOnly.test((prose + tail).trimStart()) ? '' : result + tail
+    const only = found.length > 0 && fileOnly.test((prose + tail).trimStart())
+    if (only) for (const path of found) add(path, true)
+    return only && (!namesOnly || last) ? '' : result + tail
   })
   return {
     text: shown.join('\n'),
@@ -177,4 +184,35 @@ function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media
     places: placeFiles(shown, fenced, paths),
     ...(folders.size ? { folders } : {}),
   }
+}
+
+// Offsets into the joined text, including its end for a trailing delivery.
+export function lineStarts(lines: string[]) {
+  const starts = [0]
+  for (const line of lines) starts.push(starts.at(-1)! + line.length + 1)
+  starts[lines.length]--
+  return starts
+}
+
+type Part = { text: string; files?: undefined } | { text?: undefined; files: Attachment[] }
+
+// Only split at line boundaries. Older or edited messages may have stale offsets.
+export function replyParts(text: string, files: Attachment[] = []): Part[] {
+  if (!files.length) return text ? [{ text }] : []
+  const place = ({ at = 0 }: Attachment) =>
+    Number.isSafeInteger(at) && at > 0 && (at === text.length || text[at - 1] === '\n') ? at : 0
+  const parts: Part[] = []
+  let start = 0
+  for (const file of files.toSorted((a, b) => place(a) - place(b))) {
+    const end = place(file)
+    const before = text.slice(start, end)
+    if (before.trim()) parts.push({ text: before })
+    start = end
+    const last = parts.at(-1)
+    if (last?.files) last.files.push(file)
+    else parts.push({ files: [file] })
+  }
+  const rest = text.slice(start)
+  if (rest.trim()) parts.push({ text: rest })
+  return parts
 }

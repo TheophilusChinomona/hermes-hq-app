@@ -51,7 +51,7 @@ diff --git a/App/Questions/ChatPromptsController.swift b/App/Questions/ChatPromp
 -            let review = ClarifyDraft.Review(questions: clarify.questions, explanation: clarify.explanation)
 -            if let dock, dock.prompt.id == clarify.id, dock.draft.review == review {
 +            let sameRequest = dock?.prompt.id == clarify.id && dock?.draft.review == clarify.draftReview
-+            if let dock, sameRequest, dock.prompt.questions == clarify.questions, dock.prompt.explanation == clarify.explanation {
++            if let dock, sameRequest, dock.prompt.questions == clarify.questions, dock.prompt.explanation == clarify.explanation, dock.prompt.timing == clarify.timing {
                  dock.sending = clarify.sending ? (dock.sending == .none ? .send : dock.sending) : .none
                  // A reconnect's replay may bring locks the gateway already holds: they fill the questions the user
                  // hasn't touched (§4.3).
@@ -89,10 +89,11 @@ diff --git a/HermesKit/Chat/ClarifyContext.swift b/HermesKit/Chat/ClarifyContext
 diff --git a/HermesKit/Chat/LiveChatSession+Attachments.swift b/HermesKit/Chat/LiveChatSession+Attachments.swift
 --- a/HermesKit/Chat/LiveChatSession+Attachments.swift
 +++ b/HermesKit/Chat/LiveChatSession+Attachments.swift
-@@ -429,7 +429,10 @@
+@@ -429,8 +429,11 @@
      /// #613: a fresh unsent chat (`startsNew && listsWhenStarted`) with a deterministic `pendingScope` keeps its draft
      /// under that scope until the first message is sent, so switching bots and returning restores the unsent draft.
      var draftScope: String {
+         if let linkedDraftScope { return linkedDraftScope }
 -        if startsNew, listsWhenStarted, let pendingScope, messages.isEmpty, !turn.busy, queuedMessages.isEmpty {
 +        // A command can append a system row while the words and files are still in the composer.
 +        // Keep its scope (including tray observers) until beginSend moves it with the first bubble.

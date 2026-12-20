@@ -14,7 +14,7 @@ import { hash, millis, record, string } from './identity'
 import { withToolExplanation, presentQuestion, promptDeadline, promptReceiptId,restoreQuestion } from './questions'
 import {providerWait,fallbackText,endsWait,endsThinking,outputRisk} from './providerActivity'
 import { helperEvent, liveHelper } from './helpers'
-import { publicAnswer, requestLines, responseText } from './conversationText'
+import { publicAnswer, requestLines, responseText, silentRun } from './conversationText'
 import { contentText, reactionList, toolError, visibleRow, fallbackNotice, readableThought, recoveryKind } from './timeline'
 
 const spaces = /\s+/g
@@ -220,6 +220,7 @@ function toolResult(name:string|undefined,text:unknown,raw:unknown,summary?:unkn
 export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],output?: (row:StoredTranscriptRow|TranscriptMessage,value:string)=>string|undefined,
     capture?:(row:StoredTranscriptRow|TranscriptMessage)=>string|undefined): Message[] {
   const out: Message[] = []
+  let triggered: Message['update']
   for (const row of input) {
     if (hiddenMessage(row)) continue
     const time = millis(row.timestamp)
@@ -278,6 +279,13 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
       continue
     }
     const visible = visibleRow(row, text)
+    // A job posted as a request can wake the Bot without delivering a report.
+    // Tool steps between the trigger and its answer do not end that turn.
+    if (row.role === 'user') triggered = visible?.update?.kind === 'job' ? visible.update : undefined
+    else if (triggered && row.role === 'assistant' && !(Array.isArray(row.tool_calls) && row.tool_calls.length)) {
+      if (!text.trim() || silentRun(text)) triggered.silent = true
+      triggered = undefined
+    }
     const commentary = publicCommentary(row)
     if (commentary && commentary.replace(spaces, ' ') !== visible?.text.trim().replace(spaces, ' ')) {
       const words = assistantMedia(commentary).text.trim()
@@ -306,9 +314,21 @@ export function shortResult(v: unknown) {
   const str = plain(v)
   return str.length > 24000 ? str.slice(0, 24000) + '\n… (truncated)' : str
 }
+// An unknown execution is still owned by Hermes. Never copy its text into a draft or a queue row.
+export function interruptedReply(pending: unknown[]): Thread['interruptedReply'] {
+  for (const item of pending) {
+    const row = record(item)
+    if (row.status !== 'unknown') continue
+    const generation = row.execution_generation
+    const admission = string(row.admission_id)
+    if (!admission || typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0) return
+    return { admission, generation, detached: row.detached_hold != null }
+  }
+}
 export function questionOf(p: CanonicalPendingPrompt): Question {
   return presentQuestion({
     id: p.prompt_id,
+    restored: p.restored || undefined,
     generation: p.execution_generation,
     type: p.kind,
     title: p.question || p.description || (p.kind === 'clarify' ? 'Question' : 'Allow this action?'),
@@ -336,7 +356,8 @@ export const emptyThread = (profile: string, requested?: string): Thread => ({
 })
 export function updateQuestion(chat: Thread, request: Question) {
   const q = withToolExplanation(request, chat.rows, chat.turn?.id)
-  const index = chat.prompts.findIndex((p) => p.id === q.id && p.rpc === q.rpc)
+  const index = chat.prompts.findIndex(p => (p.id === q.id && p.rpc === q.rpc) ||
+    (q.approvalId && p.approvalId === q.approvalId && p.generation === q.generation))
   return {
     ...chat,
     prompts:
@@ -756,7 +777,8 @@ export function eventIn(
       // OpenClaw text cannot grant access to a path on this Mac or in Hermes.
       const parts = p.openclaw === true ? {text: assistantMedia(body).text.trim(), files: []} : deliveredFiles(body, p.resolved_files)
       next.segmentBuffer = undefined
-      const last = next.rows.at(-1)
+      const tail = next.rows.at(-1)
+      const last = tail?.role === 'note' && tail.id.endsWith('-unsaved') ? next.rows.at(-2) : tail
       const savedId = record(p.persisted_turn).final_assistant_row_id
       const durableId = typeof savedId === 'number' ? 'row:' + savedId : undefined
       const duplicate =
@@ -775,9 +797,13 @@ export function eventIn(
         const thought = visible?.role === 'assistant' ? visible.thought ?? (Object.hasOwn(p, 'display_reasoning') ? undefined : next.pendingThought) : undefined
         replace({role:'assistant',...visible, ...parts, id: stream?.id ?? id, time: stream?.time ?? now, run,
           thought,
+          ...(string(p.unsaved) ? { protectedTurn: true } : {}),
           ...(next.thinkingMs && thought?{thoughtSeconds:Math.max(1,Math.round(next.thinkingMs/1000))}:{}),
           fallback:routing??visible?.fallback,
           revealAt:!stream && !next.segmentBuffer && !visible?.update && visible?.role==='assistant' && !parts.files.length ? now : undefined})
+        if (string(p.unsaved) && visible?.role === 'assistant')
+          replace({ role: 'note', id: id + '-unsaved', time: now, run, protectedTurn: true,
+            text: 'Hermes couldn’t save this reply. Copy it before leaving this chat.' })
       } else if (stream) next.rows = next.rows.filter((m) => m.id !== stream.id)
       next.pendingThought=undefined
       next.thinkingMs=undefined
@@ -847,8 +873,12 @@ export function eventIn(
         prompt_id: string(p.prompt_id) || string(p.request_id),
         kind: type === 'approval.request' ? 'approval' : 'clarify',
         execution_generation: next.generation,
-        choices: Array.isArray(p.choices) ? p.choices : [],
+        choices: p.choices === undefined && type === 'approval.request' ? ['once', 'deny'] : Array.isArray(p.choices) ? p.choices : [],
       })
+      if (q.type === 'approval' && typeof p.approvalFrame === 'string') {
+        q.frame = p.approvalFrame
+        q.approvalSent = p.approvalSent === true
+      }
       return updateQuestion(next, q)
     }
     case 'approval.settled':
@@ -856,13 +886,13 @@ export function eventIn(
     case 'request.cancel':
       {
         const id=string(p.prompt_id ?? p.request_id ?? p.id)
-        const old=next.prompts.find(q=>q.id===id)
-        next.prompts=next.prompts.filter(q=>q.id!==id)
+        const old=next.prompts.find(q=>q.id===id || (type==='approval.settled' && q.approvalId===id))
+        next.prompts=next.prompts.filter(q=>q!==old)
         if(old && (old.type==='approval'||old.type==='clarify')) {
           const expired=!!(old.expiresAt && old.expiresAt<=now) || p.status==='expired' || p.status==='timed_out'
           const closed=type==='request.cancel'||p.status==='cancelled'
           replace({id:promptReceiptId(old),role:'note',time:now,protectedTurn:true,
-            text:expired?'Request expired':closed?'Request closed': 'Answered on another device'})
+            text:expired?'Request expired':closed?'Request closed':old.type==='approval'?'Approval resolved':'Answered on another device'})
         }
       }
       break
@@ -873,8 +903,10 @@ export function eventIn(
           (chat.epoch !== event.epoch || p.revision >= (chat.revision ?? 0)))
         next.revision = p.revision
       const pending = p.pending_submissions ?? p.pending
-      if (Array.isArray(pending))
+      if (Array.isArray(pending)) {
+        next.interruptedReply = interruptedReply(pending)
         next.queued = pending.filter((q) => q.status === 'queued' && q.display_kind !== 'hidden')
+      }
       if (typeof p.queue_held === 'boolean') next.held = p.queue_held
       if (typeof p.running === 'boolean') {
         next.running = p.running

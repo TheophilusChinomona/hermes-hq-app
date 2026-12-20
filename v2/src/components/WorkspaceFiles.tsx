@@ -5,6 +5,7 @@ import { File, FileImage, FileText, Film, Folder, FolderOpen, Search, X,RefreshC
 import { errorText, keyFor } from '../shared/identity'
 import {PinnedFiles} from './ArtifactPins'
 import {generatedImage} from '../shared/generatedImage'
+import {DIRECTORY_CONCURRENCY} from '../sessionReads'
 import {fileLinks} from '../shared/messages'
 import {groupArtifacts,type ArtifactResult,type ArtifactRecord,type ArtifactSource} from '../shared/artifacts'
 import { useUtilityIndex } from './useUtilityIndex'
@@ -32,31 +33,50 @@ function useIndex(profiles:string[],force:number,offline:boolean){
   const [progress,update]=useState<{id:string;results:ArtifactResult[];pending:number;errors:string[]}>({id:'',results:[],pending:0,errors:[]})
   useEffect(()=>{
     let active=true
-    const waiting=[...profiles]
-    let pending=waiting.length
     const results=new Map<string,ArtifactResult>(),errors:string[]=[]
+    let pending=profiles.length
     const draw=()=>{if(active)update({id,pending,results:[...results.values()],errors:[...errors]})}
     draw()
-    const next=async()=>{
-      while(active&&waiting.length){
-        const profile=waiting.shift()!
+    if(!profiles.length)return ()=>{active=false}
+    const width=Math.min(profiles.length,DIRECTORY_CONCURRENCY)
+    const runPool=async (task:(profile:string)=>Promise<void>)=>{
+      const waiting=[...profiles]
+      const worker=async()=>{
+        while(active&&waiting.length){
+          const profile=waiting.shift()!
+          await task(profile)
+        }
+      }
+      await Promise.all(Array.from({length:width},worker))
+    }
+    void (async()=>{
+      // Phase 1: surface all cached indexes before any profile waits on network scans.
+      await runPool(async profile=>{
         try{
           const cache=await window.hq.call('artifactList',{profile,cacheOnly:true})
           if(!active)return
           if(cache.items.length){results.set(profile,cache);draw()}
-          if(!offline){
-            const found=await window.hq.call('artifactList',{profile,force:force>0})
-            if(!active)return
-            results.set(profile,found)
-            if(found.warning)errors.push(profile+' · '+found.warning)
-            if(found.failed)errors.push(profile+' · '+found.failed+(found.failed===1?' chat could not load.':' chats could not load.'))
-          }
-        }catch(e){errors.push(profile+' · '+errorText(e))}
+        }catch{/* Network pass below reports profile errors. */}
+      })
+      if(!active)return
+      if(offline){
+        pending=0
+        draw()
+        return
+      }
+      // Phase 2: refresh from the gateway with bounded concurrency.
+      await runPool(async profile=>{
+        try{
+          const found=await window.hq.call('artifactList',{profile,force:force>0})
+          if(!active)return
+          results.set(profile,found)
+          if(found.warning)errors.push(profile+' · '+found.warning)
+          if(found.failed)errors.push(profile+' · '+found.failed+(found.failed===1?' chat could not load.':' chats could not load.'))
+        }catch(e){if(active)errors.push(profile+' · '+errorText(e))}
         pending--
         draw()
-      }
-    }
-    for(let i=0;i<Math.min(profiles.length,3);i++)void next()
+      })
+    })()
     return ()=>{active=false}
   },[id,force,offline])
   return progress.id===id?progress:{id,results:[],errors:[],pending:profiles.length}

@@ -66,8 +66,8 @@ async function openPhone(page: Page) {
   await expect(page.locator('.phone-dialog')).toBeVisible()
 }
 async function connect(page: Page) {
-  await page.getByLabel('Samplehost API key').fill(testPhoneKey)
-  await press(page, 'Connect Samplehost')
+  await page.getByLabel('samplehost API key').fill(testPhoneKey)
+  await press(page, 'Connect samplehost')
 }
 async function configure(page: Page, ask = false) {
   await search(page)
@@ -137,7 +137,7 @@ for (const compact of [false, true]) {
         expect(before.length).toBeGreaterThan(0)
         await page.locator('#composer').fill('Keep the samples for Jasper.')
         await settings(page, compact)
-        await page.getByRole('button', { name: /Open Samplehost portal/ }).press('Enter')
+        await page.getByRole('button', { name: /Open samplehost portal/ }).press('Enter')
         await expect
           .poll(() =>
             hq.app.evaluate(
@@ -186,10 +186,10 @@ for (const compact of [false, true]) {
         await page.emulateMedia({ colorScheme: compact ? 'light' : 'dark', reducedMotion: 'reduce' })
         await capture(page, info, compact ? 'verified-light-520' : 'verified-dark-1440')
         await press(page, 'Replace API key')
-        await page.getByLabel('Samplehost API key').fill('invalid-synthetic-replacement')
+        await page.getByLabel('samplehost API key').fill('invalid-synthetic-replacement')
         await press(page, 'Verify and replace')
         await expect(page.getByRole('alert')).toContainText('permissions')
-        await expect(page.getByLabel('Samplehost API key')).toHaveValue('')
+        await expect(page.getByLabel('samplehost API key')).toHaveValue('')
         await press(page, 'Cancel')
         await press(page, 'Refresh')
         await expect(page.getByText('Recording matches this Mac')).toBeVisible()
@@ -346,14 +346,14 @@ test('Dropped dial stays pending, an explicit refusal is visible, and history ca
     expect(service.count).toBe(1)
     await page.getByRole('switch', { name: 'Call no longer active' }).press('Space')
     await press(page, 'Clear pending call')
-    await expect(page.getByText('You confirmed the call is no longer active in Samplehost.')).toBeVisible()
+    await expect(page.getByText('You confirmed the call is no longer active in samplehost.')).toBeVisible()
     await press(page, 'All calls')
     service.unknown = false
     service.denied = true
     await review(page, 'Museum')
     await press(page, 'Place call')
     await expect(page.locator('.phone-status')).toContainText('Failed')
-    await expect(page.getByText(/Check your Samplehost balance/)).toBeVisible()
+    await expect(page.getByText(/Check your samplehost balance/)).toBeVisible()
     await capture(page, info, 'declined-dark-520')
     await press(page, 'All calls')
     const find = page.getByLabel('Find a call')
@@ -371,9 +371,9 @@ test('Dropped dial stays pending, an explicit refusal is visible, and history ca
     await expect(page.getByRole('button', { name: /Museum · / })).toHaveCount(0)
     await page.keyboard.press('Escape')
     await search(page)
-    await page.getByRole('button', { name: /Disconnect Samplehost/ }).press('Enter')
+    await page.getByRole('button', { name: /Disconnect samplehost/ }).press('Enter')
     await press(page, 'Remove key & settings')
-    await expect(button(page, 'Connect Samplehost')).toBeVisible()
+    await expect(button(page, 'Connect samplehost')).toBeVisible()
     await expect(page.getByRole('button', { name: /Studio · / })).toBeVisible()
     await page.getByRole('button', { name: /Clear call history/ }).press('Enter')
     await press(page, 'Clear local history')

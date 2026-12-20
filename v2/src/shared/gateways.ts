@@ -1,6 +1,9 @@
+import { linkedFace, type LinkedBot } from './linkedBots'
+
 export type AccessToken = {client:string; secret:string}
 export type NearbyClaw={name:string;host:string;port:number;address?:string}
 export type OpenClawLogin = {
+  stayInPicker?: boolean
   management?:boolean
   tlsFingerprint?:string
   address: string
@@ -11,6 +14,7 @@ export type OpenClawLogin = {
   secret: string
 }
 export type GatewayLogin = {
+  stayInPicker?: boolean
   address:string
   name:string
   method?:'browser'|'password'
@@ -29,7 +33,7 @@ export type SignInOptions = {
   openClaw?:boolean
 }
 
-export type GatewayBot = {profile:string; name:string; unread:number; working:boolean; attention?:string}
+export type GatewayBot = {profile:string; name:string; unread:number; working:boolean; attention?:string; face?:LinkedBot['face']}
 export type GatewayPresence = {state:'online'|'offline'|'connecting'|'closed'; bots:GatewayBot[]}
 export type GatewaySection = GatewayPresence & {id:string; name:string; engine?: 'openclaw'; background?: boolean}
 // Read markers are scoped to their own account in the main process. Never
@@ -40,12 +44,14 @@ export type GatewaySnapshot = GatewayPresence & {
   alerts?: Pick<import('./notifications').NotificationPrefs, 'notifications' | 'disabledAlerts'>
 }
 
-export function safePresence(value:GatewayPresence):GatewayPresence {
+export function safePresence(value:GatewayPresence, drawings=false):GatewayPresence {
   const state=value.state
   if(!['online','offline','connecting','closed'].includes(state) || !Array.isArray(value.bots)) throw Error('Invalid gateway summary.')
-  return {state,bots:value.bots.slice(0,500).map(({profile,name,unread,working,attention})=>{
+  return {state,bots:value.bots.slice(0,500).map(({profile,name,unread,working,attention,face})=>{
     if(typeof profile!=='string'||!profile||profile.length>512||typeof name!=='string')throw Error('Invalid Bot summary.')
     return {profile,name:name.slice(0,160),unread:Math.max(0,Math.min(10000,Math.floor(Number(unread)||0))),working:!!working,
+      ...(drawings && face ? {face:linkedFace(face,profile)} : {}),
       ...(typeof attention==='string' && attention.length && attention.length<=512?{attention}:{})}
   })}
 }
+

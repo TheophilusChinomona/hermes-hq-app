@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises'
 import { Phone, assertPhoneIdle } from '../electron/phone'
 import { phoneTranscript, type StoredCall } from '../electron/phoneCall'
 import type { PhoneAccount } from '../electron/phoneSetup'
-import { callSeconds, ringSeconds, Samplehost } from '../electron/samplehost'
+import { callSeconds, ringSeconds, samplehost } from '../electron/samplehost'
 import { record } from '../src/shared/identity'
 import {
   phoneProposal,
@@ -82,7 +82,7 @@ function fixture() {
       },
       async () => {},
       () => state.writable,
-      (key) => new Samplehost(key, service.fetch),
+      (key) => new samplehost(key, service.fetch),
     )
   const phone = open()
   const connect = () => phone.run({ profile, action: 'connect', key: testPhoneKey })

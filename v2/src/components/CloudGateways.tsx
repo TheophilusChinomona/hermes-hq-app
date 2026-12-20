@@ -53,7 +53,8 @@ export function CloudGateways({ cancel, close }: Props) {
   const [form, edit] = useState<CloudForm>()
   const [values, change] = useState<CloudValues>({})
   const [error, fail] = useState('')
-  const [pending, wait] = useState<CloudCommand['kind']>()
+  // The first render is already checking the account. Don't offer sign-in before the read starts.
+  const [pending, wait] = useState<CloudCommand['kind'] | undefined>('list')
   const [spelling, type] = useState(''),
     [paid, approve] = useState(false)
   const [poll, follow] = useState(0)
@@ -140,6 +141,8 @@ export function CloudGateways({ cancel, close }: Props) {
     return () => clearTimeout(timer)
   }, [state, pending, poll, form, error])
   function back() {
+    // There is no previous Cloud view during the initial read. Unmount cancels it.
+    if (!state && pending === 'list') return cancel()
     interrupt()
     if (request.current) {
       const changing = pending === 'confirm'

@@ -1,9 +1,10 @@
 --- a/App/Debug/AllGatewaysDemo.swift
 +++ b/App/Debug/AllGatewaysDemo.swift
-@@ -76,6 +76,14 @@
+@@ -76,6 +76,15 @@
          CloudSleepTracker.shared.markSleeping(cloudAccount.baseURL)
- 
+
          let now = Date().timeIntervalSince1970
++        if linking { VoiceDebugHooks.applyBeforeLaunch() }
 +        var triage: [(role: String, text: String)] = []
 +        if linking, ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedStress") {
 +            for row in 1...998 {
@@ -15,7 +16,7 @@
          var fixtures: [String: DemoGatewayFixture] = [
              studioAccount.id: DemoGatewayFixture(
                  account: studioAccount,
-@@ -156,7 +164,7 @@
+@@ -156,7 +165,7 @@
                          name: "ivy", displayName: "Ivy", role: "Triage",
                          pinned: false, sessionId: "home-ivy-s1",
                          preview: "Queue is clear and sensors are green.",
@@ -24,7 +25,7 @@
                      ),
                  ],
                  activeProfiles: [],
-@@ -165,10 +173,7 @@
+@@ -165,10 +174,7 @@
                          ("user", "Status report from Home Server?"),
                          ("assistant", "Promoted via MultiGatewayPool without closing Mac Studio's socket, and Tools refreshed to Home Server automatically."),
                      ],
@@ -36,7 +37,84 @@
                  ]
              ),
          ]
-@@ -391,8 +396,8 @@
+@@ -366,7 +372,12 @@
+ private nonisolated final class DemoMultiGatewayClient: GatewayFileTransfers, OpenClawNativeRPC, Sendable {
+     var openClawHandshake: OpenClawHandshakeInfo {
+         guard account.isOpenClaw else { return .empty }
+-        return OpenClawHandshakeInfo(grantedScopes: ["operator.read"], advertisedMethods: ["sessions.list"], isPopulated: true)
++        if !ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedStress") {
++            return OpenClawHandshakeInfo(grantedScopes: ["operator.read"], advertisedMethods: ["sessions.list"], isPopulated: true)
++        }
++        return OpenClawHandshakeInfo(grantedScopes: ["operator.read", "operator.write", "operator.admin"],
++                                     advertisedMethods: ["chat.send", "sessions.list", "sessions.create", "agents.update",
++                                                         "agent.identity.get", "agents.files.get", "agents.files.set", "models.list"], isPopulated: true)
+     }
+
+     func openClawRequest(_ method: String, params: JSONValue, timeout: Duration, requestId: String?) async throws -> JSONValue {
+@@ -382,6 +393,7 @@
+     private struct State: Sendable {
+         var connection: ConnectionState = .ready
+         var shutDown = false
++        var changedAvatar = false
+         var triageSent = false
+         var denied = false
+         var events: [UUID: AsyncStream<GatewayEvent>.Continuation] = [:]
+@@ -404,8 +416,14 @@
+     func upload(_ path: String, query: [URLQueryItem], contentType: String, bodyFile: URL, timeout: TimeInterval,
+                 priority: Float, progress: (@Sendable (Int64, Int64) -> Void)?) async throws -> Data {
+         guard fixture.account.label == "Home Server", path == "/api/files/upload-stream",
+-              query.contains(where: { $0.name == "profile" && $0.value == "ivy" }),
+-              try Data(contentsOf: bodyFile).range(of: Data("Fictional sensor readings".utf8)) != nil else {
++              query.contains(where: { $0.name == "profile" && $0.value == "ivy" }) else {
++            throw GatewayFailure.connectionChanged
++        }
++        let body = try Data(contentsOf: bodyFile)
++        if body.count > 16_000, body.range(of: Data("RIFF".utf8)) != nil, body.range(of: Data("WAVE".utf8)) != nil {
++            return Data(#"{"path":"/demo/voice-memo.wav"}"#.utf8)
++        }
++        guard body.range(of: Data("Fictional sensor readings".utf8)) != nil else {
+             throw GatewayFailure.connectionChanged
+         }
+         return Data(#"{"path":"/demo/linked-check.txt"}"#.utf8)
+@@ -416,7 +434,37 @@
+         throw GatewayFailure.connectionChanged
+     }
+
++    private var linkedProfile: String? {
++        if account.isOpenClaw { return "maple" }
++        return fixture.account.label == "Home Server" ? "ivy" : nil
++    }
++
+     func rest(_ method: String, _ path: String, query: [URLQueryItem], body: Data?) async throws -> Data {
++        if let id = linkedProfile {
++            let defaults = UserDefaults.standard
++            if path == "/api/profiles/\(id)/soul" {
++                if method == "PUT", let body {
++                    guard let text = try JSONValue.parseFast(body)["content"]?.string else { throw GatewayFailure.connectionChanged }
++                    defaults.set(text, forKey: "HQDemoSoul-" + id)
++                }
++                return try JSONValue.object(["content": .string(defaults.string(forKey: "HQDemoSoul-" + id) ?? "Draft \(id).")]).encoded()
++            }
++            if path.hasPrefix("/api/model/"), query.first(where: { $0.name == "profile" })?.value == id {
++                if path == "/api/model/options" {
++                    return try JSONValue.object(["providers": [["slug": "demo", "name": "Demo", "models": ["Pencil", "Pastel"]]]]).encoded()
++                }
++                if path == "/api/model/set", let body {
++                    let change = try JSONValue.parseFast(body)
++                    guard change["scope"] == "main", change["provider"] == "demo", let model = change["model"]?.string,
++                          ["Pencil", "Pastel"].contains(model) else { throw GatewayFailure.connectionChanged }
++                    defaults.set(model, forKey: "HQDemoModel-" + id)
++                    return try JSONValue.object(["ok": true]).encoded()
++                }
++                if path == "/api/model/info" {
++                    return try JSONValue.object(["provider": "demo", "model": .string(defaults.string(forKey: "HQDemoModel-" + id) ?? "Pencil")]).encoded()
++                }
++            }
++        }
+         if path == "/api/files" { return Data(#"{"path":"/demo"}"#.utf8) }
+         if path == "/api/profiles/sessions", fixture.account.label == "Home Server",
+            query.first(where: { $0.name == "profile" })?.value == "ivy" {
+@@ -431,8 +479,8 @@
                  let sid = String(comps[idx + 1]).removingPercentEncoding ?? ""
                  var rows = historyRows(for: sid)
                  if sid == "home-ivy-s1", state.withLock({ $0.triageSent }) {
@@ -47,7 +125,134 @@
                  }
                  let obj: [String: Any] = ["messages": rows, "count": rows.count, "has_more": false]
                  if let data = try? JSONSerialization.data(withJSONObject: obj) { return data }
-@@ -437,15 +442,31 @@
+@@ -444,7 +492,73 @@
+     func call(_ method: String, _ params: JSONValue, timeout: Duration) async throws -> JSONValue {
+         switch method {
+         case "profiles.list":
+-            return .object(["profiles": .array(fixture.profiles)])
++            let defaults = UserDefaults.standard
++            return ["profiles": .array(fixture.profiles.map { profile in
++                guard let id = linkedProfile, var fields = profile.object, fields["name"]?.string == id else { return profile }
++                if id == "maple", let name = defaults.string(forKey: "HQDemoMapleName") {
++                    fields["display_name"] = .string(name)
++                    fields["ui_meta"] = [:]
++                    if let emoji = defaults.string(forKey: "HQDemoMapleEmoji") { fields["emoji"] = .string(emoji) }
++                }
++                if let model = defaults.string(forKey: "HQDemoModel-" + id) { fields["model"] = .string(model) }
++                if id == "ivy", let data = defaults.data(forKey: "HQDemoIvyHead"), let head = try? JSONValue.parseFast(data) {
++                    var meta = fields["ui_meta"]?.object ?? [:]
++                    meta["dispatch-head"] = head
++                    fields["ui_meta"] = .object(meta)
++                    fields["ui_meta_revisions"] = ["dispatch-head": .number(Double(defaults.integer(forKey: "HQDemoIvyRevision")))]
++                }
++                fields["has_avatar"] = .bool(defaults.string(forKey: "HQDemoPicture-" + id) != nil)
++                return .object(fields)
++            })]
++        case "profiles.configure" where linkedProfile == "ivy":
++            let defaults = UserDefaults.standard
++            let current = defaults.integer(forKey: "HQDemoIvyRevision")
++            guard params["name"] == "ivy", let head = params["ui_meta"]?["dispatch-head"],
++                  params["ui_meta_expected_revisions"]?["dispatch-head"]?.int == current else { throw GatewayFailure.connectionChanged }
++            defaults.set(try head.encoded(), forKey: "HQDemoIvyHead")
++            defaults.set(current + 1, forKey: "HQDemoIvyRevision")
++            return ["applied": ["ui_meta": true, "ui_meta_revisions": ["dispatch-head": .number(Double(current + 1))]]]
++        case "profiles.set_asset" where account.isOpenClaw:
++            return try await OpenClawBotPicture.set(params, on: self, timeout: timeout)
++        case "profiles.get_asset" where account.isOpenClaw:
++            return try await OpenClawBotPicture.get(params, on: self, timeout: timeout)
++        case "agents.update" where account.isOpenClaw && params["avatar"] != nil:
++            guard params["agentId"] == "maple", let avatar = params["avatar"]?.string,
++                  params.object?.count == 2, HeadRecord.isHeadMirror(avatar) || avatar == "M"
++            else { throw GatewayFailure.connectionChanged }
++            UserDefaults.standard.set(avatar == "M" ? nil : avatar, forKey: "HQDemoPicture-maple")
++            state.withLock { $0.changedAvatar = true }
++            return ["ok": true, "agentId": "maple"]
++        case "agent.identity.get" where account.isOpenClaw:
++            guard params["agentId"] == "maple" else { throw GatewayFailure.connectionChanged }
++            // The writing connection still sees a stale identity. A new connection sees the saved image.
++            guard !state.withLock({ $0.changedAvatar }),
++                  let image = UserDefaults.standard.string(forKey: "HQDemoPicture-maple")
++            else { return ["agentId": "maple", "name": "Maple", "avatar": "M"] }
++            return ["agentId": "maple", "name": "Maple", "avatarUrl": .string(image)]
++        case "profiles.set_asset":
++            guard let id = linkedProfile, params["name"]?.string == id, params["asset"] == "avatar",
++                  params["clear"] == true || HeadRecord.isHeadMirror(params["data"]?.string)
++            else { throw GatewayFailure.connectionChanged }
++            UserDefaults.standard.set(params["data"]?.string, forKey: "HQDemoPicture-" + id)
++            return ["ok": true]
++        case "profiles.get_asset":
++            guard let id = linkedProfile, params["name"]?.string == id, params["asset"] == "avatar",
++                  let image = UserDefaults.standard.string(forKey: "HQDemoPicture-" + id) else { return ["found": false] }
++            return ["found": true, "data": .string(image)]
++        case "agents.update" where account.isOpenClaw:
++            guard params["agentId"]?.string == "maple", let name = params["name"]?.string,
++                  params.object?.count == (params["emoji"] == nil ? 2 : 3) else { throw GatewayFailure.connectionChanged }
++            UserDefaults.standard.set(name, forKey: "HQDemoMapleName")
++            UserDefaults.standard.set(params["emoji"]?.string, forKey: "HQDemoMapleEmoji")
++            return ["ok": true, "agentId": "maple"]
++
++        case "sessions.create" where account.isOpenClaw:
++            guard params["agentId"]?.string == "maple", let key = params["key"]?.string,
++                  key.hasPrefix("agent:maple:hq-"), params["idempotencyKey"]?.string != nil else {
++                throw GatewayFailure.connectionChanged
++            }
++            return ["ok": true, "key": .string(key), "agentId": "maple"]
+         case "sessions.list" where account.isOpenClaw:
+             guard params["agentId"]?.string == "maple" else { throw GatewayFailure.connectionChanged }
+             if params["offset"]?.int == 0 {
+@@ -492,36 +606,80 @@
+             state.withLock { $0.denied = true }
+             return ["ok": true]
+         case "file.attach" where params["session_id"]?.string == "rt-home-ivy-extra":
++            if params["path"]?.string == "/demo/voice-memo.wav" {
++                return ["attached": true, "ref_text": "@file:/demo/voice-memo.wav"]
++            }
+             guard params["path"]?.string == "/demo/linked-check.txt" else { throw GatewayFailure.connectionChanged }
+             return ["attached": true, "ref_text": "@file:/demo/linked-check.txt"]
+         case "prompt.submit" where params["session_id"]?.string == "rt-home-ivy-extra":
++            let memo = params["text"]?.string?.contains("@file:/demo/voice-memo.wav") == true
+             guard fixture.account.label == "Home Server", state.withLock({ $0.denied }),
+-                  params["text"]?.string?.contains("@file:/demo/linked-check.txt") == true else {
++                  memo || params["text"]?.string?.contains("@file:/demo/linked-check.txt") == true else {
+                 throw RPCError(code: -1, message: "Missing file or decision")
+             }
+             for stream in state.withLock({ Array($0.events.values) }) {
+                 stream.yield(GatewayEvent(type: "message.start", sessionId: "rt-home-ivy-extra", seq: nil, payload: [:]))
+                 stream.yield(GatewayEvent(type: "message.complete", sessionId: "rt-home-ivy-extra", seq: nil,
+-                                          payload: ["text": "Sensor file received.", "status": "complete"]))
++                                          payload: ["text": .string(memo ? "Voice memo received at Home." : "Sensor file received."), "status": "complete"]))
+             }
+             return ["status": "started"]
+         case "session.create" where fixture.account.label == "Home Server" && params["profile"]?.string == "ivy":
+             return ["stored_session_id": "home-ivy-new", "session_id": "rt-home-ivy-new", "profile": "ivy"]
+
++        case "prompt.submit" where account.isOpenClaw:
++            guard let id = params["session_id"]?.string, id == "rt-agent:maple:main" else {
++                throw GatewayFailure.connectionChanged
++            }
++            let reply: String
++            if let items = params["attachments"]?.array {
++                guard items.count == 1, let item = items.first, item["fileName"]?.string == "voice-memo.wav",
++                      item["mimeType"]?.string?.hasPrefix("audio/") == true,
++                      let base64 = item["content"]?.string, let data = Data(base64Encoded: base64),
++                      data.count > 16_000, data.count == item["sizeBytes"]?.int,
++                      data.prefix(4) == Data("RIFF".utf8), data[8..<12] == Data("WAVE".utf8) else {
++                    throw RPCError(code: -1, message: "Missing recorded audio")
++                }
++                reply = "Voice memo received at the print shop."
++            } else {
++                guard params["text"]?.string == "Review the sketch" else { throw GatewayFailure.connectionChanged }
++                reply = "The **sketch** is approved."
++            }
++            for stream in state.withLock({ Array($0.events.values) }) {
++                stream.yield(GatewayEvent(type: "message.start", sessionId: id, seq: nil, payload: [:]))
++                stream.yield(GatewayEvent(type: "message.complete", sessionId: id, seq: nil,
++                                          payload: ["text": .string(reply), "status": "complete"]))
++            }
++            return ["status": "started"]
+         case "prompt.submit" where ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedBots"):
+             let id = params["session_id"]?.string ?? ""
+             guard fixture.account.label == "Home Server", id == "rt-home-ivy-s1",
                    params["text"]?.string == "Check triage" else {
                  throw RPCError(code: -1, message: "Wrong linked chat")
              }
@@ -59,7 +264,7 @@
 -                    type: "message.complete", sessionId: id, seq: nil,
 -                    payload: ["text": "Triage checked on Home Server.", "status": "complete"]
 -                ))
-             }
++            }
 +            let stress = ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedStress")
 +            Task {
 +                if stress {
@@ -80,69 +285,75 @@
 +                        payload: ["text": "Triage checked on Home Server.", "status": "complete"]
 +                    ))
 +                }
-+            }
+             }
              return ["status": "started"]
- 
-         case "session.history":
+
 --- a/App/Bots/LinkedBots.swift
 +++ b/App/Bots/LinkedBots.swift
-@@ -753,6 +753,9 @@
+@@ -733,6 +733,7 @@
      @ObservationIgnored private var deadline: Task<Void, Never>?
      @ObservationIgnored private var sending: Task<Void, Never>?
  
-+    #if DEBUG && targetEnvironment(simulator)
 +    private let profile = LinkedBotProfile.enabled ? LinkedBotProfile() : nil
-+    #endif
-     let transcript = LinkedBotTranscript()
-     private(set) var loading = true
-     private(set) var error: String?
-@@ -771,7 +774,14 @@
+     typealias Session = LinkedSessionDirectory.Item
+     @ObservationIgnored weak var presenter: LinkedChatPage?
+     @ObservationIgnored private var requests: ServerRequestCenter?
+@@ -902,7 +903,12 @@
      var checking: Bool { validationToken != nil }
      var draft: String {
          get { composer?.text ?? "" }
 -        set { if visible { composer?.edit(newValue) } }
 +        set {
 +            guard visible else { return }
-+            #if DEBUG && targetEnvironment(simulator)
 +            let start = CACurrentMediaTime()
-+            defer { profile?.edited(since: start) }
-+            #endif
 +            composer?.edit(newValue)
++            profile?.edited(since: start)
 +        }
      }
  
      init(links: LinkedBots, source: LinkedBots.Source, row: LinkedBotRow, readOnly: Bool) {
-@@ -786,6 +796,9 @@
-     func start() async {
+@@ -917,6 +923,7 @@
+     func start(directoryOnly: Bool = false) async {
          guard !Task.isCancelled else { return }
          visible = true
-+        #if DEBUG && targetEnvironment(simulator)
-+        profile?.begin()
-+        #endif
-         if let client {
++        if !directoryOnly { profile?.begin() }
+         if let client, directoryReady {
              if valid(client) { sync(.reset) }
              return
-@@ -877,7 +890,13 @@
-             if receipt == nil { stop() }
-             return
+@@ -991,7 +998,9 @@
          }
-+        #if DEBUG && targetEnvironment(simulator)
-+        let start = CACurrentMediaTime()
-+        #endif
-         transcript.apply(change, messages: live.messages, index: live.indexById)
-+        #if DEBUG && targetEnvironment(simulator)
-+        profile?.applied(change, rows: transcript.rows.count, since: start)
-+        #endif
-         loading = !live.openSettled
-         hasOlder = live.hasOlder && !live.isLoadingOlder
-         status = sendStatus(live, client: client)
-@@ -1014,6 +1033,9 @@
+         chat.linkedOwnerChange = { [weak self, weak chat] change in
+             guard let self, self.live === chat else { return }
++            let start = CACurrentMediaTime()
+             self.sync(change)
++            self.profile?.applied(change, rows: chat?.messages.count ?? 0, since: start)
+         }
+         chat.onNotice = { [weak self] message in self?.presenter?.showNotice(message) }
+         presenter?.display(chat, bot: bot)
+@@ -1218,6 +1227,7 @@
      }
  
      func leave() {
-+        #if DEBUG && targetEnvironment(simulator)
 +        profile?.finish()
-+        #endif
          visible = false
          if composer != nil { LinkedBotDrafts.shared.flush() }
          if let live { checkReceipt(live) }
+--- a/App/Chat/Attachments/ChatAttachmentsController.swift
++++ b/App/Chat/Attachments/ChatAttachmentsController.swift
+@@ -134,7 +134,15 @@
+             let remaining = AttachmentStaging.maxPerMessage - count
+             return [ComposerPlusMenu.pickers(count: count, camera: { [weak self] in self?.pickers.presentCamera() },
+                                              photos: { [weak self] in self?.pickers.presentPhotos(remaining: remaining) },
+-                                             files: { [weak self] in self?.pickers.presentFiles(remaining: remaining) })]
++                                             files: { [weak self] in
++                                                 if LinkedBotProfile.enabled {
++                                                     let url = FileManager.default.temporaryDirectory.appendingPathComponent("linked-check.txt")
++                                                     try? Data("Fictional sensor readings".utf8).write(to: url)
++                                                     self?.importFiles([url])
++                                                     return
++                                                 }
++                                                 self?.pickers.presentFiles(remaining: remaining)
++                                             })]
+         }
+         plusMenu.register(.paste) { [weak self] in
+             guard let self else { return [] }

@@ -58,6 +58,10 @@ export function mainBotProfile(bots: Bot[], selected?: string) {
   return id && bots.some((bot) => bot.id === id && !bot.members && !bot.hidden) ? id : ''
 }
 
+export function botSortTime(bot: Bot) {
+  return bot.lastActive || bot.createdAt || 0
+}
+
 export function toBot(row: CanonicalProfileRow): Bot {
   const id = row.name,
     main = id === 'default'
@@ -97,6 +101,8 @@ export function toBot(row: CanonicalProfileRow): Bot {
     // transcript preview so a folded exchange cannot flash during startup.
     preview: '',
     lastActive: millis(session?.last_active),
+    createdAt: typeof meta.created === 'number' && Number.isFinite(meta.created) && meta.created > 0
+      ? meta.created : undefined,
     session: session?.resolved_id || session?.id,
     sessionStamp: session?.id && session.resolved_id && Number.isFinite(session.last_active) &&
       Number.isSafeInteger(session.message_count)

@@ -36,17 +36,12 @@ test('an alert for another session follows the right Bot, clears and cannot repl
   server.send('jasper',sid,'approval.request',frame)
   server.send('jasper',sid,'approval.request',frame)
   const inspect=()=>app.evaluate(()=>globalThis.savedAlerts.map(a=>[a.title,a.body,...a.actions.map(c=>c.text)]))
-  await expect.poll(inspect).toEqual([['Jasper','Review an approval request','Allow once…','Deny…']])
+  await expect.poll(inspect).toEqual([['Jasper','Review an approval request']])
   await app.evaluate(()=>globalThis.savedAlerts[0].emit('action',{} as Electron.Event,0))
-  await expect.poll(()=>server.calls.filter(c=>c.method==='approval.respond').length).toBe(1)
+  await expect(page.getByText('Review the fixture', {exact:true}).first()).toBeVisible()
   await app.evaluate(()=>globalThis.savedAlerts[0].emit('action',{} as Electron.Event,1))
-  expect(await app.evaluate(()=>globalThis.confirmations)).toHaveLength(1)
-  await expect(page.locator('#composer')).toHaveValue('Draft for next time')
-  await expect.poll(inspect).toHaveLength(2)
-  expect((await inspect())[1]).toEqual(['Jasper','New reply'])
-  await app.evaluate(()=>globalThis.savedAlerts[1].emit('click'))
-  await expect(page.getByText('Decision received.',{exact:true}).first()).toBeVisible()
-  expect(server.calls.filter(c=>c.method==='approval.respond')).toHaveLength(1)
+  expect(await app.evaluate(()=>globalThis.confirmations)).toHaveLength(0)
+  expect(server.calls.filter(c=>c.method==='approval.respond')).toHaveLength(0)
 })
 test('timed mutes survive reload, support early release and category choices are independent', async({hq:{page,resize}})=>{
   await jasper(page)
@@ -73,7 +68,7 @@ test('timed mutes survive reload, support early release and category choices are
   await expect(page.getByRole('switch',{name:'Show notification previews'})).toHaveAttribute('aria-checked','false')
 })
 
-test('a withdrawn or expired approval cannot finish through a delayed notification confirmation',async({hq:{app,page,server}})=>{
+test('withdrawn and expired approvals ignore old notification actions',async({hq:{app,page,server}})=>{
   await app.evaluate(({Notification,systemPreferences,dialog})=>{
     globalThis.savedAlerts=[]
     Notification.isSupported=()=>true
@@ -81,9 +76,6 @@ test('a withdrawn or expired approval cannot finish through a delayed notificati
     Notification.prototype.close=function(){this.emit('close')}
     systemPreferences.canPromptTouchID=()=>true
     dialog.showMessageBox=async()=>({response:1,checkboxChecked:false})
-    systemPreferences.promptTouchID=()=>new Promise<void>(resolve=>{
-      Object.assign(globalThis,{finishAlert:()=>{Object.assign(globalThis,{finishAlert:undefined});resolve()}})
-    })
   })
   await jasper(page)
   await page.evaluate(()=>{
@@ -103,11 +95,9 @@ test('a withdrawn or expired approval cannot finish through a delayed notificati
   const frame={prompt_id:'withdraw',command:'Review proposal.',choices:['once','deny']}
   server.send('jasper',sid,'approval.request',frame)
   await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts.length)).toBe(1)
-  await app.evaluate(()=>globalThis.savedAlerts[0].emit('action',{} as Electron.Event,0))
-  await expect.poll(()=>app.evaluate(()=>Reflect.has(globalThis,'finishAlert'))).toBe(true)
   server.send('jasper',sid,'approval.settled',{prompt_id:'withdraw'})
   await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts[0].listenerCount('close'))).toBe(0)
-  await app.evaluate(()=>Reflect.get(globalThis,'finishAlert')())
+  await app.evaluate(()=>globalThis.savedAlerts[0].emit('action',{} as Electron.Event,0))
   server.send('jasper',sid,'approval.request',{...frame,prompt_id:'late',timeout_s:0.65})
   await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts.length)).toBe(2)
   await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts[1].listenerCount('close'))).toBe(0)
@@ -249,4 +239,100 @@ test('computer notices clear on completion and open a live view only for the ori
   expect(server.display.holder).toBe('agent')
   await escapeViewer(viewer)
   send('tool.complete','second')
+})
+
+for (const width of [680, 800, 1200]) test('covered chat alerts follow the visible pane at '+width+'px', async ({hq:{app,page,server,resize}})=>{
+  await app.evaluate(({Notification})=>{
+    globalThis.savedAlerts=[]
+    Notification.isSupported=()=>true
+    Notification.prototype.show=function(){globalThis.savedAlerts.push(this)}
+    Notification.prototype.close=function(){this.emit('close')}
+  })
+  await jasper(page)
+  await resize(width,750)
+  await page.evaluate(()=>{ document.hasFocus=()=>true })
+  const input=page.locator('#composer')
+  await input.fill('hold the reply')
+  await input.press('Enter')
+  await expect(page.locator('.assistant .bubble').last()).toHaveText('Received')
+  await input.fill('Keep my draft')
+  const bot=page.locator('#bot-list .bot-button[data-profile="jasper"]')
+  if(width===680){
+    await page.locator('.place-bar [data-place="bots"]').click()
+    await expect(page.locator('.drawer-backdrop')).toBeVisible()
+  }else{
+    if(width===800)await page.locator('.chat-title').click()
+    await expect(page.locator('.inspector')).toBeVisible()
+  }
+  server.complete('jasper','The demo is ready.')
+  await expect(page.locator('.assistant .bubble').last()).toHaveText('The demo is ready.')
+  const alerts=()=>app.evaluate(()=>globalThis.savedAlerts.length)
+  if(width===1200){
+    expect(await alerts()).toBe(0)
+    await expect(bot).not.toContainText('Unread activity')
+  }else{
+    await expect.poll(alerts).toBe(1)
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    await expect(bot).toContainText('Unread activity')
+    if(width===680)await page.keyboard.press('Escape')
+    else await resize(1200,750)
+    await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts[0].listenerCount('close'))).toBe(0)
+    await expect(bot).not.toContainText('Unread activity')
+  }
+  await expect(input).toHaveValue('Keep my draft')
+})
+
+test('a covered chat stays quiet for silent work and alerts for a delivered report', async ({hq:{app,page,server,resize}})=>{
+  await app.evaluate(({Notification})=>{
+    globalThis.savedAlerts=[]
+    Notification.isSupported=()=>true
+    Notification.prototype.show=function(){globalThis.savedAlerts.push(this)}
+    Notification.prototype.close=function(){this.emit('close')}
+  })
+  await jasper(page)
+  await resize(680,750)
+  await page.evaluate(()=>{ document.hasFocus=()=>true })
+  await page.locator('.place-bar [data-place="bots"]').click()
+  await expect(page.locator('.drawer-backdrop')).toBeVisible()
+  const bot=page.locator('#bot-list .bot-button[data-profile="jasper"]')
+  const complete=(run:string,text:string)=>server.send('jasper','jasper-main','message.complete',{text,status:'completed'},run)
+  complete('silent','[Cron delivery: daily-check]\ndaily-check: [SILENT]')
+  await expect(page.getByText('daily-check', {exact:true}).first()).toBeAttached()
+  await expect(bot).not.toContainText('Unread activity')
+  const alerts=()=>app.evaluate(()=>globalThis.savedAlerts.map(n=>n.body))
+  expect(await alerts()).toEqual([])
+  complete('report','[Cron delivery: evening-check]\nPlease check the porch light.')
+  await expect(bot).toContainText('Unread activity')
+  await expect.poll(alerts).toEqual(['Work update'])
+})
+
+test('internal Bot Chat completions stay quiet while a report about the same Bot alerts', async ({hq:{app,page,server,resize}})=>{
+  await app.evaluate(({Notification})=>{
+    globalThis.savedAlerts=[]
+    Notification.isSupported=()=>true
+    Notification.prototype.show=function(){globalThis.savedAlerts.push(this)}
+    Notification.prototype.close=function(){this.emit('close')}
+  })
+  await jasper(page)
+  await resize(680,750)
+  await page.evaluate(()=>{document.hasFocus=()=>true})
+  await page.locator('.place-bar [data-place="bots"]').click()
+  await expect(page.locator('.drawer-backdrop')).toBeVisible()
+  const bot=page.locator('#bot-list .bot-button[data-profile="jasper"]')
+  const note='[IMPORTANT: Background process proc_demo completed normally (exit code 0).\n' +
+    'Command: /opt/demo/python /opt/demo/dm_delivery.py --run-delivery peer dm ivy\n' +
+    'Output:\n{"reply":"Check complete.","status":"settled"}\n]'
+  const reply=(run:string,text:string)=>{
+    server.send('jasper','jasper-main','message.start',{display_kind:'process_complete',text:note},run)
+    server.send('jasper','jasper-main','message.complete',{text,status:'completed'},run)
+  }
+  const alerts=()=>app.evaluate(()=>globalThis.savedAlerts.length)
+  reply('internal','Ivy, the check is complete.')
+  await expect(page.getByText('Ivy, the check is complete.',{exact:true}).first()).toBeAttached()
+  await expect(bot).not.toContainText('Unread activity')
+  expect(await alerts()).toBe(0)
+  reply('report','Ivy checked the lights for you.')
+  await expect(page.locator('.assistant .bubble').last()).toHaveText('Ivy checked the lights for you.')
+  await expect(bot).toContainText('Unread activity')
+  await expect.poll(alerts).toBe(1)
 })

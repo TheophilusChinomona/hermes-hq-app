@@ -2,7 +2,7 @@ import test from 'node:test'
 import cases from './support/notification-preview.json'
 import {notificationPreview,redactPrivate} from '../src/shared/notificationPreview'
 import assert from 'node:assert/strict'
-import {CreditClaims,fingerprint,alertsOn,changeMute,cleanMutes,eventNotice,isForeground,isMuted,matchesNotice,noticeKey,type NotificationPrefs} from '../src/shared/notifications'
+import {CreditClaims,fingerprint,alertsOn,changeMute,chatLayout,cleanMutes,eventNotice,isForeground,isMuted,matchesNotice,noticeKey,type NotificationPrefs} from '../src/shared/notifications'
 import {emptyThread} from '../src/shared/messages'
 import type {DesktopEvent,Question} from '../src/shared/types'
 const prefs:NotificationPrefs={notifications:true,muted:[],muteUntil:{},showBody:false,approvalActions:true,disabledAlerts:[]}
@@ -19,6 +19,24 @@ test('mutes expire on the clock and survive restart without crossing profiles or
     assert.deepEqual(changeMute(p,owner,undefined,end-1),{muted:[],muteUntil:{}})
     assert.deepEqual(changeMute(p,owner,undefined,end).muted,[owner])
   }
+})
+test('only the visible conversation suppresses alerts when panes overlap',()=>{
+  const both={key:'parent',reply:{key:'child'}}
+  const overlay=chatLayout(both,false,true)
+  assert.equal(overlay.mainVisible,false)
+  assert.equal(overlay.replyVisible,true)
+  assert.equal(isForeground('parent',both,true),true)
+  assert.equal(isForeground('child',both,true),true)
+  const browser={...both,browserOpen:true}
+  assert.equal(chatLayout(browser,false,true).mainVisible,false)
+  assert.equal(isForeground('parent',browser,true),true)
+  assert.equal(isForeground('child',browser,true),false)
+  for(const cover of [{gatewayOpen:true},{modal:'settings'},{sidebarOpen:true,prefs:{compact:true}}]){
+    assert.equal(isForeground('parent',{...both,...cover},true),false)
+    assert.equal(isForeground('child',{...both,...cover},true),false)
+  }
+  assert.equal(chatLayout({...both,sidebarOpen:true},true,true).replyVisible,false)
+  assert.equal(chatLayout({...both,sidebarOpen:true},false,false).mainVisible,true)
 })
 test('alerts respect category, privacy, exact chat visibility, replay and clear scope',()=>{
   const n=eventNotice(event('message.complete'),t,prefs,'Atlas','Secret')!
@@ -44,17 +62,17 @@ test('alerts respect category, privacy, exact chat visibility, replay and clear 
   assert.equal(start.expires,90102)
   assert.equal(start.eventId,'computer:x')
 })
-test('only pending, eligible approvals can offer one-time authenticated decisions',()=>{
+test('approval notifications open review even with legacy actions enabled',()=>{
   const request:Question={type:'approval',id:'a',rpc:true,title:'Private command',detail:'Never show me',generation:7,choices:['deny','once','session','always'],expiresAt:12}
   const ev:DesktopEvent={kind:'request',profile:'atlas',sid:'chat-42',request}
   const n=eventNotice(ev,t,prefs,'Atlas','',10)!
   assert.doesNotMatch(n.detail,/Private|Never/)
-  assert.deepEqual(n.decision?.choices,['deny','once'])
+  assert.ok(!('decision' in n))
   assert.equal(eventNotice(ev,t,prefs,'Atlas','',12),undefined)
-  assert.equal(eventNotice(ev,t,{...prefs,approvalActions:false},'Atlas','',10)?.decision,undefined)
+  assert.deepEqual(eventNotice(ev,t,{...prefs,approvalActions:false},'Atlas','',10),n)
   const secret=eventNotice({...ev,request:{...request,type:'secret'}},t,prefs,'Atlas','',10)
   assert.doesNotMatch(JSON.stringify(secret),/Private command|Never/)
-  assert.equal(secret?.decision,undefined)
+  assert.ok(secret && !('decision' in secret))
 })
 
 test('reply previews match the native credential and formatting rules', () => {

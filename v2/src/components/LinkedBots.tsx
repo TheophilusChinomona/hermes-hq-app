@@ -1,31 +1,38 @@
-import { windowHidden } from '../windowVisibility'
-import { useEffect, useState } from 'react'
-import { Plus, SlidersHorizontal } from 'lucide-react'
+import { offVisibilityChange, onVisibilityChange, windowHidden } from '../windowVisibility'
+import { useEffect, useRef, useState } from 'react'
+import { Plus } from 'lucide-react'
 import { defaultHead } from '../hq/heads/head'
 import { isRemote } from '../shared/availability'
-import { normalizedColor } from '../shared/identity'
-import { linkChoices, type LinkChange } from '../shared/linkedBots'
+import { errorText, normalizedColor } from '../shared/identity'
+import { matchWords } from '../shared/agent'
+import type { GatewaySection } from '../shared/gateways'
+import { linkChoices, type LinkChange, type LinkedBot, type LinkedTarget } from '../shared/linkedBots'
 import { get, modal, set, toast, useHQ } from '../store'
 import { Face } from './Face'
 import { GatewaySignIn } from './GatewaySignIn'
 import { OpenClawSignIn } from './OpenClawSignIn'
-import { Button, Dialog, Feedback, Row, Section, Toggle, useResource } from './ui'
+import { Dialog, Feedback, Row, Section, Toggle } from './ui'
 
 export function showLinkedBots() {
   if (get().modal === 'search') modal()
   set({ gatewayOpen: 'bots' })
 }
 
-export function openLinkedBot(id: string, profile: string) {
-  set({ linkedTarget: { id, profile }, sidebarOpen: false })
+export function openLinkedBot(id: string, profile: string, directory = false) {
+  set({ linkedTarget: { id, profile, directory }, sidebarOpen: false })
   modal('linkedChat')
+}
+
+export function openLinkedProfile({ id, profile }: LinkedTarget, action: 'edit' | 'info') {
+  if (get().modal === 'search') modal()
+  void window.hq.call('linkedBots', { [action]: { id, profile } }).catch(toast)
 }
 
 // Use existing window presence and opted-in background summaries. Only the
 // explicit picker below can request a fresh read from closed gateways.
 export function useRefreshLinkedBots() {
   const active = useHQ((s) => (!s.host ? undefined : isRemote(s.host) ? s.host.gatewayId : ''))
-  const enabled = useHQ((s) => !s.gatewayOpen && s.modal !== 'linkedChat')
+  const enabled = useHQ((s) => !s.gatewayOpen)
   const hasLinks = useHQ((s) => !!s.linkedBots?.length)
   useEffect(() => {
     if (!enabled || active === undefined || window.hq.utility) return
@@ -40,59 +47,27 @@ export function useRefreshLinkedBots() {
       }
     }
     void refresh()
+    const stop = window.hq.listen((event) => {
+      if (event.kind === 'linkedBotsChanged') void refresh()
+    })
     const timer = hasLinks ? window.setInterval(refresh, 15000) : undefined
+    onVisibilityChange(refresh)
     window.addEventListener('focus', refresh)
     return () => {
       live = false
+      stop()
       clearInterval(timer)
+      offVisibilityChange(refresh)
       window.removeEventListener('focus', refresh)
     }
   }, [active, enabled, hasLinks])
 }
 
-export function LinkedFace({ profile, size }: { profile: string; size: number }) {
+export function LinkedFace({ bot, size }: { bot: Pick<LinkedBot, 'profile' | 'face'>; size: number }) {
+  if (bot.face) return <Face bot={bot.face} size={size} />
+  const { profile } = bot
   const head = defaultHead(profile, false)
   return <Face bot={{ head, shape: 'blob', color: normalizedColor(null, profile) }} size={size} />
-}
-
-export function LinkedBotRows() {
-  const sources = useHQ((s) => s.linkedBots)
-  if (!sources?.length) return null
-  return (
-    <section className="bot-group" aria-label="Linked Bots">
-      <div className="group-title">
-        <span>Linked Bots</span>
-        <Button
-          plain
-          icon={SlidersHorizontal}
-          size={15}
-          label="Manage linked Bots"
-          onClick={showLinkedBots}
-        />
-      </div>
-      {sources.map((source) =>
-        source.bots.map((bot) => (
-          <div className="bot-entry" key={JSON.stringify([source.id, bot.profile])}>
-            <button
-              className="bot-button"
-              title={bot.name + ' · @' + bot.profile + ' · ' + source.name}
-              onClick={() => void openLinkedBot(source.id, bot.profile)}
-            >
-              <span className="bot-portrait">
-                <LinkedFace profile={bot.profile} size={40} />
-              </span>
-              <span className="bot-text">
-                <span className="bot-name">{bot.name}</span>
-                <small>
-                  {source.name} · @{bot.profile}
-                </small>
-              </span>
-            </button>
-          </div>
-        )),
-      )}
-    </section>
-  )
 }
 
 export function LinkedBotsDialog({
@@ -105,58 +80,113 @@ export function LinkedBotsDialog({
   close: () => void
 }) {
   const saved = useHQ((s) => s.linkedBots)
+  const visibility = useHQ((s) => s.prefs.botVisibility)
   const [query, search] = useState('')
   const [login, signIn] = useState<'hermes' | 'openclaw'>()
-  const [saving, save] = useState(false)
-  const result = useResource(() => window.hq.call('linkedBots', { refresh: true }), [active], true)
-  const directory = result.value?.directory
+  const [pending, queue] = useState<LinkChange[]>([])
+  const writes = useRef(Promise.resolve())
+  const [closing, finish] = useState(false)
+  const [error, fail] = useState('')
+  const [directory, show] = useState<GatewaySection[]>()
+  const [attempt, reload] = useState(0)
   useEffect(() => {
-    if (result.value) set({ linkedBots: result.value.sources })
-  }, [result.value])
-  const busy = result.loading || saving
-  async function updateLinks(change: LinkChange) {
-    if (busy) return
-    save(true)
-    try {
-      const { sources } = await window.hq.call('linkedBots', { change })
-      set({ linkedBots: sources })
-    } catch (error) {
-      toast(error)
-    } finally {
-      save(false)
+    if (login) return
+    let live = true
+    const timers: ReturnType<typeof setTimeout>[] = []
+    fail('')
+    async function check(source?: string, retries = 0) {
+      try {
+        const result = await window.hq.call('linkedBots', { refresh: true, source })
+        if (!live) return
+        set({ linkedBots: result.sources })
+        if (source === undefined) {
+          const next = result.directory.filter((g) => g.id !== active)
+          show(
+            next.map((g) => {
+              if (g.state === 'online' && !g.background) return g
+              void check(g.id)
+              return { ...g, state: 'connecting' }
+            }),
+          )
+        } else {
+          const row = result.directory.find((g) => g.id === source)
+          const retry = row?.state === 'connecting' && retries < 4
+          if (retry) timers.push(setTimeout(() => void check(source, retries + 1), 2000))
+          show((prior) =>
+            prior?.flatMap((g) => {
+              if (g.id !== source) return [g]
+              if (!row) return []
+              return [row.state === 'connecting' && !retry ? { ...row, state: 'offline' as const } : row]
+            }),
+          )
+        }
+      } catch (err) {
+        if (!live) return
+        fail(errorText(err))
+        show((prior) => prior?.map((g) => (g.id === source ? { ...g, state: 'offline' } : g)))
+      }
     }
-  }
+    void check()
+    return () => {
+      live = false
+      timers.forEach(clearTimeout)
+    }
+  }, [active, login, attempt])
+  const checking = (!directory && !error) || directory?.some((g) => g.state === 'connecting')
   useEffect(() => {
-    if (busy || login || !directory?.some((g) => g.id !== active && g.state === 'connecting')) return
-    const timer = setTimeout(result.reload, 2000)
-    return () => clearTimeout(timer)
-  }, [directory, login, active, busy])
+    if (closing && !pending.length) close()
+  }, [closing, pending.length, close])
+  function done() {
+    if (pending.length) finish(true)
+    else close()
+  }
+  function updateLinks(change: LinkChange) {
+    // Reflect taps immediately without disabling a focused switch. Serialize
+    // writes so a quick on/off pair also reaches secure storage in that order.
+    queue((prior) => [...prior, change])
+    fail('')
+    writes.current = writes.current.then(async () => {
+      try {
+        const { sources } = await window.hq.call('linkedBots', { change })
+        set({ linkedBots: sources })
+      } catch (err) {
+        finish(false)
+        fail(errorText(err))
+      } finally {
+        queue((prior) => prior.filter((item) => item !== change))
+      }
+    })
+  }
   if (login) {
     const Login = login === 'hermes' ? GatewaySignIn : OpenClawSignIn
     return (
       <Login
+        stayInPicker
         initialError=""
         cancel={() => signIn(undefined)}
         close={() => {
           signIn(undefined)
           search('')
-          result.reload()
         }}
       />
     )
   }
   const q = query.trim().toLocaleLowerCase()
-  const others = directory?.filter((g) => g.id !== active)
-  const sources = others?.map((source) => {
+  const sources = directory?.map((source) => {
     const prior = saved?.find((s) => s.id === source.id)
     const bots = linkChoices(source, prior)
     const claw = source.engine === 'openclaw'
     const label = source.name + (claw ? ' · OpenClaw' : ' · Hermes')
-    const matches = bots.filter((b) =>
-      [label, b.name, '@' + b.profile].join(' ').toLocaleLowerCase().includes(q),
-    )
-    if (!matches.length && !label.toLocaleLowerCase().includes(q)) return null
-    const all = prior?.all === true
+    const matches = bots.filter((b) => matchWords([label, b.name, '@' + b.profile].join(' '), q))
+    if (!matches.length && !matchWords(label, q)) return null
+    let all = prior?.all === true
+    const selected = new Set(prior?.bots.filter((bot) => bot.individual).map((bot) => bot.profile))
+    for (const edit of pending) {
+      if (edit.id !== source.id) continue
+      if (edit.profile === undefined) all = edit.enabled
+      else if (edit.enabled) selected.add(edit.profile)
+      else selected.delete(edit.profile)
+    }
     const change = (enabled: boolean, profile?: string) =>
       void updateLinks({ id: source.id, profile, enabled })
     return (
@@ -173,14 +203,7 @@ export function LinkedBotsDialog({
           <Row
             className="gateway-description"
             detail="Include future Bots. Turn off to return to your individual choices."
-            right={
-              <Toggle
-                label={'All Bots from ' + source.name}
-                on={all}
-                disabled={busy}
-                change={(on) => change(on)}
-              />
-            }
+            right={<Toggle label={'All Bots from ' + source.name} on={all} change={(on) => change(on)} />}
           >
             All Bots
           </Row>
@@ -188,13 +211,13 @@ export function LinkedBotsDialog({
         {matches.map((bot) => (
           <Row
             key={bot.profile}
-            leading={<LinkedFace profile={bot.profile} size={28} />}
+            leading={<LinkedFace bot={bot} size={28} />}
             detail={'@' + bot.profile + ' · Main chat'}
             right={
               <Toggle
                 label={bot.name + ' · @' + bot.profile + ' · ' + source.name}
-                on={all || !!prior?.bots.some((b) => b.profile === bot.profile && b.individual)}
-                disabled={all || busy}
+                on={all || selected.has(bot.profile)}
+                disabled={all}
                 change={(on) => change(on, bot.profile)}
               />
             }
@@ -202,7 +225,7 @@ export function LinkedBotsDialog({
             {bot.name}
           </Row>
         ))}
-        {!bots.length && (
+        {!bots.length && source.state !== 'connecting' && (
           <Row>
             {source.state === 'online' ? 'No visible Bots' : 'Refresh when the gateway is available.'}
           </Row>
@@ -215,9 +238,9 @@ export function LinkedBotsDialog({
       header
       label="Add Bots from gateways"
       className="gateways-dialog"
-      onClose={close}
+      onClose={done}
       footer={
-        <button className="primary" onClick={close}>
+        <button className="primary" onClick={done} disabled={closing}>
           Done
         </button>
       }
@@ -234,18 +257,23 @@ export function LinkedBotsDialog({
         />
         <p className="hint">
           Add Bots to {name} on this Mac. You can chat here while each Bot stays on its original gateway.
+          {visibility &&
+            visibility !== 'all' &&
+            ' Your sidebar is filtered. Use Search or show all Bots to find linked Bots.'}
         </p>
         <div className="gateway-options">
-          <span role="status">{result.loading ? 'Checking gateways…' : 'Saved gateways'}</span>
-          <button className="link" onClick={result.reload} disabled={busy}>
+          <span role="status">{checking ? 'Checking gateways…' : 'Saved gateways'}</span>
+          <button className="link" onClick={() => reload((n) => n + 1)} disabled={!!pending.length}>
             Refresh
           </button>
         </div>
-        {result.error && <Feedback {...result} />}
+        {error && <Feedback loading={false} error={error} reload={() => reload((n) => n + 1)} />}
         {sources}
-        {others && !sources?.some(Boolean) && (
+        {directory && !checking && !sources?.some(Boolean) && (
           <p className="hint">
-            {others.length ? 'No matching Bots or gateways.' : 'Connect another gateway to choose its Bots.'}
+            {directory.length
+              ? 'No matching Bots or gateways.'
+              : 'Connect another gateway to choose its Bots.'}
           </p>
         )}
         <Section title="Connect another gateway">

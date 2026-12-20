@@ -1,6 +1,7 @@
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import { useCallback, useSyncExternalStore } from 'react'
-import { get, useHQ, type State } from '../store'
+import { get, useHQ } from '../store'
+import { chatLayout, narrowQuery, overlayQuery } from '../shared/notifications'
 import { useMedia } from './ui'
 
 function subscribe(notify: () => void) {
@@ -8,25 +9,18 @@ function subscribe(notify: () => void) {
   return () => offVisibilityChange(notify)
 }
 const shown = () => !windowHidden()
-const overlayQuery = '(max-width:1049px)'
-const coversChat = (s: State) => s.browserOpen || !!s.reply || s.floatInfo
-const chatOpen = (s: State, key: string) =>
-  s.key === key && !s.workspace && !s.sidebarOpen && !s.noChat && !s.manage && !s.gatewayOpen && !s.modal
 
 export function useChatVisibility(key: string, panel = false) {
   const visible = useSyncExternalStore(subscribe, shown)
+  const narrow = useMedia(narrowQuery)
   const overlay = useMedia(overlayQuery)
-  const covered = useHQ((s) => overlay && coversChat(s))
-  const chat = useHQ((s) => chatOpen(s, key))
+  const covered = useHQ((s) => chatLayout(s, narrow, overlay).covered)
+  const chat = useHQ((s) => s.key === key && chatLayout(s, narrow, overlay).open)
   // A timeout or a pending RPC can finish before React runs effect cleanup.
   const canRead = useCallback(() => {
     const state = get()
-    return (
-      shown() &&
-      state.status === 'online' &&
-      chatOpen(state, key) &&
-      (panel || !coversChat(state) || !matchMedia(overlayQuery).matches)
-    )
+    const { open, covered } = chatLayout(state)
+    return shown() && state.status === 'online' && state.key === key && open && (panel || !covered)
   }, [key, panel])
   return { visible: visible && chat && (panel || !covered), covered, canRead }
 }

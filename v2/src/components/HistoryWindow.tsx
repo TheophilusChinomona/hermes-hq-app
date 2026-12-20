@@ -67,16 +67,18 @@ export function HistoryWindow({
   )
   const height = (id: string) => heights.current.get(id) ?? estimate
 
-  const refresh = useEffectEvent((event: 'layout' | 'scroll' | 'end') => {
+  const refresh = useEffectEvent((event: 'layout' | 'scroll' | 'end', measureRows = event === 'layout') => {
     const resized = event === 'layout'
     const list = root.current!
     const pane = list.closest<HTMLElement>('.transcript,.thread-log')!
     if (!pane.clientHeight || !groups.length) return
     const offset = list.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop
     const rows = () => list.querySelectorAll<HTMLElement>(':scope > [data-history]')
-    if (resized) {
-      for (const node of rows())
-        heights.current.set(node.dataset.history!, node.getBoundingClientRect().height)
+    if (resized && measureRows) {
+      for (const node of rows()) {
+        const h = node.getBoundingClientRect().height
+        if (h > 0) heights.current.set(node.dataset.history!, h)
+      }
     }
     // Work in scroll-content coordinates, so scrolling during a slow read
     // is never undone by restoring the scrollTop from the start of a request.
@@ -143,7 +145,7 @@ export function HistoryWindow({
     const key = (e: KeyboardEvent) => {
       if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) interrupt()
     }
-    pane.addEventListener('scroll', track)
+    pane.addEventListener('scroll', track, { passive: true })
     pane.addEventListener('scrollend', end)
     pane.addEventListener('wheel', interrupt, { passive: true })
     pane.addEventListener('pointerdown', interrupt)
@@ -157,17 +159,55 @@ export function HistoryWindow({
     }
   }, [scroll])
 
+  const observed = useRef(new WeakSet<Element>())
+  const observerRef = useRef<ResizeObserver | null>(null)
   useLayoutEffect(() => {
     const list = root.current!
     const pane = list.closest<HTMLElement>('.transcript,.thread-log')!
-    const observer = new ResizeObserver(() => refresh('layout'))
+    const seen = new WeakSet<Element>()
+    observed.current = seen
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement
+        const id = el.dataset.history
+        if (!id) continue
+        const box = entry.borderBoxSize?.[0]
+        const h = box ? box.blockSize : el.getBoundingClientRect().height
+        if (h > 0) heights.current.set(id, h)
+      }
+      refresh('layout', false)
+    })
+    observerRef.current = observer
     observer.observe(pane)
     observer.observe(list.parentElement!)
     observer.observe(list)
-    for (const node of list.children) observer.observe(node, { box: 'border-box' })
+    seen.add(pane)
+    seen.add(list.parentElement!)
+    seen.add(list)
+    for (const node of list.children) {
+      observer.observe(node, { box: 'border-box' })
+      seen.add(node)
+    }
     refresh('layout')
-    return () => observer.disconnect()
-  }, [scroll, view, full, target, groups.length, groups[0]?.id, groups.at(-1)?.id])
+    return () => {
+      observer.disconnect()
+      observerRef.current = null
+    }
+  }, [scroll, full, target])
+
+  useLayoutEffect(() => {
+    const observer = observerRef.current
+    const list = root.current
+    if (!observer || !list) return
+    const seen = observed.current
+    for (const node of list.children) {
+      if (!seen.has(node)) {
+        observer.observe(node, { box: 'border-box' })
+        seen.add(node)
+      }
+    }
+    refresh('layout')
+  }, [view, groups.length, groups[0]?.id, groups.at(-1)?.id])
 
   useLayoutEffect(() => {
     if (!long) return

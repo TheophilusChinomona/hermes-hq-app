@@ -302,11 +302,17 @@ test('a legacy round with a pending approval stops only its hidden member, even 
   await panel.locator('summary').filter({ hasText: 'Disband group' }).click()
   await expect(panel).toContainText('Finish pending replies')
   await page.keyboard.press('Escape')
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    const result = answer(profile, method, params)
+    return method === 'session.interrupt' ? { hold_stored: false } : result
+  }
   const stop = page.getByRole('button', { name: 'Stop reply' })
   await stop.evaluate((b) => {
     ;(b as HTMLElement).click()
     ;(b as HTMLElement).click()
   })
+  await expect(page.getByText(/They may send if Hermes restarts/)).toBeVisible()
   await expect(prompt).toHaveCount(0)
   await expect(stop).toHaveCount(0)
   expect(server.calls.filter((c) => c.method === 'session.interrupt')).toMatchObject([

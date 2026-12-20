@@ -1,0 +1,678 @@
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -207,6 +207,13 @@
+     var linkedDraftScope: String?
+     var linkedDeliveryClosed = false
+     var linkedCanSubmit: (() -> Bool)?
++    var linkedReadOnlyReason: String?
++    var linkedMemoAllowed: (() -> Bool)?
++    var linkedHasDraft: (() -> Bool)?
++    var linkedNewChat: ((String) -> Bool)?
++    var linkedOwnerChange: ((ChatChange) -> Void)?
++    var linkedSend: ((String, SendWhileBusy) -> Void)?
++    var linkedPromptAllowed: ((String, String?) async -> Bool)?
+     private(set) var linkedSubmission: String?
+     private(set) var linkedAccepted: String?
+     /// A refused send hands its text back to the composer with the gateway's reason (04 §2.4.1: refused, not lost).
+@@ -1428,6 +1434,33 @@
+     /// carries. [attachments] with photos and files.
+     /// The composer passes its resolved choice. Programmatic sends never opt into Auto implicitly.
+     func send(_ text: String, display: String?, attachments: [DraftAttachment] = [], mode: SendWhileBusy = .steer) {
++        if usesLinkedDraft {
++            guard !linkedDeliveryClosed, let linkedSend else { return }
++            // A retry or card must never pick up unrelated text or files from the native tray.
++            if !attachments.isEmpty {
++                attachmentCenter.returnToDraft(draftScope, profile: profile, text: nil,
++                                               attachments: attachments, setTextIfEmpty: false)
++            }
++            guard display == nil || display == text, attachments.isEmpty, attachmentCenter.draft(draftScope).attachments.isEmpty,
++                  linkedHasDraft?() != true else {
++                onNotice?("Finish your draft before sending another message.")
++                return
++            }
++            linkedSend(text, mode)
++            return
++        }
++        submitMessage(text, display: display, attachments: attachments, mode: mode)
++    }
++
++    func sendLinked(_ text: String, attachments: [DraftAttachment], mode: SendWhileBusy) {
++        guard usesLinkedDraft, !linkedDeliveryClosed, !turn.busy, queuedMessages.isEmpty, linkedCanSubmit?() == true else {
++            onDraftReturned?(text, "Check the linked chat before sending.")
++            return
++        }
++        submitMessage(text, display: text, attachments: attachments, mode: mode)
++    }
++
++    private func submitMessage(_ text: String, display: String?, attachments: [DraftAttachment], mode: SendWhileBusy) {
+         // [tasks] A task's chat: typed words go out with what the task adds (its details, the first time); the bubble
+         // shows what the task says it shows.
+         let note = display == nil && !steersTyped(text, display: nil, attachments: attachments)
+@@ -2780,8 +2813,12 @@
+         }
+         let emitted = changes.emissions()
+         changes = ChangeSet()
+-        guard let onChange else { return }
+-        for change in emitted { onChange(change) }
++        // Linked delivery can outlive the view while the source confirms a send.
++        let update = onChange
++        for change in emitted {
++            linkedOwnerChange?(change)
++            update?(change)
++        }
+     }
+ 
+     /// [toolnow] The header words say what the turn is doing (a step, "Thinking…", "Writing…", another process's
+--- a/App/Chat/ChatViewController+Colour.swift
++++ b/App/Chat/ChatViewController+Colour.swift
+@@ -7,9 +7,9 @@
+ 
+ @MainActor enum BotChatColour {
+     /// The colour a bot's chat paints your messages with over the app's, nil for none (and in the Desktop Look).
+-    static func colour(profile: String, head: JSONValue?) -> MessageColour? {
++    static func colour(profile: String, head: JSONValue?, account: String? = DefaultProjectFolder.activeAccount) -> MessageColour? {
+         guard !Theme.shared.state.desktopLook else { return nil }
+-        let bot = BotMessageColour.choice(account: DefaultProjectFolder.activeAccount, profile: profile)
++        let bot = BotMessageColour.choice(account: account, profile: profile)
+         let face = Head.resolve(head, profile: profile).messageColour
+         return BotMessageColour.effective(app: Theme.shared.state.messageColour, bot: bot, face: face)
+     }
+@@ -18,7 +18,10 @@
+ extension ChatViewController {
+     /// The colour this chat paints your messages with over the app's, nil for none.
+     var chatColour: MessageColour? {
+-        session is ChatRoomSurface ? nil : BotChatColour.colour(profile: session.profile, head: session.head)
++        if let live = session as? LiveChatSession, live.usesLinkedDraft {
++            return BotChatColour.colour(profile: live.profile, head: live.head, account: live.account.id)
++        }
++        return session is ChatRoomSurface ? nil : BotChatColour.colour(profile: session.profile, head: session.head)
+     }
+ 
+     /// Sets the trait where the colour changed, and redraws the rows (a bubble's layer keeps the colour it was given).
+--- a/App/Chat/Activity/ChatActivityController.swift
++++ b/App/Chat/Activity/ChatActivityController.swift
+@@ -360,6 +360,7 @@
+ 
+     /// The account's cards store, and the ids this chat's cards carry (the demo chat has its own).
+     private var cardsSource: (store: ChatCardsStore, ids: Set<String>)? {
++        guard (chat?.session as? LiveChatSession)?.usesLinkedDraft != true else { return nil }
+         #if DEBUG
+         if let demo = chat?.session as? DemoChatCardsProviding { return (demo.cardsStore, demo.cardIds) }
+         #endif
+@@ -426,6 +427,7 @@
+     /// Jumps to a teammate's Bot Chat from the Waiting on teammates card without forcing the keyboard open over
+     /// a pending approval or clarify prompt, and without stacking duplicate chats on single-pane navigation.
+     private func openTeammate(_ target: String) {
++        guard (chat?.session as? LiveChatSession)?.usesLinkedDraft != true else { return }
+         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+         guard !trimmed.isEmpty else { return }
+         openPieces.removeAll()
+--- a/App/Chat/Voice/ChatVoiceHost.swift
++++ b/App/Chat/Voice/ChatVoiceHost.swift
+@@ -10,7 +10,7 @@
+     /// The chat's scope when the screen was built (its rows carry it).
+     private let rowScope: String
+     /// The chat's scope now: a bot chat opened before its stored id was known learns it after the open.
+-    var scope: String { memos?.memoScope ?? rowScope }
++    var scope: String { linked?.linkedDraftScope ?? memos?.memoScope ?? rowScope }
+     let botName: String
+     /// The notice card (placed by the screen at the top of its dock).
+     let notice = MemoNoticeCard()
+@@ -59,8 +59,16 @@
+         _ = MemoController.shared   // it keeps the chats' memo notices from here on
+     }
+ 
+-    /// Voice is offered in a live chat of a signed-in account whose gateway supports voiceTalk (Hermes).
++    private var linked: LiveChatSession? {
++        guard let live = screen?.session as? LiveChatSession, live.usesLinkedDraft else { return nil }
++        return live
++    }
++
++    // Talk and dictation need the current account. A linked memo uses only the local recorder.
++    private var micMode: MicButtonMode { linked == nil ? MicButtonMode.chosen : .memo }
++
+     var isAvailable: Bool {
++        guard linked == nil else { return false }
+         if let live = screen?.session as? LiveChatSession, !live.client.capabilities.contains(.voiceTalk) { return false }
+         return memos != nil && MemoAccountStores.shared.key != nil
+     }
+@@ -75,19 +83,29 @@
+         screen.view.addSubview(overlay)
+         // [talk] Back from the background with a reply still running: the screen is kept awake again (§10.2).
+         NotificationCenter.default.addObserver(self, selector: #selector(appCameBack), name: UIScene.willEnterForegroundNotification, object: nil)
+-        guard isAvailable else { return }
+-        talk.install()   // [talk]
+-        reader.install() // [talk]
+-        dictation.install() // [talk]
+-        LiveWords.prepare(.chatOpened)   // [live words] whether this device can hear words, before the first memo or Talk
+-        NotificationCenter.default.addObserver(self, selector: #selector(talkWordsChanged), name: TalkController.wordsChanged, object: nil)
+-        ReadAloudCenter.shared.onFailure = { scope, failure in ChatReadAloudHost.failed(failure, scope: scope) }
++        if let linked {
++            guard linked.linkedReadOnlyReason == nil, linked.linkedMemoAllowed != nil else { return }
++            screen.attachments?.plusMenu.register(.memo) { [weak self] in
++                guard let self, let composer = self.composer, !ComposerStyle.isCompact else { return [] }
++                return TalkMenus.plusItems(micAvailable: composer.isEnabled && !composer.memoActive && composer.viewOnlyReason == nil,
++                                           talkAllowed: false, name: self.botName,
++                                           memo: { [weak self] in self?.beginMemo(handsFree: true) }, talk: {}).memo
++            }
++        } else {
++            guard isAvailable else { return }
++            talk.install()   // [talk]
++            reader.install() // [talk]
++            dictation.install() // [talk]
++            LiveWords.prepare(.chatOpened)   // [live words] whether this device can hear words, before the first memo or Talk
++            NotificationCenter.default.addObserver(self, selector: #selector(talkWordsChanged), name: TalkController.wordsChanged, object: nil)
++            ReadAloudCenter.shared.onFailure = { scope, failure in ChatReadAloudHost.failed(failure, scope: scope) }
++        }
+         composer.micAvailable = true
+-        composer.micMode = MicButtonMode.chosen
++        composer.micMode = micMode
+         let mic = composer.mic
+         mic.onDown = { [weak self] in
+             guard let self else { return }
+-            if MicButtonMode.chosen == .dictate && TalkMenus.dictate != nil {
++            if self.micMode == .dictate && TalkMenus.dictate != nil {
+                 self.activeMic = .dictate
+                 self.dictation.micDown(a11y: false)
+             } else {
+@@ -137,7 +155,7 @@
+         }
+         mic.onAccessibilityOpen = { [weak self] in
+             guard let self else { return }
+-            if MicButtonMode.chosen == .dictate && TalkMenus.dictate != nil {
++            if self.micMode == .dictate && TalkMenus.dictate != nil {
+                 self.dictation.micDown(a11y: true)
+             } else {
+                 self.micDown(a11y: true)
+@@ -156,7 +174,7 @@
+             guard let self else { return }
+             MemoAccountStores.shared.drafts?.set(nil, for: self.scope)
+         }
+-        registerPlayback()
++        if linked == nil { registerPlayback() }
+         let center = NotificationCenter.default
+         center.addObserver(self, selector: #selector(draftsChanged(_:)), name: MemoDraftStore.didChange, object: nil)
+         center.addObserver(self, selector: #selector(noticesChanged(_:)), name: MemoController.noticesChanged, object: nil)
+@@ -167,7 +185,7 @@
+     }
+ 
+     @objc private func micModeChanged() {
+-        composer?.micMode = MicButtonMode.chosen
++        composer?.micMode = micMode
+     }
+ 
+     // MARK: Screen lifecycle
+@@ -180,8 +198,9 @@
+         if TalkDebugHooks.probe { VoiceEvents.note("debug: chat on screen") }
+         #endif
+         refreshTurnHold()   // [talk]
++        if linked != nil { refreshNotice(); return }
+         guard isAvailable else { return }
+-        composer?.micMode = MicButtonMode.chosen
++        composer?.micMode = micMode
+         registerPlayback()
+         refreshChip()
+         refreshNotice()
+@@ -346,6 +365,11 @@
+     // MARK: Mic
+ 
+     private func target() -> MemoTarget? {
++        if let linked {
++            guard canSendMemo, composer?.viewOnlyReason == nil, let destination = LinkedMemoDestination(linked) else { return nil }
++            return MemoTarget(scope: destination.scope, host: self, session: memos, botName: botName,
++                              accountKey: destination.accountKey, linked: destination)
++        }
+         guard let key = MemoAccountStores.shared.key else { return nil }
+         // [words from Hermes] The chat's own gateway and profile hear a memo's words when Words From is Hermes.
+         let chat = screen?.session as? ChatVoiceTurns
+@@ -395,13 +419,29 @@
+             controller.input(.send)
+             return
+         }
+-        guard let composer, let drafts = MemoAccountStores.shared.drafts, drafts.draft(for: scope) != nil else { return }
++        guard linked == nil, let composer, let drafts = MemoAccountStores.shared.drafts, drafts.draft(for: scope) != nil else { return }
+         let liftSource = composer.memoLiftBox()
+         guard let draft = drafts.take(scope) else { return }
+         let text = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+         composer.text = ""
+         if MemoPlayer.shared.isCurrent(draft.path) { MemoPlayer.shared.stop() }
+         screen?.sendMemo(draft, text: text, liftSource: liftSource)
++    }
++
++    func sendLinkedMemo(_ file: MemoFile, to destination: LinkedMemoDestination) {
++        clearMemoLift()
++        let caption = composer?.text
++        destination.stage(file) { [weak self] in
++            guard let self, let linked = self.linked, !linked.linkedDeliveryClosed, linked.linkedReadOnlyReason == nil,
++                  self.canSendMemo, let composer = self.composer, composer.viewOnlyReason == nil,
++                  composer.text == caption, !composer.memoActive, !composer.attachmentsPreparing,
++                  let send = composer.onSend else { return }
++            self.memoSending()
++            let words = file.words?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++            let text = [words, composer.text].filter { !$0.isEmpty }.joined(separator: "\n\n")
++            composer.text = ""
++            send(text)
++        }
+     }
+ 
+     func memoSend(_ file: MemoFile, keyboardWasUp: Bool) {
+@@ -464,7 +504,7 @@
+         }
+         if phase != .idle && phase != .pressing { dismissTipNow(finish: false) }
+         refreshWords()   // [live words]
+-        talk.updateTalkAvailable()   // [talk] no Talk while a take is on screen
++        if isAvailable { talk.updateTalkAvailable() }   // [talk] no Talk while a take is on screen
+         screen?.view.setNeedsLayout()
+     }
+ 
+--- a/App/Chat/Voice/MemoController.swift
++++ b/App/Chat/Voice/MemoController.swift
+@@ -16,6 +16,7 @@
+     /// "Ivy", for the words on screen.
+     let botName: String
+     let accountKey: String
++    var linked: LinkedMemoDestination? = nil
+     /// [words from Hermes] The chat's gateway for the take's live words (nil: this device's words only).
+     var hermes: (@MainActor () -> GatewayWordsLink?)? = nil
+     /// Keeps the gateway socket alive across app switches while a locked memo records.
+@@ -271,7 +272,7 @@
+ 
+     /// Where a take's draft and notices go: the chat's scope now (a new chat learns its stored id after touch-down),
+     /// else the one frozen at touch-down.
+-    private func scope(_ target: MemoTarget) -> String { target.session?.memoScope ?? target.scope }
++    private func scope(_ target: MemoTarget) -> String { target.linked?.scope ?? target.session?.memoScope ?? target.scope }
+ 
+     // MARK: Effects (memo-live.ts:87-118)
+ 
+@@ -397,7 +398,9 @@
+                     words = LiveWordsText(settled: result.words ?? "")
+                     reviewHeard = result.words
+                 }
+-                MemoAccountStores.shared.shapes?.remember(result.path, peaks: result.peaks, seconds: result.seconds)
++                if target?.linked == nil {
++                    MemoAccountStores.shared.shapes?.remember(result.path, peaks: result.peaks, seconds: result.seconds)
++                }
+                 if action == .review {
+                     file = result
+                     input(.ended(action: .review, seconds: result.seconds))
+@@ -438,7 +441,8 @@
+             sendInterval = nil
+         }
+         if kind == .send, let host = target.host, host.canSendMemo, target.session != nil {
+-            host.memoSend(file, keyboardWasUp: keyboardWasUp)
++            if let linked = target.linked { host.sendLinkedMemo(file, to: linked) }
++            else { host.memoSend(file, keyboardWasUp: keyboardWasUp) }
+             return
+         }
+         target.host?.clearMemoLift()
+@@ -450,7 +454,9 @@
+ 
+     /// The memo waits as its chat's draft chip (on screen now, or when the chat opens next).
+     private func deliverDraft(_ file: MemoFile, _ target: MemoTarget) {
+-        if let drafts = MemoAccountStores.shared.drafts, MemoAccountStores.shared.key == target.accountKey {
++        if let linked = target.linked {
++            linked.stage(file)
++        } else if let drafts = MemoAccountStores.shared.drafts, MemoAccountStores.shared.key == target.accountKey {
+             drafts.set(file, for: scope(target))
+         } else {
+             MemoPaths.remove(file.path)
+@@ -505,7 +511,9 @@
+                                     + (error.isEmpty ? " on this \(DeviceWord.name)." : ": \(error).")), scope: scope(target))
+             case .draft(var file):
+                 AppLog.trace("talk", "memo \(AppLog.tag(scope: target.scope)) stopped natively (\(reason)), kept as a draft: \(Int(file.seconds))s")
+-                MemoAccountStores.shared.shapes?.remember(file.path, peaks: file.peaks, seconds: file.seconds)
++                if target.linked == nil {
++                    MemoAccountStores.shared.shapes?.remember(file.path, peaks: file.peaks, seconds: file.seconds)
++                }
+                 // [live words] The draft carries what was heard (settled first: a moment at most).
+                 if let heard {
+                     Task {
+--- a/App/Chat/Menus/ChatMenus+Actions.swift
++++ b/App/Chat/Menus/ChatMenus+Actions.swift
+@@ -278,6 +278,7 @@
+ 
+     /// Back to the list the chat was opened from.
+     private func leave() {
++        if live?.usesLinkedDraft == true { screen?.parent?.hqBackOut(); return }
+         guard let screen, let navigation = screen.navigationController else { return }
+         // [m9/ipad] Two panes: the right pane goes back to its placeholder.
+         if let root = MainTabController.current, root.split?.isDouble == true, navigation.viewControllers.first === screen {
+@@ -293,6 +294,7 @@
+ 
+     /// A new chat from the whole chat (nil) or from the start through a reply; it opens in this one's place.
+     func branch(fromMessage messageId: String?, title: String? = nil) {
++        guard live?.usesLinkedDraft != true else { return }
+         guard let actions = session as? ChatSessionMoreActions, !actionInFlight, let screen else { return }
+         actionInFlight = true
+         let began = ContinuousClock.now
+--- a/HermesKit/Chat/LiveChatSession+ChatActions.swift
++++ b/HermesKit/Chat/LiveChatSession+ChatActions.swift
+@@ -212,6 +212,7 @@
+     // MARK: Rewinds (Regenerate, Edit, Rewind to Here)
+ 
+     func canRewind(_ messageId: String) -> Bool {
++        guard !usesLinkedDraft else { return false }
+         guard let index = indexById[messageId] else { return false }
+         let m = messages[index]
+         guard m.role == .user, !m.isPending, m.error == nil, let row = m.rowId, row > 0 else { return false }
+--- a/App/Chat/Menus/UsageLimitsSheet.swift
++++ b/App/Chat/Menus/UsageLimitsSheet.swift
+@@ -563,6 +563,7 @@
+ 
+     /// Shows a direct shortcut on the last block for a pool-capable provider when it already has 2+ accounts or is running low / rate-limited.
+     private func accountShortcutTitle(for block: UsageBlock) -> String? {
++        guard model.chat?.usesLinkedDraft != true else { return nil }
+         let sameProvider = model.blocks.filter { $0.provider == block.provider }
+         guard sameProvider.last?.id == block.id else { return nil }
+         guard CredentialPoolSupport.supportsOAuthAdd(block.provider) || CredentialPoolSupport.supportsApiKeyAdd(block.provider) else { return nil }
+--- a/App/Chat/ComposerView.swift
++++ b/App/Chat/ComposerView.swift
+@@ -1269,7 +1269,7 @@
+         // [portal] The placeholder stands 4 pt past the caret, as the desktop's (`PortalComposer.placeholderLead`).
+         let hint = card ? ChatMetrics.portalPoints(PortalComposer.placeholderLead) : 0
+         placeholderLabel.frame = CGRect(x: text.lead + hint, y: inlineTop + inset.top, width: max(0, text.width - hint), height: ceil(textView.font?.lineHeight ?? 20))
+-        let shown = Self.shownPlaceholder(placeholder, font: placeholderLabel.font, width: placeholderLabel.bounds.width)
++        let shown = viewOnlyReason ?? Self.shownPlaceholder(placeholder, font: placeholderLabel.font, width: placeholderLabel.bounds.width)
+         if placeholderLabel.text != shown { placeholderLabel.text = shown }
+         if abs(textView.textContainerInset.top - inset.top) > 0.1 || abs(textView.textContainerInset.bottom - inset.bottom) > 0.1 {
+             textView.textContainerInset = inset
+@@ -2386,7 +2386,7 @@
+         primaryButton.alpha = hidden ? 0 : busy || dimTalk ? 0.45 : 1
+         primaryButton.isUserInteractionEnabled = !hidden && !busy && !dimTalk
+         defer {
+-            if busy || dimTalk || (pageAction != nil && next == .disabled) {
++            if busy || dimTalk || next == .disabled {
+                 primaryButton.accessibilityTraits.insert(.notEnabled)
+             } else {
+                 primaryButton.accessibilityTraits.remove(.notEnabled)
+--- a/App/Chat/Attachments/ChatAttachmentsController.swift
++++ b/App/Chat/Attachments/ChatAttachmentsController.swift
+@@ -335,6 +335,7 @@
+     // MARK: Importing
+ 
+     private func importSources(_ sources: [AttachmentPickerCoordinator.PickedSource]) {
++        guard (screen?.session as? LiveChatSession)?.linkedReadOnlyReason == nil else { return }
+         let remaining = AttachmentStaging.maxPerMessage - count
+         var accepted = sources
+         if sources.count > remaining {
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -38,6 +38,9 @@
+     /// Called when this chat's working directory becomes known or changes, so the host can refresh project & PR chrome.
+     var onWorkingDirectoryChanged: (() -> Void)?
+     let session: any ChatSessionModel
++    // A linked chat is embedded to keep it out of the active account's pane and restoration lookups.
++    weak var linkedNavigationItem: UINavigationItem?
++    override var navigationItem: UINavigationItem { linkedNavigationItem ?? super.navigationItem }
+     var dashboardPlacement: (page: String, size: PinTileSize)?
+ 
+     /// [start-page] The Mac's start page (owner 2026-12-09: "loads on a page where a user can just start a task"): a new
+@@ -678,7 +681,7 @@
+         if attached {
+             session.onChange = nil
+             (session as? ChatQueueing)?.endQueuedEdit()   // [composer] a held queued row goes on with the queue
+-            session.stopObserving()
++            if (session as? LiveChatSession)?.usesLinkedDraft != true { session.stopObserving() }
+         }
+         throttledApply?.invalidate()
+         trimTimer?.invalidate()
+@@ -955,6 +958,8 @@
+                 live.openedAsRunningInbox = false
+             }
+             composer.viewOnlyReason = CronInboxAPI.viewOnlyReason(source: live.sessionSource, isRunning: live.openedAsRunningInbox || stillActive)
++        } else if let reason = (session as? LiveChatSession)?.linkedReadOnlyReason {
++            composer.viewOnlyReason = reason
+         } else if composer.viewOnlyReason != nil {
+             composer.viewOnlyReason = nil
+         }
+@@ -2170,9 +2175,11 @@
+             latestCatalog: { [weak live] in live?.latestCommandsCatalog },
+             isBotChat: { [weak live] in live?.isBotChat ?? false },
+             ownProfile: { [weak live] in live?.profile ?? "" },
+-            bots: { (TalkWiring.model?.bots ?? []).filter { !$0.hidden }.map { (ComposerDrawerModel.BotEntry(profile: $0.id, name: $0.name), $0.head) } },
++            bots: { [weak live] in
++                guard live?.usesLinkedDraft != true else { return [] }
++                return (TalkWiring.model?.bots ?? []).filter { !$0.hidden }.map { (ComposerDrawerModel.BotEntry(profile: $0.id, name: $0.name), $0.head) } },
+             recentChats: { [weak live] in
+-                guard let live else { return [] }
++                guard let live, !live.usesLinkedDraft else { return [] }
+                 let own = live.profile.isEmpty ? "default" : live.profile
+                 return (TalkWiring.model?.sessions ?? [])
+                     .filter { ($0.profile.isEmpty ? "default" : $0.profile) == own && !$0.archived && $0.id != live.storedSessionId }
+@@ -2190,8 +2197,8 @@
+                 }
+             },
+             openModels: { [weak self] in self?.menus?.presentModelSheet(query: nil) },
+-            openChat: { [weak self] id in
+-                guard let self, let summary = TalkWiring.model?.sessions.first(where: { $0.id == id }) else { return }
++            openChat: { [weak self, weak live] id in
++                guard let self, live?.usesLinkedDraft != true, let summary = TalkWiring.model?.sessions.first(where: { $0.id == id }) else { return }
+                 TalkWiring.model?.openChat(summary, replacing: self)
+             },
+             enabled: { [weak self] in self?.roomChrome == nil },
+@@ -2738,7 +2745,7 @@
+         noteFirstUsableComposer()
+         if isUntouchedStartPage, DeviceWord.isMac { focusComposer() }   // [start-page] ready for a message as it shows
+         syncProactiveDeckIfConnected()   // [proactive-deck] announce card support + sync hidden/started states
+-        DroppedFilesHandOff.claim(self)   // [spring-drop] files let go on this chat's row in a list
++        if (session as? LiveChatSession)?.usesLinkedDraft != true { DroppedFilesHandOff.claim(self) }
+         edgeStandIn.handOver()
+         // [desktoplook4] Panels that joined the window during the push sat under its dimming wrapper then: flatten
+         // whatever is still glass now that it's done.
+@@ -2843,7 +2850,7 @@
+         // (an ask's card would stay held otherwise) and what you typed in it stays in the field; [drafts] a draft's or
+         // an ask reply's edit keeps its words on the card (`onLeave`).
+         endEditStrip(leaving: true)
+-        session.stopObserving()
++        if (session as? LiveChatSession)?.usesLinkedDraft != true { session.stopObserving() }
+         activity.setAttached(false)      // [activity]
+         TileMaker.screenClosed(session)  // [dashboard] a New Tile still being made keeps watching
+         endLift()
+@@ -4304,6 +4311,16 @@
+ 
+     private func applyState() {
+         if chatUnavailable { composer.viewOnlyReason = Self.goneReason }
++        if let live = session as? LiveChatSession, live.usesLinkedDraft {
++            let reason = chatUnavailable ? Self.goneReason : live.linkedReadOnlyReason
++            composer.viewOnlyReason = reason
++            composer.textView.accessibilityLabel = reason ?? "Message"
++            for accessory in composer.leadingAccessories {
++                accessory.isUserInteractionEnabled = reason == nil
++                accessory.accessibilityElementsHidden = reason != nil
++                accessory.alpha = reason == nil ? 1 : 0.4
++            }
++        }
+         let wasRunning = composer.isRunning && roomChrome == nil
+         // An ordinary send can wait while a prompt is open or Hermes has paused the queue. Steer cannot.
+         composer.offersAuto = session is LiveChatSession && !isOpenClawChat
+@@ -4547,7 +4564,8 @@
+ 
+     /// UX study #248: a bell.slash after the name while this chat's bot is muted (a group room has its own mute).
+     private func updateTitleMute() {
+-        let muted = !(session is ChatRoomSurface) && BotMuteCenter.shared.isMuted(session.profile)
++        let muted = !(session is ChatRoomSurface) && (session as? LiveChatSession)?.usesLinkedDraft != true
++            && BotMuteCenter.shared.isMuted(session.profile)
+         guard titleView.muted != muted else { return }
+         titleView.muted = muted
+         sizeTitle()
+@@ -6408,7 +6426,10 @@
+         let before = session.messages.last?.id
+         // Pass the exact one-off choice through opening/reconnect. Attachment and non-Hermes
+         // senders keep their existing queue flag.
+-        if let attachments, attachments.hasAttachments, let sender = session as? ChatAttachmentSending {
++        if let live = session as? LiveChatSession, live.usesLinkedDraft {
++            // The linked owner takes the tray only after validating the source and the exact session.
++            live.linkedSend?(text, composer.sendMode)
++        } else if let attachments, attachments.hasAttachments, let sender = session as? ChatAttachmentSending {
+             if composer.sendsToQueue { (session as? ChatSendQueueing)?.queuesNextSend = true }
+             let taken = attachments.takeForSend()                                                  // [attachments]
+             AppLog.trace("composer", "send tapped \(logTag): \(taken.count) attachment(s) (\(Self.attachmentKindsSummary(taken)))")
+@@ -7046,12 +7067,13 @@
+     }
+ 
+     func chatCellOpenModelFallback(_ detail: ModelFallbackRow.Detail) {
+-        let services = MainTabController.current?.services
++        let linked = (session as? LiveChatSession)?.usesLinkedDraft == true
++        let services = linked ? nil : MainTabController.current?.services
+         let canOpenProviders = services != nil
+         let openProviders: (() -> Void)? = canOpenProviders ? { [weak self] in
+             self?.openProviderSettings(providerId: detail.primaryProvider)
+         } : nil
+-        let runInTerminal: ((String?) -> Void)? = TerminalHooks.canOpen ? { [weak self] command in
++        let runInTerminal: ((String?) -> Void)? = !linked && TerminalHooks.canOpen ? { [weak self] command in
+             self?.openFallbackTerminal(command: command)
+         } : nil
+         let gatewaySettings = services as? GatewaySettingsServices
+@@ -7073,6 +7095,7 @@
+     }
+ 
+     private func openFallbackTerminal(command: String?) {
++        guard (session as? LiveChatSession)?.usesLinkedDraft != true else { return }
+         TerminalHooks.open(from: self, initialCommand: command)
+     }
+ 
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -19,6 +19,7 @@
+     var logScope: String { (session as? ChatSessionDetails)?.layoutScope ?? "\(session.profile)|\(session.title)" }
+     /// The app's side of the ⋯'s list actions (pin and unread state, opening a branch, leaving after Archive/Delete).
+     weak var host: (any ChatMenuHosting)?
++    var linkedSideChat: ((String, String?) -> Void)?
+     /// [tasks] The chat is a task's own, on its page (TaskPage): the ⋯ leaves out what would cut it from the task.
+     var isTaskChat = false {
+         didSet {
+@@ -322,7 +323,8 @@
+         if PhoneDock.enabled, let inspector = inspectorMenu() { out.append(inspector) }
+         // Both the phone submenu and the iPad toolbar expose these same actions.
+         var workspace: [UIMenuElement] = menu.workspace.filter {
+-            !offersInspector || ($0.id != .files && $0.id != .changes)
++            if live?.usesLinkedDraft == true && $0.id == .branch { return false }
++            return !offersInspector || ($0.id != .files && $0.id != .changes)
+         }.map(menuAction)
+         workspace += bySlot[.tools] ?? []
+         if !workspace.isEmpty {
+@@ -334,7 +336,9 @@
+         controls += bySlot[.phone] ?? []
+         if !controls.isEmpty { out.append(UIMenu(title: "", options: .displayInline, children: controls)) }
+         out += slotItems[.more]?() ?? []
+-        var actions = menu.chat.filter { $0.id != .archive }.map(menuAction)
++        var actions = menu.chat.filter {
++            $0.id != .archive && (live?.usesLinkedDraft != true || ($0.id != .pin && $0.id != .unread))
++        }.map(menuAction)
+         if session is ChatSessionActions, let rename = menu.rename { actions.append(menuAction(rename)) }
+         if !actions.isEmpty { out.append(UIMenu(title: "", options: .displayInline, children: actions)) }
+         var end = menu.chat.filter { $0.id == .archive }.map(menuAction)
+@@ -379,6 +383,10 @@
+             #if targetEnvironment(macCatalyst)
+             info["quote"] = ChatTextSelector.selectedText(in: screen?.viewIfLoaded)
+             #endif
++            if live.usesLinkedDraft {
++                screen?.menus?.linkedSideChat?(key, info["quote"])
++                return
++            }
+             NotificationCenter.default.post(name: .hqOpenClawOpenSideChat, object: live.client, userInfo: info)
+         }
+         side.accessibilityHint = "Ask without interrupting (/btw)"
+@@ -407,7 +415,8 @@
+ 
+     /// Reuses /new's navigation and focus path; opening a menu never creates a session.
+     private func newChatRow() -> UIAction? {
+-        guard !isTaskChat, !(session is ChatRoomSurface), let enabled = host?.newChatEnabled(for: session) else { return nil }
++        let enabled = live?.usesLinkedDraft == true ? !offline : host?.newChatEnabled(for: session)
++        guard !isTaskChat, !(session is ChatRoomSurface), let enabled else { return nil }
+         let row = UIAction(title: "New Chat", image: UIImage(systemName: "square.and.pencil"),
+                            attributes: enabled ? [] : .disabled) { [weak self] _ in
+             self?.startNewChat()
+@@ -417,6 +426,7 @@
+     }
+ 
+     func startNewChat() {
++        if let live, live.usesLinkedDraft { _ = live.linkedNewChat?(""); return }
+         guard !isTaskChat, !(session is ChatRoomSurface), let screen, let host,
+               host.newChatEnabled(for: session) == true else { return }
+         _ = host.openNewChat(like: session, draft: "", replacing: screen)
+@@ -505,6 +515,9 @@
+         #if targetEnvironment(macCatalyst)
+         return nil
+         #else
++        if let live, live.usesLinkedDraft {
++            return (.summary(botName: live.botName, chats: []), { [weak live] in _ = live?.slashHooks.openSessions?() })
++        }
+         guard !isTaskChat, let live, live.isBotChat,
+               !(session is ChatRoomSurface), let screen, let app = host as? AppModel else { return nil }
+         let profile = session.profile.isEmpty ? "default" : session.profile
+@@ -1488,6 +1501,7 @@
+         let kind: MessageMenuKind = you ? .you : .reply
+         var tiles = MessageMenuModel.tiles(kind, ctx)
+         var rows = MessageMenuModel.rows(kind, ctx)
++        if live?.usesLinkedDraft == true { rows.removeAll { $0.id == .branch || $0.id == .regenerate } }
+         // Branch from a reply asks the live chat; a chat without the actions keeps Copy, Share and Select Text.
+         if actions == nil { rows.removeAll { $0.id == .branch || $0.id == .regenerate } ; tiles.removeAll { $0.id == .edit } }
+         if delivery != nil { rows.removeAll { $0.id == .branch || $0.id == .regenerate } }   // [groups]
+@@ -1518,8 +1532,12 @@
+         }
+         if let live, live.account.isOpenClaw, !message.isPending, message.error == nil, !markdown.isEmpty,
+            let key = live.readSessionId ?? live.storedSessionId ?? live.runtimeSessionId, !key.isEmpty {
+-            let side = UIAction(title: "Ask in Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak live] _ in
++            let side = UIAction(title: "Ask in Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak live, weak self] _ in
+                 guard let live else { return }
++                if live.usesLinkedDraft {
++                    self?.linkedSideChat?(key, markdown)
++                    return
++                }
+                 NotificationCenter.default.post(name: .hqOpenClawOpenSideChat, object: live.client,
+                     userInfo: ["sessionKey": key, "title": live.title, "quote": markdown])
+             }
+--- a/HermesKit/Attachments/AttachmentModels.swift
++++ b/HermesKit/Attachments/AttachmentModels.swift
+@@ -35,6 +35,8 @@
+     var upload: Upload
+     /// A link's `@url:` ref line (L390); nil for photos and files. Optional so older stashes decode.
+     var refText: String? = nil
++    /// Only recordings made in a linked composer get memo presentation. Imported audio stays a file.
++    var isLinkedMemo: Bool? = nil
+ 
+     var isLink: Bool { kind == .link }
+ 
+@@ -93,6 +95,7 @@
+     var byteSize: Int64? = nil
+     /// For `.local`: the gateway path it was uploaded to, once known (what the cache keeps, never the local path).
+     var uploadedPath: String? = nil
++    var linkedMemoID: String? = nil
+ 
+     var isImage: Bool { kind == .image }
+ 
+--- a/HermesKit/Chat/LiveChatSession+Attachments.swift
++++ b/HermesKit/Chat/LiveChatSession+Attachments.swift
+@@ -54,7 +54,8 @@
+         meta.attachments = attachments.map { a in
+             MessageAttachment(kind: a.kind == .image ? .image : (a.kind == .link ? .link : .file), source: .local(draftId: a.id), name: a.name,
+                               pixelWidth: a.pixelWidth, pixelHeight: a.pixelHeight, byteSize: a.byteSize > 0 ? a.byteSize : nil,
+-                              uploadedPath: a.kind == .image ? a.gatewayPath : nil)
++                              uploadedPath: a.kind == .image ? a.gatewayPath : nil,
++                              linkedMemoID: usesLinkedDraft && a.isLinkedMemo == true ? a.id : nil)
+         }
+         metaById[localId] = meta
+         for a in attachments where a.kind == .image {
+--- a/App/Chat/ChatRow.swift
++++ b/App/Chat/ChatRow.swift
+@@ -922,7 +922,18 @@
+                                     kind: .backgroundResult(row), gapAbove: ChatMetrics.turnGap, variant: expanded ? 1 : 0))
+                 return
+             }
+-            if let memo = VoiceMemo.parse(text) {
++            if let recording = attachments.first(where: { $0.linkedMemoID != nil }), let id = recording.linkedMemoID {
++                // The source got real audio. Use the usual mic and searchable words for the sent row,
++                // keeping this presentation key out of the prompt and the active account's memo stores.
++                let memo = VoiceMemo(path: "linked/\(id)/\(recording.name)",
++                                     transcript: text.isEmpty ? .failed : .text(text), rest: "")
++                rows.append(memoRow(memo, id: "\(m.id)|b0", messageId: m.id, pending: m.isPending,
++                                    failed: m.error != nil, input: input))
++                let rest = attachments.filter { $0.linkedMemoID != id }
++                if !rest.isEmpty {
++                    rows.append(ChatMediaRows.userBubble(m, text: "", attachments: rest, input: input, partIndex: 1))
++                }
++            } else if let memo = VoiceMemo.parse(text) {
+                 // Without a transcript the caption already carries the microphone in the first row.
+                 rows.append(memoRow(memo, id: "\(m.id)|b0", messageId: m.id, pending: m.isPending,
+                                     failed: m.error != nil, input: input))

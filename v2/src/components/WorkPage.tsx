@@ -200,8 +200,8 @@ function Sessions({ bot, panel }: { bot: Bot; panel: boolean }) {
           ))}
         </div>
       )}
-      <div hidden={view !== 'Chats'}><AllChats workspace /></div>
-      {projects && visited && <div hidden={view !== 'Projects'}><ChatProjects bot={bot} workspace /></div>}
+      <div hidden={view !== 'Chats'}><AllChats workspace visible={view === 'Chats'} /></div>
+      {projects && visited && <div hidden={view !== 'Projects'}><ChatProjects bot={bot} workspace visible={view === 'Projects'} /></div>}
     </div>
   )
 }

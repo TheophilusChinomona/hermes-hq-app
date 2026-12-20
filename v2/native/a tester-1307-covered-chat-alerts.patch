@@ -1,0 +1,532 @@
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+index 1c643e6df..0bae83c07 100644
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -115,11 +115,16 @@ final class AppModel: AppServices {
+     private var lastBotIdsKey: [String] = []
+     /// The chat on screen (between its `start()` and `stopObserving()`).
+     weak var focusedChat: LiveChatSession?
++    /// The single visibility rule shared by local alert suppression and the server read heartbeat.
++    var visibleFocusedChat: LiveChatSession? {
++        guard let chat = focusedChat, chat.observing, !chat.covered else { return nil }
++        return chat
++    }
+     /// [viewing] Says which chat is in front of the person to the add-on (App/Notifications/ViewingBeat.swift).
+     lazy var viewingBeat: ViewingBeat = {
+         let beat = ViewingBeat()
+         beat.chat = { [weak self] in
+-            guard let chat = self?.focusedChat, chat.observing, !chat.covered, let id = chat.readSessionId else { return nil }
++            guard let chat = self?.visibleFocusedChat, let id = chat.readSessionId else { return nil }
+             return ViewingRules.Chat(session: id, profile: chat.profile)
+         }
+         return beat
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index d9ff2026d..551eaa322 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -2708,10 +2708,44 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         if startPage { placeStartLift() }   // [start-page] the lifted box follows the pane's height
+     }
+ 
++    /// UIKit does not send disappearance callbacks when an ancestor pane is hidden or a page sheet covers it.
++    /// Keep the session's reading state current for both the heartbeat and notification suppression.
++    func refreshReadingVisibility() {
++        guard let live = session as? LiveChatSession, live.observing else { return }
++        var shown = viewOnScreen && viewIfLoaded?.window != nil
++        var ancestor = viewIfLoaded
++        while let view = ancestor {
++            if view.isHidden || view.alpha == 0 { shown = false }
++            ancestor = view.superview
++        }
++        var controller: UIViewController? = self
++        while let current = controller {
++            if let presented = current.presentedViewController, !presented.isBeingDismissed { shown = false }
++            if let navigation = current.parent as? UINavigationController, navigation.topViewController !== current { shown = false }
++            if let tabs = current.parent as? UITabBarController, tabs.selectedViewController !== current { shown = false }
++            controller = current.parent
++        }
++        live.covered = !shown
++    }
++
++    private func readingCoverEnded(_ cover: UIViewController?, attempt: Int = 0) {
++        refreshReadingVisibility()
++        // As with returnKeys(), the disappearing sheet can still be registered as presented for one run-loop turn.
++        guard let cover, cover.presentingViewController != nil, attempt < 10 else { return }
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak cover] in
++            self?.readingCoverEnded(cover, attempt: attempt + 1)
++        }
++    }
++
+     /// [keys-return] Every pop-up the chat opens passes here: one opened over the keys gets them back when it closes.
+     override func present(_ controller: UIViewController, animated: Bool, completion: (() -> Void)? = nil) {
+         noteKeys(for: controller)
+-        super.present(controller, animated: animated, completion: completion)
++        KeysReturnProbe.watch(controller) { [weak self, weak controller] in self?.readingCoverEnded(controller) }
++        super.present(controller, animated: animated) { [weak self] in
++            self?.refreshReadingVisibility()
++            completion?()
++        }
++        refreshReadingVisibility()
+     }
+ 
+     /// [proactive-deck] Only the chat being looked at reads the deck's states (`viewDidAppear` does the first read).
+@@ -2736,6 +2770,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         #endif
+         ChatPerf.mark("chat.viewDidAppear")
+         chatAppeared = true
++        refreshReadingVisibility()   // Pane visibility and sheets can change without a disappearance callback.
+         noteFirstUsableComposer()
+         if isUntouchedStartPage, DeviceWord.isMac { focusComposer() }   // [start-page] ready for a message as it shows
+         syncProactiveDeckIfConnected()   // [proactive-deck] announce card support + sync hidden/started states
+diff --git a/App/Mac/MacInspector.swift b/App/Mac/MacInspector.swift
+index be8547680..bec28d381 100644
+--- a/App/Mac/MacInspector.swift
++++ b/App/Mac/MacInspector.swift
+@@ -344,6 +344,12 @@ final class MacInspector: UIViewController {
+     private var threadTitleText: String = "Thread"
+     /// The thread's chat on show in the pane, if any.
+     var shownThread: ChatViewController? { threadChat }
++
++    /// Hiding the inspector does not send its chat a disappearance callback.
++    func refreshChatReadingVisibility() {
++        threadChat?.refreshReadingVisibility()
++        taskChat?.refreshReadingVisibility()
++    }
+     /// The pane closed the thread tab (✕, or the chat beside it changed).
+     var onThreadClosed: (() -> Void)?
+ 
+diff --git a/App/Notifications/AppModel+Notifications.swift b/App/Notifications/AppModel+Notifications.swift
+index 0c46677e0..8287f9356 100644
+--- a/App/Notifications/AppModel+Notifications.swift
++++ b/App/Notifications/AppModel+Notifications.swift
+@@ -562,6 +562,9 @@ extension AppModel {
+     /// The chat on screen (nil on a list): its own replies don't alert.
+     func notificationsFocus(runtime: String?, stored: String?) {
+         NotificationCenter.default.post(name: .intentChatChanged, object: nil)
++        let visible = visibleFocusedChat
++        let runtime = visible == nil ? nil : runtime
++        let stored = visible == nil ? nil : stored
+         NotificationHub.shared.viewing = runtime
+         NotificationHub.shared.viewingStored = stored
+         // UX study #257: the chat is read, so its alerts leave Notification Center, as Messages' do.
+@@ -572,7 +575,7 @@ extension AppModel {
+     /// Issue 784: back in front on the chat that was on screen, nothing opens it again, yet it is read now: its alerts
+     /// that came while the app was away leave Notification Center too. Not while a page or another tab covers it.
+     func notificationsReadOnReturn() {
+-        guard let chat = focusedChat, chat.observing, !chat.covered,
++        guard let chat = visibleFocusedChat,
+               let stored = chat.storedSessionId ?? chat.resolvedStoredId else { return }
+         NotificationHub.shared.withdrawDelivered(thread: stored)
+     }
+@@ -580,10 +583,8 @@ extension AppModel {
+     /// Issue 784: the chat on screen was covered or uncovered. Uncovered it is read again (its alerts go); either way the
+     /// add-on hears it, so other devices alert for it while covered and clear its alerts once it is read.
+     func notificationsCovered(_ chat: LiveChatSession, covered: Bool) {
+-        if !covered, let stored = chat.storedSessionId ?? chat.resolvedStoredId {
+-            NotificationHub.shared.withdrawDelivered(thread: stored)
+-        }
+-        viewingBeat.poke()
++        guard focusedChat === chat else { return }
++        notificationsFocus(runtime: chat.runtimeSessionId, stored: chat.storedSessionId ?? chat.resolvedStoredId)
+     }
+ 
+     // MARK: Permission, once, in context
+diff --git a/App/Notifications/NotificationHub.swift b/App/Notifications/NotificationHub.swift
+index 2090dac36..5cae5c3af 100644
+--- a/App/Notifications/NotificationHub.swift
++++ b/App/Notifications/NotificationHub.swift
+@@ -37,6 +37,7 @@ import UIKit
+     var scopedFace: ((_ accountId: String, _ profile: String) -> BotFaces.Face?)?
+     /// The window the peek drops into.
+     var window: (() -> UIWindow?)?
++    var foreground: () -> Bool = { !DeviceWord.isMac || ViewingBeat.inFront }
+     /// [groups] Whether a stored session id is a group member's hidden turn session (the room alerts its replies itself).
+     var isRoomMemberSession: ((_ stored: String) -> Bool)?
+     /// A tapped alert came from another gateway account (its push tag): says which, instead of opening a chat (UX study
+@@ -64,6 +65,18 @@ import UIKit
+     /// The chat on screen (nil on a list), by runtime id and by stored id.
+     var viewing: String?
+     var viewingStored: String?
++    var deliveredInventory: (() async -> [UNNotificationRequest])?
++    var removeDelivered: (([String]) -> Void)?
++
++    private func deliveredRequests() async -> [UNNotificationRequest] {
++        if let deliveredInventory { return await deliveredInventory() }
++        return await UNUserNotificationCenter.current().deliveredNotifications().map(\.request)
++    }
++
++    private func removeDeliveredRequests(_ ids: [String]) {
++        if let removeDelivered { removeDelivered(ids) }
++        else { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids) }
++    }
+     private weak var directoryClient: (any GatewayClient)?
+     private var directory: [String: Entry] = [:]
+     private var directoryOrder: [String] = []
+@@ -497,10 +510,9 @@ import UIKit
+     /// device, and iOS may suspend the app right after).
+     func withdrawDeliveredNow(thread: String) async {
+         guard NotificationRules.valid(thread) else { return }
+-        let center = UNUserNotificationCenter.current()
+-        let ids = await center.deliveredNotifications().filter { $0.request.content.threadIdentifier == thread }
+-            .map { $0.request.identifier }
+-        if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
++        let ids = await deliveredRequests().filter { $0.content.threadIdentifier == thread }
++            .map(\.identifier)
++        if !ids.isEmpty { removeDeliveredRequests(ids) }
+         AppLog.note("notify", "read: \(ids.count) withdrawn")
+     }
+ 
+@@ -517,7 +529,17 @@ import UIKit
+     }
+ 
+     private func present(_ notification: UNNotification) -> UNNotificationPresentationOptions {
+-        let content = notification.request.content
++        present(notification.request.content, isRemote: notification.request.trigger is UNPushNotificationTrigger)
++    }
++
++    /// Detailed Logging records only a fixed decision reason and the redacted session tag, never alert words.
++    private func suppressPresentation(_ reason: String, session: String?) -> UNNotificationPresentationOptions {
++        AppLog.trace("notify", "presented as nothing: \(reason) \(AppLog.tag(session))")
++        return []
++    }
++
++    func present(_ content: UNNotificationContent, isRemote: Bool,
++                 projectMutes: ProjectMuteCenter = .shared) -> UNNotificationPresentationOptions {
+         // [device-access] A bot's draft waiting on this phone (DraftsStore): always shown, it's for no chat.
+         if content.userInfo["deviceDraft"] is String { return [.banner, .list, .sound] }
+         // [update-flow] A Hermes update ended while its sheet wasn't on screen: always shown.
+@@ -526,6 +548,10 @@ import UIKit
+         // sheet wasn't on screen when it was posted).
+         if content.userInfo[PhoneAlerts.alertKey] is String { return [.banner, .list, .sound] }
+         let info = PushSeal.opened(content.userInfo, keys: PushSealKeys.all())
++        guard !info.isEmpty else { return suppressPresentation("untrusted push", session: nil) }
++        if isRemote, info["dispatch"] == nil {
++            return suppressPresentation("missing trusted dispatch", session: NotificationRules.target(info)?.session)
++        }
+         let kind: String
+         let muteKind: String
+         if let remote = info["dispatch"] as? [String: Any] {
+@@ -533,20 +559,20 @@ import UIKit
+             // a simulator only delivers it with words): answered, never shown.
+             if remote["kind"] as? String == "device" {
+                 Task { await DeviceAccessCenter.shared.woke() }
+-                return []
++                return suppressPresentation("device request", session: remote["session"] as? String)
+             }
+             // Issue 784: a chat read on another device reached the app on screen as a presented push (silent from the
+             // add-on; a simulator only delivers it with words): its alerts go, and nothing shows.
+             if remote["kind"] as? String == "read" {
+                 if let session = remote["session"] as? String { Task { await self.withdrawDeliveredNow(thread: session) } }
+-                return []
++                return suppressPresentation("read receipt", session: remote["session"] as? String)
+             }
+             // [tasks] The list changed on the computer: read it again (the alert still shows).
+             if remote["kind"] as? String == "task" { NotificationCenter.default.post(name: NotificationHub.taskPushed, object: nil) }
+             if remote["settled"] as? Bool == true {
+                 let request = remote["request"] as? String ?? ""
+                 Task { await self.settle(request: request) }
+-                return []
++                return suppressPresentation("request settled", session: remote["session"] as? String)
+             }
+             // UX study #261: its real kind, so only a finished reply borrows the peek (questions keep iOS's banner).
+             kind = NotificationRules.pushedKind(remote)
+@@ -561,38 +587,37 @@ import UIKit
+         let target = NotificationRules.target(info)
+         let session = target?.session ?? ""
+         // Only local notifications carry a trusted gateway id. Remote taps use the push owner check.
+-        let gatewayAccountId = notification.request.trigger is UNPushNotificationTrigger || info["dispatch"] != nil
++        let gatewayAccountId = isRemote || info["dispatch"] != nil
+             ? nil : (info["gatewayAccountId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+         // Per-bot Mute: a muted bot's finished reply shows nothing while the app is open (the extension already made it quiet).
+         if let profile = target?.profile ?? (gatewayAccountId == nil ? directory[session]?.profile : nil), !BotMuteCenter.shared.allows(kind: muteKind, profile: profile) {
+-            AppLog.trace("notify", "incoming \(kind) \(AppLog.tag(session)) presented as nothing: bot muted")
+-            return []
++            return suppressPresentation("bot muted", session: session)
+         }
+         // [project-mute] As a muted bot's: the extension already made it quiet, and it shows nothing in the open app.
+-        if !ProjectMuteCenter.shared.allows(kind: muteKind, session: session) {
+-            AppLog.trace("notify", "incoming \(kind) \(AppLog.tag(session)) presented as nothing: project quiets it")
+-            return []
++        if !projectMutes.allows(kind: muteKind, session: session) {
++            return suppressPresentation("project quiets it", session: session)
+         }
+         // [mac] Stress test 2026-10-28 #31: a Mac app runs while another app is in front, where the window (and a peek in
+         // it) goes unseen: only the frontmost app counts as looking, so a covered one gets the system's banner. iOS asks
+         // here only while the app is on screen.
+         // [viewing] 2026-11-19: UIKit's state stays "active" on the Mac with another app in front (measured), so the
+         // Mac's own frontmost state is asked; a covered window showed nothing for its chat's replies.
+-        let looking = !DeviceWord.isMac || ViewingBeat.inFront
++        let looking = foreground()
+         // [all-gateways] A secondary gateway's alert never matches the primary gateway's currently viewed chat.
+         if gatewayAccountId == nil {
+             guard NotificationRules.shouldPost(session: session, active: looking, viewing: viewing ?? viewingStored, viewingStored: viewingStored)
+             else {
+-                AppLog.trace("notify", "incoming \(kind) \(AppLog.tag(session)) presented as nothing: chat on screen")
+-                return []
++                return suppressPresentation("chat on screen", session: session)
+             }
+         }
+         // [groups] A room member's hidden session: its reply is the room's, which the app alerts itself (and never for a
+         // "(pass)"), so the add-on's push for it shows nothing. A "(pass)" pushed for a session the app doesn't know as a
+         // room's (an add-on before 0.9.41, a room from another device) shows nothing either.
+-        if kind == "message.complete", (gatewayAccountId == nil && isRoomMemberSession?(session) == true) || GroupPrompt.isRoomPass(content.body) {
+-            AppLog.trace("notify", "incoming \(kind) \(AppLog.tag(session)) presented as nothing: a group member's turn")
+-            return []
++        if kind == "message.complete", gatewayAccountId == nil && isRoomMemberSession?(session) == true {
++            return suppressPresentation("group member turn", session: session)
++        }
++        if kind == "message.complete", GroupPrompt.isRoomPass(content.body) {
++            return suppressPresentation("group pass", session: session)
+         }
+         // While the app is on screen another chat's finished reply is the app's own notice (the peek): iOS's banner
+         // would cover the chat's title. The sound and Notification Center stay; approvals keep the banner.
+diff --git a/App/Root/MainTabController.swift b/App/Root/MainTabController.swift
+index fbcaafedf..f13b07354 100644
+--- a/App/Root/MainTabController.swift
++++ b/App/Root/MainTabController.swift
+@@ -543,6 +543,9 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate {
+         #endif
+         PresenceHooks.askTabShown?(showsAskTab)   // [presence] UX study #135
+         pages?.noteSelected(selectedViewController?.tabBarItem.tag)     // [m2/pages] tab restore + a deferred Kanban/Artifacts swap
++        for case let navigation as UINavigationController in placedTabs {
++            for case let chat as ChatViewController in navigation.viewControllers { chat.refreshReadingVisibility() }
++        }
+         noteLaunchScreen()                   // [restore]
+         #if !targetEnvironment(macCatalyst)
+         if isViewLoaded, DesktopTabBar.wanted != nil { desktopTabBar.selectionChanged() }   // [desktoplook]
+diff --git a/App/Root/RootSplitController.swift b/App/Root/RootSplitController.swift
+index 13d78cecf..1525d1c06 100644
+--- a/App/Root/RootSplitController.swift
++++ b/App/Root/RootSplitController.swift
+@@ -576,6 +576,7 @@ final class RootSplitController: UIViewController {
+                                     y: 0, width: panel, height: canvasBounds.height)
+         if inspector.view.frame != inspectorFrame { inspector.view.frame = inspectorFrame }
+         inspector.view.isHidden = room == 0 && !inspector.slidingOut
++        inspector.refreshChatReadingVisibility()
+         syncInspectorHeader(inspectorFrame: inspectorFrame)
+         NotificationCenter.default.post(name: MacSidebar.neighbourMayChange, object: nil)   // [sidebar-light] folded or not
+         // A viewer over the panes (`PanePresentation`) follows them: a divider drag or a sidebar fold moves them
+@@ -587,6 +588,7 @@ final class RootSplitController: UIViewController {
+             view.bringSubviewToFront(modalView)
+         }
+         #endif
++        for screen in detail.viewControllers { (screen as? ChatViewController)?.refreshReadingVisibility() }
+     }
+ 
+     #if targetEnvironment(macCatalyst)
+diff --git a/Tests/Notifications/CoveredChatNotificationTests.swift b/Tests/Notifications/CoveredChatNotificationTests.swift
+new file mode 100644
+index 000000000..ea2ebe89f
+--- /dev/null
++++ b/Tests/Notifications/CoveredChatNotificationTests.swift
+@@ -0,0 +1,210 @@
++import Testing
++import UIKit
++import UserNotifications
++@testable import HermesHQNative
++
++@MainActor @Suite(.serialized) struct CoveredChatNotificationTests {
++    private let stored = "20261003_101500_ab12cd"
++    private let other = "20261003_101600_ef34ab"
++
++    private func chat(_ model: AppModel) -> LiveChatSession {
++        let client = FakeGatewayClient()
++        let chat = LiveChatSession(client: client, account: client.account, profile: "ivy", storedSessionId: stored,
++                                   title: "", head: nil, cache: makeTempCache(), resolveSessionId: nil)
++        chat.runtimeSessionId = "runtime-a"
++        chat.observing = true
++        model.wire(chat)
++        model.focusedChat = chat
++        model.notificationsFocus(runtime: chat.runtimeSessionId, stored: stored)
++        return chat
++    }
++
++    private func reply(_ session: String) -> UNMutableNotificationContent {
++        let content = UNMutableNotificationContent()
++        content.title = "Ivy"
++        content.body = "The demo is ready."
++        content.userInfo = ["dispatch": ["kind": "turnDone", "session": session, "profile": "ivy"]]
++        return content
++    }
++
++    @Test(arguments: [false, true]) func coveredChatPresentsReply(banners: Bool) {
++        let prefs = UserDefaults.standard.object(forKey: NotificationPrefs.bannersKey)
++        let hub = NotificationHub.shared
++        let previous = (hub.viewing, hub.viewingStored, hub.foreground, hub.window)
++        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
++        window.rootViewController = UIViewController()
++        hub.foreground = { true }
++        hub.window = { window }
++        NotificationPrefs.setBanners(banners)
++        defer {
++            ReplyPeek.shared.dismiss(up: true)
++            UserDefaults.standard.set(prefs, forKey: NotificationPrefs.bannersKey)
++            (hub.viewing, hub.viewingStored, hub.foreground, hub.window) = previous
++        }
++        let model = AppModel()
++        let chat = chat(model)
++        #expect(model.visibleFocusedChat?.readSessionId == stored)
++        #expect(hub.present(reply(stored), isRemote: true).isEmpty)
++        #expect(hub.present(reply(other), isRemote: true).contains(.sound))
++        ReplyPeek.shared.dismiss(up: true)
++        chat.covered = true
++        #expect(model.visibleFocusedChat == nil)
++        #expect(hub.viewing == nil)
++        #expect(hub.viewingStored == nil)
++        let result = hub.present(reply(stored), isRemote: true)
++        #expect(result.contains([.list, .sound]))
++        #expect(result.contains(.banner) == !banners)
++        #expect((ReplyPeek.shared.view != nil) == banners)
++        #expect(hub.present(reply(other), isRemote: true).contains(.sound))
++        chat.covered = false
++        #expect(model.visibleFocusedChat?.readSessionId == stored)
++        #expect(hub.viewing == "runtime-a")
++        #expect(hub.viewingStored == stored)
++        #expect(hub.present(reply(stored), isRemote: true).isEmpty)
++    }
++
++    @Test func lateOpenWhileCoveredCannotRestoreSuppression() {
++        let hub = NotificationHub.shared
++        let previous = (hub.viewing, hub.viewingStored)
++        defer { (hub.viewing, hub.viewingStored) = previous }
++        let model = AppModel()
++        let chat = chat(model)
++        chat.covered = true
++        model.notificationsFocus(runtime: chat.runtimeSessionId, stored: stored)
++        #expect(hub.viewing == nil)
++        #expect(hub.viewingStored == nil)
++    }
++
++    @Test func uncoverWithdrawsOnlyTheReadChat() async {
++        let hub = NotificationHub.shared
++        let previous = (hub.viewing, hub.viewingStored, hub.deliveredInventory, hub.removeDelivered)
++        defer { (hub.viewing, hub.viewingStored, hub.deliveredInventory, hub.removeDelivered) = previous }
++        var inventory: [UNNotificationRequest] = []
++        var reads = 0
++        var removed: [String] = []
++        hub.deliveredInventory = { reads += 1; return inventory }
++        hub.removeDelivered = { ids in removed += ids; inventory.removeAll { ids.contains($0.identifier) } }
++        let model = AppModel()
++        let chat = chat(model)
++        for _ in 0..<200 where reads == 0 { try? await Task.sleep(for: .milliseconds(10)) }
++        #expect(reads > 0)
++        chat.covered = true
++        for session in [stored, other] {
++            let content = reply(session)
++            content.userInfo["gatewayAccountId"] = chat.client.account.id
++            content.threadIdentifier = session
++            inventory.append(UNNotificationRequest(identifier: session, content: content, trigger: nil))
++        }
++        model.notificationsReadOnReturn()
++        await Task.yield()
++        #expect(removed.isEmpty)
++        chat.covered = false
++        for _ in 0..<200 where removed.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
++        #expect(removed == [stored])
++        #expect(inventory.map(\.identifier) == [other])
++    }
++
++    @Test func nativeBannersRespectProjectAndGroupRules() {
++        let prefs = UserDefaults.standard.object(forKey: NotificationPrefs.bannersKey)
++        NotificationPrefs.setBanners(false)
++        defer { UserDefaults.standard.set(prefs, forKey: NotificationPrefs.bannersKey) }
++        let hub = NotificationHub()
++        hub.foreground = { true }
++        let projects = ProjectMuteCenter(storage: .init(load: { nil }, save: { _ in }))
++        projects.account = { "gateway-a" }
++        let content = reply(stored)
++        #expect(hub.present(content, isRemote: true, projectMutes: projects) == [.banner, .list, .sound, .badge])
++        projects.update([stored: .needsMe])
++        #expect(hub.present(content, isRemote: true, projectMutes: projects).isEmpty)
++        projects.update([stored: .mute])
++        #expect(hub.present(content, isRemote: true, projectMutes: projects).isEmpty)
++        projects.update([:])
++        hub.isRoomMemberSession = { $0 == stored }
++        #expect(hub.present(content, isRemote: true, projectMutes: projects).isEmpty)
++        #expect(hub.present(reply(other), isRemote: true, projectMutes: projects).contains(.banner))
++        hub.isRoomMemberSession = { _ in false }
++        content.body = "(pass)"
++        #expect(hub.present(content, isRemote: true, projectMutes: projects).isEmpty)
++        content.body = "Please do not (pass) on this demo."
++        #expect(hub.present(content, isRemote: true, projectMutes: projects).contains(.banner))
++        let invalid = UNMutableNotificationContent()
++        #expect(hub.present(invalid, isRemote: true, projectMutes: projects).isEmpty)
++        invalid.userInfo = ["seal": ["v": 1, "kid": "missing", "box": "invalid"]]
++        #expect(hub.present(invalid, isRemote: true, projectMutes: projects).isEmpty)
++    }
++
++    @Test(arguments: [UIModalPresentationStyle.pageSheet, .fullScreen])
++    func screensSheetsTabsAndHiddenPanesUpdateReading(style: UIModalPresentationStyle) async throws {
++        let hub = NotificationHub.shared
++        let previous = (hub.viewing, hub.viewingStored)
++        let model = AppModel()
++        let live = chat(model)
++        let screen = ChatViewController(session: live)
++        let navigation = UINavigationController(rootViewController: screen)
++        let tabs = UITabBarController()
++        tabs.viewControllers = [navigation, UIViewController()]
++        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
++        let window = UIWindow(windowScene: scene)
++        window.rootViewController = tabs
++        window.isHidden = false
++        defer {
++            window.isHidden = true
++            window.rootViewController = nil
++            live.stopObserving()
++            (hub.viewing, hub.viewingStored) = previous
++        }
++        window.layoutIfNeeded()
++        try #require(await waitUntil { screen.didAppear && !live.covered })
++        screen.refreshReadingVisibility()
++        #expect(model.visibleFocusedChat != nil)
++
++        navigation.view.isHidden = true
++        screen.refreshReadingVisibility()
++        #expect(live.covered)
++        #expect(hub.viewingStored == nil)
++        navigation.view.isHidden = false
++        screen.refreshReadingVisibility()
++        #expect(!live.covered)
++        #expect(hub.viewingStored == stored)
++
++        tabs.selectedIndex = 1
++        screen.refreshReadingVisibility()   // MainTabController's selection hook.
++        #expect(await waitUntil { live.covered })
++        #expect(hub.viewingStored == nil)
++        tabs.selectedIndex = 0
++        #expect(await waitUntil { !live.covered })
++
++        navigation.pushViewController(UIViewController(), animated: false)
++        #expect(await waitUntil { live.covered })
++        #expect(hub.viewingStored == nil)
++        navigation.popViewController(animated: false)
++        #expect(await waitUntil { !live.covered })
++
++        let sheet = UIViewController()
++        sheet.modalPresentationStyle = style
++        var presented = false
++        screen.present(sheet, animated: false) { presented = true }
++        try #require(await waitUntil { presented })
++        #expect(await waitUntil { live.covered })
++        #expect(model.visibleFocusedChat == nil)
++        #expect(hub.viewingStored == nil)
++        var dismissed = false
++        sheet.dismiss(animated: false) { dismissed = true }
++        try #require(await waitUntil { dismissed })
++        #expect(await waitUntil { !live.covered })
++        #expect(hub.viewingStored == stored)
++    }
++
++    @Test func staleCoverCallbackCannotClearAnotherChat() {
++        let hub = NotificationHub.shared
++        let previous = (hub.viewing, hub.viewingStored)
++        defer { (hub.viewing, hub.viewingStored) = previous }
++        let model = AppModel()
++        let first = chat(model)
++        let second = chat(model)
++        first.covered = true
++        #expect(model.focusedChat === second)
++        #expect(hub.viewing == "runtime-a")
++        #expect(hub.viewingStored == stored)
++    }
++}

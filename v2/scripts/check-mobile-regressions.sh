@@ -47,7 +47,8 @@ if not systems:
     sys.exit("Install an iOS simulator runtime supporting iPhone 16 and iPad mini (A17 Pro).")
 print(max(systems, key=lambda r: (r["version"] == "26.5", tuple(map(int, r["version"].split(".")))))["identifier"])')}
 if [[ $# == 0 ]]; then
-  set -- ProofAccessJobsTests ProofClawConfigTests ProofClawLiveTests ProofChatTests ProofWorkTests \
+  set -- ProofAccessJobsTests ProofClawConfigTests ProofClawLiveTests ProofClawCompatibilityTests \
+    ProofChatTests Hermes108Tests ProofWorkTests InlinePageTests \
     'SessionTopPageTests/aFailedProbeUsesTheEarlyTopPageAPartialOneReadsInFull()' \
     QuestionCacheTests QuestionsScreenTests OpenClawThemeSyncTests \
     'M9SettingsTests/kanbanTabIsFoundOnTheTabsPage()' 'UsageLimitsTests/expiredWindowsAreOmitted()'

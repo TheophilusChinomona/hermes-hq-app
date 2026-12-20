@@ -18,8 +18,7 @@ private nonisolated final class ProofGateway: GatewayClient, @unchecked Sendable
     typealias REST = @Sendable (_ method: String, _ path: String, _ query: [URLQueryItem], _ body: Data?) throws -> Data
 
     let account: GatewayAccount
-    /// Only what these tests use, so activating an AppModel starts no browser, push, terminal or sync work.
-    let capabilities: GatewayCapabilities = [.profiles, .profileConfigure, .sessions, .chat, .groupRooms]
+    let capabilities: GatewayCapabilities
 
     private let lock = NSLock()
     private var rpc: [String: RPC] = [:]
@@ -28,7 +27,8 @@ private nonisolated final class ProofGateway: GatewayClient, @unchecked Sendable
     private var restLog: [(method: String, path: String, body: Data?)] = []
     private var ended = false
 
-    init(_ name: String) {
+    init(_ name: String, extraCapabilities: GatewayCapabilities = []) {
+        capabilities = extraCapabilities.union([.profiles, .profileConfigure, .sessions, .chat, .groupRooms])
         // Never dialled: every call is answered below.
         account = GatewayAccount(id: "https://example.com|proof-\(name)-\(UUID().uuidString)",
                                  baseURL: URL(string: "https://example.com")!, kind: .password, username: "wren", label: "example.com")
@@ -81,6 +81,71 @@ private nonisolated final class ProofBox<Value: Sendable>: @unchecked Sendable {
         try? await Task.sleep(for: .milliseconds(20))
     }
     return true
+}
+
+@MainActor @Suite(.serialized)
+struct Hermes108Tests {
+    @Test func restoredQuestionsKeepTheOriginalDeadlineAndReview() throws {
+        let now = Date(timeIntervalSince1970: 100)
+        let timing = try #require(ClarifyPrompt.Timing(["deadline_at": 113, "remaining_s": 45, "restored": true], now: now))
+        #expect(timing.deadline == now.addingTimeInterval(13))
+        #expect(ClarifyPrompt.Timing(["remaining_s": 0, "timeout_s": 60], now: now)?.deadline == now)
+        #expect(ClarifyPrompt.Timing([:], now: now) == nil)
+        var prompt = ClarifyPrompt(id: "q", questions: [], explanation: "Choose a day.")
+        let original = prompt.draftReview
+        prompt.timing = timing
+        #expect(prompt.displayExplanation?.contains("Restored") == true)
+        #expect(prompt.displayExplanation?.contains("Expires at") == true)
+        #expect(prompt.draftReview == original)
+    }
+
+    @Test func replySurfaceIsNegotiatedAndPreservesVoice() {
+        let plain: JSONValue = ["text": "Hello", "queued": true]
+        let old = AuthorityWire.adapt("prompt.submit", plain, authority: true)
+        #expect(old.params["surface"] == nil)
+        for method in ["prompt.submit", "prompt.replace_queued"] {
+            let adapted = AuthorityWire.adapt(method, plain, authority: true, replySurface: true)
+            #expect(adapted.params["surface"] == "desktop")
+        }
+        let voice = AuthorityWire.adapt("prompt.submit", ["surface": "voice-live"], authority: true, replySurface: true)
+        #expect(voice.params["surface"] == "voice-live")
+        let other = AuthorityWire.adapt("session.create", [:], authority: true, replySurface: true)
+        #expect(other.params["surface"] == nil)
+    }
+
+    @Test func vaultEditUsesTheReviewedRevisionOnlyWhenAvailable() async throws {
+        let gateway = ProofGateway("vault")
+        gateway.on("vault.update") { _ in ["id": "item"] }
+        let api = GatewaySettingsAPI(client: gateway)
+        let item = try #require(VaultItem(["id": "item", "revision": 0]))
+        _ = try await api.updateVaultItem(id: item.id, expectedRevision: item.revision, label: "Work")
+        _ = try await api.updateVaultItem(id: item.id, label: "Personal")
+        let requests = gateway.calls("vault.update")
+        try #require(requests.count == 2)
+        #expect(requests[0]["expected_revision"] == 0 && requests[1]["expected_revision"] == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func releaseUsesTheOriginalProfileEvenIfHangUpWinsRace(late: Bool) async throws {
+        let gateway = ProofGateway("voice")
+        let profile = ProofBox<String?>(nil)
+        gateway.onREST { _, _, query, _ in
+            profile.value = query.first(where: { $0.name == "profile" })?.value
+            return Data()
+        }
+        let lease = LiveVoiceLease()
+        if late { lease.close() }
+        let data: JSONValue = ["release_id": "call-7", "auth_fallback": ["to": "nous"]]
+        lease.register(try data.encoded(), client: gateway, profile: "travel")
+        #expect(lease.notice == (late ? nil : "GPT-Live switched to Nous credits for this call."))
+        lease.close()
+        lease.close()
+        try #require(await proofWait { profile.value == "travel" })
+        let requests = gateway.requests("POST", "/api/audio/voice-live/release")
+        try #require(requests.count == 1)
+        let body = try JSONValue.parse(try #require(requests[0]))
+        #expect(body["engine"] == "gpt-live" && body["release_id"] == "call-7")
+    }
 }
 
 // MARK: - The app model on the stub gateway
@@ -331,6 +396,75 @@ private nonisolated enum ProofRoom {
 // MARK: - Tests
 
 @MainActor @Suite(.serialized) struct ProofChatTests {
+    @Test func sessionLinkOpensUnlistedChatAndBackKeepsDraft() async throws {
+        let gateway = ProofGateway("session-link")
+        let id = "local-" + String(repeating: "c0de", count: 16)
+        let roster = ProofRename.roster(["default", "ivy", "wren"])
+        gateway.on("profiles.list") { _ in roster }
+        gateway.on("session.resume") { params in
+            let stored = params["session_id"]?.string ?? ""
+            return ["session_id": .string("run-\(stored)"), "session_key": .string(stored), "running": false, "messages": []]
+        }
+        gateway.onREST { _, path, query, _ in
+            if path == "/api/profiles" { return try roster.encoded() }
+            guard path == "/api/sessions/\(id)/messages",
+                  query.contains(URLQueryItem(name: "profile", value: "wren")) else { throw HTTPError(status: 404, body: nil) }
+            return try (["session_id": .string(id), "profile": "wren", "messages": []] as JSONValue).encoded()
+        }
+        let app = ProofApp(gateway)
+        defer { app.close() }
+        try #require(await proofWait { app.model.routeBots.contains { $0.id == "wren" } })
+        let original = LiveChatSession(client: gateway, account: gateway.account, profile: "ivy", storedSessionId: "first",
+                                       title: "Sketches", head: nil, cache: .shared, resolveSessionId: nil)
+        defer { original.stopObserving() }
+        let screen = try #require(app.model.makeChatScreen(original) as? ChatViewController)
+        let navigation = UINavigationController(rootViewController: screen)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = navigation
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.layoutIfNeeded()
+        screen.composer.text = "Keep this sketch"
+        let style = ChatStyleCache.shared.style(for: .large)
+        let body = MarkdownRenderer.render("**Next** @session:wren/" + id, style: style, filePaths: true)
+        guard case .text(let text) = try #require(body.blocks.first) else { Issue.record("Missing link"); return }
+        let url = try #require(text.attribute(.chatLink, at: 5, effectiveRange: nil) as? URL)
+        screen.chatCellOpen(url: url)
+        try #require(await proofWait { navigation.topViewController !== screen && navigation.transitionCoordinator == nil })
+        let next = try #require((navigation.topViewController as? ChatViewController)?.session as? LiveChatSession)
+        #expect(next.profile == "wren")
+        #expect(next.storedSessionId == id)
+        navigation.popViewController(animated: false)
+        #expect(navigation.topViewController === screen)
+        #expect(screen.composer.text == "Keep this sketch")
+        #expect(gateway.calls("session.create").isEmpty && gateway.calls("prompt.submit").isEmpty)
+    }
+
+    @Test func htmlResultsStayOutOfTheMobileComposer() throws {
+        let gateway = ProofGateway("preview", extraCapabilities: [.previewTabs])
+        let app = ProofApp(gateway)
+        defer { app.close() }
+        try #require(app.model.previewTabs != nil)
+        let chat = LiveChatSession(client: gateway, account: gateway.account, profile: "ivy", storedSessionId: "pages",
+                                   title: "Pages", head: nil, cache: .shared, resolveSessionId: nil)
+        defer { chat.stopObserving() }
+        let call = ToolCall(id: "write", name: "write_file", title: "Save page", argsText: nil, summary: nil,
+                            state: .done, durationSeconds: nil)
+        chat.appendMessage(ChatMessage(id: "reply", role: .assistant, parts: [.tool(call)]))
+        chat.metaById["reply", default: MessageMeta()].tools[call.id] = ToolPresentation.detail(
+            args: ["path": "/tmp/report.html"], argsText: nil, result: ["success": true], isError: false,
+            inlineDiff: nil, payloadRef: nil, toolName: call.name)
+        let links = PreviewSuggestion.recent(in: chat.messages, folder: nil, detail: chat.toolDetail)
+        try #require(links == [.html("/tmp/report.html")])
+
+        let screen = try #require(app.model.makeChatScreen(chat) as? ChatViewController)
+        func hasPreviewRow(_ view: UIView) -> Bool {
+            view is PreviewSuggestionBar || view.subviews.contains { hasPreviewRow($0) }
+        }
+        #expect(!hasPreviewRow(screen.view))
+    }
+
     // MARK: r1-4
 
     @Test func bug_r1_4_markersInsideInlineCodeSurviveShareAndFind() {

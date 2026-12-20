@@ -1,5 +1,6 @@
 import { forgetMetadata, cacheKey, sessionMarks, type Mark } from './sessionMetadata'
 export { sessionMarks, sessionListMarks } from './sessionMetadata'
+import { invalidateSessionCache } from './sessionReads'
 import {ordinaryChat} from './shared/sessionVisibility'
 import { readDraftTitle } from './draftTitle'
 import {threadLinks} from './shared/threads'
@@ -148,7 +149,11 @@ function removeThread(profile: string, sid: string, deleted: boolean) {
   const botThreads=threadLinks(sessionPrefs.botThreads).filter(l=>l.profile!==profile||l.parentId!==sid&&l.storedId!==sid)
   pref({ favorites: saved, replyLinks: retained, sessionPrefs:{...sessionPrefs,botThreads} })
 }
-function release(key: string) {
+function release(key: string, profile?: string) {
+  if (profile) {
+    invalidateSessionCache({ profile, domain: 'sessions' })
+    invalidateSessionCache({ domain: 'search' })
+  }
   changes((s) => ({ busy: s.busy.filter((k) => k !== key), version: s.version + 1 }))
 }
 async function commit() {
@@ -163,7 +168,7 @@ async function commit() {
     } catch (e) {
       toast(e)
     } finally {
-      release(keyFor(q.profile, q.sid))
+      release(keyFor(q.profile, q.sid), q.profile)
     }
   }
 }
@@ -203,7 +208,7 @@ export async function changeSession(profile: string, row: SessionRow, action: Si
       if (last?.profile === profile && last.sid === sid) changes({ restore: undefined })
     }
   } finally {
-    release(key)
+    release(key, profile)
   }
 }
 
@@ -253,6 +258,8 @@ export async function markAllRead(profile: string, rows: SessionRow[], cursor?: 
       }
     }
   } finally {
+    invalidateSessionCache({ profile, domain: 'sessions' })
+    invalidateSessionCache({ domain: 'search' })
     changes((s) => ({ busy: s.busy.filter((k) => !keys.includes(k)), version: s.version + 1 }))
   }
   if (failed) throw Error('Some chats could not be marked as read. Refresh and try again.')
@@ -314,7 +321,7 @@ export async function branchChat(key: string, mid?: string, command?:{title:stri
   } catch (e) {
     toast(e)
   } finally {
-    release(lock)
+    release(lock, profile)
   }
 }
 
@@ -340,7 +347,7 @@ export async function branchListedChat(profile:string,row:SessionRow){
     await window.hq.call('branch',{kind:'chat',profile,parent:chat.sid,id:crypto.randomUUID(),
       revision:chat.revision,generation:chat.generation,title:chat.title||row.title||'Chat'})
     toast('Branch created. Find it in Sessions.')
-  }finally{release(lock)}
+  }finally{release(lock, profile)}
 }
 
 export async function moveListedChat(profile:string,row:SessionRow,project?:{id:string;name:string;path:string}){
@@ -364,5 +371,5 @@ export async function moveListedChat(profile:string,row:SessionRow,project?:{id:
       if(t.profile===profile&&t.sid===sid)await loadChat(key,true)
     }
     toast('Working folder changed')
-  }finally{release(lock)}
+  }finally{release(lock, profile)}
 }

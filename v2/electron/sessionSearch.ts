@@ -4,12 +4,31 @@ import { foldVoiceTurns } from '../src/shared/voiceRecord'
 import { messageWords } from '../src/shared/voiceMemo'
 import type { Ops } from '../src/shared/types'
 import { record, storedId, string } from '../src/shared/identity'
-import { mergeSession } from '../src/shared/sessionVisibility'
+import { mergeHistory, mergeSession } from '../src/shared/sessionVisibility'
 import { searchExcerpt, sessionMatchesText, type SessionMatch } from '../src/shared/sessionSearch'
 import type { GatewayHttp } from './gatewayHttp'
 
 type List = (request: Ops['sessions'][0]) => Promise<Ops['sessions'][1]>
 const maxHits = 20
+
+function visibleSessions(page: Ops['sessions'][1], profile: string, archived = false) {
+  return page.sessions.filter(row => {
+    const data = record(row)
+    return !!storedId(row) && !data.hidden && (data.archived == null || data.archived === archived) &&
+      (!data.profile || data.profile === profile) && (!data.profile_name || data.profile_name === profile)
+  })
+}
+
+// Hermes pages saved chats separately from the unpaged live picker. Keep
+// the stored cursor and fetch live chats only when opening or changing search.
+export async function botHistory(list: List, { profile, query, cursor }: Ops['sessions'][0]) {
+  const [stored, live] = await Promise.all([
+    list({ profile, scope: 'stored', query, cursor }),
+    cursor ? undefined : list({ profile, scope: 'live' }).catch(() => undefined),
+  ])
+  const active = live ? visibleSessions(live, profile).filter(row => !query || sessionMatchesText(row, query)) : []
+  return { ...stored, sessions: mergeHistory([...visibleSessions(stored, profile), ...active]) }
+}
 
 // The index can cut a snippet inside a hidden thought, a command receipt
 // or a tool call. Never send that fragment to a window, even when its role
@@ -77,12 +96,8 @@ export async function searchMessages(
     }).catch(() => undefined),
   ])
   const visible = (page: Awaited<ReturnType<List>>, archived = scope === 'archived') =>
-    page.sessions.filter(row => {
-      const data = record(row)
-      return !!storedId(row) && !data.hidden && (data.archived == null || data.archived === archived) &&
-        (scope !== 'pinned' || row.pinned === true) && (scope !== 'unread' || data.unread === true) &&
-        (!data.profile || data.profile === profile) && (!data.profile_name || data.profile_name === profile)
-    })
+    visibleSessions(page, profile, archived).filter(row =>
+      (scope !== 'pinned' || row.pinned === true) && (scope !== 'unread' || record(row).unread === true))
   const byId = new Map(visible(recent).map(row => [storedId(row), row]))
   for (const row of live ? visible(live) : []) {
     byId.set(storedId(row), mergeSession(byId.get(storedId(row)), row))
@@ -153,7 +168,7 @@ export async function searchMessages(
       }
     }
   }
-  await Promise.all([verify(),verify()])
+  await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, verify))
   const matches: SessionMatch[] = []
   for (const [id, excerpt] of hits) {
     const row = byId.get(id)

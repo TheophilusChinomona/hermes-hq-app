@@ -36,6 +36,7 @@ export function rosterCopy(bots: Bot[]): Bot[] {
     pinned:!!b.pinned,hidden:!!b.hidden,model:clip(b.model,128), provider:clip(b.provider,128),
     color:clip(b.color,80),shape:b.shape,head:parseHead(b.head)??undefined, preview:clip(cleanPreviewText(b.preview),180),
     photo:!!b.photo, session:clip(b.session)||undefined,lastActive:Number(b.lastActive)||0,
+    createdAt: Number.isFinite(b.createdAt) ? b.createdAt : undefined,
     members: b.members?.slice(0,100).map(id=>clip(id)),
   }))
 }
@@ -56,7 +57,7 @@ export function publicRows(rows: Message[]) {
       id:clip(r.id), role:r.role,text:text.length<words.length? text+'…':text,time:Number(r.time)||0,
       ...(r.role === 'user' && r.isVoiceMemo === true ? { isVoiceMemo: true } : {}),
       author:clip(r.author,120)||undefined,files:r.files?.slice(0,10).map(file=>({...labelOnly(file),id:'cached:'+clip(file.id).replace(/^cached:/,''),cached:true,
-        ...(Number.isSafeInteger(file.at)?{at:Math.min(Math.max(0,file.at!),text.length)}:{})})),
+        ...(text===r.text && Number.isSafeInteger(file.at)?{at:file.at}:{})})),
       protectedTurn:true,
     })
   }

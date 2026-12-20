@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft,
   ArrowUp,
@@ -154,9 +154,11 @@ export function FolderBrowser({ source, back }: { source: FolderGrant; back: () 
     if(selected)void open(selected.name,selected.kind)
     else missing(jump.file)
   },[resource.value,jump,path,changes,root])
-  const rows = resource.value?.filter((row) =>
-    row.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-  )
+  const rows = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase()
+    if (!q || !resource.value) return resource.value
+    return resource.value.filter((row) => row.name.toLocaleLowerCase().includes(q))
+  }, [resource.value, query])
   const location = nestedPath(root,path)
   const field=folderKey('files',profile)
   const saved=useHQ(s=>folderHint(s.prefs.appearance[field]))

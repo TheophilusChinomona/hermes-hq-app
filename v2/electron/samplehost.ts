@@ -50,9 +50,9 @@ export class PhoneDenied extends Error {
   ) {
     super(
       [401, 403].includes(status)
-        ? 'Check the Samplehost API key and account permissions.'
+        ? 'Check the samplehost API key and account permissions.'
         : status === 402
-          ? 'Check your Samplehost balance before continuing.'
+          ? 'Check your samplehost balance before continuing.'
           : status === 404
             ? 'This phone service item is no longer available. Refresh the account.'
             : status === 429
@@ -145,7 +145,7 @@ export function dialBody(dial: PhoneDial) {
   }
 }
 
-export class Samplehost {
+export class samplehost {
   constructor(
     private key: string,
     private request: typeof fetch = fetch,
@@ -178,7 +178,7 @@ export class Samplehost {
         signal: AbortSignal.timeout(method === 'GET' ? 12500 : 25000),
       })
     } catch {
-      throw Error('Could not confirm the request with Samplehost. Check the provider before retrying.')
+      throw Error('Could not confirm the request with samplehost. Check the provider before retrying.')
     }
     if (!result.ok || result.redirected) {
       let ended = false
@@ -320,7 +320,7 @@ export class Samplehost {
     }
   }
   async repair(
-    before: Awaited<ReturnType<Samplehost['application']>>,
+    before: Awaited<ReturnType<samplehost['application']>>,
     outbound: string,
     webhook: string,
     once: string,
@@ -473,7 +473,7 @@ export class Samplehost {
       once,
     )
     if ((await this.assistant(expected.id)).recording !== recording)
-      throw Error('Samplehost did not confirm the recording change.')
+      throw Error('samplehost did not confirm the recording change.')
   }
   async link(
     number: string,
@@ -490,7 +490,7 @@ export class Samplehost {
     await this.send('PATCH', ['phone_numbers', number], { connection_id: connection }, {}, once)
     const current = await this.number(number)
     if (current.from !== from || current.connection !== connection)
-      throw Error('Check the phone number link on Samplehost.')
+      throw Error('Check the phone number link on samplehost.')
   }
   async dial(dial: PhoneDial) {
     const row = record((await this.send('POST', ['calls'], dialBody(dial), {}, dial.command)).data)
@@ -500,7 +500,7 @@ export class Samplehost {
       (row.from != null && phoneNumber(string(row.from)) !== dial.config.from) ||
       (row.to != null && phoneNumber(string(row.to)) !== dial.to)
     )
-      throw Error('Call status unknown. Check Samplehost before dialing again.')
+      throw Error('Call status unknown. Check samplehost before dialing again.')
     return { control: row.call_control_id, leg: phoneID(row.call_leg_id) ? row.call_leg_id : undefined }
   }
   async action(

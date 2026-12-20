@@ -1,7 +1,8 @@
-import {approvalFamilies,decisionId,decisionInfo,decisionRows,decisionMethod,prefix,type ApprovalFamily} from './claw/decision'
+import {approvalFamilies,decisionId,decisionInfo,decisionRows,prefix,type ApprovalFamily} from './claw/decision'
 import {commandCatalog} from '../src/shared/clawCommands'
 import {wake as sessionWake} from './claw/sessionCatalog'
 import { mergeSession } from '../src/shared/sessionVisibility'
+import { visibleLinkedChat } from './linkedHistory'
 import {sessionOf,sessionSource} from './claw/sessions'
 import { matches as matchesBoard } from './claw/widget'
 import {ClawAnalytics} from './claw/analytics'
@@ -263,7 +264,7 @@ export class OpenClawChat {
   private entries = new Map<string, Fields>()
   private rosterRows = new Map<string, Fields>()
   private approvalVersion=0
-  private approvals = new Map<string, { chat: Session; kind:ApprovalFamily; question: Question; deciding: boolean }>()
+  private approvals = new Map<string, { chat: Session; kind:ApprovalFamily; question: Question }>()
   private finished = new Set<string>()
   private summaries?: { until: number; request: Promise<Fields> }
   readonly analytics = new ClawAnalytics()
@@ -405,7 +406,8 @@ export class OpenClawChat {
       agentFiles: canRead('agents.files.list'),
       agentFileContents: canRead('agents.files.list') && canRead('agents.files.get'),
       jobs: this.methods.has('cron.list') && canRead('cron.list'),
-      projects: canRead('projects.list') || canRead('projects.searchRemote') ||
+      projects: canRead('projects.list') ||
+        (wire.supports('projects.searchRemote') && wire.allows('write', 'projects.searchRemote')) ||
         canManage('projects.add') || canManage('projects.register'),
       memory: canRead('memory.search'),
       channels: canRead('channels.status'),
@@ -453,7 +455,6 @@ export class OpenClawChat {
     const progress=(detail:string)=>{if(valid())this.emit({kind:'clawProgress',profile,detail})}
     return {epoch,valid,session:this.bots.get(profile)?.session,progress,
       sideChats:this.sideChats,
-      settled:(id,kind)=>{if(valid())this.approval(prefix(kind)+'.approval.resolved',{id})},
       changedAgent:()=>{if(valid()){this.summaries=undefined;this.emit({kind:'refresh',profile})}},
       busyAgent:id=>[...this.opened.values()].some(c=>c.profile===id&&!!c.run),
       sessionBusy:key=>!!this.opened.get(key)?.run,
@@ -655,11 +656,13 @@ export class OpenClawChat {
       .find((r) => key(r) === sid && (!r.agentId || r.agentId === profile))
     return row ? { session: sid, preview: preview(row), lastActive: timestamp(row) } : {}
   }
-  async sessions({ profile, scope, query, cursor }: Ops['sessions'][0]): Promise<Ops['sessions'][1]> {
+  async sessions({ profile, scope, query, cursor }: Ops['sessions'][0], linked = false): Promise<Ops['sessions'][1]> {
     const bot = this.bot(profile)
     const offset = readOffset(cursor)
     const live = scope === 'live'
-    const search = label(query).slice(0, 256)
+    // Linked history searches its verified directory locally. An index-only
+    // message hit must never make a hidden session selectable.
+    const search = linked ? '' : label(query).slice(0, 256)
     // Keep the compact title/metadata list and use the message index only for
     // an explicit search. A search snippet never replaces stored chat metadata.
     const snippets = new Map<string,Fields>()
@@ -688,6 +691,7 @@ export class OpenClawChat {
     for (const row of rows.map(record)) {
       const sid = key(row)
       if (!this.owned(profile, sid) || (row.agentId && row.agentId !== profile)) continue
+      if (linked && (!visibleLinkedChat(row, profile) || hidden(row))) continue
       if (scope !== 'archived' && !search && sid !== bot.session && sessionWake(row)>Date.now()) continue
       const info = sessionRow(row, sid === bot.session)
       if (
@@ -711,10 +715,13 @@ export class OpenClawChat {
       sessions.push(info)
     }
     const next = count(data.nextOffset) || offset + rows.length
+    const more = data.hasMore === true || (linked && data.hasMore == null &&
+      (count(data.total) ? next < count(data.total) : count(data.nextOffset) > offset))
+    if (linked && more && next <= offset) throw Error('The chat list changed. Refresh to try again.')
     return {
       scope: live ? 'live' : 'stored',
       sessions,
-      next_cursor: !live && data.hasMore === true && next > offset ? String(next) : undefined,
+      next_cursor: !live && more && next > offset ? String(next) : undefined,
     }
   }
 
@@ -775,7 +782,7 @@ export class OpenClawChat {
     this.publish(chat, 'openclaw.progress', chat.progress ? {...chat.progress} : { cleared: true })
   }
 
-  async open({ profile, sid: explicit }: Ops['open'][0]): Promise<Chat> {
+  async open({ profile, sid: explicit }: Ops['open'][0], linked = false): Promise<Chat> {
     const bot = this.bot(profile)
     const sid = explicit || bot.session!
     const chat = this.session(profile, sid)
@@ -786,9 +793,11 @@ export class OpenClawChat {
       if (chat !== this.opened.get(sid) || chat.reading !== reading) throw Error(changed)
       const page = transcript(data, 0)
       const info = record(data.sessionInfo)
+      if (linked && (!visibleLinkedChat(info, profile) || hidden(info))) throw Error(changed)
       // Open tabs can resume before the Sessions drawer reloads. The compact
       // roster already has their titles, even when chat.history omits them.
       const row = this.entries.get(sid) ?? this.rosterRows.get(sid)
+      if (linked && row && (!visibleLinkedChat(row, profile) || hidden(row))) throw Error(changed)
       const listed =
         row &&
         (!row.agentId || row.agentId === profile) &&
@@ -1391,7 +1400,7 @@ export class OpenClawChat {
           current.add(info.id)
           this.approval(prefix(kind)+'.approval.requested',item,true)
         }
-        for(const [id,entry] of this.approvals)if(entry.kind===kind&&entry.chat===chat&&!entry.deciding&&!current.has(id))
+        for(const [id,entry] of this.approvals)if(entry.kind===kind&&entry.chat===chat&&!current.has(id))
           this.approval(prefix(kind)+'.approval.resolved',{id,sessionKey:chat.sid},true)
       }).catch(()=>{})
     }
@@ -1402,32 +1411,37 @@ export class OpenClawChat {
     const item=event==='session.approval'?record(payload.approval):payload
     const kind:ApprovalFamily=event.startsWith('plugin.')?'plugin':event.startsWith('openclaw.')?'system-agent':event==='session.approval'&&item.kind==='plugin'?'plugin':event==='session.approval'&&item.kind==='system-agent'?'system-agent':'exec'
     const info=decisionInfo(item,kind)
-    const {id,request,shown,detail,expiresAt,choices}=info
+    const {id,request,shown,detail,expiresAt}=info
     const sid=string(payload.sessionKey)||info.sid
     const current=this.approvals.get(id)
     if(info.invalid||(info.sid&&info.sid!==sid)||(current&&current.kind!==kind))return
     if(event.endsWith('.resolved')||event.endsWith('.removed')||payload.phase==='terminal'){
       if(current&&(!sid||current.chat.sid===sid)){
         this.approvals.delete(id)
-        if(!current.deciding)this.publish(current.chat,'approval.settled',{prompt_id:id})
+        this.publish(current.chat,'approval.settled',{prompt_id:id})
       }
       return
     }
-    const method=decisionMethod(kind,this.methods.has('approval.resolve'))
-    if(!method||(this.methods.size&&!this.methods.has(method)))return
     const chat=this.opened.get(sid)
-    if(!chat||!chat.revision||chat.readonly||!choices.length||
+    if(!chat||!chat.revision||chat.readonly||
       (payload.sourceSessionKey&&payload.sourceSessionKey!==sid)||
       (request.sessionId&&chat.sessionId&&request.sessionId!==chat.sessionId)||
       (request.runId&&request.runId!==chat.run?.id)||
       (current&&current.chat!==chat)||
       [payload.agentId,item.agentId,request.agentId,shown.agentId].some(agent=>agent&&agent!==chat.profile)
     )return
-    if(!detail.trim()||detail.length>65536||(kind==='exec'&&!info.command.trim())||expiresAt<=Date.now())return
+    if(!info.choices.length||!detail.trim()||detail.length>65536||(kind==='exec'&&!info.command.trim())||expiresAt<=Date.now()){
+      // An update can withdraw the last choice while the original prompt is open.
+      if(current){
+        this.approvals.delete(id)
+        this.publish(chat,'request.cancel',{prompt_id:id})
+      }
+      return
+    }
     const question:Question={
       id,type:'approval',rpc:true,frame:randomUUID(),generation:chat.generation,
       title:kind==='exec'?'Allow OpenClaw to run this command?':kind==='plugin'?'Allow this plugin action?':'Allow this OpenClaw system change?',
-      detail,choices,expiresAt,
+      detail,choices:[],expiresAt,
     }
     if (
       current &&
@@ -1435,49 +1449,11 @@ export class OpenClawChat {
       current.question.expiresAt === expiresAt
     )
       return
-    this.approvals.set(id, { chat,kind, question, deciding: false })
+    this.approvals.set(id, { chat,kind, question })
     this.emit({ kind: 'request', profile: chat.profile, sid, request: question })
   }
-  async answer(a: Ops['answer'][0]): Promise<{ question: Question; remaining?: string[] }> {
-    const chat = this.chat(a.profile, a.sid, true)
-    const entry = this.approvals.get(a.id)
-    const q = entry?.question
-    if (
-      !entry ||
-      entry.chat !== chat ||
-      !q ||
-      entry.deciding ||
-      q.frame !== a.frame ||
-      q.type !== a.type ||
-      !a.rpc ||
-      q.generation !== a.generation ||
-      q.generation !== chat.generation ||
-      promptReview(q) !== a.review ||
-      !q.choices?.includes(a.value) ||
-      (q.expiresAt ?? 0) <= Date.now() ||
-      a.reason ||
-      a.lock
-    )
-      throw Error('This request changed or expired. Review the current request in Chat.')
-    this.approvalVersion++
-    entry.deciding = true
-    try {
-      const canonical = this.methods.has('approval.resolve')
-      const result = await this.request(decisionMethod(entry.kind,canonical), {
-        id: q.id,
-        ...(canonical ? { kind:entry.kind } : {}),
-        decision: a.value === 'once' ? 'allow-once' : 'deny',
-      })
-      if (this.approvals.get(q.id) === entry) this.approvals.delete(q.id)
-      const resolved = record(result.approval)
-      const accepted = canonical ? result.applied === true : result.ok === true
-      if (!accepted || (resolved.id && resolved.id !== q.id)||(resolved.kind&&resolved.kind!==entry.kind)) {
-        this.publish(chat, 'request.cancel', { prompt_id: q.id })
-        throw Error('OpenClaw couldn’t apply this decision. Refresh the chat.')
-      }
-      return { question: q }
-    } finally {
-      entry.deciding = false
-    }
+  async answer(_a: Ops['answer'][0]): Promise<{ question: Question; remaining?: string[] }> {
+    // A list row or a live event cannot bind a decision to the reviewed OpenClaw request.
+    throw Error('Review this request here and respond in OpenClaw.')
   }
 }

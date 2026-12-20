@@ -2,7 +2,7 @@ import {commandGroups,commandKey,commandStars,toggleCommand} from '../../shared/
 import { useState } from 'react'
 import { ArrowLeft, ArrowUpRight, BookOpen, Copy, FileText, Send, Square, SquareTerminal, Star } from 'lucide-react'
 import { matchWords, type AgentRoute } from '../../shared/agent'
-import { catalogEntries, commandInput, commandRefusal, modelCommand, queueCommand, reasoningCommand, resolveCommand, type CommandReply } from '../../shared/hermesCommands'
+import { catalogEntries, commandInput, commandRefusal, modelCommand, queueCommand, reasoningCommand, resolveCommand, resumesGoal, type CommandReply } from '../../shared/hermesCommands'
 import { composerMessage } from '../../shared/backgroundText'
 import { branchChat } from '../../sessionActions'
 import { Queue } from '../Prompts'
@@ -137,7 +137,8 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
   const queue = name==='queue' ? queueCommand(argument) : undefined
   const reasoning = name==='reasoning' && argument ? reasoningCommand(argument) : undefined
   const model = name==='model' ? modelCommand(argument) : undefined
-  const requiresText = side || runs || extension || ['new','queue','branch','title','reasoning','model','resume','reload','fast','insights','kanban','help'].includes(name)
+  const resumeGoal = name==='goal' && !reason && resumesGoal(argument)
+  const requiresText = name==='goal' || side || runs || extension || ['new','queue','branch','title','reasoning','model','resume','reload','fast','insights','kanban','help'].includes(name)
   const current = () => {
     const state=get()
     const chat=state.threads[key]
@@ -240,6 +241,7 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
               'Open this Bot and finish your existing draft or attachment before running this command.'}</small>}
             {extension && !reason && <small>{match.kind==='quick'?'This can run a configured command on the gateway.':'This runs the installed plugin on the gateway.'} Review the command and its arguments first.</small>}
             {side && !reason && <small>{name==='btw'?'Ask about the current conversation without interrupting it.':'Run separately with this Bot’s tools.'} The answer will appear in this chat. Model charges may apply.</small>}
+            {resumeGoal && <small>Hermes resumes the current goal and ignores extra words after Continue or Resume. You can specify a turn count. Model charges may apply.</small>}
             {name==='reload' && !reason && <small>{argument==='mcp'?'This restarts MCP connections for this Bot.':'Refresh the Bot’s available skills.'}</small>}
             {name==='reasoning' && argument && (!reasoning ?
               <p role="alert">Choose an effort such as high, or a display option such as show or hide.</p> :
@@ -260,9 +262,9 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
             <div className="agent-actions left">
               {read && !reason && result?.kind!=='message' && result?.kind!=='prefill' && (
                 <button className="primary" onClick={runReport} disabled={action.busy || !active || !sid ||
-                  (!match.busy && !idle) || (side && !argument) || (name==='reasoning' && !!argument && !reasoning)}>
+                  (!match.busy && !idle) || (resumeGoal && !free) || (side && !argument) || (name==='reasoning' && !!argument && !reasoning)}>
                   {action.busy ? <Spinner /> : name==='stop' ? <Square size={14}/> : <FileText size={14} />}
-                  {name==='stop'?'Stop work in this chat':name==='btw'?'Ask on the side':name==='bg'?'Start background task':name==='reload'?'Reload '+argument:
+                  {resumeGoal?'Resume goal':name==='stop'?'Stop work in this chat':name==='btw'?'Ask on the side':name==='bg'?'Start background task':name==='reload'?'Reload '+argument:
                     reasoning?'Apply to '+(reasoning.scope==='global'?bot.name:'this chat'):'Run '+chosen}
                 </button>
               )}

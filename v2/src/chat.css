@@ -209,6 +209,9 @@
   min-width: 0;
   flex: none;
 }
+.history-row {
+  contain: style;
+}
 .history-access {
   position: sticky;
   top: 80px;

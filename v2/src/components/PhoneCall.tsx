@@ -155,10 +155,10 @@ function CallDetails({
       {call.state === 'uncertain' && (
         <>
           <button className="secondary" onClick={() => void run({ profile, action: 'portal' })}>
-            Open Samplehost portal
+            Open samplehost portal
           </button>
           <Row right={<Toggle label="Call no longer active" on={acknowledge} change={confirm} />}>
-            I checked Samplehost and this call is no longer active.
+            I checked samplehost and this call is no longer active.
           </Row>
           <button
             className="secondary"
@@ -276,7 +276,7 @@ function CallDetails({
         (removing ? (
           <Section title="Remove this call from history?">
             <Row>
-              Only the details and transcript for {call.to} on this Mac will be removed. Samplehost keeps its own
+              Only the details and transcript for {call.to} on this Mac will be removed. samplehost keeps its own
               records.
             </Row>
             <div className="phone-actions">
@@ -393,7 +393,7 @@ function PhoneSheet({
                 </Row>
               ) : data.active ? (
                 <Row>
-                  A call belongs to a Bot that is unavailable. Check Samplehost and reopen the original Bot.
+                  A call belongs to a Bot that is unavailable. Check samplehost and reopen the original Bot.
                 </Row>
               ) : !disabled && setup ? (
                 <form
@@ -505,7 +505,7 @@ function PhoneSheet({
                   detail={
                     setup
                       ? 'Change the number, assistant or recording.'
-                      : 'Connect Samplehost and select a number to place calls.'
+                      : 'Connect samplehost and select a number to place calls.'
                   }
                 >
                   Phone settings

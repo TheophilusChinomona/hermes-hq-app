@@ -322,7 +322,7 @@
 +                symbol: "rectangle.bottomthird.inset.filled",
 +                accent: .tint,
 +                title: "Keep your shortcuts close",
-+                detail: "On iPhone, switch tabs below the composer. Edit Tabs in More keeps your preferred tools within a tap."
++                detail: "On iPhone, switch tabs below the message field. Choose More → Settings → Edit Tabs to keep your favorite tools one tap away."
 +            ),
 +            WhatsNewFeature(
 +                id: "session-views",

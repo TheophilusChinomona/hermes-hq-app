@@ -1,4 +1,5 @@
 import { windowHidden } from '../windowVisibility'
+import { useChatVisibility } from './useChatVisibility'
 import {createContext,useContext,useEffect,useRef,useState} from 'react'
 import {ArrowLeft,MessageSquareReply,Plus} from 'lucide-react'
 import type {Thread,Message} from '../shared/types'
@@ -31,7 +32,8 @@ function Marker({item}:{item:Placement}){
  const latest=rows.at(-1)
  const fresh=link.unread||thread?.unread||(!pane&&!visible&&latest?.role==='assistant'&&!!latest.time&&latest.time>(link.seen??link.created??Infinity))
  const profile=useHQ(s=>s.active)
- const active=useHQ(s=>!s.workspace&&!s.modal&&!s.manage)
+ const parent=useHQ(s=>s.key)
+ const {visible:active}=useChatVisibility(parent)
  useEffect(()=>{
    const button=marker.current
    if(!button)return

@@ -2,8 +2,7 @@ diff --git a/gateway/session_controls.py b/gateway/session_controls.py
 index adedc98..0f291a1 100644
 --- a/gateway/session_controls.py
 +++ b/gateway/session_controls.py
-@@ -136,6 +136,74 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
-                                'approval.respond', 'clarify.respond'})
+@@ -137,5 +137,73 @@
  
  
 +def _public_history_row(row):

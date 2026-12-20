@@ -96,30 +96,66 @@ with contextlib.redirect_stdout(sys.stderr):
 print(json.dumps(dict(url=url, protocols=protocols, profile_id=endpoint.profile_id, instance_id=endpoint.instance_id)))
 `
 
-async function grant(profile: string, start: boolean, rooms: boolean, signal?: AbortSignal) {
-  signal?.throwIfAborted()
-  const { bin, env, cwd } = localCommand()
-  const flags = start ? ['--start'] : []
-  const options = { cwd, env, timeout: start ? 75000 : 18000, windowsHide: true, signal }
-  const fast = bootstrap(profile)
-  if (fast) {
-    try {
-      const args =
-        rooms && profile === 'default'
-          ? ['-I', '-c', roomDiscovery, resolve(fast.script, '../../..')]
-          : ['-I', fast.script, ...flags]
-      const { stdout } = await exec(fast.python, args, {
-        ...options,
-        env: { ...env, HERMES_HOME: fast.home },
-      })
-      return { output: stdout, expected: realpathSync(fast.home) }
-    } catch {
-      signal?.throwIfAborted()
-      /* fall through to the installed CLI for other layouts */
-    }
+const MAX_LOCAL_GRANTS = 4
+let activeGrants = 0
+const grantWaiters: (() => void)[] = []
+
+function acquireGrant(signal?: AbortSignal) {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? Error('Aborted'))
+  if (activeGrants < MAX_LOCAL_GRANTS) {
+    activeGrants++
+    return Promise.resolve()
   }
-  const { stdout } = await exec(bin, ['--profile', profile, 'gateway', 'attach', '--json', ...flags], options)
-  return { output: stdout, expected: undefined }
+  return new Promise<void>((resolve, reject) => {
+    const wake = () => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }
+    const onAbort = () => {
+      const idx = grantWaiters.indexOf(wake)
+      if (idx >= 0) grantWaiters.splice(idx, 1)
+      reject(signal?.reason ?? Error('Aborted'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    grantWaiters.push(wake)
+  })
+}
+
+function releaseGrant() {
+  const next = grantWaiters.shift()
+  if (next) next()
+  else activeGrants = Math.max(0, activeGrants - 1)
+}
+
+async function grant(profile: string, start: boolean, rooms: boolean, signal?: AbortSignal) {
+  await acquireGrant(signal)
+  try {
+    signal?.throwIfAborted()
+    const { bin, env, cwd } = localCommand()
+    const flags = start ? ['--start'] : []
+    const options = { cwd, env, timeout: start ? 75000 : 18000, windowsHide: true, signal }
+    const fast = bootstrap(profile)
+    if (fast) {
+      try {
+        const args =
+          rooms && profile === 'default'
+            ? ['-I', '-c', roomDiscovery, resolve(fast.script, '../../..')]
+            : ['-I', fast.script, ...flags]
+        const { stdout } = await exec(fast.python, args, {
+          ...options,
+          env: { ...env, HERMES_HOME: fast.home },
+        })
+        return { output: stdout, expected: realpathSync(fast.home) }
+      } catch {
+        signal?.throwIfAborted()
+        /* fall through to the installed CLI for other layouts */
+      }
+    }
+    const { stdout } = await exec(bin, ['--profile', profile, 'gateway', 'attach', '--json', ...flags], options)
+    return { output: stdout, expected: undefined }
+  } finally {
+    releaseGrant()
+  }
 }
 
 // A one-use grant is read from stdout and passed straight to the WebSocket.
@@ -168,6 +204,7 @@ export function clientFor(
 ) {
   const client: GatewayClient = new GatewayClient({
     source: 'gui',
+    replySurface: 'desktop',
     client: { name: 'hq-bot', version: pkg.version },
     connect:
       remote ??

@@ -1,7 +1,11 @@
 import { app, BrowserWindow, dialog, systemPreferences } from 'electron'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
-import { canAuthenticate } from './notifications'
+
+function canAuthenticate(){
+  try{return process.platform==='darwin' && systemPreferences.canPromptTouchID()}
+  catch{return false}
+}
 
 const reasons = {
   terminal: 'unlock Terminal',

@@ -1,4 +1,6 @@
 import { cleanPreviewText } from '../hq/bot-preview'
+import { scheduled, silentRun, wakeup } from './conversationText'
+import { processNotice } from './backgroundText'
 import { chunks } from './chat-steps'
 import type { Message } from './types'
 import { memoAsText } from './voiceMemo'
@@ -15,4 +17,49 @@ export function lastShownMessage(rows: Message[], includeUser = false) {
     if (shown.update || !cleanPreviewText(shown.text)) continue
     return shown
   }
+}
+
+// A folded exchange can contain an ordinary-looking assistant reply meant
+// for another Bot. Use the chat's grouping, keeping delivered job reports
+// even when they share a disclosure with other activity.
+export function unreadMessages(rows: Message[]) {
+  const messages: Message[] = []
+  for (const group of chunks(rows, true).groups) {
+    for (const { message: m } of group.activity ?? [group]) {
+      if (!m || m.pending || m.delivery || m.commentary || m.stopped || m.voiceTitle || m.author) continue
+      if (m.update?.kind === 'job') {
+        if (!m.update.silent && readableReport(m.update.title, m.text)) messages.push(m)
+      } else if (!group.activity && (m.role === 'error' || m.role === 'user' ||
+          (m.role === 'assistant' && !silentRun(m.text)) || m.update?.kind === 'command')) {
+        messages.push(m)
+      }
+    }
+  }
+  return messages
+}
+
+export function unreadTime(rows: Message[], more: boolean) {
+  const last = unreadMessages(rows).at(-1)
+  // Unknown times or incomplete history cannot disprove a new reply.
+  return last ? last.time || undefined : more ? undefined : 0
+}
+
+function readableReport(title: string, body: string) {
+  const text = body.trim()
+  const key = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+  if (!text || key(text) === key(title)) return false
+  const lead = /^([^\n:]+):\s*/.exec(text)
+  const words = lead && key(lead[1]) === key(title) ? text.slice(lead[0].length) : text
+  return !!words && !silentRun(words) && !wakeup(words) && !botSender.test(words)
+}
+
+const botSender = /^\[?Message from (?:agent '|🤖)/i
+
+// A closed window may read only the roster. Be conservative when it omits
+// its preview or provides text without an identifiable background marker.
+export function quietPreview(raw: string) {
+  const text = raw.trim()
+  const job = scheduled(text)
+  return job ? !readableReport(job.title, job.body) : silentRun(text) || !!wakeup(text) ||
+    botSender.test(text) || processNotice(text) || /^\[ASYNC DELEGATION(?: BATCH)?\b/.test(text)
 }

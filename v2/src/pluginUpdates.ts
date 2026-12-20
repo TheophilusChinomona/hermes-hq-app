@@ -6,6 +6,7 @@ import type { PluginManagement, PluginReport } from './shared/plugins'
 // Each gateway has an Electron storage partition. Never carry the installed
 // list, a timestamp or a review token to another account or through sync.
 const key = 'hq.pluginUpdateNotices.v1'
+const badgeKey = 'hq.pluginUpdateBadgeDismissed.v1'
 const interval = 6 * 60 * 60 * 1000
 type RecordForBot = { at: number; names: string[] }
 const observed = new Map<string, number>()
@@ -44,7 +45,29 @@ function save(next: Map<string, RecordForBot>) {
   }
   publish(next)
 }
+function readDismissal() {
+  try {
+    return localStorage.getItem(badgeKey) === '1'
+  } catch {
+    return false
+  }
+}
+let dismissed = readDismissal()
+function setDismissed(value: boolean) {
+  try {
+    if (value) localStorage.setItem(badgeKey, '1')
+    else localStorage.removeItem(badgeKey)
+  } catch {
+    /* Keep the choice for this session. */
+  }
+  dismissed = value
+  for (const listener of listeners) listener()
+}
 function onStorage(event: StorageEvent) {
+  if (event.key === badgeKey || event.key === null) {
+    dismissed = readDismissal()
+    for (const listener of listeners) listener()
+  }
   if (event.key === key || event.key === null) publish(load())
 }
 function subscribe(callback: () => void) {
@@ -57,6 +80,8 @@ function subscribe(callback: () => void) {
 }
 
 export async function managePlugin(q: PluginManagement): Promise<PluginReport> {
+  // Only an explicit check ends dismissal. List reads also run in the background.
+  if (q.action === 'check') setDismissed(false)
   const reads = q.action === 'updates' || q.action === 'summary' || q.action === 'check'
   const id = q.profile
   const turn = (observed.get(id) || 0) + 1
@@ -74,6 +99,7 @@ export async function managePlugin(q: PluginManagement): Promise<PluginReport> {
   return response
 }
 export function usePluginNotices() {
+  const hidden = useSyncExternalStore(subscribe, () => dismissed)
   const cache = useSyncExternalStore(subscribe, () => snapshot)
   const bots = useHQ((s) => s.bots)
   const hermes = useHQ((s) => !!s.host && !isOpenClaw(s.host))
@@ -84,7 +110,7 @@ export function usePluginNotices() {
       })
     : []
   const count = new Set(groups.flatMap((group) => group.names)).size
-  return { count, groups }
+  return { count, groups, badgeCount: hidden ? 0 : count, dismiss: () => setDismissed(true) }
 }
 export function usePluginUpdateChecks() {
   const available = useHQ((s) => !!s.host && !isOpenClaw(s.host) && s.status === 'online')

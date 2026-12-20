@@ -1,13 +1,20 @@
 --- a/App/Browser/AppModel+Browser.swift
 +++ b/App/Browser/AppModel+Browser.swift
-@@ -47,6 +47,7 @@
+@@ -47,11 +47,13 @@
          guard account?.isOpenClaw != true else { return }
          if let previewTabs {
              previewTabs.register(screen)
++            // Mobile opens HTML from the reply card without repeating recent files above the draft.
++            #if targetEnvironment(macCatalyst)
 +            screen.canPreviewLoopback = { [weak previewTabs] in previewTabs?.canPreviewLoopback == true }
              screen.onOpenPreviewSuggestion = { [weak previewTabs, weak screen] target in
                  guard let screen else { return }
                  previewTabs?.openSuggestion(target, on: screen)
+             }
+-            #if targetEnvironment(macCatalyst)
+             screen.onNewBrowserTab = { [weak previewTabs, weak screen] in
+                 guard let screen else { return }
+                 previewTabs?.newTab(on: screen)
 --- a/App/Browser/PreviewTab.swift
 +++ b/App/Browser/PreviewTab.swift
 @@ -24,7 +24,7 @@

@@ -150,6 +150,9 @@
   border-radius: 12px;
   position: relative;
 }
+.bot-button[data-chat-swipe] {
+  touch-action: pan-y pinch-zoom;
+}
 .bot-button:hover {
   background: var(--hover);
 }
@@ -285,7 +288,21 @@
     color var(--motion-press) var(--ease-out),
     display var(--motion-press) allow-discrete;
 }
-.bot-entry:is(:hover, :focus-within) .row-more {
+.linked-bot.tile .row-more {
+  right: 0;
+  top: 0;
+}
+.linked-bot .linked-history {
+  right: calc(6px + var(--control-compact));
+}
+.bot-entry.linked-bot:is(:hover, :focus-within):not(.tile) .bot-button {
+  padding-right: calc(38px + var(--control-compact));
+}
+.linked-bot.tile .bot-text small {
+  font-size: var(--type-caption);
+}
+.bot-entry:is(:hover, :focus-within) .row-more,
+.linked-bot .row-more[aria-expanded='true'] {
   display: inline-flex;
   opacity: 1;
   scale: 1;
@@ -484,6 +501,8 @@
   transition:
     transform var(--motion-panel) var(--ease-snap),
     display var(--motion-panel) allow-discrete;
+}
+.bots-overlay.drawer-visible .sidebar {
   will-change: transform;
 }
 .mac-shell.bots-overlay .sidebar {

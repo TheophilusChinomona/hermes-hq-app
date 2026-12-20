@@ -21,9 +21,24 @@ export function setLink(ref:string,patch:Partial<ReplyLink>){
  if(!old||Object.entries(patch).every(([k,v])=>old[k as keyof ReplyLink]===v))return
  pref({replyLinks:{...p.replyLinks,[ref]:{...old,...patch}}})
 }
+const linkIndex = new WeakMap<Record<string, ReplyLink>, Map<string, [string, ReplyLink]>>()
+function getLinkIndex(replyLinks: Record<string, ReplyLink>) {
+ let index = linkIndex.get(replyLinks)
+ if (index) return index
+ index = new Map()
+ for (const entry of Object.entries(replyLinks)) {
+  const origin = threadOrigin(entry[0])
+  if (origin && entry[1].sid) {
+   const k = origin[0] + '\0' + entry[1].sid
+   if (!index.has(k)) index.set(k, entry)
+  }
+ }
+ linkIndex.set(replyLinks, index)
+ return index
+}
 export function linkOf(t:Thread){
  if(!t.sid||!t.requested)return
- return Object.entries(get().prefs.replyLinks).find(([ref,link])=>link.sid===t.sid&&threadOrigin(ref)?.[0]===t.profile)
+ return getLinkIndex(get().prefs.replyLinks).get(t.profile + '\0' + t.sid)
 }
 export function noteSeen(key:string){
  const t=get().threads[key]
@@ -62,10 +77,24 @@ export function viewThread(info:ThreadInfo){
  const anchor=anchoredAt(t.rows,info.row)
  openReply(anchor??{id:info.row,text:'Earlier message',role:'user',time:0},info)
 }
+const mainCache = new Map<string, string | undefined>()
+let mainCacheRefs: { replyLinks: Record<string, ReplyLink>; botThreads: unknown } | undefined
 export function mainFor(t:Thread){
  if(!t.sid)return
- const item=threadLinks(get().prefs.sessionPrefs.botThreads).find(v=>v.storedId===t.sid&&v.profile===t.profile)
- return item?.parentId??threadOrigin(linkOf(t)?.[0]??'')?.[1]
+ const { replyLinks, sessionPrefs } = get().prefs
+ const botThreads = sessionPrefs.botThreads
+ if (!mainCacheRefs || mainCacheRefs.replyLinks !== replyLinks || mainCacheRefs.botThreads !== botThreads) {
+  mainCacheRefs = { replyLinks, botThreads }
+  mainCache.clear()
+ }
+ const cacheKey = t.profile + '\0' + t.sid + '\0' + (t.requested ?? '')
+ if (mainCache.has(cacheKey)) return mainCache.get(cacheKey)
+ const item = threadLinks(botThreads).find(v => v.storedId === t.sid && v.profile === t.profile)
+ const link = item ? undefined : linkOf(t)
+ const result = item?.parentId ?? (link ? threadOrigin(link[0])?.[1] : undefined)
+ if (mainCache.size >= 128) mainCache.delete(mainCache.keys().next().value!)
+ mainCache.set(cacheKey, result)
+ return result
 }
 const working=new Set<string>()
 export const latestAnchor=(t:Thread)=>t.rows.findLast(isAnchor)

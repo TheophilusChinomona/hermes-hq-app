@@ -28,15 +28,15 @@ import {
   type StopReason,
   type StoredCall,
 } from './phoneCall'
-import { digest, PhoneDenied, phoneGreeting, Samplehost, ringSeconds, callSeconds } from './samplehost'
+import { digest, PhoneDenied, phoneGreeting, samplehost, ringSeconds, callSeconds } from './samplehost'
 
 type Data = { account?: PhoneAccount; records: StoredCall[] }
 type Ticket = { root: string; expires: number; revision: string } & (
   { action: 'apply'; choices: PhoneChoices } | { action: 'dial'; sid: string; plan: PhonePlan }
 )
 const stale = 'This review expired or changed. Review the details again.'
-const interrupted = 'The provider did not confirm the dial. Check Samplehost before placing another call.'
-const stopUnconfirmed = 'End request unconfirmed. Check Samplehost or try End call again.'
+const interrupted = 'The provider did not confirm the dial. Check samplehost before placing another call.'
+const stopUnconfirmed = 'End request unconfirmed. Check samplehost or try End call again.'
 const storageWarning = 'This Mac couldn’t save the call update. Keep HQ open and check secure storage.'
 const valid = (v: unknown): v is Data => {
   const obj = record(v)
@@ -95,7 +95,7 @@ export class Phone {
     private approve: () => Promise<void>,
     private portal: () => Promise<void>,
     private writable: () => boolean,
-    private client = (key: string) => new Samplehost(key),
+    private client = (key: string) => new samplehost(key),
   ) {}
   // Supervision belongs to one gateway window. Resume it on roster load
   // even when another chat, a dashboard or Settings opens first.
@@ -446,7 +446,7 @@ export class Phone {
           guard()
           row.call.state = 'unknown'
           row.call.ended = Date.now()
-          row.call.detail = 'You confirmed the call is no longer active in Samplehost.'
+          row.call.detail = 'You confirmed the call is no longer active in samplehost.'
           row.call.unconfirmed = false
         } else if (q.action === 'reported' && !activeCall(row.call.state)) row.call.reported = true
         else throw Error('This action is unavailable for the selected call.')
@@ -462,7 +462,7 @@ export class Phone {
         if (q.action === 'connect' && account) throw Error('Disconnect the current phone service first.')
         if (q.action === 'replace' && !account) throw Error(stale)
         const key = q.key?.trim()
-        if (!/^[\x21-\x7e]{12,1024}$/.test(key)) throw Error('Enter the API key from your Samplehost account.')
+        if (!/^[\x21-\x7e]{12,1024}$/.test(key)) throw Error('Enter the API key from your samplehost account.')
         this.file.check()
         await this.approve()
         guard()
@@ -479,7 +479,7 @@ export class Phone {
         this.file.write(current)
         return { ...this.info(current), directory, notice: account ? 'API key replaced.' : undefined }
       }
-      if (!account) throw Error('Connect Samplehost in Phone calls first.')
+      if (!account) throw Error('Connect samplehost in Phone calls first.')
       const api = this.client(account.key)
       if (q.action === 'disconnect') {
         await this.approve()
@@ -524,11 +524,11 @@ export class Phone {
               plan.voicemail ? 'Leave a brief voicemail if needed.' : 'Hang up on voicemail.',
               plan.recording
                 ? 'Recording on. Confirm you have permission to record.'
-                : 'Audio recording off. Samplehost still creates a transcript.',
+                : 'Audio recording off. samplehost still creates a transcript.',
               'Call events go to ' + connection.webhook.host + '.',
               'Allowed destinations · ' + destinationList(connection.countries),
               ...(agent.interruptions === false
-                ? ['Recipient interruptions are off for this assistant in Samplehost.']
+                ? ['Recipient interruptions are off for this assistant in samplehost.']
                 : []),
               ...(account.callback
                 ? ['Questions also go to ' + new URL(account.callback).hostname + '.']

@@ -1,0 +1,789 @@
+diff --git a/App/Bots/BotChatsUnder.swift b/App/Bots/BotChatsUnder.swift
+index 14d4f10d2..f03bf70b7 100644
+--- a/App/Bots/BotChatsUnder.swift
++++ b/App/Bots/BotChatsUnder.swift
+@@ -83,8 +83,9 @@ nonisolated struct BotChatsChoice: Hashable, Sendable {
+     }
+ 
+     /// Any bot lists chats: all bots' choice, or one bot's own.
+-    static var inUse: Bool {
+-        if all.mode != .off { return true }
++    static var inUse: Bool { all.mode != .off || ownInUse }
++
++    static var ownInUse: Bool {
+         let choices = UserDefaults.standard.dictionary(forKey: botsKey) as? [String: String]
+         return choices?.values.contains { $0 != followAll && $0 != BotChatsMode.off.rawValue } ?? false
+     }
+diff --git a/App/Bots/BotsBarModel.swift b/App/Bots/BotsBarModel.swift
+index d5979204e..37921b2d2 100644
+--- a/App/Bots/BotsBarModel.swift
++++ b/App/Bots/BotsBarModel.swift
+@@ -86,3 +86,149 @@ nonisolated enum BotsBar {
+         return base.filter { (showHidden || !query.isEmpty || !$0.hidden) && activity.matches($0, now: now) }
+     }
+ }
++
++// MARK: - [all-gateways] D10: one set of view settings for the whole Bots page
++
++/// The Bots page's view settings while All Gateways is on (`AllGatewaysViewSettings`, spec 3x-all-gateways §D10): Show,
++/// Activity, Sort By, Group By, Pinned Bots and Chats Under Bots, one set for every gateway's section. Kept as words so a
++/// choice this build doesn't know (or a field it lacks) falls back to its default rather than losing the set.
++nonisolated struct BotsViewSettings: Codable, Equatable, Sendable {
++    var show: String
++    var activityWord: String
++    // A filter can be changed before the first gateway has loaded its saved order.
++    var sortWord: String?
++    var groupByWord: String
++    var pinnedWord: String
++    var chatsUnderWord: String
++
++    init(kind: BotKindFilter = .all, activity: BotActivityFilter = .all, sort: BotSortOrder = .recent,
++         groupBy: BotGroupBy = .sections, pinnedLook: BotPinnedLook = .faces, chatsUnder: BotChatsChoice = .initial) {
++        show = kind.rawValue
++        activityWord = activity.rawValue
++        sortWord = sort.rawValue
++        groupByWord = groupBy.rawValue
++        pinnedWord = pinnedLook.rawValue
++        chatsUnderWord = chatsUnder.stored
++    }
++
++    init(from decoder: any Decoder) throws {
++        let c = try decoder.container(keyedBy: CodingKeys.self)
++        let base = BotsViewSettings()
++        show = try c.decodeIfPresent(String.self, forKey: .show) ?? base.show
++        activityWord = try c.decodeIfPresent(String.self, forKey: .activityWord) ?? base.activityWord
++        sortWord = try c.decodeIfPresent(String.self, forKey: .sortWord)
++        groupByWord = try c.decodeIfPresent(String.self, forKey: .groupByWord) ?? base.groupByWord
++        pinnedWord = try c.decodeIfPresent(String.self, forKey: .pinnedWord) ?? base.pinnedWord
++        chatsUnderWord = try c.decodeIfPresent(String.self, forKey: .chatsUnderWord) ?? base.chatsUnderWord
++    }
++
++    var kind: BotKindFilter {
++        get { BotKindFilter(rawValue: show) ?? .all }
++        set { show = newValue.rawValue }
++    }
++    var activity: BotActivityFilter {
++        get { BotActivityFilter(rawValue: activityWord) ?? .all }
++        set { activityWord = newValue.rawValue }
++    }
++    /// Sort By › Manual: each gateway's section keeps that gateway's own manual order (D10's one exception).
++    var sort: BotSortOrder {
++        get { sortWord.flatMap(BotSortOrder.init(rawValue:)) ?? .recent }
++        set { sortWord = newValue.rawValue }
++    }
++    var groupBy: BotGroupBy {
++        get { BotGroupBy(rawValue: groupByWord) ?? .sections }
++        set { groupByWord = newValue.rawValue }
++    }
++    var pinnedLook: BotPinnedLook {
++        get { BotPinnedLook(rawValue: pinnedWord) ?? .faces }
++        set { pinnedWord = newValue.rawValue }
++    }
++    var chatsUnder: BotChatsChoice {
++        get { BotChatsChoice(stored: chatsUnderWord) ?? .initial }
++        set { chatsUnderWord = newValue.stored }
++    }
++}
++
++/// Each list uses its own model to decide whether All Gateways is active. The combined
++/// preferences themselves belong to this device, including when the list opens from More.
++@MainActor final class BotsView {
++    nonisolated static let page = "bots"
++    let store: AllGatewaysViewSettings<BotsViewSettings>
++    private let sharing: () -> Bool
++    private let manualOrder: () -> Bool?
++
++    convenience init(model: AppModel?) {
++        self.init(defaults: .standard, sharing: { [weak model] in model?.isAllGatewaysActive == true },
++                  manualOrder: { [weak model] in model?.botStore?.rowsManual })
++    }
++
++    init(defaults: UserDefaults, sharing: @escaping () -> Bool, manualOrder: @escaping () -> Bool?) {
++        store = AllGatewaysViewSettings(page: Self.page, defaults: defaults)
++        self.sharing = sharing
++        self.manualOrder = manualOrder
++    }
++
++    private func seed() -> BotsViewSettings {
++        var initial = BotsViewSettings(kind: BotsFilterMemory.kind, activity: BotsFilterMemory.activity,
++                                       groupBy: BotGroupBy.saved, pinnedLook: BotPinnedLook.saved, chatsUnder: BotChatsPrefs.all)
++        initial.sortWord = manualOrder().map { ($0 ? BotSortOrder.manual : .recent).rawValue }
++        return initial
++    }
++
++    var shared: BotsViewSettings {
++        if var saved = store.stored {
++            // Only fill in the missing sort, preserving any choices made during startup.
++            if saved.sortWord == nil, let manual = manualOrder() {
++                saved.sort = manual ? .manual : .recent
++                store.write(saved)
++            }
++            return saved
++        }
++        let initial = seed()
++        if initial.sortWord != nil { store.write(initial) }
++        return initial
++    }
++
++    // A menu action already reloads its own list. Only other copies need the notification.
++    private(set) var isUpdating = false
++    func updateShared(_ change: (inout BotsViewSettings) -> Void) {
++        isUpdating = true
++        defer { isUpdating = false }
++        store.update(seed: seed, change)
++    }
++
++    var kind: BotKindFilter {
++        get { sharing() ? shared.kind : BotsFilterMemory.kind }
++        set { if sharing() { updateShared { $0.kind = newValue } } else { BotsFilterMemory.kind = newValue } }
++    }
++
++    var activity: BotActivityFilter {
++        get { sharing() ? shared.activity : BotsFilterMemory.activity }
++        set { if sharing() { updateShared { $0.activity = newValue } } else { BotsFilterMemory.activity = newValue } }
++    }
++
++    var groupBy: BotGroupBy {
++        get { sharing() ? shared.groupBy : BotGroupBy.saved }
++        set { if sharing() { updateShared { $0.groupBy = newValue } } else { BotGroupBy.saved = newValue } }
++    }
++
++    var pinnedLook: BotPinnedLook {
++        get { sharing() ? shared.pinnedLook : BotPinnedLook.saved }
++        set { if sharing() { updateShared { $0.pinnedLook = newValue } } else { BotPinnedLook.saved = newValue } }
++    }
++
++    /// Chats Under Bots for every bot (a bot's own choice from its hold menu still wins, `BotChatsPrefs.own`).
++    var chatsUnder: BotChatsChoice {
++        get { sharing() ? shared.chatsUnder : BotChatsPrefs.all }
++        set {
++            guard sharing() else { BotChatsPrefs.all = newValue; return }
++            updateShared { $0.chatsUnder = newValue }
++            NotificationCenter.default.post(name: BotChatsPrefs.changed, object: nil)   // [mac] the sidebar redraws
++        }
++    }
++
++    var chatsInUse: Bool { chatsUnder.mode != .off || BotChatsPrefs.ownInUse }
++
++    /// Sort By from the shared set; nil in one-gateway mode, where each gateway's own store decides.
++    var sharedSort: BotSortOrder? { sharing() ? shared.sort : nil }
++}
+diff --git a/App/Bots/BotsOrganizer.swift b/App/Bots/BotsOrganizer.swift
+index 00309899c..32117127f 100644
+--- a/App/Bots/BotsOrganizer.swift
++++ b/App/Bots/BotsOrganizer.swift
+@@ -24,6 +24,7 @@ import UIKit
+ 
+ @MainActor final class BotsOrganizer: NSObject {
+     weak var host: BotsViewController?
++    private let botView: BotsView
+     let services: any AppServices
+     let settings: any SettingsServices
+     /// The drop target block while a drag is over the list (its header highlights).
+@@ -35,6 +36,7 @@ import UIKit
+ 
+     init(host: BotsViewController, services: any AppServices, settings: any SettingsServices) {
+         self.host = host
++        self.botView = host.botView
+         self.services = services
+         self.settings = settings
+     }
+@@ -47,7 +49,7 @@ import UIKit
+     func sections() -> [BotListSection]? {
+         guard let layout = settings.botLayout, let editing else { return nil }
+         return BotListLayout.compose(layout: layout, records: editing.sectionRecords,
+-                                     pinsAsRows: BotPinnedLook.saved == .rows, pinOrder: editing.pinOrder)
++                                     pinsAsRows: botView.pinnedLook == .rows, pinOrder: editing.pinOrder)
+     }
+ 
+     // MARK: - Bar
+@@ -239,7 +241,7 @@ import UIKit
+     func chatsUnderNode(for bot: Bot) -> BotMenuNode {
+         let account = services.account?.id
+         let own = BotChatsPrefs.own(bot.id, account: account)
+-        let all = BotChatsPrefs.all
++        let all = botView.chatsUnder
+         let current = own ?? all
+         let children = BotChatsChoice.menuNodes(current: current, own: own != nil, all: all) { [weak self] picked in
+             self?.host?.setChatsUnder(picked, for: bot.id, account: account)
+@@ -470,7 +472,7 @@ import UIKit
+     }
+ 
+     /// [pinned-rows] The pins are rows of a block with no header at the top (Pinned Bots › Rows).
+-    var pinsAsRows: Bool { BotPinnedLook.saved == .rows }
++    var pinsAsRows: Bool { botView.pinnedLook == .rows }
+ 
+     /// [pinned-rows] A pinned row under Pinned Bots › Rows moves only among the pins: the block has no header to show
+     /// where it ends, so a drag a little too far down must not file the bot elsewhere.
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+index 84dfca923..1d8b0253f 100644
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -113,13 +113,24 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+         #endif
+         return [.hidden]
+     }()
++    let botView: BotsView
+     private var query = ""
+-    /// Filter › Activity (`S/ui-bots/filter-token.ts`), for this session.
+-    private(set) var activity: BotActivityFilter = BotsFilterMemory.activity { didSet { BotsFilterMemory.activity = activity } }
++    /// Filter › Activity (`S/ui-bots/filter-token.ts`), for this session. [all-gateways] D10: the page's shared set
++    /// while All Gateways is on (`BotsView`), so focusing another gateway's bot never changes it.
++    private(set) var activity: BotActivityFilter {
++        get { botView.activity }
++        set { botView.activity = newValue }
++    }
+     /// [groups] Filter › Show (All, Bots, Group Chats), the rooms by key, and the Group Chats header's count.
+-    private(set) var kind: BotKindFilter = BotsFilterMemory.kind { didSet { BotsFilterMemory.kind = kind } }
++    private(set) var kind: BotKindFilter {
++        get { botView.kind }
++        set { botView.kind = newValue }
++    }
+     /// [bots-groupby] Filter › Group By: Sections, or None (one list by activity).
+-    private(set) var groupBy: BotGroupBy = BotGroupBy.saved { didSet { BotGroupBy.saved = groupBy } }
++    private(set) var groupBy: BotGroupBy {
++        get { botView.groupBy }
++        set { botView.groupBy = newValue }
++    }
+     private var roomsByID: [String: GroupRowModel] = [:]
+     /// [chats-under] A chat and its appearance in this bot's list, by item key.
+     private var chatRows: [String: (session: SessionSummary, first: Bool, last: Bool, showsPin: Bool)] = [:]
+@@ -166,9 +177,10 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+         var shortcuts: [String: [SessionSummary]] = [:]
+         /// [#1263] The gateway these chats belong to: a bot's own choice is kept per gateway.
+         var account: String?
++        var pageChoice = BotChatsChoice.initial
+ 
+         func pick(_ id: String) -> (shown: [SessionSummary], more: Int) {
+-            BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: BotChatsPrefs.choice(for: id, account: account),
++            BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: BotChatsPrefs.own(id, account: account) ?? pageChoice,
+                                shortcuts: shortcuts[id] ?? [])
+         }
+     }
+@@ -177,14 +189,15 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+     private func currentChatLists() -> ChatLists {
+         let shortcuts = (services as? SessionsServices)?.sessionStore?.botShortcutRows ?? []
+         let rows: [SessionSummary]
+-        if let app = Self.drawerApp(services), BotChatsPrefs.inUse {
++        if let app = Self.drawerApp(services), botView.chatsInUse {
+             // The count on “N more” should agree with what opens, even with background runs enabled.
+             rows = Self.drawerChats(app)
+         } else {
+             rows = services.sessionsOutsideKeptProjects
+         }
+         return ChatLists(automatic: Dictionary(grouping: rows, by: \.profile),
+-                         shortcuts: Dictionary(grouping: shortcuts, by: \.profile), account: services.account?.id)
++                         shortcuts: Dictionary(grouping: shortcuts, by: \.profile), account: services.account?.id,
++                         pageChoice: botView.chatsUnder)
+     }
+     private var groupBlockCount = 0
+     /// Accessibility sizes with pins past the six: the faces shown as rows under the Pinned header (`reload`).
+@@ -225,6 +238,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+     private var styleObserver: NSObjectProtocol?   // [chats-under]
+     private var ringObserver: NSObjectProtocol?    // [working-ring]
+     private var allGatewaysObserver: NSObjectProtocol?   // [all-gateways]
++    private var botsViewObserver: NSObjectProtocol?
+     private var gatewayGroupsObserver: NSObjectProtocol? // [all-gateways]
+     private var gatewayFocusObserver: NSObjectProtocol?  // [all-gateways]
+     private var gatewayPoolObserver: UUID?               // [all-gateways]
+@@ -261,6 +275,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+ 
+     init(services: any AppServices, makeChat: @escaping (any ChatSessionModel) -> UIViewController, inMore: Bool = false) {
+         self.services = services
++        self.botView = BotsView(model: services as? AppModel)
+         self.makeChat = makeChat
+         self.inMore = inMore
+         super.init(nibName: nil, bundle: nil)
+@@ -422,6 +437,13 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+                 self?.reload(animated: true)
+             }
+         }
++        botsViewObserver = NotificationCenter.default.addObserver(forName: AllGatewaysView.didChange, object: nil, queue: .main) { [weak self] note in
++            guard note.object as? String == BotsView.page else { return }
++            MainActor.assumeIsolated {
++                guard let self, self.isAllGatewaysActive, !self.botView.isUpdating else { return }
++                self.setNeedsReload(animated: false)
++            }
++        }
+         gatewayGroupsObserver = NotificationCenter.default.addObserver(forName: GatewayGroupPrefs.didChange, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated {
+                 self?.onDataChange?()
+@@ -468,6 +490,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+         if let ringObserver { NotificationCenter.default.removeObserver(ringObserver) }
+         if let styleObserver { NotificationCenter.default.removeObserver(styleObserver) }
+         if let allGatewaysObserver { NotificationCenter.default.removeObserver(allGatewaysObserver) }
++        if let botsViewObserver { NotificationCenter.default.removeObserver(botsViewObserver) }
+         if let gatewayGroupsObserver { NotificationCenter.default.removeObserver(gatewayGroupsObserver) }
+         if let gatewayFocusObserver { NotificationCenter.default.removeObserver(gatewayFocusObserver) }
+         if let gatewayPoolObserver { appModel?.gatewayPool.stopObserving(gatewayPoolObserver) }
+@@ -1369,5 +1392,5 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+         var groupCount = 0
+-        let pinsAsRows = BotPinnedLook.saved == .rows   // [pinned-rows]
++        let pinsAsRows = botView.pinnedLook == .rows   // [pinned-rows]
+         var sections = organizer?.sections() ?? BotList.compose(bots)       // settings stream: by id, empty sections kept
+         if pinsAsRows, let tiles = sections.firstIndex(where: { $0.id == .tiles }) {
+             // [pinned-rows] The old composer (no store yet) still makes tiles: they lead the pins' rows.
+@@ -1524,7 +1547,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+     }
+ 
+     var listsChatsUnderBots: Bool {
+-        BotChatsPrefs.inUse || (services as? SessionsServices)?.sessionStore?.hasBotShortcuts == true
++        botView.chatsInUse || (services as? SessionsServices)?.sessionStore?.hasBotShortcuts == true
+     }
+ 
+     /// [chats-under] [mac] A chat under a bot in the sidebar: it opens beside the sidebar, as its row in the list opens it.
+@@ -1661,7 +1684,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+         }
+ 
+         sections = []
+-        let pinsAsRows = BotPinnedLook.saved == .rows || large
++        let pinsAsRows = botView.pinnedLook == .rows || large
+         let primaryId = services.account?.id
+         let entries: (ScopedBotItem) -> [BotChatsUnder.Entry] = { [self] in
+             BotChatsUnder.entries(for: $0, primaryId: primaryId, opensMore: canOpenChats, pick: chatLists.pick)
+@@ -2335,7 +2358,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+         items.append(groupMenu)
+         // [pinned-rows] Pinned Bots › Faces, Rows (owner 2026-11-08).
+         let looks = BotPinnedLook.allCases.map { choice in
+-            let action = UIAction(title: choice.title, state: choice == BotPinnedLook.saved ? .on : .off) { [weak self] _ in
++            let action = UIAction(title: choice.title, state: choice == botView.pinnedLook ? .on : .off) { [weak self] _ in
+                 self?.setPinnedLook(choice)
+                 changed()
+             }
+@@ -2345,16 +2368,16 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+         }
+         let pinnedMenu = UIMenu(title: "Pinned Bots", image: UIImage(systemName: "pin"),
+                                 options: .singleSelection, children: looks)
+-        pinnedMenu.accessibilityValue = BotPinnedLook.saved.title
++        pinnedMenu.accessibilityValue = botView.pinnedLook.title
+         items.append(pinnedMenu)
+         return items
+     }
+ 
+     /// [pinned-rows] Filter › Pinned Bots: the pins drawn again as faces or as rows, kept on this device.
+     func setPinnedLook(_ next: BotPinnedLook) {
+-        guard next != BotPinnedLook.saved else { return }
++        guard next != botView.pinnedLook else { return }
+         Haptics.play(.selection)
+-        BotPinnedLook.saved = next
++        botView.pinnedLook = next
+         AppLog.note("bots", "pinned bots as \(next.rawValue)")
+         reload(animated: true)
+     }
+@@ -2362,7 +2385,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+     /// [chats-under] Filter › Chats Under Bots: Off, Pinned Only, Pinned + Recent, and how many recent chats. [mac] The
+     /// Mac's sidebar offers it on its right click too (the Filter button is never on show there).
+     func chatsUnderMenu() -> UIMenu {
+-        let all = BotChatsPrefs.all
++        let all = botView.chatsUnder
+         let nodes = BotChatsChoice.menuNodes(current: all, own: nil, all: all) { [weak self] picked in
+             self?.setChatsUnder(picked ?? .standard)
+         }
+@@ -2373,9 +2396,9 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+     }
+ 
+     func setChatsUnder(_ next: BotChatsChoice) {
+-        guard next != BotChatsPrefs.all else { return }
++        guard next != botView.chatsUnder else { return }
+         Haptics.play(.selection)
+-        BotChatsPrefs.all = next
++        botView.chatsUnder = next
+         AppLog.trace("bots", "chats under bots: \(next.stored)")
+         reload(animated: true)
+     }
+@@ -2464,11 +2487,23 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
+     }
+ 
+     /// [manualorder] Filter › Sort By, kept on this device for the gateway account (`BotStore.rowsManual`).
+-    var sortOrder: BotSortOrder { organizer?.editing?.rowsManual == true ? .manual : .recent }
++    /// [all-gateways] D10: the page's shared Sort By while All Gateways is on, never the focused gateway's.
++    var sortOrder: BotSortOrder {
++        botView.sharedSort ?? (organizer?.editing?.rowsManual == true ? .manual : .recent)
++    }
+ 
+-    /// Sort By › Manual keeps every row where it is now; Recent Activity drops the saved order.
++    /// Sort By › Manual keeps every row where it is now; Recent Activity drops the saved order. [all-gateways] With
++    /// All Gateways on, the shared set changes and no gateway's saved order is touched: under Manual each section keeps
++    /// its own gateway's manual order.
+     func setSort(_ next: BotSortOrder) {
+-        guard next != sortOrder, let editing = organizer?.editing else { return }
++        guard next != sortOrder else { return }
++        if botView.sharedSort != nil {
++            Haptics.play(.selection)
++            botView.updateShared { $0.sort = next }
++            reload(animated: true)
++            return
++        }
++        guard let editing = organizer?.editing else { return }
+         Haptics.play(.selection)
+         editing.setRowsManual(next == .manual)
+         reload(animated: true)
+diff --git a/App/Gateways/AppModel+AllGateways.swift b/App/Gateways/AppModel+AllGateways.swift
+index ba2071870..84e1b3a42 100644
+--- a/App/Gateways/AppModel+AllGateways.swift
++++ b/App/Gateways/AppModel+AllGateways.swift
+@@ -100,13 +100,18 @@ extension AppModel {
+             }
+         }
+ 
++        // Save the initial order before selecting another gateway moves it to the front of the accounts list.
++        let view = isAllGatewaysActive ? BotsView(model: self).shared : nil
++        if view != nil { GatewayGroupPrefs.settle(sources.map(\.accountId)) }
+         return GatewayRosterBuilder.build(
+             sources: sources,
+             savedOrder: GatewayGroupPrefs.order,
+             query: query,
+             activity: activity,
+             kind: kind,
+-            showHiddenInSearch: showHiddenInSearch
++            showHiddenInSearch: showHiddenInSearch,
++            sort: view?.sort,
++            groupBy: view?.groupBy
+         )
+     }
+ 
+diff --git a/App/Settings/AppPreferences.swift b/App/Settings/AppPreferences.swift
+index 97ad1cc52..65e368ed8 100644
+--- a/App/Settings/AppPreferences.swift
++++ b/App/Settings/AppPreferences.swift
+@@ -671,6 +671,13 @@ enum GatewayGroupPrefs {
+         order = GatewayDisambiguation.reordered(saved: order, visible: visible, moving: accountId, to: targetId)
+     }
+ 
++    /// [all-gateways] Saves the shared order with every gateway in `current` in it (new ones last, in their incoming
++    /// order). Quiet: the order shown doesn't change, it only stops following the most recently used account.
++    static func settle(_ current: [String]) {
++        guard let settled = GatewaySectionOrder.settledOrder(saved: order, current: current) else { return }
++        UserDefaults.standard.set(settled, forKey: orderKey)
++    }
++
+     /// Drops state for gateways that are no longer saved on this device.
+     static func prune(keeping accountIds: Set<String>) {
+         order = order.filter { accountIds.contains($0) }
+diff --git a/HermesKit/Gateways/AllGatewaysViewSettings.swift b/HermesKit/Gateways/AllGatewaysViewSettings.swift
+new file mode 100644
+index 000000000..e7e624e12
+--- /dev/null
++++ b/HermesKit/Gateways/AllGatewaysViewSettings.swift
+@@ -0,0 +1,65 @@
++// [all-gateways] D10 (spec 3x-all-gateways-view-settings): one set of view settings for a page that lists every gateway,
++// and the section order that a focus change never moves. Pure and UIKit-free.
++
++import Foundation
++
++/// [all-gateways] D10: what a sections page's view settings are while All Gateways is on. ONE set for the whole page,
++/// saved on this device under the page's own key, never the gateway in use's: focusing another gateway's bot changes
++/// nothing on the page. The first read seeds it once from the settings in use then (the focused gateway's); after that
++/// the seed is never read again. One-gateway mode keeps each gateway's own settings and never touches this set.
++/// Bots uses it now (`BotsViewSettings`); Sessions, Tasks and Tiles take their own `Settings` as they get sections.
++nonisolated enum AllGatewaysView {
++    static let didChange = Notification.Name("hqn.allGateways.view.didChange")
++    static func key(_ page: String) -> String { "hqn.allGateways.view.\(page)" }
++}
++
++nonisolated struct AllGatewaysViewSettings<Settings: Codable & Equatable & Sendable> {
++    let page: String
++    private let defaults: UserDefaults
++
++    init(page: String, defaults: UserDefaults = .standard) {
++        self.page = page
++        self.defaults = defaults
++    }
++
++    var key: String { AllGatewaysView.key(page) }
++
++    /// The saved set; nil before the first read (or if it can no longer be read, so it is seeded again).
++    var stored: Settings? {
++        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) }
++    }
++
++    /// The page's set, seeding it from `seed` (read only when there is no set yet).
++    func current(seed: () -> Settings) -> Settings {
++        if let stored { return stored }
++        let first = seed()
++        write(first)
++        return first
++    }
++
++    /// A change from the page's menu: saved for every gateway's section on the page.
++    func update(seed: () -> Settings, _ change: (inout Settings) -> Void) {
++        var next = current(seed: seed)
++        change(&next)
++        guard next != stored else { return }
++        write(next)
++        NotificationCenter.default.post(name: AllGatewaysView.didChange, object: page)
++    }
++
++    func write(_ settings: Settings) {
++        guard let data = try? JSONEncoder().encode(settings) else { return }
++        defaults.set(data, forKey: key)
++    }
++}
++
++/// [all-gateways] D1: the gateways' section order, saved on the device. A gateway the saved order lacks is added once.
++nonisolated enum GatewaySectionOrder {
++    /// The order to save when `current` has a gateway the saved order lacks (nil: nothing to save). The saved accounts
++    /// are most-recently-used first (`SavedAccounts.select` moves the one in use to the top), so a gateway missing
++    /// from the saved order would jump to the top on every focus; once each gateway is saved, a focus moves nothing.
++    static func settledOrder(saved: [String], current: [String]) -> [String]? {
++        let known = Set(saved)
++        guard current.contains(where: { !known.contains($0) }) else { return nil }
++        return GatewayDisambiguation.mergedOrder(saved: saved, current: current)
++    }
++}
+diff --git a/HermesKit/Gateways/GatewayRosterModel.swift b/HermesKit/Gateways/GatewayRosterModel.swift
+index f986a5f41..83ff6e59b 100644
+--- a/HermesKit/Gateways/GatewayRosterModel.swift
++++ b/HermesKit/Gateways/GatewayRosterModel.swift
+@@ -156,7 +156,9 @@ nonisolated enum GatewayRosterBuilder {
+                       query: String = "",
+                       activity: BotActivityFilter = .all,
+                       kind: BotKindFilter = .all,
+-                      showHiddenInSearch: Bool = false) -> UnifiedGatewayRoster {
++                      showHiddenInSearch: Bool = false,
++                      sort: BotSortOrder? = nil,
++                      groupBy: BotGroupBy? = nil) -> UnifiedGatewayRoster {
+         let byId = Dictionary(sources.map { ($0.accountId, $0) }, uniquingKeysWith: { first, _ in first })
+         let orderedIds = GatewayDisambiguation.mergedOrder(saved: savedOrder, current: sources.map(\.accountId))
+         let ordered = orderedIds.compactMap { byId[$0] }
+@@ -240,7 +242,9 @@ nonisolated enum GatewayRosterBuilder {
+             let groupRooms = GroupList.sorted(visibleRooms).compactMap { room in
+                 roster.roomsByWireKey[ScopedRoomKey(accountId: source.accountId, roomId: room.id).wireKey]
+             }
+-            if !source.manualOrder { groupBots = recentFirst(groupBots) }
++            // None always lists by activity. Manual can only restore an order the gateway actually saved.
++            let manual = source.manualOrder && sort != .recent && groupBy != BotGroupBy.none
++            if !manual { groupBots = recentFirst(groupBots) }
+ 
+             let meta = GatewaySectionMeta(
+                 accountId: source.accountId,
+diff --git a/Tests/Gateways/AllGatewaysViewSettingsTests.swift b/Tests/Gateways/AllGatewaysViewSettingsTests.swift
+new file mode 100644
+index 000000000..a511639fe
+--- /dev/null
++++ b/Tests/Gateways/AllGatewaysViewSettingsTests.swift
+@@ -0,0 +1,197 @@
++// [all-gateways] D10 (spec 3x-all-gateways): one set of view settings for a sections page while All Gateways
++// is on, saved under the page's own key, seeded once and never moved by a focus change; the shared gateway order that
++// a focus no longer reorders; and the shared Sort By the unified roster takes.
++
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@MainActor
++@Suite(.serialized)
++struct AllGatewaysViewSettingsTests {
++    private func scratch() -> UserDefaults {
++        let name = "allgw-view-\(UUID().uuidString)"
++        let defaults = UserDefaults(suiteName: name)!
++        defaults.removePersistentDomain(forName: name)
++        return defaults
++    }
++
++    private func bot(_ id: String, active: TimeInterval) -> Bot {
++        Bot(id: id, name: id.capitalized, role: nil, preview: nil, lastActive: Date(timeIntervalSince1970: active),
++            isWorking: false, unread: false, pinned: false, pinOrder: nil, sectionName: nil, hidden: false,
++            canonicalSessionId: nil, head: nil)
++    }
++
++    private func source(_ id: String, bots: [Bot], manual: Bool = false, primary: Bool = false) -> GatewayRosterBuilder.Source {
++        .init(accountId: id, title: id, hostAndPort: "\(id).example.com", kind: .standard, tone: .online,
++              statusLabel: nil, isPrimary: primary, isHydrating: false, bots: bots, rooms: [], manualOrder: manual)
++    }
++
++    // MARK: D10: the shared set
++
++    @Test func theSharedSetIsSeededOnceFromTheFocusedGatewaysSettings() {
++        let store = AllGatewaysViewSettings<BotsViewSettings>(page: "bots", defaults: scratch())
++        #expect(store.stored == nil)
++        var seeds = 0
++        let otto = BotsViewSettings(activity: .recent, sort: .manual, pinnedLook: .rows)
++        let first = store.current { seeds += 1; return otto }
++        #expect(first == otto)
++        // Later reads never ask again, whatever the focused gateway's settings are now.
++        let second = store.current { seeds += 1; return BotsViewSettings(groupBy: .none) }
++        #expect(second == otto)
++        #expect(seeds == 1)
++        #expect(store.stored == otto)
++    }
++
++    @Test func aCrossGatewayFocusLeavesTheSettingsAndTheSectionOrderAlone() {
++        let store = AllGatewaysViewSettings<BotsViewSettings>(page: "bots", defaults: scratch())
++        let studio = BotsViewSettings(kind: .bots, activity: .active, sort: .recent, groupBy: .none, pinnedLook: .rows,
++                                      chatsUnder: .standard)
++        store.update(seed: { studio }) { $0.activity = .recent }
++        let before = store.current { studio }
++
++        // Focus moves to another gateway, whose own settings differ in every field.
++        let lab = BotsViewSettings(kind: .groups, activity: .older, sort: .manual, groupBy: .sections,
++                                   pinnedLook: .faces, chatsUnder: .initial)
++        #expect(store.current { lab } == before)
++        #expect(before.activity == .recent && before.kind == .bots && before.sort == .recent)
++
++        // The saved accounts are most recently used first: the gateway in use moves to the top on a focus.
++        var saved: [String] = []
++        let ids = ["gw-studio", "gw-lab", "gw-home"]
++        saved = GatewaySectionOrder.settledOrder(saved: saved, current: ids) ?? saved
++        #expect(saved == ids)
++        let afterFocus = ["gw-lab", "gw-studio", "gw-home"]
++        #expect(GatewaySectionOrder.settledOrder(saved: saved, current: afterFocus) == nil)
++        #expect(GatewayDisambiguation.mergedOrder(saved: saved, current: afterFocus) == ids)
++
++        let bots = [bot("otto", active: 10)]
++        let roster = GatewayRosterBuilder.build(sources: [source("gw-lab", bots: bots, primary: true),
++                                                          source("gw-studio", bots: bots),
++                                                          source("gw-home", bots: bots)],
++                                                savedOrder: saved, sort: before.sort)
++        #expect(roster.orderedAccountIds == ids)
++    }
++
++    @Test func aNewGatewayJoinsTheSavedOrderLastWithoutMovingTheOthers() {
++        let saved = ["gw-studio", "gw-lab"]
++        #expect(GatewaySectionOrder.settledOrder(saved: saved, current: ["gw-new", "gw-lab", "gw-studio"])
++                == ["gw-studio", "gw-lab", "gw-new"])
++    }
++
++    @Test func theSetIsNotSeededBeforeTheFocusedGatewaysStoreExists() {
++        var ready = false
++        let view = BotsView(defaults: scratch(), sharing: { true }, manualOrder: { ready ? true : nil })
++        // The store isn't there yet: the page reads the seed but does not keep a Recent that isn't the gateway's.
++        #expect(view.shared.sort == .recent)
++        #expect(view.store.stored == nil)
++        ready = true
++        #expect(view.shared.sort == .manual, "seeded once the gateway's Sort By is known")
++        #expect(view.store.stored?.sort == .manual)
++    }
++
++    @Test func theFilterMenuEditsTheSharedSetAndNotTheGatewaysOwn() {
++        let keys = [BotGroupBy.key, BotPinnedLook.key, BotChatsPrefs.key]
++        let kept = keys.map { UserDefaults.standard.object(forKey: $0) }
++        let keptActivity = BotsFilterMemory.activity, keptKind = BotsFilterMemory.kind
++        defer {
++            for (key, value) in zip(keys, kept) { UserDefaults.standard.set(value, forKey: key) }
++            BotsFilterMemory.activity = keptActivity
++            BotsFilterMemory.kind = keptKind
++        }
++        BotGroupBy.saved = .sections
++        BotPinnedLook.saved = .faces
++        BotChatsPrefs.all = .initial
++        BotsFilterMemory.activity = .all
++        BotsFilterMemory.kind = .all
++
++        var seeds = 0
++        var combined = true
++        let view = BotsView(defaults: scratch(), sharing: { combined }, manualOrder: { seeds += 1; return true })
++        view.activity = .active
++        view.kind = .bots
++        view.groupBy = .none
++        view.pinnedLook = .rows
++        view.chatsUnder = .standard
++        view.updateShared { $0.sort = .recent }
++
++        let shared = view.store.stored
++        #expect(shared == BotsViewSettings(kind: .bots, activity: .active, sort: .recent, groupBy: .none,
++                                           pinnedLook: .rows, chatsUnder: .standard))
++        #expect(seeds == 1)
++        #expect(view.sharedSort == .recent)
++        // One-gateway mode's settings are untouched.
++        #expect(BotGroupBy.saved == .sections)
++        #expect(BotPinnedLook.saved == .faces)
++        #expect(BotChatsPrefs.all == .initial)
++        #expect(BotsFilterMemory.activity == .all)
++        #expect(BotsFilterMemory.kind == .all)
++
++        // One gateway again: today's places, and the shared set stays as it was for next time.
++        combined = false
++        #expect(view.sharedSort == nil)
++        #expect(view.groupBy == .sections)
++        view.pinnedLook = .rows
++        #expect(BotPinnedLook.saved == .rows)
++        #expect(view.store.stored == shared)
++    }
++
++    @Test func aFilterChangedDuringStartupDoesNotReplaceManualOrderOnRestart() {
++        let defaults = scratch()
++        let early = BotsView(defaults: defaults, sharing: { true }, manualOrder: { nil })
++        early.kind = .groups
++        #expect(early.store.stored?.sortWord == nil)
++        let ready = BotsView(defaults: defaults, sharing: { true }, manualOrder: { true })
++        #expect(ready.sharedSort == .manual)
++        #expect(ready.kind == .groups)
++        let reopened = BotsView(defaults: defaults, sharing: { true }, manualOrder: { false })
++        #expect(reopened.sharedSort == .manual)
++        #expect(reopened.kind == .groups)
++    }
++
++    @Test func eachListUsesItsOwnGatewayMode() {
++        let defaults = scratch()
++        let combined = BotsView(defaults: defaults, sharing: { true }, manualOrder: { false })
++        let single = BotsView(defaults: defaults, sharing: { false }, manualOrder: { true })
++        let original = BotPinnedLook.saved
++        combined.pinnedLook = original == .rows ? .faces : .rows
++        #expect(combined.pinnedLook != single.pinnedLook)
++        #expect(single.pinnedLook == original)
++        #expect(single.sharedSort == nil)
++    }
++
++    @Test func aSetSavedByANewerBuildKeepsWhatThisOneKnows() throws {
++        let data = Data(#"{"show":"bots","sortWord":"manual","pinnedWord":"tiles","futureField":1}"#.utf8)
++        let decoded = try JSONDecoder().decode(BotsViewSettings.self, from: data)
++        #expect(decoded.kind == .bots)
++        #expect(decoded.sort == .manual)
++        #expect(decoded.pinnedLook == .faces)   // an unknown look falls back
++        #expect(decoded.activity == .all)
++    }
++
++    // MARK: D10: the unified roster takes the shared Sort By
++
++    @Test func theSharedSortByOrdersEveryGatewaysSection() {
++        // Incoming order is each gateway's own (its manual order when it has one).
++        let bots = [bot("otto", active: 10), bot("ivy", active: 30), bot("wren", active: 20)]
++        let sources = [source("gw-one", bots: bots, manual: true, primary: true), source("gw-two", bots: bots)]
++        let recency = ["ivy", "wren", "otto"], incoming = ["otto", "ivy", "wren"]
++
++        let own = GatewayRosterBuilder.build(sources: sources, savedOrder: [])
++        #expect(own.gateways.map { $0.bots.map(\.bot.id) } == [incoming, recency])
++
++        let recent = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .recent)
++        #expect(recent.gateways.map { $0.bots.map(\.bot.id) } == [recency, recency])
++
++        // Manual: each section keeps its own gateway's order (D10's one exception); a gateway with no order of its own
++        // keeps the one it showed (recent first), not the arrival order.
++        let manual = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .manual)
++        #expect(manual.gateways.map { $0.bots.map(\.bot.id) } == [incoming, recency])
++        let manualSections = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .manual, groupBy: .sections)
++        #expect(manualSections.gateways.map { $0.bots.map(\.bot.id) } == [incoming, recency])
++
++        // Group By › None lists by activity even under Manual, as the one-gateway list does.
++        let none = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .manual, groupBy: BotGroupBy.none)
++        #expect(none.gateways.map { $0.bots.map(\.bot.id) } == [recency, recency])
++    }
++}
+diff --git a/docs/spec/3x-all-gateways-view-settings.md b/docs/spec/3x-all-gateways-view-settings.md
+new file mode 100644
+index 000000000..92d469752
+--- /dev/null
++++ b/docs/spec/3x-all-gateways-view-settings.md
+@@ -0,0 +1,21 @@
++# Bots list preferences in All Gateways Together
++
++The combined Bots list saves Show, Activity, Sort By, Group By, Pinned Bots
++and Chats Under Bots together on this device under `hqn.allGateways.view.bots`.
++Opening a chat on another gateway leaves those choices in place. Turning off
++All Gateways Together restores the usual single-gateway view.
++
++The first combined view starts with the current settings. If the user changes
++a filter before the active gateway loads, keep the change and wait for that
++gateway’s saved sort choice. A bot’s own Chats Under choice still takes
++priority and belongs to the gateway where the menu opened.
++
++With Group By set to Sections, Manual uses each gateway’s saved order.
++Gateways without a manual order show recent activity first. With Group By
++set to None, recent activity always comes first, as in the single-gateway list.
++Switching the combined sort leaves the individual manual orders intact.
++
++The combined list remembers the initial gateway order in
++`hqn.gatewayGroups.order` and adds new gateways at the end. Selecting a
++gateway can move it to the front of the account switcher without moving
++its section in Bots.

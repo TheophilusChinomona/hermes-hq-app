@@ -231,6 +231,7 @@ export function Field({
 }
 
 type Props = {
+  stayInPicker?: boolean
   gateway?: { base: string; name: string }
   start?: 'guide' | 'access'
   prefill?: { address: string; name: string }
@@ -239,7 +240,7 @@ type Props = {
   close: () => void
 }
 
-export function GatewaySignIn({ gateway, start, prefill, initialError, cancel, close }: Props) {
+export function GatewaySignIn({ gateway, start, prefill, initialError, cancel, close, stayInPicker }: Props) {
   const form = useId()
   const [address, setAddress] = useState(gateway?.base ?? prefill?.address ?? '')
   const [name, setName] = useState(gateway?.name ?? prefill?.name ?? '')
@@ -352,6 +353,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, cancel, c
       }
 
       await window.hq.call('gatewayAdd', {
+        stayInPicker,
         address: options.address,
         name: name.trim(),
         access: service,

@@ -316,10 +316,10 @@ test('OpenClaw pairs in HQ, streams into the selected chat and keeps each gatewa
       const prompt = remote.getByRole('group', { name: 'OpenClaw request' })
       await expect(prompt).toContainText('echo sample')
       await expect(prompt).not.toContainText(/always/i)
-      await prompt.getByRole('button', { name: /once/i }).click()
-      await expect
-        .poll(() => call('approval.resolve'))
-        .toEqual({ kind: 'exec', id: 'ask-1', decision: 'allow-once' })
+      await expect(prompt).toContainText('Respond in OpenClaw.')
+      await expect(prompt.getByRole('button', {name:/Allow|Deny/})).toHaveCount(0)
+      studio.event('exec.approval.resolved',{id:'ask-1',sessionKey:sid})
+      await expect(prompt).toHaveCount(0)
       const message = { role: 'assistant', content: answer, timestamp: Date.now() }
       studio.messages.push(message)
       studio.event('chat', { ...reply, seq: 2, state: 'final', message })
@@ -417,7 +417,7 @@ test('OpenClaw pairs in HQ, streams into the selected chat and keeps each gatewa
       await expect(composer).toHaveValue('Keep this in OpenClaw')
       await expect(remote.locator('.chat-tabs')).toContainText('Studio notes')
       await expect(remote.locator('.bubble').filter({ hasText: 'Check the proof' })).toHaveCount(0)
-      expect(studio.calls.filter((c) => c.method === 'approval.resolve')).toHaveLength(1)
+      expect(studio.calls.filter((c) => c.method === 'approval.resolve')).toHaveLength(0)
     } finally {
       await remote.screenshot({ path: info.outputPath('last.png'), scale: 'css' })
     }

@@ -1,0 +1,242 @@
+diff --git a/App/Bots/BotExtras.swift b/App/Bots/BotExtras.swift
+--- a/App/Bots/BotExtras.swift
++++ b/App/Bots/BotExtras.swift
+@@ -1,6 +1,6 @@
+ // Bots row and Bot Info extras (docs/parity-240.md §3; the web app's src/ui-bots/bot-menu.ts, row-swipes.ts,
+ // bot-actions.ts, build 240): New Chat, Mute/Unmute, Duplicate and Delete Bot in the row menu; the swipes (Unread and Pin
+-// leading, More and Mute trailing); the first mute's tip; and the picks Bot Info shares with the row. Every write goes
++// leading, Chats, Mute and More trailing); the first mute's tip; and the picks Bot Info shares with the row. Every write goes
+ // through `BotEditing`; Mute is this iPhone's own (BotMuteCenter).
+ 
+ import SwiftUI
+@@ -27,7 +27,7 @@
+         muted ? ("Unmute", "bell.fill") : ("Mute", "bell.slash.fill")
+     }
+ 
+-    /// The row menu's Mute durations, as Bot Info offers them (Off is the menu's Unmute). The full swipe stays Always.
++    /// The row menu's Mute durations, as Bot Info offers them (Off is the menu's Unmute). The swipe button uses Always.
+     static let menuMuteChoices: [MuteChoice] = [.hour, .hours8, .week, .always]
+ 
+     /// Mark as Read / Mark as Unread's symbol, the same for a bot and a group chat; a swipe draws the filled one.
+@@ -43,20 +43,24 @@
+ 
+     static func pinMoveTitle(_ delta: Int) -> String { delta < 0 ? "Move Earlier" : "Move Later" }
+ 
+-    enum Swipe: String, Sendable { case read, unread, pin, unpin, more, mute, unmute }
++    enum LeadingSwipe: Sendable { case read, unread, pin, unpin }
++    enum TrailingSwipe: Sendable { case chats, mute, unmute, more }
+ 
+     /// Leading, outermost first: Unread (full swipe; Read when unread; none for a bot with no chat yet), then Pin.
+-    static func leading(unread: Bool, hasChat: Bool, pinned: Bool) -> [Swipe] {
+-        var swipes: [Swipe] = []
++    static func leading(unread: Bool, hasChat: Bool, pinned: Bool) -> [LeadingSwipe] {
++        var swipes: [LeadingSwipe] = []
+         if unread { swipes.append(.read) } else if hasChat { swipes.append(.unread) }
+         swipes.append(pinned ? .unpin : .pin)
+         return swipes
+     }
+ 
+-    /// Trailing, outermost first: Mute (full swipe), then More. Nothing destructive is a swipe here: Delete Bot is in the
+-    /// menu. [safer-deletes] The app's one rule (owner 2026-11-03): a swipe that deletes always asks first (Sessions,
+-    /// Kanban, Jobs and Artifacts have one; `PinActions.removeSwipe`).
+-    static func trailing(muted: Bool) -> [Swipe] { [muted ? .unmute : .mute, .more] }
++    /// The first action takes the full swipe. All Gateways rows can open Chats, but their profile alone
++    /// can't identify a bot for Mute or More. Hidden bots have no scope in the drawer.
++    static func trailing(muted: Bool, usesChatDrawer: Bool, hidden: Bool, scoped: Bool) -> [TrailingSwipe] {
++        var swipes: [TrailingSwipe] = usesChatDrawer && !hidden ? [.chats] : []
++        if !scoped { swipes += [muted ? .unmute : .mute, .more] }
++        return swipes
++    }
+ 
+     /// Bot Info › Conversations: Bot Chat, up to three recent chats, New Chat, then Mark Bot Chat as Read/Unread when
+     /// there is a chat ([botinfo-chats] the words name the Bot Chat, owner 2026-11-03; the ids stay).
+diff --git a/App/Bots/BotsOrganizer.swift b/App/Bots/BotsOrganizer.swift
+--- a/App/Bots/BotsOrganizer.swift
++++ b/App/Bots/BotsOrganizer.swift
+@@ -295,7 +295,7 @@
+     /// Leading: Unread (Read when unread; full swipe) and Pin.
+     func leadingActions(for bot: Bot) -> UISwipeActionsConfiguration? {
+         let swipes = BotExtrasRules.leading(unread: bot.unread, hasChat: bot.canonicalSessionId != nil, pinned: bot.pinned)
+-        let actions = swipes.compactMap { swipe -> UIContextualAction? in
++        let actions = swipes.map { swipe -> UIContextualAction in
+             switch swipe {
+             case .read, .unread:
+                 let read = swipe == .read
+@@ -316,8 +316,6 @@
+                 pin.image = UIImage(systemName: swipe == .pin ? "pin.fill" : "pin.slash.fill")
+                 pin.backgroundColor = .systemOrange
+                 return pin
+-            default:
+-                return nil
+             }
+         }
+         let configuration = UISwipeActionsConfiguration(actions: actions)
+@@ -325,28 +323,57 @@
+         return configuration
+     }
+ 
+-    /// Trailing: Mute (full swipe, Always) and More (the row menu as a pull-down from the row, Bot Info first).
+-    func trailingActions(for bot: Bot) -> UISwipeActionsConfiguration {
+-        let muted = BotMuteCenter.shared.isMuted(bot.id)
+-        let item = BotExtrasRules.muteItem(muted: muted)
+-        let mute = UIContextualAction(style: .normal, title: item.title) { [weak self] _, _, done in
+-            BotExtras.toggleMute(bot, list: self?.host)
+-            done(true)
+-        }
+-        mute.image = UIImage(systemName: item.image)
+-        mute.backgroundColor = Theme.inkSwipe(.systemIndigo)   // [paper-ink]
+-        let more = UIContextualAction(style: .normal, title: "More") { [weak self] _, _, done in
+-            done(true)
+-            RowMoreMenu.afterSwipe { [weak self] in
+-                guard let self, let host = self.host else { return }
+-                BotMoreSheet.open(self.menuNodes(for: bot), title: host.actionName(for: bot), from: host, row: host.cellView(for: bot.id))
+-            }
+-        }
+-        more.image = UIImage(systemName: "ellipsis.circle.fill")
+-        more.backgroundColor = .systemGray
+-        let actions = UISwipeActionsConfiguration(actions: [mute, more])
+-        actions.performsFirstActionWithFullSwipe = true
+-        return actions
++    static let chatsSwipeSymbol = "bubble.left.and.bubble.right.fill"
++
++    func trailingActions(for bot: Bot, scopedTo gateway: String? = nil) -> UISwipeActionsConfiguration? {
++        let account = services.account?.id
++        let swipes = BotExtrasRules.trailing(muted: gateway == nil && BotMuteCenter.shared.isMuted(bot.id),
++                                             usesChatDrawer: host?.usesChatDrawer == true, hidden: bot.hidden, scoped: gateway != nil)
++        guard !swipes.isEmpty else { return nil }
++        let actions = swipes.map { swipe -> UIContextualAction in
++            switch swipe {
++            case .chats:
++                let chats = UIContextualAction(style: .normal, title: "Chats") { [weak self] _, _, done in
++                    guard let self, let host = self.host, self.services.account?.id == account, host.usesChatDrawer else {
++                        done(false)
++                        return
++                    }
++                    // The drawer covers the list and can slide in as the row settles. Only More needs a settled anchor.
++                    done(true)
++                    if let gateway {
++                        host.openScopedChats(ScopedBotKey(accountId: gateway, profile: bot.id))
++                    } else {
++                        host.openAllChats(of: bot.id)
++                    }
++                }
++                chats.image = UIImage(systemName: Self.chatsSwipeSymbol)
++                chats.backgroundColor = Theme.inkSwipe(.systemBlue)
++                return chats
++            case .mute, .unmute:
++                let item = BotExtrasRules.muteItem(muted: swipe == .unmute)
++                let mute = UIContextualAction(style: .normal, title: item.title) { [weak self] _, _, done in
++                    BotExtras.toggleMute(bot, list: self?.host)
++                    done(true)
++                }
++                mute.image = UIImage(systemName: item.image)
++                mute.backgroundColor = Theme.inkSwipe(.systemIndigo)
++                return mute
++            case .more:
++                let more = UIContextualAction(style: .normal, title: "More") { [weak self] _, _, done in
++                    done(true)
++                    RowMoreMenu.afterSwipe { [weak self] in
++                        guard let self, let host = self.host else { return }
++                        BotMoreSheet.open(self.menuNodes(for: bot), title: host.actionName(for: bot), from: host, row: host.cellView(for: bot.id))
++                    }
++                }
++                more.image = UIImage(systemName: "ellipsis.circle.fill")
++                more.backgroundColor = .systemGray
++                return more
++            }
++        }
++        let configuration = UISwipeActionsConfiguration(actions: actions)
++        configuration.performsFirstActionWithFullSwipe = true
++        return configuration
+     }
+ 
+     // MARK: - Actions
+diff --git a/App/Bots/BotsViewController.swift b/App/Bots/BotsViewController.swift
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -498,8 +498,10 @@
+ 
+     // MARK: - One-time swipe peek [botslist] (parity §3 L161, docs/spec/3x-botslist.md §6)
+ 
+-    /// The first trailing action of a bot row is Mute (`BotsOrganizer.trailingActions`): its colour and bell show.
+-    private let swipePeek = SwipePeek(key: SwipePeek.botsKey, markerId: "bots.peek", revealColor: .systemIndigo, symbol: "bell.slash.fill")
++    /// Match the first trailing action on an ordinary, visible bot.
++    private lazy var swipePeek = SwipePeek(key: SwipePeek.botsKey, markerId: "bots.peek",
++                                           revealColor: usesChatDrawer ? .systemBlue : .systemIndigo,
++                                           symbol: usesChatDrawer ? BotsOrganizer.chatsSwipeSymbol : "bell.slash.fill")
+ 
+     /// Once per install, the first ordinary row (not a tile, not hidden, not a group chat) hints at its swipe actions.
+     private func schedulePeek() {
+@@ -682,13 +684,17 @@
+             actions.performsFirstActionWithFullSwipe = bot.unread
+             return actions
+         }
+-        // Settings stream: trailing More and Mute (full swipe).
+         config.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
++            guard let self else { return nil }
+             // [groups] A room: More and Mute (full swipe).
+-            if let self, let room = self.rowRoom(at: indexPath), let groups = self.groups {
++            if let room = self.rowRoom(at: indexPath), let groups = self.groups {
+                 return GroupActions.trailingSwipes(for: room, services: groups, list: self)
+             }
+-            guard let self, let bot = self.bot(at: indexPath) else { return nil }
++            if case .scopedRow(let key) = self.dataSource.itemIdentifier(for: indexPath),
++               let item = self.unifiedRoster?.botsByWireKey[key] {
++                return self.organizer?.trailingActions(for: item.bot, scopedTo: item.accountId)
++            }
++            guard let bot = self.bot(at: indexPath) else { return nil }
+             return self.organizer?.trailingActions(for: bot)
+         }
+         let section = NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
+@@ -2394,7 +2400,15 @@
+     var canOpenChats: Bool { usesChatDrawer || Self.sessionsListed }
+     static var sessionsListed: Bool { MainTabController.current.map { $0.controller(for: .sessions) != nil } ?? true }
+ 
+-    /// A nil profile is the bar's All Chats button. “N more” and the row menu stay scoped to their bot.
++    /// All Gateways can list the same profile on several gateways. Both the menu and the swipe use the row's key.
++    func openScopedChats(_ key: ScopedBotKey) {
++        appModel?.focusGatewayForUnifiedOpen(accountId: key.accountId, from: self) { [weak self] in
++            guard let self, self.services.account?.id == key.accountId else { return }
++            self.openAllChats(of: key.profile)
++        }
++    }
++
++    /// A nil profile is the bar's All Chats button. “N more”, the row menu and the swipe stay scoped to their bot.
+     func openAllChats(of id: String?) {
+         #if !targetEnvironment(macCatalyst)
+         if let app = Self.drawerApp(services), let account = app.account?.id {
+@@ -2625,11 +2639,7 @@
+                     var actions = [open]
+                     if self?.usesChatDrawer == true, !scoped.bot.hidden {
+                         actions.append(UIAction(title: "View Chats", image: UIImage(systemName: "bubble.left.and.bubble.right")) { [weak self] _ in
+-                            guard let self, let appModel = self.appModel else { return }
+-                            appModel.focusGatewayForUnifiedOpen(accountId: scoped.accountId, from: self) { [weak self] in
+-                                guard self?.services.account?.id == scoped.accountId else { return }
+-                                self?.openAllChats(of: scoped.bot.id)
+-                            }
++                            self?.openScopedChats(scoped.key)
+                         })
+                     }
+                     return UIMenu(title: scoped.actionName, children: actions)
+diff --git a/Tests/Settings/BotExtrasTests.swift b/Tests/Settings/BotExtrasTests.swift
+--- a/Tests/Settings/BotExtrasTests.swift
++++ b/Tests/Settings/BotExtrasTests.swift
+@@ -164,8 +164,16 @@
+         #expect(BotExtrasRules.leading(unread: true, hasChat: true, pinned: false) == [.read, .pin])
+         #expect(BotExtrasRules.leading(unread: false, hasChat: true, pinned: true) == [.unread, .unpin])
+         #expect(BotExtrasRules.leading(unread: false, hasChat: false, pinned: false) == [.pin], "no chat yet: nothing to mark")
+-        #expect(BotExtrasRules.trailing(muted: false) == [.mute, .more], "Mute is the full swipe")
+-        #expect(BotExtrasRules.trailing(muted: true) == [.unmute, .more])
++    }
++
++    @Test func trailingSwipeOpensChatsWhereTheDrawerIsAvailable() {
++        #expect(BotExtrasRules.trailing(muted: false, usesChatDrawer: true, hidden: false, scoped: false) == [.chats, .mute, .more])
++        #expect(BotExtrasRules.trailing(muted: true, usesChatDrawer: true, hidden: false, scoped: false) == [.chats, .unmute, .more])
++        #expect(BotExtrasRules.trailing(muted: false, usesChatDrawer: false, hidden: false, scoped: false) == [.mute, .more])
++        #expect(BotExtrasRules.trailing(muted: true, usesChatDrawer: true, hidden: true, scoped: false) == [.unmute, .more])
++        #expect(BotExtrasRules.trailing(muted: false, usesChatDrawer: true, hidden: false, scoped: true) == [.chats])
++        #expect(BotExtrasRules.trailing(muted: false, usesChatDrawer: true, hidden: true, scoped: true).isEmpty)
++        #expect(BotExtrasRules.trailing(muted: false, usesChatDrawer: false, hidden: false, scoped: true).isEmpty)
+     }
+ 
+     @Test func conversationRows() {

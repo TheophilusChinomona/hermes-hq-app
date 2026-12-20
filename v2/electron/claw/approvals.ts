@@ -1,12 +1,10 @@
-import { approvalFamilies, decisionInfo, decisionId, decisionRows, decisionMethod, prefix } from './decision'
+import { approvalFamilies, decisionInfo, decisionRows, prefix } from './decision'
 import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../../src/shared/identity'
 import {
   at,
   date,
   label,
-  numberField,
-  integer,
   parts,
   pick,
   rows,
@@ -203,8 +201,6 @@ async function approvalQueue(p: Page, onlyKind?: string) {
   const grant = 'approvals'
   for (const kind of approvalFamilies) {
     const method = prefix(kind) + '.approval.list'
-    const canonical = p.can('approval.resolve', grant)
-    const resolve = decisionMethod(kind, canonical)
     p.watch(...['requested', 'resolved', 'removed'].map((s) => prefix(kind) + '.approval.' + s))
     if ((onlyKind && onlyKind !== kind) || !p.can(method, grant)) continue
     await p.part('Pending ' + kind, async () => {
@@ -218,59 +214,9 @@ async function approvalQueue(p: Page, onlyKind?: string) {
         items.length
           ? items.map((current) => {
               const info = decisionInfo(current, kind)
-              const { id, title: summary, detail, choices } = info
-              const desc = [detail, parts(info.sid, date(info.expiresAt))].filter(Boolean).join('\n')
-              if (info.invalid || info.expired || !resolve || !detail)
-                return body(summary, desc + '\nUnavailable or expired.')
-              const actions = [
-                ['deny', 'Deny'],
-                ['allow-once', 'Allow once'],
-                ['allow-always', 'Always allow'],
-              ].map(([decision, title]) => {
-                const always = decision === 'allow-always'
-                if (
-                  always
-                    ? !canonical || !info.canGrant
-                    : !choices.includes(decision === 'deny' ? 'deny' : 'once')
-                )
-                  return
-                return p.edit(
-                  title,
-                  resolve,
-                  always ? [numberField('days', 'Grant days', 1)] : [],
-                  parts(title, summary, desc),
-                  async (v) => {
-                    const matches = (await read()).filter((a) => decisionId(a) === id)
-                    if (
-                      matches.length !== 1 ||
-                      !isDeepStrictEqual(current, matches[0]) ||
-                      decisionInfo(matches[0], kind).expired
-                    )
-                      throw Error('This request changed or expired. Refresh the approvals.')
-                    const result = await p.call(
-                      resolve,
-                      {
-                        id,
-                        ...(canonical ? { kind } : {}),
-                        decision,
-                        ...(always ? { grantExpiresInDays: integer(v.days, 1, 365) } : {}),
-                      },
-                      grant,
-                    )
-                    const reply = record(result.approval)
-                    if (
-                      (result.ok !== true && result.applied !== true) ||
-                      (reply.id && reply.id !== id) ||
-                      (reply.kind && reply.kind !== kind)
-                    )
-                      throw Error('Refresh approval history to check this decision.')
-                    p.wire.settled?.(id, kind)
-                    return 'Decision submitted.'
-                  },
-                  { grant, sensitive: decision !== 'deny' },
-                )
-              })
-              return body(summary, desc, ...actions)
+              const desc = [info.detail, parts(info.sid, date(info.expiresAt))].filter(Boolean).join('\n')
+              const status = info.invalid || info.expired ? 'Unavailable or expired.' : 'Respond in OpenClaw.'
+              return body(info.title, [desc, status].filter(Boolean).join('\n'))
             })
           : [row('Nothing awaiting approval')],
       )

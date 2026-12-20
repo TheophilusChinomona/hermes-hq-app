@@ -94,6 +94,48 @@ test('queue, remove and stop affect just the target chat', async ({ hq: { page, 
   expect(calls.map((c) => c.params.session_id)).toEqual(['jasper-main', 'jasper-main'])
   expect(calls[1].params.hold_queue).toBe(true)
 })
+test('an interrupted reply needs a successful worker check and separate confirmation, without resending', async ({
+  hq: { page, server },
+}) => {
+  const sid = 'jasper-main'
+  const row = { admission_id: 'lost', execution_generation: 7, ref: { session_id: sid },
+    text: 'private continuation', status: 'unknown', display_kind: 'hidden' }
+  server.queueReceipts.set('lost', { ...row, detached_hold: { remaining_s: 0 } })
+  const answer = server.answer.bind(server)
+  let alive = true
+  server.answer = (profile, method, p) => {
+    if (method === 'prompt.recheck_detached_hold') {
+      if (alive) return { status: 'unverified' }
+      server.queueReceipts.set('lost', row)
+      return { status: 'dead' }
+    }
+    if (method === 'prompt.resolve_unknown') {
+      server.queueReceipts.delete('lost')
+      return { ...row, status: 'terminal' }
+    }
+    return answer(profile, method, p)
+  }
+  await jasper(page)
+  const queue = page.locator('.queue')
+  await expect(queue).not.toContainText('private continuation')
+  await page.locator('#composer').fill('Keep my draft')
+  const recheck = queue.getByRole('button', { name: 'Check again' })
+  await recheck.click()
+  await expect(page.getByText(/Hermes can’t confirm/)).toBeVisible()
+  await expect(queue.getByRole('button', { name: 'Review' })).toHaveCount(0)
+  alive = false
+  await recheck.click()
+  await queue.getByRole('button', { name: 'Review' }).click()
+  await queue.getByRole('button', { name: 'Cancel' }).click()
+  expect(server.calls.some(c => c.method === 'prompt.resolve_unknown')).toBe(false)
+  await queue.getByRole('button', { name: 'Review' }).click()
+  await queue.getByRole('button', { name: 'End reply' }).click()
+  await expect(queue).toHaveCount(0)
+  await expect(page.locator('#composer')).toHaveValue('Keep my draft')
+  expect(server.calls.filter(c => c.method === 'prompt.resolve_unknown').map(c => c.params))
+    .toEqual([{ session_id: sid, admission_id: 'lost', execution_generation: 7 }])
+  expect(server.calls.some(c => c.method === 'prompt.submit')).toBe(false)
+})
 test('cancel waits for Hermes, keeps the running reply and draft, and targets one queue entry', async ({
   hq: { page, server, resize },
 }) => {

@@ -9,6 +9,7 @@ import type {
 import {
   commandInput,
   commandRefusal,
+  queueHoldWarning,
   reasoningCommand,
   resolveCommand,
   type CommandReply,
@@ -38,6 +39,7 @@ type Prepared = {
   command: string
   name: string
   body: string
+  goalResume?: string
   time: number
   input?: string
 }
@@ -85,7 +87,7 @@ export class HermesCommands {
       )
         throw Error('This review expired. Open the command again.')
       item.input = id
-      return item.body
+      return { body: item.body, goalResume: item.goalResume }
     }
     if (match.kind !== 'skill' && match.kind !== 'prompt') throw Error(refused)
     const result = await client.request<CommandDispatchResult>(
@@ -100,7 +102,7 @@ export class HermesCommands {
       !string(result.message).trim()
     )
       throw Error('Hermes could not prepare this command as a message.')
-    return string(result.message)
+    return { body: string(result.message) }
   }
   private directive(
     q: CommandRequest,
@@ -141,6 +143,7 @@ export class HermesCommands {
         command: q.command,
         name: q.name,
         body,
+        goalResume: q.name === 'goal' ? result.goal_resume ?? undefined : undefined,
         time: Date.now(),
       })
       for (const [key, item] of this.prepared)
@@ -166,6 +169,7 @@ export class HermesCommands {
     const side = name === 'btw' || name === 'bg'
     if (side && !arg) throw Error('Write a question or task before sending.')
     const mutates =
+      name === 'goal' ||
       name === 'stop' ||
       name === 'reload' ||
       (name === 'reasoning' && !!arg) ||
@@ -212,13 +216,14 @@ export class HermesCommands {
         if (!Number.isSafeInteger(q.generation) || !Number.isSafeInteger(q.revision)) throw Error(stale)
         const lines: string[] = []
         if (running) {
-          await client.request('session.interrupt', {
+          const stopped = await client.request('session.interrupt', {
             ...scope,
             execution_generation: q.generation,
             hold_queue: true,
           })
           this.check(profile, sid, client)
           lines.push('Stop requested for this reply.')
+          if (record(stopped).hold_stored === false) lines.push(queueHoldWarning)
         }
         try {
           const result = record(await client.request('process.stop', scope, 30000))

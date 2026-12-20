@@ -9,9 +9,6 @@
     <linearGradient id="petal" x1=".32" y1="0" x2=".85" y2="1">
       <stop stop-color="#eee6ff"/><stop offset=".32" stop-color="#c4a6ff"/><stop offset=".79" stop-color="#a678ff"/><stop offset="1" stop-color="#8861dc"/>
     </linearGradient>
-    <linearGradient id="warm" x1="0" y1=".2" x2="1" y2=".8">
-      <stop stop-color="#ffcaed"/><stop offset="1" stop-color="#fb50ac"/>
-    </linearGradient>
     <filter id="cast" width="150%" height="160%" x="-25%" y="-25%">
       <feDropShadow dx="0" dy="13" stdDeviation="14" flood-opacity=".28"/>
     </filter>
@@ -26,7 +23,5 @@
       <rect x="508" y="401" width="60" height="136" rx="30"/>
       <rect x="643" y="401" width="60" height="136" rx="30"/>
     </g>
-    <circle cx="730" cy="718" r="82" fill="#16141a"/>
-    <circle cx="730" cy="718" r="61" fill="url(#warm)"/>
   </g>
 </svg>

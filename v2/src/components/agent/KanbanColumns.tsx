@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import {
   Circle,
   CircleCheck,
@@ -60,27 +61,32 @@ export function KanbanColumns({
   open,
 }: Props) {
   const bots = useHQ((s) => s.bots)
-  const byID = new Map(bots.filter((b) => !b.members).map((b) => [b.id, b]))
-  const assignees = new Set(tasks.map((row) => row.assignee).filter((id): id is string => !!id))
-  if (assignee && assignee !== '-') assignees.add(assignee)
-  const options: [string, string][] = [
-    ['', 'All assignees'],
-    ['-', 'Unassigned'],
-    ...Array.from(assignees)
-      .sort()
-      .map((id): [string, string] => [id, byID.get(id)?.name || '@' + id]),
-  ]
-  const columns = new Map<string, TaskInfo[]>()
-  for (const task of filtered) {
-    const column = columns.get(task.status)
-    if (column) column.push(task)
-    else columns.set(task.status, [task])
-  }
-  const statuses = archived
-    ? ['archived']
-    : [...new Set([...stages.keys(), ...columns.keys()])].filter(
-        (status) => empty.has(status) || columns.has(status),
-      )
+  const byID = useMemo(() => new Map(bots.filter((b) => !b.members).map((b) => [b.id, b])), [bots])
+  const options: [string, string][] = useMemo(() => {
+    const assignees = new Set(tasks.map((row) => row.assignee).filter((id): id is string => !!id))
+    if (assignee && assignee !== '-') assignees.add(assignee)
+    return [
+      ['', 'All assignees'],
+      ['-', 'Unassigned'],
+      ...Array.from(assignees)
+        .sort()
+        .map((id): [string, string] => [id, byID.get(id)?.name || '@' + id]),
+    ]
+  }, [tasks, assignee, byID])
+  const { columns, statuses } = useMemo(() => {
+    const cols = new Map<string, TaskInfo[]>()
+    for (const task of filtered) {
+      const column = cols.get(task.status)
+      if (column) column.push(task)
+      else cols.set(task.status, [task])
+    }
+    const list = archived
+      ? ['archived']
+      : [...new Set([...stages.keys(), ...cols.keys()])].filter(
+          (status) => empty.has(status) || cols.has(status),
+        )
+    return { columns: cols, statuses: list }
+  }, [filtered, archived])
   const searching = !!(query || assignee)
   return (
     <>

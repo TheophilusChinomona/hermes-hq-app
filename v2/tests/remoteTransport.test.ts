@@ -115,6 +115,7 @@ async function fixture(
   })
   const client = new GatewayClient({
     source: 'gui',
+    replySurface: 'desktop',
     client: { name: 'hq-bot', version: '2' },
     startupTimeoutMs: options.timeout ?? 3000,
     requestTimeoutMs: 3000,
@@ -141,10 +142,30 @@ async function fixture(
   return { client, connected, first, calls, upgrades }
 }
 
-function ready(ws: WebSocket, authority = true, hello = true) {
-  const payload = { session_authority: authority, resumed_handshake: hello, heartbeat: true }
+function ready(ws: WebSocket, authority = true, hello = true, replySurface?: boolean) {
+  const payload = { session_authority: authority, resumed_handshake: hello, heartbeat: true, reply_surface: replySurface }
   ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload } }))
 }
+
+test('the reply format follows this socket and preserves explicit voice turns and profile routing', async t => {
+  const { client, first, calls, connected } = await fixture(t)
+  const socket = await first
+  ready(socket, true, true, true)
+  const params = { session_id: 's1', text: 'Hold this message', queued: true }
+  await client.request('prompt.submit', params)
+  assert.deepEqual(calls.at(-1)?.params, { ...params, profile: 'Bot-one', surface: 'desktop' })
+  await client.request('prompt.replace_queued', { session_id: 's1', text: 'Revision' })
+  assert.equal(calls.at(-1)?.params.surface, 'desktop')
+  await client.request('prompt.submit', { ...params, surface: 'voice-live' })
+  assert.equal(calls.at(-1)?.params.surface, 'voice-live')
+  await client.request('session.resume', { session_id: 's1', omit_messages: true })
+  assert.deepEqual(calls.at(-1)?.params, { session_id: 's1', omit_messages: true, profile: 'Bot-one' })
+  const next = connected()
+  socket.terminate()
+  ready(await next, true, false)
+  await client.request('prompt.submit', params)
+  assert.deepEqual(calls.at(-1)?.params, { ...params, profile: 'Bot-one' })
+})
 
 test('dashboard waits for readiness, scopes sessions, and obtains a fresh ticket after a dropped connection', async (t) => {
   const { client, calls, connected, first, upgrades } = await fixture(t)

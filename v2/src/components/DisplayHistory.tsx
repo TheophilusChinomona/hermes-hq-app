@@ -137,3 +137,4 @@ export function DisplayHistory({bot,setup,command}:{bot:Bot;setup:boolean;comman
    </Dialog>}
  </>
 }
+
