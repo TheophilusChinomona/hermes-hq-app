@@ -179,3 +179,49 @@ test('a live dismissal absorbs at most one matching tool and leaves unrelated re
     assert.deepEqual(visibleQuestions([receipt, other], []), [receipt, other])
   }
 })
+
+import { applyDismissals, dismissalDigest, questionDigests } from '../src/shared/questionDismissals'
+import { emptyThread } from '../src/shared/messages'
+
+test('the phone and Mac share a stable physical question digest, bounded to the Bot and chat', () => {
+  const rows = toMessages([
+    { role: 'assistant', row_id: 77, tool_calls: [{ id: 'same' }] },
+    {
+      role: 'tool',
+      row_id: 78,
+      tool_call_id: 'same',
+      name: 'ask_to_act',
+      content: '{"ok":true}',
+      args: { question, choices: ['Brass', 'Copper'] },
+    },
+  ])
+  const row = rows.at(-1)!
+  const digest = '769dd6edf5188383f40d1f999d2439a6caf819298a0c1acd08106c5cdf9310cc'
+  assert.equal(dismissalDigest('ivy', 'studio/one', row), digest)
+  const [compact] = supplementDisplay(
+    [ask(78)],
+    [
+      { role: 'assistant', row_id: 77, tool_calls: [{ id: 'same' }] },
+      { role: 'tool', row_id: 78, tool_call_id: 'same', name: 'ask_to_act', content: '{"ok":true}' },
+    ],
+  )
+  assert.equal(dismissalDigest('ivy', 'studio/one', compact), digest)
+  assert.notEqual(
+    dismissalDigest('ivy', 'studio/one', { ...row, questionSource: 'stored-call-77-1' }),
+    digest,
+  )
+  assert.notEqual(
+    dismissalDigest('ivy', 'studio/one', { ...ask(78, 'When?'), questionSource: row.questionSource }),
+    digest,
+  )
+  assert.equal(
+    dismissalDigest('ivy', 'studio/one', { ...ask(78), id: 'local-1', questionSource: undefined }),
+    undefined,
+  )
+  const thread = { ...emptyThread('ivy'), sid: 'live', storedId: 'studio/one', rows }
+  const known = new Set(questionDigests([digest, digest, 'credentials', 'f'.repeat(63), {}]))
+  assert.deepEqual([...known], [digest])
+  assert.ok(applyDismissals(thread, known).rows.at(-1)?.questionDismissed)
+  assert.equal(applyDismissals({ ...thread, profile: 'other' }, known).rows, rows)
+  assert.equal(applyDismissals({ ...thread, storedId: 'other' }, known).rows, rows)
+})

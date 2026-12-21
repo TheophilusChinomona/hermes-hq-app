@@ -740,13 +740,16 @@ test('Dock memo supports slide cancellation, hands-free lock, hidden-window reco
   await button(page, 'Type transcript').click()
   await dialog.getByLabel('Transcript', { exact: true }).fill('Review the samples')
   await page.keyboard.press('Escape')
-  await expect(button(page, 'Keep memo')).toBeFocused()
-  await button(page, 'Keep memo').press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expect(draft).toHaveValue('Keep this caption')
+  await button(page, 'Review unsent recording').press('Enter')
+  await live(page, 0)
   await expect(dialog.getByRole('textbox', { name: 'Transcript' })).toHaveValue('Review the samples')
   await expect(button(page, 'Playback speed 1.5 times')).toBeVisible()
   expect(await dialog.locator('audio').evaluate((audio: HTMLAudioElement) => audio.playbackRate)).toBe(1.5)
   await button(page, 'Discard').press('Enter')
   await page.keyboard.press('Escape')
+  await expect(button(page, 'Review unsent recording')).toHaveCount(0)
   await expect(draft).toHaveValue('Keep this caption')
   expect(calls.filter((q) => q.path.includes('transcribe'))).toEqual([])
 })
@@ -969,7 +972,7 @@ test('live speech access and an expired session can be retried without replaying
   await expect(draft).toHaveValue('Keep these words with Jasper.')
 })
 
-test('a dropped live stream, input and output changes and wake each release only their own session', async ({
+test('live Talk survives minimize and audio route changes but releases on disconnect and wake', async ({
   hq,
 }) => {
   const { page } = hq
@@ -998,21 +1001,32 @@ test('a dropped live stream, input and output changes and wake each release only
   await expect(dialog).not.toContainText('Review the samples.')
   await emit({ type: 'session.delegation.created', delegation: { id: 'old' } })
   await expect(dialog).not.toContainText('Review spoken request')
+  await button(page, 'Minimize call').press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await hideWindow(page)
+  await live(page, 1)
+  await button(page,'Settings').click()
+  await page.keyboard.press('Escape')
+  await hq.resize(1440, 900)
+  await page.getByTitle('Scout', { exact: true }).click()
+  await expect(page.locator('.chat-title')).toContainText('Scout')
+  await expect(page.locator('.floating-call')).toContainText('Jasper')
+  await live(page, 1)
+  await page.getByTitle('Jasper', { exact: true }).click()
+  await button(page, 'Open call').click()
+  await expect(dialog).toContainText('Listening')
   await switchOutput(page)
-  await live(page, 0)
-  await expect(dialog).toContainText('Audio output changed')
-  await expect.poll(releases).toEqual(['call-1', 'call-2'])
-  await start()
+  await expect(button(page,'Turn on speaker')).toBeVisible()
   await page.evaluate(() => {
     ;(globalThis as VoiceFixture).input = 'Headset'
     navigator.mediaDevices.dispatchEvent(new Event('devicechange'))
   })
-  await live(page, 0)
-  await expect(dialog).toContainText('Microphone')
-  await start()
+  await live(page, 1)
+  await expect(dialog).toContainText('Microphone muted')
+  expect(releases()).toEqual(['call-1'])
   await packet(hq, { kind: 'awake' })
   await live(page, 0)
-  await expect.poll(releases).toEqual(['call-1', 'call-2', 'call-3', 'call-4'])
+  await expect.poll(releases).toEqual(['call-1', 'call-2'])
   await button(page, 'Use standard voice').press('Enter')
   await live(page, 1)
   await button(page, 'End call').click()
@@ -1230,4 +1244,39 @@ test('all sixteen Mac completion tones render audible samples offline, close, ho
   await expect(page.locator('#composer')).toHaveValue('Quiet test')
   expect(await tones()).toHaveLength(count)
   expect(requests.some(r=>r.path.includes('audio')||r.path.includes('transcribe'))).toBe(false)
+})
+
+test('a Mac memo still reaches review when no MediaRecorder encoder is available',async({hq})=>{
+  await setup(hq,{memoTranscription:false})
+  const {page}=hq
+  await page.evaluate(()=>Object.defineProperty(window,'MediaRecorder',{value:undefined,configurable:true}))
+  await packet(hq,{kind:'navigate',action:'desk.memo.jasper'})
+  await button(page,'Record voice memo').press('Enter')
+  const dialog=page.getByRole('dialog',{name:'Voice memo'})
+  await expect(dialog.locator('time')).toHaveText(/0:0[1-9]/)
+  await button(page,'Stop recording').click()
+  await expect(dialog.locator('audio')).toBeVisible()
+  await live(page,0)
+  await button(page,'Discard').click()
+})
+
+for (const consent of [false,true]) test('Mac recognition failure checks local fallback consent · '+consent,async({hq})=>{
+  test.skip(process.platform !== 'darwin')
+  const {page,app,server}=hq
+  await setup(hq,{recognition:'mac',gatewayTranscription:true,gatewayFallback:consent})
+  const calls=services(server,q=>q.path==='/api/audio/transcribe'?{transcript:'Approved fallback'}:404)
+  await app.evaluate(()=>{
+    const cp=process.getBuiltinModule('child_process')
+    const original=cp.spawn
+    cp.spawn=((...args:Parameters<typeof cp.spawn>)=>{
+      if(Array.isArray(args[1])&&args[1].includes('listen'))throw Error('No model')
+      return original(...args)
+    }) as typeof cp.spawn
+  })
+  await button(page,'Start voice input').click()
+  await recorded(page)
+  await button(page,'Finish recording').click()
+  if(consent)await expect(page.locator('#composer')).toHaveValue('Approved fallback')
+  else await expect(page.getByRole('status')).toContainText('No words heard on this Mac')
+  expect(calls.filter(q=>q.path==='/api/audio/transcribe')).toHaveLength(consent?1:0)
 })

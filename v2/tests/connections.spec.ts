@@ -44,15 +44,14 @@ test.describe('Connection management', () => {
         [520, 500],
       ]) {
         await resize(w, h)
-        await expect(button('Composio')).toBeInViewport()
+        await expect(button('Refresh connections')).toBeInViewport()
+        await expect(dialog.locator('.app-workspace')).toHaveCount(0)
         expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
         await dialog.screenshot({ path: info.outputPath(`connections-${theme}-${w}.png`), scale: 'css' })
       }
     }
-    for (const link of ['Connectors', 'Composio']) {
-      await button(link).press('Enter')
-      await expect(dialog).toBeVisible()
-    }
+    // Provider selection now belongs to More → Connect Apps on the same gateway.
+    for (const link of ['Connectors', 'Composio']) await expect(button(link)).toHaveCount(0)
     await dialog.getByRole('combobox', { name: 'App category' }).selectOption('Developer')
     await expect(dialog.locator('[data-app="github"]')).toBeVisible()
     await expect(dialog.locator('[data-app="gmail"]')).toHaveCount(0)
@@ -70,7 +69,7 @@ test.describe('Connection management', () => {
     await button('Reconnect Slack').press('Enter')
     await expect
       .poll(() => server.calls.filter((c) => c.method === 'connectors.connect').map((c) => c.params))
-      .toEqual([{ owner: { type: 'account' }, connectors: ['slack'], reconnect: true }])
+      .toEqual([{ profile: 'jasper', owner: { type: 'account' }, connectors: ['slack'], reconnect: true }])
     await button('Connected').click()
     await expect(dialog.locator('.app-name')).toHaveCount(1)
     await expect(dialog.locator('.app-name')).toContainText('Gmail')

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { pluginManager } from '../electron/plugins'
+import { pluginManager, type PluginOutcomes } from '../electron/plugins'
 import type { Hermes } from '../electron/gateway'
 import type { PluginsManageParams } from '../vendor/hermes/gateway-contract.generated'
 import { allowsRead } from '../src/shared/readOnly'
@@ -18,7 +18,7 @@ const plugin = (name: string, patch: Record<string, unknown> = {}) => ({
   installed_sha: '1'.repeat(40),
   ...patch,
 })
-function setup(rows: ReturnType<typeof plugin>[], answer: (q: PluginsManageParams) => unknown) {
+function setup(rows: ReturnType<typeof plugin>[], answer: (q: PluginsManageParams) => unknown, owner?: () => string, file?: Parameters<typeof pluginManager>[2]) {
   const calls: PluginsManageParams[] = []
   const manage = pluginManager({
     client: () => ({
@@ -28,7 +28,7 @@ function setup(rows: ReturnType<typeof plugin>[], answer: (q: PluginsManageParam
         return q.action === 'list' ? { plugins: structuredClone(rows) } : answer(q)
       },
     }),
-  } as unknown as Hermes)
+  } as unknown as Hermes, owner, file)
   const confirm = (token?: string) => manage({ profile, action: 'confirm', token: token! })
   return { manage, confirm, calls }
 }
@@ -130,4 +130,69 @@ test('new permissions require a second fresh review, a scan failure never enable
   assert.equal((await confirm(next.token)).outcome, 'blocked')
   assert.equal(calls.filter((c) => c.accept_capabilities).length, 1)
   assert.ok(calls.every((c) => !c.force))
+})
+
+import { addOnTarget, countsForPluginBadge } from '../src/shared/plugins'
+
+test('the update badge leaves the current and legacy HQ add-ons to their own updater', () => {
+  const names = ['hermes-hq-push', 'hermes-hq-browser', 'dispatch-push', 'dispatch-browser', 'calendar']
+  assert.deepEqual(names.filter(countsForPluginBadge), ['calendar'])
+})
+
+test('unchanged and computer-only targets stop repeating without suppressing a new revision or another Bot', async () => {
+  const rows = [plugin('calendar'), plugin('mail'), plugin('hermes-hq-push')]
+  const { manage, confirm, calls } = setup(rows, q => q.name === 'mail'
+    ? { ok: false, error: 'mail declares new Python dependencies (example)' }
+    : { ok: true, unchanged: true })
+  const review = await manage({ profile, action: 'prepare-updates' })
+  assert.equal(review.lines.length, 2)
+  const result = await confirm(review.token)
+  assert.deepEqual(result.computer, ['mail'])
+  assert.deepEqual(calls.filter(c => c.action === 'update').map(c => c.name), ['calendar','mail'])
+  const flags = async (id = profile) => (await manage({ profile: id, action: 'summary' })).plugins!.map(p => p.updatable)
+  assert.deepEqual(await flags(), [false,false,true])
+  assert.deepEqual(await flags('other'), [true,true,true])
+  rows[0].catalog_sha = 'c'.repeat(40)
+  assert.deepEqual(await flags(), [true,false,true])
+})
+
+test('an update review cannot be confirmed for the same Bot name on another account', async () => {
+  let account = 'first'
+  const { manage, confirm, calls } = setup([plugin('calendar')], () => ({ ok: true }), () => account)
+  const review = await manage({ profile, action: 'prepare', key: 'calendar', change: 'update' })
+  account = 'second'
+  await assert.rejects(confirm(review.token), /Review/)
+  assert.ok(calls.every(c => c.action === 'list'))
+})
+
+test('HQ add-on minimums follow the main Bot and ignore unrelated plugins', () => {
+  assert.equal(addOnTarget('dispatch-push', '0.9.93', true), '0.9.94')
+  assert.equal(addOnTarget('dispatch-push', '0.9.93', false), undefined)
+  assert.equal(addOnTarget('hermes-hq-browser', '3.9.1', false), '3.13.1')
+  assert.equal(addOnTarget('hermes-hq-browser', '3.14.0', false), undefined)
+  assert.equal(addOnTarget('browser', '1.0.0', true), undefined)
+})
+
+test('only the same installed target remains suppressed across restarts, without saving account or plugin names', async () => {
+  const rows = [plugin('calendar'), plugin('mail')]
+  let saved: PluginOutcomes = []
+  const file = { read: () => saved, save: (next: PluginOutcomes) => { saved = next } }
+  const launch = () => setup(rows, q => {
+    if (q.name === 'mail') throw Error('mail declares new Python dependencies')
+    return { ok: true, unchanged: true }
+  }, () => 'studio', file)
+  const { manage, confirm } = launch()
+  await confirm((await manage({ profile, action: 'prepare-updates' })).token)
+  assert.equal(saved.length, 2)
+  assert.doesNotMatch(JSON.stringify(saved), /studio|calendar|mail|jasper/)
+  const summary = async () => (await launch().manage({ profile, action: 'summary' })).plugins!
+  const held = await summary()
+  assert.deepEqual(held.map(p => p.updatable), [false, false])
+  assert.equal(held[1].needsComputer, true)
+  rows[0].update_available = false
+  rows.pop()
+  await summary()
+  assert.deepEqual(saved, [])
+  rows[0].update_available = true
+  assert.equal((await summary())[0].updatable, true)
 })

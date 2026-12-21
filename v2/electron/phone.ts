@@ -87,6 +87,7 @@ export class Phone {
   private checking = new Map<string, Promise<PhoneResponse>>()
   private stopping = new Map<string, Promise<PhoneResponse>>()
   private watcher?: { id: string; timer: NodeJS.Timeout }
+  private endOnConnect = new Set<string>()
   private dialing = new Set<string>()
   private unsaved?: StoredCall
   constructor(
@@ -393,7 +394,13 @@ export class Phone {
       return task
     }
     // A local stop must work during a read or after read-only mode was enabled.
-    if (q.action === 'hangup' && row) return this.stop(row, data, 'owner')
+    if (q.action === 'hangup' && row) {
+      if (this.dialing.has(row.call.id) && !row.control && row.call.state === 'dialing') {
+        this.endOnConnect.add(row.call.id)
+        return { ...info, call: row.call, notice: 'End requested. Waiting for samplehost to confirm the dial.' }
+      }
+      return this.stop(row, data, 'owner')
+    }
     guard()
     if (this.pending) throw Error('Wait for the current phone request to finish.')
     this.pending = true
@@ -520,6 +527,8 @@ export class Phone {
               'From ' + saved.from + ' · ' + saved.label + (saved.owner ? ' for ' + saved.owner : ''),
               ...(plan.callingOwner ? ['Calling you directly.'] : []),
               'Purpose · ' + plan.purpose,
+              ...(plan.shareNames ? ['Share names with samplehost · ' + [plan.calleeName, plan.botName].filter(Boolean).join(' · ')] : []),
+              ...(plan.chatContext ? ['Share chat context with samplehost · ' + plan.chatContext] : []),
               'Opening line · ' + phoneGreeting(plan, saved),
               plan.voicemail ? 'Leave a brief voicemail if needed.' : 'Hang up on voicemail.',
               plan.recording
@@ -527,6 +536,7 @@ export class Phone {
                 : 'Audio recording off. samplehost still creates a transcript.',
               'Call events go to ' + connection.webhook.host + '.',
               'Allowed destinations · ' + destinationList(connection.countries),
+              ...(!agent.compatible ? ['Realtime models may ignore call instructions or live guidance.'] : []),
               ...(agent.interruptions === false
                 ? ['Recipient interruptions are off for this assistant in samplehost.']
                 : []),
@@ -575,6 +585,8 @@ export class Phone {
       check()
       const id = randomUUID(),
         now = Date.now()
+      // The context and Bot identity belong only to this one approved dial.
+      const { chatContext, calleeName, botName, shareContext, shareNames, ...history } = review.plan
       const stored: StoredCall = {
         root,
         credential: digest(account.key),
@@ -584,7 +596,7 @@ export class Phone {
           sid: review.sid,
           from: saved.from,
           assistant: saved.label,
-          ...review.plan,
+          ...history,
           created: now,
           updated: now,
           state: 'dialing',
@@ -626,11 +638,13 @@ export class Phone {
         const intent = current.records.find((r) => r.call.id === id)
         if (!intent) throw Error(stale)
         Object.assign(intent, stored)
+        if (stored.control && this.endOnConnect.has(id)) return await this.stop(intent, current, 'owner')
         this.saveCall(current, intent)
         this.watch(current)
         if (!this.owns(stored)) throw Error(stale)
         return { ...this.info(current), call: stored.call }
       } finally {
+        this.endOnConnect.delete(id)
         this.dialing.delete(id)
       }
     } finally {

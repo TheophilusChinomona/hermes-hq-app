@@ -1,3 +1,4 @@
+import { PageActionField } from './PageActionField'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUpRight, ChevronLeft, ChevronRight } from 'lucide-react'
 import { set, toast, useHQ } from '../store'
@@ -227,8 +228,8 @@ function Project({
               <p>
                 {mode === 'forget'
                   ? 'Remove the encrypted project key from this Mac? Connected accounts and Bot grants will stay in place.'
-                  : grants.some((t) => t.state !== 'off')
-                    ? 'Revoke current grants and check unavailable or conflicting servers before switching projects.'
+                  : state.all || grants.some((t) => t.state !== 'off')
+                    ? 'Turn off All Bots, revoke current grants and check unavailable or conflicting servers before switching projects.'
                     : 'Remove this gateway’s project record and forget the local key? Accounts stay connected in Composio.'}
               </p>
               <div className="agent-actions left">
@@ -238,7 +239,7 @@ function Project({
                 <button
                   className="secondary danger"
                   disabled={
-                    locked || action.busy || (mode === 'unlink' && grants.some((t) => t.state !== 'off'))
+                    locked || action.busy || (mode === 'unlink' && (state.all || grants.some((t) => t.state !== 'off')))
                   }
                   onClick={() => run({ action: mode, revision })}
                 >
@@ -590,6 +591,7 @@ function Catalog({
           </Row>
         )}
       </Section>
+      <PageActionField page="connect-apps" query={search} search={v => { type(v); setPage(0) }} />
     </div>
   )
 }
@@ -693,7 +695,7 @@ function Toolkit({
                 <input
                   className="field"
                   value={alias}
-                  maxLength={32}
+                  maxLength={256}
                   onChange={(e) => type(e.target.value)}
                 />
               </label>
@@ -729,6 +731,11 @@ function Toolkit({
                 </Row>
                 {!locked && (
                   <div className="agent-actions left">
+                    {a.canIdentify && a.status === 'ACTIVE' &&
+                      <button className="secondary" disabled={action.busy}
+                        onClick={() => run({ action: 'identity', revision, slug, before, id: a.id })}>
+                        Check signed-in identity
+                      </button>}
                     <button
                       className="secondary"
                       onClick={() => {
@@ -761,7 +768,7 @@ function Toolkit({
                         <input
                           className="field"
                           value={alias}
-                          maxLength={32}
+                          maxLength={256}
                           onChange={(e) => type(e.target.value)}
                           autoComplete="off"
                         />

@@ -3,10 +3,7 @@ import {SkillProtection} from './agent/ServiceSettings'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
-  ArrowUpRight,
   Check,
-  KeyRound,
-  Plug,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -15,12 +12,10 @@ import {
 import type {
   ConnectorCatalogRow,
   ConnectorRow,
-  ConnectionOperationStatus,
 } from '../../vendor/hermes/gateway-contract.generated'
 import type { Bot } from '../shared/types'
 import { errorText } from '../shared/identity'
 import { get, modal, setDraft, settings, startDraft, toast, useHQ } from '../store'
-import { openNative } from '../native'
 import { Brand } from './Brand'
 import { Button, Dialog, Feedback, Row, Section, Select, Spinner, Toggle, useResource } from './ui'
 
@@ -52,21 +47,6 @@ function status(item: Item) {
   if (item.account.enabled === false) return 'Off for this account'
   if (item.account.connection_status === 'pending') return 'Waiting for sign-in'
   return issue(item) || (connected(item) ? 'Connected' : 'No account linked')
-}
-function WorkspaceLinks() {
-  return (
-    <div className="app-workspace" role="group" aria-label="HQ Workspace">
-      <span>
-        HQ Workspace <small>Separate window and sign-in</small>
-      </span>
-      <button className="secondary" onClick={() => openNative('connectors')}>
-        <Plug size={16} /> Connectors <ArrowUpRight size={14} />
-      </button>
-      <button className="secondary" onClick={() => openNative('composio')}>
-        <KeyRound size={16} /> Composio <ArrowUpRight size={14} />
-      </button>
-    </div>
-  )
 }
 const owner = { type: 'account' } as const
 function SkillContent({id,name}:{id:string;name:string}){
@@ -130,7 +110,6 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
   const id = bot.id
   const title = connectorsOnly ? 'Built-in Connectors' : 'Connect apps'
   const searchLabel = connectorsOnly ? 'Search connectors' : 'Search across apps and skills'
-  const workspace = useHQ((s) => s.host?.nativeWorkspace)
   const locked = useHQ((s)=>s.host?.readOnly)
   const listRef = useRef<HTMLDivElement>(null)
   const backRef = useRef<HTMLDivElement>(null)
@@ -146,7 +125,7 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
   const [category, pick] = useState(skills ? 'Skills' : 'All')
   const [chosen, view] = useState<string>()
   const [pending, wait] = useState<string>()
-  const [operation, track] = useState<ConnectionOperationStatus>()
+  const [operation, track] = useState<{ slug: string; host: string; ticket: string; opened?: boolean }>()
   const [error, fail] = useState('')
   const [showTools, tools] = useState(false)
   const list = useMemo(() => {
@@ -212,60 +191,53 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
     accounts.reload()
     installed.reload()
   }
+  const reloadAccounts = accounts.reload
   useEffect(() => {
-    if (!operation || operation.settled) return
-    let closed = false
-    const timer = window.setTimeout(async () => {
+    let closed = false, checking = false
+    async function check() {
+      if (!operation || checking || closed) return
+      checking = true
       try {
-        const status = await window.hq.rpc(id, 'connectors.operation.status', {
-          owner,
-          op_id: operation.op_id,
-        })
-        if (closed) return
-        track(status)
-        if (status.settled || status.targets.every((t) => t.state === 'connected')) {
-          accounts.reload()
-          track(undefined)
-          const unsuccessful = status.targets.find((t) => t.state !== 'connected')
-          if (unsuccessful) fail(unsuccessful.detail || 'Sign-in didn’t finish. You can try again.')
-          else toast('Connected')
-        }
+        const result = await window.hq.call('nous', { action: 'check', passive: true, profile: id, slug: operation.slug, ticket: operation.ticket })
+        if (closed || result.flow) return
+        track(undefined)
+        reloadAccounts()
+        toast('Connected')
       } catch (e) {
-        if (!closed) {
-          track(undefined)
-          fail(errorText(e))
-        }
-      }
-    }, 2200)
-    return () => {
-      closed = true
-      clearTimeout(timer)
+        if (!closed) { track(undefined); fail(errorText(e)) }
+      } finally { checking = false }
     }
-  }, [operation, id])
+    const off = window.hq.listen(event => {
+      if (event.kind !== 'serviceChanged' || event.service !== 'connection.update' || event.profile !== id) return
+      if (operation?.opened) void check()
+      else reloadAccounts()
+    })
+    const timer = operation?.opened ? window.setInterval(() => void check(), 5000) : undefined
+    return () => { closed = true; clearInterval(timer); off() }
+  }, [id, operation, reloadAccounts])
   async function connect(item: Item) {
     if (pending || operation) return
     wait(item.slug)
     fail('')
+    const host = get().host
     try {
-      const result = await window.hq.rpc(id, 'connectors.connect', {
-        owner,
-        connectors: [item.slug],
-        reconnect: !!item.account?.connected || !!issue(item),
-      })
-      const target = result.targets[0]
-      if (target?.connect_url) {
-        const url = new URL(target.connect_url)
-        if (url.protocol !== 'https:') throw new Error('Hermes did not provide a secure sign-in link.')
-        await window.hq.call('external', { url: url.href })
-      } else if (target?.state !== 'connected')
-        throw new Error(target?.instructions || target?.detail || 'This app needs setup in Hermes.')
-      if (result.settled) accounts.reload()
-      else track(result)
-    } catch (e) {
-      fail(errorText(e))
-    } finally {
-      wait(undefined)
-    }
+      const result = await window.hq.call('nous', { action: 'begin', profile: id, slug: item.slug,
+        reconnect: !!item.account?.connected || !!issue(item) })
+      if (get().host?.pluginAccountScope !== host?.pluginAccountScope) return
+      if (result.flow) track({ slug: item.slug, ...result.flow })
+      else accounts.reload()
+    } catch (e) { fail(errorText(e)) }
+    finally { wait(undefined) }
+  }
+  async function openSignIn(privateSession: boolean) {
+    if (!operation || pending || locked) return
+    wait(operation.slug)
+    try {
+      await window.hq.call('nous', { action: 'open', profile: id, slug: operation.slug, host: operation.host,
+        ticket: operation.ticket, privateSession })
+      track({ ...operation, opened: true })
+    } catch (e) { fail(errorText(e)) }
+    finally { wait(undefined) }
   }
   async function toggleSkill(item: Item) {
     wait(item.slug)
@@ -297,7 +269,7 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
           change={() => void toggleSkill(item)}
         />
       )
-    if (pending === item.slug || operation?.targets.some((t) => t.name === item.slug)) return <Spinner />
+    if (pending === item.slug || operation?.slug === item.slug) return <Spinner />
     if (item.account?.enabled === false || item.account?.connection_status === 'pending')
       return <span className="app-state">{item.account.enabled ? 'Pending' : 'Off'}</span>
     if (connected(item))
@@ -338,18 +310,16 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
         <Button plain icon={RefreshCw} data-page-refresh label="Refresh connections" size={16} onClick={refresh} />
       </div>
       {operation && (
-        <div className="operation">
-          <Spinner />
-          Complete sign-in in your browser.
-          <button
-            className="link"
-            onClick={() => {
-              track(undefined)
-              accounts.reload()
-            }}
-          >
-            Dismiss
-          </button>
+        <div className="agent-actions left">
+          {operation.opened && <Spinner />}
+          Sign in to {operation.slug} for @{id} at {operation.host}
+          <button className="primary" disabled={!!pending || locked} onClick={() => void openSignIn(false)}>Open browser</button>
+          <button className="secondary" disabled={!!pending || locked} onClick={() => void openSignIn(true)}>Private window</button>
+          <button className="link" disabled={!!pending} onClick={() => {
+            void window.hq.call('nous', { profile: id, slug: operation.slug, action: 'stop', ticket: operation.ticket }).catch(toast)
+            track(undefined)
+            accounts.reload()
+          }}>Dismiss</button>
         </div>
       )}
       {error && (
@@ -466,7 +436,6 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
             </div>
           </div>
           <div className="app-list" key={category} ref={listRef}>
-            {workspace && !connectorsOnly && category !== 'Skills' && <WorkspaceLinks />}
             {category !== 'Skills' && (
               <>
                 <Feedback {...catalog} />

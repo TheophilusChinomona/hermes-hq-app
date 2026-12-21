@@ -1,3 +1,4 @@
+import { WhatsNew } from './WhatsNew'
 import {RenameChat} from './RenameChat'
 import type { Bot } from '../shared/types'
 import { lazy, memo, Suspense } from 'react'
@@ -35,8 +36,18 @@ const SideChat = lazy(() => load.sideChat().then((m) => ({ default: m.SideChat }
 
 export const Modals = memo(function Modals({ bot }: { bot: Bot }) {
   const view = useHQ((s) => s.modal)
-  if (!view) return null
-  return <ActiveModal view={view} bot={bot} />
+  // Live calls stay mounted above navigation. Resolve the original conversation
+  // on every update, never substitute the destination of a later click.
+  const call = useHQ(s => s.liveTalkKey)
+  const chat = useHQ(s => s.liveTalkKey ?? (s.modal === 'voice' ? s.key : undefined))
+  const thread = useHQ(s => chat ? s.threads[chat] : undefined)
+  const owner = useHQ(s => s.bots.find(b => b.id === thread?.profile))
+  const allowed = useHQ(s => canUseMicrophone(s.host, s.prefs))
+  const voice = (call || view === 'voice') && allowed && thread && !thread.readonly && owner && !owner.members && !owner.hidden
+  return <>
+    {voice && <Suspense fallback={null}><Voice key={chat} bot={owner} t={thread} /></Suspense>}
+    {view && !(view === 'voice' && voice) && <ActiveModal view={view} bot={bot} />}
+  </>
 })
 
 function ActiveModal({
@@ -73,6 +84,10 @@ function ActiveModal({
       return <RecoveryView />
     case 'new':
       return <BotEditor />
+    case 'whatsNew':
+      return <WhatsNew />
+    case 'editFace':
+      return <BotEditor key={'face-' + profile.id} bot={profile} faceOnly />
     case 'edit':
       return <BotEditor key={profile.id} bot={profile} />
     case 'compareBots':
@@ -98,7 +113,7 @@ function ActiveModal({
     case 'search':
       return <Search />
     case 'sessions':
-      return <Search profile={profile} />
+      return <Search key={profile.id} profile={profile} />
     case 'share':
       return <Share bot={target} />
     case 'profile':
@@ -134,7 +149,7 @@ function ActiveModal({
     case 'phone':return <PhoneDialog t={t} key={t.profile+':'+t.sid}/>
     case 'voiceMemo':return <VoiceMemo key={t.profile} profile={t.profile}/>
     case 'voice':
-      return <Voice bot={profile} t={t} />
+      return null
     case 'watchBrowser':
       return <WatchBrowser bot={profile} t={t}/>
     case 'screen':

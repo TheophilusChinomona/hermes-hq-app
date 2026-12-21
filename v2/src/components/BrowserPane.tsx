@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  Camera,
+  Pencil,
   Copy,
   ExternalLink,
   Globe,
@@ -21,7 +23,9 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import { modal,closeBrowser, current, get, setDraft, toast, useHQ } from '../store'
+import { VaultEditor } from './agent/Vault'
+import { OnePassword } from './agent/OnePassword'
+import { addFiles,showFile,modal,closeBrowser, current, get, setDraft, toast, useHQ } from '../store'
 import { browserCommand, closeTab, loadPage, newTab, selectTab, usePages, pinPage, forgetPages, clearSiteData, type BrowserTab } from '../browser'
 import { type LoginTarget,addressURL } from '../shared/browser'
 import { isOpenClaw } from '../shared/availability'
@@ -105,11 +109,38 @@ function WebPage({ id }: { id: string }) {
 }
 
 function LoginChooser({target,profile,onClose}:{target:LoginTarget;profile:string;onClose:()=>void}){
-  const choices=useResource(()=>window.hq.rpc(profile,'vault.list',{}),[profile])
+  const vault=useResource(async () => {
+    try {
+      return await window.hq.call('vault',{profile})
+    } catch {
+      // Older gateways can list logins without managing their sources.
+      const {items} = await window.hq.rpc(profile,'vault.list',{})
+      return { items, sources: [], revision: '' }
+    }
+  },[profile])
+  const [source, unlock]=useState('')
+  const password=useRef<HTMLInputElement>(null)
+  const [busy, wait]=useState(false)
+  const [adding, addLogin]=useState(false)
+  const [move, selectMove]=useState(false)
+  const enabled=vault.value?.sources.some(s=>s.name==='onepassword' && s.enabled && s.installed)
+  const manager=useResource(async()=>enabled ? (await window.hq.call('onePassword',{profile,action:'status'})).status : undefined,[enabled,profile])
+  const status=manager.value
+  const reload=()=>{ vault.reload(); unlock(''); selectMove(false); addLogin(false) }
+  async function confirmUnlock() {
+    if (!password.current || !vault.value?.revision || busy) return
+    const value=password.current.value
+    password.current.value=''
+    wait(true)
+    try {
+      await window.hq.call('vault',{profile,edit:{action:'unlock',name:source,password:value,revision:vault.value.revision}})
+      reload()
+    } catch (error) { toast(error) } finally { wait(false) }
+  }
   useLayoutEffect(()=>window.hq.listen(event=>{
-    if(event.kind==='vaultChanged'&&(!event.profile||event.profile===profile))onClose()
-  }),[onClose,profile])
-  const matches=choices.value?.items?.filter(item=>item.kind==='login'&&(item.origin===target.origin||item.allowed_origins?.includes(target.origin)))??[]
+    if(event.kind==='vaultChanged'&&(!event.profile||event.profile===profile)&&!move)reload()
+  }),[move,profile])
+  const matches=vault.value?.items?.filter(item=>item.kind==='login'&&(item.origin===target.origin||item.allowed_origins?.includes(target.origin)))??[]
   function choose(handle:string){
     flushSync(onClose)
     requestAnimationFrame(()=>void window.hq.call('browserLogin',{...target,handle})
@@ -118,10 +149,34 @@ function LoginChooser({target,profile,onClose}:{target:LoginTarget;profile:strin
   return <Dialog header label="Fill saved login" onClose={onClose}>
     <div className="dialog-body">
       <p className="settings-note">Choose a login saved for <strong>{target.origin}</strong>. You’ll submit the form yourself.</p>
-      <Feedback {...choices}/>
-      {choices.value&&!matches.length&&<p>No saved logins for this site. Check the sources in Vault.</p>}
+      {adding ? <VaultEditor loginOrigin={target.origin} profile={profile} busy={busy} close={reload}
+        save={async change => {
+          if (busy || !vault.value?.revision || change.action !== 'add' ||
+              change.record.kind !== 'login' || change.record.origin !== target.origin) return
+          wait(true)
+          try {
+            await window.hq.call('vault',{profile,edit:{...change,revision:vault.value.revision}})
+            reload()
+          } catch (error) { toast(error) } finally { wait(false) }
+        }}/> : move && status ? <OnePassword profile={profile} status={status} moveOrigin={target.origin} close={reload}/> :
+       source ? <>
+        <label>Unlock {source} for this session
+          <input ref={password} autoFocus type="password" autoComplete="off" className="field" />
+        </label>
+        <p>Your password goes once to the manager on this Bot’s Hermes host.</p>
+        <button className="primary" disabled={busy} onClick={()=>void confirmUnlock()}>Unlock</button>
+        <button className="secondary" disabled={busy} onClick={()=>unlock('')}>Cancel</button>
+      </> : <>
+      {vault.value?.revision && <Row action={()=>addLogin(true)}>Save login…</Row>}
+      {vault.value?.sources.filter(s=>s.installed && s.enabled && s.needs_unlock && !s.unlocked).map(s=>
+        <Row key={s.name} action={()=>unlock(s.name)}>Unlock {s.display_name}…</Row>)}
+      {status?.supported && status.connected && status.ours && status.move && status.password &&
+        <Row action={()=>selectMove(true)}>Move login from 1Password Private…</Row>}
+      <Feedback {...vault}/>
+      {vault.value&&!matches.length&&<p>No saved logins for this site. Check the sources in Vault.</p>}
       {matches.map(item=><Row key={item.id} icon={KeyRound} action={()=>choose(item.id)}
         detail={[item.identifier,item.backend].filter(Boolean).join(' · ')}>{item.label}</Row>)}
+      </>}
     </div>
   </Dialog>
 }
@@ -136,6 +191,12 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
   const [login,chooseLogin]=useState<LoginTarget>()
   const [share,consent]=useState<{id:string;url:string}>()
   const tab = tabs.find((item) => item.id === selected)!
+  useLayoutEffect(() => {
+    if (login && (login.id !== tab?.id || login.document !== tab?.document || readOnly)) {
+      chooseLogin(undefined)
+      if (!readOnly) toast('This page changed. Choose a login again.')
+    }
+  }, [login, tab?.id, tab?.document, readOnly])
   const address = useRef<HTMLInputElement>(null)
   const [draft, edit] = useState<string>()
   const [invalid, warn] = useState(false)
@@ -189,7 +250,34 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
   const pinned=pins.includes(tab.url)
   const stop=()=>void browserCommand({action:'share',id:tab.id,enabled:false,url:tab.url}).catch(toast)
   useLayoutEffect(()=>()=>{void browserCommand({action:'share',id:selected,enabled:false,url:''}).catch(()=>{})},[selected])
+  const capture = (markup: boolean) => {
+    const key = get().key, sid = current()?.sid
+    const valid = () => get().key === key && current()?.sid === sid && current()?.browserScope === scope &&
+      !get().modal && !get().workspace && get().browserOpen && !get().host?.readOnly && !get().gatewayOpen && !current()?.readonly &&
+      usePages.getState()[scope]?.selected === tab.id
+    // Closing the menu reattaches the native page view on the next frame.
+    requestAnimationFrame(async () => {
+      if (!valid() || !tab.document) return
+      try {
+        const data = await window.hq.call('browserSnapshot', {id: tab.id, scope, document: tab.document, url: tab.url})
+        if (!valid()) return
+        const file = await window.hq.call('stage', { name: 'Browser screenshot.png', mime: 'image/png', data })
+        if (!valid()) return
+        if (markup) showFile(file, undefined, key)
+        else {
+          await addFiles([file], key)
+          if (valid() && get().threads[key]?.files.some(f=>f.id===file.id)) {
+            if (overlay) closeBrowser()
+            toast('Screenshot added to the draft.')
+          }
+        }
+      } catch (error) { toast(error) }
+    })
+  }
   const items:Action[]=[
+    ...(loaded && !tab.privateApp && !tab.detached && !readOnly ? [
+      {label:'Mark up screenshot…',icon:Pencil,disabled:tab.loading || !tab.document,action:()=>capture(true)},
+    ] : []),
     ...(loaded&&!tab.detached?[{
       label:'Find in page…', icon:Search,
       action:()=>{window.dispatchEvent(new CustomEvent('hq.browser.command',{detail:'find'}))},
@@ -306,6 +394,9 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
           disabled={!tab.url}
           onClick={() => control(tab.loading ? 'stop' : 'reload')}
         />
+        {loaded && !tab.privateApp && !tab.detached && !readOnly &&
+          <Button plain type="button" label="Add screenshot to draft" icon={Camera} size={16}
+            disabled={tab.loading || !tab.document} onClick={()=>capture(false)} />}
         <div className="browser-address">
           <input
             id="browser-address"
@@ -349,7 +440,7 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
         <Eye size={15}/><span className="ellipsis">Sharing with {bot.name}</span>
         <button className="pill small" onClick={stop}>Stop sharing</button>
       </div>}
-      {login&&<LoginChooser target={login} profile={owner.profile} onClose={()=>chooseLogin(undefined)}/>}
+      {login && login.id === tab.id && login.document === tab.document && !readOnly && <LoginChooser target={login} profile={owner.profile} onClose={()=>chooseLogin(undefined)}/>}
       {share&&<Dialog label={'Share with '+bot.name+'?'} header onClose={()=>consent(undefined)} footer={<>
         <button className="secondary" onClick={()=>consent(undefined)}>Cancel</button>
         <button className="pill" onClick={()=>{consent(undefined);void browserCommand({action:'share',...share,enabled:true}).catch(toast)}}>Share page</button>

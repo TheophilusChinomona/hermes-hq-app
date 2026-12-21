@@ -126,7 +126,7 @@
       },
       {
         "label": "Choose the main Bot",
-        "mac": "Right-click a Bot to set it as your main Bot. In Settings → Typing & shortcuts, check Bot for new chats and what ⌘N opens. Choose Ask Every Time if you switch often.",
+        "mac": "Right-click a Bot and choose Set as Main Bot for this gateway on this Mac. Settings → Typing & shortcuts keeps Main Bot separate from the Bot and project for ⌘N.",
         "mobile": "Hold a Bot and choose Set as Main Bot. For a choice each time, open More → Settings → Chat → Sending & New Chats → Main Bot and choose Ask Every Time. This choice stays on this device."
       }
     ]

@@ -11,7 +11,6 @@ import {
   type AccessKind,
   type AccessView,
   type MacAccessInput,
-  type MacMail,
   type MacRequestEvent,
 } from '../src/shared/macAccess'
 import { record, string } from '../src/shared/identity'
@@ -29,6 +28,7 @@ import {
   validGrants,
   type DeviceReply,
   type DeviceRequest,
+  type StoredMail,
 } from './macRequests'
 
 type Data = {
@@ -38,7 +38,7 @@ type Data = {
   since: number
   registered: boolean
   recent: MacRequestEvent[]
-  drafts: MacMail[]
+  drafts: StoredMail[]
   // A gateway can repeat a pending request after a connection failure. This
   // ledger is separate from clearable recent activity and contains no payloads.
   // Preserve the encrypted record's original key. Reads expire after the
@@ -133,7 +133,7 @@ const disconnected = 'Could not reach Device Access. Reconnect and check the gat
 const stamp = () => Date.now()
 const day = 86400000
 const requestLifetime = 600000
-const changes = new Set(['reminders.create', 'reminders.update', 'calendar.create', 'drafts.create'])
+const changes = new Set(['reminders.create', 'reminders.update', 'calendar.create', 'music.control', 'drafts.create'])
 const expired = (request: DeviceRequest, since: number) => {
   const now = stamp()
   return (
@@ -252,7 +252,10 @@ export class MacAccess {
       revision,
       grants,
       recent,
-      drafts,
+      drafts: drafts.map(({ attachments, ...draft }) => ({
+        ...draft,
+        ...(attachments && { attachments: attachments.map(({ name, bytes }) => ({ name, bytes })) }),
+      })),
       available: !!native,
       permissions,
       notice: this.notice || undefined,
@@ -356,6 +359,16 @@ export class MacAccess {
       await this.poll()
       if (generation === this.generation) this.start(false)
     }
+  }
+  private waking = false
+  async wake() {
+    if (this.waking || !this.interval || !this.writable() || !this.data.grants.length) return
+    this.waking = true
+    const generation = this.generation
+    try {
+      await this.task
+      if (generation === this.generation && this.interval) await this.poll()
+    } finally { this.waking = false }
   }
   private async poll() {
     if (this.closed || !this.writable()) return
@@ -526,14 +539,14 @@ export class MacAccess {
     if (!validArguments(r))
       return failed(
         r.op === 'drafts.create'
-          ? 'Only To, Cc, subject and body are supported. Email attachments are unavailable on this Mac.'
+          ? 'These attachments are unavailable. Use up to five inline files totaling 96 KB and check the email fields.'
           : 'Check the request details and try again.',
       )
     try {
       if (r.op === 'drafts.create') {
         this.pruneDrafts()
         if (this.data.drafts.length >= 20) return unavailable('Review existing drafts on this Mac first.')
-        let draft: MacMail
+        let draft: StoredMail
         try {
           draft = mailDraft(r)
         } catch {

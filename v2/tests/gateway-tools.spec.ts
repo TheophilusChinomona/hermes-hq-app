@@ -34,6 +34,8 @@ test('Spawn Tree groups helpers by owning chat without sending a message', async
   hq: { page, server },
 }) => {
   const answer = server.answer.bind(server)
+  server.threads.set('jasper-side', [])
+  server.titles.set('jasper-side', 'Print proofs')
   server.answer = (profile, method, p) =>
     method === 'delegation.status'
       ? {
@@ -50,7 +52,8 @@ test('Spawn Tree groups helpers by owning chat without sending a message', async
   await page.getByRole('button', { name: 'More', exact: true }).first().click()
   await page.getByRole('button', { name: 'Spawn Tree', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Spawn Tree' })
-  await expect(dialog).toContainText('jasper-side')
+  await expect(dialog).toContainText('Print proofs')
+  await expect(dialog).not.toContainText('jasper-side')
   await expect(dialog).toContainText('Adjust margins')
   await dialog.getByLabel('Monitor Bots').selectOption('jasper')
   await expect(dialog).toContainText('Printer setup')

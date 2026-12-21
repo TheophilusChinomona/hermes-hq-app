@@ -66,6 +66,8 @@ test.describe('Native destinations', () => {
     await bar.getByRole('button', { name: 'Artifacts' }).click()
     await expect(draft).toHaveValue('Keep this draft')
     await search(page, 'remote SSH')
+    await expect(page.getByRole('dialog',{name:'Connect with SSH'})).toBeVisible()
+    await page.keyboard.press('Escape')
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(draft).toHaveValue('Keep this draft')
     await more.click()

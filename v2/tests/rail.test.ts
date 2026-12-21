@@ -39,7 +39,7 @@ test('mixed tabs keep their order, dormant tools, hidden choices and separators 
  const layout={order:['jobs','sessions','separator-1','board','usage','bots','quick-actions'],hidden:['bots']}
  const p=saveRail(layout)
  assert.deepEqual(railLayout(p),layout)
- assert.deepEqual(visibleRail(p,{gatewayName:'test'} as HostInfo),['jobs','sessions','separator-1','quick-actions'])
+ assert.deepEqual(visibleRail(p,{gatewayName:'test'} as HostInfo),['jobs','sessions','separator-1','board','usage','quick-actions'])
  assert.deepEqual(visibleRail(p,native),['jobs','sessions','separator-1','board','usage','quick-actions'])
  assert.deepEqual(readBackup(writeBackup(p,nativeIds),nativeIds).destinations,p)
  const migrated=readBackup(JSON.stringify({'hqn.tabOrder':['sessions','page.favorites','jobs','page.terminal','page.usage','more']}),nativeIds)
@@ -68,7 +68,8 @@ test('the Kanban choice never consumes the saved position or exposes an unavaila
  assert.deepEqual(visibleRail(pinned,native),['bots','files','board','jobs'])
  const forced={...saveRail({order:['bots','jobs'],hidden:[]}),appearance:{[kanbanKey]:'on'}}
  assert.deepEqual(visibleRail(forced,native),['bots','jobs','board'])
- assert.deepEqual(visibleRail(forced,{gatewayName:'Elsewhere'} as HostInfo),['bots','jobs'])
+ assert.deepEqual(visibleRail(forced,{gatewayName:'Elsewhere'} as HostInfo),['bots','jobs','board'])
+ assert.deepEqual(visibleRail(forced,{engine:'openclaw',clawCatalogs:{skills:false,skillSearch:false,skillTools:false,plugins:false,pluginBrowse:false,pluginPages:false,jobs:true}} as HostInfo),['bots','jobs'])
  assert.deepEqual(commitLayout(forced,sidebarLayout(forced)).workspacePins,['jobs'])
  const changed=pinChange(forced,'board')
  assert.equal(kanbanMode(changed),'auto')

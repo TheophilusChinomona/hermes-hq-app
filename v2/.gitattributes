@@ -2,7 +2,6 @@
 output/pdf/*.pdf binary
 
 # Unified diffs mark an empty context line with a single space.
-website/worker.patch -text whitespace=-blank-at-eol
 native/preview-*.patch -text whitespace=-blank-at-eol
 native/chat-cards.patch -text whitespace=-blank-at-eol
 native/phone-*.patch -text whitespace=-blank-at-eol

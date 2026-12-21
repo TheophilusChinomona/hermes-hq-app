@@ -335,6 +335,20 @@ export interface CommandOption {
   start: number
   end: number
 }
+// A room has no private Bot session. These actions never fetch a member's
+// command catalog or transmit a half-typed argument.
+export function roomCommandOptions(trigger: CommandTrigger, running: boolean): CommandOption[] {
+  if (trigger.stage !== 'name') return []
+  const actions = [
+    ['/find', 'Find in this group'],
+    ['/save', 'Export this group · md, html or json · optional redact'],
+    ['/help', 'List group commands'],
+    ...(running ? [['/stop', 'Stop the current group discussion']] : []),
+  ]
+  return actions.filter(([label]) => label.startsWith(trigger.text.toLowerCase()))
+    .map(([label, detail]) => ({label, detail, value: label, start: trigger.start, end: trigger.end}))
+}
+
 export function commandOptions(
   catalog: CommandCatalog,
   trigger: CommandTrigger,

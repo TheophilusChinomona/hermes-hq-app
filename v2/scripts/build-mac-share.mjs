@@ -99,5 +99,12 @@ export function installShare({ bundle, bundleID, productName, version, icon, tem
     executable,
   )
   run('/usr/bin/codesign', '--force', ...signature, '--entitlements', rights, extension)
-  run('/usr/bin/codesign', '--force', ...signature, '--preserve-metadata=entitlements', bundle)
+  // Keep automation on the parent only. Preserve Electron's existing
+  // runtime entitlements, including on a signed preview.
+  const existing = execFileSync('/usr/bin/codesign', ['-d', '--entitlements', '-', '--xml', bundle])
+  const parent = join(temp, 'parent.entitlements')
+  const permissions = existing.length ? JSON.parse(execFileSync('/usr/bin/plutil',
+    ['-convert', 'json', '-o', '-', '-'], { input: existing, encoding: 'utf8' })) : {}
+  plist(parent, { ...permissions, 'com.apple.security.automation.apple-events': true })
+  run('/usr/bin/codesign', '--force', ...signature, '--entitlements', parent, bundle)
 }

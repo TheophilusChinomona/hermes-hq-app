@@ -1,0 +1,367 @@
+--- a/HermesKit/WhatsNew/WhatsNewRelease.swift
++++ b/HermesKit/WhatsNew/WhatsNewRelease.swift
+@@ -88,7 +88,7 @@
+                 symbol: "sparkles",
+                 accent: .violet,
+                 title: "Live Kanban, Proactivity & Themes",
+-                detail: "Real-time Kanban with voice comments, swipeable Proactivity cards, and 19 themes."
++                detail: "Real-time Kanban with voice comments, swipeable Proactivity cards, \(SkinCatalog.all.count) themes, and \(SkinCatalog.openClaw.count) more for OpenClaw."
+             ),
+         ]
+     )
+--- a/Tests/WhatsNew/WhatsNewTests.swift
++++ b/Tests/WhatsNew/WhatsNewTests.swift
+@@ -161,6 +161,9 @@
+         #expect(release.versionLabel == release.id)
+         #expect(Set(release.features.map(\.id)).count == release.features.count)
+         #expect(release.features.count >= 4)
++        let themes = release.features.first { $0.id == "kanban-proactivity-themes" }
++        #expect(themes?.detail.contains("\(SkinCatalog.all.count) themes") == true)
++        #expect(themes?.detail.contains("\(SkinCatalog.openClaw.count) more for OpenClaw") == true)
+         for feature in release.features {
+             #expect(!feature.title.isEmpty)
+             #expect(!feature.detail.isEmpty)
+--- a/App/BotInfo/EditBotController.swift
++++ b/App/BotInfo/EditBotController.swift
+@@ -401,7 +401,7 @@
+ 
+     private var editHeadButton: some View {
+         // At least 44 pt tall at every text size (stress round 1: 31 pt at the smallest).
+-        Button(action: editHead) { Text(phone ? "Edit Face" : "Edit Head").frame(minHeight: Self.borderedLabelMinHeight) }
++        Button(action: editHead) { Text("Edit Face").frame(minHeight: Self.borderedLabelMinHeight) }
+             .hqBorderedButtonStyle()
+             .accessibilityIdentifier("edit-bot.edit-head")
+     }
+@@ -456,7 +456,7 @@
+ 
+     @ViewBuilder private var pictureTabs: some View {
+         if Theme.isDesktop {   // [desktoplook2] the desktop's outlined strip
+-            DesktopSegmentStrip(options: [("Head", PictureTab.head), ("Upload", PictureTab.upload)], selection: $model.pictureTab)
++            DesktopSegmentStrip(options: [("Face", PictureTab.head), ("Upload", PictureTab.upload)], selection: $model.pictureTab)
+                 .accessibilityElement(children: .contain)
+                 .accessibilityIdentifier("edit-bot.picture-tabs")
+         } else if typeSize.isAccessibilitySize {
+@@ -465,7 +465,7 @@
+             // says "Type" itself (it read "Picture, Type, Head").
+             LabeledContent {
+                 Picker("Type", selection: $model.pictureTab) {
+-                    Text("Head").tag(PictureTab.head)
++                    Text("Face").tag(PictureTab.head)
+                     Text("Upload").tag(PictureTab.upload)
+                 }
+                 .pickerStyle(.menu)
+@@ -476,7 +476,7 @@
+             }
+         } else {
+             // [ui-sizing] `HQSegmentedPicker`: its titles follow UI Scale (iOS's own segments at 100 %).
+-            HQSegmentedPicker("Picture", options: [("Head", PictureTab.head), ("Upload", PictureTab.upload)],
++            HQSegmentedPicker("Picture", options: [("Face", PictureTab.head), ("Upload", PictureTab.upload)],
+                               selection: $model.pictureTab)
+                 .labelsHidden()
+                 .accessibilityIdentifier("edit-bot.picture-tabs")
+@@ -527,7 +527,7 @@
+         }
+         .frame(width: side, height: side)
+         .accessibilityElement()
+-        .accessibilityLabel(model.faceShowsPhoto ? "\(bot.name)’s photo" : "\(bot.name)’s head")
++        .accessibilityLabel(model.faceShowsPhoto ? "\(bot.name)’s photo" : "\(bot.name)’s face")
+         .accessibilityAddTraits(.isImage)
+         .accessibilityIdentifier("edit-bot.face")
+     }
+@@ -538,12 +538,12 @@
+     case saved, reset
+     var text: String {
+         switch self {
+-        case .saved: "Head saved. It’s on every device on this gateway."
+-        case .reset: "Head reset. Every device on this gateway shows its default head."
++        case .saved: "Face saved. It’s on every device on this gateway."
++        case .reset: "Face reset. Every device on this gateway shows its default face."
+         }
+     }
+ 
+     static let sameEverywhereText = "Your other devices and desktop Hermes show the same picture."
+     /// [photoheads] While the face is a photo: said before the tap, because saving a head replaces the photo.
+-    static let photoText = "This bot shows a photo. Saving a head replaces it."
++    static let photoText = "This bot shows a photo. Saving a face replaces it."
+ }
+--- a/App/BotInfo/BotInfoSheet.swift
++++ b/App/BotInfo/BotInfoSheet.swift
+@@ -812,7 +812,7 @@
+         Group {
+             if BotFaces.shared.supportsPictures {
+                 Menu {
+-                    Button { model.changeFace() } label: { Label(PhoneDock.enabled ? "Edit Face" : "Edit Head", systemImage: "face.smiling") }
++                    Button { model.changeFace() } label: { Label("Edit Face", systemImage: "face.smiling") }
+                         .accessibilityIdentifier("bot-info.face.head")
+                     Section("Use a Photo") {
+                         Button { model.choosePhoto(.library) } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
+@@ -831,7 +831,7 @@
+         .buttonStyle(.plain)
+         .fixedSize()
+         .disabled(!model.online)
+-        .accessibilityLabel(BotFaces.shared.showsPhoto(bot.id) ? "\(bot.name)’s photo" : "\(bot.name)’s head")
++        .accessibilityLabel(BotFaces.shared.showsPhoto(bot.id) ? "\(bot.name)’s photo" : "\(bot.name)’s face")
+         .accessibilityHint(model.online ? "Changes the face" : "")
+         .accessibilityAddTraits(.isImage)
+         .accessibilityIdentifier("bot-info.face")
+--- a/App/Heads/EditHeadView.swift
++++ b/App/Heads/EditHeadView.swift
+@@ -208,7 +208,6 @@
+ final class EditHeadController: UIHostingController<HQScaledRoot<EditHeadView>>, EditingPage {
+     let model: EditHeadModel
+     private var saveItem: UIBarButtonItem!
+-    private let phoneFace: Bool
+     /// After a save: `true` when it was Reset Head.
+     private let onSaved: (Bool) -> Void
+ 
+@@ -218,10 +217,9 @@
+         self.model = model
+         self.onSaved = onSaved
+         let phone = PhoneDock.enabled && !info.isOpenClaw
+-        phoneFace = phone
+         super.init(rootView: HQScaledRoot(EditHeadView(model: model, phoneFace: phone, reset: {})))
+         rootView = HQScaledRoot(EditHeadView(model: model, phoneFace: phone, reset: { [weak self] in self?.reset() }))
+-        title = phone ? "Edit Face" : "Edit Head"
++        title = "Edit Face"
+         navigationItem.largeTitleDisplayMode = .never
+         navigationItem.hidesBackButton = true
+         navigationItem.leftBarButtonItem = UIBarButtonItem.hqClose(.cancel, action: UIAction { [weak self] _ in
+@@ -285,7 +283,7 @@
+             let previous = model.start, model = self.model, onSaved = self.onSaved
+             let back = navigationController?.viewControllers.dropLast().last
+             finish(reset: true)
+-            UndoPill.show(label: phoneFace ? "Face Reset" : "Head Reset", in: back) { [weak back] in
++            UndoPill.show(label: "Face Reset", in: back) { [weak back] in
+                 Task {
+                     if await model.save(previous) {
+                         onSaved(false)
+@@ -415,7 +413,7 @@
+         let hasAccent = model.draft.theme == "hq" && model.draft.accentDot
+         return HeadImage(head: model.draft.head, size: size, working: playing && motion)
+             .accessibilityElement()
+-            .accessibilityLabel(phoneFace ? "\(model.bot.name)’s face" : "\(model.bot.name)’s head")
++            .accessibilityLabel("\(model.bot.name)’s face")
+             .accessibilityValue(Self.describe(model.draft))
+             .accessibilityIdentifier("edit-head.stage")
+             .overlay(alignment: hasAccent ? .topTrailing : .bottomTrailing) {
+@@ -566,7 +564,7 @@
+                     if model.draft.theme != "matrix" { extras }
+                     myStyle
+                     if model.opened.saved {
+-                        Button("Reset Head", role: .destructive, action: reset)
++                        Button("Reset Face", role: .destructive, action: reset)
+                             .hqBorderedButtonStyle()
+                             .accessibilityIdentifier("edit-head.reset")
+                     }
+--- a/UITests/photoheads/PhotoHeadsEndToEndTests.swift
++++ b/UITests/photoheads/PhotoHeadsEndToEndTests.swift
+@@ -196,12 +196,12 @@
+         openEditBot(app, "notes")
+         let face = app.descendants(matching: .any)["edit-bot.face"]
+         XCTAssertTrue(face.waitForExistence(timeout: 5), "the face")
+-        XCTAssertEqual(face.label, "Notes’s head")
++        XCTAssertEqual(face.label, "Notes’s face")
+         XCTAssertEqual(face.frame.width, 72, accuracy: 1, "72 pt")
+         let tabs = app.segmentedControls["edit-bot.picture-tabs"]
+         XCTAssertTrue(tabs.waitForExistence(timeout: 3), "Head | Upload")
+-        XCTAssertTrue(tabs.buttons["Head"].isSelected && !tabs.buttons["Upload"].isSelected, "the page opens on Head")
+-        XCTAssertLessThan(tabs.buttons["Head"].frame.minX, tabs.buttons["Upload"].frame.minX, "Head, then Upload")
++        XCTAssertTrue(tabs.buttons["Face"].isSelected && !tabs.buttons["Upload"].isSelected, "the page opens on Head")
++        XCTAssertLessThan(tabs.buttons["Face"].frame.minX, tabs.buttons["Upload"].frame.minX, "Head, then Upload")
+         XCTAssertTrue(app.buttons["edit-bot.edit-head"].exists, "Edit Head")
+         XCTAssertEqual(app.staticTexts["edit-bot.head-note"].label, "Your other devices and desktop Hermes show the same picture.")
+         XCTAssertFalse(app.buttons["edit-bot.remove-picture"].exists, "nothing to remove")
+@@ -225,7 +225,7 @@
+         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()      // outside the menu
+         XCTAssertTrue(waitUntil(timeout: 4) { !library.exists }, "the menu closes")
+         XCTAssertFalse(app.buttons["edit-bot.save"].isEnabled, "nothing changed")
+-        XCTAssertEqual(face.label, "Notes’s head")
++        XCTAssertEqual(face.label, "Notes’s face")
+         XCTAssertEqual(a.sets(), 0, "and nothing was sent")
+         app.navigationBars.buttons["Cancel"].tap()
+         XCTAssertTrue(app.buttons["bot-info.close"].waitForExistence(timeout: 5), "no question: there was nothing to discard")
+@@ -234,7 +234,7 @@
+         // P9: a saved head's own copy on the gateway is not a picture to remove.
+         openEditBot(app, "default")
+         XCTAssertTrue(face.waitForExistence(timeout: 5))
+-        XCTAssertTrue(face.label.hasSuffix("’s head"), face.label)
++        XCTAssertTrue(face.label.hasSuffix("’s face"), face.label)
+         XCTAssertFalse(app.buttons["edit-bot.remove-picture"].exists, "no Remove Picture on Head")
+         tabs.buttons["Upload"].tap()
+         XCTAssertTrue(choose.waitForExistence(timeout: 3))
+@@ -254,7 +254,7 @@
+         shot(app, "edit-head-changed")   // Save shows once there is a change (owner 2026-10-26: none in the Desktop Look)
+         app.buttons["edit-head.save"].tap()
+         let note = app.staticTexts["edit-bot.head-note"]
+-        XCTAssertTrue(waitUntil(timeout: 10) { note.exists && note.label == "Head saved. It’s on every device on this gateway." }, "the save says so")
++        XCTAssertTrue(waitUntil(timeout: 10) { note.exists && note.label == "Face saved. It’s on every device on this gateway." }, "the save says so")
+         XCTAssertTrue(waitUntil(timeout: 10) { equal(self.a.bot("notes")["avatar_png"], [288, 288]) }, "the head's copy: \(a.bot("notes"))")
+         XCTAssertFalse(app.buttons["edit-bot.remove-picture"].exists, "a head's copy is not a picture to remove")
+         shot(app, "edit-bot-head-saved")
+@@ -266,7 +266,7 @@
+         let face = app.descendants(matching: .any)["edit-bot.face"]
+         XCTAssertTrue(face.waitForExistence(timeout: 5))
+         XCTAssertEqual(face.label, "Ivy’s photo")
+-        XCTAssertEqual(note.label, "This bot shows a photo. Saving a head replaces it.")
++        XCTAssertEqual(note.label, "This bot shows a photo. Saving a face replaces it.")
+         XCTAssertTrue(app.buttons["edit-bot.remove-picture"].exists, "Remove Picture")
+         XCTAssertGreaterThan(try XCUnwrapPixels(face).longestRun(of: .photoA), 30, "the 72 pt face is photo A")
+         shot(app, "edit-bot-photo")
+@@ -274,8 +274,8 @@
+         XCTAssertTrue(app.buttons["edit-head.shuffle"].waitForExistence(timeout: 5))
+         app.buttons["edit-head.shuffle"].tap()
+         app.buttons["edit-head.save"].tap()
+-        XCTAssertTrue(waitUntil(timeout: 10) { note.exists && note.label == "Head saved. It’s on every device on this gateway." })
+-        XCTAssertEqual(face.label, "Ivy’s head", "the face is the head at once")
++        XCTAssertTrue(waitUntil(timeout: 10) { note.exists && note.label == "Face saved. It’s on every device on this gateway." })
++        XCTAssertEqual(face.label, "Ivy’s face", "the face is the head at once")
+         XCTAssertLessThan(try XCUnwrapPixels(face).longestRun(of: .photoA), 8)
+         XCTAssertFalse(app.buttons["edit-bot.remove-picture"].exists, "Remove Picture is gone")
+         XCTAssertTrue(waitUntil(timeout: 10) { equal(self.a.bot("ivy")["avatar_png"], [288, 288]) }, "the gateway holds the head's copy")
+@@ -411,7 +411,7 @@
+             XCTAssertTrue(app.buttons["edit-bot.choose-image"].waitForExistence(timeout: 5), "\(file): back on Edit Bot")
+             XCTAssertFalse(app.buttons["edit-bot.save"].isEnabled, "\(file): nothing staged")
+         }
+-        XCTAssertEqual(app.descendants(matching: .any)["edit-bot.face"].label, "Notes’s head")
++        XCTAssertEqual(app.descendants(matching: .any)["edit-bot.face"].label, "Notes’s face")
+         XCTAssertEqual(a.sets(), 0)
+     }
+ 
+@@ -589,7 +589,7 @@
+         XCTAssertTrue(remove.exists)
+         shot(app, "edit-bot-remove-picture")
+         remove.tap()
+-        XCTAssertTrue(waitUntil(timeout: 3) { face.label == "Research’s head" && save.isEnabled }, "staged: the head shows, Save lights up")
++        XCTAssertTrue(waitUntil(timeout: 3) { face.label == "Research’s face" && save.isEnabled }, "staged: the head shows, Save lights up")
+         XCTAssertFalse(remove.exists, "nothing left to remove")
+         XCTAssertEqual(a.sets(), 0, "nothing is sent before Save")
+         save.tap()
+@@ -675,7 +675,7 @@
+         app.buttons["edit-head.shuffle"].tap()
+         app.buttons["edit-head.save"].tap()
+         let note = app.staticTexts["edit-bot.head-note"]
+-        XCTAssertTrue(waitUntil(timeout: 10) { note.exists && note.label == "Head saved. It’s on every device on this gateway." }, "Edit Head still works")
++        XCTAssertTrue(waitUntil(timeout: 10) { note.exists && note.label == "Face saved. It’s on every device on this gateway." }, "Edit Head still works")
+         XCTAssertEqual(old.gets(), 0, "this gateway was never asked for a picture")
+     }
+ 
+@@ -705,9 +705,9 @@
+         // Bot Info's face: a menu of Edit Head and a photo's two sources.
+         let face = app.descendants(matching: .any)["bot-info.face"]
+         XCTAssertTrue(face.waitForExistence(timeout: 5), "the face")
+-        XCTAssertEqual(face.label, "Notes’s head")
++        XCTAssertEqual(face.label, "Notes’s face")
+         shot(app, "bot-info-face-pencil")
+-        let head = app.buttons["Edit Head"].firstMatch
++        let head = app.buttons["Edit Face"].firstMatch
+         for _ in 0..<3 { face.tap(); if head.waitForExistence(timeout: 3) { break } }
+         XCTAssertTrue(head.exists && app.buttons["Photo Library"].firstMatch.exists && app.buttons["Choose File"].firstMatch.exists,
+                       "Edit Head, Photo Library and Choose File")
+@@ -755,7 +755,7 @@
+         XCTAssertEqual(face.label, "Notes’s photo")
+         // Remove Picture drops a photo that was only staged.
+         app.buttons["edit-bot.remove-picture"].tap()
+-        XCTAssertTrue(waitUntil(timeout: 3) { face.label == "Notes’s head" && !app.buttons["edit-bot.save"].isEnabled }, "back to how it was")
++        XCTAssertTrue(waitUntil(timeout: 3) { face.label == "Notes’s face" && !app.buttons["edit-bot.save"].isEnabled }, "back to how it was")
+         stagePhoto(app)
+         app.navigationBars.buttons["Cancel"].tap()
+         XCTAssertTrue(app.buttons["Discard Changes"].waitForExistence(timeout: 5))
+--- a/UITests/settings/SettingsEndToEndTests.swift
++++ b/UITests/settings/SettingsEndToEndTests.swift
+@@ -233,7 +233,7 @@
+         tapInStrip(app, "edit-head.shape-hex")
+         XCTAssertFalse(app.buttons["edit-head.eyes-hearts"].exists, "no Eyes strip: every face has the normal eyes")
+         app.buttons["edit-head.save"].tap()
+-        XCTAssertTrue(app.staticTexts["Head saved. It’s on every device on this gateway."].waitForExistence(timeout: 8))
++        XCTAssertTrue(app.staticTexts["Face saved. It’s on every device on this gateway."].waitForExistence(timeout: 8))
+         app.navigationBars.buttons["Cancel"].tap()
+         app.buttons["bot-info.close"].tap()
+         // The chat underneath already shows the new name, head and "Message <name>", without a reopen.
+@@ -260,7 +260,7 @@
+         shot(app, "edit-head")
+         tapInStrip(app, "edit-head.shape-hex")
+         app.buttons["edit-head.save"].tap()
+-        XCTAssertTrue(app.staticTexts["Head saved. It’s on every device on this gateway."].waitForExistence(timeout: 8))
++        XCTAssertTrue(app.staticTexts["Face saved. It’s on every device on this gateway."].waitForExistence(timeout: 8))
+         let save = a.writes("profiles.configure").last ?? [:]
+         // Ivy has no head of its own: the editor starts from its dot-matrix head (cobalt, Wide, its record's oval eyes, drawn
+         // as slits), and a dot-matrix head saves its outline in `form` with no glasses, antenna or ears.
+@@ -288,7 +288,7 @@
+         XCTAssertTrue(notice.waitForExistence(timeout: 8), "the conflict notice")
+         shot(app, "edit-head-conflict")
+         app.buttons["edit-head.save"].tap()
+-        XCTAssertTrue(app.staticTexts["Head saved. It’s on every device on this gateway."].waitForExistence(timeout: 8), "saving again replaces theirs")
++        XCTAssertTrue(app.staticTexts["Face saved. It’s on every device on this gateway."].waitForExistence(timeout: 8), "saving again replaces theirs")
+         XCTAssertTrue(same((a.writes("profiles.configure").last?["ui_meta_expected_revisions"] as? [String: Any])?["dispatch-head"], 2))
+         XCTAssertTrue(waitUntil(timeout: 8) { same(self.a.profile("research")["avatar_png"], [288, 288]) })
+ 
+@@ -297,7 +297,7 @@
+         let reset = app.buttons["edit-head.reset"]
+         for _ in 0..<6 where !(reset.exists && reset.isHittable) { app.swipeUp() }
+         reset.tap()
+-        XCTAssertTrue(app.staticTexts["Head reset. Every device on this gateway shows its default head."].waitForExistence(timeout: 8),
++        XCTAssertTrue(app.staticTexts["Face reset. Every device on this gateway shows its default face."].waitForExistence(timeout: 8),
+                       "a reset says so (not \"Head saved\")")
+         XCTAssertTrue(same(((a.writes("profiles.configure").last?["ui_meta"]) as? [String: Any])?["dispatch-head"], NSNull()))
+         XCTAssertTrue(waitUntil(timeout: 8) { same(self.a.profile("research")["has_avatar"], false) }, "set_asset clear:true")
+@@ -324,7 +324,7 @@
+         XCTAssertEqual(headFields(stage)["glyph"], "✨", "clearing keeps the last glyph in the preview")
+         XCTAssertEqual(a.writes("profiles.configure").count, 0, "editing does not save")
+         app.buttons["edit-head.save"].tap()
+-        XCTAssertTrue(app.staticTexts["Head saved. It’s on every device on this gateway."].waitForExistence(timeout: 8))
++        XCTAssertTrue(app.staticTexts["Face saved. It’s on every device on this gateway."].waitForExistence(timeout: 8))
+         var head = ((a.writes("profiles.configure").last ?? [:])["ui_meta"] as? [String: Any])?["dispatch-head"] as? [String: Any] ?? [:]
+         XCTAssertEqual(head["glyph"] as? String, "✨", "saving a cleared field keeps the last glyph")
+ 
+@@ -336,7 +336,7 @@
+         field.typeText("AB")
+         XCTAssertTrue(waitUntil(timeout: 3) { self.headFields(stage)["glyph"] == "AB" }, "replacement updates the preview")
+         app.buttons["edit-head.save"].tap()
+-        XCTAssertTrue(app.staticTexts["Head saved. It’s on every device on this gateway."].waitForExistence(timeout: 8))
++        XCTAssertTrue(app.staticTexts["Face saved. It’s on every device on this gateway."].waitForExistence(timeout: 8))
+         head = ((a.writes("profiles.configure").last ?? [:])["ui_meta"] as? [String: Any])?["dispatch-head"] as? [String: Any] ?? [:]
+         XCTAssertEqual(head["glyph"] as? String, "AB", "replacement is saved")
+     }
+@@ -378,7 +378,7 @@
+         XCTAssertEqual(used["seed"], shuffled["seed"], "the bot's seed stays")
+         for part in ["form", "look", "specs", "mouth"] { XCTAssertEqual(used[part], styled[part], "the style's \(part)") }
+         // The sheet holds while there are changes: a pull down asks first.
+-        let top = app.navigationBars["Edit Head"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
++        let top = app.navigationBars["Edit Face"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+         top.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+         let discard = app.buttons["Discard Changes"]
+         XCTAssertTrue(appears(discard, app, "discard-sheet", timeout: 4), "the discard sheet")
+@@ -386,7 +386,7 @@
+         // iOS 26 shows an action sheet's cancel action as a tap outside it.
+         if app.buttons["Keep Editing"].exists { app.buttons["Keep Editing"].tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap() }
+         XCTAssertTrue(waitUntil(timeout: 3) { !app.buttons["Discard Changes"].exists }, "Keep Editing stays")
+-        app.navigationBars["Edit Head"].buttons["Cancel"].tap()
++        app.navigationBars["Edit Face"].buttons["Cancel"].tap()
+         XCTAssertTrue(app.buttons["Discard Changes"].waitForExistence(timeout: 3))
+         app.buttons["Discard Changes"].tap()
+         XCTAssertTrue(app.buttons["edit-bot.edit-head"].waitForExistence(timeout: 3), "back on Edit Bot")
+@@ -455,7 +455,7 @@
+         shot(app, "edit-head-described")
+ 
+         app.buttons["edit-head.save"].tap()
+-        XCTAssertTrue(app.staticTexts["Head saved. It’s on every device on this gateway."].waitForExistence(timeout: 8))
++        XCTAssertTrue(app.staticTexts["Face saved. It’s on every device on this gateway."].waitForExistence(timeout: 8))
+         let head = ((a.writes("profiles.configure").last ?? [:])["ui_meta"] as? [String: Any])?["dispatch-head"] as? [String: Any] ?? [:]
+         XCTAssertEqual(head["theme"] as? String, "robot", "\(head)")
+         XCTAssertEqual(head["shape"] as? String, "cat")
+@@ -504,13 +504,13 @@
+         editHead.tap()
+         XCTAssertTrue(app.buttons["edit-head.save"].waitForExistence(timeout: 5))
+         XCTAssertFalse(app.buttons["edit-head.save"].isEnabled, "Edit Head itself has no changes")
+-        let top = app.navigationBars["Edit Head"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
++        let top = app.navigationBars["Edit Face"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+         top.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+         let discard = app.buttons["Discard Changes"]
+         XCTAssertTrue(appears(discard, app, "edit-head-over-dirty-edit-bot", timeout: 4), "the pull down asks first")
+         if app.buttons["Keep Editing"].exists { app.buttons["Keep Editing"].tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap() }
+         XCTAssertTrue(waitUntil(timeout: 3) { !discard.exists }, "Keep Editing stays")
+-        app.navigationBars["Edit Head"].buttons["Cancel"].tap()        // no changes of its own: straight back
++        app.navigationBars["Edit Face"].buttons["Cancel"].tap()        // no changes of its own: straight back
+         XCTAssertTrue(waitUntil(timeout: 3) { (title.value as? String) == "Unsaved Title" }, "back on Edit Bot, the words kept")
+         XCTAssertEqual(a.writes("profiles.configure").count, 0, "nothing saved")
+     }

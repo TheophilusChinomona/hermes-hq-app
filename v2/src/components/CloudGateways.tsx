@@ -46,8 +46,16 @@ function offer(form: CloudForm, agent?: CloudAgent) {
 function cloudStatus(a: CloudAgent) {
   return [a.status, a.health, a.size, a.region].filter(Boolean).join(' · ')
 }
-type Props = { cancel: () => void; close: () => void }
-export function CloudGateways({ cancel, close }: Props) {
+type Props = { cancel: () => void; close: () => void; inline?: boolean }
+function CloudFrame({inline, ...props}: React.ComponentProps<typeof Dialog> & {inline?:boolean}) {
+  if (!inline) return <Dialog {...props} />
+  return <section className="cloud-dialog cloud-inline" aria-label={props.label}>
+    <h3>{props.label}</h3>
+    {props.children}
+    <div className="dialog-footer">{props.footer}</div>
+  </section>
+}
+export function CloudGateways({ cancel, close, inline }: Props) {
   const locked = useHQ((s) => s.host?.readOnly)
   const [state, setView] = useState<CloudView>()
   const [form, edit] = useState<CloudForm>()
@@ -183,7 +191,7 @@ export function CloudGateways({ cancel, close }: Props) {
   const forms = state?.forms.filter((item) => offer(item, agent)) ?? []
   const heading = review ? 'Review change' : form ? cloudLabels[form.action] : (agent?.name ?? 'Hermes Cloud')
   return (
-    <Dialog
+    <CloudFrame inline={inline}
       className="gateways-dialog cloud-dialog"
       header
       label={heading}
@@ -404,6 +412,7 @@ export function CloudGateways({ cancel, close }: Props) {
                       {ready && !locked && (
                         <Row
                           icon={Monitor}
+                          detail="Keeps this agent’s sign-in on this Mac until you sign out of Hermes Cloud or stop the agent."
                           action={() => void run({ kind: 'desktop', account, agent: agent.id })}
                         >
                           Open hosted Desktop
@@ -473,6 +482,6 @@ export function CloudGateways({ cancel, close }: Props) {
           </>
         )}
       </div>
-    </Dialog>
+    </CloudFrame>
   )
 }

@@ -56,3 +56,46 @@ test('Mac shares preserve existing drafts, review the destination and stage only
     0,
   )
 })
+
+test('reviewing a recent share preserves the active draft and requires an explicit Send', async ({
+  hq: { page, app, dir, server },
+}) => {
+  await jasper(page)
+  const prompt = page.locator('#composer')
+  await prompt.fill('Keep the main draft.')
+  server.threads.set('jasper-proof', [])
+  server.titles.set('jasper-proof', 'Paper proof')
+  await app.evaluate(
+    ({ app }, path) => app.emit('open-file', { preventDefault() {} } as Electron.Event, path),
+    await shareFile(dir, 'Only this message', []),
+  )
+  const review = page.getByRole('dialog', { name: 'Share with a Bot' })
+  await review.getByLabel('Share with', { exact: true }).selectOption('jasper')
+  await review.getByLabel('Destination', { exact: true }).selectOption('recent:jasper-proof')
+  const sends = () => server.calls.filter(call => call.method === 'prompt.submit')
+  expect(sends()).toHaveLength(0)
+  await review.getByRole('button', { name: 'Send', exact: true }).press('Enter')
+  await expect(review).toBeHidden()
+  expect(sends()).toHaveLength(1)
+  expect(sends()[0]).toMatchObject({ profile: 'jasper', params: { session_id: 'jasper-proof', text: 'Only this message' } })
+  await expect(prompt).toHaveValue('Keep the main draft.')
+})
+
+test('connect links prefill one review without replacing current input or submitting', async ({
+  hq: { page, app },
+}) => {
+  await jasper(page)
+  const prompt = page.locator('#composer')
+  await prompt.fill('Keep this draft.')
+  const open = (url: string) => app.evaluate(({ app }, value) =>
+    app.emit('open-url', { preventDefault() {} } as Electron.Event, 'hermes://connect?url=' + encodeURIComponent(value)), url)
+  const address = page.getByLabel('Gateway address')
+  await open('https://studio.example.test')
+  await expect(address).toHaveValue('https://studio.example.test')
+  await address.fill('https://edited.example.test')
+  await open('https://other.example.test')
+  await expect(address).toHaveValue('https://edited.example.test')
+  await page.keyboard.press('Escape')
+  await expect(address).toBeHidden()
+  await expect(prompt).toHaveValue('Keep this draft.')
+})

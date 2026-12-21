@@ -2,10 +2,29 @@ import { record, string } from './identity'
 import type { TaskFields } from './tasks'
 
 export const taskColors = ['blue', 'green', 'orange', 'red', 'purple', 'pink', 'teal', 'yellow', 'gray']
+export const customIntervals = ['every:2:days', 'every:2:weeks', 'every:3:months', 'after:1:weeks', 'after:2:weeks', 'after:1:months']
+export const customRepeat = /^(every|after):([1-9]\d{0,2}):(day|week|month|year)s?$/
+export function repeatLabel(rule: string) {
+  const match = customRepeat.exec(rule)
+  if (!match) return rule.charAt(0).toUpperCase() + rule.slice(1)
+  const [, mode, count, unit] = match
+  const duration = count + ' ' + unit + (count === '1' ? '' : 's')
+  return mode === 'after' ? duration + ' after completion' : 'Every ' + duration
+}
+
 export const repeatRules = ['daily', 'weekdays', 'weekly', 'monthly', 'yearly']
 export type ChatLink = { profile: string; session_id: string }
 export type TaskRef = { id: string; rev: number }
-export type TaskSection = { id: string; name: string; color?: string; today?: boolean }
+export type TaskSection = { id: string; name: string; color?: string; today?: boolean
+  icon?: string; bot?: string; adds?: 'ask' | 'auto'; checked_at?: string }
+export type IdeaSources = { chats: boolean; memory: boolean; files: boolean; web: boolean; chat_bots: string[]; connectors: string[] }
+export type OfferOptions = { list?: boolean; plan?: boolean; in_goal?: boolean }
+export function offerAlternatives(kind: string, hasPlan: boolean): [string, OfferOptions][] {
+  if (kind === 'list') return [['Add without a list', { list: false }]]
+  if (kind === 'plan' || (kind === 'goal' && hasPlan)) return [['Keep goal without plan', { plan: false }]]
+  if (kind === 'tasks') return [['Just tasks', { in_goal: false }]]
+  return []
+}
 export type TaskPreferences = {
   enabled: boolean
   goals: boolean
@@ -17,6 +36,10 @@ export type TaskPreferences = {
   ideas: boolean
   ideas_at: string
   ideas_max: number
+  ideas_bot?: string
+  ideas_bots?: string[]
+  ideas_sources?: IdeaSources
+  ideas_note?: string
 }
 export type StepLog = { text: string; at: string; by: string }
 export type TaskMeasure = { start: number; target: number; now: number; unit: string; at?: string }
@@ -62,8 +85,9 @@ export type TaskChange =
   | { kind: 'prepare'; task: TaskRef; enabled: boolean }
   | { kind: 'preferences'; before: TaskPreferences; fields: Partial<TaskPreferences> }
   | { kind: 'idea'; id: string; action: 'dismiss' | 'add' | 'start' }
-  | { kind: 'offer'; id: string; action: 'accept' | 'decline' | 'undo' | 'move' | 'leave' }
+  | ({ kind: 'offer'; id: string; action: 'accept' | 'decline' | 'undo' | 'move' | 'leave' } & OfferOptions)
 export type TaskPage = {
+  html?: string
   summary: string
   next: string
   blocks: {
@@ -167,7 +191,19 @@ export function taskPreferences(value: unknown): TaskPreferences {
     ideas: v.ideas === true,
     ideas_at: string(v.ideas_at) || '07:30',
     ideas_max: Number(v.ideas_max ?? 3),
+    ...(typeof v.ideas_bot === 'string' && { ideas_bot: v.ideas_bot }),
+    ...(Array.isArray(v.ideas_bots) && { ideas_bots: strings(v.ideas_bots) }),
+    ...(typeof v.ideas_note === 'string' && { ideas_note: v.ideas_note }),
+    ...(v.ideas_sources && typeof v.ideas_sources === 'object' ? { ideas_sources: ideaSources(v.ideas_sources) } : {}),
   }
+}
+export function ideaSources(value?: unknown): IdeaSources {
+  const s = record(value)
+  return { chats: s.chats !== false, memory: s.memory !== false, files: s.files === true, web: s.web === true,
+    chat_bots: strings(s.chat_bots), connectors: strings(s.connectors) }
+}
+export function validPageId(id: string) {
+  return typeof id === 'string' && /^(?:goal:)?[^:\x00-\x1f/\\]{1,128}$/.test(id) && !/^(?:goal:)?\.{1,2}$/.test(id)
 }
 export function normalizePage(value: unknown): TaskPage {
   const v = record(value)

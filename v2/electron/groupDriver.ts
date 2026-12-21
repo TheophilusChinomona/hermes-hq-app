@@ -1,3 +1,4 @@
+import {parseMemo} from '../src/shared/voiceMemo'
 import {randomUUID} from 'node:crypto'
 import type {CanonicalSnapshot,CanonicalSubmitResult,GroupsSendResult,CanonicalSessionListRow} from '../vendor/hermes/gateway-contract.generated'
 import {string,storedId} from '../src/shared/identity'
@@ -78,10 +79,12 @@ export class AppGroupDriver {
    this.refresh()
    return {remaining:response.remaining,receipt}
  }
- async send(input:Outgoing):Promise<GroupsSendResult>{
+ async send(input:Outgoing, stageMemo?:()=>Promise<string>, upload?:import('./uploads').Upload):Promise<GroupsSendResult>{
    const {sid:id,profile}=input
-   const text=string(input.text).trim()
-   if(!id||profile!=='room:'+id||!text||!string(input.id)||input.id.length>160||input.files.length)throw Error('Write a message without attachments for this group.')
+   let text=string(input.text).trim()
+   const memo=input.files.length===1&&input.files[0].memo&&stageMemo
+   if(!id||profile!=='room:'+id||!string(input.id)||input.id.length>160||(!memo&&(!text||input.files.length)))
+     throw Error('Write a message or record a voice memo for this group.')
    if(/^\/[a-z][\w-]*(\s|$)/i.test(text))throw Error('Slash commands are only available in a Bot’s own chat.')
    if(text.length>8000)throw Error('Use up to 8,000 characters in a group message.')
    if(this.stops.has(id))throw Error('Wait for this group to stop before sending another message.')
@@ -91,15 +94,23 @@ export class AppGroupDriver {
    try{
      const original=this.store.room(id)
      const signature=identity(original)
-     const latest=await this.store.fresh(id)
+     let latest=await this.store.fresh(id)
      if(this.submissions.get(id)!==submission||identity(latest)!==signature)throw Error(roomChanged)
      if(submission.stopped)throw Error('The group message was stopped before sending.')
      const prev=latest.log.find(e=>e.id===input.id)
      if(prev){
-       if(prev.from.kind!=='user'||prev.text!==text)throw Error(roomChanged)
+       if(prev.from.kind!=='user'||(memo?parseMemo(prev.text)?.rest:prev.text)!==text)throw Error(roomChanged)
        return {accepted:true,event:roomEvent(latest,prev,latest.log.indexOf(prev)),client_event_id:prev.id}
      }
      if(input.roomThread&&!latest.log.some(e=>threadOf(e)===input.roomThread))throw Error('Reopen the original group thread before replying.')
+     if(memo){
+       text=[await memo(),text].filter(Boolean).join('\n\n')
+       latest=await this.store.fresh(id)
+       if(this.submissions.get(id)!==submission||submission.stopped||identity(latest)!==signature||
+         input.roomThread&&!latest.log.some(e=>threadOf(e)===input.roomThread))throw Error(roomChanged)
+       if(text.length>8000)throw Error('Use up to 8,000 characters in a group message.')
+     }
+     upload?.commit()
      const thread=input.roomThread||'t'+digest(input.id).slice(0,18)
      const entry:Entry={id:input.id,from:{name:'You',kind:'user'},text,thread,at:tick(latest)}
      const next={...latest,log:[...latest.log,entry]}

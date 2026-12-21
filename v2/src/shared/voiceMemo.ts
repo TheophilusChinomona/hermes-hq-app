@@ -69,12 +69,17 @@ export function parseMemo(text: string) {
   if (!header || !memoPath(header[1])) return
   const rest = text.slice(header[0].length).trimStart()
   const said = /^Voice memo transcript: ([^\r\n]*)/.exec(rest)
-  if (!said && !/(?:^|[\\/])voice-memo(?:-\d+)?\.[a-z0-9]+$/i.test(header[1])) return
   return {
     path: header[1],
     transcript: said ? memoWords(said[1]) : '',
     rest: rest.slice(said?.[0].length ?? 0).trim(),
   }
+}
+export function groupMemoText(text: string) {
+  const memo = parseMemo(text)
+  if (!memo) return
+  const words = [missingWords, offWords].includes(memo.transcript) ? '' : memo.transcript
+  return [words, memo.rest].filter(Boolean).join('\n\n') || memoFallback
 }
 export function memoDuration(seconds: number) {
   const i = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0

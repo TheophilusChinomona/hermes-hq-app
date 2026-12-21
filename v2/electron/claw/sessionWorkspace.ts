@@ -32,7 +32,7 @@ import {
 } from './sessionCatalog'
 import { sessionEdits } from './sessionEdits'
 import { bulkAction, sessionSettings } from './sessionSettings'
-import { categoryPicker, freshGroups, groupManager } from './sessionGroups'
+import { creationDefaults, categoryPicker, freshGroups, groupManager } from './sessionGroups'
 import { sessionFiles } from './sessionFiles'
 import { companion, sessionHistory, sessionStorage } from './sessionHistory'
 import { publish, sessionDiff } from './sessionGit'
@@ -277,7 +277,7 @@ function create(p: Page, g?: Data[], agentChoices: [string, string][] = []) {
       if (group && g) await freshGroups(p, g)
       const response = await p.call(
         'sessions.create',
-        { agentId, ...(v.title ? { label: v.title } : {}), ...(group ? { category: group } : {}) },
+        { agentId, ...(v.title ? { label: v.title } : {}), ...(group && g ? await creationDefaults(p, g, group) : {}) },
         'write',
       )
       const key = keyOf(response)

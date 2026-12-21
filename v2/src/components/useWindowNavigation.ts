@@ -1,3 +1,4 @@
+import { returnToSearch, useSearchBack } from '../searchReturn'
 import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { gatewayTabLabel } from '../shared/gatewayTabs'
 import { keyFor } from '../shared/identity'
@@ -89,6 +90,7 @@ export function activate(
 // Observe committed destinations, including those opened by search, native menu
 // commands and notifications. Repaints and title changes are not new visits.
 export function useWindowNavigation(bar: RefObject<HTMLDivElement | null>) {
+  const searchBack = useSearchBack()
   const key = useHQ((s) => s.key)
   const requested = useHQ((s) => s.threads[s.key]?.requested)
   const threadProfile = useHQ((s) => s.threads[s.key]?.profile)
@@ -151,7 +153,9 @@ export function useWindowNavigation(bar: RefObject<HTMLDivElement | null>) {
     return () => activate(shared ? route : { ...route, gateway: undefined }, undefined, i)
   }
   return {
-    back: target(-1),
+    back: searchBack ? () => {
+      if (!get().modal && (!page || window.dispatchEvent(new Event('hq-back', { cancelable: true })))) returnToSearch()
+    } : target(-1),
     forward: target(1),
     selectedId:
       page || empty

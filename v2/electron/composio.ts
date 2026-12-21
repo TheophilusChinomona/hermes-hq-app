@@ -1,3 +1,4 @@
+import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { PrivateRecord, type SecureCipher } from './privateRecord'
@@ -29,6 +30,7 @@ type Query =
       | { action: 'catalog'; search?: string; cursor?: string; connected?: boolean; scan?: boolean }
       | { action: 'detail'; slug: string }
       | { action: 'connect'; slug: string; alias: string; before: string }
+      | { action: 'identity'; slug: string; id: string; before: string }
       | { action: 'rename'; slug: string; id: string; alias: string; before: string }
       | { action: 'disconnect'; slug: string; id: string; before: string }
       | { action: 'open'; ticket: string; host: string }
@@ -52,6 +54,34 @@ export class Composio {
   private busy = false
   private epoch = 0
   private link?: Link
+  private stopCallback?: () => void
+  private async callback() {
+    this.stopCallback?.()
+    const path = '/composio/' + randomUUID()
+    let host = ''
+    // The callback is a return page only. An ACTIVE account from Composio is the sole proof of success.
+    const server = createServer({ maxHeaderSize: 8192, headersTimeout: 10000 }, (req, res) => {
+      const match = req.method === 'GET' && req.headers.host === host && req.url?.split('?')[0] === path
+      res.writeHead(match ? 200 : 400, { 'content-type': 'text/plain', 'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'", connection: 'close' })
+      res.end(match ? 'Return to HQ Bot and choose Check connection.' : 'Invalid sign-in return.')
+      if (match) stop()
+    })
+    const stop = () => { clearTimeout(timer); server.close() }
+    const timer = setTimeout(stop, 15 * 60000)
+    timer.unref()
+    this.stopCallback = stop
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    server.unref()
+    const address = server.address()
+    if (address && typeof address !== 'string') {
+      host = '127.0.0.1:' + address.port
+      return 'http://' + host + path
+    }
+  }
   constructor(
     private gateway: ComposioGateway,
     private api: ComposioApi,
@@ -61,6 +91,7 @@ export class Composio {
     private writable: () => boolean,
   ) {}
   clear() {
+    this.stopCallback?.()
     this.link = undefined
     this.epoch++
   }
@@ -101,7 +132,7 @@ export class Composio {
   }
   async run(q: Query): Promise<Result> {
     if (q.action === 'cancel') {
-      if (this.link?.ticket === q.ticket) this.link = undefined
+      if (this.link?.ticket === q.ticket) { this.stopCallback?.(); this.link = undefined }
       return {}
     }
     const reading = ['status', 'catalog', 'detail'].includes(q.action)
@@ -117,6 +148,7 @@ export class Composio {
         stored = this.file.read()
       guard()
       const current = await this.state(g, stored)
+      guard()
       if (q.action === 'status') return { state: current }
       if (current.revision !== q.revision) throw Error(changed)
       const verify = async () => {
@@ -151,22 +183,25 @@ export class Composio {
         if (!g.shared) await this.gateway.write(g, verified)
         guard()
         this.file.write(project)
+        this.stopCallback?.()
         this.link = undefined
         return { message: 'Project verified. Review which Bots can use the connected apps.' }
       }
       if (q.action === 'forget') {
         this.file.clear()
+        this.stopCallback?.()
         this.link = undefined
         return { message: 'Forgot the key on this Mac. Bot access and connected apps are unchanged.' }
       }
       if (q.action === 'unlink') {
-        if (!g.shared || current.grants.some((t) => t.state !== 'off'))
-          throw Error('Revoke all Bot grants and resolve unavailable or conflicting servers first.')
+        if (!g.shared || g.shared.allBots || current.grants.some((t) => t.state !== 'off'))
+          throw Error('Turn off All Bots, revoke all Bot grants and resolve unavailable or conflicting servers first.')
         await verify()
         const reviewed = await this.state(g, stored)
         if (reviewed.revision !== current.revision) throw Error(changed)
         await this.gateway.write(g)
         this.file.clear()
+        this.stopCallback?.()
         this.link = undefined
         return { message: 'Project unlinked. The accounts remain in your Composio dashboard.' }
       }
@@ -269,12 +304,21 @@ export class Composio {
         const read = await detail(f.slug)
         if (!read.details.accounts.some((a) => read.ids.get(a.id) === f.account && a.status === 'ACTIVE'))
           return { flow, message: 'Waiting for this account to connect.' }
+        this.stopCallback?.()
         this.link = undefined
         return { details: read.details, message: 'Account connected.' }
       }
       const { ids, details } = await detail(q.slug)
       if (q.action === 'detail') return { details }
       if (details.revision !== q.before) throw Error(changed)
+      if (q.action === 'identity') {
+        const account = ids.get(q.id)
+        if (!account || !details.accounts.some(a => a.id === q.id && a.canIdentify && a.status === 'ACTIVE')) throw Error(changed)
+        await verify()
+        const label = await this.api.identity(p, q.slug, account)
+        await verify()
+        return { message: 'Signed in as ' + label }
+      }
       const alias = q.action === 'disconnect' ? '' : aliasName(q.alias)
       if (alias && details.accounts.some((a) => a.alias === alias))
         throw Error('Use a different account name.')
@@ -284,7 +328,12 @@ export class Composio {
         if (details.accounts.some((a) => a.status === 'ACTIVE') && (!p.multi || !alias))
           throw Error('Choose a new account name or disconnect the current account first.')
         if (!p.multi && alias) throw Error('This session only supports one account per app.')
-        const link = await this.api.link(p, q.slug, alias)
+        const callback = await this.callback().catch(() => undefined)
+        guard()
+        const link = await this.api.link(p, q.slug, alias, callback).catch(error => {
+          this.stopCallback?.()
+          throw error
+        })
         guard()
         const ticket = randomUUID()
         this.link = {

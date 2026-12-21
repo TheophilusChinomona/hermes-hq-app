@@ -1,3 +1,5 @@
+import {modelKeys} from './shared/modelPreferences'
+import type {ModelView} from '../electron/uiPreferences'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from './windowVisibility'
 import {controlKeys, controlSources, publishControls, readControls} from './shared/syncedControls'
 import type {State,Preferences} from './store'
@@ -14,7 +16,7 @@ const settingsKeys=new Set([...controlKeys,'hqn.appearance','hq.chat.toolCallSty
 export function outgoing(p:Preferences):SyncData{
  const data:SyncData={}
  for(const n of names(p)){
-  if(n==='bots')data.bots={pinOrder:p.pinned,rowOrder:p.rowOrder}
+  if(n==='bots')data.bots={pinOrder:p.pinned,rowOrder:p.rowOrder.length?p.rowOrder:null}
   if(n==='hidden')data.hidden=p.hiddenArtifacts.flatMap(k=>hiddenHQ(k)??[]).slice(-400)
   if(n==='sessions')data.sessions=p.sessionPrefs
   if(n==='favorites')data.favorites=p.quickBoard
@@ -44,7 +46,7 @@ export function adopt(p:Preferences,reply:SyncData,sent:SyncData):Partial<Prefer
   const data=record(value)
   if(n==='bots'){
    changes.pinned=stringList(data.pinOrder,64)
-   changes.rowOrder=stringList(data.rowOrder,1000)
+   changes.rowOrder=Array.isArray(data.rowOrder)?stringList(data.rowOrder,1000):[]
   }
   if(n==='hidden'){
    const reserved=p.hiddenArtifacts.filter(k=>!hiddenHQ(k))
@@ -107,12 +109,30 @@ export function syncConnectionChanged(s:State,old:State){
    a.readOnly!==b.readOnly||a.account?.user!==b.account?.user||a.account?.provider!==b.account?.provider||
    a.favoriteAccountDigest!==b.favoriteAccountDigest)
 }
+export function modelView(p:Preferences):ModelView{
+ const a=p.appearance
+ return {stars:stringList(a[modelKeys.stars],20000),folded:stringList(a[modelKeys.folded],20000),
+   presets:record(a[modelKeys.presets]) as ModelView['presets'],hidden:stringList(p.providerPrefs.hidden,20000)}
+}
+export function adoptModels(p:Preferences,sent:ModelView,result:ModelView):Partial<Preferences>{
+ const now=modelView(p)
+ const appearance={...p.appearance}
+ for(const [field,key] of [['stars',modelKeys.stars],['folded',modelKeys.folded],['presets',modelKeys.presets]] as const){
+   if(!sameValue(now[field],sent[field]))continue
+   if(Object.keys(result[field]).length)appearance[key]=result[field]
+   else delete appearance[key]
+ }
+ return {
+   ...(!sameValue(appearance,p.appearance)?{appearance}:{}),
+   ...(sameValue(now.hidden,sent.hidden)&&!sameValue(now.hidden,result.hidden)?{providerPrefs:{...p.providerPrefs,hidden:result.hidden}}:{}),
+ }
+}
 export function startSync(get:Get,set:(s:Partial<State>)=>void,change:(p:Partial<Preferences>)=>void,listen:(f:Listen)=>()=>void){
  let timer:number|undefined,stopped=false,busy=false,retry=false,applying=false
  let failures=0,generation=0,idle=false
  const ready=()=>{
    const s=get()
-   return !!s.prefs.synced.length && s.status==='online' && s.bots.some(b=>b.id==='default') && s.host && s.host.engine!=='openclaw' && !s.host.readOnly
+   return (!!s.prefs.synced.length || s.prefs.desktopModels===true) && s.status==='online' && s.bots.some(b=>b.id==='default') && s.host && s.host.engine!=='openclaw' && !s.host.readOnly
  }
  // Suspend only successful periodic refreshes. Pending local edits, manual
  // requests and failure retries must still reach the other devices.
@@ -133,13 +153,20 @@ export function startSync(get:Get,set:(s:Partial<State>)=>void,change:(p:Partial
   set({syncStatus:{...get().syncStatus,busy:true,message:undefined}})
   try{
     const sent=outgoing(get().prefs)
-    const reply=await window.hq.call('preferenceSync',{data:sent})
+    const reply=Object.keys(sent).length ? await window.hq.call('preferenceSync',{data:sent}) : {data:{},at:Date.now()}
     if(stopped||started!==generation)return
     if(ready()){
       const changes=adopt(get().prefs,reply.data,sent)
       applying=true
       try{if(Object.keys(changes).length)change(changes)}
       finally{applying=false}
+    }
+    if(ready()&&get().prefs.desktopModels===true){
+      const local=modelView(get().prefs)
+      const shared=await window.hq.call('desktopModels',local)
+      if(stopped||started!==generation||!ready())return
+      const merged=adoptModels(get().prefs,local,shared)
+      if(Object.keys(merged).length)change(merged)
     }
     failures=0
     set({syncStatus:{at:reply.at}})
@@ -158,13 +185,14 @@ export function startSync(get:Get,set:(s:Partial<State>)=>void,change:(p:Partial
  }
  const stop=listen((s,old)=>{
    if(applying)return
-   if(syncConnectionChanged(s,old)||s.prefs.synced!==old.prefs.synced&&!sameValue(s.prefs.synced,old.prefs.synced)){
+   if(syncConnectionChanged(s,old)||s.prefs.desktopModels!==old.prefs.desktopModels||s.prefs.synced!==old.prefs.synced&&!sameValue(s.prefs.synced,old.prefs.synced)){
      generation++
      failures=0
      if(s.syncStatus)set({syncStatus:undefined})
      schedule()
    }
    else if(!old.bots.length && s.bots.length)schedule()
+   else if(s.prefs.desktopModels && (s.prefs.appearance!==old.prefs.appearance||s.prefs.providerPrefs!==old.prefs.providerPrefs))schedule()
    else if(s.prefs!==old.prefs && s.prefs.synced.some(n=>sources[n].some(k=>s.prefs[k]!==old.prefs[k])))schedule()
  })
  const manual=()=>schedule(0)

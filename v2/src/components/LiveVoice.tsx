@@ -94,7 +94,8 @@ export function LiveVoice({
   const [key] = useState(() => get().key)
   const session = useRef(t.sid)
   const [share, include] = useState(false)
-  const [reviewAfter, askAfter] = useState(false)
+  const [autoRequests, allowRequests] = useState(false)
+  const [reviewAfter, askAfter] = useState(true)
   const [finished, finishReview] = useState<VoiceRecord>()
   const [recent, remember] = useState<VoiceRecord>()
   const startedAt = useRef(0)
@@ -118,13 +119,13 @@ export function LiveVoice({
   const bots = useHQ((s) => s.bots)
   const options = bots.filter((b) => !b.members && !b.hidden && !b.gatewayReadOnly)
   const selected = options.find((b) => b.id === destination)
-  const [compact, minimize] = useState(false)
+  const compact = useHQ(s => s.modal !== 'voice')
+  const original = useHQ(s => s.key === key && !s.workspace)
+  const recording = useHQ(s => !!s.recording)
   const current = useHQ(
     (s) =>
-      s.key === key &&
-      s.modal === 'voice' &&
+      (s.liveTalkKey === key || (s.key === key && s.modal === 'voice')) &&
       !s.gatewayOpen &&
-      !s.workspace &&
       !s.host?.readOnly,
   )
   const online = useHQ((s) => s.status === 'online')
@@ -143,6 +144,7 @@ export function LiveVoice({
     wait(undefined)
     mute(false)
     quiet(false)
+    allowRequests(false)
     change('Review')
     return words?.record((performance.now() - startedAt.current) / 1000)
   }
@@ -150,7 +152,8 @@ export function LiveVoice({
     const next = afterReview.current
     afterReview.current = undefined
     const s = get()
-    if (s.modal !== 'voice' || s.key !== key) return
+    set({liveTalkKey: undefined})
+    if (s.modal !== 'voice') return
     modal()
     if (!next || s.gatewayOpen || s.workspace) return
     const target = Object.values(s.threads).find((row) => row.profile === next.profile && row.sid === next.sid)
@@ -163,7 +166,10 @@ export function LiveVoice({
   function finish(next?: typeof route) {
     const record = end() ?? recent
     afterReview.current = next
-    if (record && reviewAfter) finishReview(record)
+    if (record && reviewAfter) {
+      finishReview(record)
+      if (!get().modal) modal('voice')
+    }
     else completeReview()
   }
   function pause(reason: string) {
@@ -173,14 +179,15 @@ export function LiveVoice({
   }
   function exit() {
     end()
-    modal()
+    set({liveTalkKey: undefined})
+    if (get().modal === 'voice') modal()
   }
   useLiveTool('voice', running, exit)
   useEffect(
     () => () => {
       active.current?.close()
       active.current = undefined
-      set({ talkMuted: undefined })
+      set({ talkMuted: undefined, liveTalkKey: undefined })
     },
     [],
   )
@@ -191,28 +198,38 @@ export function LiveVoice({
     const stop = (reason: string) => {
       if (call && active.current === call) pause(reason)
     }
-    const session = watchAudioSession(stop, bot.id)
-    const output = watchOutput(() => stop('Audio output changed. Check your speakers before starting again.'))
-    const input = watchInput(get().prefs.microphone, () =>
-      stop('Microphone changed. Check your input before starting again.'),
-    )
+    const session = watchAudioSession(stop, bot.id, true)
+    const output = watchOutput(() => {
+      if (!call || active.current !== call) return
+      call.quiet(true)
+      quiet(true)
+      toast('Audio output changed. Turn on the speaker to hear this call again.')
+    })
+    const input = watchInput(get().prefs.microphone, () => {
+      if (!call || active.current !== call) return
+      microphoneMuted.current = true
+      exchange.current?.discardInput()
+      call.setMuted(true)
+      mute(true)
+      toast('Microphone changed. Check the input before unmuting.')
+    })
     return () => {
       session()
       output()
       input()
     }
-  }, [running, bot.id])
+  }, [running, bot.id, muted, silent])
   useEffect(() => {
     session.current ??= t.sid
-    if (!current || session.current !== t.sid || t.readonly || t.profile !== bot.id) {
-      active.current?.close()
-      if (get().modal === 'voice') modal()
+    if (!current || session.current !== t.sid || t.readonly || t.archived || bot.gatewayReadOnly || t.profile !== bot.id) {
+      exit()
       return
     }
-    if (!online && running) pause('Reconnect before starting another call.')
+    if (recording && running) pause('Another recording started. The call ended.')
+    else if (!online && running) pause('Reconnect before starting another call.')
     else if (t.prompts.length && running)
       pause('Continue in chat to review the pending request. The microphone is off.')
-  }, [current, online, t.sid, t.readonly, t.profile, bot.id, t.prompts.length, running])
+  }, [current, recording, online, t.sid, t.readonly, t.archived, t.profile, bot.id, bot.gatewayReadOnly, t.prompts.length, running])
   useEffect(() => {
     if (!pending || !active.current) return
     if (
@@ -237,10 +254,12 @@ export function LiveVoice({
     requesting.current = false
     change('Listening')
     const text = autoReadable(row) ? row.text.trim() : 'Check the conversation for the result.'
+    const prompt = receiving.rows.find(m => m.id === pending.id && m.role === 'user')
+    if (pending.key === key && prompt && autoReadable(row)) exchange.current?.heardReply(prompt.text, text)
     active.current.answer(pending.call, text || 'The request finished without a spoken result.')
   }, [pending, receiving])
   function start() {
-    if (active.current || !current || !online || get().recording || !accepting(t) || !selected) return
+    if (active.current || !original || !current || !online || get().recording || !accepting(t) || !selected) return
     const words = new SpokenExchange(get().prefs.wordFixes)
     exchange.current = words
     startedAt.current = performance.now()
@@ -285,6 +304,7 @@ export function LiveVoice({
         if (active.current === call) toast(message)
       },
     )
+    set({liveTalkKey: key})
     active.current = call
     void call.start(get().prefs.microphone, share ? voiceHistory(t.rows) : [])
   }
@@ -295,7 +315,15 @@ export function LiveVoice({
     review(undefined)
     requesting.current = false
   }
-  async function approve() {
+  // A per-call grant covers only the original chat, without extra context.
+  // A minimized call, another destination or a changed session needs review.
+  useEffect(() => {
+    if (request && autoRequests && !compact && original && current && online && destination === bot.id &&
+        session.current === t.sid && !document.hidden && document.hasFocus()) {
+      void approve(false)
+    }
+  }, [request])
+  async function approve(withContext = context) {
     const call = active.current
     if (!call || !request || !selected || submitting.current) return
     submitting.current = true
@@ -318,7 +346,7 @@ export function LiveVoice({
         id: crypto.randomUUID(),
         voiceContext: [
           'The user is on a live voice call. Reply concisely. Keep approvals in chat.',
-          context ? request.context : '',
+          withContext ? request.context : '',
         ]
           .filter(Boolean)
           .join('\n'),
@@ -357,25 +385,32 @@ export function LiveVoice({
       }
     }
   }
-  if (finished) return (
+  function toggleMute() {
+    const next = !microphoneMuted.current
+    microphoneMuted.current = next
+    if (next) exchange.current?.discardInput()
+    active.current?.setMuted(next)
+    mute(next)
+  }
+  if (finished && !compact) return (
     <Dialog label="Review voice transcript" className="voice-dialog live-voice" onClose={completeReview}>
       <VoiceRecordReview record={finished} bot={bot} chat={key} session={session.current}
-        ready={current && online && accepting(t)} done={completeReview}
+        ready={original && current && online && accepting(t)} done={completeReview}
         thenOpen={afterReview.current && bots.find((b) => b.id === afterReview.current?.profile)?.name} />
     </Dialog>
   )
-  const slot = compact && document.getElementById('paused-voice')
-  if (slot)
+  if (compact)
     return createPortal(
-      <div className="paused-voice call-controls" role="group" aria-label="Paused voice chat">
-        <MicOff size={16} />
-        <span className="ellipsis">{bot.name} · Call paused</span>
-        <button data-resume className="secondary" onClick={() => minimize(false)}>
-          Resume call
+      <div className="paused-voice call-controls floating-call" role="group" aria-label="Live voice chat">
+        {running && <Button plain data-mute disabled={!!request || stage === 'Connecting'}
+          label={muted ? 'Unmute microphone' : 'Mute microphone'} icon={muted || request ? MicOff : Mic} onClick={toggleMute}/>}
+        <span role="status" className="ellipsis">{bot.name} · {finished ? 'Transcript' : request ? 'Review request' : muted ? 'Muted' : stage}</span>
+        <button className="secondary" onClick={() => modal('voice')}>
+          Open call
         </button>
-        <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => finish()} />
+        {!finished && <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => finish()} />}
       </div>,
-      slot,
+      document.body,
     )
   function transcript(label: string, messages: Spoken[]) {
     return (
@@ -396,7 +431,7 @@ export function LiveVoice({
           label="Bot for voice requests"
           options={options.map((b) => [b.id, b.name])}
           value={destination}
-          change={choose}
+          change={id => { allowRequests(false); choose(id) }}
           disabled={busy || !!pending}
         />
       }
@@ -411,11 +446,8 @@ export function LiveVoice({
           plain
           className="call-minimize"
           icon={Minimize2}
-          label="Pause and minimize call"
-          onClick={() => {
-            pause('The previous connection ended. Start a new call to resume.')
-            minimize(true)
-          }}
+          label="Minimize call"
+          onClick={() => modal()}
         />
       )}
       <div className="live-call-details">
@@ -432,9 +464,14 @@ export function LiveVoice({
             )}
             <p>
               The microphone streams to {engine === 'gpt-live' ? 'OpenAI' : 'xAI'}. You can talk over the
-              voice. Provider charges may apply. Review each request before a Bot receives it.
+              voice. Provider charges may apply.
             </p>
             {picker}
+            {destination === bot.id && <Row
+              detail="For this call only, send requests to this chat without review while the call is in focus. The voice provider receives replies. Extra spoken context stays out."
+              right={<Toggle label="Send spoken requests automatically" on={autoRequests} change={allowRequests} />}>
+              Send spoken requests automatically
+            </Row>}
             <Row right={<Toggle label="Share recent chat" on={share} change={include} />}>
               Share recent chat with the voice provider
             </Row>
@@ -445,18 +482,19 @@ export function LiveVoice({
             {!accepting(t) && <p>Finish the current turn or review pending prompts in chat first.</p>}
             <button
               className="primary"
-              disabled={!current || !online || !accepting(t) || !selected}
+              disabled={!current || !original || !online || !accepting(t) || !selected}
               onClick={start}
             >
               Start {nameOf(engine)}
             </button>
-            <button className="secondary" onClick={standard}>
+            <button className="secondary" disabled={!original} onClick={standard}>
               Use standard voice
             </button>
           </>
         ) : request ? (
           <>
             <h3>Review spoken request</h3>
+            {!original && <p>Return to the original chat to send this request.</p>}
             <p>{request.request}</p>
             {picker}
             <Row
@@ -513,7 +551,7 @@ export function LiveVoice({
           <button className="secondary" disabled={busy} onClick={decline}>
             Decline
           </button>
-          <button className="primary" disabled={!selected || busy} onClick={() => void approve()}>
+          <button className="primary" disabled={!original || !selected || busy} onClick={() => void approve()}>
             Send to {selected?.name}
           </button>
         </div>
@@ -525,13 +563,7 @@ export function LiveVoice({
             label={muted ? 'Unmute microphone' : 'Mute microphone'}
             disabled={!!request || stage === 'Connecting'}
             icon={muted ? MicOff : Mic}
-            onClick={() => {
-              const next = !microphoneMuted.current
-              microphoneMuted.current = next
-              if (next) exchange.current?.discardInput()
-              active.current?.setMuted(next)
-              mute(next)
-            }}
+            onClick={toggleMute}
           />
           <Button
             icon={Square}

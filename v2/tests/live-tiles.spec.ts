@@ -130,3 +130,27 @@ test('a submitted tile request survives reopening on a second client and can pin
   expect(server.profiles[0].ui_meta[syncKey].data.pins[0].value).toBe(path)
   expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(1)
 })
+
+test('interactive HTML is opt-in for one file version and runs without a chat bridge',async({hq:{page,dir,server}})=>{
+  const path=join(dir,'Offline.html')
+  const html='<button onclick="this.textContent=typeof window.hq+typeof window.hermes">Count</button><script>document.body.dataset.ran="yes"</script>'
+  await writeFile(path,html)
+  const pin={id:'offline',title:'Offline',profile:'atlas',kind:'file',value:path,label:'Offline.html',sessionId:'atlas-main',sessionTitle:'Agenda',pinnedAt:1}
+  server.profiles[0].ui_meta[syncKey]={v:1,at:8,data:{pins:[pin],pages:[{id:'main',name:'Main'}]}}
+  await jasper(page)
+  const tiles=await openTiles(page)
+  await tiles.getByRole('button',{name:'Open Offline'}).click()
+  const preview=page.getByRole('dialog',{name:'Offline'})
+  const frame=preview.frameLocator('iframe')
+  await expect(frame.locator('script,[onclick]')).toHaveCount(0)
+  await preview.getByRole('button',{name:'Run interactive tile'}).click()
+  await expect(preview.locator('iframe')).toHaveAttribute('sandbox','allow-scripts')
+  await frame.getByText('Count').click()
+  await expect(frame.getByText('undefinedundefined')).toBeVisible()
+  await writeFile(path,html+'<p>Updated</p>')
+  await preview.getByRole('button',{name:'Refresh preview'}).click()
+  await expect(frame.getByText('Updated')).toBeVisible()
+  await expect(frame.locator('script,[onclick]')).toHaveCount(0)
+  await expect(preview.getByRole('button',{name:'Run interactive tile'})).toBeVisible()
+  expect(server.calls.some(c=>c.method==='prompt.submit')).toBe(false)
+})

@@ -11,8 +11,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 BUILD = BASE / 'release/workspace'
 REV = '96104dafcd1227c34a49a52be01d16fe55af7d4c'
-ARCHIVE_REPO = BASE.parent if (BASE.parent / '.git').exists() else Path.home() / 'Projects/hermes-hq-app'
-SOURCE = Path(os.getenv('HQ_WORKSPACE_SOURCE', ARCHIVE_REPO)).expanduser().resolve()
+SOURCE = Path(os.getenv('HQ_WORKSPACE_SOURCE', Path.home() / 'Projects/hermes-hq-app'))
 NAME = 'HQ Workspace'
 FACE_PATCHES = [BASE / 'native' / patch for patch in
                 ('phone-faces.patch', 'hq-face-model.patch', 'hq-face-art.patch', 'hq-face-badges.patch')]
@@ -28,13 +27,47 @@ def run(*command, cwd=None):
     subprocess.run(command, cwd=cwd, check=True, env=GIT_ENV)
 
 
-def check_phone_template(src):
-    """Keep the public source's non-routable phone and callback endpoints."""
-    client = (src / 'App/PhoneCalls/samplehostClient.swift').read_text()
+def configure_phone_provider(src):
+    """Fill the public archive's phone-provider template before XcodeGen.
+
+    Keep the client, tests and search vocabulary together. In particular, the
+    two deliberately unroutable callbacks stay unroutable. Credentials remain
+    scoped to this build's own Keychain service and to the signed-in account.
+    """
+    client = src / 'App/PhoneCalls/samplehostClient.swift'
+    if 'https://api.samplehost.invalid/v2' not in client.read_text():
+        raise ValueError('Unexpected phone provider template. Review the pinned archive.')
+    files = [
+        *(src / 'App/PhoneCalls').glob('*.swift'),
+        src / 'App/AppModel.swift', src / 'App/Debug/DebugHooks.swift',
+        src / 'App/Chat/Menus/ChatMenus.swift', src / 'HermesKit/Settings/SettingsSearch.swift',
+        *(src / 'Tests').glob('PhoneCalls*.swift'),
+        src / 'Tests/SecurityAppLogicTests.swift', src / 'Tests/OpenClaw/OpenClawSearchTests.swift',
+        src / 'Tests/Settings/SettingsOrganizationTests.swift',
+        src / 'Tests/StressRegressions/FeaturesPagesCallsStressRegressionTests.swift',
+        src / 'Tests/Pages/More/MoreSearchTests.swift',
+    ]
+    for path in (src / 'scripts/e2e-phone-simulation.sh',src / 'scripts/fixtures/fake-samplehost.py'):
+        source = path.read_text()
+        path.write_text(source.replace('HQ_SAMPLEHOST_BASE_URL', 'HQ_SAMPLEHOST_BASE_URL'))
+    for path in files:
+        source = path.read_text()
+        if 'samplehost' not in source.lower():
+            continue
+        text = source.replace('samplehost.invalid', 'samplehost.invalid').replace('SAMPLEHOST', 'SAMPLEHOST')
+        for suffix in ('HasValidWebhookURL', 'SessionID', '404WithJSONBody', 'SearchOpens'):
+            text = text.replace('samplehost' + suffix, 'samplehost' + suffix)
+        text = text.replace('.samplehost', '.samplehost').replace('samplehost-', 'samplehost-')
+        if path.name == 'SettingsSearch.swift':
+            text = text.replace('"samplehost", "samplehst"', '"samplehost", "samplehst"')
+        text = text.replace('samplehost', 'samplehost').replace('samplehst', 'samplehst')
+        if text != source:
+            path.write_text(text)
+    source = client.read_text()
     for required in ('https://api.samplehost.invalid/v2', 'https://voice-events.invalid/hermes-hq',
                      'https://ask-owner.invalid/hermes-hq', 'HQ_SAMPLEHOST_BASE_URL'):
-        if required not in client:
-            raise ValueError('Review the phone provider template in the pinned archive.')
+        if required not in source:
+            raise ValueError('Unexpected phone client endpoint configuration')
 
 
 def assemble(src, mobile, *, profile=False):
@@ -63,6 +96,7 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
             BASE / 'native/phone-tabs.patch', BASE / 'native/phone-dock.patch',
             BASE / 'native/phone-bots.patch', BASE / 'native/phone-sessions.patch',
+            BASE / 'native/phone-coding.patch',
             BASE / 'native/phone-bot-info.patch', *FACE_PATCHES,
             BASE / 'native/phone-models.patch', cwd=BASE)
         from face_art import generate
@@ -71,6 +105,8 @@ def assemble(src, mobile, *, profile=False):
         shutil.copy2(BASE / 'native/WorkViewPicker.swift', src / 'App/Kit/WorkViewPicker.swift')
         shutil.copy2(BASE / 'native/PhonePageInput.swift', src / 'App/Kit/PhonePageInput.swift')
         shutil.copy2(BASE / 'native/PhoneSessions.swift', src / 'App/Sessions/PhoneSessions.swift')
+        shutil.copy2(BASE / 'native/ProjectCheckout.swift', src / 'App/Sessions/ProjectCheckout.swift')
+        shutil.copy2(BASE / 'native/CodingHistory.swift', src / 'App/Sessions/CodingHistory.swift')
         shutil.copy2(BASE / 'native/PhoneBotInfo.swift', src / 'App/BotInfo/PhoneBotInfo.swift')
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
             BASE / 'native/mobile-workspace.patch', BASE / 'native/phone-helpers.patch', cwd=BASE)
@@ -205,13 +241,13 @@ def assemble(src, mobile, *, profile=False):
         shutil.copytree(BASE / 'tests/ios-regressions', src / 'Tests/HQBotRegression')
     shutil.copy2(BASE / 'native/SetupGuide.swift', src / 'App/Onboarding/WelcomeView.swift')
     run('node', BASE / 'scripts/setup-art.mjs', src, cwd=BASE)
-    check_phone_template(src)
+    configure_phone_provider(src)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-hermes-108.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-gpt-live-frameless.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
         BASE / 'native/openclaw-compatibility.patch', BASE / 'native/phone-group-hold.patch', cwd=BASE)
     if mobile:
-        # Apply test overlays after checking the public phone template.
+        # Keep the test overlays after the provider substitutions they exercise.
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
             BASE / 'native/phone-memo-questions.patch', BASE / 'native/phone-navigation-tests.patch',
             BASE / 'native/phone-theme-tests.patch', BASE / 'native/phone-layout-face-tests.patch',
@@ -239,6 +275,28 @@ def assemble(src, mobile, *, profile=False):
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1272-all-gateways-view.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1280-gateway-chats-under.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1287-gateway-approvals.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+        BASE / 'native/phase0-group-mirror.patch',
+        BASE / 'native/phase0-sync.patch',
+        BASE / 'native/phase0-backup.patch',
+        BASE / 'native/phase1-read.patch',
+        BASE / 'native/phase2-sync.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/phase0-favorites.patch',
+            BASE / 'native/phase1-claw.patch',
+            BASE / 'native/phase1-media.patch',
+            BASE / 'native/phase1-work.patch',
+            BASE / 'native/phase1-chat.patch',
+            BASE / 'native/phase1-face.patch',
+            BASE / 'native/phase2-vault.patch',
+            BASE / 'native/phase2-appearance.patch',
+            BASE / 'native/phase2-mobile.patch',
+            BASE / 'native/phase2-work.patch',
+            BASE / 'native/phase2-media.patch',
+            BASE / 'native/phase2-chat.patch',
+            BASE / 'native/phase2-ext.patch',
+            BASE / 'native/phase2-usage-test.patch', cwd=BASE)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
         'xcodegen', 'generate', '-q', cwd=src)
     project = src / 'HermesHQNative.xcodeproj'

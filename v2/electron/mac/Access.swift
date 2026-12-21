@@ -8,7 +8,7 @@ import AppKit
 typealias MacFields = [String: Any]
 enum MacFailure: String, Error { case input, missing, busy, large, denied }
 enum MacService {
-    static let kinds = ["calendar", "reminders", "contacts", "location", "photos", "drafts"]
+    static let kinds = ["calendar", "reminders", "contacts", "location", "photos", "music", "drafts"]
 
     @MainActor private static var pending: [UUID: Task<MacFields, Error>] = [:]
 
@@ -47,6 +47,7 @@ enum MacService {
             case .notDetermined: return "unknown"
             default: return "denied"
             }
+        case "music": return MacMusic.permission()
         case "drafts": return "allowed"
         default: return "unavailable"
         }
@@ -70,6 +71,7 @@ enum MacService {
         case "contacts": _ = try? await CNContactStore().requestAccess(for: .contacts)
         case "photos": _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         case "location": await MacLocation().ask()
+        case "music": return MacMusic.permission(ask: true)
         default: break
         }
         return permission(kind)
@@ -90,14 +92,16 @@ enum MacService {
                 return done([:])
             case "compose":
                 guard let draft = request["draft"] as? MacFields else { throw MacFailure.input }
-                let url = try mailURL(draft)
-                guard NSWorkspace.shared.open(url) else { throw MacFailure.missing }
+                try compose(draft)
                 return done([:])
             case "protectedPrompt": return try await ProtectedPrompt.show(request)
             case "shortcutNext": return await ShortcutInbox.shared.next()
             case "shortcutResult": return ["accepted": ShortcutInbox.shared.settle(request)]
             case "shortcutClose":
                 ShortcutInbox.shared.close()
+                return done([:])
+            case "sharePicker":
+                try SharePicker.respond(request)
                 return done([:])
             case "shareReceipt":
                 guard let id = UUID(uuidString: try request.required("ticket")),
@@ -155,6 +159,10 @@ enum MacService {
             if !full { return ["write"] }
         case "reminders.create", "reminders.update":
             guard full, scopes.contains("write") else { throw MacFailure.denied }
+        case "music.now":
+            guard scopes.contains("nowPlaying") else { throw MacFailure.denied }
+        case "music.control":
+            guard scopes.contains("control") else { throw MacFailure.denied }
         case "photos.search":
             guard scopes.contains("find") else { throw MacFailure.denied }
         case "photos.get":
@@ -181,6 +189,8 @@ enum MacService {
                                 _ expires: Date) async throws -> MacFields {
         try checkActive(expires)
         switch op {
+        case "music.now", "music.control":
+            return done(try await MacMusic.perform(op, args, scopes, expires))
         case "contacts.search": return done(try MacContacts.search(args, scopes))
         case "location.get": return done(try await MacLocation().place(args, scopes))
         case "reminders.list", "calendar.list":

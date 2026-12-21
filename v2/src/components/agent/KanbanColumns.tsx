@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Circle,
   CircleCheck,
@@ -38,6 +38,9 @@ const empty = new Map([
 ])
 
 type Props = {
+  list: boolean
+  toggle: () => void
+  drop?: (task: TaskInfo, status: string) => void
   archived?: boolean
   tasks: TaskInfo[]
   filtered: TaskInfo[]
@@ -50,7 +53,7 @@ type Props = {
 }
 
 export function KanbanColumns({
-  archived,
+  archived, list, toggle, drop,
   tasks,
   filtered,
   query,
@@ -60,6 +63,7 @@ export function KanbanColumns({
   reset,
   open,
 }: Props) {
+  const [dragged, drag] = useState<TaskInfo>()
   const bots = useHQ((s) => s.bots)
   const byID = useMemo(() => new Map(bots.filter((b) => !b.members).map((b) => [b.id, b])), [bots])
   const options: [string, string][] = useMemo(() => {
@@ -80,19 +84,20 @@ export function KanbanColumns({
       if (column) column.push(task)
       else cols.set(task.status, [task])
     }
-    const list = archived
+    const visible = archived
       ? ['archived']
       : [...new Set([...stages.keys(), ...cols.keys()])].filter(
-          (status) => empty.has(status) || cols.has(status),
+          (status) => empty.has(status) || cols.has(status) || (!!dragged && ['triage','todo','review'].includes(status)),
         )
-    return { columns: cols, statuses: list }
-  }, [filtered, archived])
+    return { columns: cols, statuses: visible }
+  }, [filtered, archived, dragged])
   const searching = !!(query || assignee)
   return (
     <>
       <div className="agent-filters kanban-filters">
         <AgentSearch label="Search this board" value={query} change={search} />
         <Select label="Filter by assignee" value={assignee} change={filter} options={options} />
+        <button className="secondary" onClick={toggle}>{list ? 'Board view' : 'List view'}</button>
         <small title="Boards are shared across Hermes profiles on this Mac">
           <UsersRound size={14} /> Shared board
         </small>
@@ -114,18 +119,28 @@ export function KanbanColumns({
           )}
         </div>
       ) : (
-        <div className="kanban-columns" role="region" aria-label="Kanban columns">
-          {statuses.map((status) => {
+        <div className={list ? 'kanban-list' : 'kanban-columns'} role="region" aria-label={list ? 'Kanban list' : 'Kanban columns'}>
+          {statuses.filter(s => !list || columns.has(s)).map((status) => {
             const Icon = stages.get(status) || Circle
             const rows = columns.get(status) || []
             return (
-              <section className="kanban-column" key={status} data-status={status}>
+              <section className="kanban-column" key={status} data-status={status}
+                onDragOver={e => {
+                  if (drop && dragged && dragged.status !== status && !['running', 'scheduled'].includes(status))
+                    e.preventDefault()
+                }}
+                onDrop={e => {
+                  e.preventDefault()
+                  drag(undefined)
+                  const card = dragged && filtered.find(row => row.id === dragged.id && row.status === dragged.status)
+                  if (card && card.status !== status) drop?.(card, status)
+                }}>
                 <h3>
                   <Icon size={16} />
                   {pretty(status)}
                   <span>{rows.length}</span>
                 </h3>
-                {!rows.length && <p>{searching ? 'No matches' : empty.get(status)}</p>}
+                {!rows.length && <p>{dragged ? 'Drop to review' : searching ? 'No matches' : empty.get(status)}</p>}
                 {rows.map((row) => {
                   const bot = row.assignee && byID.get(row.assignee)
                   const name = bot ? bot.name : row.assignee ? '@' + row.assignee : 'Unassigned'
@@ -134,6 +149,13 @@ export function KanbanColumns({
                       key={row.id}
                       id={'kanban-task-' + row.id}
                       className="kanban-card"
+                      draggable={!!drop && !list && row.status !== 'running'}
+                      onDragStart={e => {
+                        drag(row)
+                        e.dataTransfer.effectAllowed = 'move'
+                        e.dataTransfer.setData('application/x-hq-card', row.id)
+                      }}
+                      onDragEnd={() => drag(undefined)}
                       onClick={(event) => {
                         event.currentTarget.closest('.agent-scroll')?.scrollTo(0, 0)
                         open(row.id)

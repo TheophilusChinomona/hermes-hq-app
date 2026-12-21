@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Delivery } from '../electron/delivery'
 import type { Hermes } from '../electron/gateway'
-import type { Recovery } from '../electron/recovery'
+import { sendDigest, type Recovery } from '../electron/recovery'
 import { startSideThread, ThreadSeeds } from '../electron/threadSessions'
 import { readTranscriptPage } from '../electron/transcriptPage'
 import type { CanonicalSnapshot, StoredTranscriptResult } from '../vendor/hermes/gateway-contract.generated'
@@ -67,10 +67,14 @@ test('a matching first page settles an interrupted send, a stale or unavailable 
     assert.deepEqual(dismissed, result === 'accepted' ? [entry.id] : [])
     return result
   }
+  const deep = Array.from({length: 24}, (_, i) => ({...first, reset: false, next_cursor: String(i + 1)}))
+  assert.equal(await check(...deep, {...page, reset: false}), 'accepted')
   assert.equal(await check(page), 'accepted')
   assert.equal(await check(first, { ...page, reset: false }), 'accepted')
-  assert.equal(await check(first, page), 'unconfirmed')
-  assert.equal(await check({ ...page, available: false }), 'unconfirmed')
+  assert.equal(await check(first, page), 'uncertain')
+  assert.equal(await check({ ...page, available: false }), 'uncertain')
+  assert.equal(await check(...deep, {...first, reset: false, next_cursor: 'more'}), 'uncertain')
+  assert.equal(await check({ ...page, rows: [] }), 'unconfirmed')
   await assert.rejects(check({ ...page, session_id: 'other' }), /original chat/)
 })
 
@@ -90,9 +94,9 @@ test('reconnect stops at the original row, a repeated cursor or the page limit w
   const previous = { ...page.rows[0], row_id: entry.after }
   assert.equal(await review({ ...first, rows: [previous] }), 1)
   assert.equal(await review(first, { ...first, reset: false }), 2)
-  assert.equal(await review(...Array.from({ length: 11 }, (_, i) => ({
+  assert.equal(await review(...Array.from({ length: 26 }, (_, i) => ({
     ...first, reset: false, next_cursor: String(i + 1),
-  }))), 10)
+  }))), 25)
 })
 
 test('a stale continuation never seeds a side thread or creates a chat', async () => {
@@ -104,4 +108,15 @@ test('a stale continuation never seeds a side thread or creates a chat', async (
     requests.map(([method]) => method),
     ['session.transcript', 'session.transcript'],
   )
+})
+
+test('a same-text copy without an ID cannot authorize an automatic retry or dismiss the send', async () => {
+  const current = {...entry, submitted: sendDigest(entry.text)}
+  const journal = {
+    evidence: () => [current], list: () => [current],
+    dismiss: () => assert.fail('Ambiguous message was dismissed'),
+  } as unknown as Recovery
+  const {hermes} = gateway(page)
+  const delivery = new Delivery(journal, hermes, {rpc: async () => assert.fail('Unexpected group call')})
+  assert.equal(await delivery.check(entry.profile, entry.id), 'uncertain')
 })

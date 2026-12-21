@@ -1,7 +1,7 @@
 import type { ElectronApplication, Page } from '@playwright/test'
 import { expect, test, jasper } from './support/fixture'
 test.skip(process.platform !== 'darwin', 'Cloud management on the Mac')
-async function openCloud(app: ElectronApplication, page: Page, management = false) {
+async function openCloud(app: ElectronApplication, page: Page, management = false, inline = false) {
   await jasper(page)
   await page.locator('#composer').fill('An unsent local draft')
   await app.evaluate(({ shell, BrowserWindow }, manage) => {
@@ -151,9 +151,15 @@ async function openCloud(app: ElectronApplication, page: Page, management = fals
       throw Error('Unexpected action')
     }
   }, management)
-  await page.getByRole('button', { name: 'More', exact: true }).click()
-  await page.getByRole('button', { name: 'Gateways', exact: true }).click()
-  await page.getByRole('button', { name: /^Hermes Cloud/ }).click()
+  if (inline) {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('dialog', {name:'Settings'}).getByRole('button',{name:'General',exact:true}).click()
+    await page.locator('.gateway-directory').getByRole('button', { name: /^Hermes Cloud/ }).click()
+  } else {
+    await page.getByRole('button', { name: 'More', exact: true }).click()
+    await page.getByRole('button', { name: 'Gateways', exact: true }).click()
+    await page.getByRole('button', { name: /^Hermes Cloud/ }).click()
+  }
   const panel = page.locator('.cloud-dialog')
   await panel.getByRole('button', { name: 'Sign in with Nous' }).press('Enter')
   await expect(panel).toContainText('Studio 1')
@@ -235,8 +241,9 @@ test('Cloud wake, hosted Desktop, compute, storage, team and lifecycle changes s
   const panel = await openCloud(app, page, true)
   const button = (name: string) => panel.getByRole('button', { name, exact: true })
   const events = () => app.evaluate(() => (globalThis as typeof globalThis & { cloudEvents: string[] }).cloudEvents)
+  const desktopAction = panel.getByRole('button', { name: /^Open hosted Desktop\b/ })
   await panel.getByRole('button', { name: /Marble/ }).click()
-  await expect(button('Open hosted Desktop')).toHaveCount(0)
+  await expect(desktopAction).toHaveCount(0)
   await expect(button('Connect to HQ')).toHaveCount(0)
   await expect(button('Stop agent')).toHaveCount(0)
   await expect(panel).toContainText('$1.5 per month')
@@ -261,7 +268,8 @@ test('Cloud wake, hosted Desktop, compute, storage, team and lifecycle changes s
   await expect(button('Connect to HQ')).toBeEnabled()
   await expect(button('Start agent')).toHaveCount(0)
   const shown = app.waitForEvent('window')
-  await button('Open hosted Desktop').click()
+  await expect(desktopAction).toContainText('until you sign out')
+  await desktopAction.click()
   const desktop = await shown
   await expect(desktop.getByRole('heading')).toHaveText('Fixture hosted desktop')
   expect(await desktop.evaluate(() => ['hq','process','require'].filter(key => key in window))).toEqual([])
@@ -269,7 +277,7 @@ test('Cloud wake, hosted Desktop, compute, storage, team and lifecycle changes s
     const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('data:text/html'))!
     return BrowserWindow.getAllWindows().every(w => w === win || w.webContents.session !== win.webContents.session)
   })).toBe(true)
-  await button('Open hosted Desktop').click()
+  await desktopAction.click()
   await expect.poll(events).toEqual(['start','desktop'])
   await page.bringToFront()
   await resize(520, 500)
@@ -364,4 +372,14 @@ test('Back and other clicks work while Hermes Cloud checks a starting agent in t
   await checking()
   await button('Back').click()
   await expect(button('Done')).toBeVisible({ timeout: 2000 })
+})
+
+test('Cloud can be reviewed inside General and returns to the original draft',async({hq:{app,page}})=>{
+  const panel=await openCloud(app,page,false,true)
+  await expect(panel).toHaveClass(/cloud-inline/)
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await panel.getByRole('button',{name:'Done',exact:true}).click()
+  await expect(panel).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#composer')).toHaveValue('An unsent local draft')
 })

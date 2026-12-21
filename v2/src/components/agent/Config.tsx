@@ -459,6 +459,7 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
   return (
     <div
       className={'config-item' + (draft ? ' edited' : '') + (multiline && !f.disabled ? ' long' : '')}
+      tabIndex={-1}
       data-key={key}
     >
       <div className="config-copy">
@@ -590,10 +591,12 @@ export function ConfigView({
   const fields = available.filter(f => has(config.drafts, f.key) || activeTerminalSetting(f.key, backend))
   const total = fields.filter((f) => f.custom).length
   const query = q.trim()
+  const prerequisite = available.some(f => f.key === query && !fields.includes(f)) ? 'terminal.backend' : ''
   const shown = fields.filter(
     (f) =>
-      (!group || categoryOf(f.key) === group) && (!custom || f.custom) && (!query || matchField(f, query)),
+      (!group || categoryOf(f.key) === group) && (!custom || f.custom) && (!query || f.key === prerequisite || matchField(f, query)),
   )
+  if (query) shown.sort((a, b) => Number(b.key === (prerequisite || query)) - Number(a.key === (prerequisite || query)))
   // Keep the everyday defaults together, ahead of provider-specific fields.
   const defaults = [
     'agent.reasoning_effort',
@@ -675,6 +678,9 @@ export function ConfigView({
               {custom && <Check size={13} />}Customized ({total})
             </button>
           </div>
+          {prerequisite && <p className="agent-copy" data-prerequisite={query}>
+            This image depends on the selected terminal backend.
+          </p>}
           {groups && data.issues.length > 0 && (
             <details className="config-issues">
               <summary>

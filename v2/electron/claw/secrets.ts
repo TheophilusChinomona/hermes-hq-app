@@ -219,6 +219,13 @@ export async function secrets(p: Page) {
           entry.updatedBy,
         ),
         editor(p, entries, entry),
+        entry.kind === 'env' && !!p.host.reveal && !sensitiveName.test(name) &&
+          typeof entry.value === 'string' && !hidden.test(entry.value) &&
+          p.edit('Show value','secrets.store.list',[],'Show ' + name + ' privately on this device.',async()=>{
+            await guard()
+            await p.host.reveal!(name,string(entry.value))
+            return 'Environment value hidden.'
+          },{sensitive:true}),
         entry.kind === 'env' &&
           typeof entry.value === 'string' &&
           !hidden.test(entry.value) &&

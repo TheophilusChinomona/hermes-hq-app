@@ -32,7 +32,7 @@ export function websiteOrigin(raw: unknown) {
   if (
     typeof raw !== 'string' ||
     raw.length > 2048 ||
-    /[\x00-\x20\\*?#]/.test(raw) ||
+    /[\x00-\x20\\*?#%]/.test(raw) ||
     !/^https:\/\/[^/]+\/?$/i.test(raw)
   )
     return

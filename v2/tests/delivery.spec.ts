@@ -20,6 +20,21 @@ test('an interrupted turn that reached the chat is settled without a second subm
   expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(1)
 })
 
+test('a matching message without the input ID requires review before a possible duplicate', async ({hq:{page,server}})=>{
+  await jasper(page)
+  server.interruptSubmit = 'unidentified'
+  const draft = page.locator('#composer')
+  await draft.fill('Check the seats')
+  await draft.press('Enter')
+  await expect(page.locator('.assistant .bubble').last()).toContainText('I received the notes.')
+  const delivery = page.locator('.delivery')
+  await delivery.getByRole('button', {name: 'Check delivery'}).click()
+  await expect(delivery.getByRole('alert')).toContainText('may duplicate')
+  await expect(delivery.getByRole('button', {name: 'Send anyway'})).toBeEnabled()
+  expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(1)
+  expect(await page.evaluate(()=>window.hq.call('recoveryList',undefined))).toHaveLength(1)
+})
+
 test('an identical previous turn cannot swallow an interrupted one after restart',async ({hq:{page,server}})=>{
   const sid='jasper-main', rows=server.threads.get(sid)!
   rows.push({row_id:rows.length+1,role:'user',text:'Yes',timestamp:Date.now()/1000})

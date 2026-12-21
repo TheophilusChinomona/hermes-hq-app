@@ -1,3 +1,4 @@
+import { PageActionField } from './PageActionField'
 import { conversationFrame, threadList } from '../threadViews'
 import { placeTone } from '../icons/catalog'
 import { useEffect,useMemo, useRef, useState } from 'react'
@@ -410,6 +411,7 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
             {busy ? <Spinner /> : 'Load earlier messages in this chat'}
           </button>
         ))}
+      <PageActionField page="artifacts" query={query} search={setQuery} />
     </div>
   )
 }

@@ -1,0 +1,58 @@
+diff --git a/hermes-hq-push/dashboard/plugin_api.py b/hermes-hq-push/dashboard/plugin_api.py
+--- a/hermes-hq-push/dashboard/plugin_api.py
++++ b/hermes-hq-push/dashboard/plugin_api.py
+@@ -980,7 +980,18 @@
+     ref: str = Field(default="", max_length=2000)
+ 
+ 
+-class SourceIn(BaseModel):
++class TaskCalendarIn(BaseModel):
++    zone: str = Field(max_length=100)
++    due: str = Field(max_length=40)
++    repeat: str = Field(max_length=32)
++    rev: int = Field(strict=True, ge=1)
++
++
++class TaskCalendarEditIn(BaseModel):
++    hq_recurrence: TaskCalendarIn | None = None
++
++
++class SourceIn(TaskCalendarEditIn):
+     """Where the app's own ``POST`` came from — stored verbatim on the task (``task["source"]``) so an importer
+     can tell its own earlier adds apart from everything else. ``kind: "reminders"`` (plus ``reminder_id``, the
+     EKReminder id) is Import from Reminders checking for a reminder it already added as a task, before adding it
+@@ -1001,7 +1012,7 @@
+     who: str = Field(default="me", pattern="^(me|bot|together)$")
+     bot: str | None = Field(default=None, max_length=64)
+     due: str | None = Field(default=None, max_length=40)
+-    repeat: str | None = Field(default=None, pattern="^(daily|weekdays|weekly|monthly|yearly)$")
++    repeat: str | None = Field(default=None, pattern="^(daily|weekdays|weekly|monthly|yearly|(every|after):[1-9][0-9]{0,2}:(day|week|month|year)s?)$")
+     prep: bool = False
+     steps: list[StepIn] = Field(default_factory=list, max_length=50)
+     source: SourceIn | None = None
+@@ -1029,6 +1040,7 @@
+ 
+ 
+ class TaskPatchIn(BaseModel):
++    source: TaskCalendarEditIn | None = None
+     rev: int
+     title: str | None = Field(default=None, max_length=200)
+     notes: str | None = Field(default=None, max_length=4000)
+@@ -1037,7 +1049,7 @@
+     status: str | None = Field(default=None, pattern="^(open|working|ready|needs_you|done)$")
+     status_note: str | None = Field(default=None, max_length=160)
+     due: str | None = Field(default=None, max_length=40)
+-    repeat: str | None = Field(default=None, pattern="^(daily|weekdays|weekly|monthly|yearly)$")
++    repeat: str | None = Field(default=None, pattern="^(daily|weekdays|weekly|monthly|yearly|(every|after):[1-9][0-9]{0,2}:(day|week|month|year)s?)$")
+     prep: bool | None = None
+     steps: list[StepIn] | None = None
+     made: list[MadeIn] | None = None
+@@ -1182,7 +1194,7 @@
+     defaults to ``{"kind": "app"}``; Import from Reminders sends ``{"kind": "reminders", "reminder_id": ...}``
+     instead, so a later import can tell its own earlier adds apart from everything else and skip them."""
+     fields = body.model_dump(exclude={"source"})
+-    source = body.source.model_dump() if body.source else {"kind": "app"}
++    source = body.source.model_dump(exclude_none=True) if body.source else {"kind": "app"}
+     try:
+         return _tasks_store().create(fields, created_by="you", source=source)
+     except tasks.TaskError as error:

@@ -5,7 +5,7 @@ export type CloudState = { keySet: boolean; all: boolean; canApplyAll: boolean; 
 export type CloudEdit = { before: CloudState } & (
   { kind: 'key'; key: string } | { kind: 'forget' } | { kind: 'all'; enabled: boolean }
 )
-export async function browserCloud(http: GatewayHttp, edit?: CloudEdit) {
+export async function browserCloud(http: GatewayHttp, edit?: CloudEdit, checkViewers?: (base: string) => Promise<void>) {
   const profile = 'default',
     path = watchBase + '/cloud'
   const health = await http({ profile, path: watchBase + '/health' })
@@ -46,6 +46,7 @@ export async function browserCloud(http: GatewayHttp, edit?: CloudEdit) {
   )
     body = { all: edit.enabled }
   else throw Error('Check the cloud key and Bot scope.')
+  if ('all' in body) await checkViewers?.(watchBase)
   const result = parse(await http({ profile, path, method: 'POST', body, timeout: 120000 }))
   if ('key' in body ? result.keySet !== !!body.key : result.all !== body.all)
     throw Error('Refresh to verify cloud settings.')

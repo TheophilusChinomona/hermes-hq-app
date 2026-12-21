@@ -72,7 +72,7 @@ test('endpoint discovery, saved keys and changed destinations stay separate', as
   )
   await assert.rejects(editEndpoint(api, { ...q, before: { ...before, model: 'old' } }))
   assert.equal(calls.filter((c) => c.method === 'POST').length, 0)
-  assert.deepEqual(await editEndpoint(api, { ...q, test: true }), ['alpha'])
+  assert.deepEqual(await editEndpoint(api, { ...q, test: true }), { url: before.url, models: ['alpha'], details: [] })
   assert.equal(calls.at(-1)?.path, '/api/providers/custom-endpoints/validate')
   await editEndpoint(api, q)
   assert.equal(calls.at(-1)?.profile, profile)

@@ -20,3 +20,13 @@ export function displayText(value:string){
     return n>=32&&n<=126||n>=160&&n<=255?n:0x01000000+n
  })
 }
+
+// RFB ClientCutText carries Latin-1 bytes and a big-endian length.
+export function cutText(text: string) {
+  if (!text.length || text.length > 262144 || /[^\x01-\xff]/.test(text)) return
+  const message = new Uint8Array(8 + text.length)
+  message[0] = 6
+  new DataView(message.buffer).setUint32(4, text.length)
+  for (let i = 0; i < text.length; i++) message[8 + i] = text.charCodeAt(i)
+  return message
+}

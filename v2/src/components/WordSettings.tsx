@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { pref, useHQ } from '../store'
 import { liveWordsKey, wordsMode, type Recognition, type LanguageStatus } from '../shared/liveWords'
-import { Row, Select, Spinner } from './ui'
+import { Row, Select, Spinner, Toggle } from './ui'
 
 const languages: [string, string][] = [
   ['system', 'System language'],
@@ -102,7 +102,7 @@ export function WordSettings({ remote, mac }: { remote: boolean; mac: boolean })
       <Row
         detail={
           mode === 'mac'
-            ? 'Recognize on this Mac as you speak. No audio is sent for transcription. Voice memos still include audio when sent.'
+            ? 'Recognize on this Mac as you speak. Voice memos still include audio when sent.'
             : mode === 'gateway'
               ? 'Stream audio to this Bot’s gateway as you speak. If the stream fails, its speech service receives the completed clip. Charges may apply.'
               : mode === 'preview'
@@ -125,6 +125,12 @@ export function WordSettings({ remote, mac }: { remote: boolean; mac: boolean })
       >
         Live words
       </Row>
+      {mode === 'mac' && p.gatewayTranscription && (
+        <Row detail="If this Mac returns no transcript, send the completed clip to the gateway’s speech service. Charges may apply."
+          right={<Toggle label="Gateway fallback" on={!!p.gatewayFallback} change={gatewayFallback => pref({gatewayFallback})}/>}>
+          Gateway fallback
+        </Row>
+      )}
       {mode === 'mac' && (
         <SpeechModel key={p.recognitionLanguage} language={p.recognitionLanguage || 'system'} />
       )}

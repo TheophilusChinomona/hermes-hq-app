@@ -95,7 +95,7 @@ export class PhoneFixture {
         }
         return ok([this.assistant])
       case 'ai/assistants/asst1':
-        if (init.method === 'POST') this.assistant.telephony_settings = body.telephony_settings
+        if (init.method === 'POST') Object.assign(this.assistant, body)
         return Response.json(this.assistant)
       case 'call_control_applications':
         if (init.method === 'POST') {

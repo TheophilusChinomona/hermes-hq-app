@@ -5,6 +5,7 @@ import {pref,toggle,useHQ} from '../store'
 import {Row,Section,Toggle} from './ui'
 
 export function SyncSettings(){
+ const desktop=useHQ(s=>s.prefs.desktopModels===true)
  const enabled=useHQ(s=>s.prefs.synced)
  const status=useHQ(s=>s.syncStatus)
  const host=useHQ(s=>s.host)
@@ -31,7 +32,11 @@ export function SyncSettings(){
         <button className="primary" disabled={!!host?.readOnly||status?.busy} onClick={()=>switchValue(k)}>Enable sync</button></div>
      </div>}
    </div>)}
-   {!!enabled.length && <Row action={connected && !host?.readOnly && !status?.busy?syncNow:undefined}
+   <Row detail={'Share favorite models, folded providers, presets and visibility with ' +
+     (host?.gatewayName ? 'the Hermes web app on this gateway.' : 'Hermes Desktop on this Mac.')}
+     right={<Toggle label="Sync Hermes Desktop models" on={desktop} disabled={status?.busy || !desktop && !!host?.readOnly}
+       change={desktopModels=>pref({desktopModels})}/>}>Sync Hermes Desktop models</Row>
+   {(desktop || !!enabled.length) && <Row action={connected && !host?.readOnly && !status?.busy?syncNow:undefined}
      detail={host?.readOnly?'Paused in read-only mode.':!connected?'Waiting for a connection.':status?.message|| (status?.at?'Last synced '+new Date(status.at).toLocaleString():'Waiting for first sync.')}>
      {status?.busy?'Syncing…':'Sync now'}
    </Row>}

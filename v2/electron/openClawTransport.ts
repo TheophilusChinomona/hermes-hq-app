@@ -66,9 +66,11 @@ function secret(value: unknown): value is string {
   )
 }
 
-const chatScopes = ['operator.read', 'operator.write', 'operator.approvals']
+const chatScopes = ['operator.read', 'operator.write', 'operator.approvals', 'operator.questions']
+export const clientCapabilities = ['agent-kind', 'tool-events', 'approvals', 'exec-approvals', 'terminal-offset-seq',
+  'usage-refreshing', 'skill-curator-live-inventory', 'terminal-session-metadata', 'terminal-upload-path-style']
 const managementScopes = [...chatScopes,'operator.admin']
-const deviceScopes = [...chatScopes, 'operator.sessions.read', 'operator.sessions.write', 'operator.questions']
+const deviceScopes = [...chatScopes, 'operator.sessions.read', 'operator.sessions.write']
 
 export function isOpenClawCredentials(value: unknown): value is OpenClawCredentials {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -179,7 +181,7 @@ function connectParams(credentials: OpenClawCredentials, challenge: Record<strin
     client,
     role,
     scopes,
-    caps: ['agent-kind', 'tool-events', 'approvals', 'exec-approvals', 'terminal-offset-seq'],
+    caps: clientCapabilities,
     device: { id, publicKey, nonce, signedAt, signature },
     auth:
       token || password || bootstrapToken || deviceToken

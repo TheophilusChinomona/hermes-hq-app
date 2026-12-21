@@ -38,12 +38,25 @@ export class ComposioGateway {
     if (!Array.isArray(response.profiles)) throw Error(changed)
     const profiles = response.profiles.map(record)
     const home = profiles.find((p) => p.name === 'default')
-    if (!home) throw Error(changed)
+    if (!home || profiles.filter((p) => p.name === 'default').length !== 1) throw Error(changed)
     const identity = createHash('sha256')
       .update(JSON.stringify([this.owner('default'), response.install_id ?? '']))
       .digest('hex')
-    const shared = connection(record(home.ui_meta)[field])
-    const version = home.ui_meta_revisions ? Number(record(home.ui_meta_revisions)[field] ?? 0) : undefined
+    if (home.ui_meta != null && (typeof home.ui_meta !== 'object' || Array.isArray(home.ui_meta)))
+      throw Error(changed)
+    const raw = record(home.ui_meta)[field]
+    const shared = connection(raw)
+    if (raw != null && !shared) throw Error(changed)
+    const revisions = home.ui_meta_revisions
+    if (revisions !== undefined && (!revisions || typeof revisions !== 'object' || Array.isArray(revisions)))
+      throw Error(changed)
+    const revision = record(revisions)[field]
+    if (
+      revision !== undefined &&
+      (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0)
+    )
+      throw Error(changed)
+    const version = revisions === undefined ? undefined : Number(revision ?? 0)
     const names = profiles
       .map((p) => string(p.name))
       .filter((p) => p !== 'all' && validProfile(p))
@@ -106,7 +119,22 @@ export class ComposioGateway {
       !['on', 'disabled'].includes((await this.grant(profile, g.shared.sessionId)).state)
     )
       throw Error(changed)
+    if (!(await this.keyPresent(profile)) || this.token(await this.gateway()) !== this.token(g))
+      throw Error(changed)
     return this.reveal(profile)
+  }
+  private async keyPresent(profile: string) {
+    const identity = this.owner(profile)
+    if (!identity) throw Error(changed)
+    const answer = await this.http({ profile, path: '/api/env', includeDefaultProfile: true })
+    if (this.owner(profile) !== identity) throw Error(changed)
+    if (!Object.keys(answer).some((k) => typeof record(answer[k]).is_set === 'boolean'))
+      throw Error('Could not verify this Bot’s environment.')
+    const field = record(answer[key])
+    if (key in answer && typeof field.is_set !== 'boolean') throw Error(changed)
+    if (field.managed === true || field.read_only === true || field.channel_managed === true)
+      throw Error('This Bot’s project key is managed by the host.')
+    return field.is_set === true
   }
   private async reveal(profile: string) {
     const identity = this.owner(profile)
@@ -137,14 +165,9 @@ export class ComposioGateway {
     const request = { profile, path: '/api/env', includeDefaultProfile: true }
     const env = async () => {
       validate()
-      const answer = await this.http(request)
+      const present = await this.keyPresent(profile)
       validate()
-      if (!Object.keys(answer).some((k) => typeof record(answer[k]).is_set === 'boolean'))
-        throw Error('Could not verify this Bot’s environment.')
-      const field = record(answer[key])
-      if (field.managed === true || field.read_only === true)
-        throw Error('This Bot’s project key is managed by the host.')
-      return field.is_set === true
+      return present
     }
     const set = await env()
     if (on && set)
@@ -152,7 +175,7 @@ export class ComposioGateway {
     const erase = async () => {
       validate()
       // The key may have been replaced outside this app. Never erase another project’s key.
-      if ((await this.reveal(profile)) !== project.key)
+      if (!(await env()) || (await this.reveal(profile)) !== project.key)
         throw Error('The server was removed. A different project key remains in Vault & keys.')
       validate()
       const reply = await this.http({ ...request, method: 'DELETE', body: { key } })
@@ -161,7 +184,8 @@ export class ComposioGateway {
     if (on) {
       const saved = await this.http({ ...request, method: 'PUT', body: { key, value: project.key } })
       validate()
-      if (saved.ok === false || !(await env())) throw Error('The gateway did not save the project key.')
+      if (saved.ok === false || !(await env()) || (await this.reveal(profile)) !== project.key)
+        throw Error('The gateway did not save the project key.')
       try {
         if ((await this.grant(profile, project.sessionId)).revision !== grant.revision) throw Error(changed)
         const result = await this.call(profile, 'mcp.servers.add', {
@@ -180,8 +204,12 @@ export class ComposioGateway {
       }
     } else {
       if ((await this.grant(profile, project.sessionId)).revision !== grant.revision) throw Error(changed)
+      if (set && (await this.reveal(profile)) !== project.key)
+        throw Error('This Bot has a different project key. Review it in Vault & keys.')
+      validate()
       const result = await this.call(profile, 'mcp.servers.remove', { profile, name })
       if (!result.removed) throw Error('The server removal was not confirmed. Check the Bot’s MCP servers.')
+      if ((await this.grant(profile, project.sessionId)).state !== 'off') throw Error(changed)
       if (set) await erase()
     }
     validate()

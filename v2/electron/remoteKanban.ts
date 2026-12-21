@@ -1,0 +1,511 @@
+import { createHmac, randomBytes } from 'node:crypto'
+import type { AgentOps, BoardInfo, CardEstimate, TaskDetail, TaskInfo } from '../src/shared/agent'
+import type { ChatCard } from '../src/shared/kanbanCards'
+import { record, string } from '../src/shared/identity'
+import { maskSecrets } from '../src/shared/maskSecrets'
+import { GatewayHttpError, type GatewayBytes, type GatewayHttp, type GatewayUpload } from './gatewayHttp'
+import type { Profiles } from './profiles'
+
+type Row = Record<string, unknown>
+const base = '/api/plugins/kanban'
+const seg = (id: string) => encodeURIComponent(id)
+const validBoard = (slug: string) => /^[a-z][a-z0-9_-]{0,47}$/.test(slug)
+const validTaskId = (id: string) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)
+const rows = (v: unknown): Row[] => (Array.isArray(v) ? v.map(record) : [])
+const safe = (v: unknown, max: number) => maskSecrets(string(v)).slice(0, max)
+const hasSecret = (v: string) => maskSecrets(v) !== v
+const num = (v: unknown, fallback = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
+
+function boardTasks(payload: Row, archived: boolean): Row[] {
+  const columns = rows(payload.columns)
+  const out: Row[] = []
+  for (const col of columns) {
+    const isArchived = col.name === 'archived'
+    if (archived !== isArchived) continue
+    for (const task of rows(col.tasks)) out.push(task)
+  }
+  out.sort(
+    (a, b) =>
+      num(b.priority) - num(a.priority) ||
+      num(a.created_at) - num(b.created_at) ||
+      string(a.id).localeCompare(string(b.id)),
+  )
+  return out
+}
+
+function projectTaskInfo(task: Row): TaskInfo {
+  return {
+    id: string(task.id),
+    title: safe(task.title, 512),
+    status: string(task.status) || 'todo',
+    priority: num(task.priority),
+    assignee: string(task.assignee) || null,
+    body: safe(task.body, 2200) || null,
+    result: safe(task.result, 1000) || null,
+  }
+}
+
+function multipartFile(name: string, data: Buffer) {
+  const cleanName = name.replace(/[\r\n"\\]/g, '_').replace(/^.*[\\/]/, '').trim() || 'attachment'
+  const boundary = '----hqbot-' + randomBytes(12).toString('hex')
+  const head = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${cleanName}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+    'utf8',
+  )
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    rawBody: Buffer.concat([head, data, tail]),
+  }
+}
+
+function priorLane(events: Row[], task: Row): string | null {
+  if (task.status !== 'archived') return null
+  const recent = events.slice(-2)
+  if (recent.length === 2) {
+    const prev = recent[0]
+    if (prev.kind === 'completed' && task.completed_at != null) return 'done'
+    if (prev.kind === 'archive_requested') {
+      const payload = record(prev.payload)
+      const from = string(payload.from)
+      if (['done', 'blocked', 'scheduled', 'review', 'ready', 'triage', 'todo'].includes(from)) return from
+    }
+  }
+  return null
+}
+
+function describeEvent(event: Row) {
+  const payload = record(event.payload)
+  return safe(
+    ['author', 'by', 'assignee', 'reason', 'to', 'summary', 'filename']
+      .map((k) => string(payload[k]))
+      .filter(Boolean)
+      .join(' · '),
+    320,
+  )
+}
+
+export function remoteKanban(
+  http: GatewayHttp,
+  bytes: GatewayBytes,
+  upload: GatewayUpload,
+  profiles: Pick<Profiles, 'known'>,
+  owner: (profile: string) => string | undefined,
+  writable: () => boolean = () => true,
+) {
+  const secret = randomBytes(32)
+  let queue: Promise<unknown> = Promise.resolve()
+  const serialized = <T>(fn: () => Promise<T>): Promise<T> => {
+    const work = queue.catch(() => {}).then(fn)
+    queue = work
+    return work
+  }
+
+  function ensureOwner(profile: string) {
+    const id = owner('default') ?? owner(profile)
+    if (!id) throw Error('Reconnect to this gateway before opening Kanban.')
+    return id
+  }
+
+  const digest = (identity: string, scope: string, value: unknown) =>
+    createHmac('sha256', secret)
+      .update(JSON.stringify([identity, scope, value]))
+      .digest('hex')
+
+  async function json(
+    profile: string,
+    path: string,
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET',
+    query?: Record<string, string>,
+    body?: unknown,
+    timeout?: number,
+  ) {
+    const identity = ensureOwner(profile)
+    try {
+      const res = await http({
+        profile: 'default',
+        path: base + path,
+        method,
+        query,
+        body,
+        timeout,
+        includeDefaultProfile: true,
+        current: () => (owner('default') ?? owner(profile)) === identity,
+      })
+      if ((owner('default') ?? owner(profile)) !== identity)
+        throw Error('The connection changed. Refresh Kanban and try again.')
+      return res
+    } catch (e) {
+      if (e instanceof GatewayHttpError && e.status === 409)
+        throw Error('The task changed. Refresh before editing it.')
+      throw e
+    }
+  }
+
+  async function nudge(profile: string, board: string) {
+    await json(profile, '/dispatch', 'POST', board ? { board } : undefined, {}).catch(() => {})
+  }
+
+  async function readBoardInfo(profile: string, choice: string | undefined, archived: boolean, offset: number): Promise<BoardInfo> {
+    const identity = ensureOwner(profile)
+    const listed = await json(profile, '/boards')
+    const boards = rows(listed.boards)
+      .map((b) => ({ slug: string(b.slug), name: safe(b.name, 90) || string(b.slug) }))
+      .filter((b) => !!b.slug)
+    const current = string(listed.current) || 'default'
+    const slug = choice && boards.some((b) => b.slug === choice) ? choice : boards.some((b) => b.slug === current) ? current : 'default'
+    const raw = await json(profile, '/board', 'GET', {
+      ...(slug !== 'default' ? { board: slug } : {}),
+      ...(archived ? { include_archived: 'true' } : {}),
+    })
+    const all = boardTasks(raw, archived)
+    const page = all.slice(offset, offset + 500)
+    const instance = digest(identity, 'board-instance', slug)
+    const revision = digest(identity, 'board-rev:' + slug, [raw.latest_event_id, all.map((t) => [t.id, t.status, t.priority, t.title, t.assignee])])
+    return {
+      board: slug,
+      instance,
+      boards: boards.length ? boards : [{ slug: 'default', name: 'Default' }],
+      tasks: page.map(projectTaskInfo),
+      writable: writable(),
+      revision,
+      more: all.length > offset + 500,
+    }
+  }
+
+  async function readTaskDetail(profile: string, board: string, tid: string) {
+    const identity = ensureOwner(profile)
+    const query = board && board !== 'default' ? { board } : undefined
+    const raw = await json(profile, `/tasks/${seg(tid)}`, 'GET', query)
+    const logRes = await json(profile, `/tasks/${seg(tid)}/log`, 'GET', { ...(query ?? {}), tail: '20000' }).catch(
+      () => ({ content: '' }),
+    )
+    const task = record(raw.task)
+    const comments = rows(raw.comments)
+    const events = rows(raw.events)
+    const attachments = rows(raw.attachments)
+    const runs = rows(raw.runs)
+    const linkTasks = rows(raw.link_tasks)
+    const links = record(raw.links)
+    const parentIds = new Set(Array.isArray(links.parents) ? links.parents.map(string) : [])
+    const childIds = new Set(Array.isArray(links.children) ? links.children.map(string) : [])
+    const revision = digest(identity, `task-rev:${board}:${tid}`, [
+      task,
+      comments.length,
+      events.at(-1)?.id,
+      attachments.map((a) => a.id),
+      runs.length,
+    ])
+    const title = safe(task.title, 512)
+    const body = safe(task.body, 32000)
+    const detail: TaskDetail = {
+      id: string(task.id) || tid,
+      title,
+      body,
+      result: safe(task.result, 12000),
+      priority: num(task.priority),
+      assignee: string(task.assignee) || null,
+      status: string(task.status) || 'todo',
+      editable:
+        body.length <= 32000 &&
+        title.length <= 240 &&
+        !task.claim_lock &&
+        !hasSecret(string(task.title)) &&
+        !hasSecret(string(task.body)),
+      revision,
+      writable: writable(),
+      log: safe(logRes.content, 20000),
+      restoreLane: priorLane(events, task),
+      skills: Array.isArray(task.skills) ? task.skills.map(string).filter(Boolean) : [],
+      goalMode: task.goal_mode === true,
+      parents: linkTasks.filter((t) => parentIds.has(string(t.id))).map(projectTaskInfo),
+      children: linkTasks.filter((t) => childIds.has(string(t.id))).map(projectTaskInfo),
+      events: events.slice(-100).map((e) => ({
+        id: num(e.id),
+        kind: string(e.kind),
+        at: num(e.created_at),
+        detail: describeEvent(e),
+      })),
+      files: attachments.map((a) => ({
+        id: num(a.id),
+        name: safe(a.filename, 200),
+        size: num(a.size),
+        at: num(a.created_at),
+      })),
+      comments: comments.slice(-90).map((c) => ({
+        id: num(c.id),
+        author: safe(c.author, 80),
+        body: safe(c.body, 12000),
+        at: num(c.created_at),
+      })),
+      runs: runs.slice(-50).map((r) => ({
+        id: num(r.id),
+        profile: string(r.profile) || undefined,
+        status: string(r.status),
+        at: num(r.started_at),
+        summary: safe(r.summary || r.error, 2800),
+      })),
+    }
+    return { detail, rawTask: task, attachments }
+  }
+
+  return {
+    agentBoard: (q: AgentOps['agentBoard'][0]): Promise<BoardInfo> =>
+      serialized(async () => {
+        if ([q.newBoard, q.create, q.manage].filter((v) => v != null).length > 1)
+          throw Error('Choose one board operation.')
+        if (q.create?.assignee && !profiles.known(q.create.assignee))
+          throw Error('Choose an existing Bot.')
+        const offset = Number.isInteger(q.offset) && (q.offset ?? 0) >= 0 ? q.offset! : 0
+        if (q.newBoard) {
+          if (!writable()) throw Error('This board is read only.')
+          const slug = q.newBoard.slug,
+            name = q.newBoard.name.trim()
+          if (!validBoard(slug) || !name || name.length > 90 || slug === 'default')
+            throw Error('Start the board ID with a lowercase letter. Use letters, digits, dashes and underscores.')
+          await json(q.profile, '/boards', 'POST', undefined, { slug, name })
+          return readBoardInfo(q.profile, slug, false, 0)
+        }
+        if (q.manage) {
+          const info = await readBoardInfo(q.profile, q.board, false, 0)
+          if (!info.writable || q.board !== info.board || q.manage.revision !== info.revision)
+            throw Error('This board changed or is read only. Refresh before editing.')
+          if (q.manage.action === 'rename') {
+            const name = q.manage.name.trim()
+            if (!name || name.length > 90 || hasSecret(name)) throw Error('Enter a board name.')
+            await json(q.profile, `/boards/${seg(info.board)}`, 'PATCH', undefined, { name })
+            return readBoardInfo(q.profile, info.board, false, 0)
+          }
+          if (info.board === 'default' || q.manage.confirm !== info.board)
+            throw Error('Type the board ID. The default board cannot be removed.')
+          await json(
+            q.profile,
+            `/boards/${seg(info.board)}`,
+            'DELETE',
+            q.manage.action === 'remove' ? { delete: 'true' } : undefined,
+          )
+          return readBoardInfo(q.profile, 'default', false, 0)
+        }
+        let saved: BoardInfo['saved'] = null
+        if (q.create) {
+          const info = await readBoardInfo(q.profile, q.board, false, 0)
+          if (!info.writable || q.board !== info.board)
+            throw Error('This board changed or is read only. Refresh before editing.')
+          if (q.create.instance && q.create.instance !== info.instance)
+            throw Error('This board was replaced. Review the new board before creating a task.')
+          const title = q.create.title.trim(),
+            body = q.create.body.trim()
+          if (!title || title.length > 240 || body.length > 32000 || hasSecret(title) || hasSecret(body))
+            throw Error('Choose a writable board and omit credentials.')
+          const created = await json(
+            q.profile,
+            '/tasks',
+            'POST',
+            info.board !== 'default' ? { board: info.board } : undefined,
+            {
+              title,
+              body,
+              assignee: q.create.assignee || null,
+              priority: q.create.priority ?? 0,
+              triage: q.create.lane !== 'ready',
+              goal_mode: q.create.goalMode === true,
+              skills: q.create.skills?.length ? q.create.skills : undefined,
+              parents: q.create.parents ?? [],
+              idempotency_key: `hq-bot:${q.create.id}`,
+            },
+          )
+          const task = record(created.task)
+          const id = string(task.id)
+          const lane = q.create.lane ?? 'blocked'
+          let status = string(task.status)
+          if (lane === 'blocked' && validTaskId(id) && status === 'triage') {
+            const blocked = await json(
+              q.profile,
+              `/tasks/${seg(id)}`,
+              'PATCH',
+              info.board !== 'default' ? { board: info.board } : undefined,
+              { status: 'blocked' },
+            ).catch(() => undefined)
+            const updated = record(blocked?.task)
+            if (updated.id === id && updated.status === 'blocked') status = 'blocked'
+          }
+          saved = { id, status: status || 'unconfirmed', replayed: false }
+          if (lane === 'ready' && validTaskId(id)) await nudge(q.profile, info.board)
+        }
+        const result = await readBoardInfo(q.profile, q.board, q.archived === true, offset)
+        return saved ? { ...result, saved } : result
+      }),
+
+    agentTask: (q: AgentOps['agentTask'][0]): Promise<TaskDetail> =>
+      serialized(async () => {
+        if (!validTaskId(q.id)) throw Error('Select a card on this board.')
+        const board = q.board || 'default'
+        const query = board !== 'default' ? { board } : undefined
+        if (!q.change) return (await readTaskDetail(q.profile, board, q.id)).detail
+        if (!writable()) throw Error('This board is read only.')
+        const { detail, rawTask } = await readTaskDetail(q.profile, board, q.id)
+        if (q.change.revision !== detail.revision)
+          throw Error('The task changed. Refresh before editing it.')
+        const c = q.change
+        if (c.action === 'assign' && c.assignee && !profiles.known(c.assignee))
+          throw Error('Choose an existing Bot.')
+        if (c.action === 'comment') {
+          const text = c.text.trim()
+          if (!text || text.length > 16000 || hasSecret(text))
+            throw Error('Enter a short note without credentials.')
+          await json(q.profile, `/tasks/${seg(q.id)}/comments`, 'POST', query, { author: 'user', body: text })
+        } else if (c.action === 'reclaim') {
+          const text = c.text.trim()
+          if (!text || hasSecret(text)) throw Error('Enter a short note without credentials.')
+          await json(q.profile, `/tasks/${seg(q.id)}/reclaim`, 'POST', query, { reason: text })
+          await nudge(q.profile, board)
+        } else if (c.action === 'attach') {
+          const data = Buffer.from(c.data, 'base64')
+          if (!data.length || data.length > 25 * 1024 * 1024) throw Error('Choose a file up to 25 MB.')
+          const identity = ensureOwner(q.profile)
+          const body = multipartFile(c.name, data)
+          await upload({
+            profile: 'default',
+            path: `${base}/tasks/${seg(q.id)}/attachments`,
+            method: 'POST',
+            query,
+            contentType: body.contentType,
+            rawBody: body.rawBody,
+            includeDefaultProfile: true,
+            timeout: 120_000,
+            current: () => (owner('default') ?? owner(q.profile)) === identity,
+          })
+        } else if (c.action === 'delete') {
+          if (rawTask.status !== 'archived') throw Error('Archive this card before deleting it.')
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'DELETE', query)
+          return { ...detail, status: 'deleted', filesLeft: false }
+        } else if (c.action === 'edit') {
+          const title = c.title.trim(),
+            body = c.body.trim()
+          if (!title || title.length > 240 || body.length > 32000 || hasSecret(title) || hasSecret(body))
+            throw Error('Check the task title, description and priority.')
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, {
+            title,
+            body,
+            priority: c.priority,
+          })
+          await nudge(q.profile, board)
+        } else if (c.action === 'assign') {
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { assignee: c.assignee || '' })
+          await nudge(q.profile, board)
+        } else if (c.action === 'move') {
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: c.lane })
+          await nudge(q.profile, board)
+        } else if (c.action === 'requeue') {
+          const text = c.text.trim()
+          if (!text || hasSecret(text)) throw Error('Enter a short note without credentials.')
+          await json(q.profile, `/tasks/${seg(q.id)}/comments`, 'POST', query, { author: 'user', body: text })
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'ready' })
+          await nudge(q.profile, board)
+        } else if (c.action === 'block') {
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'blocked', reason: c.text.trim() })
+        } else if (c.action === 'unblock') {
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'ready' })
+          await nudge(q.profile, board)
+        } else if (c.action === 'complete') {
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'done', result: c.text.trim() })
+          await nudge(q.profile, board)
+        } else if (c.action === 'archive') {
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'archived' })
+        } else if (c.action === 'restore') {
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: c.lane })
+          await nudge(q.profile, board)
+        } else {
+          throw Error('Unknown task action.')
+        }
+        return (await readTaskDetail(q.profile, board, q.id)).detail
+      }),
+
+    agentCardEstimate: async (q: AgentOps['agentCardEstimate'][0]): Promise<CardEstimate> => {
+      if (!validTaskId(q.id)) throw Error('Select a card on this board.')
+      const board = q.board || 'default'
+      const { detail, rawTask } = await readTaskDetail(q.profile, board, q.id)
+      if (q.revision !== detail.revision) throw Error('This card changed. Refresh before estimating.')
+      if (hasSecret(string(rawTask.title)) || hasSecret(string(rawTask.body)))
+        throw Error('Omit credentials before estimating.')
+      const res = await json(
+        q.profile,
+        `/tasks/${seg(q.id)}/estimate`,
+        'POST',
+        board !== 'default' ? { board } : undefined,
+        {},
+        75_000,
+      )
+      if (res.ok !== true) throw Error('Hermes could not estimate this card. Check the auxiliary model configuration.')
+      return {
+        tokens: num(res.est_tokens),
+        complexity: safe(res.complexity, 40),
+        model: safe(res.model, 120),
+        rationale: safe(res.rationale, 1200),
+      }
+    },
+
+    agentCardEvidence: async (q: AgentOps['agentCardEvidence'][0]) => {
+      if (!validTaskId(q.id)) throw Error('Select a card on this board.')
+      const board = q.board || 'default'
+      const { attachments } = await readTaskDetail(q.profile, board, q.id)
+      const file = attachments.find((a) => num(a.id) === q.file)
+      if (!file) throw Error('Choose an attachment up to 25 MB on this card.')
+      const identity = ensureOwner(q.profile)
+      const data = await bytes({
+        profile: 'default',
+        path: `${base}/attachments/${seg(String(q.file))}`,
+        query: board !== 'default' ? { board } : undefined,
+        includeDefaultProfile: true,
+        timeout: 120_000,
+        current: () => (owner('default') ?? owner(q.profile)) === identity,
+      })
+      return { name: safe(file.filename, 200) || 'attachment', data: data.toString('base64') }
+    },
+
+    agentChatCards: async ({ profile }: AgentOps['agentChatCards'][0]): Promise<ChatCard[]> => {
+      ensureOwner(profile)
+      const listed = await json(profile, '/boards')
+      const slugs = rows(listed.boards).map((b) => string(b.slug)).filter(Boolean)
+      const cards: ChatCard[] = []
+      const active = new Set(['running', 'review', 'ready', 'todo', 'scheduled'])
+      let next = 0
+      async function worker() {
+        while (next < slugs.length) {
+          const slug = slugs[next++]
+          const raw = await json(profile, '/board', 'GET', slug !== 'default' ? { board: slug } : undefined).catch(() => undefined)
+          if (!raw) continue
+          const all = boardTasks(raw, false)
+          const byId = new Map(all.map((t) => [string(t.id), t]))
+          for (const task of all) {
+            const sid = string(task.session_id)
+            const status = string(task.status)
+            if (!sid || !active.has(status)) continue
+            if ((status === 'todo' || status === 'scheduled') && !string(task.assignee)) continue
+            const waitingOn =
+              status === 'todo' && Array.isArray(task.parents)
+                ? task.parents.map((p) => string(byId.get(string(p))?.title)).find(Boolean) ?? ''
+                : ''
+            cards.push({
+              board: slug,
+              id: string(task.id),
+              sessionId: sid,
+              title: safe(task.title, 512),
+              status: status as ChatCard['status'],
+              assignee: string(task.assignee) || null,
+              startedAt: typeof task.current_run_started_at === 'number' ? task.current_run_started_at : num(task.started_at) || null,
+              createdAt: num(task.created_at) || null,
+              waitingOn: safe(waitingOn, 512),
+            })
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(3, slugs.length) }, worker))
+      return cards
+    },
+  } satisfies {
+    [K in 'agentBoard' | 'agentTask' | 'agentCardEstimate' | 'agentCardEvidence' | 'agentChatCards']: (
+      q: AgentOps[K][0],
+    ) => Promise<AgentOps[K][1]>
+  }
+}

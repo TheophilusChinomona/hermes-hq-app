@@ -1,3 +1,4 @@
+import { useWallpapers } from './wallpaper'
 import { useShallow } from 'zustand/react/shallow'
 import { isRemote } from './shared/availability'
 import { needsReauth } from './shared/gateways'
@@ -9,6 +10,8 @@ import {usePluginUpdateChecks} from './pluginUpdates'
 import {startUtility} from './utilityWindows'
 import {useDesktopKeys,escapeChat} from './desktopKeys'
 import { useTaskReminders } from './components/TaskReminders'
+import { useGatewayTheme } from './components/GatewayTheme'
+import { ReplyPeek } from './components/ReplyPeek'
 import { SessionUndo } from './components/SessionUndo'
 import { Welcome } from './components/Welcome'
 import { Gateways } from './components/Gateways'
@@ -240,6 +243,8 @@ function applyColors(value: string, dark: boolean, face?: HeadColor) {
   setVar('--bot-color', value)
 }
 function App() {
+  useGatewayTheme()
+  useWallpapers()
   useTaskReminders()
   useKanbanCards()
   useRefreshLinkedBots()
@@ -336,7 +341,6 @@ function App() {
     setAttr('uiCorners', prefs.interfaceStyle?.corners || 'standard')
     setAttr('uiLook', prefs.interfaceStyle?.look || 'standard')
     const style = prefs.chatStyle
-    setAttr('chatBackground', style?.background ?? 'plain')
     setAttr('bubble', style?.bubble ?? 'rounded')
     setAttr('chatSize', style?.size ?? 'standard')
     setAttr('chatDensity', style?.density ?? 'standard')
@@ -609,6 +613,7 @@ function App() {
           }))}
         />
       )}
+      <ReplyPeek />
       <Notification />
       <SessionUndo />
     </div>

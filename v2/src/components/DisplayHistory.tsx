@@ -1,8 +1,8 @@
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import {useEffect,useRef,useState} from 'react'
 import {ArrowLeft,ArrowRight,Images,RefreshCw,ZoomIn,ZoomOut} from 'lucide-react'
-import {addFiles,get,startDraft,toast,useHQ} from '../store'
-import {errorText,keyFor} from '../shared/identity'
+import {addFiles,get,newDraftKey,startDraft,toast,useHQ} from '../store'
+import {errorText} from '../shared/identity'
 import type {Bot} from '../shared/types'
 import type {Capture} from '../shared/screenShots'
 import {Button,Dialog,Feedback,Spinner,useResource} from './ui'
@@ -24,7 +24,7 @@ export function StepCapture({token}:{token:string}){
    {open&&<Gallery single={token} close={()=>change(false)}/>}
  </>
 }
-function Gallery({single,profile,close}:{single?:string;profile?:string;close:()=>void}){
+export function Gallery({single,profile,close}:{single?:string;profile?:string;close:()=>void}){
  const [items,set]=useState<Capture[]>([])
  const [selected,pick]=useState('')
  const [zoom,scale]=useState(1)
@@ -99,7 +99,16 @@ export function DisplayHistory({bot,setup,command}:{bot:Bot;setup:boolean;comman
  const [review,ask]=useState(false)
  const [preparing,busy]=useState(false)
  const host=useHQ(s=>s.host)
- const source=!!host?.nativeWorkspace&&!command
+ const source=!command && host?.platform==='darwin'
+ const [result,report]=useState('')
+ const [checking,check]=useState(false)
+ async function checkSetup(){
+   if(checking)return
+   check(true)
+   try{report(await window.hq.call('screenCheck',{profile:bot.id}))}
+   catch(e){report(errorText(e))}
+   finally{check(false)}
+ }
  async function draft(){
    if(preparing)return
    const {key,modal}=get()
@@ -110,7 +119,7 @@ export function DisplayHistory({bot,setup,command}:{bot:Bot;setup:boolean;comman
      const text=archive?
        'Help me set up live screen sharing on the Mac running Hermes. Verify the attached screen setup archive before opening it. Expected SHA-256 is '+archive.sha256+'. Review its setup instructions and explain the permissions needed for viewing and control. Wait for my confirmation before installing anything. After setup, verify viewing and control separately.':
        'Help me set up live screen sharing on the computer running Hermes. Check what this computer supports and explain which permissions it needs. Wait for my confirmation before installing anything, changing permissions or restarting Hermes. Verify viewing and control separately.'
-     const target=keyFor(bot.id,'draft-new')
+     const target=newDraftKey(bot.id)
      const prior=get().threads[target]
      startDraft(bot.id,text)
      const after=get()
@@ -121,8 +130,10 @@ export function DisplayHistory({bot,setup,command}:{bot:Bot;setup:boolean;comman
  return <>
    <div className="capture-entry">
     <button className="secondary" onClick={()=>show(true)}><Images size={16}/>Latest screenshots</button>
+    {!command&&<button className="secondary" disabled={checking} onClick={()=>void checkSetup()}>{checking?<Spinner/>:'Check setup'}</button>}
     {setup&&!host?.readOnly&&<button className="secondary" onClick={()=>ask(true)}>Set up screen sharing</button>}
    </div>
+   {result&&<p role="status">{result}</p>}
    {open&&<Gallery profile={bot.id} close={()=>show(false)}/>}
    {review&&<Dialog label="Set up screen sharing" className="capture-setup" header onClose={()=>{if(!preparing)ask(false)}}
      footer={<>
@@ -131,7 +142,7 @@ export function DisplayHistory({bot,setup,command}:{bot:Bot;setup:boolean;comman
      </>}>
     <div className="dialog-body">
      <p>Start a new draft with {bot.name} to check this computer and review setup. Sharing can expose everything on screen. Control also allows keyboard and mouse input.</p>
-     {source&&<p>HQ will attach the verified Mac setup files from HQ Workspace. The files stay on this device until you send the draft.</p>}
+     {source&&<p>HQ will attach the verified Mac setup files bundled with HQ Bot. The files stay on this device until you send the draft.</p>}
      {command&&<><p>The gateway suggests this installation command. Review it before using Terminal.</p><code>{command}</code></>}
     </div>
    </Dialog>}

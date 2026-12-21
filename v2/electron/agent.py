@@ -1167,7 +1167,9 @@ def channels(request):
             raise Refusal("Hermes could not apply the channel settings. Refresh and check credentials, formats and access.")
         require(result.get("ok"), "Hermes could not verify this channel change.")
         updated = channels({})
-        updated["applied"] = bool(result.get("hot_served"))
+        live = result.get("live") or {}
+        updated["applied"] = bool(live.get("applied", result.get("hot_served")))
+        updated["needsCredentials"] = str(live.get("state", "")).strip().lower() == "not_configured"
         return updated
     optional = [{"name": row["name"], "title": safe_text(row.get("title")),
                  "summary": safe_text(row.get("summary"))[:400], "blocked": bool(row.get("blocked"))}
@@ -1344,7 +1346,18 @@ def webhooks(request):
         name, action = edit["name"], edit["action"]
         require(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", name) and edit.get("confirm") == name,
                 "Review the webhook name before continuing.")
-        if action == "create":
+        if action == "receiver":
+            require(name == "webhooks" and not wh._is_webhook_enabled(), stale)
+            require(all(not row.get("enabled", True) or row.get("secret") for row in rows.values()),
+                    "Review unsigned webhooks before enabling the receiver.")
+            catalog = channels({})
+            platform = next((p for p in catalog["items"] if p["id"] == "webhook"), None)
+            require(platform and any(f["key"] == "WEBHOOK_ENABLED" for f in platform["fields"]), stale)
+            require(version == hashlib.sha256(repr((environment_version(), wh._load_subscriptions())).encode()).hexdigest(), stale)
+            channels({"edit": {"id": "webhook", "confirm": "webhook", "revision": catalog["revision"],
+                               "enabled": True, "changes": {"WEBHOOK_ENABLED": "true"}, "remove": []}})
+            require(wh._is_webhook_enabled(), "Check the webhook receiver and restart status before trying again.")
+        elif action == "create":
             require(wh._is_webhook_enabled(), "Enable the webhook platform in Channels first.")
             require(name not in rows, "Choose an unused webhook name.")
             secret = edit["secret"].strip()
@@ -1718,6 +1731,7 @@ def shared_tasks(request, home, op):
         out = {key: result[key] for key in ("rev", "tasks", "sections", "fields", "files", "settings", "goals", "offers")
                if key in result}
         out["goal_bots"] = teams and result.get("goal_bots") is True
+        out["custom_repeat"] = result.get("custom_repeat") is True
         out["repeats"] = list(getattr(tasks, "REPEATS", ()))
         if "ideas" in result and supported("ideas"):
             out["suggestions"] = []
@@ -1733,6 +1747,21 @@ def shared_tasks(request, home, op):
     if op == "tasks":
         return snapshot()
     if op == "taskPage":
+        if request["id"].startswith("goal:"):
+            require(hasattr(store, "goals_on") and store.goals_on(), "Enable Goals in Task settings first.")
+            goal = store.get_goal(request["id"][5:])
+            require(goal, "This goal is no longer available.")
+            page = dict(store.get_page(request["id"]) or {})
+            stands = goal.get("stands") or {}
+            page.setdefault("summary", stands.get("text") if isinstance(stands, dict) else stands)
+            if isinstance(stands, dict):
+                page.setdefault("next", stands.get("next"))
+            blocks = list(page.get("blocks") or [])
+            for key, label in (("worked", "What worked"), ("didnt", "What didn’t work")):
+                if page.get(key):
+                    blocks.append({"title": label, "text": str(page[key])})
+            page["blocks"] = blocks
+            return page
         require(store.get(request["id"]) is not None, "This task is no longer available.")
         return store.get_page(request["id"])
 
@@ -1834,7 +1863,7 @@ def shared_tasks(request, home, op):
             reschedule(lambda: reconcile(store.bots_with_tasks()))
         if teams and {"enabled", "goals"} & patch.keys():
             reschedule(lambda: companion("goals").reconcile_all(store, home_for=job_home))
-        if supported("ideas") and any(k in ("enabled", "ideas", "ideas_at") for k in patch):
+        if supported("ideas") and any(k == "enabled" or k.startswith("ideas") for k in patch):
             def update_ideas():
                 ideas = companion("ideas")
                 ideas.reconcile_all(store, before_bots=ideas.active_bots(previous), home_for=job_home)
@@ -1970,12 +1999,22 @@ def shared_tasks(request, home, op):
                         if not str(started).startswith("started:"):
                             return snapshot("The task was saved. Check its Bot’s progress before starting it again.")
             elif kind == "offer":
+                import inspect
+                goals = companion("goals") if teams else None
+                respond = goals.answer_offer if teams else store.answer_offer
+                params = inspect.signature(respond).parameters
+                options = {}
+                for key, aliases in (("list", ("make_list", "list", "with_list", "create_list")),
+                                     ("plan", ("plan",)), ("in_goal", ("in_goal",))):
+                    if key in change:
+                        name = next((k for k in aliases if k in params), None)
+                        require(name, "Update HQ to use this proposal option.")
+                        options[name] = change[key]
                 if teams:
-                    goals = companion("goals")
-                    answer = goals.answer_offer(store, change["id"], change["action"])
+                    answer = respond(store, change["id"], change["action"], **options)
                     reschedule(lambda: goals.settle(store, answer, home_for=job_home))
                 else:
-                    store.answer_offer(change["id"], change["action"])
+                    respond(change["id"], change["action"], **options)
             else:
                 raise Refusal("Unsupported task operation.")
             return snapshot()
@@ -1998,7 +2037,10 @@ def shared_tasks(request, home, op):
             return displayed_task(linked)
         fields = request["fields"]
         if fields.get("repeat"):
-            require(fields["repeat"] in getattr(tasks, "REPEATS", ()), "Update HQ to use this repeat interval.")
+            require(fields["repeat"] in getattr(tasks, "REPEATS", ()) or
+                    (re.fullmatch(r"(every|after):[1-9][0-9]{0,2}:(day|week|month|year)s?", fields["repeat"])
+                     and store.list_response(None).get("custom_repeat") is True),
+                    "Update HQ to use this repeat interval.")
         if op == "taskCreate":
             if fields.get("who", "me") == "me" and fields.get("steps"):
                 fields["steps"] = [dict(step, who="me") for step in fields["steps"]]

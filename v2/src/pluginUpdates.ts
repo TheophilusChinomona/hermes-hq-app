@@ -1,20 +1,23 @@
 import { useEffect, useSyncExternalStore } from 'react'
-import { get, useHQ } from './store'
+import { get, useHQ, type State } from './store'
 import { isOpenClaw } from './shared/availability'
-import type { PluginManagement, PluginReport } from './shared/plugins'
+import { countsForPluginBadge, type PluginManagement, type PluginReport } from './shared/plugins'
 
 // Each gateway has an Electron storage partition. Never carry the installed
 // list, a timestamp or a review token to another account or through sync.
-const key = 'hq.pluginUpdateNotices.v1'
-const badgeKey = 'hq.pluginUpdateBadgeDismissed.v1'
+const key = 'hq.pluginUpdateNotices.v2.'
+const badgeKey = 'hq.pluginUpdateBadgeDismissed.v2.'
+function scope({ host }: State) {
+  return host?.pluginAccountScope ?? JSON.stringify([host?.gatewayId, host?.favoriteAccountDigest])
+}
 const interval = 6 * 60 * 60 * 1000
 type RecordForBot = { at: number; names: string[] }
 const observed = new Map<string, number>()
 const listeners = new Set<() => void>()
-function load() {
+function load(account: string) {
   const cache = new Map<string, RecordForBot>()
   try {
-    const rows: unknown = JSON.parse(localStorage.getItem(key) || '[]')
+    const rows: unknown = JSON.parse(localStorage.getItem(key + account) || '[]')
     if (Array.isArray(rows))
       for (const [id, row] of rows) {
         if (
@@ -32,43 +35,37 @@ function load() {
   }
   return cache
 }
-let snapshot = load()
-function publish(next: Map<string, RecordForBot>) {
-  snapshot = next
+const snapshots = new Map<string, Map<string, RecordForBot>>()
+const dismissed = new Map<string, boolean>()
+function snapshotFor(account: string) {
+  if (!snapshots.has(account)) snapshots.set(account, load(account))
+  return snapshots.get(account)!
+}
+function save(account: string, next: Map<string, RecordForBot>) {
+  try { localStorage.setItem(key + account, JSON.stringify([...next])) } catch { /* session only */ }
+  snapshots.set(account, next)
   for (const listener of listeners) listener()
 }
-function save(next: Map<string, RecordForBot>) {
-  try {
-    localStorage.setItem(key, JSON.stringify([...next]))
-  } catch {
-    /* The session still has the latest snapshot. */
+function hiddenFor(account: string) {
+  if (!dismissed.has(account)) {
+    try { dismissed.set(account, localStorage.getItem(badgeKey + account) === '1') } catch { return false }
   }
-  publish(next)
+  return dismissed.get(account)!
 }
-function readDismissal() {
+function setDismissed(account: string, value: boolean) {
   try {
-    return localStorage.getItem(badgeKey) === '1'
-  } catch {
-    return false
-  }
-}
-let dismissed = readDismissal()
-function setDismissed(value: boolean) {
-  try {
-    if (value) localStorage.setItem(badgeKey, '1')
-    else localStorage.removeItem(badgeKey)
-  } catch {
-    /* Keep the choice for this session. */
-  }
-  dismissed = value
+    if (value) localStorage.setItem(badgeKey + account, '1')
+    else localStorage.removeItem(badgeKey + account)
+  } catch { /* session only */ }
+  dismissed.set(account, value)
   for (const listener of listeners) listener()
 }
 function onStorage(event: StorageEvent) {
-  if (event.key === badgeKey || event.key === null) {
-    dismissed = readDismissal()
+  if (event.key === null || event.key.startsWith(badgeKey) || event.key.startsWith(key)) {
+    snapshots.clear()
+    dismissed.clear()
     for (const listener of listeners) listener()
   }
-  if (event.key === key || event.key === null) publish(load())
 }
 function subscribe(callback: () => void) {
   if (!listeners.size) window.addEventListener('storage', onStorage)
@@ -81,38 +78,44 @@ function subscribe(callback: () => void) {
 
 export async function managePlugin(q: PluginManagement): Promise<PluginReport> {
   // Only an explicit check ends dismissal. List reads also run in the background.
-  if (q.action === 'check') setDismissed(false)
+  const account = scope(get())
+  if (q.action === 'check') setDismissed(account, false)
   const reads = q.action === 'updates' || q.action === 'summary' || q.action === 'check'
   const id = q.profile
-  const turn = (observed.get(id) || 0) + 1
-  if (reads) observed.set(id, turn)
+  const observation = JSON.stringify([account, id])
+  const turn = (observed.get(observation) || 0) + 1
+  if (reads) observed.set(observation, turn)
   const response = await window.hq.call('managePlugin', q)
-  if (reads && response.plugins && observed.get(id) === turn) {
-    const names = response.plugins.filter((p) => p.updatable).map((p) => p.name)
-    const next = load()
+  if (account !== scope(get())) throw Error('The account changed. Reopen plugin updates.')
+  if (reads && response.plugins && observed.get(observation) === turn) {
+    const names = response.plugins.filter((p) => p.updatable || p.requiredVersion).map((p) => p.name)
+    const next = load(account)
     next.set(id, { at: Date.now(), names: [...new Set(names)].sort() })
-    save(next)
-  } else if (response.outcome === 'done' && q.action === 'confirm') {
+    save(account, next)
+  } else if ((response.outcome === 'done' || response.computer?.length) && q.action === 'confirm') {
     // A partial update may still need review. Read the gateway's actual state.
     void managePlugin({ action: 'summary', profile: id }).catch(() => {})
   }
   return response
 }
 export function usePluginNotices() {
-  const hidden = useSyncExternalStore(subscribe, () => dismissed)
-  const cache = useSyncExternalStore(subscribe, () => snapshot)
+  const account = useHQ(scope)
+  const hidden = useSyncExternalStore(subscribe, () => hiddenFor(account))
+  const cache = useSyncExternalStore(subscribe, () => snapshotFor(account))
   const bots = useHQ((s) => s.bots)
   const hermes = useHQ((s) => !!s.host && !isOpenClaw(s.host))
+  const addOns = hermes ? bots.filter(b => !b.hidden && !b.members && b.id !== 'all' && cache.get(b.id)?.names.some(n => !countsForPluginBadge(n))) : []
   const groups = hermes
     ? bots.flatMap((bot) => {
-        const names = cache.get(bot.id)?.names
+        const names = cache.get(bot.id)?.names.filter(countsForPluginBadge)
         return !bot.hidden && !bot.members && bot.id !== 'all' && names?.length ? [{ bot, names }] : []
       })
     : []
   const count = new Set(groups.flatMap((group) => group.names)).size
-  return { count, groups, badgeCount: hidden ? 0 : count, dismiss: () => setDismissed(true) }
+  return { count, groups, addOns, badgeCount: hidden ? 0 : count, dismiss: () => setDismissed(account, true) }
 }
 export function usePluginUpdateChecks() {
+  const account = useHQ(scope)
   const available = useHQ((s) => !!s.host && !isOpenClaw(s.host) && s.status === 'online')
   const enabled = useHQ((s) => s.prefs.checkPlugins !== false)
   const roster = useHQ((s) =>
@@ -121,16 +124,17 @@ export function usePluginUpdateChecks() {
   useEffect(() => {
     if (!available || window.hq.utility) return
     const profiles = new Map<string, boolean>(JSON.parse(roster))
+    const snapshot = snapshotFor(account)
     const next = new Map([...snapshot].filter(([profile]) => profiles.has(profile)))
-    if (next.size !== snapshot.size) save(next)
+    if (next.size !== snapshot.size) save(account, next)
     if (!enabled) return
     let current = true
     // Read only the cached update flags in plugins.manage list. The network
     // check, the gateway's auto-apply policy and installation are separate.
     const run = async () => {
       for (const [profile, visible] of profiles) {
-        if (!current || get().status !== 'online' || get().prefs.checkPlugins === false) return
-        if (!visible || Date.now() - (snapshot.get(profile)?.at || 0) < interval) continue
+        if (!current || scope(get()) !== account || get().status !== 'online' || get().prefs.checkPlugins === false) return
+        if (!visible || Date.now() - (snapshotFor(account).get(profile)?.at || 0) < interval) continue
         try {
           await managePlugin({ profile, action: 'summary' })
         } catch {
@@ -143,5 +147,5 @@ export function usePluginUpdateChecks() {
       current = false
       clearTimeout(timer)
     }
-  }, [available, enabled, roster])
+  }, [account, available, enabled, roster])
 }

@@ -1,3 +1,4 @@
+import { taskRunner } from '../src/shared/taskRunner'
 import {createHash} from 'node:crypto'
 import {record,string} from '../src/shared/identity'
 import {maskSecrets} from '../src/shared/maskSecrets'
@@ -46,6 +47,19 @@ function expose(job:Row):JobResponse{
     skills:(Array.isArray(job.skills)?texts(job.skills):[string(job.skill)].filter(Boolean)).slice(0,100).map(v=>safeText(v)),
     fallbacks,canFallback:Object.hasOwn(job,'fallback_providers')||job.supports_fallback_providers===true}
 }
+// These starters expand locally into ordinary editable jobs. No gateway template or
+// instantiate endpoint is required, and reviewing one cannot schedule anything.
+const starters = [
+  ['morning', 'Morning briefing', 'Summarize today’s priorities and upcoming deadlines.', '0 8 * * 1-5'],
+  ['weekly', 'Weekly review', 'Summarize this week’s progress, open questions and next steps.', '0 16 * * 5'],
+  ['daily', 'Daily check-in', 'Review my open tasks and highlight anything overdue.', '0 17 * * *'],
+].map(([id, title, prompt, schedule]) => ({
+  key: 'hq-starter-' + id, title, description: prompt, revision: 'starter:' + digest([title, prompt, schedule]),
+  fields: [{ name: 'prompt', label: 'Instructions', type: 'text', default: prompt, optional: false, strict: false, options: [] }],
+  schedule,
+}))
+const builtins = starters.map(({ schedule, ...blueprint }) => blueprint)
+
 function templates(data:Row):JobBlueprint[]{
   return rows(data.blueprints).slice(0,100).flatMap(row=>{
     const key=string(row.key)
@@ -107,20 +121,27 @@ export async function remoteJob(q:JobRequest,http:GatewayHttp):Promise<JobRespon
       throw Error('The scheduler did not confirm the change. Refresh Jobs before trying again.')
     return {id}
   }
-  if(q.action==='builtins')return {blueprints:[]}
+  if(q.action==='builtins')return {blueprints:builtins}
   if(q.action==='catalog'){
     const [blueprints,delivery]=await Promise.allSettled([read('blueprints'),read('delivery-targets')])
-    if(delivery.status==='rejected'&&blueprints.status==='rejected')throw blueprints.reason
+    const available=blueprints.status==='fulfilled'?templates(blueprints.value):[]
     const targets:[string,string][]=[]
     if(delivery.status==='fulfilled')for(const row of rows(delivery.value.targets)){
       const name=string(row.id)
       if(row.home_target_set===true&&/^[\w-]{1,128}$/.test(name))targets.push([name,safeText(row.name)||name])
     }
-    return {targets,blueprints:blueprints.status==='fulfilled'?templates(blueprints.value):[],
+    return {targets,blueprints:available.length?available:builtins,
       warning:blueprints.status==='rejected'?'Blueprints could not load.':delivery.status==='rejected'?'Extra delivery targets could not load.':undefined}
   }
   if(q.action==='blueprint'||q.action==='instantiate'){
     const item=q.action==='instantiate'?q.review:q
+    if(item.revision?.startsWith('starter:')){
+      if(q.action!=='blueprint')throw Error(stale)
+      const starter=starters.find(s=>s.key===item.key)
+      if(!starter)throw Error(stale)
+      const {values}=checkBlueprint(starter,item)
+      return {job:{name:starter.title,prompt:values.prompt,schedule:starter.schedule,deliver:'bot-chat',model:'',provider:''}}
+    }
     const current=templates(await read('blueprints')).find(r=>r.key===item.key)
     const review=checkBlueprint(current,item)
     // This endpoint creates a real schedule. Only the second, explicit save
@@ -137,7 +158,7 @@ export async function remoteJob(q:JobRequest,http:GatewayHttp):Promise<JobRespon
   if(q.action==='choices'){
     const list = await read('jobs')
     const choices = rows(list.items ?? list.jobs)
-      .filter(job => job.profile === profile && validID(string(job.id)))
+      .filter(job => !taskRunner(job) && job.profile === profile && validID(string(job.id)))
       .slice(0, 200)
       .map(job => ({id:string(job.id),name:safeText(job.name,150) || string(job.id),revision:runVersion(job)}))
     return {choices}

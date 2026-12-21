@@ -30,18 +30,19 @@ export type SignInOptions = {
   password:boolean
   protected:boolean
   outdated:boolean
+  olderRelease?: {date:string; canUpdate:boolean}
   openClaw?:boolean
 }
 
 export type GatewayBot = {profile:string; name:string; unread:number; working:boolean; attention?:string; face?:LinkedBot['face']}
 export type GatewayPresence = {state:'online'|'offline'|'connecting'|'closed'; bots:GatewayBot[]}
-export type GatewaySection = GatewayPresence & {id:string; name:string; engine?: 'openclaw'; background?: boolean}
+export type GatewaySection = GatewayPresence & {id:string; name:string; engine?: 'openclaw'; background?: boolean; sleeping?: boolean}
 // Read markers are scoped to their own account in the main process. Never
 // include them in a GatewaySection returned to another account's window.
 export type GatewayMarker = {profile: string; through: number; mutedUntil: number; unread: boolean}
 export type GatewaySnapshot = GatewayPresence & {
   markers: GatewayMarker[]
-  alerts?: Pick<import('./notifications').NotificationPrefs, 'notifications' | 'disabledAlerts'>
+  alerts?: Pick<import('./notifications').NotificationPrefs, 'notifications' | 'disabledAlerts'> & { projectNotify?: {profile:string; session:string}[] }
 }
 
 const reauthPattern =

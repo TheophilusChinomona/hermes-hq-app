@@ -229,3 +229,47 @@ test('a removed account cannot finish adopting a file into its attachment store'
   assert.deepEqual(await readdir(join(root, 'Attachments')), [])
   assert.equal(await peek(), undefined)
 })
+
+test('a private picker hint selects one account for review, and a verified recent chat can be claimed once', async t => {
+  const { inbox, root, host, peek } = await fixture(t)
+  const chat = { sid: 'proof', title: 'Proof', started: 1, source: 'gui' }
+  const target = { profile: 'jasper', chat }
+  const route = { ...target, owner: 'v1', gateway: 'second' }
+  const choice = inbox.choices.issue(route)
+  const doc = () => shareFile(root, '', [], { format: 'HQBotShare1', message: 'Review', files: [], choice })
+  const ticket = await inbox.receive(await doc(), 'first', r => r.owner === 'v1')
+  assert.equal(await peek(), undefined)
+  assert.deepEqual((await peek('second'))?.target, target)
+  await assert.rejects(inbox.receive(await doc(), 'first', () => true))
+  const active = { ...host, owner: () => 'v1', chats: async () => [chat] }
+  const prepare = { action: 'prepare' as const, target, ticket, keys: [] }
+  const claim = { action: 'claim' as const, ticket, target }
+  await assert.rejects(inbox.run('second', claim, active))
+  for (const current of [[], [{ ...chat, title: 'New' }], [{ ...chat, started: 2 }], [{ ...chat, sid: 'wrong' }]])
+    await assert.rejects(inbox.run('second', prepare, { ...active, chats: async () => current }))
+  await assert.rejects(inbox.run('second', prepare, { ...active, owner: () => 'recreated' }))
+  await inbox.run('second', prepare, active)
+  await assert.rejects(inbox.run('second', { ...claim, target: { ...target, chat: { ...chat, sid: 'other' } } }, active))
+  await inbox.run('second', claim, active)
+  assert.equal(await peek('second'), undefined)
+  await assert.rejects(inbox.run('second', claim, active))
+  await inbox.run('second', { action: 'finish', ticket }, active)
+})
+
+test('share destinations reject ambiguous, hidden, external, archived, task and main chats', async () => {
+  const { recentChats, ShareChoices } = await import('../electron/shareChats')
+  const row = (id: string, patch = {}) => ({
+    id, session_id: id, title: 'Proof', started_at: 10, message_count: 2, source: 'gui', running: false, ...patch,
+  })
+  const rows = [row('ok'), row('ok2'), row('main'), row('cron_work'), row('duplicate'), row('duplicate'),
+    row('draft-new'), row('hidden', { hidden: true }), row('archived', { archived: true }),
+    row('task', { task_id: 'work' }), row('busy', { running: true }), row('sms', { source: 'sms' })]
+  assert.deepEqual(recentChats(rows, 'main').map(c => c.sid), ['ok', 'ok2'])
+  const choices = new ShareChoices()
+  const route = { profile: 'jasper', gateway: 'studio', owner: 'private' }
+  const id = choices.issue(route, 0)
+  assert.throws(() => choices.take(id, 301000))
+  const next = choices.issue(route)
+  choices.forget(route.gateway)
+  assert.throws(() => choices.take(next))
+})

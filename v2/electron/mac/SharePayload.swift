@@ -204,14 +204,16 @@ struct SharePayload: Identifiable, Sendable {
 
     // Write a bounded header followed by raw bytes, in manifest order.
     // This is a document, not an archive with extractable file-system paths.
-    static func write(message: String, files: [SharePayload], folder: URL, ticket: UUID) throws -> URL {
+    static func write(message: String, files: [SharePayload], folder: URL, ticket: UUID, choice: String? = nil) throws -> URL {
         guard files.count <= 10 else { throw ShareProblem.limit }
         guard message.utf16.count <= 262144, !message.contains("\0"),
               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else {
             throw ShareProblem.message
         }
         let info: [[String: Any]] = files.map { ["name": $0.name, "bytes": $0.bytes] }
-        let header = try JSONSerialization.data(withJSONObject: ["format": "HQBotShare1", "message": message, "files": info])
+        var manifest: [String: Any] = ["format": "HQBotShare1", "message": message, "files": info]
+        manifest["choice"] = choice
+        let header = try JSONSerialization.data(withJSONObject: manifest)
         guard header.count <= 2 * 1024 * 1024 else { throw ShareProblem.message }
         let target = folder.appendingPathComponent("HQBot-" + ticket.uuidString + ".hqshare")
         var length = UInt32(header.count).bigEndian

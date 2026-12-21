@@ -3,6 +3,8 @@ import type { GatewayMarker, GatewayPresence } from '../src/shared/gateways'
 import { DirectoryReader } from './gatewayDirectory'
 
 type Watch = {
+  asleep?: boolean
+  markers: GatewayMarker[]
   reader: DirectoryReader
   last?: GatewayPresence
   timer?: ReturnType<typeof setTimeout>
@@ -31,7 +33,7 @@ export class BackgroundGateways {
   closed(id: string, markers: GatewayMarker[]) {
     if (!this.selected.has(id) || this.watching.has(id)) return
     const baseline = new Map(markers.map((m) => [m.profile, m]))
-    const watch: Watch = { reader: this.directory?.(id, baseline) ?? new DirectoryReader(this.connect(id), baseline) }
+    const watch: Watch = { markers, reader: this.directory?.(id, baseline) ?? new DirectoryReader(this.connect(id), baseline) }
     this.watching.set(id, watch)
     void this.refresh(id)
   }
@@ -53,9 +55,10 @@ export class BackgroundGateways {
   refresh(id: string) {
     const watch = this.watching.get(id)
     if (!watch) return
+    if (watch.asleep) return Promise.resolve(watch.last!)
     clearTimeout(watch.timer)
     return (watch.running ??= watch.reader.read().then((result) => {
-      if (this.watching.get(id) === watch) {
+      if (this.watching.get(id) === watch && !watch.asleep) {
         watch.running = undefined
         watch.last = result
         watch.timer = setTimeout(() => void this.refresh(id), 60_000)
@@ -64,6 +67,21 @@ export class BackgroundGateways {
       }
       return { state: 'closed' as const, bots: [] }
     }))
+  }
+
+  sleepChanged(id: string, asleep: boolean) {
+    const watch = this.watching.get(id)
+    if (!watch) return
+    if (asleep) {
+      watch.asleep = true
+      clearTimeout(watch.timer)
+      watch.reader.close()
+      watch.last = { state: 'offline', bots: [] }
+      this.changed()
+    } else {
+      this.watching.delete(id)
+      this.closed(id, watch.markers)
+    }
   }
 
   wake() {

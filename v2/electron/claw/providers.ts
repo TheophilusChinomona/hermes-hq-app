@@ -21,6 +21,7 @@ import {
 } from './fields'
 import { row, screen, type Page } from './page'
 import { optionalConfig, patch } from './config'
+import { guidedSetup } from './modelSetup'
 import { wizard } from './wizard'
 
 function modelRef(raw: string) {
@@ -152,6 +153,7 @@ function account(p: Page, r: Data, caps: Data) {
   ])
 }
 export async function providers(p: Page) {
+  guidedSetup(p)
   const agentId = p.profile
   const base = await optionalConfig(p)
   if (base) {

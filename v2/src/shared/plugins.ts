@@ -1,3 +1,17 @@
+const ownAddOns = new Set(['hermes-hq-push', 'hermes-hq-browser', 'dispatch-push', 'dispatch-browser'])
+export const countsForPluginBadge = (name: string) => !ownAddOns.has(name)
+
+// Minimums shared with PushPolicy and BrowserAddOn in the assembled native client.
+export function addOnTarget(name: string, version: string, primary: boolean) {
+  if (!ownAddOns.has(name) || !/^\d+\.\d+\.\d+$/.test(version)) return
+  const target = name.endsWith('-browser') ? '3.13.1' : primary ? '0.9.94' : '0.9.93'
+  const installed = version.split('.').map(Number)
+  for (const [i, component] of target.split('.').entries()) {
+    if (installed[i] < Number(component)) return target
+    if (installed[i] > Number(component)) return
+  }
+}
+
 export type PluginPreview = { action: 'inspect'; source: string; profile: string; catalog?: boolean }
 export type PluginManagement =
   | PluginPreview
@@ -15,6 +29,8 @@ export type UpdateItem = {
   removable: boolean
   held?: string
   updatable?: boolean
+  needsComputer?: boolean
+  requiredVersion?: string
 }
 export type PluginReport = {
   title: string
@@ -27,6 +43,7 @@ export type PluginReport = {
   automatic?: boolean
   hours?: number
   partial?: boolean
+  computer?: string[]
 }
 export function pluginOrigin(source: unknown, catalog = false) {
   if (typeof source !== 'string' || source.length > 512) return

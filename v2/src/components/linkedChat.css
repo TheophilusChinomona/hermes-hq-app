@@ -96,9 +96,18 @@ body:has(.mac-shell) .linked-chat.session-drawer header {
 }
 .linked-chat .linked-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--gap-standard);
   margin-top: var(--gap-compact);
 }
 .linked-chat .intro {
   overflow-wrap: anywhere;
+}
+.linked-chat .linked-approval fieldset {
+  min-width: 0;
+  border: 0;
+}
+.linked-chat .linked-approval .field {
+  max-width: 100%;
 }

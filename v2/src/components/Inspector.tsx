@@ -63,7 +63,10 @@ export function Editable({
   placeholder?: string
 }) {
   const [editing, edit] = useState(false)
-  const readOnly = useHQ((s) => !!s.host?.readOnly && !isOpenClaw(s.host))
+  const sharedName = useHQ(s=>isOpenClaw(s.host) && field === 'name')
+  const readOnly = useHQ(s=>isOpenClaw(s.host)
+    ? sharedName && (!!s.host?.readOnly || !s.host?.clawCatalogs?.identity)
+    : !!s.host?.readOnly)
   const [text, type] = useState(bot[field])
   const [busy, saving] = useState(false)
   async function commit() {
@@ -79,7 +82,7 @@ export function Editable({
       saving(false)
     }
   }
-  const label = bot.members ? 'Rename group' : field === 'name' ? 'Rename Bot' : 'Change description'
+  const label = bot.members ? 'Rename group' : sharedName ? 'Rename Bot on OpenClaw' : field === 'name' ? 'Rename Bot' : 'Change description'
   if (!editing || readOnly)
     return (
       <button
@@ -282,7 +285,7 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
           </button>
         )}
       </div>
-      <DisplayHistory bot={bot} setup={!!(resource.error||status?.supported===false||status?.installed===false)} command={status?.install_command}/>
+      <DisplayHistory key={bot.id} bot={bot} setup={!!(resource.error||status?.supported===false||status?.installed===false)} command={status?.install_command}/>
       <Feedback {...resource} />
       {status && (
         <Section

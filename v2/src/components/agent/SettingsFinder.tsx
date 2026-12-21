@@ -1,9 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Search, X, type LucideIcon } from 'lucide-react'
-import { configurationResults, gatewayResults, preferenceResults } from '../../settingsSearch'
+import { configurationResults, fieldRoute, gatewayResults, preferenceResults } from '../../settingsSearch'
 import { matchWords, words } from '../../shared/agent'
-import { isRemote } from '../../shared/availability'
+import { isOpenClaw, isRemote } from '../../shared/availability'
 import { openGateways } from '../../native'
+import { useFieldIndex } from './useFieldIndex'
 import { useHQ, type SettingsRoute } from '../../store'
 import { navigationIcons } from '../NavigationIcon'
 import { configurationIcon } from '../SettingsIcons'
@@ -12,16 +13,23 @@ import { useSavedGateways } from '../Gateways'
 
 export type Destination = { name: string; icon: LucideIcon; route: SettingsRoute }
 type Result = { name: string; detail: string; icon: LucideIcon; open: () => void }
+const resultKey = (item: Result) => JSON.stringify([item.name, item.detail])
 
 export function SettingsFinder({
   groups,
   bot,
+  profile,
+  chat,
+  openList,
   visit,
   children,
 }: {
   groups: { name: string; items: Destination[] }[]
   bot: string
-  visit: (route: SettingsRoute) => void
+  profile: string
+  chat?: import('../../shared/types').Thread
+  openList: (list: 'skills' | 'connectors') => void
+  visit: (route: SettingsRoute, restore: () => void) => void
   children: ReactNode
 }) {
   const directory = useSavedGateways()
@@ -29,11 +37,13 @@ export function SettingsFinder({
   const host = useHQ((s) => s.host)
   const status = useHQ((s) => s.status)
   const [text, change] = useState('')
-  const [index, highlight] = useState(0)
+  const [selection, highlight] = useState('')
+  const chosen = useRef('')
   const field = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const id = useId()
   const term = text.trim()
+  const fields = useFieldIndex(profile, term.length > 1 && !isOpenClaw(host))
   const gateway = host?.gatewayName || 'Local Hermes'
   const state = window.hq.utility
     ? 'Open in chat window'
@@ -46,6 +56,13 @@ export function SettingsFinder({
     const results: Result[] = []
     if (!term) return results
     const query = words(term)
+    const show = (route: SettingsRoute) => {
+      const row = chosen.current
+      visit(route, () => {
+        change(text)
+        highlight(row)
+      })
+    }
     function add(result: Result) {
       if (!results.some((item) => item.name === result.name && item.detail === result.detail))
         results.push(result)
@@ -58,7 +75,7 @@ export function SettingsFinder({
           name: 'Switch to ' + saved.name,
           detail: saved.base,
           icon: navigationIcons.gateway,
-          open: () => void directory.open(saved),
+          open: () => { clear(); void directory.open(saved) },
         })
       }
     }
@@ -71,11 +88,11 @@ export function SettingsFinder({
           add({
             ...item,
             detail: scope(name),
-            open: () => visit(item.route),
+            open: () => show(item.route),
           })
       }
     }
-    for (const { tab, name, focus } of preferenceResults(term, prefs, host)) {
+    for (const { tab, name, focus, open } of preferenceResults(term, prefs, host)) {
       if (results.some((item) => item.name === name)) continue
       const ownsTab = ({ route }: Destination) => route.page === 'preferences' && route.tab === tab
       const group = groups.find(({ items }) => items.some(ownsTab))
@@ -85,35 +102,38 @@ export function SettingsFinder({
           name,
           icon: owner.icon,
           detail: name === owner.name ? scope(group.name) : owner.name,
-          open: () => visit({ page: 'preferences', tab, focus }),
+          open: () => open ? openList(open) : show({ page: 'preferences', tab, focus }),
         })
     }
-    for (const { name, section, route } of configurationResults(term, host)) {
-      if (section === 'Chat' || results.some((item) => item.name === name)) continue
-      add({ name, detail: section + ' · ' + bot, icon: configurationIcon(route), open: () => visit(route) })
+    for (const { name, detail, section, route, fieldKey } of configurationResults(term, host, fields)) {
+      if (section === 'Chat' && (!chat || (route.query === 'approvals' && !chat.approvalMode))) continue
+      if (!fieldKey && section !== 'Chat' && results.some(item => item.name === name)) continue
+      add({ name, detail: (fieldKey ? detail : section) + ' · ' + bot, icon: configurationIcon(route), open: () => show(route) })
     }
-    const rank = (name: string) => (words(name) === query ? 0 : words(name).startsWith(query) ? 1 : 2)
-    results.sort((a, b) => rank(a.name) - rank(b.name))
-    if (term.length > 1 && !isRemote(host) && !term.startsWith('#'))
+    const rank = (item: Result) => words(item.name) === query || words(item.detail.split(' · ')[0]) === query ? 0 :
+      words(item.name).startsWith(query) ? 1 : 2
+    results.sort((a, b) => rank(a) - rank(b))
+    if (term.length > 1 && !isOpenClaw(host) && !term.startsWith('#'))
       add({
-        name: 'Search Hermes settings',
+        name: isRemote(host) ? 'Search gateway settings' : 'Search Hermes settings',
         detail: bot + ' · “' + term + '”',
         icon: Search,
-        open: () => visit({ page: 'settings', query: term }),
+        open: () => show(fieldRoute(term, host)),
       })
     return results
-  }, [term, prefs, host, bot, groups, directory, visit])
-  const selected = Math.min(index, results.length - 1)
+  }, [term, text, prefs, host, bot, groups, directory, visit, chat, openList, fields])
+  const selected = results.length ? Math.max(0, results.findIndex(item => resultKey(item) === selection)) : -1
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [selected, term])
   function clear() {
     change('')
-    highlight(0)
+    highlight('')
     field.current?.focus()
   }
   function choose(result: Result) {
-    clear()
+    chosen.current = resultKey(result)
+    highlight(chosen.current)
     result.open()
   }
   return (
@@ -133,7 +153,7 @@ export function SettingsFinder({
           value={text}
           onChange={(event) => {
             change(event.target.value)
-            highlight(0)
+            highlight('')
           }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return
@@ -148,7 +168,8 @@ export function SettingsFinder({
             }
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               event.preventDefault()
-              highlight((selected + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length)
+              const next = (selected + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length
+              highlight(resultKey(results[next]))
             }
           }}
         />
@@ -159,7 +180,7 @@ export function SettingsFinder({
           {results.map(({ name, detail, icon: Icon }, i) => (
             <button
               role="option"
-              key={name + detail}
+              key={resultKey(results[i])}
               id={id + '-' + i}
               aria-selected={i === selected}
               tabIndex={-1}

@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { jsonRpcErrorReason } from '../vendor/hermes/json-rpc-channel'
 import { validProfile } from './connection'
 import { authorizationPage, openAuthorizationPage } from './authorizationPage'
 import { record, string } from '../src/shared/identity'
@@ -31,11 +32,15 @@ type Request = Base &
   (
     | { action: 'list'; refresh?: boolean }
     | Edit
-    | { action: 'open'; ticket: string; host: string }
-    | { action: 'check' | 'stop'; ticket: string }
+    | { action: 'begin'; reconnect: boolean }
+    | { action: 'open'; ticket: string; host: string; privateSession?: boolean }
+    | { action: 'check' | 'stop'; ticket: string; passive?: boolean }
   )
 export type NousOps = { nous: [Request, Result] }
 type Operation = Base & {
+  close?: () => void
+  reconnect: boolean
+  target?: string
   op: string
   page: ReturnType<typeof authorizationPage>
   identity: string
@@ -121,8 +126,10 @@ export class NousAccounts {
     private owner: (profile: string) => string | undefined,
     private bots: () => string[],
     private open: (url: string) => Promise<void>,
+    private privateWindow?: (url: string) => Promise<() => void>,
   ) {}
   clear() {
+    for (const flow of this.flows.values()) flow.close?.()
     this.flows.clear()
   }
   private token(input: unknown) {
@@ -176,6 +183,31 @@ export class NousAccounts {
     const valid = () => {
       if (this.owner(profile) !== identity) throw Error(stale)
     }
+    const begin = async (params: Record<string, unknown>, alias?: string, targetId?: string) => {
+      valid()
+      let result
+      try { result = record(await this.rpc(profile, 'connectors.connect', params)) }
+      catch (error) {
+        valid()
+        if (jsonRpcErrorReason(error) === 'LINK_STILL_VALID') {
+          for (const [ticket, held] of this.flows)
+            if (held.profile === profile && held.identity === identity && held.slug === slug &&
+                held.reconnect === params.reconnect && held.alias === alias && held.target === targetId && held.expires > Date.now())
+              return { flow: { ticket, host: held.page.host } }
+        }
+        throw Error('Sign-in did not start. Refresh your connections and try again.')
+      }
+      valid()
+      const target = Array.isArray(result.targets) && result.targets.length === 1 ? record(result.targets[0]) : {}
+      if (target.name !== slug || (alias && target.alias && target.alias !== alias)) throw Error(stale)
+      if (target.state === 'connected') return { message: 'Account connected.' }
+      if (result.settled || !string(result.op_id)) throw Error('Sign-in did not start. Check your account.')
+      const page = authorizationPage(target.connect_url)
+      const ticket = randomUUID()
+      this.flows.set(ticket, { op: string(result.op_id), page, identity, profile, slug, alias,
+        reconnect: params.reconnect === true, target: targetId, expires: Date.now() + 15 * 60000 })
+      return { flow: { ticket, host: page.host } }
+    }
     const call = async (method: string, params: Record<string, unknown>) => {
       valid()
       const result = await this.rpc(profile, method, { profile, ...params }).catch(() => {
@@ -197,28 +229,38 @@ export class NousAccounts {
       return { view: { accounts, named, policy: rules?.view, revision }, ids, rules }
     }
     if (q.action === 'list') return { view: (await load(q.refresh === true)).view }
-    for (const [key, session] of this.flows) if (session.expires <= Date.now()) this.flows.delete(key)
+    for (const [key, session] of this.flows) if (session.expires <= Date.now()) { session.close?.(); this.flows.delete(key) }
     if (this.busy) throw Error('Wait for the current account change.')
     this.busy = true
     try {
+      if (q.action === 'begin') {
+        if (typeof q.reconnect !== 'boolean') throw Error(stale)
+        return await begin({ profile, owner: objectOwner, connectors: [slug], reconnect: q.reconnect })
+      }
       if ('ticket' in q) {
         const op = this.flows.get(q.ticket)
         if (!op || op.profile !== profile || op.slug !== slug || op.identity !== identity)
           throw Error('The sign-in expired. Check your accounts.')
         if (q.action === 'open') {
-          await openAuthorizationPage(op.page, q.host, this.open)
+          if (q.privateSession) {
+            if (!this.privateWindow || q.host !== op.page.host) throw Error(stale)
+            op.close?.()
+            op.close = await this.privateWindow(op.page.url)
+            if (this.flows.get(q.ticket) !== op || this.owner(profile) !== identity) { op.close(); throw Error(stale) }
+          } else await openAuthorizationPage(op.page, q.host, this.open)
           return { flow: { ticket: q.ticket, host: q.host } }
         }
         if (q.action !== 'check' && q.action !== 'stop') throw Error(stale)
         const params = { op_id: op.op, owner: objectOwner }
         if (q.action === 'stop') {
+          op.close?.()
           this.flows.delete(q.ticket)
           await call('connection.respond', { ...params, result: { settled_by: 'continue' } }).catch(() => {})
           return { message: 'Stopped waiting for sign-in.' }
         }
-        await call('connectors.operation.wake', params).catch(() => {})
+        if (!q.passive) await call('connectors.operation.wake', params).catch(() => {})
         const result = await call('connectors.operation.status', params)
-        const target = Array.isArray(result.targets) ? record(result.targets[0]) : {}
+        const target = Array.isArray(result.targets) && result.targets.length === 1 ? record(result.targets[0]) : {}
         if (
           result.op_id !== op.op ||
           target.name !== slug ||
@@ -226,10 +268,12 @@ export class NousAccounts {
         )
           throw Error(stale)
         if (target.state === 'connected') {
+          op.close?.()
           this.flows.delete(q.ticket)
           return { message: 'Account connected.' }
         }
         if (result.settled || !['initiated', 'pending'].includes(string(target.state))) {
+          op.close?.()
           this.flows.delete(q.ticket)
           throw Error('Sign-in did not finish. Check the account and try again.')
         }
@@ -258,28 +302,8 @@ export class NousAccounts {
         }
         if (!view.named && account && view.accounts.filter((a) => !a.retired).length > 1)
           throw Error('Update Hermes before choosing an account to reconnect.')
-        const result = await call('connectors.connect', {
-          owner: objectOwner,
-          connectors: [slug],
-          reconnect: !!account,
-          ...(alias ? { alias } : key && view.named ? { connection_id: key } : {}),
-        })
-        const target = Array.isArray(result.targets) ? record(result.targets[0]) : {}
-        if (target.name !== slug || (alias && target.alias && target.alias !== alias)) throw Error(stale)
-        if (target.state === 'connected') return { message: 'Account connected.' }
-        if (result.settled || !string(result.op_id)) throw Error('Sign-in did not start. Check your account.')
-        const page = authorizationPage(target.connect_url)
-        const ticket = randomUUID()
-        this.flows.set(ticket, {
-          op: string(result.op_id),
-          page,
-          identity,
-          profile,
-          slug,
-          alias,
-          expires: Date.now() + 15 * 60000,
-        })
-        return { flow: { ticket, host: page.host } }
+        return await begin({ profile, owner: objectOwner, connectors: [slug], reconnect: !!account,
+          ...(alias ? { alias } : key && view.named ? { connection_id: key } : {}) }, alias, key)
       }
       if (q.action === 'impact' || q.action === 'remove') {
         if (!key || account?.retired) throw Error(stale)
@@ -341,7 +365,19 @@ export class NousAccounts {
         q.action === 'tools'
           ? { type: 'tools', connector: slug, disabled_tools: [...disabled] }
           : { type: 'connector', connector: slug, enabled }
-      const result = await call('connectors.policy.set', { change, expected_revision: rules.revision })
+      let result
+      try {
+        valid()
+        result = record(await this.rpc(profile, 'connectors.policy.set', { profile, change, expected_revision: rules.revision }))
+        valid()
+      } catch (error) {
+        if (q.action !== 'enable' || jsonRpcErrorReason(error) !== 'POLICY_CONFLICT') throw Error(stale)
+        const fresh = await load()
+        if (!fresh.rules?.revision || fresh.rules.view.locked ||
+            JSON.stringify(fresh.view.accounts) !== JSON.stringify(view.accounts)) throw Error(stale)
+        if (fresh.rules.view.enabled === enabled) return { message: 'Nous access already updated.' }
+        result = await call('connectors.policy.set', { change, expected_revision: fresh.rules.revision })
+      }
       const after = (await load()).rules
       if (
         !after?.revision ||

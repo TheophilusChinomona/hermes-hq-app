@@ -92,3 +92,27 @@ export function projectEmoji(value:string,old:string){
  const chars=Array.from(new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(value.trim()),part=>part.segment)
  return chars.length>1&&chars.at(-1)===old?chars[0]:chars.at(-1)||''
 }
+
+// Project paths stay on this device. Only exact profile/session pairs whose
+// replies are quiet travel with a Mac push registration.
+export function quietProjectChats(
+  prefs: { projectMembership?: Record<string,string>; projectRoots?: Record<string,string> },
+  levels: Record<string,unknown>,
+  threads: { profile:string; sid?:string; cwd?:string; projectId?:string }[],
+) {
+  const quiet = new Map<string, {profile:string; session:string}>()
+  function add(profile:string, session:string, key?:string) {
+    if (typeof profile !== 'string' || typeof session !== 'string') return
+    const id = JSON.stringify([profile,session])
+    if (key && !allowsProjectAlert(levels[key], 'replies')) quiet.set(id, { profile, session })
+    else quiet.delete(id)
+  }
+  for (const [pair, key] of Object.entries(prefs.projectMembership ?? {})) {
+    try {
+      const ids = JSON.parse(pair)
+      if (Array.isArray(ids) && ids.length === 2) add(ids[0], ids[1], key)
+    } catch { /* Ignore malformed legacy membership. */ }
+  }
+  for (const t of threads) if (t.sid) add(t.profile, t.sid, projectAlertKey(t, prefs, levels))
+  return [...quiet.values()]
+}

@@ -173,7 +173,12 @@ export function gbrainService(
       const query: Record<string, string> = {}
       if (q.sourceId) query.source_id = q.sourceId
       if (q.brief) query.brief = 'true'
-      const data = await request('/pages/' + q.slug.split('/').map(encodeURIComponent).join('/'), { query })
+      const path = '/pages/' + q.slug.split('/').map(encodeURIComponent).join('/')
+      const data = await request(path, { query }).catch((error) => {
+        if (!q.brief || !(error instanceof GatewayHttpError) || ![400, 422].includes(error.status)) throw error
+        const { brief, ...full } = query
+        return request(path, { query: full })
+      })
       const [page] = pages([data])
       if (
         data.ok !== true ||
@@ -182,18 +187,16 @@ export function gbrainService(
         (q.sourceId && page.sourceId && page.sourceId !== q.sourceId)
       )
         throw Error('GBrain could not verify this page. Refresh your search.')
-      page.text = field(data.compiled_truth ?? data.content, 512000)
-      const unique = new Map<string, GBrainItem>()
-      for (const link of [...pages(data.neighbors), ...pages(data.backlinks)]) {
-        unique.set(JSON.stringify([link.slug, link.sourceId]), link)
-      }
+      page.text = [...new Set([field(data.compiled_truth, 512000), field(data.content, 512000)])]
+        .filter(Boolean).join('\n\n')
       return {
         ...empty(),
         ready: true,
         page,
         facts: facts(data.facts),
         brief: data.brief === true,
-        links: [...unique.values()],
+        links: pages(data.neighbors),
+        backlinks: pages(data.backlinks),
         timeline: list(data.timeline).map((row) => ({
           date: field(row.date, 64),
           text: field(row.text, 4000),

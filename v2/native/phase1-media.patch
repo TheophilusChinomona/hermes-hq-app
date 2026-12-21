@@ -1,0 +1,338 @@
+--- a/App/Chat/Voice/MemoBubbleContent.swift
++++ b/App/Chat/Voice/MemoBubbleContent.swift
+@@ -1,5 +1,5 @@
+ // The memo bubble (spec 1x-voice §5): your tint bubble holding an audio message — play disc, scrubbable waveform,
+-// length, 1×/1.5×/2× speed — and the transcript under it, clamped to 3 lines with More/Less. Heights are exact and
++// length, 0.75×/1×/1.5×/2× speed — and the transcript under it, clamped to 3 lines with More/Less. Heights are exact and
+ // cached like every row's; playing, progress and speed never change them (the speed's slot is reserved).
+ 
+ import UIKit
+@@ -170,7 +170,7 @@
+         let lineH = max(lengthLine, speedH)
+         let lengthFrame = CGRect(x: waveX, y: lineY + (lineH - lengthLine) / 2, width: lengthW, height: lengthLine)
+         // The speed's capsule ends where the bars end; its 44 pt target starts under them, so a tap on the bars seeks.
+-        let capsuleW = ceil(("1.5×" as NSString).size(withAttributes: [.font: f.speed]).width) + dp(14)
++        let capsuleW = ceil(("0.75×" as NSString).size(withAttributes: [.font: f.speed]).width) + dp(14)
+         let capsule = CGRect(x: waveFrame.maxX - capsuleW, y: lineY + (lineH - speedH) / 2, width: capsuleW, height: speedH)
+         let speedW = max(44, capsuleW + 8)
+         let speedFrame = CGRect(x: capsule.midX - speedW / 2, y: waveFrame.maxY, width: speedW, height: dp(44))
+@@ -644,7 +644,7 @@
+         updateTime()
+     }
+ 
+-    static func speedLabel(_ speed: Double) -> String { speed == 1.5 ? "1.5×" : "\(Int(speed))×" }
++    static func speedLabel(_ speed: Double) -> String { speed == 0.75 ? "0.75×" : speed == 1.5 ? "1.5×" : "\(Int(speed))×" }
+ 
+     private func updateTime() {
+         let player = MemoPlayer.shared
+--- a/App/Chat/Voice/MemoDraftChip.swift
++++ b/App/Chat/Voice/MemoDraftChip.swift
+@@ -4,7 +4,32 @@
+ 
+ import UIKit
+ 
++@MainActor
++enum MemoSpeedControl {
++    static func button(_ identifier: String) -> UIButton {
++        let button = UIButton(type: .system).hqPad()
++        button.accessibilityIdentifier = identifier
++        button.titleLabel?.font = HQFont.preferred(.caption1)
++        button.titleLabel?.adjustsFontSizeToFitWidth = true
++        button.tintColor = ChatPalette.tint
++        button.addAction(UIAction { [weak button] _ in
++            MemoPlayer.shared.cycleSpeed()
++            if let button { update(button) }
++        }, for: .touchUpInside)
++        update(button)
++        return button
++    }
++
++    static func update(_ button: UIButton) {
++        let label = MemoBubbleView.speedLabel(MemoPlayer.shared.speed)
++        button.setTitle(label, for: .normal)
++        button.accessibilityLabel = "Playback speed"
++        button.accessibilityValue = label
++    }
++}
++
+ final class MemoDraftChip: UIView {
++    private let speed = MemoSpeedControl.button("memo.chip.speed")
+     var onRemove: (() -> Void)?
+     private(set) var memo: MemoFile?
+ 
+@@ -59,6 +84,7 @@
+         removeButton.accessibilityTraits = .button
+         removeButton.accessibilityLabel = "Remove voice memo"
+         removeButton.accessibilityIdentifier = "memo.chip.remove"
++        glass.contentView.addSubview(speed)
+         glass.contentView.addSubview(removeButton)
+         observer = NotificationCenter.default.addObserver(forName: MemoPlayer.didChange, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated { self?.update() }
+@@ -94,6 +120,7 @@
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: MacIdiom.half(16), weight: .semibold)), for: .normal)
+         playButton.accessibilityLabel = failed ? "Try voice memo again" : playing ? "Pause Voice Memo" : "Play Voice Memo"
+         title.text = "Voice Memo \(MemoPolicy.total(memo.seconds))"
++        MemoSpeedControl.update(speed)
+         status.text = statusText
+         status.isHidden = status.text?.isEmpty ?? true
+         setNeedsLayout()
+@@ -102,7 +129,7 @@
+     override func sizeThatFits(_ size: CGSize) -> CGSize {
+         let titleW = ceil(title.sizeThatFits(CGSize(width: dp(1000), height: dp(44))).width)
+         let statusW = status.isHidden ? 0 : ceil(status.sizeThatFits(CGSize(width: dp(1000), height: dp(44))).width)
+-        return CGSize(width: min(size.width, 44 + max(titleW, statusW) + 4 + 44), height: ComposerView.memoChipHeight)
++        return CGSize(width: min(size.width, dp(44) + max(titleW, statusW) + dp(4 + 52 + 44)), height: ComposerView.memoChipHeight)
+     }
+ 
+     override func layoutSubviews() {
+@@ -110,10 +137,11 @@
+         glass.frame = bounds
+         playButton.frame = CGRect(x: 0, y: 0, width: dp(44), height: bounds.height)
+         removeButton.frame = CGRect(x: bounds.width - dp(44), y: 0, width: dp(44), height: bounds.height)
++        speed.frame = CGRect(x: removeButton.frame.minX - dp(52), y: 0, width: dp(52), height: bounds.height)
+         removeCircle.frame = CGRect(x: dp(6), y: (bounds.height - dp(32)) / 2, width: dp(32), height: dp(32))
+         removeGlyph.frame = removeButton.bounds
+         let textX: CGFloat = dp(44)
+-        let textW = max(0, bounds.width - dp(44) - dp(44) - dp(4))
++        let textW = max(0, speed.frame.minX - textX - dp(4))
+         let titleH = ceil(title.font.lineHeight)
+         if status.isHidden {
+             title.frame = CGRect(x: textX, y: (bounds.height - titleH) / 2, width: textW, height: titleH)
+--- a/App/Chat/Voice/MemoRecorderViews.swift
++++ b/App/Chat/Voice/MemoRecorderViews.swift
+@@ -362,6 +362,7 @@
+     private let play = UIControl()
+     private let playDisc = UIView()
+     private let playGlyph = UIImageView()
++    private let speed = MemoSpeedControl.button("memo.review.speed")
+     private let reviewWave = MemoWaveView()
+     private let status = MemoStatusElement()
+     private(set) var reviewing = false
+@@ -407,6 +408,7 @@
+         play.accessibilityTraits = .button
+         play.accessibilityIdentifier = "memo.review.play"
+         pill.addSubview(play)
++        addSubview(speed)
+         reviewWave.barColor = ChatPalette.label2
+         reviewWave.playedColor = ChatPalette.tint
+         reviewWave.restAlpha = 0.55
+@@ -449,6 +451,7 @@
+         live.isHidden = false
+         play.isHidden = true
+         reviewWave.isHidden = true
++        speed.isHidden = true
+         stop.isHidden = false
+         timer.text = MemoPolicy.length(seconds)
+         timer.textColor = limit - seconds <= 10 ? ChatPalette.orange : ChatPalette.label
+@@ -478,6 +481,9 @@
+         stop.isHidden = true
+         play.isHidden = false
+         reviewWave.isHidden = false
++        speed.isHidden = false
++        speed.isEnabled = !ending
++        MemoSpeedControl.update(speed)
+         let player = MemoPlayer.shared
+         let playing = player.state(of: file.path) == .playing
+         playGlyph.image = UIImage(systemName: playing ? "pause.fill" : "play.fill",
+@@ -499,7 +505,7 @@
+         reviewFile = file
+         if playing && window != nil && AppVisibility.shared.isVisible { startReviewLink() } else { stopReviewLink() }
+         accessibilityLabel = "Voice memo to review"
+-        accessibilityElements = [trash, play, status]
++        accessibilityElements = [trash, play, status, speed]
+         setNeedsLayout()
+     }
+ 
+@@ -543,7 +549,8 @@
+         super.layoutSubviews()
+         let h = bounds.height
+         trash.frame = CGRect(x: 0, y: (h - 44) / 2, width: dp(44), height: dp(44))
+-        let trailing: CGFloat = reviewing ? 6 : 44
++        let trailing: CGFloat = reviewing ? dp(48) : 44
++        speed.frame = CGRect(x: bounds.width - dp(48), y: (h - dp(44)) / 2, width: dp(48), height: dp(44))
+         stop.frame = CGRect(x: bounds.width - dp(44), y: (h - 44) / 2, width: dp(44), height: dp(44))
+         let pillH = max(36, min(h - 4, 36))
+         let pillX = trash.frame.maxX
+@@ -556,7 +563,7 @@
+             play.frame = CGRect(x: 0, y: mid - 22, width: dp(44), height: dp(44))
+             playDisc.frame = CGRect(x: dp(6), y: dp(6), width: dp(32), height: dp(32))
+             playGlyph.frame = play.bounds
+-            timer.frame = CGRect(x: pillW - 12 - timerW, y: 0, width: timerW, height: pillH)
++            timer.frame = CGRect(x: pillW - 2 - timerW, y: 0, width: timerW, height: pillH)
+             let waveX = play.frame.maxX + dp(2)
+             let waveW = max(0, timer.frame.minX - dp(8) - waveX)
+             // 2 pt bars on a 4 pt pitch: n bars need 4n − 2 pt.
+--- a/App/OpenClaw/OpenClawDebugWorkspaceView.swift
++++ b/App/OpenClaw/OpenClawDebugWorkspaceView.swift
+@@ -2519,6 +2519,13 @@
+                     Button("Send", action: send).ocButton().disabled(!canSend)
+                     Button("Enter") { display.send(ScreenKeys.chord(ScreenKeys.Named.enter.keysym)) }.ocButton()
+                 }
++                Menu {
++                    ForEach(ScreenKeys.Named.allCases, id: \.rawValue) { key in
++                        Button(key.rawValue.capitalized) { display.send(ScreenKeys.chord(key.keysym)) }
++                    }
++                } label: {
++                    Label("Special keys", systemImage: "keyboard")
++                }
+                 if !typing.isEmpty && !canSend { OCHint("Send up to \(ScreenKeys.typingSlice) characters at a time.") }
+             } else if display.ready {
+                 OCHint("Pinch to zoom. Drag to pan around the desktop.")
+--- a/HermesKit/Terminal/TerminalConnection.swift
++++ b/HermesKit/Terminal/TerminalConnection.swift
+@@ -1,7 +1,7 @@
+ // [terminal] One open Terminal page's link to its shell (docs/spec/terminal.md): dials the add-on's socket, shows what
+ // the shell prints, sends what is typed, and dials again when the link drops (the phone locked, the network changed),
+-// asking only for what the page missed (`since`). Keys typed while the link is down wait (up to 64 KB) and go once it
+-// is back. The page leaving closes the socket but not the shell: the computer keeps it 15 minutes for the page to come
++// asking only for what the page missed (`since`). Keys typed while the link is down wait (up to 64 KB) and go only if
++// that shell resumes. The page leaving closes the socket but not the shell: the computer keeps it 15 minutes for the page to come
+ // back to. Only `endShell()` ends it.
+ 
+ import Foundation
+@@ -225,6 +225,9 @@
+                     if offset != shown { onReset?() }
+                     shown = offset
+                     self.shell = shell
++                    // Initial type-ahead belongs to the new shell. After a drop only a
++                    // positive resume acknowledges the same shell, even at offset zero.
++                    if phase == .reconnecting && !resumed { waiting.removeAll() }
+                     self.resumed = resumed
+                     failures = 0
+                     phase = .live
+--- a/HermesKit/Terminal/TerminalWire.swift
++++ b/HermesKit/Terminal/TerminalWire.swift
+@@ -62,7 +62,7 @@
+         switch body["type"] as? String {
+         case "ready":
+             return .ready(offset: (body["offset"] as? NSNumber)?.intValue ?? 0, shell: body["shell"] as? String ?? "",
+-                          resumed: (body["resumed"] as? NSNumber)?.boolValue ?? false)
++                          resumed: (body["resumed"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false)
+         case "exit":
+             return .exit(code: (body["code"] as? NSNumber)?.intValue)
+         case "ping": return .ping
+--- a/HermesKit/Voice/MemoPlayer.swift
++++ b/HermesKit/Voice/MemoPlayer.swift
+@@ -1,5 +1,5 @@
+ // One memo plays at a time, app-wide (spec 1x-voice §6.4, V3/V4): `AVAudioPlayer` on a local file (a gateway memo is
+-// downloaded whole first; no private API), rate 1×/1.5×/2× remembered app-wide (D3). The audio session is taken on
++// downloaded whole first; no private API), rate 0.75×/1×/1.5×/2× remembered app-wide (D3). The audio session is taken on
+ // Play and given back on pause, end, interruption, unplugged headphones, the screen leaving and the app leaving the
+ // screen, so other apps' audio resumes. No background playback (V14).
+ 
+@@ -23,7 +23,7 @@
+     static let didChange = Notification.Name("hq.memo.player.changed")
+     static let pathKey = "path"
+     static let speedKey = "hq.voice.memoSpeed"
+-    static let speeds: [Double] = [1, 1.5, 2]
++    static let speeds: [Double] = [0.75, 1, 1.5, 2]
+ 
+     enum State: Equatable { case idle, loading, playing, paused }
+ 
+@@ -52,7 +52,7 @@
+         }
+     }
+ 
+-    /// 1 → 1.5 → 2 → 1, saved at once (memo-player.ts:8-22).
++    /// 1 → 1.5 → 2 → 0.75 → 1, saved at once (memo-player.ts:8-22).
+     func cycleSpeed() {
+         let index = Self.speeds.firstIndex(of: speed) ?? 0
+         speed = Self.speeds[(index + 1) % Self.speeds.count]
+--- a/Tests/OpenClaw/OpenClawDesktopDisplayTests.swift
++++ b/Tests/OpenClaw/OpenClawDesktopDisplayTests.swift
+@@ -30,7 +30,7 @@
+             Issue.record("Intentional disconnect should not show an error")
+         }
+         defer { display.stop() }
+-        let keys = ScreenKeys.text("A")
++        let keys = ScreenKeys.text("A") + ScreenKeys.chord(ScreenKeys.Named.escape.keysym)
+         display.send(keys)
+         socket.push(RFBBuild.preamble(width: 64, height: 48))
+         socket.push(RFBBuild.update([RFBBuild.tightFill(0, 0, 64, 48, r: 10, g: 20, b: 30)]))
+--- a/Tests/Terminal/TerminalTests.swift
++++ b/Tests/Terminal/TerminalTests.swift
+@@ -264,7 +264,7 @@
+         connection.send(Data("typed while away".utf8))
+         await until("dialled again") { sockets.count == 2 }
+         #expect(since(1) == "300", "asks only for what this page hasn't shown")
+-        sockets[1].ready(offset: 300)
++        sockets[1].ready(offset: 300, resumed: true)
+         await until("live again") { connection.phase == .live }
+         #expect(resets == 0, "picking up where it was: the screen stays")
+         #expect(sockets[1].sent.first == .binary(Data("typed while away".utf8)))
+@@ -276,6 +276,28 @@
+         await until("live a third time") { connection.phase == .live && connection.shown == 4096 }
+         #expect(resets == 1)
+         connection.stop()
++    }
++
++    @Test func replacementShellDropsReconnectKeys() async {
++        let connection = make()
++        defer { connection.stop() }
++        connection.start(cols: 80, rows: 24)
++        await until("first dial") { sockets.count == 1 }
++        sockets[0].ready(offset: 0)
++        await until("live") { connection.phase == .live }
++        sockets[0].drop()
++        await until("redial") { sockets.count == 2 }
++        connection.send(Data("old input".utf8))
++        sockets[1].ready(offset: 0, resumed: false)
++        await until("replacement") { connection.phase == .live }
++        #expect(sockets[1].sent.isEmpty)
++        sockets[1].drop()
++        await until("resume") { sockets.count == 3 }
++        sockets[2].ready(offset: 0, resumed: true)
++        await until("resumed") { connection.phase == .live }
++        #expect(sockets[2].sent.isEmpty)
++        #expect(TerminalWire.parse(#"{"type":"ready","offset":0,"shell":"zsh","resumed":1}"#)
++                == .ready(offset: 0, shell: "zsh", resumed: false))
+     }
+ 
+     @Test func shellEnds() async {
+--- a/Tests/Voice/MemoStoreLayoutTests.swift
++++ b/Tests/Voice/MemoStoreLayoutTests.swift
+@@ -154,6 +154,9 @@
+         player.cycleSpeed(); #expect(player.speed == 1.5)
+         #expect(UserDefaults.standard.double(forKey: MemoPlayer.speedKey) == 1.5)
+         player.cycleSpeed(); #expect(player.speed == 2)
++        player.cycleSpeed(); #expect(player.speed == 0.75)
++        #expect(UserDefaults.standard.double(forKey: MemoPlayer.speedKey) == 0.75)
++        #expect(MemoBubbleView.speedLabel(player.speed) == "0.75×")
+         player.cycleSpeed(); #expect(player.speed == 1)
+         UserDefaults.standard.set(3.0, forKey: MemoPlayer.speedKey)
+         #expect(player.speed == 1, "an unknown stored speed reads as 1×")
+@@ -300,6 +303,9 @@
+         chip.frame = CGRect(origin: .zero, size: size)
+         chip.layoutIfNeeded()
+         let play = try #require(MemoViewTests.descendant(UIButton.self, in: chip, id: "memo.chip.play"))
++        let chipSpeed = try #require(MemoViewTests.descendant(UIButton.self, in: chip, id: "memo.chip.speed"))
++        #expect(chipSpeed.frame.minX >= play.frame.maxX && chipSpeed.frame.width >= 44)
++        #expect(chipSpeed.accessibilityValue == "1×")
+         let target = play.frame
+         #expect(!play.isHidden && play.isEnabled && play.accessibilityLabel == "Play Voice Memo")
+         #expect(target.width >= 44 && target.height >= 44)
+@@ -328,6 +334,8 @@
+         MemoPlayer.shared.cycleSpeed()
+         chip.layoutIfNeeded()
+         #expect(MemoPlayer.shared.speed == 2)
++        chipSpeed.sendActions(for: .touchUpInside)
++        #expect(chipSpeed.accessibilityValue == "0.75×" && MemoPlayer.shared.speed == 0.75)
+         #expect(view.subviews.map(\.frame) == atRest, "a speed change moves nothing")
+         #expect(play.frame == target && chip.sizeThatFits(available) == size)
+         #expect(TextLayout.make(row, width: 402, style: style).height == sent.height)
+@@ -360,12 +368,15 @@
+         review.showReview(file: file, ending: false)
+         let wave = try #require(MemoViewTests.descendant(MemoWaveView.self, in: review))
+         let play = try #require(MemoViewTests.descendant(UIControl.self, in: review, id: "memo.review.play"))
++        let rate = try #require(MemoViewTests.descendant(UIButton.self, in: review, id: "memo.review.speed"))
+         let timer = try #require(wave.superview?.subviews.compactMap { $0 as? UILabel }.first)
+         var counts: [Int] = []
+         for width: CGFloat in [210, 360] {
+             review.frame = CGRect(x: 0, y: 0, width: width, height: 44)
+             review.layoutIfNeeded()
+             #expect(!play.isHidden && play.frame.height == 44 && play.frame.width == 44)
++            #expect(rate.frame.width >= 44 && !rate.isHidden)
++            #expect(rate.frame.minX >= review.convert(timer.bounds, from: timer).maxX)
+             #expect(!wave.isHidden && wave.frame.minX >= play.frame.maxX && wave.frame.maxX <= timer.frame.minX)
+             #expect(wave.frame.width == CGFloat(wave.barCount) * (wave.barWidth + wave.barGap) - wave.barGap)
+             #expect(wave.heights == MemoBubbleLayout.barHeights(speech, count: wave.barCount))

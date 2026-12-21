@@ -7,7 +7,7 @@ import {Button,Dialog,Spinner,Toggle} from '../ui'
 import {Screen,type Mode,type ScreenActions,type ScreenStatus} from './Screen'
 import './terminal.css'
 
-type Prompt={kind:'paste'|'options'|'end';key:string;value:string}
+type Prompt={kind:'paste'|'options'|'end'|'copy';key:string;value:string}
 const call=(q:ShellRequest)=>window.hq.call('shells',q)
 export function ShellPage(){
  const [page]=useState(()=>crypto.randomUUID())
@@ -16,6 +16,7 @@ export function ShellPage(){
  const [failure,error]=useState('')
  const [status,setStatus]=useState<Record<string,ScreenStatus>>({})
  const [active,setActive]=useState<Prompt>()
+ const [offer,setOffer]=useState<{key:string;value:string}>()
  const [mode,setMode]=useState<Mode>()
  const [font,editFont]=useState<{face:Face;size:number}>({face:'SF Mono',size:14})
  const counter=useRef(0)
@@ -43,6 +44,7 @@ export function ShellPage(){
      counter.current++
      change(v=>v&&{...v,open:false,tabs:[],selected:undefined})
      setActive(undefined)
+     setOffer(undefined)
      editFont({face:'SF Mono',size:14})
      setStatus({})
      setMode(undefined)
@@ -67,6 +69,7 @@ export function ShellPage(){
  },[page])
  useLayoutEffect(()=>{
    setMode(undefined)
+   setOffer(undefined)
    document.querySelector('.shell-tabs [aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'nearest'})
  },[key])
  const resume=()=>{setActive(undefined);screen()?.focus()}
@@ -151,7 +154,14 @@ export function ShellPage(){
    </div>
    {current.tabs.map(t=><Screen key={t.key} page={page} id={t.key} name={t.name} face={current.face} size={current.size}
      api={api} selected={t.key===key} mode={mode} reset={()=>setMode(undefined)}
-     onStatus={s=>setStatus(old=>({...old,[t.key]:s}))}
+     onStatus={s=>{
+       setStatus(old=>({...old,[t.key]:s}))
+       if(s.phase!=='connected'){
+         setOffer(old=>old?.key===t.key ? undefined : old)
+         setActive(old=>old?.key===t.key&&old.kind==='copy' ? undefined : old)
+       }
+     }}
+     onCopyOffer={value=>{if(!active && phase==='connected')setOffer(old=>old??{key:t.key,value})}}
      onPaste={text=>paste(text,t.key)} onError={error}/>)}
    {!current.tabs.length?<div className="shell-entry"><p>No open shells.</p>
     <button className="primary" disabled={pending} onClick={()=>void run({action:'add',page})}>Start a shell</button></div>:
@@ -159,6 +169,7 @@ export function ShellPage(){
      <div className="shell-status">
       <span className="ellipsis" title={current.computer}>{current.computer}</span>
       <span role="status">{status[key]?.message}</span>
+      {offer?.key===key && connected && <button className="secondary" onClick={()=>{setActive({...offer,kind:'copy'});setOffer(undefined)}}>Review copy</button>}
       {phase==='stopped'&&<button className="secondary" onClick={()=>screen()?.retry()}>Reconnect</button>}
       {(phase==='stopped'||phase==='ended')&&<button className="secondary" onClick={()=>void finish('remove')}>Close tab</button>}
      </div>
@@ -176,19 +187,29 @@ export function ShellPage(){
      </div>
     </>}
    {!active&&warning}
-   {active&&tab&&active.key===key&&<Dialog label={active.kind==='options'?'Shell settings':active.kind==='paste'?'Review paste':'End this shell?'} header className="shell-dialog" onClose={resume}
+   {active&&tab&&active.key===key&&<Dialog label={active.kind==='copy'?'Review copy':active.kind==='options'?'Shell settings':active.kind==='paste'?'Review paste':'End this shell?'} header className="shell-dialog" onClose={resume}
      footer={<>
        <button type="button" className="secondary" data-focus={active.kind!=='options'||undefined} onClick={resume}>Cancel</button>
-       {active.kind==='options'?<button type="button" className="primary" disabled={pending||!active.value.trim()} onClick={()=>void save()}>Done</button>:
+       {active.kind==='copy'?<button className="primary" disabled={!connected} onClick={()=>{
+         void navigator.clipboard.writeText(active.value).then(()=>toast('Copied')).catch(()=>toast('Couldn’t copy this text.'))
+         resume()
+       }}>Copy text</button>:active.kind==='options'?<button type="button" className="primary" disabled={pending||!active.value.trim()} onClick={()=>void save()}>Done</button>:
         active.kind==='paste'?<button type="button" className="primary" disabled={!connected||!active.value} onClick={()=>{screen()?.paste(active.value);resume()}}>Paste into shell</button>:
         <button className="primary" type="button" disabled={pending||!connected} onClick={()=>void finish('end')}>End shell</button>}
      </>}>
      <div className="dialog-body">
-      {active.kind==='paste'?<>
+      {active.kind==='copy'?<>
+       <p>A program in {tab.name} on {current.computer} wants to replace your clipboard.</p>
+       <textarea readOnly aria-label="Text to copy" rows={7} value={active.value}/>
+      </>:active.kind==='paste'?<>
        <p>Pasting into {tab.name} on {current.computer} could run commands immediately.</p>
        <textarea aria-label="Text to paste" value={active.value} rows={7} spellCheck={false} onChange={e=>setActive({...active,value:pasteText(e.target.value)})}/>
       </>:active.kind==='end'?<p>This stops {tab.name} and any commands still running in it. Other shells stay open.</p>:<>
        <label>Tab name<input data-focus maxLength={60} value={active.value} onChange={e=>setActive({...active,value:e.target.value})}/></label>
+       {current.tabs.length>1&&<div className="shell-buttons">
+        <button className="secondary" disabled={pending||current.tabs[0]===tab} onClick={()=>void run({action:'move',page,key,by:-1})}>Move left</button>
+        <button className="secondary" disabled={pending||current.tabs.at(-1)===tab} onClick={()=>void run({action:'move',page,key,by:1})}>Move right</button>
+       </div>}
        <label>Font<select aria-label="Font" value={font.face} onChange={e=>editFont({...font,face:e.target.value as Face})}>{faces.map(f=><option key={f}>{f}</option>)}</select></label>
        <label>Text size<select aria-label="Text size" value={font.size} onChange={e=>editFont({...font,size:Number(e.target.value)})}>{Array.from({length:25},(_,i)=><option key={i}>{i+8}</option>)}</select></label>
        <div className="shell-lock">Require device unlock<Toggle label="Require device unlock" disabled={pending} on={current.requireUnlock} change={enabled=>void run({action:'lock',enabled})}/></div>

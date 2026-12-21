@@ -8,7 +8,7 @@ export async function gatewayTranscript(http: GatewayHttp, profile: string, data
     !(data instanceof ArrayBuffer) ||
     !data.byteLength ||
     data.byteLength > 25 * 1024 * 1024 ||
-    !['audio/webm', 'audio/wav'].includes(mime)
+    !['audio/webm', 'audio/wav', 'audio/mp4'].includes(mime)
   )
     throw Error('Record a shorter voice message.')
   if (mime === 'audio/wav') readWave(data)

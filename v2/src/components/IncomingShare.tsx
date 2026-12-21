@@ -8,13 +8,20 @@ import {
   startDraft,
   newDraftKey,
   selectBot,
+  loadShareChat,
+  send,
   toast,
   focusConversation,
 } from '../store'
 import { keyFor, errorText } from '../shared/identity'
 import { hasSessionDraft } from '../sessionActions'
-import type { SharedItems } from '../shared/macShare'
-import type { RemoteGatewayState } from '../shared/types'
+import { waitingForFiles } from '../continuity'
+import { approvalRequest, accessMessage } from '../shared/hermesCommands'
+import { sessionMarks } from '../sessionMetadata'
+import { lockedSession } from '../sessionChanges'
+import { ordinaryChat, outsideChat } from '../shared/sessionVisibility'
+import { sameChat, type ShareChat, type SharedItems } from '../shared/macShare'
+import type { Receipt, RemoteGatewayState } from '../shared/types'
 import { Button, Dialog, Row, Section, Select } from './ui'
 import './incomingShare.css'
 
@@ -56,28 +63,33 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
   const [files, select] = useState(items.files)
   const [accounts, options] = useState<RemoteGatewayState>()
   const [gateway, pick] = useState<string>()
-  const [profile, choose] = useState('')
-  const [place, target] = useState('chat')
+  const [profile, choose] = useState(items.target?.profile ?? '')
+  const [place, target] = useState(items.target?.chat ? 'recent:' + items.target.chat.sid : 'chat')
+  const [chats, list] = useState<ShareChat[]>([])
+  const [claimed, lock] = useState(false)
+  const pending = useRef(false)
   const [busy, wait] = useState(false),
     [error, fail] = useState('')
   const alive = useRef(true)
-  const bots = useHQ((s) => s.bots).filter((b) => !b.hidden && !b.members)
+  const bots = useHQ((s) => s.bots).filter((b) => !b.hidden && !b.members && !b.gatewayReadOnly)
   const host = useHQ((s) => s.host)
   const connected = useHQ((s) => s.status === 'online')
   const recipient = bots.find((bot) => bot.id === profile)
   const here = accounts?.active
   const moving = gateway !== undefined && gateway !== here
   const ticket = items.ticket
-  const ready = !busy && (message.trim().length > 0 || files.length > 0)
-  const chat = place === 'chat'
-  const key = chat ? keyFor(profile) : newDraftKey(profile)
+  const ready = !busy && !claimed && (message.trim().length > 0 || files.length > 0)
+  const fresh = place === 'new'
+  const recent = chats.find(row => place === 'recent:' + row.sid)
+  const key = fresh ? newDraftKey(profile) : keyFor(profile, recent?.sid)
+  const missing = !fresh && place !== 'chat' && !recent
   const thread = useHQ((s) => s.threads[key])
   const conflict = !!recipient && hasSessionDraft(key, thread)
-  const warning = !connected
+  const warning = missing ? 'Choose an available chat.' : !connected
     ? 'Connect to a gateway to choose a Bot.'
     : host?.readOnly
       ? 'Choose a writable gateway.'
-      : conflict
+      : conflict && !recent
         ? 'This chat has an unsent draft. Choose a different chat to keep both.'
         : ''
   useEffect(() => {
@@ -92,8 +104,22 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
       alive.current = false
     }
   }, [])
-  async function finish(cancel = false) {
-    if (busy) return
+  useEffect(() => {
+    list([])
+    if (!profile || moving || !connected || host?.readOnly) return
+    let active = true
+    void window.hq.call('macShare', { action: 'chats', ticket, profile }).then(({ chats }) => {
+      if (!active) return
+      const marks = sessionMarks(profile)
+      list((chats ?? []).filter(row => !marks[row.sid]?.archived && !lockedSession(profile, row.sid) &&
+        (!items.target?.chat || items.target.profile !== profile || items.target.chat.sid !== row.sid ||
+          sameChat(items.target.chat, row))))
+    }).catch(() => { if (active) fail('Could not check recent chats. You can still choose a draft.') })
+    return () => { active = false }
+  }, [ticket, profile, connected, moving, host?.readOnly])
+  async function finish(cancel = false, submit = false) {
+    if (pending.current) return
+    pending.current = true
     wait(true)
     fail('')
     try {
@@ -104,7 +130,10 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
           await window.hq.call('macShare', { action: 'move', ticket, keys, gateway, message })
           return
         }
-        const available = () => {
+        if (missing || (submit && !recent)) throw Error('Choose an available chat.')
+        if (submit && approvalRequest(message.trim())) throw Error(accessMessage)
+        const destination = { profile, chat: recent }
+        const available = (loaded = false) => {
           const state = get()
           const bot = state.bots.find((b) => b.id === profile)
           const t = state.threads[key]
@@ -113,40 +142,62 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
             blocked(state) ||
             !bot ||
             bot.hidden ||
-            bot.members ||
+            bot.members || bot.gatewayReadOnly ||
             state.host?.readOnly ||
             state.status !== 'online'
           )
             throw Error('Review the destination again.')
           if (
-            hasSessionDraft(key, t) ||
+            waitingForFiles(state, key) || (!submit && hasSessionDraft(key, t)) ||
+            (recent && (lockedSession(profile, recent.sid) || sessionMarks(profile)[recent.sid]?.archived ||
+              (loaded && (!t || t.profile !== profile || t.sid !== recent.sid || t.requested !== recent.sid ||
+                !ordinaryChat(t) || outsideChat(t) || t.running || t.held || t.prompts.length || t.queued.length ||
+                t.branch || t.rows.some(m => m.delivery === 'unknown' || m.delivery === 'failed'))))) ||
             t?.submitting ||
             t?.readonly ||
             t?.archived ||
             t?.cachedAt ||
             t?.loading ||
             t?.error ||
-            (!chat && t?.rows.length)
+            (fresh && t?.rows.length)
           )
             throw Error('This chat is busy or has a draft. Choose a different chat.')
         }
         available()
-        const prepared = await window.hq.call('macShare', { action: 'prepare', ticket, keys })
+        if (recent) {
+          await loadShareChat(profile, recent.sid)
+          available(true)
+        }
+        const prepared = await window.hq.call('macShare', { action: 'prepare', ticket, keys, target: destination })
         if (prepared.files?.length !== files.length) throw Error('Review these files again.')
-        available()
-        if (chat) await selectBot(profile)
-        else startDraft(profile)
-        available()
-        if (get().key !== key || get().active !== profile || get().workspace)
-          throw Error('Open the destination and try again.')
-        if (message) setDraft(message, key)
-        await addFiles(prepared.files, key)
+        available(true)
+        if (submit && recent) {
+          await window.hq.call('macShare', { action: 'claim', ticket, target: destination })
+          lock(true)
+          available(true)
+          const pass: { id: string; reviewedShare: ShareChat; files: typeof prepared.files; receipt?: Receipt } = {
+            id: crypto.randomUUID(), reviewedShare: recent, files: prepared.files,
+          }
+          await send(message, false, undefined, key, false, pass)
+          if (!pass.receipt || pass.receipt.status === 'unknown' || pass.receipt.sid !== recent.sid)
+            throw Error('Delivery unconfirmed. Check the original chat before sharing again.')
+          toast('Sent to ' + recent.title)
+        } else {
+          if (fresh) startDraft(profile)
+          else await selectBot(profile, recent?.sid)
+          available(true)
+          if (get().key !== key || get().active !== profile || get().workspace)
+            throw Error('Open the destination and try again.')
+          if (message) setDraft(message, key)
+          await addFiles(prepared.files, key)
+        }
       }
       await window.hq.call('macShare', { action: 'finish', ticket })
       if (!cancel) window.requestAnimationFrame(focusConversation)
     } catch (e) {
       if (alive.current) fail(errorText(e))
     } finally {
+      pending.current = false
       if (alive.current) wait(false)
     }
   }
@@ -163,15 +214,19 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
             <span className="incoming-count">{files.length === 1 ? '1 file' : files.length + ' files'}</span>
           )}
           <button className="secondary" disabled={busy} onClick={() => void finish(true)}>
-            Cancel
+            {claimed ? 'Close' : 'Cancel'}
           </button>
           <button
-            className="primary"
-            disabled={!ready || (!moving && (!recipient || !!warning))}
+            className={recent && !moving ? 'secondary' : 'primary'}
+            disabled={!ready || (!moving && (!recipient || !!warning || conflict))}
             onClick={() => void finish()}
           >
-            {busy ? 'Opening…' : moving ? 'Continue in gateway' : 'Open draft'}
+            {busy ? 'Working…' : moving ? 'Continue in gateway' : 'Open draft'}
           </button>
+          {recent && !moving && (
+            <button className="primary" disabled={!ready || !recipient || !!warning}
+              onClick={() => void finish(false, true)}>Send</button>
+          )}
         </>
       }
     >
@@ -203,10 +258,10 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
                     label="Share with"
                     disabled={busy}
                     value={recipient?.id || ''}
-                    change={choose}
+                    change={value => { choose(value); target('chat'); list([]); fail('') }}
                     options={[
                       ['', 'Choose a Bot'],
-                      ...bots.map((bot) => [bot.id, bot.name] as [string, string]),
+                      ...bots.map((bot) => [bot.id, bot.name + ' @' + bot.id] as [string, string]),
                     ]}
                   />
                 }
@@ -218,11 +273,13 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
                   <Select
                     label="Destination"
                     disabled={busy}
-                    value={place}
-                    change={target}
+                    value={missing ? '' : place}
+                    change={value => { if (value) target(value); fail('') }}
                     options={[
+                      ...(missing ? [['', 'Choose a chat'] as [string, string]] : []),
                       ['chat', 'Bot Chat'],
                       ['new', 'New chat'],
+                      ...chats.map(row => ['recent:' + row.sid, row.title + ' · ' + row.sid] as [string, string]),
                     ]}
                   />
                 }
@@ -268,7 +325,10 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
             ))}
           </Section>
         )}
-        <p className="hint">You can review and send this draft in the chat.</p>
+        {recent && !moving ? (
+          <p className="hint">Send to {recipient?.name} @{profile} in {recent.title} · {recent.sid} on {host?.gatewayName || 'Local Hermes'}.
+            {conflict && ' Your existing draft stays in the chat.'}</p>
+        ) : <p className="hint">You can review and send this draft in the chat.</p>}
       </div>
     </Dialog>
   )

@@ -1,7 +1,6 @@
-import {clawPlaces} from './clawSections'
+import {clawPlaces,desktopGroups,desktopTools} from './clawSections'
 import {isGatewayTool} from './gatewayTools'
 import {workPages,defaultPins,type Destination} from '../workspace'
-import {nativeGroups} from './native'
 import {workRoute} from './gatewayActions'
 import {canOpenAgent,isOpenClaw} from './availability'
 import type {AdvancedPreferences} from './sync'
@@ -41,9 +40,11 @@ export function commitLayout(p:RailPrefs,draft:RailLayout,reset=false):RailPrefs
  }
  return saveRail(draft)
 }
-export const builtIn=['sessions','gateway']
+// A restored legacy pin must stay with the active account.
+export const builtIn=['sessions','gateway','workspace-gateways','settings','config:voice','usage','home','command-center']
+export function inWindow(id:string){return builtIn.includes(id)||isWork(id)||isGatewayTool(id)||id==='device-access'}
 // Connect Apps belongs to this window. Keep its pin out of the companion's URL registry.
-export const workspaceEntries=[...nativeGroups.flatMap(group=>group.entries), { id: 'connect-apps', title: 'Connect Apps' }]
+export const workspaceEntries=[...desktopGroups.flatMap(group=>group.entries), { id: 'connect-apps', title: 'Connect Apps' }]
 export const nativeIds=workspaceEntries.map(x=>x.id).filter(id=>!workPages.includes(id as Destination))
 export const isDivider=(id:string)=>/^separator-\d{1,3}$/.test(id)
 export const isWork=(id:string):id is Destination=>workPages.includes(id as Destination)
@@ -57,7 +58,9 @@ export function defaultRail(host?:HostInfo):Pins {
 }
 
 export function railAvailable(id:string,host?:HostInfo){
+ if(id==='command-center')return !isOpenClaw(host)
  if(id==='device-access')return host?.platform==='darwin'&&!isOpenClaw(host)
+ if(!isOpenClaw(host)&&Object.hasOwn(desktopTools,id))return false
  if(isGatewayTool(id))return !isOpenClaw(host)
  if(isOpenClaw(host)&&Object.hasOwn(clawPlaces,id))return canOpenAgent(host,'system',clawPlaces[id])
  return isWork(id)?!!workRoute(host,id):id==='bots'||isDivider(id)||builtIn.includes(id)||!!host?.nativeWorkspace&&nativeIds.includes(id)&&(!isOpenClaw(host)||id.startsWith('openclaw:')||id==='workspace-gateways')

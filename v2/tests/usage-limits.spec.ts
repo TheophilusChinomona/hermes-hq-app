@@ -555,9 +555,13 @@ test('Meters stays local to its window and can reopen over a restored work page'
 }) => {
   usageCatalog(server)
   await jasper(page)
-  // This fixture supplies usage for Jasper only. Sessions opens the Main Bot's draft.
-  await page.locator('.bot-button[data-profile="jasper"]').click({ button: 'right' })
-  await page.getByRole('menuitem', { name: 'Set as Main Bot' }).click()
+  // This fixture supplies usage for Jasper only. Sessions uses the new-chat recipient.
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  const recipient = page.getByRole('dialog', { name: 'Search' }).getByRole('combobox')
+  await recipient.fill('Bot for new chats')
+  await recipient.press('Enter')
+  await page.getByLabel('Bot for new chats', { exact: true }).selectOption('jasper')
+  await page.keyboard.press('Escape')
   await page.locator('#composer').fill('Keep this draft')
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   const search = page.getByRole('dialog', { name: 'Search' }).getByRole('combobox')

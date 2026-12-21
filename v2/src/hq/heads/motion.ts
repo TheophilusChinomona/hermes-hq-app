@@ -1,7 +1,7 @@
 // Authored Shapes routines, exported from the same FaceRoutines as the phone
 // and tablet by scripts/export-face-motion.sh. No user or message data.
 import motion from './hq-motion.json' with { type: 'json' }
-import { seededRandom } from './head'
+import { seededRandom, type HeadTheme } from './head'
 import type { FaceActivity } from '../../shared/faceActivity'
 
 type Clip = (typeof motion)['thinking'][number]
@@ -54,7 +54,7 @@ function target(clip: Clip, t: number) {
 // Compute transforms once per clip, then let Chromium interpolate them. The
 // shell and its accent stay together. Each eye rolls over the same small dome
 // as in HeadView, narrowing and disappearing independently on a full turn.
-function frames(clip: Clip) {
+function frames(clip: Clip, theme: HeadTheme) {
   const steps = Math.ceil(clip.length * 30), dt = clip.length / steps
   const start = target(clip, 0)
   const second = [6.8, 6.8, 4.8, 4.8, 4.8, 6.8, 9.5, 9.5, 8, 7.2]
@@ -75,6 +75,37 @@ function frames(clip: Clip) {
     const lean = .12 * Math.tanh(((last[2] - roll) + (last[3] - turn) * .5) * degree / (dt * 3))
     const sx = (1 + stretch) * (1 - .36 * Math.sin(turn * degree) ** 2)
     const sy = (1 - stretch) * (1 - .36 * Math.sin(tip * degree) ** 2)
+    if (theme !== 'hq') {
+      // Map the native loop into each drawing’s coordinate system. The
+      // tile, shadow and Robot shoulders stay put. Keep Matrix gaze on
+      // whole LEDs and step the Pixel and Dots displays.
+      const jelly = theme === 'shape'
+      const amount = jelly ? 1 : theme === 'robot' ? .56 : theme === 'glyph' ? .85 : .42
+      const stepped = theme === 'pixel' || theme === 'dots'
+      const quantize = (n: number) => stepped ? Math.round(n / 16) * 16 : round(n)
+      const angle = theme === 'pixel' ? 0 : round(roll * amount)
+      const dx = x * 540 * amount + (theme === 'glyph' ? 42 * Math.sin(look * degree) : 0)
+      const dy = y * 540 * amount + (theme === 'glyph' ? 36 * Math.sin(dip * degree) : 0)
+      const scaleX = round(1 + (sx - 1) * amount)
+      const scaleY = round(1 + (sy - 1) * amount)
+      body.push({
+        transform: `translate(${quantize(dx)}px, ${quantize(dy)}px) rotate(${angle}deg) matrix(${scaleX},0,${round(lean * amount)},${scaleY},0,0)`,
+        easing: stepped ? 'steps(1)' : 'linear',
+      })
+      const matrix = theme === 'matrix'
+      const range = theme === 'pixel' ? 18 : jelly ? 65 : 40
+      const gaze = Math.sin(look * degree)
+      const tiltY = Math.sin(dip * degree)
+      const across = matrix ? Math.round(gaze) : quantize(gaze * range)
+      const down = matrix ? Math.round(tiltY) : quantize(tiltY * range * .7)
+      const open = matrix || theme === 'dots' ? 1 : round(Math.max(.2, 1 + wide * .12 - .8 * clamp(lids)))
+      left.push({
+        transform: `translate(${across}px, ${down}px) scaleY(${open})`,
+        easing: matrix || stepped ? 'steps(1)' : 'linear',
+      })
+      last = pose
+      continue
+    }
     body.push({
       transform: `translate(${round(x * 638)}px, ${round(y * 638)}px) rotate(${round(roll)}deg) `
         + `translateY(281px) matrix(${round(sx)},0,${round(lean)},${round(sy)},0,0) translateY(-281px)`,
@@ -99,11 +130,11 @@ function frames(clip: Clip) {
     }
     last = pose
   }
-  return [body, left, right]
+  return theme === 'hq' ? [body, left, right] : [body, left]
 }
 
-const cache = new WeakMap<Clip, Keyframe[][]>()
-export function routines(activity: FaceActivity, seed: number) {
+const cache = new WeakMap<Clip, Map<HeadTheme, Keyframe[][]>>()
+export function routines(activity: FaceActivity, seed: number, theme: HeadTheme = 'hq') {
   const random = seededRandom(seed)
   const clips = motion[activity].slice()
   let next = 0
@@ -114,8 +145,10 @@ export function routines(activity: FaceActivity, seed: number) {
   }
   return () => {
     const clip = clips[next++ % clips.length]
-    let tracks = cache.get(clip)
-    if (!tracks) cache.set(clip, tracks = frames(clip))
+    let variants = cache.get(clip)
+    if (!variants) cache.set(clip, variants = new Map())
+    let tracks = variants.get(theme)
+    if (!tracks) variants.set(theme, tracks = frames(clip, theme))
     return { tracks, duration: clip.length * 1000 }
   }
 }

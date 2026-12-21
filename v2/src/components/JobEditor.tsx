@@ -30,7 +30,7 @@ type Props = {
   blueprint?: JobBlueprint
   preset?: JobFields
   beforeSave?:()=>Promise<void>
-  onSave: (id?: string, model?:JobModel) => void
+  onSave: (id?: string, model?:JobModel, created?: JobFields) => void
   cancel: () => void
   protect?: (kind?: 'job') => void
   routine?: boolean
@@ -191,13 +191,13 @@ function Form({
   const [skills, useSkills] = useState<string[]>(details.skills??[])
   const [immediate, runAfter] = useState(false)
   const action = useAction()
-  const starters=useResource<JobResponse>(()=>remote||id||preset?Promise.resolve({}):window.hq.call('jobDetails',{profile,action:'builtins'}),[remote,profile,id,preset])
+  const starters=useResource<JobResponse>(()=>id||preset?Promise.resolve({}):window.hq.call('jobDetails',{profile,action:'builtins'}),[remote,profile,id,preset])
   const catalog = useResource(() => window.hq.call('jobDetails', { profile, action: 'catalog' }), [profile])
   const models = useResource(
     () => window.hq.rpc(profile, 'model.options', { include_unconfigured: false, picker_usage: false }),
     [profile],
   )
-  const available = catalog.value?.blueprints ?? starters.value?.blueprints ?? []
+  const available = catalog.value?.blueprints?.length ? catalog.value.blueprints : starters.value?.blueprints ?? []
   const blueprints = template && !available.some((row) => row.key === key) ? [template, ...available] : available
   const destinations = new Map(deliveryOptions)
   for (const [k, v] of catalog.value?.targets ?? []) destinations.set(k, v)
@@ -212,7 +212,7 @@ function Form({
   const patch = (v: Partial<JobFields>) => setDraft((old) => ({ ...old, ...v }))
   const changed = changes(initial, draft)
   const edited = Object.keys(changed).length > 0 || fallback!==undefined
-  const dirty = edited || !!key || !!review || immediate || action.busy
+  const dirty = !!preset || edited || !!key || !!review || immediate || action.busy
   useLayoutEffect(() => {
     if (dirty && protect) {
       protect('job')
@@ -269,7 +269,7 @@ function Form({
           toast('Job created. Check the first run in Jobs. ' + errorText(e))
         }
       }
-      onSave(saved,{model:draft.model,provider:draft.provider})
+      onSave(saved,{model:draft.model,provider:draft.provider},!id && !immediate ? draft : undefined)
     })
   }
   const token = routine ? 'routine' : 'job'

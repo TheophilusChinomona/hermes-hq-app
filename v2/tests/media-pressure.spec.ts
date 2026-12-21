@@ -154,7 +154,8 @@ test('a replaced video needs a fresh pick while a slow recording and the draft s
   const send = page.getByRole('button', { name: 'Send message', exact: true })
   await draft.fill('Keep the reference audio')
   await choose(hq, 'Swatches.webm', 'Sound.wav')
-  await expect(tray.locator('.video-thumb img')).toBeVisible({ timeout: 20_000 })
+  await expect(tray.locator('.video-thumb svg')).toBeVisible()
+  await expect(tray.locator('.video-thumb img')).toHaveCount(0)
   const gate = await holdCheck(app, slow)
   try {
     await page.reload()
@@ -176,7 +177,8 @@ test('a replaced video needs a fresh pick while a slow recording and the draft s
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
   }, clip)
   await repair.press('Enter')
-  await expect(tray.locator('.video-thumb img')).toBeVisible({ timeout: 20_000 })
+  await expect(tray.locator('.video-thumb svg')).toBeVisible()
+  await expect(tray.locator('.video-thumb img')).toHaveCount(0)
   await expect(send).toBeEnabled()
   await page.reload()
   await expect(tray.locator('strong')).toHaveText(['Swatches.webm', 'Sound.wav'])
@@ -259,7 +261,8 @@ test('rapid switches release inline playback and keep large draft media and post
     await bot(page, profile).click()
     await page.locator('#composer').fill('Review ' + profile)
     await choose(hq, profile + '.wav', profile + '.webm')
-    await expect(page.locator('.attachment-tray .video-thumb img')).toHaveCount(1, { timeout: 20_000 })
+    await expect(page.locator('.attachment-tray .video-thumb svg')).toBeVisible()
+    await expect(page.locator('.attachment-tray .video-thumb img')).toHaveCount(0)
   }
   const client = await page.context().newCDPSession(page)
   const samples = []

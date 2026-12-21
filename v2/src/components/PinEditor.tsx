@@ -3,22 +3,27 @@ import {ArrowDown,ArrowUp,Eye,EyeOff,GripVertical,X} from 'lucide-react'
 import {modal,pref,useHQ} from '../store'
 import {workPages} from '../workspace'
 import {isDivider,moveRail,nativeIds,railAvailable,railLayout,defaultRail,saveRail,commitLayout,sidebarLayout,type RailLayout} from '../shared/rail'
+import {desktopTools} from '../shared/clawSections'
 import {railItem} from '../rail'
 import {pinIcon} from './NavigationIcon'
-import {Button,Dialog} from './ui'
+import {Button,Dialog,Row,Toggle} from './ui'
 import './pin-editor.css'
 
 export function PinEditor(){
  const prefs=useHQ(s=>s.prefs)
  const host=useHQ(s=>s.host)
+ const [pinCounts,counts]=useState(prefs.pinCounts)
  const [draft,update]=useState(()=>sidebarLayout(prefs))
  const reset=useRef(false)
+ const [undo,remember]=useState<{layout:RailLayout;reset:boolean}[]>([])
  const [status,announce]=useState('')
  const moving=useRef<string>('')
  const list=useRef<HTMLOListElement>(null)
- const choices=[...workPages,...nativeIds].filter(id=>!draft.order.includes(id) && (host?.engine!=='openclaw'||railAvailable(id,host)))
+ const choices=[...workPages,...nativeIds].filter(id=>!draft.order.includes(id) && (host?.engine==='openclaw'?railAvailable(id,host):!Object.hasOwn(desktopTools,id)))
  const {order,hidden}=draft
- function change(next:RailLayout,focus?:string){
+ function change(next:RailLayout,focus?:string,restoreDefaults=false){
+    remember(history=>[...history.slice(-19),{layout:draft,reset:reset.current}])
+    if(restoreDefaults)reset.current=true
     const pinned=saveRail(next)
     const layout=railLayout(pinned)
     update(layout)
@@ -44,12 +49,21 @@ export function PinEditor(){
  function move(id:string,to:number){change(moveRail(draft,order.indexOf(id),to),id)}
  return <Dialog header label="Edit pins" className="pin-editor"
     footer={<>
-      <button className="link" onClick={()=>{reset.current=true;change(railLayout(defaultRail(host)))}}>Reset pins</button>
+      <button className="link" onClick={()=>change(railLayout(defaultRail(host)),undefined,true)}>Reset pins</button>
+      <button className="secondary" disabled={!undo.length} onClick={()=>{
+        const before=undo.at(-1)
+        if(!before)return
+        update(before.layout)
+        reset.current=before.reset
+        remember(undo.slice(0,-1))
+        announce('Pin change undone')
+      }}>Undo</button>
       <button className="secondary" onClick={()=>modal()}>Cancel</button>
-      <button className="primary" onClick={()=>{pref(commitLayout(prefs,draft,reset.current));modal()}}>Done</button>
+      <button className="primary" onClick={()=>{pref({...commitLayout(prefs,draft,reset.current),pinCounts});modal()}}>Done</button>
     </>}>
     <div className="dialog-body">
       <p className="hint">Arrange the sidebar for {host?.gatewayName||'Local Hermes'}. Drag or use the arrows. Keep Chat or Sessions visible.</p>
+      <Row detail="Show how many unmuted Bots have unread chats." right={<Toggle label="Always Show Counts" on={pinCounts} change={counts}/>}>Always Show Counts</Row>
       <div className="pin-add">
        <select aria-label="Add destination" value="" disabled={order.length>=100} onChange={e=>add(e.target.value)}>
         <option value="" disabled>Add destination</option>

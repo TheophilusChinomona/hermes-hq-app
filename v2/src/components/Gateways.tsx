@@ -10,7 +10,6 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  ArrowUpRight,
   Check,
   Cloud,
   KeyRound,
@@ -28,7 +27,7 @@ import { OpenClawSignIn } from './OpenClawSignIn'
 import { GatewaySignIn } from './GatewaySignIn'
 import { LinkedBotsDialog } from './LinkedBots'
 import type { RemoteGatewayState } from '../shared/types'
-import { changeReadOnly, guardSettings, selectBot, toast, useHQ, type State } from '../store'
+import { openAgent, set, changeReadOnly, guardSettings, selectBot, toast, useHQ, type State } from '../store'
 import { Button, Dialog, Feedback, Row, Section, Spinner, useResource, Toggle } from './ui'
 import type { GatewayEntry } from '../shared/utilityWindows'
 import { openGateways, openNative } from '../native'
@@ -112,6 +111,11 @@ function GatewayRows({
   const { list, selected, others, open, opening } = directory
   const account = useHQ((s) => s.host?.account)
   const status = useHQ((s) => s.status)
+  const writable = useHQ(s => !s.host?.readOnly)
+  const update = useResource(async () => {
+    if (status !== 'online' || !writable || !selected || selected.engine || window.hq.utility) return
+    return window.hq.call('maintenanceCheck', {summary:true})
+  }, [selected?.id, status, writable])
   if (!list.value) return <Feedback {...list} />
   const identity =
     account && [account.provider === 'nous' ? 'Nous' : account.provider, account.user].join(' · ')
@@ -142,6 +146,10 @@ function GatewayRows({
                   'Offline'
                 )}
               </span>
+              {update.value?.available && <button className="link" onClick={() => {
+                set({gatewayOpen:undefined})
+                guardSettings(() => openAgent('system','maintenance'))
+              }}>Update Hermes</button>}
               {selected.id && controls?.(selected)}
             </>
           }
@@ -209,6 +217,8 @@ export function GatewayDirectory() {
   const directory = useSavedGateways()
   const { opening } = directory
   const utility = window.hq?.utility
+  const mac = useHQ(s=>s.host?.platform==='darwin')
+  const [cloud,showCloud]=useState(false)
   const busy = opening !== undefined
   return (
     <Section
@@ -237,6 +247,10 @@ export function GatewayDirectory() {
       >
         Manage gateways
       </Row>
+      {mac && (cloud && !utility
+        ? <CloudGateways inline cancel={()=>showCloud(false)} close={()=>showCloud(false)}/>
+        : <Row icon={Cloud} action={()=>utility?openGateways('cloud'):showCloud(true)}
+            detail="Manage hosted agents and desktops.">Hermes Cloud</Row>)}
     </Section>
   )
 }
@@ -631,7 +645,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
                 {host?.platform === 'darwin' && tabs?.available && (
                   <Row
                     className="gateway-description"
-                    detail="Show one tab bar across Hermes windows on this Mac. Each tab opens in its own gateway."
+                    detail="Show Bots and tabs from saved Hermes and OpenClaw gateways. Chats open in their own window."
                     right={
                       <Toggle
                         label="All Gateways Together"
@@ -654,18 +668,6 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
                   Browse all Bots
                 </Row>
               </Section>
-              {host?.nativeWorkspace && !working && (
-                <Section title="HQ Workspace">
-                  <Row
-                    className="gateway-description"
-                    icon={ArrowUpRight}
-                    action={() => openNative('workspace-gateways')}
-                    detail="Opens a separate window. Choose an account there. This chat and its draft stay here."
-                  >
-                    SSH, Cloud &amp; OpenClaw
-                  </Row>
-                </Section>
-              )}
             </>
           )
         )}
@@ -693,6 +695,10 @@ function AllGateways({ active, close }: { active: string; close: () => void }) {
   const q = query.trim().toLocaleLowerCase()
   async function jump(id: string, profile?: string, sid?: string) {
     if (opening) return
+    if (result.value?.find(g => g.id === id)?.sleeping) {
+      set({gatewayOpen:'cloud'})
+      return
+    }
     fail('')
     busy(true)
     try {
@@ -738,7 +744,7 @@ function AllGateways({ active, close }: { active: string; close: () => void }) {
             title={group.name}
             action={
               <small>
-                {group.state === 'online'
+                {group.sleeping ? 'Sleeping' : group.state === 'online'
                   ? group.background
                     ? 'Checking in background'
                     : 'Connected'
@@ -765,7 +771,7 @@ function AllGateways({ active, close }: { active: string; close: () => void }) {
                 {bot.name}
               </Row>
             ))}
-            {!matching.length && <Row action={() => void jump(group.id)}>Open gateway</Row>}
+            {!matching.length && <Row action={() => void jump(group.id)}>{group.sleeping ? 'Manage in Hermes Cloud' : 'Open gateway'}</Row>}
           </Section>
         )
       })}

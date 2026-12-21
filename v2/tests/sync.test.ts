@@ -74,6 +74,29 @@ test('a concurrent write rebases on the latest revision, survives restart and ne
  await assert.rejects(start().perform({data:{hidden:[]}}),/safely sync/)
  assert.equal(attempts,2)
 })
+test('sync follows the explicit default profile when renamed and refuses ambiguous owners',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'hq-default-'))
+ t.after(()=>rmSync(dir,{recursive:true,force:true}))
+ const cipher={isEncryptionAvailable:()=>true,encryptString:(s:string)=>Buffer.from(s),decryptString:(b:Buffer)=>b.toString()}
+ const key=syncPrefix+'hidden'
+ const profile=(name:string,is_default:boolean)=>({name,is_default,ui_meta_revisions:{[key]:4}})
+ let profiles=[profile('other',false),profile('studio',true)]
+ const writes:string[]=[]
+ const client={request:async(method:string,q:Record<string,unknown>)=>{
+   if(method==='profiles.list')return {profiles}
+   assert.equal(method,'profiles.configure')
+   assert.deepEqual(q.ui_meta_expected_revisions,{[key]:4})
+   writes.push(String(q.name))
+   return {applied:{ui_meta:true}}
+ }} as unknown as GatewayClient
+ const sync=new PreferenceSync(dir,cipher,()=> 'owner',()=>client)
+ await sync.perform({data:{hidden:['one']}})
+ profiles.push(profile('second',true))
+ await assert.rejects(sync.perform({data:{hidden:['two']}}),/safely sync/)
+ profiles.push(profile('default',false))
+ await sync.perform({data:{hidden:['three']}})
+ assert.deepEqual(writes,['studio','default'])
+})
 test('concurrent model choices keep provider-specific rows, case-sensitive model names and at most three recents',()=>{
  const recent='dispatch.chat.recentModels|{account}', star='hermes.desktop.favorite-models|{account}'
  const choice=(provider:string,id:string)=>({provider,id,name:id})
@@ -86,4 +109,41 @@ test('concurrent model choices keep provider-specific rows, case-sensitive model
  const fourth=choice('west','Studio')
  const next=mergeDocument('settings',{[recent]:[a]},{[recent]:[fourth,a]},{[recent]:[b,c,a]})
  assert.deepEqual(next,{[recent]:[fourth,a,b]})
+})
+test('first contact respects gateway null tombstones, leaves unset defaults alone, and preserves bots rowOrder null',()=>{
+ const existing={v:1,at:10,data:{'hq.chat.toolCallStyle':{at:10,v:null},'hqn.appearance':{at:10,v:{s:'dark'}},'hqn.workingRing':{at:10,v:{b:true}}}}
+ const local={'hq.chat.toolCallStyle':'line','hq.chat.toolCallsAfterReply':'keep','hq.chat.fileChanges':'folded','hq.chat.showFileChanges':true,'hq.voice.sendOnRelease':true,'hqn.appearance':'light'}
+ const first=reconcile('settings',local,undefined,existing,20)
+ assert.equal(first.update,undefined)
+ assert.equal((first.merged as Record<string,unknown>)['hq.chat.toolCallStyle'],undefined)
+ assert.equal((first.merged as Record<string,unknown>)['hqn.appearance'],'dark')
+ const tomb={'hqn.appearance':{at:15,v:null},'hqn.workingRing':{at:10,v:{b:true}}}
+ const second=reconcile('settings',{'hqn.appearance':'dark'},undefined,{v:1,at:15,data:tomb},20)
+ assert.equal(second.update,undefined)
+ assert.equal((second.merged as Record<string,unknown>)['hqn.appearance'],undefined)
+ const bots=reconcile('bots',{pinOrder:[],rowOrder:null},undefined,{v:1,at:5,data:{pinOrder:['jasper'],rowOrder:null}},10)
+ assert.deepEqual(bots.merged,{pinOrder:['jasper'],rowOrder:null})
+ assert.equal(bots.update,undefined)
+})
+
+test('session lists use profile plus the stored chat ID and never publish question text',()=>{
+ const a={profile:'ivy',id:'same'}, b={profile:'oak',id:'same'}
+ const thread={profile:'ivy',storedId:'same',parentId:'main',startedAt:1}
+ const other={...thread,profile:'oak'}
+ const base={botChatShortcuts:[a,b],botThreads:[thread,other]}
+ const local={botChatShortcuts:[b],botThreads:[other]}
+ const remote={botChatShortcuts:[a,b,{profile:'new',id:'same'}],botThreads:[{...thread,anchorRow:3},{...other,anchorRow:4}]}
+ assert.deepEqual(mergeDocument('sessions',base,local,remote),{botChatShortcuts:[b,{profile:'new',id:'same'}],botThreads:[{...other,anchorRow:4}]})
+ const digest='c'.repeat(64), peer='d'.repeat(64)
+ const merged=reconcile('sessions',{questionDismissals:['private question',digest]},undefined,{v:1,at:2,data:{questionDismissals:[peer]}},4)
+ assert.deepEqual(merged.merged,{questionDismissals:[peer,digest]})
+ assert.doesNotMatch(JSON.stringify(merged),/private question/)
+})
+
+test('sync leaves native date records intact during unrelated edits',()=>{
+ const tag={at:3,v:{t:1777111111.5}}
+ const nested={at:5,v:{o:{tags:{a:[tag.v]}}}}
+ const raw={at:8,v:1,data:{'hqn.composerStyle':tag,'hqn.head.style':nested,'hqn.appearance':{at:7,v:{s:'dark'}}}}
+ const result=reconcile('settings',{'hqn.appearance':'light','hqn.composerStyle':'old'}, {'hqn.appearance':'dark'},raw,10)
+ assert.deepEqual(result.update?.data, {...raw.data,'hqn.appearance':{at:10,v:{s:'light'}}})
 })

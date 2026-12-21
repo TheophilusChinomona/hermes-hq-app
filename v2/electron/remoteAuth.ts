@@ -495,13 +495,23 @@ async function statusOf(base:string, signal:AbortSignal,access?:AccessToken){
   }
   return object(response)
 }
+// Match GatewayCompatibility on iPhone and iPad. Unknown dates do not block sign-in.
+export function olderRelease(status: Record<string, unknown>) {
+  const date = typeof status.release_date === 'string' ? status.release_date.trim() : ''
+  const parts = /^(\d{4})\.(\d{1,2})\.(\d{1,2})$/.exec(date)
+  if (!parts) return
+  const [year, month, day] = parts.slice(1).map(Number)
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year*10000 + month*100 + day >= 20260921) return
+  return {date, canUpdate:status.can_update_hermes !== false}
+}
 export async function inspectGateway(address:string,signal:AbortSignal,access?:AccessToken):Promise<SignInOptions>{
   const base=normalizeGateway(address)
   try {
     const s=await statusOf(base,signal,access)
     const version=typeof s.version==='string'?s.version.slice(0,48):undefined
     const native=Array.isArray(s.auth_flows) && s.auth_flows.includes('native_pkce')
-    const summary = { address: base, version, protected: false }
+    const older = olderRelease(s)
+    const summary = { address: base, version, protected: false, ...(older ? {olderRelease:older} : {}) }
     if (!('auth_required' in s)) return {...summary,password:false,outdated:true}
     const advertised = Array.isArray(s.auth_providers) ? s.auth_providers : []
     // Nous-only gateways already publish everything needed for the browser

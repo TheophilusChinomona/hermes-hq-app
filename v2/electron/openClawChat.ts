@@ -1,4 +1,9 @@
 import {approvalFamilies,decisionId,decisionInfo,decisionRows,prefix,type ApprovalFamily} from './claw/decision'
+import { reactionList, rowReactions, tapbacks } from '../src/shared/reactions'
+import { affectsTheme } from '../src/shared/clawTheme'
+import { avatarOf } from './claw/agents'
+import { ChatQuestions } from './claw/chatQuestions'
+import { conversationText } from '../src/shared/busyMode'
 import {commandCatalog} from '../src/shared/clawCommands'
 import {wake as sessionWake} from './claw/sessionCatalog'
 import { mergeSession } from '../src/shared/sessionVisibility'
@@ -8,7 +13,7 @@ import { matches as matchesBoard } from './claw/widget'
 import {ClawAnalytics} from './claw/analytics'
 import {ClawSideChats} from './clawSide'
 import {clawSection, openClawLimits} from './clawSections'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chatFrame, display, hidden, kindOf, messageText, preview, projected, reply, textOf,
   toolArguments, toolProgress, toolResult,
@@ -67,6 +72,7 @@ type Session = {
   readonly?: string
   run?: Run
   submitting?: string
+  questions?: ChatQuestions
 }
 type Listed = CanonicalSessionListRow & { unread: boolean; markedUnreadAt: number | null }
 const unavailable = 'This action isn’t available for this OpenClaw chat.'
@@ -74,6 +80,7 @@ const changed = 'The conversation changed. Reopen it before continuing.'
 const readOnly = 'This chat is read-only in OpenClaw.'
 const MiB = 1024 * 1024
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+const avatarRevision = (image:string) => createHash('sha256').update(image).digest('hex')
 const label = (value: unknown) => string(value).trim()
 const count = (n: unknown) => (typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0)
 const instant = (n: unknown) => millis(n) || (typeof n === 'string' ? Date.parse(n) || 0 : 0)
@@ -110,7 +117,7 @@ function usage(value: unknown): Usage | undefined {
 }
 // Pagination counts gateway records, not the number of bubbles they produce.
 // OpenClaw row IDs stay in the entry: namespace to avoid exposing Hermes rewind.
-function transcript(data: Fields, offset: number): Page {
+function transcript(data: Fields, offset: number, byMessage?: Map<string, unknown[]>): Page {
   if (!Array.isArray(data.messages)) throw Error('OpenClaw couldn’t load this conversation.')
   const rows: Message[] = []
   const calls = new Map<string, Message>()
@@ -123,7 +130,8 @@ function transcript(data: Fields, offset: number): Page {
     const time = instant(raw.timestamp ?? raw.ts ?? raw.createdAt)
     const meta = record(raw.__openclaw)
     const serial = count(meta.seq) || (total || 2_000_000_000) - offset - messages.length + index + 1
-    const id = 'entry:claw:' + (label(meta.id) || label(raw.id) || serial)
+    const messageId = label(meta.id) || label(raw.id)
+    const id = 'entry:claw:' + (messageId || serial)
     const tool = (r: Fields, part: number, result: boolean) => {
       const callId = label(r.toolCallId || r.tool_call_id || r.tool_use_id || r.id)
       const prior = callId && result ? calls.get(callId) : undefined
@@ -205,8 +213,12 @@ function transcript(data: Fields, offset: number): Page {
         if (file.fileName || file.name || file.kind) attachment(file, string(file.kind), true)
     }
     const text = messageText(raw, user)
-    if (text.trim() || files.length)
-      rows.push({ id, role: user ? 'user' : 'assistant', text, time, ...(files.length ? { files } : {}) })
+    if (text.trim() || files.length) {
+      const listed = messageId && byMessage?.get(messageId)
+      const reactions = rowReactions(listed ? {reactions:listed} : raw)
+      rows.push({ id, role: user ? 'user' : 'assistant', text, time, ...reactions,
+        ...(count(raw.row_id) ? {reactionRow:count(raw.row_id)} : {}), ...(files.length ? { files } : {}) })
+    }
     if (!user && raw.stopReason === 'error' && !text.trim())
       rows.push({ id: id + ':error', role: 'error', time, text: 'OpenClaw couldn’t finish this reply.' })
   }
@@ -256,6 +268,7 @@ export class OpenClawChat {
   private policy: Fields = {}
   private methods = new Set<string>()
   private granted?: Set<string>
+  private recentEvents: {name:string;at:number}[] = []
   private toolEvents=new Set<(name:string,payload:Fields)=>void>()
   private sideChats=new ClawSideChats()
   private bots = new Map<string, Bot>()
@@ -301,7 +314,10 @@ export class OpenClawChat {
         this.approvalVersion++
         this.approvals.clear()
         this.summaries = undefined
-        for (const session of this.opened.values()) this.publish(session, 'session.replay_gap', {})
+        for (const session of this.opened.values()) {
+          session.questions?.clear()
+          this.publish(session, 'session.replay_gap', {})
+        }
       },
     })
   }
@@ -377,6 +393,7 @@ export class OpenClawChat {
     this.epoch = randomUUID()
     for(const receive of this.toolEvents)receive('connection.closed',{})
     this.toolEvents.clear()
+    this.recentEvents = []
     if (notify)
       for (const profile of new Set(['default', ...this.bots.keys()]))
         this.emit({ kind: 'connection', profile, state: 'offline' })
@@ -399,6 +416,23 @@ export class OpenClawChat {
     const canRead = (method: string) => wire.supports(method) && wire.allows('read', method)
     const canManage = (method: string) => this.methods.has(method) && wire.allows('admin', method)
     return {
+      tools: [
+        this.methods.has('sessions.catalog.list') && canRead('sessions.catalog.list') && 'externalSessions',
+        canRead('sessions.list') && 'sessionWorkspace',
+        (canRead('usage.cost') || canRead('sessions.usage')) && 'usageReport',
+        canRead('sessions.list') && canRead('progressCard.get') && 'taskProgress',
+        (canRead('logbook.status') || canRead('logbook.timeline')) && 'logbook',
+        canRead('worktrees.list') && 'worktrees',
+        (canRead('environments.list') || canManage('crabbox.images.list')) && 'cloudWorkers',
+        (canRead('wiki.status') || canRead('wiki.search') || canRead('wiki.overview')) && 'wiki',
+        canRead('skills.library.list') && 'skillLibrary',
+        (approvalFamilies.some(k=>wire.supports(prefix(k)+'.approval.list') && wire.allows('approvals',prefix(k)+'.approval.list')) || wire.supports('approval.history') && wire.allows('approvals','approval.history')) && 'decisions',
+        canRead('agents.list') && 'agentManager',
+        canRead('themes.list') && 'themes',
+        canManage('users.list') && 'members',
+      ].filter((s): s is string => !!s),
+      identity: canManage('agents.update'),
+      themes: this.methods.has('themes.list') && canRead('themes.list'),
       botModel: canManage('agents.update') && canRead('agents.list') && canRead('models.list'),
       approvals: canManage('exec.approvals.get') || canManage('config.get'),
       providers: canManage('config.get') || canRead('models.authStatus'),
@@ -453,7 +487,8 @@ export class OpenClawChat {
     const epoch=this.epoch
     const valid=()=>this.epoch===epoch&&!!this.wire?.ready&&this.bots.has(profile)
     const progress=(detail:string)=>{if(valid())this.emit({kind:'clawProgress',profile,detail})}
-    return {epoch,valid,session:this.bots.get(profile)?.session,progress,
+    return {epoch,valid,scopes:this.granted && [...this.granted],
+      recentEvents:()=>valid() ? this.recentEvents.slice().reverse() : [],session:this.bots.get(profile)?.session,progress,
       sideChats:this.sideChats,
       changedAgent:()=>{if(valid()){this.summaries=undefined;this.emit({kind:'refresh',profile})}},
       busyAgent:id=>[...this.opened.values()].some(c=>c.profile===id&&!!c.run),
@@ -489,7 +524,7 @@ export class OpenClawChat {
         if((grant==='read'||grant==='talk')&&granted.has('operator.write'))return true
         if(grant==='write'&&['sessions.create','sessions.patch','sessions.patchMany','sessions.fork','sessions.github.publish'].includes(method)&&granted.has('operator.sessions.write'))return true
         if(grant==='questions'&&method.startsWith('question.')&&(granted.has('operator.sessions.write')||granted.has('operator.write')))return true
-        return grant==='read'&&method.startsWith('sessions.')&&(granted.has('operator.sessions.read')||granted.has('operator.sessions.write'))
+        return grant==='read'&&(method==='session.reactions.list'||(method.startsWith('sessions.')&&!method.startsWith('sessions.catalog.')))&&(granted.has('operator.sessions.read')||granted.has('operator.sessions.write'))
       },
       request:async(method,params,timeout)=>{
         if(!valid())throw Error(changed)
@@ -503,6 +538,9 @@ export class OpenClawChat {
     const result=await wire.request('commands.list',{agentId:profile,scope:'text',includeArgs:true,...(sid?{sessionKey:sid}:{})},12000)
     if(!wire.valid()||(sid&&chat!==this.opened.get(sid)))throw Error(changed)
     return commandCatalog(result.commands)
+  }
+  supportsSide() {
+    return !this.methods.size || this.methods.has('sessions.companion.state') || this.methods.has('sessions.companion.ask')
   }
   async side(q:Ops['clawSide'][0]){
     const chat=this.chat(q.profile,q.sid,q.action!=='history')
@@ -594,6 +632,7 @@ export class OpenClawChat {
     )
     const bots = new Map<string, Bot>()
     const photos = new Map<string, string>()
+    const unresolved:string[] = []
     for (const agent of list(response.agents).map(record)) {
       const id = string(agent.id)
       if (!agentID(id) || bots.has(id) || (agent.kind === 'system' && id !== primary)) continue
@@ -602,9 +641,12 @@ export class OpenClawChat {
       if (!matches(sid, id)) continue
       const row = byKey.get(sid)
       const summary = row && (!row.agentId || row.agentId === id) ? row : {}
-      const image = string(identity.avatarUrl || identity.avatar)
-      if (image.length < 2 * MiB && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/.test(image))
-        photos.set(id, image)
+      const image = avatarOf(identity)
+      if (image) photos.set(id, image)
+      else if ((identity.avatarUrl || Array.from(label(identity.avatar)).length > 1) &&
+          this.methods.has('agent.identity.get') && (legacyOrAdmin || this.granted?.has('operator.read') ||
+          this.granted?.has('operator.write') || this.granted?.has('operator.sessions.read') ||
+          this.granted?.has('operator.sessions.write'))) unresolved.push(id)
       const bot = toBot({
         name: id,
         path: '',
@@ -620,11 +662,29 @@ export class OpenClawChat {
         pinned: id === primary,
         session: sid,
         photo: photos.has(id),
+        ...(image ? {avatarRevision:avatarRevision(image)} : {}),
         preview: directory ? '' : preview(summary),
         lastActive: timestamp(summary),
       })
     }
     if (!bots.size) throw Error('No Bots are available on this OpenClaw gateway. Check your account access.')
+    // Resolve gateway paths through the authenticated connection. Never load
+    // a gateway-supplied URL directly or issue an unbounded fan-out.
+    if (unresolved.length) {
+      const queue = unresolved.values()
+      await Promise.all(Array.from({length: Math.min(4, unresolved.length)}, async()=>{
+        for (const id of queue) {
+          const fresh = await this.request('agent.identity.get', {agentId:id}, 3000).catch(()=>undefined)
+          if (version !== this.rosterVersion) throw Error(changed)
+          if (!fresh || (fresh.agentId && fresh.agentId !== id)) continue
+          const image = avatarOf(fresh)
+          if (!image) continue
+          photos.set(id,image)
+          Object.assign(bots.get(id)!, {photo:true,avatarRevision:avatarRevision(image)})
+        }
+      }))
+      if (version !== this.rosterVersion) throw Error(changed)
+    }
     // A gateway can filter the default agent out of this device's roster.
     // Never assign the global session to another agent in that case.
     if (!bots.has(primary)) bots.values().next().value!.gatewayReadOnly = !this.writable
@@ -637,7 +697,7 @@ export class OpenClawChat {
     this.photos = photos
     for (const [sid, chat] of this.opened) {
       if (bots.has(chat.profile) && this.owned(chat.profile, sid)) continue
-      this.clearApprovals(chat)
+      this.clearRequests(chat)
       this.opened.delete(sid)
       this.entries.delete(sid)
     }
@@ -746,12 +806,35 @@ export class OpenClawChat {
       throw Error(changed)
     return data
   }
+  private async readPage(profile: string, sid: string, offset: number) {
+    const method = 'session.reactions.list'
+    const canRead = this.methods.has(method) && this.tools(profile).allows('read',method)
+    const [data, result] = await Promise.all([
+      this.read(profile, sid, {limit:90, offset}),
+      canRead ? this.request(method,{sessionKey:sid},2000).catch(()=>undefined) : undefined,
+    ])
+    const badges = new Map<string,unknown[]>()
+    if (result && (!result.sessionKey || result.sessionKey === sid) && (!result.agentId || result.agentId === profile)
+        && (!result.sessionId || result.sessionId === data.sessionId)) {
+      for (const item of list(result.reactions).slice(0,5000).map(record)) {
+        const id = label(item.messageId)
+        if (!id) continue
+        const values = badges.get(id) ?? []
+        if (values.length < 500) values.push(...(Array.isArray(item.reactions) ? item.reactions.slice(0,500) : [item]))
+        badges.set(id,values)
+      }
+    }
+    return {data, page:transcript(data,offset,badges)}
+  }
+  private canReact(profile:string) {
+    return this.writable && this.methods.has('message.react') && this.tools(profile).allows('write','message.react')
+  }
   async history({ profile, sid, cursor }: Ops['history'][0]): Promise<Page> {
     const chat = this.chat(profile, sid)
     const offset = readOffset(cursor)
-    const data = await this.read(profile, sid, { limit: 90, offset })
+    const {data,page} = await this.readPage(profile,sid,offset)
     if (chat.sessionId && data.sessionId && data.sessionId !== chat.sessionId) throw Error(changed)
-    return transcript(data, offset)
+    return page
   }
   // Progress is a separate session resource, not part of chat.history.
   // A change event is only a hint to re-read the authenticated resource.
@@ -789,9 +872,8 @@ export class OpenClawChat {
     const reading = (chat.reading = ++this.ticket)
     const start = chat.seq
     try {
-      const data = await this.read(profile, sid, { limit: 90, offset: 0 })
+      const {data,page} = await this.readPage(profile,sid,0)
       if (chat !== this.opened.get(sid) || chat.reading !== reading) throw Error(changed)
-      const page = transcript(data, 0)
       const info = record(data.sessionInfo)
       if (linked && (!visibleLinkedChat(info, profile) || hidden(info))) throw Error(changed)
       // Open tabs can resume before the Sessions drawer reloads. The compact
@@ -842,6 +924,16 @@ export class OpenClawChat {
       }
       this.replayRecovery(chat, data)
       this.restoreApprovals(chat)
+      chat.questions ??= new ChatQuestions(
+        chat,
+        (method, params) => this.request(method, params),
+        (method) => this.opened.get(sid) === chat && !chat.readonly && this.writable &&
+          this.methods.has(method) && this.tools(profile).allows('questions', method),
+        (request) => this.emit({ kind: 'request', profile, sid, request }),
+        (id) => this.publish(chat, 'request.cancel', { prompt_id: id }),
+      )
+      if (chat.readonly) chat.questions.clear()
+      else void chat.questions.restore().catch(() => {})
       void this.refreshProgress(chat).catch(() => {})
       const prompts = [...this.approvals.values()].flatMap((entry) =>
         entry.chat === chat && (entry.question.expiresAt ?? 0) > Date.now() ? [entry.question] : [],
@@ -862,19 +954,19 @@ export class OpenClawChat {
         epoch: this.epoch,
         ...selected,
         modelSession: true,
-        reactionsMissing: true,
+        reactionsMissing: !this.canReact(profile),
         archived,
         readonly: chat.readonly,
         reasoning: effort(info.thinkingLevel ?? data.thinkingLevel ?? listed.thinkingLevel) || undefined,
         contextLength: count(info.contextWindow ?? defaults.contextWindow) || undefined,
         usage: usage(info.usage ?? info),
-        prompts,
+        prompts: [...prompts, ...chat.questions.prompts()],
         queued: [],
       }
     } catch (error) {
       if (!chat.revision && chat.reading === reading && this.opened.get(sid) === chat) {
         this.opened.delete(sid)
-        this.clearApprovals(chat)
+        this.clearRequests(chat)
       }
       throw error
     }
@@ -1007,14 +1099,65 @@ export class OpenClawChat {
     chat.revision = ++this.ticket
     return { generation: chat.generation, revision: chat.revision, lines: [], status: 'ok' }
   }
+  async updateIdentity(profile: string, { name, photoData }: Ops['edit'][0]['changes'], writable: () => boolean, approve: () => Promise<void>) {
+    const wire = this.tools(profile)
+    const check = () => {
+      if (!writable() || !wire.valid() || !this.catalogs?.identity)
+        throw Error('OpenClaw management access is required to change the shared name or photo.')
+    }
+    check()
+    const params: Fields = { agentId: profile }
+    if (name !== undefined) params.name = name.trim()
+    if (photoData !== undefined) {
+      await approve()
+      check()
+    }
+    if (photoData === null) {
+      if (!this.methods.has('agent.identity.get')) throw Error('This gateway cannot clear shared photos.')
+      const current = await this.request('agent.identity.get', { agentId: profile })
+      if ((current.agentId !== undefined && current.agentId !== profile) || avatarOf(current) !== this.photos.get(profile))
+        throw Error('The photo changed. Refresh Bots and try again.')
+      const first = Array.from(label(current.emoji) || label(current.name) || profile)[0]
+      params.avatar = /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(first) ? first : profile[0]
+    } else if (photoData !== undefined) params.avatar = photoData
+    check()
+    const reply = await this.request('agents.update', params)
+    if (reply.ok !== true || (reply.agentId !== undefined && reply.agentId !== profile)) throw Error(changed)
+    if (photoData === null) this.photos.delete(profile)
+    else if (photoData) this.photos.set(profile, photoData)
+    wire.changedAgent?.()
+    return {
+      ...(name !== undefined ? { name: name.trim() } : {}),
+      ...(photoData !== undefined ? {
+        photo: !!photoData, image: photoData || undefined, avatarRevision:photoData ? avatarRevision(photoData) : undefined,
+      } : {}),
+    }
+  }
+
   async rpc(profile: string, method: RpcName, params: Fields) {
-    if (method === 'groups.list') return { rooms: [] }
     this.bot(profile)
     if (method === 'profiles.get_asset' && params.asset === 'avatar' && params.name === profile) {
       const data = this.photos.get(profile)
       return { found: !!data, data }
     }
     if (method === 'model.options') return this.models(profile, string(params.session_id) || undefined)
+    // Only gateways explicitly advertising the compatible tapback method
+    // can accept edits. The session read method alone never permits a write.
+    if (method === 'message.react') {
+      const {session_id,row_id,newest_role,author,emoji} = params
+      const chat = this.chat(profile,string(session_id),true)
+      if (!this.canReact(profile) || !chat.revision || author !== 'user' ||
+          (emoji !== null && !tapbacks.some(([key])=>key===emoji)) ||
+          (row_id != null ? !count(row_id) || newest_role != null : !['assistant','user'].includes(string(newest_role))))
+        throw Error(unavailable)
+      const result = await this.request(method,{session_id:chat.sid,author,emoji,
+        ...(row_id != null ? {row_id} : {newest_role})})
+      if (this.chat(profile,chat.sid,true) !== chat || result.ok === false || !Array.isArray(result.reactions) ||
+          (result.session_id && result.session_id !== chat.sid) || (result.sessionKey && result.sessionKey !== chat.sid) ||
+          (result.agentId && result.agentId !== profile) || (row_id && result.row_id && result.row_id !== row_id))
+        throw Error(changed)
+      return {reactions:reactionList(result.reactions) ?? [],row_id:count(result.row_id)}
+    }
     if (method === 'session.interrupt') {
       const chat = this.chat(profile, string(params.session_id), true)
       if (!chat.run || params.execution_generation !== chat.generation) throw Error(changed)
@@ -1075,13 +1218,19 @@ export class OpenClawChat {
       throw Error('Write a message or add a file.')
     if (input.seedThread || input.project || input.threadNote || input.roomThread || input.cardSource)
       throw Error(unavailable)
-    if (input.queued || input.steerGeneration != null)
-      throw Error('Wait for this OpenClaw reply to finish before sending.')
     const fresh = input.fresh && !input.sid
     const sid = fresh ? 'agent:' + profile + ':hq-' + id.toLowerCase() : input.sid || bot.session!
     const prior = fresh ? undefined : this.chat(profile, sid, true)
     const revision = prior?.revision
-    if (prior?.run) throw Error('Wait for this OpenClaw reply to finish before sending.')
+    const active = prior?.run
+    const steering = input.steerGeneration != null
+    if (active && !input.queued) throw Error('Wait for this OpenClaw reply to finish before sending.')
+    if (input.queued || steering) {
+      if (!active || !prior || !input.sid || !input.queued || prior.submitting ||
+          (steering && input.steerGeneration !== prior.generation)) throw Error(changed)
+      if (input.files.length || input.command || input.voice || input.model || !conversationText(text))
+        throw Error('Use plain text for a follow-up during an OpenClaw reply.')
+    }
     const attachments = await this.attachments(input, upload?.signal)
     upload?.signal.throwIfAborted()
     if (fresh) {
@@ -1109,7 +1258,7 @@ export class OpenClawChat {
       this.entries.set(sid, { ...response, ...choice })
     }
     const chat = this.chat(profile, sid, true)
-    if (chat.run || (prior && (prior !== chat || revision !== chat.revision))) throw Error(changed)
+    if (chat.run !== active || (active && chat.submitting) || (prior && (prior !== chat || revision !== chat.revision))) throw Error(changed)
     upload?.commit()
     assigned?.(sid, text)
     const params = {
@@ -1118,6 +1267,7 @@ export class OpenClawChat {
       message: text,
       idempotencyKey: id,
       deliver: false,
+      ...(active ? { queueMode: steering ? 'steer' : 'followup' } : {}),
       ...(chat.sessionId ? { sessionId: chat.sessionId } : {}),
       ...(attachments.length ? { attachments } : {}),
     }
@@ -1137,6 +1287,15 @@ export class OpenClawChat {
     const run = label(result.runId)
     if (!run || (result.sessionKey && result.sessionKey !== sid)) return uncertain
     this.summaries = undefined
+    // A follow-up's admission is not the active run. Only a live event can
+    // start its reply, and a late acknowledgement must not reopen the old one.
+    if (active) {
+      const status = string(result.status)
+      if (result.queued === true || status === 'queued') return { sid, run, status: 'scheduled' }
+      if (result.steered === true || status === 'steered') return { sid, run, status: 'steered' }
+      if (!['started', 'accepted', 'ok', 'completed'].includes(status)) return uncertain
+      return { sid, run, status: steering ? 'steered' : 'scheduled' }
+    }
     if (this.finished.has(run) || ['ok', 'completed', 'aborted'].includes(string(result.status)))
       return { sid, run, status: 'terminal', generation: chat.generation, modelSession: true }
     if (!this.start(chat, run)) return uncertain
@@ -1241,7 +1400,7 @@ export class OpenClawChat {
       if (this.finished.size > 256) this.finished.delete(this.finished.values().next().value!)
       chat.run = undefined
     }
-    this.clearApprovals(chat)
+    this.clearRequests(chat)
   }
   private segment(run: Run, text: string) {
     if (run.beforeTool && text.startsWith(run.beforeTool))
@@ -1259,7 +1418,17 @@ export class OpenClawChat {
     this.publish(chat, 'message.delta', { text, ...(replace ? { replace: true } : {}) }, run.id)
   }
   private event(name: string, payload: Fields) {
+    if (/^[a-z][a-z0-9.-]{0,95}$/i.test(name)) {
+      this.recentEvents.push({name,at:Date.now()})
+      if (this.recentEvents.length > 100) this.recentEvents.shift()
+    }
     for(const receive of this.toolEvents) receive(name,payload)
+    if (name === 'users.prefs.changed' && affectsTheme(payload.keys))
+      this.emit({kind:'clawChange',profile:this.bots.keys().next().value ?? '',page:'theme'})
+    if (name === 'question.requested' || name === 'question.resolved' || name === 'question.removed') {
+      for (const chat of this.opened.values()) chat.questions?.event(name, payload)
+      return
+    }
     if (name === 'progressCard.changed') {
       const chat = this.opened.get(string(payload.sessionKey))
       if (chat && (!payload.agentId || payload.agentId === chat.profile) &&
@@ -1377,7 +1546,8 @@ export class OpenClawChat {
     }
   }
 
-  private clearApprovals(chat: Session) {
+  private clearRequests(chat: Session) {
+    chat.questions?.clear()
     for (const [id, entry] of this.approvals) if (entry.chat === chat) this.approvals.delete(id)
   }
   private restoreApprovals(chat:Session){
@@ -1452,7 +1622,12 @@ export class OpenClawChat {
     this.approvals.set(id, { chat,kind, question })
     this.emit({ kind: 'request', profile: chat.profile, sid, request: question })
   }
-  async answer(_a: Ops['answer'][0]): Promise<{ question: Question; remaining?: string[] }> {
+  async answer(input: Ops['answer'][0]): Promise<{ question: Question; remaining?: string[] }> {
+    if (input.type === 'clarify') {
+      const questions = this.chat(input.profile, input.sid, true).questions
+      if (!questions) throw Error(changed)
+      return questions.answer(input)
+    }
     // A list row or a live event cannot bind a decision to the reviewed OpenClaw request.
     throw Error('Review this request here and respond in OpenClaw.')
   }

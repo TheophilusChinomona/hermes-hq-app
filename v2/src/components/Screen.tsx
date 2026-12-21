@@ -1,31 +1,37 @@
 import { useEffect, useRef, useState } from 'react'
 import type RFB from '@novnc/novnc'
-import { Eye, Hand, Monitor, RefreshCw,ZoomIn,ZoomOut,Keyboard } from 'lucide-react'
+import { ClipboardPaste, Eye, Hand, Monitor, RefreshCw, ZoomIn, ZoomOut, Keyboard } from 'lucide-react'
 import type { Bot, ScreenOwner } from '../shared/types'
 import { errorText } from '../shared/identity'
 import { toast, get, modal } from '../store'
-import {ScreenKeyboard} from './ScreenKeyboard'
+import { ScreenKeyboard } from './ScreenKeyboard'
 import './display.css'
-import {useLiveTool} from '../liveTools'
+import { useLiveTool } from '../liveTools'
 import { Button, Dialog, Spinner } from './ui'
 
+import { cutText, displayText, sendChord } from '../shared/displayKeys'
+import { Gallery } from './DisplayHistory'
 import { DisplayChannel } from './DisplayChannel'
 
 export function Screen({ bot }: { bot: Bot }) {
   const viewport = useRef<HTMLDivElement>(null)
-  const viewer=useRef<RFB|undefined>(undefined)
-  const scroller=useRef<HTMLDivElement>(null)
-  const [keys,keyboard]=useState(false)
-  const [zoom,scale]=useState(1)
+  const viewer = useRef<RFB | undefined>(undefined)
+  const scroller = useRef<HTMLDivElement>(null)
+  const [history, showHistory] = useState(false)
+  const [force, confirmForce] = useState(false)
+  const [paste, reviewPaste] = useState<string>()
+  const lease = useRef<{ mac: boolean; epoch?: number }>({ mac: false })
+  const [keys, keyboard] = useState(false)
+  const [zoom, scale] = useState(1)
   const channel = useRef<DisplayChannel>(undefined)
   const [attempt, reload] = useState(0)
   const [owner, assign] = useState<ScreenOwner>('bot')
   const [ready, setReady] = useState(false),
     [error, fail] = useState(''),
     [busy, working] = useState(false)
-  useLiveTool('screen',!error,()=>{
+  useLiveTool('screen', !error, () => {
     channel.current?.close()
-    if(get().modal==='screen')modal()
+    if (get().modal === 'screen') modal()
   })
   useEffect(() => {
     const wire = new DisplayChannel()
@@ -37,6 +43,9 @@ export function Screen({ bot }: { bot: Bot }) {
     scale(1)
     fail('')
     assign('bot')
+    confirmForce(false)
+    reviewPaste(undefined)
+    lease.current = { mac: false }
     working(false)
     const root = viewport.current!
     const closed = (message: string) => {
@@ -50,8 +59,13 @@ export function Screen({ bot }: { bot: Bot }) {
     const off = window.hq.screenListen((packet) => {
       if (packet.id !== wire.id || !mounted || !rfb) return
       if (packet.kind === 'owner') {
+        if (packet.epoch !== lease.current.epoch) {
+          reviewPaste(undefined)
+          confirmForce(false)
+          lease.current = { mac: !!packet.mac, epoch: packet.epoch }
+        }
         assign(packet.owner)
-        if(packet.owner!=='you')keyboard(false)
+        if (packet.owner !== 'you') keyboard(false)
         rfb.viewOnly = packet.owner !== 'you'
         rfb.focusOnClick = !rfb.viewOnly
         if (!rfb.viewOnly) rfb.focus()
@@ -84,27 +98,69 @@ export function Screen({ bot }: { bot: Bot }) {
       mounted = false
       clearTimeout(timeout)
       off()
-      viewer.current=undefined
+      viewer.current = undefined
       rfb?.disconnect()
       wire.close()
       root.replaceChildren()
       channel.current = undefined
     }
   }, [attempt, bot.id])
-  function magnify(next:number){
-    const el=scroller.current
-    if(!el)return
-    const x=(el.scrollLeft+el.clientWidth/2)*next/zoom-el.clientWidth/2
-    const y=(el.scrollTop+el.clientHeight/2)*next/zoom-el.clientHeight/2
+  function magnify(next: number) {
+    const el = scroller.current
+    if (!el) return
+    const x = ((el.scrollLeft + el.clientWidth / 2) * next) / zoom - el.clientWidth / 2
+    const y = ((el.scrollTop + el.clientHeight / 2) * next) / zoom - el.clientHeight / 2
     scale(next)
-    requestAnimationFrame(()=>el.scrollTo(x,y))
+    requestAnimationFrame(() => el.scrollTo(x, y))
   }
-  async function control() {
+  async function computer() {
+    if (!window.hq.utility) return modal('computer', bot.id)
+    // Setup drafts and their attachments belong to the main window.
+    await window.hq.windowAction({ action: 'focusOwner', intent: { type: 'computer', profile: bot.id } })
+    modal()
+  }
+  async function clipboard() {
+    const wire = channel.current,
+      held = lease.current
+    try {
+      const text = await window.hq.call('clipboardText', undefined)
+      if (
+        !wire ||
+        wire !== channel.current ||
+        wire.readyState !== 1 ||
+        held !== lease.current ||
+        viewer.current?.viewOnly
+      )
+        return
+      if (!text) return toast('There’s no text to paste.')
+      if (!(held.mac && cutText(text)) && text.length > 500)
+        return toast('Paste up to 500 characters at a time with this keyboard.')
+      reviewPaste(text)
+    } catch (e) {
+      toast(e)
+    }
+  }
+  function sendPaste(text: string) {
+    reviewPaste(undefined)
+    const rfb = viewer.current,
+      wire = channel.current
+    if (!rfb || !wire || wire.readyState !== 1 || rfb.viewOnly || owner !== 'you' || busy) return
+    const send = (sym: number, down: boolean) => rfb.sendKey(sym, '', down)
+    const bytes = lease.current.mac && cutText(text)
+    if (bytes) {
+      wire.send(bytes)
+      sendChord(send, 0x76, ['Meta'])
+    } else if (text.length <= 500) {
+      for (const sym of displayText(text)) sendChord(send, sym, [])
+    }
+    rfb.focus()
+  }
+  async function control(force = false) {
     const wire = channel.current
     if (!wire || busy) return
     working(true)
     try {
-      const changed = await window.hq.call('screenControl', { id: wire.id, take: owner === 'bot' })
+      const changed = await window.hq.call('screenControl', { id: wire.id, take: owner === 'bot', force })
       if (channel.current === wire && changed === 'another') toast('Another viewer has control.')
     } catch (error) {
       toast(error)
@@ -115,8 +171,20 @@ export function Screen({ bot }: { bot: Bot }) {
   return (
     <Dialog label={bot.name + '’s computer'} header className="screen-dialog">
       <div className="live-screen">
-        <div className="display-scroll" ref={scroller} tabIndex={zoom>1?0:undefined} aria-label="Pan screen" role="region">
-          <div className="screen-viewport" style={{width:zoom*100+'%',height:zoom*100+'%'}} aria-label="Live computer screen" role="img" ref={viewport}/>
+        <div
+          className="display-scroll"
+          ref={scroller}
+          tabIndex={zoom > 1 ? 0 : undefined}
+          aria-label="Pan screen"
+          role="region"
+        >
+          <div
+            className="screen-viewport"
+            style={{ width: zoom * 100 + '%', height: zoom * 100 + '%' }}
+            aria-label="Live computer screen"
+            role="img"
+            ref={viewport}
+          />
         </div>
         {!ready && (
           <div className="screen-placeholder" role="status">
@@ -124,7 +192,12 @@ export function Screen({ bot }: { bot: Bot }) {
               <>
                 <Monitor size={32} />
                 <span>{error}</span>
-                <button className="secondary" onClick={() => modal('computer', bot.id)}>Bot’s computer</button>
+                <button className="secondary" onClick={() => showHistory(true)}>
+                  Latest screenshots
+                </button>
+                <button className="secondary" onClick={() => void computer().catch(toast)}>
+                  Bot’s computer
+                </button>
                 <button className="secondary" onClick={() => reload((v) => v + 1)}>
                   Reconnect
                 </button>
@@ -138,7 +211,59 @@ export function Screen({ bot }: { bot: Bot }) {
           </div>
         )}
       </div>
-      {keys&&owner==='you'&&ready&&<ScreenKeyboard viewer={viewer}/>}
+      {history && <Gallery profile={bot.id} close={() => showHistory(false)} />}
+      {ready && owner === 'another' && force && (
+        <Dialog
+          label="Force hand-back?"
+          header
+          onClose={() => confirmForce(false)}
+          footer={
+            <>
+              <button className="secondary" onClick={() => confirmForce(false)}>
+                Cancel
+              </button>
+              <button
+                className="primary"
+                onClick={() => {
+                  confirmForce(false)
+                  void control(true)
+                }}
+              >
+                Return control to Bot
+              </button>
+            </>
+          }
+        >
+          <div className="dialog-body">The other viewer will lose control of {bot.name}’s computer.</div>
+        </Dialog>
+      )}
+      {ready && owner === 'you' && paste !== undefined && (
+        <Dialog
+          label="Review paste"
+          header
+          onClose={() => reviewPaste(undefined)}
+          footer={
+            <>
+              <button className="secondary" onClick={() => reviewPaste(undefined)}>
+                Cancel
+              </button>
+              <button className="primary" onClick={() => sendPaste(paste)}>
+                Paste on computer
+              </button>
+            </>
+          }
+        >
+          <div className="dialog-body">
+            <p>
+              {lease.current.mac && cutText(paste)
+                ? 'Replace the remote clipboard and paste into the active window.'
+                : 'Send these keystrokes to the active window. Line breaks press Return.'}
+            </p>
+            <textarea className="display-paste" readOnly aria-label="Text to paste" rows={6} value={paste} />
+          </div>
+        </Dialog>
+      )}
+      {keys && owner === 'you' && ready && <ScreenKeyboard viewer={viewer} />}
       <div className="screen-controls">
         {owner === 'you' ? <Hand size={16} /> : <Eye size={16} />}
         <span role="status">
@@ -150,10 +275,54 @@ export function Screen({ bot }: { bot: Bot }) {
                 ? 'Another viewer has control'
                 : 'Watching · ' + bot.name + ' has control'}
         </span>
-        {owner==='you'&&ready&&<Button plain label="Screen keyboard" icon={Keyboard} aria-pressed={keys} onClick={()=>keyboard(!keys)}/>}
-        <Button plain icon={ZoomOut} label="Zoom out" size={16} disabled={!ready||zoom<=1} onClick={()=>magnify(zoom-.5)}/>
-        <button type="button" className="display-zoom" aria-label="Fit screen" disabled={!ready||zoom===1} onClick={()=>magnify(1)}>{zoom===1?'Fit':zoom*100+'%'}</button>
-        <Button plain icon={ZoomIn} label="Zoom in" size={16} disabled={!ready||zoom>=4} onClick={()=>magnify(zoom+.5)}/>
+        {owner === 'another' && ready && (
+          <button className="secondary" disabled={busy} onClick={() => confirmForce(true)}>
+            Force hand-back
+          </button>
+        )}
+        {owner === 'you' && ready && (
+          <Button
+            plain
+            label="Paste"
+            icon={ClipboardPaste}
+            disabled={busy}
+            onClick={() => void clipboard()}
+          />
+        )}
+        {owner === 'you' && ready && (
+          <Button
+            plain
+            label="Screen keyboard"
+            icon={Keyboard}
+            aria-pressed={keys}
+            onClick={() => keyboard(!keys)}
+          />
+        )}
+        <Button
+          plain
+          icon={ZoomOut}
+          label="Zoom out"
+          size={16}
+          disabled={!ready || zoom <= 1}
+          onClick={() => magnify(zoom - 0.5)}
+        />
+        <button
+          type="button"
+          className="display-zoom"
+          aria-label="Fit screen"
+          disabled={!ready || zoom === 1}
+          onClick={() => magnify(1)}
+        >
+          {zoom === 1 ? 'Fit' : zoom * 100 + '%'}
+        </button>
+        <Button
+          plain
+          icon={ZoomIn}
+          label="Zoom in"
+          size={16}
+          disabled={!ready || zoom >= 4}
+          onClick={() => magnify(zoom + 0.5)}
+        />
         <Button
           plain
           icon={RefreshCw}

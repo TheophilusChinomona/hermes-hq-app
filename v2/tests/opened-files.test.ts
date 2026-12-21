@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtemp,readFile,realpath,rm,symlink,writeFile} from 'node:fs/promises'
+import {mkdtemp,readFile,realpath,rm,symlink,truncate,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {OpenedFiles,noteLinks} from '../electron/openedFiles'
@@ -65,4 +65,22 @@ test('workbook parts enforce path, checksum, inflated length, XML and size limit
   await assert.rejects(workbookParts(pack('<book/>',part,{crc:0}))(part))
   await assert.rejects(workbookParts(pack('<book/>',part,{claimed:18000000}))(part))
   await assert.rejects(workbookParts(pack('Z'.repeat(60000),part,{claimed:8}))(part))
+})
+
+test('local Save a copy rechecks the source before replacing a destination and bounds large files',async t=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),'hq-copy-')))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  const name='Notes.bin',path=join(root,name),dest=join(root,'copy.bin')
+  const bytes=Buffer.alloc(1024*1024+1,48)
+  bytes[bytes.length-1]=50
+  await writeFile(path,bytes)
+  const viewer=new OpenedFiles()
+  const grant=async()=> (await viewer.local({name,type:'other',size:bytes.length} as import('../src/shared/types').FilePreview,path)).sourceId!
+  const id=await grant()
+  await viewer.saveCopy(id,dest)
+  assert.deepEqual(await readFile(dest),bytes)
+  await truncate(path,512*1024*1024+1)
+  await assert.rejects(viewer.saveCopy(id,dest),/Reopen/)
+  await assert.rejects(viewer.saveCopy(await grant(),dest),/512 MB/)
+  assert.deepEqual(await readFile(dest),bytes)
 })

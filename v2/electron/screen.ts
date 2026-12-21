@@ -60,6 +60,7 @@ type Feed = {
   epoch: number
   releaseListeners?: () => void
   changing?: boolean
+  mac?: boolean
 }
 
 // The one-use ticket, RPC socket, and lease capability never leave the main
@@ -87,6 +88,7 @@ export class Screens {
       socket.binaryType = 'arraybuffer'
       feed.socket = socket
       feed.viewer = result.viewer_id
+      feed.mac = result.display === 'This Mac'
       this.owner(feed, result.lease)
       const changed = (event: GatewayEvent) => {
         if (this.active !== feed) return
@@ -134,9 +136,9 @@ export class Screens {
     if(lease.epoch<feed.epoch)return
     feed.epoch = lease.epoch
     feed.owner = leaseOwner(lease, feed.viewer)
-    this.emit({ kind: 'owner', id: feed.id, owner: feed.owner })
+    this.emit({ kind: 'owner', id: feed.id, owner: feed.owner, mac: feed.mac, epoch: feed.epoch })
   }
-  async control(id: string, take: boolean) {
+  async control(id: string, take: boolean, force = false) {
     const feed = this.active
     if (!feed || feed.id !== id || !feed.viewer || feed.socket?.readyState !== WebSocket.OPEN)
       throw new Error('Reconnect the screen first.')
@@ -144,16 +146,23 @@ export class Screens {
     feed.changing = true
     const { client, profile, viewer } = feed
     try {
-      if (take) {
+      if (force && (force !== true || take || feed.owner !== 'another'))
+        throw Error('Refresh the screen before handing back control.')
+      if (take || force) {
+        const epoch = feed.epoch
         // A different viewer may have taken the lease since this screen opened.
         const state = await client.request<DisplayStatus>('display.status', { profile }, 8000)
         if (this.active !== feed || !state.running) throw new Error('The display closed.')
         this.owner(feed, state.lease)
-        if (feed.owner !== 'bot') return feed.owner
+        if (force) {
+          if (this.active !== feed || feed.owner !== 'another' || feed.epoch !== epoch ||
+              state.lease?.epoch !== epoch || state.lease.holder !== 'human')
+            throw Error('Control changed. Check the current viewer before trying again.')
+        } else if (feed.owner !== 'bot') return feed.owner
       } else if (feed.owner !== 'you') return feed.owner
       const result = await client.request<DisplayLeaseResult>(
         take ? 'display.lease.acquire' : 'display.lease.release',
-        { profile, viewer_id: viewer },
+        force ? {profile, force:true} : { profile, viewer_id: viewer },
         9500,
       )
       if (this.active !== feed) {

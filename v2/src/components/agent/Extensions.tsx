@@ -22,7 +22,7 @@ import { matchWords, pretty } from '../../shared/agent'
 import { isRemote } from '../../shared/availability'
 import type { Ops } from '../../shared/types'
 import { useHQ } from '../../store'
-import { Button, Feedback, Row, Section, Select, Spinner, Toggle, useResource } from '../ui'
+import { Button, Dialog, Feedback, Row, Section, Select, Spinner, Toggle, useResource } from '../ui'
 import type { FeatureProps } from './AgentHub'
 import { AgentSearch } from './Config'
 import { Refresh, useAction } from './Workspace'
@@ -240,6 +240,33 @@ type ServiceEdit = {
   name: string
   requires?: string[]
 }
+function ConnectorDiagnostics({ profile, name }: { profile: string; name: string }) {
+  const [page, show] = useState<'configuration' | 'logs'>()
+  return <>
+    <button className="secondary" onClick={() => show('configuration')}>Masked configuration</button>
+    <button className="secondary" onClick={() => show('logs')}>Live logs</button>
+    {page && <Dialog header label={name + ' · @' + profile} onClose={() => show(undefined)}>
+      <ConnectorReadout profile={profile} name={name} action={page} />
+    </Dialog>}
+  </>
+}
+
+function ConnectorReadout({ profile, name, action }: { profile: string; name: string; action: 'configuration' | 'logs' }) {
+  const data = useResource(async () => (await window.hq.call('mcpAccounts', { profile, name, action })).content,
+    [profile, name, action], true)
+  const reload = data.reload
+  useEffect(() => {
+    if (action !== 'logs' || data.loading) return
+    const timer = window.setInterval(() => { if (!document.hidden) reload() }, data.error ? 15000 : 4000)
+    return () => clearInterval(timer)
+  }, [action, data.loading, data.error, reload])
+  return <div className="dialog-body">
+    <p>{action === 'logs' ? 'Live logs · Private lines hidden' : 'Read-only configuration · Private values hidden'}</p>
+    <Feedback {...data} loading={data.loading && !data.value} />
+    <pre className="agent-pre" tabIndex={0}>{data.value}</pre>
+  </div>
+}
+
 export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps) {
   const selected=query?.startsWith('mcp/')?query.slice(4):''
   const profile = bot.id
@@ -541,6 +568,7 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
                       : 'Configured for @' + profile + '.'}
                 </p>
                 <div className="agent-actions left">
+                  <ConnectorDiagnostics profile={profile} name={s.name}/>
                   <ServerFilters profile={profile} name={s.name}/>
                   <ToolPolicies profile={profile} name={s.name}/>
                   <ServerAccountButton profile={profile} name={s.name} changed={refresh}/>

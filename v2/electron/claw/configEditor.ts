@@ -1,3 +1,4 @@
+import { schemaForm, environment } from './schemaForm'
 import { record } from '../../src/shared/identity'
 import {
   at,
@@ -132,6 +133,7 @@ export async function configuration(p: Page) {
     row(
       base.valid ? 'Gateway settings' : 'Check configuration',
       base.hash ? 'Revision · ' + base.hash.slice(0, 14) : 'No revision available',
+      schemaForm(p),
       p.can('config.schema', 'admin') &&
         p.link(
           'View schema',
@@ -173,6 +175,7 @@ export async function configuration(p: Page) {
         sensitive(key) ? row(key, 'Protected') : row(key, '', p.link('Inspect ' + key, branch([key]))),
       ),
   )
+  environment(p, base.value.env)
   const full = JSON.stringify(base.value, null, 2)
   const replace = !!base.hash && full === contents && !/__openclaw_redacted__|\[redacted\]/i.test(contents)
   p.group('Raw configuration', [

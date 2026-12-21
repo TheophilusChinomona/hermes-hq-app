@@ -4,7 +4,7 @@
 
 **Release recommendation — keep native HQ available.** The Mac app still loses some user text, shows internal context in ordinary conversation and lacks several ways to review or act on a result. The iOS candidate retains most of native HQ, with a shorter list of changes that need fixing or acceptance. A clean run of the existing Mac tests did not catch the chat differences.
 
-[Read all 205 Mac gaps](parity-v2/gaps.md) · [Inspect calmer chat and rich cards](parity-v2/chat-and-cards.md) · [Review 42 release findings](parity-v2/release.md) · [See the evidence and rerun checks](parity-v2/verification.md)
+[Open the filterable workbook](../outputs/hq-v2-15a7b38/HQ-2-Parity.xlsx) · [Read all 205 Mac gaps](parity-v2/gaps.md) · [Inspect calmer chat and rich cards](parity-v2/chat-and-cards.md) · [Review 42 release findings](parity-v2/release.md) · [See the evidence and rerun checks](parity-v2/verification.md)
 
 This audit compares native HQ 1.0.8 at `6f381b137` with HQ Bot for Mac at `15a7b38`, the packaged Mac Preview 2.0.4 and iOS 2.0 build 1708. The Mac source still reports 0.5.0. The separate HQ Workspace companion and the later development snapshots are identified where they matter. The counts below refer to the **main Mac app at the pinned revision**. They do not describe 205 missing iPhone features.
 

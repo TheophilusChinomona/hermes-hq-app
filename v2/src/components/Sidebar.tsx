@@ -1,3 +1,4 @@
+import { PageActionField, usePageQuery } from './PageActionField'
 import { useShallow } from 'zustand/react/shallow'
 import { faceActivity } from '../shared/faceActivity'
 import { chatWorking } from '../shared/kanbanCards'
@@ -6,6 +7,7 @@ import { openWork } from '../rail'
 import { workRoute } from '../shared/gatewayActions'
 import { navigationIcons } from './NavigationIcon'
 import { PageHeading } from './PageHeading'
+import { GatewayRoster } from './GatewayRoster'
 import { GatewaySwitcher } from './GatewaySwitcher'
 import { showLinkedBots } from './LinkedBots'
 import { useLinkedBotRows } from './LinkedBotActions'
@@ -51,7 +53,8 @@ import {
 import {isMuted} from '../shared/notifications'
 import { botMuteActions } from './BotMute'
 import { Face } from './Face'
-import { newChatChoice, setMainBot } from './ChatKeys'
+import { localMainBot } from '../shared/mainBot'
+import { setMainBot } from './ChatKeys'
 import { Button, Menu, menuGroups, keyboardContext, anchor, copy, type MenuPoint, type Action } from './ui'
 import {
   command,
@@ -175,6 +178,7 @@ function botActions(bot: Bot): Action[] {
   const organize: Action[] = []
   if (!bot.members) {
     details.push(
+      { label: 'Edit Face', icon: Shapes, action: () => modal('editFace', bot.id) },
       { label: 'Edit Bot', icon: Pencil, action: () => modal('edit', bot.id) },
       { label: 'Share', icon: navigationIcons.share, action: () => modal('share', bot.id) },
       { label: 'Copy Bot handle', icon: Copy, action: () => void copy('@' + bot.id) },
@@ -186,13 +190,13 @@ function botActions(bot: Bot): Action[] {
         details.push({ label: 'Scheduled jobs', icon: navigationIcons.jobs, action: () => openWork('jobs', bot.id) })
     }
     if (!bot.hidden && !host?.readOnly) {
-      const main = newChatChoice(bots, prefs.newChatKey).profile === bot.id
+      const main = localMainBot(get()) === bot.id
       organize.push({
         label: main ? 'Main Bot' : 'Set as Main Bot',
         icon: Star,
         checked: main,
         disabled: main,
-        action: () => setMainBot(bot.id),
+        action: () => setMainBot(bot.id, host?.gatewayId),
       })
     }
     if (!bot.hidden) organize.push(chatModeMenu(bot, prefs))
@@ -414,7 +418,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       pinnedLook: s.prefs.pinnedLook,
       botSort: s.prefs.botSort,
       chatsUnder: s.prefs.chatsUnder,
-      newChatKey: s.prefs.newChatKey,
+      main: localMainBot(s),
       sections: s.prefs.sections,
       collapsed: s.prefs.collapsed,
       pinned: s.prefs.pinned,
@@ -469,9 +473,11 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
   const [menu, showMenu] = useState<{ at: MenuPoint; items: Action[]; creation?: boolean }>()
   const open = (at: MenuPoint, items: Action[], creation = false) =>
     showMenu(old => at.trigger && old?.at.trigger === at.trigger ? undefined : { at, items, creation })
+  const [botQuery, findBot] = usePageQuery('bots')
+  const term = botQuery.trim().toLowerCase().replace(/^@/, '')
   const { main, pins, rows, hidden, groups } = useMemo(() => {
     const visible = bots.filter((b) => !b.hidden)
-    const main = newChatChoice(bots, prefs.newChatKey).profile
+    const main = prefs.main
     const pins = prefs.botVisibility === 'none' ? [] : orderedPins(visible, prefs.pinned)
     const pinnedSet = new Set(pins)
     // Sorting or dragging the flat list should move Bots without reordering their sections.
@@ -491,7 +497,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     if (hidden.length && prefs.showHiddenBots !== false && (!prefs.botVisibility || prefs.botVisibility === 'all'))
       groups.push('Hidden Bots')
     return { main, pins, rows, hidden, groups }
-  }, [bots, prefs.newChatKey, prefs.botVisibility, prefs.pinned, prefs.botSort, prefs.rowOrder, prefs.flatBots, prefs.sections, prefs.showHiddenBots])
+  }, [bots, prefs.main, prefs.botVisibility, prefs.pinned, prefs.botSort, prefs.rowOrder, prefs.flatBots, prefs.sections, prefs.showHiddenBots])
   const linked = useLinkedBotRows(pins.length)
   const rearrange = (section: string, by: number) => {
     const next = groups.filter((g) => g !== 'Hidden Bots'),
@@ -524,6 +530,16 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     ...(!claw ? [{ label: 'New Bot', icon: Shapes, hint: '⌥ ⇧ ⌘ N', action: () => modal('new') }] :
       [{label:'Manage agents',icon:Shapes,action:()=>openAgent('system','agentManager')}]),
     { label: 'Add Bots from gateways', icon: Server, action: showLinkedBots },
+    {
+      label: main ? 'Chat with ' + bots.find(b => b.id === main)?.name : 'Chat with…',
+      icon: Star,
+      action: () => {
+        const current = localMainBot(get())
+        if (get().recording) return toast('Finish recording before switching chats.')
+        if (main && main === current) void selectBot(main)
+        else modal('newBotChatWith')
+      },
+    },
     { label: 'New chat', icon: SquarePen, hint: '⌥ ⌘ N', action: newChat },
     ...(!claw ? [{ label: 'New group chat', icon: Users, action: () => modal('group') }] : []),
     {
@@ -629,6 +645,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
           aria-expanded={!!menu?.creation}
           onClick={e => open(anchor(e, false, true), newMenu, true)} />
       </div>
+      <PageActionField page="bots" query={botQuery} search={findBot} />
       {unreadAbove && (
         <button
           className="unread-jump above"
@@ -651,6 +668,8 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
           }
         }}
       >
+        {term ? bots.filter(b => !b.hidden && [b.name, b.id].some(v => v.toLowerCase().includes(term)))
+          .map(b => <BotRow key={b.id} bot={b} main={main === b.id} open={open} drop={drop} />) : <>
         <GuideInvitation />
         {prefs.botVisibility&&prefs.botVisibility!=='all'&&!linked.pins.length&&
           <button className="secondary" onClick={()=>pref({botVisibility:'all'})}>Show all Bots</button>}
@@ -759,12 +778,14 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
           )
         })}
         {linked.group}
+        <GatewayRoster />
         {!claw && status === 'online' && !rows.length && (
           <button className="side-create" onClick={() => modal('new')}>
             <Plus size={16} />
             New Bot
           </button>
         )}
+        </>}
       </div>
       <div className="side-footer">
         {unreadBelow && (

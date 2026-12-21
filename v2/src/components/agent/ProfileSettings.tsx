@@ -30,6 +30,7 @@ export function ProfileSettings({ bot, go, leave, protect }: FeatureProps) {
             {bot.name} · @{profile}
           </span>
         </Row>
+        <Row action={() => leave(() => modal('editFace', profile))}>Edit Face</Row>
         <MessageColor profile={profile} name={bot.name}/>
       </Section>
       <BotInstructions editor={editor} />

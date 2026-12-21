@@ -1,3 +1,4 @@
+import { PageActionField } from './PageActionField'
 import { placeTone } from '../icons/catalog'
 import {useEffect,useLayoutEffect,useRef,useState, type MouseEvent} from 'react'
 import {
@@ -529,6 +530,9 @@ export function Tiles({ bot, protect }: Props) {
       {updates && (
         <TileUpdates target={updates} close={close} protect={protect} save={save} busy={busy} error={error} />
       )}
+      {!editing && !panel && <PageActionField page="tiles" query={query}
+        search={text => { search(text); setFinding(!!text) }}
+        create={{ label: 'Describe a new tile', text: description, write: describe, limit: 4000, review: addTile }} />}
       {preview && (
         <Dialog label={tileName(preview)} className="tile-preview" header onClose={() => guardWorkspace(()=>inspect(undefined))}>
           <div className="dialog-body">

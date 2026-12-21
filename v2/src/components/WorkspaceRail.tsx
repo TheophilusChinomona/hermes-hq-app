@@ -1,17 +1,18 @@
+import { PageActionField, usePageQuery } from './PageActionField'
 import { PageHeading } from './PageHeading'
 import { ArrowRightLeft, CodeXml, Globe } from 'lucide-react'
 import { SiDiscord } from 'react-icons/si'
 import { hqLinks } from '../shared/desktop'
 import { GatewaySwitcher, gatewayChoices } from './GatewaySwitcher'
 import {ConnectorAlert} from './ConnectorHealth'
-import {gatewayTools,isGatewayTool} from '../shared/gatewayTools'
+import {gatewayTools} from '../shared/gatewayTools'
 import {usePlaceHints} from '../desktopKeys'
 import { memo, useRef, useState, type KeyboardEvent } from 'react'
 import {isMuted} from '../shared/notifications'
 import { get, hasUnread, modal, pref, returnToBots, set, settings, toast, useHQ } from '../store'
-import {kanbanKey,kanbanMode,railLayout,sidebarLayout,railAvailable,moveRail,saveRail,pinChange,defaultRail,visibleRail,isDivider,isWork} from '../shared/rail'
+import {inWindow,kanbanKey,kanbanMode,railLayout,sidebarLayout,railAvailable,moveRail,saveRail,pinChange,defaultRail,visibleRail,isDivider,isWork} from '../shared/rail'
 import { appProviders, marketplaceGroup, railItem, openRail } from '../rail'
-import { nativeGroups } from '../shared/native'
+import { desktopGroups as nativeGroups } from '../shared/clawSections'
 import { destinations, workPages } from '../workspace'
 import { isOpenClaw } from '../shared/availability'
 import { nativeShortcuts, nativeTools, openNative } from '../native'
@@ -30,13 +31,13 @@ const moreLinks = [
 ]
 
 export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact: boolean }) {
-  const { badgeCount: count, groups } = usePluginNotices()
+  const { badgeCount: count, groups, addOns } = usePluginNotices()
   const updates = count ? count + (count === 1 ? ' plugin update available' : ' plugin updates available') : undefined
   const drawer = useHQ((s) => s.sidebarOpen)
   const unread = useHQ(
     (s) =>
-      (!!s.workspace || !!s.sessionPanel || compact) &&
-      s.bots.some((b) => !b.hidden && !isMuted(s.prefs,b.id) && hasUnread(b, s.prefs)),
+      (!!s.workspace || !!s.sessionPanel || compact || s.prefs.pinCounts)
+        ? s.bots.filter(b => !b.hidden && !isMuted(s.prefs,b.id) && hasUnread(b, s.prefs)).length : 0,
   )
   const host = useHQ((s) => s.host)
   const native = host?.nativeWorkspace
@@ -44,8 +45,8 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
   const { heading, items: markets } = marketplaceGroup(host)
   const availableWork = workPages.filter((id) => railAvailable(id, host))
   const resetRail = defaultRail(host)
-  const clawWork = claw ? nativeGroups.find(group => group.group === 'OpenClaw · Work')?.entries ?? [] : []
-  const shortcuts = nativeShortcuts.filter(entry=>!isGatewayTool(entry.id)&&!['gateway','sessions','terminal'].includes(entry.id))
+  const clawWork = claw ? nativeGroups.find(group => group.group === 'OpenClaw · Work')?.entries.filter(({id})=>railAvailable(id,host)) ?? [] : []
+  const shortcuts = nativeShortcuts.filter(entry=>!inWindow(entry.id))
   const prefs=useHQ(s=>s.prefs)
   const pins=visibleRail(prefs,host)
   const mac = host?.platform === 'darwin'
@@ -99,6 +100,8 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
   const more = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const [expanded, expand] = useState(false)
+  const [query, search] = usePageQuery('more')
+  const matches = (label: string) => label.toLowerCase().includes(query.trim().toLowerCase())
   const hidden = page && !pins.includes(page) ? page : undefined
   const browse = compact && !page
   const close = () => {
@@ -116,6 +119,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
   }
   function toolRow(id: string, detail?: string) {
     const { label, icon } = railItem(id)
+    if (!matches(label)) return null
     const Icon = pinIcon(id, icon)
     const pinned = pins.includes(id)
     return (
@@ -175,7 +179,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
         show({at:{x:e.clientX,y:e.clientY},id:'more',trigger:more.current!})
       }}>
       {context&&<Menu at={context.at} trigger={context.trigger} items={actions(context.id)} close={()=>show(undefined)}/>}
-      {!mac && <UsageLimits />}
+      {!mac && prefs.railUsage && <UsageLimits />}
       <div className="place-bar" onClick={playTabMotion}
         onContextMenu={e=>{
           e.preventDefault()
@@ -210,10 +214,11 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             if(id==='bots')return <Button key={id} draggable data-place={id} {...hint(id)}
              icon={navigationIcons.bots} size={20} label="Chat"
              title={browse?(drawer?'Close Bot list':'Show all Bots'):'Chat'}
-             className={unread?'unread-chats':''}
+             className={unread && !prefs.pinCounts ? 'unread-chats':''}
+             data-updates={unread && prefs.pinCounts ? Math.min(99,unread)+(unread>99?'+':'') : undefined}
              aria-controls={browse?'bot-list':undefined}
              aria-expanded={browse?drawer:undefined}
-             aria-description={unread?'Unread messages':browse&&!drawer?'Show all Bots':undefined}
+             aria-description={unread ? (prefs.pinCounts ? 'Bots with unread chats: '+unread : 'Unread messages') :browse&&!drawer?'Show all Bots':undefined}
              aria-current={!page?'page':undefined}
              onClick={()=>browse?set({sidebarOpen:!drawer,floatInfo:false}):returnToBots()}/>
             const {icon,label,description}=railItem(id)
@@ -242,7 +247,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
           <ArrowRightLeft size={19} />
         </GatewaySwitcher>
       )}
-      {mac && <UsageLimits />}
+      {mac && prefs.railUsage && <UsageLimits />}
       {compact && <Button icon={navigationIcons.search} label="Search" size={20} onClick={() => modal('search')} />}
       <Button icon={navigationIcons.settings} label="Settings" size={20}
         title={updates ? 'Settings · ' + updates : 'Settings'} aria-description={updates}
@@ -284,7 +289,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             Reset pins
           </button>
         </header>
-        <MoreUpdates open={expanded} close={close} groups={groups} />
+        <MoreUpdates open={expanded} close={close} groups={groups} addOns={addOns} />
         {markets.length > 0 && (
           <section className="more-marketplace" aria-labelledby="more-marketplace-title">
             <h3 id="more-marketplace-title">{heading}</h3>
@@ -296,7 +301,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
           <section aria-labelledby="more-work">
             <h3 id="more-work">Workspace</h3>
             <div className="inset-group">
-              {availableWork.map((id) => {
+              {availableWork.filter(id => matches(destinations[id].label)).map((id) => {
                 const { label, icon } = destinations[id]
                 const Icon = pinIcon(id, icon)
                 const pinned = pins.includes(id)
@@ -330,23 +335,30 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             </div>
           </section>
         )}
+        <section aria-labelledby="more-insights">
+          <h3 id="more-insights">Insights</h3>
+          <div className="inset-group">
+            {toolRow('usage')}
+            {!prefs.railUsage && expanded && <UsageLimits />}
+          </div>
+        </section>
         <section aria-labelledby="more-chats">
           <h3 id="more-chats">Chats</h3>
           <div className="inset-group">
-            {!pins.includes('bots')&&<div className="place-option" {...placeMenu('bots')}>
+            {matches('Chat')&&!pins.includes('bots')&&<div className="place-option" {...placeMenu('bots')}>
               <button onClick={()=>{close();returnToBots()}}><navigationIcons.bots size={17}/>Chat</button>
               <Button plain icon={navigationIcons.pin} size={15} className="place-pin" aria-pressed={false} label="Pin Chat" onClick={()=>toggle('bots')}/>
             </div>}
-            <div className="place-option" {...placeMenu('sessions')}>
+            {matches('Sessions') && <div className="place-option" {...placeMenu('sessions')}>
               <button aria-current={page==='sessions'?'page':undefined} onClick={()=>{close();openRail('sessions')}}><navigationIcons.sessions size={17}/>Sessions</button>
               <Button plain icon={navigationIcons.pin} size={15} className="place-pin" aria-pressed={pins.includes('sessions')} label={pins.includes('sessions')?'Unpin Sessions':'Pin Sessions'} onClick={()=>toggle('sessions')}/>
-            </div>
+            </div>}
           </div>
         </section>
         <section aria-labelledby="more-services">
           <h3 id="more-services">Services &amp; support</h3>
           <div className="inset-group">
-            <div className="place-option" {...placeMenu('gateway')}>
+            {matches('Gateways') && <div className="place-option" {...placeMenu('gateway')}>
               <button
                 onClick={() => {
                   close()
@@ -365,21 +377,21 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                 label={pins.includes('gateway') ? 'Unpin Gateways' : 'Pin Gateways'}
                 onClick={() => toggle('gateway')}
               />
-            </div>
+            </div>}
             {!claw && gatewayTools.filter(id => !appProviders.some(provider => provider === id) && !markets.some(item => item.id === id)).map(id => toolRow(id))}
-            <div className="place-option">
+            {matches('HQ 2 guide') && <div className="place-option">
               <button onClick={() => { close(); modal('hq2Guide') }}><navigationIcons.knowledge size={17} />HQ 2 guide</button>
-            </div>
-            <div className="place-option">
+            </div>}
+            {matches('Help and community') && <div className="place-option">
               <button onClick={()=>{close();settings('About HQ Bot')}}><navigationIcons.about size={17}/>Help and community</button>
-            </div>
+            </div>}
           </div>
         </section>
         {native && !claw && shortcuts.length > 0 && (
           <section aria-labelledby="more-native">
             <h3 className="native-places-heading" id="more-native">HQ Workspace · separate window</h3>
             <div className="inset-group">
-              {shortcuts
+              {shortcuts.filter(item => matches(item.title))
                 .map(({ id, title }) => {
                   const Icon = pinIcon(id, nativeTools[id as keyof typeof nativeTools])
                   const pinned = pins.includes(id)
@@ -427,6 +439,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             </button>
           ))}
         </footer>
+        {expanded && <PageActionField page="more" query={query} search={search} close={close} />}
       </div>
     </nav>
   )

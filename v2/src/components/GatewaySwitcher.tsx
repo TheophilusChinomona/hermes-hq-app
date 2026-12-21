@@ -21,6 +21,7 @@ async function switchGateway(id: string) {
 }
 
 function activity(group?: GatewaySection) {
+  if (group?.sleeping) return 'Sleeping'
   if (group?.state === 'offline') return 'Offline'
   if (group?.state === 'connecting') return 'Connecting…'
   if (!group || group.state === 'closed') return

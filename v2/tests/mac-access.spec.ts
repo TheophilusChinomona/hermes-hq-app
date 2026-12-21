@@ -114,6 +114,8 @@ test('Device Access reviews separate grants, drafts and redacted outcomes in a s
   await finder.press('Enter')
   await expect(panel.getByRole('alertdialog', { name: 'Unsaved changes' })).toBeVisible()
   await click('Keep editing')
+  await expect(finder).toHaveValue('Photos')
+  await click('Clear settings search')
   await panel.getByRole('button', { name: /^Gateways ·/ }).click()
   await page.getByRole('button', { name: /Browse all Bots/ }).click()
   await page.getByRole('dialog', { name: 'All Gateways' }).getByRole('button', { name: /Atlas/ }).click()

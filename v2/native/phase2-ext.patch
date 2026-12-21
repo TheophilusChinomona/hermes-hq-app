@@ -1,0 +1,203 @@
+diff --git a/App/Settings/Config/ModelPages.swift b/App/Settings/Config/ModelPages.swift
+--- a/App/Settings/Config/ModelPages.swift
++++ b/App/Settings/Config/ModelPages.swift
+@@ -1334,6 +1334,68 @@
+         self.unsaved = nil
+         record = unsaved
+         save()
++    }
++}
++
++private struct MixtureAdvanced: View {
++    let apply: ([String: JSONValue]) -> Void
++    @State private var enabled: Bool
++    @State private var frequency: String
++    @State private var steps: String
++    @State private var report: Bool
++    @State private var values: [String: String]
++    private static let numbers = ["reference_timeout", "reference_temperature", "aggregator_temperature"]
++
++    init(preset: JSONValue, apply: @escaping ([String: JSONValue]) -> Void) {
++        self.apply = apply
++        _enabled = State(initialValue: MixtureRecord.isEnabled(preset))
++        let fanout = preset["fanout"]?.string ?? "user_turn"
++        _frequency = State(initialValue: fanout.hasPrefix("every_n:") ? "every_n" : fanout)
++        _steps = State(initialValue: fanout.hasPrefix("every_n:") ? String(fanout.dropFirst(8)) : "2")
++        _report = State(initialValue: preset["degraded_reference_policy"]?.string != "silent")
++        _values = State(initialValue: Dictionary(uniqueKeysWithValues: Self.numbers.map { key in
++            (key, preset[key]?.double.map { String($0) } ?? "")
++        }))
++    }
++
++    private var fields: [String: JSONValue]? {
++        guard ["every_n", "user_turn", "per_iteration"].contains(frequency) else { return nil }
++        var cadence = frequency
++        if frequency == "every_n" {
++            guard let n = Int(steps), n >= 2 else { return nil }
++            cadence = "every_n:\(n)"
++        }
++        var result: [String: JSONValue] = ["enabled": .bool(enabled), "fanout": .string(cadence),
++            "degraded_reference_policy": .string(report ? "loud" : "silent")]
++        for key in Self.numbers {
++            let raw = (values[key] ?? "").trimmingCharacters(in: .whitespaces)
++            if raw.isEmpty { result[key] = .null; continue }
++            guard let value = Double(raw), value.isFinite, key != "reference_timeout" || value > 0 else { return nil }
++            result[key] = .number(value)
++        }
++        return result
++    }
++
++    var body: some View {
++        Toggle("Enable preset", isOn: $enabled)
++        Picker("Ask reference models", selection: $frequency) {
++            Text("Once per message").tag("user_turn")
++            Text("Every step").tag("per_iteration")
++            Text("Every few steps").tag("every_n")
++        }
++        if frequency == "every_n" {
++            TextField("Steps between requests", text: $steps).keyboardType(.numberPad)
++        }
++        ForEach(Self.numbers, id: \.self) { key in
++            let label = key == "reference_timeout" ? "Timeout in seconds" : key == "reference_temperature" ? "Reference temperature" : "Aggregator temperature"
++            VStack(alignment: .leading) {
++                Text(label)
++                TextField("Automatic", text: Binding(get: { values[key] ?? "" }, set: { values[key] = $0 })).accessibilityLabel(Text(label))
++            }
++        }
++        Toggle("Report failed references", isOn: $report)
++        if fields == nil { Text("Use a positive timeout, numeric temperatures and at least two steps.") }
++        Button("Save preset settings") { if let fields { apply(fields) } }.disabled(fields == nil)
+     }
+ }
+ 
+@@ -1414,6 +1476,15 @@
+                             .accessibilityIdentifier("moa.advice")
+                     } }
+                     .disabled(!on)
++                    Section {
++                        DisclosureGroup("Advanced preset settings") {
++                            MixtureAdvanced(preset: preset) { fields in
++                                model.edit(name) { $0.merge(fields) { _, new in new } }
++                            }
++                            .id(name)
++                        }
++                    }
++                    .disabled(model.readOnly || model.saving)
+                 }
+             }
+         }.hqMacSettingsRowInsets() }
+diff --git a/App/ConnectApps/ComposioModel.swift b/App/ConnectApps/ComposioModel.swift
+--- a/App/ConnectApps/ComposioModel.swift
++++ b/App/ConnectApps/ComposioModel.swift
+@@ -491,28 +491,30 @@
+ 
+     // MARK: Remove (§10.9)
+ 
+-    /// Keep the local key on partial failure so a reviewed retry can finish removing access.
+-    func remove() async -> String? {
+-        var reason: String?
+-        let start = ContinuousClock.now
+-        if let gateway, !readOnly {
++    // Forget is local. Unlink requires the same reviewed project with no remaining grants.
++    func remove(unlink: Bool) async -> String? {
++        guard accountId == originalAccount, !applyingAll, !ComposioBotsGate.applying, botBusy.isEmpty, !settingUp else { return ComposioRecord.changed.message }
++        applyingAll = true
++        ComposioBotsGate.applying = true
++        defer { applyingAll = false; ComposioBotsGate.applying = false }
++        if unlink {
++            let roster = services.bots.map(\.id)
++            guard let gateway, !readOnly, !roster.isEmpty, let record, !record.allBots,
++                  let reviewed, reviewed.record == record, let session, session.id == record.sessionId,
++                  session.userID.isEmpty || session.userID == record.userId else {
++                return "Turn off All Bots and revoke access for every Bot before unlinking."
++            }
+             do {
+-                guard let key = keys.read(), var current = record, accountId == originalAccount else { throw ComposioRecord.changed }
+-                if current.allBots {
+-                    current.allBots = false
+-                    try await save(current, gateway: gateway)
+-                }
+-                guard let reviewed, reviewed.record == current else { throw ComposioRecord.changed }
+-                for bot in services.bots {
+-                    if try await gateway.server(bot.id) != nil {
+-                        try await gateway.turnOff(bot.id, key: key, expected: reviewed)
++                for profile in roster {
++                    if try await gateway.server(profile) != nil {
++                        return "Remove Composio access for every Bot before unlinking."
+                     }
+                 }
++                guard roster == services.bots.map(\.id), self.reviewed == reviewed else { throw ComposioRecord.changed }
+                 try await save(nil, gateway: gateway)
+             } catch { return ComposioRecord.changed.message }
+-        } else {
+-            reason = "this gateway is read-only"
+-        }
++        }
++        guard accountId == originalAccount else { return ComposioRecord.changed.message }
+         rememberGrant(nil)
+         keys.clear()
+         Self.confirmedAccount = nil
+@@ -531,18 +533,9 @@
+         appAccounts = [:]
+         session = nil; record = nil; connected = nil; popular = nil; botStates = nil
+         phase = .setup
+-        if let reason {
+-            Haptics.play(.warning)
+-            setupNotice = Notice(title: "Removed From This \(DeviceWord.name) Only",
+-                                 message: "HQ couldn’t update every bot (\(reason)). If Capabilities › Connectors still lists “composio” on a bot, remove it there.",
+-                                 isError: false)
+-            AppLog.note("connect", "composio remove partial after \(AppLog.ms(since: start)) ms: \(reason)")
+-        } else {
+-            Haptics.play(.success)
+-            setupNotice = nil
+-            AppLog.trace("connect", "composio remove ok in \(AppLog.ms(since: start)) ms")
+-        }
+-        return reason
++        Haptics.play(.success)
++        setupNotice = nil
++        return nil
+     }
+ 
+     // MARK: Accounts: a second account of an app (§10.11)
+diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectAppsViews.swift
+--- a/App/ConnectApps/ConnectAppsViews.swift
++++ b/App/ConnectApps/ConnectAppsViews.swift
+@@ -213,18 +213,26 @@
+         let open = UIAction(title: "Open Composio", image: UIImage(systemName: "safari")) { _ in
+             LinkOpener.openOutside(URL(string: "https://platform.composio.dev")!)
+         }
+-        let remove = UIAction(title: "Remove Composio", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+-            guard let self else { return }
+-            TextPrompt.confirm(title: "Remove Composio?",
+-                               message: "Your bots lose these apps, and this \(DeviceWord.name) forgets the key. Connected accounts stay in your Composio project.",
+-                               action: "Remove", style: .actionSheet, from: self) {
+-                Task {
+-                    _ = await self.model.remove()
+-                    self.navigationController?.popToViewController(self, animated: true)
+-                }
+-            }
+-        }
+-        return [key, open, UIMenu(options: .displayInline, children: [remove])]
++        func removal(_ unlink: Bool) -> UIAction {
++            let title = unlink ? "Unlink Project" : "Forget Key on This \(DeviceWord.name)"
++            return UIAction(title: title, image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
++                guard let self else { return }
++                TextPrompt.confirm(title: title + "?",
++                    message: unlink ? "Remove the gateway’s project link and forget this device’s key. Connected accounts stay in Composio." : "Bot access, connected accounts and the gateway’s project link stay in place.",
++                    action: unlink ? "Unlink" : "Forget", style: .actionSheet, from: self) {
++                    Task {
++                        if let issue = await self.model.remove(unlink: unlink) {
++                            let alert = UIAlertController(title: "Composio", message: issue, preferredStyle: .alert)
++                            alert.addAction(UIAlertAction(title: "OK", style: .default))
++                            self.present(alert, animated: true)
++                        } else {
++                            self.navigationController?.popToViewController(self, animated: true)
++                        }
++                    }
++                }
++            }
++        }
++        return [key, open, UIMenu(options: .displayInline, children: model.readOnly ? [removal(false)] : [removal(false), removal(true)])]
+     }
+ }
+ 

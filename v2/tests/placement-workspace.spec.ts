@@ -1,6 +1,6 @@
 import { destinations } from '../src/workspace'
 import { clawPlaces, clawSections } from '../src/shared/clawSections'
-import { nativeGroups } from '../src/shared/native'
+import { desktopGroups } from '../src/shared/clawSections'
 import { expect, jasper, test } from './support/fixture'
 import { gateway, openStudio } from './support/open-claw'
 import type { Page } from '@playwright/test'
@@ -529,6 +529,17 @@ for (const index of [0, 1, 2]) {
     const studio = await gateway(false)
     try {
       Object.assign(studio.methods, {
+        'sessions.catalog.list': () => ({sessions:[]}),
+        'sessions.usage': () => ({sessions:[]}),
+        'progressCard.get': () => ({}),
+        'logbook.timeline': () => ({cards:[]}),
+        'worktrees.list': () => ({worktrees:[]}),
+        'environments.list': () => ({environments:[]}),
+        'wiki.status': () => ({}),
+        'skills.library.list': () => ({items:[]}),
+        'approval.history': () => ({items:[]}),
+        'themes.list': () => ({themes:[]}),
+        'users.list': () => ({users:[]}),
         'cron.list': () => ({ jobs: [] }),
         'projects.list': () => ({ projects: [] }),
         'skills.search': () => ({ results: [] }),
@@ -536,7 +547,7 @@ for (const index of [0, 1, 2]) {
         'plugins.list': () => ({ plugins: [] }),
         'plugins.catalog.browse': () => ({ items: [] }),
       })
-      const page = await openStudio(hq, studio)
+      const page = await openStudio(hq, studio, true)
       await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([520, 500])
       await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: index % 2 ? 'dark' : 'light' })
       const draft = page.locator('#composer')
@@ -559,17 +570,28 @@ for (const index of [0, 1, 2]) {
   })
 }
 
-for (const { group, entries } of nativeGroups.filter(({ group }) => group.startsWith('OpenClaw · '))) {
+for (const { group, entries } of desktopGroups.filter(({ group }) => group.startsWith('OpenClaw · '))) {
   test(`QA05 ${group} pins open the same account from chat by name and after a restart`, async ({ hq }) => {
     const studio = await gateway(false)
     try {
       Object.assign(studio.methods, {
+        'sessions.catalog.list': () => ({sessions:[]}),
+        'sessions.usage': () => ({sessions:[]}),
+        'progressCard.get': () => ({}),
+        'logbook.timeline': () => ({cards:[]}),
+        'worktrees.list': () => ({worktrees:[]}),
+        'environments.list': () => ({environments:[]}),
+        'wiki.status': () => ({}),
+        'skills.library.list': () => ({items:[]}),
+        'approval.history': () => ({items:[]}),
+        'themes.list': () => ({themes:[]}),
+        'users.list': () => ({users:[]}),
         'skills.search': () => ({ results: [] }),
         'skills.status': () => ({ skills: [] }),
         'plugins.list': () => ({ plugins: [] }),
         'plugins.catalog.browse': () => ({ items: [] }),
       })
-      const page = await openStudio(hq, studio)
+      const page = await openStudio(hq, studio, true)
       const remote = await hq.app.browserWindow(page)
       try {
         await remote.evaluate(win => win.setSize(1440, 900))

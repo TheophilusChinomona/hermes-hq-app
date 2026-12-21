@@ -3,7 +3,7 @@ import type { Message } from './types'
 import { maskSecrets } from './maskSecrets'
 import { fixDictation, stopTalk, type WordFix } from './talk'
 import { voiceTextAllowed } from './voicePreferences'
-import { makeVoiceRecord, voiceRecordTitle } from './voiceRecord'
+import { makeVoiceRecord, voiceRecordTitle, type VoiceTurn } from './voiceRecord'
 
 export const liveEngines = { 'gpt-live': 'GPT-Live', 'grok-live': 'Grok Live' } as const
 export type VoiceEngine = keyof typeof liveEngines
@@ -174,9 +174,13 @@ export class SpokenExchange {
   private previous: Spoken[] = []
   private previousSize = 0
   private omitted = false
+  private delegated: VoiceTurn[] = []
+  heardReply(prompt: string, reply: string) {
+    this.delegated.push({users: prompt.split('[Additional user correction]'), answers:[reply]})
+  }
   constructor(private fixes: WordFix[] = []) {}
   record(elapsed: number) {
-    return makeVoiceRecord([...this.previous, ...this.transcript], elapsed, this.omitted)
+    return makeVoiceRecord([...this.previous, ...this.transcript], elapsed, this.omitted, this.delegated)
   }
   get transcript() {
     return this.lines.filter((m) => m.text).map(({ role, text }) => ({ role, text }))

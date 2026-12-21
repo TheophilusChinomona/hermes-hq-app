@@ -1,9 +1,11 @@
+import { gatewaySkin, modeOf, type GatewayTheme, type ThemeRequest } from '../../src/shared/clawTheme'
 import { record } from '../../src/shared/identity'
 import { label, longField, parts, pick, pretty, rows, text, textField, toggle } from './fields'
 import { body, row, screen, type Page } from './page'
 import { jsonValue } from './configEditor'
 
 export async function themes(p: Page) {
+  p.watch('users.prefs.changed')
   const catalog = await p.call('themes.list')
   const current = record(catalog.current)
   const writable = current.scope !== 'gateway'
@@ -17,7 +19,7 @@ export async function themes(p: Page) {
       parts(
         current.mode,
         writable
-          ? 'These settings apply to your OpenClaw account. This Mac keeps its own appearance.'
+          ? 'These settings apply to your OpenClaw account. Use Appearance to follow the gateway on this Mac.'
           : 'The gateway manages this appearance.',
       ),
       writable &&
@@ -97,4 +99,26 @@ export async function themes(p: Page) {
       )
     }),
   )
+}
+
+
+export async function gatewayTheme(p: Page, save?: ThemeRequest['save']): Promise<GatewayTheme> {
+  const catalog = await p.call('themes.list')
+  const current = record(catalog.current)
+  const entries = rows(catalog.themes)
+  const writable = current.scope !== 'gateway' && p.can('themes.set', 'write')
+  const builtin = (id: string) => !entries.some(t => t.id === id && t.source && t.source !== 'builtin')
+  if (save !== undefined) {
+    const id = text(save?.skin).slice(3)
+    if (!writable || !modeOf(save?.mode) || !id || gatewaySkin(id) !== save.skin || !builtin(id) ||
+        (entries.length && !entries.some(t => t.id === id)))
+      throw Error('Choose an available built-in OpenClaw theme on a writable gateway.')
+    const result = await p.call('themes.set', { id, mode: save.mode }, 'write')
+    const applied = record(result.current)
+    if (applied.id !== id || (applied.mode && applied.mode !== save.mode))
+      throw Error('OpenClaw did not confirm the selected theme. Refresh to check it.')
+    return { id, skin: save.skin, mode: save.mode, writable }
+  }
+  const id = text(current.id)
+  return { id, mode: modeOf(current.mode), writable, skin: builtin(id) ? gatewaySkin(id) : undefined }
 }

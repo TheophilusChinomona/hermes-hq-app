@@ -636,3 +636,16 @@
 .voice-dialog .dialog-close {
   margin: 6px;
 }
+
+.release-highlights .section + .section {
+  margin-top: var(--gap-standard);
+}
+.release-highlights .row > svg:first-child {
+  color: var(--accent-ink);
+  background: var(--accent-faint);
+  width: var(--control-size);
+  height: var(--control-size);
+  padding: var(--gap-compact);
+  border-radius: var(--radius-field);
+  flex: none;
+}

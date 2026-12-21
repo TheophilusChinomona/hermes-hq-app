@@ -1,10 +1,14 @@
+import { taskRunner } from '../src/shared/taskRunner'
+import {websiteOrigin} from '../src/shared/vault'
 import {itemMetadata,sourceMetadata} from './vault'
 import {EditCache,displayExtras} from '../src/shared/changedFiles'
 import {activityPayload} from '../src/shared/providerActivity'
 import {ToolOutputs} from './toolOutputs'
 import {ConversationModes,correctReply,questionGuidance} from './conversationModes'
 import {conversationText} from '../src/shared/busyMode'
-import { primaryChat } from '../src/shared/sessionVisibility'
+import { recentChats } from './shareChats'
+import { sameChat } from '../src/shared/macShare'
+import { primaryChat, ordinaryChat, outsideChat } from '../src/shared/sessionVisibility'
 import { readTranscriptPage } from './transcriptPage'
 import { projectDirectory, projectKey } from '../src/shared/projectChats'
 import {ThreadSeeds,startSideThread} from './threadSessions'
@@ -27,7 +31,7 @@ import { Profiles } from './profiles'
 import { Files } from './files'
 import { chatFileLimitMessage, maxChatFiles } from '../src/shared/attachmentLimit'
 import type { Upload } from './uploads'
-import {chatTitle, checkListed, sanitizeChatTitle} from '../src/shared/sessionReview'
+import {chatTitle, checkListed, protectedChat, sanitizeChatTitle} from '../src/shared/sessionReview'
 import { actionPayload, checkSessionEdit, filteredSessions } from './sessionHistory'
 import { presentQuestion, clarifyLocks,promptDeadline, promptReview } from '../src/shared/questions'
 import {
@@ -46,7 +50,7 @@ import {
 import { errorText, hash, keyFor, millis, record, string, storedId } from '../src/shared/identity'
 import { extractFiles, interruptedReply, questionOf, short, toMessages, plain } from '../src/shared/messages'
 import { cleanPreviewText } from '../src/hq/bot-preview'
-import { lastShownMessage, unreadTime } from '../src/shared/chatPreview'
+import { lastShownMessage, unreadTime, replyForPerson } from '../src/shared/chatPreview'
 import { displayText, hiddenBody, hiddenMessage } from '../src/shared/displayContent'
 import { visibleLinkedChat } from './linkedHistory'
 import { botDeliveryCommand } from '../src/shared/backgroundText'
@@ -513,6 +517,10 @@ export class Hermes {
     }
     // Newer gateways also invalidate the model catalog when accounts change.
     const catalogEvent: string = type
+    if (catalogEvent === 'platforms.changed' || catalogEvent === 'connection.update') {
+      this.readCache.invalidateDomain('misc', profile)
+      return this.emit({ kind: 'serviceChanged', profile, service: catalogEvent })
+    }
     if (catalogEvent === 'model_catalog.changed' || catalogEvent === 'accounts.changed') {
       this.readCache.invalidateDomain('misc', catalogEvent === 'accounts.changed' ? undefined : profile)
       return this.emit({ kind: 'usageChanged', profile, accounts: catalogEvent === 'accounts.changed' })
@@ -537,6 +545,7 @@ export class Hermes {
       this.emit({ kind: 'voice', profile, type, text: string(p.text || p.state || p.error) })
       return
     }
+    if (catalogEvent === 'tasks.changed') return this.emit({ kind: 'refresh', profile, tasks: true })
     if (type === 'cron.changed') {
       this.readCache.invalidateDomain('misc', profile)
       return this.emit({ kind: 'refresh', profile, jobs: true })
@@ -652,8 +661,8 @@ export class Hermes {
       id,
       ...((method==='vault.code' || method==='vault.save_login') ? {vaultHost:vaultHost(p.site,p.origin)} : {}),
       ...(method==='vault.code'? {protectedKind:'code' as const,site:string(p.site)} :
-         method==='vault.unlock_prompt'? {protectedKind:'unlock' as const,site:string(p.display_name)} :
-         method==='vault.save_login'? {protectedKind:'save' as const,site:string(p.site || p.origin)} :
+         method==='vault.unlock_prompt'? {protectedKind:'unlock' as const,site:string(p.display_name),onePasswordUnlock:p.backend==='onepassword'} :
+         method==='vault.save_login'? {protectedKind:'save' as const,site:string(p.site || p.origin),vaultOrigin:vaultHost(p.site,p.origin)?websiteOrigin(p.origin):undefined} :
          method==='secret'?{protectedKind:'password' as const,site:string(p.env_var)}:{}),
       recommended:string(p.recommended??p.recommended_choice)||undefined,
       locked:method==='clarify'?clarifyLocks(p.answers):undefined,
@@ -694,8 +703,25 @@ export class Hermes {
     this.requests.set(ref(profile, sid, id), { frame, question })
     this.emit({ kind: 'request', profile, sid, request: question })
   }
-  protectedPrompt(a: Ops['answer'][0]) {
+  managerPrompt(a: Ops['answer'][0]) {
+    const q = this.requests.get(ref(a.profile,a.sid,a.id))?.question
+    if (!q?.rpc || !a.rpc || q.type!=='secret' || a.type!==q.type || !q.frame || a.frame!==q.frame ||
+        a.generation!==q.generation || a.review!==promptReview(q) || a.value!=='' || a.nativeInput ||
+        a.dismiss || a.lock || a.answers || (q.expiresAt && q.expiresAt<=Date.now()))
+      throw Error('Review the current vault request.')
+    if (q.protectedKind==='unlock' && q.onePasswordUnlock) return {frame:q.frame}
+    if (q.protectedKind==='save' && q.vaultOrigin) return {frame:q.frame,origin:q.vaultOrigin}
+    throw Error('Review the current vault request.')
+  }
+  protectedPrompt(a: Ops['answer'][0], linked = false) {
     const q = this.requests.get(ref(a.profile, a.sid, a.id))?.question
+    if (linked && q?.rpc && a.rpc && q.type===a.type && (q.type==='secret'||q.type==='sudo') &&
+        (q.type==='sudo'||q.protectedKind==='password'||q.protectedKind==='unlock') &&
+        a.frame && q.frame===a.frame && q.generation===a.generation && a.review===promptReview(q) &&
+        (!q.expiresAt||q.expiresAt>Date.now()) && !a.value && !a.answers && !a.lock && !a.dismiss) {
+      return {site:[q.title,q.site,q.detail].filter(Boolean).join('\n'),field:q.type,
+        expires:Math.min(q.expiresAt ?? Infinity,Date.now()+180_000)}
+    }
     if (!q?.rpc || !q.vaultHost || !a.rpc || a.type !== 'secret' || q.type !== 'secret' ||
         a.value !== '' || a.dismiss || a.lock || a.answers || a.reason || q.questions || q.choices?.length ||
         !a.frame || q.frame !== a.frame || a.generation !== q.generation || a.review !== promptReview(q) ||
@@ -924,6 +950,12 @@ export class Hermes {
       !['list', 'add', 'pause', 'resume', 'remove'].includes(string(params.action))
     )
       throw new Error('Unsupported routine action.')
+    if (method === 'cron.manage' && params.action === 'list') {
+      const response = await this.client(profile).request<Record<string, unknown>>(method, params)
+      return Array.isArray(response.jobs)
+        ? { ...response, jobs: response.jobs.filter(job => !taskRunner(job)) }
+        : response
+    }
     if (method === 'profiles.get_asset' && params.asset !== 'avatar')
       throw new Error('Only profile images are supported.')
     if (method === 'profiles.describe' || method === 'profiles.get_asset') {
@@ -1136,6 +1168,12 @@ export class Hermes {
       return unreadOnly ? [] : [{ ...row, unread: false }]
     }) }
   }
+  async shareSessions(profile: string) {
+    const [main, page] = await Promise.all([
+      this.mainSession(profile), this.readSessions({ profile, scope: 'stored' }, true),
+    ])
+    return recentChats(page.sessions, main)
+  }
   async sessions(q: Ops['sessions'][0]): Promise<W.CanonicalListResult> {
     return this.readSessions(q, false)
   }
@@ -1269,6 +1307,12 @@ export class Hermes {
       return preview
     })
   }
+  async replyAudience({profile,sid,id,text}:Ops['replyAudience'][0]){
+    // Do not attach, capture files, grant previews or alter the transcript cache.
+    const {source}=await this.storedPage(profile,sid,48)
+    if(source.reset || source.session_id!==sid)return true
+    return replyForPerson(toMessages(source.rows),id,text)
+  }
   private async storedPage(profile: string, sid: string, limit: number, cursor?: string) {
     const client = this.client(profile)
     const current = this.currentConnection(profile, client)
@@ -1293,6 +1337,17 @@ export class Hermes {
   }
   // Only an explicit continuation of an attached conversation can request
   // missing outcomes. Previews, search and delivery checks stay page-only.
+  async verifySession({profile, sid}: Ops['verifySession'][0]) {
+    if (!/^[A-Za-z0-9_-]{1,160}$/.test(sid) || sid.startsWith('draft-')) return false
+    const client = this.client(profile)
+    const current = this.currentConnection(profile, client)
+    // A transcript read doesn't attach a subscription, grant files or create a chat.
+    const page = await client.request<W.StoredTranscriptResult>('session.transcript',
+      {session_id: sid, order: 'latest', limit: 1}, 10_000)
+    const owner = record(page).profile_name ?? record(page).profile_id
+    return current() && (owner == null || owner === profile) && page.session_id === sid && page.available !== false &&
+      Array.isArray(page.rows) && (page.available === true || page.rows.length > 0)
+  }
   async history({profile,sid,cursor}:Ops['history'][0]) {
     const client = this.client(profile)
     const current = this.currentConnection(profile, client)
@@ -1995,7 +2050,21 @@ export class Hermes {
     }
     if (!current()) throw Error('The gateway changed. Review the draft before sending.')
     let sid: string
-    if (input.fresh && !input.sid) {
+    if (input.reviewedShare) {
+      const target = input.reviewedShare
+      const changed = 'The shared chat changed. Review the destination again.'
+      if (!input.sid || target.sid !== input.sid || input.fresh || input.command || input.seedThread ||
+          input.queued || !current()) throw Error(changed)
+      const listed = await this.shareSessions(profile)
+      if (!current() || !listed.some(row => sameChat(row, target))) throw Error(changed)
+      const snapshot = await this.subscribe(profile, input.sid)
+      const { info } = snapshot
+      if (info.profile_name !== profile || info.archived || protectedChat(info) ||
+          !ordinaryChat(info) || outsideChat(info) || snapshot.running || snapshot.queue_held ||
+          snapshot.prompts?.length || snapshot.pending?.length || snapshot.open_requests?.length ||
+          (info.title && sanitizeChatTitle(info.title) !== target.title)) throw Error(changed)
+      sid = snapshot.session_id
+    } else if (input.fresh && !input.sid) {
       const title = input.draftTitle === undefined ? undefined : chatTitle(input.draftTitle)
       const location = project
         ? { project_id: project.id, ...(directory ? { cwd: directory, cwd_explicit: true } : {}) }

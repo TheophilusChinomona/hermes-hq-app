@@ -36,9 +36,14 @@ export const macSharing = {
     note: 'Searches can include approximate photo locations even when Location is off. Sending shares a JPEG copy.',
     choices: { find: 'Find photos and videos', send: 'Send a photo from search results' },
   },
+  music: {
+    title: 'Music',
+    note: 'Open Music on this Mac before enabling access. Allow song details and playback controls separately.',
+    choices: { nowPlaying: 'See what’s playing', control: 'Play, pause and skip music' },
+  },
   drafts: {
     title: 'Email drafts',
-    note: 'Review a draft on this Mac. You choose whether to send it in your mail app.',
+    note: 'Review the recipients, text and any attachments. Only you can send in Mail.',
     choices: { email: 'Prepare email drafts' },
   },
 } as const
@@ -82,6 +87,8 @@ export const macRequests = {
   'calendar.create': 'Add an event',
   'photos.search': 'Find photos',
   'photos.get': 'Send a photo',
+  'music.now': 'See what’s playing',
+  'music.control': 'Control playback',
   'drafts.create': 'Prepare an email',
 } as const
 export type MacRequest = keyof typeof macRequests
@@ -100,6 +107,7 @@ export type MacMail = {
   cc: string[]
   subject: string
   body: string
+  attachments?: { name: string; bytes: number }[]
 }
 export type AccessPermission = 'allowed' | 'limited' | 'denied' | 'unknown' | 'unavailable'
 export type AccessView = {

@@ -73,7 +73,7 @@ test('Gateways still supports sign-in without the Workspace helper', async ({ hq
 test.describe('Search with HQ Workspace installed', () => {
   test.use({ withWorkspace: true })
 
-  test('local settings precede the separate account window and focus the requested control', async ({
+  test('local settings avoid the retired companion link and focus the requested control', async ({
     hq: { page, resize },
   }) => {
     await jasper(page)
@@ -81,7 +81,7 @@ test.describe('Search with HQ Workspace installed', () => {
     const panel = page.getByRole('dialog', { name: 'Settings', exact: true })
     const { dialog, input } = await search(page, 'settings')
     await expect(dialog.getByRole('option').first()).toHaveText('General')
-    await expect(dialog.getByText('HQ Workspace · separate window')).toBeVisible()
+    await expect(dialog.getByRole('option').filter({hasText:'Workspace settings'})).toHaveCount(0)
     await expect(dialog.getByText('Search Hermes settings for “settings”')).toBeVisible()
     await input.press('Enter')
     await expect(panel.locator('.agent-top h2')).toHaveText('General')
@@ -120,47 +120,45 @@ test.describe('Search with HQ Workspace installed', () => {
     await expect(page.locator('#composer')).toHaveValue('Keep my draft')
   })
 
-  test('SSH and OpenClaw use the separate account selector and keep this window’s chat and draft', async ({
-    hq: { page, server },
-  }) => {
+  test('gateway and voice results stay with the current account and draft', async ({hq:{page,server}}) => {
     await jasper(page)
     const draft = page.locator('#composer')
     await draft.fill('Unsent notes for Jasper')
-    for (const [query, expected] of [
-      ['ssh', 'SSH and Cloud in HQ Workspace'],
-      ['cloud', 'SSH and Cloud in HQ Workspace'],
-      ['realtime voice', 'Voice and calls'],
-      ['phone calls', 'Voice and calls'],
-      ['import codex', 'Import Sessions'],
-      ['app icon', 'Appearance'],
-      ['1password', 'Passwords'],
-      ['openclaw', 'Connect OpenClaw in HQ Workspace'],
-      ['openclaw workboard', 'OpenClaw · Workboard'],
-      ['open claw agent files', 'OpenClaw · Agent Files'],
-      ['openclaw web search', 'OpenClaw · Web Search'],
-      ['openclaw memory import', 'OpenClaw · Memory Import'],
-    ]) {
-      const { dialog } = await search(page, query)
-      if (query === 'openclaw') {
-        await expect(dialog.getByRole('option').first()).toContainText('Connect to OpenClaw')
-        await expect(dialog.getByRole('option').filter({ hasText: 'App look' })).toBeVisible()
-      }
-      const option = dialog.getByRole('option').filter({ hasText: expected }).filter({ hasText: 'account in HQ Workspace' })
-      await expect(option).toHaveCount(1)
-      await expect(option).toContainText('account in HQ Workspace')
-      await option.click()
-      await expect(dialog).toBeHidden()
-      await expect(page.locator('.chat-title')).toContainText('Jasper')
+    const queries = [['openclaw','Connect to OpenClaw'], ['phone calls','Phone calls'], ['realtime voice','Voice chat engine']]
+    if (process.platform === 'darwin') queries.push(['ssh','Connect with SSH'], ['cloud','Hermes Cloud'])
+    for(const [query,name] of queries){
+      const {dialog,input}=await search(page, query)
+      await expect(dialog.getByRole('option').locator('strong').filter({hasText:name})).not.toHaveCount(0)
+      await expect(dialog.getByRole('option').locator('strong').filter({hasText:/^(SSH, Cloud & OpenClaw|Voice and calls|Workspace settings|HQ Workspace)$/})).toHaveCount(0)
+      await input.press('Escape')
+      if(await dialog.isVisible())await page.keyboard.press('Escape')
       await expect(draft).toHaveValue('Unsent notes for Jasper')
     }
-    const { dialog } = await search(page, 'models')
-    await expect(dialog).not.toContainText('OpenClaw')
-    expect(
-      server.calls.filter((c) => c.method === 'prompt.submit' || c.method === 'session.mutate'),
-    ).toHaveLength(0)
+    expect(server.calls.filter(c=>c.method==='prompt.submit'||c.method==='session.mutate')).toEqual([])
   })
 
-  test('voice setup opens a separate account without using the microphone or submitting a turn', async ({
+  test('More, a saved pin and search open the same gateway usage report', async ({hq:{page}}) => {
+    await jasper(page)
+    await page.locator('#composer').fill('Review these figures')
+    const more=page.locator('#workspace-more')
+    const rail=page.getByRole('navigation',{name:'Workspace'})
+    await rail.getByRole('button',{name:'More',exact:true}).click()
+    await more.getByRole('button',{name:'Pin Usage',exact:true}).click()
+    await more.getByRole('button',{name:'Usage',exact:true}).click()
+    for (const route of ['more','pin','search']){
+      if(route==='pin')await rail.locator('[data-place="usage"]').click()
+      if(route==='search'){
+        const {dialog,input}=await search(page,'usage')
+        await expect(dialog.getByRole('option').locator('strong').filter({hasText:/^Usage$/})).toHaveCount(1)
+        await input.press('Enter')
+      }
+      await expect(page.getByLabel('Reporting period')).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(page.locator('#composer')).toHaveValue('Review these figures')
+    }
+  })
+
+  test('voice setup stays in this window without using the microphone or submitting a turn', async ({
     hq: { page, resize, server },
   }, info) => {
     await jasper(page)
@@ -176,13 +174,12 @@ test.describe('Search with HQ Workspace installed', () => {
     const { input } = await search(page, 'microphone')
     await input.press('Enter')
     const panel = page.getByRole('dialog', { name: 'Settings', exact: true })
-    const launch = panel.getByRole('button', { name: /Live voice and phone calls/ })
+    await expect(panel.getByRole('button',{name:/Live voice and phone calls/})).toHaveCount(0)
+    const launch = panel.getByLabel('Microphone', {exact:true})
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
       await launch.focus()
       await expect(launch).toBeInViewport({ ratio: 1 })
-      await expect(launch).toContainText('Choose an account in the separate window')
-      await launch.press('Enter')
       await expect(launch).toBeFocused()
       expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
       await page.screenshot({ path: info.outputPath('voice-settings-' + colorScheme + '.png'), scale: 'css' })
@@ -194,7 +191,7 @@ test.describe('Search with HQ Workspace installed', () => {
     expect(server.calls.filter((c) => /^(prompt\.submit|phone\.|voice\.)/.test(c.method))).toEqual([])
   })
 
-  test('Gateways keeps the desktop profile when opening separate Workspace sign-in', async ({
+  test('Gateways offers account setup in this window', async ({
     hq: { page, resize },
   }, info) => {
     await jasper(page)
@@ -206,15 +203,15 @@ test.describe('Search with HQ Workspace installed', () => {
       .getByRole('button', { name: 'Gateways', exact: true })
       .click()
     const panel = page.getByRole('dialog', { name: 'Gateways' })
-    const connection = panel.getByRole('button', { name: /SSH, Cloud & OpenClaw/ })
-    await expect(connection).toContainText('Choose an account there')
+    await expect(panel).not.toContainText('HQ Workspace')
+    const connection = panel.getByRole('button', { name:'Add gateway', exact:true })
     await resize(520, 500)
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
       await connection.scrollIntoViewIfNeeded()
       await expect(connection).toBeInViewport({ ratio: 1 })
-      expect(await connection.locator('small').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
-      await connection.press('Enter')
+      await connection.focus()
+      await expect(connection).toBeFocused()
       await expect(panel).toBeVisible()
       expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
       await page.screenshot({ path: info.outputPath('gateways-' + colorScheme + '.png'), scale: 'css' })

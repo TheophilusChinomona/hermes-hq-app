@@ -1,4 +1,4 @@
-import { isRemote } from '../../shared/availability'
+import { isOpenClaw, isRemote } from '../../shared/availability'
 import { useHQ } from '../../store'
 import { Feedback, useResource } from '../ui'
 import { Choices, type FormProps } from './FavoriteFields'
@@ -6,10 +6,10 @@ import { taskChoices } from './taskModel'
 
 export function TaskOptions({ a, set }: FormProps) {
   const bots = useHQ((s) => s.bots)
-  const local = useHQ((s) => !isRemote(s.host))
+  const canLoad = useHQ((s) => !isOpenClaw(s.host) && (!isRemote(s.host) || s.status === 'online'))
   const request = useResource(
-    async () => (local ? window.hq.call('tasks', { profile: 'default' }) : undefined),
-    [local],
+    async () => (canLoad ? window.hq.call('tasks', { profile: 'default' }) : undefined),
+    [canLoad],
   )
   const add = a.kind === 'add-task'
   const options = taskChoices(request.value).filter(

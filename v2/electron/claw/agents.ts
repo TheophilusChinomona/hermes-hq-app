@@ -146,7 +146,7 @@ function create(p: Page) {
     },
   )
 }
-const avatarOf = (identity: Data) =>
+export const avatarOf = (identity: Data) =>
   [identity.avatar, identity.avatarUrl].find(
     (s): s is string =>
       typeof s === 'string' &&

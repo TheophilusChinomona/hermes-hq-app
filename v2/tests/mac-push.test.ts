@@ -26,6 +26,7 @@ type Body = {
   token: string
   topic: string
   account: string
+  projectNotify?: {profile:string; session:string}[]
   macProfiles: Record<string, number>
   previews: boolean
   kinds: Record<string, boolean>
@@ -94,7 +95,7 @@ function fixture(t: TestContext) {
   const http: GatewayHttp = async (q) => {
     calls.push(q)
     if (os.fail && os.fail === q.method) throw Error('secret fixture transport detail')
-    return q.method ? { ok: true } : { ok: true, seal: true, macPushTopics: os.supported ? [topic] : [] }
+    return q.method ? { ok: true } : { ok: true, seal: true, macProjectNotify:true, macPushTopics: os.supported ? [topic] : [] }
   }
   const create = (native: PushNative = os) =>
     new MacPush(
@@ -164,7 +165,7 @@ test('Mac push is opt-in, account scoped, sealed and covers only the matching ba
 })
 
 test('cold and warm clicks validate the seal, accepted category, age, scope and generation before routing', async (t) => {
-  const { push, create, opened, body, os } = fixture(t)
+  const { push, create, opened, body, os, bind } = fixture(t)
   push.presence(state)
   await push.set(true)
   push.dispose()
@@ -172,6 +173,8 @@ test('cold and warm clicks validate the seal, accepted category, age, scope and 
   const packet = sealPacket(body().seal)
   assert(cold.activate(packet))
   assert(!cold.activate(packet))
+  const stats=bind('studio',cold)
+  assert.equal(stats.state().opened,1)
   cold.observe()
   os.receive!(
     JSON.stringify(sealPacket(body().seal, { kind: 'approval', token: 'do not approve', request: 'r' })),
@@ -201,6 +204,8 @@ test('cold and warm clicks validate the seal, accepted category, age, scope and 
   }
   const next = sealPacket(body().seal)
   assert(!cold.activate({ ...next, seal: { ...next.seal, box: 'AAAA' + next.seal.box.slice(4) } }))
+  assert.equal(stats.state().unreadable,1)
+  assert.equal(stats.state().opened,2)
   assert(!cold.activate({ ...next, at: clock - 86400001 }))
   assert(!cold.activate({ ...next, at: clock + 120000 }))
   os.scope = 'f'.repeat(64)
@@ -317,3 +322,31 @@ if (process.env.HQ_MAC_PUSH_PACKET)
     assert(create().activate({ ...packet, at: Date.now(), identifier: 'fixture' }))
     assert.equal(opened[0].route.sid, 'chat-1')
   })
+
+test('project notification registrations omit paths and ignore unknown profiles and wildcard sessions', async t => {
+  const { push, body, center, opened } = fixture(t)
+  push.presence({...state, alerts:{...state.alerts!,projectNotify:[
+    {profile:'jasper',session:'chat-1'}, {profile:'jasper',session:'*'}, {profile:'removed',session:'chat-1'},
+  ]}})
+  assert((await push.set(true)).active)
+  assert.deepEqual(body().projectNotify, [{profile:'jasper',session:'chat-1'}])
+  assert(!center.activate(sealPacket(body().seal)))
+  assert(center.activate(sealPacket(body().seal,{kind:'approval'})))
+  assert.equal(opened.length,1)
+})
+
+test('only a sealed device wake for the registered account requests a poll without navigation', async (t) => {
+  const { push, center, body, os, opened } = fixture(t)
+  push.presence(state)
+  await push.set(true)
+  const packet = sealPacket(body().seal, { kind: 'device' })
+  assert.equal(center.deviceGateway(packet), 'studio')
+  assert.equal(center.deviceGateway({ dispatch: { kind: 'device', account } }), undefined)
+  assert.equal(center.deviceGateway(sealPacket(body().seal)), undefined)
+  assert.equal(center.deviceGateway(sealPacket(body().seal, { kind: 'device', account: 'other' })), undefined)
+  assert.equal(center.deviceGateway({ seal: { ...packet.seal, box: 'invalid' } }), undefined)
+  assert(!center.activate(packet))
+  os.scope = 'another'
+  assert.equal(center.deviceGateway(packet), undefined)
+  assert.deepEqual(opened, [])
+})

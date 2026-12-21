@@ -3,6 +3,7 @@ import { promisify } from 'node:util'
 import { dirname, join } from 'node:path'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { recordingMime } from '../src/shared/recordingFormat'
 import { bootstrap, localCommand } from './connection'
 
 // Use the same recording filters and configured STT provider as Hermes Desktop.
@@ -46,7 +47,8 @@ export async function transcribeClip(
     throw new Error('Record a shorter voice message.')
   const dir = await mkdtemp(join(tmpdir(), 'hqbot-voice-'))
   try {
-    const audio = join(dir,mime==='audio/wav'?'recording.wav':'recording.webm')
+    const extension = { 'audio/wav': 'wav', 'audio/mp4': 'm4a', 'audio/webm': 'webm' }[recordingMime(mime)]
+    const audio = join(dir, 'recording.' + extension)
     await writeFile(audio, new Uint8Array(data), { mode: 0o600 })
     const root = dirname(dirname(dirname(cfg.script)))
     const { stdout } = await promisify(execFile)(cfg.python, ['-I', '-c', script, root, audio], {

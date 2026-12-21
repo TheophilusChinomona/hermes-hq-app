@@ -1,3 +1,4 @@
+import { offerAlternatives, type OfferOptions } from '../shared/taskActions'
 import { conversationFrame } from '../threadViews'
 import { composerMessage } from '../shared/backgroundText'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
@@ -29,7 +30,7 @@ import { alertDestination, cardsFor, draftHeaders, cardId, money, priceNumber, p
 import { comparisonTerms, bookings, cardChoices, decisionState, expiresAt, extraDetails, orderLabels, productOrder, reviewWindow, selectedOptions } from '../shared/cardActions'
 import { record, string, errorText } from '../shared/identity'
 import { attachmentOf } from '../shared/messages'
-import { isOpenClaw, isRemote } from '../shared/availability'
+import { isOpenClaw } from '../shared/availability'
 import { bareChoice } from '../shared/questions'
 import type { Message } from '../shared/types'
 import { answerCard, get, navigate, pref, setDraft, showFile, toast, update, useHQ } from '../store'
@@ -286,8 +287,8 @@ function CardDetail({ card }: { card: Card }) {
 
 function GoalResult(props: Context) {
   const { card, thread: t } = props
-  const local = useHQ(s => !isRemote(s.host) && !isOpenClaw(s.host) && s.status === 'online')
-  const canRead = local && !t.cachedAt && !t.loading && !t.error && !t.archived && !card.readOnly && !!t.sid
+  const available = useHQ(s => !isOpenClaw(s.host) && s.status === 'online')
+  const canRead = available && !t.cachedAt && !t.loading && !t.error && !t.archived && !card.readOnly && !!t.sid
   const lookup = useResource(async () => {
     if (!canRead) return
     const list = await window.hq.call('tasks', { profile: 'default' })
@@ -314,7 +315,7 @@ function GoalResult(props: Context) {
 }
 
 function TaskActions({ card, chatKey, thread: t }: Context) {
-  const remote = useHQ((s) => isRemote(s.host))
+  const claw = useHQ((s) => isOpenClaw(s.host))
   const [busy, wait] = useState(false)
   const [error, fail] = useState('')
   const [state, setState] = useState('')
@@ -332,8 +333,8 @@ function TaskActions({ card, chatKey, thread: t }: Context) {
   const readOnly=useHQ(s=>s.host?.readOnly)
   const online=useHQ(s=>s.status==='online')
   const disabled = !!card.readOnly || !online || readOnly || busy || !!t.readonly || !!t.archived || !!t.error || !!t.cachedAt || t.loading || t.submitting
-  if (remote) return <small>Review this item on the gateway that owns Tasks.</small>
-  async function act(action: 'accept' | 'decline' | 'undo' | 'done' | 'keep' | 'open' | 'move' | 'leave') {
+  if (claw) return <small>Review this item on the gateway that owns Tasks.</small>
+  async function act(action: 'accept' | 'decline' | 'undo' | 'done' | 'keep' | 'open' | 'move' | 'leave', options: OfferOptions = {}) {
     if (disabled || !currentFrame(chatKey, t)) return
     wait(true)
     fail('')
@@ -395,8 +396,13 @@ function TaskActions({ card, chatKey, thread: t }: Context) {
         )
           throw Error('The proposal changed. Review it in Tasks.')
         if (action === 'done' || action === 'open' || action==='keep') return
-        const after=await window.hq.call('taskChange', { profile, change: { kind: 'offer', id, action } })
+        const after=await window.hq.call('taskChange', { profile, change: { kind: 'offer', id, action, ...options } })
         const saved=after.offers?.find(o=>o.id===id)
+        if (options.plan === false && offer.kind === 'plan' && !saved) {
+          setState('Kept goal without plan')
+          refreshTaskReminders()
+          return
+        }
         if(action==='accept' || moving ? saved?.state!=='accepted' || (moving && saved.move) : !!saved)
           throw Error('Review the proposal in Tasks before trying again.')
         if (saved && data.reviewed) acceptedOffer.current = saved
@@ -441,6 +447,9 @@ function TaskActions({ card, chatKey, thread: t }: Context) {
                 <button className="primary" disabled={disabled} onClick={() => void act('accept')}>
                   Accept proposal
                 </button>
+                {offerAlternatives(card.kind === 'offer' ? 'list' : word(data, 'kind'), !!card.details?.length)
+                  .map(([label, options]) => <button key={label} className="secondary" disabled={disabled}
+                    onClick={() => void act('accept', options)}>{label}</button>)}
                 <button disabled={disabled} className="secondary" onClick={() => void act('decline')}>
                   Decline
                 </button>

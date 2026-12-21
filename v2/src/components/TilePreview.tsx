@@ -1,3 +1,5 @@
+import { InlinePage } from './InlinePage'
+import { fitsPage } from '../shared/inlinePage'
 import { windowHidden } from '../windowVisibility'
 import {ProtectedReport} from './ProtectedReport'
 import {NativeTile,describeCard} from './NativeTile'
@@ -93,6 +95,11 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
         : undefined,
     [preview,data],
   )
+  const [approval, approve] = useState<{ identity: string; source: string }>()
+  const identity = JSON.stringify([pin.profile,pin.id,pin.value,pin.pinnedAt])
+  const source = full && page && !result.error && preview?.data && fitsPage(preview.data) ? preview.data : undefined
+  const interactive = !!source && approval?.identity === identity && approval.source === source
+  if (approval && !interactive) approve(undefined)
   const seconds=data?.seconds??(page?.seconds|| (pin.jobId||result.error ? 30:0))
   useEffect(()=>{
     reportState?.({checked:result.checked,error:result.error,live:!!data?.live,summary:data&&describeCard(data),asOf:data?.asOf,seconds})
@@ -184,6 +191,7 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
   if (result.error && !preview) view = full ? <Feedback {...result} /> : <small>Preview unavailable</small>
   else if (!preview) view = <Spinner />
   else if(data) view=<NativeTile data={data} full={full} comment={full&&bot&&writable&&protect?name=>{ask(true);select(name)}:undefined}/>
+  else if (interactive) view = <InlinePage source={source} name={tileName(pin)} />
   else if (page)
     view = (
       <iframe
@@ -232,7 +240,16 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
         </div>
         {running&&<small>Finish the current turn first.</small>}
       </div>}
-      {bot && writable && !feedback && !result.error && !candidate && !!page?.actions.length && (
+      {source && !feedback && !candidate && !sent && !sending && (
+        <div className="tile-actions">
+          <small>Runs this file’s scripts offline without access to HQ or your chats.</small>
+          <button className="secondary" aria-pressed={interactive} disabled={result.loading && !interactive}
+            onClick={() => { enable(false); approve(interactive ? undefined : {identity,source}) }}>
+            {interactive ? 'Stop interactive tile' : 'Run interactive tile'}
+          </button>
+        </div>
+      )}
+      {!interactive && bot && writable && !feedback && !result.error && !candidate && !!page?.actions.length && (
         <div className="tile-actions">
           <small>{active?'Choose a control in the tile and review the request here.':'Review a request for '+bot.name+' in chat before sending'}</small>
           <button className="secondary" aria-pressed={!!active} disabled={sending} onClick={()=>enable(!enabled)}>{active?'Disable tile controls':'Use tile controls'}</button>
@@ -255,10 +272,10 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
       )}
       <div className="tile-meta">
         <small>
-          {data?(data.live?'Live · ':'Native · '):page ? (active?'Controls enabled · ':'Static preview · ') : ''}
+          {data?(data.live?'Live · ':'Native · '):interactive ? 'Interactive · ' : page ? (active?'Controls enabled · ':'Static preview · ') : ''}
           {pin.value}
         </small>
-         {bot&&protect&&writable&&!candidate&&!sending&&!sent&&(data||page)&&
+         {!interactive&&bot&&protect&&writable&&!candidate&&!sending&&!sent&&(data||page)&&
           <button className="secondary" aria-pressed={feedback} disabled={editing} onClick={()=>{ask(!feedback);select('')}}>{feedback?'Close comments':'Ask Bot'}</button>}
         {preview&&!result.error&&<>
           {data&&<ProtectedReport area={area}/>}

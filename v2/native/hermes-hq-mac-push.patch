@@ -1,27 +1,28 @@
 diff --git a/hermes-hq-push/dashboard/plugin_api.py b/hermes-hq-push/dashboard/plugin_api.py
-index 61a1064..f2eaa35 100644
+index 61a1064..7712e2d 100644
 --- a/hermes-hq-push/dashboard/plugin_api.py
 +++ b/hermes-hq-push/dashboard/plugin_api.py
-@@ -236,6 +236,7 @@ class DeviceIn(BaseModel):
+@@ -236,6 +236,8 @@ class DeviceIn(BaseModel):
      topic: str = Field(max_length=155)
      profile: str = Field(default="*", max_length=64)
      kinds: dict[str, bool] = Field(default_factory=dict)
++    projectNotify: list[dict[str, str]] = Field(default_factory=list, max_length=2000)
 +    macProfiles: dict[str, int] | None = Field(default=None, max_length=500)
      previews: bool = True  # Settings › Notifications › Show Previews in the app
      seal: str = Field(default="", max_length=64)  # base64 AES-256 key: alerts to this device are sealed with it
      account: str = Field(default="", max_length=64)  # the app's opaque account tag, echoed in alerts
-@@ -430,7 +431,8 @@ def register_device(device_id: str, body: DeviceIn):
+@@ -430,7 +432,8 @@ def register_device(device_id: str, body: DeviceIn):
      try:
          device = push.registration(device_id, body.token, body.environment, body.topic, body.profile, body.kinds,
                                     body.previews, body.seal, body.account,
 -                                   sealed_only=isinstance(push.sender_from_env(), push.Relay))
 +                                   sealed_only=isinstance(push.sender_from_env(), push.Relay),
-+                                   mac_profiles=body.macProfiles)
++                                   mac_profiles=body.macProfiles, project_notify=body.projectNotify)
      except push.RouteError as error:
          raise HTTPException(error.status_code, error.detail) from None
      push.Store(push.data_dir() / "devices.db").upsert(device)
 diff --git a/hermes-hq-push/push.py b/hermes-hq-push/push.py
-index f937730..718a9be 100644
+index f937730..efd52f8 100644
 --- a/hermes-hq-push/push.py
 +++ b/hermes-hq-push/push.py
 @@ -60,6 +60,7 @@ _steps_spec.loader.exec_module(live_steps)
@@ -32,7 +33,7 @@ index f937730..718a9be 100644
  APPROVAL_CATEGORY = "DISPATCH_APPROVAL"
  CHOICES = ("once", "deny")
  # Notification Center order, as the app's local alerts: what needs an answer first.
-@@ -336,12 +337,34 @@ def check_device_id(device_id: str) -> None:
+@@ -336,12 +337,36 @@ def check_device_id(device_id: str) -> None:
          raise RouteError(400, "Invalid device id.")
  
  
@@ -53,6 +54,8 @@ index f937730..718a9be 100644
 +            or device.environment != "production" or push.kind not in ("turnDone", "approval", "input")):
 +        return False
 +    profiles = device.kinds.get("macProfiles")
++    if push.kind == "turnDone" and push.session in device.kinds.get("projectNotify", {}).get(push.profile, []):
++        return False
 +    until = profiles.get(push.profile) if isinstance(profiles, dict) else None
 +    return type(until) is int and 0 <= until <= time.time() * 1000
 +
@@ -61,7 +64,7 @@ index f937730..718a9be 100644
                   profile: str = "*", kinds: dict | None = None, previews: bool = True,
 -                 seal: str | None = None, account: str | None = None, sealed_only: bool = False) -> Device:
 +                 seal: str | None = None, account: str | None = None, sealed_only: bool = False,
-+                 mac_profiles: dict | None = None) -> Device:
++                 mac_profiles: dict | None = None, project_notify: list | None = None) -> Device:
      try:
          check_device_id(device_id)
 -        if (not re.fullmatch(r"[0-9a-f]{64,200}", token.lower()) or topic != TOPIC
@@ -69,7 +72,7 @@ index f937730..718a9be 100644
                  or environment not in ("sandbox", "production")
                  or not re.fullmatch(r"\*|[A-Za-z0-9_.-]{1,64}", profile)):
              raise ValueError()
-@@ -355,8 +378,17 @@ def registration(device_id: str, token: str, environment: str, topic: str,
+@@ -355,8 +380,23 @@ def registration(device_id: str, token: str, environment: str, topic: str,
          raise RouteError(409, "Update Hermes HQ to get notifications through the push relay.")
      # The tag is opaque; one that isn't the app's hash is dropped, not refused (alerts then carry none).
      tag = account.lower() if account and re.fullmatch(r"[0-9a-fA-F]{64}", account) else ""
@@ -84,20 +87,26 @@ index f937730..718a9be 100644
 +                    or not 0 <= value <= 2**53 - 1 for key, value in mac_profiles.items())):
 +            raise RouteError(400, "Invalid Mac push registration.")
 +        choices = {key: choices.get(key, False) for key in ("turnDone", "approval", "input")}
-+        choices.update(task=False, outside=False, macProfiles=mac_profiles)
++        quiet = {}
++        for row in project_notify or []:
++            profile_id, session = row.get("profile"), row.get("session")
++            if profile_id not in mac_profiles or not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_.:@-]{1,200}", session):
++                raise RouteError(400, "Invalid project notification rule.")
++            quiet.setdefault(profile_id, []).append(session)
++        choices.update(task=False, outside=False, macProfiles=mac_profiles, projectNotify=quiet)
 +    return Device(device_id, token.lower(), environment, topic, profile, choices, previews is not False, seal or "", tag)
  
  
  def remove_device(root: Path, device_id: str) -> dict:
-@@ -584,6 +616,7 @@ def status_body(root: Path, sender) -> dict:
+@@ -584,6 +624,7 @@ def status_body(root: Path, sender) -> dict:
      store = Store(root / "devices.db")
      return {"ok": True, "version": 6, "plugin": NAME, "pluginVersion": PLUGIN_VERSION,
              "delivery": type(sender).__name__ if sender else None,
-+            "macPushTopics": mac_topics(sender),
++            "macPushTopics": mac_topics(sender), "macProjectNotify": True,
              "kinds": list(KINDS), "seal": SEALS, "replies": "watcher", "desktopThemes": True, "tileFit": True, "restartGuard": True, "perfLogs": True, "moments": True, "outside": True, "ownChats": True, "cronWorking": True, "passwordChats": True, "replyBack": True, "input": True, "sessionWorking": True, "quietStandIns": True, "desktopOpens": True, "askCards": True, "pagePreviews": True, "warmup": True, "desktopForward": True, "gatewayLogins": True, "namedSites": True, "deviceAccess": True, "serveWorking": True, "deviceAccessKinds": True, "deviceAccessHealthTypes": True, "liveSteps": True, "liveEnds": True, "liveQuick": True, "viewing": True, "viewingAll": True, "viewingWs": True, "shortTitles": True, "dashboardTile": True, "devices": len(store.devices()),
              "health": Health(store.path).summary(), "predecessor": quiet_predecessor()}
  
-@@ -1682,7 +1715,7 @@ class Dispatcher:
+@@ -1682,7 +1723,7 @@ class Dispatcher:
              return 0
          sent = 0
          for device in self.store.devices():

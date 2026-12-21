@@ -60,11 +60,16 @@ for (const open of [false, true]) test('a real loopback WebRTC voice call review
   const dialog = page.getByRole('dialog', { name: 'Live voice chat' })
   await dialog.getByLabel('Bot for voice requests').selectOption('scout')
   await expect(dialog).toContainText('Provider charges may apply')
-  expect(rest.length).toBe(0)
+  // The startup update check may finish while this dialog opens. It carries
+  // no call data. Even voice discovery must wait until Start is pressed.
+  for (const call of rest) {
+    expect(call).toMatchObject({ method: 'GET', path: '/api/hermes/update/check', profile: 'default' })
+    expect(call.body).toEqual({})
+    expect(call.query.toString()).toBe('')
+  }
   await page.screenshot({ path: info.outputPath('review.png') })
   const reviewAfter = dialog.getByRole('switch', {name: 'Review transcript after call'})
-  await expect(reviewAfter).toHaveAttribute('aria-checked', 'false')
-  await reviewAfter.press('Space')
+  await expect(reviewAfter).toHaveAttribute('aria-checked', 'true')
   await click('Start GPT-Live')
   try {
     await expect(dialog).toContainText('Listening', { timeout: 14000 })
@@ -121,7 +126,7 @@ for (const open of [false, true]) test('a real loopback WebRTC voice call review
     await expect(page.locator('html')).toHaveAttribute('data-live', '0')
     await expect(page.locator('#composer')).toHaveValue('Private draft stays with Jasper')
     await expect.poll(() => rest.filter((q) => q.path.endsWith('release')).length).toBe(1)
-    expect(rest.at(-1)?.body).toEqual({ engine: 'gpt-live', release_id: 'voice-fixture' })
+    expect(rest.find((q) => q.path === '/api/audio/voice-live/release')?.body).toEqual({ engine: 'gpt-live', release_id: 'voice-fixture' })
     const review = page.getByRole('dialog', {name: 'Review voice transcript'})
     await expect(review).toContainText('message to Jasper')
     await expect(review).toContainText('You: Review the drawings.')

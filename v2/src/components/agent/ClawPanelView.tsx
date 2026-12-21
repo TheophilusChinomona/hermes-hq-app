@@ -15,7 +15,7 @@ import {
   type ClawField,
 } from '../../shared/clawTools'
 import type { FeatureProps } from './AgentHub'
-import { Button, Row, Section, Select, Spinner, Toggle } from '../ui'
+import { copy, Button, Row, Section, Select, Spinner, Toggle } from '../ui'
 import { ClawBoard } from './ClawBoard'
 import { ReportChart, ReportTable } from './ClawReport'
 import './clawPanel.css'
@@ -449,7 +449,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
         : undefined
     return (
       <div key={i} className="claw-item">
-        <Row detail={entry.detail} action={primary ? () => begin(primary) : undefined}>
+        <Row detail={entry.detail} action={entry.diagnostics ? () => void copy(entry.diagnostics!) : primary ? () => begin(primary) : undefined}>
           {entry.title}
         </Row>
         {entry.diff && entry.body ? (

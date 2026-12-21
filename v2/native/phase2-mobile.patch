@@ -1,0 +1,2603 @@
+diff --git a/App/AppDelegate.swift b/App/AppDelegate.swift
+index 76a02b9..1075cc4 100644
+--- a/App/AppDelegate.swift
++++ b/App/AppDelegate.swift
+@@ -134,7 +134,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
+     /// Access wake-up (kind "device").
+     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+-        let opened = PushSeal.opened(userInfo, keys: PushSealKeys.all())
++        let opened = PushSealKeys.verified(userInfo)
++        guard let tag = NotificationRules.account(opened), tag == PushRegistrar.shared.owner,
++              NotificationPrefs.load().enabled else { completionHandler(.noData); return }
+         // [device-access] A bot asked this phone for something it shares: answer within the background time.
+         if let remote = opened["dispatch"] as? [String: Any], remote["kind"] as? String == "device" {
+             let done = UnsafeTransfer(completionHandler)
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+index 5733154..3d60e83 100644
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -8,12 +8,25 @@ import UIKit
+ 
+ final class AppModel: AppServices {
+     let signIn: SignInService
+-    /// Testing switch for the owner's real gateway (spec 02 §12.5): refuse every write. Off in M1 builds; both stores
+-    /// read it from here.
+-    let readOnlyGateway: Bool
++    let forcedReadOnly: Bool
++    var readOnlyGateway: Bool { forcedReadOnly || account?.locallyReadOnly == true }
++
++    func setGatewayLock(_ locked: Bool, for target: GatewayAccount) {
++        guard !forcedReadOnly, !signingOut, settingsHub.switchingTo == nil, account?.id == target.id else { return }
++        GatewayLock.set(locked, key: target.policyKey)
++        if locked { GatewayWritePolicy.closeStreams(target.policyKey) }
++        botStore?.readOnlyGateway = readOnlyGateway
++        sessionStore?.readOnlyGateway = readOnlyGateway
++        settingsHub.capabilitiesStore?.readOnlyGateway = readOnlyGateway
++        settingsHub.configStore?.readOnly = readOnlyGateway
++        settingsHub.notify()
++        NotificationCenter.default.post(name: GatewayWritePolicy.changed, object: nil)
++        PushRegistrar.shared.sync()
++    }
+ 
+     private(set) var account: GatewayAccount? {
+         didSet {
++            if oldValue?.id != account?.id { NotificationCenter.default.post(name: HQArchive.accountChanged, object: nil) }
+             DefaultProjectFolder.activeAccount = account?.id   // [settings]
+             HostWord.gatewayName = account.map { UpdateHermesScreen.name(url: $0.baseURL, label: $0.label) }   // [update-flow]
+             // [openclaw-themes] The themes follow the account's side. A switch clears the account and sets the next in
+@@ -223,7 +236,7 @@ final class AppModel: AppServices {
+     private(set) lazy var linkedBots = LinkedBots(self)
+     /// [all-gateways] Secondary gateway pool kept live when All Gateways Together is on.
+     private(set) lazy var gatewayPool = MultiGatewayPool(signIn: signIn, cacheDirectory: Self.ensureListsCacheDirectory(),
+-                                                        readOnlyGateway: readOnlyGateway, faces: faces, moods: moods)
++                                                        readOnlyGateway: forcedReadOnly, faces: faces, moods: moods)
+     private let faces: BotFaces
+     private let moods: BotMoods
+     /// [groups] Group chats: the account's rooms, their mirror and their rounds (App/Groups/AppModel+Groups.swift).
+@@ -236,7 +249,7 @@ final class AppModel: AppServices {
+     init(signIn: SignInService = SignInService(), readOnlyGateway: Bool = false,
+          faces: BotFaces = .shared, moods: BotMoods = .shared) {
+         self.signIn = signIn
+-        self.readOnlyGateway = readOnlyGateway
++        self.forcedReadOnly = readOnlyGateway
+         self.faces = faces
+         self.moods = moods
+         NewChatLast.migrate(savedAccountIds: signIn.savedAccounts.map(\.id))
+@@ -687,7 +700,7 @@ final class AppModel: AppServices {
+         Task { @MainActor in
+             defer { signingOut = false }
+             await screenLeaving()                 // [screen] control is handed back while the client can still ask
+-            await notificationsLeaving(signingOut: true)
++            await notificationsLeaving(signingOut: true, departing: asked.account)
+             switch Self.signOutDecision(asked: asked.account, current: account) {
+             case .fullSignOut(let resolved):
+                 let bots = account == nil ? asked.bots : botStore
+@@ -739,6 +752,7 @@ final class AppModel: AppServices {
+         if let leaving { SyncHub.forgetLists(accountId: leaving.id) }   // [sync] 13-1: with the lists' state it was about
+         if let leaving {
+             GroupStore.removeFiles(directory: Self.listsCacheDirectory, account: leaving)   // [groups] rooms, marks, pins
++            HQArchiveStore.purge(leaving.id)
+             TranscriptCache.shared.purge(account: leaving.id)
+             QueueStash.shared.purge(accountId: leaving.id)            // verify round 3: messages kept queued
+             LostSends.shared.purge(accountId: leaving.id)             // [sessions-m9] the rows' "Not Delivered:" words
+@@ -1271,8 +1285,7 @@ final class AppModel: AppServices {
+         refreshBadge()
+         Task { @MainActor in await PushRegistrar.shared.flush() }
+         viewingBeat.poke()                            // [viewing] in front again
+-        if PushRegistrar.shared.retry { PushRegistrar.shared.sync() }
+-        notificationsSettleOwedRemovals()             // [notifications] audit 14-1: another gateway's owed removal
++        PushRegistrar.shared.sync()
+         DeviceAccessCenter.shared.appActive()        // [device-access] what bots asked while the wake-up didn't come
+         openSharedChatIfAny()                         // [share] the chat a share just went to
+         IntentsRuntime.shared.kick()                  // [intents] a shortcut's request waits for the app to be on screen
+@@ -1480,6 +1493,11 @@ final class AppModel: AppServices {
+         ServerIssueSweep.shared.connectionChanged()   // [battery] reactive sweep without 2 s polling timer
+         ComposioReconciler.shared.connectionChanged() // [battery] reactive reconcile without 2 s polling timer
+         if case .signedOut = state, let account {
++            let push = PushRegistrar.shared
++            let tag = PushPolicy.owner(account, storedUsername: signIn.store.stored(account)?.username)
++            push.retire(tag)
++            if push.owner == tag { push.detach() }
++            NotificationCenter.default.post(name: HQArchive.accountChanged, object: nil)
+             // The saved session was refused for good: back to sign-in with the address (and username) filled in. The
+             // Keychain entry stays; a new sign-in replaces its session.
+             let prefill = SignInService.Prefill(address: account.baseURL.absoluteString,
+@@ -1495,7 +1513,13 @@ final class AppModel: AppServices {
+     /// [offline] §5.2: "Sign in again" from the notice. What is typed and queued reaches the disk first, then the
+     /// prefilled sign-in form shows as before.
+     func endSession(_ prefill: SignInService.Prefill) {
+-        if let account { AttachmentCenter.existing(account.id)?.flush() }
++        if let account {
++            let push = PushRegistrar.shared
++            let tag = PushPolicy.owner(account, storedUsername: signIn.store.stored(account)?.username)
++            push.retire(tag)
++            if push.owner == tag { push.detach() }
++            AttachmentCenter.existing(account.id)?.flush()
++        }
+         QueueStash.shared.flush()
+         TranscriptCache.shared.flush()
+         tearDown(shutdownClient: true)
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index aa113be..e1f6c0a 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -952,6 +952,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         // [v0.23.6] Running Cron Inbox runs stay view-only while active, then unlock in place once finished.
+         if chatUnavailable {
+             composer.viewOnlyReason = Self.goneReason
++        } else if gatewayLocked {
++            composer.viewOnlyReason = GatewayLock.reason
+         } else if let live = session as? LiveChatSession, live.sessionSource == CronInboxAPI.sessionSource {
+             let stillActive = session.isRunning || externalWorking
+             if live.openedAsRunningInbox && !stillActive && !messages.isEmpty {
+@@ -1228,8 +1230,21 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         view = canvas
+     }
+ 
++    var gatewayLocked: Bool {
++        if let live = session as? LiveChatSession { return live.account.locallyReadOnly }
++        return (MainTabController.current?.services as? AppModel)?.readOnlyGateway == true
++    }
++
++    @objc private func gatewayLockChanged() {
++        promptsUI?.refresh()
++        _ = input()
++        applyState()
++    }
++
+     override func viewDidLoad() {
+         super.viewDidLoad()
++        NotificationCenter.default.addObserver(self, selector: #selector(gatewayLockChanged),
++                                               name: GatewayWritePolicy.changed, object: nil)
+         isLoadingView = true
+         defer { isLoadingView = false }
+         let span = MainTrail.begin("chat.load")           // [diagnostics] build 292
+@@ -4369,7 +4384,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     private func applyState() {
+         if chatUnavailable { composer.viewOnlyReason = Self.goneReason }
+         if let live = session as? LiveChatSession, live.usesLinkedDraft {
+-            let reason = chatUnavailable ? Self.goneReason : live.linkedReadOnlyReason
++            let reason = chatUnavailable ? Self.goneReason : (gatewayLocked ? GatewayLock.reason : live.linkedReadOnlyReason)
+             composer.viewOnlyReason = reason
+             composer.textView.accessibilityLabel = reason ?? "Message"
+             for accessory in composer.leadingAccessories {
+@@ -6461,7 +6476,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     /// sent or queued.
+     @discardableResult
+     func sendFromCard(_ text: String, display: String, engage: Bool = true, holding rowId: String? = nil) -> Bool {
+-        if chatUnavailable || composer.viewOnlyReason != nil { return false }
++        if chatUnavailable || gatewayLocked || composer.viewOnlyReason != nil { return false }
+         if let roomChrome, roomChrome.refuses(text) { return false }
+         let shouldScroll = !Self.cardSendHolds(rowId: rowId, atBottom: isAtBottom)
+         if !shouldScroll, let rowId { holdRowIfNeeded(rowId) }
+@@ -6495,7 +6510,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     }
+ 
+     private func send(_ text: String) {
+-        if chatUnavailable || composer.viewOnlyReason != nil { return }
++        if chatUnavailable || gatewayLocked || composer.viewOnlyReason != nil { return }
+         // [groups] A room refuses slash commands and a send with no member to take it (the words go back to the field).
+         if let roomChrome, roomChrome.refuses(text) { return }
+         // MENUS: Edit's resend (the message is sent again as typed, truncating the chat before it).
+diff --git a/App/DeviceAccess/DeviceAccessCenter.swift b/App/DeviceAccess/DeviceAccessCenter.swift
+index 52559e0..0c65bcf 100644
+--- a/App/DeviceAccess/DeviceAccessCenter.swift
++++ b/App/DeviceAccess/DeviceAccessCenter.swift
+@@ -104,7 +104,11 @@ import UIKit
+ 
+     /// Before a sign-out or a gateway switch: the gateway being left stops asking this phone.
+     func leaving() async {
+-        guard let call = PushRegistrar.shared.call, let owner = PushRegistrar.shared.owner, holders.contains(owner) else { return }
++        await leaving(owner: PushRegistrar.shared.owner, call: PushRegistrar.shared.call)
++    }
++
++    func leaving(owner: String?, call: PushRegistrar.Call?) async {
++        guard let owner, let call, holders.contains(owner) else { return }
+         let result = await call(route, "DELETE", nil)
+         if [200, 204, 404].contains(result.status) { holders.remove(owner) }
+         AppLog.note("device", "left gateway (\(result.status))")
+diff --git a/App/Gateways/MultiGatewayPool.swift b/App/Gateways/MultiGatewayPool.swift
+index ec19743..831f93c 100644
+--- a/App/Gateways/MultiGatewayPool.swift
++++ b/App/Gateways/MultiGatewayPool.swift
+@@ -574,7 +574,7 @@ import Foundation
+                 ctx = SecondaryGatewayContext(
+                     account: account,
+                     cacheDirectory: cacheDirectory,
+-                    readOnlyGateway: readOnlyGateway,
++                    readOnlyGateway: readOnlyGateway || account.locallyReadOnly,
+                     hasSession: hasSession,
+                     isSleepingCloud: sleeping,
+                     isParkedAuth: parkedAuth,
+@@ -648,7 +648,7 @@ import Foundation
+         let ctx = SecondaryGatewayContext(
+             account: account,
+             cacheDirectory: cacheDirectory,
+-            readOnlyGateway: readOnlyGateway,
++            readOnlyGateway: readOnlyGateway || account.locallyReadOnly,
+             hasSession: true,
+             isSleepingCloud: false,
+             isParkedAuth: false,
+diff --git a/App/Notifications/AppModel+Notifications.swift b/App/Notifications/AppModel+Notifications.swift
+index 2c18bde..713f48f 100644
+--- a/App/Notifications/AppModel+Notifications.swift
++++ b/App/Notifications/AppModel+Notifications.swift
+@@ -86,6 +86,7 @@ extension AppModel {
+     func notificationsDidActivate(_ account: GatewayAccount, client: any GatewayClient) {
+         cancelPendingAlert(keepingFocus: Self.pendingAlertFocus?.account == account.id)
+         let push = PushRegistrar.shared
++        push.destinations = { [weak self] in self?.pushDestinations() ?? [] }
+         push.call = client.capabilities.contains(.pushRelay) ? Self.pushCall(client) : nil
+         let stored = signIn.store.stored(account)
+         push.setOwner(PushPolicy.owner(url: stored?.url ?? account.baseURL.absoluteString,
+@@ -123,7 +124,7 @@ extension AppModel {
+         // [tasks] A task's alert; [goals step 4] a check-in's push opens its goal. Both through the guarded route.
+         hub.openTask = { [weak self] id, profile in self?.openNotifiedTask(id, profile: profile.flatMap { $0.isEmpty ? nil : $0 }) }
+         hub.answerLocal = { [weak self] request, approve in
+-            guard let center = self?.serverRequests else { return }
++            guard self?.readOnlyGateway == false, let center = self?.serverRequests else { return }
+             let active = UIApplication.shared.applicationState == .active
+             do {
+                 // [#256, #595] Waits for the request on a cold launch and awaits completion so Apple Watch / background
+@@ -234,6 +235,35 @@ extension AppModel {
+         }
+     }
+ 
++    private func pushDestinations() -> [PushRegistrar.Destination] {
++        let push = PushRegistrar.shared
++        return signIn.store.accounts.compactMap { saved in
++            guard !saved.isOpenClaw, !settingsHub.removing.contains(saved.id),
++                  let stored = signIn.store.stored(saved), stored.hasSession else { return nil }
++            let tag = PushPolicy.owner(url: stored.url, username: stored.username)
++            let current = tag == push.owner
++            let send: PushRegistrar.Call
++            let outside: Bool
++            if current {
++                guard let call = push.call else { return nil }
++                send = call
++                outside = push.outsideChats()
++            } else {
++                let vault = signIn.store.vault
++                send = { [weak self] path, method, body in
++                    guard let self, let fresh = self.signIn.store.stored(saved), fresh.hasSession,
++                          fresh.key == stored.key, !self.settingsHub.removing.contains(saved.id) else { return (0, nil) }
++                    return await Self.pushCall(fresh, vault: vault)(path, method, body)
++                }
++                let file = RosterDisk.url(Self.listsCacheDirectory, RosterDisk.sessionStateKind, saved)
++                outside = RosterDisk.read(SessionsDeviceState.self, from: file)?.showOutsideChats ?? false
++            }
++            return PushRegistrar.Destination(account: tag, address: GatewayAddress.accountKey(url: stored.url, username: ""),
++                                             call: send, outside: outside, writable: !forcedReadOnly && !saved.locallyReadOnly,
++                                             sleeping: !current && CloudSleepTracker.shared.isSleeping(saved.baseURL))
++        }
++    }
++
+     /// Plugin calls through the signed-in client.
+     static func pushCall(_ client: any GatewayClient) -> PushRegistrar.Call {
+         { [weak client] path, method, body in
+@@ -256,24 +286,21 @@ extension AppModel {
+     func notificationsResume() {
+         guard let client else { return }
+         viewingBeat.resume(client)
+-        PushRegistrar.shared.call = Self.pushCall(client)
++        if let account {
++            PushRegistrar.shared.setOwner(PushPolicy.owner(account, storedUsername: signIn.store.stored(account)?.username))
++        }
++        PushRegistrar.shared.call = client.capabilities.contains(.pushRelay) ? Self.pushCall(client) : nil
+         PushRegistrar.shared.sync()
+         viewingBeat.poke()   // [viewing]
+         refreshNotificationDirectory()
+     }
+ 
+-    /// Add Gateway signed in elsewhere (the old client is already gone): this phone leaves the old gateway's push list
+-    /// with that account's own saved session, so it stops pushing here.
+-    /// Call it before the new account is activated: the DELETE goes out once the new account owns this device.
+-    func notificationsLeftForAdded(stored: StoredAccount?) {
++    /// Keep the outgoing subscription when Add Gateway changes focus.
++    func notificationsLeftForAdded() {
+         cancelPendingAlert()
+-        NotificationHub.shared.clear()
++        NotificationHub.shared.clear(keepDelivered: true)
+         PushSetupOffer.shared.reset()
+-        PushRegistrar.shared.call = nil
+-        guard let stored else { return }
+-        let owner = PushPolicy.owner(url: stored.url, username: stored.username)
+-        let call = Self.pushCall(stored, vault: signIn.store.vault)
+-        Task { @MainActor in await PushRegistrar.shared.removeDevice(from: owner, call: call) }
++        PushRegistrar.shared.detach()
+     }
+ 
+     /// One plugin call through the signed-in client: (HTTP status, JSON object). 0 = no answer.
+@@ -289,92 +316,56 @@ extension AppModel {
+         }
+     }
+ 
+-    /// Before a sign-out or a switch: this device leaves the gateway it is on (at most 4 s), alerts and badge clear.
+-    func notificationsLeaving(signingOut: Bool) async {
+-        // Sign-out also closes pooled clients; a focus-only handoff does not use this path.
++    /// Capture the departing identity before any suspension. A late sign-out
++    /// must never clear the client, keys or registration of the next sign-in.
++    func notificationsLeaving(signingOut: Bool, departing: GatewayAccount? = nil) async {
++        let push = PushRegistrar.shared
++        guard let leaving = departing ?? account else { return }
++        let stored = signIn.store.stored(leaving)
++        let tag = PushPolicy.owner(leaving, storedUsername: stored?.username)
+         if signingOut {
+-            await viewingBeat.retireAll()
+-        } else if let account {
+-            await viewingBeat.retire(account: account.id).value
++            let call = stored.flatMap { $0.hasSession && !$0.isOpenClaw
++                ? Self.pushCall($0, vault: signIn.store.vault, persisted: false) : nil }
++            push.retire(tag)
++            await NotificationHub.shared.forgetAlerts(owner: tag, accountId: leaving.id)
++            await PushRegistrar.withBudget(seconds: 4) { await push.forget(tag, call: call) }
+         }
+-        cancelPendingAlert(keepingFocus: !signingOut)
+-        let push = PushRegistrar.shared
+-        let leaving = push.owner
+-        // Audit 14-1: that gateway's own saved session, taken before a sign-out removes it from this phone.
+-        let stored = account.flatMap { signIn.store.stored($0) }
+-        if leaving != nil {
+-            await PushRegistrar.withBudget(seconds: 4) { await push.unregister() }
+-            await PushRegistrar.withBudget(seconds: 2) { await DeviceAccessCenter.shared.leaving() }   // [device-access]
++        guard push.owner == tag else { return }
++        if signingOut { await viewingBeat.retireAll() }
++        else { await viewingBeat.retire(account: leaving.id).value }
++        guard push.owner == tag else { return }
++        let departingCall = push.call
++        await PushRegistrar.withBudget(seconds: 2) {
++            await DeviceAccessCenter.shared.leaving(owner: tag, call: departingCall)
+         }
+-        if signingOut { push.clear() }
+-        push.call = nil
+-        NotificationHub.shared.clear()
++        guard push.owner == tag else { return }
++        cancelPendingAlert(keepingFocus: !signingOut)
++        push.detach()
++        NotificationHub.shared.clear(keepDelivered: true)
+         PushSetupOffer.shared.reset()
+-        // Audit 14-1: a removal the budget didn't see answered (a slow connection) is sent once more with that gateway's
+-        // own session, after the client has gone (a sign-out or switch ends it, and its DELETE with it). Not to a gateway
+-        // another saved account still uses (one device entry per gateway: it would remove that one's).
+-        guard let leaving, let stored, stored.hasSession, push.owesRemoval(leaving), !sharesGateway(stored, leaving: account) else { return }
+-        let call = Self.pushCall(stored, vault: signIn.store.vault, persisted: !signingOut)
+-        Task { @MainActor in await push.removeDevice(from: leaving, call: call) }
+     }
+ 
+-    /// [all-gateways] Non-blocking push/device-access handoff for fast cross-gateway focus hops (`preserveLists: true`):
+-    /// detaches push from the demoted gateway and unregisters it asynchronously so tapping a bot on another healthy
+-    /// gateway never stalls behind a slow or unreachable outgoing gateway, and preserves delivered alerts across gateways.
+     func notificationsLeavingForFocus() {
+         cancelPendingAlert(keepingFocus: true)
+-        let push = PushRegistrar.shared
+-        let leaving = push.owner
+-        let leavingAccount = account
+-        let stored = leavingAccount.flatMap { signIn.store.stored($0) }
+-        push.call = nil
++        let owner = PushRegistrar.shared.owner, departingCall = PushRegistrar.shared.call
++        PushRegistrar.shared.detach()
+         NotificationHub.shared.viewing = nil
+         NotificationHub.shared.viewingStored = nil
+         PushSetupOffer.shared.reset()
+-        guard let leaving else { return }
+-        let canRemove = stored?.hasSession == true && !sharesGateway(stored!, leaving: leavingAccount)
+-        let call = canRemove ? stored.map { Self.pushCall($0, vault: signIn.store.vault, persisted: true) } : nil
+         Task { @MainActor in
+-            await PushRegistrar.withBudget(seconds: 2) { await DeviceAccessCenter.shared.leaving() }
+-            if let call {
+-                await push.removeDevice(from: leaving, call: call)
+-            }
+-        }
+-    }
+-
+-    /// Another saved account is on the same gateway address as `stored` (two usernames on one Hermes).
+-    private func sharesGateway(_ stored: StoredAccount, leaving: GatewayAccount?) -> Bool {
+-        let key = GatewayAddress.accountKey(url: stored.url, username: "")
+-        return signIn.store.accounts.contains { other in
+-            other.id != leaving?.id && GatewayAddress.accountKey(url: other.baseURL.absoluteString, username: "") == key
++            await DeviceAccessCenter.shared.leaving(owner: owner, call: departingCall)
+         }
+     }
+ 
+-    /// Audit 14-1: removals still owed by saved gateways not in use (a switch whose DELETE never got an answer, and its
+-    /// second try neither), sent with each one's own session once per app run, when the app comes to the front. A
+-    /// gateway signed out here has no session left: its owed removal goes with its next sign-in's registration.
+-    func notificationsSettleOwedRemovals() {
+-        let push = PushRegistrar.shared
+-        guard PushRegistrar.available, !push.owedRemovals.isEmpty else { return }
+-        for other in signIn.store.accounts where other.id != account?.id {
+-            guard let stored = signIn.store.stored(other), stored.hasSession else { continue }
+-            let owner = PushPolicy.owner(url: stored.url, username: stored.username)
+-            guard push.owedRemovals.contains(owner), !Self.settledThisRun.contains(owner),
+-                  !sharesGateway(stored, leaving: other) else { continue }
+-            Self.settledThisRun.insert(owner)
+-            let call = Self.pushCall(stored, vault: signIn.store.vault)
+-            Task { @MainActor in await push.removeDevice(from: owner, call: call) }
+-        }
+-    }
+-
+-    @MainActor private static var settledThisRun: Set<String> = []
+-
+     /// A saved gateway removed from this phone (not the one in use).
+     func notificationsForget(_ account: GatewayAccount, stored: StoredAccount?) async {
+-        await viewingBeat.retire(account: account.id).value
+         let owner = PushPolicy.owner(url: stored?.url ?? account.baseURL.absoluteString, username: stored?.username ?? account.username ?? "")
++        PushRegistrar.shared.retire(owner)
++        await NotificationHub.shared.forgetAlerts(owner: owner, accountId: account.id)
++        await viewingBeat.retire(account: account.id).value
+         // Sent with its own session, before its sign-out ends that session.
+-        await PushRegistrar.shared.forget(owner, call: stored.map { Self.pushCall($0, vault: signIn.store.vault) })
++        let call = stored.flatMap { $0.hasSession && !$0.isOpenClaw ? Self.pushCall($0, vault: signIn.store.vault) : nil }
++        await PushRegistrar.shared.forget(owner, call: call)
+     }
+ 
+     // MARK: Who a chat is
+@@ -479,6 +470,8 @@ extension AppModel {
+             ?? (NotificationRules.valid(event.sessionId) ? event.sessionId : "bot:\(profile)")
+         let who = NotificationWho(sender: sender, chat: gatewayTitle, group: "", bot: false)
+         let saved = signIn.store.stored(secondaryAccount)
++        let owner = PushPolicy.owner(secondaryAccount, storedUsername: saved?.username)
++        if !failed, PushRegistrar.shared.delivers("message.complete", account: owner) { return }
+         let entry = NotificationHub.Entry(
+             who: who,
+             stored: stored,
+@@ -681,8 +674,6 @@ extension AppModel {
+         let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+         AppLog.note("notify", granted ? "permission granted" : "permission not granted")
+         if granted {
+-            var prefs = NotificationPrefs.load()
+-            if !prefs.enabled { prefs.enabled = true; prefs.save() }
+             PushRegistrar.shared.sync()
+         }
+         return granted
+diff --git a/App/Notifications/NotificationHub.swift b/App/Notifications/NotificationHub.swift
+index adfde24..8819fd7 100644
+--- a/App/Notifications/NotificationHub.swift
++++ b/App/Notifications/NotificationHub.swift
+@@ -424,6 +424,7 @@ import UIKit
+         }
+         content.userInfo = NotificationText.localInfo(session: session, stored: stored, request: request, kind: kind,
+                                                       profile: entry?.profile ?? "", accountId: entryAccountId, muteOwner: entry?.muteOwner)
++        if entryAccountId == nil, let owner = PushRegistrar.shared.owner { content.userInfo["hqLocalOwner"] = owner }
+         let command = kind == "approval.request" ? NotificationText.commandSummary(text ?? "") : ""
+         if prefs.previews, NotificationText.approvable(command), NotificationRules.valid(session), !request.isEmpty {
+             content.categoryIdentifier = Self.localApprovalCategory
+@@ -483,7 +484,16 @@ import UIKit
+ 
+     // MARK: Sign-out
+ 
+-    func clear() {
++    func forgetAlerts(owner: String, accountId: String) async {
++        let ids = await deliveredRequests().filter { request in
++            let info = request.content.userInfo
++            return NotificationRules.account(info) == owner || info["hqLocalOwner"] as? String == owner
++                || info["gatewayAccountId"] as? String == accountId
++        }.map(\.identifier)
++        if !ids.isEmpty { removeDeliveredRequests(ids) }
++    }
++
++    func clear(keepDelivered: Bool = false) {
+         epoch += 1
+         directoryClient = nil
+         seen.removeAll(); order.removeAll(); directory.removeAll(); directoryOrder.removeAll(); savedFaces.removeAll()
+@@ -491,7 +501,10 @@ import UIKit
+         ReplyPeek.shared.dismiss(up: true)
+         INInteraction.deleteAll { _ in }
+         let center = UNUserNotificationCenter.current()
+-        center.removeAllPendingNotificationRequests(); center.removeAllDeliveredNotifications()
++        if !keepDelivered {
++            center.removeAllPendingNotificationRequests()
++            center.removeAllDeliveredNotifications()
++        }
+         Task { try? await center.setBadgeCount(0) }
+     }
+ 
+@@ -499,8 +512,10 @@ import UIKit
+     func settle(request: String) async {
+         PushRegistrar.shared.withdraw(request)
+         let center = UNUserNotificationCenter.current()
++        let tag = PushRegistrar.shared.owner
+         let ids = await center.deliveredNotifications().filter {
+-            (($0.request.content.userInfo["dispatch"] as? [String: Any])?["request"] as? String) == request
++            NotificationRules.account($0.request.content.userInfo) == tag &&
++                (($0.request.content.userInfo["dispatch"] as? [String: Any])?["request"] as? String) == request
+         }.map { $0.request.identifier }
+         center.removeDeliveredNotifications(withIdentifiers: ids + [PushRegistrar.notice(request)])
+     }
+@@ -536,7 +551,7 @@ import UIKit
+                 guard info["seal"] == nil else { return false }
+             }
+             if let profile, let other = NotificationRules.target(info)?.profile, profile != other { return false }
+-            if let tag = NotificationRules.account(info) { return tag == owner }
++            if let tag = NotificationRules.account(info) ?? info["hqLocalOwner"] as? String { return tag == owner }
+             if let id = info["gatewayAccountId"] as? String { return id == accountId }
+             // Older alerts have no account tag. A secondary gateway must not clear the primary's alerts.
+             return scoped == content.threadIdentifier || owner == nil || primary == nil || owner == primary
+@@ -570,13 +585,22 @@ import UIKit
+     func present(_ content: UNNotificationContent, isRemote: Bool,
+                  projectMutes: ProjectMuteCenter = .shared) -> UNNotificationPresentationOptions {
+         // [device-access] A bot's draft waiting on this phone (DraftsStore): always shown, it's for no chat.
+-        if content.userInfo["deviceDraft"] is String { return [.banner, .list, .sound] }
++        if !isRemote, content.userInfo["deviceDraft"] is String { return [.banner, .list, .sound] }
+         // [update-flow] A Hermes update ended while its sheet wasn't on screen: always shown.
+-        if content.userInfo[HermesUpdate.alertKey] is String { return [.banner, .list, .sound] }
++        if !isRemote, content.userInfo[HermesUpdate.alertKey] is String { return [.banner, .list, .sound] }
+         // [phone-calls] The assistant on a call asks something, or background time ran out: always shown (the call's
+         // sheet wasn't on screen when it was posted).
+-        if content.userInfo[PhoneAlerts.alertKey] is String { return [.banner, .list, .sound] }
+-        let info = PushSeal.opened(content.userInfo, keys: PushSealKeys.all())
++        if !isRemote, content.userInfo[PhoneAlerts.alertKey] is String { return [.banner, .list, .sound] }
++        let info = isRemote ? PushSealKeys.verified(content.userInfo) : content.userInfo
++        if isRemote {
++            guard NotificationPrefs.load().enabled, let tag = NotificationRules.account(info) else { return [] }
++            if tag != PushRegistrar.shared.owner {
++                guard let dispatch = info["dispatch"] as? [String: Any],
++                      dispatch["settled"] as? Bool != true,
++                      !["device", "read"].contains(dispatch["kind"] as? String ?? "") else { return [] }
++                return [.banner, .list, .sound, .badge]
++            }
++        }
+         guard !info.isEmpty else { return suppressPresentation("untrusted push", session: nil) }
+         if isRemote, info["dispatch"] == nil {
+             return suppressPresentation("missing trusted dispatch", session: NotificationRules.target(info)?.session)
+@@ -686,26 +710,29 @@ import UIKit
+ 
+     private func respond(_ response: UNNotificationResponse) async {
+         let delivered = response.notification.request.content.userInfo
+-        if let draft = delivered["deviceDraft"] as? String {
++        let remoteTrigger = response.notification.request.trigger is UNPushNotificationTrigger
++        if !remoteTrigger, let draft = delivered["deviceDraft"] as? String {
+             // [device-access] A bot's email or text: its composer, filled in (nothing is sent until Send there).
+             AppLog.note("notify", "response draft")
+             if let openDraft { openDraft(draft) } else { pendingDraft = draft }
+             return
+         }
+-        if let key = delivered[HermesUpdate.alertKey] as? String {
++        if !remoteTrigger, let key = delivered[HermesUpdate.alertKey] as? String {
+             // [update-flow] The update's sheet, with how it ended.
+             AppLog.note("notify", "response hermes update")
+             let shown = response.notification.request.content
+             HermesUpdateCenter.shared.open(key, title: shown.title, body: shown.body)
+             return
+         }
+-        if delivered[PhoneAlerts.alertKey] is String {
++        if !remoteTrigger, delivered[PhoneAlerts.alertKey] is String {
+             // [phone-calls] That call's chat, then its call sheet.
+             AppLog.note("notify", "response phone call")
+             PhoneAlerts.open(delivered)
+             return
+         }
+-        let info = PushSeal.opened(delivered, keys: PushSealKeys.all())
++        let isRemote = remoteTrigger
++        let info = isRemote ? PushSealKeys.verified(delivered) : delivered
++        if isRemote && (NotificationRules.account(info) == nil || !NotificationPrefs.load().enabled) { return }
+         let action = response.actionIdentifier
+         let remote = info["dispatch"] as? [String: Any]
+         let actionSession = (remote?["session"] as? String) ?? (info["kind"] != nil ? NotificationRules.target(info)?.session : nil)
+@@ -723,7 +750,7 @@ import UIKit
+             openScoped(accountId: gatewayAccountId, stored: target.session, profile: target.profile)
+             return
+         }
+-        let account = NotificationRules.account(info)
++        let account = NotificationRules.account(info) ?? (isRemote ? nil : info["hqLocalOwner"] as? String)
+         if let account, let owner = PushRegistrar.shared.owner, account != owner {
+             AppLog.note("notify", "alert from another gateway")
+             let chat = target.map { (stored: $0.session, profile: $0.profile) }
+diff --git a/App/Notifications/NotificationsSettingsView.swift b/App/Notifications/NotificationsSettingsView.swift
+index f56e1c4..d6fc496 100644
+--- a/App/Notifications/NotificationsSettingsView.swift
++++ b/App/Notifications/NotificationsSettingsView.swift
+@@ -19,6 +19,8 @@ final class NotificationsSettingsModel {
+     var status: UNAuthorizationStatus = .notDetermined
+     var plugin = PushRegistrar.shared.lastPluginState
+     var registered = PushRegistrar.shared.active
++    var registeredCount = PushRegistrar.shared.deliveryCount
++    var removalPending = false
+     var testNote: String?
+     var opened = 0
+     var unopened = 0
+@@ -58,6 +60,8 @@ final class NotificationsSettingsModel {
+         liveActivities = LiveActivityCenter.isOn
+         groupLiveActivities = LiveActivityCenter.isGrouped
+         registered = PushRegistrar.shared.active
++        registeredCount = PushRegistrar.shared.deliveryCount
++        removalPending = !prefs.enabled && PushRegistrar.shared.retry
+         restartsByHand = AddOnUpdate.restartsByHand(account: app?.account?.id)
+         let counts = PushAlertDiagnostics.counts()
+         opened = Int((counts["opened"] ?? 0) + (counts["noFace"] ?? 0))
+@@ -78,7 +82,7 @@ final class NotificationsSettingsModel {
+             app?.refreshBadge()
+             await refresh()
+             // Alerts on, but the gateway may lack the plugin that sends them while the app is closed: offer it again.
+-            if on, let app, canPush, plugin == .missing || plugin == .outdated {
++            if on, let app, !app.readOnlyGateway, canPush, plugin == .missing || plugin == .outdated {
+                 await PushSetupOffer.shared.check(model: app, fromSettings: true, from: host)
+             }
+         }
+@@ -122,7 +126,7 @@ final class NotificationsSettingsModel {
+     }
+ 
+     func askBot() {
+-        guard let app else { return }
++        guard let app, !app.readOnlyGateway else { return }
+         Task { @MainActor in
+             asking = true
+             // Always show the update sheet's What's Changing confirmation before applying an HQ plugin update.
+@@ -145,6 +149,8 @@ final class NotificationsSettingsModel {
+ 
+     var pushTitle: String {
+         guard canPush else { return "Only While the App Runs" }
++        if !prefs.enabled || denied { return "Off" }
++        if app?.readOnlyGateway == true { return "Read-only" }
+         switch plugin {
+         case .ready: return registered ? "On" : "Ready"
+         case .missing: return "Add-on Needed"
+@@ -158,6 +164,9 @@ final class NotificationsSettingsModel {
+             // UX study #115: plain words, and the other app named as an app.
+             return "\(AppIdentity.current.displayName) can alert you only while it’s open. To get alerts from your gateway while it’s closed, use the \(AppIdentity.original.displayName) app."
+         }
++        if removalPending { return "A gateway hasn’t confirmed removal. HQ will retry when you reopen the app." }
++        if !prefs.enabled || denied { return "Alerts are off for all saved gateways on this device." }
++        if app?.readOnlyGateway == true { return "This gateway is read-only. Other signed-in gateways can still send alerts." }
+         // UX study #139: Ask… goes ahead without the setup alert, so its words about the restart are here.
+         let byHand = restartsByHand && canChooseRestart
+         let restart = PushSetupOffer.restartNote(bot: mainBotName, byHand: byHand)
+@@ -264,7 +273,7 @@ struct NotificationsSettingsView: View {
+                 Section {
+                     enabledSwitch
+                 } footer: { HQSectionFooter {
+-                    Text(model.outsideShown ? "Off silences everything below, including Outside Chats." : "Off silences every notification below.")
++                    Text("Applies to all signed-in Hermes gateways on this device. If you use two accounts at the same address, only one receives alerts at a time.")
+                 } }
+             }
+ 
+@@ -343,7 +352,10 @@ struct NotificationsSettingsView: View {
+             Section {
+                 StackingValueRow(label: "While the App Is Closed", value: model.pushTitle, valueID: "notifications.push")
+                     .hqRowPadding(4)   // [mac] Stress test 2026-10-28 round 9: the list's one room on the Mac
+-                if model.canPush, model.plugin == .missing || model.plugin == .outdated {
++                if model.canPush, model.prefs.enabled, !model.denied {
++                    LabeledContent("Gateways Sending Alerts", value: String(model.registeredCount))
++                }
++                if model.canPush, model.app?.readOnlyGateway != true, model.plugin == .missing || model.plugin == .outdated {
+                     Button(model.addOnButton) {
+                         model.askBot()
+                     }
+diff --git a/App/Notifications/PushRegistrar.swift b/App/Notifications/PushRegistrar.swift
+index 0e7493d..afa2127 100644
+--- a/App/Notifications/PushRegistrar.swift
++++ b/App/Notifications/PushRegistrar.swift
+@@ -1,8 +1,6 @@
+ // Remote notifications through the gateway's hermes-hq-push plugin (port of the web app's HermesPush, build 240). The
+-// plugin is optional: without it (404 on both names) local alerts keep working. One registration at a time, for the
+-// signed-in account only (push comes from one gateway: a switch removes this device from the gateway left). State keeps
+-// the web app's UserDefaults keys, so an update from it carries over. Never logs tokens, keys or alert text: AppLog gets
+-// content-free breadcrumbs only.
++// One device registration per signed-in Hermes gateway. Only the focused account
++// provides UI state and interactive callbacks. No credentials enter defaults.
+ 
+ import UIKit
+ import UserNotifications
+@@ -39,6 +37,19 @@ import UserNotifications
+     /// can finish in the background, after the bot installed the add-on, while the page shows "Add-on Needed").
+     nonisolated static let didRegister = Notification.Name("HQPushDidRegister")
+ 
++    struct Destination {
++        let account: String
++        let address: String
++        let call: Call
++        let outside: Bool
++        let writable: Bool
++        var sleeping = false
++    }
++
++    // Rebuilt from the account store each pass. Each call captures only its own session.
++    var destinations: (() -> [Destination])?
++    private var retiring: Set<String> = []
++    private var deleting: Set<String> = []
+     private let defaults: UserDefaults
+     private let answersVault: PushAnswersVault
+     private var epoch = UUID()
+@@ -103,10 +114,15 @@ import UserNotifications
+     }
+ 
+     func setOwner(_ owner: String?) {
++        if let owner { retiring.remove(owner) }
+         guard owner != self.owner else { return }
+         self.owner = owner
+         epoch = UUID(); absentUntil = .distantPast; legacyStatus = false; lastPluginState = .unknown; lastPluginVersion = nil
+-        if let owner { ledger.adopt(owner); ledger.switchTo(owner); save() }
++        liveStepsOffered = false
++        taskIdeasServed = false
++        if let owner, call != nil { ledger.adopt(owner) }
++        ledger.focus(owner)
++        save()
+     }
+ 
+     private func save() {
+@@ -121,6 +137,26 @@ import UserNotifications
+     func delivers(_ kind: String) -> Bool { active && PushPolicy.delivers(kind, kinds: ledger.kinds) }
+     /// The account an alert's answer may go to (nil: none here).
+     func sender(_ tag: String?) -> String? { ledger.sender(tag) }
++    var deliveryCount: Int { ledger.holders.filter { !ledger.delivery($0).isEmpty }.count }
++
++    func delivers(_ kind: String, account: String) -> Bool {
++        PushPolicy.delivers(kind, kinds: ledger.delivery(account))
++    }
++
++    func detach() {
++        call = nil
++        setOwner(nil)
++    }
++
++    func retire(_ account: String) {
++        retiring.insert(account)
++        epoch = UUID()
++        answers.drop(owner: account)
++        if ledger.needsRemoval(account) { ledger.removal(account, status: 0) }
++        PushSealKeys.remove(account)
++        PushFaces.remove(account: account)
++        save()
++    }
+ 
+     private func remember(_ route: String, for account: String) {
+         guard routes[account] != route else { return }
+@@ -129,7 +165,18 @@ import UserNotifications
+         defaults.set(routes, forKey: "hermes.push.routes")
+     }
+ 
++    private static func acceptsRegistration(_ body: [String: Any]?) -> Bool {
++        guard let body, body["ok"] as? Bool == true, body["seal"] as? Bool == true,
++              body["enabled"] == nil || body["enabled"] as? Bool == true,
++              body["kinds"] == nil || body["kinds"] is [String] else { return false }
++        if let delivery = body["delivery"] {
++            guard let name = delivery as? String, !["", "off", "none", "disabled"].contains(name.lowercased()) else { return false }
++        }
++        return true
++    }
++
+     private func probe(_ call: Call, account: String) async -> (status: Int, body: [String: Any]?) {
++        let admitted = epoch
+         var result = await call(PushPolicy.route + "/status", "GET", nil)
+         var legacy = false
+         if result.status == 404 {
+@@ -137,29 +184,32 @@ import UserNotifications
+             if old.status != 404 { result = old; legacy = old.status == 200 }
+         }
+         if result.status == 200 { remember(legacy ? PushPolicy.legacyRoute : PushPolicy.route, for: account) }
++        guard epoch == admitted, self.owner == account, !retiring.contains(account) else { return result }
+         legacyStatus = legacy
++        guard result.status == 200, Self.acceptsRegistration(result.body),
++              NotificationPrefs.load(defaults).enabled else { return result }
+         // [drafts] An add-on with draft_message gives it to bots only once an app that draws the card says so.
+-        if result.status == 200, !legacy, DraftCards.cardsUntold(result.body) {
++        if epoch == admitted, !legacy, DraftCards.cardsUntold(result.body) {
+             let told = await call(PushPolicy.route + DraftCards.cardsPath, "PUT", nil)
+             AppLog.note("drafts", "told the add-on this app draws draft cards (\(told.status))")
+         }
+         // [shopping] The same for show_products and order_card: offered to bots once an app that draws the cards says so.
+-        if result.status == 200, !legacy, ShoppingCards.cardsUntold(result.body) {
++        if epoch == admitted, !legacy, ShoppingCards.cardsUntold(result.body) {
+             let told = await call(PushPolicy.route + ShoppingCards.cardsPath, "PUT", nil)
+             AppLog.note("shopping", "told the add-on this app draws shopping cards (\(told.status))")
+         }
+         // [travel] The same for show_flights and show_hotels: offered to bots once an app that draws the cards says so.
+-        if result.status == 200, !legacy, TravelCards.cardsUntold(result.body) {
++        if epoch == admitted, !legacy, TravelCards.cardsUntold(result.body) {
+             let told = await call(PushPolicy.route + TravelCards.cardsPath, "PUT", nil)
+             AppLog.note("travel", "told the add-on this app draws travel cards (\(told.status))")
+         }
+         // [asks] The same for ask_to_act: offered to bots once an app that draws the card says so.
+-        if result.status == 200, !legacy, AskCards.cardsUntold(result.body) {
++        if epoch == admitted, !legacy, AskCards.cardsUntold(result.body) {
+             let told = await call(PushPolicy.route + AskCards.cardsPath, "PUT", nil)
+             AppLog.note("asks", "told the add-on this app draws ask cards (\(told.status))")
+         }
+         // [alerts] The same for notify_message: offered to bots once an app that draws rich notification cards says so.
+-        if result.status == 200, !legacy, MessageAlertCards.cardsUntold(result.body) {
++        if epoch == admitted, !legacy, MessageAlertCards.cardsUntold(result.body) {
+             let told = await call(PushPolicy.route + MessageAlertCards.cardsPath, "PUT", nil)
+             AppLog.note("alerts", "told the add-on this app draws alert cards (\(told.status))")
+         }
+@@ -190,9 +240,11 @@ import UserNotifications
+     // MARK: APNs token
+ 
+     func received(token data: Data) {
++        let previous = token
+         token = data.map { String(format: "%02x", $0) }.joined()
+         AppLog.note("push", "apns token")
+         finishTokenWait()
++        if previous != nil, previous != token, destinations != nil { sync() }
+     }
+ 
+     func failed() {
+@@ -227,6 +279,14 @@ import UserNotifications
+ 
+     /// After sign-in, and whenever permission or preferences change. Saved answers go first.
+     func sync() {
++        // Invalidate in-flight checks immediately on disable, before an outstanding
++        // status/token request can re-enable this device.
++        if !NotificationPrefs.load(defaults).enabled {
++            epoch = UUID()
++            // A slow/offline gateway can still have an old token. Stop opening
++            // its previews now, even if the DELETE cannot be delivered yet.
++            for tag in ledger.holders { PushSealKeys.remove(tag) }
++        }
+         Task { @MainActor in
+             await flush()
+             guard !syncing else { syncAgain = true; return }
+@@ -245,7 +305,9 @@ import UserNotifications
+             PushSealKeys.remove(owner)
+             PushFaces.remove(account: owner)
+         }
+-        owner = nil; epoch = UUID(); answers = PushAnswers(); ledger.clear(); save(); retry = !ledger.owed.isEmpty
++        if let owner { retiring.insert(owner); answers.drop(owner: owner) }
++        owner = nil; epoch = UUID(); ledger.clear(); save(); retry = !ledger.owed.isEmpty
++        liveStepsOffered = false; taskIdeasServed = false
+         lastPluginState = .unknown; lastPluginVersion = nil
+     }
+ 
+@@ -265,18 +327,68 @@ import UserNotifications
+     /// One registration pass (`sync` runs it after saved answers; tests call it directly).
+     func register() async {
+         guard !removing else { registerAfterRemoval = true; return }
+-        guard canPush, let call, let owner else { return }
++        guard canPush else { return }
+         let admitted = epoch
+         let authorized = await isAuthorized()
+         guard epoch == admitted else { return }
+-        guard authorized, NotificationPrefs.load(defaults).enabled else { return await unregister() }
+-        guard Date() >= absentUntil else { retry = ledger.needsRemoval(owner); return }
++        var targets = destinations?() ?? []
++        if destinations == nil, let owner, let call {
++            targets = [Destination(account: owner, address: owner, call: call, outside: outsideChats(), writable: true)]
++        }
++        targets.removeAll { retiring.contains($0.account) }
++        let enabled = authorized && NotificationPrefs.load(defaults).enabled
++        if !enabled {
++            for tag in ledger.holders { PushSealKeys.remove(tag) }
++        }
++        // The plugin identifies devices by vendor ID. Two usernames on one
++        // address share the same slot. Revoke the old holder before replacing it.
++        let grouped = Dictionary(grouping: targets, by: { $0.address })
++        var selected: [Destination] = []
++        var failed = false
++        for group in grouped.values {
++            guard let target = group.first(where: { $0.account == owner })
++                    ?? group.first(where: { ledger.needsRemoval($0.account) }) ?? group.first else { continue }
++            let revoke = group.filter { ledger.needsRemoval($0.account) &&
++                (!enabled || !target.writable || $0.account != target.account) }
++            if !revoke.isEmpty {
++                // One DELETE settles this device on this address, never another gateway.
++                let source = revoke[0]
++                if !target.writable { PushSealKeys.remove(source.account) }
++                let result = await revokeDevice(source.account, call: source.call)
++                guard epoch == admitted else { return }
++                guard [200, 204, 404].contains(result) else { failed = true; continue }
++                for old in revoke.dropFirst() { ledger.removal(old.account, status: result) }
++                save()
++            }
++            if enabled && target.writable && !target.sleeping { selected.append(target) }
++        }
++        retry = failed
++        for target in selected.sorted(by: { $0.account == owner && $1.account != owner }) {
++            guard epoch == admitted, !removing, NotificationPrefs.load(defaults).enabled else { return }
++            await register(target, admitted: admitted)
++            guard epoch == admitted else { return }
++            failed = failed || retry
++        }
++        retry = failed
++        onStateChange?()
++        if destinations != nil { NotificationCenter.default.post(name: Self.didRegister, object: nil) }
++    }
++
++    private func register(_ target: Destination, admitted: UUID) async {
++        let owner = target.account, call = target.call
++        let focused = self.owner == owner
++        retry = false
++        if focused {
++            guard Date() >= absentUntil else { retry = ledger.needsRemoval(owner); return }
++        }
+         let status = await probe(call, account: owner)
+         guard epoch == admitted else { return }
+-        lastPluginState = PushPolicy.pluginState(status: status.status, body: status.body, legacy: legacyStatus)
+-        lastPluginVersion = status.status == 200 ? (status.body?["pluginVersion"] as? String) : nil
+-        liveStepsOffered = status.status == 200 && PushPolicy.liveSteps(status.body)
+-        onStateChange?()
++        if focused {
++            lastPluginState = PushPolicy.pluginState(status: status.status, body: status.body, legacy: legacyStatus)
++            lastPluginVersion = status.status == 200 ? (status.body?["pluginVersion"] as? String) : nil
++            liveStepsOffered = status.status == 200 && PushPolicy.liveSteps(status.body)
++            onStateChange?()
++        }
+         guard status.status == 200 else {
+             // Transient offline / 5xx / 429 must not trigger the 10-minute absence lockout: retry on next foreground/sync.
+             if status.status == 0 || status.status >= 500 || status.status == 429 {
+@@ -284,23 +396,35 @@ import UserNotifications
+                 AppLog.note("push", "plugin status transient (\(status.status))")
+                 return
+             }
+-            absentUntil = Date().addingTimeInterval(600); ledger.unavailable(); save(); retry = ledger.needsRemoval(owner)
++            if focused { absentUntil = Date().addingTimeInterval(600); ledger.unavailable() }
++            else if ledger.needsRemoval(owner) { ledger.removal(owner, status: 0) }
++            save(); retry = ledger.needsRemoval(owner)
+             AppLog.note("push", "plugin absent (\(status.status))")
+             return
+         }
+-        ledger.advertised(PushPolicy.kinds(status.body)); save()
+-        guard let token = await deviceToken() else { retry = ledger.needsRemoval(owner); return }
+-        guard epoch == admitted else { return }
++        guard Self.acceptsRegistration(status.body) else {
++            if ledger.needsRemoval(owner) {
++                PushSealKeys.remove(owner)
++                _ = await revokeDevice(owner, call: call)
++            }
++            retry = ledger.needsRemoval(owner)
++            return
++        }
++        if focused { ledger.advertised(PushPolicy.kinds(status.body)); save() }
++        guard let token = await deviceToken() else { retry = true; return }
++        guard epoch == admitted, !removing, !retiring.contains(owner), NotificationPrefs.load(defaults).enabled else { return }
++        guard let key = PushSealKeys.key(for: owner) else { retry = true; return }
+         let prefs = NotificationPrefs.load(defaults)
+         let kinds = PushPolicy.enabledKinds(status.body, preferences: prefs.kinds)
+         var asked = Dictionary(uniqueKeysWithValues: ["turnDone", "approval"].map { ($0, kinds.contains($0)) })
+-        asked["outside"] = outsideChats() && prefs.kinds["outside"] != false
++        asked["outside"] = target.outside && prefs.kinds["outside"] != false
+         if PushPolicy.kinds(status.body).contains("input") { asked["input"] = kinds.contains("input") }   // [prompt-alerts]
+         var body: [String: Any] = ["token": token, "environment": environment, "topic": Bundle.main.bundleIdentifier ?? "",
+                                    "account": owner, "profile": "*", "kinds": asked,
+                                    "previews": prefs.previews]
+-        if PushPolicy.seals(status.body), let key = PushSealKeys.key(for: owner) { body["seal"] = key.base64EncodedString() }
+-        ledger.attempt(owner); save()
++        body["seal"] = key.base64EncodedString()
++        if focused { ledger.attempt(owner) } else { ledger.owe(owner) }
++        save()
+         puttingCount += 1
+         let result = await send(call, account: owner, "/devices/" + Self.deviceID, "PUT", body)
+         puttingCount -= 1
+@@ -308,11 +432,15 @@ import UserNotifications
+             let waiters = putWaiters; putWaiters.removeAll(); waiters.forEach { $0.resume() }
+         }
+         guard epoch == admitted else { return }
+-        if result.status == 200 { ledger.registered(owner, kinds: kinds); save() }
++        if result.status == 200 {
++            if focused { ledger.registered(owner, kinds: kinds) }
++            else { ledger.backgroundRegistered(owner, kinds: kinds) }
++            save()
++        }
+         retry = result.status != 200
+         AppLog.note("push", result.status == 200 ? "registered" : "registration failed (\(result.status))")
+         onStateChange?()
+-        NotificationCenter.default.post(name: Self.didRegister, object: nil)
++        if focused && destinations == nil { NotificationCenter.default.post(name: Self.didRegister, object: nil) }
+     }
+ 
+     /// Is the signed-in gateway's plugin one this build can use? Asked whatever the settings are (the setup offer and
+@@ -323,6 +451,12 @@ import UserNotifications
+         let status = await probe(call, account: owner)
+         guard epoch == admitted else { return (.unknown, false, false) }
+         let state = PushPolicy.pluginState(status: status.status, body: status.body, legacy: legacyStatus)
++        if status.status == 200, !Self.acceptsRegistration(status.body), ledger.needsRemoval(owner) {
++            epoch = UUID()
++            PushSealKeys.remove(owner)
++            _ = await revokeDevice(owner, call: call)
++            guard self.owner == owner else { return (.unknown, false, false) }
++        }
+         let becameReady = state == .ready && lastPluginState != .ready
+         lastPluginState = state
+         lastPluginVersion = status.status == 200 ? (status.body?["pluginVersion"] as? String) : nil
+@@ -336,31 +470,31 @@ import UserNotifications
+         return (state, PushPolicy.desktopThemes(status.body), PushPolicy.restartGuard(status.body))
+     }
+ 
+-    /// Sign-out, a gateway switch or notifications turned off: stop this gateway pushing to the device.
++    /// Explicit removal, independent of which gateway has focus when the answer arrives.
+     func unregister() async {
+         epoch = UUID(); absentUntil = .distantPast
+         guard let owner, ledger.needsRemoval(owner) else { retry = false; return }
+-        let admitted = epoch
+-        // This gateway's call, taken now: a switch made while an older PUT finishes sets the next gateway's.
+-        let call = self.call
++        _ = await revokeDevice(owner, call: call)
++        retry = ledger.needsRemoval(owner)
++        onStateChange?()
++    }
++
++    private func revokeDevice(_ account: String, call: Call?) async -> Int {
++        guard deleting.insert(account).inserted else { return 0 }
+         removingCount += 1
+         defer {
++            deleting.remove(account)
+             removingCount -= 1
+             if removingCount == 0 { registerAfterRemovalIfAsked() }
+         }
+-        ledger.removal(owner, status: 0); save(); retry = true
+-        // An older PUT must finish before DELETE, or it could register this device again.
++        ledger.removal(account, status: 0); save(); retry = true
+         while putting { await withCheckedContinuation { putWaiters.append($0) } }
+-        guard let call else { return }
+-        let result = await send(call, account: owner, "/devices/" + Self.deviceID, "DELETE", nil)
+-        // Audit 14-1: the answer is kept even when it came after the sign-out or switch that asked for it (their 4 s
+-        // budget ends first on a slow connection): a removal that went through is no longer owed. No registration ran
+-        // meanwhile (`removing` holds it), so nothing newer is undone.
+-        ledger.removal(owner, status: result.status); save()
+-        AppLog.note("push", "unregistered (\(result.status))")
+-        guard epoch == admitted else { return }
+-        retry = ledger.needsRemoval(owner)
+-        onStateChange?()
++        guard let call else { return 0 }
++        let device = Self.deviceID
++        GatewayWritePolicy.revocableDevice.set(device)
++        let result = await send(call, account: account, "/devices/" + device, "DELETE", nil)
++        ledger.removal(account, status: result.status); save()
++        return result.status
+     }
+ 
+     private func registerAfterRemovalIfAsked() {
+@@ -379,11 +513,10 @@ import UserNotifications
+     /// A saved account removed from this phone (not the one in use): its answers, seal key and faces go; an owed removal
+     /// is settled through `call`, a request made with that account's own session.
+     func forget(_ account: String, call: Call?) async {
+-        answers.drop(owner: account); save()
+-        PushSealKeys.remove(account)
+-        PushFaces.remove(account: account)
+-        guard let call else { return }
+-        await removeDevice(from: account, call: call)
++        retire(account)
++        guard ledger.needsRemoval(account) else { return }
++        _ = await revokeDevice(account, call: call)
++        if let owner, owner != account, destinations != nil { sync() }
+     }
+ 
+     /// A gateway this phone left without its client (Add Gateway signed in elsewhere first): its owed removal is sent
+@@ -392,10 +525,7 @@ import UserNotifications
+     @discardableResult
+-    func removeDevice(from account: String, call: Call) async -> Int {
++    func removeDevice(from account: String, call: @escaping Call) async -> Int {
+         guard account != owner, ledger.needsRemoval(account) else { return 0 }
+-        let result = await send(call, account: account, "/devices/" + Self.deviceID, "DELETE", nil)
+-        ledger.removal(account, status: result.status); save()
+-        AppLog.note("push", "left a gateway (\(result.status))")
+-        return result.status
++        return await revokeDevice(account, call: call)
+     }
+ 
+     // MARK: Approve / Deny from an alert
+@@ -573,7 +703,7 @@ extension PushRegistrar: LiveStepsRelay {
+     /// with the signed-in gateway and its add-on says it can (`liveSteps`); the add-on refuses a device it doesn't know.
+     /// Never logs the token or the steps.
+     func handOverSteps(_ start: LiveStepsHandOver) async {
+-        guard canPush, let call, let owner, liveStepsOffered, NotificationPrefs.load(defaults).enabled else { return }
++        guard canPush, active, let call, let owner, liveStepsOffered, NotificationPrefs.load(defaults).enabled else { return }
+         let trail: [String: Any] = ["step": start.trail.step ?? NSNull(), "recent": start.trail.recent, "steps": start.trail.steps]
+         let body: [String: Any] = ["token": start.token, "profile": start.profile, "session": start.session ?? "",
+                                    "startedAt": start.startedAt.timeIntervalSinceReferenceDate, "trail": trail]
+diff --git a/App/Questions/ChatPromptsController.swift b/App/Questions/ChatPromptsController.swift
+index 0e9cc60..5eb1bbf 100644
+--- a/App/Questions/ChatPromptsController.swift
++++ b/App/Questions/ChatPromptsController.swift
+@@ -176,7 +176,7 @@ import UIKit
+             allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
+             leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: first.unconfirmed ? "Status unconfirmed" : chat?.botName,
+             kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk,
+-            target: first.target, readOnly: first.respondInOpenClaw || first.unconfirmed || (first.target == nil && first.answering == nil && !first.leaving
++            target: first.target, readOnly: chat?.gatewayLocked == true || first.respondInOpenClaw || first.unconfirmed || (first.target == nil && first.answering == nil && !first.leaving
+                 && (prompting is LiveChatSession || prompting is GroupRoomSession)), offeredChoices: first.offeredChoices,
+             respondInOpenClaw: first.respondInOpenClaw)
+     }
+@@ -459,6 +459,7 @@ import UIKit
+ 
+     private func answer(_ id: String, _ choice: ApprovalChoice, reason: String? = nil, expectedDigest: String? = nil,
+                         expectedTarget: ServerRequestCenter.ApprovalTarget? = nil, source: ApprovalAnswerSource = .button) {
++        guard chat?.gatewayLocked != true else { return }
+         // Freeze the displayed incarnation before scheduling work, including confirmations across runtime changes.
+         let target = expectedTarget ?? prompting.approvalTarget(id)
+         if prompting is LiveChatSession || prompting is GroupRoomSession { guard target != nil else { return } }
+@@ -511,6 +512,10 @@ import UIKit
+ 
+     private func updateDock(animated: Bool) {
+         guard let chat else { return }
++        if chat.gatewayLocked {
++            if dock != nil { dock = nil; chat.setDock(nil, for: .question, animated: false) }
++            return
++        }
+         if prompts.clarify != nil { late = nil }
+         if late != nil, dock?.later == true { return }
+         if let clarify = prompts.clarify {
+@@ -636,6 +641,7 @@ import UIKit
+     }
+ 
+     func dockSend(_ dock: QuestionDockView) {
++        guard chat?.gatewayLocked != true else { return }
+         guard dock.sending == .none else { return }
+         if dock.later { return sendLater(dock) }
+         dock.sending = .send
+@@ -655,6 +661,7 @@ import UIKit
+     }
+ 
+     func dockSkip(_ dock: QuestionDockView) {
++        guard chat?.gatewayLocked != true else { return }
+         guard dock.sending == .none else { return }
+         if dock.later { return closeLater() }
+         // Skip cancels every question, so answers already given would be lost: it asks first.
+@@ -671,6 +678,7 @@ import UIKit
+     }
+ 
+     private func skip(_ dock: QuestionDockView) {
++        guard chat?.gatewayLocked != true else { return }
+         guard dock.sending == .none else { return }
+         dock.sending = .skip
+         dock.endEditing(true)
+@@ -809,6 +817,7 @@ import UIKit
+     /// The oldest untucked prompt, when this chat is on screen and nothing else is presented over it (Q14). Behind
+     /// another sheet (Info, a step, Show All, an alert) it waits and comes up as soon as that one goes.
+     private func presentNextIfPossible(preferring preferred: String? = nil) {
++        guard chat?.gatewayLocked != true else { return }
+         let next = preferred.flatMap { id in prompts.values.first { $0.id == id } } ?? prompts.values.first { !sheets.isTucked($0.id) }
+         guard presented == nil, let chat, chat.view.window != nil, chat.navigationController?.topViewController === chat,
+               let next, let nav = sheets.navigation(next.id) else {
+@@ -887,6 +896,7 @@ import UIKit
+     /// Primary or the red decline. The sheet stays up, its text kept, until the answer is sent; the request's removal
+     /// then dismisses it (and the store clears the text). A failure re-enables it (§2.3, §4.7).
+     func promptSheet(_ sheet: PromptSheetController, answer value: String) {
++        guard chat?.gatewayLocked != true else { return }
+         let id = sheet.prompt.id
+         guard !answering.contains(id) else { return }
+         answering.insert(id)
+diff --git a/App/Settings/AppModel+Settings.swift b/App/Settings/AppModel+Settings.swift
+index ecbc0e3..ed5b06d 100644
+--- a/App/Settings/AppModel+Settings.swift
++++ b/App/Settings/AppModel+Settings.swift
+@@ -183,8 +183,7 @@ import UIKit
+             // [offline] §3.4: this phone's saved app data must open for the account, or the switch is not made.
+             try await AccountStorage.checkOffMain(account, switching: true)
+             guard switchEpoch == op, model.account?.id == leavingId else { return }
+-            // [notifications] Push comes from one gateway: on full switches await removal (<= 4 s); on fast All Gateways
+-            // focus hops, hand off push removal asynchronously so a slow outgoing gateway never blocks opening another bot.
++            // Detach foreground callbacks while leaving subscriptions in place.
+             await model.screenLeaving()               // [screen] an open Screen in control hands back before the client ends
+             guard switchEpoch == op, model.account?.id == leavingId else { return }
+             if preserveLists && keepPool {
+@@ -271,6 +270,7 @@ import UIKit
+     /// (integration) the other streams' per-account copies, as Sign Out deletes them for the account in use.
+     static func purge(_ account: GatewayAccount) {
+         LinkedBotLinks.forget(account)
++        HQArchiveStore.purge(account.id)
+         TranscriptCache.shared.purge(account: account.id)
+         AttachmentCenter.signedOut(accountId: account.id)                 // [attachments] drafts, phone copies, media
+         MemoDisk.flush(); MemoPaths.purge(accountId: account.id)          // VOICE: recordings, drafts, played memos
+@@ -454,7 +454,7 @@ extension AppModel: SettingsServices {
+     func adoptSignedInAccount(_ account: GatewayAccount) {
+         // [notifications] The old gateway's alerts go and this phone leaves its push list with that account's own
+         // session (its client already ended with the sign-in).
+-        notificationsLeftForAdded(stored: self.account.flatMap { signIn.store.stored($0) })
++        notificationsLeftForAdded()
+         activateSwitched(account)
+         settingsHub.switcher.switched(to: account.id)
+         settingsHub.accountsChanged()
+diff --git a/App/Settings/BackupResetPage.swift b/App/Settings/BackupResetPage.swift
+index d1fed37..0cc8956 100644
+--- a/App/Settings/BackupResetPage.swift
++++ b/App/Settings/BackupResetPage.swift
+@@ -26,6 +26,9 @@ struct BackupResetPageView: View {
+     var body: some View {
+         List { Group {
+             BackupResetSection(model: model, actions: actions, includeClearModels: true)
++            if let app = model.services as? AppModel, let account = app.account, !account.isOpenClaw {
++                HQArchiveSection(app: app, account: account).id(account.id)
++            }
+         }.hqMacSettingsRowInsets() }
+         .hqMacForm(settings: true)
+         .hqGroupedPage()
+diff --git a/App/Settings/GatewayPageView.swift b/App/Settings/GatewayPageView.swift
+index 16f7661..48909f9 100644
+--- a/App/Settings/GatewayPageView.swift
++++ b/App/Settings/GatewayPageView.swift
+@@ -9,6 +9,7 @@ import UIKit
+ final class GatewayPageModel {
+     var rows: [GatewayAccountRow] = []
+     var editing = false
++    var locked = false
+     var failure: String?
+     var switching: String?
+     /// The row whose removal (its gateway's logout, up to 6 s) is running.
+@@ -73,13 +74,14 @@ final class GatewayPageModel {
+         let available = check?.updateAvailable == true
+             ? (check?.sourceVersion ?? check?.rollbackTo).map { "\(HermesUpdateEnd.normalized($0)) available" } ?? "Update available" : nil
+         guard version != nil || available != nil else { return nil }
+-        let readOnly = row.isCurrent && ((services as? AppModel)?.readOnlyGateway ?? false)
++        let readOnly = row.account.locallyReadOnly || (services as? AppModel)?.forcedReadOnly == true
+         return GatewayRowUpdate(version: version.map { "Hermes \(HermesUpdateEnd.normalized($0))" }, available: available, run: nil,
+                                 update: available != nil && row.hasSession && !readOnly && (!nous || agent != nil)
+                                     ? { [weak self] in self?.updateHermes(row) } : nil)
+     }
+ 
+     func updateHermes(_ row: GatewayAccountRow) {
++        guard !row.account.locallyReadOnly, (services as? AppModel)?.forcedReadOnly != true else { return }
+         if CloudGatewayFlow.isCloud(row.account.baseURL) {
+             // Nous agent: the Nous reinstall (the agent page's Update); one Hermes Cloud hasn't listed gets no Update.
+             guard let cloud, let agent = cloudAgent(row) else { return }
+@@ -136,6 +138,7 @@ final class GatewayPageModel {
+             #endif
+             cloud?.appear()
+         }
++        locked = (services as? AppModel)?.readOnlyGateway == true
+         signedOut = (services as? AppModel)?.offlineHub.sessionEnded ?? false
+         allGateways = AllGatewaysMode.isOn
+         onTitleChange?(pageTitle)
+@@ -147,9 +150,8 @@ final class GatewayPageModel {
+     var footer: String {
+         if let failure { return failure }
+         return rows.count > 1
+-            // Push comes from one gateway (MEM gateway-switcher): the footer says so (UX study #268).
+             ? "Each gateway keeps its own chats, drafts and sign-in on this \(DeviceWord.name). Switching doesn’t sign you out. "
+-                + "Alerts come only from the gateway in use."
++                + "Signed-in Hermes gateways can send alerts even when you switch."
+             // [gateway-rows] A sentence (design pick 25 as approved): Add Gateway… is the row right above it.
+             : "Each gateway keeps its own chats, drafts and sign-in."
+     }
+@@ -184,7 +186,7 @@ final class GatewayPageModel {
+         if rows.contains(where: { $0.account.isOpenClaw }) {
+             return "Show bots from every signed-in Hermes gateway grouped together in one list. OpenClaw gateways stay separate in the gateway switcher."
+         }
+-        return "Show bots from every signed-in gateway grouped together in one list. Gateway tools, settings and alerts follow the active gateway."
++        return "Show bots from every signed-in gateway grouped together in one list. Gateway tools and settings follow the active gateway."
+     }
+ 
+     // MARK: Actions
+@@ -434,13 +436,14 @@ final class GatewayPageController: UIHostingController<HQScaledRoot<GatewayPageV
+ 
+ struct GatewayPageView: View {
+     @Bindable var model: GatewayPageModel
++    @State private var unlock: GatewayAccount?
+ 
+     var body: some View {
+         ScrollViewReader { proxy in
+         List { Group {
+             // Hosted by Nous: the agent itself comes first (its power and settings), then the gateway's own sections.
+             if let url = model.currentCloudURL, let cloud = model.cloud {
+-                CloudGatewayPanel(model: cloud, host: url)
++                CloudGatewayPanel(model: cloud, host: url).disabled(model.locked)
+             }
+             Section {
+                 ForEach(model.rows) { row in
+@@ -500,6 +503,28 @@ struct GatewayPageView: View {
+                     .foregroundStyle(model.failure == nil ? Color.hqLabel2 : Color.hqRed)
+             } }
+ 
++            if let app = model.services as? AppModel, let current = model.current {
++                Section {
++                    Toggle("Read-only gateway", isOn: Binding(get: { model.locked }, set: { on in
++                        if on { app.setGatewayLock(true, for: current.account) }
++                        else { unlock = current.account }
++                    }))
++                    .tint(Color.hqTint)
++                    .disabled(app.forcedReadOnly || model.switching != nil || model.signedOut)
++                    .accessibilityIdentifier("gateway.read-only")
++                    .alert("Allow changes on this gateway?", isPresented: Binding(
++                        get: { unlock != nil }, set: { if !$0 { unlock = nil } }
++                    ), presenting: unlock) { account in
++                        Button("Keep Read-only", role: .cancel) {}
++                        Button("Allow Changes") { app.setGatewayLock(false, for: account) }
++                    } message: { account in
++                        Text("You’ll be able to send messages, answer requests and change settings on \(account.label).")
++                    }
++                } footer: { HQSectionFooter {
++                    Text("Browse \(current.title) on this \(DeviceWord.name) without sending messages, answering requests or changing gateway settings.")
++                } }
++            }
++
+             if model.canShowAllGateways {
+                 Section {
+                     Toggle(isOn: Binding(get: { model.allGateways }, set: { model.setAllGateways($0) })) {
+@@ -628,7 +653,7 @@ struct GatewayPageView: View {
+             }
+ 
+             if let url = model.currentCloudURL, let cloud = model.cloud {
+-                CloudGatewayDeleteSection(model: cloud, host: url)
++                CloudGatewayDeleteSection(model: cloud, host: url).disabled(model.locked)
+             }
+ 
+             Section {
+diff --git a/App/Settings/HQArchive.swift b/App/Settings/HQArchive.swift
+new file mode 100644
+index 0000000..de0e9b4
+--- /dev/null
++++ b/App/Settings/HQArchive.swift
+@@ -0,0 +1,372 @@
++// A copy for reading on this device. Imported rows never enter a chat, upload
++// queue, settings store, rich text renderer or command dispatcher.
++import CryptoKit
++import Darwin
++import Foundation
++import SwiftUI
++import UniformTypeIdentifiers
++
++nonisolated struct HQArchive: Codable, Identifiable, Sendable {
++    struct Line: Codable, Sendable {
++        let user: Bool
++        let text: String
++    }
++
++    struct Item: Codable, Identifiable, Sendable {
++        let id: UUID
++        let title: String
++        let lines: [Line]
++        let partial: Bool
++    }
++
++    var id = UUID()
++    let owner: String
++    let profiles: Set<String>
++    var items: [Item] = []
++    var skipped = 0
++
++    static func digest(_ account: String) -> String {
++        SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
++    }
++
++    enum Failure: Error { case unsupported, changed, limit }
++
++    // Walk only fixed paths below the opened folder. Never resolve a filename
++    // from an attachment or follow a symlink, even if the picker URL changes.
++    private nonisolated final class Folder {
++        let fd: Int32
++
++        init(_ fd: Int32) throws {
++            guard fd >= 0 else { throw Failure.unsupported }
++            self.fd = fd
++        }
++        deinit { close(fd) }
++
++        func child(_ name: String) throws -> Folder? {
++            guard HQArchive.valid(name) else { throw Failure.unsupported }
++            let next = openat(fd, name, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
++            if next < 0 && errno == ENOENT { return nil }
++            return try Folder(next)
++        }
++
++        func names() throws -> [String] {
++            let copy = dup(fd)
++            guard copy >= 0 else { throw Failure.unsupported }
++            guard let dir = fdopendir(copy) else { close(copy); throw Failure.unsupported }
++            defer { closedir(dir) }
++            var names: [String] = []
++            while true {
++                errno = 0
++                guard let entry = readdir(dir) else {
++                    if errno != 0 { throw Failure.unsupported }
++                    return names.sorted()
++                }
++                let length = Int(entry.pointee.d_namlen)
++                let name = withUnsafeBytes(of: entry.pointee.d_name) { String(bytes: $0.prefix(length), encoding: .utf8) }
++                guard let name else { throw Failure.unsupported }
++                if name == "." || name == ".." { continue }
++                guard HQArchive.valid(name), names.count < 1500 else { throw Failure.limit }
++                names.append(name)
++            }
++        }
++
++        func read(_ name: String, remaining: inout Int) throws -> Data? {
++            guard HQArchive.valid(name) else { throw Failure.unsupported }
++            let file = openat(fd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
++            if file < 0 && errno == ENOENT { return nil }
++            guard file >= 0 else { throw Failure.unsupported }
++            let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
++            defer { try? handle.close() }
++            var before = stat(), after = stat()
++            guard fstat(file, &before) == 0, before.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), before.st_nlink == 1,
++                  before.st_size > 0, before.st_size <= off_t(min(8 << 20, remaining)) else { throw Failure.limit }
++            let size = Int(before.st_size)
++            remaining -= size
++            guard let bytes = try handle.read(upToCount: size + 1), bytes.count == size,
++                  fstat(file, &after) == 0, after.st_size == before.st_size,
++                  after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec,
++                  after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec else { throw Failure.changed }
++            return bytes
++        }
++    }
++
++    private static func valid(_ s: String) -> Bool {
++        !s.isEmpty && s.utf8.count <= 512 && s != "." && s != ".." && !s.contains("/") && !s.contains("\\")
++            && s.rangeOfCharacter(from: .controlCharacters) == nil
++    }
++
++    private nonisolated struct DraftFile: Decodable {
++        nonisolated struct Chat: Decodable {
++            nonisolated struct Row: Decodable { let text: String? }
++            let profile: String
++            let text: String?
++            let items: [Row]?
++        }
++        let v: Int
++        let chats: [String: Chat]
++    }
++
++    private nonisolated struct Room: Decodable {
++        nonisolated struct Entry: Decodable {
++            nonisolated struct Author: Decodable { let kind: String }
++            let from: Author
++            let text: String?
++        }
++        let name: String
++        let log: [Entry]
++    }
++
++    static func scan(_ url: URL, account: String, profiles: Set<String>) throws -> HQArchive {
++        guard url.isFileURL, !account.isEmpty, !profiles.isEmpty, profiles.count <= 1500 else { throw Failure.unsupported }
++        let access = url.startAccessingSecurityScopedResource()
++        defer { if access { url.stopAccessingSecurityScopedResource() } }
++        let root = try Folder(Darwin.open(url.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW))
++        let owner = digest(account)
++        let key = String(owner.prefix(24))
++        let known = Set(profiles.filter { valid($0) && $0 != "all" })
++        var archive = HQArchive(owner: owner, profiles: known)
++        var remaining = 24 << 20, messages = 0, output = 0
++        func add(_ title: String, _ rows: [Line], partial: Bool = false) throws {
++            guard !rows.isEmpty else { archive.skipped += 1; return }
++            messages += rows.count
++            guard archive.items.count < 1500, messages <= 30_000 else { throw Failure.limit }
++            let safe = try rows.map { line in
++                output += line.text.utf8.count
++                guard line.text.utf8.count <= 256_000, output <= 12 << 20 else { throw Failure.limit }
++                return Line(user: line.user, text: NotificationText.redact(line.text))
++            }
++            archive.items.append(Item(id: UUID(), title: String(NotificationText.redact(title).prefix(180)), lines: safe, partial: partial))
++        }
++
++        if let transcripts = try root.child("transcripts"), let folder = try transcripts.child(String(owner.prefix(20))) {
++            for name in try folder.names() {
++                try Task.checkCancellation()
++                guard let profile = name.removingPercentEncoding, known.contains(profile) else {
++                    archive.skipped += 1
++                    continue
++                }
++                guard let bot = try folder.child(name) else { throw Failure.changed }
++                for file in try bot.names() where file.hasSuffix(".hqt") {
++                    try Task.checkCancellation()
++                    guard let session = String(file.dropLast(4)).removingPercentEncoding, valid(session),
++                          let data = try bot.read(file, remaining: &remaining) else { throw Failure.unsupported }
++                    let entry = try TranscriptEntry.decode(data, importing: true)
++                    let lines = entry.messages.compactMap { message -> Line? in
++                        guard message.role == .user || message.role == .assistant else { return nil }
++                        let text = message.parts.compactMap { part -> String? in
++                            if case .text(let value) = part { return value }
++                            return nil
++                        }.joined(separator: "\n")
++                        return text.isEmpty ? nil : Line(user: message.role == .user, text: text)
++                    }
++                    try add("\(profile) · \(session)", lines, partial: entry.partial || entry.stale)
++                }
++            }
++        }
++
++        for kind in ["drafts", "queues"] {
++            guard let folder = try root.child(kind), let data = try folder.read(key + ".json", remaining: &remaining) else { continue }
++            let file = try JSONDecoder().decode(DraftFile.self, from: data)
++            guard file.v == 1, file.chats.count <= 500 else { throw Failure.unsupported }
++            for scope in file.chats.keys.sorted() {
++                guard let chat = file.chats[scope], known.contains(chat.profile),
++                      scope.hasPrefix(account + "|" + chat.profile + "|") else { archive.skipped += 1; continue }
++                let texts: [String]
++                if kind == "drafts", let text = chat.text { texts = [text] }
++                else if kind == "queues", let rows = chat.items, rows.count <= 500 { texts = rows.compactMap(\.text) }
++                else { throw Failure.unsupported }
++                let label = kind == "drafts" ? "Draft" : "Queued"
++                try add("\(label) · \(chat.profile)", texts.filter { !$0.isEmpty }.map { Line(user: true, text: $0) })
++            }
++        }
++
++        if let lists = try root.child("lists"), let data = try lists.read("groups-" + key + ".json", remaining: &remaining) {
++            for room in try JSONDecoder().decode([Room].self, from: data) {
++                guard room.log.count <= 10_000, room.name.utf8.count <= 512 else { throw Failure.limit }
++                try add("Group · " + room.name, room.log.compactMap { row -> Line? in
++                    guard ["member", "user"].contains(row.from.kind), let text = row.text, !text.isEmpty else { return nil }
++                    return Line(user: row.from.kind == "user", text: text)
++                })
++            }
++        }
++        guard !archive.items.isEmpty else { throw Failure.unsupported }
++        return archive
++    }
++}
++
++// One atomic index per account. Undo is conditional on the exact import shown
++// in the viewer, including across overlapping sheets and app restarts.
++struct HQArchiveStore {
++    private struct Index: Codable {
++        var version = 1
++        let current: HQArchive
++        let previous: HQArchive?
++    }
++    let account: String
++    var base: URL = URL.applicationSupportDirectory.appending(path: "HQ Imports", directoryHint: .isDirectory)
++    private var file: URL { base.appending(path: HQArchive.digest(account) + ".plist") }
++
++    private func load() throws -> Index? {
++        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
++        let index = try PropertyListDecoder().decode(Index.self, from: Data(contentsOf: file))
++        guard index.version == 1, index.current.owner == HQArchive.digest(account),
++              index.previous.map({ $0.owner == index.current.owner }) ?? true else { throw HQArchive.Failure.unsupported }
++        return index
++    }
++
++    func current() throws -> HQArchive? { try load()?.current }
++
++    private func save(_ index: Index) throws {
++        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
++        var folder = base
++        var flags = URLResourceValues()
++        flags.isExcludedFromBackup = true
++        try folder.setResourceValues(flags)
++        let encoder = PropertyListEncoder()
++        encoder.outputFormat = .binary
++        try encoder.encode(index).write(to: file, options: [.atomic, .completeFileProtection])
++    }
++
++    func commit(_ archive: HQArchive, replacing id: UUID?) throws {
++        let old = try current()
++        guard archive.owner == HQArchive.digest(account), old?.id == id, archive.id != id else { throw HQArchive.Failure.changed }
++        try save(Index(current: archive, previous: old))
++    }
++
++    func undo(_ id: UUID) throws -> HQArchive? {
++        guard let index = try load(), index.current.id == id else { throw HQArchive.Failure.changed }
++        if let old = index.previous { try save(Index(current: old, previous: nil)) }
++        else { try FileManager.default.removeItem(at: file) }
++        return index.previous
++    }
++
++    static func purge(_ account: String) { try? FileManager.default.removeItem(at: Self(account: account).file) }
++}
++
++struct HQArchiveSection: View {
++    let app: AppModel
++    let account: GatewayAccount
++    @State private var current: HQArchive?
++    @State private var showing: HQArchive?
++    @State private var picking = false
++    @State private var busy = false
++    @State private var failure: String?
++    @State private var generation = UUID()
++    @State private var confirmUndo = false
++    private var store: HQArchiveStore { HQArchiveStore(account: account.id) }
++    private var profiles: Set<String> { Set(app.bots.map(\.id)) }
++    private var available: Bool { app.account?.id == account.id && app.settingsHub.switchingTo == nil && !app.offlineHub.sessionEnded }
++
++    private func handlePicker(_ result: Result<URL, any Error>) {
++        guard available else { return }
++        switch result {
++        case .failure: failure = "Couldn’t open that folder. Choose a local copy of Application Support."
++        case .success(let url):
++            let stamp = generation, id = account.id, roster = profiles
++            busy = true
++            failure = nil
++            Task {
++                let scan = await Task.detached(priority: .userInitiated) {
++                    try HQArchive.scan(url, account: id, profiles: roster)
++                }.result
++                guard stamp == generation else { return }
++                busy = false
++                guard available, profiles == roster else { failure = "The gateway or Bot list changed. Choose the folder again."; return }
++                switch scan {
++                case .success(let archive): showing = archive
++                case .failure: failure = "No supported archive for this sign-in. Check the folder, file sizes and HQ version."
++                }
++            }
++        }
++    }
++
++    var body: some View {
++        Section {
++            Button("Import HQ 1.x Folder…") { picking = true }
++                .disabled(busy || !available)
++                .accessibilityIdentifier("settings.hq-archive.import")
++            if busy { ProgressView("Reading folder…") }
++            if let current {
++                Button("View Imported Chats (\(current.items.count))") { showing = current }
++                Button("Undo Import…", role: .destructive) { confirmUndo = true }
++            }
++            if let failure { Text(failure).foregroundStyle(Color.hqRed) }
++        } header: { HQSectionLabel { Text("HQ 1.x Archive") } } footer: { HQSectionFooter {
++            Text("Choose the Application Support folder from a backup of \(account.label). Only text is copied to this device. Chats, drafts and settings stay as they are.")
++        } }
++        .onAppear {
++            do { current = try store.current() }
++            catch { failure = "Couldn’t open this gateway’s archive." }
++        }
++        .onReceive(NotificationCenter.default.publisher(for: HQArchive.accountChanged)) { _ in
++            generation = UUID()
++            showing = nil
++            current = nil
++            picking = false
++            busy = false
++            confirmUndo = false
++        }
++        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
++            Task { @MainActor in handlePicker(result) }
++        }
++        .confirmationDialog("Remove this import and restore the previous archive if available?", isPresented: $confirmUndo, titleVisibility: .visible) {
++            Button("Undo Import", role: .destructive) {
++                guard available, let current else { return }
++                do { self.current = try store.undo(current.id); failure = nil }
++                catch { failure = "Couldn’t undo this import. Reopen Backup & Reset and try again." }
++            }
++        }
++        .sheet(item: $showing) { archive in
++            let preview = archive.id != current?.id
++            NavigationStack {
++                List {
++                    Section {
++                        Text("\(archive.items.count) conversations · \(archive.items.reduce(0) { $0 + $1.lines.count }) messages")
++                        if archive.skipped > 0 { Text("Skipped \(archive.skipped) entries without text or a matching Bot.") }
++                        Text("Text only. Files, voice recordings, tool results and settings are excluded. Queued messages won’t send.")
++                        if preview, current != nil { Text("Import replaces this device’s previous archive. You can undo this change.") }
++                    } header: { Text(account.label) }
++                    ForEach(archive.items) { item in
++                        NavigationLink {
++                            List(item.lines.indices, id: \.self) { i in
++                                VStack(alignment: .leading) {
++                                    Text(item.lines[i].user ? "You" : "Bot").font(.headline)
++                                    Text(verbatim: item.lines[i].text).textSelection(.enabled)
++                                }
++                            }.navigationTitle(item.title)
++                        } label: {
++                            VStack(alignment: .leading) {
++                                Text(verbatim: item.title)
++                                if item.partial { Text("Partial copy").font(.footnote) }
++                            }
++                        }
++                    }
++                }
++                .navigationTitle(preview ? "Review Import" : "Imported Chats")
++                .toolbar {
++                    ToolbarItem(placement: .cancellationAction) { Button(preview ? "Cancel" : "Done") { showing = nil } }
++                    if preview {
++                        ToolbarItem(placement: .confirmationAction) {
++                            Button("Import") {
++                                showing = nil
++                                guard available, archive.profiles.isSubset(of: profiles) else {
++                                    failure = "The gateway or Bot list changed. Choose the folder again."
++                                    return
++                                }
++                                do {
++                                    try store.commit(archive, replacing: current?.id)
++                                    current = archive
++                                    failure = nil
++                                } catch { failure = "Couldn’t save the archive. Reopen Backup & Reset and try again." }
++                            }.accessibilityIdentifier("settings.hq-archive.commit")
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
++
++extension HQArchive {
++    static let accountChanged = Notification.Name("HQArchiveAccountChanged")
++}
+diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
+index 5c96688..f72f529 100644
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -1465,6 +1465,7 @@ final class LiveChatSession: ChatSessionModel {
+     /// carries. [attachments] with photos and files.
+     /// The composer passes its resolved choice. Programmatic sends never opt into Auto implicitly.
+     func send(_ text: String, display: String?, attachments: [DraftAttachment] = [], mode: SendWhileBusy = .steer) {
++        guard !account.locallyReadOnly else { return }
+         if usesLinkedDraft {
+             guard !linkedDeliveryClosed, let linkedSend else { return }
+             // A retry or card must never pick up unrelated text or files from the native tray.
+@@ -1484,7 +1485,7 @@ final class LiveChatSession: ChatSessionModel {
+     }
+ 
+     func sendLinked(_ text: String, attachments: [DraftAttachment], mode: SendWhileBusy) {
+-        guard usesLinkedDraft, !linkedDeliveryClosed, !turn.busy, queuedMessages.isEmpty, linkedCanSubmit?() == true else {
++        guard !account.locallyReadOnly, usesLinkedDraft, !linkedDeliveryClosed, !turn.busy, queuedMessages.isEmpty, linkedCanSubmit?() == true else {
+             onDraftReturned?(text, "Check the linked chat before sending.")
+             return
+         }
+@@ -2203,6 +2204,7 @@ final class LiveChatSession: ChatSessionModel {
+     /// Sends a queued message now: at once when idle; while a reply runs, it moves to the head and the reply is stopped
+     /// so it goes out when the turn unwinds (the web's "Send Now").
+     func sendQueuedNow(_ id: String) {
++        guard !account.locallyReadOnly else { return }
+         guard !serverQueueHeld, !steeringIds.contains(id) else { return }
+         guard let index = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
+         AppLog.trace("send", "queued \(AppLog.tag(id)) send now (was \(index + 1) of \(queuedMessages.count)), busy=\(turn.busy)\(turn.busy ? " → stop the reply" : "")")
+@@ -2301,6 +2303,7 @@ final class LiveChatSession: ChatSessionModel {
+     }
+ 
+     func drainQueueHead() {
++        guard !account.locallyReadOnly else { return }
+         guard let head = queuedMessages.first, !isQueueParked, canDrainQueue, head.id != queueEditingId,
+               !steeringIds.contains(head.id), submittingQueueId == nil, !resumingServerQueue else { return }
+         if turn.busy {
+@@ -2334,6 +2337,7 @@ final class LiveChatSession: ChatSessionModel {
+ 
+     /// [activity] Queues a hidden goal continuation behind the running reply (docs/spec/1x-activity.md §6.4).
+     func enqueueHidden(_ text: String, display: String?, goalResume: String? = nil) {
++        guard !account.locallyReadOnly else { return }
+         queuedMessages.append(QueuedMessage(id: nextQueuedId(), text: text, hidden: true, display: display, goalResume: goalResume))
+         changes.markState()
+         scheduleFlush()
+diff --git a/HermesKit/Net/GatewayAuth.swift b/HermesKit/Net/GatewayAuth.swift
+index 0f53a89..c7a9322 100644
+--- a/HermesKit/Net/GatewayAuth.swift
++++ b/HermesKit/Net/GatewayAuth.swift
+@@ -141,6 +141,9 @@ actor GatewayAuth {
+         let route = route(of: request.url)
+         if retryOn401 { try await renewIfDue() }
+         let sentAccess = stored.nous?.accessToken
++        if GatewayLock.locked(key), !GatewayWritePolicy.allowsHTTP(request.httpMethod, path: route, body: request.httpBody) {
++            throw GatewayWritePolicy.refusal
++        }
+         let decorated = try decorate(request)
+         let (data, response) = try await transport.data(for: decorated,
+                                                         pool: pool ?? (GatewayAddress.isControlPath(route) ? .control : .bulk),
+@@ -254,6 +257,9 @@ actor GatewayAuth {
+     func prepareTransfer(_ request: URLRequest) async throws -> (URLRequest, String?) {
+         try ensureUsable()
+         try await renewIfDue()
++        if GatewayLock.locked(key), !GatewayWritePolicy.allowsHTTP(request.httpMethod, path: route(of: request.url), body: request.httpBody) {
++            throw GatewayWritePolicy.refusal
++        }
+         return (try decorate(request), stored.nous?.accessToken)
+     }
+ 
+diff --git a/HermesKit/Net/GatewayConnection.swift b/HermesKit/Net/GatewayConnection.swift
+index b210ab5..31f80ae 100644
+--- a/HermesKit/Net/GatewayConnection.swift
++++ b/HermesKit/Net/GatewayConnection.swift
+@@ -387,6 +387,7 @@ actor GatewayConnection {
+     /// Sends on the current socket (published or, for the replay, merely ready).
+     private func send(_ method: String, _ params: JSONValue, timeout: Duration, epoch: Int,
+                       approval: ApprovalDecision? = nil) async throws -> JSONValue {
++        if GatewayLock.locked(auth.key), !GatewayWritePolicy.allowsRPC(method) { throw GatewayWritePolicy.refusal }
+         func refused(_ reason: String) -> RPCError {
+             let tag = AppLog.tag(params["request_id"]?.string ?? params["session_id"]?.string ?? method)
+             AppLog.note("rpc", "\(method) \(tag) pre-write refused: \(reason)")
+@@ -1774,6 +1775,7 @@ actor GatewayConnection {
+     /// Writes one answer frame on the current socket and returns once it went out, with that socket's epoch. Throws
+     /// `RPCError.notSent` when no socket is up (nothing is queued), `connectionLost` when the send failed.
+     @discardableResult func sendAnswer(_ text: String, expectedEpoch: Int? = nil, approval: ApprovalDecision? = nil) async throws -> Int {
++        guard !GatewayLock.locked(auth.key) else { throw GatewayWritePolicy.refusal }
+         if let approval, !allowsWrite(approval) { throw RPCError.notSent(.connectionChanged) }
+         guard expectedEpoch == nil || expectedEpoch == socketEpoch else { throw RPCError.notSent(.connectionChanged) }
+         guard let socket, socketReady, published else {
+diff --git a/HermesKit/Net/LiveGatewayClient.swift b/HermesKit/Net/LiveGatewayClient.swift
+index 731a856..cae8028 100644
+--- a/HermesKit/Net/LiveGatewayClient.swift
++++ b/HermesKit/Net/LiveGatewayClient.swift
+@@ -153,6 +153,7 @@ nonisolated final class LiveGatewayClient: GatewayClient, GatewayTransfers, Gate
+     /// - `isNotConnected`: never sent (no socket while it waited: paused, offline, Tailscale off, signed out, shut
+     ///   down…). Safe to send again; `message` is plain words, `notSentBecause` the `GatewayFailure`.
+     func call(_ method: String, _ params: JSONValue, timeout: Duration) async throws -> JSONValue {
++        if GatewayLock.locked(auth.key), !GatewayWritePolicy.allowsRPC(method) { throw GatewayWritePolicy.refusal }
+         // [load-cache] As a REST write: the config readers' kept answer goes before and after.
+         let writesConfig = SharedConfigReads.writes(rpc: method)
+         if writesConfig { configReads.invalidate() }
+@@ -288,6 +289,7 @@ nonisolated final class LiveGatewayClient: GatewayClient, GatewayTransfers, Gate
+         }
+         let task = try transport.webSocketTask(with: try socketRequest(url))
+         task.maximumMessageSize = BrowserWire.maxMessage + 4096
++        try GatewayWritePolicy.track(task, key: auth.key)
+         SocketStats.shared.track(task)           // [diagnostics]
+         AppLog.trace("browser", "plugin socket opened: \(path)")
+         return task
+@@ -305,6 +307,7 @@ nonisolated final class LiveGatewayClient: GatewayClient, GatewayTransfers, Gate
+         }
+         let task = try transport.webSocketTask(with: try socketRequest(url))
+         task.maximumMessageSize = VoiceWire.maxMessage
++        try GatewayWritePolicy.track(task, key: auth.key)
+         SocketStats.shared.track(task)           // [diagnostics]
+         AppLog.trace("voice", "voice socket opened: \(path)")
+         return task
+@@ -320,6 +323,7 @@ nonisolated final class LiveGatewayClient: GatewayClient, GatewayTransfers, Gate
+             throw GatewayFailure.invalidURL
+         }
+         let task = try transport.webSocketTask(with: try socketRequest(url))
++        try GatewayWritePolicy.track(task, key: auth.key)
+         SocketStats.shared.track(task)           // [diagnostics]
+         return ScreenSocket(task)
+     }
+@@ -335,6 +339,7 @@ nonisolated final class LiveGatewayClient: GatewayClient, GatewayTransfers, Gate
+             throw GatewayFailure.invalidURL
+         }
+         let task = try transport.webSocketTask(with: try socketRequest(url))
++        try GatewayWritePolicy.track(task, key: auth.key)
+         SocketStats.shared.track(task)           // [diagnostics]
+         AppLog.trace("terminal", "terminal socket opened")
+         return TerminalSocket(task)
+@@ -351,6 +356,7 @@ nonisolated final class LiveGatewayClient: GatewayClient, GatewayTransfers, Gate
+             throw GatewayFailure.invalidURL
+         }
+         let task = try transport.webSocketTask(with: try socketRequest(url))
++        try GatewayWritePolicy.track(task, key: auth.key)
+         SocketStats.shared.track(task)           // [diagnostics]
+         AppLog.trace("pages", "kanban events socket opened")
+         return KanbanEventsSocket(task)
+@@ -454,6 +460,7 @@ extension LiveGatewayClient: GatewayFileTransfers {
+     func upload(_ path: String, query: [URLQueryItem], contentType: String, bodyFile: URL, timeout: TimeInterval,
+                 priority: Float, progress: (@Sendable (Int64, Int64) -> Void)?) async throws -> Data {
+         if closed.value { throw GatewayFailure.connectionChanged }
++        guard !GatewayLock.locked(auth.key) else { throw GatewayWritePolicy.refusal }
+         return try await GatewayTransfer.upload(auth: auth, transport: transport, base: account.baseURL, path: path, query: query,
+                                                 contentType: contentType, bodyFile: bodyFile, timeout: timeout, priority: priority,
+                                                 progress: progress)
+@@ -546,3 +553,74 @@ nonisolated final class PathWatcher: @unchecked Sendable { // State lives on `qu
+         queue.asyncAfter(deadline: .now() + PathChange.settleSeconds, execute: work)
+     }
+ }
++
++extension GatewayAccount {
++    // For bearer accounts username is nil in the view model, but present in id.
++    var policyKey: String {
++        let url = baseURL.absoluteString
++        let user = id.hasPrefix(url + "|") ? String(id.dropFirst(url.count + 1)) : username ?? ""
++        return GatewayAddress.accountKey(url: url, username: user)
++    }
++    var locallyReadOnly: Bool { GatewayLock.locked(policyKey) }
++}
++
++nonisolated enum GatewayWritePolicy {
++    static let changed = Notification.Name("HQGatewayWritePolicyChanged")
++    static let revocableDevice = Locked<String?>(nil)
++    static var refusal: RPCError { RPCError(code: -32602, message: GatewayLock.reason, data: nil) }
++
++    // Check again at dispatch after connection readiness, refresh or a retry.
++    static func allowsHTTP(_ method: String?, path: String, body: Data?) -> Bool {
++        if method == "POST" && path == "/api/auth/ws-ticket" { return body == Data("{}".utf8) }
++        guard body == nil else { return false }
++        if method == "GET" || method == "HEAD" { return true }
++        // Revoking this device is the only plugin mutation allowed while locked.
++        guard method == "DELETE" else { return false }
++        return [PushPolicy.route, PushPolicy.legacyRoute].contains { root in
++            let prefix = root + "/devices/"
++            guard path.hasPrefix(prefix) else { return false }
++            let id = String(path.dropFirst(prefix.count))
++            return UUID(uuidString: id) != nil && revocableDevice.value == id
++        }
++    }
++
++    static func allowsRPC(_ method: String, openClaw: Bool = false) -> Bool {
++        if openClaw {
++            return ["agents.list", "agent.identity.get", "sessions.list", "sessions.get", "sessions.preview",
++                    "sessions.groups.list", "chat.history", "models.list", "health", "status", "usage.status",
++                    "sessions.usage", "config.get", "config.schema", "skills.status", "cron.list", "cron.status",
++                    "cron.runs", "exec.approval.list", "plugin.approval.list", "openclaw.approval.list",
++                    "question.list", "projects.list", "sessions.catalog.list", "agents.workspace.list",
++                    "channels.status", "gateway.identity.get", "logs.tail", "agents.files.list", "agents.files.get"].contains(method)
++        }
++        return ["profiles.list", "profiles.describe", "profiles.get_asset", "session.list", "session.active_list",
++                "session.events.since", "session.context_breakdown", "session.control.read", "session.stats",
++                "session.foreign.list", "session.foreign.preview", "session.worktrees", "projects.list", "projects.tree",
++                "projects.project_sessions", "rollback.list", "rollback.diff", "groups.list", "groups.log", "groups.state",
++                "groups.capabilities", "inbox.list", "subagent.list", "subagent.tail", "bot_delivery.list", "delegation.status",
++                "learning.frames", "insights.get", "process.list", "plugins.list", "mcp.servers.status", "commands.catalog",
++                "setup.status", "model.options", "usage.bars", "connectors.catalog", "connectors.list", "connectors.tools",
++                "vault.list", "vault.sources", "display.status", "display.thumbnail"].contains(method)
++    }
++
++    private nonisolated final class Socket: @unchecked Sendable {
++        weak var task: URLSessionWebSocketTask?
++        init(_ task: URLSessionWebSocketTask) { self.task = task }
++    }
++    private static let streams = Locked<[String: [Socket]]>([:])
++
++    static func track(_ task: URLSessionWebSocketTask, key: String) throws {
++        let accepted = streams.mutate { map in
++            guard !GatewayLock.locked(key) else { return false }
++            map[key, default: []].removeAll { $0.task == nil }
++            map[key, default: []].append(Socket(task))
++            return true
++        }
++        guard accepted else { task.cancel(); throw refusal }
++    }
++
++    static func closeStreams(_ key: String) {
++        let sockets = streams.mutate { $0.removeValue(forKey: key) ?? [] }
++        for socket in sockets { socket.task?.cancel() }
++    }
++}
+diff --git a/HermesKit/OpenClaw/OpenClawConnection.swift b/HermesKit/OpenClaw/OpenClawConnection.swift
+index 93ee284..e690ea6 100644
+--- a/HermesKit/OpenClaw/OpenClawConnection.swift
++++ b/HermesKit/OpenClaw/OpenClawConnection.swift
+@@ -35,6 +35,7 @@ actor OpenClawConnection {
+         var timer: Task<Void, Never>?
+     }
+ 
++    private let policyKey: String?
+     let base: URL
+     private var credentials: OpenClawCredentials
+     private let accessHeaders: [String: String]
+@@ -67,8 +68,9 @@ actor OpenClawConnection {
+     private var lastFailureValue: GatewayFailure?
+ 
+     init(base: URL, credentials: OpenClawCredentials, accessHeaders: [String: String] = [:],
+-         appVersion: String = OpenClawConnection.defaultAppVersion,
++         policyKey: String? = nil, appVersion: String = OpenClawConnection.defaultAppVersion,
+          timing: Timing = .standard, callbacks: Callbacks) {
++        self.policyKey = policyKey
+         self.base = base
+         self.credentials = credentials
+         self.accessHeaders = accessHeaders
+@@ -227,6 +229,9 @@ actor OpenClawConnection {
+         guard let socket, ready else {
+             throw RPCError.notSent(lastFailureValue ?? .socketDead)
+         }
++        if let policyKey, GatewayLock.locked(policyKey), !GatewayWritePolicy.allowsRPC(method, openClaw: true) {
++            throw GatewayWritePolicy.refusal
++        }
+         // Recheck after waiting for a socket. A new hello can remove a grant
+         // while a search sheet or an approval card is still open.
+         let required: String?
+diff --git a/HermesKit/OpenClaw/OpenClawGatewayClient.swift b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+index 6ff969a..70f91c8 100644
+--- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
++++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+@@ -153,7 +153,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         self.connection = OpenClawConnection(
+             base: base,
+             credentials: creds,
+-            accessHeaders: stored.accessHeaders,
++            accessHeaders: stored.accessHeaders, policyKey: stored.key,
+             timing: timing,
+             callbacks: callbacks
+         )
+@@ -173,7 +173,9 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+ 
+     func liveSocket(_ request: URLRequest) throws -> URLSessionWebSocketTask {
+         guard !closed.value, connectionState == .ready else { throw GatewayFailure.connectionChanged }
+-        return try connection.liveSocket(request)
++        let socket = try connection.liveSocket(request)
++        try GatewayWritePolicy.track(socket, key: storedKey)
++        return socket
+     }
+ 
+     var openClawAccessHeaders: [String: String] { storedAccessHeaders }
+@@ -381,6 +383,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+               timeout: TimeInterval) async throws -> Data {
+         if closed.value { throw GatewayFailure.connectionChanged }
+         let dur = Duration.seconds(min(max(timeout, 1), 120))
++        if GatewayLock.locked(storedKey), method != "GET" || body != nil { throw GatewayWritePolicy.refusal }
+         let verb = method.uppercased()
+ 
+         if verb == "GET", path == "/__openclaw__/assistant-media", body == nil,
+@@ -940,6 +943,9 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+     func call(_ method: String, _ params: JSONValue, timeout: Duration) async throws -> JSONValue {
+         if closed.value { throw RPCError.notSent(.connectionChanged) }
+ 
++        if GatewayLock.locked(storedKey), !GatewayWritePolicy.allowsRPC(method), !GatewayWritePolicy.allowsRPC(method, openClaw: true) {
++            throw GatewayWritePolicy.refusal
++        }
+         switch method {
+         case "profiles.list":
+             let includeSessions = params["include_sessions"]?.bool != false
+diff --git a/HermesKit/Push/PushPolicy.swift b/HermesKit/Push/PushPolicy.swift
+index 83f105c..088e07d 100644
+--- a/HermesKit/Push/PushPolicy.swift
++++ b/HermesKit/Push/PushPolicy.swift
+@@ -447,6 +447,35 @@ nonisolated struct PushLedger: Codable, Equatable, Sendable {
+     private(set) var unknown = false
+     private(set) var owed: [String] = []
+     private(set) var kinds: Set<String> = []
++    // Optional so a pre-upgrade single-owner ledger still decodes. The active
++    // fields remain the projection used by the notification and settings UI.
++    private var other: [String: Set<String>]?
++
++    mutating func focus(_ next: String?) {
++        if other == nil { other = [:] }
++        if let owner { other?[owner] = kinds }
++        owner = nil
++        candidate = nil
++        kinds = []
++        if let next, let saved = other?.removeValue(forKey: next) {
++            owner = next
++            kinds = saved
++        }
++    }
++
++    mutating func backgroundRegistered(_ account: String, kinds: Set<String>) {
++        if other == nil { other = [:] }
++        other?[account] = kinds
++        owed.removeAll { $0 == account }
++    }
++
++    func delivery(_ account: String) -> Set<String> {
++        owner == account ? kinds : other?[account] ?? []
++    }
++
++    var holders: Set<String> {
++        Set(owed + [owner, candidate].compactMap { $0 } + Array((other ?? [:]).keys))
++    }
+ 
+     static func decode(_ data: Data?, legacy: Bool = false) -> Self {
+         if let data, let value = try? JSONDecoder().decode(Self.self, from: data) { return value }
+@@ -454,7 +483,7 @@ nonisolated struct PushLedger: Codable, Equatable, Sendable {
+     }
+     mutating func owe(_ owner: String) {
+         if !owed.contains(owner) { owed.append(owner) }
+-        owed = Array(owed.suffix(4))
++        if other == nil { owed = Array(owed.suffix(4)) }
+     }
+     mutating func switchTo(_ next: String) {
+         if let owner, owner != next { owe(owner); self.owner = nil; kinds = [] }
+@@ -463,7 +492,7 @@ nonisolated struct PushLedger: Codable, Equatable, Sendable {
+     mutating func adopt(_ account: String) {
+         if unknown { owe(account); unknown = false }
+     }
+-    func needsRemoval(_ account: String) -> Bool { unknown || owner == account || owed.contains(account) }
++    func needsRemoval(_ account: String) -> Bool { unknown || owner == account || other?[account] != nil || owed.contains(account) }
+     mutating func attempt(_ account: String) {
+         switchTo(account); owe(account); candidate = account
+     }
+@@ -472,6 +501,7 @@ nonisolated struct PushLedger: Codable, Equatable, Sendable {
+     }
+     mutating func advertised(_ kinds: Set<String>) { self.kinds.formIntersection(kinds) }
+     mutating func removal(_ account: String, status: Int) {
++        other?[account] = nil
+         if [200, 204, 404].contains(status) {
+             owed.removeAll { $0 == account }; unknown = false
+             if owner == account { owner = nil }
+@@ -489,6 +519,6 @@ nonisolated struct PushLedger: Codable, Equatable, Sendable {
+     func sender(_ tag: String?) -> String? {
+         guard let holder = owner ?? candidate else { return nil }
+         if let tag { return tag == holder ? holder : nil }
+-        return unknown || owed.contains(where: { $0 != holder }) ? nil : holder
++        return unknown || holders.contains(where: { $0 != holder }) ? nil : holder
+     }
+ }
+diff --git a/HermesKit/Settings/GatewayConfigStore.swift b/HermesKit/Settings/GatewayConfigStore.swift
+index fd4eb50..d3b160a 100644
+--- a/HermesKit/Settings/GatewayConfigStore.swift
++++ b/HermesKit/Settings/GatewayConfigStore.swift
+@@ -31,7 +31,7 @@ final class GatewayConfigStore {
+     private(set) var epoch = 0
+ 
+     @ObservationIgnored let api: GatewaySettingsAPI
+-    @ObservationIgnored let readOnly: Bool
++    var readOnly: Bool
+     /// The record as last read or saved: what a change is diffed against.
+     @ObservationIgnored private(set) var baseline: JSONValue = .object([:])
+     @ObservationIgnored private var pending: Task<Void, Never>?
+diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/SettingsSearch.swift
+index af4f499..8eb5c38 100644
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -193,7 +193,7 @@ nonisolated enum SettingsSearch {
+         .init(id: "app:backgrounds", label: "Backgrounds", context: "Appearance", keywords: ["wallpapers", "pictures"], target: .root("backgrounds")),   // [theme-pages] after its rows: "app background" finds the row first
+         // [status-page] Said "Gateway", the page these open (its title, and its row in Settings and More), not a fourth
+         // name for it ("Gateway Connection"); "connection" still finds them (owner 2026-11-03: one home per page).
+-        .init(id: "app:gateways", label: "Gateways", context: "Gateway", keywords: ["switch gateway", "add gateway", "another gateway", "accounts", "servers", "connection"], target: .root("gateway")),
++        .init(id: "app:gateways", label: "Gateways", context: "Gateway", keywords: ["switch gateway", "add gateway", "another gateway", "accounts", "servers", "connection", "read-only gateway", "read only", "allow changes"], target: .root("gateway")),
+         .init(id: "app:all-gateways", label: "Show All Gateways Together", context: "Gateway", keywords: ["all gateways", "together", "multi gateway", "combined", "fleet", "overview", "gateways"], target: .root("gateway")),
+         .init(id: "app:sign-out", label: "Sign Out", context: "Gateway", keywords: ["log out", "logout", "signout", "account", "disconnect", "connection"], target: .root("gateway")),
+         .init(id: "app:keychain", label: "Saved Sign-In (\(DeviceWord.system) Keychain)", context: "Gateway", keywords: ["keychain", "password", "credentials", "remember me", "login", "connection"], target: .root("gateway")),
+@@ -293,7 +293,7 @@ nonisolated enum SettingsSearch {
+         ("tile-model", "Tile Model", ["tiles", "tile model", "dashboard", "fallback", "jobs model", "cron model"]),
+         ("composio", "Composio", ["connect apps", "api key", "gmail", "slack", "apps"]),   // [composio-row]
+         ("about", "About", ["version", "support", "privacy", "build", "app version"]),
+-        ("backup-reset", "Backup & Reset", ["backup", "factory"]),
++        ("backup-reset", "Backup & Reset", ["backup", "factory", "legacy", "HQ 1.x", "import archive", "offline chats"]),
+         // [macpass-settings2] Device Access was not found at all ("contacts", "location", "health" found nothing).
+         ("device-access", "Device Access", ["device", "contacts", "calendar", "calendars", "reminders", "location", "health",
+                                             "photos", "permissions", "what bots can use"]),
+diff --git a/HermesKit/Store/TranscriptCoding.swift b/HermesKit/Store/TranscriptCoding.swift
+index e0979a6..38839ce 100644
+--- a/HermesKit/Store/TranscriptCoding.swift
++++ b/HermesKit/Store/TranscriptCoding.swift
+@@ -50,7 +50,11 @@ nonisolated struct BinaryReader {
+     private let bytes: [UInt8]
+     private var at = 0
+ 
+-    init(_ data: Data) { bytes = [UInt8](data) }
++    let importing: Bool
++    init(_ data: Data, importing: Bool = false) {
++        bytes = [UInt8](data)
++        self.importing = importing
++    }
+ 
+     var isAtEnd: Bool { at >= bytes.count }
+ 
+@@ -60,13 +64,18 @@ nonisolated struct BinaryReader {
+         return bytes[at]
+     }
+ 
+-    mutating func bool() throws -> Bool { try byte() != 0 }
++    mutating func bool() throws -> Bool {
++        let value = try byte()
++        if importing && value > 1 { throw Failure.malformed }
++        return value != 0
++    }
+ 
+     mutating func varint() throws -> UInt64 {
+         var result: UInt64 = 0
+         var shift: UInt64 = 0
+         while true {
+             let b = try byte()
++            if importing && ((shift == 63 && b > 1) || (shift > 0 && b == 0)) { throw Failure.malformed }
+             result |= UInt64(b & 0x7F) << shift
+             if b & 0x80 == 0 { return result }
+             shift += 7
+@@ -84,7 +93,9 @@ nonisolated struct BinaryReader {
+         var bits: UInt64 = 0
+         for i in 0..<8 { bits |= UInt64(bytes[at + i]) << (8 * UInt64(i)) }
+         at += 8
+-        return Double(bitPattern: bits)
++        let value = Double(bitPattern: bits)
++        if importing && !value.isFinite { throw Failure.malformed }
++        return value
+     }
+ 
+     /// A length or element count: never more than the bytes left (each element takes ≥ 1 byte), so a corrupt file can't
+@@ -97,6 +108,10 @@ nonisolated struct BinaryReader {
+     mutating func string() throws -> String {
+         let count = try count()
+         defer { at += count }
++        if importing {
++            guard let text = String(bytes: bytes[at..<(at + count)], encoding: .utf8) else { throw Failure.malformed }
++            return text
++        }
+         return bytes.withUnsafeBufferPointer { buf in
+             String(decoding: UnsafeBufferPointer(rebasing: buf[at..<(at + count)]), as: UTF8.self)
+         }
+@@ -105,7 +120,12 @@ nonisolated struct BinaryReader {
+     mutating func optionalString() throws -> String? { try bool() ? try string() : nil }
+     mutating func optionalInt() throws -> Int? { try bool() ? try int() : nil }
+     mutating func optionalDouble() throws -> Double? { try bool() ? try double() : nil }
+-    mutating func json() throws -> JSONValue? { try bool() ? ChatJSON.parse(string: try string()) : nil }
++    mutating func json() throws -> JSONValue? {
++        guard try bool() else { return nil }
++        let text = try string()
++        // An external archive never instantiates tool cards or helper payloads.
++        return importing ? nil : ChatJSON.parse(string: text)
++    }
+ }
+ 
+ /// One cached chat tail (spec 03 §7.2): messages oldest → newest, their side data, when it was saved.
+@@ -157,13 +177,14 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+         return w.data
+     }
+ 
+-    static func decode(_ data: Data) throws -> TranscriptEntry {
+-        var r = BinaryReader(data)
++    static func decode(_ data: Data, importing: Bool = false) throws -> TranscriptEntry {
++        var r = BinaryReader(data, importing: importing)
+         var head: [UInt8] = []
+         for _ in magic { head.append(try r.byte()) }
+         guard readableMagics.contains(head) else { throw BinaryReader.Failure.malformed }
+         let savedAt = Date(timeIntervalSince1970: try r.double())
+         let flags = try r.byte()
++        if importing && (flags > 7 || (flags & hasSources != 0 && head != magic)) { throw BinaryReader.Failure.malformed }
+         let count = try r.count()
+         guard count <= 10_000 else { throw BinaryReader.Failure.malformed }
+         var messages: [ChatMessage] = []
+@@ -185,6 +206,7 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+                 messages[i].parts[j] = .tool(call)
+             }
+         }
++        if importing && !r.isAtEnd { throw BinaryReader.Failure.malformed }
+         return TranscriptEntry(messages: messages, meta: meta, savedAt: savedAt, partial: flags & 1 != 0, stale: flags & 2 != 0)
+     }
+ 
+@@ -271,10 +293,12 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+     private static func read(_ r: inout BinaryReader, hasLastRow: Bool) throws -> (ChatMessage, MessageMeta?) {
+         let id = try r.string()
+         let roleByte = try r.byte()
++        if r.importing && roleByte > 2 { throw BinaryReader.Failure.malformed }
+         let role: ChatMessage.Role = roleByte == 0 ? .user : roleByte == 1 ? .assistant : .system
+         let ts = try r.optionalDouble()
+         let rowId = try r.optionalInt()
+         let flags = try r.byte()
++        if r.importing && flags > 31 { throw BinaryReader.Failure.malformed }
+         let error = try r.optionalString()
+         let helperReport = flags & 4 != 0 ? HelperReport(json: try r.json()) : nil
+         let latestTimestamp = flags & 16 != 0 ? Date(timeIntervalSince1970: try r.double()) : nil
+@@ -299,6 +323,7 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+                 let args = try r.optionalString(), summary = try r.optionalString()
+                 let stateByte = try r.byte()
+                 let s = stateByte & 0x7F
++                if r.importing && s > 2 { throw BinaryReader.Failure.malformed }
+                 let duration = try r.optionalDouble()
+                 var call = ToolCall(id: id, name: name, title: title, argsText: args, summary: summary,
+                                     state: s == 0 ? .running : s == 1 ? .done : .failed, durationSeconds: duration)
+@@ -319,6 +344,7 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+         var meta = MessageMeta()
+         meta.serverRowSpan = try r.int()
+         let refCount = try r.count()
++        if r.importing && refCount > 10_000 { throw BinaryReader.Failure.malformed }
+         for _ in 0..<refCount { meta.attachmentRefs.append(try r.string()) }
+         meta.systemNotice = try r.bool()
+         let dc = try r.byte()
+@@ -326,6 +352,7 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+         meta.asyncResult = try r.optionalString()
+         meta.firstRowId = try r.optionalInt()
+         let toolCount = try r.count()
++        if r.importing && toolCount > 10_000 { throw BinaryReader.Failure.malformed }
+         for _ in 0..<toolCount {
+             let key = try r.string()
+             var d = ToolDetail()
+@@ -333,6 +360,7 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+             d.stderr = try r.optionalString(); d.detail = try r.optionalString(); d.errorText = try r.optionalString()
+             d.exitCode = try r.optionalInt(); d.inlineDiff = try r.optionalString(); d.payloadRef = try r.json()
+             let toolFlags = try r.byte()
++            if r.importing && toolFlags > 31 { throw BinaryReader.Failure.malformed }
+             d.failed = toolFlags & 1 != 0
+             d.isCacheCopy = toolFlags & 2 != 0
+             d.generatedImage = try AttachmentCoding.readGenerated(&r)       // [attachments]
+diff --git a/ShareKit/ShareIdentity.swift b/ShareKit/ShareIdentity.swift
+index a60493b..e05a143 100644
+--- a/ShareKit/ShareIdentity.swift
++++ b/ShareKit/ShareIdentity.swift
+@@ -6,6 +6,7 @@
+ // keeps the two from drifting. Every declaration is `nonisolated`, so it means the same under the app's MainActor
+ // default and in the extension.
+ 
++import CryptoKit
+ import Foundation
+ 
+ /// Which App Group and Keychain item this build uses. Both targets' Info.plist carry the same two keys, filled from the
+@@ -35,3 +36,22 @@ nonisolated enum ShareIdentity {
+         return text
+     }
+ }
++
++// Shared with Shortcuts and the Share extension. Only the normalized account digest
++// crosses the app boundary. Never export this device policy as a Hermes preference.
++nonisolated enum GatewayLock {
++    static let reason = "Read-only gateway. Open Gateways to allow changes."
++    private static func name(_ key: String) -> String {
++        "hq.gateway.readOnly." + SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
++    }
++
++    static func locked(_ key: String, defaults: UserDefaults = ShareAuthTrail.shared ?? .standard) -> Bool {
++        guard let value = defaults.object(forKey: name(key)) else { return false }
++        return (value as? Bool) ?? true
++    }
++
++    static func set(_ on: Bool, key: String, defaults: UserDefaults = ShareAuthTrail.shared ?? .standard) {
++        if on { defaults.set(true, forKey: name(key)) }
++        else { defaults.removeObject(forKey: name(key)) }
++    }
++}
+diff --git a/ShareKit/ShareSender.swift b/ShareKit/ShareSender.swift
+index 79aa4b0..cfe3b0f 100644
+--- a/ShareKit/ShareSender.swift
++++ b/ShareKit/ShareSender.swift
+@@ -129,6 +129,7 @@ nonisolated final class ShareSender: NSObject, URLSessionTaskDelegate, @unchecke
+         guard roster.account == account.key, ShareRules.accountKey(url: roster.url, username: roster.username) == account.key else {
+             throw ShareFailure.otherAccount
+         }
++        guard !GatewayLock.locked(account.key) else { throw ShareFailure.refused(GatewayLock.reason) }
+         return account
+     }
+ 
+@@ -545,7 +546,10 @@ nonisolated final class ShareSender: NSObject, URLSessionTaskDelegate, @unchecke
+     }
+ 
+     /// Cancel stops the share before its next step (an upload, an attach, the prompt); a step in flight ends with it.
+-    private func live() throws { if Task.isCancelled { throw ShareFailure.cancelled } }
++    private func live() throws {
++        if Task.isCancelled { throw ShareFailure.cancelled }
++        if let account, GatewayLock.locked(account.key) { throw ShareFailure.refused(GatewayLock.reason) }
++    }
+ 
+     /// A gateway's own reason for not attaching something: one trimmed line, or nothing.
+     private static func said(_ value: Any?) -> String? {
+diff --git a/Shared/NotificationOpener.swift b/Shared/NotificationOpener.swift
+index aaa2436..f2466dd 100644
+--- a/Shared/NotificationOpener.swift
++++ b/Shared/NotificationOpener.swift
+@@ -18,10 +18,13 @@ nonisolated enum NotificationOpener {
+         /// [project-mute] The chats in a project set to Only When It Needs Me or Mute (Shared/ProjectMutes.swift).
+         var projectLevels: () -> ProjectMutes.Levels = { [:] }
+ 
++        var owns: (Data, String) -> Bool = { _, _ in true }
++
+         static var live: Environment {
+             Environment(keys: { PushSealKeys.all() }, face: { PushFaces.face(account: $0, profile: $1) },
+                         locked: { PushSealKeys.locked() }, record: { PushAlertDiagnostics.record($0) },
+-                        mutes: { BotMutes.stored() }, projectLevels: { ProjectMutes.stored() })
++                        mutes: { BotMutes.stored() }, projectLevels: { ProjectMutes.stored() },
++                        owns: { PushSealKeys.owns($0, account: $1) })
+         }
+     }
+ 
+@@ -48,6 +51,10 @@ nonisolated enum NotificationOpener {
+             return unopened(content)
+         }
+         let inner = openedSeal.inner
++        guard env.owns(openedSeal.key, (inner["dispatch"] as? [String: Any])?["account"] as? String ?? "") else {
++            env.record("unreadable")
++            return unopened(content)
++        }
+         opened.title = alert.title
+         opened.subtitle = alert.subtitle
+         opened.body = alert.body
+diff --git a/Shared/PushSeal.swift b/Shared/PushSeal.swift
+index 70e32a4..e399755 100644
+--- a/Shared/PushSeal.swift
++++ b/Shared/PushSeal.swift
+@@ -263,6 +263,24 @@ nonisolated enum PushSealKeys {
+         }
+     }
+ 
++    static func owns(_ key: Data, account: String) -> Bool {
++        !account.isEmpty && read(account) == key
++    }
++
++    // Resolve the owner against the key that actually opened this push. A
++    // different gateway cannot pick an account by changing the dispatch tag.
++    static func verified(_ input: [AnyHashable: Any]) -> [AnyHashable: Any] {
++        if let opened = PushSeal.openWithKey(input, keys: all()),
++           let dispatch = opened.inner["dispatch"] as? [String: Any],
++           let tag = dispatch["account"] as? String, owns(opened.key, account: tag) {
++            return opened.inner
++        }
++        guard input["seal"] == nil, let dispatch = input["dispatch"] as? [String: Any],
++              let tag = dispatch["account"] as? String, let key = read(tag),
++              PushSeal.verifyProof(in: input, keys: [key]) else { return [:] }
++        return input
++    }
++
+     private static func read(_ account: String) -> Data? {
+         var query = baseQuery(account)
+         query[kSecReturnData as String] = true
+diff --git a/Tests/Notifications/NotificationsTests.swift b/Tests/Notifications/NotificationsTests.swift
+index 89baa6b..3ca8d87 100644
+--- a/Tests/Notifications/NotificationsTests.swift
++++ b/Tests/Notifications/NotificationsTests.swift
+@@ -588,6 +588,137 @@ enum UIImageForTests {
+         return (push, defaults)
+     }
+ 
++    @Test func keepsBothOwnersAcrossFocusAndRevokesBothWhenDisabled() async throws {
++        let (push, defaults) = registrar("multiple")
++        let a = FakePlugin(), b = FakePlugin()
++        let first = owner, second = String(repeating: "ef", count: 32)
++        defer { PushSealKeys.remove(first); PushSealKeys.remove(second) }
++        push.call = a.call
++        push.setOwner(first)
++        push.destinations = {
++            [.init(account: first, address: "a", call: a.call, outside: false, writable: true),
++             .init(account: second, address: "b", call: b.call, outside: true, writable: true)]
++        }
++        await push.register()
++        let putA = try #require(a.calls.first { $0.path.contains("/devices/") }?.body)
++        let putB = try #require(b.calls.first { $0.path.contains("/devices/") }?.body)
++        #expect(putA["account"] as? String == first && putB["account"] as? String == second)
++        #expect(putA["seal"] as? String != putB["seal"] as? String)
++        #expect((putB["kinds"] as? [String: Bool])?["outside"] == true)
++        push.detach()
++        push.setOwner(second)
++        push.call = b.call
++        #expect(push.active && push.sender(nil) == nil)
++        #expect(push.sender(first) == nil && push.sender(second) == second)
++        #expect(push.delivers("message.complete", account: first))
++        let restored = PushRegistrar(defaults: defaults)
++        restored.setOwner(first)
++        #expect(restored.active && restored.delivers("approval.request", account: second))
++        #expect(!a.calls.contains { $0.method == "DELETE" })
++        var prefs = NotificationPrefs.load(defaults)
++        prefs.enabled = false
++        prefs.save(defaults)
++        a.deviceStatus = 503
++        await push.register()
++        #expect(!push.active && push.retry)
++        #expect(a.calls.last?.method == "DELETE" && b.calls.last?.method == "DELETE")
++        #expect(push.owesRemoval(first) && !push.owesRemoval(second))
++        a.deviceStatus = 204
++        await push.register()
++        #expect(!push.owesRemoval(first))
++        #expect(b.calls.filter { $0.method == "DELETE" }.count == 1)
++    }
++
++    @Test func disabledRelayAndReadOnlyDoNotRegisterOrLeakAcrossAccounts() async {
++        let (push, _) = registrar("disabled-relay")
++        let a = FakePlugin(), b = FakePlugin()
++        let first = owner, second = String(repeating: "12", count: 32)
++        defer { PushSealKeys.remove(first); PushSealKeys.remove(second) }
++        push.setOwner(first)
++        push.call = a.call
++        push.destinations = {
++            [.init(account: first, address: "a", call: a.call, outside: false, writable: true),
++             .init(account: second, address: "b", call: b.call, outside: false, writable: false)]
++        }
++        await push.register()
++        a.statusBody["delivery"] = NSNull()
++        await push.register()
++        #expect(a.calls.last?.method == "DELETE" && !push.active)
++        #expect(b.calls.isEmpty)
++    }
++
++    @Test func changingUserOnOneAddressDoesNotDeleteTheReplacement() async {
++        let (push, _) = registrar("same-address")
++        let a = FakePlugin(), b = FakePlugin()
++        let first = owner, second = String(repeating: "34", count: 32)
++        defer { PushSealKeys.remove(first); PushSealKeys.remove(second) }
++        push.destinations = {
++            [.init(account: first, address: "same", call: a.call, outside: false, writable: true),
++             .init(account: second, address: "same", call: b.call, outside: false, writable: true)]
++        }
++        push.call = a.call
++        push.setOwner(first)
++        await push.register()
++        #expect(b.calls.isEmpty)
++        push.call = b.call
++        push.setOwner(second)
++        await push.register()
++        #expect(a.calls.last?.method == "DELETE" && b.calls.last?.method == "PUT")
++        await push.forget(first, call: a.call)
++        #expect(a.calls.filter { $0.method == "DELETE" }.count == 1)
++        #expect(push.active && !b.calls.contains { $0.method == "DELETE" })
++    }
++
++    @Test func lateSignOutCannotClearTheNewOwnerOrItsKey() async {
++        let (push, _) = registrar("late-owning-delete")
++        let a = FakePlugin(), b = FakePlugin(), gate = PushGate()
++        let first = owner, second = String(repeating: "56", count: 32)
++        defer { PushSealKeys.remove(first); PushSealKeys.remove(second) }
++        push.call = a.call
++        push.setOwner(first)
++        push.destinations = {
++            [.init(account: first, address: "a", call: a.call, outside: false, writable: true),
++             .init(account: second, address: "b", call: b.call, outside: false, writable: true)]
++        }
++        await push.register()
++        let removal = Task { @MainActor in
++            await push.forget(first, call: { path, method, body in
++                if method == "DELETE" { await gate.wait() }
++                return await a.call(path, method, body)
++            })
++        }
++        #expect(await gate.reached())
++        push.destinations = nil
++        push.setOwner(second)
++        push.call = b.call
++        gate.open()
++        await removal.value
++        #expect(push.owner == second && push.active)
++        #expect(!push.owesRemoval(first) && push.owesRemoval(second))
++        #expect(!b.calls.contains { $0.method == "DELETE" })
++    }
++
++    @Test func disableDuringBackgroundProbePreventsLateRegistration() async {
++        let (push, defaults) = registrar("late-background")
++        let plugin = FakePlugin(), gate = PushGate()
++        let tag = owner
++        defer { PushSealKeys.remove(tag) }
++        push.destinations = {
++            [.init(account: tag, address: "a", call: { path, method, body in
++                if method == "GET" { await gate.wait() }
++                return await plugin.call(path, method, body)
++            }, outside: false, writable: true)]
++        }
++        let work = Task { await push.register() }
++        #expect(await gate.reached())
++        var prefs = NotificationPrefs.load(defaults)
++        prefs.enabled = false
++        prefs.save(defaults)
++        gate.open()
++        await work.value
++        #expect(!plugin.calls.contains { $0.method == "PUT" })
++    }
++
+     @Test func registersWithSealKeyKindsPreviewsAndTopic() async throws {
+         let (push, defaults) = registrar("register")
+         let plugin = FakePlugin()
+diff --git a/Tests/Settings/GatewayPolicyAndArchiveTests.swift b/Tests/Settings/GatewayPolicyAndArchiveTests.swift
+new file mode 100644
+index 0000000..48f8d62
+--- /dev/null
++++ b/Tests/Settings/GatewayPolicyAndArchiveTests.swift
+@@ -0,0 +1,105 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@MainActor @Suite struct GatewayPolicyAndArchiveTests {
++    @Test func gatewayPolicyIsLocalPersistentAndPerSignIn() throws {
++        let suite = "hq.policy.\(UUID().uuidString)"
++        let defaults = try #require(UserDefaults(suiteName: suite))
++        defer { defaults.removePersistentDomain(forName: suite) }
++        let url = try #require(URL(string: "https://gateway.example.com"))
++        let account = GatewayAccount(id: url.absoluteString + "|nous:fixture", baseURL: url, kind: .nous,
++                                     username: nil, label: "Fixture")
++        let key = ShareRules.accountKey(url: "https://GATEWAY.example.com/", username: "nous:fixture")
++        #expect(account.policyKey == key)
++        GatewayLock.set(true, key: account.policyKey, defaults: defaults)
++        let reopened = try #require(UserDefaults(suiteName: suite))
++        #expect(GatewayLock.locked(key, defaults: reopened))
++        #expect(!GatewayLock.locked(ShareRules.accountKey(url: url.absoluteString, username: "other"), defaults: reopened))
++        GatewayLock.set(false, key: key, defaults: defaults)
++        #expect(!GatewayLock.locked(key, defaults: defaults))
++    }
++
++    @Test func readsDoNotAuthorizeUnknownOrMixedWrites() {
++        #expect(GatewayWritePolicy.allowsRPC("profiles.list"))
++        #expect(GatewayWritePolicy.allowsRPC("chat.history", openClaw: true))
++        for method in ["prompt.submit", "session.create", "approval.respond", "groups.approve", "skills.manage",
++                       "sessions.patch", "chat.send", "question.resolve", "future.action"] {
++            #expect(!GatewayWritePolicy.allowsRPC(method))
++            #expect(!GatewayWritePolicy.allowsRPC(method, openClaw: true))
++        }
++        #expect(GatewayWritePolicy.allowsHTTP("GET", path: "/api/config", body: nil))
++        #expect(!GatewayWritePolicy.allowsHTTP("GET", path: "/api/config", body: Data()))
++        #expect(!GatewayWritePolicy.allowsHTTP("DELETE", path: PushPolicy.route + "/devices/other", body: nil))
++        #expect(!GatewayWritePolicy.allowsHTTP("PUT", path: "/api/config", body: Data()))
++    }
++
++    private let account = "https://gateway.example.com|fixture"
++
++    private func transcript(_ version: Int, text: String = "A saved note") -> Data {
++        var w = BinaryWriter()
++        for byte in "HQT\(version)".utf8 { w.byte(byte) }
++        w.double(10); w.byte(1); w.varint(1)
++        w.string("row"); w.byte(1); w.bool(false); w.bool(false); w.byte(0); w.bool(false)
++        w.varint(2); w.byte(1); w.string("Private reasoning"); w.byte(0); w.string(text); w.bool(false)
++        return w.data
++    }
++
++    @Test func supportedVersionsRoundTripAsInertTextAndUndoRestoresPrevious() throws {
++        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
++        defer { try? FileManager.default.removeItem(at: root) }
++        let directory = root.appending(path: "transcripts/\(TranscriptCache.accountKey(account))/default")
++        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
++        for version in 3...7 { try transcript(version).write(to: directory.appending(path: "session-\(version).hqt")) }
++        let store = HQArchiveStore(account: account, base: root.appending(path: "saved"))
++        let first = try HQArchive.scan(root, account: account, profiles: ["default"])
++        #expect(first.items.count == 5)
++        #expect(first.items.allSatisfy { $0.partial && $0.lines.count == 1 && $0.lines[0].text == "A saved note" })
++        #expect(try store.current() == nil)
++        try store.commit(first, replacing: nil)
++        let second = try HQArchive.scan(root, account: account, profiles: ["default"])
++        try store.commit(second, replacing: first.id)
++        #expect(throws: (any Error).self) { try store.undo(first.id) }
++        #expect(try store.undo(second.id)?.id == first.id)
++        #expect(try store.undo(first.id) == nil)
++        #expect(throws: (any Error).self) { try HQArchive.scan(root, account: "other", profiles: ["default"]) }
++        #expect(throws: (any Error).self) { try HQArchive.scan(root, account: account, profiles: ["other"]) }
++        #expect(throws: (any Error).self) { try HQArchiveStore(account: "other", base: store.base).commit(first, replacing: nil) }
++    }
++
++    @Test func rejectsUnknownTruncatedTrailingAndLinkedHistory() throws {
++        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
++        defer { try? FileManager.default.removeItem(at: root) }
++        let directory = root.appending(path: "transcripts/\(TranscriptCache.accountKey(account))/default")
++        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
++        let file = directory.appending(path: "session.hqt")
++        for bad in [transcript(2), transcript(8), Data(transcript(7).dropLast()), transcript(7) + Data([0])] {
++            try bad.write(to: file)
++            #expect(throws: (any Error).self) { try HQArchive.scan(root, account: account, profiles: ["default"]) }
++        }
++        try FileManager.default.removeItem(at: file)
++        let other = root.appending(path: "other")
++        try transcript(7).write(to: other)
++        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: other)
++        #expect(throws: (any Error).self) { try HQArchive.scan(root, account: account, profiles: ["default"]) }
++    }
++
++    @Test func draftAndQueueTextStayInArchiveAndUnsupportedVersionFails() throws {
++        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
++        defer { try? FileManager.default.removeItem(at: root) }
++        for kind in ["drafts", "queues"] {
++            let directory = root.appending(path: kind)
++            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
++            let name = AttachmentStaging.accountKey(account) + ".json"
++            let row: [String: Any] = kind == "drafts" ? ["profile": "default", "text": "Draft"]
++                : ["profile": "default", "items": [["text": "Waiting"]]]
++            let data = try JSONSerialization.data(withJSONObject: ["v": 1, "chats": [account + "|default|session": row]])
++            try data.write(to: directory.appending(path: name))
++        }
++        let archive = try HQArchive.scan(root, account: account, profiles: ["default"])
++        #expect(archive.items.flatMap(\.lines).map(\.text) == ["Draft", "Waiting"])
++        let path = root.appending(path: "drafts/" + AttachmentStaging.accountKey(account) + ".json")
++        try Data(#"{"v":2,"chats":{}}"#.utf8).write(to: path)
++        #expect(throws: (any Error).self) { try HQArchive.scan(root, account: account, profiles: ["default"]) }
++    }
++}

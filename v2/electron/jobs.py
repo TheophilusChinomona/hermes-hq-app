@@ -257,11 +257,17 @@ def handle(req, root, home):
         created = store._create_cron_job_sync(CronJobCreate(**fields, skills=skills), profile)
         return {"id": created["id"]}
 
+    def task_runner(row):
+        name = str(row.get("name") or "").strip().removesuffix(" (Hermes HQ)")
+        return name in ("Task prep", "Task check", "Task ideas", "Goal check-in") and str(
+            row.get("prompt") or row.get("prompt_preview") or "").lstrip().startswith(
+            ("Work through Tasks prep.", "Find task ideas for the user.", "Run your goals' weekly check-in."))
+
     if action == "choices":
         jobs = store._call_cron_for_profile(profile, "list_jobs", True)
         choices = [{"id": row["id"], "name": safe(row.get("name") or row["id"])[:150],
                     "revision": run_version(row)} for row in jobs
-                   if row.get("profile") == profile and isinstance(row.get("id"), str) and
+                   if not task_runner(row) and row.get("profile") == profile and isinstance(row.get("id"), str) and
                    re.fullmatch(r"[\w.-]{1,150}", row["id"]) and row["id"] not in (".", "..", "unknown")]
         return {"choices": choices[:200]}
 

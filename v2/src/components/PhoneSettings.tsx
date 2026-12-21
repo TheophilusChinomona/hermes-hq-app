@@ -47,6 +47,7 @@ function SetupFields({
   const [choices, change] = useState(() => initial(directory, setup))
   const update = (fields: Partial<PhoneChoices>) => change((prev) => ({ ...prev, ...fields }))
   const connection = directory.connections.find((c) => c.id === choices.connection)
+  const routed = directory.numbers.find(n => n.id === choices.number)?.connection
   const needsRepair =
     !!connection &&
     (!connection.enabled ||
@@ -189,12 +190,20 @@ function SetupFields({
               label="Phone assistant"
               value={choices.assistant}
               options={selectOptions(directory.assistants, 'Create assistant')}
-              change={(assistant) => update({ assistant })}
+              change={(assistant) => update({ assistant, optimize: false })}
             />
           }
         >
           Phone assistant
         </Row>
+        {routed && !directory.connections.some(c => c.id === routed) && <Row>
+          This number may use TeXML or SIP. Choose a Voice API connection for outbound calls. Changing it also changes incoming routing.
+        </Row>}
+        {choices.assistant !== 'new' && <Row
+          detail="Use Flux transcription, allow interruptions and tune pickup, silence and noise suppression everywhere this assistant is used."
+          right={<Toggle label="Optimize assistant" on={!!choices.optimize} change={optimize => update({ optimize })} />}>
+          Optimize assistant
+        </Row>}
         <Row
           detail="Applies to this assistant in samplehost. Get permission to record. Transcripts are separate."
           right={
@@ -427,6 +436,9 @@ function AccountSettings({ profile, back }: SettingsProps) {
                 {setup?.from || 'samplehost connected'}
               </Row>
               {directory && <Row right={directory.balance}>Balance</Row>}
+              {data.checks && <Row detail={!setup || data.checks.some(check => !check.ok)
+                ? 'Review the items marked Check before placing a call.'
+                : 'The selected phone resources passed the checks.'}>Check my setup</Row>}
               {data.checks?.map((check) => (
                 <Row
                   key={check.label}

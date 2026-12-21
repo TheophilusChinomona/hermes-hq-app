@@ -1,6 +1,7 @@
 import { record, string } from '../../src/shared/identity'
 import { at, label, parts, pick, pretty, rows, strings, text, textField, toggle, type Data } from './fields'
 import { body, row, screen, type Completed, type Page } from './page'
+import { config } from './config'
 import { consentFor } from './consent'
 import { frameLink } from './frames'
 import { openLink } from './wizard'
@@ -156,10 +157,37 @@ function installer(p: Page, t: Target, mode: 'install' | 'update') {
     { danger: true },
   )
 }
-async function inspect(p: Page, t: Target) {
+function installedReaders(p: Page, pluginId: string, detail: Data, item: Data) {
+  if (p.can('plugins.skills.read'))
+    p.group('Bundled skills', [...new Set([...strings(at(detail,'declared','skills')), ...strings(item.skills),
+      ...strings(detail.skills)])].map(skillName => row(skillName, '', p.link('Read skill', screen(skillName, async page => {
+      const result = await page.call('plugins.skills.read', {source:'installed',pluginId,skillName})
+      if (result.pluginId && result.pluginId !== pluginId) throw Error('Refresh the plugin list.')
+      const files = rows(result.files)
+      page.group('Skill files', files.length ? files.map(f=>({
+        ...body(text(f.path),string(f.content) || text(f.status) || 'Unavailable'),
+        markdown:/\.md$/i.test(text(f.path)),
+      }))
+        : [row('No files available.')])
+    })))))
+  if (!p.can('plugins.credentials.inspect','admin') || !p.can('config.get','admin')) return
+  p.group('Credential sources', rows(detail.credentials).map(c=>{
+    const path = strings(c.path)
+    if (!path.length || !Array.isArray(c.path) || path.length !== c.path.length) return false
+    return row(text(c.label) || path.join('.'), text(c.status), p.link('Inspect source', screen('Credential source',async page=>{
+      const base = await config(page)
+      if (!base.hash || !base.valid) throw Error('Refresh the gateway configuration.')
+      const result = await page.call('plugins.credentials.inspect',{pluginId,path,baseHash:base.hash,reveal:false},'admin')
+      const credential = record(result.credential)
+      page.group('Source',[row(text(credential.kind) || 'Unknown', text(credential.envVar || at(credential,'ref','id')))])
+    })))
+  }))
+}
+async function inspect(p: Page, t: Target, installed?: Data) {
   await p.part('Plugin inspection', async () => {
     const detail = await p.optional('plugins.inspect', info(t))
     if (detail) inspection(p, detail, t)
+    if (installed) installedReaders(p,t.pluginId,detail ?? {},installed)
   })
 }
 export function installedPlugin(id: string, title: string) {
@@ -229,7 +257,7 @@ export function installedPlugin(id: string, title: string) {
           ),
       ),
     ])
-    await inspect(p, t)
+    await inspect(p, t, installed ? item : undefined)
   })
 }
 function detail(item: Data) {

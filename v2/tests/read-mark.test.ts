@@ -42,3 +42,18 @@ test('an explicit unread differs from never read and an old watermark does not h
  assert.equal(readChoice({watermark:1000,activity:11000},11000,false),'unread')
  assert.equal(readChoice({watermark:11000,activity:10000},11000,false),'read')
 })
+
+test('hidden canonical Bot chats require ownership and both revision guards', async () => {
+  const read = {...owner,intent:{through:30000,unread:false}}
+  let writes=0
+  const hidden:GatewayHttp=async q=>{
+    if(q.method==='PATCH'){ writes++; return {ok:true} }
+    return {...row,hidden:true}
+  }
+  await assert.rejects(gatewayReadMark(hidden,read,async()=> 'another'))
+  await assert.rejects(gatewayReadMark(hidden,owner,async()=> 'another'))
+  assert.ok((await gatewayReadMark(async()=>({...row, runtime_generation:undefined}),read,verify)).unsupported)
+  assert.equal(writes,0)
+  await gatewayReadMark(hidden,read,verify)
+  assert.equal(writes,1)
+})

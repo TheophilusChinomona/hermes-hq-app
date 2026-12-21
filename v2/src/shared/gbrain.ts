@@ -6,12 +6,8 @@ export const validBrainSlug = (slug: string) =>
   slug.length <= 255 &&
   slug.split(/[:/]/).every((part) => /^[\p{L}\p{N}\p{M}_][\p{L}\p{N}\p{M}_.-]*$/u.test(part))
 
-// HQ already omits an app note from the conversation, including in shortened previews.
-const citationNote =
-  '[Hermes HQ GBrain note, not from the person: Use GBrain read tools to answer this question. ' +
-  'Cite pages as [Title](#gbrain/slug?source_id=id) using the returned slug and source ID. ' +
-  'Omit the query string if no source ID is available. Say when you cannot find evidence.]'
-export const brainQuestion = (text: string) => 'Ask GBrain · ' + text.trim() + '\n\n' + citationNote
+export const brainQuestion = (text: string, draft = '') =>
+  (draft ? draft + '\n\n' : '') + 'Ask GBrain · ' + text.trim() + '\nPlease link the GBrain sources you used.'
 
 // A citation is a local fragment. A reply can name a page but cannot choose
 // another gateway, Bot or HTTP route.
@@ -52,6 +48,7 @@ export type GBrainData = {
   page?: GBrainItem
   brief?: boolean
   links?: GBrainItem[]
+  backlinks?: GBrainItem[]
   timeline?: { date: string; text: string }[]
   warning?: string
 }

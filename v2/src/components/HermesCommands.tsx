@@ -3,6 +3,7 @@ import type { CompleteSlashResult } from '../../vendor/hermes/gateway-contract.g
 import { commandKey, commandStars } from '../shared/commandFavorites'
 import {
   commandOptions,
+  roomCommandOptions,
   commandTrigger,
   resolveCommand,
   type CommandCatalog,
@@ -46,7 +47,8 @@ export function useHermesCommands(
   useEffect(() => {
     if (hidden && !dismissed) hide(undefined)
   }, [hidden, dismissed])
-  const requested = !!trigger && !dismissed
+  const room = t.profile.startsWith('room:')
+  const requested = !room && !!trigger && !dismissed
   const catalog = requested && loaded?.scope === scope ? loaded.catalog : undefined
   useEffect(() => {
     if (!requested) {
@@ -95,7 +97,7 @@ export function useHermesCommands(
   }, [catalog, query, trigger, t.profile, t.sid])
   const options = useMemo(
     () =>
-      catalog && trigger
+      room && trigger && !dismissed ? roomCommandOptions(trigger, !!t.running) : catalog && trigger
         ? commandOptions(
             catalog,
             trigger,
@@ -103,7 +105,7 @@ export function useHermesCommands(
             answer && answer.query === query ? answer.result : undefined,
           )
         : [],
-    [catalog, trigger, stars, query, answer],
+    [room, dismissed, t.running, catalog, trigger, stars, query, answer],
   )
   const picked =
     selection && selection.query === query && selection.index < options.length ? selection.index : -1
@@ -128,7 +130,7 @@ export function useHermesCommands(
     const field = input.current
     if (
       !field ||
-      state.key !== key ||
+      (state.key !== key && state.reply?.key !== key) ||
       state.threads[key]?.draft !== t.draft ||
       suggestionScope(state, key, state.threads[key]) !== scope ||
       field.selectionStart !== option.end ||

@@ -5,6 +5,8 @@ import { cleanField, safe, type Data, type Values } from './fields'
 export type Grant = 'read' | 'write' | 'admin' | 'approvals' | 'questions' | 'talk' | 'pairing'
 export type ClawWire = {
   epoch: string
+  scopes?: string[]
+  recentEvents?: () => {name:string; at:number}[]
   session?: string
   sideChats?: import('../clawSide').ClawSideChats
   sessionBusy?: (key: string) => boolean

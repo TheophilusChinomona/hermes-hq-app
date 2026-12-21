@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { openAgent, useHQ } from '../store'
 import type { Ops } from '../shared/types'
 import { Dialog, Feedback, Row, Section, Toggle, useResource } from './ui'
@@ -82,6 +82,11 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
     type(next === 'rename' ? (row?.alias ?? '') : '')
     if (next === 'remove' && row) run({ action: 'impact', revision, id: row.id })
   }
+  useEffect(() => window.hq.listen(event => {
+    if (event.kind !== 'serviceChanged' || event.service !== 'connection.update' || event.profile !== profile) return
+    if (flow && !action.busy) run({ action: 'check', passive: true, ticket: flow.ticket })
+    else if (!mode && !action.busy) data.reload()
+  }), [profile, slug, flow, mode, action.busy, data.reload])
   const back = (
     <button className="secondary" onClick={reset}>
       Cancel
@@ -123,6 +128,9 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                 </p>
                 <button className="primary" onClick={() => run({ action: 'open', ...flow })}>
                   Open {flow.host}
+                </button>
+                <button className="secondary" onClick={() => run({ action: 'open', ...flow, privateSession: true })}>
+                  Use another account in a private window
                 </button>
                 <button className="secondary" onClick={() => run({ action: 'check', ticket: flow.ticket })}>
                   Check sign-in

@@ -15,6 +15,7 @@ export type UtilityLaunch = WindowView & { profile: string; bots: Bot[] }
 export type GatewayEntry = 'add' | 'ssh' | 'cloud' | 'openclaw'
 export type UtilityIntent =
   | { type: 'chat'; profile: string; sid?: string; note?: string }
+  | { type: 'computer'; profile:string }
   | { type: 'phone'; profile: string; sid: string; call: string }
   | { type: 'draft'; profile: string; text: string }
   | { type: 'work'; page: Workspace['page'] | 'chat'; profile?: string }

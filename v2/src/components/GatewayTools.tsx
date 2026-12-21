@@ -1,8 +1,13 @@
-import { windowHidden } from '../windowVisibility'
+import { SpawnTree } from './SpawnTree'
+import { PageActionField, usePageQuery } from './PageActionField'
 import { Marketplace } from './Marketplace'
-import { useEffect, useState } from 'react'
-import { ArrowLeft, RefreshCw } from 'lucide-react'
-import { graphCenter, spawnRows, type GatewayTool } from '../shared/gatewayTools'
+import { useMemo, useState } from 'react'
+import { ArrowLeft, Pin } from 'lucide-react'
+import { Constellation } from './Constellation'
+import { category, constellation } from '../shared/constellation'
+import { searchText } from '../shared/searchText'
+import { canReturnToSearch, returnToSearch } from '../searchReturn'
+import type { GatewayTool } from '../shared/gatewayTools'
 import type { Bot, Ops } from '../shared/types'
 import type { ForeignSessionRow, ForeignSource } from '../../vendor/hermes/gateway-contract.generated'
 import { errorText } from '../shared/identity'
@@ -16,117 +21,6 @@ import { navigationIcons } from './NavigationIcon'
 import {GBrain} from './GBrain'
 import './gatewayTools.css'
 
-function SpawnTree() {
-  const bots = useHQ((s) => s.bots).filter((b) => !b.hidden && !b.members)
-  const [selected, choose] = useState('')
-  const profiles = bots.filter((b) => !selected || selected === b.id).map((b) => b.id)
-  const tree = useResource(
-    async () => {
-      const results = []
-      for (let i = 0; i < profiles.length; i += 3) {
-        results.push(
-          ...(await Promise.all(
-            profiles.slice(i, i + 3).map(async (profile) => {
-              try {
-                const status = await window.hq.rpc(profile, 'delegation.status', {})
-                if (!Array.isArray(status.active)) throw Error('This gateway does not report active helpers.')
-                return { profile, paused: status.paused, rows: spawnRows(status.active) }
-              } catch (e) {
-                return { profile, error: errorText(e) }
-              }
-            }),
-          )),
-        )
-      }
-      return results
-    },
-    [JSON.stringify(profiles)],
-    true,
-  )
-  useEffect(() => {
-    if (tree.loading) return
-    const timer = setInterval(() => {
-      if (!windowHidden()) tree.reload()
-    }, 10000)
-    return () => clearInterval(timer)
-  }, [tree.loading])
-  return (
-    <>
-      <Row
-        right={
-          <Select
-            label="Monitor Bots"
-            value={selected}
-            change={choose}
-            options={[['', 'All Bots'], ...bots.map((b) => [b.id, b.name] as [string, string])]}
-          />
-        }
-      >
-        Monitor Bots
-      </Row>
-      <Section
-        title="Active helpers"
-        action={
-          <Button plain data-page-refresh label="Refresh tree" icon={RefreshCw} disabled={tree.loading} onClick={tree.reload} />
-        }
-      >
-        {!tree.value && <Feedback {...tree} />}
-        {tree.value
-          ?.filter((result) => profiles.includes(result.profile))
-          .map(({ profile, error, rows, paused }) => {
-            const bot = bots.find((b) => b.id === profile)!
-            const chats = new Map<string, typeof rows>()
-            for (const item of rows ?? []) chats.set(item.owner, [...(chats.get(item.owner) ?? []), item])
-            return (
-              <div key={profile}>
-                <Row
-                  detail={
-                    error ||
-                    (paused
-                      ? 'Delegation paused'
-                      : rows?.length
-                        ? rows.length + ' active'
-                        : 'No active helpers')
-                  }
-                >
-                  {bot.name}
-                </Row>
-                {[...chats].map(([owner, items]) => (
-                  <div key={owner}>
-                    <Row
-                      action={
-                        owner
-                          ? () => void selectBot(profile, owner === bot.session ? undefined : owner)
-                          : undefined
-                      }
-                    >
-                      {owner || 'Unassigned'}
-                    </Row>
-                    {items?.map(({ row, depth }) => (
-                      <div key={row.subagent_id} style={{ paddingInlineStart: 12 + Math.min(6, depth) * 14 }}>
-                        <Row
-                          detail={[
-                            row.status || 'Running',
-                            row.model,
-                            row.tool_count != null && row.tool_count + ' tools',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        >
-                          {depth > 0 ? '↳ ' : ''}
-                          {row.goal || row.subagent_id}
-                        </Row>
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            )
-          })}
-      </Section>
-    </>
-  )
-}
 function ImportSessions({ profile }: { profile: string }) {
   const [source, filter] = useState<ForeignSource | ''>('')
   const [offset, page] = useState(0)
@@ -278,60 +172,17 @@ function ImportSessions({ profile }: { profile: string }) {
   )
 }
 type Graph = Ops['learningGraph'][1]
-function Constellation({ graph, id, open, overview }: { overview?:boolean;graph: Graph; id: string; open: (id: string) => void }) {
-  const center = graph.nodes.find((n) => n.id === id)
-  const linked = new Set(graph.edges.flatMap((e) => (e.a === id ? [e.b] : e.b === id ? [e.a] : [])))
-  const neighbors = graph.nodes.filter((n) => linked.has(n.id))
-  if (!center || !neighbors.length) return null
-  const stars = neighbors.slice(0, 8)
-  return (
-    <>
-      <div className="star-map" role="group" aria-label="Connected records">
-        <svg viewBox="0 0 100 100" aria-hidden="true">
-          {stars.map((star, i) => {
-            const angle = (i * 2 * Math.PI) / stars.length - Math.PI / 2
-            return (
-              <line
-                key={star.id}
-                x1={50}
-                y1={50}
-                x2={50 + 37 * Math.cos(angle)}
-                y2={50 + 37 * Math.sin(angle)}
-                stroke="currentColor"
-                strokeWidth={0.4}
-              />
-            )
-          })}
-        </svg>
-        {overview?<button className="secondary ellipsis" onClick={()=>open(center.id)} title={center.label}>{center.label}</button>:
-        <span title={center.label} className="ellipsis">
-          {center.label}
-        </span>}
-        {stars.map((star, i) => {
-          const angle = (i * 2 * Math.PI) / stars.length - Math.PI / 2
-          return (
-            <button
-              key={star.id}
-              className="secondary ellipsis"
-              onClick={() => open(star.id)}
-              title={star.label}
-              style={{ left: 50 + 37 * Math.cos(angle) + '%', top: 50 + 37 * Math.sin(angle) + '%' }}
-            >
-              {star.label}
-            </button>
-          )
-        })}
-      </div>
-      {!overview&&<Section title="Linked records">
-        {neighbors.map((n) => (
-          <Row key={n.id} action={() => open(n.id)} detail={n.kind}>
-            {n.label}
-          </Row>
-        ))}
-      </Section>}
-    </>
-  )
+function Records({graph, open}: {graph: Graph; open: (id: string) => void}) {
+  const { clusters, stars } = useMemo(() => constellation(graph), [graph])
+  return stars.map(({ node, cluster }) => (
+    <Row key={node.id} action={() => open(node.id)} detail={node.kind + ' · ' + category(node)}
+      leading={<span aria-hidden className="star-dot" data-hq-tone={clusters[cluster].tone} />}
+      right={node.pinned ? <small className="star-pin"><Pin size={13}/> Pinned</small> : undefined}>
+      {node.label}
+    </Row>
+  ))
 }
+
 function StarMap({ profile }: { profile: string }) {
   const prefs=useHQ(s=>s.prefs.appearance)
   const modeKey='pages.more.starmap.view'
@@ -347,15 +198,24 @@ function StarMap({ profile }: { profile: string }) {
     [profile, id],
   )
   const node = graph.value?.nodes.find((n) => n.id === id)
-  const matches = (value: string) => value.toLowerCase().includes(query.trim().toLowerCase())
-  const filtered=graph.value?.nodes.filter(n=>(!kind||kind===n.kind)&&matches(n.label+' '+n.category))??[]
-  const included=new Set(filtered.map(n=>n.id))
-  const overview={nodes:filtered,edges:graph.value?.edges.filter(e=>included.has(e.a)&&included.has(e.b))??[],memory:[]}
-  const center=mode==='map'&&!id?graphCenter(overview):undefined
+  const term = searchText(query.trim())
+  const overview = useMemo(() => {
+    const nodes = graph.value?.nodes.filter(n => (!kind || kind === n.kind) &&
+      searchText(n.label + ' ' + category(n)).includes(term)) ?? []
+    const included = new Set(nodes.map(n => n.id))
+    const edges = graph.value?.edges.filter(e => included.has(e.a) && included.has(e.b)) ?? []
+    const memory = kind === 'Skill' ? [] : graph.value?.memory.filter(m =>
+      searchText(m.title + ' ' + m.body).includes(term)) ?? []
+    return { nodes, edges, memory }
+  }, [term, kind, graph.value])
+  const linked = useMemo(() => {
+    const ids = new Set(graph.value?.edges.flatMap(e => e.a === id ? [e.b] : e.b === id ? [e.a] : []))
+    return { nodes: graph.value?.nodes.filter(n => ids.has(n.id)) ?? [], edges: [], memory: [] }
+  }, [graph.value, id])
   if (node && graph.value)
     return (
       <>
-        <button className="secondary star-back" onClick={() => pick('')}>
+        <button className="secondary star-back" autoFocus data-search-back onClick={() => pick('')}>
           <ArrowLeft size={14} />
           All records
         </button>
@@ -370,14 +230,10 @@ function StarMap({ profile }: { profile: string }) {
           <Feedback {...details} />
           {details.value?.id === id && <p className="gateway-text">{details.value.text}</p>}
         </Section>
-        {mode==='map'?<Constellation graph={graph.value} id={id} open={pick}/>:
-          <Section title="Linked records">
-            {graph.value.edges.flatMap(e=>e.a===id?[e.b]:e.b===id?[e.a]:[]).map(key=>{
-              const linked=graph.value?.nodes.find(n=>n.id===key)
-              return linked&&<Row key={key} detail={linked.kind} action={()=>pick(key)}>{linked.label}</Row>
-            })}
-            {!graph.value.edges.some(e=>e.a===id||e.b===id)&&<Row>No linked records.</Row>}
-          </Section>}
+        {mode === 'map' && <Constellation graph={graph.value} selected={id} open={pick}/>}
+        <Section title="Linked records">
+          {linked.nodes.length ? <Records graph={linked} open={pick}/> : <Row>No linked records.</Row>}
+        </Section>
       </>
     )
   return (
@@ -401,36 +257,31 @@ function StarMap({ profile }: { profile: string }) {
         Record type
       </Row>
       <Feedback {...graph} />
-      {center&&<Constellation graph={overview} id={center} open={pick} overview/>}
+      {mode === 'map' && !!overview.nodes.length && <Constellation graph={overview} open={pick}/>}
       {graph.value && (
         <Section title="Records">
-          {!graph.value.nodes.length && !graph.value.memory.length && <Row>No skills or memory yet.</Row>}
-          {filtered.map((n) => (
-              <Row key={n.id} action={() => pick(n.id)} detail={n.kind + ' · ' + n.category}>
-                {n.label}
-              </Row>
-            ))}
-          {kind !== 'Skill' &&
-            graph.value.memory
-              .filter((m) => matches(m.title + ' ' + m.body))
-              .map((m, i) => (
-                <details key={i}>
-                  <summary>{m.title || m.source}</summary>
-                  <p className="gateway-text">{m.body}</p>
-                </details>
-              ))}
+          {!overview.nodes.length && !overview.memory.length &&
+            <Row>{term || kind ? 'No matching records.' : 'No skills or memory yet.'}</Row>}
+          <Records graph={overview} open={pick}/>
+          {overview.memory.map((m, i) => (
+            <details key={i}>
+              <summary>{m.title || m.source}</summary>
+              <p className="gateway-text">{m.body}</p>
+            </details>
+          ))}
         </Section>
       )}
     </>
   )
 }
 function ConnectApps({ bot }: { bot: Bot }) {
+  const [query, search] = usePageQuery('connect-apps')
   const connected = useHQ((s) => s.composioConnected)
   return (
     <Dialog header label="Connect Apps" className="connect-apps-dialog">
       <div className="dialog-body">
         <Section>
-          {appProviders.map((id) => (
+          {appProviders.filter(id => railItem(id).label.toLowerCase().includes(query.trim().toLowerCase())).map((id) => (
             <Row
               key={id}
               icon={navigationIcons[id]}
@@ -441,6 +292,7 @@ function ConnectApps({ bot }: { bot: Bot }) {
             </Row>
           ))}
         </Section>
+        <PageActionField page="connect-apps" query={query} search={search} />
       </div>
     </Dialog>
   )
@@ -461,8 +313,10 @@ export default function GatewayTools({ tool, bot }: { tool: Exclude<GatewayTool,
   )
   return (
     <Dialog header label={railItem(tool).label}
-      className={tool === 'marketplace' || tool === 'plugin-page.hermes-hq-gbrain' ? 'catalog-dialog' : ''}>
+      className={tool === 'import-sessions' ? '' : 'catalog-dialog'}>
       <div className="dialog-body gateway-tools">
+        {canReturnToSearch() && (tool === 'star-map' || tool === 'spawn-tree') &&
+          <button className="secondary star-back" onClick={returnToSearch}><ArrowLeft size={14}/>Back to search</button>}
         {tool !== 'spawn-tree' && tool!=='plugin-page.hermes-hq-gbrain'&& <small>Connected as @{bot.id}</small>}
         {tool==='plugin-page.hermes-hq-gbrain'?<GBrain profile={bot.id}/>:tool === 'marketplace' ? (
           <Marketplace profile={bot.id} />

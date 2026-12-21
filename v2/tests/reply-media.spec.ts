@@ -82,10 +82,15 @@ test('a picture from a connected gateway loads in its reply with that chat’s a
     expect(before.some((read) => read.endsWith(earlier))).toBe(false)
     await distant.scrollIntoViewIfNeeded()
     await expect.poll(widths).toEqual([480, 195])
+    const video = reply.locator('.file-chip').filter({ hasText: 'demo.mp4' })
+    await video.scrollIntoViewIfNeeded()
+    await expect(video).toBeInViewport()
     const reads = await app.evaluate(() => (globalThis as PhotoHost).photoReads)
     expect(new Set(reads)).toEqual(
       new Set([desktop, phone, gone, earlier].map((path) => 'jasper jasper-main ' + path)),
     )
+    await video.locator('button').first().click()
+    await expect.poll(() => app.evaluate(() => (globalThis as PhotoHost).photoReads.some((read) => read.endsWith('demo.mp4')))).toBe(true)
     expect(studio.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
   } finally {
     for (const socket of studio.gateway.clients) socket.terminate()

@@ -290,17 +290,17 @@ test('a held memo cancels to the left and locks upward without a surprise send',
   await expect(dialog.getByRole('status', { name: 'Microphone state' })).toHaveText('Recording hands-free')
   await expect(dialog.locator('time')).toHaveText(/0:0[1-9]/)
   await dialog.getByRole('button', { name: 'Stop recording' }).click()
-  await dialog.getByRole('button', { name: 'Send memo' }).click()
-  await expect(dialog.getByRole('alert')).toContainText('Couldn’t transcribe')
   await expect(dialog.locator('audio')).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(dialog.getByRole('button', { name: 'Keep memo' })).toBeFocused()
-  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await page.getByRole('button', { name: 'Review unsent recording' }).press('Enter')
   await expect(dialog.locator('audio')).toBeVisible()
   expect(server.calls.filter((c) => c.method === 'prompt.submit' || c.method === 'file.attach')).toHaveLength(
     0,
   )
-  await dialog.getByRole('switch', { name: 'Include transcript' }).click()
+  const transcription = dialog.getByRole('switch', { name: 'Include transcript' })
+  await expect(transcription).not.toBeChecked()
+  await transcription.click()
   await dialog.getByRole('button', { name: 'Send memo' }).click()
   await expect.poll(() => server.calls.filter((c) => c.method === 'prompt.submit').length).toBe(1)
   expect(server.calls.find((c) => c.method === 'prompt.submit')!.params.text).toContain(

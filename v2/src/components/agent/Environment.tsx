@@ -540,6 +540,26 @@ export function PlatformSettings(props: FeatureProps) {
     data?.items.filter((c) =>
       matchWords([c.name, c.id, c.description, ...c.fields.map((f) => f.key)].join(' '), q),
     ) || []
+  const [review, inspect] = useState<{ name: string; revision: string }>()
+  const locked = useHQ(s => s.host?.readOnly || s.status !== 'online')
+  const install = useAction()
+  const reload = list.reload
+  const refreshPending = useRef(false)
+  useEffect(() => {
+    function refresh() {
+      if (current || review || install.busy || !refreshPending.current) return
+      refreshPending.current = false
+      setData(undefined)
+      reload()
+    }
+    refresh()
+    return window.hq.listen(event => {
+      if (event.kind === 'serviceChanged' && event.service === 'platforms.changed' && event.profile === bot.id) {
+        refreshPending.current = true
+        refresh()
+      }
+    })
+  }, [bot.id, current, review, install.busy, reload])
   const optional = data?.optional.filter((p) => matchWords([p.title, p.name, p.summary].join(' '), q)) || []
   if (current && data)
     return (
@@ -550,6 +570,7 @@ export function PlatformSettings(props: FeatureProps) {
         channel={current}
         back={() => select('')}
         save={(result) => {
+          refreshPending.current = false
           setData(result)
           select('')
         }}
@@ -574,7 +595,7 @@ export function PlatformSettings(props: FeatureProps) {
       <Feedback {...list} />
       {updated && (
         <p className="agent-banner" role="status">
-          {updated.applied
+          {updated.needsCredentials ? 'Add the required credentials to finish setup.' : updated.applied
             ? 'Saved and applied by Hermes.'
             : 'Saved. Restart the messaging gateway if the changes are pending.'}
         </p>
@@ -592,22 +613,41 @@ export function PlatformSettings(props: FeatureProps) {
                   select(c.id)
                   document.querySelector('.agent-scroll')?.scrollTo(0, 0)
                 }}
-                right={<small>{pretty(c.state)}</small>}
+                right={<small>{c.state === 'not_configured' ? 'Needs credentials' : pretty(c.state)}</small>}
               >
                 {c.name}
               </Row>
             ))}
           </Section>
+          {install.feedback}
           {!!optional.length && (
             <Section title="Available as plugins">
-              {optional.map((p) => (
+              {optional.map((p) => review?.name === p.name ? (
+                <div key={p.name} className="agent-form">
+                  <p>Install and enable {p.title || p.name} ({p.name}) for @{bot.id}? Only install code you trust.</p>
+                  <p>{p.summary}</p>
+                  {p.disclosure && <p>{p.disclosure}</p>}
+                  <button className="secondary" disabled={install.busy} onClick={() => inspect(undefined)}>Cancel</button>
+                  <button className="primary" disabled={locked || install.busy || p.blocked || review.revision !== data.revision}
+                    onClick={() => void install.run(async () => {
+                      const next = await window.hq.call('agentChannels', { profile: bot.id, edit: {
+                        install: true, id: p.name, revision: review.revision, confirm: p.name, changes: {}, remove: [],
+                      } })
+                      inspect(undefined)
+                      list.reloadWith(next)
+                      setData(undefined)
+                      return 'Channel plugin installed. Open the channel to finish setup.'
+                    })}>Install and enable</button>
+                </div>
+              ) : (
                 <Row
                   icon={Plus}
                   key={p.name}
                   detail={p.summary}
                   action={
-                    p.blocked
+                    p.blocked || locked || install.busy
                       ? undefined
+                      : data.remote ? () => inspect({ name: p.name, revision: data.revision })
                       : () =>
                           go('console', /^[\w.-]+$/.test(p.name) ? '>plugins install ' + p.name : 'plugins')
                   }

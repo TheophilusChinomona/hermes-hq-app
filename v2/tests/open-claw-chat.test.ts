@@ -1067,3 +1067,228 @@ test('linked OpenClaw history filters raw private rows and pages by source offse
   await assert.rejects(chat.sessions({ profile, cursor: '9' }, true), /list changed/)
   chat.close()
 })
+
+const questionMethods = ['question.list', 'question.get', 'question.resolve']
+const paperQuestion = {
+  id: 'stock',
+  sessionKey: sid,
+  sessionId: 'backing-1',
+  agentId: profile,
+  questions: [
+    { questionId: 'paper', question: 'Which stock?', options: [{ label: 'A4', value: 'internal-a4' }] },
+    { questionId: 'color', question: 'Inks?', multiSelect: true, isOther: true, options: [{ label: 'Blue', value: 'b' }] },
+  ],
+}
+
+test('OpenClaw questions restore into chat, keep wire values private and resolve only the reviewed answers', async () => {
+  const { chat, mock, calls, events, event } = fixture(undefined, ['operator.sessions.write'], questionMethods)
+  mock['question.list'] = () => ({ items: [{ question: paperQuestion }] })
+  mock['question.get'] = () => ({ question: paperQuestion })
+  mock['question.resolve'] = () => ({ ok: true })
+  await chat.roster()
+  await chat.open(base)
+  await new Promise((done) => setImmediate(done))
+  const q = events.find((e) => e.kind === 'request')?.request
+  assert.ok(q)
+  assert.equal(q.type, 'clarify')
+  assert.equal(q.questions?.[0].closed, true)
+  assert.doesNotMatch(JSON.stringify(q), /internal-a4/)
+  event('question.requested', paperQuestion)
+  assert.equal(events.filter((e) => e.kind === 'request').length, 1)
+  const answer = {
+    ...base, id: q.id, generation: q.generation, frame: q.frame, review: promptReview(q), rpc: true,
+    type: q.type, value: '', answers: { paper: 'A4', color: '["Blue","Gold"]' },
+  }
+  await assert.rejects(chat.answer({ ...answer, answers: { ...answer.answers, paper: 'A5' } }), /listed/)
+  await assert.rejects(chat.answer({ ...answer, frame: 'old' }), /changed/)
+  await assert.rejects(chat.answer({ ...answer, review: 'old' }), /changed/)
+  const first = chat.answer(answer)
+  await assert.rejects(chat.answer(answer))
+  await first
+  await assert.rejects(chat.answer(answer))
+  assert.deepEqual(calls.filter((c) => c.method === 'question.resolve').map((c) => c.params), [
+    { id: 'stock', answers: { answers: { paper: ['internal-a4'], color: ['b', 'Gold'] } } },
+  ])
+})
+
+test('OpenClaw live questions ignore other chats, full forms, stale replacements and withdrawn requests', async () => {
+  const { chat, mock, calls, events, event } = fixture(undefined, ['operator.write'], questionMethods)
+  mock['question.list'] = () => ({ questions: [] })
+  mock['question.get'] = () => ({ ...paperQuestion, questions: [{ questionId: 'paper', question: 'Changed' }] })
+  await chat.roster()
+  await chat.open(base)
+  for (const fields of [
+    { agentId: 'nova' }, { sessionKey: other }, { sessionId: 'previous' }, { expiresAtMs: 1 },
+    { presentation: 'form' }, { questions: [{ questionId: 'secret', question: 'Private', isSecret: true }] },
+    { questions: [{ questionId: 'key', question: 'Private', secretStore: { name: 'Secret' } }] },
+  ]) event('question.requested', { ...paperQuestion, ...fields })
+  assert.equal(events.some((e) => e.kind === 'request'), false)
+  event('question.requested', { question: paperQuestion })
+  const q = events.find((e) => e.kind === 'request')?.request
+  assert.ok(q)
+  const answer = { ...base, id: q.id, generation: q.generation, frame: q.frame, review: promptReview(q),
+    rpc: true, type: q.type, value: '', dismiss: true }
+  await assert.rejects(chat.answer(answer), /changed/)
+  event('question.resolved', { id: 'stock' })
+  assert.ok(events.some((e) => e.kind === 'chat' && e.type === 'request.cancel' && e.payload.prompt_id === q.id))
+  await assert.rejects(chat.answer(answer))
+  assert.equal(calls.some((c) => c.method === 'question.resolve'), false)
+})
+
+test('OpenClaw question dismissal is scoped to the live socket and does not grant writes on read-only accounts', async () => {
+  for (const scopes of [['operator.read'], ['operator.questions','operator.write']]) {
+    const { chat, mock, events, event, calls, sockets } = fixture(undefined, scopes, ['question.resolve'])
+    mock['question.resolve'] = () => ({ ok: true })
+    await chat.roster()
+    await chat.open(base)
+    event('question.requested', paperQuestion)
+    const q = events.find((e) => e.kind === 'request')?.request
+    if (scopes.includes('operator.read')) {
+      assert.equal(q, undefined)
+      continue
+    }
+    assert.ok(q)
+    const answer = { ...base, id: q.id, generation: q.generation, frame: q.frame, review: promptReview(q),
+      rpc: true, type: q.type, value: '', dismiss: true }
+    await chat.answer(answer)
+    assert.deepEqual(calls.at(-1)?.params, { id: 'stock', cancel: true })
+    sockets.at(-1)!.onClose()
+    await chat.roster()
+    await chat.open(base)
+    event('question.requested', paperQuestion)
+    await assert.rejects(chat.answer(answer))
+    assert.equal(calls.filter((c) => c.method === 'question.resolve').length, 1)
+  }
+})
+
+test('OpenClaw queue and steer use distinct admissions without replacing the running reply', async () => {
+  const { chat, calls, mock, frame, events } = fixture()
+  await chat.roster()
+  await chat.open(base)
+  const run = await chat.send(send)
+  const follow = { ...send, queued: true, id: 'follow', text: 'Use blue.' }
+  await assert.rejects(chat.send({ ...follow, steerGeneration: run.generation! + 1 }), /changed/)
+  await assert.rejects(chat.send({ ...follow, text: '/stop' }), /plain text/)
+  mock['chat.send'] = (p) => ({ runId: p.idempotencyKey, status: p.queueMode === 'steer' ? 'steered' : 'queued' })
+  assert.equal((await chat.send(follow)).status, 'scheduled')
+  assert.equal((await chat.send({ ...follow, id: 'edit', steerGeneration: run.generation })).status, 'steered')
+  const submitted = calls.filter((c) => c.method === 'chat.send').map((c) => c.params)
+  assert.deepEqual(submitted.map((p) => p.queueMode), [undefined, 'followup', 'steer'])
+  assert.deepEqual(submitted.map((p) => p.idempotencyKey), [send.id, 'follow', 'edit'])
+  assert.equal(events.filter((e) => e.kind === 'chat' && e.type === 'message.start').length, 1)
+  frame('final', { message: { content: 'Done' } })
+  await assert.rejects(chat.send({ ...follow, id: 'stale', steerGeneration: run.generation }))
+  frame('delta', { runId: 'follow', deltaText: 'Next' })
+  assert.ok(events.some((e) => e.kind === 'chat' && e.type === 'message.start' && e.run === 'follow'))
+})
+
+test('an ID-only live resolution beats a delayed OpenClaw list without discarding unrelated questions', async () => {
+  const { chat, mock, events, event } = fixture(undefined, ['operator.write'], questionMethods)
+  const pending = hold()
+  mock['question.list'] = async () => {
+    await pending.promise
+    return { questions: [paperQuestion, { ...paperQuestion, id: 'second' }] }
+  }
+  await chat.roster()
+  await chat.open(base)
+  event('question.resolved', { id: 'stock' })
+  pending.resolve()
+  await new Promise((done) => setImmediate(done))
+  assert.deepEqual(events.filter((e) => e.kind === 'request').map((e) => e.request.id), ['ocq:second'])
+})
+
+test('shared identity requires enrollment, device permission and a matching acknowledgement', async () => {
+  const methods = ['agents.update','agent.identity.get','themes.list']
+  const a = fixture(undefined,['operator.admin'],methods)
+  const [before] = await a.chat.roster()
+  a.mock['agents.update'] = ({agentId})=>({ok:true,agentId})
+  a.mock['agent.identity.get'] = ()=>({agentId:profile,avatar:'data:image/png;base64,cGhvdG8=',name:'/file'})
+  const approve = async()=>{}
+  const update = (name:string)=>a.chat.updateIdentity(profile,{name},()=>true,approve)
+  await assert.rejects(a.chat.updateIdentity(profile,{photoData:null},()=>true,async()=>{throw Error('Cancelled')}),/Cancelled/)
+  let writable=true
+  await assert.rejects(a.chat.updateIdentity(profile,{photoData:null},()=>writable,async()=>{writable=false}),/management/)
+  await assert.rejects(a.chat.updateIdentity(profile,{name:'Maple'},()=>false,approve),/management/)
+  assert.equal(a.calls.some(c=>c.method==='agents.update'),false)
+  await a.chat.updateIdentity(profile,{name:'Ink',photoData:null},()=>true,approve)
+  assert.deepEqual(a.calls.at(-1)?.params,{agentId:profile,name:'Ink',avatar:'j'})
+  a.mock['agents.update'] = ()=>({ok:true,agentId:'nova'})
+  await assert.rejects(update('Maple'))
+  a.mock['agents.list'] = ()=>({defaultId:profile,agents:[{id:profile,identity:{
+    name:'Ink',avatar:'data:image/png;base64,QUJD',avatarUrl:'https://invalid.example/ignore'}}]})
+  const [after] = await a.chat.roster()
+  assert.notEqual(after.avatarRevision,before.avatarRevision)
+  assert.equal(after.name,'Ink')
+  assert.deepEqual(await a.chat.rpc(profile,'profiles.get_asset',{asset:'avatar',name:profile}),
+    {found:true,data:'data:image/png;base64,QUJD'})
+  const limited = fixture(undefined,['operator.write'],methods)
+  await limited.chat.roster()
+  await assert.rejects(limited.chat.updateIdentity(profile,{name:'Ink'},()=>true,approve),/management/)
+  assert.equal(limited.calls.some(c=>c.method==='agents.update'),false)
+})
+
+test('theme notifications exclude unrelated preferences and connection diagnostics omit payloads',async()=>{
+  const a = fixture(undefined,['operator.read'],['themes.list'])
+  await a.chat.roster()
+  a.event('users.prefs.changed',{keys:['ui.sound']})
+  a.event('users.prefs.changed',{keys:['ui.themeMode'],value:'private'})
+  assert.equal(a.events.filter(e=>e.kind==='clawChange'&&e.page==='theme').length,1)
+  const wire = a.chat.tools(profile)
+  assert.equal(wire.recentEvents?.().length,2)
+  assert.doesNotMatch(JSON.stringify(wire.recentEvents?.()),/private/)
+  a.chat.close()
+  assert.deepEqual(wire.recentEvents?.(),[])
+})
+
+test('reaction lists are optional, scoped to the transcript and never grant permission to react',async()=>{
+  const read='session.reactions.list'
+  const history=()=>({sessionKey:sid,sessionId:'one',messages:[
+    {id:'first',role:'user',content:'Question',display_metadata:{reactions:[{author:'agent',emoji:'❤️'}]}},
+    {__openclaw:{id:'second'},role:'assistant',content:'Answer',row_id:8},
+  ]})
+  const target={session_id:sid,author:'user',emoji:'👍',row_id:8}
+  const a=fixture(undefined,['operator.write'],[read])
+  await a.chat.roster()
+  a.mock['chat.history']=history
+  a.mock[read]=()=>({sessionKey:sid,reactions:[{messageId:'second',author:'user',emoji:'👍'}]})
+  const chat=await a.chat.open(base)
+  assert.equal(chat.reactionsMissing,true)
+  assert.equal(chat.rows[0].reactions?.[0].emoji,'❤️')
+  assert.equal(chat.rows[1].reaction,'👍')
+  assert.deepEqual(a.calls.find(c=>c.method===read)?.params,{sessionKey:sid})
+  await assert.rejects(a.chat.rpc(profile,'message.react',target))
+  a.mock[read]=()=>({sessionKey:other,reactions:[{messageId:'second',author:'user',emoji:'👍'}]})
+  assert.equal((await a.chat.open(base)).rows[1].reaction,undefined)
+  a.mock[read]=()=>{throw Error('Unavailable')}
+  assert.equal((await a.chat.open(base)).rows.length,2)
+  assert.equal(a.calls.some(c=>c.method==='message.react'),false)
+
+  const b=fixture(undefined,['operator.write'],['message.react'])
+  await b.chat.roster()
+  b.mock['chat.history']=history
+  b.mock['message.react']=()=>({row_id:8,reactions:[{author:'user',emoji:'👍'}]})
+  assert.equal((await b.chat.open(base)).reactionsMissing,false)
+  for(const bad of [{author:'agent'},{session_id:other},{row_id:-1},{newest_role:'user'},{emoji:'other'}])
+    await assert.rejects(b.chat.rpc(profile,'message.react',{...target,...bad}))
+  await b.chat.rpc(profile,'message.react',{...target,extra:true})
+  assert.deepEqual(b.calls.filter(c=>c.method==='message.react').map(c=>c.params),[target])
+  assert.equal(b.calls.some(c=>c.method===read),false)
+})
+
+test('roster resolves gateway image references in bounded batches and ignores foreign identities',async()=>{
+  const a=fixture(undefined,['operator.read'],['agent.identity.get'])
+  const agents=Array.from({length:9},(_,i)=>({id:'bot'+i,identity:{avatarUrl:'https://example.invalid/photo'}}))
+  a.mock['agents.list']=()=>({defaultId:'bot0',agents:[...agents,{id:'ink',identity:{avatar:'🦋'}}]})
+  let running=0, peak=0
+  a.mock['agent.identity.get']=async({agentId})=>{
+    peak=Math.max(peak,++running)
+    await new Promise(resolve=>setImmediate(resolve))
+    running--
+    return {agentId:agentId==='bot1'?'other':agentId,avatar:'data:image/png;base64,QUJD'}
+  }
+  const bots=await a.chat.roster()
+  assert.equal(peak,4)
+  assert.equal(a.calls.filter(c=>c.method==='agent.identity.get').length,9)
+  assert.equal(bots.filter(b=>b.avatarRevision).length,8)
+  assert.equal(bots.find(b=>b.id==='bot1')?.photo,false)
+})

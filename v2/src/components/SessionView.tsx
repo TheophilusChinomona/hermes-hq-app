@@ -34,8 +34,14 @@ export function statusOf(c: Entry) {
 export function sessionFolder(r: SessionRow) {
   return r.workspace || r.cwd || 'Home'
 }
-export function details(p: AdvancedPreferences) {
-  return Array.isArray(p.rowDetail) ? stringList(p.rowDetail) : ['updated', 'preview']
+const recentRows = (p: AdvancedPreferences, flat = false) =>
+  !flat && (!p.groupBy || p.groupBy === 'date' || p.groupBy === 'project')
+const baseDetails = (p: AdvancedPreferences) => Array.isArray(p.rowDetail) ? stringList(p.rowDetail) : ['updated', 'preview']
+export function details(p: AdvancedPreferences, flat = false) {
+  const base = baseDetails(p)
+  if (!recentRows(p, flat) || typeof p.recentPreview !== 'boolean') return base
+  const rest = base.filter(k => k !== 'preview')
+  return p.recentPreview ? [...rest, 'preview'] : rest
 }
 function metric(r: SessionRow, key: string) {
   const data = record(r)
@@ -193,8 +199,10 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
         ...[['updated', 'Time'], ['preview', 'Preview'], ...available].map(([key, label]) => ({
           label,
           choice: 'checkbox' as const,
-          checked: details(p).includes(key),
-          action: () => saveView({ rowDetail: toggle(details(p), key) }),
+          checked: details(p, flat).includes(key),
+          action: () => saveView(key === 'preview' && recentRows(p,flat)
+            ? {recentPreview: !details(p, flat).includes('preview')}
+            : {rowDetail: toggle(baseDetails(p), key)}),
         })),
         {
           label: 'Bot faces',
@@ -249,7 +257,7 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
       label: 'Reset list settings',
       divider: true,
       action: () => {
-        saveView({ sortBy: 'updated', groupBy: 'date', rowDetail: ['updated', 'preview'] })
+        saveView({ sortBy: 'updated', groupBy: 'date', recentPreview: true, rowDetail: ['updated', 'preview'] })
         pref({
           sessionFaces: true,
           projectsInRecent: true,

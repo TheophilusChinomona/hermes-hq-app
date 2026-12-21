@@ -11,14 +11,24 @@ import {
   type LinkedTarget,
   type LinkedView,
 } from '../src/shared/linkedBots'
-import { emptyThread, eventIn, fileLinks, updateQuestion } from '../src/shared/messages'
+import { cardsFor } from '../src/shared/chatCards'
+import { composerMessage } from '../src/shared/backgroundText'
+import { decisionMark, requestText } from '../src/shared/conversationText'
+import {
+  canCancelQueuedMessage,
+  withoutQueuedMessage,
+  emptyThread,
+  eventIn,
+  fileLinks,
+  updateQuestion,
+} from '../src/shared/messages'
 import { joinsPrevious } from '../src/shared/chat-steps'
 import { ordinaryChat } from '../src/shared/sessionVisibility'
 import { record } from '../src/shared/identity'
 import { historyPage, visibleLinkedChat, type Listed, type LinkedHistory } from './linkedHistory'
-import { promptReview } from '../src/shared/questions'
+import { explainFirst, promptReview } from '../src/shared/questions'
 import { maxChatFiles, chatFileLimitMessage } from '../src/shared/attachmentLimit'
-import { memoAsText, missingWords, type Memo } from '../src/shared/voiceMemo'
+import { memoAsText, missingWords, noSpeech, memoWords, type Memo } from '../src/shared/voiceMemo'
 import { memoMeta } from './speech'
 import type { Upload } from './uploads'
 import type { Attachment, Bot, Chat, DesktopEvent, Ops, Outgoing, Receipt, Thread } from '../src/shared/types'
@@ -32,8 +42,17 @@ type Client = {
   open(input: { profile: string; sid?: string }): Promise<Chat>
   sessions?(profile: string, cursor?: string): Promise<Ops['sessions'][1]>
   pick?(remaining: number): Promise<Attachment[]>
+  transcribe?(profile: string, data: ArrayBuffer): Promise<string>
   memo?(data: ArrayBuffer, metadata: Memo): Promise<{ file: Attachment; release: () => void }>
   save?(profile: string, sid: string, file: Attachment, check: () => void): Promise<void>
+  protectedInput?(input: Ops['answer'][0]): Promise<string | undefined>
+  supportsSide?(): boolean
+  side?(input: Ops['clawSide'][0]): Promise<Ops['clawSide'][1]>
+  queue?(
+    profile: string,
+    operation: 'cancel' | 'steer' | 'resume' | 'replace',
+    params: Record<string, unknown>,
+  ): Promise<unknown>
   answer?(input: Ops['answer'][0]): Promise<unknown>
   send(input: Outgoing, assigned: (sid: string) => void, upload: Upload): Promise<Receipt>
   close(): void
@@ -52,6 +71,8 @@ type Link = {
   tickets: WeakMap<Attachment, string>
   references?: WeakMap<object, Attachment[]>
   upload?: AbortController
+  side?: LinkedView['side']
+  queued: Map<string, { ticket: string; fingerprint: string; edit?: { text: string; id: string } }>
   review?: { ticket: string; review: string; frame?: string; since: number }
   id: string
   profile: string
@@ -215,6 +236,29 @@ export class LinkedChats {
         }
         if (links.length) files = [...(files ?? []), ...links]
       }
+      // Linked cards are read-only. Project display fields, never raw arguments,
+      // action URLs, IDs or a local account's write handlers.
+      const cards =
+        (role === 'tool' || role === 'assistant') && !message.pending
+          ? cardsFor(message).map(
+              ({ title, overline, body, details, note, amount, before, after, choices }) => ({
+                title,
+                overline,
+                body,
+                details,
+                note,
+                amount,
+                before,
+                after,
+                choices,
+              }),
+            )
+          : []
+      if (cards.length) {
+        rows.push({ role: 'assistant', text: '', cards })
+        previous = undefined
+        if (role === 'assistant') continue
+      }
       if (role !== 'assistant' && role !== 'user' && role !== 'error') continue
       if (!text && !files?.length) continue
       const row: LinkedView['rows'][number] = { role, text }
@@ -237,14 +281,47 @@ export class LinkedChats {
     const writable = this.writable(link)
     const prompt = thread.prompts[0]
     let approval: LinkedView['approval']
-    if (prompt?.type === 'approval' && writable && thread.sid && link.client.answer) {
+    let request: LinkedView['prompt']
+    if (prompt && writable && thread.sid && link.client.answer) {
       const review = promptReview(prompt)
       if (!link.review || link.review.frame !== prompt.frame || link.review.review !== review)
         link.review = { ticket: randomUUID(), frame: prompt.frame, review, since: Date.now() }
-      const choices = (prompt.choices?.length ? prompt.choices : ['once', 'deny']).filter(
+      // OpenClaw cannot bind a decision to the displayed request. An explicit
+      // empty list from either engine must never create new actions.
+      const externalApproval = link.client.hermes === false
+      const choices = (externalApproval ? [] : prompt.choices ?? ['once', 'deny']).filter(
         (choice): choice is 'once' | 'deny' => choice === 'once' || choice === 'deny',
       )
-      if (choices.length)
+      if (prompt.type === 'clarify' && (!prompt.rpc || prompt.questions?.length)) {
+        const items = prompt.questions?.map(({ qid, question, choices, multi_select }) => ({
+          question,
+          choices,
+          multi: multi_select,
+          locked: Object.hasOwn(prompt.locked ?? {}, qid),
+        })) ?? [{ question: prompt.title, choices: prompt.choices, multi: prompt.multi }]
+        request = {
+          ticket: link.review.ticket,
+          type: 'clarify',
+          title: prompt.title,
+          detail: prompt.detail || prompt.toolExplanation,
+          minimized: prompt.minimized,
+          items,
+        }
+      } else if (
+        (prompt.type === 'secret' || prompt.type === 'sudo') &&
+        prompt.rpc &&
+        prompt.frame &&
+        link.client.protectedInput &&
+        (!['code', 'save'].includes(prompt.protectedKind ?? '') || prompt.vaultHost)
+      ) {
+        request = {
+          ticket: link.review.ticket,
+          type: prompt.type,
+          title: prompt.title,
+          detail: [prompt.site, prompt.detail].filter(Boolean).join(' · '),
+          items: [],
+        }
+      } else if (prompt.type === 'approval' && (choices.length || externalApproval))
         approval = { ticket: link.review.ticket, title: prompt.title, detail: prompt.detail, choices }
     } else link.review = undefined
     const blocked = link.offline
@@ -252,12 +329,45 @@ export class LinkedChats {
       : !writable
         ? 'This chat is read-only.'
         : prompt
-          ? approval
-            ? 'Approval required.'
-            : 'Open the original gateway to review a pending request.'
+          ? request
+            ? 'Response required.'
+            : approval
+              ? approval.choices.length ? 'Approval required.' : 'Respond in OpenClaw.'
+              : 'Open the original gateway to review a pending request.'
           : undefined
+    const queue =
+      link.client.queue && thread.sid
+        ? thread.queued.filter(composerMessage).map((row) => {
+            const id = row.admission_id
+            const fingerprint = JSON.stringify([row.text, row.controls, row.steering, thread.generation])
+            let entry = link.queued.get(id)
+            if (entry?.fingerprint !== fingerprint) {
+              entry = { ticket: randomUUID(), fingerprint }
+              link.queued.set(id, entry)
+            }
+            const plain = writable && !decisionMark(row.text)
+            return {
+              ticket: entry.ticket,
+              text: requestText(row.text) || 'Message',
+              edit:
+                plain &&
+                !!row.controls?.includes('replace') &&
+                !thread.rows.some((m) => m.run === id && m.files?.length),
+              steer: plain && !thread.held && !thread.interruptedReply && !!row.controls?.includes('steer'),
+              cancel: canCancelQueuedMessage(thread, id, !writable),
+            }
+          })
+        : []
+    for (const id of link.queued.keys())
+      if (!thread.queued.some((q) => q.admission_id === id)) link.queued.delete(id)
     return {
       rows,
+      ...(request && { prompt: request }),
+      ...(link.client.queue &&
+        thread.sid && { queue, canQueue: writable && !thread.interruptedReply, held: thread.held }),
+      ...(link.client.side &&
+        link.client.supportsSide?.() !== false &&
+        thread.sid && { canSide: true, side: link.side }),
       face: link.face,
       running: thread.running,
       blocked,
@@ -271,6 +381,7 @@ export class LinkedChats {
         sessions: link.history?.items.map(({ cursor: _, ...item }) => item),
         more: !!link.history?.next,
       }),
+      ...(link.client.transcribe && { canTranscribe: true }),
       attachments: link.files.map(({ id, name, memo }) => ({ id, name, ...(memo && { memo: true }) })),
     }
   }
@@ -371,6 +482,8 @@ export class LinkedChats {
           link.fileDrafts.delete(current)
           if (!selected) link.main = chat.sid
           link.thread = { ...emptyThread(profile), ...chat }
+          link.queued.clear()
+          link.side = undefined
           link.scope = randomUUID()
           link.selected = selected
           link.review = undefined
@@ -393,10 +506,20 @@ export class LinkedChats {
         }
         checkDraft()
         if (!link.client.memo) throw Error('Voice memos are unavailable on this gateway.')
-        const metadata = memoMeta(q.data, q.wave, missingWords)
+        const metadata = memoMeta(q.data, q.wave, q.typedTranscript ?? missingWords)
         await this.verify(link)
         if (!this.writable(link)) this.publish(link.token, this.state(link))
         checkDraft()
+        if (q.transcribe === true && q.typedTranscript === undefined && link.client.transcribe) {
+          try {
+            metadata.transcript = memoWords(await link.client.transcribe(profile, q.data)) || noSpeech
+          } catch {
+            metadata.transcript = missingWords
+          }
+          checkDraft()
+          await this.verify(link)
+          checkDraft()
+        }
         const { file, release } = await link.client.memo(q.data, metadata)
         try {
           checkDraft()
@@ -421,6 +544,189 @@ export class LinkedChats {
         const file = link.downloads.get(q.file)
         if (!file || !link.client.save || !thread.sid) throw Error('Open the attachment again.')
         await link.client.save(profile, thread.sid, file, check)
+        break
+      }
+      case 'side': {
+        if (!thread.sid || !link.client.side || link.client.supportsSide?.() === false) throw Error(changed)
+        const action = q.request.action
+        if (!['history', 'ask', 'retry', 'clear'].includes(action)) throw Error(changed)
+        await this.verify(link)
+        if (action !== 'history') write()
+        else check()
+        const result = await link.client.side({ ...q.request, profile, sid: thread.sid })
+        check()
+        link.side = result
+        break
+      }
+      case 'queue': {
+        write()
+        if (!thread.sid || !link.client.queue) throw Error(changed)
+        await this.verify(link)
+        write()
+        const view = this.state(link)
+        const shown = view.queue?.find((row) => row.ticket === q.ticket)
+        const found = [...link.queued].find(([, entry]) => entry.ticket === q.ticket)
+        if (!shown || !found) throw Error(changed)
+        const [id, entry] = found
+        const original = link.thread!.queued.find((row) => row.admission_id === id)!
+        const params = { session_id: thread.sid, admission_id: id }
+        if (q.operation === 'resume' && view.held && !link.thread!.interruptedReply) {
+          await link.client.queue(profile, 'resume', { session_id: thread.sid })
+          check()
+          link.thread!.held = false
+          break
+        }
+        const text = typeof q.text === 'string' ? q.text.trim() : ''
+        if (q.operation === 'replace' && shown.edit && text && text.length <= 100000) {
+          if (entry.edit?.text !== text) entry.edit = { id: randomUUID(), text }
+          const receipt = record(
+            await link.client.queue(profile, 'replace', { ...params, text, submission_id: entry.edit.id }),
+          )
+          check()
+          if (
+            !['queued', 'started', 'terminal'].includes(String(receipt.status)) ||
+            typeof receipt.admission_id !== 'string' ||
+            !receipt.admission_id ||
+            record(receipt.ref).session_id !== thread.sid
+          )
+            throw Error('Couldn’t confirm the edit. Check the queue.')
+          const live = link.thread!
+          if (!live.queued.some((row) => row.admission_id === id)) break
+          live.queued = live.queued.filter((row) => row.admission_id !== id)
+          if (
+            receipt.status === 'queued' &&
+            !live.queued.some((row) => row.admission_id === receipt.admission_id)
+          )
+            live.queued.push({
+              ...original,
+              text,
+              admission_id: receipt.admission_id,
+              input_id: entry.edit.id,
+            })
+          live.rows = live.rows.map((m) =>
+            m.run === id
+              ? {
+                  ...m,
+                  text,
+                  run: String(receipt.admission_id),
+                  delivery: receipt.status === 'queued' ? 'queued' : undefined,
+                }
+              : m,
+          )
+          break
+        }
+        if (q.operation === 'cancel' && shown.cancel) {
+          const receipt = record(await link.client.queue(profile, 'cancel', params))
+          check()
+          if (
+            receipt.admission_id !== id ||
+            record(receipt.ref).session_id !== thread.sid ||
+            receipt.status !== 'terminal' ||
+            !['cancelled', 'canceled'].includes(String(receipt.outcome))
+          )
+            throw Error('Couldn’t confirm cancellation. Check the queue.')
+          link.thread = withoutQueuedMessage(link.thread!, id)
+        } else if (q.operation === 'steer' && shown.steer) {
+          await link.client.queue(profile, 'steer', params)
+          check()
+          link.thread!.queued = link.thread!.queued.filter((row) => row.admission_id !== id)
+          link.thread!.rows = link.thread!.rows.map((m) => (m.run === id ? { ...m, delivery: undefined } : m))
+        } else throw Error(changed)
+        break
+      }
+      case 'protected':
+      case 'clarify': {
+        write()
+        const review = link.review
+        if (!review || !thread.sid || !link.client.answer || review.ticket !== q.ticket) throw Error(changed)
+        const current = () => {
+          write()
+          const prompt = link.thread!.prompts[0]
+          if (
+            !prompt ||
+            this.state(link).prompt?.ticket !== q.ticket ||
+            prompt.frame !== review.frame ||
+            promptReview(prompt) !== review.review ||
+            (prompt.expiresAt && prompt.expiresAt <= Date.now())
+          )
+            throw Error(changed)
+          return prompt
+        }
+        await this.verify(link)
+        const prompt = current()
+        const answer: Ops['answer'][0] = {
+          profile,
+          sid: thread.sid,
+          id: prompt.id,
+          type: prompt.type,
+          generation: prompt.generation,
+          rpc: prompt.rpc,
+          frame: prompt.frame,
+          review: review.review,
+          value: '',
+        }
+        if (q.action === 'protected') {
+          if ((prompt.type !== 'secret' && prompt.type !== 'sudo') || !link.client.protectedInput)
+            throw Error(changed)
+          const value = q.decline === true ? '' : await link.client.protectedInput(answer)
+          if (value === undefined) break
+          await this.verify(link)
+          current()
+          answer.value = value
+        } else {
+          if (prompt.type !== 'clarify') throw Error(changed)
+          if (q.dismiss === true) answer.dismiss = true
+          else if (q.explain === true) {
+            if (Object.keys(prompt.locked ?? {}).length || q.answers) throw Error(changed)
+            if (prompt.questions)
+              answer.answers = Object.fromEntries(
+                prompt.questions.map(({ qid }, i) => [qid, i === 0 ? explainFirst : null]),
+              )
+            else answer.value = explainFirst
+          } else {
+            const values = q.answers
+            if (
+              !Array.isArray(values) ||
+              values.length !== (prompt.questions?.length ?? 1) ||
+              values.some((v) => typeof v !== 'string' || v.length > 16000)
+            )
+              throw Error('Review the answers.')
+            if (
+              values.some((value, i) => {
+                const item = prompt.questions?.[i]
+                if (item && Object.hasOwn(prompt.locked ?? {}, item.qid)) return false
+                if (!(item?.multi_select ?? prompt.multi)) return !value.trim()
+                try {
+                  const choices = JSON.parse(value)
+                  return (
+                    !Array.isArray(choices) ||
+                    !choices.length ||
+                    choices.some((v) => typeof v !== 'string' || !v.trim())
+                  )
+                } catch {
+                  return true
+                }
+              })
+            )
+              throw Error('Answer each question before submitting.')
+            if (prompt.questions)
+              answer.answers = Object.fromEntries(prompt.questions.map(({ qid }, i) => [qid, values[i]]))
+            else answer.value = values[0]
+          }
+        }
+        // A protected response can never become part of an IPC error.
+        if (q.action === 'protected') {
+          try {
+            await link.client.answer(answer)
+          } catch {
+            throw Error('The gateway could not confirm the response. Review the request again.')
+          }
+        } else await link.client.answer(answer)
+        check()
+        link.thread!.prompts = link.thread!.prompts.filter(
+          (p) => p.frame !== review.frame || promptReview(p) !== review.review,
+        )
+        link.review = undefined
         break
       }
       case 'answer': {
@@ -520,6 +826,7 @@ export class LinkedChats {
         memos: new Map(),
         downloads: new Map(),
         tickets: new WeakMap(),
+        queued: new Map(),
       }
       this.link = link
       try {
@@ -561,7 +868,8 @@ export class LinkedChats {
       }
     }
     const view = this.state(link)
-    if (view.blocked || view.running || link.sending)
+    const queuing = q.queued === true
+    if (view.blocked || view.running !== queuing || (queuing && !view.canQueue) || link.sending)
       throw Error(view.blocked || 'Wait for the reply to finish.')
     // A stale text send must never carry a newly staged recording. Likewise a
     // delayed memo send cannot silently fall back to sending just its caption.
@@ -575,7 +883,7 @@ export class LinkedChats {
     try {
       await this.verify(link)
       const checked = this.state(link)
-      if (checked.blocked || checked.running) {
+      if (checked.blocked || checked.running !== queuing || (queuing && !checked.canQueue)) {
         this.publish(link.token, checked)
         throw Error(checked.blocked || 'Wait for the reply to finish.')
       }
@@ -586,7 +894,15 @@ export class LinkedChats {
       const fresh = !!link.selected && !link.selected.id
       link.upload = new AbortController()
       const receipt = await link.client.send(
-        { profile: link.profile, sid: link.thread.sid, text, files, id, ...(fresh ? { fresh: true } : {}) },
+        {
+          profile: link.profile,
+          sid: link.thread.sid,
+          text,
+          files,
+          id,
+          ...(queuing ? { queued: true } : {}),
+          ...(fresh ? { fresh: true } : {}),
+        },
         (sid) => {
           if (link.thread && !link.thread.sid) {
             link.thread.sid = sid
@@ -645,11 +961,35 @@ export class LinkedChats {
       link.thread = {
         ...link.thread,
         sid: receipt.sid,
-        running: !terminal,
+        running: !terminal || (queuing && link.thread.running),
+        ...(receipt.status === 'queued' && {
+          queued: [
+            ...link.thread.queued,
+            {
+              admission_id: receipt.run,
+              status: 'queued' as const,
+              text,
+              input_id: id,
+              ref: { session_id: receipt.sid, profile_id: link.profile },
+              sequence: 0,
+              authority_epoch: 0,
+              outcome: null,
+              execution_generation: receipt.generation ?? link.thread.generation,
+            },
+          ],
+        }),
         generation: Math.max(link.thread.generation, receipt.generation ?? 0),
         rows: [
           ...link.thread.rows,
-          { id, role: 'user', text, ...(files.length ? { files } : {}), run: receipt.run, time: Date.now() },
+          {
+            id,
+            role: 'user',
+            text,
+            ...(files.length ? { files } : {}),
+            run: receipt.run,
+            ...(receipt.status === 'queued' && { delivery: 'queued' as const }),
+            time: Date.now(),
+          },
         ],
       }
       if (terminal && !finished() && !link.offline) {

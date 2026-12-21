@@ -1,7 +1,7 @@
 import { searchRanges } from '../shared/searchText'
 
 // Retain rendered text and offsets while Find is open. A match may cross
-// emphasis and links, but never the edge of a message or a closed transcript.
+// emphasis and links, but never the edge of a message or closed private details.
 type Span = { node: Text; offset: number }
 type Part = { text: string; nodes: Span[] }
 type Hit = { range: Range; id: string; ordinal: number }
@@ -10,7 +10,8 @@ type Row = { parts?: Part[]; hits: Hit[] }
 function readRow(row: HTMLElement) {
   const parts: Part[] = []
   for (const bubble of row.querySelectorAll(
-    '.message.user .bubble > .user-content,.message.assistant:not(.has-error) .bubble > .markdown',
+    '.message.user .bubble > .user-content,.message.assistant:not(.has-error) .bubble > .markdown,' +
+    '.result-stack,.message-note,.chat-update',
   )) {
     if (bubble.closest('.activity-group,[hidden],[aria-hidden="true"]')) continue
     const nodes: Span[] = []
@@ -22,9 +23,10 @@ function readRow(row: HTMLElement) {
       if (
         !parent ||
         parent.closest(
-          'button,.code-block > div,[hidden],[aria-hidden="true"],details:not([open]),.voice-record > summary,.katex-mathml,.sr-only',
+          'button,.code-block > div,[hidden],[aria-hidden="true"],details:not([open]):not(.chat-update,.voice-record),.voice-record > summary,.katex-mathml,.sr-only',
         ) ||
-        !parent.checkVisibility({ visibilityProperty: true })
+        (!parent.closest('.chat-update:not([open]),.voice-record:not([open])') &&
+          !parent.checkVisibility({ visibilityProperty: true }))
       )
         continue
       const current = parent.closest('p,li,pre,th,td,h1,h2,h3,h4,h5,h6')
@@ -104,7 +106,11 @@ export function chatFindIndex(
     CSS.highlights.set('hq-current', active)
     // Reformatting a selected row may replace its Range. Keep the reader's
     // scroll position unless the occurrence or the navigation request changed.
-    if (move) reveal(next.range)
+    if (move) {
+      const folded = next.range.startContainer.parentElement?.closest<HTMLDetailsElement>('details.chat-update,details.voice-record')
+      if (folded && !folded.open) folded.open = true
+      reveal(next.range)
+    }
   }
 
   function update(records: MutationRecord[]) {

@@ -71,6 +71,7 @@ function example(catalog?: (query: URLSearchParams) => Response) {
     value: undefined as Project | undefined,
     record: null as unknown,
     version: 0,
+    managed: false,
     failed: false,
     all: ['default', 'ivy'],
     approve: 0,
@@ -124,7 +125,7 @@ function example(catalog?: (query: URLSearchParams) => Response) {
         return { ok: true }
       }
       if (q.path === '/api/env/reveal') return { value: env.get(q.profile) }
-      return { COMPOSIO_API_KEY: { is_set: env.has(q.profile) } }
+      return { COMPOSIO_API_KEY: { is_set: env.has(q.profile), channel_managed: data.managed } }
     },
     (id) => id,
   )
@@ -216,7 +217,7 @@ test('Composio shares only the v1 session record, grants Bot access separately, 
     revision: (await state()).revision,
   })
   assert.equal(data.approve, 1)
-  await assert.rejects(service.run({ action: 'unlink', revision: (await state()).revision }), /Revoke/)
+  await assert.rejects(service.run({ action: 'unlink', revision: (await state()).revision }), /revoke/i)
   await access({ ivy: false })
   assert.equal(env.size, 0)
   assert.equal(servers.size, 0)
@@ -245,6 +246,7 @@ test('unchanged owner and grant revisions are required, unrelated keys stay unto
   env.set('ivy', 'replaced')
   await assert.rejects(access({ ivy: false }), /different project/)
   assert.equal(env.get('ivy'), 'replaced')
+  assert.equal(servers.has('ivy'), true)
 })
 test('future Bots get no access until all Bots are explicitly included', async () => {
   const { data, service, connect, access, env } = example()
@@ -261,4 +263,71 @@ test('future Bots get no access until all Bots are explicitly included', async (
   data.all.push('owl')
   await service.reconcile()
   assert.equal(env.has('owl'), false)
+})
+
+test('malformed revisions and host-managed keys block Composio changes', async () => {
+  const { data, state, connect, access, env, calls } = example()
+  await connect()
+  data.version = 2.5
+  await assert.rejects(state, /changed/)
+  data.version = 2
+  data.managed = true
+  await assert.rejects(access({ ivy: true }), /managed/)
+  assert.equal(env.size, 0)
+  assert.ok(!calls.includes('mcp.servers.add'))
+})
+
+import { aliasName } from '../electron/composioApi'
+test('mobile-compatible aliases and explicit, account-bound identity lookup', async () => {
+  assert.equal(aliasName(' Work__ Drive?! '), 'work-drive')
+  assert.equal(aliasName('a'.repeat(31) + '-bb'), 'a'.repeat(31))
+  assert.throws(() => aliasName('!!!'))
+  const api = new ComposioApi(async (url, init) => {
+    assert.equal(String(url), 'https://backend.composio.dev/api/v3/tools/execute/GMAIL_GET_PROFILE')
+    assert.deepEqual(JSON.parse(String(init?.body)), { arguments: { user_id: 'me' }, user_id: p.userId, connected_account_id: 'ca1' })
+    return Response.json({ successful: true, data: { response_data: { emailAddress: 'demo@example.test' } } })
+  })
+  await assert.rejects(api.identity(p, 'untrusted', 'ca1'))
+  assert.equal(await api.identity(p, 'gmail', 'ca1'), 'demo@example.test')
+})
+
+test('Composio retries without a return URL only for an explicit unsupported callback response', async () => {
+  const callback = 'http://127.0.0.1:12345/composio/example'
+  for (const status of [422, 403]) {
+    const bodies: Record<string, string>[] = []
+    const api = new ComposioApi(async (_, init) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      if (bodies.length === 1) return Response.json({ error: 'unsupported callback_url' }, { status })
+      return Response.json({ redirect_url: 'https://connect.composio.dev/start', connected_account_id: 'test' })
+    })
+    const flow = api.link(p, 'gmail', 'Work_Drive', callback)
+    if (status === 403) await assert.rejects(flow, /permissions/)
+    else assert.equal((await flow).page.host, 'connect.composio.dev')
+    assert.equal(bodies.length, status === 403 ? 1 : 2)
+    assert.deepEqual(bodies[0], { toolkit: 'gmail', alias: 'work-drive', callback_url: callback })
+    if (status === 422) assert.deepEqual(bodies[1], { toolkit: 'gmail', alias: 'work-drive' })
+  }
+})
+
+test('an active project auth configuration clears the custom setup warning only for the matching toolkit', async () => {
+  const api = new ComposioApi(async address => {
+    const path = new URL(String(address)).pathname
+    if (path === '/api/v3.1/tool_router/session/trs_one/toolkits') return Response.json({ items: [
+      { slug: 'drive', auth_schemes: ['OAUTH2'], composio_managed_auth_schemes: [] },
+    ] })
+    if (path === '/api/v3/auth_configs') return Response.json({ items: [
+      { status: 'ACTIVE', toolkit: { slug: 'drive' } },
+    ] })
+    return Response.json({ items: [] })
+  })
+  assert.equal((await api.detail(p, 'drive')).app.custom, false)
+})
+
+test('unlink is blocked while future Bot access is enabled even when no server is present', async () => {
+  const { connect, state, data, service } = example()
+  await connect()
+  data.record = { ...data.record as Project, allBots: true }
+  await assert.rejects(service.run({ action: 'unlink', revision: (await state()).revision }), /All Bots/)
+  assert.ok(data.value)
+  assert.ok(data.record)
 })

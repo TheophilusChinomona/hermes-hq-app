@@ -217,6 +217,18 @@ export const synonyms: Record<string, HQPlace> = {
   passwords: 'vault',
 }
 export const openClaw: Record<string, HQPlace> = {
+  'session-workspace': 'sessions',
+  'usage-report': 'usage',
+  'task-progress': 'tasks',
+  logbook: 'history',
+  worktrees: 'projects',
+  'cloud-workers': 'cloud',
+  wiki: 'knowledge',
+  'skill-library': 'skills',
+  decisions: 'approvals',
+  agents: 'profiles',
+  themes: 'appearance',
+  members: 'profile',
   workboard: 'board',
   dashboards: 'tiles',
   activity: 'pulse',

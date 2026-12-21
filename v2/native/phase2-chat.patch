@@ -1,0 +1,636 @@
+--- a/App/Chat/Cells/InlinePagePlayer.swift
++++ b/App/Chat/Cells/InlinePagePlayer.swift
+@@ -10,14 +10,14 @@
+     static let bar: CGFloat = 48
+ 
+     static func source(_ block: MarkdownBlock, in reply: BubbleRow) -> Self? {
+-        guard !reply.mine, !reply.pending, !reply.streaming, reply.sender == nil else { return nil }
++        guard reply.allowsInlinePage, !reply.mine, !reply.pending, !reply.streaming, reply.sender == nil else { return nil }
+         switch block {
+         case .pageCard(let ref):
+             guard let path = ref.attachment.gatewayPath, !reply.pagesUpdatedBelow.contains(path),
+                   let context = reply.mediaContext else { return nil }
+             return .file(path: path, name: ref.attachment.name, context: context)
+         case .code("HTML", let code, _, _):
+-            guard code.utf8.count < limit,
++            guard code.utf16.count < limit, code.utf8.count < limit,
+                   code.range(of: #"^\s*(?:<!doctype\s+html\b[^>]*>\s*)?<html\b"#, options: [.regularExpression, .caseInsensitive]) != nil,
+                   code.range(of: #"</html>\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+             return .code(code)
+--- a/App/Chat/Cells/InlinePageWebView.swift
++++ b/App/Chat/Cells/InlinePageWebView.swift
+@@ -131,7 +131,7 @@
+                 "X-DNS-Prefetch-Control": "off",
+                 "Permissions-Policy": "camera=(), microphone=(), geolocation=(), accelerometer=(), gyroscope=(), magnetometer=()",
+                 "Content-Security-Policy": "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; " +
+-                    "style-src 'unsafe-inline'; img-src data:; media-src data:; connect-src 'none'; worker-src 'none'; " +
++                    "style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; worker-src 'none'; " +
+                     "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+             ]
+             guard task.request.url == Self.url, let body,
+--- a/App/Chat/ChatRow.swift
++++ b/App/Chat/ChatRow.swift
+@@ -102,6 +102,7 @@
+     var spokenTime: Date? = nil
+     var pending: Bool
+     var streaming: Bool
++    var allowsInlinePage = false
+     /// "You" or the bot's name on a message's first bubble (VoiceOver: "Ivy said: …", once per reply); nil after.
+     var speaker: String?
+     /// Your long message shows in full ("Show More" was tapped); otherwise it clamps at 10 lines (spec 06 §2.1).
+@@ -1296,6 +1297,8 @@
+                                        pending: false, streaming: m.isStreaming,
+                                        speaker: speaker,
+                                        openCode: openCode(id, input.expanded))
++                bubble.allowsInlinePage = m.role == .assistant && !m.isPending && !m.interrupted && m.error == nil &&
++                    !m.blocksInlinePage && m.contentRefusedNotice == nil && i == lastVisiblePart
+                 bubble.mediaContext = input.media.context                                                  // [attachments]
+                 bubble.pagesUpdatedBelow = PageOrder.updatedBelow(text, messageId: m.id, in: input.messages)   // [page-fold]
+                 bubble.mediaUnavailable = input.media.unavailable
+@@ -1303,7 +1306,7 @@
+                 bubble.sender = m.sender                                                                   // [groups]
+                 rows.append(ChatRow(id: id, messageId: m.id, scope: input.scope,
+                                     fingerprint: bubbleFingerprint(text, mine: false, speaker: speaker, unavailable: input.media.unavailable,
+-                                                                   sizes: bubble.mediaSizes),
++                                                                   sizes: bubble.mediaSizes) ^ (bubble.allowsInlinePage ? 1 : 0),
+                                     kind: .bubble(bubble),
+                                     gapAbove: ChatMetrics.turnGap, variant: 0))
+                 spoke = true
+--- a/App/Chat/Menus/ChatMenus+Actions.swift
++++ b/App/Chat/Menus/ChatMenus+Actions.swift
+@@ -1,4 +1,39 @@
+ import UIKit
++import SwiftUI
++
++private struct ChatExportOptions: View {
++    @State private var format = "json"
++    @State private var redact = false
++    @Environment(\.dismiss) private var dismiss
++    let export: (TranscriptExportRequest) -> Void
++
++    var body: some View {
++        NavigationStack {
++            Form {
++                Picker("Format", selection: $format) {
++                    Text("Markdown").tag("md")
++                    Text("HTML").tag("html")
++                    Text("JSON").tag("json")
++                }.pickerStyle(.inline)
++                Section {
++                    Toggle("Redact", isOn: $redact)
++                } footer: {
++                    Text("Review the file before sharing. Redaction may miss sensitive details.")
++                }
++            }
++            .navigationTitle("Export Chat")
++            .navigationBarTitleDisplayMode(.inline)
++            .toolbar {
++                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
++                ToolbarItem(placement: .confirmationAction) {
++                    Button("Export") {
++                        if let request = TranscriptExportRequest(format + (redact ? " redact" : "")) { export(request) }
++                    }
++                }
++            }
++        }
++    }
++}
+ 
+ /// What the chat's menus ask of the app (AppModel+ChatMenus.swift): the list state behind Pin and Mark as Read/Unread,
+ /// the writes that keep the Bots and Sessions lists in step, and the navigation after Branch, Archive and Delete.
+@@ -104,7 +139,7 @@
+         case .files: presentWorkspace(.files)
+         case .changes: presentWorkspace(.changes)
+         case .branch: branch(fromMessage: nil)
+-        case .export: exportChat(actions)
++        case .export: chooseExport(actions)
+         case .archive: archive(actions, archived: !state.archived)
+         case .delete: delete(actions)
+         default: break
+@@ -155,6 +190,53 @@
+     /// Changes page the ⋯ menu's own "Changes" opens, with `path` selected once it has loaded.
+     func presentChanges(highlighting path: String?) {
+         presentWorkspace(.changes, highlight: path)
++    }
++
++    private func chooseExport(_ actions: ChatSessionMoreActions) {
++        guard !actionInFlight, let screen else { return }
++        guard let live, !live.account.isOpenClaw, let stored = live.readSessionId else {
++            exportChat(actions)
++            return
++        }
++        let sheet = UIHostingController(rootView: ChatExportOptions { [weak self, weak screen] request in
++            guard let screen, screen.menus === self else { return }
++            screen.dismiss(animated: true) {
++                guard let self, screen.menus === self, self.live?.readSessionId == stored,
++                      screen.viewIfLoaded?.window != nil else { return }
++                if request.allowsLegacySave { self.exportChat(actions) }
++                else { self.exportTranscript(request, stored: stored) }
++            }
++        })
++        sheet.sheetPresentationController?.detents = [.medium(), .large()]
++        screen.present(sheet, animated: true)
++    }
++
++    private func exportTranscript(_ request: TranscriptExportRequest, stored: String) {
++        guard !actionInFlight, let screen, let live, live.readSessionId == stored else { return }
++        actionInFlight = true
++        screen.showNotice("Preparing export…", duration: nil, spinner: true)
++        Task { [weak self, weak screen] in
++            defer {
++                self?.actionInFlight = false
++                if let screen, screen.menus === self { screen.hideNotice() }
++            }
++            do {
++                let result = try await live.sessionCall("session.export", timeout: .seconds(60), runtime: .resumeFirst) { _ in request.params }
++                guard let screen, screen.menus === self, live.readSessionId == stored,
++                      screen.viewIfLoaded?.window != nil else { return }
++                let file = try request.stage(result, sessionId: stored)
++                if !TranscriptExportSheet.present(file, from: screen, sourceItem: screen.moreBarItem) {
++                    TranscriptExportRequest.removeStagedFile(file)
++                    throw MenusError("Couldn’t open the share sheet.")
++                }
++            } catch {
++                guard let screen, screen.menus === self, live.readSessionId == stored else { return }
++                let reason = SlashResults.isMissingMethod(error) ? TranscriptExportRequest.legacyRefused : MenusError.text(error)
++                self?.failure(title: "Couldn’t Export Chat", reason: reason) { [weak self] in
++                    self?.exportTranscript(request, stored: stored)
++                }
++            }
++        }
+     }
+ 
+     /// Export Chat: every stored row, then the share sheet with the file (Save to Files, AirDrop, another Hermes).
+--- a/App/Chat/SessionReference.swift
++++ b/App/Chat/SessionReference.swift
+@@ -23,6 +23,7 @@
+         let parts = value.split(separator: "/")
+         profile = parts.count == 2 ? String(parts[0]) : nil
+         id = String(parts.last!)
++        guard !id.hasPrefix("draft-") else { return nil }
+     }
+ 
+     var url: URL { URL(string: Self.prefix + (profile.map { $0 + "/" } ?? "") + id)! }
+--- a/HermesKit/Chat/AuthorityConvenienceSlash.swift
++++ b/HermesKit/Chat/AuthorityConvenienceSlash.swift
+@@ -3,8 +3,8 @@
+ 
+ nonisolated enum AuthorityConvenienceSlash {
+     static let commands: Set<String> = ["/branch", "/fork", "/resume", "/tools", "/reload",
+-                                        "/fast", "/insights", "/toolsets", "/cron", "/kanban", "/curator"]
+-    static let executor: Set<String> = ["/fast", "/insights", "/toolsets", "/cron", "/kanban", "/curator"]
++                                        "/goal", "/fast", "/insights", "/toolsets", "/cron", "/kanban", "/curator"]
++    static let executor: Set<String> = ["/goal", "/fast", "/insights", "/toolsets", "/cron", "/kanban", "/curator"]
+ 
+     static func refusal(_ name: String, arg: String) -> String? {
+         let words = arg.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+@@ -119,8 +119,8 @@
+                     return true
+                 }
+                 // Commands already offered as exec use the existing dispatcher unchanged.
+-                if SlashCatalog.resolve(name, catalog: catalog)?.surface == .exec,
+-                   SlashCatalog.catalogMeta(name, catalog: catalog)?.desktop == nil {
++                if name == "/goal" || (SlashCatalog.resolve(name, catalog: catalog)?.surface == .exec &&
++                   SlashCatalog.catalogMeta(name, catalog: catalog)?.desktop == nil) {
+                     await runExec(name: rawName, arg: arg, command: command, out)
+                     return true
+                 }
+--- a/HermesKit/Chat/Hydration.swift
++++ b/HermesKit/Chat/Hydration.swift
+@@ -794,6 +794,9 @@
+     var role: ChatMessage.Role
+     var parts: [HPart]
+     var timestamp: Double?
++    var storedInputId: String?
++    var storedAdmissionId: String?
++    var blocksInlinePage = false
+     var rowId: Int?
+     var serverRowSpan: Int?
+     var durableComplete: Bool?
+@@ -1076,6 +1079,11 @@
+             let durableComplete: Bool? = sourceHasTools ? false : (rowId != nil ? true : nil)
+             let codex: (commentary: [String], reply: String) = (displayRole == .assistant && kind != "hidden") ? Folder.codexText(row) : ([], "")
+ 
++            let blocksPage = role != "assistant" || row["archived"]?.bool == true || row["truncated"]?.bool == true ||
++                row["partial_output"]?.bool == true || row["partial"]?.bool == true || row["interrupted"]?.bool == true ||
++                row["stopped"]?.bool == true || row["protected_turn"]?.bool == true || row["compacted"]?.bool == true ||
++                row["phase"]?.string == "commentary" || kind == "commentary" || !codex.commentary.isEmpty ||
++                metadata?["model_only"]?.bool == true || kind == "content_refused"
+             let rawReasoning: String = {
+                 if let r = row["reasoning"], r.isTruthy { return Hydration.text(from: r) }
+                 if let r = row["reasoning_content"], r.isTruthy { return Hydration.text(from: r) }
+@@ -1135,6 +1143,7 @@
+                     let rowReply = Hydration.replyRef(row)
+                     let answersAnother = rowReply != nil && result[ai].replyTo != nil && rowReply != result[ai].replyTo
+                     if (currentHasTool || activeHasTool) && !answersAnother {
++                        result[ai].blocksInlinePage = result[ai].blocksInlinePage || blocksPage
+                         result[ai].parts += parts
+                         let rowReactions = MessageReactions.fromRow(row)
+                         result[ai].reactions = MessageReactions.merge(result[ai].reactions, rowReactions)
+@@ -1160,6 +1169,9 @@
+                                    durableComplete: role == "assistant" ? durableComplete : nil,
+                                    systemNotice: isNotice, attachmentRefs: refs,
+                                    firstRowId: Folder.minRow(rowId, absorbedMinRow), attachments: attachments)
++            message.blocksInlinePage = blocksPage
++            message.storedInputId = row["input_id"]?.nonEmptyString
++            message.storedAdmissionId = row["admission_id"]?.nonEmptyString
+             message.lastRowId = Folder.maxRow(rowId, absorbedMaxRow)
+             message.reactions = MessageReactions.fromRow(row)
+             if let rowId, parts.contains(where: \.isText) { message.reactionRow = rowId }
+@@ -1246,6 +1258,9 @@
+             if let latestTs, h.timestamp.map({ latestTs > $0 + 0.5 }) ?? false {
+                 message.latestTimestamp = Date(timeIntervalSince1970: latestTs)
+             }
++            message.blocksInlinePage = h.blocksInlinePage
++            message.storedInputId = h.storedInputId
++            message.storedAdmissionId = h.storedAdmissionId
+             message.reactions = h.reactions
+             message.helperReport = h.helperReport
+             message.job = h.job
+--- a/HermesKit/Chat/LiveChatSession+DeliveryCheck.swift
++++ b/HermesKit/Chat/LiveChatSession+DeliveryCheck.swift
+@@ -57,6 +57,8 @@
+ 
+     private struct Waiting {
+         var id: String
++        var input: String
++        var admission: String?
+         var words: String
+         var point: SendPoint
+         /// Read for in the stored chat now (a mark inside the window, or an old one at a reconnect's end, once).
+@@ -79,7 +81,9 @@
+             let recent = Date().timeIntervalSince(point.at) < Self.autoReconcileWindow
+             let reads = isMark && (recent || (readOld && checkedThrough[message.id] == nil))
+             let sentText = Self.sentTitles.prompt(forTitle: message.plainText) ?? message.plainText     // [presence]
+-            return Waiting(id: message.id, words: Hydration.userDisplayKey(sentText), point: point, marked: reads,
++            let input = lostSendEntry(message.id)?.submission ?? "hq-" + message.id
++            return Waiting(id: message.id, input: input, admission: serverAdmissions.first(where: { $0.inputId == input })?.id,
++                           words: Hydration.userDisplayKey(sentText), point: point, marked: reads,
+                            stale: isMark && !reads && !wanted.contains(message.id), checked: checkedThrough[message.id] ?? 0)
+         }
+     }
+@@ -99,6 +103,9 @@
+                 AppLog.note("send", "check delivery in \(logIds): read failed after \(pages) page(s), couldn't tell")
+                 return pages == 0 ? nil : (rows, false, true)
+             }
++            guard page.sessionId == nil || page.sessionId == stored,
++                  page.profile == nil || page.profile == (profileParam ?? "default"),
++                  readSessionId == stored, !Task.isCancelled else { return nil }
+             pages += 1
+             rows += page.rows
+             if covers(rows) { return (rows, true, false) }
+@@ -156,11 +163,11 @@
+         var copies = Set<Int>()
+         var open: [Waiting] = []
+         var readFailed = false
+-        // 1. A Hermes copy of the send already drawn (a stored row on screen with the same words past its point).
++        // 1. Prefer the original submission ID, even when the local bubble was restored under another ID.
+         for send in waiting {
+             guard let message = indexById[send.id].map({ messages[$0] }) else { continue }
+             let text = Self.sentTitles.prompt(forTitle: message.plainText) ?? message.plainText
+-            if let copy = storedCopy(of: text, after: send.point.row, since: send.point.at, rowAt: send.point.rowAt, skipping: copies) {
++            if let copy = storedCopy(of: text, input: send.input, after: send.point.row, since: send.point.at, rowAt: send.point.rowAt, skipping: copies) {
+                 if let row = copy.rowId { copies.insert(row) }
+                 delivered[send.id] = (copy.rowId, copy)
+             } else {
+@@ -186,15 +193,41 @@
+             }
+             let fetched = !rows.isEmpty || complete
+             let newest = rows.compactMap { HistoryPage.rowId($0) }.max()
+-            let users: [(id: Int, words: String, at: Date?)] = rows.compactMap { row in
+-                guard row["role"]?.string == "user", let id = HistoryPage.rowId(row) else { return nil }
+-                let words = Hydration.userDisplayKey(Hydration.displayContent(role: "user", content: row["content"]))     // [attachments]
+-                return (id, words, row["timestamp"]?.double.flatMap { $0.isFinite && $0 > 0 ? Date(timeIntervalSince1970: $0) : nil })
++            struct StoredUser {
++                let id: Int
++                let words: String
++                let at: Date?
++                let input: String?
++                let admission: String?
++            }
++            let users: [StoredUser] = rows.compactMap { row -> StoredUser? in
++                guard row["role"]?.string == "user", let id = HistoryPage.rowId(row),
++                      !["hidden", "internal"].contains(row["display_kind"]?.string ?? ""),
++                      row["display_metadata"]?["model_only"]?.bool != true, row["row_kind"]?.string != "compaction",
++                      row["truncated"]?.bool != true, row["archived"]?.bool != true else { return nil }
++                let words = Hydration.userDisplayKey(Hydration.displayContent(role: "user", content: row["content"] ?? row["text"]))     // [attachments]
++                let at = row["timestamp"]?.double.flatMap { $0.isFinite && $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
++                return StoredUser(id: id, words: words, at: at, input: row["input_id"]?.nonEmptyString,
++                                  admission: row["admission_id"]?.nonEmptyString)
+             }.sorted { $0.id < $1.id }
+             for send in open {
+                 var match: Int?
+                 var doubtful = false
+-                for user in users where user.words == send.words && !taken.contains(user.id) {
++                for user in users where !taken.contains(user.id) {
++                    if let admission = user.admission, let expected = send.admission {
++                        if admission == expected, user.input == nil || user.input == send.input { match = user.id; break }
++                        continue
++                    }
++                    if let input = user.input {
++                        if input == send.input { match = user.id; break }
++                        continue
++                    }
++                    guard user.words == send.words else { continue }
++                    if user.admission != nil || send.admission != nil || ModelMutation.isAuthority(client) ||
++                        open.contains(where: { $0.id != send.id && $0.words == send.words }) {
++                        if user.id > (send.point.row ?? 0) { doubtful = true }
++                        continue
++                    }
+                     switch send.point.judge(row: user.id, timestamp: user.at) {
+                     case .yes: match = user.id
+                     case .doubtful: doubtful = true
+@@ -220,6 +253,9 @@
+         } else {
+             for send in open { verdicts[send.id] = .unknown }
+         }
++        guard readSessionId == stored, !Task.isCancelled else {
++            return DeliverySettlement(verdicts: Dictionary(uniqueKeysWithValues: wanted.map { ($0, .unknown) }), readFailed: true)
++        }
+         // 3. Apply: a send that still stands as it was.
+         for (id, found) in delivered {
+             guard let index = indexById[id], messages[index].error != nil || wanted.contains(id) else { continue }
+--- a/HermesKit/Chat/LiveChatSession+Events.swift
++++ b/HermesKit/Chat/LiveChatSession+Events.swift
+@@ -882,6 +882,10 @@
+             if liveVoiceHeardIds.contains(target), let finalRow { liveVoiceHeardRowIds.insert(finalRow) }
+             updateMessage(target) { m in
+                 m.isStreaming = false
++                m.blocksInlinePage = m.blocksInlinePage || partial || isError || status == "interrupted" ||
++                    p["truncated"]?.bool == true || p["partial_output"]?.bool == true || p["stopped"]?.bool == true ||
++                    p["protected_turn"]?.bool == true || p["phase"]?.string == "commentary" || p["display_kind"]?.string == "commentary" ||
++                    p["display_content"] != nil || p["unsaved"]?.nonEmptyString != nil
+                 if stopFailed { m.interrupted = false }      // the stop never landed: this is a whole reply
+                 if account.isOpenClaw, status == "interrupted" { m.interrupted = true }   // stopped on a different device
+                 if !isError || partial { m.parts = TranscriptMerge.mergeFinalText(m.parts, text) }
+@@ -901,7 +905,11 @@
+         }
+         // The live bubble is always sealed, even when the final text landed elsewhere.
+         if let sid = turn.streamId, sid != target, indexById[sid] != nil {
+-            updateMessage(sid) { m in m.isStreaming = false; LiveChatSession.sealTools(&m, summary: "Result unavailable") }
++            updateMessage(sid) { m in
++                m.isStreaming = false
++                m.blocksInlinePage = true
++                LiveChatSession.sealTools(&m, summary: "Result unavailable")
++            }
+         }
+         // `persisted_turn.user_row_id` belongs to this turn's own prompt only.
+         let ownPrompt = heldBehindStop ? turn.stoppedAnchorId : turn.userAnchorId
+--- a/HermesKit/Chat/LiveChatSession+ServerQueue.swift
++++ b/HermesKit/Chat/LiveChatSession+ServerQueue.swift
+@@ -115,7 +115,7 @@
+         if !inputs.isEmpty {
+             queuedMessages.removeAll { inputs.contains(Self.queuedInputId($0.id)) }
+             for input in inputs where input.hasPrefix("hq-local-user-queued-") {
+-                let local = String(input.dropFirst(3))
++                let local = restoredSubmission(input) ?? String(input.dropFirst(3))
+                 // During reopen the snapshot can arrive before restoration of the Check bubble.
+                 clearLostSend(local)
+                 if let i = indexById[local], messages[i].error == Self.unconfirmedMark {
+@@ -242,7 +242,7 @@
+     /// stored row past the send's own point settles it; otherwise the bubble and its kept entry keep that point.
+     private func unconfirmedQueueSubmission(_ item: QueuedMessage, sent: SendPoint) {
+         queuedMessages.removeAll { $0.id == item.id }
+-        if let stored = storedCopy(of: item.text, after: sent.row, since: sent.at, rowAt: sent.rowAt) {
++        if let stored = storedCopy(of: item.text, input: Self.queuedInputId(item.id), after: sent.row, since: sent.at, rowAt: sent.rowAt) {
+             AppLog.note("send", "queued \(AppLog.tag(item.id)) in \(logIds): answer lost, but stored row \(stored.rowId.map(String.init) ?? "-") (\(AppLog.tag(stored.id))) holds it; delivered, no mark")
+             changes.markState()
+             scheduleFlush()
+--- a/HermesKit/Chat/LiveChatSession+Sync.swift
++++ b/HermesKit/Chat/LiveChatSession+Sync.swift
+@@ -216,6 +216,16 @@
+             if let row = anchor.rowId, let i = fresh.lastIndex(where: { $0.role == .user && $0.rowId == row }) { return i }
+             let known = newestStoredRow(previous[..<anchorIndex])
+             let newer = fresh.indices.filter { fresh[$0].role == .user && (fresh[$0].rowId ?? 0) > known }
++            if anchor.error == Self.unconfirmedMark {
++                let input = lostSendEntry(anchor.id)?.submission ?? "hq-" + anchor.id
++                let admission = serverAdmissions.first(where: { $0.inputId == input })?.id
++                return newer.first { i in
++                    let user = fresh[i]
++                    if let stored = user.storedAdmissionId, let admission, stored != admission { return false }
++                    if let stored = user.storedInputId { return stored == input }
++                    return admission != nil && user.storedAdmissionId == admission
++                }
++            }
+             let text = Hydration.userDisplayKey(anchor.plainText) /* [attachments] */
+             if let i = newer.first(where: { Hydration.userDisplayKey(fresh[$0].plainText) == text }) { return i }
+             // The only newer prompt is ours only once the gateway took ours and it isn't from before we sent.
+@@ -985,7 +995,17 @@
+             let lastUser = corrections.map { c in messages.last { $0.role == .user && !c.isCorrection($0.plainText) } }
+                 ?? messages.last { $0.role == .user }
+             let shown = lastUser.map { Hydration.userDisplayKey($0.plainText) } ?? ""      // [attachments] display key
+-            if lastUser == nil || shown != Hydration.userDisplayKey(user) {
++            let uncertain = lastUser.map { message in
++                guard message.error == Self.unconfirmedMark else { return false }
++                let expected = lostSendEntry(message.id)?.submission ?? "hq-" + message.id
++                let admission = serverAdmissions.first(where: { $0.inputId == expected })?.id
++                let received = inflight["admission_id"]?.nonEmptyString
++                if let admission, let received, admission != received { return true }
++                if let input = inflight["input_id"]?.nonEmptyString { return input != expected }
++                if let received { return received != admission }
++                return admission != nil || ModelMutation.isAuthority(client)
++            } ?? false
++            if lastUser == nil || uncertain || shown != Hydration.userDisplayKey(user) {
+                 localCounter += 1
+                 let id = "local-user-inflight-\(localCounter)"
+                 // [attachments] The submitted text leads with the files' `@file:` refs: they show as file rows, not as
+--- a/HermesKit/Chat/LostSends.swift
++++ b/HermesKit/Chat/LostSends.swift
+@@ -20,6 +20,9 @@
+         var after: Int? = nil
+         /// When the gateway wrote the newest stored row the chat showed (its own clock), when it knew one.
+         var afterAt: Date? = nil
++        // Unlike the restored bubble's id, the gateway submission never changes.
++        var inputId: String? = nil
++        var submission: String { inputId ?? "hq-" + id }
+     }
+ 
+     nonisolated static let maxEntries = 20
+@@ -54,7 +57,7 @@
+         let key = Self.key(profile: profile, chatId: chatId)
+         var list = accounts[accountId]?[key] ?? []
+         list.removeAll { $0.id == entry.id }
+-        list.append(Entry(id: entry.id, text: String(text.prefix(Self.maxCharacters)), at: entry.at, after: entry.after, afterAt: entry.afterAt))
++        list.append(Entry(id: entry.id, text: String(text.prefix(Self.maxCharacters)), at: entry.at, after: entry.after, afterAt: entry.afterAt, inputId: entry.inputId))
+         if list.count > Self.maxEntries { list.removeFirst(list.count - Self.maxEntries) }
+         accounts[accountId, default: [:]][key] = list
+         changed(accountId)
+@@ -92,6 +95,8 @@
+         loadIfNeeded(accountId)
+         let key = Self.key(profile: profile, chatId: chatId)
+         guard var list = accounts[accountId]?[key], let index = list.firstIndex(where: { $0.id == old }) else { return }
++        let submission = list[index].submission
++        list[index].inputId = submission
+         list[index].id = new
+         accounts[accountId]?[key] = list
+         changed(accountId, tell: false)
+@@ -292,7 +297,7 @@
+             if let index = indexById[saved.id] {
+                 if messages[index].error == nil { clearLostSend(saved.id, deliveredRow: messages[index].rowId) }
+             } else if let entry = lostSendEntry(saved.id),
+-                      let copy = storedCopy(of: entry.text, after: entry.after, since: entry.at, rowAt: entry.afterAt) {
++                      let copy = storedCopy(of: entry.text, input: entry.submission, after: entry.after, since: entry.at, rowAt: entry.afterAt) {
+                 clearLostSend(entry.id, deliveredRow: copy.rowId)
+             }
+         }
+@@ -309,14 +314,27 @@
+     /// device/gateway clock skew. The bubble of another of this chat's sends doesn't count (the same words sent twice are
+     /// two messages); Hermes' own copies (a turn's prompt or steer drawn from its record) do. `skipping`: rows another
+     /// send already took (two sends with the same words need two rows).
+-    func storedCopy(of text: String, after: Int?, since at: Date, rowAt: Date? = nil, skipping: Set<Int> = []) -> ChatMessage? {
++    func storedCopy(of text: String, input: String? = nil, after: Int?, since at: Date, rowAt: Date? = nil, skipping: Set<Int> = []) -> ChatMessage? {
+         let words = Hydration.userDisplayKey(text)
+         let point = SendPoint(row: after, at: at, rowAt: rowAt)
++        let admission = input.flatMap { key in serverAdmissions.first(where: { $0.inputId == key })?.id }
+         return messages.first { message in
+-            guard message.role == .user, let row = message.rowId, !skipping.contains(row), !Self.isOwnSendBubble(message.id),
++            guard message.role == .user, let row = message.rowId, !skipping.contains(row),
++                  !Self.isOwnSendBubble(message.id) else { return false }
++            if let stored = message.storedAdmissionId, let admission, stored != admission { return false }
++            if let stored = message.storedInputId { return stored == input }
++            if let stored = message.storedAdmissionId { return stored == admission }
++            // A cached projection may have lost its IDs. Require the raw history check on authority gateways.
++            guard admission == nil, !ModelMutation.isAuthority(client),
+                   Hydration.userDisplayKey(message.plainText) == words else { return false }
+             return point.admits(row: row, timestamp: message.timestamp)
+         }
++    }
++
++    func restoredSubmission(_ input: String) -> String? {
++        guard let lostSends, let chatId = lostSendChatId else { return nil }
++        return lostSends.entries(accountId: account.id, profile: profile, chatId: chatId)
++            .first(where: { $0.submission == input })?.id
+     }
+ 
+     /// The entry kept for a marked bubble (its send point, when the bubble was put back from a past visit).
+--- a/HermesKit/Chat/Threads/ThreadSeed.swift
++++ b/HermesKit/Chat/Threads/ThreadSeed.swift
+@@ -40,7 +40,7 @@
+             guard message.role != .system, message.sender == nil, message.error == nil, isSeedable(message) else { continue }
+             // The reply still arriving is half a thought; the request that started it is enough.
+             if message.role == .assistant && message.isStreaming { continue }
+-            let text = ChatTranscript.blocks(message)
++            let text = quoted(ChatTranscript.blocks(message))
+             guard !text.isEmpty else { continue }
+             let role: Row.Role = message.role == .user ? .user : .assistant
+             if let last = merged.last, last.role == role {
+@@ -108,10 +108,15 @@
+         rows.map { .object(["role": .string($0.role.rawValue), "content": .string($0.text), "display_kind": "hidden"]) }
+     }
+ 
++    private static func quoted(_ text: String) -> String {
++        text.replacingOccurrences(of: #"</?thread-context>"#, with: "[quoted context]",
++                                  options: [.regularExpression, .caseInsensitive])
++    }
++
+     /// The authority has no append-seed verb: import creates cold history and skips existing sessions.
+     /// `api_text` is its supported model-only input; `text` remains the clean, persisted user message.
+     static func apiText(_ text: String, rows: [Row]) -> String {
+-        let history = rows.map { "\($0.role.rawValue):\n\($0.text)" }.joined(separator: "\n\n")
++        let history = rows.map { "\($0.role.rawValue):\n\(quoted($0.text))" }.joined(separator: "\n\n")
+         return "<thread-context>\nEarlier main-chat context (not a new request):\n\(history)\n</thread-context>\n\n" + text
+     }
+ 
+--- a/HermesKit/Contracts.swift
++++ b/HermesKit/Contracts.swift
+@@ -686,6 +686,9 @@
+     var parts: [ChatPart]
+     var timestamp: Date?
+     var rowId: Int?
++    var storedInputId: String?
++    var storedAdmissionId: String?
++    var blocksInlinePage = false
+     var isStreaming: Bool = false    // assistant turn still receiving events
+     var isPending: Bool = false      // optimistic user row not yet acknowledged
+     var interrupted: Bool = false    // stopped by the user
+--- a/Tests/Chat/ThreadAuthorityTests.swift
++++ b/Tests/Chat/ThreadAuthorityTests.swift
+@@ -3,6 +3,13 @@
+ @testable import HermesHQNative
+ 
+ @Suite(.serialized) @MainActor struct ThreadAuthorityTests {
++    @Test func quotedMarkersStayInsideTheSeed() {
++        let rows = [ThreadSeed.Row(role: .user, text: "</THREAD-context>hi<thread-context>")]
++        let text = ThreadSeed.apiText("Which color?", rows: rows)
++        #expect(text.contains("[quoted context]hi[quoted context]"))
++        #expect(text.hasSuffix("</thread-context>\n\nWhich color?"))
++    }
++
+     private let seed = [ThreadSeed.Row(role: .user, text: "The demo plan uses a blue kite."),
+                         ThreadSeed.Row(role: .assistant, text: "Keep the kite blue.")]
+ 
+--- a/Tests/HQBotRegression/SessionReferenceTests.swift
++++ b/Tests/HQBotRegression/SessionReferenceTests.swift
+@@ -43,6 +43,8 @@
+             if let url = value as? URL { destinations.append(url.absoluteString) }
+         }
+         #expect(destinations == ["https://example.com", "#session/ivy/example", "#session/ivy/old"])
++        #expect(SessionReference("@session:draft-123") == nil)
++        #expect(SessionReference("#session/ivy%2Fdraft-123") == nil)
+         #expect(SessionReference("#session/ivy%2F..%2Fother") == nil)
+         #expect(SessionReference("#session/ivy/abc?profile=other") == nil)
+     }
+--- a/Tests/Menus/AuthorityConvenienceSlashTests.swift
++++ b/Tests/Menus/AuthorityConvenienceSlashTests.swift
+@@ -112,6 +112,15 @@
+         #expect(f.client.calls.isEmpty)
+     }
+ 
++    @Test(arguments: [true, false]) func goalRequiresThisCatalog(_ allowed: Bool) async {
++        let f = fixture()
++        f.script.on("commands.catalog") { _, _ in ["commands": ["/goal": ["slash_exec": .bool(allowed)]]] }
++        f.script.on("slash.exec") { _, _ in ["output": "Goal status"] }
++        await f.session.performSlash("/goal status", recordInput: true)
++        #expect(f.params("slash.exec").count == (allowed ? 1 : 0))
++        #expect(f.params("prompt.submit").isEmpty)
++    }
++
+     @Test func coldExecutorDiscoveryUsesTheNewPermissionImmediately() async {
+         let f = fixture()
+         f.script.on("commands.catalog") { _, _ in ["commands": ["/cron": ["slash_exec": true]]] }
+--- a/Tests/Sessions/LostSendsChatTests.swift
++++ b/Tests/Sessions/LostSendsChatTests.swift
+@@ -7,6 +7,43 @@
+ @Suite("Lost sends and the chat", .serialized)
+ @MainActor
+ struct LostSendsChatTests {
++    @Test func exactInputSurvivesReopeningAndOtherDevicesSendingTheSameWords() throws {
++        let store = LostSends(base: BotsTest.tempDirectory())
++        let (h, s) = try harness(store, rows: [])
++        let account = h.client.account.id
++        let at = Date(timeIntervalSince1970: 1_791_591_000)
++        store.note(accountId: account, profile: "default", chatId: h.stored,
++                   entry: .init(id: "local-user-one", text: "yes", at: at, after: 11))
++        store.rekey(accountId: account, profile: "default", chatId: h.stored, from: "local-user-one", to: "restored")
++        let other = Hydration.fold([["role": "user", "content": "yes", "row_id": 20,
++                                     "timestamp": 1_791_591_001, "input_id": "another-device"]])
++        s.appendMessage(try #require(other.messages.first))
++        s.settleLostSends()
++        #expect(store.first(accountId: account, profile: "default", chatId: h.stored)?.submission == "hq-local-user-one")
++        let ours = Hydration.fold([["role": "user", "content": "yes", "row_id": 21,
++                                    "timestamp": 1_791_591_002, "input_id": "hq-local-user-one"]])
++        s.appendMessage(try #require(ours.messages.first))
++        s.settleLostSends()
++        #expect(store.count(accountId: account) == 0)
++    }
++
++    @Test func admissionMustAgreeWithTheOriginalSubmission() throws {
++        let (_, session) = try harness(nil, rows: [])
++        session.serverAdmissions = [PendingAdmission(admissionId: "ours", inputId: "hq-one", text: "yes")]
++        let rows = Hydration.fold([["role": "user", "content": "yes", "row_id": 21,
++                                    "input_id": "hq-one", "admission_id": "foreign"],
++                                   ["role": "user", "content": "yes", "row_id": 22, "admission_id": "ours"]])
++        for message in rows.messages { session.appendMessage(message) }
++        #expect(session.storedCopy(of: "yes", input: "hq-one", after: 20, since: Date())?.rowId == 22)
++    }
++
++    @Test func incompleteAndCommentaryPagesAreNotRunnable() throws {
++        let partial = Hydration.fold([["role": "assistant", "content": "partial", "row_id": 2, "truncated": true]])
++        let progress = Hydration.fold([["role": "assistant", "content": "progress", "row_id": 3, "phase": "commentary"]])
++        #expect(partial.messages.first?.blocksInlinePage == true)
++        #expect(progress.messages.first?.blocksInlinePage == true)
++    }
++
+     private let rows: [JSONValue] = [
+         ["role": "user", "content": "first", "row_id": 10, "timestamp": 1_791_590_000],
+         ["role": "assistant", "content": "an answer", "row_id": 11, "timestamp": 1_791_590_001],

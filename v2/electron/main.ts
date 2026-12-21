@@ -12,6 +12,7 @@ import {
   nativeTheme,
   net,
   powerMonitor,
+  pushNotifications,
   screen,
   protocol,
   safeStorage,
@@ -51,7 +52,8 @@ import { bindInlinePage } from './inlinePage'
 import { Files, replyImageBytes, replyImageType } from './files'
 import { DeviceAttachmentLimit } from './attachmentLimit'
 import guideTopics from '../src/shared/hq2Guide.json'
-import { hasWorkspace, openWorkspace, workspaceMenu, screenSetupArchive } from './workspace'
+import { hasWorkspace, openWorkspace, workspaceMenu } from './workspace'
+import { screenSetupArchive, checkScreenSetup } from './screenSetup'
 import { jobOperations } from './jobs'
 import {modelSettings} from './modelSetup'
 import {gatewayBackup} from './gatewayBackup'
@@ -66,6 +68,8 @@ import {TileWindow} from './tileWindow'
 import { managedTileRoot } from './managedTiles'
 import { tileOperations } from './tiles'
 import { MacShortcuts, type ShortcutWindow } from './macShortcuts'
+import type { ShareChat } from '../src/shared/macShare'
+import { connectAddress } from './connectLink'
 import { DuplicateShare, MacShares, shareTicket } from './macShare'
 import { MacTasks } from './macTasks'
 import { DockIcon } from './dockIcon'
@@ -77,6 +81,7 @@ import { Hermes } from './gateway'
 import {ThreadSeeds,withdrawQueued} from './threadSessions'
 import {AppGroups} from './appGroups'
 import {RoomControls} from './roomControls'
+import {schemaIndex} from '../src/shared/settingsIndex'
 import {learningGraph} from '../src/shared/gatewayTools'
 import {NotificationRoutes,type RestoredAlert} from './notificationRoutes'
 import {QuitReminders} from './quitReminders'
@@ -88,6 +93,7 @@ import {mcpPolicies} from './mcpPolicies'
 import {Composio,projectFile} from './composio'
 import {ComposioApi} from './composioApi'
 import {ComposioGateway} from './composioGateway'
+import {connectorSignIn} from './connectorSignIn'
 import {NousAccounts} from './nousAccounts'
 import {McpAccounts} from './mcpAccounts'
 import {LinkWallet} from './linkWallet'
@@ -108,12 +114,16 @@ import {channelSetup} from './channelSetup'
 import * as serviceSettings from './serviceSettings'
 import * as maintenance from './maintenance'
 import {mergedChats,reviewProject,updateProjectReview} from './projectReview'
+import { ViewingLease } from './viewing'
 import {gatewayReadMark} from './readMark'
 import {scopedHistory} from './scopedHistory'
 import {ScreenShots} from './screenShots'
 import {DashboardWindows} from './dashboardWindow'
 import {dashboardManager} from './dashboard'
-import {dashboardTransport,gatewayHttp,captureDownload,GatewayHttpError,responseJSON} from './gatewayHttp'
+import {dashboardTransport,gatewayHttp,gatewayBytes,gatewayUpload,captureDownload,GatewayHttpError,responseJSON} from './gatewayHttp'
+import {taskOutbox} from './taskOutbox'
+import {remoteTasks} from './remoteTasks'
+import {remoteKanban} from './remoteKanban'
 import { gbrainService } from './gbrain'
 import {replyCSV} from '../src/shared/replyTable'
 import {botHistory, searchMessages} from './sessionSearch'
@@ -132,7 +142,10 @@ import { GatewayAccounts } from './accounts'
 import { GatewayTabs } from './gatewayTabs'
 import type { GatewaySelection } from '../src/shared/gatewayTabs'
 import { OpenClawError } from './openClawTransport'
+import { DesktopPreferences, preferencePath } from './uiPreferences'
 import { OpenClawProfiles } from './openClawProfiles'
+import { Page as ClawPage } from './claw/page'
+import { gatewayTheme } from './claw/themes'
 import { clawService } from './claw'
 import { clawHost } from './claw/host'
 import { openClawClient, openClawOperations, OpenClawSignIn } from './openClawAccount'
@@ -151,6 +164,7 @@ import {pluginSocket} from './pluginSocket'
 import {Shells} from './shells'
 import {terminalAccess} from './terminalAccess'
 import { CloudPortal, validGrant } from './cloudPortal'
+import { CloudSleep } from './cloudSleep'
 import { CloudManager } from './cloudManager'
 import { CloudDesktop } from './cloudDesktop'
 import { PrivateRecord } from './privateRecord'
@@ -197,7 +211,15 @@ const root = app.getPath('userData')
 const accounts = new GatewayAccounts(root, safeStorage, (available) => {
   for (const window of windows.values()) window.emit({ kind: 'gatewaySwitching', available })
 })
-const cloud=new CloudManager(new CloudPortal(new PrivateRecord(join(root,'cloud-portal.bin'),safeStorage,validGrant),(input,init)=>fetch(input,init)))
+const cloudSleep = new CloudSleep((hostname, asleep) => {
+  for (const gateway of accounts.list().gateways) {
+    if (gateway.engine || gateway.transport === 'ssh') continue
+    if (new URL(gateway.base).hostname.toLowerCase().replace(/\.$/, '') !== hostname) continue
+    if (asleep) forgetReader(gateway.id)
+    background.sleepChanged(gateway.id, asleep)
+  }
+})
+const cloud=new CloudManager(new CloudPortal(new PrivateRecord(join(root,'cloud-portal.bin'),safeStorage,validGrant),(input,init)=>fetch(input,init)),cloudSleep)
 const cloudDesktop=new CloudDesktop()
 // This launch shortcut can only prefill a form. Sign-in always requires a click.
 let gatewayPrefill: { address: string; name: string } | undefined
@@ -262,10 +284,13 @@ function updateBadge(){
   const count=background.unread+[...windows.values()].flatMap(w=>w.presence().bots).reduce((sum,b)=>sum+b.unread,0)
   if(mac && app.isReady())app.setBadgeCount(Math.min(count,9999))
 }
-const shortcuts = new MacShortcuts(foreground => {
-  if (!windows.size || foreground) activate()
-  return (windows.get(last) ?? windows.values().next().value)?.shortcutWindow
-})
+const shortcuts = new MacShortcuts((foreground, scope) => {
+  if (!windows.size) activate()
+  const target = scope ? [...windows.values()].find(w => w.shortcutWindow.scope === scope)
+    : windows.get(last) ?? windows.values().next().value
+  if (foreground) target?.show()
+  return target?.shortcutWindow
+}, () => [...windows.values()].map(w => w.shortcutWindow))
 const shares = new MacShares(root, gateway => windows.get(gateway)?.emit({ kind: 'macShareReady' }))
 let last = ''
 let quitConfirmed = false
@@ -350,6 +375,9 @@ const entry = pathToFileURL(index).href
 
 const directory=new Map<string, DirectoryReader>()
 const background=new BackgroundGateways(connectionFor,updateBadge,directoryFor)
+function sleeping(id: string) {
+  return !!id && !accounts.isOpenClaw(id) && !accounts.sshRecord(id) && cloudSleep.has(accounts.base(id))
+}
 function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/shared/gateways').GatewayMarker>) {
   return new DirectoryReader(connectionFor(id), markers,
     accounts.isOpenClaw(id) ? () => {
@@ -359,7 +387,7 @@ function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/s
         roster: async () => profiles.apply(await chat.roster({}, true)),
         close: () => chat.close(),
       }
-    } : undefined)
+    } : undefined, () => sleeping(id))
 }
 function connectionFor(id:string):typeof clientFor {
   return id
@@ -382,6 +410,7 @@ async function gatewayDirectory(refresh:boolean, linkedSource?:string):Promise<G
   const requested = linkedSource === undefined ? roots : roots.filter(g => g.id === linkedSource)
   return Promise.all(requested.map(async({id,name,engine})=>{
     const source = {id,name,...(engine ? {engine} : {})}
+    if (sleeping(id)) return {...source, sleeping:true, state:'offline' as const, bots:[]}
     const open=windows.get(id)
     if(open)return {...source,...open.presence()}
     const closed:GatewayPresence={state:'closed',bots:[]}
@@ -449,6 +478,55 @@ function activate() {
 
 let startupReady: Promise<void> = Promise.resolve()
 
+// Only the live bundled picker can request names. Never put names, messages
+// or file paths on DistributedNotificationCenter.
+async function chooseShareChat(path: string) {
+  await app.whenReady()
+  const native = nativeMacAccess()
+  if (!native) return
+  const request = { action: 'sharePicker', path }
+  try {
+    if ((await native(request)).status !== 'done') return
+    const candidates = [...windows].flatMap(([gateway, context]) => {
+      const { state, bots } = context.presence()
+      if (state !== 'online' || context.readOnly()) return []
+      const gatewayName = context.shortcutWindow.name?.() || 'Local Hermes'
+      return bots.slice(0, 30).flatMap(({ profile, name }) => {
+        const owner = context.shareOwner(profile)
+        if (!owner) return []
+        const label = gatewayName + ' · ' + name + ' @' + profile
+        return [{ context, route: { gateway, profile, owner }, label }]
+      })
+    }).slice(0, 60)
+    // Keep the Bot picker usable if a profile is offline or slow. Stop
+    // scheduling reads before the extension's ten-second deadline.
+    const deadline = Date.now() + 6000
+    const rows = new Map<string, ShareChat[]>()
+    const queue = [...candidates]
+    const workers = Array.from({ length: 4 }, async () => {
+      while (queue.length && Date.now() < deadline) {
+        const item = queue.shift()!
+        rows.set(item.route.owner, await item.context.shareChats(item.route.profile).catch(() => []))
+      }
+    })
+    await Promise.race([Promise.all(workers), new Promise(resolve => setTimeout(resolve, 6100))])
+    const choices: { id: string; label: string }[] = []
+    for (const { context, route, label } of candidates) {
+      if (context.shareOwner(route.profile) !== route.owner) continue
+      choices.push({ id: shares.choices.issue(route), label: label + ' · Bot Chat' })
+      for (const chat of (rows.get(route.owner) ?? []).slice(0, 6)) {
+        if (choices.length >= 120) break
+        const suffix = chat.sid.slice(-6)
+        const duplicate = rows.get(route.owner)?.some(other => other.sid !== chat.sid && other.sid.endsWith(suffix))
+        choices.push({ id: shares.choices.issue({ ...route, chat }),
+          label: label + ' · ' + chat.title + ' · ' + (duplicate ? chat.sid : suffix) })
+      }
+      if (choices.length >= 120) break
+    }
+    await native({ ...request, choices })
+  } catch { /* The picker retains Continue without a selection. */ }
+}
+
 async function receiveMacShare(path: string) {
   const ticket = shareTicket(path)
   if (!mac || !ticket) return
@@ -459,7 +537,12 @@ async function receiveMacShare(path: string) {
   if (gateway === undefined) return
   let received = false
   try {
-    await shares.receive(path, gateway)
+    await shares.receive(path, gateway, route => {
+      const window = windows.get(route.gateway)
+      if (!window || window.shareOwner(route.profile) !== route.owner) return false
+      window.show()
+      return true
+    })
     received = true
   } catch (error) {
     if (error instanceof DuplicateShare) {
@@ -514,6 +597,14 @@ function desktop(id: string) {
     catch(error){writing--;throw error}
   }
   let navigation:DesktopMenu={places:[],ready:false}
+  let pendingConnect: string | undefined
+  function reviewConnection(address?: string) {
+    pendingConnect ??= address
+    if (!navigation.ready || !pendingConnect) return
+    const review = pendingConnect
+    pendingConnect = undefined
+    emit({ kind: 'reviewConnection', address: review })
+  }
   let launchAction: (() => void) | undefined
   function action(action:string, profile?:string, valid?:()=>boolean){
     const deliver = () => {
@@ -550,7 +641,11 @@ function desktop(id: string) {
     if(kind === 'screen') screens.close()
     else watcher.close()
   })
+  let resumeTasks: (() => void) | undefined
   function emit(event: DesktopEvent) {
+    if (event.kind === 'clawChange' || event.kind === 'clawProgress') utilities.send(event)
+    if ((event.kind === 'refresh' && event.tasks) || event.kind === 'serviceChanged') utilities.send(event)
+    if (event.kind === 'connection' && event.profile === 'default' && event.state === 'online') resumeTasks?.()
     if (event.kind === 'gatewaySwitching' || event.kind === 'attachmentLimit' || event.kind === 'hardware' ||
         event.kind === 'macPushChanged' || event.kind === 'guideBookmark')
       utilities.send(event)
@@ -601,9 +696,10 @@ function desktop(id: string) {
   const remoteRequest:import('./remoteTransport').AuthenticatedFetch|undefined=id?(route,init)=>accounts.session(id).authenticatedFetch(route,init):undefined
   const hermes = new Hermes(files,emit,connectionFor(id),browser,remoteRequest)
   const claw = accounts.isOpenClaw(id) ? openClawClient(accounts,id,emit,files) : undefined
+  const clawWindow = claw && clawHost(() => utilities.focused() ?? win, () => accounts.openClaw(id))
   const clawTools = claw && clawService(profile => claw.tools(profile), {
     // A section open in the separate Settings window saves, copies and uploads from there.
-    ...clawHost(() => utilities.focused() ?? win, () => accounts.openClaw(id)),
+    ...clawWindow!,
     activity(page,kind){
       if(kind)live.set(page,'the OpenClaw '+kind)
       else live.delete(page)
@@ -685,8 +781,8 @@ function desktop(id: string) {
   const serviceRpc:import('./mcpAccounts').ServiceRpc=(profile,method,params,timeout=45000)=>hermes.client(profile).request(method,params,timeout)
   const composio=new Composio(new ComposioGateway(serviceRpc,service,localOwnerRoot),new ComposioApi(),
     projectFile(dataRoot,safeStorage),()=>approveDevice('reveal'),url=>shell.openExternal(url),()=>!claw&&!readOnly&&!deviceReadOnly)
-  const nous=new NousAccounts(serviceRpc,localOwnerRoot,()=>[...hermes.profiles.rows.keys()],url=>shell.openExternal(url))
-  const mcpAccounts=new McpAccounts(serviceRpc,service,localOwnerRoot,url=>shell.openExternal(url))
+  const nous=new NousAccounts(serviceRpc,profile=>endpointOwner(profile),()=>[...hermes.profiles.rows.keys()],url=>shell.openExternal(url),url=>connectorSignIn(win??undefined,url))
+  const mcpAccounts=new McpAccounts(serviceRpc,service,profile=>endpointOwner(profile),url=>shell.openExternal(url))
   const wallet=new LinkWallet(service,localOwnerRoot,url=>shell.openExternal(url))
   const passwords=new OnePasswordManager(service,localOwnerRoot,()=>approveDevice('vault'),vaultChanged)
   const providerAuth=new ProviderSignIns(service,localOwnerRoot,url=>shell.openExternal(url))
@@ -784,6 +880,17 @@ function desktop(id: string) {
           return live ? { ...stored, sessions: [...stored.sessions, ...live.sessions] } : stored
         },
         answer: input => client.answer(input),
+        ...(client instanceof Hermes ? {
+          protectedInput: mac && nativeMacAccess() ? input => readProtected(client,source,input,true) : undefined,
+          queue: (profile,operation,params) => client.rpc(profile,({
+            cancel:'prompt.cancel',steer:'prompt.steer_queued',replace:'prompt.replace_queued',resume:'prompt.resume_queue',
+          } as const)[operation],params),
+        } : {
+          side: input => client.side(input),
+          supportsSide: () => client.supportsSide(),
+        }),
+        transcribe: client instanceof Hermes ? (profile, data) =>
+          gatewayTranscript(gatewayHttp(client, source ? fetch : undefined), profile, data, 'audio/wav') : undefined,
         memo: (data, metadata) => sourceFiles.temporaryMemo(data, metadata),
         pick: async remaining => {
           const result = await dialog.showOpenDialog(win!, { properties: ['openFile', 'multiSelections'] })
@@ -876,11 +983,47 @@ function desktop(id: string) {
   const phoneIdentity=identityFor(id)
   const macNative = mac && !claw ? nativeMacAccess() : undefined
   let readingProtected = false
+  async function readProtected(client: Hermes, source: string, q: Ops['answer'][0], linked: boolean) {
+    const parent = win
+    const native = linked ? nativeMacAccess() : macNative
+    if (!native || !parent?.isFocused() || readingProtected || !/^[A-Za-z0-9_.-]{1,128}$/.test(q.profile))
+      throw Error(linked ? 'Reopen the request in its original window.' : 'Reopen the vault request in its original window.')
+    const prompt = client.protectedPrompt(q,linked)
+    const gateway = source ? new URL(accounts.base(source)).host : 'Local Hermes'
+    readingProtected = true
+    try {
+      const result = await native({ action:'protectedPrompt', ...prompt, gateway, profile:q.profile })
+      if (result.status === 'cancelled') return
+      if (win !== parent || prompt.expires <= Date.now()) throw Error('Reopen the original request.')
+      client.protectedPrompt(q,linked)
+      const { identifier, value } = result
+      if (result.status !== 'done' || typeof value !== 'string' || !value || value.length > 16_384 ||
+          [value, identifier].some(field => typeof field === 'string' && /\x1dhermes-hq:|\\u001dhermes-hq:/i.test(field)) ||
+          (prompt.field === 'save' && (typeof identifier !== 'string' || !identifier.trim() || identifier.length > 512)) ||
+          (prompt.field === 'code' && (!value.trim() || value.length > 256)))
+        throw Error('Could not read the response. Check the fields and try again.')
+      return prompt.field === 'save' ? JSON.stringify({ identifier, password:value }) :
+        prompt.field === 'code' ? value.trim() : value
+    } finally { readingProtected = false }
+  }
   const canWriteAccount = () => !!win && !win.isDestroyed() && !readOnly && !deviceReadOnly &&
     (!id || phoneIdentity === JSON.stringify([id,accounts.base(id),accounts.identity(id)]))
   const endpointOwner = (profile:string) => {
     const scope = !claw && localOwnerRoot(profile)
     return scope && identityFor(id) === phoneIdentity ? JSON.stringify([phoneIdentity,scope]) : undefined
+  }
+  const shareOwner = (profile: string) => {
+    if (!canWriteAccount() || !shortcutProfiles.includes(profile) ||
+        !summary.bots.some(bot => bot.profile === profile)) return
+    const owner = localOwnerRoot(profile)
+    return owner && JSON.stringify([phoneIdentity, profile, owner])
+  }
+  const shareChats = async (profile: string) => {
+    const owner = shareOwner(profile)
+    if (!owner || claw) return []
+    const chats = await hermes.shareSessions(profile)
+    if (owner !== shareOwner(profile)) throw Error('Choose the Bot again.')
+    return chats
   }
   const writableEndpointOwner = (profile:string) => canWriteAccount() ? endpointOwner(profile) : undefined
   let accessRevision = 0
@@ -907,6 +1050,7 @@ function desktop(id: string) {
   }) : undefined
   let shortcutProfiles: string[] = []
   const shortcutWindow: ShortcutWindow = {
+    name: () => id ? accounts.name(id) : 'Local Hermes',
     scope: createHash('sha256').update(phoneIdentity).digest('hex').slice(0,32),
     generations: () => Object.fromEntries(shortcutProfiles.flatMap(profile =>
       localOwnerRoot(profile) ? [[profile, generation(profile)]] : [])),
@@ -915,6 +1059,9 @@ function desktop(id: string) {
     prepare: (path, message, writable) => shares.forShortcut(path, message, { root: dataRoot, files, writable }),
   }
   let away = false
+  const viewing = mac && !claw ? new ViewingLease(service, () =>
+    canWriteAccount() && !away && !!win?.isFocused() && win.isVisible() && !win.isMinimized() &&
+    powerMonitor.getSystemIdleState(120) === 'active') : undefined
   const macTasks = new MacTasks({
     native:macNative,
     owner:profile=>{
@@ -976,7 +1123,8 @@ function desktop(id: string) {
   const watcher=new WatchBrowser(service,sockets,emit,()=>readOnly||deviceReadOnly,localOwnerRoot)
   const suggestions=new Suggestions(dataRoot,safeStorage,ownerRoot,service,cardScope)
   const cards = new CardCapabilities(service, writableEndpointOwner, cardScope)
-  const managePlugin = pluginManager(hermes)
+  const managePlugin = pluginManager(hermes, endpointOwner,
+    new SealedFile<import('./plugins').PluginOutcomes>(dataRoot, safeStorage, 'plugin-outcomes-' + alertScope(id)))
   const recovery = new Recovery(dataRoot, safeStorage, ownerRoot,files,(id,profile)=>emit({kind:'sendSaved',id,profile}))
   const delivery=new Delivery(recovery,hermes,appGroups)
   const continuity = new Continuity(dataRoot, safeStorage, files, ownerRoot, () => identityFor(id))
@@ -994,6 +1142,8 @@ function desktop(id: string) {
       const result=await dialog.showOpenDialog(win,{title:'Choose HQ Application Support',properties:['openDirectory']})
       return result.canceled?undefined:result.filePaths[0]
     },files)
+  const desktopPrefs = new DesktopPreferences(dataRoot,safeStorage,remoteRequest ??
+    preferencePath(process.env.HERMES_HOME || join(homedir(),'.hermes')))
   const synced=new PreferenceSync(dataRoot,safeStorage,()=>ownerRoot('default'),()=>hermes.client('default'),()=>syncScope('default'))
   const instructions=new InstructionJournal(dataRoot,safeStorage,profile=>{
     const row=hermes.profiles.rows.get(profile)
@@ -1044,12 +1194,77 @@ function desktop(id: string) {
   }
 
   const localAgent = agentOperations(hermes.profiles)
-  const messaging=id?remoteMessaging(service,localOwnerRoot):{}
+  const messaging=id?remoteMessaging(service,endpointOwner):{}
+  const serviceBytes = id && !claw ? gatewayBytes(hermes, remoteRequest) : undefined
+  const serviceUpload = id && !claw ? gatewayUpload(hermes, remoteRequest) : undefined
+  const tasksRemote = id && !claw ? remoteTasks(service, hermes.profiles, localOwnerRoot, serviceBytes) : undefined
+  const { reconnect, ...taskOps } = taskOutbox(tasksRemote?.ops ?? localAgent,
+    () => endpointOwner('default') || undefined, canWriteAccount,
+    tasksRemote ? { root: dataRoot, cipher: safeStorage } : undefined)
+  if (tasksRemote) resumeTasks = () => {
+    void reconnect().then(list => {
+      if (list) emit({ kind: 'refresh', profile: 'default', tasks: true })
+    }).catch(() => { /* Tasks reports unavailable storage on the next read. */ })
+  }
+  const kanbanRemote =
+    id && !claw && serviceBytes && serviceUpload
+      ? remoteKanban(service, serviceBytes, serviceUpload, hermes.profiles, localOwnerRoot, () => canWriteAccount())
+      : undefined
+  const zeroUsage = { sessions: 0, calls: 0, input: 0, output: 0, cached: 0, reasoning: 0, estimate: 0, actual: 0 }
+  const remoteUsageOp: ((q: Ops['agentUsage'][0]) => Promise<Ops['agentUsage'][1]>) | undefined =
+    id && !claw
+      ? async (q) => {
+          if (!hermes.profiles.known(q.profile)) throw Error('Choose an existing Bot.')
+          const owner = localOwnerRoot(q.profile)
+          if (!owner) throw Error('Reconnect to this gateway to read usage.')
+          const data = await maintenance.usage(
+            service,
+            q.days,
+            [q.profile],
+            () => localOwnerRoot(q.profile) === owner,
+          )
+          return {
+            days: data.days,
+            total: {
+              ...zeroUsage,
+              sessions: data.sessions ?? 0,
+              input: data.input ?? 0,
+              output: data.output ?? 0,
+              cached: data.cacheRead ?? 0,
+              estimate: data.cost ?? 0,
+            },
+            daily: data.daily.map((d) => ({
+              ...zeroUsage,
+              day: d.day,
+              sessions: d.sessions ?? 0,
+              input: d.input,
+              output: d.output,
+              estimate: d.cost ?? 0,
+            })),
+            models: data.models.map((m) => ({
+              ...zeroUsage,
+              name: m.name,
+              sessions: m.sessions ?? 0,
+              estimate: m.cost ?? 0,
+            })),
+            tasks: [],
+            skills: data.skills.map((s) => ({ name: s.name, count: s.uses })),
+            tools: [],
+          }
+        }
+      : undefined
+  const remoteUnlocked = new Set<string>([
+    ...Object.keys(tasksRemote?.ops ?? {}),
+    ...Object.keys(kanbanRemote ?? {}),
+    ...(remoteUsageOp ? ['agentUsage'] : []),
+  ])
   const agentKeys=id?remoteEnvironment(service,localOwnerRoot):localAgent.agentKeys
   const reveal=new EnvironmentReveal(service,localOwnerRoot,async q=>agentKeys(q),
     ()=>deviceSheet(w=>w===win||utilities.has(w.webContents)))
   const restricted = new Set<string>([
-    ...Object.keys(localAgent).filter(key=>key!=='agentKeys'&&!Object.hasOwn(messaging,key)),
+    ...Object.keys(localAgent).filter(
+      key=>key!=='agentKeys'&&!Object.hasOwn(messaging,key)&&!remoteUnlocked.has(key),
+    ),
     'gatewayInfo',
     'terminalOpen',
     'hermesHelp',
@@ -1058,7 +1273,7 @@ function desktop(id: string) {
   // Save and Share sheets belong to the window that asked. Read this before the first await.
   let asking:Electron.WebContents|undefined
   const askingWindow=()=>asking&&BrowserWindow.fromWebContents(asking)||win
-  async function exportFile(name:string,read:()=>Promise<Uint8Array>,share=false,png=false){
+  async function exportFile(name:string,read:()=>Promise<Uint8Array>,share=false,png=false,save?:(path:string)=>Promise<void>){
     const owner=askingWindow()
     if(!owner||owner.isDestroyed())throw Error('Reopen the file first.')
     const filename=safeName(name).replace(/^\.+/,'')||'Document'
@@ -1083,7 +1298,8 @@ function desktop(id: string) {
     const selected=await dialog.showSaveDialog(owner,{defaultPath:join(app.getPath('downloads'),filename),
       ...(png?{filters:[{name:'PNG image',extensions:['png']}]}:{}),properties:['showOverwriteConfirmation','createDirectory']})
     if(selected.canceled||!selected.filePath)return false
-    await writeFile(selected.filePath,await read(),{mode:0o600})
+    if(save)await save(selected.filePath)
+    else await writeFile(selected.filePath,await read(),{mode:0o600})
     return true
   }
   const ops: { [K in keyof Ops]: (args: Ops[K][0]) => Ops[K][1] | Promise<Ops[K][1]> } = {
@@ -1098,16 +1314,20 @@ function desktop(id: string) {
       }
     },
     ...localAgent,
+    ...(tasksRemote?.ops ?? {}),
+    ...taskOps,
+    ...(kanbanRemote ?? {}),
+    ...(remoteUsageOp ? { agentUsage: remoteUsageOp } : {}),
     taskChat:taskChats({
-      owner:profile=>!id&&!claw&&canWriteAccount()?localOwnerRoot(profile):undefined,
-      list:localAgent.tasks,
+      owner:profile=>!claw&&canWriteAccount()?localOwnerRoot(profile):undefined,
+      list:tasksRemote?.ops.tasks??localAgent.tasks,
       create:(profile,params,verify)=>createOwnedChat(hermes.client(profile),profile,params,verify),
-      link:chatLinkStore(hermes.profiles),
+      link:tasksRemote?.chatLink??chatLinkStore(hermes.profiles),
     }),
     taskDocument:taskDocuments({
-      available:(profile,write)=>!id&&!claw&&hermes.profiles.known(profile)&&(!write||canWriteAccount()),
+      available:(profile,write)=>!claw&&hermes.profiles.known(profile)&&(!write||canWriteAccount()),
       files,
-      store:documentStore(hermes.profiles),
+      store:tasksRemote?.documentStore??documentStore(hermes.profiles),
       pick:async()=>{
         const parent = BrowserWindow.getFocusedWindow()
         if (!parent || parent!==win && !utilities.has(parent.webContents)) throw Error('Reopen the original task.')
@@ -1166,6 +1386,14 @@ function desktop(id: string) {
     draftIndex: input=>continuity.index(input?.generation),
     draftFiles: input=>continuity.remember(input),
     restoreFiles: input=>continuity.restore(input),
+    desktopModels:async q=>{
+      const scope=syncScope('default')
+      const owner=writableEndpointOwner('default')
+      if(!scope || !owner || claw)throw Error('Reconnect to a writable Hermes gateway.')
+      const catalog=await hermes.client('default').request<import('../vendor/hermes/gateway-contract.generated').ModelOptionsResult>(
+        'model.options',{picker_usage:false,include_unconfigured:false})
+      return desktopPrefs.sync(owner,q,catalog.providers,()=>scope===syncScope('default') && owner===writableEndpointOwner('default'))
+    },
     preferenceSync:q=>synced.perform(q),
     gatewayReadOnly:({enabled})=>{
       if (deviceReadOnly) return true
@@ -1224,8 +1452,22 @@ function desktop(id: string) {
       return shell.openExternal('x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.share-services')
     },
     closeWindow:()=>{if(win&&!win.isDestroyed())win.close()},
+    menuCommands: () => {
+      if (!mac || id !== last) return []
+      const commands: import('../src/shared/menuSearch').PaletteCommand[] = []
+      for (const group of Menu.getApplicationMenu()?.items ?? []) {
+        for (const item of group.submenu?.items ?? []) {
+          if (!item.visible || !item.enabled) continue
+          const action = item.id === 'advanced-settings' ? 'agent' :
+            item.id?.startsWith('hq-command:') ? item.id.slice('hq-command:'.length) : undefined
+          if (action) commands.push({ action, label: item.label, accelerator: item.accelerator ?? undefined })
+        }
+      }
+      return commands
+    },
     desktopMenu:q=>{
       navigation=menuState(q)
+      reviewConnection()
       if(mac && win && !win.isDestroyed())win.webContents.setIgnoreMenuShortcuts(!!navigation.recordingShortcut)
       deliverAlert()
       if(id===last)updateMenus()
@@ -1358,6 +1600,7 @@ function desktop(id: string) {
         if(input.management===true)await approveDevice('management')
         attempt.signal.throwIfAborted()
         const gateway = await pairing.connect(accounts,input,attempt.signal)
+        gatewayTabs.accountsChanged()
         if (!attempt.signal.aborted && win && !win.isDestroyed()) openDesktop(gateway, true, linking)
       } catch (error) {
         if (error instanceof OpenClawError && error.code === 'PAIRING_REQUIRED')
@@ -1383,8 +1626,15 @@ function desktop(id: string) {
       pairing.clear()
     },
     gatewayBackground: ({enabled})=>background.option(id,enabled),
+    gatewayViewing: target => { void viewing?.update(target) },
     gatewayPresence: state=>{
+      const previous = summary
       summary=safePresence(state, true)
+      if (windows.size > 1 && gatewayTabs.sharing(id) &&
+          JSON.stringify(safePresence(previous)) !== JSON.stringify(safePresence(summary))) {
+        for (const [other, context] of windows)
+          if (other !== id && gatewayTabs.sharing(other)) context.emit({kind:'gatewayRosterChanged'})
+      }
       // Wake only windows with stale linked identities. No roster travels in the signal.
       if (windows.size > 1 && summary.state === 'online') {
         const roster = new Map(summary.bots.map(b => [b.profile, b]))
@@ -1525,6 +1775,7 @@ function desktop(id: string) {
         nativeWorkspace: hasWorkspace(),
         gatewayId: favoriteGatewayId,
         favoriteAccountDigest: digest,
+        pluginAccountScope: alertScope(id),
         gatewayName,
         canSwitchGateways: accounts.canSwitchGateways,
         account,
@@ -1570,8 +1821,13 @@ function desktop(id: string) {
       ? hermes.commandHistory.list(profile,sid) : [],
     toolOutput:q=>hermes.outputs.read(q),
     screenShots:q=>hermes.shots!.command(q),
+    screenCheck: async ({profile}) => {
+      const status = await hermes.client(profile).request<import('../vendor/hermes/gateway-contract.generated').DisplayStatus>(
+        'display.status', {profile}, 8000).catch(() => undefined)
+      return checkScreenSetup(service,profile,status)
+    },
     screenSetup:async()=>{
-      const {sha256,data}=await screenSetupArchive()
+      const {sha256,data}=await screenSetupArchive(app.isPackaged ? process.resourcesPath : join(app.getAppPath(),'assets'))
       return {sha256,file:await files.stage('hermes-hq-screen-setup.zip',data)}
     },
     modelContext:async({profile})=>{
@@ -1595,7 +1851,7 @@ function desktop(id: string) {
     providerSignIn:q=>providerAuth.run(q),
     providerRotation:q=>providerRotation(service,q),
     providerPool:q=>providerPool(service,q),
-    browserCloud:({edit})=>browserCloud(service,edit),
+    browserCloud:({edit})=>browserCloud(service,edit,base=>watcher.checkViewers(base)),
     browserPolicy:browserPolicy(service,localOwnerRoot,profile=>watcher.changing(profile)),
     watchConfig:({profile,change,sources,review})=>{
       hermes.client(profile)
@@ -1606,6 +1862,7 @@ function desktop(id: string) {
       if(q.action==='start')hermes.client(q.profile)
       return watcher.command(q)
     },
+    browserSnapshot:q=>browser.snapshot(q),
     browserLogin:q=>browser.login(q,profile=>hermes.client(profile)),
     browser: (q) => {
       if (claw && q.action === 'share' && q.enabled) throw Error('Sharing a browser page requires a Hermes gateway.')
@@ -1620,7 +1877,7 @@ function desktop(id: string) {
     },
     linkPreview: ({url})=>!app.isPackaged&&process.env.HQ_BOT_TEST_HOME ? {} : linkPreviews.lookup(url),
     screenOpen: ({ profile, id }) => screens.open(hermes.client(profile), profile, id),
-    screenControl: ({ id, take }) => screens.control(id, take),
+    screenControl: ({ id, take, force }) => screens.control(id, take, force),
     screenClose: ({ id }) => screens.close(id),
     cancelSetup:({id:request})=>{
       if(!request||request!==setupId)return
@@ -1658,6 +1915,8 @@ function desktop(id: string) {
       if (id) gatewayStage('chat-ready')
       return result
     },
+    replyAudience: q=>claw ? true : hermes.replyAudience(q),
+    verifySession: q => claw ? false : hermes.verifySession(q),
     history: async (q) => {
       const page=claw ? await claw.history(q) : await hermes.history(q)
       if(page.rows.length){
@@ -1702,6 +1961,12 @@ function desktop(id: string) {
       if(typeof info.content!=='string')throw Error('Skill details are unavailable.')
       return info.content
     },
+    settingsIndex: async ({ profile }) => {
+      if (claw) throw Error('Choose a Hermes gateway.')
+      if (id) return schemaIndex(await service({profile, path: '/api/config/schema', includeDefaultProfile: true}))
+      const {fields} = await localAgent.agentConfig({profile})
+      return fields.map(({key, description}) => ({key, description}))
+    },
     learningGraph:async({profile})=>learningGraph(await service({profile,path:'/api/learning/graph'})),
     learningRecord:async({profile,id})=>{
       if(!id||typeof id!=='string'||id.length>2048)throw Error('Choose a record in Star Map.')
@@ -1728,6 +1993,10 @@ function desktop(id: string) {
     clawSide:q=>{
       if(!claw)throw Error('Choose an OpenClaw gateway.')
       return claw.side(q)
+    },
+    clawTheme:q=>{
+      if(!claw?.catalogs?.themes)throw Error('Gateway theme sync is unavailable.')
+      return gatewayTheme(new ClawPage(q.profile,claw.tools(q.profile),clawWindow!,()=>!readOnly&&!deviceReadOnly),q.save)
     },
     clawRead:q=>{
       if(!claw)throw Error('Choose an OpenClaw gateway.')
@@ -1776,9 +2045,13 @@ function desktop(id: string) {
     cancelUpload: (q) => uploads.cancel(q),
     sendGroup: (q) => {
       if (approvalRequest(q.text)) throw Error(accessMessage)
-      return recovery.track(q, () => appGroups.isApp(q.sid)
-        ? appGroups.driver.send(q)
-        : uploads.prepare(q, upload => files.sendGroup(hermes.client('default'), q, upload)), warnRecovery)
+      return recovery.track(q, () => uploads.prepare(q, upload => {
+        const client = hermes.client('default')
+        if (!appGroups.isApp(q.sid)) return files.sendGroup(client, q, upload)
+        const current = () => !upload?.signal.aborted && appGroups.isApp(q.sid) && hermes.peekClient('default') === client
+        return appGroups.driver.send(q, () => files.roomMemo(client, q, service,
+          gatewayUpload(hermes, remoteRequest), current, upload), upload)
+      }), warnRecovery)
     },
     getGroupFile: (q) => files.getGroupFile(hermes.client('default'), q),
     send: (q) => recovery.track(q, assigned => uploads.prepare(q, upload => chat.send(q, assigned, upload)), warnRecovery),
@@ -1801,32 +2074,19 @@ function desktop(id: string) {
     recoveryCheck:q=>claw ? claw.check(recovery,q) : delivery.check(q.profile,q.id),
     answer: async(q) => {
       if (q.dismiss && q.type !== 'clarify') throw Error('Only a question can be dismissed.')
+      if (q.managerTicket) {
+        if (claw || !canWriteAccount()) throw Error('Reopen the original request.')
+        const value = passwords.consume(q.managerTicket,q.profile,hermes.managerPrompt(q))
+        q = {...q,managerTicket:undefined,value}
+      } else if (q.type==='secret' && /\x1dhermes-hq:|\\u001dhermes-hq:/i.test(q.value)) {
+        throw Error('Use the reviewed password manager action.')
+      }
       if (q.nativeInput) {
-        const parent = win
-        if (q.nativeInput !== true || !macNative || claw || !parent || !canWriteAccount() ||
-            !parent.isFocused() || readingProtected || !/^[A-Za-z0-9_.-]{1,128}$/.test(q.profile))
-          throw Error('Reopen the vault request in its original window.')
-        const prompt = hermes.protectedPrompt(q)
-        const gateway = id ? new URL(accounts.base(id)).host : 'Local Hermes'
-        readingProtected = true
-        try {
-          const result = await macNative({ action:'protectedPrompt', ...prompt, gateway, profile:q.profile })
-          if (result.status === 'cancelled') return { cancelled:true }
-          if (win !== parent || !canWriteAccount() || prompt.expires <= Date.now())
-            throw Error('Reopen the vault request in its original window.')
-          // Recheck the live frame after the sheet. Only the original RPC
-          // receives the response. No field is returned through renderer IPC.
-          hermes.protectedPrompt(q)
-          const { identifier, value } = result
-          if (result.status !== 'done' || typeof value !== 'string' || !value || value.length > 16_384 ||
-              (prompt.field === 'save' && (typeof identifier !== 'string' || !identifier.trim() || identifier.length > 512)) ||
-              (prompt.field === 'code' && (!value.trim() || value.length > 256)))
-            throw Error('Could not read the response. Check the fields and try again.')
-          q = { ...q, nativeInput:undefined, value:prompt.field === 'save'
-            ? JSON.stringify({ identifier, password:value }) : value.trim() }
-        } finally {
-          readingProtected = false
-        }
+        if (q.nativeInput!==true || claw || !canWriteAccount()) throw Error('Reopen the original request.')
+        const value = await readProtected(hermes,id,q,false)
+        if (value===undefined) return {cancelled:true}
+        if (!canWriteAccount()) throw Error('Reopen the original request.')
+        q={...q,nativeInput:undefined,value}
       }
       if(!claw && q.profile.startsWith('room:'))return appGroups.answer(q)
       const result=await answers.answer(q)
@@ -1914,7 +2174,11 @@ function desktop(id: string) {
       finally{hermes.invalidateProfiles()}
     },
     edit: async (q) => {
-      try{return await (profiles ? profiles.edit(q.profile,q.changes) : hermes.profiles.edit(q))}
+      try{
+        if(!profiles)return await hermes.profiles.edit(q)
+        return await profiles.save(q.profile,q.changes,()=>claw!.updateIdentity(
+          q.profile,q.changes,()=>!readOnly&&!deviceReadOnly,()=>approveDevice('gatewayEdit')))
+      }
       finally{hermes.invalidateProfiles(q.profile)}
     },
     configure: async (q) => {
@@ -1998,7 +2262,7 @@ function desktop(id: string) {
     mediaClose:q=>media.release(q.ticket),
     memoAudio:q=>media.memoAudio(q.ticket),
     mediaWindow:q=>media.detach(q),
-    fileExport:({token,share})=>exportFile(opened.name(token),()=>opened.bytes(token),share),
+    fileExport:({token,share})=>exportFile(opened.name(token),()=>opened.bytes(token),share,false,path=>opened.saveCopy(token,path)),
     fileRelease:({token})=>opened.close(token),
     linkedNote:({token,href})=>opened.note(token,href),
     savePhoto:async({data,name,share})=>{
@@ -2084,7 +2348,9 @@ function desktop(id: string) {
       return shares.run(id, q, {
         root: dataRoot,
         files,
-        writable: () => !!win && !win.isDestroyed() && !readOnly && !deviceReadOnly,
+        writable: canWriteAccount,
+        owner: shareOwner,
+        chats: shareChats,
         move(other) {
           if (other === id || (other !== '' && !accounts.list(id).gateways.some(row => row.id === other)))
             throw Error('Choose a different saved gateway.')
@@ -2145,8 +2411,9 @@ function desktop(id: string) {
         (key === 'sessionChange' && record(payload).action === 'workspace'))
     )
       throw new Error(localOnly)
-    // OpenClaw Bot presentation is stored locally, even for a read-only device.
-    const result=dispatchChecked((!!profiles && key === 'edit') || allowsRead(key,payload),()=>{
+    const edits=record(record(payload).changes)
+    const localAppearance=!!profiles && key === 'edit' && edits.name===undefined && edits.photoData===undefined
+    const result=dispatchChecked(localAppearance || allowsRead(key,payload),()=>{
       asking=sender
       try{return ops[key](payload)}finally{asking=undefined}
     })
@@ -2201,6 +2468,12 @@ function desktop(id: string) {
     const presented = publishWindowVisibility(w)
     const awake=()=>{hermes.wakeReads();emit({kind:'awake'})}
     const lockShells=()=>shells.lock()
+    const withdraw = () => { void viewing?.update() }
+    w.on('blur', withdraw)
+    w.on('hide', withdraw)
+    w.on('minimize', withdraw)
+    w.webContents.on('did-start-loading', withdraw)
+    w.webContents.on('render-process-gone', withdraw)
     w.on('blur',()=>shells.blur())
     w.on('hide',lockShells)
     w.on('minimize',lockShells)
@@ -2211,6 +2484,7 @@ function desktop(id: string) {
     }
     const awayFromMac = () => {
       away = true
+      withdraw()
       stopVoice()
     }
     const backAtMac = () => { away = false }
@@ -2272,6 +2546,7 @@ function desktop(id: string) {
       }
     })
     const closeViews = () => {
+      withdraw()
       files.thumbnails?.clear()
       continuity.endRestore()
       linked.close()
@@ -2343,6 +2618,10 @@ function desktop(id: string) {
     },
     action,
     shortcutWindow,
+    shareOwner,
+    shareChats,
+    wakeAccess: () => macAccess.wake(),
+    reviewConnection,
     resumeAlert:(route:RestoredAlert|string)=>{pendingAlert=route;deliverAlert()},
     navigation:()=>navigation,
     presence:()=>summary,
@@ -2448,6 +2727,7 @@ function setup() {
     return files.pick(path)
   })
   const item = (label: string, action: string, accelerator?: string): Electron.MenuItemConstructorOptions => ({
+    id: 'hq-command:' + action,
     label,
     accelerator,
     click: () => dispatch(action),
@@ -2604,7 +2884,21 @@ else {
     if(notice.actionIdentifier!=='com.apple.UNNotificationDismissActionIdentifier')
       startupNotice=string(notice.identifier)
   })
+  if (mac) app.on('open-url', (event, url) => {
+    event.preventDefault()
+    const address = connectAddress(url)
+    if (!address) return
+    void app.whenReady().then(() => {
+      activate()
+      ;(windows.get(last) ?? windows.values().next().value)?.reviewConnection(address)
+    })
+  })
   if (mac) app.on('open-file', (event, path) => {
+    if (/\/HQBot-Picker-[a-f0-9-]{36}\.hqshare$/i.test(path)) {
+      event.preventDefault()
+      void chooseShareChat(path)
+      return
+    }
     if (!shareTicket(path)) return
     event.preventDefault()
     void receiveMacShare(path)
@@ -2625,6 +2919,10 @@ else {
     if(!macPush?.activate(startupPush)&&(!startupNotice || !activateNotice(startupNotice)))externalEntry(process.argv)
     startupPush=undefined
     void restoreNotifications().then(()=>macPush?.observe())
+    if (macPush) pushNotifications.on('received-apns-notification', (_event, info) => {
+      const gateway = macPush.deviceGateway(info)
+      if (gateway !== undefined) void windows.get(gateway)?.wakeAccess().catch(() => {})
+    })
     if (mac) shortcuts.start(nativeMacAccess())
     app.on('activate', () => {
       if (!windows.size) activate()

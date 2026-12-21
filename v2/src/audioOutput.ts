@@ -61,7 +61,7 @@ export function watchInput(
 }
 
 // Blur alone is normal during a call, including when using the Dock menu.
-export function watchAudioSession(interrupt: (reason: string) => void, profile?: string) {
+export function watchAudioSession(interrupt: (reason: string) => void, profile?: string, keepWhenHidden = false) {
   const hidden = () => {
     if (document.hidden) interrupt('The window was hidden.')
   }
@@ -77,7 +77,7 @@ export function watchAudioSession(interrupt: (reason: string) => void, profile?:
     )
       interrupt('Reconnect to continue.')
   })
-  document.addEventListener('visibilitychange', hidden)
+  if (!keepWhenHidden) document.addEventListener('visibilitychange', hidden)
   return () => {
     document.removeEventListener('visibilitychange', hidden)
     off()

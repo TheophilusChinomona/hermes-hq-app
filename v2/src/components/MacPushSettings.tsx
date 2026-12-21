@@ -52,6 +52,11 @@ export function MacPushSettings() {
       >
         Notify when closed
       </Row>
+      {(value.enabled || !!value.opened || !!value.unreadable) && (
+        <Row detail="Push alerts clicked on this Mac since HQ started.">
+          {value.opened} opened · {value.unreadable} unreadable
+        </Row>
+      )}
       {!!value.detail && (
         <p role="alert" className="agent-banner">
           {value.detail}

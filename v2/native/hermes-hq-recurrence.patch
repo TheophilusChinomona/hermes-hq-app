@@ -1,19 +1,78 @@
 diff --git a/hermes-hq-push/tasks.py b/hermes-hq-push/tasks.py
-index 8c8d262..4544306 100644
 --- a/hermes-hq-push/tasks.py
 +++ b/hermes-hq-push/tasks.py
-@@ -557,6 +557,63 @@ def roll_forward(due, repeat: str, now: Callable[[], float] = time.time) -> str
+@@ -51,6 +51,7 @@
+ WHO = ("me", "bot", "together")
+ STATUSES = ("open", "working", "ready", "needs_you", "done")
+ OPEN_STATUSES = ("open", "working")
++CUSTOM_REPEAT = re.compile(r"(every|after):([1-9][0-9]{0,2}):(day|week|month|year)s?")
+ REPEATS = ("daily", "weekdays", "weekly", "monthly", "yearly")
+ MADE_KINDS = ("file", "link", "note")
+ LOG_CAP = 50
+@@ -540,7 +541,18 @@
+     week/month/year. An unparsable or missing due date rolls from now instead of blocking the reopen."""
+     parsed = _parse_due(due)
+     base, has_time = parsed if parsed else (datetime.fromtimestamp(now(), tz=timezone.utc), False)
+-    if repeat == "daily":
++    interval = CUSTOM_REPEAT.fullmatch(repeat or "")
++    if interval:
++        mode, count, unit = interval.groups()
++        if mode == "after":
++            today = datetime.fromtimestamp(now(), tz=base.tzinfo)
++            base = datetime.combine(today.date(), base.timetz())
++        n = int(count)
++        if unit in ("day", "week"):
++            nxt = base + timedelta(days=n if unit == "day" else 7 * n)
++        else:
++            nxt = _add_months(base, n if unit == "month" else 12 * n)
++    elif repeat == "daily":
+         nxt = base + timedelta(days=1)
+     elif repeat == "weekly":
+         nxt = base + timedelta(days=7)
+@@ -555,6 +567,100 @@
+     else:
+         return due
      return nxt.isoformat() if has_time else nxt.strftime("%Y-%m-%d")
- 
- 
++
++
++def _edited_calendar(task: dict, updated: dict, patch: dict) -> None:
++    """Keep provenance server-owned. Only accept a calendar for this exact edit."""
++    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
++    original = task.get("source")
++    source = dict(original) if isinstance(original, dict) else {"kind": "app"}
++    updated["source"] = source
++    due, repeat = updated.get("due"), updated.get("repeat")
++    changed = due != task.get("due") or repeat != task.get("repeat")
++    if changed:
++        source.pop("hq_recurrence", None)
++        updated["source"] = source
++    if not ("due" in patch or "repeat" in patch) or not repeat or updated.get("who") == "bot":
++        return
++    offered = patch.get("source")
++    anchor = offered.get("hq_recurrence") if isinstance(offered, dict) else None
++    if not isinstance(anchor, dict) or anchor.get("due") != due or anchor.get("repeat") != repeat:
++        return
++    zone, rev = anchor.get("zone"), anchor.get("rev")
++    if (type(rev) is not int or rev != task["rev"] + 1 or not isinstance(due, str) or "T" not in due
++            or not isinstance(zone, str) or not 0 < len(zone) <= 100 or zone in ("localtime", "posixrules")):
++        return
++    try:
++        first = datetime.fromisoformat(due)
++        if first.tzinfo and first.astimezone(ZoneInfo(zone)).replace(tzinfo=None) == first.replace(tzinfo=None):
++            source["hq_recurrence"] = {"due": due, "repeat": repeat, "zone": zone, "rev": rev}
++    except (ValueError, ZoneInfoNotFoundError, OverflowError, OSError):
++        pass
++
++
 +def _calendar_roll(task: dict, now: Callable[[], float]) -> str | None:
 +    """Honor the named calendar saved by the editor. Never infer a zone from a UTC offset."""
 +    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 +    due, repeat = task.get("due"), task["repeat"]
-+    following = roll_forward(due, repeat, now)
 +    source = task.get("source")
 +    saved = source.get("hq_recurrence") if isinstance(source, dict) else None
-+    if not isinstance(saved, dict) or saved.get("repeat") != repeat or repeat not in REPEATS:
++    custom = CUSTOM_REPEAT.fullmatch(repeat)
++    following = roll_forward(due, repeat, now)
++    if not isinstance(saved, dict) or saved.get("repeat") != repeat or (repeat not in REPEATS and not custom):
 +        return following
 +    zone, rev, start = saved.get("zone"), saved.get("rev"), saved.get("due")
 +    if (not isinstance(zone, str) or not 0 < len(zone) <= 100 or zone in ("localtime", "posixrules")
@@ -27,6 +86,13 @@ index 8c8d262..4544306 100644
 +            return following
 +        # Before the upgrade, a different writer could have advanced this
 +        # anchor at a fixed offset. Require an intact chain of actual completions.
++        if custom and custom[1] == "after":
++            # The completion day is local to the saved calendar, even near midnight.
++            if due != start:
++                return following
++            today = datetime.fromtimestamp(now(), local)
++            local_clock = datetime.combine(today.date(), first.time(), tzinfo=local)
++            following = roll_forward(local_clock.isoformat(), "every:" + repeat.split(":", 1)[1], now)
 +        if due != start:
 +            later, pending = None, {}
 +            initial = roll_forward(start, repeat)
@@ -48,7 +114,7 @@ index 8c8d262..4544306 100644
 +            else:
 +                return following
 +        nxt = datetime.fromisoformat(following)
-+        if not nxt.tzinfo or nxt.time() != first.time() or nxt.date() <= first.date():
++        if not nxt.tzinfo or nxt.time() != first.time() or (nxt.date() <= first.date() and not repeat.startswith("after:")):
 +            return following
 +        if nxt.astimezone(local).replace(tzinfo=None) != nxt.replace(tzinfo=None):
 +            # Keep a valid occurrence of a repeated hour. For a gap retain
@@ -61,23 +127,47 @@ index 8c8d262..4544306 100644
 +        return value
 +    except (ValueError, ZoneInfoNotFoundError, OverflowError, OSError):
 +        return following
-+
-+
- _FILLER = {"a", "an", "the", "to", "my", "our", "for", "of", "and", "on", "in", "at", "with", "some", "this",
-            "that", "it", "me", "up"}
  
-@@ -1618,6 +1675,10 @@ class Store:
+ 
+ _FILLER = {"a", "an", "the", "to", "my", "our", "for", "of", "and", "on", "in", "at", "with", "some", "this",
+@@ -1100,7 +1206,7 @@
+         # batch of tasks wait here for the person's tap (POST /tasks/offers/{id}).
+         # goals (0.9.65): every goal, by position. The key being here says this add-on keeps goals.
+         # goal_bots (0.9.66, goals.py): a goal's lead and helpers, its check-in and Goal Page; goal offers in `offers`.
+-        return {"rev": current, "tasks": listed, "settings": self.get_settings(),
++        return {"rev": current, "tasks": listed, "custom_repeat": True, "settings": self.get_settings(),
+                 "sections": self.get_sections(), "pages": True, "ideas": self.new_ideas_count(),
+                 "fields": True, "files": True, "lists": True, "offers": self.shown_offers(),
+                 "goals": self.list_goals(), "goal_bots": True}
+@@ -1217,9 +1323,16 @@
+             bot = None
+         elif not bot:
+             bot = _text(source.get("profile"), 64) or "default"
+-        repeat = fields.get("repeat") if fields.get("repeat") in REPEATS else None
++        repeat = fields.get("repeat")
++        if repeat not in REPEATS and not (isinstance(repeat, str) and CUSTOM_REPEAT.fullmatch(repeat)):
++            repeat = None
+         if who == "bot":
+             repeat = None  # docs/tasks.md #7: bot work that repeats stays a Job; yours and one you share can repeat.
++        if "hq_recurrence" in source:
++            prior = {k: v for k, v in source.items() if k != "hq_recurrence"}
++            edited = dict(fields, repeat=repeat, who=who)
++            _edited_calendar({"source": prior, "rev": 0}, edited, {**edited, "source": source})
++            source = edited["source"]
+         prep = bool(fields.get("prep")) and who in ("bot", "together")
+         now = _iso(self.clock)
+         row = {
+@@ -1618,6 +1731,9 @@
              updated["offer"] = dict(updated["offer"], kept=True)
          if updated.get("who") == "bot":
              updated["repeat"] = None   # bot work that repeats stays a Job
-+        if (updated.get("due") != task.get("due") or updated.get("repeat") != task.get("repeat")):
-+            # An older client does not send a verified calendar on reschedule.
-+            if isinstance(updated.get("source"), dict) and "hq_recurrence" in updated["source"]:
-+                updated["source"] = {k: v for k, v in updated["source"].items() if k != "hq_recurrence"}
++        # Source details written by bot tools are already validated in update_bot.
++        origin = task if by == "you" else {**task, "source": updated.get("source")}
++        _edited_calendar(origin, updated, patch)
          log_entries = list(updated.get("log") or [])
          status = patch.get("status")
          if status and status != task["status"]:
-@@ -1640,7 +1701,7 @@ class Store:
+@@ -1640,7 +1756,7 @@
          if updated["status"] == "done" and updated["who"] in ("me", "together") and updated.get("repeat"):
              # 0.9.53: a task they share with a bot repeats too. It opens again with every step unticked (the bot's
              # as well: its part is to do again), its status line cleared, and a start day moved on with its date.

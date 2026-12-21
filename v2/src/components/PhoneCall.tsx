@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Phone, PhoneOff } from 'lucide-react'
+import { voiceHistory } from '../shared/liveVoice'
 import { errorText } from '../shared/identity'
 import type { Thread } from '../shared/types'
 import {
   activeCall,
+  maxPhoneContext,
   maxPhoneGreeting,
   maxPhonePurpose,
   phoneLabels,
@@ -32,6 +34,10 @@ export function PhoneChip(scope: PhoneScope) {
   const { data } = usePhoneHistory(scope, visible)
   const latest = data?.calls?.[0]
   const other = data?.current
+  const question = latest?.question?.id
+  useEffect(() => {
+    if (visible && question) toast('The phone assistant needs your answer. Open the call to respond.')
+  }, [visible, question])
   if (!visible) return null
   if (other && (scope.profile !== other.profile || scope.sid !== other.sid))
     return (
@@ -44,7 +50,7 @@ export function PhoneChip(scope: PhoneScope) {
   return (
     <button className="phone-chip" onClick={() => openPhone(get().key, undefined, latest.id)}>
       <Phone size={14} />
-      <span>
+      <span role={latest.question ? 'alert' : undefined}>
         {latest.question ? 'Answer a question' : phoneLabels[latest.state]} · {latest.name || latest.to}
       </span>
       <small>{activeCall(latest.state) ? 'View call' : 'Call history'}</small>
@@ -77,6 +83,8 @@ function CallDetails({
   const { busy, run } = request
   const [ending, stop] = useState(false)
   const [endError, endFailed] = useState('')
+  const resultBox = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (preview) resultBox.current?.focus() }, [preview])
   const message = phoneResult(preview ?? call, transcript)
   const inDraft = useHQ((s) => !!preview && !!call.reported && s.threads[s.key]?.draft.includes(message))
   const guide = async () => {
@@ -119,7 +127,12 @@ function CallDetails({
             {phoneLabels[call.state]} · {callTime(call)}
           </div>
         </div>
-        {active && call.state !== 'uncertain' && call.state !== 'dialing' && (
+        {!active && !disabled && !removing &&
+          <button className="secondary" onClick={() => {
+            if (preview) resultBox.current?.focus()
+            else share(call)
+          }}>Share…</button>}
+        {active && call.state !== 'uncertain' && (
           <button
             className="secondary danger"
             disabled={ending || (call.state === 'ending' && !call.detail && !call.unconfirmed)}
@@ -128,7 +141,8 @@ function CallDetails({
               request.fail('')
               endFailed('')
               try {
-                await window.hq.call('phone', { ...scope, action: 'hangup' })
+                const ended = await window.hq.call('phone', { ...scope, action: 'hangup' })
+                if (ended.notice) toast(ended.notice)
               } catch (err) {
                 endFailed(errorText(err))
               } finally {
@@ -177,7 +191,7 @@ function CallDetails({
             void guide()
           }}
         >
-          <label className="field-label" htmlFor="phone-guidance">
+          <label role={question ? "alert" : undefined} className="field-label" htmlFor="phone-guidance">
             {question?.question || 'Send guidance to the assistant'}
           </label>
           {!!question?.choices.length && (
@@ -260,7 +274,7 @@ function CallDetails({
           </Row>
           {preview && (
             <>
-              <div className="phone-result">{message}</div>
+              <div className="phone-result" ref={resultBox} tabIndex={-1}>{message}</div>
               <div className="phone-actions">
                 <button className="primary" disabled={busy || inDraft} onClick={add}>
                   {inDraft ? 'Already in draft' : 'Add to draft'}
@@ -312,15 +326,29 @@ function PhoneSheet({
   disabled: boolean
 }) {
   const { profile, sid } = scope
+  const botName = useHQ(s => s.bots.find(b => b.id === profile)?.name)
   const request = usePhone()
   const { run, busy } = request
   const { data, notice, error, refresh } = usePhoneHistory(scope, true, busy)
   const [selected, select] = useState(initial)
   const [review, show] = useState<PhoneReview>()
-  const [plan, write] = useState<Omit<PhonePlan, 'recording'>>(
-    () => (proposal && phoneProposal(proposal)) || { name: '', to: '', purpose: '', voicemail: false },
-  )
+  const [plan, write] = useState<Omit<PhonePlan, 'recording'>>({ name: '', to: '', purpose: '', voicemail: false })
   const setup = data?.setup
+  const initialized = useRef(false)
+  useEffect(() => {
+    if (!proposal || !setup || initialized.current) return
+    initialized.current = true
+    const parsed = phoneProposal(proposal, setup.from)
+    if (parsed) write(parsed)
+    else request.fail('Check the country code and enter the full phone number.')
+  }, [proposal, setup])
+  // The dial response can take seconds. Look up only the local pending
+  // intent so the owner can request hangup before samplehost returns an ID.
+  useEffect(() => {
+    if (!busy || !review) return
+    const timer = setInterval(() => window.dispatchEvent(new Event('hq-phone-change')), 750)
+    return () => clearInterval(timer)
+  }, [busy, review])
   const calls = data?.calls || []
   const live = calls.find((c) => activeCall(c.state))
   const call = live ?? calls.find((c) => c.id === selected)
@@ -367,7 +395,7 @@ function PhoneSheet({
       <div className="dialog-body" ref={body}>
         {!data && !error && <Spinner />}
         <PhoneFeedback {...request} error={request.error || error} notice={request.notice || notice} />
-        {review ? (
+        {review && !live ? (
           <ReviewPhone
             profile={profile}
             review={review}
@@ -378,9 +406,14 @@ function PhoneSheet({
         ) : call ? (
           <>
             {!activeCall(call.state) && (
-              <button className="secondary" onClick={() => select(undefined)}>
-                All calls
-              </button>
+              <div className="phone-actions">
+                <button className="secondary" onClick={() => select(undefined)}>All calls</button>
+                {!disabled && setup && [false, true].map(voicemail =>
+                  <button className="secondary" key={String(voicemail)} onClick={() => {
+                    write({ to: call.to, name: call.name, purpose: call.purpose, voicemail })
+                    select(undefined)
+                  }}>{voicemail ? 'Leave a message' : 'Call again'}</button>)}
+              </div>
             )}
             <CallDetails key={call.id} call={call} disabled={disabled} request={request} refresh={refresh} />
           </>
@@ -403,7 +436,7 @@ function PhoneSheet({
                     const result = await run({
                       ...scope,
                       action: 'review',
-                      plan: { ...plan, recording: setup.recording },
+                      plan: { ...plan, botName: plan.shareNames ? botName : undefined, recording: setup.recording },
                     })
                     if (result?.review) show(result.review)
                   }}
@@ -433,6 +466,26 @@ function PhoneSheet({
                       value={plan.name}
                       onChange={(e) => write({ ...plan, name: e.target.value })}
                     />
+                    <Row right={<Toggle label="Share names with samplehost" on={!!plan.shareNames}
+                      change={shareNames => write({...plan, shareNames})}/>}>
+                      Share recipient and Bot names with samplehost
+                    </Row>
+                    <Row right={<Toggle label="Share chat context with samplehost" on={!!plan.shareContext}
+                      change={shareContext => {
+                        const thread = get().threads[get().key]
+                        if (thread?.profile !== profile || thread.sid !== sid) return
+                        const chatContext = shareContext ? voiceHistory(thread.rows)
+                          .map(line => (line.role === 'user' ? 'You' : 'Bot') + ': ' + line.text)
+                          .join('\n').slice(-maxPhoneContext) : undefined
+                        write({...plan, shareContext, chatContext})
+                      }}/>}>
+                      Share chat context with samplehost
+                    </Row>
+                    {plan.shareContext && <>
+                      <label className="field-label" htmlFor="phone-context">Edit the excerpt before sharing</label>
+                      <textarea id="phone-context" rows={5} maxLength={maxPhoneContext}
+                        value={plan.chatContext ?? ''} onChange={e => write({...plan, chatContext:e.target.value})}/>
+                    </>}
                     <label className="field-label" htmlFor="phone-purpose">
                       Call purpose
                     </label>

@@ -1,3 +1,6 @@
+import { Background } from './Background'
+import { forgetPicture } from '../wallpaper'
+import { clearBackgrounds } from '../shared/wallpaper'
 import { useUsage, useUsageProfile } from './useUsage'
 import {kanbanKey,kanbanMode,railAvailable} from '../shared/rail'
 import { hqLinks, textSizes } from '../shared/desktop'
@@ -37,21 +40,22 @@ import {SyncSettings} from './SyncSettings'
 import {TileModelSettings} from './TileModels'
 import {categories,type Category} from '../shared/notifications'
 import { MessageStyle, ThemePicker } from './MacTheme'
+import { GatewayThemeRows } from './GatewayTheme'
 import { resetTheme } from '../shared/macTheme'
+import { PageActionSettings } from './PageActionField'
 import { MacAppearance } from './MacAppearance'
 import { usePluginNotices } from '../pluginUpdates'
 import { openAgent, modal, pref, toast, useHQ,toggle, type Preferences, type SettingsTab } from '../store'
 import { defaultAttachmentMB } from '../shared/attachmentLimit'
 import { swatches } from '../shared/types'
 import { Button, Dialog, Feedback, Row, Section, Select, Spinner, Toggle, copy, useMedia, useResource } from './ui'
-import { openNative } from '../native'
 import {ChatPlacement} from './BotChats'
 import { UserFace } from './Face'
 import { NewChatKeys } from './ChatKeys'
 import { Backup } from './Backup'
 import { GatewayBackup } from './GatewayBackup'
 import { HQImport } from './HQImport'
-import { HQ2Guide } from './HQ2Guide'
+import { WhatsNew } from './WhatsNew'
 import {sendMode} from '../store'
 import { VoiceSelector } from './Inspector'
 import { addWordFix } from '../shared/talk'
@@ -78,7 +82,9 @@ function Switch({
     | 'commandSend'
     | 'notifications'
     | 'showBody'
-    | 'approvalActions'
+    | 'railUsage'
+    | 'replyPeek'
+    | 'outsideAlerts'
     | 'compact'
   detail?: string
   disabled?: boolean
@@ -269,17 +275,6 @@ function General({ leave, bot, go }: PageProps) {
           <Row action={() => leave(() => void window.hq.call('relaunch', undefined))}>Restart HQ Bot</Row>
         )}
       </Section>
-      {host?.nativeWorkspace && (
-        <Section title="HQ Workspace">
-          <Row
-            icon={ArrowUpRight}
-            action={() => openNative('settings')}
-            detail="Choose an account in the separate HQ Workspace window."
-          >
-            HQ Workspace settings
-          </Row>
-        </Section>
-      )}
     </>
   )
 }
@@ -327,7 +322,6 @@ function Voice({ bot, focus, go, preferences }: PageProps) {
   const phone = focus === 'Phone calls'
   const showPhone = (open: boolean) => preferences('Voice & microphone', open ? 'Phone calls' : undefined)
   const useMacKeys=useHQ(s=>s.host?.platform==='darwin')
-  const workspace = useHQ((s) => s.host?.nativeWorkspace)
   const p = useHQ((s) => s.prefs)
   const remote = useHQ((s) => isRemote(s.host))
   const [devices, load] = useState<MediaDeviceInfo[]>([])
@@ -368,7 +362,7 @@ function Voice({ bot, focus, go, preferences }: PageProps) {
     <>
       {!claw && !readOnly && <Section title="Voice input">
         <Row detail={remote?'Enable recording on this gateway. Dictation and transcription send audio to its speech service.':'Send recordings to the gateway for transcription instead of using the local Hermes installation.'}
-          right={<Toggle label="Gateway transcription" on={!!p.gatewayTranscription} change={gatewayTranscription=>pref({gatewayTranscription,...(!gatewayTranscription&&p.recognition==='gateway'?{recognition:'clip' as const,appearance:{...p.appearance,'hq.voice.liveWords':false}}:{})})}/>}>
+          right={<Toggle label="Gateway transcription" on={!!p.gatewayTranscription} change={gatewayTranscription=>pref({gatewayTranscription, gatewayFallback:false,...(!gatewayTranscription&&p.recognition==='gateway'?{recognition:'clip' as const,appearance:{...p.appearance,'hq.voice.liveWords':false}}:{})})}/>}>
           Gateway transcription
         </Row>
         <WordSettings mac={useMacKeys} remote={remote}/>
@@ -443,56 +437,15 @@ function Voice({ bot, focus, go, preferences }: PageProps) {
       </Section>}
       {claw ? <Section title="OpenClaw">
         <Row action={()=>go('system','speech')}>OpenClaw voice and speech</Row>
-      </Section> : workspace && (
-        <Section title="HQ Workspace">
-          <Row
-            icon={ArrowUpRight}
-            action={() => openNative('config:voice')}
-            detail="Choose an account in the separate window. Opening settings won’t start a call."
-          >
-            Live voice and phone calls
-          </Row>
-        </Section>
-      )}
+      </Section> : null}
     </>
   )
 }
-const chatBackgrounds = [
-  ['plain', 'None'],
-  ['tint', 'Accent tint'],
-  ['dots', 'Dots'],
-  ['grid', 'Grid'],
-] as const
-
-function ChatBackground() {
-  const style = useHQ((s) => s.prefs.chatStyle)
-  const current = chatBackgrounds.find(([id]) => id === style?.background)?.[0] ?? 'plain'
-  return (
-    <Section title={<span id="chat-background-title">Chat background</span>}>
-      <div className="chat-backgrounds" role="radiogroup" aria-labelledby="chat-background-title">
-        {chatBackgrounds.map(([id, title]) => (
-          <label key={id}>
-            <input
-              type="radio"
-              name="chat-background"
-              value={id}
-              checked={id === current}
-              data-setting-focus={id === current ? 'Chat background' : undefined}
-              onChange={() => pref({ chatStyle: { ...style, background: id } })}
-            />
-            <span aria-hidden="true" data-pattern={id} />
-            {title}
-          </label>
-        ))}
-      </div>
-    </Section>
-  )
-}
-
 export function SettingsContent(props: PageProps) {
   const { tab, leave } = props
   const p = useHQ((s) => s.prefs)
   const claw = useHQ(s=>isOpenClaw(s.host))
+  const hasThemes=useHQ(s=>s.host?.clawCatalogs?.themes)
   const scheduled=useHQ(s=>s.host?.quitReminders)
   const push=useHQ(s=>s.host?.macPush)
   const systemContrast = useMedia('(prefers-contrast: more)')
@@ -542,6 +495,7 @@ export function SettingsContent(props: PageProps) {
               Accent color
             </Row>
             <ThemePicker claw={claw} />
+            {claw && hasThemes && <GatewayThemeRows key={props.bot.id} profile={props.bot.id}/>}
             <Row detail={systemContrast?'Increase Contrast is on in system settings.':undefined}
               right={<Toggle label="Increase contrast" on={highContrast} disabled={systemContrast}
               change={contrast=>pref({appearance:{...p.appearance,'hqn.theme.highContrast':contrast},chatStyle:{...p.chatStyle,contrast:undefined}})}/>}>Increase contrast</Row>
@@ -558,13 +512,15 @@ export function SettingsContent(props: PageProps) {
           </Section>
           <Section title="Sidebar">
             <Switch title="Compact sidebar" field="compact" />
+            <Switch title="Usage on Bots & Sessions" field="railUsage" detail="Show provider limits in the sidebar. When off, find them in More." />
             <ChatPlacement/>
             {!claw&&<Row detail={boardAvailable?'Automatic follows your saved pins. Kanban stays available in More.':'Your choice is saved until Kanban is available here.'}
               right={<Select label="Kanban in sidebar" value={kanbanMode(p)}
                 options={[[ 'auto','Automatic'],['on','Always show'],['off','Hide']]}
                 change={value=>pref({appearance:{...p.appearance,[kanbanKey]:value}})}/>}>Kanban in sidebar</Row>}
           </Section>
-          <ChatBackground />
+          <Background place="app" />
+          <Background place="chat" />
           <Section title="Chat layout">
             <Row detail="Keep Bot Chat and up to seven chats within reach." right={
               <Toggle label="Other chats at the top" on={p.appearance['hqn.sessionStrip']!==false}
@@ -628,26 +584,37 @@ export function SettingsContent(props: PageProps) {
             {([['files','Attach files'],['model','Model selector'],['dictate','Dictation button'],['voice','Voice chat button']] as const).filter(([key])=>!claw||key==='files'||key==='model').map(([key,title])=>
               <Row key={key} right={<Toggle label={title} on={p.toolbar?.[key]??(key==='dictate'||key==='voice')} change={value=>pref({toolbar:{...p.toolbar,[key]:value}})}/>}>{title}</Row>)}
           </Section>
+          <PageActionSettings />
           {macAppearance&&<MacAppearance/>}
           <Section title="Reset appearance">
             <Row
               label="Reset chat appearance"
-              action={() => pref({ chatStyle: {}, appearance: resetTheme(p.appearance, claw) })}
+              action={() => {
+                forgetPicture('chat')
+                pref({ chatStyle: {}, wallpapers: clearBackgrounds(false, p.wallpapers), appearance: resetTheme(p.appearance, claw) })
+              }}
               right={<RotateCcw size={16} />}
             >
               Reset chat appearance
             </Row>
             <Row
               label="Reset interface and chat appearance"
-              detail="Restores the theme, text size, spacing and toolbar. Keeps your Dock icon and pins."
-              action={() => pref({
-                interfaceStyle: {},
-                chatStyle: {},
-                theme: 'system',
-                accent: 'bot',
-                toolbar: {},
-                appearance: resetTheme(p.appearance, claw, true),
-              })}
+              detail="Restores the theme, backgrounds, chat layout, text size, spacing and toolbar. Keeps your Dock icon and pins."
+              action={() => {
+                forgetPicture('chat')
+                forgetPicture('app')
+                pref({
+                  wallpapers: clearBackgrounds(true),
+                  chatsUnder: 'off',
+                  botChats: {},
+                  interfaceStyle: {},
+                  chatStyle: {},
+                  theme: 'system',
+                  accent: 'bot',
+                  toolbar: {},
+                  appearance: resetTheme(p.appearance, claw, true),
+                })
+              }}
               right={<RotateCcw size={16} />}
             >
               Reset interface and chat appearance
@@ -775,6 +742,12 @@ export function SettingsContent(props: PageProps) {
         <Section title="Alerts on this Mac">
           <Switch field="notifications" title="Desktop notifications" detail={push ? "Show alerts from this gateway on this Mac." : "Keep this gateway’s window open and connected for reply and approval alerts."} />
           {push && <MacPushSettings />}
+          {!claw && macAppearance && <Row detail="Check the push add-on on this Bot’s gateway and review updates."
+            action={()=>props.go('extensions','hq-updates')}>HQ add-on updates</Row>}
+          <Switch field="replyPeek" title="Reply banners in HQ" disabled={!notify}
+            detail="Show replies from other chats inside the active window. Preview settings still apply." />
+          {!claw && <Switch field="outsideAlerts" title="Outside Chats" disabled={!notify}
+            detail="Include replies from chats started in other apps while HQ is open." />}
           <Switch
             field="showBody"
             title="Show notification previews"
@@ -1035,7 +1008,6 @@ function Usage({ bot, t, go }: FeatureProps) {
   )
 }
 function About({ bot, leave }: FeatureProps) {
-  const [guide, showGuide] = useState(false)
   const [page,show]=useState<'licenses'|'notes'|'privacy'>()
   const licenses=useResource(async()=>page==='licenses'?window.hq.call('notices',undefined):undefined,[page])
   const link=(url:string)=>()=>void window.hq.call('external',{url}).catch(toast)
@@ -1079,7 +1051,8 @@ function About({ bot, leave }: FeatureProps) {
         </Row>
       </Section>
       <Feedback {...gateway} />
-      {page&&<Dialog header label={page==='privacy'?'Privacy in HQ Bot':page==='licenses'?'Open source licenses':'What’s new'} onClose={()=>show(undefined)}>
+      {page==='notes' && <WhatsNew close={() => show(undefined)} />}
+      {page && page!=='notes' && <Dialog header label={page==='privacy'?'Privacy in HQ Bot':'Open source licenses'} onClose={()=>show(undefined)}>
         <div className="dialog-body">
           {page==='privacy'?<>
             <Section title="On this Mac">
@@ -1091,23 +1064,9 @@ function About({ bot, leave }: FeatureProps) {
               <Row detail="Dictation uses the selected transcription service. Live previews send audio while you record when enabled.">Voice</Row>
               <Row action={link('https://gethermeshq.com/privacy')} icon={ArrowUpRight}>Privacy policy</Row>
             </Section>
-          </>:page==='licenses'?<><Feedback {...licenses}/><pre className="license-text">{licenses.value}</pre></>:<>
-            <Section title={'HQ Bot '+(host?.version||'')}>
-              <Row label="HQ 2 guide" detail="Moving from HQ 1 to HQ 2" action={() => showGuide(true)}>HQ 2 guide</Row>
-              <Row detail="Choose an app look and adjust text size, spacing and corners. Reset the look in Appearance.">Appearance</Row>
-              <Row detail="Review gateway usage, run Doctor and check for Hermes updates in System & setup.">Gateway tools</Row>
-            </Section>
-            <Section title="Sidebar">
-              <Row detail="Right-click a destination to move it, or drag it to another position. Right-click empty space in the Bot list to change sorting and grouping.">Organize the sidebar</Row>
-            </Section>
-            <Section title="Sessions">
-              <Row detail="Open Sessions for a Bot and select Scheduled runs to review automation separately from regular chats.">Find scheduled work</Row>
-              <Row detail="Open More → Projects and choose a project to customize its icon, notifications and defaults for new chats.">Project options</Row>
-            </Section>
-          </>}
+          </>:<><Feedback {...licenses}/><pre className="license-text">{licenses.value}</pre></>}
         </div>
       </Dialog>}
-      {guide && <HQ2Guide close={() => showGuide(false)} />}
       <Section title="Help">
         <Row label="What’s new" action={()=>show('notes')}>What’s new</Row>
         <Row label="Privacy in HQ Bot" action={()=>show('privacy')}>Privacy in HQ Bot</Row>

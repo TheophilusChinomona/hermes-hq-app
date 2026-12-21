@@ -174,3 +174,29 @@ test('a hidden browser throttles credit without losing control, pings, timeout o
   t.mock.timers.tick(45000)
   assert.equal(stream.sent.length, count)
 })
+
+test('profile changes recheck the reviewed choice and remote browser control before writing', async () => {
+  let writes = 0
+  let held = true
+  const profile = 'jasper'
+  const watch = new WatchBrowser(async request => {
+    if (request.path.endsWith('/health'))
+      return {installed:true, protocol:3, features:{control:true, choice:true}}
+    if (request.method === 'POST') writes++
+    return {schema:'hermes-hq-browser.choice.v1', profile, changeable:true}
+  }, async () => {
+    const activity = new class extends Socket { terminate() { this.close() } }()
+    setImmediate(() => activity.push({schema:'dispatch-browser.list.v3', browsers:[
+      {profile, control:held ? 'person' : 'bot'}, {profile:'other',control:'person'}
+    ]}))
+    return activity as unknown as WS
+  }, () => {}, () => false, () => 'fixture')
+  const {review} = await watch.config(profile)
+  const change = {mode:'own' as const}
+  await assert.rejects(watch.config(profile,change,false,'forged'), /changed/)
+  await assert.rejects(watch.config(profile,change,false,review), /other device/)
+  assert.equal(writes, 0)
+  held = false
+  await watch.config(profile,change,false,review)
+  assert.equal(writes, 1)
+})

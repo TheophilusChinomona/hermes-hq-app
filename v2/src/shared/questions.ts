@@ -78,6 +78,7 @@ export function promptReview(q: Question) {
     !!q.reasonAllowed,
     q.context,
     q.protectedKind,q.site,q.recommended,
+    ...(q.vaultOrigin || q.onePasswordUnlock ? [q.vaultOrigin,q.onePasswordUnlock] : []),
   ])
 }
 
@@ -223,3 +224,5 @@ export function visibleQuestions(rows:Message[],prompts:Question[]){
     return !dismissed.has(m)
   })
 }
+
+export const explainFirst = 'Please explain the context and options in chat first before asking me to choose.'

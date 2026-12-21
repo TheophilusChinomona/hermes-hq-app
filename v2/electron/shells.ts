@@ -149,6 +149,13 @@ export class Shells{
    const link=window.links.get(key)
    switch(q.action){
      case 'select':return this.save({...settings,selected:key})
+     case 'move':{
+       const index=settings.tabs.indexOf(tab)
+       if(q.by!==1&&q.by!==-1||!settings.tabs[index+q.by])throw Error('Cannot move this shell further.')
+       const tabs=settings.tabs.slice()
+       tabs.splice(index+q.by,0,...tabs.splice(index,1))
+       return this.save({...settings,tabs})
+     }
      case 'rename':{
        const name=typeof q.name==='string'?q.name.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,60):''
        if(!name)throw Error('Name this shell.')

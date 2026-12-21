@@ -31,10 +31,10 @@ const ids: [string, string][] = [
   ['username', 'Username'],
   ['phone', 'Phone number'],
 ]
-function VaultEditor({ item, close, save, busy, profile }: EditorProps & { item?: VaultItem }) {
+export function VaultEditor({ item, close, save, busy, profile, loginOrigin }: EditorProps & { item?: VaultItem; loginOrigin?: string }) {
   const [kind, choose] = useState<VaultKind>((item?.kind as VaultKind) || 'login')
   const [label, name] = useState(item?.label || '')
-  const [origin, site] = useState(item?.origin || '')
+  const [origin, site] = useState(loginOrigin || item?.origin || '')
   const [method, identify] = useState(item?.identifier_type || 'email')
   const [clear, remove] = useState<string[]>([])
   const [confirm, review] = useState<'save' | 'remove'>()
@@ -96,7 +96,7 @@ function VaultEditor({ item, close, save, busy, profile }: EditorProps & { item?
           <div hidden={!!confirm} className="vault-edit">
             <Row
               right={
-                item ? (
+                item || loginOrigin ? (
                   kinds.find(([id]) => id === kind)?.[1]
                 ) : (
                   <Select
@@ -129,6 +129,7 @@ function VaultEditor({ item, close, save, busy, profile }: EditorProps & { item?
               <input
                 className="field"
                 value={origin}
+                readOnly={!!loginOrigin}
                 onChange={(e) => site(e.target.value)}
                 placeholder="https://example.com"
                 spellCheck={false}

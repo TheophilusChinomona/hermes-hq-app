@@ -3,6 +3,8 @@ import { constants, rmSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, open, readdir, rm, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { Files } from './files'
+import { ShareChoices, type ShareRoute } from './shareChats'
+import { sameChat, type ShareChat } from '../src/shared/macShare'
 import type { SharedItems, SharedFile, ShareInput, ShareOps } from '../src/shared/macShare'
 import { record, safeName } from '../src/shared/identity'
 import { defaultAttachmentMB, megabyte } from '../src/shared/attachmentLimit'
@@ -26,12 +28,16 @@ type Item = SharedItems & {
   gateway: string
   timer?: ReturnType<typeof setTimeout>
   busy?: boolean
+  claimed?: boolean
+  prepared?: ShareChat
 }
 type Host = {
   root: string
   files: Pick<Files, 'checkSize' | 'pick'>
   writable: () => boolean
   move: (gateway: string) => void
+  owner?: (profile: string) => string | undefined
+  chats?: (profile: string) => Promise<ShareChat[]>
 }
 
 function decode(header: Buffer, size: number) {
@@ -64,7 +70,9 @@ function decode(header: Buffer, size: number) {
     return { key: randomUUID(), name: safe, bytes }
   })
   if (files.reduce((n, f) => n + f.bytes, 0) !== size) throw Error(invalid)
-  return { message: row.message, files }
+  const choice = row.choice
+  if (choice !== undefined && (typeof choice !== 'string' || choice.length !== 36)) throw Error(invalid)
+  return { message: row.message, files, choice }
 }
 async function read(source: FileHandle, bytes: number, start: number) {
   const data = Buffer.alloc(bytes)
@@ -76,7 +84,7 @@ async function read(source: FileHandle, bytes: number, start: number) {
   }
   return data
 }
-// A file opened from Finder is untrusted. No file paths, destinations,
+// A file opened from Finder is untrusted. No file paths, raw destinations,
 // callback URLs or commands from it are ever interpreted. Only the declared
 // sequence of bytes is copied into our own private staging area.
 async function unpack(path: string, folder: string) {
@@ -121,6 +129,8 @@ function selection(row: Item, keys: string[]) {
 }
 
 export class MacShares {
+  readonly choices = new ShareChoices()
+  private owners = new WeakMap<Item, { profile: string; owner: string }>()
   private queue: Item[] = []
   private pending = new Map<string, { gateway: string; cancelled: boolean }>()
   // Launch Services may deliver open-file more than once. Retain only ticket IDs
@@ -166,7 +176,7 @@ export class MacShares {
       await rm(folder, { recursive: true, force: true }).catch(() => {})
     }
   }
-  async receive(path: string, gateway: string) {
+  async receive(path: string, gateway: string, resolve?: (route: ShareRoute) => boolean) {
     const key = shareTicket(path)?.toLowerCase()
     if (!key || this.closed) throw Error(invalid)
     if (this.pending.has(key)) throw new DuplicateShare(true)
@@ -181,15 +191,23 @@ export class MacShares {
       await this.initialize()
       if (this.closed || request.cancelled) throw Error(expired)
       dir = await mkdtemp(join(this.folder, 'item-'))
-      const items = await unpack(path, dir)
+      const { choice, ...items } = await unpack(path, dir)
       if (this.closed || request.cancelled) throw Error(expired)
       const row: Item = { gateway, source: key, ticket: randomUUID(), folder: dir, ...items }
+      if (choice) {
+        const route = this.choices.take(choice)
+        if (!resolve?.(route)) throw Error(expired)
+        const { profile, chat, owner } = route
+        row.gateway = route.gateway
+        row.target = { profile, chat }
+        this.owners.set(row, { profile, owner })
+      }
       this.queue.push(row)
       this.received.set(key, Date.now() + reviewLifetime)
       if (this.received.size > 512) this.received.delete(this.received.keys().next().value!)
       dir = undefined
       this.expire(row)
-      this.changed(gateway)
+      this.changed(row.gateway)
       return row.ticket
     } catch {
       if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
@@ -216,6 +234,7 @@ export class MacShares {
     this.changed(item.gateway)
   }
   forget(gateway: string) {
+    this.choices.forget(gateway)
     for (const request of this.pending.values()) if (request.gateway === gateway) request.cancelled = true
     for (const item of this.queue) if (item.gateway === gateway) this.remove(item)
   }
@@ -232,16 +251,43 @@ export class MacShares {
     this.queue = []
   }
   async run(gateway: string, input: ShareInput, host: Host): Promise<ShareOps['macShare'][1]> {
-    const row = this.queue.find((item) => item.gateway === gateway)
+    const row = this.queue.find(item => item.gateway === gateway &&
+      (!item.claimed || (input.action === 'finish' && item.ticket === input.ticket)))
     if (input.action === 'peek') {
       if (!row) return {}
       const { ticket, message, files } = row
-      return { items: structuredClone({ ticket, message, files }) }
+      return { items: structuredClone({ ticket, message, files, ...(row.target && { target: row.target }) }) }
     }
     if (!row || row.ticket !== input.ticket || row.busy) throw Error(expired)
     if (input.action === 'finish') {
       this.remove(row)
       return {}
+    }
+    if (input.action === 'claim') {
+      const { profile, chat } = input.target
+      const binding = this.owners.get(row)
+      if (!chat || !row.prepared || !sameChat(row.prepared, chat) || !binding || binding.profile !== profile || !host.writable() ||
+          binding.owner !== host.owner?.(profile)) throw Error(expired)
+      // Once submission begins, a reload or lost receipt must never offer
+      // another Send for the same share. Chat recovery owns that decision.
+      row.claimed = true
+      return {}
+    }
+    if (input.action === 'chats') {
+      const owner = host.owner?.(input.profile)
+      if (!owner || !host.chats || !host.writable()) throw Error(expired)
+      const prior = this.owners.get(row)
+      if (prior?.profile === input.profile && owner !== prior.owner) throw Error(expired)
+      delete row.prepared
+      const binding = { profile: input.profile, owner }
+      this.owners.set(row, binding)
+      let chats: ShareChat[]
+      try { chats = await host.chats(input.profile) }
+      catch { throw Error('Unable to load recent chats.') }
+      if (row.ticket !== input.ticket || host.owner?.(input.profile) !== owner || !this.queue.includes(row))
+        throw Error(expired)
+      if (this.owners.get(row) !== binding) throw Error(expired)
+      return { chats }
     }
     const selected = selection(row, input.keys)
     if (input.action === 'move') {
@@ -254,6 +300,9 @@ export class MacShares {
         throw Error('Check the message before switching accounts.')
       host.move(input.gateway)
       row.gateway = input.gateway
+      delete row.target
+      delete row.prepared
+      this.owners.delete(row)
       row.ticket = randomUUID()
       row.files = selected
       row.message = input.message
@@ -266,10 +315,21 @@ export class MacShares {
     for (const item of selected) host.files.checkSize(item.bytes)
     row.busy = true
     try {
+      delete row.prepared
+      const target = input.target
+      const binding = this.owners.get(row)
+      const current = () => !target || (binding?.profile === target.profile && !!binding.owner &&
+        binding.owner === host.owner?.(target.profile))
+      if (!current()) throw Error(expired)
+      if (target?.chat) {
+        const rows = await host.chats?.(target.profile)
+        if (!rows?.some(chat => sameChat(chat, target.chat!))) throw Error(expired)
+      }
       const files = await adoptShare(row.folder, selected, {
         ...host,
-        writable: () => this.queue.includes(row) && !this.closed && host.writable(),
+        writable: () => current() && this.queue.includes(row) && !this.closed && host.writable(),
       })
+      row.prepared = target?.chat
       return { files }
     } finally {
       row.busy = false

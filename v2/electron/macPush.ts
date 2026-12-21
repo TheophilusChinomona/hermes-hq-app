@@ -20,6 +20,7 @@ const removal = 'The gateway has not confirmed removal. It may still send alerts
 const allowed = 'Allow notifications for this app in System Settings, then try again.'
 const changed = 'The gateway changed. Open Notifications again.'
 type Rules = {
+  projectNotify?: {profile:string; session:string}[]
   profiles: Record<string, number>
   generations: Record<string, string>
   kinds: Record<keyof typeof kinds, boolean>
@@ -33,7 +34,7 @@ type Subscription = Rules & {
   enabled: boolean
   profile: string
 }
-export type MacPushStatus = { enabled: boolean; active: boolean; pending: boolean; detail: string }
+export type MacPushStatus = { opened: number; unreadable: number; enabled: boolean; active: boolean; pending: boolean; detail: string }
 export type PushNative = {
   pushTopic(): string
   pushPermission(ask: boolean): Promise<'unavailable' | 'allowed' | 'ask' | 'denied'>
@@ -91,10 +92,16 @@ function configuration(state: GatewaySnapshot, context: Context) {
     generations.push([item.profile, generation])
   }
   const { notifications, disabledAlerts } = state.alerts
+  const known = new Set(profiles.map(([name]) => name))
+  const projectNotify = Array.isArray(state.alerts.projectNotify) ? state.alerts.projectNotify
+    .filter(row => row && known.has(row.profile) && typeof row.session === 'string' &&
+      /^[a-zA-Z0-9_.:@-]{1,200}$/.test(row.session))
+    .map(({profile, session}) => ({profile, session})) : []
   const enabled = (c: Category) =>
     notifications === true && Array.isArray(disabledAlerts) && !disabledAlerts.includes(c)
   return {
     profiles: Object.fromEntries(profiles),
+    projectNotify,
     generations: Object.fromEntries(generations),
     kinds: { turnDone: enabled('replies'), approval: enabled('approvals'), input: enabled('questions') },
   } satisfies Rules
@@ -119,6 +126,7 @@ export class MacPush {
   private token?: Promise<string>
   private active = new Map<string, Subscription>()
   private jobs = new Map<string, Promise<unknown>>()
+  private counts = new Map<string, {opened: number; unreadable: number}>()
   private clicks = new Set<string>()
   private refreshers = new Map<string, () => void>()
   private topic: string
@@ -198,6 +206,20 @@ export class MacPush {
     this.token = undefined
     for (const refresh of this.refreshers.values()) refresh()
   }
+  // A sealed wake-up only accelerates the existing authenticated poll.
+  // Nothing in a push is a Device Access request or a permission grant.
+  deviceGateway(packet: unknown) {
+    try {
+      const seal = record(record(packet).seal)
+      const matches = this.all().filter(e => e.enabled && e.topic === this.topic && kid(e.seal) === seal.kid)
+      if (matches.length !== 1) return
+      const entry = matches[0]
+      if (entry.scope !== this.scope(entry.gateway)) return
+      const dispatch = decrypt(entry.seal, seal)
+      if (dispatch?.kind === 'device' && dispatch.account === entry.scope && !dispatch.settled)
+        return entry.gateway
+    } catch { /* Malformed or foreign wake-up. */ }
+  }
   // Only an explicit notification click calls this method. Incoming background
   // data and approval payloads can never submit decisions or open arbitrary URLs.
   activate(packet: unknown, now = Date.now()) {
@@ -221,7 +243,12 @@ export class MacPush {
       if (matches.length !== 1) return false
       const entry = matches[0]
       if (entry.scope !== this.scope(entry.gateway)) return false
-      const dispatch = decrypt(entry.seal, seal)
+      const counts = this.counts.get(entry.scope) ?? { opened: 0, unreadable: 0 }
+      this.counts.set(entry.scope, counts)
+      let dispatch: ReturnType<typeof decrypt>
+      try { dispatch = decrypt(entry.seal, seal) }
+      catch { counts.unreadable++; return false }
+      if (!dispatch) counts.unreadable++
       if (!dispatch || dispatch.account !== entry.scope || dispatch.settled) return false
       const profile = string(dispatch.profile),
         sid = string(dispatch.session)
@@ -233,6 +260,7 @@ export class MacPush {
         sid.length > 2048 ||
         /[\x00-\x1f\x7f]/.test(sid) ||
         !Object.hasOwn(entry.profiles, profile) ||
+        (kind === 'turnDone' && entry.projectNotify?.some(m => m.profile === profile && m.session === sid)) ||
         entry.profiles[profile] > now
       )
         return false
@@ -240,6 +268,7 @@ export class MacPush {
       if (this.clicks.has(id)) return false
       this.clicks.add(id)
       if (this.clicks.size > 256) this.clicks.delete(this.clicks.values().next().value!)
+      counts.opened++
       this.open(entry.gateway, {
         profile,
         sid,
@@ -296,6 +325,7 @@ export class MacPush {
       check()
       const entry = this.get(context)
       return {
+        ...(this.counts.get(scope) ?? { opened: 0, unreadable: 0 }),
         enabled: !!entry?.enabled,
         active: this.active.get(gateway)?.scope === scope,
         pending: entry?.enabled === false,
@@ -333,6 +363,12 @@ export class MacPush {
         !info.macPushTopics.includes(this.topic)
       )
         throw Error(unavailable)
+      if (rules.projectNotify?.length && (info.macProjectNotify !== true || rules.projectNotify.length > 2000)) {
+        // An old add-on ignores unknown fields. Remove the stale subscription
+        // instead of leaving it active with the previous, louder rules.
+        if (before) await this.remove(before, http)
+        throw Error(unavailable)
+      }
       const permission = await this.os.pushPermission(intent === true)
       verify()
       if (permission !== 'allowed') throw Error(allowed)
@@ -370,6 +406,7 @@ export class MacPush {
           seal: entry.seal,
           previews: false,
           macProfiles: rules.profiles,
+          projectNotify: rules.projectNotify,
           kinds: { ...rules.kinds, task: false, outside: false },
         },
       })

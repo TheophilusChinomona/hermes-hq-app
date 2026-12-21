@@ -5,12 +5,14 @@ import { handleIssue, suggestHandle } from '../shared/botHandle'
 import { roomHandles, roomMemberIds } from '../shared/rooms'
 import { centeredPortrait, squareAvatar, type PortraitFrame } from '../avatar'
 import { Camera, Check, Plus, Search, Shuffle, Undo2, Play, Pause } from 'lucide-react'
-import { errorText, localMemberProfile, mainBotProfile } from '../shared/identity'
+import { errorText, localMemberProfile } from '../shared/identity'
+import { localMainBot } from '../shared/mainBot'
 import { shapes, swatches, type Bot } from '../shared/types'
 import {
   placedRoom,
   editBot,
   patchBot,
+  savedPortrait,
   changeBotHandle,
   removeBot,
   get,
@@ -29,10 +31,12 @@ import { defaultHead, rollHead, type Head } from '../hq/heads/head'
 import { headInk } from '../hq/heads/render'
 import { Button, Dialog, Feedback, Spinner, useResource } from './ui'
 
-export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
+export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source?: Bot; faceOnly?: boolean }) {
   const claw = useHQ((s) => s.host?.engine === 'openclaw')
   const readOnly = useHQ((s) => !!s.host?.readOnly) && !claw
   const target = useHQ((s) => s.target)
+  const managed = useHQ(s => !!s.host?.clawCatalogs?.identity && !s.host.readOnly)
+  const lockedIdentity = claw && !managed
   // Hold the original face and revision for this draft, even as the roster polls.
   const [seed] = useState(bot ?? source)
   const [draft, setDraft] = useState<Head | 'basic' | 'reset' | undefined>()
@@ -45,6 +49,15 @@ export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
     data?: string | null
     headRevision?: number
   }>()
+  // A partial save is protected while Retry is on screen. Dismissing it
+  // returns ownership to the next roster read, including edits from iOS.
+  useEffect(() => {
+    if (!retry) return
+    return () => {
+      if (get().bots.find(row => row.id === retry.id)?.pendingSave === retry.step)
+        patchBot(retry.id, { pendingSave: undefined, avatarChecked: false })
+    }
+  }, [retry])
   const [file, framePhoto] = useState<File>()
   const [frame, position] = useState<PortraitFrame>(centeredPortrait)
   const request = useRef(0)
@@ -58,7 +71,7 @@ export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
     [error, fail] = useState('')
   const ids = bots.map((b) => b.id)
   const id = retry?.id ?? bot?.id ?? handle ?? suggestHandle(name.trim(), ids, source?.id)
-  const main = useHQ((s) => !!bot && mainBotProfile(s.bots, s.prefs.newChatKey?.profile) === bot.id)
+  const main = useHQ((s) => !!bot && localMainBot(s) === bot.id)
   const initial = defaultHead(id, main)
   const original = seed?.usesDefaultFace && seed.head ? { ...seed.head, accentDot: main } : seed?.head
   const current = draft ?? (seed ? (original ?? 'basic') : initial)
@@ -171,8 +184,8 @@ export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
       // The gateway merges these fields with a fresh profile. A face-only
       // edit must never restore text from the roster that opened the dialog.
       const changes = {
-        ...(!bot || name.trim() !== seed?.name ? { name: name.trim() } : {}),
-        ...(!bot || description.trim() !== (seed?.description ?? '') ? { description: description.trim() } : {}),
+        ...(!faceOnly && (!bot || name.trim() !== seed?.name) ? { name: name.trim() } : {}),
+        ...(!faceOnly && (!bot || description.trim() !== (seed?.description ?? '')) ? { description: description.trim() } : {}),
         ...(staged !== undefined ? { photoData: staged } : {}),
         ...(!bot || (custom && !image)
           ? { ...appearance, headRevision: revision }
@@ -182,7 +195,9 @@ export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
       }
       if (profile && retry?.step === 'photo') {
         const updated = await window.hq.call('photo', { profile, data: retry.data ?? null })
+        savedPortrait(profile)
         patchBot(profile, {
+          hasAvatar: updated.hasAvatar,
           photo: updated.photo,
           image: updated.image,
           avatarRevision: updated.avatarRevision,
@@ -230,7 +245,7 @@ export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
       saving(false)
     }
   }
-  const title = bot ? 'Edit Bot' : source ? 'Duplicate Bot' : 'Create new Bot'
+  const title = faceOnly ? 'Edit Face' : bot ? 'Edit Bot' : source ? 'Duplicate Bot' : 'Create new Bot'
   if (seed && target && target !== seed.id) return <UnavailableBot title={title} />
   return (
     <Dialog
@@ -281,10 +296,11 @@ export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
       }
     >
       <div className="dialog-body">
-        <fieldset ref={stage} className="face-stage" disabled={readOnly || busy || !!retry}>
+        <fieldset ref={stage} className="face-stage" disabled={lockedIdentity || readOnly || busy || !!retry}>
           <button
             type="button"
             className="face-preview"
+            data-focus={faceOnly || undefined}
             title="Upload a photo"
             aria-label="Upload a Bot photo"
             disabled={busy || reading}
@@ -299,7 +315,7 @@ export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
             hidden
             accept="image/png,image/jpeg,image/webp"
             onChange={(e) => {
-              void pick(e.target.files?.[0])
+              if (!lockedIdentity && !readOnly && !busy && !retry) void pick(e.target.files?.[0])
               e.target.value = ''
             }}
           />
@@ -367,57 +383,59 @@ export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
           )}
         </fieldset>
         <fieldset className="face-choices" disabled={readOnly || busy || !!retry}>
-          <label className="field-label" htmlFor="profile-name">
-            Bot name
-          </label>
-          <input
-            id="profile-name"
-            className="field"
-            aria-label="Bot name"
-            placeholder="Name your Bot"
-            data-focus
-            value={name}
-            maxLength={80}
-            disabled={busy}
-            onChange={(e) => type(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) void save()
-            }}
-          />
-          {!bot && (
-            <>
-              <label className="field-label" htmlFor="profile-handle">
-                Handle
-              </label>
-              <input
-                id="profile-handle"
-                className="field"
-                value={!name && !handle ? '' : id}
-                maxLength={64}
-                placeholder="studio"
-                spellCheck={false}
-                autoCapitalize="none"
-                autoComplete="off"
-                aria-invalid={!!handleError}
-                aria-describedby="handle-detail"
-                onChange={(e) => changeHandle(e.currentTarget.value.replace(/^@/, '').toLowerCase())}
-              />
-              <small id="handle-detail" className={handleError ? 'error' : 'field-label'}>
-                {handleError || 'Use this handle for mentions. It stays with this Bot.'}
-              </small>
-            </>
-          )}
-          <label className="field-label" htmlFor="bot-description">
-            Description
-          </label>
-          <input
-            className="field"
-            id="bot-description"
-            value={description}
-            maxLength={1000}
-            onChange={(e) => describe(e.currentTarget.value)}
-          />
-          <fieldset className="face-options" disabled={reading}>
+          {!faceOnly && <>
+            <label className="field-label" htmlFor="profile-name">
+              Bot name
+            </label>
+            <input
+              id="profile-name"
+              className="field"
+              aria-label="Bot name"
+              placeholder="Name your Bot"
+              data-focus
+              value={name}
+              maxLength={80}
+              disabled={busy || lockedIdentity}
+              onChange={(e) => type(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) void save()
+              }}
+            />
+            {!bot && (
+              <>
+                <label className="field-label" htmlFor="profile-handle">
+                  Handle
+                </label>
+                <input
+                  id="profile-handle"
+                  className="field"
+                  value={!name && !handle ? '' : id}
+                  maxLength={64}
+                  placeholder="studio"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  autoComplete="off"
+                  aria-invalid={!!handleError}
+                  aria-describedby="handle-detail"
+                  onChange={(e) => changeHandle(e.currentTarget.value.replace(/^@/, '').toLowerCase())}
+                />
+                <small id="handle-detail" className={handleError ? 'error' : 'field-label'}>
+                  {handleError || 'Use this handle for mentions. It stays with this Bot.'}
+                </small>
+              </>
+            )}
+            <label className="field-label" htmlFor="bot-description">
+              Description
+            </label>
+            <input
+              className="field"
+              id="bot-description"
+              value={description}
+              maxLength={1000}
+              onChange={(e) => describe(e.currentTarget.value)}
+            />
+          </>}
+          <fieldset className="face-options" disabled={reading || (lockedIdentity && !!bot?.photo)}>
             <FaceThemes
               head={head ?? initial}
               basic={{ shape, color, selected: !head }}
@@ -479,10 +497,10 @@ export function BotEditor({ bot, source }: { bot?: Bot; source?: Bot }) {
         </fieldset>
         {bot && claw && (
           <p className="bot-handle">
-            These changes appear only on this Mac. Your OpenClaw agent stays the same.
+            {managed ? 'Name and photo are shared on OpenClaw.' : 'Changing the shared name or photo requires management access.'} Description and face styling stay on this Mac.
           </p>
         )}
-        {bot && !claw && (
+        {bot && !claw && !faceOnly && (
           <div className="bot-operations">
             <span className="ellipsis">@{bot.id}</span>
             <button className="link" disabled={readOnly || busy || reading} onClick={() => modal('duplicateBot', bot.id)}>

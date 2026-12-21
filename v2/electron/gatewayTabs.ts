@@ -121,7 +121,7 @@ export class GatewayTabs {
     this.gateways = [
       { id: '', name: 'Local Hermes' },
       ...this.list()
-        .gateways.filter((g) => !g.engine)
+        .gateways
         .map(({ id, name }) => ({ id, name })),
     ]
     // Saved labels need not be unique. Keep the suffix stable when a sign-in

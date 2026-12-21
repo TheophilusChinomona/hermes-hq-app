@@ -129,7 +129,7 @@ export class Fixture {
   failLiveList = false
   display = new TestDisplay()
   failNext = false
-  interruptSubmit?:'after'|'before'
+  interruptSubmit?:'after'|'before'|'unidentified'
   unread = true
   worker = false
   child = false
@@ -443,9 +443,9 @@ export class Fixture {
         if(this.interruptSubmit){
           const stage=this.interruptSubmit
           this.interruptSubmit=undefined
-          if(stage==='after'){
+          if(stage==='after'||stage==='unidentified'){
             const list=this.threads.get(sid)!
-            list.push({...row('user',p.text,list.length),timestamp:Date.now()/1000})
+            list.push({...row('user',p.text,list.length),input_id:stage==='after'?p.input_id:undefined,timestamp:Date.now()/1000})
             list.push({...row('assistant','I received the notes.',list.length),timestamp:Date.now()/1000})
           }
           throw Error('Connection lost while sending.')
@@ -1161,7 +1161,8 @@ export async function isolateTestPointer(app: ElectronApplication, page: Page) {
 }
 
 export async function jasper(page: Page) {
-  await page.getByTitle('Jasper', { exact: true }).click()
+  // Restoring the previous chat can also show a tab titled Jasper.
+  await page.locator('.bot-button[data-profile="jasper"]').click()
   await expect(page.locator('.chat-title')).toContainText('Jasper')
   await expect(page.locator('.message')).toHaveCount(script.length)
 }

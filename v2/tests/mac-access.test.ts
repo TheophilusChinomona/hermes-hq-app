@@ -1007,3 +1007,51 @@ test('The private record keeps each account’s grants, receipts and local draft
     /secure storage/,
   )
 })
+
+test('Music grants stay independent and a wake only polls an enabled writable account', async (t) => {
+  const a = fixtures()
+  t.after(a.close)
+  await a.mac().wake()
+  assert.equal(a.calls.length, 0)
+  await a.save('music.control')
+  a.host.perform = async () => ({ status: 'done', result: {
+    state: 'playing', item: { title: 'Fictional song', path: '/private' },
+  } })
+  a.host.requests = [
+    sample('music.now', 1), sample('music.control', 2, { action: 'pause' }),
+    sample('music.control', 3, { action: 'stop' }), sample('music.control', 4, { action: 'next', query: 'wrong' }),
+  ]
+  await Promise.all([a.mac().wake(), a.mac().wake()])
+  assert.equal(a.operations().length, 1)
+  assert.deepEqual(a.replies()[1].result, { action: 'pause' })
+  assert(!JSON.stringify(a.replies()).includes('Fictional song'))
+  await a.save('music.nowPlaying')
+  a.host.requests = [sample('music.now', 5), sample('music.control', 6, { action: 'play' })]
+  await a.mac().wake()
+  assert.deepEqual(a.replies().at(-2)?.result, { state: 'playing', item: { title: 'Fictional song' } })
+  assert.equal(a.replies().at(-1)?.status, 'unavailable')
+  const before = a.calls.length
+  a.host.writable = false
+  await a.mac().wake()
+  assert.equal(a.calls.length, before)
+})
+
+test('bounded inline email files stay private until manual Mail review', async (t) => {
+  const a = fixtures()
+  t.after(a.close)
+  await a.save('drafts.email')
+  const file = { name: 'Proof.txt', data: Buffer.from('paper').toString('base64') }
+  const draft = { kind: 'email', to: ['dana@example.test'], body: 'Review', attachments: [file] }
+  a.host.requests = [sample('drafts.create', 1, draft)]
+  const view = await a.sync()
+  assert.deepEqual(view.drafts[0].attachments, [{ name: 'Proof.txt', bytes: 5 }])
+  assert(!JSON.stringify([view, a.replies()]).includes(file.data))
+  assert(!a.native.some(q => q.action === 'compose'))
+  for (const attachments of [[file, file], [{ ...file, name: '../file.txt' }], [{ ...file, url: 'https://a.b' }],
+    [{ ...file, data: 'invalid!' }], [{ ...file, data: 'A'.repeat(131076) }], [{ path: '/file.txt' }]])
+    assert.throws(() => mailDraft(requestOf(sample('drafts.create', 2, { ...draft, attachments }))!))
+  await a.run({ action: 'compose', id: view.drafts[0].id })
+  assert.equal(a.native.filter(q => q.action === 'compose').length, 1)
+  assert(JSON.stringify(a.native.find(q => q.action === 'compose')).includes(file.data))
+  assert.equal((await a.status()).drafts.length, 1)
+})

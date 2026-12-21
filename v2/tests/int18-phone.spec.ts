@@ -556,7 +556,7 @@ test('An interrupted question keeps the approved words once and only shares them
         ? Response.json({ errors: [{}] }, { status: 503 })
         : undefined
     await press(page, 'Send answer')
-    await expect(page.getByRole('alert')).toContainText('did not confirm')
+    await expect(page.getByRole('alert').filter({hasText: 'did not confirm'})).toBeVisible()
     await expect(answer).toHaveValue('Monday')
     const sent = service.changes.at(-1)!
     expect(sent.path).toMatch(/ai_assistant_add_messages$/)

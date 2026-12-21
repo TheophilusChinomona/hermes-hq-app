@@ -781,6 +781,11 @@ test('native responses require the unchanged pending vault frame and a single un
     assert.throws(()=>service.protectedPrompt(ask(site)), /current vault/)
   assert.throws(()=>service.protectedPrompt(ask('studio.example','https://different.example')), /current vault/)
   assert.throws(()=>service.protectedPrompt(ask('studio.example',undefined,'secret')), /current vault/)
+  const linked=ask('studio.example',undefined,'secret')
+  assert.equal(service.protectedPrompt(linked,true).field,'secret')
+  assert.throws(()=>service.managerPrompt(linked))
+  assert.equal(service.protectedPrompt(ask('studio.example',undefined,'sudo'),true).field,'sudo')
+  assert.throws(()=>service.protectedPrompt(linked,true))
   const a=ask('studio.example')
   assert.equal(service.protectedPrompt(a).field,'code')
   assert.throws(()=>service.protectedPrompt({...a, value:'prefilled'}), /current vault/)
@@ -788,6 +793,8 @@ test('native responses require the unchanged pending vault frame and a single un
   assert.throws(()=>service.protectedPrompt(a), /current vault/)
   await assert.rejects(service.answer({...a, value:'old'}), /changed/)
   assert.equal(service.protectedPrompt(b).site,'studio.example')
+  assert.deepEqual(service.managerPrompt(b),{frame:b.frame,origin:'https://studio.example'})
+  assert.throws(()=>service.managerPrompt({...b,frame:a.frame}))
   await service.answer({...b,value:''})
   assert.deepEqual(replies,[{value:''}])
   assert.throws(()=>service.protectedPrompt(b), /current vault/)
@@ -1654,4 +1661,81 @@ test('Bot Chat completions do not send a duplicate work alert for the delivery p
     assert.deepEqual(events.flatMap(e => e.kind === 'chat' && e.type === 'process.finished' ? [e.payload] : []),
       [{ process_id: 'failed', failed: true }, { process_id: 'other', failed: false }])
   } finally { service.close() }
+})
+
+test('shared task events refresh Tasks and runner detection preserves user jobs with the same name',async()=>{
+  const normal={name:'Task prep',prompt:'Review my sketches.'}
+  const {service,clients,events}=fixture(()=>({jobs:[
+    normal,{name:'Task prep (Hermes HQ)',prompt_preview:'Work through Tasks prep. Inspect dates.'},
+    {name:'Goal check-in',prompt:"Run your goals' weekly check-in."},
+    {name:'Task ideas',prompt:'Find task ideas for the user.'},
+  ]}))
+  try {
+    const rows=await service.rpc('default','cron.manage',{action:'list'})
+    assert.deepEqual(rows,{jobs:[normal]})
+    clients[0].emit('event',{type:'tasks.changed',payload:{rev:4}})
+    assert.deepEqual(events.at(-1),{kind:'refresh',profile:'default',tasks:true})
+  } finally { service.close() }
+})
+
+test('a reviewed share submits only to the same visible idle side chat, with no fallback creation', async t => {
+  const row = { title: 'Paper', id: 'stored', session_id: 'stored', source: 'gui', started_at: 1 }
+  let listed = true
+  let snapshot = { ...newSession, info: { ...newSession.info, profile_name: 'default', title: 'Paper', archived: false } }
+  const { service, clients } = fixture((method, p) => {
+    if (method === 'session.list') return { sessions: p.title ? [{ id: 'main', title: 'Bot Chat' }] : listed ? [row] : [] }
+    if (method === 'session.resume') return snapshot
+    if (method === 'prompt.submit') return { status: 'started', ref: { session_id: p.session_id }, admission_id: 'send' }
+    throw Error('Unexpected ' + method)
+  })
+  t.after(() => service.close())
+  const [reviewedShare] = await service.shareSessions('default')
+  const input = { ...prompt('proof'), sid: 'stored', reviewedShare }
+  listed = false
+  await assert.rejects(service.send(input))
+  listed = true
+  for (const patch of [{ profile_name: 'other' }, { title: 'New name' }, { source: 'cron' }, { archived: true }]) {
+    const old = snapshot
+    snapshot = { ...old, info: { ...old.info, ...patch } }
+    await assert.rejects(service.send(input))
+    snapshot = old
+  }
+  await assert.rejects(service.send({ ...input, sid: undefined }))
+  await assert.rejects(service.send({ ...input, sid: 'main' }))
+  const writes = () => clients.flatMap(client => client.calls.filter(call =>
+    ['prompt.submit', 'session.create', 'file.attach'].includes(call.method)))
+  assert.deepEqual(writes(), [])
+  assert.equal((await service.send(input)).sid, 'stored')
+  assert.equal(writes().length, 1)
+  assert.equal(writes()[0].params.session_id, 'stored')
+  assert.equal(writes()[0].params.text, 'Hello')
+  assert(!('reviewedShare' in writes()[0].params))
+})
+
+test('a chat link verifies the exact stored session without subscribing, creating or sending', async () => {
+  let result: Params = { session_id: 'sketch', rows: [{ role: 'user', text: 'Oak' }] }
+  const { service, clients } = fixture((method, params) => {
+    assert.equal(method, 'session.transcript')
+    assert.deepEqual(params, {session_id: 'sketch', order: 'latest', limit: 1})
+    return result
+  })
+  const link = { profile: 'other', sid: 'sketch' }
+  assert.equal(await service.verifySession({...link, sid: 'draft-1'}), false)
+  assert.equal(clients.length, 0)
+  assert.equal(await service.verifySession(link), true)
+  assert.equal(clients[0].profile, link.profile)
+  for (const row of [
+    {session_id: 'another', rows: [{}]},
+    {session_id: 'sketch', profile_name: 'wrong', rows: [{}]},
+    {session_id: 'sketch', available: false, rows: [{}]},
+    {session_id: 'sketch', rows: []},
+  ]) {
+    result = row
+    assert.equal(await service.verifySession(link), false)
+  }
+  result = {session_id: 'sketch', rows: [], available: true}
+  assert.equal(await service.verifySession(link), true)
+  const stale = service.verifySession(link)
+  clients[0].emit('exit')
+  assert.equal(await stale, false)
 })

@@ -60,8 +60,9 @@ export function learningGraph(raw: Record<string, unknown>) {
         label: string(node.label) || id,
         kind: node.kind === 'memory' ? 'Memory' : 'Skill',
         category: string(node.category),
-        pinned: node.pinned === true,
-        uses: Number(node.useCount) || 0,
+        pinned: typeof node.pinned === 'number' ? node.pinned !== 0 :
+          node.pinned === true || /^(true|1|yes)$/i.test(string(node.pinned)),
+        uses: Math.max(0, Number(node.useCount) || 0),
       },
     ]
   })
@@ -104,14 +105,4 @@ export function sortedToolsets<T extends {name:string;label?:string;description?
     if(![item.name,item.label,item.description,...(tools?.map(t=>t.name)??[])].some(value=>value?.toLocaleLowerCase().includes(term)))return []
     return [{item,name:item.label||item.name,tools,calls:tools?.reduce((total,t)=>total+t.calls,0)}]
   }).sort(order)
-}
-
-export function graphCenter(graph:ReturnType<typeof learningGraph>){
-  const links=new Map<string,number>()
-  for(const {a,b} of graph.edges){
-    links.set(a,(links.get(a)??0)+1)
-    links.set(b,(links.get(b)??0)+1)
-  }
-  return graph.nodes.filter(n=>links.has(n.id)).sort((a,b)=>
-    links.get(b.id)!-links.get(a.id)!||Number(b.pinned)-Number(a.pinned)||b.uses-a.uses)[0]?.id
 }

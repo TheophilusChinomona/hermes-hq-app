@@ -1,0 +1,18 @@
+.page-action-field {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  flex-wrap: wrap;
+  flex: none;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--surface);
+  padding: var(--gap-standard);
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+.page-action-field .field {
+  min-width: 0;
+  flex: 1 1 140px;
+}

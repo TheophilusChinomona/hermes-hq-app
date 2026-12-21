@@ -17,9 +17,10 @@ export class DirectoryReader{
   private last?:GatewayPresence
   constructor(private create:(profile:string)=>GatewayClient,
     private markers?: ReadonlyMap<string, GatewayMarker>,
-    private openClaw?: () => AgentDirectory) {}
+    private openClaw?: () => AgentDirectory,
+    private sleeping: () => boolean = () => false) {}
   private client(profile:string){
-    if(this.disposed)throw Error('Gateway changed.')
+    if(this.disposed || this.sleeping())throw Error('Gateway changed.')
     const old=this.clients.get(profile)
     if(old)return old
     const c=this.create(profile)
@@ -61,6 +62,10 @@ export class DirectoryReader{
     return safePresence({state:'online',bots})
   }
   read(rosterOnly=false){
+    if(this.sleeping()){
+      this.reset()
+      return Promise.resolve({state:'offline' as const,bots:[]})
+    }
     clearTimeout(this.idle)
     this.idle=setTimeout(()=>this.reset(),90000)
     if(!rosterOnly && this.flight)return this.flight

@@ -23,6 +23,39 @@ export class WatchBrowser{
   constructor(private request:GatewayHttp,private dial:ConnectPlugin,private emit:(event:WatchEvent)=>void,
     private readOnly:()=>boolean,private owner:(profile:string)=>string|undefined){}
   changing(profile:string){return this.configuring.has(profile)||this.active?.profile===profile&&!!this.active.stream}
+  // The activity feed is the plugin's cross-device source of truth. Read
+  // a fresh list, including sessions outside the currently selected chat.
+  async checkViewers(base: string, profile?: string) {
+    const socket = await this.dial(base + '/activity', 256000)
+    const unavailable = 'Couldn’t verify browser activity. Reconnect before changing the browser.'
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => finish(unavailable), 8000)
+        function finish(error?: string) {
+          clearTimeout(timer)
+          if (error) reject(Error(error))
+          else resolve()
+        }
+        socket.once('close', () => finish(unavailable))
+        socket.once('error', () => finish(unavailable))
+        socket.on('message', raw => {
+          try {
+            const packet = record(JSON.parse(raw.toString()))
+            if (packet.type === 'ping') return
+            if (packet.schema !== 'dispatch-browser.list.v3' || !Array.isArray(packet.browsers))
+              return finish(unavailable)
+            const held = packet.browsers.map(record).some(row =>
+              (!profile || row.profile === profile) &&
+              (row.control === 'person' || row.control === 'waiting' ||
+                (typeof row.viewers === 'number' && row.viewers > 0)))
+            finish(held ? 'Close the browser viewer on the other device before changing this profile.' : undefined)
+          } catch { finish(unavailable) }
+        })
+      })
+    } finally {
+      socket.terminate()
+    }
+  }
   private async plugin(){
     for(const base of [watchBase,oldWatchBase]){
       try{
@@ -80,6 +113,9 @@ export class WatchBrowser{
       else if(change.mode==='cloud'&&result.cloud)body.mode='cloud'
       else if(change.mode==='window'&&!choice.hosted&&typeof change.normal==='boolean')body.window=change.normal?'normal':'hidden'
       else throw Error('This choice is no longer available. Refresh the browser settings.')
+      await this.checkViewers(base, profile)
+      if (this.readOnly() || this.owner(profile) !== owner || this.active?.profile === profile &&
+          (this.active.stream || this.active.opening)) throw Error(stale)
       const next=browserChoice(profile,await this.request({...route,method:'POST',body,timeout:600000}))
       if(!next||this.owner(profile)!==owner||
          (change.mode==='copy' && (next.source?.id!==selected?.id || next.source?.account!==selected?.account))||
@@ -124,7 +160,7 @@ export class WatchBrowser{
       return
     }
     if(q.action==='join'){
-      if(active.opening||active.stream||!active.sessions.has(q.session))return
+      if(this.configuring.has(active.profile)||active.opening||active.stream||!active.sessions.has(q.session))return
       active.selected=q.session
       active.opening=true
       try{

@@ -1,6 +1,8 @@
 // Only named workflows and their screen-local controls cross the IPC boundary.
 // Method names, raw snapshots and credentials stay with the OpenClaw connection.
 export const clawTools = {
+  status: 'Gateway status',
+  externalSessions: 'Import Sessions',
   usageReport: 'Usage report',
   agentManager: 'Manage agents',
   schedules: 'Manage scheduled jobs',
@@ -70,6 +72,7 @@ export type ClawAction = {
   danger?: boolean
 }
 export type ClawRow = {
+  diagnostics?: string
   title: string
   detail?: string
   markdown?: boolean

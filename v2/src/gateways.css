@@ -456,3 +456,13 @@
   background: var(--soft);
 }
 .claw-pin code { font: var(--type-control)/1.6 var(--mono); user-select: text; }
+
+.cloud-inline .dialog-body {
+  max-height: none;
+  overflow: visible;
+  padding-inline: 0;
+}
+.cloud-inline .dialog-footer {
+  padding-inline: 0;
+  flex-wrap: wrap;
+}

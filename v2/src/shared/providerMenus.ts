@@ -48,15 +48,15 @@ export function menuModels(prefs:AdvancedPreferences,p:ModelOptionProvider){
 }
 /** Hide a provider or a model from pickers without losing the active value.
  * Every request still uses the original IDs. */
-export function modelCatalog(prefs:AdvancedPreferences,providers:ModelOptionProvider[],current?:string,model?:string,catalogOnly=false):ModelOptionProvider[]{
+export function modelCatalog(prefs:AdvancedPreferences,providers:ModelOptionProvider[],current?:string,model?:string,catalogOnly=false,starred?:(provider:string,id:string)=>boolean):ModelOptionProvider[]{
  const hidden=hiddenKeys(prefs)
  return providers.flatMap(p=>{
     const keep=current===p.slug?model:undefined
     const off=hidden.has(menuKey(p.slug,'*'))
-    if(off&&!keep)return []
     const ids=menuModels(prefs,p).filter(id=>!catalogOnly || p.models?.includes(id))
     if(keep&&!ids.includes(keep)&&headerModel({provider:p.slug,model:keep},{}))ids.unshift(keep)
-    const visible=ids.filter(id=>id===keep||(!off&&!hidden.has(menuKey(p.slug,id))))
+    const visible=ids.filter(id=>id===keep||starred?.(p.slug,id)||(!off&&!hidden.has(menuKey(p.slug,id))))
+    if(off&&!keep&&!visible.length)return []
     const missing=catalogOnly && keep && !p.models?.includes(keep)
     return [{...p,name:alias(prefs,p.slug)||p.name,models:visible,featured_models:[],
       ...(missing ? {unavailable_models:[...(p.unavailable_models??[]),keep]} : {})}]

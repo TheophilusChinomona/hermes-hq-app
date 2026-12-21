@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {GroupRepository} from '../electron/groupRepository'
-import {appRoom,entryId,envelopeFor,groupMeta,identity,parseMirror,roomRevision,roomId,type Entry} from '../electron/groupMirror'
+import {appRoom,entryId,envelopeFor,groupMeta,identity,parseMirror,pythonSize,roomRevision,roomId,type Entry} from '../electron/groupMirror'
 import {holdChanges,formatPrompt,responders,isPass} from '../electron/groupPrompt'
 import type {Hermes} from '../electron/gateway'
 import type {CanonicalProfileRow as Profile} from '../vendor/hermes/gateway-contract.generated'
@@ -57,6 +57,29 @@ test('bounded mirror keeps full local rows, a stable key and the other groups on
  assert.equal(other.log[0].text.length,1800)
  assert.equal(entryId(saved.log[0]),'line34')
  assert.equal(saved.log.at(-1)?.id,'line49')
+})
+test('pythonSize matches Python json.dumps escaping and envelopeFor trims and caps tombstones accordingly',()=>{
+ assert.equal(pythonSize({a:1}),8)
+ assert.equal(pythonSize([1,true,false,null]),'[1, true, false, null]'.length)
+ assert.equal(pythonSize('é'),8)
+ assert.equal(pythonSize('😀'),14)
+ assert.equal(pythonSize('a\nb"c\\'),'"a\\nb\\"c\\\\"'.length)
+ assert.equal(pythonSize('\u0001'),8)
+ // 16 messages of 1000 'é' characters fit in UTF-8 JSON.stringify (~34 KB),
+ // but exceed 48,000 bytes in Python ensure_ascii=True (~96 KB).
+ const mirror=parseMirror(roster({version:3,rooms:{},deleted:Object.fromEntries(Array.from({length:80},(_,i)=>['id:gone'+i,i]))}))
+ const emojiRoom=appRoom('Unicode',[],'uni')
+ emojiRoom.log=Array.from({length:16},(_,i)=>message('u'+i,'é'.repeat(1000),i+100))
+ const written=envelopeFor(mirror,undefined,emojiRoom,2)
+ assert.ok(pythonSize(written)<=48000)
+ assert.ok(Buffer.byteLength(JSON.stringify(written))<48000)
+ const parsed=parseMirror(roster(written))
+ const saved=parsed.rooms.get(emojiRoom.id)!
+ assert.ok(saved.log.length<16 && saved.log.length>=1)
+ assert.equal(saved.omitted,16-saved.log.length)
+ assert.equal(parsed.deleted.size,64)
+ assert.equal(parsed.deleted.get('id:gone79'),79)
+ assert.equal(parsed.deleted.get('id:gone0'),undefined)
 })
 test('routing, pauses, ignored quoted commands and bounded history match old group behavior',()=>{
  const room=appRoom('Studio',[{name:'jasper'},{name:'atlas'},{name:'guest',sourceScoped:true,connectionId:'another'}])

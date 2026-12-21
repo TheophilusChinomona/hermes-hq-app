@@ -8,10 +8,11 @@ import { useResource } from './ui'
 type Props = {
   open: boolean
   close: () => void
+  addOns: ReturnType<typeof usePluginNotices>['addOns']
   groups: ReturnType<typeof usePluginNotices>['groups']
 }
 
-export function MoreUpdates({ open, close, groups }: Props) {
+export function MoreUpdates({ open, close, groups, addOns }: Props) {
   const host = useHQ((s) => s.host)
   const online = useHQ((s) => s.status === 'online')
   const claw = isOpenClaw(host)
@@ -28,7 +29,8 @@ export function MoreUpdates({ open, close, groups }: Props) {
   const pending = active ? value : undefined
   const plugins = pending?.plugins ?? []
   const bots = host?.readOnly ? [] : groups
-  if (!app && !pending?.gateway && !plugins.length && !bots.length) return null
+  const hq = active && !claw ? addOns : []
+  if (!hq.length && !app && !pending?.gateway && !plugins.length && !bots.length) return null
 
   function action(
     id: string,
@@ -68,6 +70,8 @@ export function MoreUpdates({ open, close, groups }: Props) {
           (claw
             ? action('gateway', 'status', 'Update OpenClaw', () => openRail('openclaw:about'))
             : action('gateway', 'status', 'Update Hermes', () => openAgent('system', 'maintenance')))}
+        {hq.map(bot => action('hq-' + bot.id, 'plugins', 'Update HQ add-on · ' + bot.name,
+          () => openAgent('extensions', 'hq-updates', bot.id)))}
         {plugins.length > 0 &&
           action('plugins', 'plugins', 'Plugin updates', () => openRail('openclaw:plugins'), plugins)}
         {bots.map(({ bot, names }) =>

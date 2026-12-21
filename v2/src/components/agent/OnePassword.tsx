@@ -8,20 +8,24 @@ type Step = 'allow' | 'password' | 'move' | 'disconnect'
 export function OnePassword({
   profile,
   status,
+  prompt,
+  moveOrigin,
   close,
 }: {
   profile: string
+  moveOrigin?: string
+  prompt?: { frame: string; origin?: string; finish: (ticket: string) => void }
   status: Status
   close: () => void
 }) {
   const action = useAction()
-  const [step, setStep] = useState<Step>()
+  const [step, setStep] = useState<Step | undefined>(moveOrigin ? 'move' : prompt ? (prompt.origin ? 'move' : 'allow') : undefined)
   const [job, setJob] = useState<ManagerJob>()
   const [review, ask] = useState(false)
   const [selected, pick] = useState<string[]>([])
   const [create, make] = useState(false)
   const [movePrivate, moveAll] = useState(false)
-  const [origin, site] = useState('')
+  const [origin, site] = useState(moveOrigin ?? prompt?.origin ?? '')
   const [removed, disconnected] = useState(false)
   const [tick, cycle] = useState(0)
   const password = useRef<HTMLInputElement>(null)
@@ -41,7 +45,7 @@ export function OnePassword({
   }, [profile])
   const run = (q: ManagerQuery) =>
     action.run(async () => {
-      const result = await window.hq.call('onePassword', q)
+      const result = await window.hq.call('onePassword', prompt ? { ...q, frame: prompt.frame } : q)
       const current = active.current
       if (!current.live) {
         if (result.job)
@@ -134,6 +138,7 @@ export function OnePassword({
                         Website
                         <input
                           className="field"
+                          readOnly={!!prompt || !!moveOrigin}
                           value={origin}
                           onChange={(e) => site(e.target.value)}
                           placeholder="https://example.com"
@@ -143,8 +148,8 @@ export function OnePassword({
                     {step !== 'allow' ? (
                       <>
                         <p>
-                          The account password goes once to 1Password on the gateway computer. HQ Bot does not
-                          save it.
+                          HQ Bot sends the account password to the gateway for this request. Only continue if
+                          you trust the gateway.
                         </p>
                         <label>
                           Account password
@@ -169,6 +174,7 @@ export function OnePassword({
                 <button
                   className="secondary"
                   onClick={() => {
+                    if (prompt) return close()
                     setStep(undefined)
                     action.reset()
                   }}
@@ -337,8 +343,13 @@ export function OnePassword({
             )}
           </>
         )}
+        {prompt && job?.state === 'done' && !job.unmoved && (
+          <button className="primary" onClick={() => prompt.finish(job.ticket)}>
+            Continue in chat
+          </button>
+        )}
         <button className="secondary" onClick={close}>
-          {finish ? 'Done' : 'Back to Vault'}
+          {moveOrigin ? 'Back to saved logins' : prompt ? 'Back to request' : finish ? 'Done' : 'Back to Vault'}
         </button>
       </fieldset>
     </Section>

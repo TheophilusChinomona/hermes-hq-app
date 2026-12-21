@@ -1,3 +1,4 @@
+import { PageActionField } from './PageActionField'
 import { chatWorking } from '../shared/kanbanCards'
 import { threadMeta } from '../threadViews'
 import { MutedBot } from './BotMute'
@@ -226,7 +227,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
    }
    return map
  },[results])
- const show=useMemo(()=>details(p),[p])
+ const show=useMemo(()=>details(p,flatSessions),[p,flatSessions])
  const pendingSet=useMemo(()=>new Set(pending.map(item=>pairKey(item.profile,item.sid))),[pending])
  const sourceRows=useMemo(()=>{
   const compare=sessionOrder(p)
@@ -365,6 +366,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
    {results&&!list.pending&&!warnings.size&&!list.value?.failures.length&&!entries.length&&text===search&&!fullText.pending&&<p className="session-index-note">No matching chats.</p>}
    {results&&[...results.values()].some(p=>p.cursor)&&<button className="secondary" disabled={list.pending||text!==search} onClick={()=>more(n=>n+1)}>Load older chats</button>}
   </div>
+  {workspace && <PageActionField page="sessions" query={q} search={write} submit={submit} />}
  </div>
 }
 
@@ -682,7 +684,8 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
      })
    }).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned) || millis(b.row.last_active??b.row.started_at)-millis(a.row.last_active??a.row.started_at))
  },[rowsByProfile,key,botMap,threads,merged.value,localPins,pinSet,cards,days,onMerge,needs,done,localRevision])
- const show=useMemo(()=>details(p),[p])
+ const flat=useHQ(s=>s.prefs.flatSessions)
+ const show=useMemo(()=>details(p,flat),[p,flat])
  const singleBot=useMemo(()=>new Set(entries.map(entry=>entry.profile)).size===1,[entries])
  const today=useMemo(()=>dates.day.format(Date.now()),[dates])
  const render=({profile,row:r,id,completed,pinKey,pinned,waiting,busy,unread}:typeof entries[number])=>{

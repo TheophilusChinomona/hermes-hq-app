@@ -5,7 +5,7 @@ import {clawPlaces} from './shared/clawSections'
 import {settings,get,modal,workProfile,navigate,openAgent,returnToBots} from './store'
 import {destinations, type Destination} from './workspace'
 import {workRoute} from './shared/gatewayActions'
-import {isDivider,isWork,railAvailable,workspaceEntries} from './shared/rail'
+import {isDivider,isWork,railAvailable,inWindow,workspaceEntries} from './shared/rail'
 import {isOpenClaw} from './shared/availability'
 import type {HostInfo} from './shared/types'
 
@@ -46,10 +46,17 @@ export function railItem(id:string){
   if(isDivider(id))return {label:'Separator',icon:Minus}
   if(id==='bots')return {label:'Chat',icon:MessageCircle}
   if(id==='sessions'||isWork(id))return {label:destinations[id].label,icon:destinations[id].icon}
-  const label = id === 'marketplace' ? 'Skills & Plugins'
+  const name = id === 'home' ? 'Chat' : id === 'workspace-gateways' ? 'Manage gateways'
+    : id === 'settings' ? 'Settings' : id === 'config:voice' ? 'Voice & microphone'
+    : id === 'marketplace' ? 'Skills & Plugins'
     : id === 'connectors' ? 'Built-in Connectors'
     : workspaceEntries.find(r=>r.id===id)?.title ?? id
-  return {label,icon:Object.hasOwn(nativeTools,id)?nativeTools[id as NativeTool]:LayoutGrid,description:id==='gateway'||id==='device-access'||isGatewayTool(id)||(get().host?.engine==='openclaw'&&Object.hasOwn(clawPlaces,id))?label:label+' · HQ Workspace'}
+  const claw = Object.hasOwn(clawPlaces,id)
+  const external = claw && !isOpenClaw(get().host)
+  const label = external ? 'OpenClaw · ' + name : name
+  const description = external ? label + ' · Choose an account in the separate window'
+    : claw || inWindow(id) ? label : label+' · HQ Workspace'
+  return {label,icon:Object.hasOwn(nativeTools,id)?nativeTools[id as NativeTool]:LayoutGrid,description}
 }
 export function openWorkRoute(route: NonNullable<ReturnType<typeof workRoute>>, profile?: string) {
   if ('section' in route) return openAgent('system', route.section, profile || workProfile())
@@ -63,6 +70,12 @@ export function openWork(page: Destination, profile?: string) {
 
 export function openRail(id:string){
  if(isDivider(id)||!railAvailable(id,get().host))return
+ if(id==='usage')return openAgent('system',isOpenClaw(get().host)?'usage':'gateway-usage',workProfile())
+ if(id==='command-center')return openAgent('system','maintenance',workProfile())
+ if(id==='workspace-gateways')return openNative('gateway')
+ if(id==='home')return returnToBots()
+ if(id==='settings')return settings('General')
+ if(id==='config:voice')return settings('Voice & microphone')
  if(id==='device-access')return settings('Device Access')
  if(isGatewayTool(id))return modal(id,workProfile())
  if(get().host?.engine==='openclaw'&&Object.hasOwn(clawPlaces,id))return openAgent('system',clawPlaces[id],workProfile())

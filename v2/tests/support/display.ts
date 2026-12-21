@@ -12,6 +12,7 @@ export class TestDisplay {
   viewerHash: string | null = null
   epoch = 0
   keys:{down:boolean;code:number}[]=[]
+  clipboard = ""
   pointers = 0
   opened = 0
   get lease() {
@@ -42,7 +43,8 @@ export class TestDisplay {
     if (method === 'display.thumbnail') return {}
     if (method === 'display.observe')
       return { ...this.status, viewer_id: this.viewer, ticket: this.ticket, path: '/api/display/ws' }
-    if (p.viewer_id !== this.viewer || 'force' in p) throw Error('Viewer mismatch')
+    const handBack = method === 'display.lease.release' && p.force === true && !('viewer_id' in p)
+    if (!handBack && (p.viewer_id !== this.viewer || 'force' in p)) throw Error('Viewer mismatch')
     if (method === 'display.lease.acquire') {
       this.holder = 'human'
       this.viewerHash = createHash('sha256').update(this.viewer).digest('hex').slice(0, 12)
@@ -85,6 +87,7 @@ export class TestDisplay {
         return
       }
       if(data[0]===4&&data.length===8)this.keys.push({down:data[1]===1,code:data.readUInt32BE(4)})
+      if (data[0] === 6 && data.length >= 8) this.clipboard = data.subarray(8,8+data.readUInt32BE(4)).toString('latin1')
       if (data[0] === 5) this.pointers++
       if (data[0] === 3 && !painted) {
         painted = true

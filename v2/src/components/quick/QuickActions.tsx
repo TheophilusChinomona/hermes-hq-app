@@ -1,7 +1,9 @@
 import { windowHidden } from '../../windowVisibility'
 import { placeTone } from '../../icons/catalog'
 import {useEffect,useRef,useState} from 'react'
-import {ArrowLeft,ArrowRight,Zap,SquarePen,Mic,AudioLines,Send,ListChecks,Grid2X2,Search,ChartLine,Target,Bell,Users,UserCircle,MessagesSquare,CalendarClock,Columns3,Gauge,ChartColumn,ShieldCheck,Activity,MessageSquareText,Monitor,Clock,Quote,Command,Sparkles,LayoutDashboard,Folder,Menu,Briefcase,Calendar,ChevronDown,ChevronRight,Copy,Globe,Heart,House,MessageCircle,Pencil,Plus,RefreshCw,Star,Trash2,WandSparkles,type LucideIcon} from 'lucide-react'
+import {ArrowLeft,ArrowRight,Star,Zap,ChevronDown,ChevronRight,Copy,Pencil,Plus,RefreshCw,Trash2} from 'lucide-react'
+import {Choices} from './FavoriteFields'
+import {pageSymbols,workIcons} from '../WorkSymbols'
 import {get,pref,toast,useHQ} from '../../store'
 import {quickPageOf,quickRows,reposition,removePage,tag,liveKinds,type QuickAction,type QuickBoard,type QuickPage,type QuickStep} from '../../shared/quickActions'
 import {errorText} from '../../shared/identity'
@@ -18,22 +20,16 @@ import {Ask} from './Ask'
 import {unavailable,reviewRequired,launchAction,recordRoutine} from './launch'
 import './quick.css'
 
-const icons:Record<string,LucideIcon>={'bolt.fill':Zap,
- 'square.and.pencil':SquarePen,'mic.fill':Mic,waveform:AudioLines,'paperplane.fill':Send,checklist:ListChecks,'square.grid.2x2.fill':Grid2X2,
- magnifyingglass:Search,'chart.xyaxis.line':ChartLine,target:Target,'bell.badge.fill':Bell,'person.crop.circle.fill':UserCircle,'person.2.fill':Users,
- 'bubble.left.and.bubble.right.fill':MessagesSquare,'calendar.badge.clock':CalendarClock,'rectangle.split.3x1.fill':Columns3,'gauge.with.dots.needle.67percent':Gauge,
- 'chart.bar.fill':ChartColumn,'checkmark.shield.fill':ShieldCheck,'bolt.horizontal.circle.fill':Activity,'text.bubble.fill':MessageSquareText,display:Monitor,
- 'clock.badge.checkmark':Clock,'text.quote':Quote,command:Command,sparkles:Sparkles,'rectangle.3.group.fill':LayoutDashboard,'folder.fill':Folder,'line.3.horizontal':Menu,
- 'star.fill':Star,'bubble.left.fill':MessageCircle,'heart.fill':Heart,
- 'briefcase.fill':Briefcase,'house.fill':House,calendar:Calendar,globe:Globe,'wand.and.stars':WandSparkles}
 function PageDialog({source,close,save,remove}:{source:QuickPage;close:()=>void;save:(page:QuickPage)=>void;remove:()=>void}){
  const [name,change]=useState(source.name)
+ const [symbol,pick]=useState(source.symbol)
  const [confirm,ask]=useState(false)
  return <Dialog label={source.id?'Edit page':'New page'} onClose={close} className="qa-dialog"
  footer={<>{source.id&&source.id!=='main'&&<button className="danger" onClick={()=>confirm?remove():ask(true)}>{confirm?'Confirm removal':'Remove page'}</button>}
  <button className="secondary" onClick={close}>Cancel</button>
- <button className="primary" disabled={!name.trim()} onClick={()=>save({...source,id:source.id||crypto.randomUUID(),name:name.trim()})}>Save page</button></>}>
+ <button className="primary" disabled={!name.trim()} onClick={()=>save({...source,symbol:symbol||undefined,id:source.id||crypto.randomUUID(),name:name.trim()})}>Save page</button></>}>
  <div className="qa-form"><label>Page name<input maxLength={60} value={name} onChange={e=>change(e.target.value)} data-focus/></label>
+ <Choices label="Page symbol" value={symbol} items={pageSymbols} empty="None" change={pick}/>
  {confirm && <p>Actions on this page will move to your first page.</p>}</div></Dialog>
 }
 
@@ -141,7 +137,12 @@ export function QuickActions({bot}:{bot:Bot}){
  <div className="quick-actions">
  <div className="qa-toolbar">
   <div className="qa-pages" role="group" aria-label="Favorites pages">
-  {board.pages.map(p=><button key={p.id} aria-pressed={page.id===p.id} className="secondary" onClick={()=>show(p.id)}>{p.name}</button>)}
+  {board.pages.map(p=>{
+    const Icon=p.symbol&&workIcons.get(p.symbol)
+    return <button key={p.id} aria-pressed={page.id===p.id} className="secondary" onClick={()=>show(p.id)}>
+      {Icon&&<Icon size={15} aria-hidden="true"/>}{p.name}
+    </button>
+  })}
   <Button icon={Plus} label="New page" plain onClick={()=>manage({id:'',name:''})}/>
   <Button icon={Pencil} label="Edit page" plain onClick={()=>manage(page)}/>
   </div>
@@ -166,7 +167,7 @@ export function QuickActions({bot}:{bot:Bot}){
  <div className="qa-grid">
  {rows.map((a,i)=>{
    const problem=unavailable(a),live=liveKinds.has(a.kind)
-   const Icon=Object.hasOwn(icons,a.symbol)?icons[a.symbol]:Zap
+   const Icon=workIcons.get(a.symbol)??Zap
    const size=a.kind==='section'?'section':favoriteSize(a)
    const runState=a.kind==='routine'?progressFor(a):undefined
    const hints=runState?[...runState.lines,...(runState.result?[runState.result]:[])]:feedback[a.id]

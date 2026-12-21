@@ -131,7 +131,12 @@ test('vault edits bind the gateway revision even when a password change leaves t
   const { items, writes, vault } = setup()
   items.push({ ...login, backend: 'local', id: 'demo', revision: 0 })
   const { revision } = await vault({ profile })
-  const edit = { action: 'update', id: 'demo', record: { ...login, label: 'Updated', secret: {} }, revision } as const
+  const edit = {
+    action: 'update',
+    id: 'demo',
+    record: { ...login, label: 'Updated', secret: {} },
+    revision,
+  } as const
   const next = await vault({ profile, edit })
   assert.equal(writes[0].expected_revision, 0)
   items[0].revision = 1
@@ -144,15 +149,20 @@ test('vault edits bind the gateway revision even when a password change leaves t
 
 test('a concurrent gateway refusal is safe to show and never retried without the revision', async () => {
   const calls: unknown[] = []
-  const vault = vaultManager(async (_, method, params) => {
-    if (method === 'vault.sources') return { sources: [] }
-    if (method === 'vault.list') return { items: [{ ...login, backend: 'local', id: 'demo', revision: 2 }] }
-    calls.push(params.expected_revision)
-    throw Object.assign(Error('private-conflict'), { code: 5195 })
-  }, () => profile, () => assert.fail('unconfirmed edit'))
+  const vault = vaultManager(
+    async (_, method, params) => {
+      if (method === 'vault.sources') return { sources: [] }
+      if (method === 'vault.list') return { items: [{ ...login, backend: 'local', id: 'demo', revision: 2 }] }
+      calls.push(params.expected_revision)
+      throw Object.assign(Error('private-conflict'), { code: 5195 })
+    },
+    () => profile,
+    () => assert.fail('unconfirmed edit'),
+  )
   const { revision } = await vault({ profile })
-  await assert.rejects(vault({ profile, edit: { action: 'update', id: 'demo', record: login, revision } }),
-    { message: 'The vault changed. Refresh and review the item again.' })
+  await assert.rejects(vault({ profile, edit: { action: 'update', id: 'demo', record: login, revision } }), {
+    message: 'The vault changed. Refresh and review the item again.',
+  })
   assert.deepEqual(calls, [2])
 })
 
@@ -250,4 +260,66 @@ test('1Password requests are reviewed against current vaults, device approval an
   assert.equal(after.status?.connected, false)
   assert.equal(changed, 2)
   assert.equal(allowsRead('onePassword', enter), false)
+})
+
+test('a reviewed grant completes one matching unlock request, never a different login or chat', async () => {
+  const manager = new OnePasswordManager(
+    async (q) => {
+      if (q.path.endsWith('/onepassword')) return { supported: true }
+      if (q.path.endsWith('/allow')) return { job: 'grant', state: 'waiting' }
+      return q.method === 'POST'
+        ? { job: 'grant', state: 'done', saved: 1 }
+        : { job: 'grant', state: 'choose', vaults: [{ id: 'v', name: 'Work' }] }
+    },
+    () => 'account',
+    async () => {},
+    () => {},
+  )
+  const revision = (await manager.run({ profile, action: 'status' })).status!.revision
+  const ticket = (await manager.run({ profile, action: 'start', frame: 'current', revision })).job!.ticket
+  assert.throws(() => manager.consume(ticket, profile, { frame: 'current' }))
+  const pick = (await manager.run({ profile, action: 'poll', ticket })).job!
+  await manager.run({
+    profile,
+    ticket,
+    action: 'select',
+    revision: pick.revision,
+    vaults: ['v'],
+    create: false,
+    movePrivate: false,
+  })
+  assert.throws(() => manager.consume(ticket, profile, { frame: 'other' }))
+  assert.throws(() => manager.consume(ticket, profile, { frame: 'current', origin: 'https://example.org' }))
+  assert.equal(manager.consume(ticket, profile, { frame: 'current' }), '\x1dhermes-hq:allowed-in-1password')
+  assert.throws(() => manager.consume(ticket, profile, { frame: 'current' }))
+})
+
+test('moving a reviewed login authorizes the sentinel only at the selected origin', async () => {
+  const manager = new OnePasswordManager(
+    async (q) => {
+      if (q.path.endsWith('/onepassword'))
+        return { supported: true, connected: true, password: true, move: true }
+      if (q.path.endsWith('/move')) return { job: 'm', state: 'waiting' }
+      return q.method === 'POST'
+        ? { job: 'm', state: 'done', moved_to: 'Bots' }
+        : { job: 'm', state: 'found', matches: [{ id: 'item', title: 'Shop', vault: 'Private' }] }
+    },
+    () => 'account',
+    async () => {},
+    () => {},
+  )
+  const revision = (await manager.run({ profile, action: 'status' })).status!.revision
+  const origin = 'https://shop.example'
+  const ticket = (
+    await manager.run({ profile, action: 'find', frame: 'current', revision, origin, password: 'example' })
+  ).job!.ticket
+  const found = (await manager.run({ profile, action: 'poll', ticket })).job!
+  await manager.run({ profile, ticket, action: 'move', revision: found.revision, item: 'item' })
+  assert.throws(() =>
+    manager.consume(ticket, profile, { frame: 'current', origin: 'https://elsewhere.example' }),
+  )
+  assert.deepEqual(JSON.parse(manager.consume(ticket, profile, { frame: 'current', origin })), {
+    identifier: '\x1dhermes-hq:moved',
+    password: 'moved',
+  })
 })

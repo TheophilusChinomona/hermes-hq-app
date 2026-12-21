@@ -44,45 +44,139 @@ export function openClawAddress(raw: string) {
   return url.href
 }
 
-// Decode in both processes. The renderer can show the exact destination
-// before connecting. Electron verifies the code again against that address.
-// Never silently route a one-time credential to a fallback host.
-export function openClawSetup(value: string) {
-  let data: Record<string, unknown>
-  try {
-    const raw = value.trim().replace(/^oc-pair:\/\//i, '')
-    if (!raw || raw.length > 16384) throw Error()
-    const json = raw.startsWith('{')
-      ? raw
-      : new TextDecoder('utf-8', { fatal: true }).decode(
-          Uint8Array.from(atob(raw.replaceAll('-', '+').replaceAll('_', '/')), (ch) => ch.charCodeAt(0)),
-        )
-    data = JSON.parse(json)
+type Setup = {
+  address: string
+  bootstrapToken?: string
+  token?: string
+  password?: string
+  tlsFingerprint?: string
+  limitedAccess?: true
+}
+type Payload = Record<string, unknown>
+
+function decodePayload(raw: string): Payload {
+  const json = raw.startsWith('{')
+    ? raw
+    : new TextDecoder('utf-8', { fatal: true }).decode(
+        Uint8Array.from(
+          atob(
+            raw
+              .replace(/^oc-pair:\/\//i, '')
+              .replaceAll('-', '+')
+              .replaceAll('_', '/'),
+          ),
+          (ch) => ch.charCodeAt(0),
+        ),
+      )
+  const value = JSON.parse(json)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error()
+  return value
+}
+
+function setupPayload(raw: string): Payload {
+  if (/^openclaw:\/\//i.test(raw)) {
+    const url = new URL(raw)
     if (
-      typeof data.url !== 'string' ||
-      typeof data.bootstrapToken !== 'string' ||
-      !/^[^\s\x00-\x1f\x7f|]{1,8192}$/.test(data.bootstrapToken) ||
-      'token' in data ||
-      'password' in data ||
-      'deviceToken' in data ||
-      (data.expiresAtMs !== undefined && !Number.isSafeInteger(data.expiresAtMs))
+      url.host !== 'gateway' ||
+      url.username ||
+      url.password ||
+      url.hash ||
+      (url.pathname && url.pathname !== '/')
     )
       throw Error()
+    const fields = Object.fromEntries(url.searchParams)
+    if (
+      Object.keys(fields).length !== url.searchParams.size ||
+      'url' in fields ||
+      'setupCode' in fields ||
+      !/^(?:0|1|true|false|yes|no)$/i.test(fields.tls ?? '')
+    )
+      throw Error()
+    return {
+      ...fields,
+      tls: /^(?:1|true|yes)$/i.test(fields.tls),
+      port: Number(fields.port ?? 18789),
+      ...('expiresAtMs' in fields ? { expiresAtMs: Number(fields.expiresAtMs) } : {}),
+    }
+  }
+  if (!raw.startsWith('{') && /\s/.test(raw)) {
+    // A copied /pair message can contain a display address. Never use it for authentication.
+    const candidates = raw.match(/(?:oc-pair:\/\/)?[A-Za-z0-9_-]{20,}={0,2}/gi) ?? []
+    const codes = candidates.filter((candidate) => /^(?:oc-pair:\/\/)?ey/i.test(candidate))
+    if (codes.length !== 1) throw Error()
+    raw = codes[0]
+  }
+  return decodePayload(raw)
+}
+
+// Decode independently on either side of IPC. The inner setup code owns the
+// endpoint and credentials. An envelope may only further restrict the grant.
+export function openClawSetup(value: string): Setup {
+  let data: Payload
+  let envelope: Payload
+  let destination: string
+  let credential: 'bootstrapToken' | 'token' | 'password'
+  try {
+    const raw = value.trim()
+    if (!raw || raw.length > 16384) throw Error()
+    envelope = setupPayload(raw)
+    data = envelope
+    if ('setupCode' in envelope) {
+      if (typeof envelope.setupCode !== 'string') throw Error()
+      data = decodePayload(envelope.setupCode.trim())
+      if ('setupCode' in data) throw Error()
+    }
+    for (const source of [envelope, data])
+      if (source.expiresAtMs !== undefined && !Number.isSafeInteger(source.expiresAtMs)) throw Error()
+    const keys = (['bootstrapToken', 'token', 'password'] as const).filter((k) => k in data)
+    if (keys.length !== 1 || 'deviceToken' in data) throw Error()
+    credential = keys[0]
+    const secret = data[credential]
+    if (
+      typeof secret !== 'string' ||
+      !secret.trim() ||
+      secret.length > 8192 ||
+      /[\x00-\x1f\x7f]/.test(secret) ||
+      (credential !== 'password' && /[\s|]/.test(secret))
+    )
+      throw Error()
+    if (typeof data.url === 'string') {
+      destination = data.url
+    } else {
+      const { host, tls = true, port = tls ? 443 : 18789 } = data
+      if (
+        'url' in data ||
+        typeof host !== 'string' ||
+        !host ||
+        /[\s@\\/?#%]/.test(host) ||
+        typeof tls !== 'boolean' ||
+        typeof port !== 'number' ||
+        !Number.isInteger(port) ||
+        port < 1 ||
+        port > 65535
+      )
+        throw Error()
+      const name = host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host
+      destination = (tls ? 'wss' : 'ws') + '://' + name + ':' + port
+    }
   } catch {
     throw Error('Paste a complete OpenClaw setup code.')
   }
-  if (typeof data.expiresAtMs === 'number' && data.expiresAtMs <= Date.now())
-    throw Error('This setup code expired. Get a new code from OpenClaw.')
-  const address = openClawAddress(data.url)
-  if (data.tlsFingerprint !== undefined) {
+  for (const source of [envelope, data])
+    if (typeof source.expiresAtMs === 'number' && source.expiresAtMs <= Date.now())
+      throw Error('This setup code expired. Get a new code from OpenClaw.')
+  const address = openClawAddress(destination)
+  const result: Setup = { address, [credential]: data[credential] }
+  for (const source of [envelope, data]) {
+    if (source.access === 'limited') result.limitedAccess = true
+    if (source.tlsFingerprint === undefined) continue
     if (!address.startsWith('wss://')) throw Error('A TLS fingerprint requires a wss:// gateway.')
-    return {
-      address,
-      bootstrapToken: data.bootstrapToken,
-      tlsFingerprint: certificatePin(data.tlsFingerprint),
-    }
+    const pin = certificatePin(source.tlsFingerprint)
+    if (result.tlsFingerprint && result.tlsFingerprint !== pin)
+      throw Error('The setup fingerprints do not match.')
+    result.tlsFingerprint = pin
   }
-  return { address, bootstrapToken: data.bootstrapToken }
+  return result
 }
 
 export function certificatePin(raw: unknown) {

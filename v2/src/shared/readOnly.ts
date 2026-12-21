@@ -5,7 +5,7 @@ export const readOnlyMessage='Read-only gateway. Open Gateways to allow changes.
 // A newly introduced IPC or RPC is never allowed implicitly. A read that
 // supports an edit payload is tested with the actual arguments at dispatch.
 const reads=new Set<keyof Ops>([
-  'historyThumbnail',
+  'historyThumbnail','verifySession','replyAudience','settingsIndex','menuCommands',
   'commandHistory','referenceList','referenceReview','cancelUpload',
   'reviewAppUpdate', 'clawUpdates', 'guideBookmark',
   'dockIcon','speechStatus','systemChat','shareMenuSettings','desktopMenu','closeWindow','host','gatewayInfo','localRoster','preview','history','sessions','searchMessages','taskReminders','reminderSchedule','taskPage','tasks',
@@ -14,7 +14,7 @@ const reads=new Set<keyof Ops>([
   'recoveryRemove','recoveryCheck','recoveryReview','recoveryDraft','gatewayRename','gatewayList','sshInspect','sshConnect','cancelSetup','gatewayProbe','gatewayAdd','openClawFind','openClawInspect','openClawAdd','gatewayCancel',
   'gatewayUse','gatewayTabs','gatewayPresence','gatewayBackground','gatewayDirectory','gatewayRemove','gatewayReadOnly',
   'attachmentLimit','hardware','relaunch','notify','clearNotices','liveTool','notices','external','openWorkspace','browser','browserHistory','terminalClose',
-  'screenShots','screenClose','folderOpen','folderClose','folderRead','folderChanges','folderDiff','folderPreview','folderReveal',
+  'screenCheck','screenShots','screenClose','folderOpen','folderClose','folderRead','folderChanges','folderDiff','folderPreview','folderReveal',
   'pick','stage','inspect','showFile','mediaClose','memoAudio','mediaWindow','mediaThumb','fileRelease','fileExport','linkedNote','savePhoto','export','shareText','shareTable','linkPreview','hermesHelp'
 ])
 const queries=new Set<RpcName>([
@@ -30,7 +30,7 @@ export function allowsRead(key:keyof Ops,payload:unknown){
   const q=record(payload)
   switch(key){
     case 'linkedBots':return true
-    case 'linkedChat':return ['open','close','sessions','saveFile','remove'].includes(String(q.action))||(q.action==='select'&&!q.fresh)
+    case 'linkedChat':return (q.action==='side'&&record(q.request).action==='history')||['open','close','sessions','saveFile','remove'].includes(String(q.action))||(q.action==='select'&&!q.fresh)
     case 'favoriteStatus':return true
     // A local, already authorized call can always be stopped, including after a mode switch.
     case 'macShortcut':return q.action==='ready'||q.action==='reply'
@@ -40,6 +40,7 @@ export function allowsRead(key:keyof Ops,payload:unknown){
     case 'macTasks':return q.action==='discard'||q.action==='privacy'
     case 'macAccess':return ['status','stop','privacy','clear','discard'].includes(String(q.action))
     case 'phone':return q.action==='history'||q.action==='recent'||q.action==='status'||q.action==='check'||q.action==='cancel'||q.action==='hangup'
+    case 'clawTheme':return q.save===undefined
     case 'clawTool':return q.action==='page'||q.action==='visit'||q.action==='back'||q.action==='refresh'||q.action==='close'||q.action==='cancel'||q.action==='stop'
     case 'clawSide':return q.action==='history'
     case 'composio':return q.action==='status'||q.action==='catalog'||q.action==='detail'||q.action==='cancel'
@@ -52,7 +53,7 @@ export function allowsRead(key:keyof Ops,payload:unknown){
     case 'environmentReveal':return q.action==='hide'
     case 'providerSignIn':return q.action==='list'||q.action==='cancel'
     case 'providerRotation':
-    case 'mcpAccounts':return q.action==='list'||q.action==='cancel'
+    case 'mcpAccounts':return q.action==='list'||q.action==='cancel'||q.action==='configuration'||q.action==='logs'
     case 'linkWallet':return q.action==='status'||q.action==='close'
     case 'onePassword':return q.action==='status'||q.action==='close'
     case 'vault':

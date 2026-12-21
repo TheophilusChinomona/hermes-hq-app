@@ -62,12 +62,21 @@ import {Maintenance} from './Maintenance'
 import {GatewayUsage} from './GatewayUsage'
 import { Logs, Analytics } from './Diagnostics'
 import { Pairing, Webhooks } from './Messaging'
+import { GatewayFields } from './FieldIndex'
 const ModelSetup = lazy(()=>import('./models/ModelSetup'))
 const modelIcons={helpers:Layers,mixture:Network,fallbacks:ListChecks,delegation:Brain,routing:Network}
 const Setup = lazy(() => import('./Setup'))
 
 export function AgentFeatures({ page, ...props }: FeatureProps & { page: AgentPage }) {
   const remote = useHQ(s=>isRemote(s.host))
+  if(remote && page==='system' && props.query?.startsWith('schema/'))
+    return <GatewayFields profile={props.bot.id} initial={props.query.slice(7)} />
+  if(page==='extensions'&&!props.local&&props.query==='hq-updates')return (
+    <Section title={'HQ add-ons · @'+props.bot.id}>
+      <InstallPlugin key={props.bot.id+"/hq"} profile={props.bot.id} installed addOns
+        maintenance={()=>props.go('system','maintenance')} done={()=>{}}/>
+    </Section>
+  )
   if(page==='extensions'&&!props.local&&props.query==='updates')return (
     <Section title={'Plugins · @'+props.bot.id}>
       <InstallPlugin key={props.bot.id} profile={props.bot.id} installed
@@ -86,7 +95,7 @@ export function AgentFeatures({ page, ...props }: FeatureProps & { page: AgentPa
   if (page === 'system' && props.query === 'logs') return <Logs {...props} />
   if (page === 'system' && props.query === 'usage') return <Analytics {...props} />
   if (page === 'channels' && props.query === 'pairing') return <Pairing {...props} />
-  if (page === 'channels' && props.query === 'webhooks') return <Webhooks {...props} />
+  if (page === 'channels' && props.query === 'webhooks') return <Webhooks key={props.bot.id} {...props} />
   if(page==='channels' && !props.query && remote)return (
     <Section title={'Messaging · @'+props.bot.id}>
       <Row icon={Radio} detail="Credentials, connections and platform settings" action={()=>props.go('channels','catalog')}>Manage messaging platforms</Row>
@@ -176,7 +185,7 @@ export function AgentFeatures({ page, ...props }: FeatureProps & { page: AgentPa
       return <Models {...props} />
     case 'extensions':
       return props.query==='health'?<ConnectorHealth {...props}/>:props.query === 'mcp'||props.query?.startsWith('mcp/') ? (
-        <McpServers {...props} />
+        <McpServers key={props.bot.id} {...props} />
       ) : props.query?.startsWith('plugin/') ? (
         <PluginDetails {...props} />
       ) : (
@@ -185,7 +194,7 @@ export function AgentFeatures({ page, ...props }: FeatureProps & { page: AgentPa
     case 'keys':
       return <Environment {...props} />
     case 'channels':
-      return props.query ? <PlatformSettings {...props} /> : <Channels {...props} />
+      return props.query ? <PlatformSettings key={props.bot.id} {...props} /> : <Channels {...props} />
     case 'system':
       return <System {...props} />
     case 'slash':
@@ -441,6 +450,7 @@ function Extensions({ bot, leave, go, preferences }: FeatureProps) {
           Apps & connectors
         </Row>
         <Row icon={Network} action={()=>leave(()=>modal('composio',bot.id))} detail="Connect a project and choose which Bots can use its apps">Composio</Row>
+        <Row icon={Puzzle} action={()=>go('extensions','hq-updates')}>HQ add-on updates</Row>
         <Row icon={Puzzle} action={()=>go('extensions','updates')} detail="Installed versions, updates and removal">Plugin updates</Row>
         <Row icon={Puzzle} action={()=>go('extensions','pages')} detail="Open dashboards supplied by installed plugins">Plugin pages</Row>
         <Row icon={Activity} action={()=>go('extensions','health')} detail="Check sign-in, failures and tool counts across Bots">Connector health</Row>
@@ -515,7 +525,7 @@ function Extensions({ bot, leave, go, preferences }: FeatureProps) {
         )}
       </Section>
       <Feedback {...plugins} />
-      <Section title={'Plugins' + (plugins.value ? ' · ' + filtered.length : '')}>
+      <Section title={<span tabIndex={-1} data-setting-focus="Plugins">{'Plugins' + (plugins.value ? ' · ' + filtered.length : '')}</span>}>
         {!remote && (
           <Row
             icon={SquareTerminal}
@@ -710,6 +720,8 @@ function System({ bot, go }: FeatureProps) {
           />
         }
       >
+        {remote && <Row icon={SlidersHorizontal} action={() => go('system', 'schema/')}
+          detail="Search field descriptions for this Bot">Gateway settings</Row>}
         {!remote && (
           <>
             <Row icon={HardDrive} detail={host?.machine} right={<small>HQ Bot {host?.version}</small>}>

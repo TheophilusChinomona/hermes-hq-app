@@ -81,11 +81,13 @@ test('Saved v1 Open Bot and Memo reach only the explicitly reselected Studio cha
       await find('Bot for Apple Shortcuts')
       await settings.getByLabel('Bot for Apple Shortcuts', { exact: true }).selectOption('jasper')
       await remote.keyboard.press('Escape')
-      expect((await go('bots')).preferred).toBe(selection('jasper'))
+      const directory = await go('bots')
+      expect(directory.preferred).toBeUndefined()
       for (const [i, command] of (['open', 'memo'] as const).entries()) {
         const profile = i ? 'tulip' : 'atlas'
-        for (const bot of [local[i], selection(profile, '43')])
-          expect((await run(command, { bot })).error).toMatch(/selection changed/)
+        for (const id of [local[i], selection(profile)])
+          expect(directory.choices?.filter(row => row.id === id)).toHaveLength(1)
+        expect((await run(command, { bot: selection(profile, '43') })).error).toMatch(/selection changed/)
       }
       await expect(remote.locator('#composer')).toHaveValue('Studio draft')
       expect((await run('memo', { bot: selection('jasper') })).error).toMatch(/Enable voice input/)

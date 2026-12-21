@@ -44,6 +44,15 @@ test('a second gateway enables the page switcher without moving the title', asyn
     await expect(heading.locator('button svg')).toBeVisible()
     expect(await title.boundingBox()).toEqual(before)
     expect(await name.boundingBox()).toEqual(subtitle)
+    // Both servers expose the same Bot IDs. A pin belongs to this gateway.
+    const usage = (p: Page) => p.locator('.place-bar [data-place="usage"]')
+    await remote.locator('.place-bar').getByRole('button', { name: 'More' }).click()
+    await remote.locator('#workspace-more').getByRole('button', { name: 'Pin Usage', exact: true }).click()
+    await remote.keyboard.press('Escape')
+    await expect(usage(remote)).toBeVisible()
+    await remote.reload()
+    await expect(usage(remote)).toBeVisible()
+    await expect(usage(page)).toHaveCount(0)
     await page.bringToFront()
     await page.locator('.place-bar').getByRole('button', { name: 'More' }).press('Enter')
     await page
@@ -305,6 +314,11 @@ test('All Gateways Together shares Mac tabs and navigation while each gateway ke
     await owner.evaluate((win) => win.setSize(1360, 840))
     await owner.dispose()
 
+    const other = remote.getByRole('region', { name: 'Local Hermes Bots' })
+    await expect(other.getByRole('button', { name:/Jasper, Local Hermes/ })).toBeVisible()
+    await other.getByRole('button', {name:'Local Hermes', exact:true}).press('Enter')
+    await expect(other.getByRole('button', { name:/Jasper, Local Hermes/ })).toBeHidden()
+    await other.getByRole('button', {name:'Local Hermes', exact:true}).press('Enter')
     // The same profile identifier is present on both gateways.
     for (const window of [page, remote]) {
       await expect(tab(window, localName)).toBeVisible()

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Clipboard, Share } from 'lucide-react'
 import { get, selectBot, setDraft, shareText, toast, useHQ } from '../store'
+import { workSymbols } from './WorkSymbols'
 import { TaskAttachments } from './TaskAttachments'
 import { errorText } from '../shared/identity'
 import type { Bot } from '../shared/types'
 import type { HQTask, TaskDocumentInput, TaskFields, TaskList } from '../shared/tasks'
 import {
-  taskColors,
+  customIntervals, customRepeat, repeatLabel,
+  taskColors, ideaSources, offerAlternatives, type OfferOptions,
   type TaskChange,
   type TaskOffer,
   type TaskSection,
@@ -63,6 +65,9 @@ export function TaskDates({
   dates: Calendar
   change: (f: TaskFields) => void
 }) {
+  const [intervalInput, setIntervalInput] = useState<string>()
+  const choices = [...(list.repeats ?? []), ...(list.customRepeat ? customIntervals : [])]
+  const interval = list.customRepeat && customRepeat.exec(value.repeat || '')
   const day = dates.day(value.due)
   const time = dates.time(value.due)
   const goal = list.settings?.goals && list.goals?.find((g) => g.id === value.goal)
@@ -122,7 +127,7 @@ export function TaskDates({
           </select>
         </label>
       )}
-      {!!list.repeats?.length && (
+      {!!choices.length && (
         <label>
           Repeat
           <select
@@ -132,17 +137,39 @@ export function TaskDates({
             onChange={(e) => change({ repeat: e.target.value || null })}
           >
             <option value="">Never</option>
-            {value.repeat && !list.repeats.includes(value.repeat) && (
-              <option value={value.repeat}>{value.repeat}</option>
+            {value.repeat && (!list.customRepeat || value.repeat !== 'every:1:days') && !choices.includes(value.repeat) && (
+              <option value={value.repeat}>{repeatLabel(value.repeat)}</option>
             )}
-            {list.repeats.map((key) => (
+            {choices.map((key) => (
               <option key={key} value={key}>
-                {key[0].toUpperCase() + key.slice(1)}
+                {repeatLabel(key)}
               </option>
             ))}
+            {list.customRepeat && <option value="every:1:days">Custom interval…</option>}
           </select>
         </label>
       )}
+      {interval && value.who !== 'bot' && <>
+        <label>Repeat from
+          <select className="field" value={interval[1]} onChange={e=>change({repeat: e.target.value+':'+interval[2]+':'+interval[3]+'s'})}>
+            <option value="every">Due date</option>
+            <option value="after">Completion</option>
+          </select>
+        </label>
+        <label>Interval
+          <input type="number" className="field" min={1} max={999} required value={intervalInput ?? interval[2]}
+            onChange={({ target }) => {
+              setIntervalInput(target.value)
+              if (target.validity.valid) change({ repeat: interval[1] + ':' + Number(target.value) + ':' + interval[3] + 's' })
+            }}
+            onBlur={() => setIntervalInput(undefined)} />
+        </label>
+        <label>Unit
+          <select className="field" value={interval[3]} onChange={e=>change({repeat: interval[1]+':'+interval[2]+':'+e.target.value+'s'})}>
+            {['day','week','month','year'].map(unit=><option key={unit} value={unit}>{unit}s</option>)}
+          </select>
+        </label>
+      </>}
       {list.settings?.goals && !!list.goals?.length && (
         <label>
           Goal
@@ -424,6 +451,10 @@ export function TaskResults({
           </>
         )}
       </details>
+      {task.watch && <Row detail={task.watch}>Watching for</Row>}
+      {task.nextCheck && <Row detail={task.nextCheck}>Next check</Row>}
+      {task.pageAt && <Row detail={task.pageAt}>Page updated</Row>}
+      {task.from && <Row detail={task.from}>Found in</Row>}
       <details className="task-panel">
         <summary>Task history</summary>
         {task.created_at && <Row detail={new Date(task.created_at).toLocaleString()}>Created</Row>}
@@ -444,26 +475,37 @@ function useHQBot(id?: string) {
   return useHQ((s) => s.bots.find((b) => !b.members && b.id === id))
 }
 
-export function TaskSettings({ list, apply, protect, busy, back, reminders }: SubpageProps & { reminders?: () => void }) {
+export function TaskSettings({ list, bots, apply, protect, busy, back, reminders }: SubpageProps & { reminders?: () => void }) {
   const [before] = useState(list.settings!)
   const [fields, stage] = useState<Partial<TaskPreferences>>({})
   function change(update: Partial<TaskPreferences>) {
     stage((prev) => {
       const next = { ...prev, ...update }
       for (const k of Object.keys(next) as (keyof TaskPreferences)[])
-        if (next[k] === before[k]) delete next[k]
+        if (JSON.stringify(next[k]) === JSON.stringify(before[k])) delete next[k]
       return next
     })
   }
   const value = { ...before, ...fields },
     dirty = Object.keys(fields).length > 0
+  const selected = value.ideas_bots?.length ? value.ideas_bots : [value.ideas_bot || 'default']
+  const sources = value.ideas_sources ?? ideaSources()
+  const people = [...new Set([...bots.map(b => b.id), ...selected, ...sources.chat_bots])]
+  const label = (id: string) => bots.find(b => b.id === id)?.name || id
+  const toggle = (ids: string[], id: string) => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]
   useProtect(dirty, protect, 'task settings')
   return (
     <form
       className="task-form expanded"
       onSubmit={async (e) => {
         e.preventDefault()
-        if (dirty && (await apply({ kind: 'preferences', before, fields }, 'Task settings saved'))) back()
+        const patch = { ...fields }
+        if (patch.ideas_bots || patch.ideas_bot) {
+          patch.ideas_bot = selected[0]
+          patch.ideas_bots = selected
+        }
+        if (patch.ideas_sources) patch.ideas_sources = { ...sources, connectors: sources.connectors.map(s => s.trim()).filter(Boolean) }
+        if (dirty && (await apply({ kind: 'preferences', before, fields: patch }, 'Task settings saved'))) back()
       }}
     >
       <h3>Task settings</h3>
@@ -566,6 +608,53 @@ export function TaskSettings({ list, apply, protect, busy, back, reminders }: Su
             </label>
             {value.ideas && (
               <>
+                <div className="task-notes">
+                  <strong>Bots that suggest tasks</strong>
+                  <div className="task-inline">{people.map(id => (
+                    <label key={id}><input type="checkbox" checked={selected.includes(id)}
+                      disabled={selected.length === 1 && selected[0] === id}
+                      onChange={() => {
+                        const ids = toggle(selected, id)
+                        change({ ideas_bots: ids, ideas_bot: ids[0] })
+                      }} /> {label(id)}{selected[0] === id && ' (primary)'}</label>
+                  ))}</div>
+                  <strong>Sources</strong>
+                  <div className="task-inline">{(['chats', 'memory', 'files', 'web'] as const).map(key => (
+                    <label key={key}><input type="checkbox" checked={sources[key]}
+                      onChange={e => change({ ideas_sources: { ...sources, [key]: e.target.checked } })} />
+                      {{ chats: 'Recent chats', memory: 'Memory', files: 'Files', web: 'Web' }[key]}</label>
+                  ))}</div>
+                  {sources.chats && <>
+                    <p>Include recent chats from {sources.chat_bots.length ? 'selected Bots' : 'all Bots'}.</p>
+                    <div className="task-inline">{people.map(id => (
+                      <label key={id}><input type="checkbox" checked={!sources.chat_bots.length || sources.chat_bots.includes(id)}
+                        disabled={people.length === 1 || (sources.chat_bots.length === 1 && sources.chat_bots[0] === id)}
+                        onChange={() => {
+                          const selected = toggle(sources.chat_bots.length ? sources.chat_bots : people, id)
+                          change({ ideas_sources: { ...sources, chat_bots: selected.length === people.length ? [] : selected } })
+                        }} />
+                        {label(id)}</label>
+                    ))}</div>
+                  </>}
+                  {!!list.ideaConnectors?.length && <div className="task-inline">
+                    {list.ideaConnectors.map(app => <label key={app.id}>
+                      <input type="checkbox" checked={sources.connectors.includes(app.id)} onChange={e => {
+                        const owner = e.target.checked && !app.bots.some(id => selected.includes(id)) &&
+                          app.bots.find(id => bots.some(b => b.id === id))
+                        change({ ideas_sources: { ...sources, connectors: toggle(sources.connectors, app.id) },
+                          ...(owner && { ideas_bots: [...selected, owner], ideas_bot: selected[0] }) })
+                      }} /> {app.name} · {app.bots.map(label).join(', ')}
+                    </label>)}
+                  </div>}
+                  <label>Connected app IDs, one per line
+                    <textarea className="field" placeholder="mcp:calendar" value={sources.connectors.join('\n')}
+                      onChange={e => change({ ideas_sources: { ...sources, connectors: e.target.value.split('\n') } })} />
+                  </label>
+                  <label>What to look for
+                    <textarea className="field" maxLength={800} value={value.ideas_note || ''}
+                      onChange={e => change({ ideas_note: e.target.value })} />
+                  </label>
+                </div>
                 <label>
                   Suggestion time
                   <input
@@ -615,12 +704,13 @@ export function useProtect(dirty: boolean, protect: SubpageProps['protect'], nam
 }
 export function TaskLists({
   section,
+  bots,
   rev,
   busy,
   back,
   protect,
   apply,
-}: { section: TaskSection; rev: number } & Omit<SubpageProps, 'list' | 'bots'>) {
+}: { section: TaskSection; rev: number } & Omit<SubpageProps, 'list'>) {
   const [value, change] = useState(section)
   const [remove, confirm] = useState(false)
   const dirty = value !== section
@@ -651,6 +741,21 @@ export function TaskLists({
             onChange={(e) => change({ ...value, name: e.target.value })}
           />
         </label>
+        <label>List icon (SF Symbol)
+          <input className="field" list="task-symbols" maxLength={100} placeholder="checklist" value={value.icon || ''}
+            onChange={e => change({ ...value, icon: e.target.value })} />
+          <datalist id="task-symbols">{workSymbols.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</datalist>
+        </label>
+        <label>Bot that manages this list
+          <select className="field" value={value.bot || ''} onChange={e => change({ ...value, bot: e.target.value })}>
+            <option value="">None</option>
+            {value.bot && !bots.some(b => b.id === value.bot) && <option>{value.bot}</option>}
+            {bots.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </select>
+        </label>
+        {value.bot && <label><input type="checkbox" checked={value.adds === 'ask'}
+          onChange={e => change({ ...value, adds: e.target.checked ? 'ask' : 'auto' })} /> Ask before adding tasks</label>}
+        {section.checked_at && <p>Last checked · {section.checked_at}</p>}
         <label>
           List color
           <select
@@ -703,9 +808,10 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
     offer: TaskOffer,
     action: 'accept' | 'decline' | 'undo',
     message: string,
+    options: OfferOptions = {},
   ) {
     if (busy) return
-    const change: TaskChange = { kind: 'offer', id: offer.id, action }
+    const change: TaskChange = { kind: 'offer', id: offer.id, action, ...options }
     if (offer.kind === 'list') return apply(change, message)
     // A check-in can stay open while another client disables Goals. Match
     // the proposal again before acting, just as we do for a card in chat.
@@ -799,6 +905,9 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
                         >
                           Accept proposal
                         </button>
+                        {offerAlternatives(o.kind, !!(o.tasks.length || o.milestones.length)).map(([label, options]) =>
+                          <button key={label} className="secondary" disabled={busy}
+                            onClick={e => void answer(e.currentTarget, o, 'accept', label, options)}>{label}</button>)}
                       </>
                     ) : (
                       <>

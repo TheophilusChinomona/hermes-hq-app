@@ -23,6 +23,16 @@ test('zoom, control chords, lease loss, reconnect and close only release our dis
  await bar.getByLabel('Type on computer').fill('Å🌱')
  await button('Send keys').click()
  await expect.poll(()=>server.display.keys.at(-1)).toEqual({code:0x0101f331,down:false})
+ await app.evaluate(({clipboard,BrowserWindow})=>{
+   clipboard.readText=async()=> 'Test Å'
+   BrowserWindow.getFocusedWindow=()=>BrowserWindow.getAllWindows()[0]
+ })
+ await button('Paste').click()
+ await expect(page.getByLabel('Text to paste')).toHaveValue('Test Å')
+ expect(server.display.clipboard).toBe('')
+ await button('Paste on computer').click()
+ await expect.poll(()=>server.display.clipboard).toBe('Test Å')
+ await expect.poll(()=>server.display.keys.at(-1)).toEqual({code:0xffeb,down:false})
  await page.locator('.screen-dialog').screenshot({path:'test-results/keyboard-screen.png',scale:'css'})
  const count=server.display.keys.length
  const lost=server.display

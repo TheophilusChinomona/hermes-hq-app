@@ -109,6 +109,7 @@ export function toBot(row: CanonicalProfileRow): Bot {
       ? JSON.stringify([session.id, session.resolved_id, session.last_active, session.message_count, session.live_message_count])
       : undefined,
     photo: row.has_avatar && meta.imageKind === 'photo',
+    hasAvatar: row.has_avatar,
     avatarRevision: row.has_avatar ? `${row.ui_meta_revisions?.['hermes-bots'] ?? 0}:${headRevision}` : undefined,
   }
 }

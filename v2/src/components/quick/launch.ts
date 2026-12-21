@@ -12,7 +12,7 @@ import {readOnlyMessage} from '../../shared/readOnly'
 import {delivery,favoriteProject,gatewayIssue,reviewedText,visibleFavoriteTile,type ReviewedMessage} from './targets'
 import {savedSession} from './savedSession'
 
-const localOnly=new Set(['tasks','goal','add-task','run-job','kanban','usage'])
+const localOnly=new Set<string>()
 const requiresWrite=new Set(['new-chat','send','prompt','slash-command','run-job','routine','memo','talk','add-task'])
 const needsConnection=new Set(['new-chat','send','prompt','slash-command','routine','run-job','job-card',
  'memo','talk','add-task','proactivity','dashboard-tile','dashboard-page','search','live-peek','group-chat'])

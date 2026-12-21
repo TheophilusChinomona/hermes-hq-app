@@ -1,5 +1,5 @@
 import { wordsMode } from './liveWords'
-import {clawSections,sessionWorkspaceKey} from './clawSections'
+import {clawSections,desktopTools,sessionWorkspaceKey} from './clawSections'
 import { isSetupArea } from './modelSetup'
 import type { AgentPage } from './agent'
 import type { HostInfo } from './types'
@@ -33,6 +33,8 @@ export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?
     if (page !== 'system') return false
     const catalogs = host?.clawCatalogs
     if (catalogs) {
+      if (query && catalogs.tools && Object.values(desktopTools).some(tool=>tool===query) &&
+          !catalogs.tools.includes(query)) return false
       if (query === 'jobs' || query === 'schedules') return catalogs.jobs !== false
       if (query === 'projects') return catalogs.projects !== false
       if (query === 'skills') return catalogs.skills
@@ -48,7 +50,7 @@ export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?
     case 'memory':
       return query === 'learning'
     case 'system':
-      return !query||query==='maintenance'||query==='gateway-usage'
+      return !query||query.startsWith('schema/')||query==='maintenance'||query==='gateway-usage'
     case 'model':
       return !query || query==='provider-accounts'||query==='custom-endpoints'||isSetupArea(query)
     case 'channels':
@@ -70,5 +72,5 @@ export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?
 export function canOpenWork(host: HostInfo | undefined, page: Destination | 'sessions') {
   if (page === 'sessions') return true
   if (isOpenClaw(host)) return false
-  return !isRemote(host) || (page !== 'board' && page !== 'tasks' && page !== 'memory')
+  return !isRemote(host) || page !== 'memory'
 }

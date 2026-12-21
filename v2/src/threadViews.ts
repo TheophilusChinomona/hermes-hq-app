@@ -48,7 +48,7 @@ export function presenceChanged(state: State, previous: State) {
   if (keys.length !== Object.keys(old).length) return true
   return keys.some(key => {
     const a = threads[key], b = old[key]
-    return a !== b && (!b || a.profile !== b.profile || a.sid !== b.sid ||
+    return a !== b && (!b || a.profile !== b.profile || a.sid !== b.sid || a.projectId !== b.projectId || a.cwd !== b.cwd ||
       a.running !== b.running || !!a.prompts.length !== !!b.prompts.length ||
       !!a.groupActions?.length !== !!b.groupActions?.length)
   })

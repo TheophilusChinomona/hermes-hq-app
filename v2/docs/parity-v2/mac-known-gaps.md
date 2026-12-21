@@ -28,7 +28,7 @@ These are source patches for separate components. Installing the Mac app leaves 
 | --- | --- | --- |
 | Hermes `3158e0779a` | [Provider key](../../native/hermes-provider-key.patch) | Clear the active model’s matching key and the endpoint’s key together. The gateway preserves independent references. |
 | Hermes `3158e0779a` | [Compact history](../../native/hermes-compact-history.patch) | Supply the missing public fields even when no stored snapshot is available. |
-| Hermes HQ push add-on `0.9.102` at `a30edf271d` | [Recurrence](../../native/hermes-hq-recurrence.patch) | Return and store the corrected next occurrence at completion time for Bot and older app requests. |
+| Hermes HQ push add-on at `26db15d` | [Recurrence](../../native/hermes-hq-recurrence.patch) and [task API](../../native/hermes-hq-task-api.patch) | Apply both together. Accept custom intervals and a verified calendar on create and edit, then persist the next occurrence in that calendar. |
 | Same add-on | [Mac push](../../native/hermes-hq-mac-push.patch) | Deliver sealed Mac alerts to a configured topic. The existing v1 topic stays separate. |
 
 For push, set `HQ_MAC_PUSH_PROFILE` at signing time to a current Mac Developer ID profile for `com.hqbot.preview2.mac` granting [Apple’s production push entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.aps-environment). The Workspace helper’s profile cannot grant it to the outer app. The gateway must support sealed alerts and direct APNs delivery or a private relay configured for that topic. Enable `HERMES_HQ_MAC_PUSH_TOPICS=com.hqbot.preview2.mac` there. The default public relay is excluded. Keep the signing profile and delivery credentials outside source control.
@@ -41,6 +41,7 @@ Use disposable homes, the pinned software sources, Node 24 and the Mac toolchain
 python="$HERMES_SOURCE/venv/bin/python"
 "$python" -IB tests/mac-provider-gateway.py "$HERMES_SOURCE"
 "$python" -IB tests/mac-push-signing.py
+"$python" -IB tests/task-calendar-gateway.py "$PUSH_SOURCE"
 packet=$(mktemp)
 "$python" -IB tests/mac-push-gateway.py "$PUSH_SOURCE" > "$packet"
 HQ_MAC_PUSH_PACKET="$packet" npm run check

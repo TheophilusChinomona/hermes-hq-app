@@ -500,6 +500,11 @@ function Related({
           <PageRows items={data.links} open={open} />
         </Section>
       )}
+      {!!data?.backlinks?.length && (
+        <Section title="Pages linking here">
+          <PageRows items={data.backlinks} open={open} />
+        </Section>
+      )}
       {!!data?.timeline?.length && (
         <Section title="History">
           {data.timeline.map((entry, i) => (

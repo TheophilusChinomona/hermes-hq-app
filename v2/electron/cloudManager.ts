@@ -1,3 +1,4 @@
+import { CloudSleep } from './cloudSleep'
 import { randomUUID } from 'node:crypto'
 import { record } from '../src/shared/identity'
 import type { CloudCommand, CloudView, CloudAction, CloudAgent, CloudReview } from '../src/shared/cloud'
@@ -30,7 +31,7 @@ type Navigation = {
   open: (url: string) => Promise<void>
   desktop: (agent: CloudAgent, account: string) => Promise<void>
   connect: (agent: CloudAgent, account: string) => Promise<void>
-  clear: (account: string, agent?: string) => void
+  clear: (account: string, agent?: string) => void | Promise<void>
 }
 const empty = (): CloudView => ({ agents: [], forms: [] })
 type Tool = 'agents' | 'agent' | 'team_gateway'
@@ -39,7 +40,7 @@ export class CloudManager {
   private tools = new Map<Tool, CloudSchema>()
   private reviews = new Map<string, Review>()
   private creates = new Map<string, number>()
-  constructor(readonly portal: CloudPortal) {}
+  constructor(readonly portal: CloudPortal, readonly sleep = new CloudSleep()) {}
   discard(owner: string) {
     const row = this.reviews.get(owner)
     if (row) clearTimeout(row.timer)
@@ -102,6 +103,7 @@ export class CloudManager {
     const agents = agentsFrom(list)
     if (new Set(agents.map(agent => agent.id)).size !== agents.length)
       throw Error('Nous Portal returned duplicate agent IDs. Refresh before choosing an agent.')
+    this.sleep.update(agents)
     const summary: CloudView = {
       account,
       agents,
@@ -145,6 +147,7 @@ export class CloudManager {
         )
           Object.assign(target, { [key]: value })
     }
+    this.sleep.update([target])
     target.cost = estimate(await read('agents', 'cost_estimate'))
     Object.assign(target, teamStatus(await read('team_gateway', 'status')) ?? {})
     return summary
@@ -169,7 +172,7 @@ export class CloudManager {
       const previous = this.portal.account
       if (q.kind === 'login') {
         const account = await this.portal.signIn(nav.open, signal)
-        if (previous) nav.clear(previous)
+        if (previous) await nav.clear(previous)
         this.invalidate()
         return await this.list(account, signal)
       }
@@ -180,7 +183,7 @@ export class CloudManager {
       if (q.kind === 'logout') {
         this.portal.signOut(account)
         this.invalidate()
-        nav.clear(account)
+        await nav.clear(account)
         return empty()
       }
       if (q.kind === 'detail') return await this.list(account, signal, q.agent)
@@ -251,7 +254,10 @@ export class CloudManager {
           'Could not confirm the change. It may still be running on Nous Portal. Refresh before trying again.',
         )
       }
-      if (agent && (action === 'stop' || action === 'destroy')) nav.clear(account, agent)
+      if (agent && (action === 'stop' || action === 'destroy')) {
+        this.sleep.update([{address:target?.address, status:'stopped'}])
+        await nav.clear(account, agent)
+      }
       const created = action === 'create' ? agentsFrom(reply).find((a) => a.name === name)?.id : undefined
       try {
         const view = await this.list(account, signal, created ?? agent)

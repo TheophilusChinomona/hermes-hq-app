@@ -1,4 +1,4 @@
-import { label, parts, pick, textField, toggle, type Data, type Values } from './fields'
+import { rows, label, parts, pick, textField, toggle, type Data, type Values } from './fields'
 import { row, type Page } from './page'
 import { groupId, groupName, sessionGroups } from './sessionCatalog'
 
@@ -9,6 +9,19 @@ const groupStamp = (g: Data) => [
   label(g, 'defaultCheckoutMode', 'checkoutMode'),
   g.worktree,
 ]
+export async function creationDefaults(p: Page, groups: Data[], id: string) {
+  const group = groups.find(g => groupId(g) === id)
+  if (!group) throw Error('Refresh the group list and try again.')
+  const category = groupName(group)
+  const data = await p.optional('sessions.groups.defaults', {}, 'write').catch(error=>{
+    if (error?.code !== 'FORBIDDEN' && error?.code !== 'UNKNOWN_METHOD') throw error
+    return undefined
+  })
+  const defaults = rows(data?.defaults).find(d => d.name === category)
+  const cwd = defaults && label(defaults, 'cwd')
+  return { category, ...(cwd ? { cwd } : {}),
+    ...(typeof defaults?.worktree === 'boolean' ? { worktree: defaults.worktree } : {}) }
+}
 export async function freshGroups(p: Page, groups: Data[]) {
   const fresh = await sessionGroups(p)
   if (!fresh || JSON.stringify(fresh.map(groupStamp)) !== JSON.stringify(groups.map(groupStamp)))

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Copy } from 'lucide-react'
 import { useHQ } from '../../store'
-import { Dialog, Feedback, Row, Section, useResource } from '../ui'
+import { copy, Dialog, Feedback, Row, Section, useResource } from '../ui'
 import { useAction, Refresh } from './Workspace'
 import type { FeatureProps } from './AgentHub'
 import type { Ops } from '../../shared/types'
@@ -43,6 +43,7 @@ function StripeLink() {
   const active = useRef({ live: true, ticket: '' })
   const action = useAction()
   const wallet = data.value
+  const phrase = job?.phrase
   useEffect(() => {
     const current = active.current
     current.live = true
@@ -112,7 +113,17 @@ function StripeLink() {
                   {job.state === 'authorize' ? (
                     <>
                       <p>Confirm this phrase in Link before approving.</p>
-                      <strong>{job.phrase}</strong>
+                      {phrase && (
+                        <Row
+                          right={
+                            <button type="button" className="secondary" onClick={() => void copy(phrase)}>
+                              <Copy size={14} /> Copy phrase
+                            </button>
+                          }
+                        >
+                          <strong>{phrase}</strong>
+                        </Row>
+                      )}
                       {job.opened ? (
                         <p role="status">Finish setup in Link, then check its status here.</p>
                       ) : <button

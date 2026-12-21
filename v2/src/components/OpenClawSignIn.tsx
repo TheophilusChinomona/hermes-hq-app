@@ -39,6 +39,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
   const setup = method === 'setup'
   let destination = setup ? '' : address.trim()
   let setupPin: string | undefined
+  let limited = false
   let codeError = ''
   let addressError = ''
   if (!setup && destination) {
@@ -53,6 +54,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
       const code = openClawSetup(secret)
       destination = code.address
       setupPin = code.tlsFingerprint
+      limited = !!code.limitedAccess
       if (gateway && destination !== gateway.base)
         codeError = 'Use a code for the saved address or add a new gateway.'
     } catch (e) {
@@ -70,6 +72,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
     !addressError &&
     (!fingerprint || confirmation === accepted)
   function changeAddress(value: string) {
+    manage(false)
     inspect(undefined)
     trust('')
     checkAddress(false)
@@ -153,7 +156,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
         method,
         secret,
         gateway: gateway?.id,
-        ...(management?{management:true}:{}),
+        ...(management && !limited ? { management: true } : {}),
         ...(fingerprint ? { tlsFingerprint: fingerprint } : {}),
       })
       if (id !== attempt.current) return
@@ -323,6 +326,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
                       fail('')
                       inspect(undefined)
                       trust('')
+                      manage(false)
                       choose(id)
                     }
                   }}
@@ -340,11 +344,15 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
               maxLength={setup ? 16384 : 8192}
               value={secret}
               change={(v) => {
-                if (setup) trust('')
+                if (setup) {
+                  trust('')
+                  manage(false)
+                }
                 setSecret(v)
               }}
             />
-            {mac&&<label className="gateway-check">
+            {limited && <p className="hint">This setup code allows chat access only.</p>}
+            {mac && !limited && <label className="gateway-check">
               <input type="checkbox" checked={management} onChange={e=>manage(e.target.checked)}/>
               Request management access
             </label>}

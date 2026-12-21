@@ -71,6 +71,8 @@ export function renamePreferences(p: Preferences, before: string, after: string,
   const step = <T extends QuickStep>(s: T): T => (s.bot === before ? { ...s, bot: after } : s)
   return {
     last: key(p.last),
+    ...(p.mainBots?.[gatewayId ?? 'local'] === before
+      ? { mainBots: { ...p.mainBots, [gatewayId ?? 'local']: after } } : {}),
     appearance: {
       ...rename(p.appearance??{}, name => {
         for(const kind of ['project','files'] as const)if(name===folderKey(kind,before))return folderKey(kind,after)

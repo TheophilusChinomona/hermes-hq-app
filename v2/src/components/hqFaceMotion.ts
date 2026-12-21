@@ -1,21 +1,22 @@
+import type { HeadTheme } from '../hq/heads/head'
 import { routines } from '../hq/heads/motion'
 import type { FaceActivity } from '../shared/faceActivity'
 import { onVisibilityChange, offVisibilityChange, windowHidden } from '../windowVisibility'
 
 // Remember the last presented pose across a tool change, including the return
 // to idle. The same SVG can be recycled for a different Bot without a bridge.
-const outgoing = new WeakMap<SVGSVGElement, { seed: number; frames: Keyframe[] }>()
+const outgoing = new WeakMap<SVGSVGElement, { seed: number; theme: HeadTheme; frames: Keyframe[] }>()
 
 function pose(element: Element) {
   const { transform, opacity } = getComputedStyle(element)
   return { transform, opacity }
 }
 
-export function playHQFace(face: SVGSVGElement, activity: FaceActivity | undefined, seed: number) {
-  const parts = Array.from(face.querySelectorAll('.dh-body, .dh-face > rect'))
+export function playHQFace(face: SVGSVGElement, activity: FaceActivity | undefined, seed: number, theme: HeadTheme) {
+  const parts = Array.from(face.querySelectorAll(theme === 'hq' ? '.dh-body, .dh-face > rect' : '.dh-body, .dh-face, .dh-slits'))
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
   const previous = outgoing.get(face)
-  const from = previous?.seed === seed ? previous.frames : undefined
+  const from = previous?.seed === seed && previous.theme === theme && previous.frames.length === parts.length ? previous.frames : undefined
   outgoing.delete(face)
   let playing: Animation[] = []
   function cancel() {
@@ -26,7 +27,7 @@ export function playHQFace(face: SVGSVGElement, activity: FaceActivity | undefin
     playing = []
   }
   function stop() {
-    if (!motion.matches && face.isConnected) outgoing.set(face, { seed, frames: parts.map(pose) })
+    if (!motion.matches && face.isConnected) outgoing.set(face, { seed, theme, frames: parts.map(pose) })
     cancel()
   }
   if (!activity) {
@@ -42,7 +43,7 @@ export function playHQFace(face: SVGSVGElement, activity: FaceActivity | undefin
     }
   }
 
-  const next = routines(activity, seed)
+  const next = routines(activity, seed, theme)
   const once = activity === 'success' || activity === 'failure'
   function play(bridge?: Keyframe[]) {
     cancel()
@@ -67,6 +68,7 @@ export function playHQFace(face: SVGSVGElement, activity: FaceActivity | undefin
   function sync() {
     if (disposed || motion.matches) return cancel()
     const paused = !visible || windowHidden() || !!face.closest('[inert],[hidden]')
+    face.toggleAttribute('data-paused', paused)
     if (!paused && (!playing.length || (!once && playing[0].playState === 'finished'))) play()
     for (const animation of playing) {
       if (paused && animation.playState === 'running') animation.pause()
@@ -92,6 +94,7 @@ export function playHQFace(face: SVGSVGElement, activity: FaceActivity | undefin
   onVisibilityChange(sync)
   return () => {
     disposed = true
+    face.removeAttribute('data-paused')
     observer.disconnect()
     hidden.disconnect()
     offVisibilityChange(sync)

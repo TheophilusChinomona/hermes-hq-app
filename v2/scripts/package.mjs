@@ -113,12 +113,14 @@ try {
       : undefined,
     appCategoryType: 'public.app-category.productivity',
     icon,
-    extraResource: [unlock,reminders,words,access,actions],
+    extraResource: [unlock,reminders,words,access,actions,join(root,'assets/HermesHQScreenSetup.zip')],
     asar: { unpack: '**/tile-tools.cjs' },
     prune: false,
     darwinDarkModeSupport: true,
     extendInfo: {
       ...shareDocument(bundleID),
+      CFBundleURLTypes: [{ CFBundleURLName: bundleID + '.connect', CFBundleURLSchemes: ['hermes'] }],
+      NSAppleEventsUsageDescription: 'Control Music with your Device Access choices or open an email draft with attachments in Mail for review.',
       NSContactsUsageDescription: 'Look up contacts for Bots using only the fields enabled in Device Access.',
       NSLocationUsageDescription: 'Share this Mac’s location with Bots at the precision chosen in Device Access.',
       NSLocationWhenInUseUsageDescription: 'Share this Mac’s location when enabled in Device Access.',
@@ -155,7 +157,7 @@ try {
     await mkdir(join(bundle, 'Contents/Helpers'), { recursive: true })
     execFileSync('/usr/bin/ditto', [source, nested])
     // Keep the independently sandboxed Catalyst helper's own entitlements.
-    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', bundle], {
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', '--preserve-metadata=entitlements', bundle], {
       stdio: 'inherit',
     })
   }

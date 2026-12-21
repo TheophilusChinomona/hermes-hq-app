@@ -15,7 +15,7 @@ test('delivery compares the original cursor, clock, role and private display fla
   assert.deepEqual([...delivered([entry,{...entry,id:'b'}],[{...echo,input_id:'b'}])],['b'])
   assert.equal(delivered([{...entry,after:undefined}],[{...echo,timestamp:entry.time-1}]).size,0)
   assert.equal(delivered([{...entry,submitted:sendDigest('Yes\n@file:one')}],[echo]).size,0)
-  assert.deepEqual([...delivered([{...entry,files:['one'],submitted:sendDigest('Yes\n@file:one')}],[{...echo,text:'Yes\r\n@file:one'}])],['a'])
+  assert.deepEqual([...delivered([{...entry,files:['one'],submitted:sendDigest('Yes\n@file:one')}],[{...echo,text:'Yes\r\n@file:one',input_id:'a'}])],['a'])
 })
 test('a gateway five minutes behind can confirm a newer message but not a copied old one', () => {
   const afterAt = entry.time - 301_000
@@ -34,4 +34,22 @@ test('delivery rejects a stale, replaced, cancelled or unrelated acknowledgement
   assert.ok(!acknowledged(send,{...ack,status:'unknown'}))
   assert.ok(!acknowledged(send,{...ack,admission_id:'other'}))
   assert.ok(!acknowledged({...send,sid:'different'},ack))
+})
+
+test('a foreign or contradictory admission never settles an identical reply by text', () => {
+  const send = { ...entry, admission: 'ours' }
+  assert.equal(delivered([entry], [{ ...echo, admission_id: 'foreign' }]).size, 0)
+  assert.equal(delivered([send], [{ ...echo, admission_id: 'foreign', input_id: entry.id }]).size, 0)
+  assert.equal(delivered([send], [{ ...echo, admission_id: 'ours', input_id: 'other' }]).size, 0)
+  assert.deepEqual([...delivered([send], [{ ...echo, admission_id: 'ours' }])], [entry.id])
+  assert.deepEqual([...delivered([entry], [{ ...echo, admission_id: 'new', input_id: entry.id }])], [entry.id])
+})
+
+
+test('a matching digest without delivery IDs stays uncertain on current submissions', () => {
+  const doubtful = new Set<string>()
+  const current = {...entry, submitted: sendDigest('Yes')}
+  assert.equal(delivered([current], [echo], doubtful).size, 0)
+  assert.deepEqual([...doubtful], ['a'])
+  assert.deepEqual([...delivered([current], [{...echo, input_id:'a'}])], ['a'])
 })

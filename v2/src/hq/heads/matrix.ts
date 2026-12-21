@@ -170,7 +170,7 @@ export function matrixMarkup(head: Head, accent: string, id: string, size: numbe
       <rect width="${grid}" height="${grid}" fill="${hole}"/>
       <g mask="url(#${id}eyes)">
         <rect width="${grid}" height="${grid}" fill="url(#${id}lamp)"/>
-        <rect width="${grid}" height="${grid}" fill="url(#${id}hot)"/>
+        <rect class="dh-glint" width="${grid}" height="${grid}" fill="url(#${id}hot)"/>
         ${pose ? `<g class="dh-flare" transform="scale(${grid/20})" color="${flare}" fill="currentColor">${effect(pose)}</g>` : ''}
       </g>
     </g>

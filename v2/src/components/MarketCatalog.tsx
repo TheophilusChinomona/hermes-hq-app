@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { Listing } from '../../electron/marketplace'
+import { pluginSource } from '../shared/checkins'
+import { brainPlugin } from '../shared/gbrain'
 import { useHQ } from '../store'
 import { AgentSearch } from './agent/Config'
 import { InstallPlugin } from './agent/InstallPlugin'
@@ -11,14 +13,28 @@ const tier = (r: Listing) =>
     .filter(Boolean)
     .join(' · ')
 
+const hqEntries = [
+  { name: 'Proactivity', identifier: pluginSource, category: 'Automation',
+    description: 'Check-ins can read recent chats and connected apps and suggest work. Enable them in Check-ins after installation.' },
+  { name: 'GBrain', identifier: 'mrcharlesiv/hermes-hq-plugins/' + brainPlugin, category: 'Memory',
+    description: 'Read GBrain on the Hermes computer. Results may reach the Bot’s model. Writes and automatic recall start off.' },
+]
+type HQEntry = typeof hqEntries[number]
+
 export function MarketCatalog({ profile, inspect }: { profile: string; inspect: (id: string) => void }) {
   const [tick, reload] = useState(0)
   const market = useResource(() => window.hq.call('marketplace', { refresh: tick > 0 }), [tick], true)
   const [query, type] = useState('')
   const [kind, filter] = useState('')
-  const [trust, limit] = useState('')
-  const [category, pick] = useState('')
-  const [tag, select] = useState('')
+  const [facets, refine] = useState({ trust: [] as string[], category: [] as string[], tag: [] as string[] })
+  const { trust, category, tag } = facets
+  function toggle(key: keyof typeof facets, value: string) {
+    if (!value) return
+    const list = facets[key]
+    refine({ ...facets, [key]: list.includes(value) ? list.filter(v => v !== value) : [...list, value] })
+    go(1)
+  }
+  const [hq, viewHQ] = useState<HQEntry>()
   const [sort, order] = useState('Featured')
   const [page, go] = useState(1)
   const [detail, open] = useState<Listing>()
@@ -26,16 +42,16 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
   const readonly = useHQ((s) => s.host?.readOnly)
   const { categories, tags } = useMemo(() => {
     const data = (market.value?.rows || []).filter((r) => !kind || r.kind === kind)
-    return { categories: choices(data.map((r) => r.category)), tags: choices(data.flatMap((r) => r.tags)) }
+    return { categories: choices([...data.map((r) => r.category), ...(kind === 'Skill' ? [] : hqEntries.map(r => r.category))]), tags: choices(data.flatMap((r) => r.tags)) }
   }, [market.value, kind])
   const matches = useMemo(() => {
     const terms = query.trim().toLowerCase().split(/\s+/)
     const result = (market.value?.rows || []).filter((r) => {
       if (
         (kind && kind !== r.kind) ||
-        (trust && trust !== r.tier) ||
-        (category && category !== r.category) ||
-        (tag && !r.tags.includes(tag))
+        (trust.length && !trust.includes(r.tier)) ||
+        (category.length && !category.includes(r.category)) ||
+        (tag.length && !tag.some(t => r.tags.includes(t)))
       )
         return false
       const label = [r.name, r.author, r.category, r.source, r.identifier, r.description, ...r.tags]
@@ -65,6 +81,17 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
     set(v)
     go(1)
   }
+  const ours = kind === 'Skill' || trust.length || tag.length ? [] : hqEntries.filter(item =>
+    (!category.length || category.includes(item.category)) && query.trim().toLowerCase().split(/\s+/)
+      .every(word => ['HQ', item.name, item.identifier, item.category, item.description].join(' ').toLowerCase().includes(word)))
+  const browsing = !query.trim() && !kind && !trust.length && !category.length && !tag.length && sort === 'Featured' && current === 1
+  if (hq) return <Section title={hq.name + ' · HQ beta'}>
+    <Row action={() => { viewHQ(undefined); done(false) }}>Back to catalog</Row>
+    <p className="gateway-text">{hq.description}</p>
+    <Row detail={hq.identifier}>HQ source · Outside the Nous review program</Row>
+    {installed ? <p role="status">Installed for @{profile}. Check whether Hermes needs a restart.</p> :
+      !readonly && <InstallPlugin profile={profile} source={hq.identifier} done={() => done(true)} />}
+  </Section>
   if (detail)
     return (
       <Section title={detail.name}>
@@ -111,15 +138,14 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
           ]}
           change={(v) => {
             choose(filter)(v)
-            pick('')
-            select('')
+            refine({ trust, category: [], tag: [] })
           }}
         />
         <Select
           label="Catalog trust"
-          value={trust}
+          value=""
           options={[['', 'All sources'], 'Official', 'Certified', 'Community']}
-          change={choose(limit)}
+          change={v => toggle('trust', v)}
         />
         <Select
           label="Sort catalog"
@@ -129,20 +155,41 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
         />
         <Select
           label="Catalog category"
-          value={category}
+          value=""
           options={[['', 'All categories'], ...categories]}
-          change={choose(pick)}
+          change={v => toggle('category', v)}
         />
         {!!tags.length && (
           <Select
             label="Catalog tag"
-            value={tag}
+            value=""
             options={[['', 'Tags and tools'], ...tags]}
-            change={choose(select)}
+            change={v => toggle('tag', v)}
           />
         )}
       </div>
+      <div className="agent-actions left">
+        {(['trust','category','tag'] as const).flatMap(key => facets[key].map(value =>
+          <button key={key + value} className="secondary" aria-label={'Remove ' + key + ' filter ' + value}
+            onClick={() => toggle(key, value)}>{value} ×</button>))}
+        {!!(trust.length || category.length || tag.length) &&
+          <button className="link" onClick={() => { refine({ trust: [], category: [], tag: [] }); go(1) }}>Clear filters</button>}
+      </div>
       <Feedback {...market} />
+      {browsing && <>
+        <p className="agent-banner">Review the source and permissions before installing for @{profile}.</p>
+        {(['Plugin','Skill'] as const).map(type => {
+          const picks = matches.filter(row => row.kind === type && (type === 'Skill' ? row.stars : row.featured))
+          if (type === 'Skill') picks.sort((a,b) => (b.stars || 0) - (a.stars || 0))
+          return picks.length > 0 && <Section key={type} title={type === 'Skill' ? 'Popular skills' : 'Featured plugins'}>
+            {picks.slice(0, 3).map(row => <Row key={row.identifier} detail={tier(row)} action={() => open(row)}>{row.name}</Row>)}
+          </Section>
+        })}
+      </>}
+      {ours.length > 0 && <Section title="From HQ">
+        {ours.map(item => <Row key={item.identifier} detail={item.category + ' · Beta'} action={() => viewHQ(item)}>{item.name}</Row>)}
+        <p className="gateway-text">HQ publishes these plugins separately. Nous has not reviewed them.</p>
+      </Section>}
       {market.value?.unavailable.map((w) => (
         <p key={w} role="alert">
           {w}
@@ -166,7 +213,7 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
             detail={[tier(r), r.description.slice(0, 130)].filter(Boolean).join(' · ')}
           />
         ))}
-        {!matches.length && !market.loading && <Row>No matching skills or plugins.</Row>}
+        {!matches.length && !ours.length && !market.loading && <Row>No matching skills or plugins.</Row>}
         {current > 1 && <Row action={() => go(current - 1)}>Previous page</Row>}
         {current * 20 < matches.length && <Row action={() => go(current + 1)}>Next page</Row>}
       </Section>

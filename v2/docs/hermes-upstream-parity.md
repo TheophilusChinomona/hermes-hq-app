@@ -33,7 +33,7 @@ Resolving a released turn takes two, **Review** then **End reply**. Pins, search
 
 ## Repeat the review
 
-From the repository root, run the following commands. The first uses the published GitHub release and verifies the pinned tag, including annotated tags. It exits 0 for a match, 2 for a newer release and 1 when verification fails. The second command tests that behavior offline.
+From the private repository root, run the following commands. The first uses the published GitHub release and verifies the pinned tag, including annotated tags. It exits 0 for a match, 2 for a newer release and 1 when verification fails. The second command tests that behavior offline.
 
 ```sh
 python3 -B v2/scripts/hermes-upstream-audit.py --check-latest

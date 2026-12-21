@@ -27,7 +27,7 @@ export type Toolkit = {
   status: string
   custom: boolean
 }
-export type AppAccount = { id: string; status: string; alias: string; created: string }
+export type AppAccount = { canIdentify?: boolean; id: string; status: string; alias: string; created: string }
 export function serviceLink(s: unknown) {
   const page = authorizationPage(s)
   if (!/^(?:[a-z0-9-]+\.)*composio\.dev$/.test(page.host))
@@ -71,11 +71,23 @@ function items(body: Record<string, unknown>) {
   return body.items.map(record)
 }
 export function aliasName(s: string) {
-  const alias = string(s).trim().toLowerCase().replace(/\s+/g, '-')
-  if (alias && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(alias))
-    throw Error('Use up to 32 letters, numbers and dashes.')
+  const alias = string(s).toLowerCase().replace(/[^a-z0-9_\s-]/g, '').replace(/[_\s-]+/g, '-')
+    .replace(/^-/, '').slice(0, 32).replace(/-$/, '')
+  if (string(s).trim() && !alias) throw Error('Enter an account name with letters or numbers.')
   return alias
 }
+const identities = new Map<string, [string, Record<string, string>]>([
+  ['googledrive', ['GOOGLEDRIVE_GET_ABOUT', { fields: 'user' }]],
+  ['notion', ['NOTION_GET_ABOUT_ME', {}]],
+  ['clickup', ['CLICKUP_GET_AUTHORIZED_USER', {}]],
+  ['salesforce', ['SALESFORCE_GET_USER_INFO', {}]],
+  ['gmail', ['GMAIL_GET_PROFILE', { user_id: 'me' }]],
+  ['googlecalendar', ['GOOGLECALENDAR_GET_CALENDAR', { calendar_id: 'primary' }]],
+  ['linear', ['LINEAR_GET_CURRENT_USER', {}]],
+  ['outlook', ['OUTLOOK_OUTLOOK_GET_PROFILE', { user_id: 'me' }]],
+  ['github', ['GITHUB_GET_THE_AUTHENTICATED_USER', {}]],
+])
+class CallbackRejected extends Error {}
 export class ComposioApi {
   constructor(private fetcher: typeof fetch = (...args) => fetch(...args)) {}
   private async send(
@@ -103,6 +115,13 @@ export class ComposioApi {
       throw Error('Could not reach Composio. Check the connection and try again.')
     })
     if (!response.ok || response.redirected) {
+      if (!response.redirected && record(body).callback_url && [400, 422].includes(response.status)) {
+        // Limit the error body too. Only a callback validation error permits a second link request.
+        const error = await responseJSON(new Response(response.body), 16000).catch(() => ({}))
+        const reason = JSON.stringify(error)
+        if (/callback(?:_url| URL)/i.test(reason) && /invalid|unsupported|not (?:allowed|supported|permitted)|unknown field|unexpected|extra_forbidden/i.test(reason))
+          throw new CallbackRejected()
+      }
       await response.body?.cancel().catch(() => {})
       throw Error(
         response.status === 401 || response.status === 403
@@ -179,12 +198,35 @@ export class ComposioApi {
     })
     return { results, next: response.next_cursor != null ? String(response.next_cursor) : '' }
   }
+  async identity(p: Project, slug: string, account: string) {
+    const lookup = identities.get(slug)
+    if (!lookup) throw Error('This app cannot report account details.')
+    const [tool, args] = lookup
+    const answer = await this.send(p.key, '/api/v3/tools/execute/' + tool, undefined, 'POST', {
+      user_id: p.userId, connected_account_id: identifier(account), arguments: args,
+    })
+    if (answer.successful !== true) throw Error('Could not verify the account.')
+    const data = record(answer.data), response = record(data.response_data)
+    const notion = record(record(record(response.bot).owner).user)
+    const calendar = record(data.calendar_data)
+    for (const row of [record(data.user), response, data, record(notion.person), notion, calendar]) {
+      for (const value of [row.email, row.emailAddress, row.mail, row.userPrincipalName, row.id, row.summary]) {
+        if (typeof value === 'string' && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
+          return clean(value)
+      }
+    }
+    for (const row of [record(data.user), notion, response, data]) {
+      const name = clean(row.displayName || row.name || row.login || row.username)
+      if (name && name.length <= 120 && !/[\x00-\x1f]/.test(name)) return name
+    }
+    throw Error('The app did not report an identity.')
+  }
   async detail(p: Project, slug: string) {
     const target = identifier(slug)
     const current = await this.catalog(p, '', '', false, slug)
     const app = current.results.find((r) => r.slug === slug)
     if (!app) throw Error('Choose an app from this project.')
-    const [accounts, tools] = await Promise.all([
+    const [accounts, tools, configs] = await Promise.all([
       this.send(p.key, '/api/v3.1/connected_accounts', {
         user_ids: p.userId,
         toolkit_slugs: target,
@@ -193,6 +235,7 @@ export class ComposioApi {
         limit: '50',
       }),
       this.send(p.key, '/api/v3/tools', { toolkit_slug: target, limit: '50' }).catch(() => undefined),
+      app.custom ? this.send(p.key, '/api/v3/auth_configs', { limit: '200' }).catch(() => undefined) : undefined,
     ])
     const rows: AppAccount[] = items(accounts)
       .filter(
@@ -204,11 +247,13 @@ export class ComposioApi {
       .map((r) => ({
         id: identifier(r.id ?? r.nanoid),
         status: string(r.status).toUpperCase(),
+        canIdentify: identities.has(target) && r.user_id === p.userId && record(r.toolkit).slug === target,
         alias: clean(r.alias),
         created: clean(r.created_at ?? r.createdAt),
       }))
     return {
-      app,
+      app: { ...app, custom: app.custom && !(configs && Array.isArray(configs.items) && items(configs).some(row =>
+        string(row.status).toUpperCase() !== 'DISABLED' && record(row.toolkit).slug === target)) },
       accounts: rows,
       tools: tools
         ? items(tools)
@@ -217,11 +262,16 @@ export class ComposioApi {
         : undefined,
     }
   }
-  async link(p: Project, slug: string, alias: string) {
+  async link(p: Project, slug: string, alias: string, callback?: string) {
     const dir = alias ? sessions : '/api/v3/tool_router/session'
     const data = await this.send(p.key, dir + '/' + identifier(p.sessionId) + '/link', undefined, 'POST', {
       toolkit: identifier(slug),
+      ...(callback ? { callback_url: callback } : {}),
       ...(alias ? { alias: aliasName(alias) } : {}),
+    }).catch(async error => {
+      if (!(error instanceof CallbackRejected) || !callback) throw error
+      return this.send(p.key, dir + '/' + identifier(p.sessionId) + '/link', undefined, 'POST',
+        { toolkit: identifier(slug), ...(alias ? { alias: aliasName(alias) } : {}) })
     })
     return { page: serviceLink(data.redirect_url), account: identifier(data.connected_account_id) }
   }

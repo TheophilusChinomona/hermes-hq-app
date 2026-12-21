@@ -250,6 +250,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
   const [access, protect] = useState(start === 'access')
   const [client, setClient] = useState('')
   const [secret, setSecret] = useState('')
+  const [older, showOlder] = useState<SignInOptions>()
   const [options, discovered] = useState<SignInOptions>()
   const [passwordMode, setPasswordMode] = useState(false)
   const [username, setUsername] = useState('')
@@ -273,7 +274,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
       const focus = body.current?.querySelector<HTMLInputElement>('[data-next]') ?? submit.current
       focus?.focus()
     }
-  }, [pending, options, passwordMode, guide, access])
+  }, [pending, options, passwordMode, guide, access, older])
 
   useEffect(() => {
     if (error) alert.current?.scrollIntoView({ block: 'nearest' })
@@ -301,6 +302,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
       wait('cancel')
       setPassword('')
       setSecret('')
+      showOlder(undefined)
       if (access) discovered(undefined)
       void window.hq
         .call('gatewayCancel', undefined)
@@ -309,6 +311,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
     } else if (pending) return
     else if (guide === 'welcome') cancel()
     else if (guide) help(undefined)
+    else if (older) showOlder(undefined)
     else if (options) {
       fail('')
       setOpenClawMatch('')
@@ -340,11 +343,14 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
       if (!options) {
         const found = await window.hq.call('gatewayProbe', { address: address.trim(), access: service })
         if (attempt.current !== id) return
+        showOlder(undefined)
         if (found.openClaw) {
           setAddress(found.address)
           setOpenClawMatch(found.address.replace(/^http(s?):/i, 'ws$1:'))
           setSecret('')
           fail('This address is an OpenClaw gateway, not Hermes. Connect with OpenClaw instead.')
+        } else if (found.olderRelease) {
+          showOlder(found)
         } else if (found.protected) {
           setAddress(found.address)
           protect(true)
@@ -373,6 +379,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
     } catch (e) {
       if (attempt.current !== id) return
       const message = errorText(e)
+      showOlder(undefined)
       setPassword('')
       const accessError = /Cloudflare|Access administrator|service token/i.test(message)
       if (!options || accessError) {
@@ -428,10 +435,10 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
         ) : (
           <>
             <button className="secondary" onClick={back}>
-              {options || access ? 'Back' : 'Cancel'}
+              {options || access || older ? 'Back' : 'Cancel'}
             </button>
             <button ref={submit} className="primary" type="submit" form={form} disabled={!ready}>
-              {!options ? (
+              {older ? 'Check again' : !options ? (
                 <>
                   {access ? 'Check access' : 'Continue'} <ArrowRight size={16} />
                 </>
@@ -451,7 +458,22 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
       }
     >
       <div className="dialog-body" ref={body}>
-        {guide ? (
+        {older?.olderRelease && !pending ? (
+          <form id={form} onSubmit={e => { e.preventDefault(); void proceed() }}>
+            <h3>Update Hermes</h3>
+            <p className="gateway-instructions" role="status">
+              This gateway runs the {older.olderRelease.date} release. Some features need Hermes 2026.9.21 or later.
+              {older.olderRelease.canUpdate ? ' Run “hermes update” on the gateway computer, then check again.'
+                : ' Update Hermes with the tool used to install it, then check again.'}
+            </p>
+            {error && <p ref={alert} role="alert" className="error">{error}</p>}
+            {!older.outdated && <button className="secondary" type="button" onClick={() => {
+              discovered(older)
+              setPasswordMode(!older.browser)
+              showOlder(undefined)
+            }}>Continue anyway</button>}
+          </form>
+        ) : guide ? (
           <AddressHelp onCopy={setMessageCopied} />
         ) : (
           <form
@@ -524,6 +546,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                     </p>
                     <Field
                       label="Gateway username"
+                      autoComplete="username"
                       data-next={!username || undefined}
                       maxLength={512}
                       value={username}
@@ -531,6 +554,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                     />
                     <Field
                       label="Gateway password"
+                      autoComplete="current-password"
                       data-next={!!username || undefined}
                       type="password"
                       maxLength={8192}

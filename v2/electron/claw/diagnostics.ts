@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { record } from '../../src/shared/identity'
-import { date, label, parts, pretty, rows, safe, scrub, strings, text } from './fields'
+import { pick, toggle, textField, date, label, parts, pretty, rows, safe, scrub, strings, text } from './fields'
 import { body, row, screen, type Page } from './page'
 
 function formatLog(line: string) {
@@ -56,6 +57,7 @@ function feed() {
   }
 }
 export async function diagnostics(p: Page) {
+  advanced(p)
   if (p.can('logs.tail'))
     p.group('Logs', [
       row(
@@ -124,4 +126,60 @@ export async function diagnostics(p: Page) {
       ),
     )
   })
+}
+
+// Keep the manual console on named diagnostic reads. The renderer cannot
+// request methods, inject parameters or bypass a mutation's review flow.
+function advanced(p: Page) {
+  const reads = [
+    ['diagnostics.lanes','Lanes'], ['diagnostics.stability','Stability'],
+    ['last-heartbeat','Last heartbeat'], ['commands.list','Commands'],
+    ['health','Health'], ['status','Status'], ['system.info','System information'],
+  ].filter(([method]) => p.can(method))
+  const inspect = (method:string, title:string) => screen(title, async (page)=>{
+    const params = method === 'commands.list' ? {includeArgs:true} :
+      method === 'diagnostics.stability' ? {limit:40} : method === 'health' ? {probe:false} : {}
+    const data = await page.call(method, params)
+    if (method === 'diagnostics.lanes') page.refreshAfter = 5000
+    page.group('Response',[body(title,pretty(data))])
+  })
+  p.group('Diagnostics',[
+    ...reads.filter(([method])=>!['health','status','system.info'].includes(method)).map(([method,title])=>row(title,method,p.link('View ' + title.toLowerCase(),inspect(method,title)))),
+    !!reads.length && row('Manual RPC','Read-only diagnostic methods',p.link('Run diagnostic',v=>{
+      const match = reads[Number(v.index)]
+      if (!match) throw Error('Choose an available diagnostic.')
+      return inspect(match[0],match[1])
+    },[pick('index','Method',reads.map(([name],i)=>[String(i),name]))])),
+    !!p.wire.recentEvents && row('Connection events','Most recent 100 events, without payloads.',
+      p.link('Event log',screen('Event log',page=>{
+        page.refreshAfter = 5000
+        const entries = page.wire.recentEvents?.() ?? []
+        page.group('Newest first', entries.length ? entries.map(e=>row(e.name,date(e.at))) : [row('No events on this connection.')])
+      }))),
+  ])
+  p.group('Profiling', ([
+    ['CPU profile','diagnostics.cpuProfile',{}],
+    ['Heap profile','diagnostics.heapProfile',{durationMs:5000}],
+    ['Heap snapshot','diagnostics.heapSnapshot',{reason:'hermes-hq-diagnostics'}],
+  ] as const).map(([name,method,params])=>{
+    const snapshot = method === 'diagnostics.heapSnapshot'
+    const action = p.operation('Capture ' + name,method,[],snapshot ?
+      'Write a memory snapshot on the gateway. It may contain private data and temporarily pause the gateway.' :
+      'Profile the gateway for five seconds. This can slow active sessions.',params,{
+        danger:snapshot, sensitive:true, timeout:45000,
+        done:result=>({notice:'Capture complete.', next:screen(name,page=>page.group('Result',[
+          body(name,snapshot ? parts(result.path,result.bytes) || 'Saved on gateway' : pretty(result)),
+        ]))}),
+      })
+    return !!action && row(name,'',action)
+  }))
+  const actions = [
+    p.operation('Set heartbeats','set-heartbeats',[toggle('enabled','Enable heartbeats')],
+      'Change gateway heartbeat scheduling.',v=>({enabled:v.enabled==='true'})),
+    p.operation('Send system event','system-event',[textField('text','Event text')],
+      'Queue a system event on this gateway.',v=>({text:v.text,idempotencyKey:randomUUID()})),
+    p.operation('Wake gateway','wake',[textField('text','Wake message'),pick('mode','When',['now','next-heartbeat'])],
+      'Trigger a gateway wake with this message.',v=>({text:v.text,mode:v.mode})),
+  ]
+  if (actions.some(Boolean)) p.group('Gateway actions',[row('Scheduling and events','',...actions)])
 }

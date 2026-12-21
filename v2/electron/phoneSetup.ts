@@ -66,6 +66,8 @@ export async function setupStatus(
       })
     if (number?.country && outbound?.countries.length && !outbound.countries.includes(number.country))
       checks.push({ label: 'This profile does not allow calls to ' + number.country + '.', ok: false })
+    if (assistant && !assistant.compatible)
+      checks.push({ label: 'Realtime models may ignore call instructions or guidance', ok: false })
     if (assistant?.interruptions === false)
       checks.push({ label: 'Recipient interruptions are off in samplehost', ok: false })
   }
@@ -93,7 +95,8 @@ export async function planSetup(api: samplehost, account: PhoneAccount, choices:
   if (assistant !== 'new' && !directory.assistants.some((a) => a.id === assistant))
     throw Error('Select a phone assistant.')
   const agent = assistant === 'new' ? undefined : await api.assistant(assistant)
-  if (agent && (!agent.enabled || !agent.compatible))
+  const optimize = !!agent && choices.optimize === true
+  if (agent && !agent.enabled)
     throw Error('Choose a telephony assistant that supports live instructions or create one.')
   const create = connection === 'new'
   const repair = !create && choices.repair === true
@@ -128,7 +131,9 @@ export async function planSetup(api: samplehost, account: PhoneAccount, choices:
       ? ['Link ' + line.from + ' to this connection. This also changes incoming call routing.']
       : []),
     agent ? 'Use ' + agent.name : 'Create HQ Bot Caller with telephony enabled.',
-    ...(agent?.interruptions === false
+    ...(agent && !agent.compatible ? ['Realtime models may ignore call instructions or live guidance.'] : []),
+    ...(optimize ? ['Optimize this shared assistant everywhere. Use Flux transcription, interruptions, noise suppression, pickup and idle timing, and a 30-minute limit.'] : []),
+    ...(!optimize && agent?.interruptions === false
       ? ['Recipient interruptions are off for this assistant in samplehost.']
       : []),
     'Audio recording ' +
@@ -145,6 +150,7 @@ export async function planSetup(api: samplehost, account: PhoneAccount, choices:
     number,
     line,
     agent,
+    optimize,
     before,
     app,
     webhook,
@@ -179,17 +185,18 @@ export async function planSetup(api: samplehost, account: PhoneAccount, choices:
         throw Error('Check the voice profile and event URL in samplehost.')
       guard()
       const assistantID = agent?.id ?? (await api.createAssistant(recording, randomUUID()))
-      if (agent && agent.recording !== recording) {
+      if (agent && (optimize || agent.recording !== recording)) {
         guard()
-        await api.setRecording(agent, recording, randomUUID(), guard)
+        await api.setRecording(agent, recording, randomUUID(), guard, optimize)
       }
       const verified = await api.assistant(assistantID)
       if (
         !verified.enabled ||
-        !verified.compatible ||
+        (optimize && (verified.interruptions !== true || verified.transcriptionModel !== 'deepgram/flux' ||
+          verified.telephony.noise_suppression !== 'aicoustics' || verified.telephony.greeting_delay_ms !== 400)) ||
         verified.recording !== recording ||
         verified.name !== (agent?.name ?? 'HQ Bot Caller') ||
-        (agent && (verified.model !== agent.model || verified.interruptions !== agent.interruptions))
+        (agent && (verified.model !== agent.model || (!optimize && verified.interruptions !== agent.interruptions)))
       )
         throw Error('Check telephony and recording on the phone assistant.')
       guard()
@@ -227,7 +234,6 @@ export async function verifyPhone(api: samplehost, account: PhoneAccount) {
     line.connection !== saved.connection ||
     agent.name !== saved.label ||
     !agent.enabled ||
-    !agent.compatible ||
     agent.recording !== saved.recording ||
     connection.name !== saved.connectionName ||
     !!account.callback !== saved.questions

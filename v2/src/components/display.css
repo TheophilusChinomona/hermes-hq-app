@@ -30,3 +30,4 @@
 .capture-setup .dialog-body{line-height:1.55;overflow-wrap:anywhere}
 .capture-setup p{margin:0 0 10px}
 
+.display-paste{width:100%;resize:vertical;max-height:40vh}

@@ -3,7 +3,7 @@ import {Terminal} from '@xterm/xterm'
 import {FitAddon} from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import {errorText} from '../../shared/identity'
-import {maxKeys,type Face,type ShellPhase,type ShellRequest} from '../../shared/shells'
+import {maxKeys,shellCopyOffer,type Face,type ShellPhase,type ShellRequest} from '../../shared/shells'
 
 export type ScreenStatus={phase:ShellPhase;message:string}
 export type ScreenActions={clear:()=>void;copy:()=>string;send:(s:string)=>void;paste:(s:string)=>void;focus:()=>void;retry:()=>void}
@@ -26,6 +26,7 @@ type Props={
   page:string;id:string;name:string;size:number;face:Face;selected:boolean
   api:MutableRefObject<Map<string,ScreenActions>>
   mode:Mode;reset:()=>void
+  onCopyOffer?:(value:string)=>void
   onStatus:(s:ScreenStatus)=>void;onError:(s:string)=>void;onPaste:(s:string)=>void
 }
 export function Screen(props:Props){
@@ -46,7 +47,14 @@ export function Screen(props:Props){
   term.loadAddon(fitter)
   term.open(el)
   // A program printing terminal control sequences has no clipboard grant.
-  const block=term.parser.registerOscHandler(52,()=>true)
+  const block=term.parser.registerOscHandler(52,payload=>{
+    const target=handlers.current
+    if(!disposed && ready && target.selected && target.onCopyOffer && document.hasFocus() && !document.hidden){
+      const value=shellCopyOffer(payload)
+      if(value)target.onCopyOffer(value)
+    }
+    return true
+  })
   let disposed=false
   let ready=false
   const error=(e:unknown)=>{if(!disposed)handlers.current.onError(errorText(e)||'Couldn’t reach the shell.')}

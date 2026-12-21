@@ -3,6 +3,7 @@ import {
   chatLink,
   records,
   repeatRules,
+  customRepeat,
   taskGoal,
   taskLog,
   taskOffers,
@@ -56,6 +57,12 @@ export type HQTask = Omit<TaskFields, 'status'> & {
   made?: { id: string; title: string; kind: string; ref: string; by?: string }[]
   choices?: string[]
   created_at?: string
+  queued?: boolean
+  suggestedTitle?: string
+  watch?: string
+  pageAt?: string
+  nextCheck?: string
+  from?: string
   sourceProfile?: string
   createdBy?: string
   done_at?: string
@@ -69,9 +76,13 @@ export type TaskList = {
   goals?: ListedGoal[]
   teams?: boolean
   settings?: TaskPreferences
+  ideaConnectors?: { id: string; name: string; bots: string[] }[]
   ideas?: Suggestion[]
   offers?: (TaskOffer & { summary?: string })[]
   repeats?: string[]
+  customRepeat?: boolean
+  offline?: boolean
+  pendingEdits?: {key:string; title:string; fields:TaskFields; blocked?:boolean}[]
   warning?: string
   files?: boolean
   fields?: boolean
@@ -87,6 +98,7 @@ export type TaskDocumentInput = DocumentTarget & (
 )
 export type TaskChatRequest = DocumentTarget & { bot:string }
 export type TaskDocumentOps = {
+  discardTaskEdit: [{key:string},void]
   taskChat:[TaskChatRequest,HQTask]
   taskDocument:[TaskDocumentInput, {list?:TaskList;preview?:import('./types').FilePreview}]
 }
@@ -110,7 +122,7 @@ export type TaskOps = {
   tasks: [{ profile: string }, TaskList]
   taskListCreate: [{ profile: string; rev: number; name: string }, { id: string; name: string }]
   taskCreate: [{ profile: string; fields: TaskFields; timezone?: string }, HQTask]
-  taskUpdate: [{ profile: string; id: string; rev: number; fields: TaskUpdate; timezone?: string }, HQTask]
+  taskUpdate: [{ profile: string; id: string; rev: number; exactRevision?: boolean; fields: TaskUpdate; timezone?: string }, HQTask]
 }
 
 function step(input: unknown): Step {
@@ -167,6 +179,7 @@ export function normalizeTask(input: unknown): HQTask {
   const status = t.status
   const page = record(t.page)
   const offer = record(t.offer)
+  const from = record(record(t.source).from)
   return {
     ...(offer.kind === 'done'
       ? {
@@ -181,6 +194,12 @@ export function normalizeTask(input: unknown): HQTask {
     id,
     rev,
     title: t.title,
+    ...(t.suggested_for_title === t.title && string(t.suggested_title).trim() && t.suggested_title !== t.title &&
+      string(t.suggested_title).length <= 200 ? { suggestedTitle: string(t.suggested_title) } : {}),
+    watch: string(t.watch),
+    pageAt: string(t.page_at),
+    nextCheck: string(t.next_check),
+    from: [from.app, from.who, from.at, from.ref, from.link].map(string).filter(Boolean).join(' · '),
     notes: string(t.notes),
     who: t.who === 'bot' || t.who === 'together' ? t.who : 'me',
     bot: string(t.bot) || null,
@@ -248,9 +267,15 @@ export function normalizeTaskList(input: unknown): TaskList {
     settings,
     goals: Array.isArray(data.goals) ? data.goals.map(listedGoal) : undefined,
     teams: data.goal_bots === true,
+    customRepeat: data.custom_repeat === true,
     repeats: Array.isArray(data.repeats)
       ? data.repeats.map(string).filter((r) => repeatRules.includes(r))
       : [],
+    ideaConnectors: records(record(data.available_sources).connectors).flatMap(app => {
+      const id = string(app.id)
+      if (!/^(mcp|composio):.+/.test(id)) return []
+      return [{ id, name: string(app.name) || id, bots: Array.isArray(app.bots) ? app.bots.map(string).filter(Boolean) : [] }]
+    }),
     ideas: Array.isArray(data.suggestions)
       ? records(data.suggestions).map((i) => ({
           id: string(i.id),
@@ -268,7 +293,10 @@ export function normalizeTaskList(input: unknown): TaskList {
           const id = string(s.id),
             name = string(s.name)
           return id && name
-            ? [{ id, name, today: s.today !== false, ...(string(s.color) ? { color: string(s.color) } : {}) }]
+            ? [{ id, name, today: s.today !== false, ...(string(s.color) ? { color: string(s.color) } : {}),
+                ...(string(s.icon) && { icon: string(s.icon) }), ...(string(s.bot) && { bot: string(s.bot) }),
+                ...(s.adds === 'ask' || s.adds === 'auto' ? { adds: s.adds as 'ask' | 'auto' } : {}),
+                ...(string(s.checked_at) && { checked_at: string(s.checked_at) }) }]
             : []
         })
       : undefined,
@@ -322,7 +350,7 @@ export function serializeTaskFields(input: unknown): TaskUpdate {
   }
   if ('repeat' in raw) {
     out.repeat = raw.repeat === null ? null : text(raw.repeat, 32)
-    if (out.repeat !== null && !repeatRules.includes(out.repeat))
+    if (out.repeat !== null && !repeatRules.includes(out.repeat) && !customRepeat.test(out.repeat))
       throw new Error('Choose a supported repeat interval.')
   }
   if ('position' in raw) {

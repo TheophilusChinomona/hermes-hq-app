@@ -1,3 +1,4 @@
+import { PageActionField } from './PageActionField'
 import { placeTone } from '../icons/catalog'
 import { createPortal } from 'react-dom'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -24,7 +25,7 @@ import {
 import { errorText } from '../shared/identity'
 import { taskChatTarget, taskRequest, type HQTask, type TaskDocumentInput, type TaskFields } from '../shared/tasks'
 import { taskCalendar, quickTask } from '../shared/taskSchedule'
-import { type TaskChange, type TaskSection } from '../shared/taskActions'
+import { repeatLabel, type TaskChange, type TaskSection } from '../shared/taskActions'
 import { TaskGoals } from './TaskGoals'
 import { refreshTaskReminders } from './TaskReminders'
 import { TaskSelection } from './TaskSelection'
@@ -80,6 +81,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
   })
   const [menu, showMenu] = useState<MenuPoint>()
   const mac = useHQ(s => s.host?.platform === 'darwin' && !s.host.readOnly && s.host.gatewayName === undefined)
+  const canChat = useHQ(s => !s.host?.readOnly && s.host?.engine !== 'openclaw')
   const sidebar = useHQ((s) => s.taskSidebar)
   const wide = useMedia('(min-width: 840px)')
   const bots = useHQ((s) => s.bots)
@@ -208,6 +210,26 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
       ? quickTask(fields.title || '', dates, list?.fields, list?.repeats)
       : undefined
 
+  const [invalidation, invalidate] = useState(0)
+  const connected = useHQ(s => s.status === 'online')
+  useEffect(() => {
+    const refresh = () => invalidate(n => n + 1)
+    window.addEventListener('hq.tasks.changed', refresh)
+    return () => window.removeEventListener('hq.tasks.changed', refresh)
+  }, [])
+  const wasConnected = useRef(connected)
+  useEffect(() => {
+    if (connected && !wasConnected.current) invalidate(n => n + 1)
+    wasConnected.current = connected
+  }, [connected])
+  useEffect(() => {
+    if (!invalidation || busy || dirty || panel || selection || data.loading) return
+    const timer = window.setTimeout(() => {
+      invalidate(0)
+      data.reload()
+    }, 500)
+    return () => window.clearTimeout(timer)
+  }, [!!invalidation, busy, dirty, panel, selection, data.loading])
   const latest = useMemo(() => current && list?.tasks.find((t) => t.id === current.id), [list, current])
   const stale = !!current && !!list && current.rev !== latest?.rev
 
@@ -397,7 +419,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
   }
   async function reviewTaskChat(task: HQTask, reply=false) {
     const target=taskChatTarget(task,id=>roster.has(id))
-    if (!target || task.status==='done' || !mac) return
+    if (!target || task.status==='done' || !canChat) return
     const panel = root.current
     const opening = get().key
     wait(true)
@@ -482,7 +504,8 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
         }
         focus(task?.id)
       }
-      if (toggle && saved.status === 'done') {
+      if (saved.queued) toast('Saved on this device. Tasks will sync when connected.')
+      else if (toggle && saved.status === 'done') {
         // A repeated occurrence that has already rolled forward is a new task state.
         // Never use it or a refreshed revision to undo the preceding completion.
         set({ notice: undefined })
@@ -504,7 +527,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
         ? list!.tasks.map((item) => (item.id === saved.id ? saved : item))
         : [...list!.tasks, saved]
       data.reloadWith({ ...list!, tasks })
-      if (review && !task && !toggle) await reviewTaskChat(saved)
+      if (review && !task && !toggle && !saved.queued) await reviewTaskChat(saved)
     } catch (e) {
       const message = errorText(e)
       fail(message)
@@ -515,15 +538,25 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
   }
 
   async function schedule(task: HQTask, day: string) {
+    if (pending) return
+    wait(true)
+    fail('')
     try {
       const due = dates.stamp(day, dates.time(task.due))
-      const saved = await apply(
-        { kind: 'batch', items: [{ id: task.id, rev: task.rev, fields: { due } }] },
-        'Scheduled for ' + dates.label(due),
-      )
-      if (saved) focus(task.id)
+      const saved = await window.hq.call('taskUpdate', {
+        profile, timezone, id: task.id, rev: task.rev, fields: { due },
+      })
+      setCompleted(undefined)
+      data.reloadWith({ ...list!, tasks: list!.tasks.map(t => t.id === saved.id ? saved : t) })
+      refreshTaskReminders()
+      toast(saved.queued ? 'Saved on this device. Tasks will sync when connected.' : 'Scheduled for ' + dates.label(due))
+      focus(task.id)
     } catch (e) {
-      fail(errorText(e))
+      const message = errorText(e)
+      fail(message)
+      if (message.includes('changed in HQ')) data.reload()
+    } finally {
+      wait(false)
     }
   }
 
@@ -650,7 +683,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                   assigned && (t.who === 'together' ? 'With ' : '') + name(t.bot || 'default'),
                   listName && (searching || (!section && !group.view)) && listName,
                   !!t.steps?.length && t.steps.filter((s) => s.done).length + '/' + t.steps.length + ' steps',
-                  t.repeat,
+                  t.repeat && repeatLabel(t.repeat),
                   ...(t.tags?.map((tag) => '#' + tag) || []),
                 ]
                   .filter(Boolean)
@@ -739,7 +772,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                         disabled={pending}
                         onClick={() => {
                           if (t.chat) void selectBot(t.chat.profile, t.chat.session_id)
-                          else if (mac && t.bot && t.who !== 'me')
+                          else if (canChat && t.bot && t.who !== 'me')
                             guardWorkspace(() => void reviewTaskChat(t, true))
                           else
                             startDraft(
@@ -791,7 +824,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
       completed,
       pending,
       busy,
-      mac,
+      canChat,
       profile,
       sort,
       logbook,
@@ -872,7 +905,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
       </div>
     )
   const owner = value.who || 'me'
-  const helper = roster.get(owner === 'me' ? mac && current && current.who==='me'
+  const helper = roster.get(owner === 'me' ? canChat && current && current.who==='me'
     ? taskChatTarget(current,id=>roster.has(id)) || profile : profile : value.bot || 'default')
   if (list && !current && !dirty && view.startsWith('list:') && !section)
     return <div className="tasks-empty" role="status">
@@ -1105,6 +1138,20 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
         )}
         {week}
         {current && <h3>Task details</h3>}
+        {current?.suggestedTitle && !dirty && !stale && (
+          <button className="secondary" disabled={pending || list?.offline || current.queued}
+            onClick={async () => {
+              wait(true)
+              fail('')
+              try {
+                const saved = await window.hq.call('taskUpdate', { profile, id: current.id, rev: current.rev,
+                  fields: { title: current.suggestedTitle }, exactRevision: true })
+                reset(saved)
+                if (saved.title !== current.suggestedTitle) fail('HQ returned a different title. Review the saved task.')
+              } catch (e) { fail(errorText(e)) }
+              finally { wait(false); data.reload() }
+            }}>Use suggested title · {current.suggestedTitle}</button>
+        )}
         {!selection && (
           <form
             className={'task-form' + (expanded ? ' expanded' : '')}
@@ -1454,19 +1501,19 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                     )}
                   </div>
                 )}
-                {mac && helper && owner==='bot' && value.status!=='done' && (
+                {canChat && helper && owner==='bot' && value.status!=='done' && (
                   <p className="task-owner-note">
                     {helper.name} can work on assigned tasks in the background and use model credits.
                   </p>
                 )}
                 <div className="task-actions">
-                  {current && helper && !(mac && current.chat) && (
+                  {current && helper && !(canChat && current.chat) && (
                     <button
                       type="button"
                       className="secondary"
                       disabled={pending || dirty || stale || !!linkDraft}
                       title="Open a new draft for review"
-                      onClick={() => mac && current.status!=='done'
+                      onClick={() => canChat && current.status!=='done'
                         ? void reviewTaskChat(current)
                         : startDraft(
                           helper.id,
@@ -1489,7 +1536,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                     {busy && <Spinner />}
                     {current ? 'Save task' : 'Add task'}
                   </button>
-                  {mac && !current && helper && owner!=='me' && (
+                  {canChat && !current && helper && owner!=='me' && (
                     <button className="secondary" type="submit" value="review"
                       disabled={pending || !dirty || !value.title?.trim()}
                       title={'Review the first message in a new task chat with '+helper.name}>
@@ -1515,6 +1562,17 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
             </div>
           )
         )}
+        {list?.offline && <div className="feedback" role="status">Offline · Showing tasks saved on this device.</div>}
+        {list?.pendingEdits?.map(item => <details key={item.key}>
+          <summary>{item.blocked ? 'Review unsynced changes' : 'Waiting to sync'} · {item.title}</summary>
+          {item.blocked && <p role="alert">Check the current task before applying these changes manually. HQ couldn’t confirm the save.</p>}
+          {Object.entries(item.fields).map(([key,value])=><p key={key}>{key} · {typeof value === 'string' ? value : JSON.stringify(value)}</p>)}
+          <button className="secondary" disabled={pending} onClick={async()=>{
+            wait(true)
+            try { await window.hq.call('discardTaskEdit',{key:item.key}); data.reload() }
+            catch (e) { fail(errorText(e)) } finally { wait(false) }
+          }}>Discard local changes</button>
+        </details>)}
         {data.error && <Feedback {...data} />}
         {!current && caughtUp && !selection && !expanded && !listing && (
           <div className="tasks-empty task-caught-up" role="status">
@@ -1559,6 +1617,18 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                   )}
                 </div>
               ))}
+        {!current && !expanded && !listing && !selection && <PageActionField page="tasks" query={query}
+          search={search} create={!list || busy ? undefined : { label: placeholder, text: fields.title || '', limit: 200,
+            write: title => { keepLiteral(false); change({ title }) },
+            review: () => {
+              if (proposed) {
+                const { tags: parsed, ...patch } = proposed.fields
+                change(patch)
+                tags((parsed || []).join(', '))
+              }
+              expand(true)
+              focus()
+            } }} />}
       </div>
     </div>
   )

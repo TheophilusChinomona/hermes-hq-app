@@ -1128,6 +1128,10 @@ const prefix: Partial<Record<CardKind, string>> = {
   alert: 'n',
 }
 export async function cardId(card: Card) {
+  return stableCardId(card)
+}
+
+export function stableCardId(card: Card) {
   if (card.fixedId) return card.fixedId
   if (!card.identity || !prefix[card.kind]) return ''
   return prefix[card.kind] + '-' + digest(card.identity)

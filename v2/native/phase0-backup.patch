@@ -1,0 +1,336 @@
+diff --git a/App/Settings/BackupResetPage.swift b/App/Settings/BackupResetPage.swift
+index 29bca39..d1fed37 100644
+--- a/App/Settings/BackupResetPage.swift
++++ b/App/Settings/BackupResetPage.swift
+@@ -87,7 +87,7 @@ struct BackupResetSection: View {
+                 if let status = model.fileStatus {
+                     Text(status).foregroundStyle(Color.hqLabel).accessibilityIdentifier("settings.file-status")
+                 }
+-                Text("Exported files leave out keys, tokens and passwords.")
++                Text("Applies to this Bot’s Hermes gateway settings (not Mac local preferences backups). Exported files leave out keys, tokens and passwords.")
+             }
+         } }
+     }
+diff --git a/App/Settings/SettingsNavigator.swift b/App/Settings/SettingsNavigator.swift
+index 748542e..3cf22e6 100644
+--- a/App/Settings/SettingsNavigator.swift
++++ b/App/Settings/SettingsNavigator.swift
+@@ -285,6 +285,12 @@ final class SettingsFileActions: NSObject, UIDocumentPickerDelegate {
+             FailureAlert.present(title: "Couldn’t Import Settings", reason: "That file isn’t a Hermes settings file.", from: router.presenter)
+             return
+         }
++        if SettingsFile.isLocalPreferencesBackup(file) {
++            FailureAlert.present(title: "Couldn’t Import Settings",
++                                 reason: "This is a Mac local preferences backup, not a Hermes gateway settings file.",
++                                 from: router.presenter)
++            return
++        }
+         Task { [weak self] in
+             guard let self else { return }
+             do {
+diff --git a/HermesKit/Settings/SettingsFile.swift b/HermesKit/Settings/SettingsFile.swift
+index 4e694bd..2100d77 100644
+--- a/HermesKit/Settings/SettingsFile.swift
++++ b/HermesKit/Settings/SettingsFile.swift
+@@ -18,25 +18,47 @@ nonisolated enum SettingsFile {
+     /// `api_key_env`, `password_store`: the name of where a secret lives, not the secret.
+     private static func namesAPlace(_ key: String) -> Bool { matches(key, #"_env(?:_?(?:var|name))?$|_store$|_backend$"#) }
+ 
+-    /// Outside connectors: authorization, api key, token, secret, password, bearer, cookie.
++    /// Outside connectors: authorization, api key, token, secret, password, passphrase, bearer, cookie, session_id, webhook_url, and exact short secret names.
+     static func secretKey(_ key: String) -> Bool {
+-        matches(key, #"authorization|api[_-]?key|token|secret|password|bearer|cookie"#) && !namesAPlace(key)
++        matches(key, #"authorization|api[\s_-]?key|private[\s_-]?key|access[\s_-]?key|client[\s_-]?key|signing[\s_-]?key|token|secret|passwd|password|passphrase|credential|bearer|cookie|session[_-]?id|webhook[_-]?url|^(?:key|auth|pwd|pin)$"#) && !namesAPlace(key)
+     }
+ 
+     /// A connector's entry: any key-like name.
+     static func connectorSecretKey(_ key: String) -> Bool {
+-        matches(key, #"key|token|secret|passw(?:or)?d|authorization|cookie|credential|bearer"#) && !namesAPlace(key)
++        matches(key, #"key|token|secret|passw(?:or)?d|passphrase|authorization|cookie|credential|bearer"#) && !namesAPlace(key)
+     }
+ 
+-    private static func isReference(_ text: String) -> Bool { matches(text, #"\$\{[A-Za-z_][A-Za-z0-9_]*\}"#) }
++    private static func isNumericSecretKey(_ key: String?) -> Bool {
++        guard let key else { return false }
++        return matches(key, #"^(?:password|passwd|passcode|pin|otp|code|api_key|token|secret)$"#)
++    }
++
++    private static let secretMapKeys: Set<String> = [
++        "header", "headers", "env", "environment", "extra_headers", "query_params", "auth_headers", "cookies", "credentials",
++    ]
++    private static let nonSettingsKeys: Set<String> = [
++        "bots", "accounts", "profiles", "chats", "sessions", "history", "login", "device_authorizations",
++        "transcripts", "session_cookies", "ui_meta", "secrets", "auth_state",
++    ]
++    private static let routingKeys = [
++        "provider", "base_url", "url", "endpoint", "host", "api_base", "command", "transport",
++        "address", "proxy", "executable", "proxy_url", "api_mode", "args", "cwd",
++    ]
++
++    static func isLocalPreferencesBackup(_ value: JSONValue) -> Bool {
++        value["format"]?.string == "hq-bot.preferences"
++    }
++
++    private static func isReference(_ text: String) -> Bool { matches(text, #"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$"#) }
+ 
+     private static let valueShapes = #"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b"#
+-    private static let secretParams = #"^(?:auth|sig|signature|code|session(?:[-_]?id)?|hmac|hash|access|customer[-_]?id|user[-_]?id)$"#
++    private static let secretParams = #"^(?:auth|sig|signature|code|session(?:[-_]?id)?|hmac|hash|access|customer[-_]?id|user[-_]?id|jwt|ticket|sso|state|credentials?|oauth|key|pass|password|login|device|t|s|k)$"#
++    private static let secretURLPath = #"/(?:hooks?|webhooks?|token|auth|invite|bot\d+:)(?:/|[a-z0-9._-]{8})"#
+ 
+     /// A whole value replaced, unless it is empty or a ${VAR} reference.
+     private static func whole(_ text: String) -> String { text.isEmpty || isReference(text) ? text : placeholder }
+ 
+-    /// Free text: provider key shapes and JWTs; URLs' user info and credential parameters.
++    /// Free text: provider key shapes and JWTs; URLs' user info, secret paths and credential parameters.
+     private static func scrub(_ text: String, connector: Bool) -> String {
+         var out = text.replacingOccurrences(of: valueShapes, with: placeholder, options: .regularExpression)
+         out = maskURLs(out)
+@@ -62,7 +84,8 @@ nonisolated enum SettingsFile {
+ 
+     private static func maskURLs(_ text: String) -> String {
+         replace(text, #"\b[a-z][a-z0-9+.-]*://[^\s"'<>]+"#) { url in
+-            guard var parts = URLComponents(string: url) else { return url }
++            guard var parts = URLComponents(string: url) else { return placeholder }
++            if matches(parts.path, secretURLPath) { return placeholder }
+             var changed = false
+             if parts.user != nil || parts.password != nil {
+                 if let user = parts.user, !isReference(user) { parts.user = placeholder; changed = true }
+@@ -82,7 +105,7 @@ nonisolated enum SettingsFile {
+ 
+     // MARK: Export
+ 
+-    /// The config with every credential replaced by the placeholder (numbers, switches, empty values and ${VAR}
++    /// The config with every credential replaced by the placeholder (non-secret numbers, switches, empty values and ${VAR}
+     /// references stay as they are).
+     static func redact(_ config: JSONValue) -> JSONValue {
+         guard case .object(let object) = config else { return redactValue(config, key: nil, connector: false) }
+@@ -95,30 +118,37 @@ nonisolated enum SettingsFile {
+         })
+     }
+ 
++    private static func isSecretFlag(_ text: String) -> Bool {
++        if ["-H", "-u", "-p"].contains(text) { return true }
++        return matches(text, #"^--?[\w-]*(?:key|token|secret|passw(?:or)?d|passphrase|auth|cookie|credential|header)[\w-]*$"#)
++    }
++
+     private static func redactValue(_ value: JSONValue, key: String?, connector: Bool, inSecretMap: Bool = false, flagBefore: Bool = false) -> JSONValue {
+         let isSecret = key.map { connector ? connectorSecretKey($0) : secretKey($0) } ?? false
+         switch value {
+         case .string(let text):
+             if isSecret || inSecretMap || flagBefore { return .string(whole(text)) }
+-            if connector, let header = maskHeader(text) { return .string(header) }
+-            if connector, let assigned = maskAssignment(text) { return .string(assigned) }
++            if let header = maskHeader(text) { return .string(header) }
++            if let assigned = maskAssignment(text) { return .string(assigned) }
+             return .string(scrub(text, connector: connector))
++        case .number:
++            if inSecretMap || flagBefore || (isSecret && isNumericSecretKey(key)) { return .string(placeholder) }
++            return value
+         case .array(let items):
+             var out: [JSONValue] = []
+             var maskNext = false
+             for item in items {
+                 out.append(redactValue(item, key: key, connector: connector, inSecretMap: inSecretMap, flagBefore: maskNext))
+-                // A flag that takes a credential as its next argument ("--api-key", "--token", "--header").
+-                maskNext = connector && (item.string.map { matches($0, #"^--?[\w-]*(?:key|token|secret|passw(?:or)?d|auth|cookie|credential)[\w-]*$"#) } ?? false)
++                maskNext = item.string.map(isSecretFlag) ?? false
+             }
+             return .array(out)
+         case .object(let object):
+-            let secretMap = connector && ["headers", "env", "environment"].contains(key ?? "")
++            let secretMap = secretMapKeys.contains((key ?? "").lowercased())
+             return .object(object.reduce(into: [:]) { out, entry in
+                 if secretMap, matches(entry.key, #"^(?:content-type|accept(?:-[a-z]+)?)$"#) {
+                     out[entry.key] = entry.value
+-                } else if secretMap, case .string(let text) = entry.value {
+-                    out[entry.key] = .string(whole(text))
++                } else if secretMap {
++                    out[entry.key] = redactValue(entry.value, key: entry.key, connector: connector, inSecretMap: true)
+                 } else {
+                     out[entry.key] = redactValue(entry.value, key: entry.key, connector: connector)
+                 }
+@@ -137,11 +167,14 @@ nonisolated enum SettingsFile {
+         return isReference(String(text[rest])) ? text : "\(text[name]): \(placeholder)"
+     }
+ 
+-    /// "API_TOKEN=abc" / "--token=abc" → the name kept, the value left out.
++    /// "API_TOKEN=abc" / "--token=abc" / "-p=abc" → the name kept, the value left out.
+     private static func maskAssignment(_ text: String) -> String? {
+         guard let equals = text.firstIndex(of: "=") else { return nil }
+         let name = String(text[..<equals]), value = String(text[text.index(after: equals)...])
+-        guard name.range(of: #"^-{0,2}[A-Za-z_][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil, connectorSecretKey(name.trimmingCharacters(in: CharacterSet(charactersIn: "-"))), !value.isEmpty, !isReference(value) else { return nil }
++        guard !value.isEmpty, !isReference(value) else { return nil }
++        if ["-H", "-u", "-p"].contains(name) { return "\(name)=\(placeholder)" }
++        guard name.range(of: #"^-{0,2}[A-Za-z_][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil,
++              connectorSecretKey(name.trimmingCharacters(in: CharacterSet(charactersIn: "-"))) else { return nil }
+         return "\(name)=\(placeholder)"
+     }
+ 
+@@ -166,16 +199,67 @@ nonisolated enum SettingsFile {
+     /// A left-out value: this placeholder, or the gateway's own redaction.
+     static func isPlaceholder(_ value: JSONValue) -> Bool {
+         guard let text = value.string else { return false }
+-        return text == placeholder || text.lowercased().hasPrefix("«redacted") || text.trimmingCharacters(in: .whitespaces).range(of: #"^\*{3,}$"#, options: .regularExpression) != nil
++        let trimmed = text.trimmingCharacters(in: .whitespaces)
++        return text == placeholder || text.contains(placeholder)
++            || matches(trimmed, #"^(?:«redacted|[•*]{3,}|\[(?:hidden|redacted|secret)\]|<redacted>)"#)
++    }
++
++    private static func hasSecret(_ value: [String: JSONValue]) -> Bool {
++        for (key, item) in value {
++            if item.isNull || item.string == "" { continue }
++            if secretMapKeys.contains(key.lowercased()) || secretKey(key) || connectorSecretKey(key) {
++                if let map = item.object, map.isEmpty { continue }
++                return true
++            }
++            if redact(.object([key: item]))[key] != item { return true }
++        }
++        return false
++    }
++
++    private static func routeConflict(current: [String: JSONValue], next: [String: JSONValue]) -> Bool {
++        let changed = routingKeys.contains { key in
++            guard let incoming = next[key] else { return false }
++            if isPlaceholder(incoming) { return false }
++            let existing = current[key] ?? .string("")
++            return redactValue(existing, key: key, connector: false) != incoming
++        }
++        return changed && hasSecret(current)
++    }
++
++    private static func destinationKey(_ item: JSONValue) -> String? {
++        guard let obj = item.object else { return nil }
++        guard ["model", "provider", "base_url", "endpoint"].contains(where: { obj[$0] != nil && obj[$0] != .null && obj[$0] != .string("") }) else {
++            return nil
++        }
++        let parts = [obj["model"] ?? .null] + routingKeys.map { obj[$0] ?? .null }
++        guard let data = try? JSONValue.array(parts).encoded(), let s = String(data: data, encoding: .utf8) else { return nil }
++        return s
+     }
+ 
+     /// The file as the gateway should see it: each placeholder takes the value already saved there (or is dropped), and
+     /// an object inside a list keeps the secrets the file left out, since a list is written whole.
+     static func keepSecrets(_ next: JSONValue, current: JSONValue?) -> JSONValue? {
+-        keep(next, current, inList: false)
++        keep(next, current, inList: false, isRoot: true)
+     }
+ 
+-    private static func keep(_ next: JSONValue, _ current: JSONValue?, inList: Bool) -> JSONValue? {
++    private static func matchIndex(for item: JSONValue, in currentItems: [JSONValue], fallback: Int, used: Set<Int>) -> Int? {
++        if let name = item["name"]?.string, !name.isEmpty,
++           let idx = currentItems.enumerated().first(where: { !used.contains($0.offset) && $0.element["name"]?.string == name })?.offset {
++            return idx
++        }
++        if let id = item["id"]?.string, !id.isEmpty,
++           let idx = currentItems.enumerated().first(where: { !used.contains($0.offset) && $0.element["id"]?.string == id })?.offset {
++            return idx
++        }
++        if let dest = destinationKey(item),
++           let idx = currentItems.enumerated().first(where: { !used.contains($0.offset) && destinationKey($0.element) == dest })?.offset {
++            return idx
++        }
++        if item.object != nil { return nil }
++        return fallback < currentItems.count && !used.contains(fallback) ? fallback : nil
++    }
++
++    private static func keep(_ next: JSONValue, _ current: JSONValue?, inList: Bool, isRoot: Bool = false) -> JSONValue? {
+         switch next {
+         case .string(let text) where isPlaceholder(next) || text.contains(placeholder):
+             // The saved value stays (a string with left-out parts can't be stitched back safely: keep the whole saved one).
+@@ -183,21 +267,21 @@ nonisolated enum SettingsFile {
+             return nil
+         case .array(let items):
+             let currentItems = current?.array ?? []
+-            let names = currentItems.map { $0["name"]?.string }
+-            let pairByName = !currentItems.isEmpty && names.allSatisfy { $0 != nil } && Set(names.compactMap { $0 }).count == names.count
++            var used = Set<Int>()
+             return .array(items.enumerated().compactMap { index, item in
+-                var counterpart: JSONValue?
+-                if pairByName, let name = item["name"]?.string {
+-                    counterpart = currentItems.first { $0["name"]?.string == name }
+-                } else if index < currentItems.count {
+-                    counterpart = currentItems[index]
+-                }
++                let matched = matchIndex(for: item, in: currentItems, fallback: index, used: used)
++                if let matched { used.insert(matched) }
++                let counterpart = matched.map { currentItems[$0] }
+                 return keep(item, counterpart, inList: true)
+             })
+         case .object(let object):
+             let base = current?.object ?? [:]
++            if !isRoot && routeConflict(current: base, next: object) {
++                return current
++            }
+             var out: [String: JSONValue] = [:]
+             for (key, value) in object {
++                if isRoot && nonSettingsKeys.contains(key) { continue }
+                 if let kept = keep(value, base[key], inList: inList) { out[key] = kept }
+             }
+             if inList {
+@@ -214,6 +298,7 @@ nonisolated enum SettingsFile {
+ 
+     /// Only what the file changes is written (`PUT /api/config` deep-merges).
+     static func importPatch(file: JSONValue, current: JSONValue) -> JSONValue {
++        if isLocalPreferencesBackup(file) { return .object([:]) }
+         let next = keepSecrets(file, current: current) ?? .object([:])
+         return ConfigPath.diff(current, next)
+     }
+diff --git a/Tests/Settings/GatewaySettingsTests.swift b/Tests/Settings/GatewaySettingsTests.swift
+index 8b5dd3e..6269cf4 100644
+--- a/Tests/Settings/GatewaySettingsTests.swift
++++ b/Tests/Settings/GatewaySettingsTests.swift
+@@ -483,6 +483,53 @@ nonisolated private let defaults: JSONValue = [
+         #expect(SettingsFile.exportFileName(profile: "a/b:c", now: date, calendar: calendar) == "a b c settings 2026-10-12.json")
+         #expect(SettingsFile.exportFileName(profile: "  ", now: date, calendar: calendar).hasPrefix("Hermes settings"))
+     }
++
++    @Test func phase0RedactionAndImportSafetyParity() {
++        let p = SettingsFile.placeholder
++        let sample: JSONValue = [
++            "limits": ["max_tokens": 1440],
++            "custom": [
++                "api_token": "prefix ${VAR} suffix",
++                "access_key": "ak-fixture",
++                "pin": 1234,
++                "headers": ["Authorization": "Bearer abc", "Accept": "application/json"],
++                "args": ["-H", "X-Auth: secret", "-u", "user:pass", "-p", "pw"],
++                "webhook_url": "https://example.invalid/hooks/secretpath1234",
++            ],
++            "accounts": ["private": true],
++            "fallback_providers": [
++                ["id": "b", "provider": "demo", "model": "m2", "api_key": "key-b"],
++                ["id": "a", "provider": "demo", "model": "m1", "api_key": "key-a"],
++            ],
++        ]
++        let out = SettingsFile.redact(sample)
++        #expect(ConfigPath.get(out, "limits.max_tokens") == 1440)
++        #expect(ConfigPath.get(out, "custom.api_token") == .string(p))
++        #expect(ConfigPath.get(out, "custom.access_key") == .string(p))
++        #expect(ConfigPath.get(out, "custom.pin") == .string(p))
++        #expect(ConfigPath.get(out, "custom.headers.Authorization") == .string(p))
++        #expect(ConfigPath.get(out, "custom.headers.Accept") == "application/json")
++        #expect(ConfigPath.get(out, "custom.args") == ["-H", .string(p), "-u", .string(p), "-p", .string(p)])
++        #expect(ConfigPath.get(out, "custom.webhook_url") == .string(p))
++
++        let reordered: JSONValue = [
++            "accounts": ["should_strip": true],
++            "fallback_providers": [
++                ["id": "a", "provider": "demo", "model": "m1", "api_key": .string(p)],
++                ["id": "b", "provider": "demo", "model": "m2", "api_key": .string(p)],
++            ],
++        ]
++        let kept = SettingsFile.keepSecrets(reordered, current: sample)
++        #expect(kept?["accounts"] == nil)
++        #expect(kept?["fallback_providers"]?.array?.first?["api_key"] == "key-a")
++        #expect(kept?["fallback_providers"]?.array?.last?["api_key"] == "key-b")
++
++        let moved: JSONValue = [
++            "custom": ["base_url": "https://other.invalid", "headers": ["Authorization": .string(p)]],
++        ]
++        #expect(SettingsFile.importPatch(file: moved, current: sample)["custom"] == nil)
++        #expect(SettingsFile.isLocalPreferencesBackup(["format": "hq-bot.preferences", "version": 1]))
++    }
+ }
+ 
+ // MARK: - Search

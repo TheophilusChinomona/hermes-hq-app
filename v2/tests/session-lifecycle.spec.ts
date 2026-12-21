@@ -346,7 +346,7 @@ test('session filters find a draft and a waiting approval while another chat is 
   await expect(page.getByRole('button', { name: 'Allow once' })).toBeVisible()
 })
 
-test('Find includes the visible memo transcript and caption but skips notices', async ({
+test('Find includes the visible memo transcript, caption and model switch note', async ({
   hq: { page, server, resize },
 }) => {
   server.threads.set(main, [
@@ -366,9 +366,11 @@ test('Find includes the visible memo transcript and caption but skips notices', 
   await page.getByRole('menuitem', { name: 'Find in chat' }).press('Enter')
   const field = page.getByRole('textbox', { name: 'Find in chat' })
   await field.fill('amber')
-  await expect(page.locator('.find-bar [role="status"]')).toHaveText('3 / 3')
+  await expect(page.locator('.find-bar [role="status"]')).toHaveText('4 / 4')
   await field.press('Enter')
-  await expect(page.locator('.find-bar [role="status"]')).toHaveText('2 / 3')
+  await expect(page.locator('.find-bar [role="status"]')).toHaveText('3 / 4')
+  await expect.poll(() => page.evaluate(() => [...(CSS.highlights.get('hq-current') ?? [])]
+    .some(r => r.startContainer.parentElement?.closest('.message-note') && r.toString() === 'amber'))).toBe(true)
   await field.fill('Spoken amber')
   await expect(page.locator('.find-bar [role="status"]')).toHaveText('1 / 1')
   await field.fill('Voice memo')
@@ -378,7 +380,7 @@ test('Find includes the visible memo transcript and caption but skips notices', 
   await field.press('Escape')
 })
 
-test('Find keeps the selected accented words across incoming messages, hides private text and tracks manual transcript disclosure', async ({
+test('Find keeps the selected accented words across incoming messages, hides private text and reveals a folded voice transcript only on selection', async ({
   hq:{page,server,resize}
 })=>{
   server.threads.set(main,[
@@ -396,7 +398,7 @@ test('Find keeps the selected accented words across incoming messages, hides pri
   const field=page.getByRole('textbox',{name:'Find in chat'})
   const count=page.locator('.find-bar [role="status"]')
   const active=()=>page.evaluate(()=>[...CSS.highlights.get('hq-current')!].map(r=>[r.startContainer.parentElement?.closest('[data-mid]')?.getAttribute('data-mid'),r.toString()]))
-  for(const term of ['private','hidden-garden','Disclosed']){
+  for(const term of ['private','hidden-garden']){
     await field.fill(term)
     await expect(count).toHaveText('0')
     await expect(transcript).not.toHaveAttribute('open')
@@ -405,23 +407,24 @@ test('Find keeps the selected accented words across incoming messages, hides pri
   await expect(count).toHaveText('1 / 1')
   expect(await active()).toEqual([['row:502','Café Jardin']])
   await field.fill('cafe')
-  await expect(count).toHaveText('2 / 2')
+  await expect(count).toHaveText('3 / 3')
+  await expect(transcript).not.toHaveAttribute('open')
   expect(await active()).toEqual([['row:503','cafe\u0301']])
   await field.press('Enter')
-  await expect(count).toHaveText('1 / 2')
+  await expect(count).toHaveText('2 / 3')
   expect(await active()).toEqual([['row:502','Café']])
   server.send('jasper',main,'message.start',{},'other-turn')
   server.send('jasper',main,'message.complete',{text:'And another café.',status:'completed'},'other-turn')
-  await expect(count).toHaveText('1 / 3')
-  expect(await active()).toEqual([['row:502','Café']])
-  await transcript.locator('summary').click()
   await expect(count).toHaveText('2 / 4')
   expect(await active()).toEqual([['row:502','Café']])
+  await expect(transcript).not.toHaveAttribute('open')
   await field.fill('Disclosed cafe')
   await expect(count).toHaveText('1 / 1')
+  await expect(transcript).toHaveAttribute('open')
   expect(await active()).toEqual([['row:501','Disclosed café']])
   await transcript.locator('summary').press('Enter')
-  await expect(count).toHaveText('0')
+  await expect(transcript).not.toHaveAttribute('open')
+  await expect(count).toHaveText('1 / 1')
   await field.press('Escape')
   expect(await page.evaluate(()=>CSS.highlights.has('hq-current'))).toBe(false)
 })

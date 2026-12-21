@@ -22,6 +22,9 @@ test('a gateway check only asks for the sign-in methods this address offers', as
       if (url.pathname === '/waiting/api/status') {
         return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(Error())))
       }
+      if (url.pathname === '/dated/api/status') return Response.json({
+        release_date:'2026.9.20', auth_required:true, auth_providers:['nous'], auth_flows:['native_pkce'],
+      })
       if (url.pathname === '/old/api/status') return Response.json({ version: '1.0' })
       if (url.pathname === '/team/api/status') {
         if (!headers.has('cf-access-client-secret'))
@@ -127,6 +130,14 @@ test('a gateway check only asks for the sign-in methods this address offers', as
   await field.fill(address + '/old')
   await field.press('Enter')
   await expect(alert).toContainText('Update Hermes')
+  await field.fill(address + '/dated')
+  await field.press('Enter')
+  await expect(dialog.getByRole('status')).toContainText('2026.9.20')
+  await button(page, 'Check again').click()
+  await expect(button(page, 'Continue anyway')).toBeVisible()
+  await button(page, 'Continue anyway').click()
+  await expect(button(page, 'Sign in with Nous')).toBeVisible()
+  await button(page, 'Back').click()
   await field.fill(address + '/team')
   await next.click()
   const client = page.getByLabel('Access client ID')

@@ -198,3 +198,22 @@ test('metadata, deliverables, questions, failures, reactions and thread ownershi
   ])
     visible([rows[0], { ...rows[1], ...change }, rows[2]])
 })
+
+test('a steered voice turn folds atomically in split and hydrated history', () => {
+  const users = ['Check Monday flights', 'Make that Tuesday instead']
+  const answers = ['Tuesday has three morning departures.']
+  const speech = [{role:'user' as const,text:users.join('. ')},{role:'assistant' as const,text:answers[0]}]
+  const saved = makeVoiceRecord(speech, 30, false, [{users,answers}])!
+  assert.match(saved.text,/\[folded: u:[0-9a-f]{8}\+u:[0-9a-f]{8}\+a:[0-9a-f]{8}\]/)
+  assert.match(makeVoiceRecord(speech,30,true,[{users,answers}])!.text,/folded: none/)
+  for (const prompts of [users,[users.join('\n\n[Additional user correction]\n')]]) {
+    const rows = toMessages([
+      ...prompts.map((text,i)=>({role:'user' as const,text,row_id:1+i})),
+      {role:'assistant',text:answers[0],row_id:3},
+      {role:'user',text:saved.text,row_id:4},
+    ])
+    assert.deepEqual(foldVoiceTurns(rows,new Set(),new Set()).rows,[rows.at(-1)])
+    assert.deepEqual(foldVoiceTurns(rows,new Set(['row:1']),new Set()).rows,rows)
+    assert.deepEqual(foldVoiceTurns(rows,new Set(),new Set(['row:4'])).rows,rows)
+  }
+})

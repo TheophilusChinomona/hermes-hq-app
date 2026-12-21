@@ -1,0 +1,1596 @@
+diff --git a/App/Capabilities/ConnectorDirectory.swift b/App/Capabilities/ConnectorDirectory.swift
+index bfca638..ef94d46 100644
+--- a/App/Capabilities/ConnectorDirectory.swift
++++ b/App/Capabilities/ConnectorDirectory.swift
+@@ -259,7 +259,7 @@ struct ComposioSection: View {
+                 }
+                 .buttonStyle(.plain)
+                 .accessibilityIdentifier("connectors.connect-apps")
+-                .onAppear { keySaved = ComposioKeychain().status().saved }
++                .onAppear { keySaved = ComposioKeychain.scoped(model.services.account?.id ?? "").status().saved }
+             } header: { HQSectionLabel { Text(Self.header) } }
+         }
+     }
+diff --git a/App/ConnectApps/ComposioModel.swift b/App/ConnectApps/ComposioModel.swift
+index 4ec91b8..e4afd35 100644
+--- a/App/ConnectApps/ComposioModel.swift
++++ b/App/ConnectApps/ComposioModel.swift
+@@ -1,5 +1,5 @@
+-// Connect Apps (docs/spec/3x-capabilities.md §10): the model behind the sheet. Setup and connecting never write to the
+-// gateway; only the Bots page does (turning a bot on gives it the `composio` server and the key in its env).
++// Connect Apps (docs/spec/3x-capabilities.md §10): the model behind the sheet. Setup saves a shared session reference.
++// Only the Bots page grants access to the server and project key.
+ 
+ import Observation
+ import UIKit
+@@ -47,6 +47,18 @@ final class ComposioModel {
+     var phase = Phase.loading
+     var session: ComposioSession?
+     var record: ComposioRecord?
++    private var reviewed: ComposioGateway.Snapshot?
++    private let originalAccount: String
++    private var grantKey: String { "connectapps.allBots." + accountId }
++    private func rememberGrant(_ record: ComposioRecord?) {
++        UserDefaults.standard.set(record?.allBots == true ? record?.sessionId : nil, forKey: grantKey)
++    }
++    private func save(_ next: ComposioRecord?, gateway: ComposioGateway) async throws {
++        guard let reviewed, reviewed.record == record, accountId == originalAccount else { throw ComposioRecord.changed }
++        self.reviewed = try await gateway.write(next, replacing: reviewed)
++        record = next
++        if next?.allBots != true { rememberGrant(nil) }
++    }
+     var setupNotice: Notice?
+     var settingUp = false
+     var gatewayKeyProfile: String?
+@@ -81,10 +93,12 @@ final class ComposioModel {
+     var applyingAll = false
+     var botsNotice: Notice?
+ 
+-    init(services: any AppServices, keys: ComposioKeychain = ComposioKeychain(), client: ComposioClient? = nil,
++    init(services: any AppServices, keys: ComposioKeychain? = nil, client: ComposioClient? = nil,
+          browseFirst: Bool = false) {
+         self.browseFirst = browseFirst
+         self.services = services
++        originalAccount = services.account?.id ?? ""
++        let keys = keys ?? ComposioKeychain.scoped(services.account?.id ?? "")
+         self.keys = keys
+         self.client = client ?? ComposioClient(keys: keys)
+     }
+@@ -135,7 +149,8 @@ final class ComposioModel {
+                 }
+             }
+             defer { early?.cancel() }
+-            let record = try? await gateway?.record()
++            reviewed = try? await gateway?.snapshot()
++            let record = reviewed?.record
+             self.record = record
+             let user = record?.userId ?? cached?.user ?? ComposioRecord.newUserID()
+             let known = record?.sessionId.isEmpty == false ? record?.sessionId : cached?.session
+@@ -191,14 +206,20 @@ final class ComposioModel {
+ 
+     /// Whether a bot on this gateway already holds a key (shows "Use the Key on Your Gateway").
+     func findGatewayKey() async {
+-        guard gatewayKeyProfile == nil, let gateway else { return }
++        guard gatewayKeyProfile == nil, let gateway, let snapshot = try? await gateway.snapshot(),
++              let record = snapshot.record else { return }
+         for bot in bots.prefix(12) {
+-            guard !Task.isCancelled else { return }
+-            if let server = try? await gateway.server(bot.id), server.url != nil || server.transport == "http" { gatewayKeyProfile = bot.id; return }
++            guard !Task.isCancelled, originalAccount == accountId else { return }
++            if let server = try? await gateway.server(bot.id), gateway.owned(server, by: record.sessionId),
++               (try? await gateway.store.composioKeyPresent(bot.id)) == true {
++                reviewed = snapshot
++                gatewayKeyProfile = bot.id
++                return
++            }
+         }
+     }
+ 
+-    // MARK: Setup (§10.4): never writes to the gateway
++    // MARK: Setup (§10.4): publish only the verified project reference
+ 
+     func setUp(typed: String?) {
+         guard !settingUp else { return }
+@@ -219,7 +240,12 @@ final class ComposioModel {
+             var key = typed?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+             if typed == nil {
+                 do {
+-                    guard let profile = gatewayKeyProfile, let revealed = try await gateway?.revealKey(profile), !revealed.isEmpty else {
++                    guard let profile = gatewayKeyProfile, let gateway, let reviewed, let record = reviewed.record,
++                          setupAccount == originalAccount, try await gateway.snapshot() == reviewed,
++                          let server = try await gateway.server(profile), gateway.owned(server, by: record.sessionId),
++                          try await gateway.store.composioKeyPresent(profile),
++                          let revealed = try await gateway.revealKey(profile), !revealed.isEmpty,
++                          try await gateway.snapshot() == reviewed else {
+                         fail("Couldn’t Set Up Composio", "No bot on your gateway holds a Composio key now. Paste yours instead."); return
+                     }
+                     key = revealed
+@@ -231,13 +257,25 @@ final class ComposioModel {
+             }
+             guard ComposioKeychain.plausible(key) else { fail("Key Not Accepted", "That doesn’t look like a Composio key."); return }
+             do {
+-                let record = (try? await gateway?.record()) ?? nil
++                let gateway = self.gateway
++                let snapshot = try await gateway?.snapshot()
++                guard setupAccount == accountId, !fromGateway || reviewed == snapshot else { throw ComposioRecord.changed }
++                reviewed = snapshot
++                let record = reviewed?.record
+                 self.record = record
+                 let user = record?.userId ?? cached?.user ?? ComposioRecord.newUserID()
+                 let known = record?.sessionId ?? cached?.session
+                 let made = try await client.check(key: key, userID: user, session: known)
+                 if made.id != known { noteMultiAccount(made) }   // made just now, so multi-account
+-                guard setupAccount == accountId else { return }
++                guard setupAccount == accountId, originalAccount == accountId,
++                      made.userID.isEmpty || made.userID == user, ComposioRecord.trustedSession(made.mcpURL) == made.id,
++                      record == nil || record?.sessionId == made.id else { throw ComposioRecord.changed }
++                if let gateway, let reviewed {
++                    if record == nil {
++                        try await save(ComposioRecord(userId: user, sessionId: made.id, allBots: false), gateway: gateway)
++                    } else if try await gateway.snapshot() != reviewed { throw ComposioRecord.changed }
++                }
++                guard setupAccount == accountId else { throw ComposioRecord.changed }
+                 try keys.save(key)
+                 Self.confirmedAccount = setupAccount
+                 ComposioReconciler.shared.keySaved()
+@@ -351,7 +389,13 @@ final class ComposioModel {
+ 
+     func loadBots() async {
+         guard let gateway else { botStates = [:]; return }
+-        if let fresh = try? await gateway.record() { record = fresh }
++        guard let fresh = try? await gateway.snapshot(), fresh.record == record,
++              accountId == originalAccount else {
++            botStates = nil
++            botsNotice = Notice(title: "Couldn’t Check Bot Access", message: ComposioRecord.changed.message, isError: true)
++            return
++        }
++        reviewed = fresh
+         var states: [String: BotState] = botStates ?? [:]
+         let ids = bots.map(\.id)
+         var index = 0
+@@ -371,7 +415,7 @@ final class ComposioModel {
+     }
+ 
+     func setBot(_ bot: Bot, on: Bool) {
+-        guard !botBusy.contains(bot.id), !readOnly else { return }
++        guard botBusy.isEmpty, !applyingAll, !readOnly else { return }
+         Haptics.play(.selection)
+         botBusy.insert(bot.id)
+         Task {
+@@ -386,18 +430,19 @@ final class ComposioModel {
+         let start = ContinuousClock.now
+         let tag = AppLog.tag(profile)
+         do {
++            guard accountId == originalAccount, let key = keys.read(), let record,
++                  session.id == record.sessionId, session.userID.isEmpty || session.userID == record.userId else { throw ComposioRecord.changed }
++            if !on, record.allBots {
++                var limited = record
++                limited.allBots = false
++                try await save(limited, gateway: gateway)
++            }
++            guard let reviewed, reviewed.record == self.record else { throw ComposioRecord.changed }
+             if on {
+-                guard let key = keys.read() else { throw ComposioError.noKey }
+-                try await gateway.turnOn(profile, key: key, mcpURL: session.mcpURL)
+-                if record == nil {
+-                    let fresh = ComposioRecord(userId: session.userID.isEmpty ? (cached?.user ?? ComposioRecord.newUserID()) : session.userID,
+-                                               sessionId: session.id, allBots: false)
+-                    try await gateway.write(fresh)
+-                    record = fresh
+-                }
++                try await gateway.turnOn(profile, key: key, mcpURL: session.mcpURL, expected: reviewed)
+             } else {
+-                try await gateway.turnOff(profile)
+-                ComposioVerified.settle(profile, account: accountId)   // the owner's own choice: the reconciler leaves this bot alone
++                try await gateway.turnOff(profile, key: key, expected: reviewed)
++                ComposioVerified.settle(profile, account: accountId)
+             }
+             botStates?[profile] = on ? .on : .off
+             AppLog.trace("connect", "composio bot \(tag) set on=\(on) ok in \(AppLog.ms(since: start)) ms")
+@@ -410,69 +455,65 @@ final class ComposioModel {
+     }
+ 
+     func setAllBots(_ on: Bool) {
+-        guard let gateway, let session, !applyingAll, !readOnly else { return }
++        guard let gateway, let session, var next = record, !applyingAll, botBusy.isEmpty, !readOnly,
++              accountId == originalAccount, next.sessionId == session.id, let reviewed else { return }
+         applyingAll = true
+         ComposioBotsGate.applying = true
+         botsNotice = nil
+-        let start = ContinuousClock.now
++        let profiles = services.bots.map(\.id)
+         Task {
+             defer { applyingAll = false; ComposioBotsGate.applying = false }
+-            var next = record ?? ComposioRecord(userId: session.userID.isEmpty ? (cached?.user ?? ComposioRecord.newUserID()) : session.userID,
+-                                                sessionId: session.id, allBots: false)
+-            next.allBots = on
+-            next.sessionId = session.id
+-            do { try await gateway.write(next) }
+-            catch {
+-                Haptics.play(.error)
+-                botsNotice = Notice(title: "Couldn’t Change All Bots", message: (error as? BotWriteError)?.reason ?? CapabilitiesStore.detail(error), isError: true)
+-                AppLog.note("connect", "composio set all bots on=\(on) failed after \(AppLog.ms(since: start)) ms")
+-                return
+-            }
+-            record = next
+-            guard on else { Haptics.play(.success); AppLog.trace("connect", "composio set all bots off ok in \(AppLog.ms(since: start)) ms"); return }
+-            let pending = bots.map(\.id).filter { botStates?[$0] != .on }
+-            var index = 0
+-            while index < pending.count {   // three at a time
+-                let slice = Array(pending[index..<min(index + 3, pending.count)])
+-                index += 3
+-                botBusy.formUnion(slice)
+-                _ = await Together.run(slice) { id in await self.apply(id, on: true) }
+-                botBusy.subtract(slice)
+-            }
+-            let failed = pending.filter { if case .failed = botStates?[$0] { return true } else { return false } }.count
+-            if failed > 0 {
+-                Haptics.play(.warning)
+-                botsNotice = Notice(title: failed == 1 ? "1 Bot Not Updated Yet" : "\(failed) Bots Not Updated Yet",
+-                                    message: "HQ tries them again the next time it opens. Each one says why below.", isError: false)
+-            } else {
++            do {
++                try await gateway.check(reviewed)
++                if on {
++                    guard !profiles.isEmpty, let key = keys.read() else { throw ComposioRecord.changed }
++                    for profile in profiles {
++                        if let server = try await gateway.server(profile) {
++                            guard gateway.owned(server, by: next.sessionId), server.enabled,
++                                  try await gateway.store.composioKeyPresent(profile), try await gateway.revealKey(profile) == key else { throw ComposioRecord.changed }
++                        } else {
++                            await apply(profile, on: true)
++                            guard botStates?[profile] == .on else { throw ComposioRecord.changed }
++                        }
++                    }
++                    guard Set(profiles) == Set(services.bots.map(\.id)) else { throw ComposioRecord.changed }
++                }
++                next.allBots = on
++                try await save(next, gateway: gateway)
++                rememberGrant(next)
+                 Haptics.play(.success)
++            } catch {
++                Haptics.play(.error)
++                botsNotice = Notice(title: "Couldn’t Change All Bots", message: "Review each Bot’s access and refresh before trying again.", isError: true)
+             }
+-            AppLog.trace("connect", "composio set all bots on in \(AppLog.ms(since: start)) ms, \(pending.count) bot(s), \(failed) failed")
+         }
+     }
+ 
+     // MARK: Remove (§10.9)
+ 
+-    /// nil = all good; else the reason the gateway part failed (the phone side is cleared either way).
++    /// Keep the local key on partial failure so a reviewed retry can finish removing access.
+     func remove() async -> String? {
+         var reason: String?
+         let start = ContinuousClock.now
+         if let gateway, !readOnly {
+-            if botStates == nil { await loadBots() }
+-            let on = bots.map(\.id).filter { botStates?[$0] != .off }
+-            var index = 0
+-            while index < on.count {
+-                let slice = Array(on[index..<min(index + 3, on.count)])
+-                index += 3
+-                let failures: [(String, String?)] = await Together.run(slice) { id in
+-                    do { try await gateway.turnOff(id); return nil } catch { return McpEntryMask.phone.text(CapabilitiesStore.detail(error)) }
++            do {
++                guard let key = keys.read(), var current = record, accountId == originalAccount else { throw ComposioRecord.changed }
++                if current.allBots {
++                    current.allBots = false
++                    try await save(current, gateway: gateway)
+                 }
+-                for (_, failure) in failures { if let failure { reason = failure } }
+-            }
+-            do { try await gateway.write(nil) } catch { reason = reason ?? ((error as? BotWriteError)?.reason ?? CapabilitiesStore.detail(error)) }
++                guard let reviewed, reviewed.record == current else { throw ComposioRecord.changed }
++                for bot in services.bots {
++                    if try await gateway.server(bot.id) != nil {
++                        try await gateway.turnOff(bot.id, key: key, expected: reviewed)
++                    }
++                }
++                try await save(nil, gateway: gateway)
++            } catch { return ComposioRecord.changed.message }
+         } else {
+             reason = "this gateway is read-only"
+         }
++        rememberGrant(nil)
+         keys.clear()
+         Self.confirmedAccount = nil
+         UserDefaults.standard.removeObject(forKey: cacheKey)
+@@ -596,8 +637,12 @@ final class ComposioModel {
+         ComposioBotsGate.applying = true   // the reconciler waits
+         defer { ComposioBotsGate.applying = false }
+         let gateway = self.gateway
+-        let record = try await gateway?.record()
+-        if let record { self.record = record }
++        let snapshot = try await gateway?.snapshot()
++        let record = snapshot?.record
++        guard originalAccount == accountId, record == nil || record?.sessionId == current.id,
++              self.record == nil || self.record == record else { throw ComposioRecord.changed }
++        self.reviewed = snapshot
++        self.record = record
+         let user = record?.userId ?? (current.userID.isEmpty ? cached?.user ?? "" : current.userID)
+         guard !user.isEmpty else { throw ComposioError.problem }
+         if record != nil, readOnly {
+@@ -648,7 +693,11 @@ final class ComposioModel {
+                     let slice = Array(pending[index..<min(index + 3, pending.count)])
+                     index += 3
+                     let answers: [(String, String?)] = await Together.run(slice) { id in
+-                        do { try await gateway.turnOn(id, key: key, mcpURL: next.mcpURL); return nil }
++                        do {
++                            guard let snapshot, ComposioRecord.trustedSession(next.mcpURL) == next.id else { throw ComposioRecord.changed }
++                            try await gateway.turnOn(id, key: key, mcpURL: next.mcpURL, expected: snapshot, moving: true)
++                            return nil
++                        }
+                         catch { return (error as? BotWriteError)?.reason ?? McpEntryMask.phone.text(CapabilitiesStore.detail(error)) }
+                     }
+                     for (id, failure) in answers { if let failure { failed.append(failure); AppLog.note("connect", "composio multi-account move: bot \(AppLog.tag(id)) failed: \(failure)") } }
+@@ -662,8 +711,9 @@ final class ComposioModel {
+             if record != nil || !servers.isEmpty {
+                 var fresh = record ?? ComposioRecord(userId: user, sessionId: next.id, allBots: false)
+                 fresh.sessionId = next.id
+-                try await gateway.write(fresh)
+-                self.record = fresh
++                let authorized = UserDefaults.standard.string(forKey: grantKey) == current.id
++                try await save(fresh, gateway: gateway)
++                if authorized { rememberGrant(fresh) }
+             }
+         }
+         session = next
+@@ -877,8 +927,9 @@ final class ComposioConnect {
+ 
+     private func refreshKeyStatus() {
+         keyCheck?.cancel()
++        let account = account
+         keyCheck = Task { [weak self] in
+-            let saved = await Task.detached(priority: .utility) { ComposioKeychain().status().saved }.value
++            let saved = await Task.detached(priority: .utility) { ComposioKeychain.scoped(account).status().saved }.value
+             guard !Task.isCancelled, let self, self.started else { return }
+             self.hasKey = saved
+             self.evaluate()
+@@ -925,14 +976,16 @@ final class ComposioConnect {
+         AppLog.trace("connect", "composio reconciler started for \(missing.count) bot(s) missing the server, try \(tries + 1)")
+         task = Task { [weak self] in
+             defer { self?.task = nil }
+-            let keys = ComposioKeychain()
++            let keys = ComposioKeychain.scoped(account)
+             let gateway = ComposioGateway(store: store)
+-            guard let record = try? await gateway.record(), record.allBots, !record.sessionId.isEmpty else {
++            guard let snapshot = try? await gateway.snapshot(), let record = snapshot.record, record.allBots,
++                  UserDefaults.standard.string(forKey: "connectapps.allBots." + account) == record.sessionId else {
+                 self?.changedAt = nil; self?.retryAt = Date().addingTimeInterval(60)
+                 AppLog.trace("connect", "composio reconciler stopped: all-bots record is gone")
+                 return
+             }
+-            guard let session = try? await ComposioClient(keys: keys).readSession(record.sessionId), let secret = keys.read() else {
++            guard let session = try? await ComposioClient(keys: keys).readSession(record.sessionId), let secret = keys.read(),
++                  session.id == record.sessionId, session.userID.isEmpty || session.userID == record.userId else {
+                 self?.backOff()
+                 AppLog.note("connect", "composio reconciler couldn't read its session or key, backing off")
+                 return
+@@ -944,7 +997,10 @@ final class ComposioConnect {
+                 index += 2
+                 for profile in slice {
+                     do {
+-                        if try await gateway.server(profile) == nil { try await gateway.turnOn(profile, key: secret, mcpURL: session.mcpURL) }
++                        guard self?.account == account, !Task.isCancelled else { return }
++                        if try await gateway.server(profile) == nil {
++                            try await gateway.turnOn(profile, key: secret, mcpURL: session.mcpURL, expected: snapshot)
++                        }
+                         done.insert(profile)
+                     } catch { failed = true }
+                 }
+diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectAppsViews.swift
+index 6c1d973..ba86648 100644
+--- a/App/ConnectApps/ConnectAppsViews.swift
++++ b/App/ConnectApps/ConnectAppsViews.swift
+@@ -917,8 +917,8 @@ struct ConnectAppsBotsView: View {
+                     .padding(.vertical, dp(4))
+                 } footer: { HQSectionFooter {
+                     Text(model.allBots
+-                         ? "Every bot can use your apps. When you add a bot, HQ gives it your apps too; a bot made on another computer gets them the next time HQ opens."
+-                         : "Or choose bots one by one. A bot that’s on can use every app you connect.")
++                         ? "All Bots includes hidden Bots. Turning off one Bot also stops automatic access for new Bots."
++                         : "Choose Bots individually, or give all current, hidden and future Bots access to every connected app.")
+                 } }
+             }
+             Section {
+@@ -961,8 +961,6 @@ struct ConnectAppsBotsView: View {
+                 ProgressView()
+             } else if model.readOnly {
+                 if state == .on { Image(systemName: "checkmark").foregroundStyle(Color.hqTint).accessibilityLabel("On") }
+-            } else if model.allBots, state == .on {
+-                Image(systemName: "checkmark").font(Font.hq(.body, weight: .semibold)).foregroundStyle(Color.hqTint).accessibilityLabel("On")
+             } else {
+                 Toggle("", isOn: Binding(get: { state == .on }, set: { model.setBot(bot, on: $0) }))
+                     .labelsHidden()
+diff --git a/App/Questions/PromptSheets.swift b/App/Questions/PromptSheets.swift
+index ed19029..a12c0b5 100644
+--- a/App/Questions/PromptSheets.swift
++++ b/App/Questions/PromptSheets.swift
+@@ -97,7 +97,16 @@ nonisolated struct PromptSheetCopy: Sendable, Equatable {
+ 
+     /// [1password-allow] A bot asks for a login it has none of (not the "stopped waiting" card): it may be moved
+     /// out of the person's own 1Password vault instead of typed.
+-    static func offersMove(_ prompt: ValuePrompt) -> Bool { prompt.kind == .vaultSaveLogin && !prompt.late }
++    static func loginOrigin(_ prompt: ValuePrompt) -> String? {
++        guard prompt.kind == .vaultSaveLogin, let raw = prompt.params["origin"]?.string,
++              let origin = VaultModel.website(raw, kind: "login") else { return nil }
++        if let site = prompt.params["site"]?.string, !site.isEmpty {
++            let address = site.lowercased().hasPrefix("https://") ? site : "https://" + site
++            guard VaultModel.website(address, kind: "login") == origin else { return nil }
++        }
++        return origin
++    }
++    static func offersMove(_ prompt: ValuePrompt) -> Bool { !prompt.late && loginOrigin(prompt) != nil }
+ 
+     /// [1password-allow] The unlock is 1Password's, which can be allowed in the 1Password app instead (add-on 0.9.59).
+     static func asksOnePassword(_ prompt: ValuePrompt) -> Bool {
+@@ -336,7 +345,7 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+     private func useWebFields() {
+         guard webFields == nil, prompt.kind == .vaultSaveLogin, !DeviceWord.isMac, isViewLoaded, let group = fieldGroup,
+               fields.allSatisfy({ ($0.text ?? "").isEmpty }),
+-              let address = LoginWebFields.address(prompt.params["origin"]?.string ?? "") else { return }
++              let origin = PromptSheetCopy.loginOrigin(prompt), let address = LoginWebFields.address(origin) else { return }
+         view.endEditing(true)
+         // Only the visible form should participate in keyboard focus and Password AutoFill.
+         group.arrangedSubviews.forEach { $0.removeFromSuperview() }
+@@ -389,7 +398,7 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+     /// other way on this sheet moves that one login into the bots' vault, on one approval (OnePasswordMove.swift).
+     private func openMove() {
+         guard !sending, let stack = navigationController ?? navigation, stack.viewControllers.first === self,
+-              let origin = prompt.params["origin"]?.string, !origin.isEmpty else { return }
++              let origin = PromptSheetCopy.loginOrigin(prompt) else { return }
+         allowOpened = true
+         view.endEditing(true)
+         let page = OnePasswordMoveView.controller(model: OnePasswordMoveModel(origin: origin), done: { [weak self, weak stack] in
+@@ -406,7 +415,7 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+         close.primaryAction = UIAction(title: close.title ?? "") { [weak self] _ in self?.tuck() }
+         page.navigationItem.hqPlaceFormClose(close)
+         let title = SheetTitleLabel()
+-        title.text = "1Password"
++        title.text = "Move Login in HQ Bot"
+         title.textAlignment = .center
+         title.accessibilityTraits = .header
+         page.navigationItem.titleView = title
+@@ -421,6 +430,14 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+         // Away from Hermes's computer (a phone, an iPad) nobody can click 1Password's Allow there: the 1Password
+         // password is asked once instead, where the add-on can sign in with it. The Mac asks its own 1Password.
+         let byPassword = !DeviceWord.isMac && OnePasswordAllowModel.known.password
++        var fillHere: (() -> Void)?
++        if byPassword && OnePasswordAllowModel.known.phone {
++            fillHere = { [weak self, weak stack] in
++                guard let self, OnePasswordAllowModel.known.phone else { return }
++                stack?.setViewControllers([self], animated: false)
++                self.send(OnePasswordAllowWire.fillOnPhone)
++            }
++        }
+         let page = OnePasswordAllowView.controller(model: OnePasswordAllowModel(byPassword: byPassword), done: { [weak self, weak stack] _, _ in
+             guard let self else { return }
+             stack?.setViewControllers([self], animated: false)
+@@ -429,13 +446,13 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+             guard let self else { return }
+             stack?.setViewControllers([self], animated: true)
+             self.fields.first?.becomeFirstResponder()
+-        })
++        }, fillHere: fillHere)
+         let close = UIBarButtonItem.hqClose(action: nil)   // every close tucks, as this sheet's own
+         close.accessibilityIdentifier = "sheet.close"
+         close.primaryAction = UIAction(title: close.title ?? "") { [weak self] _ in self?.tuck() }
+         page.navigationItem.hqPlaceFormClose(close)
+         let title = SheetTitleLabel()
+-        title.text = byPassword ? "1Password" : "Allow in 1Password"
++        title.text = byPassword ? "HQ Bot Access" : "Allow in 1Password"
+         title.textAlignment = .center
+         title.accessibilityTraits = .header
+         page.navigationItem.titleView = title
+@@ -523,6 +540,7 @@ final class PromptSheetController: UIViewController, UITextFieldDelegate, UIAdap
+     /// The value the primary sends, or nil while it isn't valid (Q9: never an empty sudo password from Send).
+     var value: String? {
+         let texts = webLogin.map { [$0.username, $0.password] } ?? fields.map { $0.text ?? "" }
++        guard !texts.contains(where: { $0.contains("\u{1D}hermes-hq:") }) else { return nil }
+         switch prompt.kind {
+         case .vaultSaveLogin:
+             let identifier = texts.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+diff --git a/App/Settings/Config/CustomProviderPages.swift b/App/Settings/Config/CustomProviderPages.swift
+index 1ca1321..6dfb736 100644
+--- a/App/Settings/Config/CustomProviderPages.swift
++++ b/App/Settings/Config/CustomProviderPages.swift
+@@ -310,6 +310,8 @@ struct CustomProviderEditor: View {
+                         .disabled(locked)
+                         .hqMacPushButton(leading: true)
+                         .accessibilityIdentifier("custom-provider.keep-key")
++                } else if !draft.canClear {
++                    Text("Choose another default before removing this key.")
+                 } else if !model.readOnly {
+                     Button("Remove Key", role: .destructive) { draft.removeKey = true }
+                         .disabled(locked)
+diff --git a/App/Settings/Config/OnePasswordAllow.swift b/App/Settings/Config/OnePasswordAllow.swift
+index 57910c2..a491337 100644
+--- a/App/Settings/Config/OnePasswordAllow.swift
++++ b/App/Settings/Config/OnePasswordAllow.swift
+@@ -52,7 +52,8 @@ import UIKit
+     private static var activeAccountId: String?
+     private static var knownByAccount: [String: OnePasswordAllowWire.Status] = [:]
+     private static var anonymousKnown = OnePasswordAllowWire.Status()
+-    private static var accountEpoch = 0
++    private(set) static var accountEpoch = 0
++    @ObservationIgnored private var approvedJob: String?
+ 
+     /// The last answer about the active gateway, so the unlock sheet is drawn right the first time it shows.
+     static var known: OnePasswordAllowWire.Status {
+@@ -126,7 +127,9 @@ import UIKit
+     /// and dropped, never kept here.
+     func start(password: String? = nil) {
+         run?.cancel()
++        guard boundEpoch == Self.accountEpoch else { return }
+         phase = .asking
++        approvedJob = nil
+         job = nil
+         privateVault = nil
+         movePrivate = false
+@@ -143,16 +146,22 @@ import UIKit
+                                      code: started.body?["code"] as? String ?? "failed")
+                 return
+             }
++            guard self.boundEpoch == Self.accountEpoch, OnePasswordAllowWire.validJobID(first.id) else {
++                self.phase = .failed("Reopen this request in the original gateway.", code: "changed")
++                return
++            }
+             self.job = first.id
+             self.privateVault = OnePasswordAllowWire.privateVault(started.body)
+             self.show(first.job)
++            guard case .waiting = first.job else { return }
+             await self.follow(until: { if case .waiting = $0 { false } else { true } })
+         }
+     }
+ 
+     /// The vaults are picked: make the key and save it.
+     func give() {
+-        guard canGive, let job, case .choose = phase else { return }
++        guard boundEpoch == Self.accountEpoch, canGive, let job, case .choose(let vaults) = phase,
++              picked.isSubset(of: Set(vaults.map(\.id))) else { return }
+         run?.cancel()
+         var body: [String: Any] = ["vaults": Array(picked), "create": makeNew]
+         if moving { body["move_private"] = true }   // only on the person's tick; without it nothing in 1Password moves
+@@ -167,6 +176,7 @@ import UIKit
+                                      code: sent.body?["code"] as? String ?? "failed")
+                 return
+             }
++            self.approvedJob = job
+             await self.follow(until: Self.keyed, looks: 1500)   // a full vault takes minutes to move
+         }
+     }
+@@ -219,6 +229,10 @@ import UIKit
+             }
+             looks += 1
+             guard answer.status == 200, let now = OnePasswordAllowWire.job(answer.body) else { continue }
++            guard now.id == job, Self.accountEpoch == boundEpoch else {
++                phase = .failed("Reopen this request in the original gateway.", code: "changed")
++                return
++            }
+             if case .choose = now.job { privateVault = OnePasswordAllowWire.privateVault(answer.body) }
+             if case .done = now.job { unmoved = OnePasswordAllowWire.unmoved(answer.body) }
+             if settled(now.job) { show(now.job); return }
+@@ -237,6 +251,10 @@ import UIKit
+         case .making: phase = .making
+         case .moving(let moved, let total): phase = .moving(moved, total)
+         case .done(let bots, let vaults):
++            guard approvedJob != nil, approvedJob == self.job, Self.accountEpoch == boundEpoch else {
++                phase = .failed("Review the current vault selection.", code: "changed")
++                return
++            }
+             if Self.activeAccountId == boundAccountId, Self.accountEpoch == boundEpoch {
+                 Self.known.connected = true
+                 Self.known.ours = true
+@@ -259,13 +277,22 @@ struct OnePasswordAllowView: View {
+     let done: (_ bots: Int, _ vaults: [String]) -> Void
+     /// Offered when 1Password couldn't be asked; nil where a master password field is already in reach.
+     var useMasterPassword: (() -> Void)?
++    var fillHere: (() -> Void)?
+     @State private var password = ""
+     @FocusState private var typing: Bool
+ 
+     var body: some View {
+         List { Group {
+             switch model.phase {
+-            case .signIn(let why): signIn(why)
++            case .signIn(let why):
++                signIn(why)
++                if let fillHere {
++                    Section {
++                        Button("Use a Login on This Device", action: fillHere)
++                    } footer: { HQSectionFooter {
++                        Text("Keep the vault locked and ask the Bot to request just the site login.")
++                    } }
++                }
+             case .asking: LoadingSection(text: model.byPassword ? "Signing in to 1Password…" : "Asking 1Password…")
+             case .waiting: if model.byPassword { LoadingSection(text: "Signing in to 1Password…") } else { waiting }
+             case .choose(let vaults): choose(vaults)
+@@ -295,7 +322,7 @@ struct OnePasswordAllowView: View {
+     /// makes the bots' key, and the password is dropped. Nobody touches the computer.
+     @ViewBuilder private func signIn(_ why: String?) -> some View {
+         Section {
+-            SecureField("1Password Password", text: $password)
++            SecureField("Account Password", text: $password)
+                 .textContentType(.password)
+                 .focused($typing)
+                 .submitLabel(.continue)
+@@ -305,13 +332,9 @@ struct OnePasswordAllowView: View {
+                 Text(why).font(Font.hq(.subheadline)).foregroundStyle(Color.hqRed).accessibilityIdentifier("onepassword.password-error")
+             }
+         } header: { HQSectionLabel {
+-            Text("Sign In to 1Password, Once")
++            Text("HQ Bot access to 1Password")
+         } } footer: { HQSectionFooter {
+-            #if targetEnvironment(macCatalyst)
+-            Text("Fill your 1Password password here. It’s used once on \(HostWord.phrase) to give your bots a read-only key, then dropped. After this, nothing is asked again.")
+-            #else
+-            Text("Tap the key above the keyboard to fill it from 1Password. It’s used once on \(HostWord.phrase) to give your bots a read-only key, then dropped. After this, nothing is asked again.")
+-            #endif
++            Text("HQ Bot sends your 1Password account password to the gateway for this request. Continue only if you trust the gateway.")
+         } }
+         Section {
+             Button("Continue", action: sendPassword)
+@@ -450,9 +473,9 @@ extension OnePasswordAllowView {
+     /// The page as a controller, for a UIKit navigation stack (the unlock sheet's).
+     @MainActor static func controller(model: OnePasswordAllowModel = OnePasswordAllowModel(),
+                                       done: @escaping (_ bots: Int, _ vaults: [String]) -> Void,
+-                                      useMasterPassword: (() -> Void)? = nil) -> UIViewController {
+-        let host = UIHostingController(rootView: OnePasswordAllowView(model: model, done: done, useMasterPassword: useMasterPassword))
+-        host.title = "Allow in 1Password"
++                                      useMasterPassword: (() -> Void)? = nil, fillHere: (() -> Void)? = nil) -> UIViewController {
++        let host = UIHostingController(rootView: OnePasswordAllowView(model: model, done: done, useMasterPassword: useMasterPassword, fillHere: fillHere))
++        host.title = model.byPassword ? "HQ Bot Access" : "Allow in 1Password"
+         host.view.backgroundColor = .clear
+         return host
+     }
+diff --git a/App/Settings/Config/OnePasswordMove.swift b/App/Settings/Config/OnePasswordMove.swift
+index 6953771..cec9367 100644
+--- a/App/Settings/Config/OnePasswordMove.swift
++++ b/App/Settings/Config/OnePasswordMove.swift
+@@ -30,6 +30,8 @@ import UIKit
+     @ObservationIgnored var call: PushRegistrar.Call? = PushRegistrar.shared.call
+     @ObservationIgnored var pause: Duration = .milliseconds(1000)
+     @ObservationIgnored private var job: String?
++    @ObservationIgnored private let boundEpoch = OnePasswordAllowModel.accountEpoch
++    @ObservationIgnored private var approvedJob: String?
+     @ObservationIgnored private var run: Task<Void, Never>?
+ 
+     init(origin: String) { self.origin = origin }
+@@ -38,8 +40,14 @@ import UIKit
+ 
+     /// Find this site's logins the bots can't read. The password is sent and dropped.
+     func find(password: String) {
++        guard boundEpoch == OnePasswordAllowModel.accountEpoch, let origin = VaultModel.website(origin, kind: "login") else {
++            phase = .failed("Review the website address.", code: "origin")
++            return
++        }
+         run?.cancel()
+         phase = .finding
++        approvedJob = nil
++        picked = nil
+         job = nil
+         let body: [String: Any] = ["password": password, "origin": origin]
+         run = Task { [weak self] in
+@@ -51,6 +59,10 @@ import UIKit
+                                               : OnePasswordAllowWire.failure(started.body), started.body?["code"] as? String ?? "failed")
+                 return
+             }
++            guard self.boundEpoch == OnePasswordAllowModel.accountEpoch, OnePasswordAllowWire.validJobID(first.id) else {
++                self.fail("Reopen the login request.", "changed")
++                return
++            }
+             self.job = first.id
+             await self.follow()
+         }
+@@ -58,7 +70,8 @@ import UIKit
+ 
+     /// The approval: move the picked login.
+     func move() {
+-        guard let job, let picked, case .found = phase else { return }
++        guard boundEpoch == OnePasswordAllowModel.accountEpoch, let job, let picked, case .found(let matches) = phase,
++              matches.filter({ $0.id == picked }).count == 1 else { return }
+         run?.cancel()
+         phase = .moving
+         run = Task { [weak self] in
+@@ -70,6 +83,7 @@ import UIKit
+                                            : OnePasswordAllowWire.failure(sent.body), sent.body?["code"] as? String ?? "failed")
+                 return
+             }
++            self.approvedJob = job
+             await self.follow()
+         }
+     }
+@@ -97,6 +111,11 @@ import UIKit
+             if answer.status == 404 { phase = .failed("Hermes restarted before this finished. Try again.", code: "gone"); return }
+             looks += 1
+             guard answer.status == 200, let now = OnePasswordAllowWire.moveJob(answer.body) else { continue }
++            guard now.id == job, boundEpoch == OnePasswordAllowModel.accountEpoch,
++                  (answer.body?["site"] as? String).map({ OnePasswordAllowWire.site($0) == site }) ?? true else {
++                fail("Reopen the login request.", "changed")
++                return
++            }
+             switch now.job {
+             case .waiting, .moving: continue
+             case .found(let matches):
+@@ -104,6 +123,7 @@ import UIKit
+                 phase = .found(matches)
+                 return
+             case .done(let vault):
++                guard approvedJob == job else { fail("Review the login to move.", "changed"); return }
+                 AppLog.note("vault", "1Password: one login moved")
+                 phase = .done(vault)
+                 return
+@@ -162,7 +182,7 @@ struct OnePasswordMoveView: View {
+             Text("\(model.site) Login")
+         } }
+         Section {
+-            SecureField("1Password Password", text: $password)
++            SecureField("Account Password", text: $password)
+                 .textContentType(.password)
+                 .focused($typing)
+                 .submitLabel(.continue)
+@@ -172,11 +192,7 @@ struct OnePasswordMoveView: View {
+                 Text(why).font(Font.hq(.subheadline)).foregroundStyle(Color.hqRed)
+             }
+         } footer: { HQSectionFooter {
+-            #if targetEnvironment(macCatalyst)
+-            Text("Click the box and fill it from 1Password, or type your password.")
+-            #else
+-            Text("Tap the box, then the key above the keyboard to fill it from 1Password.")
+-            #endif
++            Text("HQ Bot sends your 1Password account password to the gateway for this request. Continue only if you trust the gateway.")
+         } }
+         Section {
+             Button("Find My Login", action: send)
+diff --git a/App/Settings/Config/PasswordsPage.swift b/App/Settings/Config/PasswordsPage.swift
+index 92b9952..92f6b34 100644
+--- a/App/Settings/Config/PasswordsPage.swift
++++ b/App/Settings/Config/PasswordsPage.swift
+@@ -150,7 +150,7 @@ struct PasswordsPageView: View {
+         }
+         .onAppear {
+             onePassword = OnePasswordAllowModel.known
+-            composio = ComposioKeychain().status()
++            composio = ComposioKeychain.scoped(router.services.account?.id ?? "").status()
+         }
+         .alert("Unlock \(unlocking?.name ?? "")", isPresented: Binding(get: { unlocking != nil }, set: { if !$0 { unlocking = nil; masterPassword = "" } })) {
+             SecureField("Master Password", text: $masterPassword)
+diff --git a/App/Settings/Config/VaultBillingPages.swift b/App/Settings/Config/VaultBillingPages.swift
+index 02faea0..5031edd 100644
+--- a/App/Settings/Config/VaultBillingPages.swift
++++ b/App/Settings/Config/VaultBillingPages.swift
+@@ -135,7 +135,8 @@ final class VaultModel {
+ 
+     /// The secret goes straight into the request and is dropped with the form.
+     func add(kind: String, label: String, origin: String, secret: [String: String]) async -> Bool {
+-        await write("vault.add", ["kind": .string(kind), "label": .string(label), "origin": .string(origin),
++        guard let origin = Self.website(origin, kind: kind) else { return false }
++        return await write("vault.add", ["kind": .string(kind), "label": .string(label), "origin": .string(origin),
+                                   "secret": .object(secret.mapValues { .string($0) })])
+     }
+ 
+@@ -149,9 +150,17 @@ final class VaultModel {
+ 
+     func lock(_ source: VaultSource) async -> Bool { await write("vault.lock", ["name": .string(source.id)]) }
+ 
+-    static func validOrigin(_ text: String) -> Bool {
+-        guard let url = URL(string: text.trimmingCharacters(in: .whitespaces)), let scheme = url.scheme?.lowercased() else { return false }
+-        return (scheme == "https" || scheme == "http") && !(url.host() ?? "").isEmpty
++    nonisolated static func validOrigin(_ text: String) -> Bool { website(text, kind: "login") != nil }
++
++    nonisolated static func website(_ text: String, kind: String) -> String? {
++        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
++        if raw.isEmpty && (kind == "payment" || kind == "address") { return "" }
++        guard raw.utf8.count <= 2048, raw.lowercased().hasPrefix("https://"),
++              !raw.contains(where: { $0.isWhitespace || $0.isNewline || "\\*?#@%".contains($0) || $0.asciiValue.map { $0 < 32 } == true }),
++              let url = URL(string: raw), let host = url.host()?.lowercased(), !host.isEmpty, !host.hasSuffix("."),
++              url.user == nil, url.password == nil, url.path().isEmpty || url.path() == "/",
++              url.port.map({ (0...65535).contains($0) }) ?? true else { return nil }
++        return "https://" + host + (url.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? "")
+     }
+ }
+ 
+@@ -160,7 +169,7 @@ struct VaultAddView: View {
+     let done: () -> Void
+     @State private var kind = "login"
+     @State private var label = ""
+-    @State private var origin = "https://"
++    @State private var origin = ""
+     @State private var identifier = ""
+     @State private var password = ""
+     @State private var cardNumber = ""
+@@ -180,11 +189,11 @@ struct VaultAddView: View {
+                 HQSegmentedPicker("Kind", options: [("Login", "login"), ("Card", "payment"), ("Address", "address")],
+                                   selection: $kind)   // [desktoplook3]
+                 TextField("Name (e.g. My Bank)", text: $label).accessibilityIdentifier("vault-add.label")
+-                TextField("Website", text: $origin)
++                TextField(kind == "login" ? "Website" : "Website (optional)", text: $origin)
+                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                     .accessibilityIdentifier("vault-add.origin")
+             } footer: { HQSectionFooter {
+-                Text("It’s filled only on this website.")
++                Text(kind == "login" ? "Enter the exact HTTPS website without a path." : "Leave the website blank to allow use on any site.")
+             } }
+             switch kind {
+             case "login":
+@@ -229,7 +238,7 @@ struct VaultAddView: View {
+ 
+     private func save() {
+         guard !label.trimmingCharacters(in: .whitespaces).isEmpty else { error = "Give it a name."; return }
+-        guard VaultModel.validOrigin(origin) else { error = "Type the website’s address, starting with https://."; return }
++        guard VaultModel.website(origin, kind: kind) != nil else { error = "Enter an HTTPS website without a path, query or credentials."; return }
+         var secret: [String: String]
+         switch kind {
+         case "login":
+diff --git a/App/SignIn/SignInView.swift b/App/SignIn/SignInView.swift
+index 78d2e2e..37cde74 100644
+--- a/App/SignIn/SignInView.swift
++++ b/App/SignIn/SignInView.swift
+@@ -499,16 +499,11 @@ final class SignInModel {
+         enabled ? autofillOrigin : nil
+     }
+ 
+-    /// [autofill] Applies username and password from `LoginWebFields`, and signs in at once when a password manager
+-    /// filled the login in one tap + Face ID.
+-    func applyWebFill(username: String, password: String, filled: Bool) {
++    /// AutoFill can deliver several partial pairs. Only Go or Sign In submits.
++    func applyWebFill(username: String, password: String, filled _: Bool) {
++        guard busy == nil else { return }
+         self.username = username
+         self.password = password
+-        guard filled, busy == nil,
+-              !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+-              !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+-              !password.isEmpty else { return }
+-        signInWithPassword()
+     }
+ 
+     func signInWithPassword() {
+diff --git a/HermesKit/Alerts/MessageAlertCards.swift b/HermesKit/Alerts/MessageAlertCards.swift
+index d67e4bc..5ba42db 100644
+--- a/HermesKit/Alerts/MessageAlertCards.swift
++++ b/HermesKit/Alerts/MessageAlertCards.swift
+@@ -607,7 +607,7 @@ nonisolated enum MessageAlertCards {
+         let severity = parseSeverity(o["severity"] ?? o["level"], badge: normalizedBadge, category: category, title: effectiveTitle, body: severityText)
+         let meta = parseMeta(o, existingPlace: place, existingWhen: when, existingBadge: normalizedBadge, existingNote: note)
+ 
+-        let idSeed = effectiveBody.isEmpty ? note : effectiveBody
++        let idSeed = !body.isEmpty ? body : !note.isEmpty ? note : firstTrimmed(o, ["title", "subject", "headline", "event", "summary"])
+         let alertId = id(app: app, from: from, place: place, body: idSeed)
+         let resolvedLink = link.map { Link(title: linkTitle($0.title, app: app, url: $0.url), url: $0.url) }
+ 
+@@ -1766,7 +1766,7 @@ nonisolated enum MessageAlertCards {
+                                      body: [effectiveBody, note].filter { !$0.isEmpty }.joined(separator: " "))
+         let action = defaultAction(category: category, severity: severity, badge: normalizedBadge, def: def)
+ 
+-        let idSeed = effectiveBody.isEmpty ? note : effectiveBody
++        let idSeed = !body.isEmpty ? body : !note.isEmpty ? note : title
+         let alertId = id(app: app, from: from, place: place, body: idSeed)
+         let resolvedLink = link.map { Link(title: linkTitle($0.title, app: app, url: $0.url), url: $0.url) }
+         var alert = Alert(
+diff --git a/HermesKit/Chat/Hydration.swift b/HermesKit/Chat/Hydration.swift
+index 63ceabb..9fbb2eb 100644
+--- a/HermesKit/Chat/Hydration.swift
++++ b/HermesKit/Chat/Hydration.swift
+@@ -960,7 +960,9 @@ nonisolated private struct Folder {
+                          argsText: shown.isEmpty ? "" : ChatJSON.stringify(.object(shown)), result: result, completedAt: ts,
+                          isError: meta.ref != nil && (meta.error?.isTruthy ?? false), inlineDiff: meta.inlineDiff,
+                          payloadRef: meta.ref, unpaired: true)
+-        return HPart(kind: .tool(tool), timestamp: ts)
++        var part = HPart(kind: .tool(tool), timestamp: ts)
++        if let rowId = durableRowId(row) { part.storedQuestionSource = "row:\(rowId)" }
++        return part
+     }
+ 
+     func pairedTodoResult(_ row: [String: JSONValue]) -> Bool {
+diff --git a/HermesKit/Chat/WaitingCards.swift b/HermesKit/Chat/WaitingCards.swift
+index 733e96d..73c8006 100644
+--- a/HermesKit/Chat/WaitingCards.swift
++++ b/HermesKit/Chat/WaitingCards.swift
+@@ -9,6 +9,48 @@ nonisolated struct QuestionDismissals: Sendable {
+     @MainActor private static var recent = UserDefaults.standard.stringArray(forKey: preference) ?? []
+     @MainActor private static var hashes = Set(recent)
+ 
++    // Sessions sync is already scoped to the gateway. Do not include local
++    // account IDs, question text, answers or the display message ID on the wire.
++    @MainActor static let stores = NSHashTable<SessionStore>.weakObjects()
++    @MainActor static let readers = NSHashTable<LiveChatSession>.weakObjects()
++    @MainActor static var synced: [String: [String]] = [:]
++    static func validated(_ input: [String]) -> [String] {
++        var seen = Set<String>()
++        return Array(input.filter { digest in
++            digest.utf8.count == 64 && digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
++                && seen.insert(digest).inserted
++        }.suffix(256))
++    }
++
++    @MainActor static func replace(_ values: [String], account: String) {
++        let clean = validated(values)
++        guard clean != synced[account, default: []] else { return }
++        synced[account] = clean
++        UserDefaults.standard.set(clean, forKey: "hqn.questionDismissals." + account)
++        for live in readers.allObjects where live.account.id == account {
++            live.refreshWaitingCard(force: true)
++            live.changes.markReset()
++            live.scheduleFlush()
++        }
++    }
++
++    @MainActor static func shared(_ account: String) -> [String] {
++        if let kept = synced[account] { return kept }
++        let kept = validated(UserDefaults.standard.stringArray(forKey: "hqn.questionDismissals." + account) ?? [])
++        synced[account] = kept
++        return kept
++    }
++
++    @MainActor static func share(_ key: Key, live: LiveChatSession) {
++        let account = live.account.id
++        guard let sid = live.storedSessionId, let digest = key.sharedDigest(profile: live.profile, sid: sid),
++              !shared(account).contains(digest) else { return }
++        let values = Array((shared(account) + [digest]).suffix(256))
++        synced[account] = values
++        UserDefaults.standard.set(values, forKey: "hqn.questionDismissals." + account)
++        for store in stores.allObjects where store.account.id == account { store.syncChanged?() }
++    }
++
+     struct Key: Hashable, Sendable {
+         let scope: String
+         let messageID: String
+@@ -24,6 +66,15 @@ nonisolated struct QuestionDismissals: Sendable {
+             return message.id
+         }
+ 
++        func sharedDigest(profile: String, sid: String) -> String? {
++            guard !profile.isEmpty, !sid.isEmpty, tool == "clarify" || tool == "ask_to_act",
++                  occurrence.hasPrefix("stored-call-") || occurrence.hasPrefix("row:") else { return nil }
++            let encoder = JSONEncoder()
++            encoder.outputFormatting = [.withoutEscapingSlashes]
++            guard let data = try? encoder.encode(["v3", profile, sid, occurrence, tool, cardID]) else { return nil }
++            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
++        }
++
+         var digest: String {
+             let parts = ["v2", scope, occurrence, tool, callID, cardID]
+             guard let data = try? JSONEncoder().encode(parts) else { return "" }
+@@ -53,7 +104,7 @@ nonisolated struct QuestionDismissals: Sendable {
+         var toolsOnly: [String: String] = [:]
+ 
+         mutating func resolve(scope: String, messages: [ChatMessage], index: [String: Int],
+-                              aliases: [String: String]) -> [String] {
++                              aliases: [String: String], onStored: (Key) -> Void = { _ in }) -> [String] {
+             guard !pending.isEmpty else { return [] }
+             var resolved: [String] = []
+             for key in pending {
+@@ -69,6 +120,7 @@ nonisolated struct QuestionDismissals: Sendable {
+                 }).first {
+                     stored.occurrence = physical
+                     stored.callID = ""
++                    onStored(stored)
+                     resolved.append(cache.digest(stored))
+                     pending.remove(key)
+                     continue
+@@ -103,18 +155,31 @@ nonisolated struct QuestionDismissals: Sendable {
+     var cache: Cache?
+     var toolsOnly: [String: String] = [:]
+ 
++    var sharedKeys = Set<String>()
++    var profile = ""
++    var sid = ""
++
+     @MainActor static func snapshot(scope owner: Owner, messages: [ChatMessage]) -> Self {
+         resolve(owner, messages: messages)
+-        return Self(scope: owner.id, keys: hashes, local: owner.live?.questionDismissals.pending ?? [],
++        var snapshot = Self(scope: owner.id, keys: hashes, local: owner.live?.questionDismissals.pending ?? [],
+                     cache: owner.live?.questionDismissals.cache, toolsOnly: owner.live?.questionDismissals.toolsOnly ?? [:])
++        if let live = owner.live, let sid = live.storedSessionId {
++            readers.add(live)
++            snapshot.sharedKeys = Set(shared(live.account.id))
++            snapshot.profile = live.profile
++            snapshot.sid = sid
++        }
++        return snapshot
+     }
+ 
+     @MainActor static func resolve(_ owner: Owner, messages: [ChatMessage]) {
+         guard let live = owner.live, !live.questionDismissals.pending.isEmpty else { return }
+         let index = live.indexById, aliases = live.aliases
+-        for digest in live.questionDismissals.resolve(scope: owner.id, messages: messages, index: index, aliases: aliases) {
+-            remember(digest)
+-        }
++        var stored: [Key] = []
++        let digests = live.questionDismissals.resolve(scope: owner.id, messages: messages, index: index, aliases: aliases,
++            onStored: { stored.append($0) })
++        for digest in digests { remember(digest) }
++        for key in stored { share(key, live: live) }
+     }
+ 
+     @MainActor static func remember(_ key: Key, in owner: Owner) {
+@@ -126,6 +191,7 @@ nonisolated struct QuestionDismissals: Sendable {
+         // A transient id must never hide a later question after reopening.
+         if !key.occurrence.hasPrefix("local-") && !key.occurrence.hasPrefix("history-page-") {
+             remember(key.digest)
++            if let live = owner.live { share(key, live: live) }
+         }
+     }
+ 
+@@ -138,6 +204,7 @@ nonisolated struct QuestionDismissals: Sendable {
+ 
+     func contains(_ key: Key) -> Bool {
+         if local.contains(key) { return true }
++        if !sharedKeys.isEmpty, let digest = key.sharedDigest(profile: profile, sid: sid), sharedKeys.contains(digest) { return true }
+         return !keys.isEmpty && keys.contains(cache?.digest(key) ?? key.digest)
+     }
+ 
+diff --git a/HermesKit/Composio/ComposioClient.swift b/HermesKit/Composio/ComposioClient.swift
+index 8db8377..5d7aea9 100644
+--- a/HermesKit/Composio/ComposioClient.swift
++++ b/HermesKit/Composio/ComposioClient.swift
+@@ -18,6 +18,7 @@ nonisolated struct ComposioError: Error, Equatable, Sendable {
+ nonisolated struct ComposioKeychain: Sendable {
+     var service = "\(AppIdentity.current.bundleId).composio"
+     var account = "api-key"
++    static func scoped(_ gateway: String) -> Self { Self(account: "api-key." + gateway) }
+ 
+     private var query: [String: Any] {
+         var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+diff --git a/HermesKit/Composio/ComposioGateway.swift b/HermesKit/Composio/ComposioGateway.swift
+index f352bcb..48ad0a0 100644
+--- a/HermesKit/Composio/ComposioGateway.swift
++++ b/HermesKit/Composio/ComposioGateway.swift
+@@ -9,6 +9,25 @@ nonisolated struct ComposioRecord: Codable, Equatable, Sendable {
+     var sessionId: String
+     var allBots: Bool
+ 
++    static let changed = ComposioError(kind: .rejected, message: "Composio or its Bot access changed. Refresh and review the project again.")
++
++    static func keyPresent(_ response: JSONValue) throws -> Bool {
++        guard let fields = response.object, fields.values.contains(where: { $0["is_set"]?.bool != nil }) else { throw changed }
++        guard let row = fields[envKey] else { return false }
++        guard let set = row["is_set"]?.bool, row["managed"]?.bool != true, row["read_only"]?.bool != true,
++              row["channel_managed"]?.bool != true else { throw changed }
++        return set
++    }
++
++    static func trustedSession(_ raw: String) -> String? {
++        guard let url = URL(string: raw), url.scheme == "https", let host = url.host()?.lowercased(),
++              host == "composio.dev" || host.hasSuffix(".composio.dev"),
++              url.user == nil, url.password == nil, url.port == nil || url.port == 443,
++              url.query == nil, url.fragment == nil,
++              JSRegex(#"^/(?:api/)?tool_router/(?:v\d+/)?[a-zA-Z0-9_.-]+/mcp/?$"#).test(url.path()) else { return nil }
++        return ComposioSession.id(fromMcpURL: raw)
++    }
++
+     static let key = "dispatch-composio"
+     static let server = "composio"
+     static let envKey = "COMPOSIO_API_KEY"
+@@ -18,7 +37,7 @@ nonisolated struct ComposioRecord: Codable, Equatable, Sendable {
+     }
+ 
+     static func read(_ value: JSONValue?) -> ComposioRecord? {
+-        guard let value, let user = RosterText.trimmed(value["userId"]) else { return nil }
++        guard let value, let user = RosterText.trimmed(value["userId"]), RosterText.trimmed(value["sessionId"]) != nil else { return nil }
+         return ComposioRecord(userId: user, sessionId: RosterText.text(value["sessionId"]), allBots: value["allBots"]?.bool ?? false)
+     }
+ 
+@@ -35,41 +54,113 @@ nonisolated struct ComposioRecord: Codable, Equatable, Sendable {
+ 
+     init(store: CapabilitiesStore) { self.store = store }
+ 
+-    /// The shared record, read straight from the gateway (always before a write).
+-    func record() async throws -> ComposioRecord? {
+-        // [offline] §6.2 via 3x §17.4: a read gets one quick retry, none while the gateway cannot be reached.
++    struct Snapshot: Equatable {
++        let record: ComposioRecord?
++        let revision: Int?
++        let installation: String?
++    }
++
++    func snapshot() async throws -> Snapshot {
+         let value = try await QueryRetry.read { try await self.client.call("profiles.list", ["include_sessions": false], timeout: .seconds(30)) }
+         let rows = value["profiles"]?.array ?? value.array ?? []
+-        let row = rows.first { RosterText.trimmed($0["name"]) == "default" }
+-        return ComposioRecord.read(row?["ui_meta"]?[ComposioRecord.key])
++        let homes = rows.filter { RosterText.trimmed($0["name"]) == "default" }
++        guard homes.count == 1, let row = homes.first else { throw ComposioRecord.changed }
++        let raw = row["ui_meta"]?[ComposioRecord.key]
++        let record = ComposioRecord.read(raw)
++        guard row["ui_meta"] == nil || row["ui_meta"] == .null || row["ui_meta"]?.object != nil,
++              raw == nil || raw == .null || record != nil else { throw ComposioRecord.changed }
++        let versions = row["ui_meta_revisions"]
++        let version = versions?[ComposioRecord.key]
++        if let versions {
++            guard versions.object != nil else { throw ComposioRecord.changed }
++            if let version {
++                guard case .number(let n) = version, n >= 0, n <= 9_007_199_254_740_991,
++                      n.rounded() == n else { throw ComposioRecord.changed }
++            }
++        }
++        return Snapshot(record: record, revision: versions == nil ? nil : version?.int ?? 0, installation: value["install_id"]?.string)
+     }
+ 
+-    func write(_ record: ComposioRecord?) async throws {
+-        guard !readOnly else { throw BotWriteError(title: "", reason: BotWriteError.readOnlyReason) }
+-        let value = try await client.call("profiles.configure", ["name": "default", "ui_meta": [ComposioRecord.key: record?.json ?? .null]],
+-                                          timeout: .seconds(30))
+-        guard value["applied"]?["ui_meta"]?.bool == true else {
+-            throw BotWriteError(title: "", reason: "This gateway couldn’t save the Composio setting.")
++    func record() async throws -> ComposioRecord? { try await snapshot().record }
++
++    func check(_ expected: Snapshot) async throws {
++        guard !Task.isCancelled, !readOnly, try await snapshot() == expected, !readOnly, !Task.isCancelled else { throw ComposioRecord.changed }
++    }
++
++    func write(_ record: ComposioRecord?, replacing expected: Snapshot) async throws -> Snapshot {
++        try await check(expected)
++        var params: [String: JSONValue] = ["name": "default", "ui_meta": [ComposioRecord.key: record?.json ?? .null]]
++        if let revision = expected.revision {
++            params["ui_meta_expected_revisions"] = [ComposioRecord.key: .number(Double(revision))]
+         }
++        let value = try await client.call("profiles.configure", .object(params), timeout: .seconds(30))
++        guard value["applied"]?["ui_meta"]?.bool == true else { throw ComposioRecord.changed }
++        let after = try await snapshot()
++        guard after.record == record, after.installation == expected.installation else { throw ComposioRecord.changed }
++        return after
+     }
+ 
+-    /// The bot's `composio` server, when it has one.
+     func server(_ profile: String) async throws -> McpServer? {
+-        try await QueryRetry.read { try await self.store.mcpServers(profile) }.first { $0.name == ComposioRecord.server }
++        let servers = try await QueryRetry.read { try await self.store.mcpServers(profile) }.filter { $0.name == ComposioRecord.server }
++        guard servers.count <= 1 else { throw ComposioRecord.changed }
++        return servers.first
+     }
+ 
+-    /// Give a bot the apps: the key into its env, the server (replacing an old one), then a reload.
+-    func turnOn(_ profile: String, key: String, mcpURL: String) async throws {
+-        try await store.setEnv(ComposioRecord.envKey, value: key, profile: profile)
+-        try await store.mcpRemove(ComposioRecord.server, profile: profile)
+-        try await store.mcpAdd(ComposioRecord.server, config: ComposioRecord.entry(mcpURL: mcpURL), bearer: nil, profile: profile)
++    func owned(_ server: McpServer, by session: String) -> Bool {
++        server.source == "config" && server.plugin == nil && server.command == nil &&
++            ComposioRecord.trustedSession(server.url ?? "") == session
++    }
++
++    func turnOn(_ profile: String, key: String, mcpURL: String, expected: Snapshot, moving: Bool = false) async throws {
++        guard let session = ComposioRecord.trustedSession(mcpURL), let record = expected.record,
++              moving || session == record.sessionId, ComposioKeychain.plausible(key) else { throw ComposioRecord.changed }
++        let before = try await server(profile)
++        let set = try await store.composioKeyPresent(profile)
++        if moving {
++            guard let before, owned(before, by: record.sessionId), set, try await revealKey(profile) == key else { throw ComposioRecord.changed }
++            try await check(expected)
++            guard try await server(profile) == before else { throw ComposioRecord.changed }
++            try await store.mcpRemove(ComposioRecord.server, profile: profile)
++        } else {
++            guard before == nil, !set else { throw ComposioRecord.changed }
++            try await check(expected)
++            guard try await server(profile) == nil, try await store.composioKeyPresent(profile) == false else { throw ComposioRecord.changed }
++            try await store.setEnv(ComposioRecord.envKey, value: key, profile: profile)
++        }
++        do {
++            try await check(expected)
++            guard try await store.composioKeyPresent(profile), try await revealKey(profile) == key, try await server(profile) == nil else { throw ComposioRecord.changed }
++            try await store.mcpAdd(ComposioRecord.server, config: ComposioRecord.entry(mcpURL: mcpURL), bearer: nil, profile: profile)
++            guard let saved = try await server(profile), owned(saved, by: session), saved.enabled else { throw ComposioRecord.changed }
++        } catch {
++            // Only compensate a confirmed orphan. Never delete a replaced key.
++            if try await server(profile) == nil, try await revealKey(profile) == key {
++                try await check(expected)
++                if let before, let url = before.url {
++                    try await store.mcpAdd(ComposioRecord.server, config: ComposioRecord.entry(mcpURL: url), bearer: nil, profile: profile)
++                } else {
++                    try await store.deleteEnv(ComposioRecord.envKey, profile: profile)
++                }
++            }
++            throw error
++        }
+         await store.reloadMcp()
+     }
+ 
+-    /// Take the apps away again: the server and the env key. Connected accounts stay with Composio.
+-    func turnOff(_ profile: String) async throws {
++    func turnOff(_ profile: String, key: String, expected: Snapshot) async throws {
++        guard let record = expected.record, let before = try await server(profile), owned(before, by: record.sessionId) else { throw ComposioRecord.changed }
++        let set = try await store.composioKeyPresent(profile)
++        if set { guard try await revealKey(profile) == key else { throw ComposioRecord.changed } }
++        try await check(expected)
++        guard try await server(profile) == before else { throw ComposioRecord.changed }
+         try await store.mcpRemove(ComposioRecord.server, profile: profile)
+-        try await store.deleteEnv(ComposioRecord.envKey, profile: profile)
++        guard try await server(profile) == nil else { throw ComposioRecord.changed }
++        if set {
++            try await check(expected)
++            guard try await store.composioKeyPresent(profile), try await revealKey(profile) == key else { throw ComposioRecord.changed }
++            try await store.deleteEnv(ComposioRecord.envKey, profile: profile)
++            guard try await store.composioKeyPresent(profile) == false else { throw ComposioRecord.changed }
++        }
+         await store.reloadMcp()
+     }
+ 
+diff --git a/HermesKit/Settings/CustomProviders.swift b/HermesKit/Settings/CustomProviders.swift
+index febc359..39748f3 100644
+--- a/HermesKit/Settings/CustomProviders.swift
++++ b/HermesKit/Settings/CustomProviders.swift
+@@ -41,6 +41,7 @@ nonisolated struct CustomProvider: Sendable, Hashable, Identifiable {
+     var contextLength: Int?
+     var discoverModels: Bool
+     var hasKey: Bool
++    var canClearCurrentKey = false
+     var isCurrent: Bool
+     /// "providers"; "custom_providers" (an older entry Hermes moves on its first save); "direct-config" (the default
+     /// model's own address, with no entry to delete).
+@@ -67,6 +68,7 @@ nonisolated struct CustomProvider: Sendable, Hashable, Identifiable {
+                   contextLength: value["context_length"]?.int.flatMap { $0 > 0 ? $0 : nil },
+                   discoverModels: value["discover_models"]?.bool ?? true, hasKey: value["has_api_key"]?.bool ?? false,
+                   isCurrent: value["is_current"]?.bool ?? false, source: value["source"]?.string ?? "providers")
++        canClearCurrentKey = value["can_clear_current_key"]?.bool == true
+     }
+ 
+     static func list(_ value: JSONValue) -> [CustomProvider] {
+@@ -148,6 +150,9 @@ nonisolated struct CustomProviderDraft: Sendable, Equatable {
+     var key = ""
+     /// Remove Key: sends "" so the gateway deletes it.
+     var removeKey = false
++    private(set) var current = false
++    private(set) var canClear = true
++    var clearing: Bool { removeKey && Self.trim(key).isEmpty }
+     /// [provider-manager] Model ids typed under Add Model…: sent as `models`, which Hermes adds to the endpoint's saved
+     /// list (it keeps the ones already there; it can't take one away).
+     var addModels: [String] = []
+@@ -155,6 +160,8 @@ nonisolated struct CustomProviderDraft: Sendable, Equatable {
+     init() {}
+ 
+     init(_ provider: CustomProvider) {
++        current = provider.isCurrent
++        canClear = !current || provider.canClearCurrentKey
+         id = provider.id
+         name = provider.name
+         baseURL = provider.baseURL
+@@ -190,7 +197,7 @@ nonisolated struct CustomProviderDraft: Sendable, Equatable {
+ 
+     var canSave: Bool {
+         !Self.trim(name).isEmpty && !Self.trim(baseURL).isEmpty && !Self.trim(model).isEmpty
+-            && addressProblem == nil && contextProblem == nil
++            && (!clearing || canClear) && addressProblem == nil && contextProblem == nil
+     }
+ 
+     /// The fields as Save compares them: trimmed, without the model choices.
+@@ -237,8 +244,9 @@ nonisolated struct CustomProviderDraft: Sendable, Equatable {
+         let typedKey = Self.trim(key)
+         if !typedKey.isEmpty {
+             body["api_key"] = .string(typedKey)
+-        } else if removeKey {
++        } else if removeKey && canClear {
+             body["api_key"] = ""
++            body["clear_current_key"] = .bool(current)
+         }
+         if let context = contextValue {
+             body["context_length"] = .number(Double(context))
+diff --git a/HermesKit/Settings/GatewaySettingsAPI.swift b/HermesKit/Settings/GatewaySettingsAPI.swift
+index e84630b..66cf326 100644
+--- a/HermesKit/Settings/GatewaySettingsAPI.swift
++++ b/HermesKit/Settings/GatewaySettingsAPI.swift
+@@ -294,8 +294,20 @@ nonisolated struct GatewaySettingsAPI: Sendable {
+ 
+     /// Adds or edits one; answers the list as it now stands.
+     func saveCustomProvider(_ draft: CustomProviderDraft) async throws -> [CustomProvider] {
++        if draft.clearing {
++            let matches = try await customProviders().filter { $0.id == draft.id }
++            guard matches.count == 1, let row = matches.first, row.hasKey, draft.canClear,
++                  row.isCurrent == draft.current, !row.isCurrent || row.canClearCurrentKey,
++                  row.baseURL == draft.baseURL else { throw SettingsSaveError.refused }
++        }
+         let answer = try await json("POST", "/api/providers/custom-endpoints", query: profileQuery, body: draft.body)
+         if answer["ok"]?.bool == false { throw SettingsSaveError.refused }
++        if draft.clearing {
++            let rows = try await customProviders()
++            guard let saved = rows.first(where: { $0.id == draft.id }), !saved.hasKey,
++                  saved.isCurrent == draft.current else { throw SettingsSaveError.refused }
++            return rows
++        }
+         return CustomProvider.list(answer)
+     }
+ 
+diff --git a/HermesKit/Settings/OnePasswordAllowWire.swift b/HermesKit/Settings/OnePasswordAllowWire.swift
+index 874789e..d217dcd 100644
+--- a/HermesKit/Settings/OnePasswordAllowWire.swift
++++ b/HermesKit/Settings/OnePasswordAllowWire.swift
+@@ -27,6 +27,12 @@ nonisolated enum OnePasswordAllowWire {
+     /// The vault the add-on makes when asked.
+     static let newVault = "Hermes"
+ 
++    static func validJobID(_ id: String) -> Bool {
++        (1...180).contains(id.utf8.count) && id.utf8.allSatisfy {
++            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
++        }
++    }
++
+     struct Vault: Identifiable, Equatable, Sendable {
+         var id: String
+         var name: String
+diff --git a/HermesKit/Store/CapabilitiesStore+More.swift b/HermesKit/Store/CapabilitiesStore+More.swift
+index 6f4e002..ce707a4 100644
+--- a/HermesKit/Store/CapabilitiesStore+More.swift
++++ b/HermesKit/Store/CapabilitiesStore+More.swift
+@@ -134,6 +134,10 @@ extension CapabilitiesStore {
+ 
+     // MARK: Per-bot env (tool keys, plugin secrets, the Composio key)
+ 
++    func composioKeyPresent(_ profile: String) async throws -> Bool {
++        try ComposioRecord.keyPresent(try await rest("GET", "/api/env", profile))
++    }
++
+     func setEnv(_ key: String, value: String, profile: String) async throws {
+         try refuse("Couldn’t Save \(key)")
+         try await serial(profile) { [self] in
+diff --git a/HermesKit/Store/SessionStore+Sync.swift b/HermesKit/Store/SessionStore+Sync.swift
+index 22a2eb1..1db1cb4 100644
+--- a/HermesKit/Store/SessionStore+Sync.swift
++++ b/HermesKit/Store/SessionStore+Sync.swift
+@@ -24,6 +24,7 @@ extension SessionStore: GatewaySynced {
+             "projectPinsLocal": .object(device.projectPinsLocal.mapValues { .bool($0) }),            // [project-pins]
+             "projectPins": .object(device.projectPins.mapValues { .array($0.map { .string($0) }) }),
+             "botChatShortcuts": .array(device.botChatShortcuts.map(\.json)),
++            "questionDismissals": .array(QuestionDismissals.shared(account.id).map { .string($0) }),
+             "botThreads": .array(device.botThreads.map(\.json)),
+             "projectSorts": .object(device.projectSorts.mapValues { .string($0) }),                 // [project-sort]
+             "projectKeep": .object(device.projectKeep.mapValues { .bool($0) }),                      // [project-keep]
+@@ -41,6 +42,13 @@ extension SessionStore: GatewaySynced {
+     }
+ 
+     func adoptSynced(_ value: JSONValue, merge: GatewaySyncMerge, base: JSONValue?) {
++        if let values = value["questionDismissals"]?.array {
++            let remote = QuestionDismissals.validated(values.compactMap(\.string))
++            let local = QuestionDismissals.shared(account.id)
++            let prior = Set(base?["questionDismissals"]?.array?.compactMap(\.string) ?? [])
++            let additions = merge == .replace ? [] : local.filter { !prior.contains($0) }
++            QuestionDismissals.replace(remote + additions, account: account.id)
++        }
+         let oldCodingProjects = device.codingProjects
+         let oldShortcuts = device.botChatShortcuts
+         let oldThreads = device.botThreads
+diff --git a/HermesKit/Store/SessionStore.swift b/HermesKit/Store/SessionStore.swift
+index 0a94ce3..66896c6 100644
+--- a/HermesKit/Store/SessionStore.swift
++++ b/HermesKit/Store/SessionStore.swift
+@@ -687,6 +687,7 @@ final class SessionStore {
+             }
+         }
+         changeEvents = client.latestReady?["change_events"]?.bool
++        QuestionDismissals.stores.add(self)
+         configure?(self)
+         rebuild(notify: false)
+         throttle = ChangeThrottle(
+diff --git a/Tests/Alerts/MessageAlertCardsTests.swift b/Tests/Alerts/MessageAlertCardsTests.swift
+index 3a459de..a7269a1 100644
+--- a/Tests/Alerts/MessageAlertCardsTests.swift
++++ b/Tests/Alerts/MessageAlertCardsTests.swift
+@@ -1103,3 +1103,11 @@ struct MessageAlertCardsHonestyTests {
+         #expect(!paged.meta.contains { $0.label == "Reason" })
+     }
+ }
++
++extension MessageAlertCardsTests {
++    @Test func titleOnlyAlertUsesTheFullTitleForIdentity() throws {
++        let title = String(repeating: "Plan ", count: 33) + "A"
++        let alert = try #require(MessageAlertCards.parse(["app": "Slack", "title": .string(title)]))
++        #expect(alert.id == MessageAlertCards.id(app: "Slack", from: "", place: "", body: title))
++    }
++}
+diff --git a/Tests/Asks/AskCardsTests.swift b/Tests/Asks/AskCardsTests.swift
+index 7113f90..958472c 100644
+--- a/Tests/Asks/AskCardsTests.swift
++++ b/Tests/Asks/AskCardsTests.swift
+@@ -1012,3 +1012,17 @@ struct AskCardsTests {
+         #expect(askCard?.stale == true)
+     }
+ }
++
++extension AskCardsTests {
++    @Test func sharedDismissalMatchesMacAndOnlyTheStoredOccurrence() {
++        var key = QuestionDismissals.Key(scope: "local", messageID: "local-9", tool: "ask_to_act",
++                                          callID: "", cardID: "a-ac0ea030", occurrence: "stored-call-77-0")
++        let digest = key.sharedDigest(profile: "ivy", sid: "studio/one")
++        #expect(digest == "769dd6edf5188383f40d1f999d2439a6caf819298a0c1acd08106c5cdf9310cc")
++        #expect(key.sharedDigest(profile: "ivy", sid: "studio/two") != digest)
++        #expect(key.sharedDigest(profile: "other", sid: "studio/one") != digest)
++        key.occurrence = "local-9"
++        #expect(key.sharedDigest(profile: "ivy", sid: "studio/one") == nil)
++        #expect(QuestionDismissals.validated(["not a digest", digest ?? "", digest ?? ""]).count == 1)
++    }
++}
+diff --git a/Tests/Capabilities/ComposioAccountsTests.swift b/Tests/Capabilities/ComposioAccountsTests.swift
+index ea69ae2..ac7f978 100644
+--- a/Tests/Capabilities/ComposioAccountsTests.swift
++++ b/Tests/Capabilities/ComposioAccountsTests.swift
+@@ -111,7 +111,10 @@ extension ComposioTests {
+             servers.set("record", RosterText.text(params["ui_meta"]?[ComposioRecord.key]?["sessionId"]))
+             return ["applied": ["ui_meta": true]]
+         }
+-        gateway.onREST { _, _, _, _ in Data("{}".utf8) }
++        gateway.onREST { _, path, _, _ in
++            if path == "/api/env/reveal" { return Data(#"{"value":"ak_mock_dispatch"}"#.utf8) }
++            return Data(#"{"COMPOSIO_API_KEY":{"is_set":true}}"#.utf8)
++        }
+         let services = CapabilitiesFakeServices(CapabilitiesStore(client: gateway))
+         func bot(_ id: String, hidden: Bool = false) -> Bot {
+             Bot(id: id, name: id.capitalized, role: nil, preview: nil, lastActive: nil, isWorking: false, unread: false,
+@@ -198,3 +201,44 @@ nonisolated private final class Counter: @unchecked Sendable {
+     var value: Int { lock.withLock { count } }
+     func bump() { lock.withLock { count += 1 } }
+ }
++
++extension ComposioTests {
++    @Test func writesUseReviewedRevisionsAndRejectStaleProjects() async throws {
++        let client = BotsFakeGatewayClient()
++        let gateway = ComposioGateway(store: CapabilitiesStore(client: client))
++        client.on("profiles.list") { _ in
++            ["profiles": [["name": "default", "ui_meta_revisions": [ComposioRecord.key: 7]]]]
++        }
++        client.on("profiles.configure") { _ in ["applied": ["ui_meta": true]] }
++        let before = try await gateway.snapshot()
++        _ = try await gateway.write(nil, replacing: before)
++        let write = try #require(client.calls("profiles.configure").first)
++        #expect(write.params["ui_meta_expected_revisions"]?[ComposioRecord.key]?.int == 7)
++        client.on("profiles.list") { _ in
++            ["profiles": [["name": "default", "ui_meta_revisions": [ComposioRecord.key: 8]]]]
++        }
++        await #expect(throws: ComposioError.self) { try await gateway.write(nil, replacing: before) }
++        #expect(client.calls("profiles.configure").count == 1)
++    }
++
++    @Test func existingUnownedKeyPreventsEnablingAllBots() async throws {
++        let (model, _, client, clear) = movingModel(configureFailures: 0)
++        defer { clear() }
++        let gateway = try #require(model.gateway)
++        model.record = try await gateway.record()
++        await model.loadBots()
++        // The default Bot has a key but no matching server.
++        model.setAllBots(true)
++        for _ in 0..<400 where model.applyingAll { try await Task.sleep(for: .milliseconds(5)) }
++        #expect(!model.applyingAll && !model.allBots && model.botsNotice?.isError == true)
++        #expect(client.calls("profiles.configure").isEmpty && client.calls("mcp.servers.add").isEmpty)
++    }
++
++    @Test func guardedKeyAndSessionRecognition() throws {
++        #expect(try ComposioRecord.keyPresent([ComposioRecord.envKey: ["is_set": true]]))
++        #expect(throws: ComposioError.self) { try ComposioRecord.keyPresent([ComposioRecord.envKey: ["is_set": false, "channel_managed": true]]) }
++        #expect(throws: ComposioError.self) { try ComposioRecord.keyPresent([:]) }
++        #expect(ComposioRecord.trustedSession("https://backend.composio.dev/tool_router/v3/trs_9/mcp") == "trs_9")
++        #expect(ComposioRecord.trustedSession("https://composio.dev.example/tool_router/v3/trs_9/mcp") == nil)
++    }
++}
+diff --git a/Tests/Questions/OnePasswordAllowTests.swift b/Tests/Questions/OnePasswordAllowTests.swift
+index c71d18c..4d66242 100644
+--- a/Tests/Questions/OnePasswordAllowTests.swift
++++ b/Tests/Questions/OnePasswordAllowTests.swift
+@@ -268,7 +268,7 @@ struct OnePasswordAllowTests {
+     @Test func oneApprovalMovesThatOneLogin() async {
+         let addOn = AddOn()
+         let route = Wire.route + "/move"
+-        let model = OnePasswordMoveModel(origin: "https://www.shop.example/identity/signin")
++        let model = OnePasswordMoveModel(origin: "https://www.shop.example")
+         model.call = addOn.call
+         model.pause = .milliseconds(1)
+         #expect(model.phase == .signIn(nil) && model.site == "shop.example" && addOn.calls.isEmpty)
+@@ -281,7 +281,7 @@ struct OnePasswordAllowTests {
+         let match = Wire.Match(id: "i1", title: "Example Shop", user: "me@example.com", vault: "Private")
+         #expect(model.phase == .found([match]) && model.picked == "i1")   // one login: it is the one
+         let sent = addOn.calls.first { $0.method == "POST" && $0.path == route }?.body
+-        #expect(sent?["password"] as? String == "correct horse" && sent?["origin"] as? String == "https://www.shop.example/identity/signin")
++        #expect(sent?["password"] as? String == "correct horse" && sent?["origin"] as? String == "https://www.shop.example")
+         // What the approval does is said before the button.
+         #expect(Wire.moveLine(match, to: "Hermes") == "Moves “Example Shop” out of your Private vault into your Hermes vault, where your bots can read it. Only this login. It stays yours, and you can move it back in 1Password.")
+         #expect(!addOn.calls.contains { $0.method == "POST" && $0.path == "\(route)/f1" })   // nothing moved yet
+@@ -324,6 +324,8 @@ struct OnePasswordAllowTests {
+     @Test func theLoginSheetKeepsAutoFillForReviewAndStillOffersMove() throws {
+         let asks = ValuePrompt(id: "srq-9", kind: .vaultSaveLogin, params: ["origin": "https://www.shop.example", "site": "www.shop.example"])
+         #expect(PromptSheetCopy.offersMove(asks))
++        #expect(!PromptSheetCopy.offersMove(ValuePrompt(id: "mismatch", kind: .vaultSaveLogin,
++            params: ["origin": "https://shop.example", "site": "elsewhere.example"])))
+         #expect(!PromptSheetCopy.offersMove(ValuePrompt(id: "", kind: .vaultUnlock, params: [:])))
+         #expect(PromptSheetCopy.make(asks).title == "Save Your shop.example Login?")   // no "www." to cut the title
+ 
+@@ -405,3 +407,39 @@ struct OnePasswordAllowTests {
+                 == "On: bots fill logins from Hermes and Work. Allowed for good.")
+     }
+ }
++
++extension OnePasswordAllowTests {
++    @Test func vaultUsesOnlyAnExactHTTPSOrigin() {
++        #expect(VaultModel.website(" https://SHOP.example:443/ ", kind: "login") == "https://shop.example")
++        #expect(VaultModel.website("https://shop.example:9443", kind: "login") == "https://shop.example:9443")
++        #expect(VaultModel.website("", kind: "payment") == "")
++        for invalid in ["", "http://shop.example", "https://shop.example/account", "https://me@shop.example",
++                        "https://shop.example?query", "https://shop.example#fragment", "https://*.example"] {
++            #expect(!VaultModel.validOrigin(invalid))
++        }
++        let addOn = AddOn()
++        let model = OnePasswordMoveModel(origin: "https://shop.example/account")
++        model.call = addOn.call
++        model.find(password: "example")
++        #expect(addOn.calls.isEmpty)
++        if case .failed = model.phase {} else { Issue.record("Unexpected login lookup") }
++    }
++}
++
++extension OnePasswordAllowTests {
++    @Test func staleOrUnapprovedLoginJobsCannotAnswerTheCard() async {
++        #expect(!Wire.validJobID("../other"))
++        for id in ["j1", "other"] {
++            let model = OnePasswordMoveModel(origin: "https://shop.example")
++            model.pause = .milliseconds(1)
++            model.call = { _, method, _ in
++                if method == "POST" { return (200, ["job": "j1", "state": "waiting"]) }
++                return (200, ["job": id, "state": "done", "moved_to": "Hermes"])
++            }
++            model.find(password: "example")
++            await settle(model) { if case .failed = $0 { true } else { false } }
++            if case .failed(_, let code) = model.phase { #expect(code == "changed") }
++            else { Issue.record("An unapproved job completed the request") }
++        }
++    }
++}
+diff --git a/Tests/Settings/CustomProvidersTests.swift b/Tests/Settings/CustomProvidersTests.swift
+index c4ea2a2..9e949da 100644
+--- a/Tests/Settings/CustomProvidersTests.swift
++++ b/Tests/Settings/CustomProvidersTests.swift
+@@ -187,3 +187,22 @@ nonisolated private let together: JSONValue = [
+         #expect(cache.fresh(other) != nil)
+     }
+ }
++
++extension CustomProviderRowTests {
++    @Test func removingAnActiveKeyRequiresExplicitSupportAndIntent() throws {
++        var provider = try #require(CustomProvider(together))
++        provider.isCurrent = true
++        var draft = CustomProviderDraft(provider)
++        draft.removeKey = true
++        #expect(!draft.canSave)
++        #expect(draft.body["api_key"] == nil)
++        provider.canClearCurrentKey = true
++        draft = CustomProviderDraft(provider)
++        draft.removeKey = true
++        #expect(draft.canSave && draft.body["clear_current_key"]?.bool == true)
++        #expect(draft.body["api_key"]?.string == "")
++        draft.key = "replacement"
++        #expect(draft.body["api_key"]?.string == "replacement")
++        #expect(draft.body["clear_current_key"] == nil)
++    }
++}
+diff --git a/Tests/SignInAutoFillTests.swift b/Tests/SignInAutoFillTests.swift
+index fdf7a1a..a446507 100644
+--- a/Tests/SignInAutoFillTests.swift
++++ b/Tests/SignInAutoFillTests.swift
+@@ -116,7 +116,7 @@ struct SignInAutoFillTests {
+         #expect(model.autofillOrigin == nil)
+     }
+ 
+-    @Test func signInModelApplyWebFillSyncsTypingAndAutoSubmitsOnPasswordManagerFill() async {
++    @Test func signInModelApplyWebFillWaitsForReviewAfterPasswordManagerFill() async {
+         let driver = StubDriver()
+         var signedIn = false
+         let model = SignInModel(driver: driver, address: "https://hermes.example.com", onSignedIn: { signedIn = true })
+@@ -127,8 +127,11 @@ struct SignInAutoFillTests {
+         #expect(model.username == "alice" && model.password == "sec")
+         #expect(driver.passwordAttempts.isEmpty && !signedIn)
+ 
+-        // Password manager fill submits once with the normalized gateway address.
++        // AutoFill stages both fields and waits for an explicit submission.
+         model.applyWebFill(username: "alice", password: "correct-horse-battery", filled: true)
++        #expect(driver.passwordAttempts.isEmpty && !signedIn)
++        #expect(model.username == "alice" && model.password == "correct-horse-battery")
++        model.signInWithPassword()
+         await model.attemptTask?.value
+         #expect(signedIn)
+         #expect(driver.passwordAttempts.count == 1)
+@@ -144,6 +147,8 @@ struct SignInAutoFillTests {
+         await model.probeTask?.value
+ 
+         model.applyWebFill(username: "alice", password: "wrong", filled: true)
++        #expect(driver.passwordAttempts.isEmpty)
++        model.signInWithPassword()
+         await model.attemptTask?.value
+         #expect(model.passwordInvalid)
+ 

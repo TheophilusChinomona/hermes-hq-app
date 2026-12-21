@@ -10,7 +10,7 @@ export type WordsInput = { profile: string; id: string } & (
   | { action: 'finish' | 'cancel' }
 )
 export type WordsOps = {
-  liveWords: [WordsInput, { text: string; failed?: boolean }]
+  liveWords: [WordsInput, { text: string; incomplete?: boolean; failed?: boolean }]
   languageModel: [{ language: string; install?: boolean }, LanguageStatus]
 }
 

@@ -7,6 +7,8 @@ import { configuration, labs } from './configEditor'
 import { pairing } from './pairing'
 import { profile, members } from './profiles'
 import { updates } from './updates'
+import { externalSessions } from './externalSessions'
+import { status } from './status'
 import { diagnostics } from './diagnostics'
 import { themes } from './themes'
 import { skillManager } from './skills'
@@ -39,6 +41,8 @@ import { schedules } from './schedules'
 import { agentManager } from './agents'
 import { usageReport } from './usage'
 export const screens: Screens = {
+  externalSessions,
+  status,
   usageReport,
   agentManager,
   schedules,

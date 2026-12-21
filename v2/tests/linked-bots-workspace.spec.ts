@@ -953,7 +953,7 @@ test('the last of 500 Bots recovers both texts if the window reloads before a re
   }
 })
 
-test('a linked OpenClaw Bot opens and creates chats, sends and saves files, and decides its own approvals', async ({
+test('a linked OpenClaw Bot opens and creates chats, sends and saves files, and shows read-only approvals', async ({
   hq,
 }, info) => {
   test.setTimeout(90000)
@@ -1012,7 +1012,7 @@ test('a linked OpenClaw Bot opens and creates chats, sends and saves files, and 
     await chat.getByRole('button', { name: 'Save proofs.txt', exact: true }).click()
     await expect.poll(() => readFile(output, 'utf8').catch(() => '')).toBe('Two blue proofs')
     const decisions = () => studio.calls.filter((c) => c.method === 'approval.resolve').map((c) => c.params)
-    for (const [i, value] of ['deny', 'allow-once'].entries()) {
+    for (const i of [0, 1]) {
       const id = 'approval-' + i
       studio.event('exec.approval.requested', {
         sessionKey,
@@ -1031,8 +1031,10 @@ test('a linked OpenClaw Bot opens and creates chats, sends and saves files, and 
         await checkDialog(page)
         await chat.screenshot({ path: info.outputPath('linked-approval.png'), scale: 'css' })
       }
-      await review.getByRole('button', { name: i === 0 ? 'Deny' : 'Allow once' }).click()
-      await expect.poll(() => decisions()[i]).toEqual({ id, kind: 'exec', decision: value })
+      await expect(chat.getByRole('status')).toContainText('Respond in OpenClaw.')
+      await expect(review.getByRole('button')).toHaveCount(0)
+      expect(decisions()).toHaveLength(0)
+      studio.event('exec.approval.resolved', { id, sessionKey })
       await expect(review).toHaveCount(0)
     }
     studio.event('chat', {
@@ -1061,7 +1063,7 @@ test('a linked OpenClaw Bot opens and creates chats, sends and saves files, and 
     await page.keyboard.press('Escape')
     await expect(page.locator('#composer')).toHaveValue('Host draft')
     await expect(remote.locator('#composer')).toHaveValue('Source draft')
-    expect(decisions()).toHaveLength(2)
+    expect(decisions()).toHaveLength(0)
   } finally {
     studio.close()
   }

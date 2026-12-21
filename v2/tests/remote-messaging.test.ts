@@ -24,7 +24,7 @@ test('remote channel edits require the same Bot, advertised credentials and a ma
         })
         enabled = true
         writes++
-        return { ok: true, hot_served: true }
+        return { ok: true, hot_served: true, live: writes === 2 ? { state: 'not_configured', applied: false } : undefined }
       }
       return {
         signature,
@@ -70,6 +70,9 @@ test('remote channel edits require the same Bot, advertised credentials and a ma
   })
   assert.equal(response.applied, true)
   assert.equal(writes, 1)
+  const accepted = await agentChannels({ profile, edit: { ...edit, revision: response.revision } })
+  assert.equal(accepted.needsCredentials, true)
+  assert.equal(accepted.applied, false)
 })
 
 test('pairing never forwards approval tokens to the renderer or a different Bot', async () => {
@@ -142,5 +145,62 @@ test('remote activation requires explicit consent and a fixed, compatible destin
   ]) {
     await assert.rejects(agentWebhooks({ profile, edit: { ...edit, ...change, activate: true } }))
   }
+  assert.equal(writes, 0)
+})
+
+test('remote catalog installation binds review to disclosure, profile and names, and checks resulting channels', async () => {
+  const profile = 'ivy'
+  let installed = false, disclosure = 'Access email'
+  const { agentChannels } = remoteMessaging(async q => {
+    if (q.method) {
+      assert.equal(q.profile, profile)
+      assert.equal(q.path, '/api/messaging/catalog/sample/install')
+      assert.equal(q.method, 'POST')
+      installed = true
+      return { ok: true, plugin_name: 'sample', platforms: ['inbox'] }
+    }
+    return { available: [{ name: 'sample', disclosure }, { name: '../unsafe' }, { name: 'locked', blocked: 'off' }],
+      platforms: installed ? [{ id: 'inbox' }] : [] }
+  }, () => 'studio')
+  const before = await agentChannels({ profile })
+  assert.deepEqual(before.optional.map(p => p.name), ['sample', 'locked'])
+  const edit = { install: true, id: 'sample', confirm: 'sample', revision: before.revision, changes: {}, remove: [] }
+  await assert.rejects(agentChannels({ profile, edit: { ...edit, id: 'locked', confirm: 'locked' } }))
+  disclosure = 'Access files'
+  await assert.rejects(agentChannels({ profile, edit }))
+  assert.equal(installed, false)
+  edit.revision = (await agentChannels({ profile })).revision
+  assert.equal((await agentChannels({ profile, edit })).items[0].id, 'inbox')
+})
+
+test('webhook receiver requires an exact write review and live verification', async () => {
+  let enabled = false
+  const profile = 'ivy'
+  const { agentWebhooks } = remoteMessaging(async q => {
+    if (q.method) {
+      assert.equal(q.path, '/api/webhooks/enable')
+      assert.equal(q.profile, profile)
+      enabled = true
+      return { ok: true }
+    }
+    return { enabled, subscriptions: [] }
+  }, () => 'studio')
+  const { revision } = await agentWebhooks({ profile })
+  const edit = { revision, action: 'receiver', name: 'webhooks', confirm: 'webhooks' } as const
+  assert(!allowsRead('agentWebhooks', { profile, edit }))
+  await assert.rejects(agentWebhooks({ profile, edit: { ...edit, confirm: '' } }))
+  assert.equal((await agentWebhooks({ profile, edit })).enabled, true)
+  await assert.rejects(agentWebhooks({ profile, edit }))
+})
+
+test('one-click receiver activation cannot expose a previously enabled unsigned route', async () => {
+  let writes = 0
+  const { agentWebhooks } = remoteMessaging(async q => {
+    if (q.method) writes++
+    return { enabled: false, subscriptions: [{ name: 'inbox', enabled: true, secret_set: false }] }
+  }, () => 'studio')
+  const profile = 'ivy'
+  const { revision } = await agentWebhooks({ profile })
+  await assert.rejects(agentWebhooks({ profile, edit: { revision, action: 'receiver', name: 'webhooks', confirm: 'webhooks' } }))
   assert.equal(writes, 0)
 })

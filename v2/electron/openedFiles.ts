@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {constants} from 'node:fs'
-import {open,realpath,stat} from 'node:fs/promises'
-import {posix,win32} from 'node:path'
+import {open,realpath,rename,stat,unlink,writeFile} from 'node:fs/promises'
+import {dirname,join,posix,win32} from 'node:path'
 import {safeArtifactPath,type ArtifactRef} from '../src/shared/artifacts'
 import type {FilePreview} from '../src/shared/types'
 import type {RemoteFiles} from './remoteFiles'
@@ -66,6 +66,45 @@ export class OpenedFiles{
     return ref
   }
   name(token:string){return this.get(token).name}
+  // A Save dialog grants one destination. Copy in bounded chunks and only replace
+  // that destination after rechecking the chosen source and the viewer grant.
+  async saveCopy(token:string,destination:string){
+    const item=this.get(token)
+    if(item.ref){
+      const data=await this.bytes(token)
+      if(this.get(token)!==item)throw Error(unavailable)
+      return writeFile(destination,data,{mode:0o600})
+    }
+    if(await realpath(item.path)!==item.path)throw Error(unavailable)
+    const source=await open(item.path,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0))
+    const temp=join(dirname(destination),'.hq-copy-'+randomUUID())
+    let staged=false
+    try{
+      const info=await source.stat()
+      if(!info.isFile()||stamp(info)!==item.stamp)throw Error(unavailable)
+      if(info.size>512*1024*1024)throw Error('This local file exceeds the 512 MB copy limit.')
+      if(item.path===destination)return
+      const target=await open(temp,'wx',0o600)
+      staged=true
+      try{
+        const chunk=Buffer.alloc(Math.min(1024*1024,info.size))
+        let remaining=info.size
+        while(remaining>0){
+          const {bytesRead}=await source.read(chunk,0,Math.min(remaining,chunk.length),null)
+          if(!bytesRead||this.get(token)!==item)throw Error(unavailable)
+          await target.writeFile(chunk.subarray(0,bytesRead))
+          remaining-=bytesRead
+        }
+      }finally{await target.close()}
+      if(stamp(await source.stat())!==item.stamp||stamp(await stat(item.path))!==item.stamp||this.get(token)!==item)
+        throw Error(unavailable)
+      await rename(temp,destination)
+      staged=false
+    }finally{
+      if(staged)await unlink(temp).catch(()=>{})
+      await source.close()
+    }
+  }
   async bytes(token:string){
     const item=this.get(token)
     if(item.ref&&this.remote)return this.remote.bytes(item.ref,limit)

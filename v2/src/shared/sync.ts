@@ -35,6 +35,10 @@ export function mergeList<T>(base:T[],local:T[],remote:T[],key:(item:T)=>string=
   return result
 }
 const ordered=(a:unknown):unknown[]=>Array.isArray(a)?a:[]
+function chatIdentity(key:string,value:unknown){
+  const row=record(value),id=key==='botThreads'?row.storedId:row.id
+  return typeof row.profile==='string' && typeof id==='string'?JSON.stringify([row.profile,id]):itemID(value)
+}
 const itemID=(value:unknown)=>typeof value==='string'?value:String(record(value).id??JSON.stringify(value))
 function modelIdentity(value:unknown) {
   if(typeof value==='string')return favoriteKey(value)
@@ -63,7 +67,8 @@ export function mergeDocument(name:SyncName,baseline:SyncValue|undefined,local:S
       if(name==='favorites'&&k==='pages'&&baseline===undefined&&sameValue(left,[defaultPage])&&right.some(p=>p.id==='main'))continue
       const before=ordered(was)
       const recent=name==='settings'&&k===modelKeys.recent
-      const identity=recent||(name==='settings'&&k===modelKeys.stars)?modelIdentity:itemID
+      const identity=name==='sessions' && (k==='botThreads'||k==='botChatShortcuts')?
+        (row:unknown)=>chatIdentity(k,row):recent||(name==='settings'&&k===modelKeys.stars)?modelIdentity:itemID
       // Recent models are keyed by provider + case-sensitive model ID.
       // A newly picked local model goes first, even if it had no previous rank.
       const localFirst=baseline!==undefined&&(recent||orderChanged(before,left,identity))
@@ -72,7 +77,8 @@ export function mergeDocument(name:SyncName,baseline:SyncValue|undefined,local:S
         const old=new Map(before.map(row=>[identity(row),row]))
         const latest=new Map(right.map(row=>[identity(row),row]))
         out[k]=combined.map(row=>keepFavoriteExtensions(row,latest.get(identity(row)),old.get(identity(row))))
-      }else out[k]=recent?combined.slice(0,3):combined
+      }else if(name==='sessions'&&k==='questionDismissals')out[k]=combined.slice(-256)
+      else out[k]=recent?combined.slice(0,3):combined
     }else if(baseline===undefined && right!==undefined)continue
     else if(left!==null && typeof left==='object' && !Array.isArray(left) && right && typeof right==='object'){
       const merged={...record(right)},before=record(was),now=record(left)
@@ -114,7 +120,7 @@ export const hqSettingKeys=new Set((
 ).split(' '))
 export const accountKeys=['hq.favorite-commands|','hermes.desktop.favorite-models|','hermes.desktop.model-presets|','dispatch.chat.recentModels|',
   'hq.models.folded-providers|','pages.kanbanTab.override.','hqn.defaultProjectFolder.','pages.filesRoot.','hqn.botMessageColour.','hq.tileModels.']
-export const sessionKeys=new Set(('chatOrder projectOrder botGroupOrder favoriteProjects archivedProjects projectBots codingProjects projectPinsLocal projectPins botChatShortcuts botThreads projectSorts projectKeep projectAutoDone projectNotify projectNewChat projectLooks projectBranchRows colors sortBy groupBy rowDetail recentPreview').split(' '))
+export const sessionKeys=new Set(('chatOrder projectOrder botGroupOrder favoriteProjects archivedProjects projectBots codingProjects projectPinsLocal projectPins botChatShortcuts botThreads questionDismissals projectSorts projectKeep projectAutoDone projectNotify projectNewChat projectLooks projectBranchRows colors sortBy groupBy rowDetail recentPreview').split(' '))
 export function allowedSetting(key:string) {
   return hqSettingKeys.has(key) || (key.length<=512 && accountKeys.some(k=>key.startsWith(k)) && key.includes('{account}') &&
     !/token|secret|passw|api[_-]?key|bearer|cookie|credential|session[_-]?key|private[_-]?key/i.test(key))

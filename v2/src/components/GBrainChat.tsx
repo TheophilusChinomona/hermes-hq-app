@@ -1,10 +1,10 @@
 import { lazy, Suspense, useRef, useState, type ReactNode } from 'react'
 import { BookmarkCheck, FileText, Search } from 'lucide-react'
-import type { Receipt, Thread } from '../shared/types'
+import type { Thread } from '../shared/types'
 import { brainCitation, brainQuestion, type GBrainItem } from '../shared/gbrain'
 import { errorText } from '../shared/identity'
 import { chatOrigin, ordinaryChat, outsideChat } from '../shared/sessionVisibility'
-import { get, send, useHQ } from '../store'
+import { get, setDraft, useHQ } from '../store'
 import { Dialog, Feedback, Row, Section, Spinner, useResource } from './ui'
 import './gbrainChat.css'
 
@@ -214,48 +214,32 @@ export function GBrainAsk(props: Context & { chatKey: string }) {
   const access = useAccess(props)
   const [question, edit] = useState('')
   const [query, search] = useState('')
-  const [busy, wait] = useState(false)
-  const [error, fail] = useState('')
   const idle = useHQ(() => canAsk(chatKey))
   const text = question.trim()
   const canFind = access.ready && access.status?.supportsAsk
-  async function ask() {
-    if (busy || !text || !access.ready || !access.writable() || !canAsk(chatKey)) return
-    wait(true)
-    fail('')
-    const request: { id: string; receipt?: Receipt } = { id: crypto.randomUUID() }
-    // Submit only the explicit question. Human-visible page data, private
-    // facts, the composer draft, pending files and quotes never enter this turn.
-    try {
-      await send(brainQuestion(text), false, undefined, chatKey, false, request)
-      if (request.receipt && request.receipt.status !== 'unknown') onClose()
-      else fail('Delivery unconfirmed. Check the original conversation before trying again.')
-    } catch (e) {
-      fail(errorText(e))
-    } finally {
-      wait(false)
-    }
+  function ask() {
+    if (!text || !access.ready || !access.writable() || !canAsk(chatKey)) return
+    setDraft(brainQuestion(text, get().threads[chatKey].draft), chatKey)
+    onClose()
   }
   return (
     <Dialog
       header
       label="Ask GBrain"
       className="gbrain-chat"
-      onClose={() => {
-        if (!busy) onClose()
-      }}
+      onClose={onClose}
       footer={
         <>
-          <button className="secondary" disabled={busy} onClick={onClose}>
+          <button className="secondary" onClick={onClose}>
             Cancel
           </button>
           {!access.readonly && (
             <button
               className="primary"
-              onClick={() => void ask()}
-              disabled={!text || !access.ready || !idle || busy}
+              onClick={ask}
+              disabled={!text || !access.ready || !idle}
             >
-              {busy ? 'Sending…' : 'Ask in chat'}
+              Add to draft
             </button>
           )}
         </>
@@ -275,11 +259,9 @@ export function GBrainAsk(props: Context & { chatKey: string }) {
               value={question}
               placeholder="What did we decide about the launch?"
               autoComplete="off"
-              disabled={busy}
               onChange={(e) => {
                 edit(e.target.value)
                 search('')
-                fail('')
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing && canFind && text) {
@@ -289,7 +271,7 @@ export function GBrainAsk(props: Context & { chatKey: string }) {
               }}
             />
             {canFind && (
-              <button className="secondary" disabled={!text || busy} onClick={() => search(text)}>
+              <button className="secondary" disabled={!text} onClick={() => search(text)}>
                 <Search size={15} />
                 Find sources
               </button>
@@ -299,21 +281,16 @@ export function GBrainAsk(props: Context & { chatKey: string }) {
         <p className="hint">
           {access.readonly
             ? 'Read-only connection. Search sources available to @' + profile + '.'
-            : 'Ask in chat sends this question to @' +
+            : 'Add this question and a request for sources to your draft with @' +
               profile +
-              ' and requests a cited answer. Your draft stays in place.'}
+              '. Review the whole draft and attachments before sending.'}
         </p>
         {access.feedback}
         {access.ready && !canFind && (
           <p className="hint">Update the GBrain plugin to preview sources here.</p>
         )}
-        {access.ready && !idle && !busy && !access.readonly && (
+        {access.ready && !idle && !access.readonly && (
           <p className="hint">Finish pending chat actions before asking your Bot.</p>
-        )}
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
         )}
         {canFind && query && <Sources key={query} profile={profile} q={query} />}
       </div>

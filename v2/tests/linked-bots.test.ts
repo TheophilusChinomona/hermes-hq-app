@@ -94,12 +94,15 @@ test('offline links survive reload, can be removed, and cannot inject group, dup
   )
 })
 
-function fixture() {
+function fixture(extended = false, hermes?: boolean) {
   let saved: LinkedSource[] | undefined
   const events: LinkedView[] = []
   const sent: Outgoing[] = []
   const state = {
     main: 'owned',
+    protected: async (): Promise<string | undefined> => 'fictional-input',
+    queueCalls: [] as unknown[],
+    sideCalls: [] as unknown[],
     hidden: false,
     readOnly: false,
     status: 'started',
@@ -112,6 +115,7 @@ function fixture() {
     cursors: [] as string[],
     opened: [] as (string | undefined)[],
     picked: [] as Attachment[],
+    transcriptions: [] as string[],
     staged: [] as Attachment[],
     released: [] as string[],
     beforeStage: () => {},
@@ -140,6 +144,23 @@ function fixture() {
       assert.equal(id, 'shop')
       state.notify = emit
       return {
+        hermes,
+        ...(extended && {
+          protectedInput: () => state.protected(),
+          queue: async (profile, operation, params) => {
+            state.queueCalls.push({ profile, operation, params })
+            return {
+              status: 'terminal',
+              outcome: 'cancelled',
+              ref: { session_id: 'owned' },
+              admission_id: params.admission_id,
+            }
+          },
+          side: async (q) => {
+            state.sideCalls.push(q)
+            return { turns: [], revision: 'view', canAsk: true, canClear: true }
+          },
+        }),
         roster: async () => [
           {
             id: 'main',
@@ -157,6 +178,11 @@ function fixture() {
           return state.pages.get(cursor) ?? { scope: 'stored', sessions: state.sessions }
         },
         pick: async () => state.picked,
+        transcribe: async profile => {
+          state.transcriptions.push(profile)
+          if (state.transcriptions.length > 1) throw Error('Offline')
+          return 'Fictional\nwords'
+        },
         memo: async (data, memo) => {
           state.beforeStage()
           const file = {
@@ -716,6 +742,23 @@ test('file-only rows have scoped download tickets and only picker grants can be 
   links.close()
 })
 
+test('linked OpenClaw cannot submit even a stale advertised decision', async () => {
+  const { links, enable, open, state } = fixture(false, false)
+  await enable()
+  state.chat.prompts = [{
+    id: 'q', title: 'Review', type: 'approval', generation: 1, rpc: true, frame: 'f',
+    detail: 'echo proof', choices: ['once', 'deny'],
+  }]
+  const view = await links.request(open)
+  assert.deepEqual(view?.approval?.choices, [])
+  assert.equal(view?.blocked, 'Respond in OpenClaw.')
+  await assert.rejects(links.request({
+    action: 'answer', token: open.token, ticket: view!.approval!.ticket, value: 'deny',
+  }), /Review/)
+  assert.equal(state.decisions.length, 0)
+  links.close()
+})
+
 test('only the displayed approval can be answered, once, on its owning chat', async () => {
   const { links, enable, open, state } = fixture()
   await enable()
@@ -927,5 +970,102 @@ test('linked memo grants are dropped on remove, close and reconnect after an unc
   await assert.rejects(links.request({ ...submit, token: 'new' }), /Review the voice memo/)
   assert.deepEqual(state.released, ['take-0', 'take-1', 'take-2'])
   assert.equal(sent.length, 1)
+  links.close()
+})
+
+test('linked questions target only the current waiter and protected fields stay in the main process', async () => {
+  const { state, links, open, enable } = fixture(true)
+  await enable()
+  const prompt = {
+    id: 'p',
+    title: 'Choose',
+    type: 'clarify' as const,
+    frame: 'a',
+    generation: 1,
+    rpc: true,
+    questions: [{ qid: 'one', question: 'Which finish?', choices: ['Copper', 'Brass'] }],
+  }
+  state.chat.prompts = [prompt]
+  const { token } = open
+  const first = await links.request(open)
+  const ticket = first!.prompt!.ticket
+  await links.request({ action: 'clarify', ticket, token, answers: ['Copper'] })
+  assert.deepEqual(state.decisions[0].answers, { one: 'Copper' })
+  await assert.rejects(links.request({ action: 'clarify', ticket, token, dismiss: true }))
+  state.chat.prompts = [
+    { id: 'secret', type: 'sudo', title: 'Request', frame: 'b', generation: 1, rpc: true },
+  ]
+  const sheet = await links.request(open)
+  const reply = { action: 'protected', token, ticket: sheet!.prompt!.ticket } as const
+  const done = await links.request({ ...reply, value: 'renderer-input' } as typeof reply)
+  assert.equal(state.decisions.at(-1)?.value, 'fictional-input')
+  assert.doesNotMatch(JSON.stringify(done), /fictional-input|renderer-input/)
+  state.chat.prompts = [{ id: 'secret', type: 'secret', title: 'Key', frame: 'c', generation: 1, rpc: true }]
+  const next = await links.request(open)
+  state.protected = async () => {
+    state.readOnly = true
+    return 'changed'
+  }
+  await assert.rejects(links.request({ ...reply, ticket: next!.prompt!.ticket }))
+  assert.equal(state.decisions.length, 2)
+  links.close()
+})
+
+test('linked queue, presentation cards and side requests cannot borrow a different chat', async () => {
+  const { state, links, open, send, enable, sent } = fixture(true)
+  await enable()
+  const { token } = open
+  state.chat.running = true
+  state.status = 'queued'
+  state.chat.rows.push({
+    role: 'tool',
+    name: 'ask_to_act',
+    id: 'row:2',
+    time: 10,
+    text: '',
+    args: JSON.stringify({ question: 'Review?', choices: ['Yes', 'No'], private: 'never-share' }),
+    result: '{"ok":true}',
+  })
+  const initial = await links.request(open)
+  assert.equal(initial?.rows.at(-1)?.cards?.[0].title, 'Review?')
+  assert.doesNotMatch(JSON.stringify(initial), /never-share/)
+  const queued = await links.request({ ...send, queued: true })
+  assert.equal(sent[0].queued, true)
+  assert.equal(queued?.queue?.[0].text, 'Hello')
+  const ticket = queued!.queue![0].ticket
+  await assert.rejects(links.request({ action: 'queue', operation: 'steer', ticket, token }))
+  const next = await links.request({ action: 'queue', operation: 'cancel', ticket, token })
+  assert.deepEqual(next?.queue, [])
+  assert.deepEqual(state.queueCalls, [
+    { profile: 'main', operation: 'cancel', params: { session_id: 'owned', admission_id: sent[0].id } },
+  ])
+  const forged = { action: 'ask', question: 'What next?', profile: 'other', sid: 'other' } as const
+  await links.request({ action: 'side', token, request: forged })
+  assert.deepEqual(state.sideCalls, [{ ...forged, profile: 'main', sid: 'owned' }])
+  links.close()
+})
+
+test('an obsolete queue gesture never becomes an ordinary send', async () => {
+  const { links, open, send, enable, sent } = fixture(true)
+  await enable()
+  await links.request(open)
+  await assert.rejects(links.request({ ...send, queued: true }))
+  assert.equal(sent.length, 0)
+  links.close()
+})
+
+test('linked memo transcription requires opt-in, stays on the source and falls back to audio', async () => {
+  const { links, enable, open, state, sent } = fixture()
+  await enable()
+  await links.request(open)
+  const take = recording(open.token)
+  for (const [index, expected] of [missingWords, 'Typed words', 'Fictional words', missingWords].entries()) {
+    await links.request({ ...take, typedTranscript: index === 1 ? 'Typed\nwords' : undefined, transcribe: index > 1 })
+    const file = state.staged[index]
+    assert.equal(file.memo?.transcript, expected)
+    await links.request({ action: 'remove', token: open.token, file: file.id })
+  }
+  assert.deepEqual(state.transcriptions, ['main', 'main'])
+  assert.equal(sent.length, 0)
   links.close()
 })

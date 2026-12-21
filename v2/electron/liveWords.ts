@@ -171,7 +171,7 @@ export function openRecognizer(hermes: Hermes, packaged: boolean, remote?: () =>
   }
 }
 
-// One active capture per gateway window. Never use a partial as a final or
+// One active capture per gateway window. Only recover dictation on explicit finish. Never
 // reuse a transcript after a reconnect, cancellation or second recording.
 export class LiveWords {
   private current?: {
@@ -211,6 +211,7 @@ export class LiveWords {
       closed = false,
       ending = false,
       partial = '',
+      early = '',
       count = 0
     let settle!: (reply: Reply) => void
     const done = new Promise<Reply>((resolve) => {
@@ -226,15 +227,21 @@ export class LiveWords {
       sink?.cancel()
     }
     const cancel = () => end(failed)
+    const recover = () => {
+      const text = (early || partial).trim()
+      end(!q.conversation && ending && owner === this.owner(q.profile) && text ? { text, incomplete: true } : failed)
+    }
     const report = (line: string) => {
       if (closed) return
       if (line.length > limit || owner !== this.owner(q.profile)) return cancel()
       try {
         const event = record(JSON.parse(line))
-        if (event.type === 'partial') partial = clean(event.text).slice(-250)
+        if (event.type === 'partial' && clean(event.text).trim()) partial = clean(event.text)
         if (event.type === 'final') {
           const text = clean(event.transcript).trim()
-          end(ending && text ? { text } : failed)
+          if (!ending && !q.conversation && (text || partial)) early = text || partial
+          else if (ending && text) end({ text })
+          else recover()
         } else if (['missing', 'unavailable', 'error'].includes(string(event.type))) cancel()
       } catch {
         cancel()
@@ -260,18 +267,19 @@ export class LiveWords {
         }
         timer.refresh()
         try {
-          sink.audio(Buffer.from(data))
+          if (!early) sink.audio(Buffer.from(data))
         } catch {
           cancel()
         }
-        return closed ? failed : { text: partial }
+        return closed ? failed : { text: (early || partial).slice(-250) }
       },
       finish: () => {
         if (!ending && !closed) {
           ending = true
           clearTimeout(timer)
-          timer = setTimeout(cancel, 5500)
-          if (!sink) cancel()
+          timer = setTimeout(recover, 4000)
+          if (early) recover()
+          else if (!sink) cancel()
           else
             try {
               sink.finish()
@@ -284,7 +292,7 @@ export class LiveWords {
     }
     this.current = session
     try {
-      sink = await this.open(q, report, cancel)
+      sink = await this.open(q, report, () => { if (!early) cancel() })
       if (closed) {
         sink.cancel()
         return failed

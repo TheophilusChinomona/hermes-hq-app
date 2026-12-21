@@ -10,6 +10,8 @@ const changed = 'The endpoint or default changed. Reload the list and review it 
 const unconfirmed = 'Could not verify the endpoint change. Reload the list before trying again.'
 type Owner = (profile: string) => string | undefined
 type Service = { profile: string }
+type Routing = { id: string; canonical_model?: string; reasoning_effort?: string }
+export type Discovery = { url: string; models: string[]; details: Routing[] }
 export type EndpointDraft = {
   id: string
   name: string
@@ -20,6 +22,7 @@ export type EndpointDraft = {
   context?: number
 }
 export type Endpoint = EndpointDraft & {
+  legacyAddress?: string
   keySet: boolean
   canClearKey: boolean
   current: boolean
@@ -32,7 +35,7 @@ type Edit = Service & {
   before?: Endpoint
   key?: string
   removeKey?: boolean
-  models?: string[]
+  routing?: Routing
   test: boolean
 }
 type Change = Service & { before: Endpoint; action: 'activate' | 'delete' }
@@ -40,7 +43,7 @@ type Change = Service & { before: Endpoint; action: 'activate' | 'delete' }
 const safe = (v: unknown): v is string =>
   typeof v === 'string' && v.length <= 512 && !/[\x00-\x1f\x7f]/.test(v) && maskSecrets(v) === v
 
-function address(raw: string) {
+function address(raw: string, displayOnly = false) {
   let url: URL
   try {
     if (!safe(raw) || !/^https?:\/\//i.test(raw.trim()) || /[?#\\]/.test(raw)) throw Error()
@@ -49,13 +52,22 @@ function address(raw: string) {
     throw Error('Enter a full endpoint URL without credentials or query parameters.')
   }
   if (
-    (url.protocol !== 'https:' &&
+    (!displayOnly && url.protocol !== 'https:' &&
       !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) ||
     url.username ||
     url.password
   )
     throw Error('Use HTTPS or local HTTP without credentials or query parameters.')
   return url.href.replace(/\/+$/, '')
+}
+
+function routing(value: unknown, model: string): Routing | undefined {
+  const { id, canonical_model, reasoning_effort } = record(value)
+  if (!model || id !== model || !safe(id)) return
+  const row: Routing = { id }
+  if (safe(canonical_model) && canonical_model) row.canonical_model = canonical_model
+  if (safe(reasoning_effort) && reasoning_effort) row.reasoning_effort = reasoning_effort
+  return row.canonical_model || row.reasoning_effort ? row : undefined
 }
 
 function connection(http: GatewayHttp, profile: string, owner?: Owner) {
@@ -86,11 +98,12 @@ function connection(http: GatewayHttp, profile: string, owner?: Owner) {
       const mode = string(row.api_mode)
       const source = string(row.source) || 'providers'
       const current = row.is_current === true
+      let legacyAddress: string | undefined
       let url = ''
       try {
         url = address(string(row.base_url))
       } catch {
-        /* Do not display credentials from legacy URLs. */
+        try { legacyAddress = address(string(row.base_url), true) } catch { /* unsafe URL */ }
       }
       // Neither the API key preview nor a local profile path may enter the renderer.
       // Include the current default so a later confirmation cannot replace a newer selection.
@@ -112,6 +125,7 @@ function connection(http: GatewayHttp, profile: string, owner?: Owner) {
         model: safe(model) ? model : '',
         mode: safe(mode) ? mode : '',
         url: safe(name) && safe(model) && safe(mode) ? url : '',
+        legacyAddress,
         discover: row.discover_models !== false,
         context:
           typeof row.context_length === 'number' &&
@@ -206,12 +220,8 @@ export async function editEndpoint(http: GatewayHttp, q: Edit, owner?: Owner) {
   const { request, list } = connection(http, profile, owner)
   const name = e.name.trim()
   const model = e.model.trim()
-  const models = q.models
-  if (
-    models !== undefined &&
-    (!Array.isArray(models) || models.length > 1000 || models.some((m) => !safe(m) || !m.trim()))
-  )
-    throw Error('Discover the available models again.')
+  const detail = !test && routing(q.routing, model)
+  if (q.routing && !detail) throw Error('Discover the available models again.')
   const body = {
     name,
     id: e.id,
@@ -219,19 +229,29 @@ export async function editEndpoint(http: GatewayHttp, q: Edit, owner?: Owner) {
     model,
     api_mode: e.mode,
     discover_models: e.discover,
-    context_length: e.context,
+    context_length: e.context ?? (before?.context ? null : undefined),
     // Hermes distinguishes an omitted key (keep) from an explicit empty string (clear).
     api_key: removeKey ? '' : key ? key.trim() : undefined,
     // Old gateways leave the default model's key in place even after the row looks empty.
     clear_current_key: removeKey ? before?.current : undefined,
-    models,
+    model_details: detail ? [detail] : undefined,
   }
   if (test) {
     const result = await request({ profile, path: root + '/validate', method: 'POST', body })
     if (result.ok !== true) throw Error('No models discovered. Check the URL, access and API key.')
-    return Array.isArray(result.models)
+    const models = Array.isArray(result.models)
       ? result.models.filter((m): m is string => safe(m) && !!m).slice(0, 1000)
       : []
+    const resolved = result.resolved_base_url ? address(string(result.resolved_base_url)) : url
+    if (new URL(resolved).origin !== new URL(url).origin || (e.id && resolved !== url))
+      throw Error('Discovery returned another address. Review it as a new endpoint.')
+    const details = (Array.isArray(result.model_details) ? result.model_details.slice(0, 1000) : [])
+      .flatMap((v) => {
+        const id = string(record(v).id)
+        const row = models.includes(id) && routing(v, id)
+        return row ? [row] : []
+      })
+    return { models, url: resolved, details } satisfies Discovery
   }
   if (!name || !model) throw Error('Enter a name and model.')
   return update(http, profile, async () => {
@@ -268,9 +288,9 @@ export async function editEndpoint(http: GatewayHttp, q: Edit, owner?: Owner) {
       (removeKey && saved.current !== before?.current) ||
       saved.discover !== e.discover ||
       saved.mode !== e.mode ||
-      (e.context !== undefined && saved.context !== e.context)
+      saved.context !== e.context
     )
       throw Error(unconfirmed)
-    return []
+    return undefined
   })
 }

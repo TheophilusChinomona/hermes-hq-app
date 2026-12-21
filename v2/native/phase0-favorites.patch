@@ -1,0 +1,492 @@
+diff --git a/App/Intents/NewChatIntent.swift b/App/Intents/NewChatIntent.swift
+index 3b275bc..d7f6f08 100644
+--- a/App/Intents/NewChatIntent.swift
++++ b/App/Intents/NewChatIntent.swift
+@@ -200,7 +200,7 @@ nonisolated enum NewChatShortcutError: Error, LocalizedError, CustomLocalizedStr
+     /// [quick-actions] A Send a Message tile with Open the Chat on (DECISION I22): the bot's own chat through Open Bot
+     /// Chat's opener (`IntentsHost.openBotChat`), then the words sent as typed words are, as New Chat's first message.
+     @discardableResult static func send(_ words: String, display: String? = nil, queueBehindRunning: Bool = false,
+-                                        inBotChatOf wanted: String) async -> Outcome {
++                                        send: Bool = true, inBotChatOf wanted: String) async -> Outcome {
+         guard let root = await tabs() else { return .noTabs }
+         MainTabController.launchRestorePending = false
+         root.launchChatWatch = nil
+@@ -214,7 +214,7 @@ nonisolated enum NewChatShortcutError: Error, LocalizedError, CustomLocalizedStr
+             AppLog.note("intents", "send in bot chat: the chat didn’t open")
+             return .noTabs
+         }
+-        await deliver(words, display: display, send: true, queueBehindRunning: queueBehindRunning, root: root) {
++        await deliver(words, display: display, send: send, queueBehindRunning: queueBehindRunning, root: root) {
+             LiveIntentsChat.botProfile($0) == profile
+         }
+         return .opened
+diff --git a/App/QuickActions/QuickActionsRouter.swift b/App/QuickActions/QuickActionsRouter.swift
+index 512e949..7e5dbb0 100644
+--- a/App/QuickActions/QuickActionsRouter.swift
++++ b/App/QuickActions/QuickActionsRouter.swift
+@@ -75,6 +75,10 @@ import UIKit
+         if let boards = root?.pages?.kanbanStore?.boards?.boards, !boards.isEmpty {
+             world.boards = Dictionary(boards.map { ($0.slug, KanbanModel.boardTitle(slug: $0.slug, name: $0.name)) }, uniquingKeysWith: { first, _ in first })
+         }
++        let prompts = PromptLibrary.shared.prompts
++        if !prompts.isEmpty {
++            world.prompts = Dictionary(prompts.map { ($0.id.uuidString.lowercased(), $0.text) }, uniquingKeysWith: { first, _ in first })
++        }
+         if let accountId = MorePages.context?.account.id, !accountId.isEmpty {
+             world.currentGatewayId = accountId
+         }
+@@ -141,25 +145,12 @@ import UIKit
+                     say(.failed(reason))
+                 }
+             }
++        case .fillTemplate(let profile, let template, let fields, let delivery):
++            presentTemplate(tile: tile, profile: profile, template: template, fields: fields, delivery: delivery,
++                            from: page, root: root, live: live, account: account, say: say)
+         case .sendInBackground(let profile, let message):
+-            let name = botName(profile, root: root) ?? tile.botName ?? profile
+-            live?.setRunning(tile.id, true)
+-            let time = BackgroundTime.begin("hq.quick-actions.send")
+-            Task {
+-                let sent = await Result.of { try await AskBotIntent.send(profile: profile, name: name, message: message, wait: false, account: account) }
+-                time.end()
+-                switch sent {
+-                case .success(let answer):
+-                    AppLog.note("quick-actions", "send: sent")
+-                    live?.recordFeedback(tile.id, ok: true, text: "Sent")
+-                    say(.done("Sent to \(answer.target.name)"))
+-                case .failure(let error):
+-                    AppLog.note("quick-actions", "send: failed")
+-                    let reason = words(error)
+-                    live?.recordFeedback(tile.id, ok: false, text: "Failed")
+-                    say(.failed(reason))
+-                }
+-            }
++            sendInBackground(tileId: tile.id, fallbackBotName: tile.botName, profile: profile, message: message,
++                             root: root, live: live, account: account, say: say)
+         case .routine(let steps, let name):
+             Task { await runRoutine(steps, tileId: tile.id, name: name, account: account, from: page, root: root, live: live, say: say) }
+         default:
+@@ -167,6 +158,71 @@ import UIKit
+         }
+     }
+ 
++    private static func sendInBackground(tileId: String, fallbackBotName: String?, profile: String, message: String,
++                                         root: MainTabController?, live: FavoritesLiveModel?, account: String?,
++                                         say: @escaping (Said) -> Void) {
++        let name = botName(profile, root: root) ?? fallbackBotName ?? profile
++        live?.setRunning(tileId, true)
++        let time = BackgroundTime.begin("hq.quick-actions.send")
++        Task {
++            let sent = await Result.of { try await AskBotIntent.send(profile: profile, name: name, message: message, wait: false, account: account) }
++            time.end()
++            switch sent {
++            case .success(let answer):
++                AppLog.note("quick-actions", "send: sent")
++                live?.recordFeedback(tileId, ok: true, text: "Sent")
++                say(.done("Sent to \(answer.target.name)"))
++            case .failure(let error):
++                AppLog.note("quick-actions", "send: failed")
++                let reason = words(error)
++                live?.recordFeedback(tileId, ok: false, text: "Failed")
++                say(.failed(reason))
++            }
++        }
++    }
++
++    private static func presentTemplate(tile: QuickTile, profile: String, template: String, fields: [String],
++                                        delivery: QuickTileTemplateDelivery, from page: QuickActionsViewController,
++                                        root: MainTabController?, live: FavoritesLiveModel?, account: String?,
++                                        say: @escaping (Said) -> Void) {
++        let isDraft: Bool
++        switch delivery {
++        case .draft: isDraft = true
++        case .newChat(_, let send): isDraft = !send
++        case .sendInChat, .sendInBackground: isDraft = false
++        }
++        let alert = UIAlertController(title: tile.name.isEmpty ? "Fill in Details" : tile.name,
++                                      message: "Enter values to fill in this message.", preferredStyle: .alert)
++        for field in fields {
++            alert.addTextField { $0.placeholder = field }
++        }
++        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: isDraft ? "Open Draft" : "Send", style: .default) { _ in
++            var values: [String: String] = [:]
++            for (index, field) in fields.enumerated() {
++                values[field] = alert.textFields?[index].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++            }
++            if fields.contains(where: { (values[$0] ?? "").isEmpty }) {
++                say(.failed("Fill in every field before continuing."))
++                return
++            }
++            let filled = QuickTileRules.fillTemplate(template, values: values)
++            switch delivery {
++            case .draft:
++                Task { await go(.openDraft(profile: profile, words: filled), tile: tile, from: page, root: root, live: live, say: say) }
++            case .sendInChat:
++                Task { await go(.sendInChat(profile: profile, words: filled), tile: tile, from: page, root: root, live: live, say: say) }
++            case .sendInBackground:
++                sendInBackground(tileId: tile.id, fallbackBotName: tile.botName, profile: profile, message: filled,
++                                 root: root, live: live, account: account, say: say)
++            case .newChat(let project, let send):
++                let link = NewChatLink(bot: profile, project: project, message: filled, send: send)
++                Task { await go(.newChat(link), tile: tile, from: page, root: root, live: live, say: say) }
++            }
++        })
++        page.present(alert, animated: true)
++    }
++
+     /// Runs a single job directly from a Live Job Card's inline Run Now button.
+     static func runJobDirectly(key: String, name: String, tileId: String, account: String?, live: FavoritesLiveModel?, say: @escaping (Said) -> Void) {
+         guard let account, let record = JobShortcutCatalog.jobs().first(where: { $0.key == key && $0.account == account }) else {
+@@ -232,6 +288,10 @@ import UIKit
+             case .send:
+                 if let profile = step.bot, !profile.isEmpty,
+                    let msg = step.message?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
++                    if step.extra["draftOnly"]?.bool == true || !QuickTileRules.templateFields(in: msg).isEmpty {
++                        lastError = "A routine step requires review before sending."
++                        continue
++                    }
+                     let bName = botName(profile, root: root) ?? step.botName ?? profile
+                     let sent = await Result.of { try await AskBotIntent.send(profile: profile, name: bName, message: msg, wait: false, account: account) }
+                     if case .success = sent { succeeded += 1 }
+@@ -327,6 +387,8 @@ import UIKit
+             RecordVoiceNoteIntent.queue(record)
+         case .openChat(let profile):
+             guard let record = voiceRecord(profile), OpenBotChatIntent.open(record) else { return notice(missingBot(tile), root: root) }
++        case .openDraft(let profile, let words):
++            await NewChatRouter.send(words, send: false, inBotChatOf: profile)
+         case .sendInChat(let profile, let words):
+             await NewChatRouter.send(words, inBotChatOf: profile)
+         case .slashCommand(let profile, let command):
+@@ -420,7 +482,7 @@ import UIKit
+                 MoreWorkspaceRoot.setChosen(path, account: accountId, profile: targetProfile)
+             }
+             if !openPage("files", root: root) { notice("Files isn’t available on this gateway.", root: root) }
+-        case .proactivity, .link, .runJob, .sendInBackground, .quickAsk, .routine, .toggleSection, .unavailable:
++        case .proactivity, .link, .runJob, .sendInBackground, .fillTemplate, .quickAsk, .routine, .toggleSection, .unavailable:
+             break
+         }
+     }
+diff --git a/HermesKit/Intents/QuickTiles.swift b/HermesKit/Intents/QuickTiles.swift
+index ca50c24..93b4468 100644
+--- a/HermesKit/Intents/QuickTiles.swift
++++ b/HermesKit/Intents/QuickTiles.swift
+@@ -318,12 +318,26 @@ nonisolated struct QuickRoutineStep: Codable, Equatable, Identifiable, Sendable
+     var pageName: String? = nil
+     var pin: String? = nil
+     var pinName: String? = nil
++    /// Unknown fields stored by newer/desktop clients, written back untouched.
++    var extra: [String: JSONValue] = [:]
++
++    private enum CodingKeys: String, CodingKey, CaseIterable {
++        case id, kind, bot, botName, message, command, job, jobName, page, pageName, pin, pinName
++    }
++
++    private struct AnyKey: CodingKey {
++        var stringValue: String
++        var intValue: Int? { nil }
++        init(stringValue: String) { self.stringValue = stringValue }
++        init?(intValue: Int) { nil }
++    }
+ 
+     var knownKind: StepKind? { StepKind(rawValue: kind) }
+ 
+     init(id: String = UUID().uuidString, kind: StepKind, bot: String? = nil, botName: String? = nil,
+          message: String? = nil, command: String? = nil, job: String? = nil, jobName: String? = nil,
+-         page: String? = nil, pageName: String? = nil, pin: String? = nil, pinName: String? = nil) {
++         page: String? = nil, pageName: String? = nil, pin: String? = nil, pinName: String? = nil,
++         extra: [String: JSONValue] = [:]) {
+         self.id = id
+         self.kind = kind.rawValue
+         self.bot = bot
+@@ -336,6 +350,44 @@ nonisolated struct QuickRoutineStep: Codable, Equatable, Identifiable, Sendable
+         self.pageName = pageName
+         self.pin = pin
+         self.pinName = pinName
++        self.extra = extra
++    }
++
++    init(from decoder: Decoder) throws {
++        let c = try decoder.container(keyedBy: CodingKeys.self)
++        id = try c.decode(String.self, forKey: .id)
++        kind = try c.decode(String.self, forKey: .kind)
++        bot = try c.decodeIfPresent(String.self, forKey: .bot)
++        botName = try c.decodeIfPresent(String.self, forKey: .botName)
++        message = try c.decodeIfPresent(String.self, forKey: .message)
++        command = try c.decodeIfPresent(String.self, forKey: .command)
++        job = try c.decodeIfPresent(String.self, forKey: .job)
++        jobName = try c.decodeIfPresent(String.self, forKey: .jobName)
++        page = try c.decodeIfPresent(String.self, forKey: .page)
++        pageName = try c.decodeIfPresent(String.self, forKey: .pageName)
++        pin = try c.decodeIfPresent(String.self, forKey: .pin)
++        pinName = try c.decodeIfPresent(String.self, forKey: .pinName)
++        let keys = Set(CodingKeys.allCases.map(\.stringValue))
++        if let all = try? JSONValue(from: decoder).object { extra = all.filter { !keys.contains($0.key) } }
++    }
++
++    func encode(to encoder: Encoder) throws {
++        var c = encoder.container(keyedBy: CodingKeys.self)
++        try c.encode(id, forKey: .id)
++        try c.encode(kind, forKey: .kind)
++        try c.encodeIfPresent(bot, forKey: .bot)
++        try c.encodeIfPresent(botName, forKey: .botName)
++        try c.encodeIfPresent(message, forKey: .message)
++        try c.encodeIfPresent(command, forKey: .command)
++        try c.encodeIfPresent(job, forKey: .job)
++        try c.encodeIfPresent(jobName, forKey: .jobName)
++        try c.encodeIfPresent(page, forKey: .page)
++        try c.encodeIfPresent(pageName, forKey: .pageName)
++        try c.encodeIfPresent(pin, forKey: .pin)
++        try c.encodeIfPresent(pinName, forKey: .pinName)
++        guard !extra.isEmpty else { return }
++        var more = encoder.container(keyedBy: AnyKey.self)
++        for (key, value) in extra { try more.encode(value, forKey: AnyKey(stringValue: key)) }
+     }
+ 
+     var summary: String {
+@@ -401,13 +453,16 @@ nonisolated struct QuickTile: Codable, Equatable, Identifiable, Sendable {
+     /// The bot's profile, and its name when the tile was set up (said when the bot isn't on this gateway).
+     var bot: String? = nil
+     var botName: String? = nil
+-    /// New Chat's project: its key (folder) and name.
++    /// New Chat's project: its key (folder), optional project id, and name.
+     var project: String? = nil
++    var projectId: String? = nil
+     var projectName: String? = nil
+     /// New Chat's first message, Send a Message's words, or Saved Prompt body.
+     var message: String? = nil
+     /// New Chat: send the first message (on) or leave it in the box. Send / Prompt / Quick Ask: open the chat (on) or background (off).
+     var flag: Bool? = nil
++    /// When true, Send / Prompt / New Chat always opens a draft and never sends automatically.
++    var draftOnly: Bool? = nil
+     /// Run Job / Job Card: job key (`<owner>|<id>`) and name. Nil on `.jobCard` = Upcoming Jobs overview.
+     var job: String? = nil
+     var jobName: String? = nil
+@@ -463,7 +518,7 @@ nonisolated struct QuickTile: Codable, Equatable, Identifiable, Sendable {
+ 
+     private enum CodingKeys: String, CodingKey, CaseIterable {
+         case id, kind, name, symbol, color, wide, short, size, pageId, gatewayId
+-        case bot, botName, project, projectName, message, flag, job, jobName, page, pageName
++        case bot, botName, project, projectId, projectName, message, flag, draftOnly, job, jobName, page, pageName
+         case pin, pinName
+         case taskView, taskViewName, goalId, goalName, roomKey, roomName, sessionId, sessionTitle
+         case boardSlug, boardName, columnStatus, promptId, command, url, folderPath, folderName
+@@ -549,9 +604,11 @@ nonisolated struct QuickTile: Codable, Equatable, Identifiable, Sendable {
+         bot = try c.decodeIfPresent(String.self, forKey: .bot)
+         botName = try c.decodeIfPresent(String.self, forKey: .botName)
+         project = try c.decodeIfPresent(String.self, forKey: .project)
++        projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
+         projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
+         message = try c.decodeIfPresent(String.self, forKey: .message)
+         flag = try c.decodeIfPresent(Bool.self, forKey: .flag)
++        draftOnly = try c.decodeIfPresent(Bool.self, forKey: .draftOnly)
+         job = try c.decodeIfPresent(String.self, forKey: .job)
+         jobName = try c.decodeIfPresent(String.self, forKey: .jobName)
+         page = try c.decodeIfPresent(String.self, forKey: .page)
+@@ -602,9 +659,11 @@ nonisolated struct QuickTile: Codable, Equatable, Identifiable, Sendable {
+         try c.encodeIfPresent(bot, forKey: .bot)
+         try c.encodeIfPresent(botName, forKey: .botName)
+         try c.encodeIfPresent(project, forKey: .project)
++        try c.encodeIfPresent(projectId, forKey: .projectId)
+         try c.encodeIfPresent(projectName, forKey: .projectName)
+         try c.encodeIfPresent(message, forKey: .message)
+         try c.encodeIfPresent(flag, forKey: .flag)
++        try c.encodeIfPresent(draftOnly, forKey: .draftOnly)
+         try c.encodeIfPresent(job, forKey: .job)
+         try c.encodeIfPresent(jobName, forKey: .jobName)
+         try c.encodeIfPresent(page, forKey: .page)
+@@ -719,6 +778,8 @@ nonisolated struct QuickTileWorld: Sendable {
+     var dashboardPages: [String: String]?
+     /// Kanban boards: slug → title.
+     var boards: [String: String]?
++    /// Saved prompts: lowercased UUID string → live text.
++    var prompts: [String: String]?
+     /// Whether Tasks is enabled on this gateway (nil = unknown).
+     var tasksEnabled: Bool?
+     /// Current signed-in gateway account id (nil = unknown / signed out).
+@@ -727,7 +788,7 @@ nonisolated struct QuickTileWorld: Sendable {
+     init(bots: [String: String]? = nil, jobs: Set<String>? = nil, pages: [String: String]? = nil,
+          pins: [String: String]? = nil, rooms: [String: String]? = nil, sessions: [String: String]? = nil,
+          goals: [String: String]? = nil, taskLists: [String: String]? = nil, dashboardPages: [String: String]? = nil,
+-         boards: [String: String]? = nil, tasksEnabled: Bool? = nil, currentGatewayId: String? = nil) {
++         boards: [String: String]? = nil, prompts: [String: String]? = nil, tasksEnabled: Bool? = nil, currentGatewayId: String? = nil) {
+         self.bots = bots
+         self.jobs = jobs
+         self.pages = pages
+@@ -738,19 +799,29 @@ nonisolated struct QuickTileWorld: Sendable {
+         self.taskLists = taskLists
+         self.dashboardPages = dashboardPages
+         self.boards = boards
++        self.prompts = prompts
+         self.tasksEnabled = tasksEnabled
+         self.currentGatewayId = currentGatewayId
+     }
+ }
+ 
++nonisolated enum QuickTileTemplateDelivery: Equatable, Sendable {
++    case draft
++    case sendInChat
++    case sendInBackground
++    case newChat(project: String?, send: Bool)
++}
++
+ /// Where a tap goes: each case is the route its Shortcuts twin or native view takes.
+ nonisolated enum QuickTileRoute: Equatable, Sendable {
+     case newChat(NewChatLink)
+     case talk(profile: String)
+     case memo(profile: String)
+     case openChat(profile: String)
++    case openDraft(profile: String, words: String)
+     case sendInChat(profile: String, words: String)
+     case sendInBackground(profile: String, words: String)
++    case fillTemplate(profile: String, template: String, fields: [String], delivery: QuickTileTemplateDelivery)
+     case newTask(bot: String?)
+     case runJob(key: String, name: String)
+     case page(id: String)
+@@ -782,7 +853,7 @@ nonisolated enum QuickTileRoute: Equatable, Sendable {
+ 
+     var staysOnPage: Bool {
+         switch self {
+-        case .sendInBackground, .runJob, .unavailable, .toggleSection, .quickAsk, .inlineAsk: true
++        case .sendInBackground, .fillTemplate, .runJob, .unavailable, .toggleSection, .quickAsk, .inlineAsk: true
+         case .routine(let steps, _):
+             steps.allSatisfy { $0.knownKind?.isBackground == true }
+         default: false
+@@ -797,16 +868,31 @@ nonisolated enum QuickTileRoute: Equatable, Sendable {
+         let words = tile.message?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? tile.message : nil
+         switch kind {
+         case .newChat:
+-            return .newChat(NewChatLink(bot: bot, project: tile.project?.nilIfEmpty, message: words, send: tile.flag ?? true))
++            let shouldSend = tile.draftOnly == true ? false : (tile.flag ?? false)
++            if let words {
++                let fields = QuickTileRules.templateFields(in: words)
++                if !fields.isEmpty {
++                    return .fillTemplate(profile: bot, template: words, fields: fields,
++                                         delivery: .newChat(project: tile.project?.nilIfEmpty, send: shouldSend))
++                }
++            }
++            return .newChat(NewChatLink(bot: bot, project: tile.project?.nilIfEmpty, message: words, send: shouldSend))
+         case .memo: return .memo(profile: bot)
+         case .talk: return .talk(profile: bot)
+         case .openChat, .botCard: return .openChat(profile: bot)
+         case .send:
+             guard let words else { return .unavailable("Add the words to send in Edit.") }
+-            return tile.flag == true ? .sendInChat(profile: bot, words: words) : .sendInBackground(profile: bot, words: words)
++            return messageRoute(profile: bot, words: words, flag: tile.flag, draftOnly: tile.draftOnly)
+         case .prompt:
+-            guard let words else { return .unavailable("Choose a prompt in Edit.") }
+-            return tile.flag == true ? .sendInChat(profile: bot, words: words) : .sendInBackground(profile: bot, words: words)
++            let resolved: String?
++            if let pid = tile.promptId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !pid.isEmpty,
++               let live = world.prompts?[pid], !live.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
++                resolved = live
++            } else {
++                resolved = words
++            }
++            guard let resolved else { return .unavailable("Choose a prompt in Edit.") }
++            return messageRoute(profile: bot, words: resolved, flag: tile.flag, draftOnly: tile.draftOnly)
+         case .slashCommand:
+             let cmd = (tile.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+             guard !cmd.isEmpty else { return .unavailable("Choose a command in Edit.") }
+@@ -848,6 +934,16 @@ nonisolated enum QuickTileRoute: Equatable, Sendable {
+         }
+     }
+ 
++    static func messageRoute(profile: String, words: String, flag: Bool?, draftOnly: Bool?) -> QuickTileRoute {
++        let fields = QuickTileRules.templateFields(in: words)
++        let delivery: QuickTileTemplateDelivery = draftOnly == true ? .draft : (flag == true ? .sendInChat : .sendInBackground)
++        if !fields.isEmpty {
++            return .fillTemplate(profile: profile, template: words, fields: fields, delivery: delivery)
++        }
++        if draftOnly == true { return .openDraft(profile: profile, words: words) }
++        return flag == true ? .sendInChat(profile: profile, words: words) : .sendInBackground(profile: profile, words: words)
++    }
++
+     static func normalizedURL(_ raw: String) -> URL? {
+         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+         guard !trimmed.isEmpty else { return nil }
+@@ -861,6 +957,33 @@ nonisolated enum QuickTileRoute: Equatable, Sendable {
+ nonisolated enum QuickTileRules {
+     static let newerApp = "This action needs a newer version of HQ."
+ 
++    /// Distinct trimmed `{{ field }}` placeholder names in order of first appearance.
++    static func templateFields(in text: String) -> [String] {
++        guard let regex = try? NSRegularExpression(pattern: #"\{\{([^{}]*)\}\}"#) else { return [] }
++        var seen = Set<String>()
++        var out: [String] = []
++        let range = NSRange(text.startIndex..., in: text)
++        for match in regex.matches(in: text, range: range) {
++            guard let inner = Range(match.range(at: 1), in: text) else { continue }
++            let name = String(text[inner]).trimmingCharacters(in: .whitespacesAndNewlines)
++            if !name.isEmpty, seen.insert(name).inserted { out.append(name) }
++        }
++        return out
++    }
++
++    /// Replaces each `{{ field }}` placeholder with its supplied value.
++    static func fillTemplate(_ text: String, values: [String: String]) -> String {
++        guard let regex = try? NSRegularExpression(pattern: #"\{\{([^{}]*)\}\}"#) else { return text }
++        var out = text
++        let range = NSRange(text.startIndex..., in: text)
++        for match in regex.matches(in: text, range: range).reversed() {
++            guard let full = Range(match.range, in: out), let inner = Range(match.range(at: 1), in: out) else { continue }
++            let name = String(out[inner]).trimmingCharacters(in: .whitespacesAndNewlines)
++            if let replacement = values[name] { out.replaceSubrange(full, with: replacement) }
++        }
++        return out
++    }
++
+     /// One sentence when the tile's target isn't on this gateway (nil: it is, or that isn't known yet).
+     static func missing(_ tile: QuickTile, world: QuickTileWorld) -> String? {
+         guard let kind = tile.known else { return newerApp }
+diff --git a/Tests/Intents/QuickTilesTests.swift b/Tests/Intents/QuickTilesTests.swift
+index a9c06a2..2cf145b 100644
+--- a/Tests/Intents/QuickTilesTests.swift
++++ b/Tests/Intents/QuickTilesTests.swift
+@@ -254,6 +254,46 @@ private func tile(_ kind: QuickTileKind, id: String = UUID().uuidString, bot: St
+         #expect(!QuickTileRoute.sendInChat(profile: "p", words: "w").staysOnPage)
+         #expect(!QuickTileRoute.search.staysOnPage && !QuickTileRoute.page(id: "files").staysOnPage)
+         #expect(!QuickTileRoute.newChat(NewChatLink(bot: "otto", project: nil)).staysOnPage)
++        #expect(!QuickTileRoute.openDraft(profile: "ivy", words: "hi").staysOnPage)
++    }
++
++    @Test func draftOnlyTemplatesLivePromptsAndRoutineExtrasAreSafe() throws {
++        let promptWorld = QuickTileWorld(
++            bots: ["ivy": "Ivy", "otto": "Otto"],
++            prompts: ["abc-123": "Summarize {{ topic }} for {{topic}}"]
++        )
++        var draft = tile(.send, bot: "ivy")
++        draft.message = "Check status"
++        draft.flag = false
++        draft.draftOnly = true
++        #expect(QuickTileRoute.make(draft, world: promptWorld) == .openDraft(profile: "ivy", words: "Check status"))
++
++        var prompt = tile(.prompt, bot: "ivy")
++        prompt.promptId = "ABC-123"
++        prompt.message = "Stale cached copy"
++        prompt.flag = false
++        #expect(QuickTileRoute.make(prompt, world: promptWorld) == .fillTemplate(
++            profile: "ivy",
++            template: "Summarize {{ topic }} for {{topic}}",
++            fields: ["topic"],
++            delivery: .sendInBackground
++        ))
++        #expect(QuickTileRules.fillTemplate("Summarize {{ topic }} for {{topic}}", values: ["topic": "Design"]) == "Summarize Design for Design")
++
++        var newChat = tile(.newChat, bot: "otto")
++        newChat.message = "Morning"
++        newChat.flag = nil
++        #expect(QuickTileRoute.make(newChat, world: promptWorld) == .newChat(NewChatLink(bot: "otto", project: nil, message: "Morning", send: false)))
++
++        draft.projectId = "proj-9"
++        let encoded = try JSONEncoder().encode(draft)
++        let decoded = try JSONDecoder().decode(QuickTile.self, from: encoded)
++        #expect(decoded.draftOnly == true && decoded.projectId == "proj-9")
++
++        let stepJSON = Data(#"{"id":"s1","kind":"send","bot":"ivy","message":"Hi","draftOnly":true,"future":"keep"}"#.utf8)
++        let step = try JSONDecoder().decode(QuickRoutineStep.self, from: stepJSON)
++        let stepBack = try JSONValue.parse(JSONEncoder().encode(step))
++        #expect(stepBack["draftOnly"] == .bool(true) && stepBack["future"] == .string("keep"))
+     }
+ }
+ 

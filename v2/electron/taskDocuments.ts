@@ -12,7 +12,7 @@ export type StoreDocument = Target &
     | { action: 'link'; url: string; title: string }
     | { action: 'preview' | 'detach'; item: string }
   )
-export type StoreDocumentResponse = { list?: TaskList; path?: string; root?: string }
+export type StoreDocumentResponse = { list?: TaskList; path?: string; root?: string; remote?: boolean }
 type DocumentHost = {
   available: (profile: string, write: boolean) => boolean
   store: (request: StoreDocument) => Promise<StoreDocumentResponse>
@@ -77,7 +77,8 @@ export function taskDocuments(host: DocumentHost) {
       const result = await host.store(change)
       if (action === 'preview') {
         check()
-        const { path, root } = result
+        const { path, root, remote } = result
+        if (remote) throw Error('Open this attachment on the remote gateway computer.')
         if (!path) throw Error('This attachment is no longer available.')
         // Bot-supplied paths need a separate file grant. Only a verified
         // copy inside this task's own folder can skip that requirement.

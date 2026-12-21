@@ -19,12 +19,15 @@ import {
 import type { CronJobRow, CronManageParams } from '../../vendor/hermes/gateway-contract.generated'
 import type { Bot } from '../shared/types'
 import { errorText } from '../shared/identity'
-import { toast, useHQ } from '../store'
+import { jobDraft } from '../shared/workCapture'
+import { inboxPage } from '../shared/inbox'
+import { PageActionField } from './PageActionField'
+import { navigate, toast, useHQ } from '../store'
 import { Button, Dialog, Feedback, Row, useResource, ViewMenu } from './ui'
 import { useProfileResults } from './sessionDirectory'
 import { JobEditor } from './JobEditor'
 import { JobHistory } from './JobHistory'
-import { type JobBlueprint, unchangedJob } from '../shared/jobs'
+import { type JobBlueprint, type JobFields, unchangedJob, canUndoJob } from '../shared/jobs'
 import {hash} from '../shared/identity'
 import { isRemote } from '../shared/availability'
 import { jobIssue } from '../shared/jobs'
@@ -88,8 +91,22 @@ function BrowseBlueprints({ bot, choose }: { bot: Bot; choose: (blueprint: JobBl
 
 function Jobs({ bot, workspace = false, protect }: Props) {
   const remote = useHQ((s) => isRemote(s.host))
-  const [editing, edit] = useState<{ bot: Bot; id?: string; blueprint?: JobBlueprint }>()
+  const [editing, edit] = useState<{ bot: Bot; id?: string; blueprint?: JobBlueprint; preset?: JobFields }>()
   const [busy, wait] = useState(false)
+  const [quick, capture] = useState('')
+  const [created, remember] = useState<{ job: CronJobRow; revision: string; text: string }>()
+  const creation = useRef(0)
+  const inbox = useResource(async () => workspace
+    ? inboxPage(await window.hq.rpc(bot.id, 'inbox.list', { limit: 200 }), bot.id).unread_count : 0, [workspace, bot.id])
+  const reloadInbox = useRef(inbox.reload)
+  reloadInbox.current = inbox.reload
+  useEffect(() => {
+    if (!workspace) return
+    const refresh = () => { if (!windowHidden()) reloadInbox.current() }
+    const poll = window.setInterval(refresh, 30000)
+    window.addEventListener('focus', refresh)
+    return () => { window.clearInterval(poll); window.removeEventListener('focus', refresh) }
+  }, [workspace])
   const [history, showHistory] = useState('')
   const [run, confirmRun] = useState('')
   const [combined, combine] = useState(false)
@@ -289,6 +306,38 @@ function Jobs({ bot, workspace = false, protect }: Props) {
       wait(false)
     }
   }
+  async function receipt(id: string, fields: JobFields, token: number, text: string) {
+    const [detail, list] = await Promise.all([
+      window.hq.call('jobDetails', { profile: bot.id, action: 'get', id }),
+      window.hq.rpc(bot.id, 'cron.manage', { action: 'list', include_disabled: true }),
+    ])
+    const rows = list.jobs?.filter(row => row.job_id === id)
+    if (token !== creation.current || !detail.revision || !detail.job || detail.job.name !== fields.name ||
+        detail.job.prompt !== fields.prompt || list.error || list.success === false || rows?.length !== 1 ||
+        !canUndoJob(rows[0])) return
+    remember({ job: rows[0], revision: detail.revision, text })
+  }
+  async function undoCreate() {
+    if (!created || busy) return
+    wait(true)
+    fail('')
+    try {
+      const id = created.job.job_id
+      const [detail, list] = await Promise.all([
+        window.hq.call('jobDetails', { profile: bot.id, action: 'get', id }),
+        window.hq.rpc(bot.id, 'cron.manage', { action: 'list', include_disabled: true }),
+      ])
+      const job = unchangedJob(created.job, list.jobs ?? [])
+      if (detail.revision !== created.revision || list.error || list.success === false ||
+          !canUndoJob(job) || job.next_run_at !== created.job.next_run_at)
+        throw Error('The job changed or started running. Check its history before deleting it.')
+      const result = await window.hq.rpc(bot.id, 'cron.manage', { action: 'remove', name: id })
+      if (result.error || result.success === false) throw Error(result.error || 'Could not undo this job.')
+      if (created.text) capture(old => old || created.text)
+      toast('Job removed.')
+    } catch (error) { fail(errorText(error)) }
+    finally { remember(undefined); wait(false); resource.reload() }
+  }
   const actions = (
     <button
       className="primary"
@@ -308,7 +357,12 @@ function Jobs({ bot, workspace = false, protect }: Props) {
       protect={protect}
       routine={!workspace}
       cancel={() => edit(undefined)}
-      onSave={() => {
+      onSave={(id, _model, fields) => {
+        const token = ++creation.current
+        remember(undefined)
+        if (workspace && id && fields && editing.bot.id === bot.id)
+          void receipt(id, fields, token, editing.preset ? quick : '').catch(() => { /* No undo without a verified receipt. */ })
+        if (editing.preset) capture('')
         edit(undefined)
         resetSelection()
         if (!editing.id) {
@@ -590,6 +644,8 @@ function Jobs({ bot, workspace = false, protect }: Props) {
               })}
             />
             {searchBox}
+            <button className="secondary" disabled={busy} onClick={() => navigate('inbox', bot.id)}
+              title={'Job deliveries for ' + bot.name}>Inbox{inbox.value ? ' (' + inbox.value + ')' : ''}</button>
             <button
               className="secondary"
               aria-pressed={combined}
@@ -615,6 +671,11 @@ function Jobs({ bot, workspace = false, protect }: Props) {
             />
             {actions}
           </div>
+          {created && <div className="agent-banner" role="status">
+            Scheduled “{created.job.name}” for {bot.name}.
+            <button className="secondary" disabled={busy} onClick={() => void undoCreate()}>Undo</button>
+            <Button plain icon={X} label="Dismiss job notice" onClick={() => remember(undefined)} />
+          </div>}
           {feedback}
           {failure}
           {!!jobs.length && (
@@ -658,6 +719,9 @@ function Jobs({ bot, workspace = false, protect }: Props) {
               )}
             </div>
           )}
+          <PageActionField page="jobs" query={query} search={v => { type(v); resetSelection() }}
+            create={busy ? undefined : { label: 'New job, daily at 9 am', limit: 4000, text: quick, write: capture,
+              review: () => { resetSelection(); edit({ bot, preset: jobDraft(quick) }) } }} />
         </>
       )}
     </div>

@@ -38,8 +38,9 @@ function vector(id, selected, t = 0, running = false) {
 
 // Generate Swift names and aliases from the same catalog used by the rail.
 // Additional action symbols in the downloadable set are not tab destinations.
+const destinationArt = new Set([...Object.values(synonyms), ...Object.values(openClaw)])
 const places = hqPlaces.filter(
-  (id) => id === 'search' || id === 'apps' || (!Object.hasOwn(groups.Controls, id) && !Object.hasOwn(groups.Composer, id)),
+  (id) => destinationArt.has(id) || id === 'search' || id === 'apps' || (!Object.hasOwn(groups.Controls, id) && !Object.hasOwn(groups.Composer, id)),
 )
 const aliases = Object.entries({
   ...synonyms,

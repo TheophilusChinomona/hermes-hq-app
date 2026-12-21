@@ -3,8 +3,8 @@ import type { Bot, BotEdit } from '../src/shared/types'
 import { SealedFile, type VaultCipher } from './continuity'
 import { editParams } from './profiles'
 
-// Keep display choices private to this HQ account. Editing a face, pin or
-// section never rewrites an OpenClaw agent definition or its workspace files.
+// Faces, notes and organization stay private. Ignore legacy name and photo
+// overrides so they can never obscure a later gateway edit.
 export class OpenClawProfiles {
   private file: SealedFile<Record<string, BotEdit>>
   private originals = new Map<string, Bot>()
@@ -25,16 +25,31 @@ export class OpenClawProfiles {
   }
 
   private merge(bot: Bot, edit?: BotEdit): Bot {
-    const { photoData, head, ...metadata } = edit ?? {}
+    const { photoData: _photo, name: _name, head, ...metadata } = edit ?? {}
     const saved = parseHead(head)
     return {
       ...bot,
       ...metadata,
       head: saved ?? (metadata.shape ? undefined : bot.head),
       usesDefaultFace: !saved && !metadata.shape && bot.usesDefaultFace,
-      ...(photoData === undefined ? {} : { photo: !!photoData, image: photoData || undefined }),
       ...(bot.primary ? { pinned: true, hidden: false } : {}),
     }
+  }
+
+  async save(profile: string, changes: BotEdit, update: () => Promise<Partial<Bot>>) {
+    const bot = this.originals.get(profile)
+    if (!bot) throw Error('Refresh Bots and choose an available Bot.')
+    const revision = this.file.read()?.[profile]?.headRevision ?? 0
+    editParams({ name: profile, path: '', ui_meta_revisions: { [HEAD_KEY]: revision } }, changes)
+    const { name, photoData, ...local } = changes
+    if (name !== undefined || photoData !== undefined) {
+      const shared = await update()
+      const current = this.originals.get(profile)
+      if (!current) throw Error('Refresh Bots to see the updated identity.')
+      this.originals.set(profile, { ...current, ...shared })
+      if (!Object.keys(local).length) return this.merge(this.originals.get(profile)!, this.file.read()?.[profile])
+    }
+    return this.edit(profile, local)
   }
 
   edit(profile: string, changes: BotEdit) {
@@ -49,7 +64,9 @@ export class OpenClawProfiles {
       { name: profile, path: '', ui_meta_revisions: { [HEAD_KEY]: revision } },
       changes,
     )
-    if (changes.name !== undefined) next.name = changes.name.trim()
+    if (changes.name !== undefined || changes.photoData !== undefined) throw Error('Use the shared identity editor.')
+    delete next.name
+    delete next.photoData
     if (changes.description !== undefined) next.description = changes.description.trim().slice(0, 1000)
     if (changes.color !== undefined) next.color = changes.color
     if (changes.head !== undefined || changes.shape !== undefined) {
@@ -57,9 +74,7 @@ export class OpenClawProfiles {
       next.headRevision = revision + 1
       if (next.head || changes.shape === undefined) delete next.shape
       else next.shape = changes.shape
-      next.photoData = null
     }
-    if (changes.photoData !== undefined) next.photoData = changes.photoData
     if (changes.section !== undefined) next.section = changes.section.trim().slice(0, 60) || 'Unassigned'
     if (changes.hidden !== undefined) next.hidden = !!changes.hidden
     if (changes.pinned !== undefined) next.pinned = !!changes.pinned

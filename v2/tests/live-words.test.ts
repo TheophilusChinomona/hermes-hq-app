@@ -112,3 +112,43 @@ test('new live recognition is opt in and respects remote and read-only policy', 
   assert.equal(allowsRead('liveWords', start), false)
   assert.equal(allowsRead('languageModel', { language: 'en-US', install: true }), false)
 })
+
+test('only a finishing dictation recovers full partials or early finals, never a cancelled or stale take', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let owner = 'one'
+  let early = false
+  const text = 'word '.repeat(130).trim()
+  const engine = new LiveWords(() => owner, async (_, report, fail) => ({
+    audio() {
+      report(JSON.stringify({ type: 'partial', text }))
+      if (early) {
+        report(JSON.stringify({ type: 'final', transcript: text }))
+        fail()
+      }
+    },
+    finish() {},
+    cancel() {},
+  }))
+  const begin = async (conversation = false) => {
+    await engine.run({ ...start, conversation })
+    await engine.run({ ...start, action: 'audio', data: new ArrayBuffer(3200) })
+  }
+  const finish = async (stale = false) => {
+    const result = engine.run({ ...start, action: 'finish' })
+    if (stale) owner += 'x'
+    t.mock.timers.tick(4001)
+    return result
+  }
+  await begin()
+  assert.deepEqual(await finish(), { text, incomplete: true })
+  await begin(true)
+  assert.equal((await finish()).failed, true)
+  await begin()
+  assert.equal((await finish(true)).failed, true)
+  early = true
+  await begin()
+  assert.equal((await finish()).text, text)
+  await begin()
+  await engine.run({ ...start, action: 'cancel' })
+  assert.equal((await finish()).failed, true)
+})

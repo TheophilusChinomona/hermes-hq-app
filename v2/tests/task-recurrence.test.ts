@@ -308,3 +308,39 @@ test(
     assert.equal(other(gap.id).task.due, normal.due)
   },
 )
+
+test('gateway calendar edits preserve provenance and verify the new revision, offset and rule', async () => {
+  // Exercise the overlay helpers even on a Mac without a local Hermes installation.
+  const patch = await readFile(resolve('native/hermes-hq-recurrence.patch'), 'utf8')
+  const helpers = patch.slice(patch.indexOf('+def _edited_calendar'), patch.indexOf(' _FILLER ='))
+    .split('\n').filter(line => line.startsWith('+')).map(line => line.slice(1)).join('\n')
+  execFileSync('python3', ['-IB', '-c', `
+from __future__ import annotations
+from datetime import datetime, timedelta
+from typing import Callable
+import re
+CUSTOM_REPEAT = re.compile(r"(every|after):([1-9][0-9]{0,2}):(day|week|month|year)s?")
+REPEATS = {"daily"}
+def roll_forward(due, repeat, now=None):
+    return (datetime.fromisoformat(due) + timedelta(days=1)).isoformat()
+${helpers}
+task = dict(rev=3, who="me", due="2027-03-10T09:15:00-06:00", repeat="daily",
+            source=dict(kind="chat", session_id="original", hq_recurrence={"rev": 3}))
+for rule in ("daily", "after:1:days", "every:1:days"):
+    due = "2027-03-13T09:15:00-06:00"
+    anchor = dict(rev=4, zone="America/Chicago", due=due, repeat=rule)
+    for offer in (anchor, None, dict(anchor, rev=3), dict(anchor, zone="Asia/Tokyo"), dict(anchor, repeat="wrong")):
+        patch = dict(due=due, repeat=rule, source=dict(kind="app", hq_recurrence=offer))
+        updated = {**task, **patch}
+        _edited_calendar(task, updated, patch)
+        assert updated["source"]["session_id"] == "original"
+        if offer is not anchor:
+            assert "hq_recurrence" not in updated["source"]
+        else:
+            assert updated["source"]["hq_recurrence"] == anchor
+            updated["rev"] = 4
+            assert _calendar_roll(updated, lambda: datetime.fromisoformat(due).timestamp()) == "2027-03-14T09:15:00-05:00"
+            assert updated["source"]["hq_recurrence"]["rev"] == 5
+assert task["source"]["hq_recurrence"] == {"rev": 3}
+`])
+})

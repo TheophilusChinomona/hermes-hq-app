@@ -1,12 +1,13 @@
 import { app, type MenuItemConstructorOptions } from 'electron'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { nativeGroups, workspaceURL } from '../src/shared/native'
 
+// Older pin IDs still resolve through openRail. Avoid offering a second
+// sign-in through the helper for actions that now have an in-window route.
+const localRoutes = new Set(['home','workspace-gateways','usage','command-center','settings','config:voice','connectors','composio'])
 const run = promisify(execFile)
 const preview = app.isPackaged && app.name === 'HQ 2 Preview'
 const localV2 = app.isPackaged && app.name === 'HQ Bot 2 Local'
@@ -25,16 +26,6 @@ export function hasWorkspace() {
     process.platform === 'darwin' && existsSync(join(workspace, 'Contents/Resources/workspace-routes.json'))
   )
 }
-// This is the versioned, signed helper's source archive from the pinned
-// workspace. Only stage bytes for review. Never launch its installer here.
-export async function screenSetupArchive() {
-  const bytes=await readFile(join(workspace,'Contents/Resources/HermesHQScreenSetup.zip')).catch(()=>undefined)
-  const sha256='71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09'
-  if(!bytes || bytes.length!==550200 || createHash('sha256').update(bytes).digest('hex')!==sha256)
-    throw Error('Use a Mac build with the matching HQ Workspace to attach the screen setup files.')
-  return {sha256,data:Uint8Array.from(bytes).buffer}
-}
-
 export async function openWorkspace({ id }: { id: string }) {
   const url = workspaceURL(id)
   if (!hasWorkspace()) throw new Error('This build does not include HQ Workspace.')
@@ -55,7 +46,7 @@ export function workspaceMenu(failed: () => void, gateways: () => void): MenuIte
       label: 'HQ Workspace',
       submenu: nativeGroups.map(({ group, entries }) => ({
         label: group,
-        submenu: entries.map(({ id, title }) => ({
+        submenu: entries.filter(entry=>!localRoutes.has(entry.id)).map(({ id, title }) => ({
           label: title.replaceAll('&', '&&'),
           click: () => {
             if (id === 'gateway') gateways()

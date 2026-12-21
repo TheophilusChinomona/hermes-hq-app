@@ -2,6 +2,27 @@ import AppIntents
 import Foundation
 import UniformTypeIdentifiers
 
+struct ShortcutGateway: AppEntity {
+  static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Open gateway")
+  static let defaultQuery = ShortcutGatewayQuery()
+  let option: ShortcutOption
+  var id: String { option.id }
+  var displayRepresentation: DisplayRepresentation {
+    DisplayRepresentation(title: "\(option.name)", subtitle: "\(option.detail)")
+  }
+}
+
+struct ShortcutGatewayQuery: EntityQuery {
+  func suggestedEntities() async throws -> [ShortcutGateway] {
+    try await ShortcutInbox.shared.call("gateways").choices.map(ShortcutGateway.init)
+  }
+  func entities(for identifiers: [String]) async throws -> [ShortcutGateway] {
+    guard !identifiers.isEmpty else { return [] }
+    let answer = try await ShortcutInbox.shared.call("gateways")
+    return try identifiers.map { ShortcutGateway(option: try answer.resolve($0)) }
+  }
+}
+
 struct ShortcutBot: AppEntity {
   static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Bot")
   static let defaultQuery = ShortcutBotQuery()
@@ -238,8 +259,11 @@ struct OpenQuickActionsIntent: AppIntent {
   static let openAppWhenRun = true
   static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
+  @Parameter(title: "Gateway") var gateway: ShortcutGateway?
   @MainActor func perform() async throws -> some IntentResult {
-    _ = try await ShortcutInbox.shared.call("favorites")
+    var fields: MacFields = [:]
+    fields["gateway"] = gateway?.id
+    _ = try await ShortcutInbox.shared.call("favorites", fields)
     return .result()
   }
 }
@@ -293,11 +317,13 @@ struct AddTaskIntent: AppIntent {
   @Parameter(title: "Notes", inputOptions: String.IntentInputOptions(multiline: true)) var notes:
     String?
 
+  @Parameter(title: "Gateway") var gateway: ShortcutGateway?
   @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String>
     & ProvidesDialog
   {
     var fields: MacFields = ["title": taskTitle, "who": who.rawValue]
     fields["bot"] = bot?.id
+    fields["gateway"] = gateway?.id
     if let due, timed, frequency != nil {
       // A repeating Shortcut uses the clock of the Mac running it. Keep
       // the offset of the chosen occurrence even during a repeated hour.
@@ -325,11 +351,13 @@ struct GetTasksIntent: AppIntent {
   static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
   @Parameter(title: "View", default: .today) var view: TaskListKind
   @Parameter(title: "Search") var query: String?
+  @Parameter(title: "Gateway") var gateway: ShortcutGateway?
   @MainActor func perform() async throws -> some IntentResult & ReturnsValue<[String]>
     & ProvidesDialog
   {
-    let answer = try await ShortcutInbox.shared.call(
-      "getTasks", ["view": view.rawValue, "query": query ?? ""])
+    var fields: MacFields = ["view": view.rawValue, "query": query ?? ""]
+    fields["gateway"] = gateway?.id
+    let answer = try await ShortcutInbox.shared.call("getTasks", fields)
     let summary =
       answer.values.isEmpty ? "No matching tasks." : answer.values.prefix(5).joined(separator: ", ")
     return .result(value: answer.values, dialog: IntentDialog(stringLiteral: summary))
@@ -340,10 +368,13 @@ struct CompleteTaskIntent: AppIntent {
   static let title: LocalizedStringResource = "Complete Task"
   static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
   @Parameter(title: "Task") var taskName: String
+  @Parameter(title: "Gateway") var gateway: ShortcutGateway?
   @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String>
     & ProvidesDialog
   {
-    let answer = try await ShortcutInbox.shared.call("completeTask", ["name": taskName])
+    var fields: MacFields = ["name": taskName]
+    fields["gateway"] = gateway?.id
+    let answer = try await ShortcutInbox.shared.call("completeTask", fields)
     return .result(
       value: answer.text, dialog: IntentDialog(stringLiteral: "Completed " + answer.text))
   }

@@ -243,7 +243,7 @@ test('Goals connect scheduled tasks to ordered milestones and survive navigation
   await pickView(page, 'Upcoming')
   await expect(panel.getByRole('group', { name: 'Week', exact: true }).getByRole('button')).toHaveCount(7)
   const proof = panel.getByRole('button', { name: /Open Proof cover/ })
-  await expect(proof).toContainText('weekly')
+  await expect(proof).toContainText('Weekly')
   await taskAction(page, 'Select tasks')
   await field('Select Proof cover').check()
   await field('Bulk action').selectOption('date')

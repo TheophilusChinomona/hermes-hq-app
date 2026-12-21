@@ -39,6 +39,7 @@ export interface Face {
 export interface Bot extends Face {
   usesDefaultFace?: boolean
   headRevision?: number
+  hasAvatar?: boolean
   avatarRevision?: string
   avatarChecked?: boolean
   primary?:boolean
@@ -138,6 +139,7 @@ export interface Message {
   callId?: string
   deferredTool?: boolean
   /** Local display state. A live dismissal can also identify its pending tool call. */
+  questionSource?: string
   questionDismissed?: boolean
   dismissedCall?: { id?: string; question: string }
   thought?: string
@@ -165,6 +167,8 @@ export type Question = {
   minimized?: boolean
   protectedKind?: 'password'|'code'|'unlock'|'save'
   vaultHost?:string
+  vaultOrigin?:string
+  onePasswordUnlock?:boolean
   site?:string
   recommended?:string
   locked?:Record<string,string|null>
@@ -179,7 +183,7 @@ export type Question = {
   detail?: string
   choices?: string[]
   multi?: boolean
-  questions?: W.ClarifyQuestion[]
+  questions?: (W.ClarifyQuestion & { closed?: boolean; optional?: boolean })[]
   targets?: W.ConnectionOperationTarget[]
 }
 export interface Page {
@@ -282,6 +286,7 @@ export type DesktopEvent =
   | { kind: 'openingHistory'; id: string; profile: string; sid: string; rows: Message[] }
   | { kind: 'linkedChat'; token: string; view: import('./linkedBots').LinkedView }
   | import('./macShortcuts').ShortcutEvent
+  | {kind:'reviewConnection'; address:string}
   | {kind:'macShareReady'}
   | {kind:'macAccessChanged'; draft?:boolean}
   | {kind:'macPushChanged'}
@@ -299,9 +304,11 @@ export type DesktopEvent =
   | { kind: 'releaseTools' }
   | { kind: 'awake' }
   | { kind: 'audioInterrupted' }
+  | { kind: 'serviceChanged'; profile: string; service: 'platforms.changed' | 'connection.update' }
   | { kind: 'usageChanged'; profile: string; accounts?: boolean }
   | { kind: 'gatewayRenamed'; name:string }
   | { kind: 'gatewaySwitching'; available: boolean }
+  | { kind: 'gatewayRosterChanged' }
   | { kind: 'gatewayTabs'; snapshot: import('./gatewayTabs').GatewayTabSnapshot }
   | ({ kind: 'gatewayTabPage' } & import('./gatewayTabs').GatewaySelection)
   | { kind: 'attachmentLimit'; mb: number }
@@ -327,7 +334,7 @@ export type DesktopEvent =
   | { kind: 'connection'; profile: string; state: 'online' | 'offline' | 'reconnecting' }
   | { kind: 'request'; profile: string; sid: string; request: Question }
   | { kind: 'navigate'; action: string; profile?: string; sid?: string; task?: string }
-  | { kind: 'refresh'; profile: string; rooms?: boolean; jobs?: boolean }
+  | { kind: 'refresh'; profile: string; rooms?: boolean; jobs?: boolean; tasks?: boolean }
   | { kind: 'voice'; profile: string; type: string; text: string }
 
 export const allowedMethods = [
@@ -425,10 +432,14 @@ export type HostInfo = {
   /** Stable identity of this window's gateway. Never resolve Favorites by display name. */
   gatewayId?: string
   favoriteAccountDigest?: string
+  pluginAccountScope?: string
   gatewayName?: string
   canSwitchGateways?: boolean
   engine?: 'openclaw'
   clawCatalogs?: {
+    tools?: string[]
+    identity?: boolean
+    themes?: boolean
     botModel?: boolean
     approvals?: boolean
     providers?: boolean
@@ -467,6 +478,7 @@ export type DeliveryReview = {accepted:string[]; waiting:RecoveredSend[]}
 export type Outgoing = ChatRef & {
   /** Local to a single IPC send. Never serialized to the gateway or recovery journal. */
   uploadAttempt?: string
+  reviewedShare?: import('./macShare').ShareChat
   /** Largest numbered row in this chat before the optimistic bubble. */
   after?: number
   /** Latest timestamp from saved history, in gateway milliseconds. */
@@ -511,7 +523,7 @@ export type FilePreview = {
 }
 export type ScreenOwner = 'bot' | 'you' | 'another'
 export type ScreenPacket = { id: string } & (
-  { kind: 'open' | 'close' } | { kind: 'owner'; owner: ScreenOwner } | { kind: 'data'; data: ArrayBuffer }
+  { kind: 'open' | 'close' } | { kind: 'owner'; owner: ScreenOwner; mac?:boolean; epoch?:number } | { kind: 'data'; data: ArrayBuffer }
 )
 export type RemoteGatewayState = {
   active: string
@@ -527,6 +539,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
     { generation: string } & (import('./continuity').DraftRef | { finish: true }),
     Attachment[] | undefined,
   ]
+  desktopModels: [import('../../electron/uiPreferences').ModelView,import('../../electron/uiPreferences').ModelView]
   preferenceSync: [import('./sync').SyncRequest,import('./sync').SyncAnswer]
   gatewayReadOnly:[{enabled:boolean},boolean]
   gatewayRename: [{id:string;name:string},RemoteGatewayState]
@@ -534,6 +547,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   cloud:[import('./cloud').CloudCommand,import('./cloud').CloudView]
   systemChat:[{enabled?:boolean},boolean]
   shareMenuSettings:[undefined,void]
+  menuCommands:[undefined,import('./menuSearch').PaletteCommand[]]
   desktopMenu:[import('./desktop').DesktopMenu,void]
   closeWindow:[undefined,void]
   liveTool: [{token:string;tool:import('../liveTools').LiveTool;active:boolean},void]
@@ -545,6 +559,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   gatewayCancel: [undefined, void]
   gatewayUse: [{ id: string } & Partial<import('./gatewayTabs').GatewaySelection>, void]
   gatewayTabs: [import('./gatewayTabs').GatewayTabRequest, import('./gatewayTabs').GatewayTabSnapshot]
+  gatewayViewing: [{profile:string; session:string} | undefined,void]
   gatewayPresence: [import('./gateways').GatewaySnapshot,void]
   gatewayBackground: [{enabled?:boolean},boolean]
   gatewayDirectory: [{refresh:boolean},import('./gateways').GatewaySection[]]
@@ -631,14 +646,16 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   watchConfig:[{profile:string;change?:import('./watch').BrowserChange;sources?:boolean;review?:string},import('./watch').BrowserConfig]
   shells:[import('./shells').ShellRequest,import('./shells').ShellView|undefined]
   watchBrowser:[import('./watch').WatchRequest,void]
+  browserSnapshot: [{ id: string; scope: string; document: number; url: string }, ArrayBuffer]
   browserLogin:[import('./browser').LoginTarget&{handle:string},number]
   browser: [import('./browser').BrowserCommand, void]
   browserHistory:[import('./browser').BrowserHistoryCommand,import('./browser').SavedPages]
   screenOpen: [{ profile: string; id: string }, void]
   screenClose: [{ id: string }, void]
+  screenCheck: [{profile:string}, string]
   screenSetup:[undefined,{sha256:string;file:Attachment}]
   screenShots:[import('./screenShots').CaptureRequest,import('./screenShots').CaptureResult]
-  screenControl: [{ id: string; take: boolean }, ScreenOwner]
+  screenControl: [{ id: string; take: boolean; force?:boolean }, ScreenOwner]
   localRoster: [undefined, { bots: Bot[]; installation?: 'installed' | 'missing' | 'override' }]
   host: [undefined, HostInfo]
   reviewAppUpdate: [undefined, void]
@@ -653,6 +670,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   roster: [{ restart?: boolean; start?: boolean; setupId?:string }, Bot[]]
   preview: [{ profile: string }, Partial<Bot>]
   open: [ChatRef & { connect?: 'retry' | 'start'; showCards?: boolean; opening?: string; historyToken?: string; background?: boolean }, Chat]
+  verifySession: [{ profile: string; sid: string }, boolean]
   history: [{ profile: string; sid: string; cursor: string }, Page]
   withdrawQueued:[{profile:string;sid:string;admission:string;text:string;generation:number},boolean]
   branch: [
@@ -694,7 +712,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   recoveryReview:[{profile:string;sid:string},DeliveryReview]
   recoveryDraft:[{profile:string;id:string},Outgoing]
   recoveryRemove: [{ profile: string; id: string }, void]
-  recoveryCheck: [{ profile: string; id: string }, 'accepted' | 'unconfirmed']
+  recoveryCheck: [{ profile: string; id: string }, 'accepted' | 'unconfirmed' | 'uncertain']
   send: [Outgoing, Receipt]
   dismissQuestionCard: [{ profile: string; sid: string; source: string; review: string }, void]
   orderCheckout: [Pick<Ops['answerCard'][0], 'profile'|'sid'|'generation'|'source'|'token'|'review'>, void]
@@ -730,6 +748,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
       anchor?:string
       rpc?: boolean
       nativeInput?:boolean
+      managerTicket?:string
     },
     {remaining?:string[]; receipt?:Message; cancelled?:boolean},
   ]
@@ -793,6 +812,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   mediaThumb:[{id:string;path:string},FilePreview|undefined]
   savePhoto:[{name:string;data:ArrayBuffer;share:boolean},boolean]
   channelSetup:[Parameters<ReturnType<typeof import('../../electron/channelSetup').channelSetup>>[0],Awaited<ReturnType<ReturnType<typeof import('../../electron/channelSetup').channelSetup>>>]
+  clawTheme:[import('./clawTheme').ThemeRequest,import('./clawTheme').GatewayTheme]
   clawRead:[import('./clawSections').ClawRead,import('./clawSections').ClawItem[]]
   clawAnalytics: [import('./clawAnalytics').ReportRequest, import('./clawAnalytics').Analytics]
   clawUsageDetail: [{ profile:string; token:string; id:string }, import('./clawAnalytics').SessionDetail]
@@ -815,6 +835,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   projectReviewChange:[{profile:string}&({kind:'mark';id:string;closed:boolean}|{kind:'link'|'unlink';project:string;folder?:string;publicRepo:string;before?:Ops['projectReview'][1]['repository']}),void]
   skillContent:[{profile:string;name:string},string]
   toolsetUsage:[{profile:string},import('./gatewayTools').ToolStats[]]
+  settingsIndex:[{profile:string},import('./settingsIndex').FieldInfo[]]
   learningGraph:[{profile:string},ReturnType<typeof import('./gatewayTools').learningGraph>]
   learningRecord:[{profile:string;id:string},string]
   notices: [undefined, string]
@@ -825,6 +846,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   shareTable:[{rows:string[][]},boolean]
   linkPreview:[{url:string},import('./browser').LinkPreview]
   reminderSchedule:[{rows:import('../../electron/quitReminders').Deadline[]},string[]]
+  replyAudience: [{ profile:string;sid:string;id:string;text:string },boolean]
   notify: [import('./notifications').Notice,void]
   macPush: [{action:'status'|'enable'|'disable'},import('../../electron/macPush').MacPushStatus]
   clearNotices:[import('./notifications').ClearNotices,void]
@@ -835,7 +857,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   stageMemo:[{data:ArrayBuffer;wave:number[];transcript:string},Attachment]
   speechClip:[{profile:string;text:string},string]
   speechStatus:[{profile:string},{mode:string;engines:{id:string;available:boolean}[]}]
-  transcribe: [{ profile: string; data: ArrayBuffer; mime?:'audio/webm'|'audio/wav';relay?:boolean }, string]
+  transcribe: [{ profile: string; data: ArrayBuffer; mime?:import('./recordingFormat').RecordingMime;relay?:boolean }, string]
 }
 export interface Bridge {
   utility?: import('./utilityWindows').WindowView['kind']

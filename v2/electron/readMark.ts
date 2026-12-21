@@ -13,13 +13,15 @@ export async function gatewayReadMark(service:GatewayHttp,{profile,sid,intent}:O
  check()
  const info=await service({profile,path,includeDefaultProfile:true,current})
  check()
- if((info.id??info.session_id)!==sid||info.profile!==profile||info.archived||info.hidden||
+ if((info.id??info.session_id)!==sid||info.profile!==profile||info.archived||
     info.profile_name && info.profile_name!==profile)throw Error('The Bot chat changed. Refresh and try again.')
  const activity=millis(info.last_active??info.last_active_at)
  if(!Object.hasOwn(info,'last_read_at'))return {activity,unsupported:true}
  if(info.last_read_at!==null&&(typeof info.last_read_at!=='number'||!Number.isFinite(info.last_read_at)||info.last_read_at<0))
    throw Error('The gateway did not confirm this change.')
  const watermark=info.last_read_at==null?-1:millis(info.last_read_at)
+ if(info.hidden&&await main()!==sid)throw Error('Choose the Bot’s current conversation.')
+ check()
  if(!intent)return {watermark,activity}
  // A newer reply must survive a delayed read. Guard against a second write
  // between checking activity and submitting the mark with the row's own CAS.

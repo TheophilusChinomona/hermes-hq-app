@@ -1,7 +1,7 @@
 import { useShallow } from 'zustand/react/shallow'
 import { canCancelQueuedMessage } from '../shared/messages'
 import { cancelQueuedMessage } from './Prompts'
-import {phoneProposal} from '../shared/phone'
+import {isPhoneProposal} from '../shared/phone'
 import {openSide} from '../store'
 import {openPhone} from './PhoneControls'
 import {TileDelivery} from './TileRequests'
@@ -26,6 +26,7 @@ import { previewWords, streamMarkdown } from './streamMarkdown'
 import { createContext,useContext,lazy, Suspense, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, isValidElement } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { gatewayScope } from '../sessionReads'
 import { remarkSessionReferences, sessionReference } from '../shared/sessionReference'
 import {
   Bookmark,
@@ -192,6 +193,7 @@ const displayOnly: Components = {
   table: ({ children }) => <div className="table-scroll"><table>{children}</table></div>,
   pre: ({ children }) => codeBlock(children).source,
 }
+let linkRequest = 0
 const md: Components = {
   p:({children,node})=>{
     const first=node?.children.length===1?node.children[0]:undefined
@@ -204,7 +206,7 @@ const md: Components = {
     if (href?.startsWith('#session/')) {
       const ref = sessionReference(href)
       if (!ref || chat?.m.role !== 'assistant' || chat.m.pending) return <>{children}</>
-      return <a href={ref.href} title={title} onClick={(e) => {
+      return <a href={ref.href} title={title} onClick={async (e) => {
         e.preventDefault()
         const state = get()
         const source = state.threads[chat.key]
@@ -215,10 +217,22 @@ const md: Components = {
         const bot = state.bots.find((bot) => bot.id === profile && !bot.members)
         if (!bot) return toast('This Bot isn’t available on this gateway.')
         if (state.recording) return toast('Finish recording before switching chats.')
+        const link = e.currentTarget
+        const request = ++linkRequest
+        const scope = gatewayScope(state.host, state.gatewayTabs?.id)
+        const verified = await window.hq.call('verifySession', { profile, sid: ref.sid }).catch(() => false)
+        const now = get()
+        if (request !== linkRequest || !link.isConnected || now.key !== state.key ||
+            now.reply?.key !== state.reply?.key || now.threads[chat.key]?.sid !== chat.sid ||
+            now.workspace || now.manage || now.modal || now.gatewayOpen || now.noChat ||
+            scope !== gatewayScope(now.host, now.gatewayTabs?.id)) return
+        if (!verified || now.status !== 'online' || !now.bots.some(b => b.id === profile && !b.members))
+          return toast('Couldn’t verify this chat on the gateway. Try the link again.')
+        if (now.recording) return toast('Finish recording before switching chats.')
         void selectBot(profile, ref.sid)
       }}>{children}</a>
     }
-    if(href&&phoneProposal(href)){
+    if(href&&isPhoneProposal(href)){
       if(chat?.m.role!=='assistant')return <>{children}</>
       return <button className="link phone-proposal" onClick={()=>openPhone(chat.key,href)}>Review call · {children}</button>
     }
@@ -279,7 +293,7 @@ export const MarkdownBody = memo(function MarkdownBody({ text, inert, sessionLin
         urlTransform={inert ? () => '' : (url,property) => {
           if (url.startsWith('#session/') || url.startsWith('@session:'))
             return sessions && property === 'href' ? sessionReference(url)?.href ?? '' : ''
-          return !claw&&property==='href'&&phoneProposal(url) || /^(?:https?:\/\/|#)/i.test(url) || (!claw && /^(?:file:\/\/|sandbox:)?~?\//i.test(url)) ? url : ''
+          return !claw&&property==='href'&&isPhoneProposal(url) || /^(?:https?:\/\/|#)/i.test(url) || (!claw && /^(?:file:\/\/|sandbox:)?~?\//i.test(url)) ? url : ''
         }}
       >
         {prepared.text}
@@ -494,6 +508,68 @@ function isChildThread(
   return result
 }
 
+function DeliveryRetry({chatKey, id, missing}: {chatKey: string; id: string; missing: boolean}) {
+  const [state, change] = useState<'checking' | 'review' | 'uncertain'>()
+  const [hold, wait] = useState<{until: number; retry: boolean; scope: string}>()
+  const scope = useHQ(s => gatewayScope(s.host, s.gatewayTabs?.id))
+  const ready = useHQ(s => s.status === 'online' && !s.threads[chatKey]?.loading && !s.threads[chatKey]?.cachedAt)
+  const pending = useRef(0)
+  useLayoutEffect(() => {
+    change(undefined)
+    return () => { pending.current++ }
+  }, [scope])
+  async function check(retry = false, until = Date.now() + 120_000) {
+    if (!ready) return wait({until, retry, scope})
+    const stamp = ++pending.current
+    change('checking')
+    const found = await checkFailed(id, chatKey)
+    if (pending.current !== stamp || scope !== gatewayScope(get().host, get().gatewayTabs?.id)) return
+    change(found === false ? 'review' : found === 'unknown' ? 'uncertain' : undefined)
+    const now = get(), chat = now.threads[chatKey]
+    if (!retry || found !== false || missing || Date.now() >= until ||
+        (now.key !== chatKey && now.reply?.key !== chatKey) || now.modal || now.workspace || now.recording ||
+        now.gatewayOpen || now.host?.readOnly || now.status !== 'online' || chat?.running || chat?.submitting ||
+        scope !== gatewayScope(now.host, now.gatewayTabs?.id)) return
+    change(undefined)
+    void send(undefined, false, id, chatKey)
+  }
+  useEffect(() => {
+    if (!hold) return
+    if (hold.scope !== scope) {
+      wait(undefined)
+      return
+    }
+    const remaining = hold.until - Date.now()
+    if (remaining <= 0 || !ready) {
+      const timer = setTimeout(() => {
+        wait(undefined)
+        toast('The connection didn’t return in time. Nothing was sent.')
+      }, Math.max(0, remaining))
+      return () => clearTimeout(timer)
+    }
+    wait(undefined)
+    void check(hold.retry, hold.until)
+  }, [hold, ready, scope])
+  if (hold) return <>
+    <span role="status">{hold.retry ? 'Waiting to send again' : 'Waiting to check delivery'} · Up to 2 minutes</span>
+    <button onClick={() => wait(undefined)}>Cancel</button>
+  </>
+  return <>
+    <button disabled={state === 'checking'} onClick={() => void check()}>
+      {state === 'checking' ? 'Checking…' : 'Check delivery'}
+    </button>
+    {state === 'review' && <span>Still unconfirmed. Check the chat before sending again.</span>}
+    {state === 'uncertain' && <span role="alert">Couldn’t verify delivery. Sending again may duplicate the message.</span>}
+    {missing ? <span>Edit to replace missing files.</span> :
+      (state === 'review' || state === 'uncertain' || (!ready && !state)) &&
+      <button onClick={() => {
+        if (!ready) return void check(true)
+        change(undefined)
+        void send(undefined, false, id, chatKey)
+      }}>{state === 'uncertain' ? 'Send anyway' : 'Send again'}</button>}
+  </>
+}
+
 export const Bubble = memo(function Bubble({
   m: source,
   join,
@@ -517,7 +593,7 @@ export const Bubble = memo(function Bubble({
   const [intent, revise] = useState<TurnAction>()
   const [manual, play] = useState(false)
   const [dismissed, dismiss] = useState(false)
-  const [deliveryCheck, checking] = useState<'checking' | 'review'>()
+  const contentRoot = useRef<HTMLDivElement>(null)
   const [cancelling, cancel] = useState<string>()
   const [cancellingQueue, setCancellingQueue] = useState(false)
   const [reveal]=useState(()=>!!m.revealAt && Date.now()-m.revealAt < 350)
@@ -695,6 +771,22 @@ export const Bubble = memo(function Bubble({
       },
     }]
   }
+  const promptActions = (text: string): Action[] => {
+    if (m.pending || m.delivery || m.protectedTurn || m.decision || m.update || m.commentary ||
+        m.role !== 'user' || m.author || !text.trim()) return []
+    const saved = get().prefs.snippets.some(item => item.text.trim() === text.trim())
+    return [{
+      label: saved ? 'Saved to Prompts' : 'Save as Prompt',
+      icon: BookmarkPlus, disabled: saved,
+      action: () => {
+        const snippets = get().prefs.snippets
+        if (snippets.some(item => item.text.trim() === text.trim())) return
+        const title = Array.from(text.trim().split(/\r?\n/, 1)[0]).slice(0, 64).join('')
+        pref({ snippets: [{ id: crypto.randomUUID(), title, text, updated: Date.now() }, ...snippets] })
+        toast('Saved to Prompts')
+      },
+    }]
+  }
   const items = at
     ? menuGroups(
         [
@@ -723,6 +815,13 @@ export const Bubble = memo(function Bubble({
         ],
         [
           { label: 'Copy', icon: Copy, action: () => void copy(m.text) },
+          ...(!m.protectedTurn && m.text && !m.decision ? [{
+            label: 'Select Text', icon: FileText, action: () => {
+              const body = contentRoot.current?.querySelector('.user-content,.markdown')
+              if (body) window.getSelection()?.selectAllChildren(body)
+            },
+          }] : []),
+          ...promptActions(m.text),
           ...(!m.pending &&
           !m.delivery &&
           !m.commentary &&
@@ -818,6 +917,7 @@ export const Bubble = memo(function Bubble({
     },
     ...(canSide?[{label:'Ask in Side Chat',icon:MessageSquareReply,action:()=>openSide(key,excerpt)}]:[]),
     { label: 'Copy selection', icon: Copy, action: () => void copy(excerpt) },
+    ...promptActions(excerpt),
     ...saveFact(),
     ...(!chatKey ? [{ label: 'Find in chat', icon: Search, action: () => findInChat(excerpt) }] : []),
   ]
@@ -851,9 +951,10 @@ export const Bubble = memo(function Bubble({
     )
   return (
     <div
+      ref={contentRoot}
       className={`message ${user ? 'user' : 'assistant'} ${join ? 'joined' : ''} ${focus ? 'match' : ''} ${m.role === 'error' ? 'has-error' : ''}`}
       data-mid={m.id}
-      data-keep-history={!!(at || reuse || fact || intent || playing || deliveryCheck || cancelling || cancellingQueue || dismissed) || undefined}
+      data-keep-history={!!(at || reuse || fact || intent || playing || m.delivery === 'unknown' || cancelling || cancellingQueue || dismissed) || undefined}
     >
       {!!m.time && (
         <time dateTime={new Date(m.time).toISOString()}>
@@ -1004,14 +1105,10 @@ export const Bubble = memo(function Bubble({
           ) : (
             <>
               <span role={m.delivery === 'failed' && source.files?.length ? 'alert' : undefined}>{m.delivery === 'unknown' ? 'Delivery unconfirmed' : m.result || 'Couldn’t send'}</span>
-              {m.delivery==='unknown' && <button disabled={deliveryCheck==='checking'} onClick={async()=>{
-                checking('checking')
-                const found=await checkFailed(m.id,key)
-                checking(found===false?'review':undefined)
-              }}>{deliveryCheck==='checking'?'Checking…':'Check delivery'}</button>}
-              {m.delivery==='unknown' && deliveryCheck==='review' && <span>Still unconfirmed. Check the chat before sending again.</span>}
-              {source.files?.some(f=>f.missing)?<span>Edit to replace missing files.</span>:
-                (m.delivery==='failed'||deliveryCheck==='review')&&<button onClick={()=>{checking(undefined);void send(undefined,false,m.id,key)}}>{m.delivery==='failed'?'Retry':'Send again'}</button>}
+              {m.delivery === 'unknown' ?
+                <DeliveryRetry key={JSON.stringify([key, sid, m.id])} chatKey={key} id={m.id} missing={!!source.files?.some(f => f.missing)} /> :
+                source.files?.some(f => f.missing) ? <span>Edit to replace missing files.</span> :
+                  <button onClick={() => void send(undefined, false, m.id, key)}>Retry</button>}
               <button
                 onClick={() => {
                   if (editFailed(m.id, key)) focusBox()

@@ -1,3 +1,4 @@
+import { searchText } from './searchText'
 import { isSetupArea,modelAreas } from './modelSetup'
 import { wizards } from './setup'
 /** Only these projections may cross from the local Hermes install into the window. */
@@ -137,10 +138,12 @@ export type ChannelCatalog = {
   remote?: boolean
   revision: string
   items: Channel[]
-  optional: { name: string; title: string; summary: string; blocked: boolean }[]
+  optional: { name: string; title: string; summary: string; blocked: boolean; disclosure?: string }[]
   applied?: boolean
+  needsCredentials?: boolean
 }
 export type ChannelEdit = {
+  install?: boolean
   id: string
   revision: string
   enabled?: boolean
@@ -217,7 +220,7 @@ export type Webhook = {
 }
 export type WebhookList = { immediate?: boolean; revision: string; enabled: boolean; locked: boolean; items: Webhook[] }
 export type WebhookEdit = { name: string; revision: string; confirm: string } & (
-  | { action: 'enable' | 'disable' | 'remove' }
+  | { action: 'enable' | 'disable' | 'remove' | 'receiver' }
   | { action: 'create'; activate?: boolean; description?: string; direct?: boolean; secret: string; signature: string; prompt: string; events: string[]; deliver?:string; destination?:string; skills?:string[] }
 )
 export type AgentOps = import('./tasks').TaskOps & {
@@ -396,8 +399,8 @@ export const modelLinks=[
   ['model','routing',modelAreas.routing,'Delegate to models and Bot profiles, or apply a saved preset'],
 ] as const
 export const agentLinks: readonly (readonly [AgentPage, string, string, string])[] = [
-  ['model','provider-accounts','Provider accounts','Review sign-ins, rotate keys and remove manual credentials'],
-  ['model','custom-endpoints','Custom endpoints','Add a provider URL, discover models and edit a saved connection'],
+  ['model','provider-accounts','Provider accounts','Review sign-ins and usage, auto-switch accounts, rotate keys and remove manual credentials'],
+  ['model','custom-endpoints','Custom endpoints','Add a provider URL, discover models and edit context length or model routing'],
   ['system','maintenance','Gateway maintenance','Restart gateway, run Doctor, update Hermes and check operation receipts'],
   ['system','gateway-usage','Gateway usage history','Compare daily tokens, sessions, models and skills across the gateway'],
   ['system', 'logs', 'Logs', 'Agent logs, support report, gateway events, warnings, errors, and components'],
@@ -431,10 +434,11 @@ export const agentLinks: readonly (readonly [AgentPage, string, string, string])
     'Default mixture of agents preset',
   ],
   ['extensions','shopping','Shopping & payments','Stripe Link, Shop Pay, saved payment cards and shipping addresses'],
+  ['extensions','hq-updates','HQ add-on updates','Review HQ push and browser plugin versions'],
   ['extensions','updates','Plugin updates','Check installed plugins, review versions, remove or update automatically'],
   ['extensions','pages','Plugin pages','Open installed dashboards, rescan and check GBrain'],
   ['extensions','health','Connector health','Sign-in problems, connection failures and tool counts across Bots'],
-  ['extensions', 'mcp', 'Manage MCP servers', 'Add a server, test tools, or configure authentication'],
+  ['extensions', 'mcp', 'Manage MCP servers', 'Add a server, test tools, view masked configuration and live logs, or configure authentication'],
   ['memory', 'learning', 'Learning history', 'Review improvements and recent activity'],
   ['setup', 'help', 'Full CLI reference', 'Search installed Hermes command-line help'],
   ...wizards
@@ -541,8 +545,7 @@ export function categoryOf(key: string): Category {
   return groupByKey.get(key) ?? groupByKey.get(key.split('.')[0]) ?? 'other'
 }
 export function words(text: string) {
-  return text
-    .toLowerCase()
+  return searchText(text)
     .replaceAll(/[._-]+/g, ' ')
     .replaceAll(/\s+/g, ' ')
     .trim()
@@ -601,6 +604,7 @@ const names: Record<string, string> = {
   'security.redact_secrets': 'Redact secrets',
   'display.busy_input_mode': 'Messages while busy',
 }
+export const knownFields = Object.keys(names).map(key => ({ key, description: '' }))
 export function pretty(value: string) {
   return value
     .replaceAll('_', ' ')
@@ -610,7 +614,7 @@ export function pretty(value: string) {
     .replace(/^./, (s) => s.toUpperCase())
 }
 export function fieldLabel(key: string) {
-  if (names[key]) return names[key]
+  if (Object.hasOwn(names, key)) return names[key]
   const leaf = key.split('.').at(-1)!
   return pretty(leaf)
 }

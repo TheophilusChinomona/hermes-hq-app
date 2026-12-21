@@ -37,3 +37,11 @@ test('catalog-only model menus retain an unlisted current ID without offering it
   assert.deepEqual(provider.unavailable_models, ['retired'])
   assert.deepEqual(modelCatalog(prefs, [original])[0].models, ['one', 'two', 'custom'])
 })
+
+test('a hidden provider keeps only starred models and preserves unavailable flags', () => {
+  const hidden = hideModels({}, 'local', ['*', 'two'], true)
+  const rows = modelCatalog(hidden, [{ ...original, unavailable_models: ['two'] }], undefined, undefined,
+    false, (provider, id) => provider === 'local' && id === 'two')
+  assert.deepEqual(rows[0].models, ['two'])
+  assert.deepEqual(rows[0].unavailable_models, ['two'])
+})

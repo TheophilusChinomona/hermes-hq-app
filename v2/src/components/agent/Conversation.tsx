@@ -100,7 +100,7 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
           icon={Brain}
           right={
             locked ? (
-              <small>{effortLabel(t.reasoning)}</small>
+              <small tabIndex={-1} data-setting-focus="Conversation reasoning">{effortLabel(t.reasoning)}</small>
             ) : (
               <Select
                 label="Conversation reasoning"
@@ -119,7 +119,7 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
           Reasoning effort
         </Row>
         {t.tier && <Row right={<small>{pretty(t.tier)}</small>}>Service tier</Row>}
-        {t.approvalMode && <Row right={<small>{pretty(t.approvalMode)}</small>}>Approvals</Row>}
+        {t.approvalMode && <Row right={<small tabIndex={-1} data-setting-focus="Approvals">{pretty(t.approvalMode)}</small>}>Approvals</Row>}
         <Row
           icon={FolderOpen}
           detail={t.cwd || 'Hermes default'}
@@ -150,7 +150,7 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
         <p className="agent-copy">Wait until the reply finishes to change conversation settings.</p>
       )}
       <Section
-        title="Context window"
+        title={<span tabIndex={-1} data-setting-focus="Context window">Context window</span>}
         action={
           !remote && <button onClick={() => go('settings', 'model_context_length')}>Profile limit</button>
         }

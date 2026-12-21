@@ -22,7 +22,7 @@ function fixture(t: TestContext) {
   }
   const directory: RemoteGatewayState = {
     active: '',
-    gateways: [{ ...studio }, { id: 'claw', name: 'OpenClaw', base: 'wss://claw.test', engine: 'openclaw' }],
+    gateways: [{ ...studio }],
   }
   const events: GatewayTabSnapshot[] = []
   const start = () =>
@@ -36,7 +36,7 @@ function fixture(t: TestContext) {
   return { directory, start, tabs: start(), events, sealed, cipher }
 }
 
-test('combined tabs require two Hermes gateways, explicit opt-in, and a participating caller', (t) => {
+test('combined tabs require two saved gateways, explicit opt-in, and a participating caller', (t) => {
   const { directory, tabs, events } = fixture(t)
   directory.gateways.shift()
   assert.equal(tabs.request('', {}).available, false)
@@ -66,15 +66,25 @@ test('combined tabs require two Hermes gateways, explicit opt-in, and a particip
   assert.equal(events.at(-1)?.revision, shared.revision)
 })
 
+test('a saved OpenClaw gateway participates in the opted-in shared strip', (t) => {
+  const { directory, tabs } = fixture(t)
+  directory.gateways = [{ id: 'claw', name: 'OpenClaw', base: 'wss://claw.test', engine: 'openclaw' }]
+  const shared = tabs.request('claw', { enabled: true })
+  assert.equal(shared.available, true)
+  tabs.focus('claw')
+  assert.equal(tabs.request('', {}).focusedId, 'claw')
+  tabs.checkSelection('', 'claw', { profile:'ivy' })
+})
+
 test('duplicate gateway names stay distinct through reordering without renaming the saved accounts', (t) => {
   const { tabs, directory } = fixture(t)
-  directory.gateways.push({ ...studio, id: 'studioB' }, { ...studio, id: 'studio3', name: 'Local Hermes' })
+  directory.gateways.push({ ...studio, id: 'alex' }, { ...studio, id: 'studio3', name: 'Local Hermes' })
   const labels = () => Object.fromEntries(tabs.request('', {}).gateways.map((g) => [g.id, g.name]))
   const names = labels()
   assert.deepEqual(names, {
     '': 'Local Hermes',
     studio: 'Studio',
-    studioB: 'Studio (2)',
+    alex: 'Studio (2)',
     studio3: 'Local Hermes (2)',
   })
   directory.gateways.reverse()

@@ -1,0 +1,13 @@
+--- a/Tests/UsageRefreshTests.swift
++++ b/Tests/UsageRefreshTests.swift
+@@ -4,6 +4,10 @@
+ 
+ @MainActor
+ struct UsageRefreshTests {
++    @Test func usageOffersTheSamePeriodsAsDesktop() {
++        #expect(UsagePageModel.periods == [7, 30, 90, 365])
++    }
++
+     private func catalog(_ login: String, percent: Double? = nil) -> ModelOptions {
+         let windows: JSONValue = percent.map { [["label": "Monthly", "used_percent": .number($0)]] } ?? []
+         return ModelOptions(json: ["provider": "nous", "providers": [

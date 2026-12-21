@@ -1,5 +1,6 @@
 import { record, string } from '../src/shared/identity'
 import {
+  choiceCommands,
   navigationCommands,
   shortcutCommands,
   shortcutWrites,
@@ -14,6 +15,7 @@ import type { MacBridge } from './macAccess'
 import type { Attachment } from '../src/shared/types'
 
 export type ShortcutWindow = {
+  name?: () => string
   scope: string
   generations: () => Record<string, string>
   writable: () => boolean
@@ -26,6 +28,7 @@ type Pending = {
   request: ShortcutRequest
   timer: ReturnType<typeof setTimeout>
   dispatched: boolean
+  group?: { ticket: string; remaining: number; choices: NonNullable<ShortcutResult['choices']> }
 }
 const changed = 'The selection changed. Open the right gateway and choose it again.'
 const check = 'The shortcut stopped. Check the app before trying again.'
@@ -40,7 +43,10 @@ export class MacShortcuts {
   private pending = new Map<string, Pending>()
   private received = new Map<string, number>()
   private busy = new Set<ShortcutWindow>()
-  constructor(private select: (foreground: boolean) => ShortcutWindow | undefined) {}
+  constructor(
+    private select: (foreground: boolean, scope?: string) => ShortcutWindow | undefined,
+    private windows?: () => ShortcutWindow[],
+  ) {}
   start(native?: MacBridge) {
     if (!native || this.closed || this.native) return
     this.native = native
@@ -52,8 +58,8 @@ export class MacShortcuts {
         const item = await native({ action: 'shortcutNext' })
         if (item.closed || this.closed) return
         if (typeof item.cancel === 'string') {
-          const active = this.pending.get(item.cancel)
-          if (active) this.detach(active, true)
+          for (const row of this.pending.values())
+            if ((row.group?.ticket ?? row.request.ticket) === item.cancel) this.detach(row, true)
           continue
         }
         const ticket = string(item.ticket)
@@ -67,26 +73,54 @@ export class MacShortcuts {
           // A reply, rejection or cancellation removes the pending continuation.
           // A redelivery must not run again, even if a different window now has focus.
           this.received.set(ticket, expires)
-          const command = string(item.command) as ShortcutCommand
-          if (!shortcutCommands.includes(command) || this.pending.size >= 16) throw Error(check)
-          const target = this.select(navigationCommands.some((name) => name === command))
-          if (!target) throw Error(changed)
+          const command = string(item.command) as ShortcutCommand | 'gateways'
           const args = record(item.args)
-          const request: ShortcutRequest = {
-            ticket,
-            expires,
-            command,
-            args,
-            scope: target.scope,
-            generations: {},
+          if (command === 'gateways') {
+            const choices = this.windows?.().map(w => ({
+              id: w.scope, name: w.name?.() || 'Local Hermes', detail: w.scope.slice(0, 8),
+            })) ?? []
+            void this.answer(ticket, { choices })
+            continue
           }
-          const timer = setTimeout(() => this.fail(ticket, check), expires - Date.now())
-          timer.unref()
-          const row: Pending = { target, request, timer, dispatched: false }
-          this.pending.set(ticket, row)
-          if (this.ready.has(target)) void this.deliver(row)
-        } catch {
-          void this.answer(ticket, undefined, check)
+          if (!shortcutCommands.includes(command) || this.pending.size >= 64) throw Error(check)
+          const listing = choiceCommands.some(name => name === command)
+          const scopes = new Set<string>()
+          if (args.gateway !== undefined) scopes.add(string(args.gateway))
+          for (const kind of ['bot', 'project', 'job']) {
+            const ref = args[kind]
+            if (ref === undefined) continue
+            if (typeof ref !== 'string' || ref.length > 4096) throw Error(changed)
+            const entity = JSON.parse(ref)
+            if (!Array.isArray(entity) || entity[1] !== kind) throw Error(changed)
+            scopes.add(string(entity[0]))
+          }
+          if (scopes.size > 1 || scopes.has('')) throw Error(changed)
+          const [scope] = scopes
+          const open = this.windows?.() ?? []
+          if (!listing && !scope && open.length > 1) throw Error('Choose a gateway in Shortcuts.')
+          const selected = listing && open.length ? open.filter(w => this.ready.has(w)) : []
+          if (!selected.length) {
+            const target = this.select(navigationCommands.some(name => name === command), scope)
+            if (!target || (scope && scope !== target.scope)) throw Error(changed)
+            selected.push(target)
+          }
+          if (selected.length + this.pending.size > 64) throw Error(check)
+          const group: Pending['group'] = listing && open.length > 1
+            ? { ticket, remaining: selected.length, choices: [] } : undefined
+          for (const target of selected) {
+            const id = group ? crypto.randomUUID() : ticket
+            const request: ShortcutRequest = {
+              ticket: id, expires, command, args: listing ? {} : args, scope: target.scope, generations: {},
+            }
+            const timer = setTimeout(() => this.fail(id, check), expires - Date.now())
+            timer.unref()
+            const row: Pending = { target, request, timer, dispatched: false, group }
+            this.pending.set(id, row)
+            if (this.ready.has(target)) void this.deliver(row)
+          }
+        } catch (error) {
+          void this.answer(ticket, undefined, error instanceof Error && error.message === 'Choose a gateway in Shortcuts.'
+            ? error.message : changed)
         }
       }
     } catch {
@@ -152,7 +186,27 @@ export class MacShortcuts {
     const row = this.pending.get(ticket)
     if (!row) return
     this.detach(row, true)
-    void this.answer(ticket, undefined, reason)
+    if (row.group) this.collect(row)
+    else void this.answer(ticket, undefined, reason)
+  }
+  private collect(row: Pending, result?: ShortcutResult) {
+    const group = row.group!
+    const kind = row.request.command === 'bots' ? 'bot' : row.request.command === 'jobs' ? 'job' : 'project'
+    // A renderer can only contribute entities belonging to its own account.
+    if (Array.isArray(result?.choices)) for (const choice of result.choices.slice(0, 200)) {
+      try {
+        shortcutTarget(row.request, kind, choice.id)
+        if (typeof choice.name === 'string' && typeof choice.detail === 'string')
+          group.choices.push({ id: choice.id, name: choice.name, detail: choice.detail })
+      } catch { /* Skip stale entries. */ }
+    }
+    // There is no implicit preferred Bot across multiple accounts.
+    if (--group.remaining) return
+    const counts = new Map<string, number>()
+    for (const { detail } of group.choices) counts.set(detail, (counts.get(detail) ?? 0) + 1)
+    for (const choice of group.choices)
+      if (counts.get(choice.detail)! > 1) choice.detail += ' · ' + JSON.parse(choice.id)[0].slice(0, 8)
+    void this.answer(group.ticket, { choices: group.choices })
   }
   private async answer(ticket: string, result?: ShortcutResult, error?: string) {
     const value = {
@@ -185,6 +239,7 @@ export class MacShortcuts {
     const row = this.pending.get(q.ticket)
     if (row?.target !== target || !row.dispatched || !this.active(row)) return
     this.detach(row)
+    if (row.group) return this.collect(row, q.error ? undefined : q.result)
     return this.answer(q.ticket, q.result, q.error)
   }
   invalidateProfile(target: ShortcutWindow, profile: string) {

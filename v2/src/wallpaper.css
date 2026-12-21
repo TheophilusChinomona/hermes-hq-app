@@ -1,0 +1,127 @@
+:root {
+  --app-picture: none;
+  --chat-picture: none;
+  --app-dim: 45%;
+  --chat-dim: 30%;
+  --app-size: cover;
+  --chat-size: cover;
+  --wall-dots: radial-gradient(var(--stroke) 1px, transparent 1px);
+  --wall-grid:
+    linear-gradient(var(--stroke) 1px, transparent 1px),
+    linear-gradient(90deg, var(--stroke) 1px, transparent 1px);
+  --wall-tint: linear-gradient(var(--accent-faint), var(--accent-faint));
+  --app-veil: color-mix(in srgb, var(--pane) var(--app-dim), transparent);
+  --chat-veil: color-mix(in srgb, var(--pane) var(--chat-dim), transparent);
+  --card-fill: color-mix(in srgb, var(--pane) 86%, transparent);
+  --card-filter: blur(14px);
+}
+:root[data-app-background='dots'] {
+  --app-picture: var(--wall-dots);
+  --app-size: 18px 18px;
+}
+:root[data-app-background='grid'] {
+  --app-picture: var(--wall-grid);
+  --app-size: 28px 28px;
+}
+:root[data-app-background='tint'] {
+  --app-picture: var(--wall-tint);
+}
+:root[data-chat-background='dots'] {
+  --chat-picture: var(--wall-dots);
+  --chat-size: 18px 18px;
+}
+:root[data-chat-background='grid'] {
+  --chat-picture: var(--wall-grid);
+  --chat-size: 28px 28px;
+}
+:root[data-chat-background='tint'] {
+  --chat-picture: var(--wall-tint);
+}
+.wall-preview {
+  flex: none;
+  width: 54px;
+  height: 38px;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--line);
+}
+:root[data-app-background]:not([data-app-background='plain'])
+  :is(#bot-list .side-scroll, #workspace-more, .settings-dialog .agent-scroll, .agent-dialog .work-scroll),
+.wall-app {
+  background-color: var(--pane);
+  background-image: linear-gradient(var(--app-veil), var(--app-veil)), var(--app-picture);
+  background-position: center;
+  background-size: cover, var(--app-size), var(--app-size);
+}
+:root[data-chat-background]:not([data-chat-background='plain']) .chat .transcript,
+.wall-chat {
+  background-color: var(--pane);
+  background-image: linear-gradient(var(--chat-veil), var(--chat-veil)), var(--chat-picture);
+  background-position: center;
+  background-size: cover, var(--chat-size), var(--chat-size);
+}
+:root[data-soft-cards='glass'] {
+  --card-fill: color-mix(in srgb, var(--surface) 78%, transparent);
+  --card-filter: blur(24px) saturate(145%);
+}
+:root[data-soft-cards='solid'],
+:root[data-contrast='high'] {
+  --card-fill: var(--surface);
+  --card-filter: none;
+}
+:root[data-soft-cards]:not([data-soft-cards='off'])
+  :is(
+    #bot-list .bot-entry,
+    #workspace-more .inset-group,
+    .settings-dialog .settings-body > .section > .box,
+    .agent-dialog .work-scroll .section:not(.section .section) > .box
+  ) {
+  background-color: var(--card-fill);
+  backdrop-filter: var(--card-filter);
+  border-radius: var(--radius-group);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+:root[data-soft-cards]:not([data-soft-cards='off']) .wall-app::after {
+  content: '';
+  display: block;
+  margin: 7px;
+  height: 22px;
+  background: var(--card-fill);
+  backdrop-filter: var(--card-filter);
+  border-radius: var(--radius-small);
+  border: 1px solid var(--line);
+}
+:root[data-app-background]:not([data-app-background='plain'])[data-soft-cards='off']
+  :is(#workspace-more .inset-group, .settings-dialog .settings-body > .section > .box) {
+  background-color: transparent;
+}
+:root[data-app-background='photo'][data-soft-cards='off'] #workspace-more {
+  --app-veil: color-mix(in srgb, var(--pane) calc(82% + var(--app-dim) * 0.2), transparent);
+}
+/* Loose labels and plain replies can land on any part of a photograph. */
+:root[data-app-background='photo']
+  :is(
+    #workspace-more header,
+    #workspace-more h3,
+    #bot-list .group-title,
+    .agent-scroll .section-title,
+    .agent-scroll .session-filters
+  ),
+:root[data-chat-background='photo'] .transcript :is(.message-note, .intro, .earlier),
+:root[data-chat-background='photo'][data-plain-replies='on']
+  .chat
+  .transcript
+  .message.assistant
+  .bubble:has(> .markdown) {
+  background: var(--pane);
+  border-radius: var(--radius-small);
+}
+:root[data-app-background='photo'][data-soft-cards='off'] :is(#bot-list .side-scroll, .agent-scroll),
+:root[data-app-background='photo'][data-contrast='high'] :is(#bot-list .side-scroll, .agent-scroll) {
+  --app-veil: color-mix(in srgb, var(--pane) calc(82% + var(--app-dim) * 0.2), transparent);
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-soft-cards] {
+    --card-fill: var(--surface);
+    --card-filter: none;
+  }
+}

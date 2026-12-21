@@ -100,7 +100,8 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
     result.value?.provider ||
     bot.provider ||
     raw.find((p) => p.is_current)?.slug
-  const providers=useMemo(()=>modelCatalog(menus,result.value?.providers??preview?.providers??[],current,model,claw),[menus,result.value,preview,current,model,claw])
+  const providers=useMemo(()=>modelCatalog(menus,result.value?.providers??preview?.providers??[],current,model,claw,
+    (p,id)=>library.favorites.has(favoriteKey(modelKey(p,id)))),[menus,result.value,preview,current,model,claw,library])
   const selected = choice ?? { model, provider: current }
   const source = providers.find((p) => p.slug === selected.provider)
   const capabilities = selected.model ? source?.capabilities?.[selected.model] : undefined
@@ -198,6 +199,26 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
   const focusRow =
     selectedGroup?.rows.find((row) => row.id === selected.model && !row.disabled) ??
     groups.find(({ rows }) => rows.some((row) => !row.disabled))?.rows.find((row) => !row.disabled)
+
+  const quickModels = quick ? catalog.flatMap(({p, rows}) => rows.flatMap(row => {
+    if (row.disabled) return []
+    const key = modelKey(p.slug, row.id)
+    const isDefault = p.slug === bot.provider && row.id === bot.model
+    if (!isDefault && !library.favorites.has(favoriteKey(key))) return []
+    const label = (isDefault ? 'Bot default' : 'Favorite') + ' · ' + row.name + ' · ' + (p.name || p.slug)
+    return [{ key, label, id: row.id, provider: p.slug }]
+  })) : []
+  function stageModel(provider: string, id: string) {
+    const caps = providers.find(p => p.slug === provider)?.capabilities?.[id]
+    const saved = library.preset(provider, id)
+    const preset = !manage && (provider !== current || id !== model)
+    pick({ model: id, provider })
+    setEffort(preset && effortOptions(caps).some(([v]) => v === saved.effort) ? saved.effort : undefined)
+    accelerate(preset && caps?.fast ? saved.fast : undefined)
+    review(undefined)
+    request('')
+    fail('')
+  }
 
   function resetList() {
     if (list.current) list.current.scrollTop = 0
@@ -316,7 +337,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
             setQuick(false)
             requestAnimationFrame(() => search.current?.focus())
           }}>
-            <strong className="ellipsis">{currentName || 'Choose model'}{source?.name && ' · ' + source.name}</strong>
+            <strong className="ellipsis">{currentName || 'Choose model'}{current && ' · ' + (providers.find(p => p.slug === current)?.name || current)}</strong>
             <small>{bot.name} · This chat only</small>
           </button>
           <button disabled={busy} onClick={() => { view('details'); setQuick(false) }}>More</button>
@@ -474,16 +495,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
                     aria-pressed={active}
                     disabled={disabled}
                     title={id}
-                    onClick={() => {
-                      pick({ model: id, provider: p.slug })
-                      const saved=library.preset(p.slug,id)
-                      const currentChoice=p.slug===current&&id===model
-                      setEffort(!manage&&!currentChoice&&effortOptions(p.capabilities?.[id]).some(([v]) => v === saved.effort)?saved.effort:undefined)
-                      accelerate(!manage&&!currentChoice&&p.capabilities?.[id]?.fast?saved.fast:undefined)
-                      review(undefined)
-                      request('')
-                      fail('')
-                    }}
+                    onClick={() => stageModel(p.slug, id)}
                   >
                     <ProviderMark brand={row.brand} size={19} />
                     <span className="row-body">
@@ -526,6 +538,16 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
             Model settings
           </Row>
         )}
+        {quick && !!quickModels.length && <Row right={
+          <Select label="Bot default and favorite models" disabled={busy || !!locked}
+            value={choice ? modelKey(choice.provider, choice.model) : ''}
+            options={[['', 'Choose model'], ...quickModels.map(({key, label}): [string, string] => [key, label])]}
+            change={key => {
+              const next = quickModels.find(item => item.key === key)
+              if (next) stageModel(next.provider, next.id)
+              else { pick(undefined); setEffort(undefined); accelerate(undefined); review(undefined); request(''); fail('') }
+            }} />
+        }>This chat</Row>}
         {showFast&&<Row detail="This chat only. May cost more." right={<Toggle label="Fast Mode" on={fast??!!controls.value?.fast} disabled={!!locked} change={v=>{accelerate(v);review(undefined);request('')}}/>}>Fast Mode</Row>}
         {!manage && (
           <EffortControl

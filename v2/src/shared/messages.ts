@@ -217,11 +217,31 @@ function toolResult(name:string|undefined,text:unknown,raw:unknown,summary?:unkn
   }
   return shortResult(text || raw || summary)
 }
+// Both the compact display page and its supplemental transcript can carry
+// the assistant's physical call position. Consume each position only once.
+export function storedQuestionSource(row: StoredTranscriptRow | TranscriptMessage, sources: Map<string, string>) {
+  if (row.role === 'user') sources.clear()
+  const physical = row.row_id ?? row._row_id
+  if (row.role === 'assistant' && physical && Array.isArray(row.tool_calls)) {
+    row.tool_calls.forEach((call, index) => {
+      const id = string(record(call).id)
+      if (id) sources.set(id, 'stored-call-' + physical + '-' + index)
+    })
+  }
+  if (row.role !== 'tool' && row.role !== 'function') return
+  const call = string(row.tool_call_id)
+  const source = sources.get(call)
+  sources.delete(call)
+  return source ?? (physical ? 'row:' + physical : undefined)
+}
+
 export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],output?: (row:StoredTranscriptRow|TranscriptMessage,value:string)=>string|undefined,
     capture?:(row:StoredTranscriptRow|TranscriptMessage)=>string|undefined): Message[] {
   const out: Message[] = []
+  const questionSources = new Map<string,string>()
   let triggered: Message['update']
   for (const row of input) {
+    const questionSource = storedQuestionSource(row, questionSources)
     if (hiddenMessage(row)) continue
     const time = millis(row.timestamp)
     const text = displayText(row)
@@ -264,6 +284,7 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
         ...(output?{outputToken:output(row,plain(text||rawResult))}:{}),
         ...(clipped ? {partialOutput:true} : {}),
         ...(string(row.admission_id)?{run:string(row.admission_id)}:{}),
+        ...(questionSource && (name==='clarify'||name==='ask_to_act') ? {questionSource} : {}),
         callId: string(row.tool_call_id) || undefined,
         toolFailed: toolError(row.is_error,result) || toolError(false,row.result??row.content) || !!meta.error || meta.is_error === true,
         // A projected call can have input but no result or success bit. Do

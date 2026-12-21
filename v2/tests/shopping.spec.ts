@@ -124,13 +124,26 @@ test('shopping wallets have separate setup and sign-out, preserve the Bot and ne
     async (page) => {
       await openSettingsResult(page, 'Shopping & payments')
       const click = (name: string) => settingsButton(page, name).click()
+      const copies = await page.evaluateHandle(() => {
+        const writes: string[] = []
+        navigator.clipboard.writeText = async (text) => {
+          writes.push(text)
+        }
+        return writes
+      })
+      await expect(settingsButton(page, 'Copy phrase')).toHaveCount(0)
       await click('Connect Link')
       await click('Start Link setup')
       await click('Check Link status')
       await expect(page.getByText('garden bench')).toBeVisible()
+      expect(await copies.jsonValue()).toEqual([])
+      await settingsButton(page, 'Copy phrase').press('Enter')
+      await expect.poll(() => copies.jsonValue()).toEqual(['garden bench'])
+      await copies.dispose()
       await click('Open app.link.com')
       await click('Check Link status')
       await expect(page.getByText('Visa ····4321')).toBeVisible()
+      await expect(settingsButton(page, 'Copy phrase')).toHaveCount(0)
       await click('Set up Shop Pay')
       await click('Install Shop Pay')
       await click('Sign in with browser')

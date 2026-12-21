@@ -1,0 +1,1343 @@
+--- a/App/Gateways/AddGatewayFlow.swift
++++ b/App/Gateways/AddGatewayFlow.swift
+@@ -112,9 +112,9 @@
+     }
+ 
+     func signInWithOpenClaw(address: String, token: String?, bootstrapToken: String?, password: String?,
+-                            label: String?, existingKey: Data?, limitedAccess: Bool = false) async throws {
++                            label: String?, existingKey: Data?, limitedAccess: Bool = false, tlsFingerprint: String? = nil) async throws {
+         try await base.signInWithOpenClaw(address: address, token: token, bootstrapToken: bootstrapToken,
+-                                          password: password, label: label, existingKey: existingKey, limitedAccess: limitedAccess)
++                                          password: password, label: label, existingKey: existingKey, limitedAccess: limitedAccess, tlsFingerprint: tlsFingerprint)
+         onSaved?()
+     }
+ 
+--- a/App/OpenClaw/Config/OpenClawExecApprovalsView.swift
++++ b/App/OpenClaw/Config/OpenClawExecApprovalsView.swift
+@@ -1,5 +1,5 @@
+ // OpenClaw-native Exec Approvals, Standing Grants, Pending Queue & History screen:
+-// - Pending: hydrates `exec.approval.list`, `plugin.approval.list`, `openclaw.approval.list` + live WS events + `approval.resolve`
++// - Pending: hydrates `exec.approval.list`, `plugin.approval.list`, `openclaw.approval.list` + live WS events for review
+ // - Policy: Gateway (`exec.approvals.{get,set}`) & connected Nodes (`exec.approvals.node.{get,set}`), preserves unset defaults,
+ //   per-agent overrides & allowlists (`allowlist`, `mcpTools`), and `tools.exec.node` binding
+ // - Standing Grants: Active vs Expired (`expiresAtMs <= now`) vs Revoked + exact `outcome`
+@@ -123,9 +123,6 @@
+     var pendingError: String?
+     var loadingPending = false
+     @ObservationIgnored private var pendingToken = 0
+-    var grantExpiryDaysText = ""
+-    /// The days typed on one request's card (each card that offers Always allow has its own field).
+-    var grantExpiryDays: [String: String] = [:]
+     /// The grant being revoked, so its button can say so.
+     var revokingGrantId: String?
+ 
+@@ -262,8 +259,6 @@
+         guard token == pendingToken, !Task.isCancelled else { return }
+         pendingError = failures.isEmpty ? nil : "Couldn’t check pending requests for \(failures.joined(separator: ", "))."
+         pendingItems = collected.sorted { ($0.expiresAtMs ?? .greatestFiniteMagnitude) < ($1.expiresAtMs ?? .greatestFiniteMagnitude) }
+-        let waiting = Set(collected.map(\.id))
+-        grantExpiryDays = grantExpiryDays.filter { waiting.contains($0.key) }
+     }
+ 
+     private func loadNodesAndAgents() async {
+@@ -445,54 +440,6 @@
+     }
+ 
+     // MARK: Actions
+-
+-    func resolvePending(_ item: PendingItem, decision: String) async {
+-        guard !saving, !loadingPending, canApprove, pendingItems.contains(item),
+-              item.allowedDecisions.contains(decision),
+-              (item.expiresAtMs ?? .infinity) > Date().timeIntervalSince1970 * 1000 else {
+-            errorMessage = "This approval is unavailable. Refresh and review it again."
+-            return
+-        }
+-        saving = true
+-        defer { saving = false }
+-        await loadPending()
+-        guard canApprove, pendingError == nil, pendingItems.contains(item),
+-              item.expiresAtMs.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else {
+-            noticeMessage = "Approval changed or closed. Review the current request."
+-            return
+-        }
+-        errorMessage = nil
+-        noticeMessage = nil
+-
+-        var params: [String: JSONValue] = [
+-            "id": .string(item.id),
+-            "kind": .string(item.kind),
+-            "decision": .string(decision),
+-        ]
+-        let typedDays = (grantExpiryDays[item.id] ?? grantExpiryDaysText).trimmingCharacters(in: .whitespacesAndNewlines)
+-        if decision == "allow-always", item.kind == "exec", !typedDays.isEmpty {
+-            guard let days = Int(typedDays), (1...3650).contains(days) else {
+-                errorMessage = "Enter a duration from 1 to 3650 days."
+-                return
+-            }
+-            params["grantExpiresInDays"] = .number(Double(days))
+-        }
+-        do {
+-            AppLog.note("chat", "approval answer source=button immutable=\(AppLog.tag(item.id)) choice=\(decision)")
+-            let res = try await client.openClawNativeRequest("approval.resolve", params: .object(params), timeout: .seconds(20))
+-            if res["applied"]?.bool == false {
+-                noticeMessage = "Approval was already resolved elsewhere."
+-            } else if res["applied"]?.bool == true {
+-                noticeMessage = "Recorded: \(Self.decisionWord(decision))."
+-            } else {
+-                noticeMessage = "Answer unconfirmed. Review the current request before answering again."
+-            }
+-            await loadPending()
+-            await loadHistory(append: false)
+-        } catch {
+-            errorMessage = OpenClawErrors.message(for: error)
+-        }
+-    }
+ 
+     @discardableResult
+     func savePolicy() async -> Bool {
+@@ -874,11 +821,6 @@
+     var wide: Bool
+ 
+     var body: some View {
+-        if !model.canApprove {
+-            OCNotice("Read-only. Deciding approvals needs the operator.approvals (or operator.admin) permission. You can still see what is waiting.",
+-                     tone: .warn, systemImage: "lock")
+-                .accessibilityIdentifier("openclaw.approvals.readonly")
+-        }
+         if let error = model.pendingError {
+             OCNotice(error, tone: .bad) {
+                 Button("Try Again") { Task { await model.loadPending() } }.ocButton().disabled(model.loadingPending)
+@@ -892,10 +834,10 @@
+         } else if wide {
+             LazyVGrid(columns: [GridItem(.flexible(), spacing: dp(12), alignment: .top), GridItem(.flexible(), alignment: .top)],
+                       alignment: .leading, spacing: dp(12)) {
+-                ForEach(model.pendingItems) { item in ApprovalsPendingCard(model: model, item: item) }
++                ForEach(model.pendingItems) { item in ApprovalsPendingCard(item: item) }
+             }
+         } else {
+-            ForEach(model.pendingItems) { item in ApprovalsPendingCard(model: model, item: item) }
++            ForEach(model.pendingItems) { item in ApprovalsPendingCard(item: item) }
+         }
+         Text("New requests show up here as they arrive.")
+             .font(Font.hq(.caption))
+@@ -904,9 +846,8 @@
+     }
+ }
+ 
+-/// One waiting request, as the web's approval card: what kind, how long is left, the command, who asked, the buttons.
++/// One waiting request, as the web's approval card: what kind, how long is left, the command and who asked.
+ private struct ApprovalsPendingCard: View {
+-    @Bindable var model: OpenClawExecApprovalsModel
+     var item: OpenClawExecApprovalsModel.PendingItem
+ 
+     private var eyebrow: String { "\(OpenClawExecApprovalsModel.kindWord(item.kind)) approval needed" }
+@@ -926,14 +867,7 @@
+         return parts.joined(separator: " · ")
+     }
+ 
+-    private var offersDays: Bool { item.kind == "exec" && item.canAllowAlways }
+-
+-    private var days: Binding<String> {
+-        Binding(get: { model.grantExpiryDays[item.id] ?? "" }, set: { model.grantExpiryDays[item.id] = $0 })
+-    }
+-
+-    var body: some View {
+-        let locked = model.saving || !model.canApprove
++    var body: some View {
+         let shape = RoundedRectangle(cornerRadius: OCLook.radius(.card), style: .continuous)
+         VStack(alignment: .leading, spacing: dp(10)) {
+             HStack(alignment: .center, spacing: dp(8)) {
+@@ -959,36 +893,8 @@
+                     .foregroundStyle(Color.hqLabel)
+                     .fixedSize(horizontal: false, vertical: true)
+             }
+-            if offersDays {
+-                HStack(spacing: dp(8)) {
+-                    OCHint("Always allow for (days, optional)").frame(maxWidth: .infinity, alignment: .leading)
+-                    TextField("30", text: days)
+-                        .keyboardType(.numberPad)
+-                        .ocField(mono: true)
+-                        .frame(width: dp(76))
+-                        .accessibilityLabel("Always allow for, in days")
+-                }
+-                .disabled(locked)
+-            }
+-            HStack(spacing: dp(8)) {
+-                Button { Task { await model.resolvePending(item, decision: "allow-once") } } label: {
+-                    Text("Allow once").minimumScaleFactor(0.7)
+-                }
+-                .ocButton(.primary, fullWidth: true)
+-                .disabled(!item.allowedDecisions.contains("allow-once"))
+-                if item.canAllowAlways {
+-                    Button { Task { await model.resolvePending(item, decision: "allow-always") } } label: {
+-                        Text("Always allow").minimumScaleFactor(0.7)
+-                    }
+-                    .ocButton(.secondary, fullWidth: true)
+-                }
+-                Button { Task { await model.resolvePending(item, decision: "deny") } } label: {
+-                    Text("Deny").minimumScaleFactor(0.7)
+-                }
+-                .ocButton(.danger, fullWidth: true)
+-                .disabled(!item.allowedDecisions.contains("deny"))
+-            }
+-            .disabled(locked)
++            OCHint("Respond in OpenClaw")
++                .accessibilityIdentifier("openclaw.approvals.readonly")
+         }
+         .padding(.horizontal, dp(16))
+         .padding(.vertical, dp(14))
+--- a/App/OpenClaw/Live/OpenClawBrowserView.swift
++++ b/App/OpenClaw/Live/OpenClawBrowserView.swift
+@@ -362,7 +362,7 @@
+             if Self.isSameWebSocketOrigin(wsURL, gatewayBaseURL: account.baseURL) {
+                 for (k, v) in client.openClawHTTPHeaders { req.setValue(v, forHTTPHeaderField: k) }
+             }
+-            let task = OpenClawWebSurfacePolicy.noRedirectSession.webSocketTask(with: req)
++            let task = try client.openClawLiveSocket(req)
+             task.maximumMessageSize = 8 * 1024 * 1024
+             self.wsTask = task
+             task.resume()
+--- a/App/OpenClaw/OpenClawCustodianMediaView.swift
++++ b/App/OpenClaw/OpenClawCustodianMediaView.swift
+@@ -414,31 +414,6 @@
+         } catch {}
+     }
+ 
+-    func resolveApproval(_ approval: SystemApproval, decision: String) async {
+-        guard !sending, approval.decisions.contains(decision),
+-              approval.expiresAtMs.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else { return }
+-        sending = true
+-        defer { sending = false }
+-        pendingApprovals = []
+-        await loadApprovals()
+-        guard pendingApprovals.contains(approval),
+-              approval.expiresAtMs.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true else { return }
+-        errorMessage = nil
+-        do {
+-            AppLog.note("chat", "approval answer source=button immutable=\(AppLog.tag(approval.id)) choice=\(decision)")
+-            let result = try await client.openClawNativeRequest("approval.resolve", params: .object([
+-                "id": .string(approval.id),
+-                "kind": .string("system-agent"),
+-                "decision": .string(decision),
+-            ]), timeout: .seconds(20))
+-            if result["applied"]?.bool != true { errorMessage = "Answer unconfirmed or approval closed. Review the current request." }
+-            await loadApprovals()
+-            await loadChanges(append: false)
+-        } catch {
+-            errorMessage = OpenClawErrors.message(for: error)
+-        }
+-    }
+-
+     func loadChanges(append: Bool) async {
+         guard !loadingMoreChanges else { return }
+         loadingMoreChanges = true
+@@ -873,7 +848,7 @@
+                 CustodianStepCard(model: model, step: step)
+             }
+             ForEach(model.pendingApprovals) { approval in
+-                CustodianApprovalCard(model: model, approval: approval)
++                CustodianApprovalCard(approval: approval)
+             }
+             if let handoff = model.handoffBanner {
+                 OCNotice(handoff, tone: .accent, systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+@@ -1147,7 +1122,6 @@
+ }
+ 
+ private struct CustodianApprovalCard: View {
+-    var model: OpenClawCustodianModel
+     var approval: OpenClawCustodianModel.SystemApproval
+ 
+     var body: some View {
+@@ -1164,14 +1138,7 @@
+                 .foregroundStyle(Color.hqLabel)
+                 .fixedSize(horizontal: false, vertical: true)
+             if !approval.description.isEmpty { OCHint(approval.description) }
+-            HStack(spacing: dp(8)) {
+-                Button("Approve once") { Task { await model.resolveApproval(approval, decision: "allow-once") } }
+-                    .ocButton(.primary)
+-                    .disabled(model.sending)
+-                Button("Deny") { Task { await model.resolveApproval(approval, decision: "deny") } }
+-                    .ocButton(.danger)
+-                    .disabled(model.sending)
+-            }
++            OCHint("Respond in OpenClaw")
+         }
+         .overlay {
+             RoundedRectangle(cornerRadius: OCLook.radius(.card), style: .continuous)
+--- a/App/OpenClaw/OpenClawDebugWorkspaceView.swift
++++ b/App/OpenClaw/OpenClawDebugWorkspaceView.swift
+@@ -1834,7 +1834,7 @@
+             desktopAuthHint = nil
+             desktopWsPath = path
+             let control = requestedControl && res["control"]?.bool == true
+-            let socket = ScreenSocket(OpenClawWebSurfacePolicy.noRedirectSession.webSocketTask(with: url))
++            let socket = ScreenSocket(try client.openClawLiveSocket(URLRequest(url: url)))
+             desktopDisplay = OpenClawDesktopDisplay(socket: socket, control: control) { [weak self] failure in
+                 guard let self, self.desktopAttempt == attempt else { return }
+                 self.errorMessage = failure
+--- a/App/Questions/ApprovalDockCard.swift
++++ b/App/Questions/ApprovalDockCard.swift
+@@ -256,6 +256,7 @@
+     /// shows whole right under it).
+     static func title(_ a: ApprovalCardRow) -> String {
+         if a.expired { return "Approval expired" }
++        if a.respondInOpenClaw { return "Respond in OpenClaw" }
+         switch a.kind {
+         case .command: return "Approval needed"
+         case .access: return "Folder access needed"
+--- a/App/Questions/ChatPromptsController.swift
++++ b/App/Questions/ChatPromptsController.swift
+@@ -176,8 +176,9 @@
+             allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
+             leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: first.unconfirmed ? "Status unconfirmed" : chat?.botName,
+             kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk,
+-            target: first.target, readOnly: first.unconfirmed || (first.target == nil && first.answering == nil && !first.leaving
+-                && (prompting is LiveChatSession || prompting is GroupRoomSession)), offeredChoices: first.offeredChoices)
++            target: first.target, readOnly: first.respondInOpenClaw || first.unconfirmed || (first.target == nil && first.answering == nil && !first.leaving
++                && (prompting is LiveChatSession || prompting is GroupRoomSession)), offeredChoices: first.offeredChoices,
++            respondInOpenClaw: first.respondInOpenClaw)
+     }
+ 
+     /// [openclaw-look] Shows, changes or takes away the docked card (nothing on a Hermes gateway).
+--- a/App/Questions/PromptRows.swift
++++ b/App/Questions/PromptRows.swift
+@@ -88,6 +88,7 @@
+     var interactionSource: ApprovalAnswerSource = .button
+     var readOnly = false
+     var offeredChoices: [String]? = nil
++    var respondInOpenClaw = false
+ }
+ 
+ /// [receipts] Owner 2026-12-05 (Grok Bot design study, step 4): an answered approval card is not wiped away. It folds
+@@ -595,6 +596,7 @@
+     // MARK: Approval card (§4.2)
+ 
+     static func approvalTitle(_ a: ApprovalCardRow) -> String {
++        if a.respondInOpenClaw && !a.expired { return "Respond in OpenClaw" }
+         if a.readOnly { return "Status unconfirmed — read only" }
+         if a.expired { return "Approval expired" }   // this card's own time, as its note and Dismiss (the dock's title too)
+         switch a.kind {
+--- a/App/SignIn/SignInDriving.swift
++++ b/App/SignIn/SignInDriving.swift
+@@ -30,7 +30,7 @@
+     // [openclaw] OpenClaw gateway sign-in (with default stub so Hermes-only test fakes keep compiling).
+     func signInWithOpenClaw(address: String, token: String?, password: String?, label: String?, existingKey: Data?) async throws
+     func signInWithOpenClaw(address: String, token: String?, bootstrapToken: String?, password: String?,
+-                            label: String?, existingKey: Data?, limitedAccess: Bool) async throws
++                            label: String?, existingKey: Data?, limitedAccess: Bool, tlsFingerprint: String?) async throws
+ 
+     // [ssh] A Hermes reached through an SSH tunnel (docs/spec/3x-onboarding.md §20), also with defaults.
+     /// This device's SSH key as the line for `~/.ssh/authorized_keys`; nil when it can't be read right now.
+@@ -53,8 +53,8 @@
+         throw SignInError("gateway-error", detail: "OpenClaw sign-in is not available.")
+     }
+     func signInWithOpenClaw(address: String, token: String?, bootstrapToken: String?, password: String?,
+-                            label: String?, existingKey: Data?, limitedAccess: Bool) async throws {
+-        guard bootstrapToken == nil, !limitedAccess else {
++                            label: String?, existingKey: Data?, limitedAccess: Bool, tlsFingerprint: String?) async throws {
++        guard bootstrapToken == nil, !limitedAccess, tlsFingerprint == nil else {
+             throw SignInError("gateway-error", detail: "This connection does not support setup codes.")
+         }
+         try await signInWithOpenClaw(address: address, token: token, password: password, label: label, existingKey: existingKey)
+@@ -267,7 +267,7 @@
+             case "insecure-url", "tailscale-ip": "Use wss:// for a public gateway. An unencrypted ws:// address only works on a private network."
+             case "unreachable", "timeout", "unavailable": "Can’t reach OpenClaw. Check that the gateway is running and that the address and port match your setup."
+             case "network": "You’re offline. Connect to a network and try again."
+-            case "tls": "This \(DeviceWord.name) couldn’t verify the gateway’s certificate. Check that the address matches its secure hostname."
++            case "tls": "This \(DeviceWord.name) couldn’t verify the gateway’s certificate. Check the secure hostname and any saved SHA-256 fingerprint with the gateway owner."
+             case "tailscale-off": "Turn on Tailscale to reach your OpenClaw gateway, then try again."
+             case "blocked": "A proxy or firewall blocked the connection. If the gateway uses Cloudflare Access, enter its service token."
+             case "rate-limited": "OpenClaw is limiting connection attempts. Wait a minute, then try again."
+--- a/App/SignIn/SignInServiceDriver.swift
++++ b/App/SignIn/SignInServiceDriver.swift
+@@ -53,11 +53,11 @@
+     }
+ 
+     func signInWithOpenClaw(address: String, token: String?, bootstrapToken: String?, password: String?,
+-                            label: String?, existingKey: Data?, limitedAccess: Bool = false) async throws {
++                            label: String?, existingKey: Data?, limitedAccess: Bool = false, tlsFingerprint: String? = nil) async throws {
+         do {
+             signedIn = try await service.signInWithOpenClaw(address: address, token: token, bootstrapToken: bootstrapToken,
+                                                             password: password, label: label, access: access, existingKey: existingKey,
+-                                                            limitedAccess: limitedAccess)
++                                                            limitedAccess: limitedAccess, tlsFingerprint: tlsFingerprint)
+         } catch {
+             throw Self.signInError(error)
+         }
+--- a/App/SignIn/SignInView.swift
++++ b/App/SignIn/SignInView.swift
+@@ -93,6 +93,9 @@
+         didSet { if openClawBootstrapToken == nil { openClawLimitedAccess = false } }
+     }
+     private var openClawLimitedAccess = false
++    private(set) var openClawPin: String?
++    var openClawPinVerified = false
++    private var openClawSetupExpiry: Int64?
+     private(set) var openClawDetected = false
+     private(set) var pendingPairing: OpenClawPairingPrompt? {
+         didSet {
+@@ -391,6 +394,9 @@
+ 
+     private func resetOpenClawAddress() {
+         openClawDetected = false
++        openClawPin = nil
++        openClawSetupExpiry = nil
++        openClawPinVerified = false
+         openClawSecret = ""
+         openClawBootstrapToken = nil
+         pendingPairing = nil
+@@ -554,7 +560,11 @@
+         }
+         openClawBootstrapToken = openClawSecret.isEmpty ? link.bootstrapToken : nil
+         openClawLimitedAccess = openClawBootstrapToken != nil && link.limitedAccess
+-        if connectImmediately {
++        openClawPin = link.tlsFingerprint
++        openClawSetupExpiry = link.expiresAtMs
++        openClawPinVerified = false
++        if openClawPin != nil { invalidateDiscovery() }
++        if connectImmediately && openClawPin == nil {
+             signInWithOpenClaw()
+         }
+     }
+@@ -608,6 +618,13 @@
+     /// Ed25519 keypair across device-pairing retries for the same address.
+     func signInWithOpenClaw(silent: Bool = false) {
+         guard busy == nil else { return }
++        guard openClawPin == nil || openClawPinVerified else { return }
++        if let expiry = openClawSetupExpiry, Double(expiry) <= Date().timeIntervalSince1970 * 1000 {
++            resetOpenClawAddress()
++            openClawEntry = .setupCode
++            openClawSetupCodeError = OpenClawSetupCodeError.expired.userMessage
++            return
++        }
+         if !silent, Date() < pairingNotBefore {
+             error = SignInCopy.OpenClaw.message(for: "rate-limited")
+             return
+@@ -636,9 +653,9 @@
+         // QR and paste can connect before the debounced probe has loaded saved Access headers.
+         prepareAccess(for: normalized)
+         busy = .openclaw
+-        run(method: "openclaw", silentPairingRetry: silent) { [driver, label, openClawLimitedAccess] in
++        run(method: "openclaw", silentPairingRetry: silent) { [driver, label, openClawLimitedAccess, openClawPin] in
+             try await driver.signInWithOpenClaw(address: normalized, token: token, bootstrapToken: bootstrap,
+-                                                password: pwd, label: label, existingKey: key, limitedAccess: openClawLimitedAccess)
++                                                password: pwd, label: label, existingKey: key, limitedAccess: openClawLimitedAccess, tlsFingerprint: openClawPin)
+         }
+     }
+ 
+@@ -767,7 +784,9 @@
+             addressInvalid = SignInCopy.marksAddress(code)
+             passwordInvalid = SignInCopy.marksPassword(code)
+         }
+-        error = SignInCopy.OpenClaw.message(for: code)
++        error = code == "tls" && openClawPin != nil
++            ? "The gateway certificate didn’t match. Verify the fingerprint with the gateway owner."
++            : SignInCopy.OpenClaw.message(for: code)
+     }
+ }
+ 
+@@ -1646,6 +1665,14 @@
+ 
+             nameField
+ 
++            if let pin = model.openClawPin {
++                Text("Setup code certificate · SHA-256").font(Font.hq(.subheadline))
++                Text(verbatim: pin).font(Font.hq(.footnote).monospaced()).textSelection(.enabled)
++                Toggle("I verified this fingerprint with the gateway owner. Require it on every connection.",
++                       isOn: $model.openClawPinVerified)
++                    .disabled(model.busy != nil)
++            }
++
+             Button(action: { focus = nil; model.signInWithOpenClaw() }) {
+                 HStack(spacing: dp(8)) {
+                     if model.busy == .openclaw { ProgressView().tint(Color.hqOnTintFill) }
+@@ -1657,7 +1684,8 @@
+             .hqGlassProminentButtonStyle()
+             .tint(Color.hqTint)
+             .controlSize(.large)
+-            .disabled(model.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy != nil)
++            .disabled(model.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy != nil
++                      || (model.openClawPin != nil && !model.openClawPinVerified))
+             .accessibilityIdentifier("sign-in-openclaw-button")
+         }
+         .padding(dp(16))
+--- a/HermesKit/Chat/ServerRequests.swift
++++ b/HermesKit/Chat/ServerRequests.swift
+@@ -683,7 +683,8 @@
+                               risk: risk?.isEmpty == false ? risk : nil, digest: Self.approvalDigest(of: p), expiresAt: approvalDeadline(entry),
+                               unconfirmed: entry.approvalStale || entry.state == .unconfirmed || (entry.state == .open && approvalIsSpent(entry)),
+                               target: approvalTarget(entry.id), logicalId: entry.logicalId,
+-                              offeredChoices: Self.offeredApprovalChoices(p))
++                              offeredChoices: Self.offeredApprovalChoices(p),
++                              respondInOpenClaw: client.account.isOpenClaw && Self.offeredApprovalChoices(p).isEmpty)
+     }
+ 
+     private func clockKey(_ entry: Entry) -> String {
+--- a/HermesKit/Contracts+questions.swift
++++ b/HermesKit/Contracts+questions.swift
+@@ -116,6 +116,7 @@
+     var logicalId: String = ""
+     /// Retained independently of the actionable capability while an answer is in flight.
+     var offeredChoices: [String]? = nil
++    var respondInOpenClaw = false
+ 
+     var isSandbox: Bool { kind == .access || kind == .network }
+ 
+--- a/HermesKit/Model/RosterSessions.swift
++++ b/HermesKit/Model/RosterSessions.swift
+@@ -48,6 +48,7 @@
+     /// so a refused edit can say whose it is (SessionActionText.refused(owner:)). Optional: older caches lack it.
+     var userId: String?
+     // OpenClaw-native session metadata (nil on Hermes accounts and older cache files).
++    var openClawVersion: OpenClawSessionVersion?
+     var openClawMain: Bool?
+     var openClawZone: String?
+     var openClawGroupId: String?
+@@ -103,6 +104,7 @@
+         handoffState = RosterText.trimmed(o["handoff_state"])
+         // [/sessions-m9]
+         userId = RosterText.trimmed(o["user_id"])
++        openClawVersion = o["oc_version"].map(OpenClawSessionVersion.init)
+         openClawMain = o["oc_main"]?.bool
+         openClawZone = RosterText.trimmed(o["oc_zone"])
+         openClawGroupId = RosterText.trimmed(o["oc_group_id"])
+--- a/HermesKit/Net/HTTPTransport.swift
++++ b/HermesKit/Net/HTTPTransport.swift
+@@ -4,6 +4,22 @@
+ 
+ import Foundation
+ import Synchronization
++import CryptoKit
++import Security
++
++nonisolated enum OpenClawCertificate {
++    static func normalize(_ raw: String) -> String? {
++        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
++            .replacingOccurrences(of: "^SHA-?256[: ] *", with: "", options: .regularExpression)
++        guard value.range(of: "^(?:[0-9A-F]{64}|(?:[0-9A-F]{2}:){31}[0-9A-F]{2})$", options: .regularExpression) != nil else { return nil }
++        let hex = Array(value.filter { $0 != ":" })
++        return stride(from: 0, to: hex.count, by: 2).map { String(hex[$0...($0 + 1)]) }.joined(separator: ":")
++    }
++
++    static func matches(_ der: Data, pin: String) -> Bool {
++        SHA256.hash(data: der).map { String(format: "%02X", $0) }.joined(separator: ":") == pin
++    }
++}
+ 
+ nonisolated final class HTTPTransport: Sendable {
+     let bulk: URLSession
+@@ -13,13 +29,14 @@
+     /// [ssh] Active SSH tunnel ownership & live ephemeral-port route, when this transport targets an SSH gateway.
+     let sshRoute: SSHTunnelRoute?
+     private let delegate: TransportDelegate
++    var pinRejected: Bool { delegate.pinRejected.withLock { $0 } }
+     private let invalidated = Mutex(false)
+ 
+     /// `cookies: false` makes a cookieless client (probe, Nous token exchange, Nous accounts).
+     /// [cf-access] `headers`: sent on every request of both pools, sockets and transfers included (the gateway's
+     /// Cloudflare Access token, `StoredAccount.accessHeaders`). These sessions only ever talk to the gateway's own
+     /// address and never follow a redirect, so the headers go nowhere else.
+-    init(cookies: Bool = true, headers: [String: String] = [:], sshRoute: SSHTunnelRoute? = nil) {
++    init(cookies: Bool = true, headers: [String: String] = [:], sshRoute: SSHTunnelRoute? = nil, tlsFingerprint: String? = nil) {
+         self.sshRoute = sshRoute
+         let config = URLSessionConfiguration.ephemeral
+         if !headers.isEmpty { config.httpAdditionalHeaders = headers }
+@@ -38,7 +55,7 @@
+         controlConfig.waitsForConnectivity = true
+         controlConfig.timeoutIntervalForResource = 30
+         controlConfig.httpCookieStorage = config.httpCookieStorage
+-        let delegate = TransportDelegate()
++        let delegate = TransportDelegate(tlsFingerprint: tlsFingerprint)
+         let queue = OperationQueue()
+         queue.maxConcurrentOperationCount = 1
+         queue.name = "ai.hermes.hqnative.http"
+@@ -137,6 +154,9 @@
+     /// A WebSocket task on the bulk pool (its handshake carries the jar's cookies).
+     func webSocketTask(with request: URLRequest) throws(GatewayFailure) -> URLSessionWebSocketTask {
+         let prepared = try prepareRequest(request)
++        if let pin = delegate.tlsFingerprint {
++            guard prepared.url?.scheme == "wss", OpenClawCertificate.normalize(pin) == pin else { throw .tls }
++        }
+         let bulk = self.bulk
+         let task: URLSessionWebSocketTask? = invalidated.withLock { dead in dead ? nil : bulk.webSocketTask(with: prepared) }
+         guard let task else { throw .connectionChanged }
+@@ -220,6 +240,32 @@
+ 
+ /// The sessions' delegate: refuses redirects and collects each data task's body under its ceiling.
+ nonisolated final class TransportDelegate: NSObject, URLSessionDataDelegate, Sendable {
++    let tlsFingerprint: String?
++    let pinRejected = Mutex(false)
++
++    init(tlsFingerprint: String? = nil) {
++        self.tlsFingerprint = tlsFingerprint
++        super.init()
++    }
++
++    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
++                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
++        guard let pin = tlsFingerprint, challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
++            completionHandler(.performDefaultHandling, nil)
++            return
++        }
++        // Like the Mac, explicitly trusted leaf DER replaces CA trust, including for private gateways.
++        guard let trust = challenge.protectionSpace.serverTrust,
++              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
++              let leaf = chain.first, OpenClawCertificate.matches(SecCertificateCopyData(leaf) as Data, pin: pin) else {
++            pinRejected.withLock { $0 = true }
++            completionHandler(.cancelAuthenticationChallenge, nil)
++            return
++        }
++        pinRejected.withLock { $0 = false }
++        completionHandler(.useCredential, URLCredential(trust: trust))
++    }
++
+     /// Touched only on the sessions' serial delegate queue (and once before `resume`).
+     final class Collector: @unchecked Sendable {
+         let ceiling: Int
+--- a/HermesKit/Net/SavedAccounts.swift
++++ b/HermesKit/Net/SavedAccounts.swift
+@@ -181,6 +181,7 @@
+     var password: String? = nil
+     /// Device-scoped token returned in `hello-ok.auth.deviceToken` after pairing approval.
+     var deviceToken: String? = nil
++    var tlsFingerprint: String? = nil
+     /// The operator scopes usable with this device's token. Legacy accounts request HQ's default set.
+     var operatorScopes: [String]? = nil
+     /// Raw 32-byte Curve25519/Ed25519 signing private key for `connect.challenge` device auth.
+@@ -221,6 +222,8 @@
+     var engine: GatewayEngine? = nil
+     /// OpenClaw token/password + Ed25519 device identity when `resolvedEngine == .openclaw`.
+     var openclaw: OpenClawCredentials? = nil
++    /// Trust survives a rejected session without retaining its signing identity.
++    var signedOutClawPin: String? = nil
+     /// [ssh] The SSH tunnel this gateway is reached through (`SSHTunnel`); `url` is then the tunnel's local end.
+     var ssh: SSHTunnel? = nil
+ 
+@@ -264,8 +267,10 @@
+ 
+     /// What a refused session leaves behind: the prefilled sign-in form's address and username.
+     var withoutSession: StoredAccount {
+-        StoredAccount(url: url, username: username, provider: provider, label: label, access: access,
+-                      engine: isOpenClaw ? .openclaw : nil, ssh: ssh)   // [cf-access] [ssh] kept
++        var prefill = StoredAccount(url: url, username: username, provider: provider, label: label, access: access,
++                                    engine: isOpenClaw ? .openclaw : nil, ssh: ssh)
++        prefill.signedOutClawPin = openclaw?.tlsFingerprint ?? signedOutClawPin
++        return prefill
+     }
+ 
+     static func nousUsername(userId: String) -> String { "nous:" + userId }
+--- a/HermesKit/Net/SignInService.swift
++++ b/HermesKit/Net/SignInService.swift
+@@ -244,7 +244,7 @@
+     /// so retrying after approving device pairing keeps the same device id.
+     func signInWithOpenClaw(address: String, token: String?, bootstrapToken: String? = nil, password: String?,
+                             label: String? = nil, access: CloudflareAccess? = nil, existingKey: Data? = nil,
+-                            limitedAccess: Bool = false) async throws -> GatewayAccount {
++                            limitedAccess: Bool = false, tlsFingerprint: String? = nil) async throws -> GatewayAccount {
+         let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+         guard !trimmedAddress.isEmpty else { throw GatewayFailure.missingFields }
+         let base = try GatewayAddress.validated(GatewayAddress.normalizeOpenClawTyped(trimmedAddress))
+@@ -254,6 +254,11 @@
+ 
+         var credentials = openClawSignInCredentials(base: base, token: token, bootstrapToken: bootstrapToken,
+                                                     password: password, pendingKey: existingKey, limitedAccess: limitedAccess)
++        if let pin = tlsFingerprint {
++            guard base.scheme == "https", OpenClawCertificate.normalize(pin) == pin,
++                  credentials.tlsFingerprint == nil || credentials.tlsFingerprint == pin else { throw GatewayFailure.tls }
++            credentials.tlsFingerprint = pin
++        }
+         do {
+             let hello = try await OpenClawConnection.verifyHandshake(
+                 base: base,
+@@ -293,13 +298,15 @@
+             guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+             return trimmed
+         }
+-        let saved = store.accounts.first { $0.isOpenClaw && $0.baseURL.absoluteString == base.absoluteString }
+-            .flatMap { store.stored($0)?.openclaw }
++        let account = store.accounts.first { $0.isOpenClaw && $0.baseURL.absoluteString == base.absoluteString }
++            .flatMap { store.stored($0) }
++        let saved = account?.openclaw
+         var credentials = OpenClawCredentials(
+             token: cleaned(token), bootstrapToken: cleaned(bootstrapToken), password: cleaned(password),
+             devicePrivateKey: saved?.devicePrivateKey ?? pendingKey ?? OpenClawDeviceIdentity.generatePrivateKey(),
+             clientId: saved?.clientId ?? OpenClawDeviceIdentity.defaultClientId()
+         )
++        credentials.tlsFingerprint = saved?.tlsFingerprint ?? account?.signedOutClawPin
+         let host = base.host() ?? ""
+         let secureOrLocal = base.scheme == "https" || host.lowercased() == "localhost" || GatewayAddress.loopbackAddress(host)
+         if credentials.bootstrapToken != nil, limitedAccess || !secureOrLocal {
+--- a/HermesKit/OpenClaw/OpenClawConnection.swift
++++ b/HermesKit/OpenClaw/OpenClawConnection.swift
+@@ -75,7 +75,7 @@
+         self.appVersion = appVersion
+         self.timing = timing
+         self.callbacks = callbacks
+-        self.transport = HTTPTransport(cookies: false, headers: accessHeaders)
++        self.transport = HTTPTransport(cookies: false, headers: accessHeaders, tlsFingerprint: credentials.tlsFingerprint)
+     }
+ 
+     static var defaultAppVersion: String {
+@@ -149,6 +149,15 @@
+         closeSocket(reason: "shutdown", notifyFailure: .connectionChanged)
+         failAllWaiters()
+         transport.invalidate()
++    }
++
++    nonisolated func liveSocket(_ request: URLRequest) throws -> URLSessionWebSocketTask {
++        guard let url = request.url, let origin = try? GatewayAddress.openClawSocketURL(base: base),
++              url.scheme == origin.scheme, url.host?.lowercased() == origin.host?.lowercased(),
++              url.user == nil, url.password == nil, url.fragment == nil else { throw GatewayFailure.invalidURL }
++        let port = origin.scheme == "wss" ? 443 : 80
++        guard (url.port ?? port) == (origin.port ?? port) else { throw GatewayFailure.invalidURL }
++        return try transport.webSocketTask(with: request)
+     }
+ 
+     /// Browser screenshots are often saved on the gateway. Treat the returned path as a
+@@ -530,7 +539,7 @@
+ 
+     private func handleSocketClosed(error: Error, epoch: Int) {
+         guard epoch == socketEpoch, !stopped, !paused else { return }
+-        let failure = GatewayFailure.from(error)
++        let failure = transport.pinRejected ? GatewayFailure.tls : GatewayFailure.from(error)
+         lastFailureValue = failure
+         callbacks.onFailure(failure)
+         closeSocket(reason: "closed", notifyFailure: failure)
+@@ -656,7 +665,7 @@
+                                 timeout: Duration = .seconds(12)) async throws -> OpenClawHandshakeResult {
+         guard GatewayAddress.reachable(base) else { throw GatewayFailure.tailscaleOff }
+         let wsURL = try GatewayAddress.openClawSocketURL(base: base)
+-        let transport = HTTPTransport(cookies: false, headers: headers)
++        let transport = HTTPTransport(cookies: false, headers: headers, tlsFingerprint: credentials.tlsFingerprint)
+         defer { transport.invalidate() }
+ 
+         var request = URLRequest(url: wsURL, timeoutInterval: 12)
+@@ -732,6 +741,7 @@
+                 }
+             }
+         } catch {
++            if transport.pinRejected { throw GatewayFailure.tls }
+             if timedOut.value { throw GatewayFailure.timeout }
+             throw GatewayFailure.from(error)
+         }
+--- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
++++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+@@ -37,6 +37,7 @@
+         var sessionsListTier: [Bool: Int] = [:]
+         var lists: [Bool: (id: UUID, task: Task<JSONValue, Error>)] = [:]
+         var listGeneration = 0
++        var versions: [String: OpenClawSessionVersion] = [:]
+         var seqBySession: [String: Int] = [:]
+         var chat = OpenClawChatRuns()
+         /// requestId -> pending OpenClaw approval (exec / plugin / system-agent)
+@@ -170,6 +171,11 @@
+ 
+     // MARK: GatewayClient lifecycle & state
+ 
++    func liveSocket(_ request: URLRequest) throws -> URLSessionWebSocketTask {
++        guard !closed.value, connectionState == .ready else { throw GatewayFailure.connectionChanged }
++        return try connection.liveSocket(request)
++    }
++
+     var openClawAccessHeaders: [String: String] { storedAccessHeaders }
+ 
+     var openClawDefaultSessionKey: String {
+@@ -290,11 +296,24 @@
+     /// Sends a raw OpenClaw Protocol v4 WebSocket RPC directly (used by OpenClaw-native screens).
+     func openClawRequest(_ method: String, params: JSONValue = .object([:]),
+                          timeout: Duration = .seconds(30), requestId: String? = nil) async throws -> JSONValue {
++        if method == "sessions.patch" {
++            guard let key = params["key"]?.nonEmptyString, var fields = params.object else {
++                throw RPCError(code: -32602, message: "Missing session key.", data: nil)
++            }
++            // The displayed row takes precedence over a background list refresh.
++            if fields["expectedSessionId"] == nil && fields["expectedLifecycleRevision"] == nil && fields["expectedMarkedUnreadAt"] == nil {
++                let version = bridge.withLock { $0.versions[key] } ?? OpenClawSessionVersion(.null)
++                fields = version.applying(to: fields)
++            }
++            let response = try await connection.request(method, params: .object(fields), timeout: timeout, requestId: requestId)
++            try OpenClawSessionVersion.check(response, key: key)
++            return response
++        }
+         // Native approval pages do not carry the displayed bridge incarnation. Do not let their
+         // unbound RPC wait for a new connection and authorize whichever request now owns this id.
+         // The current chat card uses approval.respond and its post-readiness bound send fence.
+         if ["approval.resolve", "exec.approval.resolve", "plugin.approval.resolve"].contains(method) {
+-            throw RPCError(code: -32601, message: "Answering approvals from this page is disabled for safety. Open the current approval in chat to review it.",
++            throw RPCError(code: -32601, message: "Respond in OpenClaw.",
+                            data: nil, openClaw: OpenClawErrorMeta(code: "CLIENT_BLOCKED", detailCode: "APPROVAL_BINDING_REQUIRED"))
+         }
+         if closed.value { throw RPCError.notSent(.connectionChanged) }
+@@ -531,6 +550,20 @@
+             if offset > 0 { params["offset"] = .number(Double(offset)) }
+             if sessionKey == "global", let profile, !profile.isEmpty { params["agentId"] = .string(profile) }
+             let history = try await connection.request("chat.history", params: .object(params), timeout: dur)
++            if offset == 0, (history["sessionKey"]?.string ?? sessionKey) == sessionKey {
++                var info = history["sessionInfo"]?.object ?? [:]
++                if let id = history["sessionId"]?.nonEmptyString { info["sessionId"] = .string(id) }
++                if let id = info["sessionId"]?.nonEmptyString {
++                    bridge.withLock { state in
++                        let previous = state.versions[sessionKey]
++                        if previous?.sessionId == id {
++                            if info["lifecycleRevision"] == nil { info["lifecycleRevision"] = previous?.lifecycleRevision }
++                            if info["markedUnreadAt"] == nil { info["markedUnreadAt"] = previous?.markedUnreadAt }
++                        }
++                        state.versions[sessionKey] = OpenClawSessionVersion(.object(info))
++                    }
++                }
++            }
+             let page = OpenClawTranslation.historyPage(
+                 sessionKey: sessionKey,
+                 profile: profile,
+@@ -565,7 +598,10 @@
+             if let category = bodyJSON?["category"] {
+                 params["category"] = category.isNull ? .null : .string(category.string ?? "")
+             }
+-            _ = try await connection.request("sessions.patch", params: .object(params), timeout: dur)
++            for field in ["expectedSessionId", "expectedLifecycleRevision", "expectedMarkedUnreadAt"] {
++                if let value = bodyJSON?[field] { params[field] = value }
++            }
++            _ = try await openClawRequest("sessions.patch", params: .object(params), timeout: dur)
+             eventHub.yield(GatewayEvent(type: "sessions.changed", sessionId: "", seq: nil, payload: .object([:])))
+             return Data("{\"ok\":true}".utf8)
+         }
+@@ -1037,13 +1073,14 @@
+                     let res = try await connection.request("sessions.create", params: .object(createParams), timeout: timeout)
+                     if let returnedKey = RosterText.trimmed(res["key"] ?? res["sessionKey"]), !returnedKey.isEmpty {
+                         key = returnedKey
++                        bridge.withLock { $0.versions[returnedKey] = OpenClawSessionVersion(res) }
+                     }
+                     eventHub.yield(GatewayEvent(type: "sessions.changed", sessionId: "", seq: nil, payload: .object([:])))
+                 } catch let err where OpenClawErrors.isUnknownMethod(err) {
+                     // A legacy implicit chat cannot honor a requested group or isolated workspace.
+                     if category != nil { throw err }
+                     if let title, !title.isEmpty {
+-                        _ = try? await connection.request("sessions.patch", params: .object([
++                        _ = try await openClawRequest("sessions.patch", params: .object([
+                             "key": .string(key),
+                             "label": .string(title),
+                         ]), timeout: timeout)
+@@ -1091,7 +1128,7 @@
+             guard let sessionKey = params["session_id"]?.string, let title = params["title"]?.string else {
+                 throw RPCError(code: -32602, message: "missing session_id or title", data: nil)
+             }
+-            _ = try await connection.request("sessions.patch", params: .object([
++            _ = try await openClawRequest("sessions.patch", params: .object([
+                 "key": .string(sessionKey),
+                 "label": .string(title),
+             ]), timeout: timeout)
+@@ -1243,7 +1280,7 @@
+             let sessionKey = params["session_id"]?.string ?? ""
+             if key == "model", !sessionKey.isEmpty, !value.isEmpty {
+                 let modelRef = OpenClawTranslation.openClawModelRef(fromConfigValue: value)
+-                _ = try await connection.request("sessions.patch", params: .object([
++                _ = try await openClawRequest("sessions.patch", params: .object([
+                     "key": .string(sessionKey),
+                     "model": .string(modelRef),
+                 ]), timeout: timeout)
+@@ -1252,7 +1289,7 @@
+             }
+             if key == "reasoning", !sessionKey.isEmpty {
+                 let level = OpenClawTranslation.openClawThinkingLevel(from: value)
+-                _ = try await connection.request("sessions.patch", params: .object([
++                _ = try await openClawRequest("sessions.patch", params: .object([
+                     "key": .string(sessionKey),
+                     "thinkingLevel": .string(level),
+                 ]), timeout: timeout)
+@@ -1594,6 +1631,11 @@
+                 guard bridge.withLock({ state in
+                     guard state.listGeneration == generation else { return false }
+                     state.sessionsListTier[archivedOnly] = tier
++                    for row in res["sessions"]?.array ?? [] {
++                        if let key = row["key"]?.nonEmptyString ?? row["sessionKey"]?.nonEmptyString {
++                            state.versions[key] = OpenClawSessionVersion(row)
++                        }
++                    }
+                     return true
+                 }) else { throw CancellationError() }
+                 return res
+--- a/HermesKit/OpenClaw/OpenClawNativeRPC.swift
++++ b/HermesKit/OpenClaw/OpenClawNativeRPC.swift
+@@ -258,6 +258,11 @@
+         (self as? any OpenClawNativeRPC)?.openClawHandshake
+     }
+ 
++    func openClawLiveSocket(_ request: URLRequest) throws -> URLSessionWebSocketTask {
++        guard let gateway = self as? OpenClawGatewayClient else { throw GatewayFailure.connectionChanged }
++        return try gateway.liveSocket(request)
++    }
++
+     /// Configured HTTP access headers for gateway HTTP/WebView/download routes.
+     var openClawHTTPHeaders: [String: String] {
+         (self as? any OpenClawNativeRPC)?.openClawAccessHeaders ?? [:]
+--- a/HermesKit/OpenClaw/OpenClawSessionDirectory.swift
++++ b/HermesKit/OpenClaw/OpenClawSessionDirectory.swift
+@@ -28,6 +28,7 @@
+ 
+     init(row: OpenClawSessionRow, raw: JSONValue, defaults: JSONValue?) {
+         self.row = row
++        self.row.version = OpenClawSessionVersion(raw)
+         sessionId = RosterText.trimmed(raw["sessionId"])
+         kind = row.isMain ? "Main" : row.isSubagent ? "Subagent" : row.isCron ? "Automation"
+             : RosterText.trimmed(raw["kind"])?.capitalized ?? row.zone.title
+@@ -289,9 +290,10 @@
+         saving = field
+         saveError = nil
+         var params: [String: JSONValue] = ["key": .string(session.id), field.rawValue: value]
+-        if let id = session.sessionId { params["expectedSessionId"] = .string(id) }
++        params = session.row.version?.applying(to: params) ?? params
+         do {
+-            _ = try await client.openClawNativeRequest("sessions.patch", params: .object(params), timeout: .seconds(20))
++            let result = try await client.openClawNativeRequest("sessions.patch", params: .object(params), timeout: .seconds(20))
++            try OpenClawSessionVersion.check(result, key: session.id)
+             if value.isNull {
+                 rows[index].overrides.removeValue(forKey: field.rawValue)
+             } else {
+--- a/HermesKit/OpenClaw/OpenClawSetupCode.swift
++++ b/HermesKit/OpenClaw/OpenClawSetupCode.swift
+@@ -15,6 +15,7 @@
+     var percentEncodedPath = ""
+     var expiresAtMs: Int64?
+     var limitedAccess = false
++    var tlsFingerprint: String?
+ 
+     /// WebSocket URL for connecting (`wss://` or `ws://`).
+     var websocketURL: URL? {
+@@ -77,6 +78,7 @@
+         let token: String?
+         let password: String?
+         let expiresAtMs: Int64?
++        let tlsFingerprint: String?
+         let setupCode: String?
+         let access: String?
+     }
+@@ -149,6 +151,7 @@
+         if let link = decodeSetupPayload(from: Data(trimmed.utf8)) {
+             return link
+         }
++        if trimmed.hasPrefix("{") { return nil }
+         if let data = decodeBase64URL(trimmed), let link = decodeSetupPayload(from: data) {
+             return link
+         }
+@@ -167,7 +170,8 @@
+               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+         var query: [String: String] = [:]
+         for item in comps.queryItems ?? [] {
+-            if let value = item.value { query[item.name] = value }
++            guard let value = item.value, query[item.name] == nil else { return nil }
++            query[item.name] = value
+         }
+         guard let host = clean(query["host"]), isValidHost(host) else {
+             return nil
+@@ -181,19 +185,26 @@
+         }
+         let tlsRaw = query["tls"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+         let tls = tlsRaw == "1" || tlsRaw == "true" || tlsRaw == "yes"
+-        return validatedLink(
++        guard var link = validatedLink(
+             host: host,
+             port: port,
+             tls: tls,
+             bootstrapToken: clean(query["bootstrapToken"]),
+             token: clean(query["token"]),
+             password: clean(query["password"])
+-        )
++        ) else { return nil }
++        if let raw = query["tlsFingerprint"] {
++            guard tls, let pin = OpenClawCertificate.normalize(raw) else { return nil }
++            link.tlsFingerprint = pin
++        }
++        return link
+     }
+ 
+     private static func decodeSetupPayload(from data: Data) -> OpenClawSetupLink? {
+         guard var payload = try? JSONDecoder().decode(SetupPayload.self, from: data) else { return nil }
+         let envelopeAccess = payload.access
++        let envelopePin = payload.tlsFingerprint
++        let envelopeExpiry = payload.expiresAtMs
+         if let code = clean(payload.setupCode) {
+             // Only the encoded payload owns the address and credential, never the envelope's display fields.
+             guard let decoded = decodeBase64URL(code),
+@@ -202,7 +213,12 @@
+             payload = nested
+         }
+         guard var link = link(from: payload) else { return nil }
+-        link.expiresAtMs = payload.expiresAtMs
++        for raw in [envelopePin, payload.tlsFingerprint].compactMap({ $0 }) {
++            guard link.tls, let pin = OpenClawCertificate.normalize(raw),
++                  link.tlsFingerprint == nil || link.tlsFingerprint == pin else { return nil }
++            link.tlsFingerprint = pin
++        }
++        link.expiresAtMs = [envelopeExpiry, payload.expiresAtMs].compactMap { $0 }.min()
+         link.limitedAccess = envelopeAccess == "limited" || payload.access == "limited"
+         return link
+     }
+--- a/HermesKit/OpenClaw/OpenClawTranslation.swift
++++ b/HermesKit/OpenClaw/OpenClawTranslation.swift
+@@ -317,6 +317,11 @@
+             "archived": .bool(isArchived),
+             "oc_main": .bool(isBotChat),
+             "oc_zone": .string(zone.rawValue),
++            "oc_version": .object([
++                "sessionId": row["sessionId"] ?? .null,
++                "lifecycleRevision": row["lifecycleRevision"] ?? .null,
++                "markedUnreadAt": row["markedUnreadAt"] ?? .null,
++            ]),
+         ]
+         if isBotChat {
+             out["title"] = .string("Main chat")
+--- a/HermesKit/OpenClaw/OpenClawWorkspaceModels.swift
++++ b/HermesKit/OpenClaw/OpenClawWorkspaceModels.swift
+@@ -271,8 +271,40 @@
+     var defaultCheckoutMode: String?
+ }
+ 
++/// Carry the exact gateway values seen by the reviewer. In particular, a read must not
++/// clear a newer manual unread mark, even when the reviewed row had no mark.
++nonisolated struct OpenClawSessionVersion: Codable, Sendable, Hashable {
++    let sessionId: String?
++    let lifecycleRevision: JSONValue?
++    let markedUnreadAt: JSONValue?
++
++    init(_ row: JSONValue) {
++        sessionId = row["sessionId"]?.nonEmptyString
++        lifecycleRevision = row["lifecycleRevision"]
++        markedUnreadAt = row["markedUnreadAt"]
++    }
++
++    func applying(to patch: [String: JSONValue]) -> [String: JSONValue] {
++        var result = patch
++        if let sessionId { result["expectedSessionId"] = .string(sessionId) }
++        if let revision = lifecycleRevision, !revision.isNull { result["expectedLifecycleRevision"] = revision }
++        if patch["unread"]?.bool == false { result["expectedMarkedUnreadAt"] = markedUnreadAt ?? .null }
++        return result
++    }
++
++    static func check(_ response: JSONValue, key: String) throws {
++        let returned = response["key"] ?? response["sessionKey"] ?? response["entry"]?["key"]
++        guard response.object != nil, response["ok"]?.bool != false, response["applied"]?.bool != false,
++              response["conflict"]?.bool != true, response["error"]?.isNull != false,
++              returned == nil || returned?.string == key else {
++            throw RPCError(code: -32009, message: "OpenClaw didn’t confirm the change. Refresh the session and try again.", data: nil)
++        }
++    }
++}
++
+ nonisolated struct OpenClawSessionRow: Identifiable, Equatable, Hashable, Sendable {
+     var id: String { key }
++    var version: OpenClawSessionVersion? = nil
+     var key: String
+     var agentId: String
+     var isMain: Bool
+@@ -521,7 +553,7 @@
+                 ?? RosterText.trimmed(row["origin"]?["provider"])
+ 
+             parsed.append(OpenClawSessionRow(
+-                key: key,
++                version: OpenClawSessionVersion(row), key: key,
+                 agentId: agentId,
+                 isMain: isMain,
+                 isSubagent: isSub,
+--- a/HermesKit/OpenClaw/OpenClawWorkspaceStore.swift
++++ b/HermesKit/OpenClaw/OpenClawWorkspaceStore.swift
+@@ -175,7 +175,7 @@
+                 activeAgentId = defaultAgentId
+             }
+             self.hasLoadedOnce = true
+-            self.errorMessage = nil
++            if !silent { self.errorMessage = nil }
+         } catch {
+             if !silent { errorMessage = OpenClawErrors.message(for: error) }
+         }
+@@ -479,100 +479,75 @@
+         if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+             params["label"] = .string(title.trimmingCharacters(in: .whitespacesAndNewlines))
+         }
+-        if let res = try? await client.call("sessions.create", .object(params), timeout: .seconds(15)),
+-           let key = RosterText.trimmed(res["key"] ?? res["sessionKey"]) {
++        do {
++            let res = try await client.call("sessions.create", .object(params), timeout: .seconds(15))
++            guard let key = RosterText.trimmed(res["key"] ?? res["sessionKey"]) else {
++                throw MenusError("OpenClaw didn’t confirm the new session.")
++            }
+             await refresh(silent: true)
+             return key
++        } catch where OpenClawErrors.isUnknownMethod(error) {
++            // Only older gateways without sessions.create use the implicit creation path.
+         }
+         // Fallback for older Gateways: mint a canonical dashboard session key directly.
+         let fallbackKey = "agent:\(targetAgent):webchat-\(UUID().uuidString.prefix(8).lowercased())"
+         if let title, !title.isEmpty {
+-            _ = try? await client.call("sessions.patch", .object([
++            let result = try await client.call("sessions.patch", .object([
+                 "key": .string(fallbackKey),
+                 "label": .string(title),
+             ]), timeout: .seconds(10))
++            try OpenClawSessionVersion.check(result, key: fallbackKey)
+         }
+         await refresh(silent: true)
+         return fallbackKey
+     }
+ 
++    private func patchSession(_ key: String, _ fields: [String: JSONValue]) async {
++        let row = allSessions.first { $0.key == key } ?? childrenByParent.values.lazy.flatMap { $0 }.first { $0.key == key }
++        guard let version = row?.version else {
++            errorMessage = "Refresh the session before changing it."
++            return
++        }
++        do {
++            var params = version.applying(to: fields)
++            params["key"] = .string(key)
++            let result = try await client.openClawNativeRequest("sessions.patch", params: .object(params), timeout: .seconds(10))
++            try OpenClawSessionVersion.check(result, key: key)
++            await refresh()
++        } catch {
++            errorMessage = OpenClawErrors.message(for: error)
++        }
++    }
++
+     func setPinned(_ key: String, pinned: Bool) async {
+-        mutateLocal(key) {
+-            $0.isPinned = pinned
+-            if pinned { $0.snoozedUntil = nil }
+-        }
+-        _ = try? await client.call("sessions.patch", .object([
+-            "key": .string(key),
+-            "pinned": .bool(pinned),
+-        ]), timeout: .seconds(10))
+-        await refresh(silent: true)
++        await patchSession(key, ["pinned": .bool(pinned)])
+     }
+ 
+     func renameSession(_ key: String, name: String?) async {
+         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+         let finalName = (trimmed?.isEmpty == false) ? trimmed : nil
+-        mutateLocal(key) { $0.customName = finalName }
+-        _ = try? await client.call("sessions.patch", .object([
+-            "key": .string(key),
+-            "label": finalName.map(JSONValue.string) ?? .null,
+-        ]), timeout: .seconds(10))
+-        await refresh(silent: true)
++        await patchSession(key, ["label": finalName.map(JSONValue.string) ?? .null])
+     }
+ 
+     func snoozeSession(_ key: String, until wakeDate: Date?) async {
+-        let ts = wakeDate?.timeIntervalSince1970
+-        mutateLocal(key) { $0.snoozedUntil = ts }
+-        var params: [String: JSONValue] = ["key": .string(key)]
+-        if let ts {
+-            let ms = max(1, Int((ts * 1000.0).rounded()))
+-            params["snoozedUntil"] = .number(Double(ms))
+-        } else {
+-            params["snoozedUntil"] = .null
+-        }
+-        _ = try? await client.call("sessions.patch", .object(params), timeout: .seconds(10))
+-        await refresh(silent: true)
++        let ms = wakeDate.map { max(1, ($0.timeIntervalSince1970 * 1000).rounded()) }
++        await patchSession(key, ["snoozedUntil": ms.map(JSONValue.number) ?? .null])
+     }
+ 
+     func setArchived(_ key: String, archived: Bool) async {
+-        mutateLocal(key) {
+-            $0.isArchived = archived
+-            if archived { $0.snoozedUntil = nil }
+-        }
+-        _ = try? await client.call("sessions.patch", .object([
+-            "key": .string(key),
+-            "archived": .bool(archived),
+-        ]), timeout: .seconds(10))
+-        await refresh(silent: true)
++        await patchSession(key, ["archived": .bool(archived)])
+     }
+ 
+     func moveSession(_ key: String, toGroup groupId: String?) async {
+-        mutateLocal(key) { $0.customGroupId = groupId }
+-        _ = try? await client.call("sessions.patch", .object([
+-            "key": .string(key),
+-            "category": groupId.map(JSONValue.string) ?? .null,
+-        ]), timeout: .seconds(10))
+-        await refresh(silent: true)
++        await patchSession(key, ["category": groupId.map(JSONValue.string) ?? .null])
+     }
+ 
+     func setIconAndColor(_ key: String, icon: String?, color: String?) async {
+-        mutateLocal(key) {
+-            $0.iconName = icon
+-            $0.colorHex = color
+-        }
+-        _ = try? await client.call("sessions.patch", .object([
+-            "key": .string(key),
+-            "icon": icon.map(JSONValue.string) ?? .null,
+-            "color": color.map(JSONValue.string) ?? .null,
+-        ]), timeout: .seconds(10))
+-        await refresh(silent: true)
++        await patchSession(key, ["icon": icon.map(JSONValue.string) ?? .null, "color": color.map(JSONValue.string) ?? .null])
+     }
+ 
+     func markRead(_ key: String, unread: Bool) async {
+-        mutateLocal(key) { $0.unreadCount = unread ? max(1, $0.unreadCount) : 0 }
+-        _ = try? await client.call("sessions.patch", .object([
+-            "key": .string(key),
+-            "unread": .bool(unread),
+-        ]), timeout: .seconds(10))
++        await patchSession(key, ["unread": .bool(unread)])
+     }
+ 
+     func forkSession(_ key: String) async throws -> String {
+@@ -647,17 +622,6 @@
+ 
+     // MARK: Private Helpers
+ 
+-    private func mutateLocal(_ key: String, _ transform: (inout OpenClawSessionRow) -> Void) {
+-        if let idx = allSessions.firstIndex(where: { $0.key == key }) {
+-            transform(&allSessions[idx])
+-        }
+-        for parent in childrenByParent.keys {
+-            if let idx = childrenByParent[parent]?.firstIndex(where: { $0.key == key }) {
+-                transform(&childrenByParent[parent]![idx])
+-            }
+-        }
+-    }
+-
+     private func prefKey(_ suffix: String) -> String { "hq.openclaw.workspace.\(account.id).\(suffix)" }
+     private func saveString(_ value: String, suffix: String) { defaults.set(value, forKey: prefKey(suffix)) }
+     private func saveBool(_ value: Bool, suffix: String) { defaults.set(value, forKey: prefKey(suffix)) }
+--- a/HermesKit/Store/SessionStore+Actions.swift
++++ b/HermesKit/Store/SessionStore+Actions.swift
+@@ -199,7 +199,8 @@
+     /// `PATCH /api/sessions/{id}` with the owner in the body and the query (`sessionWriteProfile`), behind the
+     /// revision fence (`SessionWrite`).
+     private func patch(_ session: SessionSummary, _ fields: [String: JSONValue]) async throws -> JSONValue? {
+-        let data = try await SessionWrite.patch(client, id: session.id, profile: session.profile, fields)
++        let version = account.isOpenClaw ? storedRow(session)?.openClawVersion : nil
++        let data = try await SessionWrite.patch(client, id: session.id, profile: session.profile, version?.applying(to: fields) ?? fields)
+         return try? JSONValue.parse(data)
+     }
+ 
+--- a/HermesKit/Store/SessionStore.swift
++++ b/HermesKit/Store/SessionStore.swift
+@@ -1181,6 +1181,7 @@
+         var prior: Bool?
+         /// [read-sync] The activity a read covers (server seconds); 0 for a Mark as Unread.
+         var through: Double = 0
++        var openClawVersion: OpenClawSessionVersion? = nil
+     }
+ 
+     /// The optimistic half: the row shows the value at once and the write owns the row until it is answered.
+@@ -1202,13 +1203,15 @@
+             persistState()
+         }
+         return UnreadWriteTicket(key: key, token: token, id: row.id, profile: row.profile, value: unread, prior: prior,
+-                                 through: readAt)
++                                 through: readAt, openClawVersion: account.isOpenClaw ? row.openClawVersion : nil)
+     }
+ 
+     /// `PATCH /api/sessions/{id}?profile=p {"unread": v, "profile": p}`; the error when it failed.
+     static func sendUnread(_ ticket: UnreadWriteTicket, client: any GatewayClient) async -> (any Error)? {
+         do {
+-            try await SessionWrite.patch(client, id: ticket.id, profile: ticket.profile, ["unread": .bool(ticket.value)])
++            let fields = ["unread": JSONValue.bool(ticket.value)]
++            try await SessionWrite.patch(client, id: ticket.id, profile: ticket.profile,
++                                         ticket.openClawVersion?.applying(to: fields) ?? fields)
+             return nil
+         } catch {
+             return error
+@@ -1232,6 +1235,10 @@
+         }
+         if error is CancellationError {
+             // Nothing learnt: the row goes back to what the gateway last said.
++        } else if account.isOpenClaw {
++            // A stale mark is not an offline write to replay against a replacement session.
++            if !ticket.value { readRefused[ticket.key] = ticket.through }
++            setLoadState(.failed(message: "OpenClaw didn’t confirm the read status. Refresh the session.", busy: false))
+         } else if !(error is HTTPError) {
+             AppLog.note("sessions", "read sync: \(ticket.value ? "unread" : "read") of \(AppLog.tag(ticket.id)) not sent, owed")
+             var owed = device.unread.owed ?? [:]
+--- a/Tests/OpenClaw/OpenClawExperienceTests.swift
++++ b/Tests/OpenClaw/OpenClawExperienceTests.swift
+@@ -77,13 +77,14 @@
+     @Test func sessionPatchesStayScopedAndKeepLastGoodValue() async throws {
+         let client = FakeOpenClawNativeClient()
+         client.on("sessions.list") { _, _ in
+-            ["sessions": [["key": "agent:otto:main", "sessionId": "old", "thinkingLevel": "high"]]]
++            ["sessions": [["key": "agent:otto:main", "sessionId": "old", "lifecycleRevision": "r1", "thinkingLevel": "high"]]]
+         }
+         client.on("sessions.patch") { params, _ in
+             #expect(params["expectedSessionId"]?.string == "old")
++            #expect(params["expectedLifecycleRevision"]?.string == "r1")
+             #expect(params["key"]?.string == "agent:otto:main")
+             if params["thinkingLevel"]?.isNull == true { return ["ok": true] }
+-            throw MenusError("Unsupported level")
++            return ["ok": true, "applied": false]
+         }
+         var updates = 0
+         let model = OpenClawSessionDirectory(client: client) { updates += 1 }
+--- a/Tests/OpenClaw/OpenClawSignInTests.swift
++++ b/Tests/OpenClaw/OpenClawSignInTests.swift
+@@ -17,7 +17,7 @@
+     func savedAccess(for address: String) -> CloudflareAccess? { accessByAddress[address] }
+     func useAccess(_ access: CloudflareAccess?) { selectedAccess = access }
+ 
+-    private(set) var recordedOpenClawCalls: [(address: String, token: String?, bootstrapToken: String?, password: String?, label: String?, key: Data?, limitedAccess: Bool)] = []
++    private(set) var recordedOpenClawCalls: [(address: String, token: String?, bootstrapToken: String?, password: String?, label: String?, key: Data?, limitedAccess: Bool, pin: String?)] = []
+ 
+     func probe(_ address: String) async -> SignInOptions {
+         await probeHandler(address)
+@@ -31,8 +31,8 @@
+     }
+ 
+     func signInWithOpenClaw(address: String, token: String?, bootstrapToken: String?, password: String?,
+-                            label: String?, existingKey: Data?, limitedAccess: Bool = false) async throws {
+-        recordedOpenClawCalls.append((address, token, bootstrapToken, password, label, existingKey, limitedAccess))
++                            label: String?, existingKey: Data?, limitedAccess: Bool = false, tlsFingerprint: String? = nil) async throws {
++        recordedOpenClawCalls.append((address, token, bootstrapToken, password, label, existingKey, limitedAccess, tlsFingerprint))
+         try await openClawHandler(address, token, bootstrapToken, password, label, existingKey)
+     }
+ }
+@@ -186,6 +186,27 @@
+         #expect(row.subtitle == "127.0.0.1:18789 · OpenClaw")
+     }
+ 
++    @Test func pinnedSetupWaitsForVerificationAndResetsOnAddressChange() async throws {
++        let driver = FakeOpenClawSignInDriver()
++        let model = SignInModel(driver: driver, onOutcome: { _ in })
++        model.delay = .seconds(60)
++        model.successHaptic = {}
++        let hash = String(repeating: "ab", count: 32)
++        let json = #"{"url":"wss://claw.example.org","bootstrapToken":"demo","tlsFingerprint":"\#(hash)"}"#
++        let link = try OpenClawSetupCode.parse(json).get()
++        model.applyOpenClawSetupLink(link)
++        model.signInWithOpenClaw()
++        #expect(driver.recordedOpenClawCalls.isEmpty)
++        model.openClawPinVerified = true
++        model.signInWithOpenClaw()
++        await model.attemptTask?.value
++        #expect(driver.recordedOpenClawCalls.first?.pin == OpenClawCertificate.normalize(hash))
++        model.address = "wss://other.example.org"
++        #expect(model.openClawPin == nil && !model.openClawPinVerified)
++        #expect(OpenClawSetupCode.parseStructured(json.replacingOccurrences(of: hash, with: "bad")) == nil)
++        #expect(OpenClawSetupCode.parseStructured(json.replacingOccurrences(of: "wss://claw.example.org", with: "ws://127.0.0.1")) == nil)
++    }
++
+     @Test("Applying a /pair qr setup code extracts URL and bootstrapToken and connects immediately")
+     func setupCodeAppliesBootstrapTokenAndConnects() async throws {
+         let driver = FakeOpenClawSignInDriver()
+@@ -428,14 +449,18 @@
+         let newKey = OpenClawDeviceIdentity.generatePrivateKey()
+         var saved = OpenClawCredentials(deviceToken: "device-one", devicePrivateKey: savedKey, clientId: "openclaw-ios")
+         saved.operatorScopes = OpenClawFrame.limitedScopes
++        saved.tlsFingerprint = OpenClawCertificate.normalize(String(repeating: "ab", count: 32))
+         let account = StoredAccount(url: base.absoluteString, username: StoredAccount.openClawUsername, engine: .openclaw, openclaw: saved)
+         try store.save(account)
+         let same = service.openClawSignInCredentials(base: base, token: nil, bootstrapToken: nil, password: nil, pendingKey: newKey)
+         #expect(same == saved)
+         let explicit = service.openClawSignInCredentials(base: base, token: "new", bootstrapToken: nil, password: nil, pendingKey: newKey)
++        #expect(explicit.tlsFingerprint == saved.tlsFingerprint)
++        #expect(account.withoutSession.signedOutClawPin == saved.tlsFingerprint)
+         #expect(explicit.deviceToken == nil && explicit.token == "new" && explicit.devicePrivateKey == savedKey)
+         let other = try #require(URL(string: "https://claw.example.com/two"))
+         let fresh = service.openClawSignInCredentials(base: other, token: nil, bootstrapToken: nil, password: nil, pendingKey: newKey)
++        #expect(fresh.tlsFingerprint == nil)
+         #expect(fresh.deviceToken == nil && fresh.devicePrivateKey == newKey)
+         let lan = try #require(URL(string: "http://gateway.local:18789"))
+         let limited = service.openClawSignInCredentials(base: lan, token: nil, bootstrapToken: "code", password: nil, pendingKey: newKey)

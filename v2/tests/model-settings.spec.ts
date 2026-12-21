@@ -124,19 +124,25 @@ test('the inline model selector and saved model preview honor the preference to 
       await (await setting('Wait for models')).click()
       await page.keyboard.press('Escape')
     }
-    let release:(()=>void)|undefined
-    server.answer=(profile,method,q)=>method==='model.options'&&profile==='jasper'?new Promise(resolve=>{
-      release=()=>resolve(original(profile,method,q))
-    }):original(profile,method,q)
+    // The sidebar and the picker can both request a catalog. Hold every
+    // read until the preview is checked, then let all of them finish.
+    let requested = false
+    let release!: () => void
+    const ready = new Promise<void>(resolve => { release = resolve })
+    server.answer=(profile,method,q)=>{
+      if (method !== 'model.options' || profile !== 'jasper') return original(profile,method,q)
+      requested = true
+      return ready.then(() => original(profile,method,q))
+    }
     await open.click()
     try{
-      await expect.poll(()=>!!release).toBe(true)
+      await expect.poll(()=>requested).toBe(true)
       const list=panel.locator('.model-list')
       await expect(list).toHaveAttribute('aria-busy','true')
       const review=panel.locator('.model-choice[title="review"]')
       await expect(review).toHaveCount(wait?0:1)
       if(!wait)await expect(list).toHaveAttribute('inert','')
-    }finally{release?.()}
+    }finally{release()}
     await expect(panel.getByRole('button',{name:'review',exact:true})).toBeVisible()
     await page.keyboard.press('Escape')
   }

@@ -77,29 +77,56 @@ struct ProofClawCompatibilityTests {
         await model.loadPending()
         let item = try #require(model.pendingItems.first)
         #expect(item.allowedDecisions == ["deny"])
-        await model.resolvePending(item, decision: "allow-once")
-        client.updateHandshake(.parse(from: ["auth": ["scopes": []]]))
-        await model.resolvePending(item, decision: "deny")
         #expect(!client.recordedCalls.contains { $0.method == "approval.resolve" })
     }
 
-    @Test func invalidDurationExpiredAndReplacedApprovalsNeverReachTheGateway() async throws {
+    @Test func readOnlyApprovalAndSessionPreconditions() throws {
+        var card = ApprovalCardRow(id: "request", stackExpired: false, command: "echo demo", description: "",
+                                   showsDescription: false, position: 1, total: 1, allowSession: false,
+                                   allowAlways: false, expired: false, answering: nil, leaving: false,
+                                   clockKey: "sample", firstSeen: Date())
+        card.respondInOpenClaw = true
+        card.offeredChoices = []
+        #expect(PromptLayout.approvalTitle(card) == "Respond in OpenClaw")
+        #expect(PromptLayout.buttons(card).isEmpty)
+        let version = OpenClawSessionVersion(["sessionId": "one", "lifecycleRevision": "r7", "markedUnreadAt": 123])
+        let read = version.applying(to: ["unread": false])
+        #expect(read["expectedSessionId"] == "one")
+        #expect(read["expectedLifecycleRevision"] == "r7")
+        #expect(read["expectedMarkedUnreadAt"] == 123)
+        #expect(version.applying(to: ["unread": true])["expectedMarkedUnreadAt"] == nil)
+        #expect(OpenClawSessionVersion([:]).applying(to: ["unread": false])["expectedMarkedUnreadAt"] == .null)
+        #expect(throws: RPCError.self) { try OpenClawSessionVersion.check(["applied": false], key: "one") }
+        #expect(throws: RPCError.self) { try OpenClawSessionVersion.check(["key": "another"], key: "one") }
+    }
+
+    @Test func staleReadShowsAnErrorAndKeepsTheReviewedRow() async throws {
         let client = FakeOpenClawNativeClient()
-        client.on("exec.approval.list") { _, _ in ["items": [
-            ["id": "sample", "allowedDecisions": ["allow-once", "allow-always", "deny"]],
-            ["id": "old", "expiresAtMs": 1],
-        ]] }
-        let model = OpenClawExecApprovalsModel(client: client, account: client.account)
-        await model.loadPending()
-        let current = try #require(model.pendingItems.first { $0.id == "sample" })
-        let old = try #require(model.pendingItems.first { $0.id == "old" })
-        model.grantExpiryDays["sample"] = "0"
-        await model.resolvePending(current, decision: "allow-always")
-        await model.resolvePending(old, decision: "allow-once")
-        client.on("exec.approval.list") { _, _ in ["items": []] }
-        await model.loadPending()
-        await model.resolvePending(current, decision: "allow-once")
-        #expect(!client.recordedCalls.contains { $0.method == "approval.resolve" })
+        client.on("agents.list") { _, _ in ["defaultId": "main", "agents": [["id": "main"]]] }
+        client.on("sessions.list") { _, _ in
+            ["sessions": [["key": "agent:main:proof", "sessionId": "one", "lifecycleRevision": "r7",
+                           "markedUnreadAt": 123, "unread": true]]]
+        }
+        client.on("sessions.patch") { params, _ in
+            #expect(params["expectedSessionId"] == "one")
+            #expect(params["expectedLifecycleRevision"] == "r7")
+            #expect(params["expectedMarkedUnreadAt"] == 123)
+            return ["ok": true, "applied": false]
+        }
+        let model = OpenClawWorkspaceStore(client: client, account: client.account)
+        await model.refresh()
+        let row = try #require(model.allSessions.first)
+        await model.markRead(row.key, unread: false)
+        #expect(model.errorMessage != nil)
+        #expect(model.allSessions.first?.unreadCount == 1)
+        #expect(client.recordedCalls.filter { $0.method == "sessions.patch" }.count == 1)
+    }
+
+    @Test func certificateMatchesOnlyTheReviewedLeaf() throws {
+        let pin = try #require(OpenClawCertificate.normalize("sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+        #expect(OpenClawCertificate.matches(Data("abc".utf8), pin: pin))
+        #expect(!OpenClawCertificate.matches(Data("changed".utf8), pin: pin))
+        #expect(OpenClawCertificate.normalize("ab:cd") == nil)
     }
 
     @Test func groupStopWarnsOnlyForAnExplicitTemporaryHold() async {

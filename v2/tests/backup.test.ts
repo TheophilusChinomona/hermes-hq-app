@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { backupDefaults, backupLimit, chooseBackup, readBackup, writeBackup } from '../src/shared/backup'
+import { clawPlaces } from '../src/shared/clawSections'
 
 const native = ['quick-actions', 'artifacts', 'terminal']
 function doc(preferences: unknown) {
@@ -128,4 +129,16 @@ test('invalid backups cannot set permissions, arbitrary paths, unknown routes or
   )
   assert.equal(preview.ignored, 5)
   assert.deepEqual(chooseBackup({}, preview, ['appearance', 'layout', 'destinations']), { theme: 'dark' })
+})
+test('all OpenClaw iOS page IDs map to openclaw:* pins and gateway config files redirect cleanly', () => {
+  const clawKeys = Object.keys(clawPlaces).filter((k) => k.startsWith('openclaw:'))
+  assert.ok(clawKeys.length >= 24)
+  const iosPins = clawKeys.map((k) => 'page.openclaw-' + k.slice(9))
+  const preview = readBackup(JSON.stringify({ 'hqn.tabOrder': iosPins }), clawKeys)
+  assert.deepEqual(preview.destinations.nativePins, clawKeys)
+  assert.equal(preview.destinations.unavailablePins, undefined)
+  assert.throws(
+    () => readBackup(JSON.stringify({ model: { default: 'demo' }, approvals: { mode: 'manual' } }), native),
+    /Gateway settings backup/,
+  )
 })

@@ -4,6 +4,7 @@ import { Phone } from '../electron/phone'
 import { samplehost, phoneID, phoneWebhook } from '../electron/samplehost'
 import { record } from '../src/shared/identity'
 import { phoneProposal, phoneResult, phoneNumber, type PhoneChoices } from '../src/shared/phone'
+import { cardsFor } from '../src/shared/chatCards'
 import { allowsRead } from '../src/shared/readOnly'
 import { PhoneFixture, testPhoneKey, bodyOf } from './support/samplehost'
 const profile = 'jasper',
@@ -201,6 +202,19 @@ test('An encrypted record resumes the correct chat, answers duplicate questions 
   assert.equal(end.summary, 'The shop has a Monday opening.')
   assert.doesNotMatch(phoneResult(end), /parking/)
   assert.match(phoneResult(end, true), /parking/)
+  for (const includeTranscript of [false, true]) {
+    const cards = cardsFor({
+      id: 'row:call-' + includeTranscript,
+      role: 'user',
+      text: phoneResult(end, includeTranscript),
+      time: Date.now(),
+    })
+    assert.equal(cards.length, 1)
+    assert.equal(cards[0].kind, 'call')
+    assert.equal(cards[0].title, end.name || end.to)
+    assert.equal(cards[0].body, end.summary)
+    assert.ok(cards[0].details?.includes(end.purpose))
+  }
   assert.equal(service.count, 1)
   state.writable = true
   await phone.run({ profile, action: 'disconnect' })
@@ -265,4 +279,63 @@ test('Busy, declined, voicemail and no answer use the correct leg and ignore a f
     assert.equal(result.call?.state, expected)
     assert.deepEqual(result.call?.transcript, [])
   }
+})
+
+test('samplehost receives only the names and excerpt approved in this call review, without retaining the excerpt', async () => {
+  for (const approved of [false,true]) {
+    const {phone,service,state,dial} = await example()
+    const extra = { botName:'Jasper', calleeName:'Unreviewed', chatContext:'Use the green room.',
+      shareNames:approved, shareContext:approved }
+    const result = await phone.run({...scope,action:'review',plan:{...plan,...extra}})
+    assert.equal(result.review!.items.join('\n').includes(extra.chatContext),approved)
+    await dial(result.review!.token)
+    const instructions = String(record(bodyOf(service,'calls').assistant).instructions)
+    for (const value of [plan.name, extra.botName, extra.chatContext])
+      assert.equal(instructions.includes(value),approved)
+    assert.ok(!instructions.includes(extra.calleeName))
+    assert.ok(!state.disk.includes(extra.chatContext))
+  }
+})
+
+test('realtime model setup warns at both reviews without placing a call', async () => {
+  const { phone, service } = await example(false)
+  service.assistant.model = 'gpt-realtime'
+  const setup = (await phone.run({ profile, action: 'prepare', choices })).review!
+  assert.match(setup.items.join(' '), /Realtime models/)
+  await phone.run({ profile, action: 'apply', token: setup.token })
+  const call = (await phone.run({ ...scope, action: 'review', plan })).review!
+  assert.match(call.items.join(' '), /Realtime models/)
+  assert.equal(service.count, 0)
+})
+
+test('end while dialing waits for the matching call handle and never redials', async () => {
+  const { phone, service, dial } = await example()
+  const fetch = service.fetch
+  let resume!: () => void, started!: () => void
+  const sent = new Promise<void>(resolve => { started = resolve })
+  const pending = new Promise<void>(resolve => { resume = resolve })
+  service.fetch = async (url, init) => {
+    if (String(url).endsWith('/calls')) { started(); await pending }
+    return fetch(url, init)
+  }
+  const result = dial()
+  await sent
+  const row = (await phone.run({ ...scope, action: 'history' })).calls![0]
+  assert.equal(row.state, 'dialing')
+  for (let i = 0; i < 2; i++) await phone.run({ ...scope, action: 'hangup', id: row.id })
+  resume()
+  await result
+  assert.equal(service.alive, false)
+  assert.equal(service.count, 1)
+})
+
+test('assistant tuning is reviewed and applied independently from dialing and recording', async () => {
+  const { service, phone } = await example()
+  const review = await phone.run({ profile, action: 'prepare', choices: { ...choices, optimize: true } })
+  assert.match(review.review!.items.join(' '), /Optimize this shared assistant/)
+  assert.equal(Reflect.get(service.assistant,'transcription'), undefined)
+  await phone.run({ profile, action: 'apply', token: review.review!.token })
+  assert.equal(Reflect.get(service.assistant,'transcription').model, 'deepgram/flux')
+  assert.deepEqual(service.assistant.telephony_settings.recording_settings, { enabled:false, channels:'dual' })
+  assert.equal(service.count, 0)
 })

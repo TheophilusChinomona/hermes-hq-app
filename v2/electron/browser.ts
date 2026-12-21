@@ -301,6 +301,24 @@ export class ChatBrowser {
   }
 
   private logins=new BrowserLogins()
+  async snapshot(target: {id: string; scope: string; document: number; url: string}) {
+    const tab = this.tabs.get(target.id)
+    const win = this.getWindow()
+    if (!tab || !win) throw Error('Open the page in this chat first.')
+    const web = tab.view.webContents
+    const check = () => {
+      if (win.isDestroyed() || !win.isVisible() || win.isMinimized() || this.active !== tab ||
+          tab.scope !== target.scope || tab.document !== target.document || !tab.token ||
+          tab.preview || tab.detached || this.busy.has(tab) || web.isDestroyed() ||
+          web.isLoadingMainFrame() || web.getURL() !== target.url || !browserURL(target.url))
+        throw Error('The page changed. Review it and try again.')
+    }
+    check()
+    const image = await web.capturePage()
+    check()
+    if (image.isEmpty()) throw Error('No screenshot available. Try again after the page loads.')
+    return Uint8Array.from(image.toPNG()).buffer
+  }
   async login(target:LoginTarget&{handle:string},connect:(profile:string)=>GatewayClient){
     const tab=this.tabs.get(target.id)
     const owner=tab&&this.scopes.get(tab.scope)?.owner

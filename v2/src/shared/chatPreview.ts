@@ -38,6 +38,14 @@ export function unreadMessages(rows: Message[]) {
   return messages
 }
 
+// An incomplete local transcript can start with the answer to a Bot DM.
+// Only an exact match can veto an alert. Older history may lag the socket.
+export function replyForPerson(rows: Message[], id:string, text:string) {
+  const last=rows.findLast(m=>m.role==='assistant' && !m.pending && !m.commentary)
+  if(!last || (id.startsWith('row:') ? id!==last.id : !text || last.text!==text))return true
+  return unreadMessages(rows).some(m=>m.id===last.id)
+}
+
 export function unreadTime(rows: Message[], more: boolean) {
   const last = unreadMessages(rows).at(-1)
   // Unknown times or incomplete history cannot disprove a new reply.

@@ -157,3 +157,27 @@ test('unread work in a closed gateway uses only its roster and respects manual m
   await bg.refresh('studio')
   assert.deepEqual(bg.last('studio')?.bots.map(b => b.unread), [0, 1, 0, 0, 1, 1])
 })
+
+test('a Cloud stop retires the reader even during a read, and system wake cannot restart it', async t => {
+  let connects = 0
+  let finish!: (value:unknown) => void
+  const waiting = new Promise(resolve => {finish=resolve})
+  const background = new BackgroundGateways(() => () => ({
+    start() { connects++ }, drain() {}, kill() {},
+    request: async () => waiting,
+  }) as unknown as GatewayClient, () => {})
+  t.after(() => background.quit())
+  background.option('team',true)
+  background.closed('team',[])
+  const pending = background.refresh('team')
+  background.sleepChanged('team',true)
+  finish({profiles:[row('ivy')]})
+  await pending
+  background.wake()
+  assert.deepEqual(background.last('team'),{state:'offline',bots:[]})
+  assert.equal(connects,1)
+  background.sleepChanged('team',false)
+  await background.refresh('team')
+  assert.equal(connects,2)
+  assert.equal(background.last('team')?.state,'online')
+})

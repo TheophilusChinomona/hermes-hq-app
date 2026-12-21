@@ -339,7 +339,8 @@
 .quick-model strong { display: block; }
 .quick-thinking .model-heading { padding-block: 14px 0; }
 .quick-thinking .dialog-close { top: 14px; }
-.quick-thinking .model-settings { margin-top: 0; border: 0; }
+.quick-thinking .model-settings { margin-top: 0; border: 0; flex-shrink: 1; min-height: 0; overflow-y: auto; }
+.quick-thinking .model-settings .select { max-width: 100%; }
 .quick-thinking .effort-scale { flex-wrap: wrap; }
 .quick-thinking .effort-scale label { min-width: 42px; }
 .quick-thinking .effort-scale label:has(:checked) {

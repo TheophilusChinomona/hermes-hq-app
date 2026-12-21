@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { ViewMenu, type Action } from './ui'
 import { swatches } from '../shared/types'
+import { workIcons } from './WorkSymbols'
 import { taskTones } from '../icons/catalog'
 import type { TaskList } from '../shared/tasks'
 import type { TaskView } from '../shared/taskViews'
@@ -79,14 +80,15 @@ export function TaskNavigation({
       action: () => switchView(key),
     }
   }
-  const lists: Item[] = (list.sections ?? []).map((l) =>
-    item(
+  const lists: Item[] = (list.sections ?? []).map((l) => {
+    const Icon = workIcons.get(l.icon || '') || List
+    return item(
       `list:${l.id}`,
       l.name,
-      <List size={17} style={{ color: colors.get(l.color || '') }} />,
+      <Icon size={17} style={{ color: colors.get(l.color || '') }} />,
       counts.get(l.id),
-    ),
-  )
+    )
+  })
   if (list.sections && newList)
     lists.push({
       key: 'new',

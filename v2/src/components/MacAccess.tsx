@@ -8,6 +8,7 @@ import {
   ListChecks,
   Mail,
   MapPin,
+  Music,
   RefreshCw,
 } from 'lucide-react'
 import { errorText } from '../shared/identity'
@@ -34,6 +35,7 @@ const icons = {
   location: MapPin,
   photos: Images,
   drafts: Mail,
+  music: Music,
 }
 const outcome = {
   answered: 'Answered',
@@ -201,6 +203,9 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
               <Row detail={d.profile + ' · ' + date(d.at)}>{d.subject || 'No subject'}</Row>
               <Row detail={d.to.join(', ')}>To</Row>
               {d.cc.length > 0 && <Row detail={d.cc.join(', ')}>Cc</Row>}
+              {d.attachments?.map(file => (
+                <Row key={file.name} detail={file.bytes.toLocaleString() + ' bytes'}>{file.name}</Row>
+              ))}
               <div className="mac-letter" tabIndex={0}>
                 {d.body}
               </div>

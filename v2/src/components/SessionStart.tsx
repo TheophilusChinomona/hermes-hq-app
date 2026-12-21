@@ -5,7 +5,8 @@ import { projectKey } from '../shared/projectChats'
 import type { Bot, Thread } from '../shared/types'
 import { changeSessionDraft, modal, openAgent, openSessionDraft, pref, set, toast, useHQ } from '../store'
 import { canStartChat } from '../shared/chatStarters'
-import { setMainBot } from './ChatKeys'
+import { localMainBot } from '../shared/mainBot'
+import { setNewChatBot } from './ChatKeys'
 import { Face } from './Face'
 import { anchor, Button, Menu, type Action, type MenuPoint, useResource } from './ui'
 import './sessionStart.css'
@@ -40,8 +41,7 @@ function SessionArt({ bots }: { bots: Bot[] }) {
 
 export function SessionHeading({ bot }: { bot?: Bot }) {
   const bots = useHQ((s) => s.bots)
-  const profile = useHQ((s) => s.prefs.newChatKey?.profile)
-  const main = mainBotProfile(bots, profile)
+  const main = useHQ(localMainBot)
   const available = bots.filter((b) => !b.members && !b.hidden)
   const key = useHQ((s) => s.key)
   const hide = useHQ((s) => s.prefs.hideChatIntro)
@@ -95,7 +95,7 @@ export function SessionOptions({ bot, thread }: { bot?: Bot; thread?: Thread }) 
   const nameable = useHQ((s) => s.host?.engine !== 'openclaw' && !s.host?.readOnly)
   const locked = useHQ((s) => !!s.recording || !!s.host?.readOnly)
   function choose(profile: string) {
-    setMainBot(profile)
+    setNewChatBot(profile)
     if (
       thread &&
       (!canStartChat(thread) || thread.draftTitle || thread.draftProject || thread.modelOverride)

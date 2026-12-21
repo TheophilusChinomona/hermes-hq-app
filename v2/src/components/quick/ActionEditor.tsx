@@ -1,3 +1,4 @@
+import {workSymbols} from '../WorkSymbols'
 import {ordinaryChat} from '../../shared/sessionVisibility'
 import {useState} from 'react'
 import {ArrowDown,ArrowUp,X} from 'lucide-react'
@@ -6,7 +7,6 @@ import {get,useHQ} from '../../store'
 import {actionNames,botTargets,createAction,jobKey,liveKinds,presets,quickColors,quickSizes,routineIssue,stepIssue,stepKinds,tag,verifiedLink,
  type QuickAction,type QuickKind,type QuickStep} from '../../shared/quickActions'
 import {destinations,workPages} from '../../workspace'
-import {isRemote} from '../../shared/availability'
 import {tileName} from '../../shared/tiles'
 import {storedId,string} from '../../shared/identity'
 import {folderHint} from '../../shared/folderPreferences'
@@ -137,7 +137,6 @@ export function ActionEditor({source,close,save}:{source:QuickAction;close:()=>v
  const set=(changes:Partial<QuickAction>)=>{edit(current=>({...current,...changes}));fail('')}
  const {pages}=useHQ(s=>s.prefs.quickBoard)
  const host=useHQ(s=>s.host)
- const remote=isRemote(host)
  const mismatch=gatewayIssue(a,host?.gatewayId,useHQ(s=>s.quickNativeGateway))
  const gateway=host?.gatewayName||'This Mac'
  if(mismatch)return <Dialog label="Review gateway" className="qa-dialog" onClose={close} header
@@ -168,13 +167,12 @@ export function ActionEditor({source,close,save}:{source:QuickAction;close:()=>v
    <label>Action name<input data-focus value={a.name} maxLength={80} onChange={e=>set({name:e.target.value})}/></label>
    {a.gatewayId&&<p>Gateway · {gateway}</p>}
    {a.kind==='routine'?<Steps a={a} set={set}/>:<><Target a={a} set={set}/><MoreTargets a={a} set={set}/></>}
-   {remote && ['usage','tasks','goal','kanban','run-job','add-task'].includes(a.kind)&& <p>Needs Local Hermes. You can keep the action here and edit it later.</p>}
    <div className="qa-pair">
     <Choices label="Page" items={pages.map(p=>[p.id,p.name])} value={a.pageId||'main'} change={v=>set({pageId:v||'main'})}/>
     <Choices label="Size" items={Object.entries(quickSizes)} value={favoriteSize(a)}
       change={size=>set({size:(size||'small') as QuickAction['size'],wide:['wide','large','banner','extra-large'].includes(size),short:size==='mini'})}/>
     <Choices label="Color" items={quickColors.map(c=>[c,c[0].toUpperCase()+c.slice(1)])} value={a.color} change={color=>set({color:color||'accent'})}/>
-    <Choices label="Icon" items={[...(a.symbol&&!['bolt.fill','star.fill','bubble.left.fill','heart.fill','briefcase.fill','house.fill','calendar','globe','wand.and.stars'].includes(a.symbol)?[[a.symbol,'Original'] as [string,string]]:[]),['bolt.fill','Bolt'],['star.fill','Star'],['bubble.left.fill','Chat'],['heart.fill','Heart'],['briefcase.fill','Work'],['house.fill','Home'],['calendar','Calendar'],['globe','Web'],['wand.and.stars','Wand']]} value={a.symbol} change={symbol=>set({symbol:symbol||'bolt.fill'})}/>
+    <Choices label="Icon" items={workSymbols} value={a.symbol} change={symbol=>set({symbol:symbol||'bolt.fill'})}/>
    </div>
    {error&&<Feedback loading={false} error={string(error)}/>}
   </div>

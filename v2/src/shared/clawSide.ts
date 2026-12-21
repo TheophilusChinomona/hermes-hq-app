@@ -1,11 +1,10 @@
 export type SideScope = { profile: string; sid: string }
-export type SideRequest = SideScope &
-  (
-    | { action: 'history' }
-    | { action: 'ask'; question: string; selection?: string }
-    | { action: 'retry'; id: string }
-    | { action: 'clear'; revision: string }
-  )
+export type SideRequest = SideScope & SideAction
+export type SideAction =
+  | { action: 'history' }
+  | { action: 'ask'; question: string; selection?: string }
+  | { action: 'retry'; id: string }
+  | { action: 'clear'; revision: string }
 export type SideTurn = {
   id: string
   question: string

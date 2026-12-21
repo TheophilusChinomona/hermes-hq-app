@@ -1,3 +1,4 @@
+import { canReturnToSearch, returnToSearch } from '../../searchReturn'
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import {
   Monitor,
@@ -11,6 +12,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import {
+  fieldLabel,
   pages,
   settingsPageLabels,
   offlinePages,
@@ -27,7 +29,7 @@ import {
   type SettingsRoute,
   type SettingsTab,
 } from '../../store'
-import { nativeGroups } from '../../shared/native'
+import { desktopGroups as nativeGroups } from '../../shared/clawSections'
 import { clawPlaces } from '../../shared/clawSections'
 import { pinIcon } from '../NavigationIcon'
 import { configurationIcon, preferenceIcons } from '../SettingsIcons'
@@ -159,7 +161,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
   const [blocker, protect] = useState<Blocker>()
   const [stale, invalidate] = useState(false)
   const [narrowList, expand] = useState(false)
-  const [previous, history] = useState<SettingsRoute[]>([])
+  const [previous, history] = useState<{ route: SettingsRoute; restore?: () => void }[]>([])
   const scroll = useRef<HTMLDivElement>(null)
   const config = useConfig(bot.id, route.page === 'settings')
   const dirty = config.changed.length > 0
@@ -215,6 +217,9 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
   const title =
     route.page === 'preferences'
       ? (current?.name ?? route.tab)
+      : route.page === 'system' && route.query === 'gateway-usage' ? 'Usage'
+      : remote && route.page === 'system' && route.query?.startsWith('schema/') ? 'Gateway settings'
+      : route.page === 'extensions' && route.query === 'hq-updates' ? 'HQ add-on updates'
       : route.page === 'extensions' && route.query === 'updates'
         ? 'Plugin updates'
         : route.page === 'extensions' && route.query === 'pages'
@@ -258,10 +263,20 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
     if (blocker || (all && dirty)) setDiscard({ action, all })
     else action()
   }
-  function visit(next: SettingsRoute) {
+  function visit(next: SettingsRoute, restore?: () => void) {
+    const remember = () => history(stack => [...stack.slice(-12), { route, restore }])
     if (same(route, next) && !reviewOpen) {
       // A search can target another field on the page that is already open.
-      if (next.page === 'preferences' && (next.focus || (route.page === 'preferences' && route.focus))) {
+      if (restore) {
+        const reveal = () => {
+          remember()
+          select({ ...next })
+          expand(false)
+        }
+        // Device Access remounts the editor when the focused permission changes.
+        if (next.page === 'preferences' && next.tab === 'Device Access') guard(reveal)
+        else reveal()
+      } else if (next.page === 'preferences' && (next.focus || (route.page === 'preferences' && route.focus))) {
         guard(() => {
           select(next)
           expand(false)
@@ -270,7 +285,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
       return
     }
     guard(() => {
-      if (!same(route, next)) history((stack) => [...stack.slice(-12), route])
+      if (!same(route, next)) remember()
       config.clearNotice()
       select(next)
       showReview(false)
@@ -315,10 +330,16 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
       }
       if (previous.length) {
         config.clearNotice()
-        select(previous.at(-1)!)
+        const entry = previous.at(-1)!
+        select(entry.route)
+        if (entry.restore) {
+          entry.restore()
+          focusSearch.current = true
+          expand(window.matchMedia('(max-width: 800px)').matches)
+        }
         history(previous.slice(0, -1))
-      }
-    })
+      } else if (canReturnToSearch()) returnToSearch()
+    }, !previous.length && !reviewOpen)
   const leave = (action: () => void) => guard(action, true)
   // Browse all Bots can open a chat in this window while Settings is underneath it.
   useLayoutEffect(() => {
@@ -336,10 +357,23 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
     const body = scroll.current
     if (!body) return
     body.scrollTop = 0
-    if (route.page === 'preferences' && route.focus && !reviewOpen) {
-      const label = CSS.escape(route.focus)
+    if (focusSearch.current) return
+    const focus = route.page === 'preferences' ? route.focus :
+      route.page === 'settings' && !query?.startsWith('#') ? query :
+      route.page === 'system' && query?.startsWith('schema/') ? query.slice(7) :
+      route.page === 'extensions' && query === 'plugins' ? 'Plugins' :
+      route.page === 'session' && query === 'reasoning' ? 'Conversation reasoning' :
+      route.page === 'session' && query === 'context' ? 'Context window' :
+      route.page === 'session' && query === 'approvals' ? 'Approvals' : undefined
+    if (focus && !reviewOpen) {
+      const label = CSS.escape(focus)
       const find = () => {
-        const control = body.querySelector<HTMLElement>(
+        const key = body.querySelector(`[data-prerequisite="${label}"]`) ? 'terminal.backend' : label
+        const item = route.page === 'settings' ? body.querySelector<HTMLElement>(`[data-key="${key}"]`) : null
+        const control = route.page === 'settings' ?
+          item?.querySelector<HTMLElement>(`[aria-label="${CSS.escape(fieldLabel(focus))}"]:enabled, input:checked`) ??
+          item?.querySelector<HTMLElement>('input:enabled, select:enabled, textarea:enabled, button:enabled') ?? item :
+          body.querySelector<HTMLElement>(
           `[aria-label="${label}"],[data-setting-focus="${label}"]`,
         )
         if (!control || control.matches(':disabled')) return false
@@ -373,7 +407,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
     if (!dirty) showReview(false)
   }, [dirty])
   useEffect(() => {
-    if (narrowList && focusSearch.current) {
+    if (focusSearch.current) {
       focusSearch.current = false
       nav.current?.querySelector<HTMLInputElement>('.settings-finder input')?.select()
     } else if (narrowList) {
@@ -462,7 +496,9 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
           {local ? (
             destinations
           ) : (
-            <SettingsFinder groups={groups} bot={bot.name} visit={visit}>
+            <SettingsFinder groups={groups} bot={bot.name} profile={bot.id} visit={visit}
+              chat={!window.hq.utility && t?.profile === bot.id && t.sid && !t.readonly && !t.error ? t : undefined}
+              openList={list => leave(() => modal(list, bot.id))}>
               {destinations}
             </SettingsFinder>
           )}
@@ -483,10 +519,11 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
               onClick={() => expand(!narrowList)}
               plain
             />
-            {(!!previous.length || reviewOpen) && (
+            {(!!previous.length || reviewOpen || canReturnToSearch()) && (
               <Button
                 icon={ArrowLeft}
-                label="Go back"
+                data-search-back={(!narrowList && !discard) || undefined}
+                label={!previous.length && !reviewOpen ? 'Back to search' : 'Go back'}
                 plain
                 size={16}
                 onClick={back}

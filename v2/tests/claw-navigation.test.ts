@@ -7,7 +7,7 @@ import {
   clawSections,
   relatedClawTools,
 } from '../src/shared/clawSections'
-import { nativeGroups } from '../src/shared/native'
+import { desktopGroups as nativeGroups } from '../src/shared/clawSections'
 import { railAvailable, pinChange, visibleRail } from '../src/shared/rail'
 import { canOpenAgent } from '../src/shared/availability'
 import { matchWords } from '../src/shared/agent'

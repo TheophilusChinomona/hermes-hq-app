@@ -29,37 +29,14 @@ function frame(video:HTMLVideoElement,file:Attachment) {
 }
 export function VideoThumb({file}:{file:Attachment}){
   const [image,setImage]=useState(()=>frames.get(file))
-  const marker=useRef<HTMLSpanElement>(null)
   useEffect(()=>{
     setImage(frames.get(file))
-    const path=file.path
-    if(!marker.current||!path||file.cached||file.missing||file.roomFile||frames.has(file))return
-    let done=false,clip:HTMLVideoElement|undefined,source:FilePreview|undefined
-    function clear(){
-      if(clip){clip.onloadeddata=null;clip.onerror=null;clip.removeAttribute('src');clip.load();clip=undefined}
-      releasePreview(source)
-      source=undefined
-    }
     const listener=(event:Event)=>{if((event as CustomEvent).detail===file)setImage(frames.get(file))}
     document.addEventListener('hq-video-frame',listener)
-    const observer=new IntersectionObserver(entries=>{
-      if(!entries.some(e=>e.isIntersecting))return
-      observer.disconnect()
-      void window.hq.call('mediaThumb',{id:file.id,path}).then(data=>{
-        if(done||!data?.data){releasePreview(data);return}
-        source=data
-        clip=document.createElement('video')
-        clip.muted=true
-        clip.crossOrigin='anonymous'
-        clip.onloadeddata=()=>{if(clip)frame(clip,file);clear()}
-        clip.onerror=clear
-        clip.src=data.data
-      }).catch(()=>{})
-    })
-    observer.observe(marker.current)
-    return ()=>{done=true;observer.disconnect();document.removeEventListener('hq-video-frame',listener);clear()}
+    return ()=>document.removeEventListener('hq-video-frame',listener)
   },[file])
-  return <span ref={marker} className="video-thumb">{image?<img alt="" src={image}/>:<Film size={21}/>}</span>
+  // The surrounding attachment button opens MediaPlayer on explicit activation.
+  return <span className="video-thumb">{image && image===frames.get(file)?<img alt="" src={image}/>:<Film size={21}/>}</span>
 }
 
 export function MediaPlayer({file,preview,onDetach}:{file:Attachment;preview:FilePreview;onDetach?:()=>void}){

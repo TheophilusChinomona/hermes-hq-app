@@ -48,6 +48,7 @@ export function macPrivacy(kind: AccessKind) {
     reminders: 'Reminders',
     photos: 'Photos',
     contacts: 'Contacts',
+    music: 'Automation',
     drafts: '',
   }[kind]
   if (!pane) throw Error('Choose an available permission.')

@@ -1,0 +1,901 @@
+diff --git a/App/Browser/PreviewActEngine.swift b/App/Browser/PreviewActEngine.swift
+index 4562fa9..f37bf5a 100644
+--- a/App/Browser/PreviewActEngine.swift
++++ b/App/Browser/PreviewActEngine.swift
+@@ -681,6 +681,9 @@ enum PreviewActEngine {
+     const target = resolveTarget();
+     if (target.error || !target.el) return fail(target.error || 'No target.');
+     const el = target.el;
++    if (el.closest('input[type=password],input[type=file],input[type=hidden],[autocomplete*="password"],[autocomplete^="cc-"],[autocomplete="one-time-code"],[data-private]')) {
++      return fail('This field is private.');
++    }
+     holder.aimed = el;
+ 
+     if (typeof el.scrollIntoView === 'function') {
+@@ -789,3 +792,29 @@ enum PreviewActEngine {
+     return fail('Unknown action: ' + kind);
+     """#
+ }
++
++// nil rejects the request. An empty description needs only the current page grant.
++nonisolated enum PreviewActionPolicy {
++    static func review(_ action: String, _ params: JSONValue) -> String? {
++        guard params["vault"] == nil, params["expression"] == nil,
++              params["allow_shortcut"] == nil, params["allowShortcut"] == nil else { return nil }
++        let ref = params["ref"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++        let selector = params["selector"]?.string ?? ""
++        guard ref.utf8.count <= 128, selector.utf8.count <= 400 else { return nil }
++        let target = ref.isEmpty ? selector : ref
++        switch action {
++        case "elements", "scroll", "pin", "hold", "unpin", "strobe": return ""
++        case "back", "forward", "reload": return action.capitalized
++        case "click", "hover": return target.isEmpty ? nil : "\(action.capitalized) on \(target)"
++        case "press":
++            guard !target.isEmpty, let key = params["key"]?.string,
++                  ["Enter","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Escape"," "].contains(key) else { return nil }
++            return "Press \(key == " " ? "Space" : key) on \(target)"
++        case "type":
++            guard !target.isEmpty, let text = params["text"]?.string, !text.isEmpty, text.utf8.count <= 4000,
++                  params["submit"] == nil || params["submit"]?.bool != nil else { return nil }
++            return "Type “\(text)”" + (params["submit"]?.bool == true ? " and submit" : "") + " on \(target)"
++        default: return nil
++        }
++    }
++}
+diff --git a/App/Browser/PreviewTab.swift b/App/Browser/PreviewTab.swift
+index 82c1cd6..6ba9f3d 100644
+--- a/App/Browser/PreviewTab.swift
++++ b/App/Browser/PreviewTab.swift
+@@ -394,7 +394,12 @@ import WebKit
+     /// `preview.read` for `session`: the active page as JSON, or nil when no browser of that chat is open here.
+     func read(session: String, params: JSONValue) async -> String? {
+         guard let browser = activeBrowser(for: session), browser.hasLoadedPage else { return nil }
++        guard browser.sharingPage else { return PreviewActEngine.errorJSON("Ask to share the visible page first.") }
++        let generation = browser.shareGeneration
+         let page = await browser.readPage()
++        guard browser.sharingPage, browser.shareGeneration == generation, activeBrowser(for: session) === browser else {
++            return PreviewActEngine.errorJSON("The shared page changed.")
++        }
+         return Self.answer(page, start: params["start"]?.int, count: params["count"]?.int)
+     }
+ 
+@@ -412,7 +417,10 @@ import WebKit
+             )
+         }
+         guard let browser = activeBrowser(for: session) else { return nil }
+-        return await browser.performAct(params)
++        return await browser.performAct(params) { [weak self, weak browser] in
++            guard let browser else { return false }
++            return self?.activeBrowser(for: session) === browser
++        }
+     }
+ 
+     /// Desktop's read answer for one page, windowed (HA preview-reader.ts `windowText`).
+@@ -579,6 +587,65 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+         #endif
+     }
+ 
++    private var sharedURL: URL?
++    private weak var sharedTab: BrowserTab?
++    private var sharedGeneration: Int?
++    fileprivate private(set) var shareGeneration = 0
++    private var acting = false
++    private weak var reviewAlert: UIAlertController?
++    private var reviewCompletion: ((Bool) -> Void)?
++
++    fileprivate var sharingPage: Bool {
++        guard let tab = activeTab, let web = activeWeb, web.window?.windowScene?.activationState == .foregroundActive,
++              !web.isHidden, !web.isLoading, !retired, tab.pending == nil, tab.loadError == nil,
++              let url = tab.currentURL, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
++              sharedTab === tab, sharedURL == url, sharedGeneration == tab.documentGeneration else { return false }
++        return true
++    }
++
++    private func revokePage() {
++        sharedTab = nil
++        sharedURL = nil
++        sharedGeneration = nil
++        shareGeneration &+= 1
++        reviewCompletion?(false)
++        reviewAlert?.dismiss(animated: false)
++    }
++
++    private func reviewPageAction(_ detail: String, host: String) async -> Bool {
++        guard presentedViewController == nil, reviewCompletion == nil, !Task.isCancelled else { return false }
++        let alert = UIAlertController(title: "Allow \(botName) to interact with \(host)?",
++            message: detail + "\n\nThis may change the page or send information to this site.", preferredStyle: .alert)
++        let deadline = ContinuousClock.now.advanced(by: .seconds(40))
++        let allowed: Bool = await withTaskCancellationHandler {
++            await withCheckedContinuation { continuation in
++                reviewAlert = alert
++                reviewCompletion = { [weak self] answer in
++                    self?.reviewCompletion = nil
++                    continuation.resume(returning: answer)
++                }
++                for (title, ok) in [("Cancel", false), ("Allow once", true)] {
++                    alert.addAction(UIAlertAction(title: title, style: ok ? .default : .cancel) { [weak self, weak alert] _ in
++                        guard let self, self.reviewAlert === alert else { return }
++                        self.reviewCompletion?(ok)
++                    })
++                }
++                alert.preferredAction = alert.actions.first
++                present(alert, animated: !HQMotion.reduced)
++                Task { [weak self, weak alert] in
++                    try? await Task.sleep(until: deadline, clock: .continuous)
++                    guard let self, let alert, self.reviewAlert === alert else { return }
++                    self.reviewCompletion?(false)
++                    alert.dismiss(animated: false)
++                }
++            }
++        } onCancel: { [weak self] in
++            Task { @MainActor in self?.revokePage() }
++        }
++        reviewAlert = nil
++        return allowed && !Task.isCancelled && ContinuousClock.now < deadline
++    }
++
+     private let botName: String
+     private let allowLoopback: Bool
+     private let sshPort: Int?
+@@ -715,6 +782,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+     }
+ 
+     func windowClosed() {
++        revokePage()
+         agentBannerTimer?.invalidate()
+         suspendAllMedia()
+         onDismissRequested = nil
+@@ -730,6 +798,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+         super.viewDidAppear(animated)
+         visibilityTokens.forEach(NotificationCenter.default.removeObserver)
+         visibilityTokens = AppVisibility.observeWindow(view.window) { [weak self] in
++            if self?.viewIfLoaded?.window?.windowScene?.activationState != .foregroundActive { self?.revokePage() }
+             self?.syncMediaSuspension()
+         }
+         syncMediaSuspension()
+@@ -739,6 +808,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+ 
+     override func viewDidDisappear(_ animated: Bool) {
+         super.viewDidDisappear(animated)
++        revokePage()
+         visibilityTokens.forEach(NotificationCenter.default.removeObserver)
+         visibilityTokens = []
+         suspendAllMedia()
+@@ -1059,7 +1129,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+     private func selectTab(at index: Int) {
+         guard tabs.indices.contains(index) else { return }
+         if editingAddress { addressField.resignFirstResponder(); editingAddress = false }
+-        if selectedIndex != index { activeTab?.pendingNavigation?.invalidate() }
++        if selectedIndex != index { revokePage(); activeTab?.pendingNavigation?.invalidate() }
+         selectedIndex = index
+         revealSelectedTab = true
+         chromeNotice?.removeFromSuperview()
+@@ -1106,6 +1176,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+     }
+ 
+     private func closeTab(at index: Int) {
++        if index == selectedIndex { revokePage() }
+         guard tabs.indices.contains(index) else { return }
+         if let pin = tabs[index].pin, let scope = workspaceScope?() {
+             workspace?.history.pin(pin, profile: scope.profile, enabled: false)
+@@ -1561,6 +1632,24 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+                     },
+                 ]
+                 if let url = self.activeTab?.currentURL {
++                    if let tab = self.activeTab, ["http", "https"].contains(url.scheme ?? ""), let host = url.host {
++                        let sharing = self.sharingPage
++                        let generation = tab.documentGeneration
++                        let share = UIAction(title: sharing ? "Stop Sharing Page" : "Share Page with \(self.botName)",
++                                             image: UIImage(systemName: sharing ? "eye.slash" : "eye")) { [weak self, weak tab] _ in
++                            guard let self, let tab, self.activeTab === tab, tab.documentGeneration == generation,
++                                  tab.currentURL == url else { return }
++                            self.revokePage()
++                            if !sharing {
++                                self.sharedTab = tab
++                                self.sharedURL = url
++                                self.sharedGeneration = generation
++                            }
++                            self.showChromeNotice(sharing ? "Sharing stopped" : "Sharing with \(self.botName)", below: self.moreButton)
++                        }
++                        share.subtitle = sharing ? host : "Allow reading \(host). Review interactions one at a time."
++                        items.append(share)
++                    }
+                     if self.workspaceScope?() != nil, PreviewAddress.restorable(url) {
+                         let pinned = self.activeTab?.pin != nil
+                         items.append(UIAction(title: pinned ? "Unpin Tab" : "Pin Tab Across Chats",
+@@ -2165,11 +2254,24 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+     }
+ 
+     /// Execute one `preview.act` request (`drive_preview` / `annotate_preview`) on the active page.
+-    func performAct(_ params: JSONValue) async -> String {
++    func performAct(_ params: JSONValue, stillShown: () -> Bool = { true }) async -> String {
+         guard let web = activeWeb, let tab = activeTab, tab.currentURL != nil, tab.pending == nil, tab.loadError == nil else {
+             return PreviewActEngine.errorJSON("No live page is open in the in-app browser — open one with desktop_preview first.")
+         }
+         let action = (params["action"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++        guard let review = PreviewActionPolicy.review(action, params), !acting, !Task.isCancelled,
++              sharingPage, let url = tab.currentURL, let host = url.host, stillShown() else {
++            return PreviewActEngine.errorJSON("Share the visible page and choose a supported action first.")
++        }
++        acting = true
++        defer { acting = false }
++        let generation = shareGeneration
++        if !review.isEmpty {
++            guard await reviewPageAction(review, host: host), sharingPage, generation == shareGeneration,
++                  activeWeb === web, activeTab === tab, stillShown(), !Task.isCancelled else {
++                return PreviewActEngine.errorJSON("The action was canceled or expired.")
++            }
++        }
+         let targetHint = params["ref"]?.string ?? params["selector"]?.string
+ 
+         showAgentActivity(PreviewActEngine.statusSummary(action: action, target: targetHint, botName: botName),
+@@ -2186,6 +2288,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+                 return PreviewActEngine.errorJSON("Can’t go \(action): no history item.",
+                                                   url: tab.currentURL?.absoluteString ?? "", title: web.title ?? "")
+             }
++            revokePage()
+             let generation = tab.documentGeneration
+             // Traverse the exact item we will verify. goBack/goForward may skip entries
+             // created without a user gesture. Same-document traversal can lack a load token.
+@@ -2230,6 +2333,9 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+                 in: nil,
+                 contentWorld: .defaultClient
+             )
++            guard sharingPage, shareGeneration == generation, activeTab === tab, stillShown(), !Task.isCancelled else {
++                return PreviewActEngine.errorJSON("The shared page changed.")
++            }
+             if let text = result as? String {
+                 guard sshPort != nil, let data = text.data(using: .utf8),
+                       var answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+@@ -2264,6 +2370,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
+     // MARK: WKNavigationDelegate & WKUIDelegate
+ 
+     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
++        if webView === activeWeb { revokePage() }
+         if let tab = tabs.first(where: { $0.webView === webView }) {
+             if let wait = tab.pendingNavigation, navigation == nil || navigation !== wait.navigation { wait.invalidate() }
+             tab.loadError = nil
+diff --git a/App/Chat/Viewer/HTMLPageSheet.swift b/App/Chat/Viewer/HTMLPageSheet.swift
+index c7b6989..8ffbcfd 100644
+--- a/App/Chat/Viewer/HTMLPageSheet.swift
++++ b/App/Chat/Viewer/HTMLPageSheet.swift
+@@ -323,8 +323,9 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+ 
+     /// A page's web view: the theme prelude and `window.hermes` first, nothing kept. `handler` takes the page's sends;
+     /// without one `send` answers that it can't send from here.
+-    static func makeWebView(traits: UITraitCollection, handler: WKScriptMessageHandler? = nil) -> WKWebView {
++    static func makeWebView(traits: UITraitCollection, handler: WKScriptMessageHandler? = nil, staticTile: Bool = false) -> WKWebView {
+         let config = WKWebViewConfiguration()
++        config.defaultWebpagePreferences.allowsContentJavaScript = !staticTile
+         config.websiteDataStore = .nonPersistent()
+         let content = config.userContentController
+         content.addUserScript(WebSandboxPolicy.cspMetaUserScript())
+@@ -408,8 +409,8 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+     override func viewDidLoad() {
+         super.viewDidLoad()
+         view.backgroundColor = tile?.backdrop ?? ChatPalette.page
+-        let web = Self.takeSpare(traits: traitCollection, handler: talks ? self : nil)
+-            ?? Self.makeWebView(traits: traitCollection, handler: talks ? self : nil)
++        let web = (tile == nil ? Self.takeSpare(traits: traitCollection, handler: talks ? self : nil) : nil)
++            ?? Self.makeWebView(traits: traitCollection, handler: talks ? self : nil, staticTile: tile != nil)
+         web.navigationDelegate = self
+         web.accessibilityIdentifier = "html.page"
+         // The page's window is the part of the sheet that shows, from under the title bar to above the home bar: a
+@@ -708,6 +709,10 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+                 guard !Task.isCancelled, self.webView === webView, self.file == file else { return }
+                 if let at = position as? [Double], at.contains(where: { $0 > 0 }) { self.keptScroll = at }
+             }
++            if self.tile != nil {
++                await WebSandboxPolicy.installEgressRuleList(on: webView.configuration.userContentController)
++                guard !Task.isCancelled, self.webView === webView, self.file == file else { return }
++            }
+             webView.loadPageFile(file, utf8: bytes)
+         }
+     }
+@@ -880,8 +885,50 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+     // MARK: The bar's actions
+ 
+     /// Under ⋯, read each time it opens (the file may have landed since, the view may have changed).
++    private func runTile(_ file: URL) {
++        // Freeze this exact copy for this presentation. The runner has no
++        // file access, app bridge, shared data store or navigation rights.
++        Task { [weak self] in
++            let html = await Task.detached(priority: .userInitiated) {
++                guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 2_097_152,
++                      let data = try? Data(contentsOf: file), data.count < 2_097_152 else { return String?.none }
++                return String(data: data, encoding: .utf8)
++            }.value
++            guard let self, self.file == file, viewIfLoaded?.window != nil, presentedViewController == nil else { return }
++            guard let html else { show("Choose a UTF-8 HTML tile smaller than 2 MB.", for: 5); return }
++            let screen = UIViewController()
++            screen.title = tile?.name
++            let web = InlinePageWebView(html: html) { [weak screen] in
++                var failure = UIContentUnavailableConfiguration.empty()
++                failure.text = "Couldn’t run this tile offline."
++                screen?.contentUnavailableConfiguration = failure
++            }
++            screen.view.backgroundColor = ChatPalette.page
++            screen.view.addSubview(web)
++            web.translatesAutoresizingMaskIntoConstraints = false
++            let safe = screen.view.safeAreaLayoutGuide
++            NSLayoutConstraint.activate([web.topAnchor.constraint(equalTo: safe.topAnchor),
++                                         web.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
++                                         web.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
++                                         web.bottomAnchor.constraint(equalTo: safe.bottomAnchor)])
++            screen.navigationItem.rightBarButtonItem = UIBarButtonItem(primaryAction:
++                UIAction(title: "Stop") { [weak screen, weak web] _ in
++                    web?.invalidate()
++                    screen?.dismiss(animated: !HQMotion.reduced)
++                })
++            present(UINavigationController(rootViewController: screen), animated: !HQMotion.reduced)
++        }
++    }
++
+     private func moreActions() -> [UIMenuElement] {
+         var out: [UIMenuElement] = []
++        if let tile, tile.version == nil, let file {
++            let run = UIAction(title: "Run Interactive Tile", image: UIImage(systemName: "play")) { [weak self] _ in
++                self?.runTile(file)
++            }
++            run.subtitle = "Runs scripts offline without access to HQ or chats"
++            out.append(run)
++        }
+         if let ask = askBar?.moreAction { out.append(ask) }
+         if canComment && commentsUnderMore {   // [tile-chats] checked while commenting; again turns it off
+             out.append(UIMenu(options: .displayInline, children: [
+diff --git a/App/Chat/Viewer/PageSnapshots.swift b/App/Chat/Viewer/PageSnapshots.swift
+index efb613a..1e82751 100644
+--- a/App/Chat/Viewer/PageSnapshots.swift
++++ b/App/Chat/Viewer/PageSnapshots.swift
+@@ -688,6 +688,7 @@ import WebKit
+         private var prelude: String
+         private var activeNavigation: WKNavigation?
+         private var currentFile: URL?
++        private var tilePicture = false
+ 
+         init(dark: Bool, themeKey: String, prelude: String) {
+             self.dark = dark
+@@ -764,6 +765,7 @@ import WebKit
+             content.addUserScript(WKUserScript(source: PageSnapshots.readyScript(draw: thisDraw), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+             pageSignaledReady = false
+             readySignal = nil
++            tilePicture = shape != .phone
+             currentFile = url.resolvingSymlinksInPath().standardizedFileURL
+             await WebSandboxPolicy.installEgressRuleList(on: web.configuration.userContentController)
+             let bytes = await PageEncoding.prepare(url)
+@@ -957,17 +959,19 @@ import WebKit
+         }
+ 
+         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+-                     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+-            guard let url = action.request.url else { decisionHandler(.cancel); return }
++                     preferences: WKWebpagePreferences,
++                     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
++            if tilePicture { preferences.allowsContentJavaScript = false }
++            guard let url = action.request.url else { decisionHandler(.cancel, preferences); return }
+             // Allow the idle blank unload when no snapshot navigation is active.
+-            if activeNavigation == nil, url.absoluteString == "about:blank" { decisionHandler(.allow); return }
++            if activeNavigation == nil, url.absoluteString == "about:blank" { decisionHandler(.allow, preferences); return }
+             // Only the exact page file itself (and its #anchors) may load; cancel all external/subframe navigations.
+             if url.isFileURL, let target = currentFile,
+                url.resolvingSymlinksInPath().standardizedFileURL.path == target.resolvingSymlinksInPath().standardizedFileURL.path {
+-                decisionHandler(.allow)
++                decisionHandler(.allow, preferences)
+                 return
+             }
+-            decisionHandler(.cancel)
++            decisionHandler(.cancel, preferences)
+         }
+     }
+ }
+diff --git a/App/Pages/Artifacts/ArtifactsViewController.swift b/App/Pages/Artifacts/ArtifactsViewController.swift
+index 83cd8f6..1aea4a1 100644
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -68,6 +68,8 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
+     private var hiddenObserver: NSObjectProtocol?
+     var pinPictures: PinPictures!
+     /// [live-tiles] Tiles whose pages have buttons or ask to refresh, running live (the Tiles page only).
++    var tileRequests = TileRequestDocument()
++    var tileRequestRead = UUID()
+     var liveTiles: LiveTiles?
+     private var pinsShown: [String: ArtifactPin] = [:]
+     private var pinsObserver: NSObjectProtocol?
+@@ -333,7 +335,8 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
+         if !pinnedOnly { claimStore() }
+         pinPictures = PinPictures(account: store.account, previews: previews)
+         pinPictures.onUpdate = { [weak self] id in self?.pinUpdated(id) }
+-        if pinnedOnly { liveTiles = makeLiveTiles(); watchTileForeground() }
++        // The board shows pictures. Only an explicit Run in the full tile starts scripts.
++        if pinnedOnly { watchTileForeground() }
+         previews.onUpdate = { [weak self] id in
+             if id.hasPrefix("pin:") { self?.pinUpdated(String(id.dropFirst(4))) } else { self?.previewUpdated(id) }
+         }
+@@ -489,6 +492,7 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
+         // [tiles] A tile opens on a ready web view. Pages drawn over 10 minutes ago are drawn again; a live tile
+         // reuses its file only when that draw was recent (the kept copy is what sat for hours while the app was open).
+         if pinnedOnly { HTMLPageSheet.prewarm(traits: traitCollection) }
++        if pinnedOnly { syncTileRequests() }
+         if pinnedOnly, let services { TileMaker.restorePending(accountId: store.account.id, services: services, from: self) }   // [tiles-v2]
+         if pinnedOnly { catchUpTiles(reloadAlways: true) } else { reload(animated: false) }
+         retryTransientPreviews()
+@@ -1652,6 +1656,7 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
+             var children = PinActions.viewMenu(openAll: openAll ? { [weak self] in self?.openPinnedPage() } : nil,
+                                                editTiles: dashboard ? nil : { [weak self] in self?.setEditingTiles(true) }).children
+             if dashboard {
++                if let requests = tileRequestsMenu() { children.append(requests) }
+                 let bots = services?.bots ?? []
+                 if let title = ScopeMenu.title(scope: scope, bots: bots) {
+                     let choices = ScopeMenu.make(scope: scope, bots: bots) { _ in }
+diff --git a/App/Pages/Artifacts/NewTile.swift b/App/Pages/Artifacts/NewTile.swift
+index 1a59976..8db24fe 100644
+--- a/App/Pages/Artifacts/NewTile.swift
++++ b/App/Pages/Artifacts/NewTile.swift
+@@ -484,6 +484,9 @@ final class TileMaker {
+     private weak var page: UIViewController?
+     /// [live-tiles] A button's turn ended (the opened tile reads its page again).
+     var ended: (() -> Void)?
++    private var requestKind: String?
++    private var requestPin: ArtifactPin?
++    private var sharedRequest = false
+     private var sawRunning = false
+     private var asked = Date()
+     private var watching = true
+@@ -609,6 +612,8 @@ final class TileMaker {
+         let maker = TileMaker(chat: chat, bot: bot, accountId: accountId, page: page)
+         maker.changing = (pin.id, pin.name)
+         maker.path = path
++        maker.requestPin = pin
++        maker.requestKind = "change"
+         active.append(maker)
+         // [tile-versions] The tile as it is before the bot edits it, kept if it isn't a version yet.
+         TileVersions.shared.keepSoon(pinId: pin.id, accountId: accountId, kind: .outside, what: nil)
+@@ -635,6 +640,7 @@ final class TileMaker {
+                       onPinned: ((_ pinId: String, _ name: String) -> Void)? = nil) -> TileMaker {
+         let maker = TileMaker(chat: chat, bot: bot, accountId: accountId, page: page,
+                               dashboardPage: dashboardPage, desiredSize: size)
++        maker.requestKind = "new"
+         maker.scheduleChoice = schedule
+         maker.onPinned = onPinned
+         active.append(maker)
+@@ -649,6 +655,8 @@ final class TileMaker {
+         let maker = TileMaker(chat: chat, bot: bot, accountId: accountId, page: page,
+                               dashboardPage: ArtifactPins.of(accountId: accountId).pageId(of: pin),
+                               desiredSize: pin.tileSize)
++        maker.requestKind = "duplicate"
++        maker.requestPin = pin
+         maker.customPrompt = TileJobs.duplicatePrompt(sourcePath: sourcePath, sourceName: pin.name, what: what, size: pin.tileSize)
+         maker.customDisplay = "Duplicate \(pin.name): \(what)"
+         active.append(maker)
+@@ -716,7 +724,8 @@ final class TileMaker {
+             }
+             return
+         }
+-        let prompt = customPrompt ?? (changing == nil ? Self.prompt(what, size: desiredSize, schedule: scheduleChoice) : Self.changePrompt(path: path, what: what))
++        var prompt = customPrompt ?? (changing == nil ? Self.prompt(what, size: desiredSize, schedule: scheduleChoice) : Self.changePrompt(path: path, what: what))
++        if requestKind != nil { prompt += "\n\nTile request " + id }
+         let display = customDisplay ?? (changing.map { Self.changeDisplay(name: $0.name, what: what) } ?? Self.display(what))
+         if let live = chat as? LiveChatSession {
+             live.send(prompt, display: display)
+@@ -735,6 +744,16 @@ final class TileMaker {
+     private func check() {
+         guard watching else { return }
+         persistPending()
++        if !sharedRequest, let requestKind, chat.isRunning || sawRunning,
++           let sid = (chat as? LiveChatSession)?.storedSessionId, !sid.isEmpty,
++           let board = page as? ArtifactsViewController, board.store.account.id == accountId {
++            sharedRequest = true
++            let request = TileRequestDocument.Item(id: id, profile: bot.id, kind: requestKind,
++                page: requestPin?.page ?? dashboardPage, size: (requestPin?.tileSize ?? desiredSize ?? .small).rawValue,
++                sid: sid, at: Int(asked.timeIntervalSince1970 * 1000),
++                sourceKey: requestPin.flatMap(TileRequestDocument.Item.sourceKey))
++            board.syncTileRequests(add: request)
++        }
+         if chat.isRunning { sawRunning = true; return }
+         guard sawRunning else {
+             // [tile-versions] A hidden ask refused before it ran: done, with its problem.
+diff --git a/App/Pages/Artifacts/TileRequests.swift b/App/Pages/Artifacts/TileRequests.swift
+new file mode 100644
+index 0000000..95cb1ee
+--- /dev/null
++++ b/App/Pages/Artifacts/TileRequests.swift
+@@ -0,0 +1,139 @@
++import CryptoKit
++import UIKit
++
++// The same short-lived references as electron/tileWork.ts. A received item can
++// open a chat, never start a turn, read its files or grant a preview.
++nonisolated struct TileRequestDocument: Codable, Equatable {
++    struct Item: Codable, Equatable {
++        let id, profile, kind, page, size, sid: String
++        let at: Int
++        var sourceKey: String?
++
++        static func sourceKey(_ pin: ArtifactPin) -> String? {
++            var parts = [pin.profile, pin.value]
++            if pin.value.range(of: #"^(?:/|~/|[a-zA-Z][\w+.\-]*:)"#, options: .regularExpression) == nil {
++                parts.append(pin.sessionId)
++            }
++            let encoder = JSONEncoder()
++            encoder.outputFormatting = .withoutEscapingSlashes
++            guard let data = try? encoder.encode(parts) else { return nil }
++            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
++        }
++
++        var valid: Bool {
++            func reference(_ value: String, _ limit: Int = 256) -> Bool {
++                !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && value.utf16.count <= limit &&
++                value.unicodeScalars.allSatisfy { $0.value >= 32 }
++            }
++            return UUID(uuidString: id) != nil && reference(profile, 160) && !profile.hasPrefix("room:") &&
++                reference(sid) && reference(page) && ["new", "change", "duplicate"].contains(kind) &&
++                PinTileSize(rawValue: size) != nil &&
++                (sourceKey.map { $0.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil } ?? true)
++        }
++    }
++    struct Closed: Codable, Equatable { let id: String; let at: Int }
++    var open: [Item] = []
++    var closed: [Closed] = []
++
++    mutating func prune(now: Int) {
++        func valid(_ at: Int) -> Bool { at > now - 86_400_000 && at <= now + 300_000 }
++        var ids = Set<String>()
++        closed = closed.prefix(96).filter { valid($0.at) && UUID(uuidString: $0.id) != nil && ids.insert($0.id).inserted }
++        open = open.prefix(24).filter { valid($0.at) && $0.valid && ids.insert($0.id).inserted }
++    }
++
++    mutating func dismiss(_ id: String, now: Int) {
++        open.removeAll { $0.id == id }
++        closed.insert(Closed(id: id, at: now), at: 0)
++        prune(now: now)
++    }
++}
++
++extension ArtifactsViewController {
++    func syncTileRequests(add: TileRequestDocument.Item? = nil, dismissID: String? = nil) {
++        guard let services, let client = services.gateway, client.account.id == store.account.id,
++              services.account?.id == store.account.id else { return }
++        let key = "hermes-hq-sync.tileRequests"
++        let writing = add != nil || dismissID != nil
++        let token = UUID()
++        tileRequestRead = token
++        Task { [weak self, weak services] in
++            guard let self, let services else { return }
++            @MainActor func current() -> Bool {
++                services.account?.id == store.account.id && services.gateway === client &&
++                (!writing || !services.readOnlyGateway)
++            }
++            do {
++                for _ in 0..<3 {
++                    guard current() else { return }
++                    let answer = try await client.call("profiles.list", ["include_sessions": false], timeout: .seconds(20))
++                    guard current(), let rows = answer["profiles"]?.array,
++                          let owner = rows.first(where: { $0["name"]?.string == "default" }) ??
++                            rows.first(where: { $0["is_default"]?.bool == true }), let name = owner["name"]?.string else { return }
++                    let envelope = owner["ui_meta"]?[key]
++                    var data = TileRequestDocument()
++                    if let envelope, !envelope.isNull {
++                        guard envelope["v"] == .number(1), let value = envelope["data"] else { throw URLError(.cannotParseResponse) }
++                        data = try JSONDecoder().decode(TileRequestDocument.self, from: value.encoded())
++                    }
++                    let now = Int(Date().timeIntervalSince1970 * 1000)
++                    data.prune(now: now)
++                    if !writing {
++                        if tileRequestRead == token { tileRequests = data }
++                        return
++                    }
++                    guard let revisions = owner["ui_meta_revisions"]?.object else { throw URLError(.unsupportedURL) }
++                    if let add {
++                        guard add.valid, rows.contains(where: { $0["name"]?.string == add.profile }),
++                              !data.closed.contains(where: { $0.id == add.id }),
++                              !data.open.contains(where: { $0.id == add.id }) else { return }
++                        guard data.open.count < 24 else { throw URLError(.dataLengthExceedsMaximum) }
++                        data.open.insert(add, at: 0)
++                    }
++                    if let dismissID { data.dismiss(dismissID, now: now) }
++                    let payload = try JSONValue.parse(JSONEncoder().encode(data))
++                    let value: JSONValue = ["v": 1, "at": .number(Double(now)), "by": "HQ Bot", "data": payload]
++                    let params: JSONValue = ["name": .string(name), "ui_meta": .object([key: value]),
++                        "ui_meta_expected_revisions": .object([key: revisions[key] ?? .number(0)])]
++                    let result = try await client.call("profiles.configure", params, timeout: .seconds(20))
++                    guard current() else { return }
++                    if result["applied"]?["ui_meta_conflicts"]?[key] != nil { continue }
++                    guard result["ok"]?.bool == true, result["applied"]?["ui_meta"]?.bool == true else { break }
++                    syncTileRequests()
++                    return
++                }
++                throw URLError(.cannotWriteToFile)
++            } catch {
++                if current(), writing, viewIfLoaded?.window != nil {
++                    PagesHUD.show("Couldn’t sync tile requests. Check the original chat.", symbol: "exclamationmark.triangle", from: self)
++                }
++            }
++        }
++    }
++
++    func tileRequestsMenu() -> UIMenu? {
++        guard let services, services.account?.id == store.account.id else { return nil }
++        tileRequests.prune(now: Int(Date().timeIntervalSince1970 * 1000))
++        let items: [UIMenu] = tileRequests.open.compactMap { item in
++            guard let bot = services.bots.first(where: { $0.id == item.profile }) else { return nil }
++            let date = Date(timeIntervalSince1970: Double(item.at) / 1000)
++            let title = item.kind.capitalized + " Tile · " + bot.name
++            var actions = [UIAction(title: "Open Chat", image: UIImage(systemName: "bubble.left")) { [weak self] _ in
++                guard let self, let services = self.services, services.account?.id == self.store.account.id,
++                      self.tileRequests.open.contains(item), services.bots.contains(where: { $0.id == item.profile }) else { return }
++                let summary = SessionSummary(id: item.sid, profile: item.profile, title: title, preview: nil,
++                                             lastActive: date, source: nil, unread: false, isRunning: false)
++                self.openTileChat(services.chat(for: summary))
++            }]
++            if !services.readOnlyGateway {
++                actions.append(UIAction(title: "Dismiss Request", image: UIImage(systemName: "xmark")) { [weak self] _ in
++                    self?.syncTileRequests(dismissID: item.id)
++                })
++            }
++            let menu = UIMenu(title: title, children: actions)
++            menu.subtitle = date.formatted(date: .abbreviated, time: .shortened)
++            return menu
++        }
++        return items.isEmpty ? nil : UIMenu(title: "Tile Requests (\(items.count))", image: UIImage(systemName: "tray"), children: items)
++    }
++}
+diff --git a/HermesKit/Chat/ServerRequests.swift b/HermesKit/Chat/ServerRequests.swift
+index 5ad19b9..1d89765 100644
+--- a/HermesKit/Chat/ServerRequests.swift
++++ b/HermesKit/Chat/ServerRequests.swift
+@@ -289,6 +289,7 @@ import Synchronization
+     /// 2026-11-15: "a bot waiting for an action approval sometimes has no attention dot").
+     private var toldNeeds: [Route: (kind: NeedsInput, storedId: String?, detail: String?)] = [:]
+     private var links: [ObjectIdentifier: WeakLink] = [:]
++    private var previewActions: [String: Task<Void, Never>] = [:]
+     private var probeTasks: [String: Task<Void, Never>] = [:]
+     private var probing: Set<String> = []
+     private var clarifyWatch: [String: Task<Void, Never>] = [:]
+@@ -368,6 +369,7 @@ import Synchronization
+     /// Sign-out / account switch (rule 9): everything goes, drafts and kept sheets included.
+     func shutdown() {
+         shutDown = true
++        previewActions.values.forEach { $0.cancel() }
+         eventsTask?.cancel(); eventsTask = nil
+         expiryTask?.cancel(); expiryTask = nil
+         statesTask?.cancel(); statesTask = nil
+@@ -806,6 +808,10 @@ import Synchronization
+             return
+         }
+         guard !alreadyAnswered(id, deliveredOn: epoch) else { return }
++        if (method == "preview.read" || method == "preview.act") && (replayed || event.replayed) {
++            sendError(id, code: Self.notShownCode, message: Self.notShownMessage)
++            return
++        }
+         if method == "preview.read", let previewReader {
+             // [preview-tab] The bot reads the Browser tab it opened in this chat (`desktop_preview` action=read): the
+             // page's text as Hermes Desktop answers it (`{value: JSON}`). No tab here: declined as before.
+@@ -823,9 +829,12 @@ import Synchronization
+         if method == "preview.act", let previewActor {
+             // [preview-tab] The bot drives or annotates the open in-app Browser tab (`drive_preview` /
+             // `annotate_preview`). No tab here: declined as before so another open desktop window can answer.
+-            Task { [weak self] in
++            guard previewActions[id] == nil else { return }
++            previewActions[id] = Task { [weak self] in
++                defer { self?.previewActions[id] = nil }
++                guard !Task.isCancelled else { return }
+                 let value = await previewActor(session, params)
+-                guard let self, !self.shutDown else { return }
++                guard let self, !self.shutDown, !Task.isCancelled else { return }
+                 if let value {
+                     self.sendResult(id, .object(["value": .string(value)]))
+                 } else if self.answerer?.declinesNotShown == true {
+@@ -1140,6 +1149,7 @@ import Synchronization
+     // Rule 7: a new socket. Older entries stay on screen until a resume/activate/replay confirms or prunes them; those
+     // none names within 15 s go (they come back on that chat's next resume).
+     private func socketReady() {
++        previewActions.values.forEach { $0.cancel() }
+         client.approvalSocket?.bindings.mutate { $0.formUnion(approvalOwners.keys) }
+         for entry in entries where entry.kind == .approval && !entry.srqOpen && entry.state == .open {
+             refreshApproval(Route(session: entry.sessionId, profile: entry.approvalProfile))
+@@ -1184,6 +1194,7 @@ import Synchronization
+     // pruned one comes back as one, and one whose answer had already gone out (Hermes dropped it) is saved that way.
+     private func withdrawn(_ event: GatewayEvent) {
+         guard let id = event.payload["id"]?.string else { return }
++        previewActions[id]?.cancel()
+         let session = event.payload["session_id"]?.string ?? event.sessionId
+         if let current = entries.first(where: { $0.id == id && $0.kind == .approval }) {
+             guard session.isEmpty || current.sessionId == session,
+diff --git a/HermesKit/Pages/Tasks/TasksStore.swift b/HermesKit/Pages/Tasks/TasksStore.swift
+index 0a64f86..d4ed666 100644
+--- a/HermesKit/Pages/Tasks/TasksStore.swift
++++ b/HermesKit/Pages/Tasks/TasksStore.swift
+@@ -6,6 +6,39 @@
+ import Foundation
+ import Observation
+ 
++// Build the anchor at the revision actually being written. An offset alone
++// cannot identify a calendar. Never replace a schedule on unrelated writes.
++nonisolated enum TaskCalendarSource {
++    static func applying(_ fields: [String: JSONValue], to task: TodoTask? = nil,
++                         zone: TimeZone = .current) -> [String: JSONValue] {
++        guard fields["due"] != nil || fields["repeat"] != nil || fields["who"]?.string == "bot" else { return fields }
++        var body = fields
++        let saved = task?.source.flatMap { try? JSONValue.parse(JSONEncoder().encode($0)) }
++        var source = saved?.object ?? fields["source"]?.object ?? ["kind": .string("app")]
++        let old = source.removeValue(forKey: "hq_recurrence")
++        let due = fields["due"] == nil ? task?.due : fields["due"]?.string
++        let rule = fields["repeat"] == nil ? task?.repeatRule : fields["repeat"]?.string
++        let who = fields["who"]?.string ?? task?.who ?? "me"
++        if let due, let rule, !rule.isEmpty, who != "bot", due.contains("T"), let moment = TodoDates.moment(due) {
++            // A repeat-only edit keeps the original named calendar across travel.
++            let previous = old?["zone"]?.string.flatMap { TimeZone(identifier: $0) }
++            let zones = fields["due"] == nil ? [previous, zone] : [zone, previous]
++            for case let local? in zones {
++                var calendar = Calendar(identifier: .gregorian)
++                calendar.timeZone = local
++                let stamp = TodoDates.wire(moment, hasTime: true, calendar: calendar)
++                guard stamp.prefix(16) == due.prefix(16),
++                      stamp.suffix(6) == due.suffix(6) || (due.hasSuffix("Z") && stamp.hasSuffix("+00:00")) else { continue }
++                source["hq_recurrence"] = .object(["due": .string(due), "repeat": .string(rule),
++                    "zone": .string(local.identifier), "rev": .number(Double(task?.rev ?? 0) + 1)])
++                break
++            }
++        }
++        if old != nil || source["hq_recurrence"] != nil { body["source"] = .object(source) }
++        return body
++    }
++}
++
+ /// The add-on's routes.
+ nonisolated struct TasksAPI: Sendable {
+     static let base = PushPolicy.route + "/tasks"
+@@ -22,7 +55,7 @@ nonisolated struct TasksAPI: Sendable {
+ 
+     @concurrent
+     func create(_ fields: [String: JSONValue]) async throws -> TodoTask {
+-        try Self.task(try await PagesREST.send(client, "POST", Self.base, json: .object(fields)))
++        try Self.task(try await PagesREST.send(client, "POST", Self.base, json: .object(TaskCalendarSource.applying(fields))))
+     }
+ 
+     /// [tasks-first] `POST /tasks/{id}/attach` (hermes-hq-push 0.9.53): your own link, or a file as base64. The
+@@ -46,8 +79,8 @@ nonisolated struct TasksAPI: Sendable {
+     }
+ 
+     @concurrent
+-    func patch(_ id: String, rev: Int, fields: [String: JSONValue]) async throws -> TodoTask {
+-        var body = fields
++    func patch(_ id: String, rev: Int, fields: [String: JSONValue], base: TodoTask? = nil) async throws -> TodoTask {
++        var body = TaskCalendarSource.applying(fields, to: base)
+         body["rev"] = .number(Double(rev))
+         return try Self.task(try await PagesREST.send(client, "PATCH", path(id), json: .object(body)))
+     }
+@@ -524,7 +557,7 @@ final class TasksStore {
+                     let rawBase = serverTask[id] ?? current
+                     let base = op.baseFields.flatMap { TodoEdits.applying($0, to: rawBase) } ?? rawBase
+                     do {
+-                        let answer = try await api.patch(id, rev: current.rev, fields: fields)
++                        let answer = try await api.patch(id, rev: current.rev, fields: fields, base: rawBase)
+                         guard !closed else { break }
+                         guard pendingOps.contains(where: { $0.id == opID }) else { continue }
+                         serverTask[id] = answer
+@@ -535,7 +568,7 @@ final class TasksStore {
+                         if let latest = TasksAPI.conflict(error) {
+                             if let resolved = TodoEdits.resolveFields(base: base, current: latest, fields: fields) {
+                                 do {
+-                                    let answer = try await api.patch(id, rev: resolved.rev, fields: resolved.fields)
++                                    let answer = try await api.patch(id, rev: resolved.rev, fields: resolved.fields, base: latest)
+                                     guard !closed else { break }
+                                     guard pendingOps.contains(where: { $0.id == opID }) else { continue }
+                                     serverTask[id] = answer
+@@ -992,7 +1025,7 @@ final class TasksStore {
+                 sendFields["steps"] = TodoWire.steps(merged)
+             }
+             do {
+-                let answer = try await self.api.patch(id, rev: base.rev, fields: sendFields)
++                let answer = try await self.api.patch(id, rev: base.rev, fields: sendFields, base: base)
+                 guard !self.closed else { return false }
+                 self.serverTask[id] = answer
+                 if self.taskEditToken[id] == token {
+@@ -1015,7 +1048,7 @@ final class TasksStore {
+                 if let current = TasksAPI.conflict(error) {
+                     if let resolved = TodoEdits.resolveFields(base: base, current: current, fields: sendFields) {
+                         do {
+-                            let answer = try await self.api.patch(id, rev: resolved.rev, fields: resolved.fields)
++                            let answer = try await self.api.patch(id, rev: resolved.rev, fields: resolved.fields, base: current)
+                             guard !self.closed else { return false }
+                             self.serverTask[id] = answer
+                             if self.taskEditToken[id] == token {
+diff --git a/HermesKit/Pages/Tasks/TodoModel.swift b/HermesKit/Pages/Tasks/TodoModel.swift
+index 325a688..68f9b3f 100644
+--- a/HermesKit/Pages/Tasks/TodoModel.swift
++++ b/HermesKit/Pages/Tasks/TodoModel.swift
+@@ -267,6 +267,18 @@ nonisolated struct TodoSource: Codable, Hashable, Sendable {
+     var reminderId: String?
+     /// [task-lists] Where a bot found it (hermes-hq-push 0.9.55); nil when it said nothing.
+     var from: TodoFrom?
++    // Keep provenance and calendar metadata through disk cache and conflict retries.
++    var extra: [String: JSONValue] = [:]
++
++    func encode(to encoder: Encoder) throws {
++        var data = extra
++        data["kind"] = .string(kind)
++        data["profile"] = profile.map(JSONValue.string)
++        data["session_id"] = sessionId.map(JSONValue.string)
++        data["reminder_id"] = reminderId.map(JSONValue.string)
++        if let from { data["from"] = try JSONValue.parse(JSONEncoder().encode(from)) }
++        try data.encode(to: encoder)
++    }
+ 
+     enum CodingKeys: String, CodingKey { case kind, profile, sessionId = "session_id", reminderId = "reminder_id", from }
+ 
+@@ -281,6 +293,9 @@ nonisolated struct TodoSource: Codable, Hashable, Sendable {
+         sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId)
+         reminderId = try? c.decodeIfPresent(String.self, forKey: .reminderId)
+         from = (try? c.decodeIfPresent(TodoFrom.self, forKey: .from)).flatMap { $0 }
++        extra = (try? [String: JSONValue](from: decoder)) ?? [:]
++        for key in ["kind", "profile", "session_id", "reminder_id"] { extra.removeValue(forKey: key) }
++        if from != nil { extra.removeValue(forKey: "from") }
+     }
+ }
+ 
+diff --git a/Tests/Pages/Phase1WorkTests.swift b/Tests/Pages/Phase1WorkTests.swift
+new file mode 100644
+index 0000000..1f5a0bc
+--- /dev/null
++++ b/Tests/Pages/Phase1WorkTests.swift
+@@ -0,0 +1,59 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@MainActor
++struct Phase1WorkTests {
++    @Test func scheduleMaintainsCalendarAndSource() throws {
++        let zone = try #require(TimeZone(identifier: "America/Chicago"))
++        let raw: JSONValue = ["kind": "chat", "profile": "atlas", "session_id": "fixture", "future": 7,
++                              "hq_recurrence": ["zone": "America/Chicago"]]
++        let source = try JSONDecoder().decode(TodoSource.self, from: raw.encoded())
++        let task = TodoTask(id: "paper", rev: 4, title: "Paper", due: "2027-03-13T09:00:00-06:00",
++                            repeatRule: "weekly", source: source)
++        for due in ["2027-03-14T09:00:00-05:00", "2027-11-07T09:00:00-06:00"] {
++            let changed = TaskCalendarSource.applying(["due": .string(due)], to: task, zone: zone)
++            #expect(changed["source"]?["session_id"] == "fixture")
++            #expect(changed["source"]?["future"] == 7)
++            #expect(changed["source"]?["hq_recurrence"]?["due"]?.string == due)
++            #expect(changed["source"]?["hq_recurrence"]?["zone"] == "America/Chicago")
++            #expect(changed["source"]?["hq_recurrence"]?["rev"] == 5)
++        }
++        let traveling = try #require(TimeZone(identifier: "Asia/Tokyo"))
++        let change = TaskCalendarSource.applying(["repeat": "after:2:weeks"], to: task, zone: traveling)
++        #expect(change["source"]?["hq_recurrence"]?["repeat"] == "after:2:weeks")
++        #expect(change["source"]?["hq_recurrence"]?["zone"] == "America/Chicago")
++        #expect(TaskCalendarSource.applying(["notes": "Keep"], to: task)["source"] == nil)
++        for fields: [String: JSONValue] in [["repeat": .null], ["due": "2027-03-14"],
++                                           ["due": "2027-03-14T02:30:00-06:00"], ["who": "bot"]] {
++            #expect(TaskCalendarSource.applying(fields, to: task, zone: zone)["source"]?["hq_recurrence"] == nil)
++        }
++    }
++
++    @Test func reviewRequiresConcreteActionAndShowsSubmission() {
++        #expect(PreviewActionPolicy.review("elements", [:]) == "")
++        #expect(PreviewActionPolicy.review("click", ["ref": "link"]) == "Click on link")
++        #expect(PreviewActionPolicy.review("type", ["ref": "note", "text": "Sketch", "submit": true]) ==
++                "Type “Sketch” and submit on note")
++        #expect(PreviewActionPolicy.review("type", ["ref": "note", "text": "Sketch", "submit": "yes"]) == nil)
++        #expect(PreviewActionPolicy.review("press", ["ref": "note", "key": "x"]) == nil)
++        #expect(PreviewActionPolicy.review("click", ["ref": "link", "expression": "anything"]) == nil)
++    }
++
++    @Test func requestMetadataExpiresAndDismissalWins() throws {
++        let id = UUID().uuidString
++        let now = 1_800_000_000_000
++        let value: JSONValue = ["open": [["id": .string(id), "profile": "atlas", "kind": "new",
++            "page": "main", "size": "extraLarge", "sid": "fixture", "at": .number(Double(now)), "prompt": "Private"]], "closed": []]
++        var requests = try JSONDecoder().decode(TileRequestDocument.self, from: value.encoded())
++        requests.prune(now: now)
++        #expect(requests.open.map(\.id) == [id])
++        let saved = try JSONValue.parse(JSONEncoder().encode(requests))
++        #expect(saved["open"]?[0]?["prompt"] == nil)
++        requests.dismiss(id, now: now)
++        #expect(requests.open.isEmpty)
++        #expect(requests.closed.count == 1)
++        requests.prune(now: now + 86_400_000)
++        #expect(requests.closed.isEmpty)
++    }
++}

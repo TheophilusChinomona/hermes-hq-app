@@ -1,3 +1,4 @@
+import { localMainBot } from '../shared/mainBot'
 import { DefaultFolder } from './DefaultFolder'
 import {projectKey} from '../shared/projectChats'
 import {useState} from 'react'
@@ -14,13 +15,20 @@ function availableBot(bot: Bot) {
   return !bot.members && !bot.hidden
 }
 
-// This gateway's local preference is independent of the server's primary profile and pin order.
+// The synced shortcut keeps its own recipient, mode and project.
 export function newChatChoice(bots: Bot[], saved?: Choice): Choice {
   const profile = mainBotProfile(bots, saved?.profile)
   return saved && saved.profile === profile && profile ? saved : { mode: saved?.mode ?? 'session', profile }
 }
 
-export function setMainBot(profile: string) {
+export function setMainBot(profile: string, gatewayId: string | undefined) {
+  const { bots, prefs, host } = get()
+  if (host?.gatewayId !== gatewayId || host?.readOnly) return
+  if (profile && !bots.some(bot => bot.id === profile && availableBot(bot))) return toast('Choose an available Bot.')
+  pref({ mainBots: { ...prefs.mainBots, [gatewayId ?? 'local']: profile } })
+}
+
+export function setNewChatBot(profile: string) {
   const { bots, prefs } = get()
   if (prefs.newChatKey?.profile === profile) return
   if (profile && !bots.some((bot) => bot.id === profile && availableBot(bot))) return toast('Choose an available Bot.')
@@ -75,6 +83,7 @@ export function NewChatKeys({ bot, showShortcuts }: { bot: Bot; showShortcuts: (
   const prefs = useHQ((s) => s.prefs)
   const host = useHQ((s) => s.host)
   const mac = host?.platform === 'darwin'
+  const main = useHQ(localMainBot)
   const selected = newChatChoice(bots, prefs.newChatKey)
   const list = botNames(bots)
   const change = (newChatKey: Choice) => pref({ newChatKey })
@@ -82,6 +91,10 @@ export function NewChatKeys({ bot, showShortcuts }: { bot: Bot; showShortcuts: (
   return (
     <>
       <Section title="New chats">
+        <Row detail="For this gateway on this device. The new chat shortcut has its own Bot." right={
+          <Select label="Main Bot" value={main} options={[['', 'Ask Every Time'], ...list]}
+            disabled={host?.readOnly} change={profile => setMainBot(profile, host?.gatewayId)} />
+        }>Main Bot</Row>
         <Row
           right={
             <Select
@@ -100,7 +113,7 @@ export function NewChatKeys({ bot, showShortcuts }: { bot: Bot; showShortcuts: (
               label="Bot for new chats"
               options={[['', 'Ask Every Time'], ...list]}
               value={selected.profile}
-              change={setMainBot}
+              change={setNewChatBot}
             />
           }
         >

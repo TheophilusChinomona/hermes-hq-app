@@ -313,6 +313,37 @@ export class Files {
       return { ...base, type: 'text', data: await readFile(file, 'utf8') }
     return { ...base, type: 'other' }
   }
+  // App-driven rooms store a MEDIA reference in the shared log. The recording
+  // belongs to the default gateway's files, never a member's private session.
+  async roomMemo(client: GatewayClient, payload: Outgoing, http: import('./gatewayHttp').GatewayHttp,
+    transfer: import('./gatewayHttp').GatewayUpload, current: () => boolean, upload?: Upload) {
+    const pick = this.picks.get(payload.files[0]?.id)
+    if (payload.files.length !== 1 || !pick?.memo || !pick.path || !payload.sid || payload.profile !== 'room:' + payload.sid)
+      throw Error('Record one voice memo for this group.')
+    const transcript = pick.memo.transcript
+    return this.upload(client, payload.profile, payload.id, pick, upload?.signal, async () => {
+      const { path } = await http({ profile: 'default', path: '/api/files', current })
+      if (typeof path !== 'string' || !path.startsWith('/') || /[\x00-\x1f"\\]/.test(path) || path.split('/').includes('..'))
+        throw Error('The gateway didn’t provide a folder for this memo.')
+      const destination = path.replace(/\/$/, '') + '/.dispatch-attachments/' + randomUUID() + '/voice-memo.wav'
+      const reference = memoReference(destination, transcript)
+      if (reference.length + payload.text.trim().length + 2 > 8000)
+        throw Error('Shorten the transcript or message before sending to this group.')
+      const bytes = await this.bytesFor(pick)
+      upload?.signal.throwIfAborted()
+      const boundary = 'hermes-' + randomUUID()
+      const body = Buffer.concat([
+        Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="path"\r\n\r\n' + destination +
+          '\r\n--' + boundary + '\r\nContent-Disposition: form-data; name="overwrite"\r\n\r\nfalse' +
+          '\r\n--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="voice-memo.wav"\r\nContent-Type: application/octet-stream\r\n\r\n'),
+        bytes, Buffer.from('\r\n--' + boundary + '--\r\n'),
+      ])
+      const result = await transfer({ profile: 'default', method: 'POST', path: '/api/files/upload-stream',
+        rawBody: body, contentType: 'multipart/form-data; boundary=' + boundary, timeout: 120_000, current })
+      if (result.path !== destination || !current()) throw Error('The gateway couldn’t confirm the group memo.')
+      return reference
+    })
+  }
   // A retry must refer to the same staged bytes and event, even after a
   // dropped receipt. The gateway deduplicates both the upload and the send.
   async sendGroup(client: GatewayClient, payload: Outgoing, upload?: Upload) {

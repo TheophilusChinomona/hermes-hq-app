@@ -30,16 +30,16 @@ export function ThemedFace({ head, size, working, still, front, className, pose 
   )
   const motion = useCallback((face: SVGSVGElement | null) => {
     if (!face) return
-    const stop = playHQFace(face, activity, head.seed)
-    const unobserve = !activity ? observeBlink(face) : undefined
+    const stop = playHQFace(face, activity, head.seed, head.theme)
+    const unobserve = head.theme === 'hq' && !activity ? observeBlink(face) : undefined
     return () => {
       unobserve?.()
       stop()
     }
-  }, [activity, head.seed, drawing])
+  }, [activity, head.seed, head.theme, drawing])
   return (
     <svg
-      ref={head.theme === 'hq' && !still ? motion : undefined}
+      ref={!still ? motion : undefined}
       className={['face themed-face', still ? 'still' : working ? 'working' : '', className].join(' ')}
       data-theme={head.theme}
       data-face-color={head.color}

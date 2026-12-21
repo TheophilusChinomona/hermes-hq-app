@@ -187,3 +187,13 @@ test('gateway backup uses native files and single-use owner-bound reviews with s
   assert.equal(cfg.display.theme, 'dark')
   assert.deepEqual(cfg.toolsets, [])
 })
+test('local Mac preferences files redirect clearly and three-asterisk placeholders are treated as omitted', () => {
+  assert.throws(
+    () => readGatewayFile(Buffer.from(JSON.stringify({ format: 'hq-bot.preferences', version: 1, preferences: {} }))),
+    /local Mac preferences backup/,
+  )
+  const current = { custom: { note: 'kept-value' }, display: { theme: 'light' } }
+  const plan = planConfig(current, { custom: { note: '***' }, display: { theme: 'dark' } }, 'import')
+  assert.deepEqual(plan.config, { display: { theme: 'dark' } })
+  assert.equal(plan.skipped, 1)
+})

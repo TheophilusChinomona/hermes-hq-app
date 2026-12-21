@@ -125,6 +125,90 @@ struct Hermes108Tests {
         #expect(requests[0]["expected_revision"] == 0 && requests[1]["expected_revision"] == nil)
     }
 
+    @Test func vaultFiltersBeforeGroupingAndSendsOnlyReviewedFields() async throws {
+        let gateway = ProofGateway("vault-edit")
+        gateway.on("vault.list") { _ in ["items": [
+            ["id": "one", "kind": "login", "backend": "local", "label": "Example", "revision": 0,
+             "identifier": "demo", "identifier_type": "username", "origin": "https://example.invalid", "has_otp": true],
+            ["id": "two", "kind": "payment", "backend": "disabled"],
+            ["id": "three", "kind": "address", "backend": "locked"],
+            ["id": "four", "kind": "login", "backend": "unlocked"]
+        ]] }
+        gateway.on("vault.sources") { _ in ["sources": [
+            ["name": "disabled", "enabled": false, "needs_unlock": false],
+            ["name": "locked", "enabled": true, "needs_unlock": true, "unlocked": false],
+            ["name": "unlocked", "enabled": true, "needs_unlock": true, "unlocked": true]
+        ]] }
+        gateway.on("vault.update") { _ in ["id": "one"] }
+        let api = GatewaySettingsAPI(client: gateway, profile: "garden")
+        let model = VaultModel(api: api, readOnly: false)
+        await model.load()
+        #expect(model.items.map(\.id) == ["one", "four"])
+        #expect(model.items.last?.editable == false)
+        #expect(ShoppingVaultSummary.summary(for: model.items) == "None saved")
+        let item = try #require(model.items.first)
+        let rename = try VaultChange(item: item, kind: "login", label: "Example 2", origin: "https://example.invalid/",
+                                     values: ["identifier": "demo", "identifier_type": "username", "password": ""])
+        #expect(rename.secret.isEmpty)
+        let change = try VaultChange(item: item, kind: "login", label: "Example", origin: "https://example.invalid",
+                                     values: ["identifier_type": "phone", "identifier": "5550100"], clear: ["otp_secret"])
+        #expect(!change.review.contains("5550100"))
+        #expect(gateway.calls("vault.update").isEmpty)
+        let locked = VaultModel(api: api, readOnly: true)
+        locked.items = [item]
+        #expect(await locked.save(change) == false)
+        #expect(await model.save(change))
+        let requests = gateway.calls("vault.update")
+        try #require(requests.count == 1)
+        #expect(requests[0]["profile"] == "garden" && requests[0]["expected_revision"] == 0)
+        #expect(requests[0]["kind"] == nil && requests[0]["id"] == "one")
+        #expect(requests[0]["secret"] == ["identifier_type": "phone", "identifier": "5550100", "otp_secret": ""])
+        gateway.on("vault.update") { _ in throw RPCError(code: 5195, message: "fixture-private", data: nil) }
+        let replacement = try VaultChange(item: item, kind: "login", label: "Example", origin: "https://other.invalid",
+                                          values: ["password": "fixture-private", "otp_secret": "fixture-seed"])
+        #expect(!replacement.review.contains("fixture"))
+        #expect(await model.save(replacement) == false)
+        #expect(model.lastWrite == nil && model.failure?.contains("fixture-private") == false)
+        gateway.on("vault.sources") { _ in throw proofMethodNotFound }
+        await model.load()
+        #expect(model.items.isEmpty && model.loadError != nil)
+    }
+
+    @Test func vaultEditsPreserveWebsiteAccessAndRequiredFields() throws {
+        let login = try #require(VaultItem(["id": "one", "backend": "local", "kind": "login", "origin": "https://example.invalid"]))
+        let card = try #require(VaultItem(["id": "two", "backend": "local", "kind": "payment", "origin": "https://example.invalid"]))
+        let address = try #require(VaultItem(["id": "three", "backend": "local", "kind": "address"]))
+        #expect(throws: VaultChange.Invalid.self) {
+            try VaultChange(item: login, kind: "login", label: "A", origin: "https://other.invalid", values: ["otp_secret": "demo"])
+        }
+        #expect(throws: VaultChange.Invalid.self) {
+            try VaultChange(item: card, kind: "payment", label: "B", origin: "", values: [:])
+        }
+        #expect(throws: VaultChange.Invalid.self) {
+            try VaultChange(item: address, kind: "address", label: "C", origin: "https://other.invalid", values: ["city": "Sample"])
+        }
+        #expect(throws: VaultChange.Invalid.self) {
+            try VaultChange(item: login, kind: "login", label: "D", origin: "https://example.invalid", values: [:], clear: ["password"])
+        }
+        let added = try VaultChange(item: nil, kind: "login", label: "Shop", origin: "https://example.invalid",
+                                    values: ["identifier_type": "phone", "identifier": "5550100", "password": "fixture", "otp_secret": "seed"])
+        #expect(added.secret["otp_secret"] == "seed" && added.secret["identifier_type"] == "phone")
+    }
+
+    @Test func shopPayRemovalRequiresTheConfiguredEndpoint() {
+        var shop = McpServer(name: "shop", transport: "http", enabled: false, source: "config",
+                             plugin: nil, status: nil, tools: nil, url: "https://mcp.shop.com/")
+        #expect(ShopPayWallet.removable([shop]) == shop)
+        #expect(ShopPayWallet.removable([shop, shop]) == nil)
+        shop.source = "plugin"
+        #expect(ShopPayWallet.removable([shop]) == nil)
+        shop.source = "config"
+        for url in ["https://example.invalid", "https://mcp.shop.com/other", "http://mcp.shop.com", "https://user@mcp.shop.com/"] {
+            shop.url = url
+            #expect(ShopPayWallet.removable([shop]) == nil)
+        }
+    }
+
     @Test(arguments: [false, true])
     func releaseUsesTheOriginalProfileEvenIfHangUpWinsRace(late: Bool) async throws {
         let gateway = ProofGateway("voice")
@@ -616,5 +700,26 @@ private nonisolated enum ProofRoom {
         rig.postFromTheMac()
         rig.app.model.refreshBots()
         #expect(await proofWait(.seconds(4)) { rig.shows(ProofRoom.fromTheMac) })
+    }
+}
+
+struct CodingTimelineParityTests {
+    @Test func acceptsOnlyCompleteResults() async throws {
+        let rows: [JSONValue] = [
+            ["role":"tool", "timestamp":10, "tool_name":"terminal", "args":["command":"git commit"],
+             "result":["output":"[main (root-commit) 1234567] First change", "exit_code":0]],
+            ["role":"tool", "timestamp":11, "tool_name":"terminal", "args":["command":"gh pr checks"],
+             "result":["output":"Build\tpass\nLayout\tfail", "exit_code":1]],
+            ["role":"tool", "timestamp":12, "tool_name":"terminal", "args":["command":"gh pr checks"],
+             "result":["output":"Build\tfail", "exit_code":1, "truncated":true]],
+            ["role":"tool", "timestamp":13, "tool_name":"terminal", "args":["command":"gh pr checks"],
+             "result":["output":"Build\tfail\nunknown", "exit_code":1]]
+        ]
+        let page = HistoryPage(sessionId:"fixture", profile:"default", rows:rows, pagination:nil,
+                               requestedLimit:50, requestedOffset:0, order:"latest")
+        let events = try await CodingEvent.read(page, profile:"default", id:"fixture", started:nil)
+        #expect(events.count == 2)
+        #expect(events.contains { $0.title == "First change" && $0.note == "main · 1234567" })
+        #expect(events.contains { $0.title == "1 check failed" && $0.note == "1 passed · Layout" })
     }
 }

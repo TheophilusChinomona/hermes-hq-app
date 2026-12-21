@@ -134,6 +134,7 @@ test('rename settings preserve order and scope without rewriting another gateway
     favorites: { 'studio::sid': [{ text: 'studio' }] },
     replyLinks: { '["studio","sid","123"]': { sid: 'reply' } },
     hiddenArtifacts: ['["studio","path/studio"]'],
+    mainBots: { local: 'studio', elsewhere: 'studio' },
     newChatKey: { mode: 'session', profile: 'studio' },
     quickBoard: {
       pages: [],
@@ -145,6 +146,7 @@ test('rename settings preserve order and scope without rewriting another gateway
     },
   } as unknown as Preferences
   const next = renamePreferences(prefs, 'studio', 'design')
+  assert.deepEqual(next.mainBots, { local: 'design', elsewhere: 'studio' })
   assert.deepEqual(next.pinned, ['other', 'design'])
   assert.deepEqual(next.rowOrder, ['design', 'studio-2'])
   assert.deepEqual(next.favorites, { 'design::sid': [{ text: 'studio' }] })

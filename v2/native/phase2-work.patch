@@ -1,0 +1,304 @@
+diff --git a/App/Pages/Kanban/NewTaskSheet.swift b/App/Pages/Kanban/NewTaskSheet.swift
+--- a/App/Pages/Kanban/NewTaskSheet.swift
++++ b/App/Pages/Kanban/NewTaskSheet.swift
+@@ -18,6 +18,7 @@
+     var more = false
+     var priority = 0
+     var skills = ""
++    var parents = Set<String>()
+     var goal = false
+     var saving = false
+     var failure: String?
+@@ -45,8 +46,15 @@
+ 
+     func add() {
+         guard !title.pgTrim.isEmpty, !saving else { return }
+-        guard boardKey.isEmpty || boardKey == store.boardKey else {
++        guard boardKey == store.boardKey else {
+             failure = "The board changed. Return to Kanban and check the selected board."
++            return
++        }
++        guard parents.allSatisfy({ id in
++            guard let card = store.board?.task(id) else { return false }
++            return card.status != "done" && card.status != "archived"
++        }) else {
++            failure = "A dependency changed. Clear the selection and choose again."
+             return
+         }
+         saving = true
+@@ -56,7 +64,7 @@
+         Task {
+             do {
+                 let created = try await store.create(title: title, body: details, assignee: who.isEmpty ? nil : who,
+-                                                     priority: priority, skills: skillList, start: start, goalMode: goal)
++                                                     priority: priority, skills: skillList, start: start, goalMode: goal, parents: parents.sorted())
+                 saving = false
+                 let completion = onCreated
+                 if let controller {
+@@ -136,7 +144,7 @@
+     @objc private func addFromKeyboard() { model.add() }
+ 
+     /// [Mac UI check 2026-11-13] Words typed in (the task, its details, skills) are asked about before they go.
+-    var hasChanges: Bool { model.title.pgTrim != model.initialTitle || !(model.details + model.skills).pgTrim.isEmpty }
++    var hasChanges: Bool { !model.parents.isEmpty || model.title.pgTrim != model.initialTitle || !(model.details + model.skills).pgTrim.isEmpty }
+     var isSaving: Bool { model.saving }
+ 
+     /// ✕ (after `ChatSheet.wrap`): closes, except while the task is being saved; typed words ask first.
+@@ -163,6 +171,7 @@
+             _ = model.title
+             _ = model.details
+             _ = model.skills
++            _ = model.parents
+             _ = model.start
+             _ = model.saving
+         } onChange: { [weak self] in
+@@ -276,6 +285,20 @@
+                 } }}
+             Section {
+                 DisclosureGroup("More Options", isExpanded: $model.more) {
++                    DisclosureGroup("Depends on (\(model.parents.count))") {
++                        if !model.parents.isEmpty {
++                            Button("Clear dependencies") { model.parents.removeAll() }
++                        }
++                        let candidates = (model.store.board?.allTasks ?? []).filter { $0.status != "done" && $0.status != "archived" }
++                        if candidates.isEmpty { Text("No open tasks on this board.") }
++                        ForEach(candidates) { card in
++                            Toggle("\(card.title) · \(card.id)", isOn: Binding(
++                                get: { model.parents.contains(card.id) },
++                                set: { selected in
++                                    if selected { model.parents.insert(card.id) } else { model.parents.remove(card.id) }
++                                }))
++                        }
++                    }
+                     // The task sheet's priority choices (a bare "0" field gave no hint which way goes first), and a
+                     // line under each option saying what it does. Other Number… keeps any priority settable.
+                     VStack(alignment: .leading, spacing: dp(4)) {
+diff --git a/HermesKit/Pages/KanbanStore.swift b/HermesKit/Pages/KanbanStore.swift
+--- a/HermesKit/Pages/KanbanStore.swift
++++ b/HermesKit/Pages/KanbanStore.swift
+@@ -743,7 +743,7 @@
+ 
+     /// Keep the gateway's receipt, including the final status after the Blocked transition.
+     func create(title: String, body: String, assignee: String?, priority: Int, skills: [String], start: String,
+-                goalMode: Bool) async throws -> KanbanAPI.Created {
++                goalMode: Bool, parents: [String] = []) async throws -> KanbanAPI.Created {
+         if readOnlyGateway {
+             AppLog.note("config", "kanban create task refused: gateway is read-only")
+             throw PagesMessageError(JobsStore.readOnlyNotice)
+@@ -753,6 +753,7 @@
+         let details = body.pgTrim
+         if !details.isEmpty { fields["body"] = .string(details) }
+         if let assignee, !assignee.isEmpty { fields["assignee"] = .string(assignee) }
++        if !parents.isEmpty { fields["parents"] = .array(parents.map { .string($0) }) }
+         if !skills.isEmpty { fields["skills"] = .array(skills.map { .string($0) }) }
+         let started = boardKey
+         let startTime = ContinuousClock.now
+diff --git a/HermesKit/Pages/KanbanAPI.swift b/HermesKit/Pages/KanbanAPI.swift
+--- a/HermesKit/Pages/KanbanAPI.swift
++++ b/HermesKit/Pages/KanbanAPI.swift
+@@ -91,7 +91,7 @@
+     }
+ 
+     func comment(_ id: String, body: String, board: String) async throws {
+-        _ = try await PagesREST.send(client, "POST", taskPath(id, "/comments"), query: q(board), json: ["author": "desktop", "body": .string(body)])
++        _ = try await PagesREST.send(client, "POST", taskPath(id, "/comments"), query: q(board), json: ["author": "user", "body": .string(body)])
+     }
+ 
+     func reassign(_ id: String, profile: String, board: String) async throws {
+diff --git a/HermesKit/Pages/KanbanModel.swift b/HermesKit/Pages/KanbanModel.swift
+--- a/HermesKit/Pages/KanbanModel.swift
++++ b/HermesKit/Pages/KanbanModel.swift
+@@ -350,7 +350,7 @@
+             return ("Progress update", line.detail.map { RX.c(#"^note="#).replace($0, with: "", all: false) })
+         }
+         if kind == "commented", let author = p["author"]?.string {
+-            return ("Comment from \(author == "desktop" ? "you" : botName(author))", nil)
++            return ("Comment from \(["desktop", "user"].contains(author) ? "you" : botName(author))", nil)
+         }
+         return line
+     }
+diff --git a/App/Pages/Kanban/KanbanTaskSheet.swift b/App/Pages/Kanban/KanbanTaskSheet.swift
+--- a/App/Pages/Kanban/KanbanTaskSheet.swift
++++ b/App/Pages/Kanban/KanbanTaskSheet.swift
+@@ -326,9 +326,20 @@
+         run("reclaim") { api, board in try await api.reclaim(id, board: board) }
+     }
+ 
+-    func runEstimate() {
+-        guard let task else { return }
+-        let id = task.id
++    func confirmEstimate() {
++        guard let task, let controller, !store.readOnlyGateway else { return }
++        let id = task.id, board = store.boardKey
++        let alert = UIAlertController(title: "Estimate effort for “\(task.title)”?",
++                                      message: "This asks a model to review the task and may use credits.", preferredStyle: .alert)
++        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: "Estimate", style: .default) { [weak self] _ in
++            guard let self, self.taskId == id, self.store.boardKey == board, self.task == task else { return }
++            self.runEstimate(id)
++        })
++        controller.present(alert, animated: true)
++    }
++
++    private func runEstimate(_ id: String) {
+         run("estimate") { [weak self] api, board in
+             let said = try await api.estimate(id, board: board)
+             if self?.taskId == id { self?.estimate = said }   // not under a linked task opened since
+@@ -723,7 +734,7 @@
+             // Its own box, so the caption sits right under the button it explains (it read as a note on Model).
+             Section {
+                 Button {
+-                    model.runEstimate()
++                    model.confirmEstimate()
+                 } label: {
+                     Label {
+                         Text(model.estimate ?? (model.busy.contains("estimate") ? "Estimating…" : "Estimate Effort"))
+@@ -739,7 +750,7 @@
+                     // [Mac UI check 2026-11-13] In the panel (a plain list, no section gap) it sat tight under Task ID.
+                     .padding(.top, panel ? dp(8) : 0)
+                 }
+-                .disabled(model.busy.contains("estimate") || model.estimate != nil)
++                .disabled(model.store.readOnlyGateway || model.busy.contains("estimate") || model.estimate != nil)
+                 .id(Self.estimateId)
+             } footer: { HQSectionFooter {
+                 if model.estimate == nil { Text("Asks a model for a rough size of the work.") }
+@@ -1496,7 +1507,7 @@
+                     .padding(.top, 1)
+                 VStack(alignment: .leading, spacing: dp(4)) {
+                     HStack(alignment: .firstTextBaseline, spacing: dp(6)) {
+-                        Text(comment.author == "desktop" ? "You" : model.botName(comment.author))
++                        Text(["desktop", "user"].contains(comment.author) ? "You" : model.botName(comment.author))
+                             .font(Font.hq(.subheadline, weight: .semibold))
+                             .foregroundStyle(Color.hqLabel)
+                         Text(KanbanModel.ago(comment.createdAt))
+diff --git a/App/Sessions/ProjectCard.swift b/App/Sessions/ProjectCard.swift
+--- a/App/Sessions/ProjectCard.swift
++++ b/App/Sessions/ProjectCard.swift
+@@ -1246,7 +1246,7 @@
+                 home: summary.home,
+                 size: boxSize,
+                 cornerRadius: dp(8),
+-                showsWorkingBadge: false,
++                showsWorkingBadge: summary.working,
+                 showsFavoriteBadge: false,
+                 projectName: title
+             )
+diff --git a/HermesKit/Model/SessionListPipeline.swift b/HermesKit/Model/SessionListPipeline.swift
+--- a/HermesKit/Model/SessionListPipeline.swift
++++ b/HermesKit/Model/SessionListPipeline.swift
+@@ -905,7 +905,9 @@
+                 group.needs = needsCount
+                 group.busy = busyCount
+                 group.ready = readyCount
+-                group.working = busyCount > 0
++                // SessionStore includes live Kanban cards in isRunning. Keep the folder ring
++                // independent of the exclusive needs-you / unread / working digest buckets.
++                group.working = group.sessions.contains { matches(.working, $0) }
+                 // Preview the same priority as the open page. Time belongs to that particular chat.
+                 if let top = group.sessions.min(by: { a, b in
+                     let ra = projectState(a).rawValue, rb = projectState(b).rawValue
+diff --git a/App/Chat/Viewer/HTMLPageSheet.swift b/App/Chat/Viewer/HTMLPageSheet.swift
+--- a/App/Chat/Viewer/HTMLPageSheet.swift
++++ b/App/Chat/Viewer/HTMLPageSheet.swift
+@@ -1558,6 +1558,21 @@
+         m.content='width=device-width,initial-scale=1';(document.head||document.documentElement).appendChild(m)}\
+         var s=document.createElement('style');s.id='__hq-theme';s.textContent=`\(escaped)`;\
+         (document.head||document.documentElement).prepend(s);\(send)\
++        document.addEventListener('DOMContentLoaded',function(){
++          var scripts=document.querySelectorAll('script[type="application/json" i]');
++          if(scripts.length!==1||scripts[0].id==='hq-tile')return;
++          var raw=scripts[0].textContent;
++          if(!raw||raw.length>64000)return;
++          var data;
++          try{data=JSON.parse(raw)}catch(e){return}
++          if(!data||typeof data!=='object'||Array.isArray(data))return;
++          document.querySelectorAll('[data-hq-field]').forEach(function(slot){
++            var key=slot.getAttribute('data-hq-field');
++            if(!slot.matches('span,strong,b,td,dd,p,output,em,small,h1,h2,h3,div')||
++               !Object.prototype.hasOwnProperty.call(data,key))return;
++            if(typeof data[key]==='string'||typeof data[key]==='number')slot.textContent=String(data[key]);
++          });
++        },{once:true});
+         function fit(){var vw=document.documentElement.clientWidth;\
+         document.querySelectorAll('svg[width][height]:not([viewBox])').forEach(function(g){\
+         var w=parseFloat(g.getAttribute('width')),h=parseFloat(g.getAttribute('height'));\
+diff --git a/Tests/Pages/KanbanCommentFieldTests.swift b/Tests/Pages/KanbanCommentFieldTests.swift
+--- a/Tests/Pages/KanbanCommentFieldTests.swift
++++ b/Tests/Pages/KanbanCommentFieldTests.swift
+@@ -178,7 +178,7 @@
+             try await Task.sleep(for: .milliseconds(25))
+         }
+         let post = try #require(client.log.first { $0.method == "POST" && $0.path.hasSuffix("/comments") })
+-        #expect(post.body?["author"]?.string == "desktop")
++        #expect(post.body?["author"]?.string == "user")
+         #expect(post.body?["body"]?.string == "First paragraph\nSecond line\n\n- bullet one\n- bullet two")
+         #expect(model.comment == "")
+     }
+diff --git a/UITests/pages/PagesTests.swift b/UITests/pages/PagesTests.swift
+--- a/UITests/pages/PagesTests.swift
++++ b/UITests/pages/PagesTests.swift
+@@ -498,7 +498,7 @@
+         XCTAssertTrue(task.waitForExistence(timeout: 5), "the task is back")
+     }
+ 
+-    /// P-KB-7 / P-KB-8: Delete asks first; a comment posts as "desktop" and reads "You".
++    /// P-KB-7 / P-KB-8: Delete asks first; a comment posts as "user" and reads "You".
+     @MainActor func testKB8_TaskSheetComment() throws {
+         app = launchSignedIn()
+         tab("Kanban")
+@@ -532,7 +532,7 @@
+         }
+         XCTAssertTrue(waitUntil(5, posted), "the comment posts")
+         let post = requests().first { $0.method == "POST" && $0.path.hasSuffix("/comments") }
+-        XCTAssertEqual(post?.body?["author"] as? String, "desktop")
++        XCTAssertEqual(post?.body?["author"] as? String, "user")
+         XCTAssertEqual(post?.body?["body"] as? String, "Ship it as drafted.")
+         XCTAssertTrue(app.staticTexts["You"].waitForExistence(timeout: 5), "the comment reads as yours")
+         // The posted comment's row pushes the field down: it is brought back above the keys.
+diff --git a/Tests/Pages/KanbanModelTests.swift b/Tests/Pages/KanbanModelTests.swift
+--- a/Tests/Pages/KanbanModelTests.swift
++++ b/Tests/Pages/KanbanModelTests.swift
+@@ -286,6 +286,21 @@
+         #expect(store.board?.task("t_b")?.assignee == nil)
+     }
+ 
++    @Test func dependenciesTravelWithTheInitialCard() async throws {
++        let client = PagesFakeClient { request in
++            if request.method == "POST", request.path == "/api/plugins/kanban/tasks" {
++                return ["task": ["id": "t_new", "title": "Print", "status": "triage"]]
++            }
++            return Self.boardJSON([])
++        }
++        let store = KanbanStore(api: KanbanAPI(client: client), account: client.account, directory: nil)
++        _ = try await store.create(title: "Print", body: "", assignee: nil, priority: 0, skills: [],
++                                   start: "triage", goalMode: false, parents: ["t_proof"])
++        let post = try #require(client.log.first { $0.method == "POST" && $0.path == "/api/plugins/kanban/tasks" })
++        #expect(post.body?["parents"]?.array?.first?.string == "t_proof")
++        #expect(post.body?["triage"]?.bool == true)
++    }
++
+     @Test func newTaskSendsOnlyWhatWasGiven() async throws {
+         let client = PagesFakeClient { request in
+             if request.method == "POST", request.path == "/api/plugins/kanban/tasks" {
+diff --git a/Tests/Sessions/SessionListPipelineTests.swift b/Tests/Sessions/SessionListPipelineTests.swift
+--- a/Tests/Sessions/SessionListPipelineTests.swift
++++ b/Tests/Sessions/SessionListPipelineTests.swift
+@@ -1439,6 +1439,18 @@
+         #expect(SessionList.needsYouCount([unread, busy, quiet]) == 0)
+     }
+ 
++    @Test func runningCardKeepsTheProjectRingWhileAnUnreadReplyLeadsTheDigest() throws {
++        var chat = Self.chat("card", ago: 30, status: .idle, cwd: Self.site)
++        chat.isRunning = true
++        chat.unread = true
++        let site = try #require(Self.run([chat]) {
++            $0.projectsByProfile = Self.projects
++            $0.projects = SessionProjects.menuEntries(Self.projects, order: ["default"])
++            $0.prefs.groupBy = .project
++        }.first { $0.title != "Home" })
++        #expect(site.working && site.ready == 1 && site.busy == 0)
++    }
++
+     @Test func digestAndCountsMatchTheProjectAndLiftTheDecisionExactlyOnce() throws {
+         var waiting = Self.chat("question", ago: 180, status: .needsInput, pinned: true, cwd: Self.site)
+         waiting.unread = true

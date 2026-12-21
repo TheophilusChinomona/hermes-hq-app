@@ -1,3 +1,5 @@
+import { memoRecovery, memoScope } from '../memoRecovery'
+import { gatewayScope } from '../sessionReads'
 import { pauseOnOutputChange, watchAudioSession } from '../audioOutput'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { Mic, Play, Pause, Square, X, LockKeyhole, AudioLines } from 'lucide-react'
@@ -95,8 +97,10 @@ type LinkedRecorder = {
   target: LinkedTarget
   label: string
   canSend: boolean
+  draftKey: string
+  canTranscribe: boolean
   close: () => void
-  keep: (take: MemoClip, sendNow: boolean, current: () => boolean) => Promise<void>
+  keep: (take: MemoClip, sendNow: boolean, current: () => boolean, transcript?: string, transcribe?: boolean) => Promise<void>
 }
 
 type RecorderProps = { profile: string; linked?: never } | { linked: LinkedRecorder; profile?: never }
@@ -105,13 +109,17 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
   const [{ key, sid }] = useState(() =>
     linked ? { key: crypto.randomUUID() } : { key: get().key, sid: get().threads[get().key]?.sid },
   )
+  const [owner] = useState(() => gatewayScope(get().host, get().gatewayTabs?.id))
+  const [scope] = useState(() => memoScope(owner, linked?.draftKey ?? key, profile, sid))
+  const [saved] = useState(() => memoRecovery.get(scope))
+  const recordingProfile = profile?.startsWith('room:') ? 'default' : profile
   const close = linked ? linked.close : () => modal()
   const prefs = useHQ((s) => s.prefs)
   const remote = useHQ((s) => !linked && isRemote(s.host))
   const name = useHQ((s) => linked?.label ?? s.bots.find((b) => b.id === profile)?.name)
   const ready = useHQ(
     (s) =>
-      !s.host?.readOnly &&
+      gatewayScope(s.host, s.gatewayTabs?.id) === owner && !s.host?.readOnly &&
       (linked
         ? s.modal === 'linkedChat' && s.linkedTarget === linked.target && !s.gatewayOpen
         : s.key === key &&
@@ -119,8 +127,8 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
           s.threads[key]?.profile === profile &&
           s.threads[key]?.sid === sid),
   )
-  const [phase, show] = useState<Phase>('idle')
-  const [rate, speed] = useState(() => memoSpeed(prefs.appearance[memoSpeedKey]))
+  const [phase, show] = useState<Phase>(saved ? 'decoding' : 'idle')
+  const [rate, speed] = useState(() => saved?.rate ?? memoSpeed(prefs.appearance[memoSpeedKey]))
   const [clip, stage] = useState<MemoClip>()
   const [confirm, ask] = useState(false)
   const [busy, wait] = useState(false)
@@ -128,9 +136,9 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
   const [seconds, time] = useState(0)
   const [wave, change] = useState<number[]>([])
   const [partial,preview]=useState('')
-  const [transcript, type] = useState<string>()
+  const [transcript, type] = useState<string | undefined>(saved?.transcript)
   const [automatic, auto] = useState(
-    !linked &&
+    !saved && !linked &&
       prefs.memoTranscription !== false &&
       (!remote || !!prefs.gatewayTranscription || wordsMode(prefs, get().host?.platform === 'darwin') === 'mac'),
   )
@@ -149,6 +157,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
     if (phase === 'locked' || phase === 'review' || confirm) primary.current?.focus({ preventScroll: true })
   }, [phase, confirm])
   function cancel() {
+    memoRecovery.forget(scope)
     ++version.current
     gesture.current = undefined
     capture.current?.stop(true)
@@ -162,13 +171,28 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
     show('idle')
     fail('')
   }
-  useLayoutEffect(
-    () => () => {
+  useLayoutEffect(() => {
+    const id = version.current
+    if (saved) void saved.clip.then(take => {
+      if (id !== version.current) return
+      if (take && take.seconds >= 0.15) {
+        stage(take)
+        show('review')
+        fail(take.interrupted || '')
+      } else cancel()
+    })
+    return () => {
       version.current++
-      capture.current?.stop(true)
-    },
-    [],
-  )
+      const mic = capture.current
+      if (mic) {
+        memoRecovery.remember(scope, { clip: mic.done.catch(() => undefined) })
+        mic.stop()
+      }
+    }
+  }, [])
+  useLayoutEffect(() => {
+    if (clip) memoRecovery.remember(scope, { clip: Promise.resolve(clip), transcript, rate })
+  }, [clip, transcript, rate, scope])
   useLayoutEffect(() => {
     if (!live) return
     set({ recording: key })
@@ -177,10 +201,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
     }
   }, [key, live])
   useLiveTool('note', live, () => {
-    if (linked) {
-      cancel()
-      close()
-    } else finish('review')
+    finish('review')
   })
   useEffect(() => {
     if (!hasTake) return
@@ -188,11 +209,11 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
       // Revoking a held gesture must also win during decoding or transcription.
       sendOnRelease.current = false
       result.current = 'review'
-    }, profile)
-  }, [profile, hasTake])
+    }, recordingProfile)
+  }, [recordingProfile, hasTake])
   useEffect(() => {
     if (!ready) {
-      cancel()
+      sendOnRelease.current = false
       if (linked || get().modal === 'voiceMemo') close()
     }
   }, [ready])
@@ -217,10 +238,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
       finish('review')
       return
     }
-    if (clip) {
-      ask(true)
-      return
-    }
+    if (clip) toast('Memo kept for review in this window.')
     close()
   }
   function discard() {
@@ -231,6 +249,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
   }
   function stillHere(id: number) {
     const s = get()
+    if (gatewayScope(s.host, s.gatewayTabs?.id) !== owner) return false
     if (linked)
       return (
         version.current === id &&
@@ -252,16 +271,20 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
     )
   }
   async function words(take: MemoClip) {
-    if (!profile) throw Error('Transcription is unavailable for this recording.')
+    if (!recordingProfile) throw Error('Transcription is unavailable for this recording.')
     const limit = attachmentLimitError(take.data.byteLength, get().host?.attachmentLimitMB)
     if (limit) throw Error(limit)
     if(take.liveText)return memoWords(fixDictation(take.liveText,get().prefs.wordFixes))||noSpeech
-    if(take.onDevice||wordsMode(get().prefs,get().host?.platform==='darwin')==='mac')throw Error('No live transcript. You can type one or send the audio alone.')
+    const current = get().prefs
+    const local = take.onDevice || wordsMode(current, get().host?.platform === 'darwin') === 'mac'
+    if ((local && !(take.fallback && current.gatewayFallback && current.gatewayTranscription)) ||
+        ((remote || take.relay) && !(take.relay && current.gatewayTranscription)))
+      throw Error('No live transcript. You can type one or send the audio alone.')
     const text = await window.hq.call('transcribe', {
-      profile,
+      profile: recordingProfile,
       data: take.data,
       mime: 'audio/wav',
-      relay: remote || !!get().prefs.gatewayTranscription,
+      relay: take.relay,
     })
     return memoWords(fixDictation(text, get().prefs.wordFixes)) || noSpeech
   }
@@ -293,7 +316,8 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
       wait(true)
       fail('')
       try {
-        await linked.keep(take, action === 'send', () => stillHere(id))
+        await linked.keep(take, action === 'send', () => stillHere(id), heard, automatic)
+        memoRecovery.forget(scope)
       } catch (error) {
         if (stillHere(id)) fail(errorText(error))
       } finally {
@@ -315,13 +339,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
           text = await words(take)
           if (stillHere(id)) type(text)
         } catch {
-          if (stillHere(id)) {
-            fail(
-              'Couldn’t transcribe the recording. Try again or turn off transcription to send just the audio.',
-            )
-            show('review')
-          }
-          return
+          text = missingWords
         }
       }
       if (!stillHere(id)) return
@@ -351,6 +369,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
         !get().gatewayOpen &&
         updated.files.length === 1 &&
         canSendMemo({ ...updated, files: [] }, get().status === 'online')
+      memoRecovery.forget(scope)
       modal()
       if (sendNow) await send(undefined, false, undefined, key)
       else toast('Voice memo added to the draft.')
@@ -369,7 +388,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
     const timer = window.setTimeout(() => {
       if (get().shortcutMemo !== request || get().modal !== 'voiceMemo' || get().key !== key) return
       set({ shortcutMemo: undefined })
-      if (!document.hidden && document.hasFocus() && stillHere(version.current)) void begin()
+      if (!saved && !document.hidden && document.hasFocus() && stillHere(version.current)) void begin()
     }, 0)
     return () => window.clearTimeout(timer)
   }, [])
@@ -401,7 +420,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
           change((old) => [...old.slice(-47), Math.round(n * 100)])
           if (point.started) time((performance.now() - point.started) / 1000)
         },
-        profile,
+        recordingProfile,
         automatic,
         (text) => {
           if (version.current === id) preview(text)
@@ -577,7 +596,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
         {clip && !confirm && (
           <>
             <Review clip={clip} rate={rate} speed={speed} />
-            {linked ? null : transcript !== undefined ? (
+            {linked && !linked.canTranscribe ? null : transcript !== undefined ? (
               <label>
                 Transcript
                 <textarea
@@ -591,9 +610,9 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
               </label>
             ) : (
               <div className="memo-actions">
-                <button className="secondary" disabled={busy} onClick={() => void transcribe()}>
+                {!linked && <button className="secondary" disabled={busy} onClick={() => void transcribe()}>
                   Transcribe memo
-                </button>
+                </button>}
                 <button
                   className="secondary"
                   disabled={busy}
@@ -609,7 +628,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
           </>
         )}
         {busy && <Spinner />}
-        {!linked && !confirm && transcript === undefined && (
+        {(!linked || linked.canTranscribe) && !confirm && transcript === undefined && (
           <div className="memo-option">
             Include transcript
             <Toggle label="Include transcript" on={automatic} change={auto} disabled={busy || live} />
@@ -618,10 +637,12 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
         {!confirm && (
           <small>
             {linked
-              ? 'HQ sends audio only to the linked gateway, without a transcript. Closing this linked Bot discards unsent audio. '
+              ? automatic && transcript === undefined ? 'Adding or sending this memo sends audio to the linked gateway for transcription. ' : 'Audio stays here until you send. '
               : transcript === undefined && automatic
                 ? wordsMode(prefs, get().host?.platform === 'darwin') === 'mac'
-                  ? 'This Mac transcribes while you record. '
+                  ? prefs.gatewayFallback && prefs.gatewayTranscription
+                    ? 'If this Mac hears no words, the gateway transcribes the recording. '
+                    : 'This Mac transcribes while you record. '
                   : remote
                     ? 'Transcription sends audio to this gateway’s speech service. '
                     : 'Hermes uses this Bot’s speech service for transcripts. '

@@ -1,0 +1,339 @@
+diff --git a/HermesKit/Groups/GroupModels.swift b/HermesKit/Groups/GroupModels.swift
+index b71bd55..c36209e 100644
+--- a/HermesKit/Groups/GroupModels.swift
++++ b/HermesKit/Groups/GroupModels.swift
+@@ -11,8 +11,40 @@ nonisolated struct GroupAuthor: Codable, Hashable, Sendable {
+     /// Another gateway's label, set by other devices only.
+     var source: String?
+     var gateway: String?
++    /// Unknown keys from the mirror, written back untouched.
++    var extra: [String: JSONValue] = [:]
+ 
+     static let you = GroupAuthor(kind: .user, name: "You", source: nil, gateway: nil)
++
++    enum CodingKeys: String, CodingKey {
++        case kind, name, source, gateway, extra
++    }
++
++    init(kind: Kind, name: String, source: String? = nil, gateway: String? = nil, extra: [String: JSONValue] = [:]) {
++        self.kind = kind
++        self.name = name
++        self.source = source
++        self.gateway = gateway
++        self.extra = extra
++    }
++
++    init(from decoder: Decoder) throws {
++        let c = try decoder.container(keyedBy: CodingKeys.self)
++        kind = try c.decode(Kind.self, forKey: .kind)
++        name = try c.decode(String.self, forKey: .name)
++        source = try c.decodeIfPresent(String.self, forKey: .source)
++        gateway = try c.decodeIfPresent(String.self, forKey: .gateway)
++        extra = (try? c.decodeIfPresent([String: JSONValue].self, forKey: .extra)) ?? [:]
++    }
++
++    func encode(to encoder: Encoder) throws {
++        var c = encoder.container(keyedBy: CodingKeys.self)
++        try c.encode(kind, forKey: .kind)
++        try c.encode(name, forKey: .name)
++        try c.encodeIfPresent(source, forKey: .source)
++        try c.encodeIfPresent(gateway, forKey: .gateway)
++        if !extra.isEmpty { try c.encode(extra, forKey: .extra) }
++    }
+ }
+ 
+ nonisolated struct GroupMessage: Codable, Hashable, Sendable {
+@@ -26,8 +58,47 @@ nonisolated struct GroupMessage: Codable, Hashable, Sendable {
+     var thread: String?
+     /// The mirror cut this text.
+     var truncated: Bool?
++    /// Unknown keys from the mirror (such as `reactions`), written back untouched.
++    var extra: [String: JSONValue] = [:]
+ 
+     var threadKey: String { GroupKeys.thread(thread) }
++
++    enum CodingKeys: String, CodingKey {
++        case id, at, from, text, thread, truncated, extra
++    }
++
++    init(id: String? = nil, at: Double, from: GroupAuthor, text: String, thread: String? = nil,
++         truncated: Bool? = nil, extra: [String: JSONValue] = [:]) {
++        self.id = id
++        self.at = at
++        self.from = from
++        self.text = text
++        self.thread = thread
++        self.truncated = truncated
++        self.extra = extra
++    }
++
++    init(from decoder: Decoder) throws {
++        let c = try decoder.container(keyedBy: CodingKeys.self)
++        id = try c.decodeIfPresent(String.self, forKey: .id)
++        at = try c.decode(Double.self, forKey: .at)
++        from = try c.decode(GroupAuthor.self, forKey: .from)
++        text = try c.decode(String.self, forKey: .text)
++        thread = try c.decodeIfPresent(String.self, forKey: .thread)
++        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated)
++        extra = (try? c.decodeIfPresent([String: JSONValue].self, forKey: .extra)) ?? [:]
++    }
++
++    func encode(to encoder: Encoder) throws {
++        var c = encoder.container(keyedBy: CodingKeys.self)
++        try c.encodeIfPresent(id, forKey: .id)
++        try c.encode(at, forKey: .at)
++        try c.encode(from, forKey: .from)
++        try c.encode(text, forKey: .text)
++        try c.encodeIfPresent(thread, forKey: .thread)
++        try c.encodeIfPresent(truncated, forKey: .truncated)
++        if !extra.isEmpty { try c.encode(extra, forKey: .extra) }
++    }
+ }
+ 
+ /// A saved member descriptor. Unknown keys are kept in `raw` and written back untouched.
+diff --git a/HermesKit/Groups/GroupSnapshot.swift b/HermesKit/Groups/GroupSnapshot.swift
+index dfffc54..4da210c 100644
+--- a/HermesKit/Groups/GroupSnapshot.swift
++++ b/HermesKit/Groups/GroupSnapshot.swift
+@@ -32,6 +32,15 @@ nonisolated struct GroupMirror: Equatable, Sendable {
+ nonisolated enum GroupSnapshot {
+     static let metaKey = "hermes-bots-groups"
+     private static let knownRoomKeys: Set<String> = ["name", "roomId", "holdDetection", "revision", "omitted", "members", "image", "log"]
++    private static let knownEntryKeys: Set<String> = ["id", "at", "from", "text", "thread", "truncated"]
++    private static let knownAuthorKeys: Set<String> = ["kind", "name", "source", "gateway"]
++    private static let imagePattern = #"^data:image/(?:webp|jpeg|png);base64,[A-Za-z0-9+/=]+$"#
++
++    static func validImage(_ value: String?) -> String? {
++        guard let value, !value.isEmpty, value.utf16.count <= GroupLimits.syncImage,
++              value.range(of: imagePattern, options: .regularExpression) != nil else { return nil }
++        return value
++    }
+ 
+     // MARK: Entry keys
+ 
+@@ -40,7 +49,26 @@ nonisolated enum GroupSnapshot {
+         if let id = entry.id, !id.isEmpty { return "id:\(id)" }
+         var thread = entry.threadKey
+         if thread.hasPrefix("legacy-") { thread = "legacy" }
+-        return "[\(number(entry.at)),\"\(entry.from.kind.rawValue)\",\"\(entry.from.name)\",\"\(entry.from.source ?? "")\",\"\(thread)\",\"\(entry.text)\"]"
++        return "[\(number(entry.at)),\(jsonString(entry.from.kind.rawValue)),\(jsonString(entry.from.name)),\(jsonString(entry.from.source ?? "")),\(jsonString(thread)),\(jsonString(entry.text))]"
++    }
++
++    private static func jsonString(_ s: String) -> String {
++        var out = "\""
++        for scalar in s.unicodeScalars {
++            switch scalar.value {
++            case 0x08: out += "\\b"
++            case 0x09: out += "\\t"
++            case 0x0A: out += "\\n"
++            case 0x0C: out += "\\f"
++            case 0x0D: out += "\\r"
++            case 0x22: out += "\\\""
++            case 0x5C: out += "\\\\"
++            case 0x00..<0x20: out += String(format: "\\u%04x", scalar.value)
++            default: out.unicodeScalars.append(scalar)
++            }
++        }
++        out += "\""
++        return out
+     }
+ 
+     private static func number(_ n: Double) -> String {
+@@ -55,11 +83,14 @@ nonisolated enum GroupSnapshot {
+         guard case .number(let at)? = object["at"], at.isFinite else { return nil }
+         let name = from["name"]?.string ?? (kind == .user ? "You" : "")
+         if kind == .member && name.isEmpty { return nil }
++        let authorExtra = from.filter { !knownAuthorKeys.contains($0.key) }
++        let entryExtra = object.filter { !knownEntryKeys.contains($0.key) }
+         return GroupMessage(id: object["id"]?.string.flatMap { $0.isEmpty ? nil : String($0.prefix(160)) }, at: at,
+                             from: GroupAuthor(kind: kind, name: String(name.prefix(128)), source: from["source"]?.string,
+-                                              gateway: from["gateway"]?.string),
++                                              gateway: from["gateway"]?.string, extra: authorExtra),
+                             text: text, thread: object["thread"]?.string.flatMap { $0.isEmpty ? nil : $0 },
+-                            truncated: object["truncated"]?.bool == true ? true : nil)
++                            truncated: object["truncated"]?.bool == true ? true : nil,
++                            extra: entryExtra)
+     }
+ 
+     private static func room(_ raw: JSONValue, fallbackName: String?) -> MirrorRoom? {
+@@ -74,7 +105,7 @@ nonisolated enum GroupSnapshot {
+         room.revision = max(0, object["revision"]?.int ?? 0)
+         room.omitted = max(0, object["omitted"]?.int ?? 0)
+         room.members = (object["members"]?.array ?? []).compactMap { GroupMember(json: $0) }
+-        if let image = object["image"]?.string, !image.isEmpty, image.utf16.count <= GroupLimits.syncImage { room.image = image }
++        room.image = validImage(object["image"]?.string)
+         var seen = Set<String>()
+         room.log = (object["log"]?.array ?? []).compactMap(entry).filter { seen.insert(entryKey($0)).inserted }
+         room.log = sorted(room.log)
+@@ -122,7 +153,7 @@ nonisolated enum GroupSnapshot {
+         out.holdDetection = room.holdDetection
+         out.revision = room.syncRevision
+         out.members = Array(room.members.prefix(GroupLimits.maxMembers))
+-        if let image = room.image, image.utf16.count <= GroupLimits.syncImage { out.image = image }
++        out.image = validImage(room.image)
+         out.log = room.log.suffix(GroupLimits.syncLog).map { entry in
+             var copy = entry
+             let cut = GroupPrompt.compact(entry.text, limit: GroupLimits.syncText)
+@@ -136,19 +167,25 @@ nonisolated enum GroupSnapshot {
+         return out
+     }
+ 
+-    /// `groupChatSyncSnapshot`: this device's rooms as a mirror (rooms with an empty log are left out).
++    /// `groupChatSyncSnapshot`: this device's rooms as a mirror (empty-log rooms stay too so Mac rooms aren't dropped).
+     static func local(rooms: [GroupRoom], tombstones: [String: Int]) -> GroupMirror {
+         var mirror = GroupMirror()
+         // [hosted] A room Hermes runs lives on its gateway: never in the mirror.
+-        for room in rooms where !room.log.isEmpty && !room.isHosted { mirror.rooms[room.key] = compact(room) }
++        for room in rooms where !room.isHosted { mirror.rooms[room.key] = compact(room) }
+         mirror.deleted = tombstones
+         return mirror
+     }
+ 
+     private static func json(_ entry: GroupMessage) -> JSONValue {
+-        var from: [String: JSONValue] = ["kind": .string(entry.from.kind.rawValue), "name": .string(String(entry.from.name.prefix(128)))]
++        var from = entry.from.extra
++        from["kind"] = .string(entry.from.kind.rawValue)
++        from["name"] = .string(String(entry.from.name.prefix(128)))
+         if let source = entry.from.source, !source.isEmpty { from["source"] = .string(source) }
+-        var object: [String: JSONValue] = ["from": .object(from), "text": .string(entry.text), "at": .number(entry.at)]
++        from["gateway"] = nil
++        var object = entry.extra
++        object["from"] = .object(from)
++        object["text"] = .string(entry.text)
++        object["at"] = .number(entry.at)
+         if let id = entry.id, !id.isEmpty { object["id"] = .string(String(id.prefix(160))) }
+         if let thread = entry.thread, !thread.isEmpty { object["thread"] = .string(thread) }
+         if entry.truncated == true { object["truncated"] = .bool(true) }
+@@ -162,7 +199,7 @@ nonisolated enum GroupSnapshot {
+         object["holdDetection"] = .bool(room.holdDetection)
+         object["revision"] = .number(Double(room.revision))
+         object["members"] = .array(room.members.prefix(GroupLimits.maxMembers).map(\.json))
+-        if let image = room.image, image.utf16.count <= GroupLimits.syncImage { object["image"] = .string(image) }
++        if let image = validImage(room.image) { object["image"] = .string(image) }
+         object["log"] = .array(room.log.map(json))
+         object["omitted"] = .number(Double(room.omitted))
+         return .object(object)
+@@ -214,7 +251,7 @@ nonisolated enum GroupSnapshot {
+         var total = pythonSize(.object(base))
+         var rooms: [String: JSONValue] = [:]
+         var kept = GroupMirror(rooms: [:], deleted: Dictionary(uniqueKeysWithValues: tombstones.map { ($0.key, $0.value) }), updatedAt: now, version: 3)
+-        let ranked = mirror.rooms.values.filter { !$0.log.isEmpty }.sorted { $0.lastAt != $1.lastAt ? $0.lastAt > $1.lastAt : $0.key < $1.key }
++        let ranked = mirror.rooms.values.sorted { $0.lastAt != $1.lastAt ? $0.lastAt > $1.lastAt : $0.key < $1.key }
+         for var room in ranked {
+             if room.log.count > GroupLimits.syncLog {
+                 room.omitted += room.log.count - GroupLimits.syncLog
+@@ -273,8 +310,15 @@ nonisolated enum GroupSnapshot {
+                     if gone.contains(entryKey) { continue }   // deleted on this device: not written back
+                     if byKey[entryKey] == nil { order.append(entryKey) }
+                     // The later (local) twin wins, unless it is the cut one and the other is whole.
+-                    if let held = byKey[entryKey], held.truncated != true, entry.truncated == true { continue }
+-                    byKey[entryKey] = entry
++                    if let held = byKey[entryKey] {
++                        var chosen = (held.truncated != true && entry.truncated == true) ? held : entry
++                        let other = (held.truncated != true && entry.truncated == true) ? entry : held
++                        chosen.extra = other.extra.merging(chosen.extra) { _, kept in kept }
++                        chosen.from.extra = other.from.extra.merging(chosen.from.extra) { _, kept in kept }
++                        byKey[entryKey] = chosen
++                    } else {
++                        byKey[entryKey] = entry
++                    }
+                 }
+                 let localRevision = changed.contains(key) ? writeRevision : mine.revision
+                 let identity = localRevision >= theirs.revision ? mine : theirs
+@@ -356,15 +400,30 @@ nonisolated enum GroupSnapshot {
+             }
+             room.extra = room.extra.merging(theirs.extra) { old, _ in old }
+             var known = Set<String>()
+-            for entry in room.log {
+-                known.insert(entryKey(entry))
++            var byEntryKey: [String: Int] = [:]
++            for (idx, entry) in room.log.enumerated() {
++                let k = entryKey(entry)
++                known.insert(k)
++                byEntryKey[k] = idx
+                 if entry.id == nil || entry.id?.isEmpty == true {
+                     var cut = entry
+                     cut.text = GroupPrompt.compact(entry.text, limit: GroupLimits.syncText).text
+-                    known.insert(entryKey(cut))
++                    let ck = entryKey(cut)
++                    known.insert(ck)
++                    if byEntryKey[ck] == nil { byEntryKey[ck] = idx }
+                 }
+             }
+             known.formUnion(room.removed)   // deleted here: the mirror's copy is not taken in again
++            for incoming in theirs.log {
++                let k = entryKey(incoming)
++                guard !room.removed.contains(k), let idx = byEntryKey[k] else { continue }
++                if !incoming.extra.isEmpty {
++                    room.log[idx].extra = room.log[idx].extra.merging(incoming.extra) { old, _ in old }
++                }
++                if !incoming.from.extra.isEmpty {
++                    room.log[idx].from.extra = room.log[idx].from.extra.merging(incoming.from.extra) { old, _ in old }
++                }
++            }
+             let fresh = theirs.log.filter { known.insert(entryKey($0)).inserted }
+             if !fresh.isEmpty {
+                 // In place: new entries go where their time puts them; nothing already on screen is reordered.
+diff --git a/Tests/Groups/GroupSnapshotTests.swift b/Tests/Groups/GroupSnapshotTests.swift
+index e414c17..9d9fb70 100644
+--- a/Tests/Groups/GroupSnapshotTests.swift
++++ b/Tests/Groups/GroupSnapshotTests.swift
+@@ -85,6 +85,34 @@ import Testing
+         #expect(GroupSnapshot.entryKey(GroupsTest.you("hi", at: 5, thread: "t1", id: "abc")) == "id:abc")
+         #expect(GroupSnapshot.entryKey(GroupsTest.you("hi", at: 5, thread: nil)) == #"[5,"user","You","","legacy","hi"]"#)
+         #expect(GroupSnapshot.entryKey(GroupsTest.member("ivy", "yo", at: 6.5, thread: "legacy-3", source: "Studio")) == #"[6.5,"member","ivy","Studio","legacy","yo"]"#)
++        #expect(GroupSnapshot.entryKey(GroupsTest.you("say \"hi\"\\bye\nnext\t!", at: 7, thread: "t1")) == #"[7,"user","You","","t1","say \"hi\"\\bye\nnext\t!"]"#)
++    }
++
++    @Test func emptyRoomsAndEntryExtrasSurviveRoundTripAndBadImagesDrop() {
++        let mirror = parse(#"""
++        {"version":3,"updatedAt":10,"rooms":{
++          "id:empty":{"name":"Fresh","roomId":"empty","revision":2,"members":[{"name":"ivy"}],"log":[]},
++          "id:bad-img":{"name":"Bad","roomId":"bad-img","revision":1,"image":"not-a-data-url","log":[]},
++          "id:react":{"name":"React","roomId":"react","revision":3,"members":[{"name":"ivy"}],
++            "log":[{"id":"m1","at":100,"from":{"kind":"member","name":"ivy","badge":"star"},"text":"hi","reactions":["👍"],"future":"ok"}]}}}
++        """#)
++        #expect(mirror.rooms["id:empty"] != nil)
++        #expect(mirror.rooms["id:bad-img"]?.image == nil)
++        let entry = try! #require(mirror.rooms["id:react"]?.log.first)
++        #expect(entry.extra["reactions"] == .array([.string("👍")]))
++        #expect(entry.extra["future"] == .string("ok"))
++        #expect(entry.from.extra["badge"] == .string("star"))
++        let env = GroupSnapshot.envelope(mirror, now: 20)
++        let back = GroupSnapshot.parse(env.json)
++        #expect(back.rooms["id:empty"] != nil)
++        let round = try! #require(back.rooms["id:react"]?.log.first)
++        #expect(round.extra["reactions"] == .array([.string("👍")]))
++        #expect(round.from.extra["badge"] == .string("star"))
++        let applied = GroupSnapshot.apply(back, to: [])
++        let compacted = GroupSnapshot.local(rooms: applied.rooms, tombstones: [:])
++        let written = GroupSnapshot.json(compacted.rooms["id:react"]!)
++        #expect(written["log"]?.array?.first?["reactions"] == .array([.string("👍")]))
++        #expect(written["log"]?.array?.first?["from"]?["badge"] == .string("star"))
+     }
+ 
+     // MARK: Building
+@@ -98,9 +126,11 @@ import Testing
+         #expect(made.log.count == 16 && made.omitted == 4 && made.log.first?.id == "Launch-4")
+         #expect(made.log.last?.text.utf16.count == 1_200 && made.log.last?.truncated == true && made.log.last?.from.gateway == nil)
+         #expect(made.revision == 1 && made.members.count == 2)
+-        // Rooms with nothing said stay on the device.
+-        let local = GroupSnapshot.local(rooms: [full, GroupRoom(name: "Empty", roomId: "e")], tombstones: ["id:gone": 3])
+-        #expect(local.rooms.keys.sorted() == ["id:r1"] && local.deleted == ["id:gone": 3])
++        // Newly created empty-log rooms stay in the mirror so other devices keep them.
++        var hosted = GroupRoom(name: "Hosted", roomId: "h")
++        hosted.hosted = HostedRoomRef(owner: "default", roomId: "gw-1")
++        let local = GroupSnapshot.local(rooms: [full, GroupRoom(name: "Empty", roomId: "e"), hosted], tombstones: ["id:gone": 3])
++        #expect(local.rooms.keys.sorted() == ["id:e", "id:r1"] && local.deleted == ["id:gone": 3])
+         // This iPhone's own fields never travel.
+         let keys = Set((GroupSnapshot.json(made).object ?? [:]).keys)
+         #expect(keys == ["name", "roomId", "holdDetection", "revision", "members", "log", "omitted"])
+@@ -139,7 +169,7 @@ import Testing
+ 
+     @Test func aRoomGivesUpEntriesThenItsImageThenItsPlace() {
+         var big = room("Big", id: "big", entries: 16, start: 5_000, text: String(repeating: "y", count: 1_150))
+-        big.image = String(repeating: "I", count: 20_000)
++        big.image = "data:image/jpeg;base64," + String(repeating: "A", count: 19_976)
+         let made = GroupSnapshot.envelope(GroupSnapshot.local(rooms: [big], tombstones: [:]), now: 1, limit: 24_000)
+         let kept = try! #require(made.kept.rooms["id:big"])
+         #expect(kept.image != nil && kept.log.count < 16 && kept.omitted == 16 - kept.log.count && made.bytes <= 24_000)

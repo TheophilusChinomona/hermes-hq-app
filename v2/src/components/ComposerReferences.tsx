@@ -77,7 +77,8 @@ export function useMentions(
   } | null>(null)
   const folder = opened?.scope === scope ? opened.folder : undefined
   const span = dismissed !== query ? query : undefined
-  const kind = enabled ? span?.kind : undefined
+  const linksOnly = !!bot.members || !!t.branch
+  const kind = enabled && (!linksOnly || span?.kind === 'url') ? span?.kind : undefined
   const value = span?.value ?? ''
   const lookup = useMemo(() => ({ span, folder, revision }), [span, folder, revision])
   const fileKind = kind === 'file' || kind === 'folder' ? kind : undefined
@@ -157,6 +158,7 @@ export function useMentions(
     return (
       !!query &&
       current.current === query &&
+      (get().key === key || get().reply?.key === key) &&
       thread?.profile === t.profile &&
       thread.sid === t.sid &&
       thread.cwd === t.cwd &&
@@ -240,7 +242,7 @@ export function useMentions(
     const word = span.word.toLowerCase()
     if (enabled)
       for (const [label, help] of starters) {
-        if (!label.slice(1).startsWith(word)) continue
+        if (!label.slice(1).startsWith(word) || (linksOnly && label !== '@url:')) continue
         const git = label === '@diff' || label === '@staged'
         rows.push({
           label,
@@ -279,7 +281,7 @@ export function useMentions(
       )
         continue
       const alias =
-        bot.handles?.[other.id] || (enabled && other.id === 'default' && !aliases ? 'hermes' : other.id)
+        bot.handles?.[other.id] || (enabled && !bot.members && other.id === 'default' && !aliases ? 'hermes' : other.id)
       mention(other.name, alias, other)
     }
     for (const [id, label] of Object.entries(bot.linkedMembers ?? {})) {
@@ -407,6 +409,10 @@ export function useMentions(
     reviewPending: () => {
       const end = pendingReference(t.draft)
       if (!end || !input.current) return false
+      if (linksOnly && !/@url:/i.test(t.draft.slice(0, end).split(/\s/).at(-1) ?? '')) {
+        toast('Use the + menu for available attachments in this chat.')
+        return true
+      }
       input.current.focus()
       input.current.setSelectionRange(end, end)
       dismiss(undefined)

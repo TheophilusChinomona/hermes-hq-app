@@ -1,0 +1,779 @@
+--- a/App/Settings/Config/PasswordsPage.swift
++++ b/App/Settings/Config/PasswordsPage.swift
+@@ -87,7 +87,7 @@
+         title = "Passwords"
+         navigationItem.largeTitleDisplayMode = .never
+         // The iPhone's one way to add is the + in the bar (as the Passwords app); the Mac has its add row in the list.
+-        if !DeviceWord.isMac, vault.api != nil {
++        if !DeviceWord.isMac, vault.api != nil, !vault.readOnly {
+             let add = UIBarButtonItem(systemItem: .add, primaryAction: UIAction { [weak self] _ in self?.add() })
+             add.accessibilityLabel = "Add a Login, Card or Address"
+             add.accessibilityIdentifier = "vault.add"
+@@ -103,7 +103,7 @@
+         if router.navigation == nil { router.navigation = navigationController }
+     }
+ 
+-    private func add() { PasswordsPageView.openAdd(vault, router: router) }
++    private func add() { PasswordsPageView.openEditor(vault, router: router) }
+ }
+ 
+ struct PasswordsPageView: View {
+@@ -121,8 +121,13 @@
+     /// This device's Composio key, read when the page shows (the last four characters only).
+     @State private var composio: (saved: Bool, hint: String) = (false, "")
+ 
+-    static func openAdd(_ model: VaultModel, router: SettingsRouter) {
+-        router.push("Add to Vault", VaultAddView(model: model) { [weak router] in router?.navigation?.popViewController(animated: true) })
++    static func openEditor(_ model: VaultModel, router: SettingsRouter, item: VaultItem? = nil) {
++        guard !model.readOnly, item?.editable != false else { return }
++        let title = item.map { "Edit \($0.kindTitle)" } ?? "Add to Vault"
++        let editor = VaultEditor(model: model, item: item) { [weak router] in
++            router?.navigation?.popViewController(animated: true)
++        }
++        router.push(title, editor)
+     }
+ 
+     var body: some View {
+@@ -133,6 +138,12 @@
+             }
+             if model.api != nil {
+                 saved
++                Section {
++                    NavRow(title: "Shopping & Payments", systemImage: "bag") {
++                        SettingsNavigator.openRoot("shopping", router: router)
++                    }
++                    .accessibilityIdentifier("vault.shopping")
++                }
+                 managers
+                 gatewayKeys
+             }
+@@ -179,9 +190,9 @@
+             let groups = PasswordsLayout.groups(model.items)
+             if groups.isEmpty {
+                 Section {
+-                    Text(DeviceWord.isMac ? "Nothing saved yet." : "Nothing saved yet. Tap + to add a login, card or address.")
++                    Text(DeviceWord.isMac || model.readOnly ? "Nothing saved yet." : "Nothing saved yet. Tap + to add a login, card or address.")
+                         .foregroundStyle(Color.hqLabel2)
+-                    if DeviceWord.isMac { addRow }
++                    if DeviceWord.isMac, !model.readOnly { addRow }
+                 } header: { HQSectionLabel {
+                     Text("Logins, Cards & Addresses")
+                 } } footer: { HQSectionFooter {
+@@ -192,7 +203,7 @@
+                 let last = group.id == groups.last?.id
+                 Section {
+                     ForEach(group.items) { item in row(item, symbol: group.symbol) }
+-                    if DeviceWord.isMac, last { addRow }
++                    if DeviceWord.isMac, last, !model.readOnly { addRow }
+                 } header: { HQSectionLabel {
+                     Text(group.title)
+                 } } footer: {
+@@ -204,14 +215,33 @@
+ 
+     /// [mac] Stress test 2026-10-28 round 8: the Mac's one add row (the iPhone's is the + in the bar).
+     private var addRow: some View {
+-        Button { Self.openAdd(model, router: router) } label: { MacAddRowLabel(title: "Add to Vault…") }
++        Button { Self.openEditor(model, router: router) } label: { MacAddRowLabel(title: "Add to Vault…") }
+             .accessibilityIdentifier("vault.add")
+     }
+ 
+-    private func canDelete(_ item: VaultItem) -> Bool { item.backend == nil || item.backend == "local" }
++    private func canDelete(_ item: VaultItem) -> Bool { !model.readOnly && (item.backend == nil || item.backend == "local") }
+ 
+     /// One line: the kind's tile, the name, then who (or where) in grey.
+     private func row(_ item: VaultItem, symbol: String) -> some View {
++        Group {
++            if item.editable, !model.readOnly {
++                NavRow(title: item.label, systemImage: symbol, value: PasswordsLayout.detail(item)) {
++                    Self.openEditor(model, router: router, item: item)
++                }
++            } else {
++                itemLabel(item, symbol: symbol)
++            }
++        }
++        .accessibilityIdentifier("vault-item.\(item.label)")
++        .swipeActions {
++            if canDelete(item) { Button("Delete") { confirmRemove(item) }.tint(.red) }
++        }
++        .contextMenu {
++            if canDelete(item) { Button("Delete", systemImage: "trash", role: .destructive) { confirmRemove(item) } }
++        }
++    }
++
++    private func itemLabel(_ item: VaultItem, symbol: String) -> some View {
+         HStack(spacing: dp(12)) {
+             SettingsRowLabel(title: item.label, systemImage: symbol)
+                 .lineLimit(1)
+@@ -240,14 +270,6 @@
+             if inside { hovered = item.id } else if hovered == item.id { hovered = nil }
+         }
+         .accessibilityElement(children: .contain)
+-        .accessibilityIdentifier("vault-item.\(item.label)")
+-        .swipeActions {
+-            if canDelete(item) { Button("Delete") { confirmRemove(item) }.tint(.red) }
+-        }
+-        // [mac] A mouse has no swipe: the same Delete on a right-click (and a touch and hold).
+-        .contextMenu {
+-            if canDelete(item) { Button("Delete", systemImage: "trash", role: .destructive) { confirmRemove(item) } }
+-        }
+     }
+ 
+     // MARK: 2. Password managers
+--- a/App/Settings/Config/ShoppingPaymentsPage.swift
++++ b/App/Settings/Config/ShoppingPaymentsPage.swift
+@@ -55,6 +55,17 @@
+         }
+     }
+ 
++    /// The status badge also recognizes legacy names. Removal requires an unambiguous, configured Shop endpoint.
++    static func removable(_ servers: [McpServer]) -> McpServer? {
++        guard let server = servers.first(where: { McpCatalog.isShopPayServer($0.name, url: $0.url) }),
++              server.source == "config", server.plugin == nil, server.command == nil,
++              let url = server.url?.lowercased(), ["https://mcp.shop.com", "https://mcp.shop.com/"].contains(url),
++              server.name.utf8.count <= 200,
++              server.name.wholeMatch(of: #/[A-Za-z0-9_][A-Za-z0-9_.:-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.:-]*)*/#) != nil,
++              servers.filter({ $0.name == server.name }).count == 1 else { return nil }
++        return server
++    }
++
+     static func resolve(servers: [McpServer], statusMap: [String: (status: String, tools: Int)] = [:]) -> State {
+         guard let server = servers.first(where: { McpCatalog.isShopPayServer($0.name, url: $0.url) }) else {
+             return .notInstalled
+@@ -95,6 +106,8 @@
+     var linkWallet: LinkWalletWire.Status = LinkWalletModel.known
+     var linkLoaded = false
+     var shopPay: ShopPayWallet.State = .loading
++    private(set) var disconnectTarget: McpServer?
++    @ObservationIgnored private var shopLoadID = UUID()
+     var shopPayBusy = false
+     var shopPayError: String?
+ 
+@@ -112,7 +125,7 @@
+     }
+ 
+     var readOnly: Bool {
+-        capabilitiesStore?.readOnlyGateway ?? vault.readOnly
++        vault.readOnly || capabilitiesStore?.readOnlyGateway == true
+     }
+ 
+     func cancelSignIn() {
+@@ -122,7 +135,7 @@
+ 
+     func load() async {
+         async let linkTask: Void = loadLink()
+-        async let shopTask: Void = loadShopPay()
++        async let shopTask = loadShopPay()
+         async let vaultTask: Void = vault.load()
+         _ = await (linkTask, shopTask, vaultTask)
+     }
+@@ -133,24 +146,63 @@
+         linkLoaded = true
+     }
+ 
+-    func loadShopPay() async {
++    @discardableResult
++    func loadShopPay(confirmingRemovalOf name: String? = nil) async -> Bool {
++        let request = UUID()
++        shopLoadID = request
++        disconnectTarget = nil
+         guard let store = capabilitiesStore else {
+             shopPay = .unavailable
+-            return
++            return false
+         }
+         do {
+             async let serversTask = store.mcpServers(Self.defaultProfile)
+             async let statusTask = try? store.mcpStatus(Self.defaultProfile)
+             let servers = try await serversTask
+             let statusMap = await statusTask ?? [:]
++            guard request == shopLoadID, capabilitiesStore === store else { return false }
++            disconnectTarget = ShopPayWallet.removable(servers)
+             shopPay = ShopPayWallet.resolve(servers: servers, statusMap: statusMap)
+             shopPayError = nil
++            return !servers.contains { $0.name == name }
+         } catch {
++            guard request == shopLoadID else { return false }
+             if case .loading = shopPay {
+                 shopPay = .error(serverName: McpCatalog.shopPayName, url: nil,
+                                  detail: "Couldn’t read Shop Pay status. Pull to retry.")
+             }
+             shopPayError = CapabilitiesStore.detail(error)
++            return false
++        }
++    }
++
++    func disconnectShopPay(_ reviewed: McpServer) async {
++        guard let store = capabilitiesStore, !shopPayBusy, !readOnly else { return }
++        guard disconnectTarget == reviewed, store.client === vault.api?.client else {
++            shopPayError = "The connector changed. Review Shop Pay again."
++            return
++        }
++        shopPayBusy = true
++        shopPayError = nil
++        defer { shopPayBusy = false }
++        do {
++            let servers = try await store.mcpServers(Self.defaultProfile)
++            guard capabilitiesStore === store, !readOnly, disconnectTarget == reviewed,
++                  ShopPayWallet.removable(servers) == reviewed else {
++                await loadShopPay()
++                shopPayError = "The connector changed. Review Shop Pay again."
++                return
++            }
++            try await store.mcpRemove(reviewed.name, profile: Self.defaultProfile)
++            await store.reloadMcp()
++            guard capabilitiesStore === store, await loadShopPay(confirmingRemovalOf: reviewed.name) else {
++                throw SettingsSaveError.refused
++            }
++            ServerIssues.shared.clear(profile: Self.defaultProfile, name: reviewed.name)
++            Haptics.play(.success)
++        } catch {
++            Haptics.play(.error)
++            shopPayError = "Couldn’t confirm removal. Refresh to check Shop Pay."
+         }
+     }
+ 
+@@ -349,6 +401,18 @@
+                         .foregroundStyle(Color.hqRed)
+                 }
+                 shopPayActions
++                if let target = model.disconnectTarget, !model.readOnly {
++                    Button("Disconnect Shop Pay…", role: .destructive) {
++                        TextPrompt.confirm(title: "Disconnect Shop Pay?",
++                                           message: "Remove “\(target.name)” from the default bot on this gateway? To revoke access in Shop, remove the authorization there too.",
++                                           action: "Remove Connector", from: router.presenter) {
++                            Task { await model.disconnectShopPay(target) }
++                        }
++                    }
++                    .buttonStyle(.borderless)
++                    .disabled(model.shopPayBusy)
++                    .accessibilityIdentifier("shopping.shop-pay.disconnect")
++                }
+             }
+             .padding(.vertical, 2)
+             .accessibilityIdentifier("shopping.shop-pay")
+--- a/App/Settings/Config/VaultBillingPages.swift
++++ b/App/Settings/Config/VaultBillingPages.swift
+@@ -16,6 +16,8 @@
+     var label: String
+     var origin: String?
+     var identifier: String?
++    var identifierType: String?
++    var hasOTP: Bool
+     var backend: String?
+     var created: String
+     var revision: Int?
+@@ -27,9 +29,24 @@
+         label = value["label"]?.string ?? id
+         origin = RosterText.trimmed(value["origin"])
+         identifier = RosterText.trimmed(value["identifier"])
++        identifierType = value["identifier_type"]?.string
++        hasOTP = value["has_otp"]?.bool == true
+         backend = value["backend"]?.string
+         created = value["created_at"]?.string ?? ""
+-        revision = value["revision"]?.int
++        if let raw = value["revision"], raw != .null {
++            guard case .number(let number) = raw, (0...9_007_199_254_740_991).contains(number),
++                  let revision = Int(exactly: number) else { return nil }
++            self.revision = revision
++        }
++    }
++
++    var editable: Bool {
++        backend == "local" && ["login", "payment", "address"].contains(kind)
++            && !id.isEmpty && id.utf16.count <= 512 && !id.unicodeScalars.contains { $0.value < 32 }
++    }
++
++    func visible(in sources: [VaultSource]) -> Bool {
++        !sources.contains { $0.id == (backend ?? "local") && (!$0.enabled || ($0.needsUnlock && !$0.unlocked)) }
+     }
+ 
+     var kindTitle: String {
+@@ -76,7 +93,7 @@
+     var loaded = false
+     var loadError: String?
+     var failure: String?
+-    /// The write that failed, for Try Again (UX #201). Never an unlock or an add: their passwords and secrets aren't kept for a retry.
++    /// Only non-sensitive manager changes and deletions may be retried.
+     var lastWrite: (method: String, params: JSONValue)?
+     @ObservationIgnored let api: GatewaySettingsAPI?
+     @ObservationIgnored let readOnly: Bool
+@@ -86,14 +103,35 @@
+         self.readOnly = readOnly
+     }
+ 
++    @ObservationIgnored private var loadID = UUID()
++
++    private func scoped(_ params: JSONValue) -> JSONValue {
++        guard let profile = api?.profile, !profile.isEmpty, var fields = params.object else { return params }
++        fields["profile"] = .string(profile)
++        return .object(fields)
++    }
++
+     func load() async {
+         guard let api else { return }
++        let request = UUID()
++        loadID = request
+         do {
+-            items = (try await api.rpc("vault.list")["items"]?.array ?? []).compactMap(VaultItem.init)
+-            sources = ((try? await api.rpc("vault.sources")["sources"]?.array) ?? []).compactMap(VaultSource.init).filter(\.needsUnlock)
++            let scope = scoped(.object([:]))
++            guard let listed = try await api.rpc("vault.list", scope)["items"]?.array,
++                  let rows = try await api.rpc("vault.sources", scope)["sources"]?.array else {
++                throw SettingsSaveError.refused
++            }
++            guard request == loadID else { return }
++            let all = rows.compactMap(VaultSource.init)
++            items = listed.compactMap(VaultItem.init).filter { $0.visible(in: all) }
++            sources = all.filter(\.needsUnlock)
+             loaded = true
+             loadError = nil
+         } catch {
++            guard request == loadID else { return }
++            items = []
++            sources = []
++            loaded = false
+             AppLog.note("settings", "vault load failed: \(type(of: error))")
+             loadError = SettingsErrorText.load(error)
+         }
+@@ -104,7 +142,8 @@
+         guard let api else { return false }
+         let start = ContinuousClock.now
+         do {
+-            _ = try await api.rpc(method, params)
++            let answer = try await api.rpc(method, scoped(params))
++            if method == "vault.add", RosterText.trimmed(answer["id"]) == nil { throw SettingsSaveError.refused }
+             AppLog.trace("settings", "\(method) ok in \(AppLog.ms(since: start)) ms")
+             failure = nil
+             lastWrite = nil
+@@ -112,8 +151,9 @@
+             return true
+         } catch {
+             AppLog.note("settings", "\(method) failed after \(AppLog.ms(since: start)) ms: \(type(of: error))")
+-            failure = SettingsErrorText.save(error)
+-            lastWrite = method == "vault.unlock" || method == "vault.add" ? nil : (method, params)
++            let retryable = ["vault.remove", "vault.lock", "vault.source.set"].contains(method)
++            failure = retryable ? SettingsErrorText.save(error) : "Couldn’t confirm this vault change. Check access and refresh."
++            lastWrite = retryable ? (method, params) : nil
+             return false
+         }
+     }
+@@ -133,11 +173,32 @@
+ 
+     func remove(_ item: VaultItem) async -> Bool { await write("vault.remove", ["id": .string(item.id)]) }
+ 
+-    /// The secret goes straight into the request and is dropped with the form.
+-    func add(kind: String, label: String, origin: String, secret: [String: String]) async -> Bool {
+-        guard let origin = Self.website(origin, kind: kind) else { return false }
+-        return await write("vault.add", ["kind": .string(kind), "label": .string(label), "origin": .string(origin),
+-                                  "secret": .object(secret.mapValues { .string($0) })])
++    /// Never retain the submitted values for Try Again, including on a revision conflict.
++    func save(_ change: VaultChange) async -> Bool {
++        dismissFailure()
++        guard !readOnly else { failure = BotWriteError.readOnlyReason; return false }
++        guard let api else { return false }
++        let fields = change.secret.mapValues(JSONValue.string)
++        guard let item = change.item else {
++            return await write("vault.add", ["kind": .string(change.kind), "label": .string(change.label),
++                                             "origin": .string(change.origin), "secret": .object(fields)])
++        }
++        let stale = "This item changed. Go back, refresh Passwords and review it again."
++        // Older gateways supply no revision. Recheck all visible metadata before their unversioned write.
++        if item.revision == nil { await load() }
++        guard item.editable, items.contains(item) else { failure = stale; return false }
++        do {
++            try await api.updateVaultItem(id: item.id, expectedRevision: item.revision, label: change.label,
++                                          origin: change.origin.isEmpty ? nil : change.origin,
++                                          secret: fields.isEmpty ? nil : fields)
++            await load()
++            return true
++        } catch let error as RPCError where error.code == 5195 {
++            failure = stale
++        } catch {
++            failure = "Couldn’t confirm this edit. Refresh Passwords and check the item."
++        }
++        return false
+     }
+ 
+     func setSource(_ source: VaultSource, enabled: Bool) async -> Bool {
+@@ -164,111 +225,251 @@
+     }
+ }
+ 
+-struct VaultAddView: View {
++/// Only metadata comes back from vault.list. Blank replacements preserve saved values.
++nonisolated struct VaultChange {
++    struct Invalid: Error {
++        let message: String
++        init(_ message: String) { self.message = message }
++    }
++
++    let item: VaultItem?
++    let label: String
++    let kind: String
++    let origin: String
++    let secret: [String: String]
++    let review: String
++
++    static let titles = [
++        "identifier_type": "Sign-in method", "identifier": "Email, username or phone", "password": "Password",
++        "otp_secret": "One-time password seed", "card_number": "Card number", "cardholder_name": "Name on card",
++        "exp_month": "Expiration month", "exp_year": "Expiration year", "cvc": "Security code",
++        "billing_postal_code": "Billing postal code", "address_line1": "Street", "address_line2": "Apartment or suite",
++        "city": "City", "state": "State or region", "postal_code": "Postal code", "country": "Country"
++    ]
++
++    init(item: VaultItem?, kind: String, label: String, origin: String,
++         values: [String: String], clear: Set<String> = []) throws {
++        let name = label.trimmingCharacters(in: .whitespaces)
++        guard !name.isEmpty, name.utf16.count <= 120, name.rangeOfCharacter(from: .controlCharacters) == nil else {
++            throw Invalid("Give it a name of up to 120 characters.")
++        }
++        guard let site = VaultModel.website(origin, kind: kind), !site.isEmpty || item?.origin == nil else {
++            throw Invalid("Enter an HTTPS website without a path, query or credentials.")
++        }
++        let required: [String], optional: [String]
++        switch kind {
++        case "login":
++            required = ["identifier_type", "identifier", "password"]
++            optional = ["otp_secret"]
++        case "payment":
++            required = ["card_number", "exp_month", "exp_year", "cvc"]
++            optional = ["cardholder_name", "billing_postal_code"]
++        case "address":
++            required = ["address_line1", "city", "postal_code", "country"]
++            optional = ["address_line2", "state"]
++        default: throw Invalid("This kind of item can’t be edited.")
++        }
++        if let item {
++            guard item.editable, item.kind == kind, clear.isSubset(of: optional),
++                  !clear.contains("otp_secret") || item.hasOTP else { throw Invalid("Check the saved item.") }
++        } else if !clear.isEmpty { throw Invalid("Check the new item.") }
++        var fields: [String: String] = [:]
++        for key in required + optional {
++            if clear.contains(key) { fields[key] = ""; continue }
++            guard let value = values[key], !value.isEmpty else { continue }
++            guard value.utf16.count <= 8192, !value.contains("\0"),
++                  !required.contains(key) || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
++                  key != "identifier_type" || ["email", "username", "phone"].contains(value),
++                  !["password", "otp_secret", "card_number", "cvc"].contains(key) || value != name else {
++                throw Invalid("Check the entry for \(Self.titles[key] ?? key).")
++            }
++            if key == "identifier", value == item?.identifier { continue }
++            if key == "identifier_type", value == item?.identifierType { continue }
++            fields[key] = value
++        }
++        let previous = item?.origin.flatMap { VaultModel.website($0, kind: kind) } ?? ""
++        let changedSite = item != nil && site != previous
++        if item == nil || changedSite {
++            let needed = changedSite && kind == "login" ? ["password"] : required
++            let missing = needed.filter { fields[$0] == nil }.compactMap { Self.titles[$0] }
++            if !missing.isEmpty {
++                let instruction = changedSite ? "Changing website access requires" : "Complete"
++                throw Invalid("\(instruction) \(missing.joined(separator: ", ")).")
++            }
++        }
++        guard name != item?.label || changedSite || !fields.isEmpty else { throw Invalid("Change at least one field.") }
++
++        self.item = item
++        self.kind = kind
++        self.label = name
++        self.origin = site
++        self.secret = fields
++        var lines = [site.isEmpty ? "No website restriction." : "Only \(site) will match."]
++        if changedSite { lines.insert("Previous website was " + (previous.isEmpty ? "unrestricted." : previous), at: 0) }
++        for key in required + optional where fields[key] != nil {
++            lines.append((clear.contains(key) ? "Clear " : "Set ") + (Self.titles[key] ?? key))
++        }
++        review = lines.joined(separator: "\n")
++    }
++}
++
++struct VaultEditor: View {
+     let model: VaultModel
++    let item: VaultItem?
+     let done: () -> Void
+-    @State private var kind = "login"
+-    @State private var label = ""
+-    @State private var origin = ""
+-    @State private var identifier = ""
+-    @State private var password = ""
+-    @State private var cardNumber = ""
+-    @State private var cardName = ""
+-    @State private var expiry = ""
+-    @State private var cvc = ""
+-    @State private var line1 = ""
+-    @State private var city = ""
+-    @State private var postal = ""
+-    @State private var country = ""
++    @State private var kind: String
++    @State private var label: String
++    @State private var origin: String
++    @State private var method: String
++    @State private var values: [String: String]
++    @State private var clear = Set<String>()
+     @State private var error: String?
+     @State private var saving = false
++    @State private var pending: VaultChange?
++    @State private var visible = false
++
++    init(model: VaultModel, item: VaultItem? = nil, done: @escaping () -> Void) {
++        self.model = model
++        self.item = item
++        self.done = done
++        _kind = State(initialValue: item?.kind ?? "login")
++        _label = State(initialValue: item?.label ?? "")
++        _origin = State(initialValue: item?.origin ?? "")
++        _method = State(initialValue: item?.identifierType ?? "auto")
++        _values = State(initialValue: ["identifier": item?.identifier ?? ""])
++    }
++
++    private func field(_ key: String) -> Binding<String> {
++        Binding(get: { values[key] ?? "" }, set: { values[key] = $0 })
++    }
++
++    private var needsSite: Bool { kind == "login" || item?.origin != nil }
+ 
+     var body: some View {
+         Form {
+             Section {
+-                HQSegmentedPicker("Kind", options: [("Login", "login"), ("Card", "payment"), ("Address", "address")],
+-                                  selection: $kind)   // [desktoplook3]
++                if item == nil {
++                    HQSegmentedPicker("Kind", options: [("Login", "login"), ("Card", "payment"), ("Address", "address")],
++                                      selection: $kind)
++                        .onChange(of: kind) { _, _ in values = [:]; method = "auto"; error = nil }
++                }
+                 TextField("Name (e.g. My Bank)", text: $label).accessibilityIdentifier("vault-add.label")
+-                TextField(kind == "login" ? "Website" : "Website (optional)", text: $origin)
++                TextField(needsSite ? "Website" : "Website (optional)", text: $origin)
+                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                     .accessibilityIdentifier("vault-add.origin")
+             } footer: { HQSectionFooter {
+-                Text(kind == "login" ? "Enter the exact HTTPS website without a path." : "Leave the website blank to allow use on any site.")
++                Text(needsSite ? "Enter the exact HTTPS website without a path." : "Leave the website blank to allow use on any site.")
+             } }
+-            switch kind {
+-            case "login":
+-                Section {
+-                    TextField("Email or Username", text: $identifier)
++            Section {
++                switch kind {
++                case "login":
++                    Picker("Sign-in method", selection: $method) {
++                        if item?.identifierType == nil { Text("Automatic").tag("auto") }
++                        Text("Email").tag("email")
++                        Text("Username").tag("username")
++                        Text("Phone number").tag("phone")
++                    }
++                    .accessibilityIdentifier("vault-add.method")
++                    TextField("Email, Username or Phone", text: field("identifier"))
+                         .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username)
+                         .accessibilityIdentifier("vault-add.identifier")
+-                    SecureField("Password", text: $password).textContentType(.password)
++                    SecureField("Password", text: field("password")).textContentType(.password)
+                         .accessibilityIdentifier("vault-add.password")
+-                } header: { HQSectionLabel { Text("Login") } }
+-            case "payment":
+-                Section {
+-                    TextField("Card Number", text: $cardNumber).keyboardType(.numberPad).numberPadDone()
++                    optionalField("otp_secret", canClear: item?.hasOTP == true)
++                case "payment":
++                    SecureField("Card Number", text: field("card_number")).keyboardType(.numberPad).numberPadDone()
+                         .accessibilityIdentifier("vault-add.card-number")
+-                    TextField("Name on Card", text: $cardName)
+-                    TextField("Expiry (MM/YY)", text: $expiry).keyboardType(.numbersAndPunctuation)
+-                    SecureField("Security Code", text: $cvc).keyboardType(.numberPad).numberPadDone()
++                    optionalField("cardholder_name")
++                    SecureField("Expiration Month (MM)", text: field("exp_month")).keyboardType(.numberPad).numberPadDone()
++                    SecureField("Expiration Year (YY)", text: field("exp_year")).keyboardType(.numberPad).numberPadDone()
++                    SecureField("Security Code", text: field("cvc")).keyboardType(.numberPad).numberPadDone()
+                         .accessibilityIdentifier("vault-add.cvc")
+-                    TextField("Billing Postal Code", text: $postal)
+-                } header: { HQSectionLabel { Text("Card") } }
+-            default:
+-                Section {
+-                    TextField("Street", text: $line1)
+-                    TextField("City", text: $city)
+-                    TextField("Postal Code", text: $postal)
+-                    TextField("Country", text: $country)
+-                } header: { HQSectionLabel { Text("Address") } }
+-            }
++                    optionalField("billing_postal_code")
++                default:
++                    SecureField("Street", text: field("address_line1"))
++                    optionalField("address_line2")
++                    SecureField("City", text: field("city"))
++                    optionalField("state")
++                    SecureField("Postal Code", text: field("postal_code"))
++                    SecureField("Country", text: field("country"))
++                }
++            } header: { HQSectionLabel {
++                Text(kind == "login" ? "Login" : kind == "payment" ? "Card" : "Address")
++            } } footer: { HQSectionFooter {
++                if item != nil { Text("Leave fields blank to keep saved values. Changing the website requires entering protected fields again.") }
++            } }
+             if let error {
+                 Section { Text(error).foregroundStyle(Color.hqRed) }
+             }
+             Section {
+-                Button(saving ? "Saving…" : "Save") { save() }
+-                    .keyboardShortcut(.return, modifiers: .command)   // ⌘Return saves, as in New Job
+-                    .disabled(saving)
++                Button(saving ? "Saving…" : "Review Item") { prepare() }
++                    .keyboardShortcut(.return, modifiers: .command)
+                     .accessibilityIdentifier("vault-add.save")
+             }
+         }
+-        .hqGroupedPage()   // [desktoplook] the page follows the skin
+-        .onDisappear { password = ""; cvc = ""; cardNumber = "" }
+-    }
+-
+-    private func save() {
+-        guard !label.trimmingCharacters(in: .whitespaces).isEmpty else { error = "Give it a name."; return }
+-        guard VaultModel.website(origin, kind: kind) != nil else { error = "Enter an HTTPS website without a path, query or credentials."; return }
+-        var secret: [String: String]
+-        switch kind {
+-        case "login":
+-            guard !identifier.trimmingCharacters(in: .whitespaces).isEmpty, !password.isEmpty else {
+-                error = "A login needs an email or username and a password."
+-                return
+-            }
+-            secret = ["identifier_type": identifier.contains("@") ? "email" : "username",
+-                      "identifier": identifier.trimmingCharacters(in: .whitespaces), "password": password]
+-        case "payment":
+-            let parts = expiry.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
+-            secret = ["card_number": cardNumber.replacingOccurrences(of: " ", with: ""), "cardholder_name": cardName,
+-                      "exp_month": parts.first ?? "", "exp_year": parts.count > 1 ? parts[1] : "", "cvc": cvc,
+-                      "billing_postal_code": postal]
+-        default:
+-            secret = ["address_line1": line1, "city": city, "postal_code": postal, "country": country]
+-        }
++        .disabled(saving || model.readOnly)
++        .hqGroupedPage()
++        .alert(item == nil ? "Save to Vault?" : "Update \(item?.label ?? "Item")?",
++               isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
++               presenting: pending) { change in
++            Button("Cancel", role: .cancel) {}
++            Button("Save") { save(change) }
++        } message: { change in
++            Text("\(change.label) · @\(model.api?.profile ?? "default")\n\(change.review)")
++        }
++        .onAppear { visible = true }
++        .onDisappear { visible = false; pending = nil; values = [:]; clear = [] }
++    }
++
++    @ViewBuilder private func optionalField(_ key: String, canClear: Bool = true) -> some View {
++        let title = VaultChange.titles[key] ?? key
++        SecureField("\(title) (optional)", text: field(key))
++            .textInputAutocapitalization(.never).autocorrectionDisabled()
++            .disabled(clear.contains(key))
++            .accessibilityIdentifier("vault-add.\(key)")
++        if item != nil, canClear {
++            Toggle("Clear saved \(title.lowercased())", isOn: Binding(get: { clear.contains(key) }, set: { on in
++                if on { clear.insert(key); values[key] = nil } else { clear.remove(key) }
++            }))
++        }
++    }
++
++    private func prepare() {
++        guard !saving, pending == nil else { return }
++        var input = values
++        let identifier = input["identifier"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++        input["identifier"] = identifier
++        if method != "auto" { input["identifier_type"] = method }
++        else if item == nil || (!identifier.isEmpty && identifier != item?.identifier) {
++            input["identifier_type"] = identifier.contains("@") ? "email" : "username"
++        }
++        input["card_number"] = input["card_number"]?.replacingOccurrences(of: " ", with: "")
+         error = nil
++        do {
++            pending = try VaultChange(item: item, kind: kind, label: label, origin: origin, values: input, clear: clear)
++        } catch let invalid as VaultChange.Invalid {
++            error = invalid.message
++        } catch {
++            self.error = "Check the item and try again."
++        }
++    }
++
++    private func save(_ change: VaultChange) {
++        guard !saving else { return }
+         saving = true
+-        let kind = self.kind, label = self.label.trimmingCharacters(in: .whitespaces), origin = self.origin.trimmingCharacters(in: .whitespaces)
+-        password = ""; cvc = ""
++        pending = nil
++        values = ["identifier": values["identifier"] ?? ""]
++        clear = []
+         Task {
+-            let ok = await model.add(kind: kind, label: label, origin: origin, secret: secret)
++            let ok = await model.save(change)
+             saving = false
++            guard visible else { return }
+             if ok {
+                 Haptics.play(.success)
+                 done()
+             } else {
+                 Haptics.play(.error)
+-                error = model.failure
++                error = model.failure ?? "Couldn’t save the item. Refresh Passwords and try again."
+             }
+         }
+     }
+--- a/HermesKit/Settings/GatewaySettingsAPI.swift
++++ b/HermesKit/Settings/GatewaySettingsAPI.swift
+@@ -359,7 +359,8 @@
+         if let secret { params["secret"] = .object(secret) }
+         if let expectedRevision { params["expected_revision"] = .number(Double(expectedRevision)) }
+         let answer = try await rpc("vault.update", .object(params))
+-        return RosterText.trimmed(answer["id"]) ?? id ?? ""
++        guard let saved = RosterText.trimmed(answer["id"]), saved == id else { throw SettingsSaveError.refused }
++        return saved
+     }
+ }
+ 
+--- a/UITests/settings/SettingsPagesEndToEndTests.swift
++++ b/UITests/settings/SettingsPagesEndToEndTests.swift
+@@ -305,17 +305,42 @@
+         XCTAssertTrue(app.descendants(matching: .any)["vault-item.Fixture Bank"].waitForExistence(timeout: 10))
+         XCTAssertTrue(app.descendants(matching: .any)["vault-source.bitwarden"].exists, "password managers")
+         shot(app, "vault")
++        app.buttons["vault-item.Fixture Bank"].tap()
++        let edit = app.textFields["vault-add.label"]
++        XCTAssertTrue(edit.waitForExistence(timeout: 5))
++        edit.tap()
++        edit.typeText(" Updated")
++        let editReview = app.buttons["vault-add.save"]
++        scrollTo(editReview, app)
++        editReview.tap()
++        let cancel = app.alerts.buttons["Cancel"]
++        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
++        cancel.tap()
++        back(app)
++        XCTAssertTrue(a.writes("vault.update").isEmpty)
++        let shopping = app.buttons["vault.shopping"]
++        scrollTo(shopping, app)
++        shopping.tap()
++        XCTAssertTrue(app.navigationBars["Shopping & Payments"].waitForExistence(timeout: 5))
++        back(app)
++        XCTAssertTrue(app.navigationBars["Passwords"].waitForExistence(timeout: 5))
+         app.buttons["vault.add"].tap()
+         let label = app.textFields["vault-add.label"]
+         XCTAssertTrue(appears(label, app, "vault-add-form"))
+         label.tap(); label.typeText("Fixture Shop")
+         let origin = app.textFields["vault-add.origin"]
+-        origin.tap(); origin.typeText("shop.example.invalid")
++        origin.tap(); origin.typeText("https://shop.example.invalid")
+         let identifier = app.textFields["vault-add.identifier"]
+         identifier.tap(); identifier.typeText("ivy@example.invalid")
+         let password = app.secureTextFields["vault-add.password"]
+         password.tap(); password.typeText("fixture-pass-0000")
+-        app.buttons["vault-add.save"].tap()
++        let review = app.buttons["vault-add.save"]
++        scrollTo(review, app)
++        review.tap()
++        let save = app.alerts.buttons["Save"]
++        XCTAssertTrue(save.waitForExistence(timeout: 5))
++        XCTAssertTrue(a.writes("vault.add").isEmpty)
++        save.tap()
+         let added = waitUntil(timeout: 8) { self.a.writes("vault.add").count == 1 }
+         if !added { dump(app, "vault-add") }
+         XCTAssertTrue(added, "vault.add sent")

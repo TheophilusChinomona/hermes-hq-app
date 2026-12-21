@@ -3,6 +3,7 @@ import { record, string } from '../../src/shared/identity'
 import { at, date, label, parts, pick, pretty, rows, safe, text, toggle, type Data } from './fields'
 import { body, row, screen, type Page } from './page'
 import { optionalConfig, patch } from './config'
+import { about } from './status'
 import { openLink } from './wizard'
 
 const idOf = (run: Data) => label(run, 'runId', 'id')
@@ -233,6 +234,7 @@ async function overview(p: Page) {
   )
 }
 export async function updates(p: Page) {
+  await about(p)
   await p.part('Available updates', () => overview(p))
   if (p.can('update.runs.list', 'admin'))
     await p.part('Update history', async () => {

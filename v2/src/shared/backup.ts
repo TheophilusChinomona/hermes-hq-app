@@ -45,6 +45,13 @@ const bad = 'Choose a valid HQ Bot settings file or a list of HQ destination IDs
 function object(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v)
 }
+function isClawPin(raw: string) {
+  const name = raw.toLowerCase().replace(/^page\./, '')
+  return (
+    Object.hasOwn(clawPlaces, name) ||
+    (name.startsWith('openclaw-') && Object.hasOwn(clawPlaces, 'openclaw:' + name.slice(9)))
+  )
+}
 function ids(value: unknown): string[] {
   if (
     !Array.isArray(value) ||
@@ -52,8 +59,7 @@ function ids(value: unknown): string[] {
     value.some(
       (v) =>
         typeof v !== 'string' ||
-        (!/^(?:config:)?[a-z][a-z0-9.-]{0,55}$/i.test(v) &&
-          !Object.hasOwn(clawPlaces, v.toLowerCase().replace(/^page\./, ''))) ||
+        (!/^(?:config:)?[a-z][a-z0-9.-]{0,55}$/i.test(v) && !isClawPin(v)) ||
         /^(?:sk-|ghp-|ghs-|xox|bearer|token-|secret-|password-|api-key-)/i.test(v),
     )
   )
@@ -84,7 +90,17 @@ export function readBackup(text: string, native: readonly string[]): BackupPrevi
   const stored = source[key]
   const shortcut = typeof stored === 'string' && (stored === '' || dictationShortcut(stored, true))
     ? { dictationKey: stored } : undefined
-  if (!envelope && !pinKey && !shortcut) throw new Error(bad)
+  if (!envelope && !pinKey && !shortcut) {
+    if (
+      ['model', 'terminal', 'gateway', 'tools', 'memory', 'agent', 'mcp_servers', 'providers', 'voice', 'approvals', 'display'].some(
+        (k) => Object.hasOwn(parsed, k),
+      )
+    )
+      throw new Error(
+        'This is a Hermes gateway settings file. Open Settings → System → Gateway settings backup to import it.',
+      )
+    throw new Error(bad)
+  }
   const appearance: Backup = {},
     layout: Backup = {},
     destinations: Backup = {}
@@ -160,14 +176,19 @@ export function readBackup(text: string, native: readonly string[]): BackupPrevi
     used.add('nativePins')
     for (const raw of pins) {
       const name = raw.toLowerCase().replace(/^page\./,'')
+      const claw = name.startsWith('openclaw-') && Object.hasOwn(clawPlaces, 'openclaw:' + name.slice(9))
+        ? 'openclaw:' + name.slice(9)
+        : undefined
       const id =
         name === 'workspace'
           ? (source.workspace ?? source.workspaceSlot) === 'artifacts'
             ? 'artifacts'
             : 'board'
-          : Object.hasOwn(aliases, name)
-            ? aliases[name]
-            : name
+          : claw
+            ? claw
+            : Object.hasOwn(aliases, name)
+              ? aliases[name]
+              : name
       if(id==='more')continue
       if(id==='bots')order.push(id)
       else if(id==='separator'||/^separator-\d{1,3}$/.test(id))order.push(id==='separator'?'separator-'+order.length:id)

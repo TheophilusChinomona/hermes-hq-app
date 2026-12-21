@@ -18,7 +18,7 @@ export function authorizationPage(raw: unknown) {
     url.port ||
     isIP(url.hostname) ||
     !url.hostname.includes('.') ||
-    /\.(localhost|internal|local|lan|home|)$/i.test(url.hostname)
+    /\.(localhost|internal|local|lan|home|invalid|)$/i.test(url.hostname)
   )
     throw Error('A public HTTPS sign-in address is required.')
   return { host: url.hostname, url: url.href }

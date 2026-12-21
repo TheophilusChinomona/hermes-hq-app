@@ -348,3 +348,10 @@ test('gateway recovery preserves sentence boundaries for local playback',async()
  assert.equal(result.slice(1).join(''),'Keep this sentence! Read the last part.')
  assert.deepEqual(spokenParts(words,false),[words])
 })
+
+test('legacy audio references keep captions even without a recorded filename or transcript', () => {
+  assert.deepEqual(parseMemo('MEDIA:"/audio/Meeting.M4A"\r\n\r\nPlan'), {
+    path: '/audio/Meeting.M4A', transcript: '', rest: 'Plan',
+  })
+  assert.equal(parseMemo('MEDIA:"/audio/note.pdf"'), undefined)
+})

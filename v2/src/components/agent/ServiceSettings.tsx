@@ -311,7 +311,12 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
     </Dialog>
   )
 }
+import type { Discovery } from '../../../electron/customEndpoints'
+import { useUsage, useUsageProfile } from '../useUsage'
+import { poolAllowance } from '../../shared/usageLimits'
+
 const blank: EndpointDraft = {
+  context: undefined,
   id: '',
   name: '',
   url: '',
@@ -327,12 +332,16 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
   const [before, original] = useState<Endpoint>()
   const [key, type] = useState('')
   const [removeKey, remove] = useState(false)
-  const [models, found] = useState<string[]>()
+  const [discovery, found] = useState<Discovery>()
+  const models = discovery?.models
+  const routing = discovery?.details.find((row) => row.id === draft?.model.trim())
+  const [tokens, setTokens] = useState('')
+  const invalid = !!tokens && (!/^\d+$/.test(tokens) || !Number.isSafeInteger(Number(tokens)) || Number(tokens) < 1)
   const [review, confirm] = useState<'save' | 'activate' | 'delete'>()
   const action = useAction()
   const dirty =
     !!draft &&
-    (!!key ||
+    (invalid || !!routing || !!key ||
       removeKey ||
       (Object.keys(blank) as (keyof EndpointDraft)[]).some(
         (field) => draft[field] !== (before ?? blank)[field],
@@ -347,6 +356,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
     remove(false)
     found(undefined)
     confirm(undefined)
+    setTokens(e && e !== 'new' && e.context ? String(e.context) : '')
     original(e === 'new' ? undefined : e)
     edit(e === 'new' ? blank : e)
     action.reset()
@@ -369,7 +379,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
           key,
           before,
           removeKey,
-          models,
+          routing,
           test: false,
         })
       } else {
@@ -397,7 +407,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
             <Row
               key={e.id}
               detail={[
-                e.url || 'Check this address in Hermes',
+                e.url || (e.legacyAddress ? e.legacyAddress + ' · Create an HTTPS replacement with a separate key' : 'Check this address in Hermes'),
                 e.model,
                 e.isDefault ? 'Default' : e.current && 'Current provider',
                 e.source === 'direct-config' && 'Set in the main model configuration',
@@ -405,9 +415,13 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
                 .filter(Boolean)
                 .join(' · ')}
               action={
-                locked || !e.url || !['providers', 'custom_providers'].includes(e.source)
-                  ? undefined
-                  : () => start(e)
+                locked || !['providers', 'custom_providers'].includes(e.source) ? undefined
+                  : e.url ? () => start(e) : e.legacyAddress ? () => {
+                    start('new')
+                    setTokens(e.context ? String(e.context) : '')
+                    edit({ ...blank, name: e.name + ' HTTPS', url: e.legacyAddress!.replace(/^http:/, 'https:'),
+                      context: e.context, mode: e.mode, model: e.model, discover: e.discover })
+                  } : undefined
               }
             >
               {e.name}
@@ -470,11 +484,15 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
           <p>Discovery connects from the gateway to the URL above using only the key you enter here.</p>
           <button
             className="secondary"
-            disabled={!draft.url}
+            disabled={!draft.url || invalid}
             onClick={() =>
-              void action.run(async () =>
-                found(await window.hq.call('editEndpoint', { profile, endpoint: draft, key, test: true })),
-              )
+              void action.run(async () => {
+                const result = await window.hq.call('editEndpoint', { profile, endpoint: draft, key, test: true })
+                if (result) {
+                  edit({ ...draft, url: result.url, model: draft.model || result.models[0] || '' })
+                  found(result)
+                }
+              })
             }
           >
             Discover models
@@ -487,6 +505,15 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
               change={(model) => patch({ model })}
             />
           )}
+          <label>
+            Context window in tokens · Leave empty for automatic
+            <input className="field" inputMode="numeric" value={tokens} aria-invalid={invalid}
+              onChange={(e) => {
+                setTokens(e.target.value)
+                patch({ context: e.target.value ? Number(e.target.value) : undefined })
+              }} />
+          </label>
+          {invalid && <p role="alert">Enter a positive whole number of tokens.</p>}
           <label>
             Model ID
             <input className="field" value={draft.model} onChange={(e) => patch({ model: e.target.value })} />
@@ -531,7 +558,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
             </button>
             <button
               className="primary"
-              disabled={!dirty || !draft.name.trim() || !draft.url.trim() || !draft.model.trim()}
+              disabled={invalid || !dirty || !draft.name.trim() || !draft.url.trim() || !draft.model.trim()}
               onClick={() => {
                 action.reset()
                 confirm('save')
@@ -625,6 +652,8 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
             )}
             <Section title={draft.name + ' · @' + profile}>
               <Row detail={draft.url}>{draft.model}</Row>
+              {routing && <Row detail={[routing.canonical_model, routing.reasoning_effort].filter(Boolean).join(' · ')}>Model routing</Row>}
+              <Row detail={draft.context?.toLocaleString() || 'Automatic'}>Context window</Row>
             </Section>
             {action.feedback}
           </div>
@@ -641,6 +670,7 @@ import { ProviderLogins, ProviderRotation } from './ProviderLogins'
 export function ProviderAccounts({ bot, protect }: FeatureProps) {
   const profile = bot.id
   const locked = useHQ((s) => s.host?.readOnly)
+  const { rows } = useUsage(useUsageProfile(profile), { settings: true })
   const data = useResource(() => window.hq.call('providerPool', { profile }), [profile])
   const action = useAction()
   const [provider, choose] = useState('')
@@ -665,8 +695,9 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
       />
       <Section title={'Provider accounts · @' + profile}>
         <Feedback {...data} />
-        {data.value?.map((e) => (
-          <Row
+        {data.value?.map((e) => {
+          const left = poolAllowance(rows, e.provider, e.id)
+          return <Row
             key={e.provider + ':' + e.index}
             detail={[e.provider, e.status, e.manual ? 'Manual key' : 'Managed by provider']
               .filter(Boolean)
@@ -683,6 +714,13 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
             }
           >
             {e.label || e.provider + ' #' + e.index}
+            {left != null && <span> · <meter aria-label="Allowance left" min={0} max={100} value={left} /> {Math.floor(left)}% left</span>}
+          </Row>
+        })}
+        {[...new Set(data.value?.map(e => e.provider))].map(p => (
+          <Row key={'pool-' + p} detail={!locked && ['anthropic','nous','openai-codex','xai-oauth','qwen-oauth','minimax-oauth','openrouter'].includes(p)
+            ? 'To add a login, run hermes auth add ' + p + ' --type oauth in this Bot’s terminal.' : undefined}>
+            {p}{data.value!.filter(e => e.provider === p).length > 1 && ' · Auto-Switch'}
           </Row>
         ))}
         {[...new Set(data.value?.map((e) => e.provider))]

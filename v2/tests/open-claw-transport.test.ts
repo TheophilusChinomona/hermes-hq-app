@@ -29,7 +29,7 @@ const hello = {
   protocol: 4,
   auth: { role: 'operator', deviceToken: 'device-one', scopes: ['operator.read', 'operator.write'] },
 }
-const scopes = ['operator.read', 'operator.write', 'operator.approvals']
+const scopes = ['operator.read', 'operator.write', 'operator.approvals', 'operator.questions']
 const send = (ws: WebSocket, frame: Frame) => ws.send(JSON.stringify(frame))
 const ok = (ws: WebSocket, id: string, payload: unknown) => send(ws, { type: 'res', id, ok: true, payload })
 
@@ -342,6 +342,8 @@ test('v4 signs the current nonce with a v3 device proof and reconnects using onl
     const { device, client, role, auth } = p
     assert.equal(frame.method, 'connect')
     assert.equal(frame.type, 'req')
+    assert.deepEqual([...p.caps].sort(), ['agent-kind','approvals','exec-approvals','skill-curator-live-inventory',
+      'terminal-offset-seq','terminal-session-metadata','terminal-upload-path-style','tool-events','usage-refreshing'])
     assert.equal(p.minProtocol, 4)
     assert.equal(p.maxProtocol, 4)
     assert.equal(role, 'operator')

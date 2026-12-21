@@ -1,3 +1,4 @@
+import { QRCodeSVG } from 'qrcode.react'
 import { useEffect, useState } from 'react'
 import type { Ops } from '../../shared/types'
 import { useHQ, toast } from '../../store'
@@ -133,6 +134,8 @@ export function ChannelSetup({
               <p>{pair.message}</p>
               {!pair.ready ? (
                 <>
+                  {pair.url && pair.url.length <= 1000 && <QRCodeSVG value={pair.url} marginSize={4}
+                    size={184} title="Scan this private setup link with Telegram" />}
                   <button
                     className="secondary"
                     disabled={busy}

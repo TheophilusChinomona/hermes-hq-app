@@ -115,9 +115,9 @@ import XCTest
     }
     openEditor()
 
-    let phone = app.navigationBars["Edit Face"].waitForExistence(timeout: 2)
-    let bar = app.navigationBars[phone ? "Edit Face" : "Edit Head"]
+    let bar = app.navigationBars["Edit Face"]
     XCTAssertTrue(bar.waitForExistence(timeout: 5))
+    let phone = app.buttons["Customize"].firstMatch.exists
     func button(_ id: String) -> XCUIElement { app.buttons["edit-head." + id].firstMatch }
     // XCTest can't compute a hit point until the option is within the horizontal strip.
     func reveal(_ item: XCUIElement) {

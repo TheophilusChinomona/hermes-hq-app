@@ -33,7 +33,7 @@ function Jobs({a,tick,refresh}:Props){
  },[profile,tick,online])
  const [review,ask]=useState(''),[running,wait]=useState(false),[info,say]=useState('')
  const pending=useRef(false)
- const writable=useHQ(s=>s.status==='online' && !s.host?.readOnly && !isRemote(s.host))
+ const writable=useHQ(s=>s.status==='online' && !s.host?.readOnly)
  const rows=(value||[]).filter(j=>bound?j.job_id===bound.id:a.kind==='needs-you'?j.state==='error':j.enabled!==false)
   .sort((l,r)=>(l.next_run_at||'z').localeCompare(r.next_run_at||'z')).slice(0,4)
  async function run(id:string,name:string){
@@ -201,7 +201,7 @@ export function LiveCards(props:Props){
    case 'kanban':return <Kanban key={JSON.stringify([props.a.bot,props.a.boardSlug])} {...props}/>
    case 'usage':return <Usage key={JSON.stringify([props.a.bot,props.a.days])} {...props}/>
    case 'gateway-status':case 'active-runs':case 'approvals':return <Activity a={props.a}/>
-   case 'needs-you':return <><Activity a={props.a}/>{!isRemote(get().host)&&<TaskCard {...props}/>}<Jobs {...props}/></>
+   case 'needs-you':return <><Activity a={props.a}/><TaskCard {...props}/><Jobs {...props}/></>
    case 'live-peek':return <Peek {...props}/>
    case 'proactivity':return <CheckIns key={props.a.bot} {...props}/>
    case 'chat-session':return <SessionCard key={JSON.stringify([props.a.bot,props.a.sessionId])} {...props}/>

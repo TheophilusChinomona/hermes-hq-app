@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { botPreview, cleanPreviewText, stripMarkdown } from '../src/hq/bot-preview'
-import { lastShownMessage } from '../src/shared/chatPreview'
+import { lastShownMessage, replyForPerson } from '../src/shared/chatPreview'
 import { toMessages } from '../src/shared/messages'
 import { toBot } from '../src/shared/identity'
 
@@ -38,6 +38,10 @@ test('a newer follow-up, commentary, delivery or folded exchange cannot displace
   assert.equal(lastShownMessage(conversation, true)?.text, 'Follow-up')
   const next = [...conversation, ...toMessages([{ role: 'assistant', text: 'Reply intended for Ivy' }])]
   assert.equal(lastShownMessage(next)?.text, 'Earlier answer')
+  assert.equal(replyForPerson(next,'live','Reply intended for Ivy'),false)
+  assert.equal(replyForPerson(next,'live','Other reply'),true)
+  assert.equal(replyForPerson(next,'row:123','Reply intended for Ivy'),true)
+  assert.equal(replyForPerson(conversation,'live','Earlier answer'),true)
   const resumed = [
     ...next,
     ...toMessages([

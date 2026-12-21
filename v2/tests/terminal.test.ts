@@ -9,8 +9,15 @@ import WS from 'ws'
 import {Shells} from '../electron/shells'
 import {ShellLink} from '../electron/shellLink'
 import {GatewayHttpError} from '../electron/gatewayHttp'
-import {maxKeys,pasteText,shellFailure,shellRoute,type ShellEvent,type ShellHandshake} from '../src/shared/shells'
+import {maxKeys,shellCopyOffer,pasteText,shellFailure,shellRoute,type ShellEvent,type ShellHandshake} from '../src/shared/shells'
 import {allowsRead} from '../src/shared/readOnly'
+
+test('shell clipboard offers require bounded UTF-8 text and never answer reads',()=>{
+ const offer=(s:string)=>'c;'+Buffer.from(s).toString('base64')
+ assert.equal(shellCopyOffer(offer('two\nlines ✨')),'two\nlines ✨')
+ for(const raw of ['c;?',';?', 'c;/w==','c;#',offer('x'.repeat(maxKeys+1)),offer('\u001b[2J')])
+   assert.equal(shellCopyOffer(raw),undefined)
+})
 
 const size={cols:88,rows:30}
 class Socket extends EventEmitter{
@@ -83,7 +90,12 @@ test('Terminal refuses unapproved or unavailable computers, stale owners and lat
  assert.match(calls[0].session,/^[0-9a-f]{32}$/)
  assert.ok(!JSON.stringify(result).includes(calls[0].session))
  sockets[0].ready()
- await client.command({action:'add',page})
+ const next=await client.command({action:'add',page})
+ const second=next!.selected!
+ const moved=await client.command({action:'move',page,key:second,by:-1})
+ assert.equal(moved?.selected,second)
+ assert.deepEqual(moved?.tabs.map(t=>t.key),[second,key])
+ await assert.rejects(client.command({action:'move',page,key:second,by:-1}),/further/)
  await assert.rejects(client.command({action:'keys',page,key,bytes:Buffer.from('a')}),/Choose/)
  await client.command({action:'select',page,key})
  await client.command({action:'keys',page,key,bytes:Buffer.from('b')})
@@ -97,6 +109,7 @@ test('Terminal refuses unapproved or unavailable computers, stale owners and lat
  const again=make('Studio')
  const view=await again.command({action:'open',page})
  assert.equal(view?.selected,key)
+ assert.deepEqual(view?.tabs.map(t=>t.key),[second,key])
  await again.command(attach)
  assert.equal(calls[1].session,calls[0].session)
  for(let n=2;n<8;n++)await again.command({action:'add',page})
@@ -144,7 +157,7 @@ test('Special key and multiline paste rules keep hidden escape sequences out of 
  assert.equal(pasteText('a\r\n\x1b[201~b\x00\rc\t'),'a\n[201~b\nc\t')
  for(const code of [4400,4403,4409,4500,4501,4429,1000,404])assert.ok(shellFailure(code))
  assert.equal(shellFailure(1006),undefined)
- for(const action of ['open','allow','end','keys','attach','lock','add','rename','font','unknown'])assert.equal(allowsRead('shells',{action}),false)
+ for(const action of ['open','allow','end','keys','attach','lock','add','rename','move','font','unknown'])assert.equal(allowsRead('shells',{action}),false)
  for(const action of ['close','inspect','forget'])assert.equal(allowsRead('shells',{action}),true)
 })
 

@@ -1,3 +1,4 @@
+import { PageActionField } from '../PageActionField'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
@@ -37,6 +38,7 @@ import { Button, Feedback, Row, Section, Select, Spinner, copy, useResource } fr
 import { RestoreDetails, Task } from './Task'
 import { AgentSearch } from './Config'
 import { BoardManager, KanbanRouting, useBoardUpdates } from './KanbanTools'
+import { cardDraft } from '../../shared/workCapture'
 import { KanbanColumns } from './KanbanColumns'
 
 export function useAction() {
@@ -331,6 +333,17 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
   const restoreCard = useRef('')
   const detail = useRef<HTMLDivElement>(null)
   const [task, edit] = useState<BoardCreate>()
+  const [list, showList] = useState(false)
+  const [drop, reviewDrop] = useState<{ status: string; lane: string }>()
+  const bots = useHQ(s => s.bots.length ? s.bots : s.localBots)
+  const [quick, capture] = useState('')
+  const [fromQuick, setQuick] = useState(false)
+  function reviewCard(text: string) {
+    if (!current?.writable || readOnly || archived || !text.trim()) return
+    setQuick(true)
+    edit({ ...cardDraft(text, bots.filter(b => !b.members)), lane: 'blocked', body: '', id: crypto.randomUUID(), instance: current.instance })
+    action.reset()
+  }
   function resetFilters() {
     type('')
     filter('')
@@ -436,11 +449,13 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
         key={current.board + ':' + selected}
         follow={(id) => {
           detail.current?.closest('.agent-scroll')?.scrollTo(0, 0)
+          reviewDrop(undefined)
           view(id)
         }}
         estimates={estimates.current}
         protect={protect}
         id={selected}
+        drop={drop}
         onArchive={({ id, title, status, revision, restoreLane }) => {
           if (restoreLane && status === 'archived')
             remember({ board: current.board, instance: current.instance, profile, id, title, revision, lane: restoreLane })
@@ -449,6 +464,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
         profile={profile}
         back={() => {
           if (workspace) restoreCard.current = selected
+          reviewDrop(undefined)
           view('')
           data.reload()
           action.reset()
@@ -528,11 +544,14 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
     if (!task || !current?.writable || readOnly) return
     void action.run(async () => {
       const { saved } = await window.hq.call('agentBoard', { profile, board: current.board, create: task })
+      if (saved && fromQuick) capture('')
       if (!saved) throw Error('Check the board before trying again.')
       edit(undefined)
       resetFilters()
       data.reload()
       if (saved.replayed) return 'Task already saved in ' + pretty(saved.status) + '.'
+      if ((task.lane ?? 'blocked') === 'blocked' && saved.status !== 'blocked')
+        return 'Card saved. Hermes did not confirm Blocked. Check the board before continuing.'
       switch (saved.status) {
         case 'ready': return 'Task queued for dispatch.'
         case 'todo': return 'Task queued behind its dependency.'
@@ -571,6 +590,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
                 options={current.boards.map((b) => [b.slug, b.name])}
                 value={current.board}
                 change={(b) => {
+                  capture('')
                   choose(b)
                   resetFilters()
                   action.reset()
@@ -628,6 +648,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
               className="primary"
               disabled={!!task || !current.writable || archived}
               onClick={() => {
+                setQuick(false)
                 edit({ title: '', body: '', id: crypto.randomUUID(), instance: current.instance })
                 action.reset()
               }}
@@ -656,6 +677,8 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
                 value={task.body}
                 onChange={(e) => edit({ ...task, body: e.target.value })}
               />
+              {fromQuick && quick && task.title !== quick && <button className="secondary"
+                onClick={() => edit({ ...task, title: quick, assignee: undefined, priority: undefined })}>Keep as typed</button>}
               <KanbanRouting task={task} info={current} edit={edit} />
               <div className="agent-actions">
                 <button disabled={action.busy} className="secondary" onClick={() => edit(undefined)}>
@@ -671,7 +694,21 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
               </div>
             </div>
           ) : workspace ? (
+            <>
+            {current.writable && !readOnly && !archived && <form className="agent-actions left"
+              onSubmit={e => { e.preventDefault(); reviewCard(quick) }}>
+              <input className="field" aria-label="Quick add card" maxLength={240} value={quick}
+                onChange={e => capture(e.target.value)} placeholder="Task, @Bot, high priority" />
+              <button className="secondary" disabled={!quick.trim()}>Review card</button>
+            </form>}
             <KanbanColumns
+              key={current.instance}
+              list={list}
+              toggle={() => showList(!list)}
+              drop={!current.writable || archived || readOnly ? undefined : (card, lane) => {
+                reviewDrop({ status: card.status, lane })
+                view(card.id)
+              }}
               archived={archived}
               tasks={current.tasks}
               filtered={filtered}
@@ -685,6 +722,10 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
               }}
               open={view}
             />
+            <PageActionField page="kanban" query={query} search={type}
+              create={!current.writable || archived ? undefined : { label: 'Quick add card', text: quick, write: capture,
+                limit: 240, review: () => reviewCard(quick) }} />
+            </>
           ) : (
             <AgentSearch label="Search this board" value={query} change={type} />
           )}

@@ -1,3 +1,5 @@
+import { captureFrames } from './pcmCapture'
+import { recordingMime, startRecorder, type RecordingMime } from './shared/recordingFormat'
 import {gatewayVoiceEnabled} from './shared/voicePreferences'
 import { watchAudioSession, watchInput, watchOutput } from './audioOutput'
 import { listenForWords, type RecognitionTarget } from './liveWords'
@@ -150,17 +152,20 @@ function target(
     partial: (text) => partial?.(fixDictation(text, prefs.wordFixes).slice(-120)),
   }
 }
-export type Recording = { done: Promise<string>; stop: (discard?: boolean) => void }
+export type Recording = { review: () => boolean; done: Promise<string>; stop: (discard?: boolean) => void }
 export async function record(
   profile: string,
   continuous = false,
   meter?: (n: number) => void,
   partial?: (text: string) => void,
   active?: () => boolean,
+  recover?: (take: Promise<MemoClip | undefined>) => void,
 ): Promise<Recording> {
   const { host, prefs, key, threads } = get()
   const relay = !!prefs.gatewayTranscription
   const live = target(profile, continuous, partial)
+  let incomplete = false
+  if (live) live.incomplete = () => { incomplete = true }
   if (!host || !canUseMicrophone(host, prefs))
     throw Error('Enable gateway transcription in Voice & microphone first.')
   const sid = threads[key]?.sid
@@ -189,8 +194,8 @@ export async function record(
     current,
     meter,
     !continuous && partial && wordsMode(prefs, host.platform === 'darwin') === 'preview'
-      ? async (data) => {
-          const text = await window.hq.call('transcribe', { profile, data, relay })
+      ? async (data, mime) => {
+          const text = await window.hq.call('transcribe', { profile, data, relay, mime })
           return fixDictation(text, prefs.wordFixes)
         }
       : undefined,
@@ -199,19 +204,25 @@ export async function record(
   ).finally(unwatch)
   return {
     stop: clip.stop,
+    review: () => incomplete || !!clip.interrupted(),
     done: clip.done.then(async (data) => {
       if (!data || clip.cancelled() || !current()) return ''
+      if (recover && clip.interrupted()) {
+        recover(decodeTake(data).then(audio => ({ ...audio, interrupted: clip.interrupted(),
+          liveText: clip.words(), onDevice: live?.source === 'mac', relay })).catch(() => undefined))
+      }
       if (clip.words()) return fixDictation(clip.words(), prefs.wordFixes)
-      if (live?.source === 'mac')
+      if (live?.source === 'mac' && !(relay && prefs.gatewayFallback && get().prefs.gatewayFallback))
         throw Error('No words heard on this Mac. Check the speech model and language in Voice & microphone.')
       // The microphone is already closed. A delayed response still belongs
       // to the original connection and must never resume a cancelled turn.
       let release!: () => void
       const cancelled = new Promise<string>((resolve) => {
-        release = watchAudioSession(() => resolve(''), profile)
+        release = watchAudioSession(() => resolve(''), profile, !continuous)
       })
       try {
-        const text = await Promise.race([window.hq.call('transcribe', { profile, data, relay }), cancelled])
+        const mime = clip.mime()
+        const text = await Promise.race([window.hq.call('transcribe', { profile, data, relay, mime }), cancelled])
         return clip.cancelled() || !current() ? '' : fixDictation(text, prefs.wordFixes)
       } finally {
         release()
@@ -225,7 +236,15 @@ export type MemoClip = {
   seconds: number
   liveText?: string
   onDevice?: boolean
+  relay?: boolean
+  fallback?: boolean
   interrupted?: string
+}
+async function decodeTake(bytes: ArrayBuffer) {
+  const context = new OfflineAudioContext(1, 1, memoRate)
+  const audio = await context.decodeAudioData(bytes.slice(0))
+  const samples = audio.getChannelData(0).subarray(0, maxMemoSeconds * memoRate)
+  return { data: wav(samples), seconds: samples.length / memoRate, wave: peaks(samples) }
 }
 export async function memoRecording(
   meter: (n: number) => void,
@@ -236,7 +255,11 @@ export async function memoRecording(
 ) {
   // A linked take has no speech profile in this window, even if live
   // recognition is enabled for the foreground account.
+  const { gatewayTranscription, gatewayFallback } = get().prefs
+  const onDevice = wordsMode(get().prefs, get().host?.platform === 'darwin') === 'mac'
   const live = profile && automatic ? target(profile, false, partial) : undefined
+  let incomplete = false
+  if (live) live.incomplete = () => { incomplete = true }
   const clip = await captureAudio('memo', profile, current, meter, undefined, undefined, live)
   return {
     stop: clip.stop,
@@ -245,19 +268,17 @@ export async function memoRecording(
         if (clip.interrupted()) throw Error(clip.interrupted())
         return
       }
-      const context = new OfflineAudioContext(1, 1, memoRate)
-      const audio = await context.decodeAudioData(bytes)
+      const decoded = await decodeTake(bytes)
       if (clip.cancelled()) return
-      const samples = audio.getChannelData(0).subarray(0, maxMemoSeconds * memoRate)
       return {
         liveText: clip.words(),
-        interrupted: clip.interrupted(),
+        relay: !!gatewayTranscription,
+        fallback: !!gatewayTranscription && !!gatewayFallback,
+        interrupted: clip.interrupted() || (incomplete ? 'Transcript may be incomplete.' : undefined),
         onDevice:
           !!profile &&
-          (wordsMode(get().prefs, get().host?.platform === 'darwin') === 'mac' || live?.source === 'mac'),
-        data: wav(samples),
-        seconds: samples.length / memoRate,
-        wave: peaks(samples),
+          (wordsMode(get().prefs, get().host?.platform === 'darwin') === 'mac' || onDevice),
+        ...decoded,
       }
     }),
   }
@@ -267,7 +288,7 @@ async function captureAudio(
   profile: string | undefined,
   current: () => boolean,
   meter?: (v: number) => void,
-  transcribe?: (data: ArrayBuffer) => Promise<string>,
+  transcribe?: (data: ArrayBuffer, mime: RecordingMime) => Promise<string>,
   partial?: (text: string) => void,
   live?: RecognitionTarget,
 ) {
@@ -282,6 +303,8 @@ async function captureAudio(
     interrupted ??= reason
     stopForInterruption?.()
   }
+  // Hiding the window ends capture. Keep interrupted audio for review,
+  // without leaving an invisible microphone running.
   const release = watchAudioSession(interrupt, profile)
   const stream = await navigator.mediaDevices
     .getUserMedia({
@@ -312,7 +335,10 @@ async function captureAudio(
   }
   try {
     if (interrupted || !current()) throw Error(interrupted || 'Recording cancelled.')
-    const recorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' })
+    let recorder: MediaRecorder | undefined
+    let pcm: Awaited<ReturnType<typeof captureFrames>> | undefined
+    let recording = true
+    const mime = () => recordingMime(chunks[0]?.type || recorder?.mimeType || 'audio/webm')
     const chunks: Blob[] = []
     let discarded = false,
       tick = 0
@@ -322,13 +348,13 @@ async function captureAudio(
     let previewAt = start + 5000,
       previewing = false
     async function preview() {
-      if (!transcribe || previewing || discarded || !spoke || recorder.state !== 'recording') return
+      if (!transcribe || previewing || discarded || !spoke || !recording || !recorder) return
       previewing = true
       try {
         const bytes = await new Blob(chunks, { type: recorder.mimeType }).arrayBuffer()
-        if (discarded || !current() || recorder.state !== 'recording') return
-        const text = await transcribe(bytes)
-        if (!discarded && current() && recorder.state === 'recording' && text) partial?.(text.slice(-100))
+        if (discarded || !current() || !recording || !recorder) return
+        const text = await transcribe(bytes, mime())
+        if (!discarded && current() && recording && text) partial?.(text.slice(-100))
       } catch {
         /* Only the completed recording determines the draft. */
       } finally {
@@ -339,10 +365,13 @@ async function captureAudio(
     const stop = (discard = false) => {
       discarded = discarded || discard
       if (discarded) listener?.cancel()
-      if (recorder.state !== 'inactive') recorder.stop()
+      if (!recording) return
+      recording = false
+      if (recorder && recorder.state !== 'inactive') recorder.stop()
+      if (pcm) void pcm.flush().then(finish)
       clearInterval(tick)
     }
-    ctx = new AudioContext(live ? { sampleRate: 16000 } : undefined)
+    ctx = new AudioContext(live || mode === 'memo' ? { sampleRate: 16000 } : undefined)
     const analyser = ctx.createAnalyser()
     analyser.fftSize = 1024
     const source = ctx.createMediaStreamSource(stream)
@@ -356,24 +385,56 @@ async function captureAudio(
     }
     unwatch = watchInput(device, inputLost)
     if (unavailable()) inputLost()
-    if (live && !interrupted) listener = await listenForWords(ctx, source, live)
+    if (!current()) throw Error('Recording cancelled.')
+    if (live?.source === 'gateway' && (!get().prefs.gatewayTranscription || get().prefs.recognition !== 'gateway'))
+      throw Error('Gateway recognition was turned off.')
+    if (live && !interrupted) {
+      const stopInput = unwatch
+      const unsubscribe = useHQ.subscribe(({ prefs }) => {
+        if (live.source === 'gateway' && (!prefs.gatewayTranscription || prefs.recognition !== 'gateway')) {
+          listener?.cancel()
+          interrupt('Gateway recognition was turned off.')
+        }
+      })
+      unwatch = () => { unsubscribe(); stopInput() }
+      listener = await listenForWords(ctx, source, live, () => (!continuous || !interrupted) && current())
+    }
     if (interrupted || !current()) throw Error(interrupted || 'Recording cancelled.')
     const data = new Float32Array(analyser.fftSize)
     stopForInterruption = () => {
-      listener?.cancel()
-      stop(mode !== 'memo')
+      stop(continuous)
+    }
+    recorder = startRecorder(stream)
+    let finish!: () => Promise<void>
+    let failed!: () => void
+    if (!recorder) {
+      if (mode !== 'memo') throw Error('No supported audio recorder is available.')
+      // The worklet delivers bounded mono PCM at memoRate. Keep the same WAV
+      // attachment, waveform and review path when the encoder is unavailable.
+      let size = 0
+      pcm = await captureFrames(ctx, source, 0.2, bytes => {
+        if (!discarded && size < maxMemoSeconds * memoRate * 2) {
+          chunks.push(new Blob([bytes]))
+          size += bytes.byteLength
+        }
+      }, () => failed())
+      if (interrupted || !current()) {
+        pcm.release()
+        throw Error(interrupted || 'Recording cancelled.')
+      }
     }
     const done = new Promise<ArrayBuffer | undefined>((resolve, reject) => {
-      recorder.ondataavailable = (e) => {
+      if (recorder) recorder.ondataavailable = (e) => {
         if (e.data.size) chunks.push(e.data)
         if (transcribe && performance.now() >= previewAt) void preview()
       }
-      recorder.onstop = async () => {
+      finish = async () => {
+        recording = false
         clearInterval(tick)
         unwatch?.()
         // Chromium can finish the recorder before delivering the track event.
         if (!discarded && unavailable()) inputLost()
-        if (interrupted && mode !== 'memo') {
+        if (interrupted && continuous) {
           listener?.cancel()
           close()
           return reject(Error(interrupted))
@@ -386,8 +447,11 @@ async function captureAudio(
         for (const track of stream.getTracks()) track.stop()
         finalWords = (await listener?.finish().catch(() => '')) || ''
         try {
-          const data = await new Blob(chunks, { type: recorder.mimeType }).arrayBuffer()
-          if (interrupted && mode !== 'memo') return reject(Error(interrupted))
+          const bytes = await new Blob(chunks).arrayBuffer()
+          const data = pcm
+            ? wav(Float32Array.from(new Int16Array(bytes).subarray(0, maxMemoSeconds * memoRate), n => n / 32768))
+            : bytes
+          if (interrupted && continuous) return reject(Error(interrupted))
           resolve(discarded ? undefined : data)
         } catch (e) {
           reject(e)
@@ -395,7 +459,7 @@ async function captureAudio(
           close()
         }
       }
-      recorder.onerror = () => {
+      failed = () => {
         discarded = true
         listener?.cancel()
         close()
@@ -403,7 +467,10 @@ async function captureAudio(
         reject(new Error('Recording failed. Check your microphone.'))
       }
     })
-    recorder.start(200)
+    if (recorder) {
+      recorder.onstop = finish
+      recorder.onerror = failed
+    }
     tick = window.setInterval(() => {
       analyser.getFloatTimeDomainData(data)
       const volume = Math.sqrt(data.reduce((sum, value) => sum + value * value, 0) / data.length)
@@ -419,7 +486,7 @@ async function captureAudio(
       )
         stop()
     }, 90)
-    return { done, stop, cancelled: () => discarded, words: () => finalWords, interrupted: () => interrupted }
+    return { done, stop, mime, cancelled: () => discarded, words: () => finalWords, interrupted: () => interrupted }
   } catch (e) {
     listener?.cancel()
     close()

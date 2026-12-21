@@ -10,7 +10,7 @@ const object = (v: unknown): v is Row => v !== null && typeof v === 'object' && 
 export const backupBytes = 2 * 1024 * 1024
 export const placeholder = '«left out of this export»'
 const omitted = (s: string) =>
-  s.includes(placeholder) || /^\s*(?:«redacted|[•*]{4,}|\[(?:hidden|redacted|secret)\]|<redacted>)/i.test(s)
+  s.includes(placeholder) || /^\s*(?:«redacted|[•*]{3,}|\[(?:hidden|redacted|secret)\]|<redacted>)/i.test(s)
 const reference = (s: string) => /^\$\{[A-Za-z_]\w*\}$/.test(s)
 const reserved = new Set(['__proto__', 'constructor', 'prototype'])
 const invalid = 'Choose a Hermes settings JSON file for this gateway.'
@@ -39,6 +39,10 @@ export function readGatewayFile(input: Buffer) {
     throw Error(invalid)
   }
   checkConfig(value)
+  if (value.format === 'hq-bot.preferences')
+    throw Error(
+      'This is a local Mac preferences backup. Open Settings → Backup & recovery → Back up appearance, layout and pins to import it.',
+    )
   return value
 }
 export const fingerprint = (value: unknown) =>

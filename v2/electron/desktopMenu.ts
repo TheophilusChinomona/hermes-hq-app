@@ -23,7 +23,7 @@ export function menuState(value:DesktopMenu):DesktopMenu{
 }
 type Dispatch=(action:string)=>void
 export function goCommands(s:DesktopMenu,dispatch:Dispatch):Item[]{
- const key=(label:string,action:string,accelerator?:string):Item=>({label,accelerator,click:()=>dispatch(action)})
+ const key=(label:string,action:string,accelerator?:string):Item=>({id:'hq-command:'+action,label,accelerator,click:()=>dispatch(action)})
  return [
    key('Back','desk.back','CmdOrCtrl+['),
    ...(process.platform==='darwin'?[key('Forward','desk.forward','CmdOrCtrl+]')]:[]),

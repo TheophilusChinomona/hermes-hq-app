@@ -189,7 +189,7 @@ test('seek an audio file, continue in a separate player without a bridge, releas
   await expect(page.locator('.file-dialog')).toContainText('could not be played')
 })
 
-test('a picked video gets a thumbnail, opens in chat, expands and cleans up without submitting',async({hq:{page,app,server,dir}})=>{
+test('a picked video waits for a click, gets a thumbnail during playback and expands without submitting',async({hq:{page,app,server,dir}})=>{
   await jasper(page)
   // A one-second 192 × 108 VP8 color sample. MediaRecorder on a hidden
   // fixture window can produce a header with no frames while CI is busy.
@@ -200,7 +200,8 @@ test('a picked video gets a thumbnail, opens in chat, expands and cleans up with
   await page.getByRole('button',{name:'Composer actions'}).click()
   await page.getByRole('menuitem',{name:'Add files'}).click()
   const clip=page.locator('.attachment-tray .file-chip')
-  await expect(clip.locator('.video-thumb img')).toBeVisible({timeout:20000})
+  await expect(clip.locator('.video-thumb svg')).toBeVisible()
+  await expect(clip.locator('.video-thumb img')).toHaveCount(0)
   await clip.getByRole('button',{name:/^Swatches\.webm/}).click()
   const player=page.locator('.file-dialog video')
   await expect.poll(()=>player.evaluate((el:HTMLVideoElement)=>el.videoWidth)).toBe(192)
@@ -212,6 +213,7 @@ test('a picked video gets a thumbnail, opens in chat, expands and cleans up with
   await expect(page.locator('.file-dialog')).toHaveCount(0,{timeout:30000})
   await window.close()
   await expect(clip).toContainText('Swatches.webm')
+  await expect(clip.locator('.video-thumb img')).toBeVisible({timeout:20000})
   expect(server.calls.some(c=>c.method==='prompt.submit')).toBe(false)
 })
 

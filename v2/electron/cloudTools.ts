@@ -33,6 +33,13 @@ export function cloudAddress(input: unknown) {
     return
   return url.href.replace(/\/+$/, '')
 }
+export function desktopStatus(data: Record<string, unknown>) {
+  const state = label(data.webapp_state)
+  const problem = state === 'starting' ? 'Hermes Desktop is starting. Try again in a moment.'
+    : state === 'down' ? 'Hermes Desktop is offline on this agent.'
+    : state === 'not_available' ? 'Hermes Desktop is not enabled on this agent.' : undefined
+  return { problem, address: cloudAddress(data.webapp_url) }
+}
 export function teamStatus(data: unknown) {
   const root = record(data)
   for (const value of [root.teamGateway, root.team_gateway, root.data, root.status, root]) {

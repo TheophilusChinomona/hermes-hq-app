@@ -9,6 +9,9 @@ export type Purpose='native-http'|'native-profile-create'|'native-profile-regist
 export type BoundGateway={origin:string;profile_id:string;instance_id:string}
 export type HttpRequest={profile:string;method?:'GET'|'POST'|'PATCH'|'PUT'|'DELETE';path:string;body?:unknown;query?:Record<string,string>;purpose?:Purpose;timeout?:number;includeDefaultProfile?:boolean;largeToolOutput?:boolean;current?:()=>boolean}
 export type GatewayHttp=(request:HttpRequest)=>Promise<Record<string,unknown>>
+export type GatewayBytes=(request:HttpRequest,limit?:number)=>Promise<Buffer>
+export type GatewayUploadRequest=Omit<HttpRequest,'body'>&{rawBody:Buffer;contentType:string}
+export type GatewayUpload=(request:GatewayUploadRequest)=>Promise<Record<string,unknown>>
 
 export class GatewayHttpError extends Error{
  constructor(readonly status:number,detail?:string){
@@ -143,6 +146,12 @@ export function gatewayHttp(hermes:Hermes,remote?:AuthenticatedFetch):GatewayHtt
   return q=>gatewayRequest(hermes,remote,q,
     r=>responseJSON(r,q.largeToolOutput?8*1024*1024+65536:undefined))
 }
+export function gatewayBytes(hermes:Hermes,remote?:AuthenticatedFetch):GatewayBytes{
+  return (q,limit=25*1024*1024)=>gatewayRequest(hermes,remote,q,r=>responseBytes(r,limit))
+}
+export function gatewayUpload(hermes:Hermes,remote?:AuthenticatedFetch):GatewayUpload{
+  return ({rawBody,contentType,...q})=>gatewayRequest(hermes,remote,q,r=>responseJSON(r),false,{body:rawBody,contentType})
+}
 export function captureDownload(hermes:Hermes,remote?:AuthenticatedFetch){
   return (profile:string,sid:string,path:string)=>gatewayRequest(hermes,remote,{
     profile,path:'/api/fs/download',includeDefaultProfile:true,query:{session_id:sid,path}
@@ -163,7 +172,7 @@ export function dashboardTransport(hermes:Hermes,remote?:AuthenticatedFetch){
 const connecting=new WeakMap<object,{profile:string;id:number|undefined;ready:Promise<void>}>()
 async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefined,
     {profile,method='GET',path,query,body,purpose='native-http',timeout=25000,includeDefaultProfile,current}:HttpRequest,
-    read:(response:Response)=>Promise<T>,asset=false):Promise<T>{
+    read:(response:Response)=>Promise<T>,asset=false,raw?:{body:Buffer;contentType:string}):Promise<T>{
    if(!validProfile(profile)||!path.startsWith(asset?'/dashboard-plugins/':'/api/')||/[?#\\\x00-\x20]/.test(path)||new URL(path,'https://app.invalid').pathname!==path ||
       query && 'profile' in query)throw Error('Invalid gateway operation.')
    const changed=()=>new GatewayHttpError(0,'The connection changed. Reopen this page.')
@@ -180,8 +189,9 @@ async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefin
    if(!asset&&(includeDefaultProfile||profile!=='default'))params.set('profile',profile)
    const route=path+(params.size?'?'+params.toString():'')
    const headers:Record<string,string>={accept:asset?'*/*':'application/json'}
-   if(body!==undefined)headers['content-type']='application/json'
-   const init:RequestInit={method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',signal:AbortSignal.timeout(timeout)}
+   if(raw)headers['content-type']=raw.contentType
+   else if(body!==undefined)headers['content-type']='application/json'
+   const init:RequestInit={method,headers,body:raw?new Uint8Array(raw.body):body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',signal:AbortSignal.timeout(timeout)}
    const receive=async(response:Response)=>{
      const result=await read(response)
      note?.(response.status)

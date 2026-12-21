@@ -429,6 +429,7 @@ label.work-profile:hover {
   }
 }
 
+.place-bar .icon-button[data-updates]::after,
 .workspace-rail > .icon-button[data-updates]::after {
   content: attr(data-updates);
   position: absolute;

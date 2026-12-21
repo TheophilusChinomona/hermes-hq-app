@@ -1,0 +1,87 @@
+--- a/HermesKit/Settings/SettingsSync.swift
++++ b/HermesKit/Settings/SettingsSync.swift
+@@ -21,7 +21,7 @@
+         "hqn.theme.plainReplies", "hqn.workingRing",
+         "hqn.head.style",
+         // Chat
+-        "hqn.inAppTips", "hqn.introSplash", "hqn.fileBrowser", "hqn.attachmentLimitMb", "hqn.reactions", "hqn.reactions.touched",
++        "hqn.inAppTips", "hqn.introSplash", "hqn.fileBrowser", "hqn.reactions", "hqn.reactions.touched",
+         "hq.chat.toolCallStyle", "hq.chat.toolCallsAfterReply", "hq.chat.showFileChanges", "hq.chat.fileChanges", "hqn.thinkingDrive",
+         "hqn.newChatKeyBot", "hqn.newChatKeyMode", "hqn.newChatKeyProject", "hqn.shortcutDefaultBot", "hqn.newChatAsksProject", "hqn.sendWhileBusy", "hqn.composerStyle", "hq.models.waitForCatalog",
+         // Sounds
+@@ -142,6 +142,9 @@
+         self.accountId = accountId
+         self.defaults = defaults
+         stamps = (defaults.dictionary(forKey: "hq.gatewaySync.stamps.\(library ? "library" : "settings")|\(accountId)") as? [String: Double]) ?? [:]
++        // Older clients stamped this device-only setting. A stale stamp
++        // must never publish a deletion or change the local upload limit.
++        stamps.removeValue(forKey: AttachmentLimit.key)
+         values = [:]
+         values = current()
+         // A setting made before settings synced has no time: it gets the oldest one there is, so whichever device
+--- a/Tests/Store/GatewaySyncTests.swift
++++ b/Tests/Store/GatewaySyncTests.swift
+@@ -417,6 +417,24 @@
+         #expect(phone.defaults.string(forKey: "hqn.theme.skin") == "catppuccin")
+     }
+ 
++    @Test func attachmentLimitRemainsLocalAfterUpgradingAndReceivingLegacySettings() {
++        let suite = "sync-limit-\(UUID().uuidString)"
++        let defaults = UserDefaults(suiteName: suite)!
++        defer { defaults.removePersistentDomain(forName: suite) }
++        defaults.set([AttachmentLimit.key: 9.0], forKey: "hq.gatewaySync.stamps.settings|me")
++        defaults.set(8, forKey: AttachmentLimit.key)
++        let settings = SettingsSync(library: false, accountId: "me", defaults: defaults)
++        defer { settings.close() }
++        #expect(settings.syncValue()[AttachmentLimit.key] == nil)
++        settings.adoptSynced([AttachmentLimit.key: ["at": 20, "v": ["n": 70]],
++                              "hqn.theme.skin": ["at": 20, "v": ["s": "ink"]]], merge: .firstContact, base: nil)
++        #expect(defaults.integer(forKey: AttachmentLimit.key) == 8)
++        #expect(defaults.string(forKey: "hqn.theme.skin") == "ink")
++        defaults.set(12, forKey: AttachmentLimit.key)
++        settings.checkNow()
++        #expect(settings.syncValue()[AttachmentLimit.key] == nil)
++    }
++
+     // [hang-watch] A write off the main thread never waits for main. It used to: HangWatch counted a stall in
+     // StabilityCounts under a lock the main thread was waiting on, the write waited for main, and the app froze for good.
+     @Test func aWriteOffTheMainThreadDoesNotWaitForMain() async {
+--- a/App/Pages/More/CommandCenter/CommandCenterUsage.swift
++++ b/App/Pages/More/CommandCenter/CommandCenterUsage.swift
+@@ -1,4 +1,4 @@
+-// More › Usage (docs/spec/3x-morepages.md §15, D-M12): the gateway's usage over 7, 30 or 90 days, every bot together.
++// More › Usage (docs/spec/3x-morepages.md §15, D-M12): the gateway's usage over 7, 30, 90 or 365 days, every bot together.
+ // A period menu, three tiles, "Daily Tokens" as a Swift Charts bar chart (one VoiceOver element with a summary and an
+ // audio graph), By Model and Top Skills.
+ // [status-page] It was Command Center's Usage tab; a page of its own beside Status & Maintenance (owner 2026-11-03: one
+@@ -33,6 +33,7 @@
+ 
+ @MainActor @Observable
+ final class UsagePageModel {
++    static let periods = [7, 30, 90, 365]
+     enum Load: Equatable {
+         case loading
+         case ready
+@@ -156,7 +157,7 @@
+     var body: some View {
+         Section {
+             Picker(selection: $model.days) {
+-                ForEach([7, 30, 90], id: \.self) { Text("\($0) Days").tag($0) }
++                ForEach(UsagePageModel.periods, id: \.self) { Text("\($0) Days").tag($0) }
+             } label: {
+                 HStack(spacing: dp(8)) {
+                     Text("Period").foregroundStyle(Color.hqLabel)
+--- a/App/Pages/More/CommandCenter/UsageDashboard.swift
++++ b/App/Pages/More/CommandCenter/UsageDashboard.swift
+@@ -85,9 +85,9 @@
+             }
+             Spacer(minLength: 12)
+             if model.busy { ProgressView().controlSize(.small) }
+-            HQSegmentedPicker("Period", options: [7, 30, 90].map { (title: "\($0) Days", value: $0) }, selection: $model.days, ticks: false)   // `days` ticks as it changes
++            HQSegmentedPicker("Period", options: UsagePageModel.periods.map { (title: "\($0) Days", value: $0) }, selection: $model.days, ticks: false)   // `days` ticks as it changes
+                 .labelsHidden()
+-            .frame(width: dp(330))
++            .frame(width: dp(400))
+             // [macpass r4 tools] On the Mac the normal look's segments are radio buttons with no selected state:
+             // VoiceOver could not tell which period is on show. The group says it.
+             .accessibilityValue("\(model.days) Days")

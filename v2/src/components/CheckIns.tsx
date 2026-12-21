@@ -1,17 +1,29 @@
-import {useState,useEffect} from 'react'
+import {localMainBot} from '../shared/mainBot'
+import {useState,useEffect,useRef} from 'react'
 import {RefreshCw} from 'lucide-react'
-import {atLeast,fieldIssue,usageLabel,checkFields,checkGroups,paces,pluginSource,quiet,type CheckRequest,type CheckValue,type CheckField,type CheckOverview} from '../shared/checkins'
+import {atLeast,fieldIssue,usageLabel,checkFields,checkGroups,paces,pluginName,pluginSource,quiet,type CheckRequest,type CheckValue,type CheckField,type CheckOverview} from '../shared/checkins'
 import {errorText} from '../shared/identity'
-import {modal,selectBot,useHQ} from '../store'
+import {modal,selectBot,startDraft,useHQ} from '../store'
 import {Button,Feedback,Row,Section,Select,Toggle,useResource} from './ui'
 import type {FeatureProps} from './agent/AgentHub'
 import {InstallPlugin} from './agent/InstallPlugin'
 import './checkIns.css'
 const clock=(date:string)=>Number.isFinite(Date.parse(date))?new Date(date).toLocaleString([], {dateStyle:'medium',timeStyle:'short'}):''
 
-export function CheckIns({bot,protect,leave,go}:FeatureProps){
+export function CheckIns({bot,protect,leave,go,focus}:FeatureProps & {focus?:string}){
  const profile=bot.id
  const bots=useHQ(s=>s.bots)
+ const mainId=useHQ(localMainBot)
+ const main=bots.find(b=>b.id===mainId&&!b.members&&!b.hidden&&!b.gatewayReadOnly)
+ const groupForFocus=Object.keys(checkGroups).find(group=>checkGroups[group].some(field=>field.name===focus)) ?? ''
+ const [page,setPage]=useState(groupForFocus)
+ useEffect(()=>setPage(groupForFocus),[focus,groupForFocus])
+ const section=useRef<HTMLDivElement>(null)
+ const [installed,found]=useState(false)
+ function visit(group:string){
+  setPage(group)
+  requestAnimationFrame(()=>{section.current?.focus();section.current?.scrollIntoView({block:'start'})})
+ }
  const enabled=useHQ(s=>!s.host?.readOnly && s.status==='online')
  const data=useResource(()=>window.hq.call('checkins',{profile,action:'overview'}),[profile])
  const [pending,edit]=useState<Record<string,CheckValue>>({})
@@ -21,6 +33,14 @@ export function CheckIns({bot,protect,leave,go}:FeatureProps){
  const [stale,conflict]=useState(false)
  const [review,confirm]=useState(false)
  const active=fresh??data.value
+ useEffect(()=>{
+  if(!data.error||!enabled||active)return
+  let current=true
+  void window.hq.call('managePlugin',{action:'summary',profile}).then(report=>{
+    if(current)found(!!report.plugins?.some(p=>p.name===pluginName))
+  }).catch(()=>{})
+  return ()=>{current=false}
+ },[profile,enabled,data.error,active])
  const dirty=Object.keys(pending).length>0
  useEffect(()=>{
   if(!dirty&&!busy)return
@@ -33,7 +53,11 @@ export function CheckIns({bot,protect,leave,go}:FeatureProps){
  if(!active)return <><Feedback loading={data.loading} error={data.error} reload={reload}/>
    {!!data.error&&<Section title="Check-ins">
     <Row detail="Check-ins require the Hermes HQ Proactivity plugin for this Bot. If you just installed the plugin, check its status before installing again." action={()=>go('extensions')}>Review installed plugins</Row>
-    <InstallPlugin profile={profile} source={pluginSource} done={reload}/>
+    {main&&enabled&&installed&&<Row detail="Opens a draft for review if Hermes needs to restart after installation."
+      action={()=>leave(()=>startDraft(main.id,'Please check whether Hermes needs a restart to finish installing Proactivity for @'+profile+'. Ask me before restarting.'))}>
+      Ask {main.name} to Restart Hermes
+    </Row>}
+    {!installed&&<InstallPlugin profile={profile} source={pluginSource} done={()=>{found(true);reload()}}/>}
    </Section>}</>
  const {status,items,history}=active
  const values={...status.settings,...pending}
@@ -87,7 +111,7 @@ export function CheckIns({bot,protect,leave,go}:FeatureProps){
     <small>If none are selected, Hermes chooses the team using its current defaults.</small></div>
    }
    if(f.kind==='text')return <label key={f.key} className="check-note">{f.name}
-    <textarea rows={2} maxLength={2000} value={String(value)} disabled={disabled} onChange={e=>set(e.target.value)}/></label>
+    <textarea aria-label={f.name} rows={2} maxLength={2000} value={String(value)} disabled={disabled} onChange={e=>set(e.target.value)}/></label>
    const options=f.options?Object.entries(f.options).filter(([k])=>k!=='page'||pause):[]
    if(options.length&&!options.some(([k])=>k===String(value)))options.push([String(value),String(value)])
    const control=typeof value==='boolean'?<Toggle disabled={disabled} label={f.name} on={value} change={set}/>:
@@ -98,8 +122,10 @@ export function CheckIns({bot,protect,leave,go}:FeatureProps){
  }
  function chat(){leave(()=>{modal();void selectBot(profile)})}
  const clashes=[['morning_checkin','checkin_time','Morning'],['midday_checkin','midday_time','Midday'],['evening_lookahead','evening_time','Evening']].filter(([on,time])=>values[on]&&quiet(String(values[time]),String(values.quiet_start),String(values.quiet_end)))
- return <div className="check-ins">
- <Section title={bot.name+' · Check-ins'} action={<Button data-page-refresh label="Refresh check-ins" icon={RefreshCw} plain disabled={busy||dirty&&!stale} onClick={reload}/>}>
+ return <div className="check-ins" ref={section} tabIndex={-1} aria-label={page||"Check-ins"}>
+ {page?<Section title={bot.name+' · '+page}>
+   <Row action={()=>visit('')}>Back to Check-ins</Row>
+ </Section>:<><Section title={bot.name+' · Check-ins'} action={<Button data-page-refresh label="Refresh check-ins" icon={RefreshCw} plain disabled={busy||dirty&&!stale} onClick={reload}/>}>
    <Row detail={'Proactivity '+status.version+(status.zone?' · '+status.zone:'')} right={<Toggle on={!!values.enabled} disabled={locked} label="Enable check-ins" change={enabled=>patch({enabled})}/>}>Enable check-ins</Row>
    {old&&<Row action={()=>go('extensions')}>Update Proactivity to use these settings</Row>}
    <p className="check-info">This Bot can read recent chats and connected apps using its configured model. It can suggest work for you to review. It won’t send messages to other people or book anything for you.</p>
@@ -111,7 +137,7 @@ export function CheckIns({bot,protect,leave,go}:FeatureProps){
     <button className="secondary" disabled={locked||dirty} onClick={()=>void run({action:'now',profile},'Check-in started.')}>Check in now</button>
    </div>}>{status.pending} open</Row>}
    {!!status.problem&&<Row right={status.retry?<button className="secondary" disabled={locked||dirty} onClick={()=>void run({action:'retry',profile},'Schedule checked.')}>Retry schedule</button>:undefined}>{status.problem}</Row>}
- </Section>
+ </Section></>}
  {(dirty||error||notice||busy)&&<div className="check-save">
   {error&&<p role="alert" className="error">{error}</p>}
   {notice&&<p role="status">{notice}</p>}
@@ -127,6 +153,7 @@ export function CheckIns({bot,protect,leave,go}:FeatureProps){
    </div>
   </>}
  </div>}
+ {!page&&<>
  {items.length>0&&<Section title="Open items">
    {items.map(item=><Row key={item.kind+'|'+item.id} detail={[item.urgent?'Time-sensitive':'',clock(item.due||''),item.detail].filter(Boolean).join(' · ')}
      right={<div className="check-buttons">
@@ -135,10 +162,15 @@ export function CheckIns({bot,protect,leave,go}:FeatureProps){
        {item.kind!=='task'&&<button disabled={locked||dirty} className="secondary" onClick={()=>item.kind!=='task'&&void run({profile,action:'respond',id:item.id,title:item.title,kind:item.kind,accept:false},'Removed from open items.')}>Not this</button>}
      </div>}>{item.title}</Row>)}
  </Section>}
- <Section title="History" action={<button className="link" onClick={chat}>Open chat</button>}>
+ <Section title={<span tabIndex={-1} data-setting-focus="Check-in history">History</span>} action={<button className="link" onClick={chat}>Open chat</button>}>
    {history.length?history.map(item=><Row key={item.id} detail={clock(item.when)} right={<small>{item.count} suggestions</small>}>{item.slot.slice(0,1).toUpperCase()+item.slot.slice(1)} · {item.outcome}</Row>):<Row>No recent check-ins.</Row>}
  </Section>
- {!old&&Object.entries(checkGroups).map(([group,fields])=><Section key={group} title={group}>
+ {!old&&<Section title="Check-in settings">
+   {Object.entries(checkGroups).map(([group,fields])=><Row key={group} action={()=>visit(group)}
+     detail={fields.some(f=>Object.hasOwn(pending,f.key))?'Unsaved changes':undefined}>{group}</Row>)}
+ </Section>}
+ </>}
+ {!old&&Object.entries(checkGroups).filter(([group])=>page===group).map(([group,fields])=><Section key={group} title={group}>
    {group==='Schedule'&&<><Row right={<div className="check-buttons">{Object.entries(paces).map(([p,v])=><button className="secondary" key={p} disabled={locked} onClick={()=>patch(Object.fromEntries(Object.entries(v).filter(([k])=>k!=='evening_lookahead'||atLeast(status.version,'0.7.0-beta.1'))))}>{p}</button>)}</div>}>Pace</Row>
    <p className="check-info">Times use the gateway clock. Quiet hours delay extra nudges and skip heads-ups. Scheduled check-ins can still arrive.</p>
    {!!clashes.length&&<p className="check-info" role="status">During quiet hours · {clashes.map(c=>c[2]).join(', ')}</p>}</>}

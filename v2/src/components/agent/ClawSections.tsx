@@ -72,7 +72,11 @@ export function ClawSections({
   if (isClawTool(section))
     return (
       <>
-        <Section title={'OpenClaw · @' + profile}>{selector}</Section>
+        <Section title={'OpenClaw · @' + profile}>
+          {selector}
+          {section === 'status' && relatedClawTools.status?.filter(available).map(key =>
+            <Row key={key} action={() => choose(key)}>{clawSections[key]}</Row>)}
+        </Section>
         {section === 'usageReport' ? <ClawUsageReport profile={profile}/> : <ClawPanelView
           key={profile + ':' + section}
           profile={profile}

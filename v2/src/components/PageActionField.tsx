@@ -1,0 +1,133 @@
+import { useState, useSyncExternalStore } from 'react'
+import {localMainBot} from '../shared/mainBot'
+import { keyFor } from '../shared/identity'
+import { pageActions, pageChoice, pageDefault, restingAction, type InputPage } from '../shared/pageActions'
+import { get, guardWorkspace, selectBot, setDraft, toast, useHQ } from '../store'
+import { Row, Section, Select, Toggle } from './ui'
+import { FieldDictation } from './FieldDictation'
+import './page-actions.css'
+
+// Device-only, shared by this installation's Settings and owner windows across gateway switches.
+const changed = 'hq.pageActionsChanged'
+// A rejected handoff (for example an existing chat draft) must leave the page draft available.
+const drafts = new Map<string, string>()
+function subscribe(refresh: () => void) {
+  window.addEventListener('storage', refresh)
+  window.addEventListener(changed, refresh)
+  return () => {
+    window.removeEventListener('storage', refresh)
+    window.removeEventListener(changed, refresh)
+  }
+}
+function save(key: string, value: string) {
+  localStorage.setItem(key, value)
+  window.dispatchEvent(new Event(changed))
+}
+function PageChoice({ page }: { page: InputPage }) {
+  const key = 'hq.pageQuickAction.' + page
+  const value = useSyncExternalStore(subscribe, () => pageChoice(page, localStorage.getItem(key)))
+  const options: [string, string][] = [['search','Search'],['chat','Chat with Main Bot'],['hidden','Hide field']]
+  if (pageDefault(page) === 'create') options.unshift(['create','Quick add'])
+  return <Row right={<Select label={pageActions[page] + ' quick action'} value={value}
+    options={options} change={value => save(key, value)} />}>{pageActions[page]}</Row>
+}
+export function PageActionSettings() {
+  const key = 'hq.showInputOutsideChats'
+  const enabled = useSyncExternalStore(subscribe, () => localStorage.getItem(key) === 'true')
+  return <Section title="Quick actions by page">
+    <Row detail="On this device, across gateways." right={<Toggle label="Show Quick Action Field"
+      on={enabled} change={v => save(key, String(v))} />}>Show Quick Action Field</Row>
+    {enabled && (Object.keys(pageActions) as InputPage[]).map(page => <PageChoice key={page} page={page} />)}
+  </Section>
+}
+
+type Props = {
+  page: InputPage
+  query: string
+  search: (value: string) => void
+  submit?: () => void
+  create?: { label: string; text: string; write: (text: string) => void; review: () => void; limit: number }
+  close?: () => void
+}
+function usePageAction(page: InputPage, create: boolean) {
+  const main = useHQ(localMainBot)
+  const readOnly = useHQ(s => !!s.host?.readOnly)
+  const action = useSyncExternalStore(subscribe, () => restingAction(page, localStorage,
+    create && !readOnly, !!main && !readOnly && !window.hq.utility))
+  return { main, action }
+}
+// A page whose only filter is the optional field must show all rows when the field changes mode.
+export function usePageQuery(page: 'bots' | 'more' | 'connect-apps') {
+  const [query, search] = useState('')
+  const { action } = usePageAction(page, false)
+  return [action === 'search' ? query : '', search] as const
+}
+export function PageActionField(props: Props) {
+  const gateway = useHQ(s => s.host?.gatewayId)
+  const { main, action } = usePageAction(props.page, !!props.create)
+  if (action === 'hidden') return null
+  return <Field {...props} key={JSON.stringify([gateway, main])} main={main} action={action} />
+}
+function Field({ page, query, search, submit, create, close, main, action }: Props & {
+  main: string; action: 'chat' | 'create' | 'search'
+}) {
+  const gatewayId = useHQ(s => s.host?.gatewayId)
+  const scope = JSON.stringify([gatewayId, main, page])
+  const [chat, setChat] = useState(() => drafts.get(scope) || '')
+  function write(value: string) {
+    if (value) drafts.set(scope, value)
+    else drafts.delete(scope)
+    setChat(value)
+  }
+  const name = useHQ(s => s.bots.find(b => b.id === main)?.name)
+  const draft = action === 'create' ? create : undefined
+  const label = draft?.label || (action === 'chat' ? 'Chat with ' + name : 'Search ' + pageActions[page])
+  const text = draft ? draft.text : action === 'chat' ? chat : query
+  const change = draft ? draft.write : action === 'chat' ? write : search
+  const limit = draft?.limit ?? (action === 'chat' ? 8000 : 200)
+  function openChat() {
+    const gateway = get().host?.gatewayId
+    guardWorkspace(() => {
+      if (get().host?.gatewayId !== gateway || get().recording || get().host?.readOnly) return
+      const target = get().threads[keyFor(main)]
+      if (text && (target?.draft || target?.files.length || target?.quoted || target?.links?.length))
+        return toast('Your Main Bot has an unsent draft. Finish it first to keep both drafts.')
+      close?.()
+      void selectBot(main).then(() => {
+        const { host, key, threads, workspace } = get()
+        if (!text || workspace || host?.readOnly || host?.gatewayId !== gateway || key !== keyFor(main)) return
+        const thread = threads[key]
+        if (!thread || thread.draft || thread.quoted || thread.files.length || thread.links?.length ||
+            thread.submitting || thread.readonly || thread.archived || thread.error) {
+          toast('Review the existing chat before adding a draft.')
+          return
+        }
+        if (drafts.get(scope) !== text) return
+        setDraft(text, key)
+        write('')
+      }).catch(toast)
+    })
+  }
+  return <form className="page-action-field" onSubmit={e => {
+    e.preventDefault()
+    if (draft) draft.review()
+    else if (action === 'chat') openChat()
+    else submit?.()
+  }}>
+    <input className="field" type={action === 'search' ? 'search' : 'text'} aria-label={label} placeholder={label}
+      value={text} maxLength={limit} onChange={e => change(e.target.value)}
+      onKeyDown={e => {
+        if (e.key === 'Escape' && text && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          e.stopPropagation()
+          if (action === 'search') change('')
+          else e.currentTarget.blur()
+        }
+      }}/>
+    {main && action !== 'search' && <FieldDictation disabled={false} key={action} profile={main}
+      append={words => change([text, words].filter(Boolean).join(' ').slice(0, limit))} />}
+    {(action !== 'search' || submit) && <button className="secondary" disabled={!!draft && !text.trim()}>
+      {draft ? 'Review' : action === 'chat' ? 'Open chat' : 'Search'}
+    </button>}
+  </form>
+}

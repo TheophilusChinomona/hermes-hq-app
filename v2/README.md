@@ -8,20 +8,6 @@ HQ Bot brings Hermes and OpenClaw into the same messenger on Mac, iPhone and iPa
 
 **Changing the interface?** Start with the [design guide](DESIGN.md#before-opening-a-pr) and [click and tap limits](DESIGN.md#navigation-limits) for desktop, iPhone and iPad. Use the [PR examples and checks](CONTRIBUTING.md) to show the route, design evidence and test results. Run `npm run check:design` for desktop.
 
-## Building from this repository
-
-Run the commands below from `v2/`. The Mac Workspace and simulator builds use
-`git archive` to read the native revision pinned in [workspace.py](scripts/workspace.py)
-from the parent repository. Use a full clone or fetch the pinned revision first.
-Set `HQ_WORKSPACE_SOURCE` to use a different local clone with that revision.
-
-The Mac companion and iOS simulator app include the pinned source license as
-`HQ-LICENSE.txt`. See [third-party notices](THIRD_PARTY.md) for the desktop
-dependencies and bundled fonts.
-
-Public builds use the same placeholder phone service as the native source.
-The phone tests use a fictional provider. Live calling requires a configured build.
-
 ## HQ migration preview
 
 Moving from HQ 1? Open **More → HQ 2 guide** on Mac, iPhone or iPad. Start before sign-in from **Welcome**, or search for **walkthrough** in the app. The guide works offline and remembers the last topic you opened on this device. Start with a familiar Bot and conversation, then check any unsent work on the device where you wrote it. The Mac guide also explains how to import a copy of local HQ 1 drafts.
@@ -105,16 +91,18 @@ Start in the gateway where you want the Bot to appear. Sign in to the other gate
 
 Choose individual Bots or turn on **All Bots** for an OpenClaw gateway to include future Bots. Select a linked Bot in **Bots** or search for its name to open its main chat here. The gateway shown with the Bot handles the conversation. Use **Chats** on Mac or tap the chat title on iPhone and iPad to switch conversations or start a new chat. Each chat keeps its own draft. Use the paperclip to attach files or photos. Select an available attachment in a message to save it on Mac or preview it on iPhone and iPad.
 
-When a tool needs approval, check the Bot, gateway and requested action. Choose **Allow once** or **Deny**. A read-only gateway lets you review chats and files. It can’t send messages or approve actions.
+When a tool needs approval, check the Bot, gateway and requested action. For a Hermes request, choose **Allow once** or **Deny** when offered. Review OpenClaw requests here and respond in OpenClaw. A read-only gateway lets you review chats and files. It can’t send messages or approve actions.
 
 Links are saved on this device for the gateway you started in. Turn off a switch to remove the link. Turning off **All Bots** restores your individual choices. The original conversations stay intact.
+
+See the [HQ 2 cross-device checks](docs/parity-v2/phase-1.md) for shared state, offline Tasks and gateway requirements. See the [Phase 2 guide](docs/parity-v2/phase-2.md) for updated routes, account controls, simulator coverage and remaining limits.
 
 ## Connect OpenClaw to HQ
 
 **On Mac**, choose **Connect to OpenClaw** on the welcome screen or **More → Gateways → Connect to OpenClaw** from a chat. You can also search for **OpenClaw** with ⌘ K.
 
 1. Enter the gateway’s WebSocket address. Use `wss://` for a remote computer. HQ also accepts an HTTPS address and preserves a gateway path. **Use this Mac** fills in `ws://127.0.0.1:18789`.
-2. Check the address, give the gateway an optional name, and enter its token or password. If you have a **Setup code**, paste it there and verify the decoded address before choosing **Connect**. HQ does not try alternate hosts or accept codes requiring a pinned certificate. If OpenClaw requests pairing, review the matching device request in OpenClaw and choose **Try again** in HQ.
+2. Check the address, give the gateway an optional name, and enter its token or password. If you have a **Setup code**, paste it there and verify the decoded address before choosing **Connect**. If a certificate fingerprint appears, compare it with the SHA-256 fingerprint from the gateway owner before confirming. Leave **Request management access** off unless you need to administer the gateway. If OpenClaw requests pairing, review the matching device request in OpenClaw and choose **Try again** in HQ.
 3. Open a Bot or choose **Sessions** for another chat. **More** lets you pin destinations. To renew access without losing this window’s drafts or pins, choose **Gateways → Sign in again**.
 
 For a gateway running on this Mac at the default port, you can generate a limited setup code in Terminal. Paste the output into **Setup code** in HQ. Keep the code private. The loopback address below works only on the same Mac.
@@ -129,9 +117,9 @@ On Mac, open **Bot Info → Brain** to see both the Bot’s default model and th
 
 Both gateways offer the same HQ themes. OpenClaw keeps its additional themes and its saved selection.
 
-OpenClaw owns its chat history, session titles and model choices. Use **Bot Info → Brain → Default model** to change the model for one Bot with management access. To change only this conversation, use the model picker in chat. Bot names, faces, sections and pins you edit in desktop HQ are local to that account. Review command requests in the live chat. **Allow once** and **Deny** apply to that request only. HQ Workspace, when installed, opens additional OpenClaw tools such as Workboard, Skills and Devices in a separate window with its own account selection.
+OpenClaw owns its chat history, session titles and model choices. Use **Bot Info → Brain → Default model** to change the model for one Bot with management access. To change only this conversation, use the model picker in chat. Bot names, faces, sections and pins you edit in desktop HQ are local to that account. Review command requests in the live chat and respond in OpenClaw. A supported gateway can also show questions in chat. Open **Questions** for private or complex requests. HQ Workspace, when installed, opens additional OpenClaw tools such as Workboard, Skills and Devices in a separate window with its own account selection.
 
-**On iPhone and iPad**, choose **Connect to OpenClaw** on the welcome screen. Scan a gateway QR code, paste a setup code or enter the address and sign-in details. A new account opens **Bots**. Tap **Sessions** for chat history or **Jobs** for schedules. Touch and hold a Bot and choose **Bot Info** to see its details. Find Workboard in **More** and agent and gateway configuration in **Settings**. Sign in on each device separately. Drafts, device keys and pending approval decisions stay on that device.
+**On iPhone and iPad**, choose **Connect to OpenClaw** on the welcome screen. Scan a gateway QR code, paste a setup code or enter the address and sign-in details. When a setup code includes a certificate fingerprint, verify it with the gateway owner before connecting. A new account opens **Bots**. Tap **Sessions** for chat history or **Jobs** for schedules. Touch and hold a Bot and choose **Bot Info** to see its details. Find Workboard in **More** and agent and gateway configuration in **Settings**. Sign in on each device separately. Drafts, device keys and pending approval decisions stay on that device.
 
 ## Ask Hermes for your address
 
@@ -224,7 +212,7 @@ You can add and switch gateways without HQ Workspace. Remote windows keep suppor
 | Browse beside chat | Click the globe for the [in-app browser](docs/chat-browser.png). Enter an address or search, open another tab with **+**, or select **Ask** to add the current page title and link to your draft. Close the browser to return to the previous pane. |
 | Play a game in chat | Ask your Bot for a self-contained HTML file under 2 MB or a complete document in an `html` code block. Include scripts, styles and images in the document so it works offline. Choose **Run in chat** on the reply. **Expand** and **Collapse** keep your progress. **Stop** ends the run. |
 | Switch open chats on Mac | Use the tabs above the page to switch between Bots and chats. Drag within either group or right-click to pin, move or close tabs. The arrow buttons revisit chats and work pages. Use All open tabs to close inactive tabs. Closing a tab keeps its draft and conversation. |
-| Combine Mac tabs | Turn on **All Gateways Together** in Gateways to see tabs from your Hermes gateways in one strip on this Mac. Selecting a tab brings its gateway window forward. Turn it off to return to each gateway’s own tabs and pins. |
+| Combine Mac tabs | Choose **More → Gateways → All Gateways Together** to see Hermes and OpenClaw tabs in one strip on this Mac. Select a tab or a Bot in another sidebar group to bring its gateway window forward. Turn it off to return to each gateway’s own tabs and pins. |
 | Switch sessions | Open **Sessions** from a pin, **More** or ⌘ K. Pick a chat to keep the list on the left and open the conversation on the right. **Expand Sessions** restores the full list. **Chat** brings back Bots and keeps the conversation open. In narrow windows, use **Show sidebar** to switch chats. Each chat keeps its own draft. |
 | Open a project chat | In **Sessions → Projects**, select a project, then choose a conversation or **New chat**. Scroll for older chats. Hover over a conversation or focus it with the keyboard to see its actions. |
 | Change a project’s defaults | Go to **More → Projects** and select the project to change the default Bot, notifications and completion rules. On iPhone and iPad, open the project in Sessions and choose **⋯ → Project Settings**. |

@@ -171,3 +171,33 @@ test('unsafe, direct and unsupported providers cannot be mutated', async () => {
   }
   assert(!calls.some((q) => q.method))
 })
+
+test('endpoint discovery keeps only selected alias routing, clears context explicitly and forbids origin changes', async () => {
+  let resolved = 'https://studio.example/v1'
+  const row = { ...original, context_length: 65536 as number | null }
+  const detail = { id: 'writer', canonical_model: 'plain', reasoning_effort: 'high' }
+  const api: GatewayHttp = async q => {
+    if (!q.method) return { endpoints: [row] }
+    if (q.path.endsWith('/validate')) return { ok: true, models: ['writer', 'plain'],
+      resolved_base_url: resolved, model_details: [{ ...detail, api_key: 'private' }, { id: 'plain' }] }
+    const body = q.body as Record<string, unknown>
+    assert.deepEqual(body.model_details, [detail])
+    assert.equal(body.context_length, null)
+    assert.equal(body.models, undefined)
+    row.context_length = null
+    return { ok: true }
+  }
+  const [before] = await endpoints(api, { profile })
+  const test = () => editEndpoint(api, { profile, endpoint: { ...before, id: '', url: 'https://studio.example' }, test: true })
+  const discovery = await test()
+  assert.equal(discovery?.url, resolved)
+  assert.deepEqual(discovery?.details, [detail])
+  await editEndpoint(api, { profile, before, endpoint: { ...before, context: undefined }, routing: detail, test: false })
+  resolved = 'https://other.example/v1'
+  await assert.rejects(test(), /another address/)
+  row.base_url = 'http://studio.lan:8080/v1'
+  const [legacy] = await endpoints(api, { profile })
+  assert.equal(legacy.legacyAddress, row.base_url)
+  assert.equal(legacy.url, '')
+  await assert.rejects(editEndpoint(api, { profile, endpoint: { ...before, url: row.base_url }, test: true }), /HTTPS/)
+})

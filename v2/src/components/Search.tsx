@@ -1,10 +1,16 @@
+import { flushSync } from 'react-dom'
+import { desktopAction } from '../desktopKeys'
+import { searchText } from '../shared/searchText'
+import { keycap, menuMatches, type PaletteCommand } from '../shared/menuSearch'
+import { openSearchHit, previousSearch, returnToSearch, canReturnToSearch, clearSearch } from '../searchReturn'
+import { useFieldIndex } from './agent/useFieldIndex'
 import { viewingActions } from './chatViewing'
 import { appProviders, marketplaceGroup, openRail, providerDetail, railItem } from '../rail'
 import { clawPinLabels, clawPlaces, clawSearchText, type ClawSection } from '../shared/clawSections'
 import {gatewayTools} from '../shared/gatewayTools'
 import {sessionPage} from '../sessionPage'
 import {mergeHistory, ordinaryChat} from '../shared/sessionVisibility'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DIRECTORY_CONCURRENCY, collect, useGatewayScope } from './sessionDirectory'
 import { currentReadEpoch, readCached, writeCached } from '../sessionReads'
 import { threadList } from '../threadViews'
@@ -48,7 +54,7 @@ import {
 import { noteSeen } from '../sideThreads'
 import { workRoute } from '../shared/gatewayActions'
 import { isOpenClaw, isRemote } from '../shared/availability'
-import { configurationResults, gatewayResults, preferenceResults } from '../settingsSearch'
+import { configurationResults, fieldRoute, gatewayResults, preferenceResults } from '../settingsSearch'
 import { matchWords } from '../shared/agent'
 import { storedId, millis, errorText, sessionCount } from '../shared/identity'
 import { short } from '../shared/messages'
@@ -57,6 +63,7 @@ import type { Bot } from '../shared/types'
 import { Button, Dialog, Spinner } from './ui'
 import { navigationIcons, pinIcon } from './NavigationIcon'
 import { configurationIcon, preferenceIcons } from './SettingsIcons'
+import { inWindow } from '../shared/rail'
 import { nativeEntries, openGateways, openNative, workspaceAliases } from '../native'
 import { messageWords } from '../shared/voiceMemo'
 import { workPages, destinations } from '../workspace'
@@ -68,10 +75,12 @@ type Hit = {
   section: string
   name: string
   detail?: string
+  fieldKey?: string
   pinLabel?: string
   icon: ReactNode
   action: () => void
   unread?: boolean
+  keys?: string
 }
 type Found = { profile: string; row: CanonicalSessionListRow }
 // Keep the local palette above both the history updates and the keyboard
@@ -84,27 +93,38 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
   const active = useHQ((s) => s.bots.find((b) => b.id === s.active))
   const bots = useHQ((s) => s.bots),
     prefs = useHQ((s) => s.prefs)
-  const [query, type] = useState(() => profile ? get().sessionQuery || '' : '')
+  const owner = useGatewayScope()
+  const [query, type] = useState(() => profile ? get().sessionQuery || '' : previousSearch(owner)?.query ?? '')
+  const [menu, setMenu] = useState<PaletteCommand[]>([])
+  useEffect(() => {
+    if (profile || host?.platform !== 'darwin') return
+    let current = true
+    void window.hq.call('menuCommands', undefined).then(rows => {
+      if (current) setMenu(rows)
+    }).catch(() => {})
+    return () => { current = false }
+  }, [profile, owner, host?.platform])
   const composioConnected = useHQ((s) => s.composioConnected)
   const workspace = useHQ((s) => s.workspace)
   const noChat = useHQ((s) => s.noChat)
   // Watch the permission that viewingActions reads from the store.
   useHQ((s) => s.status)
-  const q = query.trim().toLocaleLowerCase()
-  const owner = useGatewayScope()
+  const q = searchText(query.trim())
+  const wire = query.trim().toLowerCase()
   const profileId = profile?.id
   const ids = profile ? [profile.id] : bots.filter(b => !b.members && !b.hidden).map(b => b.id)
   const roster = JSON.stringify(ids)
-  const search = useMemo(() => ({ owner, q, profileId, ids }), [owner, q, profileId, roster])
+  const search = useMemo(() => ({ owner, q, wire, profileId, ids }), [owner, q, wire, profileId, roster])
   const linkedBots = useHQ(s => s.linkedBots)
   const hits: Hit[] = []
   const target = workProfile()
+  const fields = useFieldIndex(target, !profile && !openClaw && q.length > 1)
   const botName = bots.find((b) => b.id === target)?.name || '@' + target
   const botSettings = 'Settings · ' + botName
   if (!profile) {
     for (const b of bots) {
       if (b.hidden && !q) continue
-      if (![b.name, '@' + b.id, b.description, b.section].join(' ').toLocaleLowerCase().includes(q)) continue
+      if (!searchText([b.name, '@' + b.id, b.description, b.section].join(' ')).includes(q)) continue
       hits.push({
         section: 'Bots',
         icon: <GroupFace bot={b} size={28} />,
@@ -176,6 +196,13 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           action: () => modal('profile'),
         })
       if (active && !active.members) {
+        if (matchWords('Edit Face Change face avatar photo ' + active.name + ' ' + active.id, q) &&
+          /\b(face|avatar|photo)\b/.test(q))
+          hits.push({
+            section: 'Actions', name: 'Edit Face', detail: active.name,
+            icon: <GroupFace bot={active} size={28} />,
+            action: () => modal('editFace', active.id),
+          })
         if (matchWords('Bot Info manage Bot profile', q))
           hits.push({
             section: 'Actions',
@@ -252,6 +279,11 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
       if(matchWords('Edit pins sidebar layout order tabs separators pinned destinations',q))hits.push({
         section:'Workspace',name:'Edit pins',detail:'Show, hide or reorder destinations for this gateway',icon:<navigationIcons.pin size={20}/>,action:()=>modal('pins')
       })
+      if (matchWords('Usage gateway history tokens sessions cost analytics', q)) {
+        const Icon = railItem('usage').icon
+        hits.push({ section: 'Workspace', name: 'Usage', detail: 'Gateway usage history',
+          icon: <Icon size={20}/>, action: () => openRail('usage') })
+      }
       for (const id of workPages) {
         if (!workRoute(host, id)) continue
         const { label, icon } = destinations[id]
@@ -298,20 +330,18 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           })
         }
       }
-      for (const { tab, name, focus, bot } of preferenceResults(q, prefs, host)) {
+      for (const { tab, name, focus, bot, open } of preferenceResults(q, prefs, host)) {
         // These actions already open the editor directly from the palette.
-        if (name === 'Keyboard shortcuts' || name === 'My profile') continue
+        if (name === 'Keyboard shortcuts' || name === 'My profile' || (open && hits.some(hit => hit.name === name))) continue
         const Icon = preferenceIcons[tab]
         hits.push({
           section: bot ? botSettings : 'Settings · This Mac',
-          name,
+          name: name === 'Usage' && hits.some(h => h.name === name) ? 'Bot usage & billing' : name,
           detail: name !== tab ? tab : undefined,
           icon: <Icon className="setting-mark" size={22} />,
-          action: () => settings(tab, undefined, focus),
+          action: () => open ? modal(open, target) : settings(tab, target, focus),
         })
       }
-      // “Main Bot” belongs to the new-chat preference. Keep the gateway
-      // suggestion below settings while exact action names still win below.
       if (/bot|link|add open|main chat/.test(q) &&
         matchWords('Add Bots from another gateway other gateways linked individual OpenClaw Hermes main chat', q))
         hits.push({
@@ -320,7 +350,8 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           icon: <navigationIcons.gateway size={20} />,
           action: showLinkedBots,
         })
-      for (const { section, route, name, detail } of configurationResults(q, host)) {
+      for (const { section, route, name, detail, fieldKey } of configurationResults(q, host, fields)) {
+        if (route.page==='system' && route.query===(openClaw?'usage':'gateway-usage') && hits.some(h => h.name==='Usage')) continue
         if (openClaw && markets.some(({ id }) => clawPlaces[id] === route.query)) continue
         // Keep richer gateway search terms. Don't duplicate a common work result.
         if (openClaw && (route.query === 'schedules' || route.query === 'jobs' || route.query === 'projects')) {
@@ -328,9 +359,16 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           if (hits.some((hit) => hit.section === 'Workspace' && hit.name === label)) continue
         }
         const chat = section === 'Chat'
-        if (chat && (!active || active.members)) continue
+        if (chat && (!active || active.members || noChat)) continue
+        if (chat && route.query) {
+          const thread = get().threads[get().key]
+          if (!thread?.sid || thread.readonly || thread.error || thread.profile !== active?.id) continue
+          if (route.query === 'approvals' && !thread.approvalMode) continue
+        }
         const Icon = configurationIcon(route)
         hits.push({
+          fieldKey,
+          key: JSON.stringify(['config', section, route.page, route.query, name]),
           section: section + ' · ' + (chat ? active?.name : botName),
           name,
           pinLabel: openClaw ? clawPinLabels[route.query as ClawSection] : undefined,
@@ -369,28 +407,55 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           name: 'Chat history',
           detail: botName,
           icon: <navigationIcons.history size={20} />,
-          action: () => {
-            // Both views use Search. Start history without the command as a filter.
-            type('')
-            modal('sessions', target)
-          },
+          action: () => modal('sessions', target),
         },
       ]
       hits.push(
         ...actions.filter((a) => (!openClaw || !['New Bot','New group chat'].includes(a.name)) &&
-          (a.name.toLowerCase().includes(q) || a.aliases?.toLowerCase().includes(q))),
+          (searchText(a.name).includes(q) || searchText(a.aliases ?? '').includes(q))),
       )
+      if(!openClaw)for(const id of gatewayTools){
+        if (markets.some(item => item.id === id) || appProviders.some(provider => provider === id)) continue
+        const {label,icon}=railItem(id)
+        const name=id==='import-sessions'?'Import coding chats':label
+        const Icon=pinIcon(id,icon)
+        if(matchWords([name,label,id,workspaceAliases[id]].join(' '),q))hits.push({
+          section:'Gateway tools',name,detail:'Open in this window',icon:<Icon size={20}/>,action:()=>openRail(id)})
+      }
+      for (const item of menuMatches(menu, q, {
+        chat: !noChat && !workspace, readOnly: !!host?.readOnly, side: !!get().threads[get().key]?.requested,
+      })) {
+        const name = item.label.replace(/…$/, '')
+        const keys = keycap(item.accelerator)
+        const existing = hits.find(hit => !hit.fieldKey && !['Bots', 'Linked Bots'].includes(hit.section)
+          && searchText(hit.name) === searchText(name))
+        const run = () => {
+          flushSync(() => modal())
+          if (item.action.startsWith('desk.')) desktopAction(item.action)
+          else command(item.action)
+        }
+        if (existing) {
+          existing.keys ||= keys
+          if (item.action === 'desk.new') existing.action = run
+        } else hits.push({
+          key: 'menu:' + item.action, name, section: 'Commands', keys,
+          icon: <Command size={20} />, action: run,
+        })
+      }
       // Exact local destinations outrank keywords (Tasks vs Kanban) and separate-window matches.
-      let exact = hits.findIndex((hit) =>
+      // Unqualified visible pin labels own their route. A qualified
+      // “OpenClaw …” query can still select the identically named quick view.
+      const pinHit = openClaw ? hits.findIndex(hit => !!hit.pinLabel && searchText(hit.pinLabel) === q) : -1
+      let exact = pinHit >= 0 ? pinHit : hits.findIndex((hit) =>
         q === 'settings'
           ? hit.name === 'General' && hit.section !== 'Bots'
-          : hit.name.toLocaleLowerCase() === q,
+          : searchText(hit.name) === q || searchText(hit.fieldKey ?? '') === q,
       )
       if (exact < 0 && openClaw) {
         const label = q.replace(/^open ?claw\s+/, '')
         exact = hits.findIndex((hit) =>
-          hit.section.startsWith('OpenClaw · ') && hit.name.toLocaleLowerCase() === label)
-        if (exact < 0) exact = hits.findIndex((hit) => hit.pinLabel?.toLocaleLowerCase() === label)
+          hit.section.startsWith('OpenClaw · ') && searchText(hit.name) === label)
+        if (exact < 0) exact = hits.findIndex((hit) => searchText(hit.pinLabel ?? '') === label)
       }
       if (exact > 0) hits.unshift(...hits.splice(exact, 1))
       for (const { name, entry, detail } of gatewayResults(q, host)) {
@@ -409,33 +474,19 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           hits.unshift(connection)
         else hits.push(connection)
       }
-      if(!openClaw)for(const id of gatewayTools){
-        if (markets.some(item => item.id === id) || appProviders.some(provider => provider === id)) continue
-        const {label,icon}=railItem(id)
-        const name=id==='import-sessions'?'Import coding chats':label
-        const Icon=pinIcon(id,icon)
-        if(matchWords([name,label,id,workspaceAliases[id]].join(' '),q))hits.push({
-          section:'Gateway tools',name,detail:'Open in this window',icon:<Icon size={20}/>,action:()=>openRail(id)})
-      }
       if (native) {
         for (const { id, title } of nativeEntries) {
-          if((id==='plugin-page.hermes-hq-gbrain'||id==='composio'||id==='connectors'||id==='marketplace')&&!/hq workspace|separate window/i.test(q))continue
-          if((id==='quick-actions'||id==='terminal')&&!/hq workspace|separate window/i.test(q))continue
-          if (id === 'device-access' && !/hq workspace|separate window/i.test(q)) continue
-          if (id === 'gateway' || id === 'sessions') continue // This destination is handled in the current window above.
+          if (inWindow(id)) continue
           const claw = id.startsWith('openclaw:')
           if(openClaw&&claw&&!q.includes('hq workspace')&&!q.includes('separate window'))continue
-          const connect = id === 'workspace-gateways'
-          if (openClaw && !claw && !connect && !q.includes('hq workspace')) continue
+          if (openClaw && !claw && !q.includes('hq workspace')) continue
           if (!openClaw && claw && !q.includes('openclaw') && !q.includes('open claw')) continue
-          if (connect && !/ssh|cloud|open ?claw|forwarding|tunnel/.test(q)) continue
           const Icon = pinIcon(id, Globe)
           const alias = claw ? 'OpenClaw Open Claw' : workspaceAliases[id] ?? ''
           if (matchWords([title, id, alias, 'HQ Workspace'].join(' '), q))
             hits.push({
               section: 'HQ Workspace · separate window',
-              name: connect ? (/open ?claw/.test(q) ? 'Connect OpenClaw in HQ Workspace' : 'SSH and Cloud in HQ Workspace')
-                : claw ? 'OpenClaw · ' + title : title,
+              name: claw ? 'OpenClaw · ' + title : title,
               detail: claw ? 'Choose an OpenClaw account in HQ Workspace' : 'Choose an account in HQ Workspace',
               icon: <Icon size={20} />,
               action: () => {
@@ -451,7 +502,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
   return <SearchMatches local={hits} {...{ search, profile, query, type, bots, botSettings, remote, openClaw }} />
 })
 
-type SearchRequest = { owner: string; q: string; profileId?: string; ids: string[] }
+type SearchRequest = { owner: string; q: string; wire: string; profileId?: string; ids: string[] }
 type Palette = {
   local: Hit[]
   search: SearchRequest
@@ -479,7 +530,7 @@ function SearchMatches(props: Palette) {
         const m = t.rows[i]
         if (m.role !== 'assistant' && m.role !== 'user') continue
         const text = messageWords(m)
-        if (!text.toLocaleLowerCase().includes(q)) continue
+        if (!searchText(text).includes(q)) continue
         remaining--
         hits.push({
           key: JSON.stringify(['message', key, m.id]),
@@ -523,7 +574,7 @@ type History = { search: SearchRequest; rows: Found[]; busy: boolean; cursor?: s
 
 function SearchHistory(props: Palette) {
   const { search, bots, profile, local, remote, openClaw, botSettings, query } = props
-  const { q, profileId } = search
+  const { q, wire, profileId } = search
   const [page, show] = useState<History>()
   const controller = useRef<AbortController | null>(null)
   const current = page?.search === search ? page : undefined
@@ -532,7 +583,7 @@ function SearchHistory(props: Palette) {
       show(undefined)
       return
     }
-    const cacheKey = 'search.history:' + JSON.stringify([profileId ?? '', q, search.ids])
+    const cacheKey = 'search.history:' + JSON.stringify([profileId ?? '', wire, search.ids])
     const cached = readCached<{ rows: Found[]; cursor?: string }>(search.owner, cacheKey, {
       maxAgeMs: 10_000,
       profile: profileId,
@@ -552,7 +603,7 @@ function SearchHistory(props: Palette) {
       void collect(search.ids, async (id) => {
         try {
           const data = await sessionPage({
-            profile: id, scope: profileId ? 'history' : undefined, query: q || undefined,
+            profile: id, scope: profileId ? 'history' : undefined, query: wire || undefined,
           }, !!q, signal)
           const rows = q ? data.sessions : data.sessions.filter(ordinaryChat)
           return {
@@ -588,7 +639,7 @@ function SearchHistory(props: Palette) {
     show({ ...current, busy: true, error: undefined })
     try {
       const data = await sessionPage({
-        profile: profileId, scope: 'history', query: q || undefined, cursor: current.cursor,
+        profile: profileId, scope: 'history', query: wire || undefined, cursor: current.cursor,
       }, !!q, signal)
       if (signal.aborted) return
       // A live continuation may resolve to a scheduled parent on a later page.
@@ -606,7 +657,7 @@ function SearchHistory(props: Palette) {
   const chatHit = useMemo(() => {
     const roster = new Map(bots.map(bot => [bot.id, bot]))
     const formatted = new WeakMap<Found, Hit>()
-    return (found: Found, index: number) => {
+    return (found: Found) => {
       const cached = formatted.get(found)
       if (cached) return cached
       const { row, profile: id } = found
@@ -618,7 +669,7 @@ function SearchHistory(props: Palette) {
         ? new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
         : ''
       const hit: Hit = {
-        key: JSON.stringify(['chat', id, sid, index]),
+        key: JSON.stringify(['chat', id, sid]),
         name: row.title || short(cleanPreviewText(row.preview || row.last_reply)) || 'Untitled chat',
         section: 'Chats',
         detail: [!profileId ? bot.name : '', row.source, sessionCount(row, openClaw), date,
@@ -633,22 +684,23 @@ function SearchHistory(props: Palette) {
     }
   }, [bots, search, openClaw])
   const hits = [...local]
-  for (const [index, found] of current?.rows.entries() ?? []) {
-    const hit = chatHit(found, index)
+  for (const found of current?.rows ?? []) {
+    const hit = chatHit(found)
     if (hit) hits.push(hit)
   }
-  if (!profile && !remote && q.length > 1 && (hits.length || /[._]/.test(q)))
+  const route = fieldRoute(query.trim(), get().host)
+  if (!profile && !openClaw && q.length > 1 && (hits.length || /[._]/.test(q)))
     hits.push({
       key: 'settings-search',
       section: botSettings,
-      name: 'Search Hermes settings for “' + query.trim() + '”',
+      name: remote ? 'Search gateway settings' : 'Search Hermes settings for “' + query.trim() + '”',
       icon: <Magnifier size={20} />,
-      action: () => openAgent('settings', query.trim()),
+      action: () => openAgent(route.page, route.query),
     })
   return <SearchDialog {...props} hits={hits} page={current} more={more} />
 }
 
-function SearchDialog({ search, profile, query, type, remote, hits, page, more }: Palette & {
+function SearchDialog({ search, profile, query, type, remote, openClaw, hits, page, more }: Palette & {
   hits: Hit[]
   page?: History
   more: () => Promise<void>
@@ -656,10 +708,35 @@ function SearchDialog({ search, profile, query, type, remote, hits, page, more }
   const { q } = search
   const { busy = !!search.profileId || q.length >= 2, error, cursor } = page ?? {}
   const list = useRef<HTMLDivElement>(null)
-  const [selection, focus] = useState<{ search: SearchRequest; key: string }>()
+  const [selection, focus] = useState<{ search: SearchRequest; key: string } | undefined>(() => {
+    const saved = !profile && previousSearch(search.owner)
+    return saved ? { search, key: saved.key } : undefined
+  })
+  useLayoutEffect(() => {
+    if (!profile && previousSearch(search.owner))
+      list.current?.closest('dialog')?.querySelector('input')?.select()
+  }, [])
+  function edit(value: string) {
+    if (!profile) clearSearch()
+    type(value)
+  }
   // History grows before the final Settings action. Keep an explicit keyboard
   // selection on its destination, including when that action moves.
-  const keys = useMemo(() => hits.map((hit, i) => hit.key ?? JSON.stringify([i, hit.section, hit.name])), [hits])
+  const keys = useMemo(() => {
+    const counts = new Map<string, number>()
+    return hits.map(hit => {
+      const id = hit.key ?? JSON.stringify([hit.section, hit.name, hit.detail])
+      const count = counts.get(id) ?? 0
+      counts.set(id, count + 1)
+      return count ? id + ':' + count : id
+    })
+  }, [hits])
+  const choose = useCallback((index: number) => {
+    const hit = hits[index]
+    if (!hit) return
+    if (profile) return hit.action()
+    openSearchHit({ owner: search.owner, query, key: keys[index] }, hit.action, hit.section !== 'Commands')
+  }, [hits, keys, profile, query, search.owner])
   const selected = selection?.search === search ? Math.max(0, keys.indexOf(selection.key)) : 0
   useEffect(() => {
     list.current?.querySelector('.highlighted')?.scrollIntoView({ block: 'nearest' })
@@ -669,7 +746,8 @@ function SearchDialog({ search, profile, query, type, remote, hits, page, more }
     <Dialog label={profile ? 'Chat history' : 'Search'} className="search-dialog">
       <div className="search-top">
         {profile ? (
-          <Button plain icon={ArrowLeft} label="Back to chat" onClick={() => modal()} />
+          <Button plain icon={ArrowLeft} label={canReturnToSearch() ? 'Back to search' : 'Back to chat'}
+            onClick={() => canReturnToSearch() ? returnToSearch() : modal()} />
         ) : (
           <Magnifier size={24} />
         )}
@@ -683,12 +761,12 @@ function SearchDialog({ search, profile, query, type, remote, hits, page, more }
           aria-controls="result-list"
           aria-expanded="true"
           aria-activedescendant={hits.length ? 'hit-' + selected : undefined}
-          onChange={(e) => type(e.target.value)}
+          onChange={(e) => edit(e.target.value)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter') {
               e.preventDefault()
-              hits[selected]?.action()
+              choose(selected)
             }
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault()
@@ -699,21 +777,24 @@ function SearchDialog({ search, profile, query, type, remote, hits, page, more }
           }}
         />
         {busy && <Spinner />}
-        {query && <Button plain icon={X} label="Clear search" onClick={() => type('')} />}
+        {query && <Button plain icon={X} label="Clear search" onClick={() => edit('')} />}
       </div>
       <div className="search-body" ref={list}>
         <div id="result-list" role="listbox" aria-label="Search results">
           {hits.map((hit, i) => (
-            <SearchRow key={keys[i]} hit={hit} i={i} selected={selected === i} heading={hits[i - 1]?.section !== hit.section} />
+            <SearchRow key={keys[i]} hit={hit} choose={choose} i={i} selected={selected === i} heading={hits[i - 1]?.section !== hit.section} />
           ))}
         </div>
         {!busy && !hits.length && !error && (
           <div className="search-empty">
             <Magnifier size={26} />
             {query ? 'No results found' : 'No chats yet'}
-            {!profile && !remote && q.length > 1 && (
-              <button className="secondary" onClick={() => openAgent('settings', query.trim())}>
-                Search Hermes settings
+            {!profile && !openClaw && q.length > 1 && (
+              <button className="secondary" onClick={() => {
+                const route = fieldRoute(query.trim(), get().host)
+                openSearchHit({ owner: search.owner, query, key: 'settings-search' }, () => openAgent(route.page, route.query))
+              }}>
+                {remote ? 'Search gateway settings' : 'Search Hermes settings'}
               </button>
             )}
           </div>
@@ -729,8 +810,8 @@ function SearchDialog({ search, profile, query, type, remote, hits, page, more }
   )
 }
 
-const SearchRow = memo(function SearchRow({ hit, i, selected, heading }: {
-  hit: Hit; i: number; selected: boolean; heading: boolean
+const SearchRow = memo(function SearchRow({ hit, i, selected, heading, choose }: {
+  hit: Hit; i: number; selected: boolean; heading: boolean; choose: (i: number) => void
 }) {
   return (
     <div role="presentation">
@@ -741,13 +822,14 @@ const SearchRow = memo(function SearchRow({ hit, i, selected, heading }: {
         aria-selected={selected}
         tabIndex={-1}
         className={'result ' + (selected ? 'highlighted' : '')}
-        onClick={hit.action}
+        onClick={() => choose(i)}
       >
         {hit.icon}
         <span>
           <strong className="ellipsis">{hit.name}</strong>
           {hit.detail && <small className="ellipsis">{hit.detail}</small>}
         </span>
+        {hit.keys && <kbd>{hit.keys}</kbd>}
         {hit.unread && <span className="result-dot" />}
       </button>
     </div>

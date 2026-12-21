@@ -148,6 +148,31 @@ export function truncate(text:string,limit:number){
  const cut='… [truncated]'
  return text.slice(0,limit-cut.length).replace(/[\ud800-\udbff]$/,'')+cut
 }
+export function pythonSize(value:unknown):number{
+ if(value==null)return 4
+ if(typeof value==='boolean')return value?4:5
+ if(typeof value==='number')return String(value).length
+ if(typeof value==='string'){
+  let total=2
+  for(let i=0;i<value.length;i++){
+   const c=value.charCodeAt(i)
+   if(c===0x08||c===0x09||c===0x0a||c===0x0c||c===0x0d||c===0x22||c===0x5c)total+=2
+   else if(c<0x20||c>=0x80)total+=6
+   else total+=1
+  }
+  return total
+ }
+ if(Array.isArray(value)){
+  let total=2
+  for(let i=0;i<value.length;i++)total+=pythonSize(value[i])
+  return total+Math.max(0,value.length-1)*2
+ }
+ const entries=Object.entries(value as Record<string,unknown>).filter(([,v])=>v!==undefined)
+ let total=2
+ for(const [k,v] of entries)total+=pythonSize(k)+2+pythonSize(v)
+ return total+Math.max(0,entries.length-1)*2
+}
+const syncTombstones=64
 export function envelopeFor(mirror:Mirror,before:AppRoom|undefined,room:AppRoom|undefined,revision:number){
  if(!mirror.editable)throw Error('This version cannot safely update this group data.')
  const rooms=new Map(mirror.raw)
@@ -167,14 +192,17 @@ export function envelopeFor(mirror:Mirror,before:AppRoom|undefined,room:AppRoom|
         return {...e,text,...(text!==e.text?{truncated:true}:{})}
       })}
  }
- const build=()=>({...mirror.envelope,version:3,rooms:Object.fromEntries(rooms),deleted:Object.fromEntries(deleted),updatedAt:Date.now()})
+ const cappedDeleted=()=>deleted.size<=syncTombstones?deleted:new Map(
+   [...deleted.entries()].sort((a,b)=>b[1]!==a[1]?b[1]-a[1]:a[0]<b[0]?-1:a[0]>b[0]?1:0).slice(0,syncTombstones)
+ )
+ const build=()=>({...mirror.envelope,version:3,rooms:Object.fromEntries(rooms),deleted:Object.fromEntries(cappedDeleted()),updatedAt:Date.now()})
  const log=room?.log.slice(-16)??[]
  if(room)rooms.set(room.key,exportRoom(room,log))
- while(room&&log.length>1&&Buffer.byteLength(JSON.stringify(build()))>48000){
+ while(room&&log.length>1&&pythonSize(build())>48000){
    log.shift()
    rooms.set(room.key,exportRoom(room,log))
  }
- if(Buffer.byteLength(JSON.stringify(build()))>48000)
+ if(pythonSize(build())>48000)
    throw Error('The shared group history is full. Other groups were left unchanged.')
  return build()
 }

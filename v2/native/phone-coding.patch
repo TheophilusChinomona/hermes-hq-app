@@ -1,0 +1,270 @@
+--- a/App/Sessions/ProjectPage.swift
++++ b/App/Sessions/ProjectPage.swift
+@@ -53,6 +53,8 @@
+     var linkedRepository: String?
+     var verifiedEmpty = false
+     var actions: Actions?
++    var checkout: ProjectCheckout? = nil
++    var onLoadReviews: (() -> Void)? = nil
+     @Environment(\.dynamicTypeSize) private var typeSize
+ 
+     struct Actions {
+@@ -381,7 +383,9 @@
+                 commands(actions)
+                     .padding(.top, DeviceWord.isMac ? dp(4) : 0)
+             }
+-            if coding, let branch, !branch.isEmpty {
++            if coding, let checkout {
++                checkout.id([checkout.profile, checkout.folder])
++            } else if coding, let branch, !branch.isEmpty {
+                 Label(branch, systemImage: "arrow.triangle.branch")
+                     .font(Font.hq(.footnote))
+                     .foregroundStyle(Color.hqLabel2)
+@@ -389,16 +393,9 @@
+                     .truncationMode(.middle)
+                     .accessibilityLabel("Latest chat branch, \(branch)")
+             }
+-            if phone, coding, let selectedBucket {
+-                Button { onBucketPick(selectedBucket) } label: {
+-                    Label(selectedBucket.label, systemImage: "xmark.circle.fill")
+-                        .font(Font.hq(.footnote))
+-                        .frame(minHeight: controlHeight)
+-                }
+-                .buttonStyle(.plain)
+-                .accessibilityHint("Show all chats")
+-            }
+-            if !phone && coding {
++            if coding {
+                 codingPipelineBar
++                    .id(folder)
++                    .onAppear { onLoadReviews?() }
+                     .padding(.top, carded ? dp(4) : dp(6))
+             }
+@@ -483,26 +480,10 @@
+             }
+             Button(action: onSettings) { Label("Project Settings…", systemImage: "gearshape") }
+                 .accessibilityIdentifier("sessions.projectPage.settings")
+-            if phone && coding {
+-                Menu("Filter by Stage") {
+-                    ForEach(CodingPipelineBucket.allCases, id: \.self) { bucket in
+-                        let count = pipelineCounts[bucket, default: 0]
+-                        Button { onBucketPick(bucket) } label: {
+-                            if selectedBucket == bucket {
+-                                Label("\(bucket.label) (\(count))", systemImage: "checkmark")
+-                            } else {
+-                                Text("\(bucket.label) (\(count))")
+-                            }
+-                        }
+-                        .disabled(count == 0 && selectedBucket != bucket)
+-                        .accessibilityIdentifier("sessions.projectPage.pipeline.\(bucket.rawValue)")
+-                    }
+-                }
+-            }
+             Toggle(isOn: Binding(get: { coding }, set: onCodingChange)) {
+                 Label("Coding Project", systemImage: "chevron.left.forwardslash.chevron.right")
+             }
+-            .accessibilityHint("Shows pull request status instead of timestamps in this project")
++            .accessibilityHint("Groups chats by review stage and shows pull requests and checks")
+             .accessibilityIdentifier("sessions.projectPage.coding")
+             Picker(selection: Binding(get: { sort }, set: onSortChange)) {
+                 ForEach(ProjectPageSort.allCases, id: \.self) { Text($0.title).tag($0) }
+@@ -596,15 +577,25 @@
+ 
+     /// The four coding stages share filters with the list below.
+     private var codingPipelineBar: some View {
++        ViewThatFits(in: .horizontal) {
++            pipelineRow
++            ScrollView(.horizontal, showsIndicators: false) {
++                pipelineRow.fixedSize(horizontal: true, vertical: false)
++            }
++            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
++        }
++    }
++
++    private var pipelineRow: some View {
+         HStack(spacing: dp(4)) {
+-            pipelineSegment(.ready, dot: Color.hqGreen)
+-            pipelineSegment(.needsYou, dot: Color.hqOrange)
+-            pipelineSegment(.inFlight, dot: nil)
+-            pipelineSegment(.shipped, dot: nil)
+-        }
+-    }
+-
+-    private func pipelineSegment(_ bucket: CodingPipelineBucket, dot: Color?) -> some View {
++            pipelineSegment(.ready, color: Color.hqGreen)
++            pipelineSegment(.needsYou, color: Color.hqOrange)
++            pipelineSegment(.inFlight, color: Color.hqLabel)
++            pipelineSegment(.shipped, color: Color.hqLabel2)
++        }
++    }
++
++    private func pipelineSegment(_ bucket: CodingPipelineBucket, color: Color) -> some View {
+         let count = pipelineCounts[bucket, default: 0]
+         let picked = selectedBucket == bucket
+         let dim = count == 0 && !picked
+@@ -612,27 +603,20 @@
+         let spoken = "\(bucket.sectionTitle), \(count) \(count == 1 ? "chat" : "chats")"
+ 
+         return Button { onBucketPick(bucket) } label: {
+-            VStack(spacing: dp(2)) {
+-                HStack(spacing: dp(4)) {
+-                    if let dot, count > 0 {
+-                        Circle()
+-                            .fill(dot)
+-                            .frame(width: dp(6), height: dp(6))
+-                            .accessibilityHidden(true)
+-                    }
+-                    Text("\(count)")
+-                        .font(Font.hq(.subheadline, weight: .semibold))
+-                        .monospacedDigit()
+-                        .foregroundStyle(dim ? Color.hqLabel3 : (bucket == .shipped && !picked ? Color.hqLabel2 : Color.hqLabel))
+-                }
++            HStack(spacing: dp(4)) {
++                Text("\(count)")
++                    .font(Font.hq(.caption, weight: .semibold))
++                    .monospacedDigit()
++                    .foregroundStyle(dim ? Color.hqLabel3 : color)
+                 Text(bucket.label)
+-                    .font(Font.hq(.caption2, weight: picked ? .semibold : .regular))
++                    .font(Font.hq(.caption, weight: picked ? .semibold : .regular))
+                     .foregroundStyle(picked ? Color.hqLabel : Color.hqLabel2)
+-                    .lineLimit(1)
+-                    .minimumScaleFactor(0.85)
+-            }
++            }
++            .lineLimit(1)
++            .padding(.horizontal, dp(4))
++            .frame(minWidth: controlHeight, minHeight: controlHeight)
++            .fixedSize(horizontal: true, vertical: false)
+             .frame(maxWidth: .infinity)
+-            .padding(.vertical, dp(6))
+             .background(shape.fill(picked ? chipFill : Color.clear))
+             .overlay(shape.strokeBorder(picked ? Color.hqLabel.opacity(0.24) : Color.clear, lineWidth: HQShape.hairline))
+             .contentShape(Rectangle())
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -962,7 +962,20 @@
+                 },
+                 switcherProjects: self.headerModel.projects + [SessionProjectPill(entry: homeEntry)],
+                 onSwitchProject: { [weak self] nextKey in self?.pickProject(nextKey) },
+-                linkedRepository: linked, verifiedEmpty: group.verifiedEmpty, actions: actions)
++                linkedRepository: linked, verifiedEmpty: group.verifiedEmpty, actions: actions,
++                checkout: filesProfile.flatMap { profile in
++                    guard online, key.hasPrefix("/"), key != "/", store.isCodingProject(key) else { return nil }
++                    return ProjectCheckout(client: store.client, profile: profile, folder: key) { [weak store] in
++                        Task { await store?.refreshCodingProjectPRs(projectKey: key) }
++                    }
++                },
++                onLoadReviews: { [weak self, weak store] in
++                    // A phone can still have a focused chat behind this tab. Ask for
++                    // this visible project's rows using the store's normal cooldown.
++                    guard let self, let store, store.isCodingProject(key), online else { return }
++                    let rows = self.projectCodingRows(key)
++                    Task { await store.refreshPullRequests(for: rows) }
++                })
+             cell.contentConfiguration = UIHostingConfiguration { header }.hqMargins().margins(.all, 0).minSize(height: 0)
+             cell.accessibilityIdentifier = "sessions.projectPage"
+             cell.backgroundConfiguration = .clear()
+--- a/App/Sessions/PullRequestCardView.swift
++++ b/App/Sessions/PullRequestCardView.swift
+@@ -177,7 +177,16 @@
+                         case .openOnGitHub(let url):
+-                            Button("Open on GitHub") { onOpen(url) }
+-                                .foregroundStyle(Color.hqTintText)
+-                                .accessibilityIdentifier("prcard.openOnGitHub")
++                            HStack(spacing: dp(12)) {
++                                Button { onOpen(url) } label: {
++                                    Text("Open on GitHub").frame(minHeight: 48).contentShape(Rectangle())
++                                }.accessibilityIdentifier("prcard.openOnGitHub")
++                                Spacer(minLength: 0)
++                                Button { onOpen(url.appendingPathComponent("commits")) } label: {
++                                    Text("View Commits").frame(minHeight: 48).contentShape(Rectangle())
++                                }
++                                .accessibilityLabel("View Commits on GitHub")
++                                .accessibilityIdentifier("prcard.commits")
++                            }
++                            .buttonStyle(.borderless).foregroundStyle(Color.hqTintText)
+                         case .askToFixChecks(let words):
+                             Button(card.fixChecksTitle) { onAsk(words, card.fixChecksTitle) }
+                                 .foregroundStyle(Color.hqTintText)
+@@ -486,6 +495,13 @@
+         let page = self.page(card, chatWorking: chat.isWorking, model: model, sheet: { sheet },
+                              onOpenChat: onOpenChat, onMarkClosed: onMarkClosed, onRepository: onRepository, send: send)
+-        let wrapped = ChatSheet.wrap(page, title: card.title, detents: [.medium(), .large()])
++        // Leave room for the GitHub links above the pinned chat actions.
++        let hasLink = card.actions.contains { if case .openOnGitHub = $0 { return true }; return false }
++        let initial: UISheetPresentationController.Detent = hasLink ? .custom { context in
++            let height = context.maximumDetentValue
++            guard height > 510 else { return nil }
++            return max(510, height / 2)
++        } : .medium()
++        let wrapped = ChatSheet.wrap(page, title: card.title, detents: [initial, .large()])
+         sheet = wrapped
+         if fetcher != nil { model.refresh(manual: false) }
+         return wrapped
+--- a/App/Sessions/SessionRowViews.swift
++++ b/App/Sessions/SessionRowViews.swift
+@@ -89,6 +89,7 @@
+     /// [coding-pr-review] A coding project's page: a tap on the row's PR mark opens the PR card (nil: the mark is drawn
+     /// only). The row stays one element; VoiceOver has "Show Pull Request" among its actions.
+     var onPR: (() -> Void)? = nil
++    var onHistory: (() -> Void)? = nil
+     /// Whether a row draws its pin glyph: pinned (everywhere or in its project), and not in a Pinned whose heading
+     /// already says so (the main list's Pinned rows, compact or fresh, and a project page's Pinned pile). An archived
+     /// pinned chat listed in a page's Done keeps it: nothing else there says it is pinned.
+@@ -189,6 +190,7 @@
+             }
+         }
+         .accessibilityActions {
++            if let onHistory { Button("Session History", action: onHistory) }
+             if let onPR { Button("Show Pull Request", action: onPR) }   // [coding-pr-review]
+             if let onMore, !busy { Button("More Actions", action: onMore) }
+         }
+@@ -860,6 +862,13 @@
+             ProgressView().controlSize(.small).accessibilityLabel("Deleting")
+         } else {
+             HStack(alignment: large ? .firstTextBaseline : .center, spacing: dp(4)) {
++                if let onHistory {
++                    Button(action: onHistory) {
++                        Image(systemName: "clock.arrow.circlepath")
++                            .font(Font.hq(.body)).foregroundStyle(Color.hqTintText)
++                            .frame(width: 44).contentShape(.interaction, AtLeastHitShape(side: 44))
++                    }.buttonStyle(.plain).accessibilityLabel("Session History")
++                }
+                 prMark
+                 if showsWorkingDots { workingDots }   // [working-ring]
+                 // [sessions-layout] Pinned's own rows need no pin; [page-pinned-no-pin] nor a project page's Pinned pile.
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -775,7 +775,9 @@
+                                recentLayout: self.freshLayout || self.projectLayout, codingProject: coding, onProjectPage: onProjectPage,
+                                branchLead: branchLead,
+                                nested: nested, nestedLast: nestedLast, pinnedPile: pinnedPile,
+-                               showOwnerInline: showOwnerInline, projectLabel: projectLabel, onPR: onPR, onMore: onMore)
++                               showOwnerInline: showOwnerInline, projectLabel: projectLabel, onPR: onPR,
++                               onHistory: coding ? { [weak self] in self?.presentCodingHistory(session) } : nil,
++                               onMore: onMore)
+             }.hqMargins()
+             .margins(.all, 0)
+             // [sessions-layout] A one-line row is as tall as it draws itself (44 pt), not the list's taller least row.
+--- a/App/Sessions/ProjectPage.swift
++++ b/App/Sessions/ProjectPage.swift
+@@ -901,6 +901,18 @@
+ 
+     /// [coding-pr-review] A coding row's PR mark: the PR card for its chat (its lead first). Ask to Merge opens the
+     /// chat and sends the words there. [pr-card-detail] The card asks for this chat's checks and files as it opens.
++    func presentCodingHistory(_ session: SessionSummary) {
++        guard let store else { return }
++        let key = Self.key(session)
++        let page = CodingHistory(store: store, session: session, owner: owner(of: session).name, review: { [weak self] in
++            self?.dismiss(animated: true) { self?.presentPRCard(session) }
++        }, open: { [weak self] in
++            self?.dismiss(animated: true) { self?.open(key) }
++        })
++        let host = UIHostingController(rootView: HQScaledRoot(page))
++        presentProjectSheet(ChatSheet.wrap(host, title: "Session History", detents: [.large()]))
++    }
++
+     func presentPRCard(_ session: SessionSummary) {
+         let key = Self.key(session)
+         guard let sheet = ProjectSheets.review(session, store: store, owner: owner(of: session).name,

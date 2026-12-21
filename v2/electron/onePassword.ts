@@ -37,7 +37,7 @@ export type ManagerJob = {
   revision: string
 }
 export type ManagerResponse = { status?: ManagerStatus; job?: ManagerJob }
-export type ManagerQuery = { profile: string } & (
+export type ManagerQuery = { profile: string; frame?: string } & (
   | { action: 'status' }
   | { action: 'start'; revision: string; password?: string }
   | { action: 'find'; revision: string; origin: string; password: string }
@@ -61,6 +61,8 @@ type Active = {
   expires: number
   move: boolean
   origin?: string
+  frame?: string
+  approved?: boolean
   review: string
 }
 function jobView(raw: Record<string, unknown>, session: Active, ticket: string): ManagerJob {
@@ -112,6 +114,27 @@ function jobView(raw: Record<string, unknown>, session: Active, ticket: string):
   }
 }
 export class OnePasswordManager {
+  private completed = new Map<string, Active>()
+  // Only a reviewed, completed gateway operation can stand in for a login.
+  // The renderer receives an opaque ticket, never the protocol sentinel.
+  consume(ticket: string, profile: string, prompt: { frame: string; origin?: string }) {
+    const grant = this.completed.get(ticket)
+    if (
+      !grant ||
+      !grant.frame ||
+      grant.frame !== prompt.frame ||
+      grant.profile !== profile ||
+      grant.owner !== this.owner(profile) ||
+      grant.expires <= Date.now() ||
+      grant.origin !== prompt.origin ||
+      grant.move !== !!prompt.origin
+    )
+      throw Error(stale)
+    this.completed.delete(ticket)
+    return grant.move
+      ? JSON.stringify({ identifier: '\x1dhermes-hq:moved', password: 'moved' })
+      : '\x1dhermes-hq:allowed-in-1password'
+  }
   private jobs = new Map<string, Active>()
   private busy = false
   private epoch = 0
@@ -124,6 +147,7 @@ export class OnePasswordManager {
   clear() {
     this.epoch++
     this.jobs.clear()
+    this.completed.clear()
   }
   async run(q: ManagerQuery): Promise<ManagerResponse> {
     const { profile } = q
@@ -173,6 +197,10 @@ export class OnePasswordManager {
       const job = jobView(raw, session, ticket)
       if (job.state === 'done' || job.state === 'failed') {
         this.jobs.delete(ticket)
+        if (job.state === 'done' && session.approved && session.frame && !job.unmoved) {
+          this.completed.clear()
+          this.completed.set(ticket, session)
+        }
         this.changed()
       }
       return { job }
@@ -218,6 +246,7 @@ export class OnePasswordManager {
         const active = {
           profile,
           owner: identity,
+          frame: q.frame,
           path: path + '/' + job,
           job,
           move,
@@ -261,6 +290,7 @@ export class OnePasswordManager {
         }
       else throw Error('Review the current vault selection.')
       const raw = await request(entry.path, body)
+      entry.approved = true
       return project(raw.job ? raw : await request(entry.path), entry, q.ticket)
     } finally {
       this.busy = false

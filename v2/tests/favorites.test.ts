@@ -600,3 +600,20 @@ test('G28 active chats and helpers outside the window merge by owner, preserve h
     helpers: [],
   })
 })
+
+test('wire favorites sync tolerates an empty-name tile without aborting the whole board', () => {
+  const remote = {
+    v: 1,
+    at: 5,
+    data: {
+      pages: [{ id: 'main', name: 'Home' }],
+      tiles: [
+        { id: 'blank', name: '', kind: 'section' },
+        { id: 'ok', name: 'Search', kind: 'search' },
+      ],
+    },
+  }
+  const out = reconcile('favorites', { tiles: [], pages: [] }, undefined, remote, 10)
+  assert.equal((out.merged as { tiles: unknown[] }).tiles.length, 2)
+  assert.deepEqual(readQuickBoard(out.merged).tiles.map((t) => t.id), ['ok'])
+})

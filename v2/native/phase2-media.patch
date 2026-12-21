@@ -1,0 +1,525 @@
+--- a/App/Audio/CompletionCue.swift
++++ b/App/Audio/CompletionCue.swift
+@@ -18,11 +18,21 @@
+     static let variantKey = "hqn.completionSoundVariant"
+ 
+     /// Settings › Sounds › Sound (the web's `$completionSoundVariantId`, default 1 "Two-Note Comfort").
++    private static let localVariant = "hq.local.completionSound"
+     static var variant: Int {
+-        get { (UserDefaults.standard.object(forKey: variantKey) as? Int).flatMap { id in
+-            CompletionSoundVariant.presets.contains { $0.id == id } ? id : nil } ?? 1 }
++        get {
++            let local = UserDefaults.standard.integer(forKey: localVariant)
++            if local == 15 || local == 16 { return local }
++            let synced = UserDefaults.standard.integer(forKey: variantKey)
++            return (1...14).contains(synced) ? synced : 1
++        }
+         set {
+-            UserDefaults.standard.set(newValue, forKey: variantKey)
++            if newValue == 15 || newValue == 16 {
++                UserDefaults.standard.set(newValue, forKey: localVariant)
++            } else {
++                UserDefaults.standard.removeObject(forKey: localVariant)
++                UserDefaults.standard.set(newValue, forKey: variantKey)
++            }
+             cueData = nil
+             cueVariant = nil
+         }
+--- a/App/Audio/CompletionSounds.swift
++++ b/App/Audio/CompletionSounds.swift
+@@ -81,6 +81,8 @@
+         Preset(id: 14, name: "Music Box", voices: [E6, C6, G5, E5].enumerated().map { index, freq in
+             Voice.pluck(from: freq, to: freq * 0.998, start: Double(index) * 0.09, gain: 0.02 - Double(index) * 0.002, decay: 0.2, glide: 0.06)
+         }),
++        Preset(id: 15, name: "Soft Tone", voices: [.tone(freq: 523, dur: 0.34, gain: 0.065, attack: 0.012)]),
++        Preset(id: 16, name: "Bell", voices: [.tone(freq: 880, dur: 0.34, gain: 0.065, attack: 0.012)]),
+     ]
+ 
+     static func preset(_ id: Int) -> Preset { presets.first { $0.id == id } ?? presets[0] }
+--- a/App/BotInfo/BotInfoSheet.swift
++++ b/App/BotInfo/BotInfoSheet.swift
+@@ -219,6 +219,7 @@
+         self.services = services
+         accountID = services.account?.id
+         modelChange = BotDefaultModel(services: services)
++        engineOverride = TalkController.botChoice(account: services.account?.id, profile: botId)
+     }
+ 
+     var settings: (any SettingsServices)? { services as? SettingsServices }
+@@ -505,7 +506,14 @@
+     /// [bot voices] Owner 2026-11-21: this bot's own voice, from the config the sheet read as it opened (the Context
+     /// Window row's store, which the page edits too, so a pick shows on the row as the page closes). The engine is the
+     /// one Talk would start with here: this device's choice, else the bot's own mode.
+-    var voiceEngine: TalkEngine { LiveVoices.engine(chosen: TalkController.chosenEngine, config: contextStore?.config) }
++    var engineOverride: TalkEngine? = nil {
++        didSet {
++            guard let key = TalkController.botEngineKey(account: accountID, profile: botId) else { return }
++            UserDefaults.standard.set(engineOverride?.rawValue, forKey: key)
++            NotificationCenter.default.post(name: TalkController.engineChanged, object: nil)
++        }
++    }
++    var voiceEngine: TalkEngine { LiveVoices.engine(chosen: engineOverride ?? TalkController.chosenEngine, config: contextStore?.config) }
+ 
+     /// The Voice row's value: the voice's name, or "Text to Speech" for a bot Talk uses Standard with (it speaks with
+     /// that voice). Nil until the bot's settings are read.
+@@ -946,6 +954,15 @@
+         // [bot voices] Owner 2026-11-21: this bot's own voice ("choose a voice for each bot").
+         if model.modelPagesAvailable {
+             Section {
++                Picker("Voice Model on This Device", selection: Binding(
++                    get: { model.engineOverride }, set: { model.engineOverride = $0 }
++                )) {
++                    Text("Device Default").tag(TalkEngine?.none)
++                    ForEach(TalkEngine.allCases, id: \.self) { choice in
++                        Text(VoiceSettingsCatalog.engineTitle(choice)).tag(Optional(choice))
++                    }
++                }
++                .accessibilityIdentifier("bot-info.voice.engine")
+                 ValueRow(title: "Voice", value: model.voiceValue) { model.openVoice() }
+                     .accessibilityIdentifier("bot-info.voice")
+                     .disabled(!model.online)
+--- a/App/Browser/BrowserChoiceController.swift
++++ b/App/Browser/BrowserChoiceController.swift
+@@ -27,6 +27,7 @@
+     /// The page's controller, which the API key prompt is shown from.
+     weak var presenter: UIViewController?
+     var confirmingForget = false
++    private var activitySubscription: BrowserSubscription?
+ 
+     init(service: BrowserService, bot: Bot) {
+         self.service = service
+@@ -34,6 +35,7 @@
+     }
+ 
+     func load() async {
++        if activitySubscription == nil { activitySubscription = service.activity.subscribe {} }
+         loading = true
+         loadFailure = nil
+         defer { loading = false }
+@@ -62,6 +64,13 @@
+ 
+     func apply(_ change: BrowserChoice.Change) {
+         guard working == nil else { return }
++        let reviewed = choice
++        let source: ChromeProfile?
++        switch change {
++        case .copy(let dir): source = profiles?.profiles.first { $0.dir == dir }
++        case .refresh: source = reviewed?.copy
++        default: source = nil
++        }
+         working = switch change {
+         case .copy: "Copying your Chrome profile…"
+         case .refresh: "Copying your sign-ins again…"
+@@ -73,6 +82,35 @@
+         Task {
+             defer { working = nil }
+             do {
++                // A copied Chrome directory can be reused by a different account.
++                // Re-read both the Bot and the reviewed identity before a write.
++                guard let reviewed, reviewed.profile == bot.id,
++                      try await service.choice(profile: bot.id) == reviewed else {
++                    await load()
++                    failure = "The browser changed. Review the current settings and try again."
++                    return
++                }
++                let needsSource: Bool
++                switch change {
++                case .copy, .refresh: needsSource = true
++                default: needsSource = false
++                }
++                if needsSource {
++                    let fresh = try await service.chromeProfiles()
++                    guard let source, fresh.supported, fresh.profiles.filter({ $0.dir == source.dir }) == [source] else {
++                        await load()
++                        failure = "The Chrome profile changed. Review the account and try again."
++                        return
++                    }
++                }
++                guard service.activity.connected, !service.isShutDown else {
++                    failure = "Waiting for browser activity. Reconnect and try again."
++                    return
++                }
++                guard !service.activity.rows.contains(where: { $0.profile == bot.id && $0.control != .bot }) else {
++                    failure = "Return control in Watch Browser before changing this Bot’s profile."
++                    return
++                }
+                 choice = try await service.setChoice(profile: bot.id, change: change)
+                 AppLog.note("browser", Self.outcome(change, status: nil))
+                 Haptics.play(.success)
+--- a/App/Browser/BrowserCloudSettings.swift
++++ b/App/Browser/BrowserCloudSettings.swift
+@@ -25,6 +25,8 @@
+     var skipped: [String] = []
+     var confirmingForget = false
+     var confirmingOff = false
++    var confirmingOn = false
++    private var activitySubscription: BrowserSubscription?
+ 
+     init(service: BrowserService?, router: SettingsRouter?, setUp: (() -> Void)? = nil) {
+         self.service = service
+@@ -41,6 +43,7 @@
+         defer { loading = false }
+         guard let service else { return }
+         do {
++            if activitySubscription == nil { activitySubscription = service.activity.subscribe {} }
+             let found = try await service.cloudSettings()
+             cloud = found?.cloud
+             offersAll = found?.offersAll ?? false
+@@ -61,7 +64,7 @@
+         if !on {
+             confirmingOff = true
+         } else if cloud?.keySet == true {
+-            applyAll(true)
++            confirmingOn = true
+         } else {
+             askKey(thenAll: true)
+         }
+@@ -87,7 +90,7 @@
+                 cloud = saved
+                 AppLog.note("browser", "cloud key: saved")
+                 working = nil
+-                if thenAll { applyAll(true) } else { Haptics.play(.success) }
++                if thenAll { confirmingOn = true } else { Haptics.play(.success) }
+             } catch {
+                 working = nil
+                 let status = (error as? HTTPError)?.status ?? 0
+@@ -124,7 +127,20 @@
+         Task {
+             defer { working = nil }
+             do {
++                guard let latest = try await service.cloudSettings(), latest.offersAll,
++                      latest.cloud.all == cloud?.all, latest.cloud.keySet == cloud?.keySet,
++                      !on || latest.cloud.keySet else {
++                    await load()
++                    failure = "Cloud settings changed. Review them before trying again."
++                    return
++                }
++                guard service.activity.connected, !service.isShutDown,
++                      !service.activity.rows.contains(where: { $0.control != .bot }) else {
++                    failure = "Check the browser connection and return control in Watch Browser before switching all Bots."
++                    return
++                }
+                 let answer = try await service.setCloudForAll(on)
++                guard answer.all == on else { throw GatewayFailure.notHermes }
+                 cloud = answer
+                 skipped = on ? answer.skipped : []
+                 AppLog.note("browser", "cloud for all bots: \(on ? "on" : "off"), \(answer.skipped.count) skipped")
+@@ -221,6 +237,12 @@
+                  : model.hosted
+                  ? "Bots set to Browser Use Cloud can’t open a browser until you add a key again or switch them back to Hermes Cloud’s browser."
+                  : "Bots set to Browser Use Cloud can’t open a browser until you add a key again or switch them back to their own.")
++        }
++        .alert("Use Browser Use Cloud for All Bots?", isPresented: $model.confirmingOn) {
++            Button("Use for All Bots") { model.applyAll(true) }
++            Button("Cancel", role: .cancel) {}
++        } message: {
++            Text("New and existing Bots will browse on your Browser Use account. Browser Use bills you by the minute.")
+         }
+         .alert("Turn Off Browser Use Cloud for All Bots?", isPresented: $model.confirmingOff) {
+             Button("Turn Off") { model.applyAll(false) }
+--- a/App/Chat/Voice/ChatTalkHost.swift
++++ b/App/Chat/Voice/ChatTalkHost.swift
+@@ -99,7 +99,7 @@
+             Task { _ = await VoiceGateway.liveStatus(client: client, profile: profile) }
+         }
+         // [grok-live] asked only on a device that chose it (no gateway mode names it)
+-        if TalkController.chosenEngine == .grokLive, VoiceGateway.knownGrokStatus(client: client, profile: profile) == nil {
++        if TalkController.choice(for: chat) == .grokLive, VoiceGateway.knownGrokStatus(client: client, profile: profile) == nil {
+             Task { _ = await VoiceGateway.grokStatus(client: client, profile: profile) }
+         }
+         guard VoiceGateway.knownConfig(client: client, profile: profile) == nil else { return }
+--- a/App/Chat/Voice/TalkController.swift
++++ b/App/Chat/Voice/TalkController.swift
+@@ -360,10 +360,11 @@
+             guard self.live === conversation else { return }
+             Self.gatewayVoiceRead(config)
+             // [grok-live] only ever this device's choice, and only when the add-on can open a session
+-            if Self.chosenEngine == .grokLive {
++            let chosen = Self.choice(for: conversation.chat)
++            if chosen == .grokLive {
+                 let status = await self.loadGrokStatus(conversation.chat)
+                 guard self.live === conversation else { return }
+-                if Self.grokEngine(status: status) == .grokLive {
++                if Self.grokEngine(status: status, chosen: chosen) == .grokLive {
+                     conversation.config = config
+                     conversation.state.stopPhrases = config.stopPhrases
+                     await self.startLive(conversation, engine: .grokLive)
+@@ -374,10 +375,10 @@
+                 return
+             }
+             // [gpt-live] the engine: this device's choice, else the gateway's `voice.voice_chat_mode`
+-            if config.chatMode == .gptLive || Self.chosenEngine == .gptLive {
++            if (chosen ?? config.chatMode) == .gptLive {
+                 let status = await self.loadLiveStatus(conversation.chat)
+                 guard self.live === conversation else { return }
+-                if Self.engine(config: config, status: status) == .gptLive {
++                if Self.engine(config: config, status: status, chosen: chosen) == .gptLive {
+                     conversation.config = config
+                     conversation.state.stopPhrases = config.stopPhrases
+                     await self.startLive(conversation, engine: .gptLive)
+@@ -1086,6 +1087,21 @@
+     /// This device's engine choice (`hq.voice.engine`); nil follows the gateway's `voice.voice_chat_mode`.
+     static let engineKey = "hq.voice.engine"
+     static let engineChanged = Notification.Name("hq.voice.engine.changed")
++
++    static func botEngineKey(account: String?, profile: String) -> String? {
++        guard let account, !account.isEmpty else { return nil }
++        let bot = profile.isEmpty ? "default" : profile
++        return "hq.local.talk.\(account.utf8.count).\(account).\(bot)"
++    }
++
++    static func botChoice(account: String?, profile: String) -> TalkEngine? {
++        guard let key = botEngineKey(account: account, profile: profile) else { return nil }
++        return UserDefaults.standard.string(forKey: key).flatMap(TalkEngine.init(rawValue:))
++    }
++
++    static func choice(for chat: any ChatVoiceTurns) -> TalkEngine? {
++        botChoice(account: (chat as? LiveChatSession)?.account.id, profile: chat.profile) ?? chosenEngine
++    }
+ 
+     static var chosenEngine: TalkEngine? {
+         get { UserDefaults.standard.string(forKey: engineKey).flatMap(TalkEngine.init(rawValue:)) }
+--- a/App/Chat/Voice/TalkMenus.swift
++++ b/App/Chat/Voice/TalkMenus.swift
+@@ -82,7 +82,7 @@
+     private static func liveEngine(for chat: any ChatVoiceTurns) -> TalkEngine? {
+         let profile = chat.profile.isEmpty ? nil : chat.profile
+         let mode = VoiceGateway.knownConfig(client: chat.voiceClient, profile: profile)?.chatMode
+-        let engine = TalkController.chosenEngine ?? mode ?? .standard
++        let engine = TalkController.choice(for: chat) ?? mode ?? .standard
+         return engine.isLive ? engine : nil
+     }
+ 
+--- a/App/Settings/Config/ConfigPages.swift
++++ b/App/Settings/Config/ConfigPages.swift
+@@ -475,7 +475,18 @@
+             store.set(RealBrowserProfile.engineKey, .string("auto"))
+             store.flush()
+         case .cloudProvider:
+-            break
++            store.set(RealBrowserProfile.cloudProviderKey, .string("local"))
++            store.flush()
++        case .environment, .noProfile, .noDefaultBrowser:
++            store.set(RealBrowserProfile.key, .bool(false))
++            store.flush()
++        case .routing:
++            store.set("browser.auto_local_for_private_urls", .bool(true))
++            store.flush()
++        case .privateException:
++            store.set("browser.allow_private_urls", .bool(false))
++            store.flush()
++        case .otherTools, .fixedCloud: break
+         }
+     }
+ }
+@@ -485,8 +496,10 @@
+ private struct BrowserProfileConflictRow: View {
+     let store: GatewayConfigStore
+ 
++    @State private var blocker: String?
++
+     var body: some View {
+-        if let conflict = RealBrowserProfile.conflict(in: store.config) {
++        ForEach(Array(RealBrowserProfile.conflicts(in: store.config, blocker: blocker).enumerated()), id: \.offset) { _, conflict in
+             HStack(alignment: .center, spacing: dp(12)) {
+                 Image(systemName: "exclamationmark.triangle.fill")
+                     .foregroundStyle(Color.hqOrange)
+@@ -508,6 +521,13 @@
+             .accessibilityElement(children: .contain)
+             .accessibilityIdentifier("browser.real-profile.conflict")
+         }
++        .disabled(store.readOnly)
++        .task(id: store.value(RealBrowserProfile.key)?.bool) {
++            blocker = nil
++            if store.value(RealBrowserProfile.key)?.bool == true {
++                blocker = try? await store.api.browserProfileBlocker()
++            }
++        }
+     }
+ }
+ 
+@@ -515,8 +535,10 @@
+ private struct BrowserProfileConflictSection: View {
+     let store: GatewayConfigStore
+ 
++    @State private var blocker: String?
++
+     var body: some View {
+-        if let conflict = RealBrowserProfile.conflict(in: store.config) {
++        ForEach(Array(RealBrowserProfile.conflicts(in: store.config, blocker: blocker).enumerated()), id: \.offset) { _, conflict in
+             Section {
+                 Label {
+                     Text(conflict.message)
+@@ -534,6 +556,13 @@
+                     }
+                     .accessibilityIdentifier("browser.real-profile.conflict.fix")
+                 }
++            }
++        }
++        .disabled(store.readOnly)
++        .task(id: store.value(RealBrowserProfile.key)?.bool) {
++            blocker = nil
++            if store.value(RealBrowserProfile.key)?.bool == true {
++                blocker = try? await store.api.browserProfileBlocker()
+             }
+         }
+     }
+--- a/App/Settings/Voice/LiveVoicePicker.swift
++++ b/App/Settings/Voice/LiveVoicePicker.swift
+@@ -390,7 +390,8 @@
+         guard let navigation, let store = store ?? contextWindowStore(for: bot, services: services) else { return }
+         Haptics.play(.selection)
+         let router = SettingsRouter(services: services, navigation: navigation)
+-        let engine = LiveVoices.engine(chosen: TalkController.chosenEngine, config: store.config)
++        let engine = LiveVoices.engine(chosen: TalkController.botChoice(account: services.account?.id, profile: bot.id)
++            ?? TalkController.chosenEngine, config: store.config)
+         let own = isDefault(bot.id)
+         if engine.isLive {
+             let page = SettingsPageController(title: "Voice", BotVoicePage(botName: bot.name, engine: engine, store: store)
+--- a/App/Settings/Voice/VoiceDiagnostics.swift
++++ b/App/Settings/Voice/VoiceDiagnostics.swift
+@@ -517,6 +517,9 @@
+                         .foregroundStyle(Color.hqLabel2)
+                         .fixedSize(horizontal: false, vertical: true)
+                     buttons
++                    Button("Test Speaker") { CompletionCue.preview(CompletionCue.variant) }
++                        .disabled(model.running != nil || model.microphoneBusy)
++                        .accessibilityIdentifier("voice.diag.speaker")
+                     statusLine
+                 }
+                 .hqRowPadding(4)   // [mac] Stress test 2026-10-28 round 9: the list's one room on the Mac
+--- a/HermesKit/Settings/GatewaySettingsAPI.swift
++++ b/HermesKit/Settings/GatewaySettingsAPI.swift
+@@ -38,6 +38,11 @@
+     }
+ 
+     // MARK: Config
++
++    func browserProfileBlocker() async throws -> String? {
++        let status = try await json("GET", "/api/status", query: profileQuery)
++        return status["real_browser_profile_blocker"]?.string
++    }
+ 
+     func config() async throws -> JSONValue { try await json("GET", "/api/config", query: profileQuery) }
+ 
+--- a/HermesKit/Settings/RealBrowserProfile.swift
++++ b/HermesKit/Settings/RealBrowserProfile.swift
+@@ -25,9 +25,17 @@
+         case cloudProvider(String)
+         /// `browser.engine: lightpanda` cannot load a Chromium profile.
+         case lightpanda
++        case environment, noProfile, noDefaultBrowser, routing, fixedCloud, privateException, otherTools
+ 
+         var message: String {
+             switch self {
++            case .environment: "A browser address on the host overrides your profile."
++            case .noProfile: "Open the default Chromium browser on the host once to create a profile."
++            case .noDefaultBrowser: "Choose Chrome, Edge, Brave or Chromium as the host’s default browser."
++            case .routing: "Private sites may fail because local routing is off."
++            case .fixedCloud: "The fixed address overrides the cloud browser."
++            case .privateException: "This browser permits private URLs that other tools restrict."
++            case .otherTools: "Other tools can still reach private URLs."
+             case .managedLocalCDP:
+                 "HQ’s managed browser is still overriding this setting, so Hermes isn’t using your default browser’s logins yet."
+             case .customCDP:
+@@ -43,7 +51,11 @@
+             switch self {
+             case .managedLocalCDP: "Use My Default Browser"
+             case .customCDP: "Clear Browser Address"
+-            case .cloudProvider: nil
++            case .cloudProvider: "Use Local Browsing"
++            case .environment, .noProfile, .noDefaultBrowser: "Turn Off Profile Access"
++            case .routing: "Route Private Sites Locally"
++            case .privateException: "Restrict Private URLs"
++            case .fixedCloud, .otherTools: nil
+             case .lightpanda: "Switch Engine to Automatic"
+             }
+         }
+@@ -72,20 +84,36 @@
+         return raw
+     }
+ 
+-    /// Returns the active override blocking `browser.use_real_profile`, or nil when the toggle is off or clear to run.
+     static func conflict(in config: JSONValue?) -> Conflict? {
+-        guard let config, ConfigPath.get(config, key)?.bool == true else { return nil }
+-        if let url = cdpURL(in: config) {
+-            return isManagedLocalCDP(url) ? .managedLocalCDP(url) : .customCDP(url)
++        conflicts(in: config).first
++    }
++
++    static func conflicts(in config: JSONValue?, blocker: String? = nil) -> [Conflict] {
++        guard let config else { return [] }
++        let address = cdpURL(in: config)
++        let provider = ConfigPath.get(config, cloudProviderKey)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++        let cloud = !nonCloudProviders.contains(provider.lowercased())
++        var rows: [Conflict] = []
++        if ConfigPath.get(config, key)?.bool == true {
++            if let address {
++                rows.append(isManagedLocalCDP(address) ? .managedLocalCDP(address) : .customCDP(address))
++            }
++            if cloud { rows.append(.cloudProvider(provider)) }
++            if ConfigPath.get(config, engineKey)?.string?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "lightpanda" {
++                rows.append(.lightpanda)
++            }
++            switch blocker {
++            case "no_profile": rows.append(.noProfile)
++            case "no_default_browser": rows.append(.noDefaultBrowser)
++            case "environment": rows.append(.environment)
++            default: break
++            }
+         }
+-        if let provider = ConfigPath.get(config, cloudProviderKey)?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+-           !nonCloudProviders.contains(provider.lowercased()) {
+-            return .cloudProvider(provider)
+-        }
+-        if let engine = ConfigPath.get(config, engineKey)?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+-           engine.lowercased() == "lightpanda" {
+-            return .lightpanda
+-        }
+-        return nil
++        if cloud && ConfigPath.get(config, "browser.auto_local_for_private_urls")?.bool == false { rows.append(.routing) }
++        if cloud && address != nil { rows.append(.fixedCloud) }
++        let browser = ConfigPath.get(config, "browser.allow_private_urls")?.bool == true
++        let global = ConfigPath.get(config, "security.allow_private_urls")?.bool == true
++        if browser != global { rows.append(browser ? .privateException : .otherTools) }
++        return rows
+     }
+ }
+--- a/Tests/Settings/RealBrowserProfileTests.swift
++++ b/Tests/Settings/RealBrowserProfileTests.swift
+@@ -7,6 +7,15 @@
+ @testable import HermesHQNative
+ 
+ @Suite struct RealBrowserProfileRuleTests {
++    @Test func showsSimultaneousIssuesAndLocalFix() {
++        let config: JSONValue = ["browser": ["use_real_profile": true, "cloud_provider": "cloud",
++            "cdp_url": "ws://localhost:9222", "auto_local_for_private_urls": false, "allow_private_urls": true]]
++        let rows = RealBrowserProfile.conflicts(in: config, blocker: "no_profile")
++        #expect(rows == [.managedLocalCDP("ws://localhost:9222"), .cloudProvider("cloud"), .noProfile,
++                         .routing, .fixedCloud, .privateException])
++        #expect(rows[1].actionTitle == "Use Local Browsing")
++    }
++
+     @Test func identifiesManagedLocalCdpDiscoveryRootsOnly() {
+         #expect(RealBrowserProfile.isManagedLocalCDP("http://127.0.0.1:9222"))
+         #expect(RealBrowserProfile.isManagedLocalCDP("http://127.0.0.1:9223/"))
+--- a/Tests/Talk/GPTLiveTests.swift
++++ b/Tests/Talk/GPTLiveTests.swift
+@@ -7,6 +7,17 @@
+ 
+ @Suite("GPT-Live wire")
+ struct GPTLiveWireTests {
++    @MainActor @Test func engineOverridesAreLocalToOneAccountAndBot() {
++        let first = TalkController.botEngineKey(account: "one", profile: "jasper")
++        #expect(first != TalkController.botEngineKey(account: "two", profile: "jasper"))
++        #expect(first != TalkController.botEngineKey(account: "one", profile: "scout"))
++        #expect(TalkController.botEngineKey(account: "one", profile: "") ==
++                TalkController.botEngineKey(account: "one", profile: "default"))
++        #expect(TalkController.botEngineKey(account: nil, profile: "jasper") == nil)
++        #expect(CompletionSoundVariant.preset(15).name == "Soft Tone")
++        #expect(CompletionSoundVariant.preset(16).name == "Bell")
++    }
++
+     @Test func theGatewaysModeNamesTheEngine() {
+         #expect(TalkEngine(mode: "gpt-live") == .gptLive)
+         #expect(TalkEngine(mode: "GPT_LIVE") == .gptLive)

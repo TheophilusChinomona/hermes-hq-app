@@ -3,7 +3,7 @@ import type { CanonicalSnapshot, TranscriptMessage } from '../vendor/hermes/gate
 import type { GatewayHttp } from './gatewayHttp'
 import type { Message, Page } from '../src/shared/types'
 import { keyFor, millis, record, string } from '../src/shared/identity'
-import { resultMetadata, shortResult } from '../src/shared/messages'
+import { resultMetadata, shortResult, storedQuestionSource } from '../src/shared/messages'
 import { toolError, visibleRow } from '../src/shared/timeline'
 import { decisionMark } from '../src/shared/conversationText'
 import { hiddenMessage, displayText } from '../src/shared/displayContent'
@@ -175,12 +175,16 @@ function rowId(row:TranscriptMessage) {
 }
 export function supplementDisplay(rows:Message[], history:TranscriptMessage[], range?:PageRange) {
   const calls=new Map<string,TranscriptMessage | null>()
+  const pending = new Map<string, string>()
+  const sources = new Map<TranscriptMessage, string>()
   const positions=new Map<string,number>()
   const duplicateIds = new Set<string>()
   const switches:{at:number; message:Message}[]=[]
   const existing=new Set(rows.map(m=>m.id))
   for (const [at,row] of history.entries()) {
     if (!row || typeof row!=='object') continue
+    const source = storedQuestionSource(row, pending)
+    if (source) sources.set(row, source)
     const id=rowId(row)
     if (id) {
       if (positions.has(id)) duplicateIds.add(id)
@@ -258,6 +262,9 @@ export function supplementDisplay(rows:Message[], history:TranscriptMessage[], r
     const failed=row.toolFailed || !!meta.error || meta.is_error === true || toolError(raw.is_error,content) || toolError(false,raw.result)
     const copy={...row, toolFailed:failed, protectedTurn:inactive(raw) || Object.hasOwn(raw, 'display_content') ||
       !!data.truncated || !!data.content_truncated}
+    const source = sources.get(raw)
+    if (source && (name === 'clarify' || name === 'ask_to_act') &&
+        (!copy.questionSource || source.startsWith('stored-call-'))) copy.questionSource = source
     if (name === 'order_card' && !failed && !row.result) {
       const receipt = !range?.before && !duplicateIds.size && orderReceipt(row, rows, raw, history, content)
       if (receipt) {

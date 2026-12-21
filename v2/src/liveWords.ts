@@ -7,8 +7,9 @@ export type RecognitionTarget = {
   language: string
   conversation: boolean
   partial?: (text: string) => void
+  incomplete?: () => void
 }
-export async function listenForWords(ctx: AudioContext, node: AudioNode, target: RecognitionTarget) {
+export async function listenForWords(ctx: AudioContext, node: AudioNode, target: RecognitionTarget, current: () => boolean) {
   const { profile, source, language, conversation, partial } = target
   const scope = { profile, id: crypto.randomUUID() }
   let accepting = true,
@@ -41,6 +42,7 @@ export async function listenForWords(ctx: AudioContext, node: AudioNode, target:
     queue = queue
       .then(async () => {
         if (closed) return
+        if (!current()) return cancel()
         const result = await window.hq.call('liveWords', { ...scope, action: 'audio', data })
         if (result.failed) return cancel()
         if (accepting && !closed && result.text && result.text !== previous) {
@@ -69,6 +71,7 @@ export async function listenForWords(ctx: AudioContext, node: AudioNode, target:
       if (closed) return ''
       try {
         const answer = await window.hq.call('liveWords', { ...scope, action: 'finish' })
+        if (answer.incomplete) target.incomplete?.()
         return closed || answer.failed ? '' : answer.text
       } catch {
         return ''

@@ -165,9 +165,9 @@ function glyph(avatar: Head, tone: Tone, id: string): Made {
   const defs = g.defs + `<linearGradient id="${id}t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${top}"/><stop offset="1" stop-color="${bottom}"/></linearGradient><filter id="${id}s" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="18"/></filter>`
   const body = (g.dark ? '' : `<rect width="1024" height="1024" fill="url(#${id}t)"/>`)
     + `<ellipse cx="512" cy="838" rx="220" ry="26" fill="#000" filter="url(#${id}s)" opacity="${g.dark ? .6 : .2}"/>`
-    + (emoji
+    + '<g class="dh-body">' + (emoji
       ? `<text x="512" y="500" text-anchor="middle" dominant-baseline="central" font-size="520">${escapeText(text)}</text>`
-      : `<text x="512" y="524" text-anchor="middle" dominant-baseline="central" font-family="ui-rounded,-apple-system,system-ui,sans-serif" font-weight="800" font-size="${[...text].length > 1 ? 400 : 560}" letter-spacing="-12" fill="${g.dark ? (avatar.color === 'ink' ? '#FFF' : tone.accent) : INK}">${escapeText(text)}</text>`)
+      : `<text x="512" y="524" text-anchor="middle" dominant-baseline="central" font-family="ui-rounded,-apple-system,system-ui,sans-serif" font-weight="800" font-size="${[...text].length > 1 ? 400 : 560}" letter-spacing="-12" fill="${g.dark ? (avatar.color === 'ink' ? '#FFF' : tone.accent) : INK}">${escapeText(text)}</text>`) + '</g>'
   return { frame: g.frame, panel: g.panel, defs, body }
 }
 
@@ -193,7 +193,7 @@ export function headMarkup(raw: Head, instance: string, { size = 36, pose, front
     : head.theme === 'glyph' ? glyph(head, tone, id)
     : head.theme === 'shape' ? shapeParts(head, tone, compact, forward)
     : { frame: INK, panel: tone.panel, body: robotMarkup(head, tone, id + 'r', forward) }
-  const body = head.theme === 'robot' ? made.body : `<g class="dh-body">${made.body}</g>`
+  const body = head.theme === 'robot' || head.theme === 'glyph' ? made.body : `<g class="dh-body">${made.body}</g>`
   return made.bare ? body : `<defs><clipPath id="${id}p"><path d="${PANEL}"/></clipPath>${made.defs ?? ''}</defs>`
     + `<path d="${FRAME}" fill="${made.frame}"/><path d="${PANEL}" fill="${made.panel}"/><g clip-path="url(#${id}p)">${body}</g>`
 }

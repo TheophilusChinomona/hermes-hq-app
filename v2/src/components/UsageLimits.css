@@ -1,3 +1,5 @@
+#workspace-more .rail-limits { padding: 6px 12px; }
+#workspace-more .limit-stack { flex-direction: row; flex-wrap: wrap; }
 .rail-limits {
   flex: none;
   display: flex;

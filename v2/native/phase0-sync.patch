@@ -1,0 +1,97 @@
+diff --git a/HermesKit/Activity/ToolCallSettings.swift b/HermesKit/Activity/ToolCallSettings.swift
+index f20556c..7e51473 100644
+--- a/HermesKit/Activity/ToolCallSettings.swift
++++ b/HermesKit/Activity/ToolCallSettings.swift
+@@ -70,8 +70,7 @@ nonisolated enum ToolCallSettings {
+         // At the Bottom is the default since 2026-10-28 (owner; One Line was, from 2026-10-19): a stored "rows" keeps Rows.
+         get { UserDefaults.standard.string(forKey: styleKey).flatMap(ToolCallStyle.init(rawValue:)) ?? .bottom }
+         set {
+-            if newValue == .bottom { UserDefaults.standard.removeObject(forKey: styleKey) }
+-            else { UserDefaults.standard.set(newValue.rawValue, forKey: styleKey) }
++            UserDefaults.standard.set(newValue.rawValue, forKey: styleKey)
+             NotificationCenter.default.post(name: didChange, object: nil)
+         }
+     }
+diff --git a/HermesKit/Store/BotStore+Sync.swift b/HermesKit/Store/BotStore+Sync.swift
+index 46280c3..75c8b80 100644
+--- a/HermesKit/Store/BotStore+Sync.swift
++++ b/HermesKit/Store/BotStore+Sync.swift
+@@ -15,13 +15,29 @@ extension BotStore: GatewaySynced {
+     }
+ 
+     func adoptSynced(_ value: JSONValue, merge: GatewaySyncMerge, base: JSONValue?) {
+-        guard merge != .rebase else { return }        // this device's order is the newest word
+-        let pins = (value["pinOrder"]?.array ?? []).compactMap(\.string)
+-        if !(merge == .firstContact && pins.isEmpty) { device.pinOrder = Array(pins.prefix(PinOrder.limit)) }
+-        if let rows = value["rowOrder"]?.array {
+-            device.rowOrder = rows.compactMap(\.string)
+-        } else if merge == .replace {
+-            device.rowOrder = nil
++        let remotePins = Array((value["pinOrder"]?.array ?? []).compactMap(\.string).prefix(PinOrder.limit))
++        let remoteRows = value["rowOrder"]?.array.map { $0.compactMap(\.string) }
++        switch merge {
++        case .rebase:
++            let basePins = (base?["pinOrder"]?.array ?? []).compactMap(\.string)
++            if device.pinOrder == basePins {
++                device.pinOrder = remotePins
++            } else if remotePins != basePins {
++                let merged = UiPreferencesMerge.rebaseList(base: basePins, theirs: remotePins, mine: device.pinOrder)
++                device.pinOrder = Array(merged.prefix(PinOrder.limit))
++            }
++            let baseRows = base?["rowOrder"]?.array.map { $0.compactMap(\.string) }
++            if device.rowOrder == baseRows {
++                device.rowOrder = remoteRows
++            } else if remoteRows != baseRows, let mine = device.rowOrder, let theirs = remoteRows {
++                device.rowOrder = UiPreferencesMerge.rebaseList(base: baseRows ?? [], theirs: theirs, mine: mine)
++            }
++        case .firstContact:
++            if !remotePins.isEmpty { device.pinOrder = remotePins }
++            if let remoteRows { device.rowOrder = remoteRows }
++        case .replace:
++            device.pinOrder = remotePins
++            device.rowOrder = remoteRows
+         }
+         persistState()
+         rebuild()
+diff --git a/Tests/Activity/OneLineRowsTests.swift b/Tests/Activity/OneLineRowsTests.swift
+index 42642fd..d338874 100644
+--- a/Tests/Activity/OneLineRowsTests.swift
++++ b/Tests/Activity/OneLineRowsTests.swift
+@@ -260,6 +260,6 @@ struct OneLineRowsTests {
+         ToolCallSettings.style = .line
+         #expect(ToolCallSettings.style == .line)
+         ToolCallSettings.style = .bottom
+-        #expect(d.object(forKey: ToolCallSettings.styleKey) == nil)
++        #expect(d.string(forKey: ToolCallSettings.styleKey) == "bottom")
+     }
+ }
+diff --git a/Tests/Store/GatewaySyncTests.swift b/Tests/Store/GatewaySyncTests.swift
+index 1e7a5a1..ebf17d0 100644
+--- a/Tests/Store/GatewaySyncTests.swift
++++ b/Tests/Store/GatewaySyncTests.swift
+@@ -449,4 +449,25 @@ struct GatewaySyncTests {
+         #expect(out.map(\.id) == ["new", "c", "a", "theirs"])
+         #expect(out.first { $0.id == "a" }?.size == 2)
+     }
++
++    @Test func botStoreRebaseAdoptsRemoteOrderAndPreservesConcurrentEdits() {
++        let client = BotsFakeGatewayClient()
++        let store = BotStore(client: client, account: .botsTestAccount, cacheDirectory: BotsTest.tempDirectory(), timing: .fast, autoStart: false)
++        defer { store.stop() }
++        store.adoptSynced(["pinOrder": ["a", "b"], "rowOrder": ["x", "y"]], merge: .replace, base: nil)
++        #expect(store.device.pinOrder == ["a", "b"])
++        #expect(store.device.rowOrder == ["x", "y"])
++        // Remote changes untouched local state during rebase: adopt remote.
++        store.adoptSynced(["pinOrder": ["b", "a", "c"], "rowOrder": .null],
++                          merge: .rebase,
++                          base: ["pinOrder": ["a", "b"], "rowOrder": ["x", "y"]])
++        #expect(store.device.pinOrder == ["b", "a", "c"])
++        #expect(store.device.rowOrder == nil)
++        // Concurrent pin addition on both devices survives rebase.
++        store.device.pinOrder = ["b", "a", "c", "local"]
++        store.adoptSynced(["pinOrder": ["b", "a", "c", "remote"], "rowOrder": .null],
++                          merge: .rebase,
++                          base: ["pinOrder": ["b", "a", "c"], "rowOrder": .null])
++        #expect(store.device.pinOrder.contains("local") && store.device.pinOrder.contains("remote"))
++    }
+ }

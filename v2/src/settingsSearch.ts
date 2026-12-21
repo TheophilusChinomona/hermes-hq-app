@@ -1,11 +1,13 @@
 import {categories as notificationCategories} from './shared/notifications'
-import { agentResults, categories, matchWords, pages, settingsPageLabels, words } from './shared/agent'
+import { agentResults, categories, knownFields, fieldLabel, matchWords, pages, settingsPageLabels, words } from './shared/agent'
 import { canOpenAgent, canOpenPreference, canUseMicrophone, isOpenClaw, isRemote } from './shared/availability'
 import { clawSearchText, clawSections, type ClawSection } from './shared/clawSections'
 import type { HostInfo } from './shared/types'
 import { destinations } from './workspace'
 import type { GatewayEntry } from './shared/utilityWindows'
-import { settingsTabs, type Preferences, type SettingsTab, type SettingsRoute } from './store'
+import { themesFor } from './shared/macTheme'
+import { fieldMatches, type FieldInfo } from './shared/settingsIndex'
+import type { Preferences, SettingsTab, SettingsRoute } from './store'
 
 type Section = {
   aliases: string
@@ -31,6 +33,7 @@ const sections: Record<SettingsTab, Section> = {
   Appearance: {
     aliases: 'display look and feel style personalize layout',
     controls: [
+      ['Follow gateway theme','OpenClaw theme sync save to gateway load from gateway'],
       ['Theme', 'dark light mode follow system theme and color'],
       ['Accent color', 'colour'],
       ['App look','paper cool gray skin palette hermes OpenClaw portal nous'],
@@ -46,7 +49,9 @@ const sections: Record<SettingsTab, Section> = {
       ['Voice chat button','composer toolbar'],
       ['Message size','font text scale'],
       ['Message spacing','density compact relaxed'],
-      ['Chat background','wallpaper dots grid accent tint plain none remove clear reset no background'],
+      ['Chat background','wallpaper dots grid accent tint plain none remove clear reset no background dim blur photo use app background'],
+      ['App background','wallpaper dots grid accent tint plain none remove clear dim blur photo'],
+      ['Soft Cards','tinted glass solid off'],
       ['Bubble style','corners rounded square outline'],
       ['Bubble finish','glass solid card tinted'],
       ['Bubble corners','radius size'],
@@ -60,7 +65,9 @@ const sections: Record<SettingsTab, Section> = {
       ['Dock icon', 'app icon macOS artwork'],
       ['Dock icon appearance', 'macOS dark light automatic'],
       ['Reset chat appearance','restore chat style'],
+      ['Show Quick Action Field','quick actions by page show bottom text field show input outside chats bottom input nav bar'],
       ['Kanban in sidebar','board pin tab automatic show hide'],
+      ['Usage on Bots & Sessions','provider limits rings sidebar rate remaining More'],
       ['Compact sidebar', 'collapse hide Bot list sidebar and tabs'],
       ['New chat introduction','bot description intro splash greeting on empty chats'],
       ['New chat tips','chat actions in app hints'],
@@ -98,7 +105,8 @@ const sections: Record<SettingsTab, Section> = {
       ['Ask for a project','new chat project prompt keyboard'],
       ['Wait for models','refresh catalog model picker'],
       ['Bot for Apple Shortcuts','Siri voice shortcut default Bot'],
-      ['Bot for new chats','main bot default bot ask every time'],
+      ['Main Bot','local gateway main chat star ask every time'],
+      ['Bot for new chats','shortcut default bot ask every time'],
       ['System-wide New Chat','global shortcut hotkey command control option n'],
       ['Recent chats in Dock','dock menu shortcuts favorites memo'],
       ['Share Menu','sharing extensions mac system settings share service'],
@@ -111,6 +119,8 @@ const sections: Record<SettingsTab, Section> = {
     controls: [
       ['Completion sound','reply finished tone bell'],
       ['Desktop notifications', 'alerts banners'],
+      ['Reply banners in HQ','peek in app notifications replies'],
+      ['Outside Chats','other apps replies alerts'],
       ['Show notification previews', 'show message previews notification text'],
       ...Object.values(notificationCategories).map((label):[string,string]=>[label,'alert notifications for '+label]),
     ],
@@ -123,7 +133,8 @@ const sections: Record<SettingsTab, Section> = {
       ['Reminders','Apple Reminders lists'],
       ['Calendar','Apple Calendar events'],
       ['Photos','library photos videos JPEG favorites'],
-      ['Email drafts','mail drafts'],
+      ['Music','now playing play pause skip songs'],
+      ['Email drafts','mail drafts attachments'],
     ],
   },
   'Voice & microphone': {
@@ -132,7 +143,7 @@ const sections: Record<SettingsTab, Section> = {
       ['Gateway speech','text to speech synthesis'],['Test microphone','check input level'],['Play test sound','speaker diagnostics'], ['Send memo on release','record audio message'],
       ['Include memo transcript','voice note transcription'], ['Dictation corrections','word fixes heard as replace with'], ['Check live voice','speech diagnostics engines']],
   },
-  'Backup & recovery': { aliases: 'restore import export reset layout sync gateway devices',controls:[['Keep recent chats offline','cache encrypted local history'],['Gateway settings backup','Hermes import export reset restore defaults'],['Import from HQ','migrate previous app drafts history parked messages Favorites']] },
+  'Backup & recovery': { aliases: 'restore import export reset layout sync gateway devices',controls:[['Sync Hermes Desktop models','model preferences favorites web app'],['Keep recent chats offline','cache encrypted local history'],['Gateway settings backup','Hermes import export reset restore defaults'],['Import from HQ','migrate previous app drafts history parked messages Favorites']] },
   'About HQ Bot': { aliases: 'updates version help', controls:[
     ['What’s new','release notes changelog'],['Support','help website'],['Community on Discord','join chat'],
     ['Privacy policy','privacy policy'],['Open source licenses','legal notices acknowledgements']
@@ -144,11 +155,21 @@ const sections: Record<SettingsTab, Section> = {
   Usage: { aliases: 'usage & billing plan cost allowance tokens Nous invoices credits payment method renewal auto reload', bot: true },
 }
 
-type Match = { tab: SettingsTab; name: string; bot?: boolean; focus?: string }
+type Match = { tab: SettingsTab; name: string; bot?: boolean; focus?: string; open?: 'skills' | 'connectors' }
+
+const checkIns = [
+  ['Advanced', 'Bring up open items during chats', 'overdue urgent first hourly chat check small model lookback open items per message stale nudge repeated requests mail calendar command line cli teammate bots'],
+  ['Morning check-in', 'Morning check-in', 'check-in time quiet morning all clear daily brief'],
+  ['Quiet hours', 'Quiet hours start', 'night do not disturb'],
+  ['What it may read', 'Read recent chats', 'sources connected apps 1:1 chats other bots GBrain knowledge base'],
+  ['Where it tells you', 'Send suggestions to', 'delivery ideas dashboard only look into it first'],
+  ['Watch for & leave alone', 'Watch for', 'guidance ignore highlight'],
+  ['Open items & history', 'Check-in history', 'check-in history past items cards dashboard page'],
+] as const
 
 function settingsMatches(
   query: string,
-  prefs: Pick<Preferences, 'showSteps' | 'notifications'> & Partial<Pick<Preferences, 'appearance'>>,
+  prefs: Pick<Preferences, 'showSteps' | 'notifications'> & Partial<Pick<Preferences, 'appearance' | 'wallpapers'>>,
   remote = false,
   openClaw = false,
 ) {
@@ -156,7 +177,29 @@ function settingsMatches(
     .replace(/\bsettings?\b/g, '')
     .trim()
   const matches: Match[] = []
-  for (const tab of settingsTabs) {
+  if (term) {
+    for (const theme of themesFor(openClaw)) {
+      const name = theme.id === 'nous' ? 'HQ' : theme.label
+      if (matchWords([name, theme.label, theme.id, 'theme skin app look'].join(' '), term)
+          && term.split(' ').some(part => words(name + ' ' + theme.id).includes(part)))
+        matches.push({ tab: 'Appearance', name, focus: 'App look' })
+    }
+    if (!openClaw) {
+      // A category-only search should open its overview, not the first detail page.
+      const checkTerm = term.replace(/\b(?:proactivity|check[ -]?ins?)\b/g,'').trim()
+      for (const [name, focus, aliases] of checkIns)
+        if (checkTerm && matchWords([name, aliases].join(' '), checkTerm))
+          matches.push({ tab: 'Check-ins', name, focus, bot: true })
+      for (const [name, aliases, open] of [
+        ['Skills', 'installed skills', 'skills'],
+        ['Tools', 'toolsets web search terminal', undefined],
+        ['Connectors', 'mcp servers shop pay shopify stripe link', 'connectors'],
+      ] as const)
+        if (matchWords([name, aliases, 'capabilities'].join(' '), term))
+          matches.push({ tab: 'Tools & permissions', name, bot: true, open, focus: open ? undefined : 'Search tools' })
+    }
+  }
+  for (const tab of Object.keys(sections) as SettingsTab[]) {
     if (openClaw && tab === 'Device Access') continue
     const { aliases, controls, bot } = sections[tab]
     if (remote && tab === 'Voice & microphone') {
@@ -194,6 +237,7 @@ function settingsMatches(
     const fields = controls?.filter(([label, other]) => matchWords(label + ' ' + other, term))
     if (fields?.length) {
       for (const [name] of fields) {
+        if (name === 'Follow gateway theme' && !openClaw) continue
         if (name === 'Import from HQ' && !remote) continue
         if (
           openClaw &&
@@ -208,12 +252,15 @@ function settingsMatches(
             'Import from HQ',
             'Message reactions',
             'Gateway settings backup',
+            'Sync Hermes Desktop models',
             'Dictation button',
             'Voice chat button',
+            'Outside Chats',
           ].includes(name)
         )
           continue
         let focus = name
+        if (name === 'Soft Cards' && !prefs.wallpapers?.app?.photo && (!prefs.wallpapers?.app?.pattern || prefs.wallpapers.app.pattern === 'plain')) focus = 'App background'
         const desktop = prefs.appearance?.['hqn.theme.desktopLook'] === true
         if (
           (!desktop && ['Desktop radius', 'Desktop composer'].includes(name)) ||
@@ -245,6 +292,7 @@ export function preferenceResults(query: string, prefs: Preferences, host?: Host
   const recording = canUseMicrophone(host, prefs)
   const matches = settingsMatches(query, prefs, isRemote(host), isOpenClaw(host))
   return matches.filter(({ tab, name }) => {
+    if (name === 'Follow gateway theme' && !host?.clawCatalogs?.themes) return false
     if (tab === 'Voice & microphone') {
       if (
         host?.readOnly &&
@@ -325,7 +373,7 @@ export function gatewayResults(query: string, host?: HostInfo) {
       matches.push({ name: 'Hermes Cloud', detail: 'Manage hosted agents and desktops', entry: 'cloud' })
     if (
       /ssh|tunnel|forward/.test(term) &&
-      matchWords('Connect with SSH key tunnel forwarded private previews gateway add', term)
+      matchWords('Connect with SSH key tunnel forwarded private previews remote gateway add', term)
     )
       matches.push({
         name: 'Connect with SSH',
@@ -342,13 +390,18 @@ export function gatewayResults(query: string, host?: HostInfo) {
 }
 
 type ConfigurationResult = {
+  fieldKey?: string
   name: string
   detail: string
   route: Exclude<SettingsRoute, { page: 'preferences' }>
   section: 'OpenClaw' | 'Interactive setup' | 'Hermes' | 'Advanced settings' | 'Settings' | 'Chat'
 }
 
-export function configurationResults(query: string, host?: HostInfo) {
+export function fieldRoute(query: string, host?: HostInfo): ConfigurationResult['route'] {
+  return isRemote(host) ? { page: 'system', query: 'schema/' + query } : { page: 'settings', query }
+}
+
+export function configurationResults(query: string, host?: HostInfo, fields?: FieldInfo[]) {
   const matches: ConfigurationResult[] = []
   const remote = isRemote(host)
   if (isOpenClaw(host)) {
@@ -361,6 +414,30 @@ export function configurationResults(query: string, host?: HostInfo) {
           route: { page: 'system', query: key },
         })
     return matches
+  }
+  if (words(query).length > 1) {
+    for (const { key } of fieldMatches(fields ?? (remote ? [] : knownFields), query).slice(0, 60))
+      matches.push({
+        fieldKey: key,
+        section: remote ? 'Hermes' : 'Advanced settings',
+        name: fieldLabel(key),
+        detail: remote ? key + ' · Field description' : key,
+        route: fieldRoute(key, host),
+      })
+    if (remote) {
+      if (matchWords('Gateway settings field descriptions schema', query))
+        matches.push({section:'Hermes', name:'Gateway settings', detail:'Field descriptions', route:fieldRoute('', host)})
+      for (const [key, target] of [
+        ['agent.reasoning_effort', 'reasoning'],
+        ['model_context_length', 'context'],
+        ['approvals.mode', 'approvals'],
+      ] as const) {
+        if (matchWords(key + ' ' + fieldLabel(key), query))
+          matches.push({section:'Chat', name:fieldLabel(key), detail:'This conversation', route:{page:'session',query:target}})
+      }
+    }
+    if (matchWords('Capabilities Plugins add-ons addons extensions find install plugin catalog', query))
+      matches.push({section:'Hermes', name:'Plugins', detail:'Apps & extensions', route:{page:'extensions', query:'plugins'}})
   }
   for (const [page, key, name, detail] of agentResults(query)) {
     if (!canOpenAgent(host, page, key)) continue

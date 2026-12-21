@@ -15,7 +15,7 @@ import type { TaskList } from '../src/shared/tasks'
 import legacy from './mac/ShortcutsV1.json' with { type: 'json' }
 
 type Packet = Record<string, unknown>
-function setup() {
+function setup(multiple = false) {
   const events: ShortcutEvent[] = []
   const answers: Packet[] = []
   const flags = { write: true, revision: 'profile-generation', focus: false }
@@ -29,10 +29,11 @@ function setup() {
       throw Error('Unexpected archive')
     },
   }
-  const broker = new MacShortcuts((foreground) => {
+  const studio = { ...target, scope: 'studio', name: () => 'Studio' }
+  const broker = new MacShortcuts((foreground, scope) => {
     flags.focus = foreground
-    return target
-  })
+    return multiple && scope === studio.scope ? studio : target
+  }, multiple ? () => [target, studio] : undefined)
   broker.start(async (packet) => {
     switch (packet.action) {
       case 'shortcutNext':
@@ -62,7 +63,7 @@ function setup() {
   const reply = async (ticket: string, window = target, text = 'Done') =>
     broker.fromWindow(window, { action: 'reply', ticket, result: { text } })
   const bot = () => shortcutKey({ scope: target.scope, generations: target.generations() }, 'bot', 'jasper')
-  return { events, answers, broker, flags, call, post, ready, reply, bot, target }
+  return { events, answers, broker, flags, call, post, ready, reply, bot, target, studio }
 }
 test('only the selected, ready window can answer an active shortcut once', async (t) => {
   const s = setup()
@@ -335,4 +336,45 @@ test('task shortcuts honor local day boundaries, search fields and unambiguous c
       ),
     /More than one/,
   )
+})
+
+test('multi-gateway queries combine scoped choices and actions ignore last focus', async t => {
+  const s = setup(true)
+  t.after(() => s.broker.close())
+  s.ready()
+  const { studio, broker } = s
+  broker.fromWindow(studio, { action: 'ready' })
+  const request = await s.call('bots')
+  const queries = s.events.flatMap(event => event.kind === 'macShortcut' ? [event.request] : [])
+  assert.equal(queries.length, 2)
+  for (const [i, target] of [s.target, studio].entries()) {
+    const q = queries[i]
+    const bot = { id: shortcutKey(q, 'bot', 'jasper'), name: 'Jasper', detail: q.scope }
+    await broker.fromWindow(target, { action: 'reply', ticket: q.ticket, result: {
+      choices: [bot, { ...bot, id: 'unbound' }], preferred: bot.id,
+    } })
+  }
+  const result = s.answers[0].result as { choices: { id: string }[]; preferred?: string }
+  assert.equal(s.answers[0].ticket, request)
+  assert.equal(result.preferred, undefined)
+  assert.equal(result.choices.length, 2)
+  const bot = result.choices[1].id
+  const ticket = await s.call('open', { bot })
+  const event = s.events.at(-1)!
+  assert(event.kind === 'macShortcut' && event.request.scope === 'studio' && s.flags.focus)
+  await s.reply(ticket, s.target)
+  assert.equal(s.answers.length, 1)
+  await s.reply(ticket, studio)
+  assert.equal(s.answers.length, 2)
+  const size = s.events.length
+  await s.call('newChat', { bot, project: shortcutKey(queries[0], 'project', 'jasper', 'paper') })
+  await s.call('addTask', { gateway: 'current', bot })
+  await s.call('completeTask', { name: 'Print' })
+  assert.equal(s.events.length, size)
+  await s.call('gateways')
+  assert.deepEqual((s.answers.at(-1)?.result as { choices: { id: string }[] }).choices.map(c => c.id),
+    ['current', 'studio'])
+  await s.call('getTasks', { gateway: 'studio' })
+  const last = s.events.at(-1)!
+  assert(last.kind === 'macShortcut' && last.request.scope === 'studio')
 })

@@ -71,6 +71,7 @@ function Profile({ bot }: { bot: Bot }) {
         <div className="manage-status">
           <span>@{bot.id}</span>
           {status.text && <span>{status.text}</span>}
+          {!readOnly && <button className="link" onClick={() => modal('editFace', bot.id)}>Edit Face</button>}
         </div>
         <Editable bot={bot} field="description" placeholder="Add description">
           {bot.description || <span className="muted">Add description</span>}

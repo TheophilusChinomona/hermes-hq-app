@@ -1,7 +1,6 @@
 import { clawTools } from './clawTools'
 import { nativeGroups } from './native'
 export const clawSections = {
-  status: 'Gateway status',
   devices: 'Paired devices',
   nodes: 'Connected nodes',
   usage: 'Provider usage',
@@ -29,7 +28,30 @@ export type ClawItem = { name: string; detail: string; file?: string }
 
 // Keep the existing native pin IDs. The same pin opens the active account's
 // tools in a connected OpenClaw window and stays a Workspace link elsewhere.
+// Electron-only destinations must never be dispatched as companion URLs.
+export const desktopTools: Record<string, keyof typeof clawTools> = {
+  'openclaw:import-sessions': 'externalSessions',
+  'openclaw:session-workspace': 'sessionWorkspace',
+  'openclaw:usage-report': 'usageReport',
+  'openclaw:task-progress': 'taskProgress',
+  'openclaw:logbook': 'logbook',
+  'openclaw:worktrees': 'worktrees',
+  'openclaw:cloud-workers': 'cloudWorkers',
+  'openclaw:wiki': 'wiki',
+  'openclaw:skill-library': 'skillLibrary',
+  'openclaw:decisions': 'decisions',
+  'openclaw:agents': 'agentManager',
+  'openclaw:themes': 'themes',
+  'openclaw:members': 'members',
+}
+export const desktopGroups = nativeGroups.map(({group,entries}) => ({
+  group, entries: entries.concat(Object.entries(desktopTools).flatMap(([id, key]) => {
+    const parent = key === 'members' || key === 'themes' ? 'Gateway' : key === 'agentManager' ? 'Agent' : 'Work'
+    return group === 'OpenClaw · ' + parent ? [{id, title:clawTools[key]}] : []
+  })),
+}))
 export const clawPlaces: Readonly<Partial<Record<string, ClawSection>>> = {
+  ...desktopTools,
   'openclaw:questions': 'questions',
   'openclaw:workboard': 'workboard',
   'openclaw:dashboards': 'dashboards',
@@ -64,7 +86,7 @@ export const clawPlaces: Readonly<Partial<Record<string, ClawSection>>> = {
 // Pins carried over from Workspace can have a different label from the
 // corresponding section in this gateway. Keep both names discoverable.
 export const clawPinLabels: Partial<Record<ClawSection, string>> = {}
-for (const { entries } of nativeGroups) {
+for (const { entries } of desktopGroups) {
   for (const { id, title } of entries) {
     const section = clawPlaces[id]
     if (section) clawPinLabels[section] = title
@@ -72,6 +94,7 @@ for (const { entries } of nativeGroups) {
 }
 
 export const clawCategories: Record<ClawSection, string> = {
+  externalSessions: 'Work',
   status: 'Gateway',
   pairing: 'Gateway',
   members: 'Gateway',
@@ -149,6 +172,7 @@ export const relatedClawTools: Partial<Record<ClawSection, ClawSection[]>> = {
   usage: ['usageReport', 'activity'],
 }
 const aliases: Partial<Record<ClawSection, string>> = {
+  externalSessions: 'External runner sessions import continue archive terminal Codex Claude',
   usageReport: 'Usage analytics tokens daily costs estimates model tools',
   schedules: 'Cron schedules runs history new job',
   agentManager: 'New Bot create delete agent shared photo',
@@ -157,8 +181,8 @@ const aliases: Partial<Record<ClawSection, string>> = {
   workboard: 'Kanban board cards',
   approvals: 'Exec approval policies command permissions',
   pairing: 'Pair approve revoke rotate token',
-  providers: 'Models configure sign in fallback default',
-  diagnostics: 'Debug logs health',
+  providers: 'Models configure sign in fallback default guided setup detect verify',
+  diagnostics: 'Debug logs health profiling heap CPU lanes events stability RPC wake commands',
   secrets: 'Environment variables .env',
   channelManager: 'Messaging WhatsApp Telegram Nostr',
   workshop: 'Skill proposals',

@@ -803,9 +803,9 @@ async function verifyProviders() {
   }
   const stored = async () => (await readFile(join(named, '.env'), 'utf8')).includes(key)
   const models = await editEndpoint(api, { profile, endpoint, key, test: true })
-  assert.deepEqual(models, [version])
+  assert.deepEqual(models?.models, [version])
   assert.equal(await read(), undefined)
-  await editEndpoint(api, { profile, endpoint, key, models, test: false })
+  await editEndpoint(api, { profile, endpoint, key, test: false })
   const saved = await read()
   assert(saved && saved.keySet && !saved.current && await stored())
   await editEndpoint(api, { profile, endpoint: { ...saved, discover: false }, before: saved, key: '', test: false })

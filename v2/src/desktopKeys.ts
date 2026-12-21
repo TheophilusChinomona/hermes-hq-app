@@ -1,3 +1,4 @@
+import {canReturnToSearch,returnToSearch} from './searchReturn'
 import {useEffect,useState} from 'react'
 import {flushSync} from 'react-dom'
 import {placeNumber,stepTextSize,type DesktopMenu} from './shared/desktop'
@@ -40,8 +41,19 @@ function back(close:boolean){
  const popup=document.querySelector<HTMLElement>(':popover-open')
  if(popup){popup.hidePopover();return}
  const dialog=Array.from(document.querySelectorAll<HTMLDialogElement>('dialog[open]')).at(-1)
- if(dialog){dialog.requestClose();return}
+ if(dialog){
+   const backButton = !close && dialog.querySelector<HTMLButtonElement>('[data-search-back]')
+   if(backButton)return backButton.click()
+   const restore = !close && canReturnToSearch() && document.querySelectorAll('dialog[open]').length===1
+   flushSync(()=>dialog.requestClose())
+   if(restore&&!get().modal&&!get().gatewayOpen&&!get().discardWork)returnToSearch()
+   return
+ }
  if(blocked())return
+ if(!close&&canReturnToSearch()){
+   if(s.workspace&&!window.dispatchEvent(new Event('hq-back',{cancelable:true})))return
+   return returnToSearch()
+ }
  if(s.localGuide){set({localGuide:false});return}
  if(s.workspace){
    if(!window.dispatchEvent(new Event('hq-back',{cancelable:true})))return
@@ -103,7 +115,7 @@ export function desktopAction(action:string){
  }
  if(action==='desk.close'||action==='desk.back')return back(action==='desk.close')
  const click=(selector:string)=>document.querySelector<HTMLButtonElement>(selector)?.click()
- if(s.modal==='voice'){
+ if(s.modal==='voice' || (s.liveTalkKey && (action==='desk.talkMute'||action==='desk.talkEnd'))){
    if(action==='desk.talkMute')click('.call-controls [data-mute]')
    if(action==='desk.talkEnd')click('.call-controls .hang-up')
    return
@@ -247,7 +259,7 @@ export function useDesktopKeys(){
  const host=useHQ(s=>s.host)
  const page=useHQ(s=>s.workspace?.page)
  const bots=useHQ(s=>s.bots)
- const talk=useHQ(s=>s.modal==='voice'?s.talkMuted?'muted':'live':undefined)
+ const talk=useHQ(s=>s.modal==='voice'||s.liveTalkKey?s.talkMuted?'muted':'live':undefined)
  const ready=useHQ(s=>s.status!=='connecting'||s.bots.length>0)
  const [editing,mark]=useState(false)
  const recordingShortcut=useHQ(s=>s.recordingShortcut)

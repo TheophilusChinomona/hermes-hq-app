@@ -4,7 +4,7 @@ import { guardWorkspace, selectBot, startDraft, useHQ } from '../store'
 import type { GoalFields } from '../shared/taskActions'
 import { quickGoal, taskCalendar } from '../shared/taskSchedule'
 import type { HQTask, ListedGoal } from '../shared/tasks'
-import { Button, Row, Section } from './ui'
+import { Button, Row, Section, Feedback, useResource } from './ui'
 import { useToday } from './useToday'
 import { move, Reorder, useProtect, type SubpageProps } from './TaskTools'
 
@@ -26,6 +26,31 @@ function metric(goal: GoalFields) {
   const m = goal.measure
   return m ? m.now + ' of ' + m.target + ' ' + m.unit : ''
 }
+function GoalPage({ goal }: { goal: ListedGoal }) {
+  const page = useResource(() => window.hq.call('taskPage', { profile: 'default', id: 'goal:' + goal.id }), [goal.id, goal.rev])
+  const data = page.value
+  // Read a gateway-rendered report as inert text. Never attach the document or its resources.
+  const text = useMemo(() => {
+    if (!data?.html) return ''
+    const template = document.createElement('template')
+    template.innerHTML = data.html
+    template.content.querySelectorAll('head,script,style,title,noscript,iframe,object').forEach(n => n.remove())
+    template.content.querySelectorAll('br,p,div,li,tr,h1,h2,h3').forEach(n => n.after('\n'))
+    return template.content.textContent?.trim()
+  }, [data?.html])
+  return <div className="task-panel">
+    <Feedback {...page} />
+    {text ? <p style={{ whiteSpace: 'pre-line' }}>{text}</p> : data && <>
+      <p>{data.summary || goal.stands || 'No goal update yet.'}</p>
+      {data.next && <p>Next · {data.next}</p>}
+      {data.blocks.map((block, i) => <section key={i}><h4>{block.title}</h4><p>{block.text}</p>
+        {block.numbers.map((n, j) => <p key={j}>{[n.label, n.value, n.note].join(' ')}</p>)}
+        {block.table && [block.table.columns, ...block.table.rows].map((row, j) => <p key={j}>{row.join(' · ')}</p>)}
+      </section>)}
+    </>}
+  </div>
+}
+
 export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
   const [current, edit] = useState<ListedGoal | null>()
   const [q, search] = useState('')
@@ -38,6 +63,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
         .includes(q.toLowerCase()),
     ) || []
   const [fields, update] = useState<GoalFields>(blank)
+  const [page, showPage] = useState(false)
   const [dirty, touch] = useState(false)
   const [literal, keepLiteral] = useState(false)
   const language = useHQ((s) => s.prefs.language)
@@ -46,6 +72,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
   const dates = useMemo(() => taskCalendar(language, timezone), [language, timezone, today])
   useProtect(dirty, protect, 'goal')
   function choose(next?: ListedGoal | null) {
+    showPage(false)
     edit(next)
     update(next || blank)
     touch(false)
@@ -141,7 +168,10 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
             onClick={() => guardWorkspace(() => choose())}
           />
           <h3>{current ? 'Goal details' : 'New goal'}</h3>
+          {current && <button type="button" className="secondary" aria-expanded={page}
+            onClick={() => showPage(!page)}>{page ? 'Hide goal page' : 'View goal page'}</button>}
         </div>
+        {current && page && <GoalPage goal={current} />}
         <fieldset className="task-fields" disabled={busy}>
           <label className="task-notes">
             Goal title

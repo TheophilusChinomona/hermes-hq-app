@@ -1,0 +1,95 @@
+--- a/HermesKit/Store/BotStore+Editing.swift
++++ b/HermesKit/Store/BotStore+Editing.swift
+@@ -665,12 +665,25 @@
+         if readOnlyGateway { throw HeadSaveError.failed(BotWriteError.readOnlyReason) }
+         return try await editing.serial(name) { [weak self] in
+             guard let self else { throw CancellationError() }
++            // A desktop shape can outlive the head it described. Reset both
++            // in the same guarded write and preserve other desktop preferences.
++            let desktop = "hq-bot"
++            var meta: [String: JSONValue] = [Self.headKey: record ?? .null]
++            var expected: [String: JSONValue] = [Self.headKey: .number(Double(revision))]
++            if record == nil, let row = self.profiles.first(where: { $0.name == name }),
++               var own = row.uiMeta[desktop]?.object, own["shape"] != nil || own["shapeHeadRevision"] != nil,
++               let version = row.raw["ui_meta_revisions"]?[desktop]?.int, version >= 0 {
++                own["shape"] = nil
++                own["shapeHeadRevision"] = nil
++                meta[desktop] = own.isEmpty ? .null : .object(own)
++                expected[desktop] = .number(Double(version))
++            }
+             let result: JSONValue
+             do {
+                 result = try await self.client.call("profiles.configure", [
+                     "name": .string(name),
+-                    "ui_meta": [Self.headKey: record ?? .null],
+-                    "ui_meta_expected_revisions": [Self.headKey: .number(Double(revision))],
++                    "ui_meta": .object(meta),
++                    "ui_meta_expected_revisions": .object(expected),
+                 ], timeout: .seconds(30))
+             } catch {
+                 let message = (error as? RPCError)?.message ?? ""
+@@ -682,6 +695,9 @@
+                 let actual = conflict["actual"]?.int ?? revision + 1
+                 AppLog.note("bots", "save head \(name): stale revision \(revision), gateway has \(actual >= 0 ? actual : revision + 1)")
+                 throw HeadSaveError.conflict(actual: actual >= 0 ? actual : revision + 1)
++            }
++            if applied?["ui_meta_conflicts"]?[desktop] != nil {
++                throw HeadSaveError.failed("This Bot’s face changed on another device. Refresh before resetting it.")
+             }
+             guard let applied, applied["ui_meta"] != nil else {
+                 throw HeadSaveError.failed("This gateway can’t save bot heads yet. Update Hermes on \(HostWord.updateTarget), then try again.")
+@@ -696,6 +712,14 @@
+             self.persistState()
+             // [photoheads] This phone's own write is no reason to fetch the picture again; a saved head replaces a
+             // photo here at once (its desktop copy follows in `mirrorHead`).
++            if let value = meta[desktop], let version = applied["ui_meta_revisions"]?[desktop]?.int,
++               let before = expected[desktop]?.int, version > before,
++               self.profiles.first(where: { $0.name == name })?.uiMetaRevision(desktop) == before {
++                self.patchRow(name) { row in
++                    row["ui_meta"] = Self.setting(row["ui_meta"], desktop, value)
++                    row["ui_meta_revisions"] = Self.setting(row["ui_meta_revisions"], desktop, .number(Double(version)))
++                }
++            }
+             self.photos.noteMetaWrite(name, key: Self.headKey, revision: saved)
+             if record != nil { self.photos.headSaved(name) }
+             self.rebuild(force: true)
+--- a/Tests/Settings/BotWriteTests.swift
++++ b/Tests/Settings/BotWriteTests.swift
+@@ -364,6 +364,37 @@
+     }
+ 
+     // MARK: Heads (§7.5)
++
++    @Test func resettingADesktopShapePreservesOtherFieldsAndChecksBothVersions() async throws {
++        let gateway = MetaGateway(["ivy": [:]])
++        gateway.withLock {
++            gateway.meta["ivy"]?["hq-bot"] = ["shape": "square", "shapeHeadRevision": 2, "extra": 7]
++            gateway.revisions["ivy"]?["hq-bot"] = 8
++            gateway.revisions["ivy"]?["dispatch-head"] = 2
++        }
++        let store = await makeStore(gateway)
++        #expect(try await store.saveHead(name: "ivy", record: nil, revision: 2) == 3)
++        let call = try #require(gateway.client.calls("profiles.configure").last)
++        #expect(call.params["ui_meta_expected_revisions"] == ["dispatch-head": 2, "hq-bot": 8])
++        #expect(call.params["ui_meta"] == ["dispatch-head": .null, "hq-bot": ["extra": 7]])
++        #expect(gateway.withLock { gateway.meta["ivy"]?["hq-bot"] } == ["extra": 7])
++    }
++
++    @Test func aConcurrentDesktopEditBlocksReset() async throws {
++        let gateway = MetaGateway(["ivy": [:]])
++        gateway.withLock {
++            gateway.meta["ivy"]?["hq-bot"] = ["shape": "square"]
++            gateway.revisions["ivy"]?["hq-bot"] = 1
++        }
++        let store = await makeStore(gateway)
++        gateway.withLock {
++            gateway.meta["ivy"]?["hq-bot"] = ["shape": "circle"]
++            gateway.revisions["ivy"]?["hq-bot"] = 2
++        }
++        await #expect(throws: HeadSaveError.self) { _ = try await store.saveHead(name: "ivy", record: nil, revision: 0) }
++        #expect(gateway.withLock { gateway.meta["ivy"]?["hq-bot"] } == ["shape": "circle"])
++        #expect(gateway.withLock { gateway.revisions["ivy"]?["dispatch-head"] } == nil)
++    }
+ 
+     @Test func headSaveIsCompareAndSwapAndDrawsAtOnce() async throws {
+         let gateway = MetaGateway(["ivy": [:]])

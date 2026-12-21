@@ -595,11 +595,6 @@ export function Welcome() {
                     <button className="link" onClick={() => modal('hq2Guide')}>
                       HQ 2 guide
                     </button>
-                    {host?.nativeWorkspace && (
-                      <button className="link" onClick={() => openNative('workspace-gateways')}>
-                        HQ Workspace <ArrowUpRight size={14} />
-                      </button>
-                    )}
                     {profile && (
                       <button
                         className="link"

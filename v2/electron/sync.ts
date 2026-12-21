@@ -1,6 +1,7 @@
 import type {CanonicalProfileRow,CanonicalProfilesResult,ProfilesConfigureResult} from '../vendor/hermes/gateway-contract.generated'
 import {isDeepStrictEqual} from 'node:util'
 import type {GatewayClient} from '../vendor/hermes/node/gateway-client'
+import {questionDigests} from '../src/shared/questionDismissals'
 import {SealedFile,type VaultCipher} from './continuity'
 import {record,string} from '../src/shared/identity'
 import {allowedSetting,libraryKeys,mergeDocument,sameValue,sessionKeys,stringList,syncNames,syncPrefix,
@@ -15,6 +16,16 @@ function jsonTree(value:unknown,depth=0):boolean{
   if(Array.isArray(value))return value.length<=2000 && value.every(v=>jsonTree(v,depth+1))
   if(typeof value!=='object')return false
   return Object.entries(value).every(([k,v])=>!['__proto__','constructor','prototype'].includes(k)&&jsonTree(v,depth+1))
+}
+// Native settings can contain Date values (Unix seconds). No current desktop
+// control owns a Date. Preserve the entire typed preference, including nested
+// dates, instead of substituting a number or letting an older local value win.
+function containsDate(raw:unknown):boolean{
+  const value=record(raw)
+  if(Object.keys(value).length!==1)return false
+  if(Number.isFinite(value.t))return true
+  if(Array.isArray(value.a))return value.a.some(containsDate)
+  return !!value.o && Object.values(record(value.o)).some(containsDate)
 }
 function decode(raw:unknown):unknown{
   const value=record(raw)
@@ -50,19 +61,27 @@ export function safePayload(name:SyncName,raw:unknown,wire:boolean):SyncValue {
   const src=record(raw)
   if(name==='bots'){
     const ids=(key:string)=>stringList(src[key],key==='pinOrder'?64:1000).map(id=>id.replace(/^bot:/,''))
-    return {pinOrder:ids('pinOrder'),rowOrder:ids('rowOrder')}
+    return {pinOrder:ids('pinOrder'),rowOrder:src.rowOrder==null?null:ids('rowOrder')}
   }
-  if(name==='sessions'||name==='providers')return Object.fromEntries(Object.entries(src).filter(([k])=>(name==='providers'?providerFields:sessionKeys).has(k)))
+  if(name==='sessions'||name==='providers'){
+    const result=Object.fromEntries(Object.entries(src).filter(([k])=>(name==='providers'?providerFields:sessionKeys).has(k)))
+    if(name==='sessions' && 'questionDismissals' in result)result.questionDismissals=questionDigests(result.questionDismissals)
+    return result
+  }
   if(name==='favorites'){
+    const out:Data={}
     for(const key of ['tiles','pages']){
       const rows=src[key]
-      if(!Array.isArray(rows) || rows.some(row=>!string(row?.id)||!string(row?.name)) || new Set(rows.map(r=>r.id)).size!==rows.length)throw Error(err)
+      if(!Array.isArray(rows) || new Set(rows.map(r=>r?.id)).size!==rows.length)throw Error(err)
+      if(!wire && rows.some(row=>!string(row?.id)||!string(row?.name)))throw Error(err)
+      out[key]=rows.filter(row=>string(row?.id)&&typeof row?.name==='string')
     }
-    return {tiles:src.tiles,pages:src.pages}
+    return out
   }
   const data:Data={}
   for(const [key,entry] of Object.entries(src)){
     if(!(name==='settings'?allowedSetting(key):libraryKeys.has(key)))continue
+    if(wire && containsDate(record(entry).v))continue
     const plain=wire?decode(record(entry).v):entry
     if(plain===undefined || plain===null)continue
     if(!jsonTree(plain))throw Error(err)
@@ -79,12 +98,33 @@ export function safePayload(name:SyncName,raw:unknown,wire:boolean):SyncValue {
   }
   return data
 }
+const factoryDefaults:Record<string,unknown>={
+  'hqn.appearance':'system',
+  'hq.chat.toolCallStyle':'line',
+  'hq.chat.toolCallsAfterReply':'keep',
+  'hq.chat.fileChanges':'folded',
+  'hq.voice.sendOnRelease':true,
+}
 export function reconcile(name:SyncName,mine:SyncValue,base:SyncValue|undefined,raw:unknown,now:number) {
   const local=safePayload(name,mine,false)
   const envelope=record(raw),data=record(envelope.data)
   if(raw!=null && (envelope.v!==1||!Number.isFinite(envelope.at)))throw Error(err)
   const theirs=raw!=null?safePayload(name,envelope.data,true):undefined
-  const merged=mergeDocument(name,base,local,theirs)
+  let effectiveLocal=local
+  if(name==='settings' && raw!=null && base===undefined){
+    const copy={...record(local)}
+    for(const [k,entry] of Object.entries(data)){
+      if(allowedSetting(k) && record(entry).v===null)delete copy[k]
+    }
+    for(const [k,def] of Object.entries(factoryDefaults)){
+      if(!Object.hasOwn(data,k) && sameValue(copy[k],def))delete copy[k]
+    }
+    if(!Object.hasOwn(data,'hq.chat.showFileChanges') && copy['hq.chat.showFileChanges']===true &&
+       (!Object.hasOwn(copy,'hq.chat.fileChanges') || copy['hq.chat.fileChanges']==='folded'))
+      delete copy['hq.chat.showFileChanges']
+    effectiveLocal=copy
+  }
+  const merged=mergeDocument(name,base,effectiveLocal,theirs)
   const empty=(v:unknown):boolean=>v==null || (Array.isArray(v)?v.length===0:typeof v==='object' && Object.values(v).every(empty))
   if(sameValue(theirs,merged) || raw==null && empty(merged))return {merged}
   const at=Math.max(now,Number(envelope.at??0)+1)
@@ -95,6 +135,7 @@ export function reconcile(name:SyncName,mine:SyncValue,base:SyncValue|undefined,
     for(const key of new Set([...Object.keys(existing),...Object.keys(values)])){
       if(sameValue(existing[key],values[key]))continue
       const previous=record(data[key])
+      if(containsDate(previous.v))continue
       wire[key]={at:Math.max(at,(Number(previous.at)||0)+1),v:encode(values[key],!!record(previous.v).d||collection(key))}
     }
   } else if (Array.isArray(merged)) {
@@ -153,6 +194,10 @@ export class PreferenceSync{
           const {profiles}=await client.request<CanonicalProfilesResult>('profiles.list',{include_sessions:false})
           check()
           row=profiles.find(row=>row.name==='default')
+          if(!row){
+            const defaults=profiles.filter(row=>row.is_default===true)
+            if(defaults.length===1 && defaults[0].name?.trim())row=defaults[0]
+          }
         }
         if(!row?.ui_meta_revisions)throw Error(err)
         const current=row.ui_meta?.[key]

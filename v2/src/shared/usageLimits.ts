@@ -81,6 +81,15 @@ function windows(items: ProviderUsageWindow[] | undefined, now: number, summary?
   })
 }
 
+export function poolAllowance(rows: ModelOptionProvider[], provider: string, id: string) {
+  if (!id) return
+  const accounts = rows.find(row => row.slug === provider)?.usage?.accounts
+  const account = accounts?.find(row => row.id === id)
+  if (!account || account.state === 'unavailable') return
+  const active = windows(account.windows, Date.now()).filter(w => !w.modelOnly)
+  if (active.length) return Math.min(...active.map(w => w.left))
+}
+
 const planLabels = new Map([
   ['day', 'Today'],
   ['week', 'This week'],

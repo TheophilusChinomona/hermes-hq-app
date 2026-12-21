@@ -61,12 +61,12 @@ function fits(value: unknown, bytes: number) {
 
 export function requestOf(raw: unknown): DeviceRequest | undefined {
   const { id, op, profile, created, args: input } = record(raw)
-  // Reject attachments explicitly even if their bytes would exceed the
-  // argument limit. Never retain them or pass a partial draft to Mail.
+  // Keep unsupported or oversized files out of the ledger and report the
+  // entire draft as invalid. Never silently drop one of its attachments.
   const args =
     op === 'drafts.create' &&
     record(input).kind === 'email' &&
-    (Object.hasOwn(record(input), 'attachment') || Object.hasOwn(record(input), 'attachments'))
+    (Object.hasOwn(record(input), 'attachment') || (Object.hasOwn(record(input), 'attachments') && !inlineFiles(record(input).attachments)))
       ? { kind: 'email', attachments: true }
       : input
   if (
@@ -77,7 +77,7 @@ export function requestOf(raw: unknown): DeviceRequest | undefined {
     !args ||
     typeof args !== 'object' ||
     Array.isArray(args) ||
-    !fits(args, 16384) ||
+    !fits(args, op === 'drafts.create' && Array.isArray(record(args).attachments) ? 160000 : 16384) ||
     (profile !== undefined &&
       profile !== '' &&
       (typeof profile !== 'string' || !validProfile(profile) || profile === 'all' || profile.length > 64))
@@ -100,6 +100,8 @@ const required: Partial<Record<MacRequest, AccessGrant>> = {
   'photos.search': 'photos.find',
   'photos.get': 'photos.send',
   'drafts.create': 'drafts.email',
+  'music.now': 'music.nowPlaying',
+  'music.control': 'music.control',
 }
 const levels = ['city', 'address', 'exact']
 export function scopesFor(r: DeviceRequest, grants: AccessGrant[], visible: boolean) {
@@ -210,8 +212,16 @@ export function validArguments({ op, args }: DeviceRequest) {
       })
     case 'photos.get':
       return valid(args, { id: text(200), max_pixels: Number.isSafeInteger }) && 'id' in args
+    case 'music.now':
+      return !Object.keys(args).length
+    case 'music.control':
+      return valid(args, {
+        action: value => ['play', 'pause', 'previous', 'next'].includes(string(value).toLowerCase()),
+        query: text(120),
+      }) && 'action' in args && (args.query === undefined || string(args.action).toLowerCase() === 'play')
     case 'drafts.create':
-      return Object.keys(args).every((key) => ['kind', 'to', 'cc', 'subject', 'body'].includes(key))
+      return Object.keys(args).every((key) => ['kind', 'to', 'cc', 'subject', 'body', 'attachments'].includes(key)) &&
+        (args.attachments === undefined || !!inlineFiles(args.attachments))
   }
 }
 
@@ -230,7 +240,27 @@ function recipients(value: unknown, optional = false): string[] {
     return item.trim()
   })
 }
-export function mailDraft(r: DeviceRequest): MacMail {
+// Inline data only. Keep the entire request below the native bridge limit.
+type InlineFile = { name: string; bytes: number; data: string }
+export type StoredMail = Omit<MacMail, 'attachments'> & { attachments?: InlineFile[] }
+function inlineFiles(value: unknown): InlineFile[] | undefined {
+  if (!Array.isArray(value) || !value.length || value.length > 5) return
+  const names = new Set<string>()
+  const files: InlineFile[] = []
+  let total = 0
+  for (const raw of value) {
+    const { name, data } = record(raw)
+    if (Object.keys(record(raw)).length !== 2 || typeof name !== 'string' ||
+        !/^[a-z0-9_-][a-z0-9_ -]{0,95}\.(?:txt|pdf|png|jpe?g|csv)$/i.test(name) ||
+        names.has(name.toLowerCase()) || typeof data !== 'string' || !data || data.length > 131072) return
+    const bytes = Buffer.from(data, 'base64')
+    if (!bytes.length || bytes.toString('base64') !== data || (total += bytes.length) > 98304) return
+    names.add(name.toLowerCase())
+    files.push({ name, bytes: bytes.length, data })
+  }
+  return files
+}
+export function mailDraft(r: DeviceRequest): StoredMail {
   const args = r.args
   const subject = string(args.subject),
     body = string(args.body)
@@ -252,6 +282,7 @@ export function mailDraft(r: DeviceRequest): MacMail {
     profile: r.profile,
     to: recipients(args.to),
     cc: recipients(args.cc, true),
+    ...(args.attachments !== undefined && { attachments: inlineFiles(args.attachments) }),
     subject,
     body,
   }
@@ -359,6 +390,16 @@ export function nativeReply(raw: unknown, request: DeviceRequest, scopes: string
   if (!result || typeof result !== 'object' || Array.isArray(result) || !fits(result, 60000))
     return failed('The result was too large or unavailable. Try narrowing your search.')
   const fields = record(result)
+  if (op === 'music.control' || op === 'music.now') {
+    if (op === 'music.control' && !scopes.includes('control')) return unavailable('Playback controls are off.')
+    if (!scopes.includes('nowPlaying')) return op === 'music.control'
+      ? { status: 'done', result: { action: string(args.action).toLowerCase() } }
+      : unavailable('Song details are off.')
+    const state = string(fields.state)
+    if (!['playing', 'paused', 'stopped'].includes(state)) return failed('Check playback in Music.')
+    const item = pick(fields.item, ['title', 'artist', 'album', 'duration_s', 'position_s'])
+    return { status: 'done', result: { state, ...(typeof item.title === 'string' ? { item } : {}) } }
+  }
   if (op === 'contacts.search') return list(fields, 'contacts', 10, (row) => contact(row, scopes))
   if (op === 'photos.search') return list(fields, 'photos', 50, photo)
   if (op === 'calendar.list') return list(fields, 'events', 100, (row) => pick(row, eventFields), 'calendars')

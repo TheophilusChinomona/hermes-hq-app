@@ -1,3 +1,4 @@
+import {groupMemoText} from '../src/shared/voiceMemo'
 import {handle,seatId,truncate,type AppRoom,type Seat,type Entry} from './groupMirror'
 import {string} from '../src/shared/identity'
 
@@ -63,7 +64,7 @@ export function formatPrompt(room:AppRoom,member:Seat,thread:string,delta:Entry[
     const user=e.from.kind==='user'
     const self=!user&&e.from.name===member.name&&!e.from.source
     const label=clean(e.from.name)+(user?' (user)':self?' (you)':'')+(e.from.source?' ['+clean(e.from.source)+']':'')
-    const safe=truncate(e.text,8000).replace(/\[(?=\/?OUT-OF-BAND USER MESSAGE|CONTEXT COMPACTION|CONTEXT SUMMARY\]|PRIOR CONTEXT|Runtime note:|System note:|System:|SYSTEM\]|IMPORTANT:|Planning state preserved|ASYNC DELEGATION)/gi,'[member-quoted ')
+    const safe=truncate(user ? groupMemoText(e.text) ?? e.text : e.text,8000).replace(/\[(?=\/?OUT-OF-BAND USER MESSAGE|CONTEXT COMPACTION|CONTEXT SUMMARY\]|PRIOR CONTEXT|Runtime note:|System note:|System:|SYSTEM\]|IMPORTANT:|Planning state preserved|ASYNC DELEGATION)/gi,'[member-quoted ')
     const line='  '+(other?'[thread '+clean(threadOf(e))+'] ':'')+label+': '+safe.replace(/\n/g,'\n    ')
     if(size+line.length>32000)break
     result.unshift(line)

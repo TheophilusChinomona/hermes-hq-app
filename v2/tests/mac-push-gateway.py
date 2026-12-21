@@ -58,6 +58,7 @@ def check(directory, source):
     token = 'b' * 64
     device = 'fictional-mac'
     row = dict(token=token, topic=topic, environment='production', account='a' * 64, previews=False,
+               projectNotify=[dict(profile='jasper', session='quiet-chat')],
                kinds=dict(turnDone=True, approval=True, input=False, outside=True, task=True),
                seal=base64.b64encode(key).decode(), macProfiles={'jasper': 0, 'atlas': 2**53 - 1})
     for change in [dict(topic='other.app'), dict(topic='com.hqbot.desktop'), dict(environment='sandbox'),
@@ -84,6 +85,8 @@ def check(directory, source):
 
     sender._post = capture
     dispatcher = push.Dispatcher(store, sender_factory=lambda: sender)
+    assert not dispatcher.deliver(push.Push('turnDone', profile='jasper', session='quiet-chat'))
+    assert push.mac_delivery(store.devices()[0], push.Push('approval', profile='jasper', session='quiet-chat'), sender)
     assert dispatcher.deliver(push.Push('turnDone', profile='jasper', session='chat-1', text='fictional words')) == 1
     assert dispatcher.deliver(push.Push('approval', profile='jasper', session='chat-1', request='fictional')) == 1
     for kind, profile in [('turnDone', 'atlas'), ('turnDone', 'new'), ('task', 'jasper'), ('input', 'jasper')]:

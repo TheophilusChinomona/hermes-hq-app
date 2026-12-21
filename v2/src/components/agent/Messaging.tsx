@@ -194,6 +194,8 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
         .filter(Boolean),
     ),
   ]
+  const [generated, generate] = useState('')
+  const [receipt, reveal] = useState('')
   const [hasSecret, entered] = useState(false)
   const secret = useRef<HTMLInputElement>(null)
   const [review, confirm] = useState(false)
@@ -227,6 +229,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
   function reset() {
     if (secret.current) secret.current.value = ''
     start(undefined)
+    generate('')
     rename('')
     watch('')
     write('')
@@ -242,6 +245,9 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
   function begin(mode: EditMode, row?: Webhook) {
     reset()
     action.reset()
+    reveal('')
+    generate(mode === 'create' ? Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, '0')).join('') : '')
+    entered(mode === 'create')
     start({ mode, row })
     confirm(mode !== 'create')
     document.querySelector('.agent-scroll')?.scrollTo(0, 0)
@@ -268,10 +274,8 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                 secret: secret.current?.value || '',
               }
             : { ...meta, action: edit.mode }
-        if (secret.current) secret.current.value = ''
-        entered(false)
-        if (creating) confirm(false)
         const next = await window.hq.call('agentWebhooks', { profile, edit: change })
+        if (creating && generated && secret.current?.value === generated) reveal(generated)
         reset()
         receive(next)
         invalidate()
@@ -307,6 +311,11 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
         )}
       </div>
       <h3 className="agent-heading">Webhooks</h3>
+      {receipt && <Section title={'Signing secret · @' + profile}>
+        <p>Save this secret at the sender. You can’t retrieve it after closing.</p>
+        <input className="field" aria-label="One-time signing secret" readOnly value={receipt} onFocus={e => e.target.select()} />
+        <button className="secondary" onClick={() => reveal('')}>Done</button>
+      </Section>}
       <p className="agent-note">
         Incoming events for <strong>@{profile}</strong>.{' '}
         {data?.immediate
@@ -362,14 +371,15 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                   <input
                     type="password"
                     ref={secret}
+                    defaultValue={generated}
                     className="field"
                     aria-label="Webhook signing secret"
                     autoComplete="new-password"
                     spellCheck={false}
-                    onChange={(e) => entered(!!e.currentTarget.value.trim())}
+                    onChange={(e) => { generate(''); entered(!!e.currentTarget.value.trim()) }}
                   />
                 </label>
-                <small>Use the same secret at the sender. You won’t see it here again.</small>
+                <small>{generated ? 'HQ generated a signing secret. Save it after creation or replace it here.' : 'Use the same secret at the sender.'}</small>
                 <label>
                   Event names
                   <input
@@ -528,6 +538,16 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
               >
                 Webhook platform
               </Row>
+              {!data.enabled && !data.locked && <Row detail={data.items.some(r => r.enabled && !r.signed)
+                ? 'Review unsigned routes before enabling the receiver.'
+                : 'Enable the receiver for @' + profile + '. Enabled routes can trigger Bot runs and deliveries. Hermes may restart the gateway.'}
+                right={<button className="primary" disabled={action.busy || data.items.some(r => r.enabled && !r.signed)} onClick={() => void action.run(async () => {
+                  const next = await window.hq.call('agentWebhooks', { profile, edit: {
+                    name: 'webhooks', confirm: 'webhooks', action: 'receiver', revision: data.revision,
+                  } })
+                  receive(next)
+                  invalidate()
+                })}>Turn On Webhooks</button>}>Receive signed events</Row>}
             </Section>
             <div className="agent-filters">
               <AgentSearch label="Search webhooks" value={query} change={type} />

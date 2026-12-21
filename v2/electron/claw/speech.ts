@@ -25,6 +25,7 @@ export function wakePhrases(value: string) {
   return triggers
 }
 export async function speech(p: Page) {
+  p.watch('voicewake.changed', 'voicewake.routing.changed', 'config.changed', 'talk.mode', 'talk.voice.change')
   const base = await optionalConfig(p)
   await p.part('Speech', async () => {
     const data = await p.optional('tts.status')
@@ -89,6 +90,12 @@ export async function speech(p: Page) {
     if (!catalog && !base && !current && !voice) return
     const talk = record(base?.value.talk ?? at(current, 'config', 'talk')),
       rt = record(talk.realtime)
+    const providers = rows(at(catalog, 'realtime', 'providers'))
+    const active = providers.find(item => item.id === (rt.provider ?? at(catalog, 'realtime', 'activeProvider')))
+    const currentVoice = text(voice?.voice ?? voice?.speakerVoice ?? rt.speakerVoice)
+    const model = text(rt.model ?? active?.defaultModel)
+    const choices = strings(record(active?.voicesByModel)[model])
+    const voices = choices.length ? choices : strings(active?.voices)
     p.group('Live voice', [
       row(
         text(voice?.voice ?? voice?.speakerVoice ?? rt.speakerVoice) || 'Live voice',
@@ -96,7 +103,7 @@ export async function speech(p: Page) {
         p.operation(
           'Set live voice',
           'talk.voice.set',
-          [textField('voice', 'Voice', voice?.voice ?? voice?.speakerVoice)],
+          [voices.length ? pick('voice', 'Voice', voices, currentVoice) : textField('voice', 'Voice', currentVoice)],
           'Change the active voice for Talk.',
           (v) => ({ voice: v.voice }),
           { grant: 'talk' },
@@ -130,7 +137,7 @@ export async function speech(p: Page) {
           }),
         ),
       ),
-      ...rows(at(catalog, 'realtime', 'providers')).map((item) =>
+      ...providers.map((item) =>
         row(
           label(item, 'label', 'id'),
           parts(
@@ -142,6 +149,19 @@ export async function speech(p: Page) {
         ),
       ),
     ])
+    for (const provider of providers) {
+      const id = text(provider.id)
+      if (!id || !base) continue
+      const map = record(provider.voicesByModel)
+      p.group(label(provider,'label','id') + ' models',
+        [...new Set([...strings(provider.models), ...Object.keys(map)])].map(name => {
+          const options = strings(map[name]).length ? strings(map[name]) : strings(provider.voices)
+          return !!options.length && row(name, options.join(', '), patch(p, base, 'Choose model and voice',
+            'Use ' + id + ' with ' + name + ' for real-time speech.',
+            [pick('voice','Speaker voice',options, currentVoice)],
+            v=>({talk:{realtime:{provider:id,model:name,speakerVoice:v.voice}}})))
+        }))
+    }
     if (base)
       p.group('Talk accounts', [
         row(

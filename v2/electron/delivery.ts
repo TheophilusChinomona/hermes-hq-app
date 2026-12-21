@@ -10,14 +10,14 @@ import { type Recovery, type SendEvidence, sendDigest } from './recovery'
  * A cancelled request is not evidence that the Bot processed the message. */
 export function acknowledged(entry:SendEvidence,receipt:PromptReceiptResult){
   return !!entry.admission && receipt?.admission_id===entry.admission &&
-    receipt.ref?.session_id===entry.sid &&
+    receipt.ref?.session_id===entry.sid && (!receipt.ref.profile_id || receipt.ref.profile_id===entry.profile) &&
     (receipt.status==='queued'||receipt.status==='started'||(receipt.status==='terminal' &&
       !['cancelled','canceled','rejected','expired','superseded','replaced'].includes(receipt.outcome??'')))
 }
 
 // The same short message may occur many times. Ignore copied rows from
 // compaction and never retire two recovery entries based on a single echo.
-export function delivered(entries:SendEvidence[],rows:StoredTranscriptRow[]){
+export function delivered(entries:SendEvidence[],rows:StoredTranscriptRow[],doubtful=new Set<string>()){
   const accepted=new Set<string>()
   const candidates=new Map<number,SendEvidence[]>()
   for(const row of rows){
@@ -31,42 +31,58 @@ export function delivered(entries:SendEvidence[],rows:StoredTranscriptRow[]){
     const body=string(row.text)||string(row.content)
     const digest=body&&sendDigest(body)
     for(const entry of entries){
-      if(input||admission&&entry.admission){
-        if(input?input===entry.id:admission===entry.admission)accepted.add(entry.id)
+      if(input||admission){
+        if (input && input !== entry.id) continue
+        if (admission && entry.admission && admission !== entry.admission) continue
+        if (input || admission === entry.admission) accepted.add(entry.id)
         continue
       }
-      if(!digest||!at||n<=(entry.after??0))continue
+      if(!digest||n<=(entry.after??0))continue
+      // Current prompt.submit records have a digest of the submitted text and
+      // a stable input ID. The same words on another device prove nothing.
+      if (entry.submitted || entry.admission) {
+        if (digest === (entry.submitted ?? sendDigest(entry.text))) doubtful.add(entry.id)
+        continue
+      }
+      if (!at) continue
       // Compare gateway times when possible. Older recovery entries only have the device clock.
       if(entry.afterAt!==undefined ? at<=entry.afterAt : at<entry.time-(entry.after===undefined?0:60000))continue
       // Older journals don't have an exact digest for files or private cards.
-      if(!entry.submitted&&(entry.cardSource||entry.files.length))continue
-      if(digest!==(entry.submitted??sendDigest(entry.text)))continue
+      if(entry.cardSource||entry.files.length)continue
+      if(digest!==sendDigest(entry.text))continue
       candidates.set(n,[...candidates.get(n)??[],entry])
     }
   }
-  for(const possible of candidates.values())if(possible.length===1)accepted.add(possible[0].id)
+  for(const possible of candidates.values()){
+    if(possible.length===1)accepted.add(possible[0].id)
+    else for (const entry of possible) doubtful.add(entry.id)
+  }
   return accepted
 }
 
+class IncompleteHistory extends Error {}
+
 export class Delivery{
   constructor(private journal:Recovery,private hermes:Pick<Hermes,'client'>,private rooms:Pick<AppGroups,'rpc'>){}
-  private async matches(profile:string,sid:string,entries:SendEvidence[],manual:boolean){
+  private async matches(profile:string,sid:string,entries:SendEvidence[],only?:string){
+    const manual = !!only
     const result=new Set<string>()
     if(profile.startsWith('room:')){
       if(profile!=='room:'+sid)throw Error('Choose the original group.')
       const state=await this.rooms.rpc('default','groups.state',{room_id:sid}) as GroupsStateResult
       if(state.room?.room_id!==sid||state.room.disbanded_at)throw Error('This group is no longer available.')
       let until=state.room.latest_seq??0
-      for(let i=0;i<(manual?10:1);i++){
+      for(let i=0;i<(manual?25:1);i++){
         const since_seq=Math.max(0,until-180)
         const log=await this.rooms.rpc('default','groups.log',{room_id:sid,since_seq,limit:180}) as GroupsLogResult
         for(const e of log.events){
           if((!e.room_id||e.room_id===sid)&&e.actor?.kind==='user'&&['message.user','message'].includes(e.kind)&&
             entries.some(r=>r.id===e.event_id))result.add(e.event_id)
         }
-        if(!since_seq||result.size===entries.length)break
+        if(!since_seq||result.size===entries.length||only&&result.has(only))return result
         until=since_seq
       }
+      if (manual) throw new IncompleteHistory()
       return result
     }
     const client=this.hermes.client(profile)
@@ -77,27 +93,30 @@ export class Delivery{
         if(acknowledged(item,ack))result.add(item.id)
       }catch{/* An expired receipt can still have a stored turn. */}
     }
-    if(result.size===entries.length)return result
+    if(this.hermes.client(profile)!==client)throw Error('The connection changed. Check delivery again.')
+    if(result.size===entries.length||only&&result.has(only))return result
     const cursors=new Set<string>()
     let cursor:string|undefined
+    let complete = false
+    const doubtful = new Set<string>()
     // A long reply can push the original prompt off the first page before
     // reconnect. Use the same bounded search as Check delivery, stopping at
     // the rows already visible when the outstanding messages were sent.
-    for(let i=0;i<10;i++){
-      const history=await readTranscriptPage(client,sid,90,cursor)
-      if(history.session_id&&history.session_id!==sid)throw Error('The returned conversation changed. Check the original chat.')
+    for(let i=0;i<25;i++){
+      const history=await readTranscriptPage(client,sid,120,cursor)
+      if(history.session_id!==sid)throw Error('The returned conversation changed. Check the original chat.')
       if(history.reset||history.available===false)break
-      for(const id of delivered(entries,history.rows))result.add(id)
-      if(!history.next_cursor||result.size===entries.length||cursors.has(history.next_cursor))break
-      if (!manual) {
-        const oldest = history.rows.reduce((min, { row_id }) =>
-          row_id != null && row_id > 0 ? Math.min(min, row_id) : min, Infinity)
-        if (entries.every(e => result.has(e.id) || (e.after !== undefined && oldest <= e.after))) break
-      }
+      for(const id of delivered(entries,history.rows,doubtful))result.add(id)
+      const oldest = history.rows.reduce((min, { row_id }) =>
+        row_id != null && row_id > 0 ? Math.min(min, row_id) : min, Infinity)
+      complete = !history.next_cursor || entries.every(e =>
+        (only && e.id !== only) || result.has(e.id) || (e.after !== undefined && oldest <= e.after))
+      if (complete || !history.next_cursor || cursors.has(history.next_cursor)) break
       cursor=history.next_cursor
       cursors.add(cursor)
     }
     if(this.hermes.client(profile)!==client) throw Error('The connection changed. Check delivery again.')
+    if (only && (!complete || (doubtful.has(only) && !result.has(only)))) throw new IncompleteHistory()
     return result
   }
   async review(profile:string,sid:string,only?:string):Promise<DeliveryReview>{
@@ -105,7 +124,7 @@ export class Delivery{
     if(!sid)return review
     const entries=this.journal.evidence(profile,sid)
     if(!entries.length)return review
-    const matched=await this.matches(profile,sid,entries,!!only).catch((error)=>{
+    const matched=await this.matches(profile,sid,entries,only).catch((error)=>{
       if(only)throw error
       return new Set<string>()
     })
@@ -124,10 +143,17 @@ export class Delivery{
     }
     return review
   }
-  async check(profile:string,id:string):Promise<'accepted'|'unconfirmed'> {
+  async check(profile:string,id:string):Promise<'accepted'|'unconfirmed'|'uncertain'> {
     const item=this.journal.list().find(row=>row.profile===profile&&row.id===id)
-    if(!item?.sid)return 'unconfirmed'
-    const result=await this.review(profile,item.sid,id)
-    return result.accepted.includes(id)?'accepted':'unconfirmed'
+    if(!item?.sid)return 'uncertain'
+    try {
+      const result=await this.review(profile,item.sid,id)
+      if(result.accepted.includes(id))return 'accepted'
+      return this.journal.evidence(profile,item.sid).some(e => e.id === id && e.time === item.time)
+        ? 'unconfirmed' : 'uncertain'
+    } catch (error) {
+      if (error instanceof IncompleteHistory) return 'uncertain'
+      throw error
+    }
   }
 }

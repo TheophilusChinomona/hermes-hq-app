@@ -24,6 +24,7 @@ export type ShellRequest=
  |{action:'attach'|'resize';page:string;key:string;size:ShellSize}
  |{action:'consumed';page:string;key:string;bytes:number}
  |{action:'keys';page:string;key:string;bytes:Uint8Array}
+ |{action:'move';page:string;key:string;by:-1|1}
  |{action:'rename';page:string;key:string;name:string}
  |{action:'select'|'end'|'remove';page:string;key:string}
 export type ShellPhase='connecting'|'retrying'|'connected'|'stopped'|'ended'
@@ -53,6 +54,17 @@ export function pasteText(text:string){
  // A paste can include an escape that ends bracketed paste mode, or hidden
  // control keys. Only accept printable text, tabs and reviewed newlines.
  return text.replace(/\r\n?/g,'\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,'')
+}
+
+// Queries never read the clipboard. Only plain text can be offered for review.
+export function shellCopyOffer(payload:string){
+ if(payload.length>87386 || !/^c?;[a-zA-Z0-9+/]+={0,2}$/.test(payload))return
+ try{
+  const binary=atob(payload.slice(payload.indexOf(';')+1))
+  if(!binary.length||binary.length>maxKeys)return
+  const value=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(binary,ch=>ch.charCodeAt(0)))
+  if(value && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value))return value
+ }catch{ /* Ignore malformed base64 or non-text output. */ }
 }
 
 export const terminalKeys=[['Esc','\x1b'],['Tab','\t'],['←','\x1b[D'],['↑','\x1b[A'],['↓','\x1b[B'],['→','\x1b[C'],['Home','\x1b[H'],['End','\x1b[F']] as const

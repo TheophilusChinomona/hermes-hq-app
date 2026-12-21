@@ -181,3 +181,26 @@ test('GBrain corrections keep the reviewed source and sharing rules, and recall 
   assert.deepEqual(calls.at(-1)?.body, { auto_recall: true })
   await assert.rejects(submit({ profile, action: 'recall', enabled: false }), /confirm/)
 })
+
+import { GatewayHttpError } from '../electron/gatewayHttp'
+test('brief fallback preserves source and content, and never retries a permission failure', async () => {
+  for (const status of [400, 422, 403]) {
+    let calls = 0
+    const read = run(async request => {
+      calls++
+      assert.equal(request.query?.source_id, 'studio')
+      if (request.query?.brief) throw new GatewayHttpError(status)
+      return { ok: true, slug: 'art', compiled_truth: 'Summary', content: 'Full text',
+        neighbors: [{ slug: 'inks' }], backlinks: [{ slug: 'inks' }] }
+    })
+    const page = read({ profile, action: 'page', slug: 'art', sourceId: 'studio', brief: true })
+    if (status === 403) await assert.rejects(page)
+    else {
+      const result = await page
+      assert.equal(result.page?.text, 'Summary\n\nFull text')
+      assert.equal(result.links?.[0].slug, 'inks')
+      assert.equal(result.backlinks?.[0].slug, 'inks')
+    }
+    assert.equal(calls, status === 403 ? 1 : 2)
+  }
+})

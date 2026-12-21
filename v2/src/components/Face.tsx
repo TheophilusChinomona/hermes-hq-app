@@ -3,7 +3,8 @@ import { observeBlink } from './faceBlink'
 import { memo, useId, useEffect, useState, type CSSProperties } from 'react'
 import { faceActivity, type FaceActivity } from '../shared/faceActivity'
 import type { Bot, Face as Appearance, Thread } from '../shared/types'
-import { hash, mainBotProfile } from '../shared/identity'
+import { hash } from '../shared/identity'
+import { localMainBot } from '../shared/mainBot'
 import { useHQ } from '../store'
 import { inkEyes, inkFill } from '../hq/heads/hq'
 import { INK } from '../hq/heads/robot'
@@ -118,7 +119,7 @@ export const Face = memo(function Face({
 }) {
   const { shape, color, image } = bot
   const automatic = bot.usesDefaultFace && bot.id && !image && size >= 32
-  const main = useHQ((s) => (automatic ? mainBotProfile(s.bots, s.prefs.newChatKey?.profile) === bot.id : false))
+  const main = useHQ((s) => (automatic ? localMainBot(s) === bot.id : false))
   const id = useId()
   const [, refresh] = useState(0)
   const until = explicitPose !== undefined ? undefined : thread?.faceResult?.until

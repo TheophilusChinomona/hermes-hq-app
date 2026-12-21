@@ -1,17 +1,18 @@
+import { FieldDictation } from './FieldDictation'
+import {OnePassword} from './agent/OnePassword'
+import type { ManagerResponse } from '../../electron/onePassword'
 import {available,moveToThread} from '../sideThreads'
 import {canQueueToThread} from '../shared/threads'
 import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, Check, ChevronDown, ChevronUp, CircleHelp, Pencil, ShieldCheck, X } from 'lucide-react'
 import type { Question, Thread } from '../shared/types'
 import { get, loadChat, toast, toggle, update, useHQ } from '../store'
-import { hasQuestionContext, questionParts, promptReview, readableChoice,insertReceipt,bareChoice,pendingClarifyCall } from '../shared/questions'
+import { explainFirst, hasQuestionContext, questionParts, promptReview, readableChoice,insertReceipt,bareChoice,pendingClarifyCall } from '../shared/questions'
 import { composerMessage } from '../shared/backgroundText'
 import { canCancelQueuedMessage, withoutQueuedMessage } from '../shared/messages'
 import { decisionMark, requestText } from '../shared/conversationText'
 import { Button, Spinner } from './ui'
 import { DismissQuestion } from './QuestionDismissal'
-
-const explainFirst = 'Please explain the context and options in chat first before asking me to choose.'
 
 function QuestionHeading({ text }: { text: string }) {
   const { context, title } = questionParts(text)
@@ -25,6 +26,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
   const key = chatKey ?? get().key
   const review = promptReview(q)
   const reviewKey = JSON.stringify([t.profile, t.sid, q.frame, review])
+  const [manager, showManager]=useState<{frame:string;status:NonNullable<ManagerResponse['status']>}>()
   const [secret, protect] = useState('')
   const [identifier,identify]=useState('')
   const [reviewed,ready]=useState('')
@@ -102,14 +104,15 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
     )
   }
   const complete = q.questions?.every((item) =>
-    Object.hasOwn(q.locked??{},item.qid) || (item.multi_select ? multi(item.qid, answers[item.qid]).length > 0 : !!answers[item.qid]?.trim()),
+    item.optional || Object.hasOwn(q.locked??{},item.qid) || (item.multi_select ? multi(item.qid, answers[item.qid]).length > 0 : !!answers[item.qid]?.trim()),
   )
-  const canExplain = clarify && !answer && !Object.values(answers).some(Boolean) &&
+  const canExplain = !claw && clarify && !answer && !Object.values(answers).some(Boolean) &&
     !Object.values(picks).some(items => items.length) && !Object.keys(q.locked ?? {}).length
   const submit = async (
     value: string,
     lock?: { qid: string; answer: string | null },
     action?: 'dismiss' | 'explain' | 'mac',
+    managerTicket?:string,
   ) => {
     const dismiss = action === 'dismiss'
     if (action === 'explain' && !canExplain) return
@@ -128,6 +131,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
         ...(dismiss ? { dismiss: true, dismissedCall: pendingClarifyCall(t.rows, q) } : {}),
         lock,
         nativeInput: action === 'mac' || undefined,
+        managerTicket,
         profile: t.profile,
         id: q.id,
         sid: t.sid,
@@ -210,6 +214,19 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
         {count>1 && <button className="link" disabled={sending} onClick={rotate}>Next request · {count}</button>}
         <Button plain icon={ChevronDown} label="Minimize request" disabled={sending||dictating} onClick={toggleSize} />
       </div>
+      {q.rpc && q.frame && !claw && !busy && (q.onePasswordUnlock || q.vaultOrigin) && (
+        manager?.frame===q.frame ? <OnePassword profile={t.profile} status={manager.status} close={()=>showManager(undefined)}
+          prompt={{frame:q.frame,origin:q.vaultOrigin,finish:ticket=>void submit('',undefined,undefined,ticket)}}/> :
+          <button type="button" className="link" onClick={async()=>{
+            const frame=q.frame!
+            try {
+              const {status}=await window.hq.call('onePassword',{profile:t.profile,action:'status'})
+              if(!status?.supported || (q.vaultOrigin && (!status.connected || !status.move || !status.password)))
+                throw Error('This gateway cannot complete that request through 1Password.')
+              if(get().threads[key]?.prompts[0]?.frame===frame)showManager({frame,status})
+            } catch(e){toast(e)}
+          }}>{q.vaultOrigin?'Move login in 1Password…':'Allow access through 1Password…'}</button>
+      )}
       {clarify ? <>
         {sending && <Spinner />}
         {(q.detail || q.toolExplanation) && <p className="question-context">{q.detail || q.toolExplanation}</p>}
@@ -262,6 +279,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
           ):(
             <div key={item.qid}>
               <QuestionHeading text={item.question} />
+              {item.optional && <small>Optional</small>}
               {item.multi_select && <small>Choose any that apply.</small>}
               <div className="prompt-options">
                 {item.choices?.map((choice) =>
@@ -280,15 +298,17 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                   ),
                 )}
               </div>
-              <input
+              {!item.closed && <input
                 disabled={busy}
                 aria-label={item.question}
                 className="field"
                 value={answers[item.qid] || ''}
                 placeholder="Your answer"
                 onChange={(e) => setAnswers({ ...answers, [item.qid]: e.target.value })}
-              />
-              {q.rpc && (q.questions?.length||0)>1 && <div className="prompt-options">
+              />}
+              {clarify && !secure && !item.closed && <FieldDictation key={reviewKey + item.qid} profile={t.profile}
+                disabled={busy} append={text => setAnswers({...answers, [item.qid]: [answers[item.qid], text].filter(Boolean).join(' ')})} />}
+              {!claw && q.rpc && (q.questions?.length||0)>1 && <div className="prompt-options">
                 <button className="secondary" type="button" disabled={busy || (item.multi_select ? !multi(item.qid,answers[item.qid]).length:!answers[item.qid]?.trim())}
                   onClick={()=>void submit('',{qid:item.qid,answer:item.multi_select?JSON.stringify(multi(item.qid,answers[item.qid])):answers[item.qid]})}>Save answer</button>
                 <button className="link" disabled={busy} type="button" onClick={()=>void submit('',{qid:item.qid,answer:null})}>Skip question</button>
@@ -355,6 +375,8 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                   }}
                 >
                   {q.protectedKind==='save' && <input className="field" autoComplete="off" disabled={busy} value={identifier} onChange={e=>identify(e.target.value)} aria-label="Login name" placeholder="Login name"/>}
+                  {clarify && !secure && !q.questions && <FieldDictation key={reviewKey} profile={t.profile}
+                    disabled={busy} append={text => setAnswer([answer, text].filter(Boolean).join(' '))} />}
                   {!q.questions && (
                     <input
                       aria-label={q.protectedKind==='code'?'Verification code':secure ? 'Secure response' : 'Your answer'}

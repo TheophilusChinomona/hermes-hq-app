@@ -80,11 +80,31 @@ export function remoteMessaging(http: GatewayHttp, owner: (profile: string) => s
               locked: f.locked === true || f.managed === true,
             })),
         }))
-      return { items, revision: revision([data.signature, items]), optional: [], remote: true }
+      const catalog = rows(data.available)
+      const optional = catalog.filter(p => platformKey(string(p.name)) &&
+        catalog.filter(row => row.name === p.name).length === 1).map(p => ({
+          name: string(p.name), title: plain(p.title, 160), summary: plain(p.summary),
+          disclosure: plain(p.disclosure, 4000),
+          blocked: data.managed === true || !!p.blocked || string(p.disclosure).length > 4000,
+        }))
+      return { items, revision: revision([data.signature, items, catalog]), optional, remote: true }
     }
     return execute(edit, async () => {
       const current = await read()
       if (!edit) return current
+      if (edit.install === true) {
+        const selected = current.optional.find(p => p.name === edit.id)
+        if (!selected || selected.blocked || edit.confirm !== selected.name || edit.revision !== current.revision)
+          throw Error(stale)
+        const result = await run({ ...request, method: 'POST', timeout: 300000,
+          path: '/api/messaging/catalog/' + encodeURIComponent(selected.name) + '/install', body: {} })
+        requireCurrent(result.ok === true && (!result.plugin_name || result.plugin_name === selected.name))
+        const next = await read()
+        const platforms = strings(result.platforms)
+        if (!next.items.some(p => platforms.includes(p.id) || p.id === selected.name))
+          throw Error('Installation reported success. Refresh the channel list before trying again.')
+        return next
+      }
       const p = current.items.find((x) => x.id === edit.id)
       if (!p || p.shared || p.managed || edit.confirm !== p.id || edit.revision !== current.revision)
         throw Error(stale)
@@ -129,7 +149,9 @@ export function remoteMessaging(http: GatewayHttp, owner: (profile: string) => s
         remove.some((k) => row.fields.some((f) => f.key === k && f.present))
       )
         throw Error('Could not verify the saved channel. Refresh before trying again.')
-      return { ...next, applied: result.hot_served === true }
+      const live = record(result.live)
+      return { ...next, applied: (live.applied ?? result.hot_served) === true,
+        needsCredentials: string(live.state).trim().toLowerCase() === 'not_configured' }
     })
   }
 
@@ -227,6 +249,14 @@ export function remoteMessaging(http: GatewayHttp, owner: (profile: string) => s
         edit.revision !== current.revision
       )
         throw Error(stale)
+      if (action === 'receiver') {
+        requireCurrent(!current.enabled && name === 'webhooks' && !current.items.some(item => item.enabled && !item.signed))
+        const response = await run({ ...request, method: 'POST', path: request.path + '/enable', body: {} })
+        const next = await read()
+        if (response.ok === false || !next.enabled)
+          throw Error('Webhooks are not active yet. Check the gateway restart status and refresh.')
+        return next
+      }
       const existing = current.items.find((i) => i.name === name)
       if (edit.action === 'create') {
         const {

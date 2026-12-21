@@ -1,7 +1,16 @@
 import AppKit
 import SwiftUI
+import Darwin
+
+struct ShareOption: Decodable, Identifiable {
+    let id: String
+    let label: String
+}
 
 @MainActor final class ShareSelection: ObservableObject {
+    @Published var choices: [ShareOption] = []
+    @Published var choice = ""
+    @Published var finding = false
     @Published var message = ""
     @Published var files: [SharePayload] = []
     @Published var skipped = 0
@@ -19,12 +28,24 @@ import SwiftUI
 private struct SharePreview: View {
     @ObservedObject var model: ShareSelection
     var cancel: () -> Void
+    var choose: () -> Void
     var proceed: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Share with a Bot").font(.headline)
-            Text("Choose a gateway and Bot in \(model.appName), then review your draft.")
+            if model.choices.isEmpty {
+                Button(model.finding ? "Finding chats…" : "Choose from open gateways…", action: choose)
+                    .disabled(model.loading || model.sending || model.finding || model.unavailable)
+            } else {
+                Picker("Destination", selection: $model.choice) {
+                    Text("Choose in \(model.appName)").tag("")
+                    ForEach(model.choices) { option in
+                        Text(option.label).tag(option.id)
+                    }
+                }.disabled(model.sending)
+            }
+            Text("Continue to review in \(model.appName). Nothing is sent yet.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if model.loading {
                 ProgressView("Preparing items…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,7 +85,7 @@ private struct SharePreview: View {
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                 Button("Continue", action: proceed).keyboardShortcut(.defaultAction).disabled(!model.canContinue)
             }
-        }.padding(18).frame(width: 420, height: 395)
+        }.padding(18).frame(width: 420, height: 440)
     }
 }
 
@@ -76,6 +97,7 @@ final class ShareViewController: NSViewController {
     private let model = ShareSelection()
     private var observers: [NSObjectProtocol] = []
     private var work: Task<Void, Never>?
+    private var lookup: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var folder: URL?
     private var document: URL?
@@ -92,9 +114,10 @@ final class ShareViewController: NSViewController {
             model.appName = name
         }
         let sheet = SharePreview(model: model, cancel: { [weak self] in self?.close(false) },
+                                 choose: { [weak self] in self?.chooseChat() },
                                  proceed: { [weak self] in self?.handoff() })
         view = NSHostingView(rootView: sheet)
-        preferredContentSize = NSSize(width: 420, height: 395)
+        preferredContentSize = NSSize(width: 420, height: 440)
     }
 
     override func viewDidAppear() {
@@ -119,8 +142,51 @@ final class ShareViewController: NSViewController {
         }
     }
 
+    private func chooseChat() {
+        guard let folder, !closed, !model.finding, !model.sending else { return }
+        model.finding = true
+        model.failure = ""
+        lookup = Task {
+            defer { model.finding = false }
+            let request = folder.appendingPathComponent("HQBot-Picker-" + UUID().uuidString + ".hqshare")
+            do {
+                let fd = Darwin.open(request.path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0o600)
+                guard fd >= 0 else { throw ShareProblem.transport }
+                defer {
+                    Darwin.close(fd)
+                    try? FileManager.default.removeItem(at: request)
+                }
+                var lock = flock()
+                lock.l_type = Int16(F_WRLCK)
+                lock.l_whence = Int16(SEEK_SET)
+                guard fcntl(fd, F_SETLK, &lock) == 0 else { throw ShareProblem.transport }
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = false
+                config.addsToRecentItems = false
+                _ = try await NSWorkspace.shared.open([request], withApplicationAt: parentURL, configuration: config)
+                let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+                for _ in 0..<80 {
+                    try Task.checkCancellation()
+                    try file.seek(toOffset: 0)
+                    if let bytes = try file.read(upToCount: 250001),
+                       let rows = try? JSONDecoder().decode([ShareOption].self, from: bytes) {
+                        guard !rows.isEmpty else { break }
+                        model.choices = rows
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(125))
+                }
+                throw ShareProblem.transport
+            } catch {
+                if !Task.isCancelled { model.failure = "No chats available. Continue to choose in the app." }
+            }
+        }
+    }
+
     private func handoff() {
         guard let folder, !closed, model.canContinue else { return }
+        lookup?.cancel()
+        let choice = model.choice.isEmpty ? nil : model.choice
         let id = UUID(), message = model.message, files = model.files
         ticket = id
         model.sending = true
@@ -132,7 +198,7 @@ final class ShareViewController: NSViewController {
                     throw ShareProblem.transport
                 }
                 let writing = Task.detached(priority: .userInitiated) {
-                    try SharePayload.write(message: message, files: files, folder: folder, ticket: id)
+                    try SharePayload.write(message: message, files: files, folder: folder, ticket: id, choice: choice)
                 }
                 let doc = try await withTaskCancellationHandler {
                     try await writing.value
@@ -177,6 +243,7 @@ final class ShareViewController: NSViewController {
 
     private func fail(_ problem: ShareProblem = .transport) {
         endHandoff()
+        model.choice = ""
         model.failure = problem.localizedDescription
         model.sending = false
     }
@@ -184,6 +251,7 @@ final class ShareViewController: NSViewController {
     private func close(_ received: Bool) {
         guard !closed else { return }
         closed = true
+        lookup?.cancel()
         work?.cancel()
         endHandoff()
         if let folder { try? FileManager.default.removeItem(at: folder) }

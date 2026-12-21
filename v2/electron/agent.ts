@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { toBot } from '../src/shared/identity'
 import type { AgentOps } from '../src/shared/agent'
 import { normalizeTask, normalizeTaskList, serializeTaskFields } from '../src/shared/tasks'
-import { normalizePage } from '../src/shared/taskActions'
+import { validPageId, normalizePage } from '../src/shared/taskActions'
 import { taskChange } from './taskChanges'
 import type { Profiles } from './profiles'
 import { localCommand, localSource, validProfile } from './connection'
@@ -193,7 +193,7 @@ export function agentOperations(profiles: Profiles) {
         }),
       ),
     taskPage: async ({ profile, id }) => {
-      if (typeof id !== 'string' || !id || id.length > 128 || id.startsWith('goal:'))
+      if (!validPageId(id))
         throw new Error('Select a task.')
       return normalizePage(await call(profiles, 'taskPage', { profile: taskHome(profile), id }))
     },

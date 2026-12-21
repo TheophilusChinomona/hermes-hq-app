@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { cardMove } from '../../shared/workCapture'
+import { FieldDictation } from '../FieldDictation'
+import { useEffect, useState, useRef } from 'react'
 import {
   Archive,
   ArrowLeft,
@@ -27,6 +29,7 @@ type Props = Pick<FeatureProps, 'protect'> & {
   back: () => void
   onArchive: (task: TaskDetail) => void
   follow: (id: string) => void
+  drop?: { status: string; lane: string }
   estimates: Estimates
 }
 const labels: Record<TaskChange['action'], string> = {
@@ -55,7 +58,7 @@ export function RestoreDetails({ lane }: { lane: string }) {
   )
 }
 
-export function Task({ profile, board, id, back, onArchive, protect, follow, estimates }: Props) {
+export function Task({ profile, board, id, back, onArchive, protect, follow, estimates, drop }: Props) {
   const scope = { profile, board, id }
   const data = useResource(() => window.hq.call('agentTask', scope), [profile, board, id])
   const bots = useHQ((s) => (s.bots.length ? s.bots : s.localBots))
@@ -69,6 +72,15 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
     if (change) protect('task')
     return () => protect()
   }, [change, protect])
+  const pendingDrop = useRef(drop)
+  useEffect(() => {
+    if (!task || !pendingDrop.current) return
+    const { status, lane } = pendingDrop.current
+    pendingDrop.current = undefined
+    const draft = status === task.status && cardMove(task, lane)
+    if (draft) edit(draft)
+    else toast('This move is unavailable. Check the current stage and dependencies.')
+  }, [task])
   if (!task)
     return (
       <>
@@ -261,6 +273,9 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                 : 'Hermes can immediately dispatch this task to a worker. Model and tool charges may apply.'}
             </p>
           )}
+          {change.action === 'comment' && <FieldDictation key={JSON.stringify(scope)} profile={profile}
+            disabled={!!action.busy} append={text => edit(old => old?.action === 'comment'
+              ? { ...old, text: [old.text, text].filter(Boolean).join(' ').slice(0, 16000) } : old)} />}
           {change.action === 'reclaim' && (
             <p>
               This stops the running worker, releases its claim and makes the task eligible for another run.
@@ -415,7 +430,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
               .reverse()
               .map((c) => (
                 <Row key={c.id} detail={c.body}>
-                  {c.author} · {date(c.at)}
+                  {['desktop', 'user'].includes(c.author) ? 'You' : c.author} · {date(c.at)}
                 </Row>
               ))}
           </Section>

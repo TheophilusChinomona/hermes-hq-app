@@ -43,12 +43,16 @@ test('a screenshot stays scoped to its tool, opens at compact width, and an expi
 })
 test('setup opens a draft for the chosen Bot without installing or displacing the existing chat',async({hq:{server,page}})=>{
  server.display.installed=false
+ services(server,q=>q.path==='/api/plugins/hermes-hq-screen/health'?{installed:false}:404)
  await jasper(page)
  await page.locator('#composer').fill('Keep this here')
  await page.locator('.computer-card').click()
+ await page.getByRole('button',{name:'Check setup'}).click()
+ await expect(page.getByText('The Mac screen plugin is not loaded in this gateway.')).toBeVisible()
  await page.getByRole('button',{name:'Set up screen sharing'}).click()
  await page.getByRole('button',{name:'Review draft'}).click()
  await expect(page.locator('#composer')).toHaveValue(/set up live screen sharing/)
+ if(process.platform==='darwin')await expect(page.locator('.attachment-tray')).toContainText('hermes-hq-screen-setup.zip')
  expect(server.calls.some(c=>['prompt.submit','display.start','display.lease.acquire'].includes(c.method))).toBe(false)
  await page.getByTitle('Jasper',{exact:true}).click()
  await expect(page.locator('#composer')).toHaveValue('Keep this here')

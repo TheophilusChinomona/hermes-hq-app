@@ -13,17 +13,17 @@ const nativeNote =
   'Everything they asked for in it was already passed to you as it was said.'
 const endNote = ' Do not act on this message and do not answer it: reply with exactly NO_REPLY.)'
 const note =
-  '(From the app, for conversation history only. The speech below may include requests that were declined. [folded: none]' +
-  endNote
+  '(From the app, for conversation history only. The speech below may include requests that were declined.'
 const cutNote = '(The earlier part of a long voice chat is left out.)'
 const limit = 24000
 const mark = '[Voice chat transcript'
 export type VoiceRecord = { title: string; words: string; text: string; truncated: boolean }
 
 function recognized(line: string) {
-  if (line === note || line === nativeNote + endNote) return true
-  if (!line.startsWith(nativeNote) || !line.endsWith(endNote)) return false
-  const folded = line.slice(nativeNote.length, -endNote.length)
+  if (line === nativeNote + endNote) return true
+  const prefix = [nativeNote, note].find((p) => line.startsWith(p))
+  if (!prefix || !line.endsWith(endNote)) return false
+  const folded = line.slice(prefix.length, -endNote.length)
   return /^ \[folded: (?:none|[ua]:[0-9a-f]{8}(?:[+,][ua]:[0-9a-f]{8})*)\]$/.test(folded)
 }
 
@@ -59,7 +59,12 @@ export function voiceRecordTitle(raw: string) {
   return match[1] ? 'Voice Chat · ' + match[1] : 'Voice Chat'
 }
 
-export function makeVoiceRecord(turns: Spoken[], elapsed: number, truncated = false) {
+export function makeVoiceRecord(
+  turns: Spoken[],
+  elapsed: number,
+  truncated = false,
+  delegated: VoiceTurn[] = [],
+) {
   const settled: Spoken[] = []
   for (const { role, text } of turns) {
     const words = maskSecrets(text).replace(/\s+/gu, ' ').trim()
@@ -93,8 +98,15 @@ export function makeVoiceRecord(turns: Spoken[], elapsed: number, truncated = fa
     (minutes >= 60 ? Math.floor(minutes / 60) + ':' + pad(minutes % 60) : String(minutes)) +
     ':' +
     pad(seconds % 60)
+  // Only approved same-chat delegations whose exact words survived review
+  // can mark original rows. Truncated records explicitly disable folding.
+  const lines = body.map((line) => line.replace(/^User: /, 'You: ').replace(/^Voice assistant: /, 'Voice: '))
+  const tags = truncated
+    ? []
+    : delegated.filter((turn) => turn.users.length && turn.answers.length && heard(turn, lines)).map(turnTag)
+  const metadata = note + ' [folded: ' + (tags.join(',') || 'none') + ']' + endNote
   return parseVoiceRecord(
-    [mark + ' · ' + duration + ']', note, '', ...(truncated ? [cutNote] : []), ...body].join('\n'),
+    [mark + ' · ' + duration + ']', metadata, '', ...(truncated ? [cutNote] : []), ...body].join('\n'),
   )
 }
 
@@ -126,17 +138,46 @@ function tag(role: string, value: string) {
 // Keep files, cards, tools, actions, errors, reactions and threaded replies in
 // their own places. Unknown evidence added by newer clients stays visible too.
 const plainFields = new Set(['id', 'time', 'role', 'text', 'run', 'sourceId'])
-function plainSpeech(row: Message) {
-  if (!row.text || row.text.length > 1600 || /[\n\r/\\<>{}\[\]*`#|]|(?:^|\s)\S+\.\w{2,}\b/u.test(row.text))
+function plainSpeech(row: Message, text = row.text) {
+  if (!row.text || row.text.length > 1600 || /[\n\r/\\<>{}\[\]*`#|]|(?:^|\s)\S+\.\w{2,}\b/u.test(text))
     return false
   return Object.entries(row).every(
     ([key, value]) => plainFields.has(key) || !value || (Array.isArray(value) && !value.length),
   )
 }
 
-// Presentation only. Paged history, export, the original row IDs and the
-// messages available for actions are never rewritten. A hash alone is not
-// proof that a message was spoken: verify both texts against the record.
+export type VoiceTurn = { users: string[]; answers: string[] }
+const correction = '[Additional user correction]'
+function turnTag(turn: VoiceTurn) {
+  return [
+    ...turn.users.map((text) => tag('u', normalized(text))),
+    ...turn.answers.map((text) => tag('a', normalized(text))),
+  ].join('+')
+}
+
+function heard(turn: VoiceTurn, lines: string[]) {
+  const users = normalized(turn.users.join(' '))
+  const answers = normalized(turn.answers.join(' '))
+  if (!users || !answers) return false
+  // A steering correction can be spoken during the assistant's response.
+  // Compare both speakers in order, including the merged single-line form.
+  for (let start = 0; start < lines.length; start++) {
+    if (!lines[start].startsWith('You: ')) continue
+    let user = '',
+      answer = ''
+    for (const line of lines.slice(start, start + 12)) {
+      if (line.startsWith('You: ')) user = (user + ' ' + normalized(line.slice(5))).trim()
+      else if (line.startsWith('Voice: ')) answer = (answer + ' ' + normalized(line.slice(7))).trim()
+      else break
+      if (!users.startsWith(user) || !answers.startsWith(answer)) break
+      if (users === user && answers === answer) return true
+    }
+  }
+  return false
+}
+
+// Fold only complete, unambiguous plain turns for presentation. Original rows,
+// action targets, export and search stay intact. A hash alone never hides prose.
 export function foldVoiceTurns(
   rows: Message[],
   excluded: ReadonlySet<string>,
@@ -153,50 +194,45 @@ export function foldVoiceTurns(
       .split(':')
       .reduce((n, field) => n * 60 + Number(field), 0)
     if (!tags && !(duration > 0 && record.time)) continue
-    const spoken = new Set<string>()
-    const lines = record.text.split('\n\n')
-    for (let n = 1; n < lines.length - 1; n++) {
-      if (lines[n].startsWith('You: ') && lines[n + 1].startsWith('Voice: '))
-        spoken.add(normalized(lines[n].slice(5)) + '\n' + normalized(lines[n + 1].slice(7)))
-    }
-    const candidates = new Map<string, [Message, Message] | undefined>()
+    const lines = record.text.split('\n\n').slice(1)
+    const candidates = new Map<string, Message[] | undefined>()
     for (let j = i - 2; j >= Math.max(0, i - 200); j--) {
-      const user = rows[j],
-        reply = rows[j + 1]
+      const user = rows[j]
       if (user.voiceTitle) break
-      if (user.role !== 'user' || reply.role !== 'assistant' || rows[j + 2].role !== 'user') continue
-      if (user.text.length > 1600 || reply.text.length > 1600) continue
-      const prompt = normalized(user.text),
-        answer = normalized(reply.text)
-      const pair = prompt + '\n' + answer
-      if (!prompt || !answer || !spoken.has(pair)) continue
-      if (tags) {
-        if (!tags.has(tag('u', prompt) + '+' + tag('a', answer))) continue
-      } else if (
-        !prompt.includes(' ') ||
-        !user.time ||
-        !reply.time ||
-        user.time > reply.time ||
-        reply.time > record.time + 5000 ||
-        user.time < record.time - (duration + 5) * 1000
-      )
-        continue
-      if (
-        candidates.has(pair) ||
-        !plainSpeech(user) ||
-        !plainSpeech(reply) ||
-        excluded.has(user.id) ||
-        excluded.has(reply.id) ||
-        claimed.has(user.id) ||
-        claimed.has(reply.id)
-      ) {
-        candidates.set(pair, undefined)
-      } else candidates.set(pair, [user, reply])
+      if (user.role !== 'user') continue
+      const turn: VoiceTurn = { users: [], answers: [] }
+      let eligible = true
+      for (let k = j; k < i && k - j < (tags ? 12 : 2); k++) {
+        const row = rows[k]
+        if (row.voiceTitle || row.text.length > 1600 || (row.role !== 'user' && row.role !== 'assistant'))
+          break
+        const parts =
+          tags && row.role === 'user' ? row.text.split(correction).map((x) => x.trim()) : [row.text]
+        if (parts.some((x) => !normalized(x))) break
+        if (row.role === 'user') turn.users.push(...parts)
+        else turn.answers.push(row.text)
+        eligible &&= parts.every((part) => plainSpeech(row, part)) && !excluded.has(row.id)
+        if (row.role !== 'assistant' || rows[k + 1].role !== 'user') continue
+        const token = turnTag(turn)
+        if (tags) {
+          if (!tags.has(token)) continue
+        } else if (
+          !normalized(user.text).includes(' ') ||
+          !user.time ||
+          !row.time ||
+          user.time > row.time ||
+          row.time > record.time + 5000 ||
+          user.time < record.time - (duration + 5) * 1000
+        )
+          continue
+        if (!heard(turn, lines)) continue
+        candidates.set(token, eligible && !candidates.has(token) ? rows.slice(j, k + 1) : undefined)
+      }
     }
-    for (const pair of candidates.values()) {
-      if (!pair) continue
-      counts.set(record.id, (counts.get(record.id) ?? 0) + 2)
-      for (const row of pair) {
+    for (const group of candidates.values()) {
+      if (!group || group.some((row) => claimed.has(row.id))) continue
+      counts.set(record.id, (counts.get(record.id) ?? 0) + group.length)
+      for (const row of group) {
         claimed.add(row.id)
         if (!expanded.has(record.id)) hidden.add(row.id)
       }

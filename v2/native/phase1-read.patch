@@ -1,0 +1,123 @@
+--- a/HermesKit/Store/SessionWrite.swift
++++ b/HermesKit/Store/SessionWrite.swift
+@@ -33,6 +33,33 @@
+         var generation: Int?
+     }
+ 
++    /// A delayed read must never acknowledge a newer reply. Check activity and take
++    /// both guards from the same row. Never replay this intent on a fresh revision.
++    static func botRead(_ client: any GatewayClient, id: String, profile: String, through: Double) async throws {
++        let data = try await client.rest("GET", path(id), query: query(profile), body: nil)
++        let row = try JSONValue.parse(data)
++        guard (row["id"]?.string ?? row["session_id"]?.string) == id,
++              row["profile"]?.string == profile, row["archived"]?.bool != true,
++              (row["profile_name"]?.string ?? profile) == profile, row["last_read_at"] != nil,
++              let revision = whole(row["runtime_revision"]), let generation = whole(row["runtime_generation"]) else {
++            throw CancellationError()
++        }
++        if through >= 0 {
++            guard let activity = row["last_active"]?.double ?? row["last_active_at"]?.double,
++                  activity > 0, activity <= through + 0.001 else { throw CancellationError() }
++        }
++        let body: JSONValue = ["profile": .string(profile), "unread": .bool(through < 0),
++                               "request_id": .string(UUID().uuidString.lowercased()),
++                               "expected_revision": .number(Double(revision)),
++                               "expected_generation": .number(Double(generation))]
++        try Task.checkCancellation()
++        let response = try await client.rest("PATCH", path(id), query: query(profile), body: try body.encoded())
++        let result = try JSONValue.parse(response)
++        guard result["ok"]?.bool != false, (result["session_id"]?.string ?? id) == id else {
++            throw CancellationError()
++        }
++    }
++
+     /// `PATCH /api/sessions/{id}` with `fields` and the owner (`profile`) in the body and the query.
+     @discardableResult
+     static func patch(_ client: any GatewayClient, id: String, profile: String?, _ fields: [String: JSONValue]) async throws -> Data {
+--- a/HermesKit/Store/BotStore+ReadSync.swift
++++ b/HermesKit/Store/BotStore+ReadSync.swift
+@@ -32,8 +32,8 @@
+ }
+ 
+ extension BotStore {
+-    /// The slack between a message's own time and the chat's activity time (as `BotUnreadState.left`).
+-    static let readTolerance = 2.0
++    /// Allow one millisecond of timestamp rounding, matching the desktop read marker.
++    static let readTolerance = 0.001
+ 
+     func readShare(_ name: String) -> BotReadShare { device.readShare?[name] ?? BotReadShare() }
+ 
+@@ -113,7 +113,7 @@
+         Task { [weak self] in
+             var failure: (any Error)?
+             do {
+-                try await SessionWrite.patch(client, id: id, profile: name, ["unread": .bool(owed < 0)])
++                try await SessionWrite.botRead(client, id: id, profile: name, through: owed)
+             } catch {
+                 failure = error
+             }
+@@ -125,13 +125,17 @@
+         readWritesOut.remove(name)
+         guard !stopped else { return }
+         var share = readShare(name)
++        if share.owed != owed {
++            if share.owed != nil { sendOwedRead(name, retry: true) }
++            return
++        }
+         if let error {
+             if let refusal = error as? HTTPError {
+                 // The gateway answered: it won't take this. An older Hermes that refuses every edit while its gateway
+                 // owns the profile (SessionWrite's maintenance refusal), or one that doesn't know the field, is not
+                 // asked again this run; the dots stay this device's own, as before.
+                 AppLog.note("bots", "read sync \(name): the gateway refused the write (HTTP \(refusal.status))")
+-                if [405, 409, 422, 501].contains(refusal.status) { readShareRefused = true }
++                if [405, 422, 501].contains(refusal.status) || SessionWrite.isMaintenanceRefusal(refusal) { readShareRefused = true }
+                 // Back to what was known before this write (a 0 learnt earlier is not news again).
+                 share = BotReadShare(watermark: readPrior[name] ?? nil, owed: nil)
+             } else if error is CancellationError {
+--- a/Tests/ReadSync/ReadSyncGateway.swift
++++ b/Tests/ReadSync/ReadSyncGateway.swift
+@@ -111,6 +111,10 @@
+                                       "preview": "hi", "last_active": .number(chat.lastActive), "started_at": .number(Self.t0 - 3600),
+                                       "message_count": .number(Double(chat.count)), "source": "desktop", "pinned": false,
+                                       "hidden": .bool(chat.botChat), "is_active": false]
++        if chat.botChat {
++            o["runtime_revision"] = 7
++            o["runtime_generation"] = 2
++        }
+         if _tracks {
+             o["last_read_at"] = chat.readAt.map(JSONValue.number) ?? .null
+             o["unread"] = .bool(chat.readAt.map { chat.lastActive > $0 } ?? false)
+@@ -134,7 +138,13 @@
+         }
+         guard parts.count == 1 else { throw HTTPError(status: 404, body: nil) }
+         if method == "PATCH" {
+-            let unread = (try? JSONValue.parse(body ?? Data()))?["unread"]?.bool
++            let payload = try JSONValue.parse(body ?? Data())
++            if lock.withLock({ chats[id]?.botChat == true }) {
++                #expect(payload["expected_revision"] == 7)
++                #expect(payload["expected_generation"] == 2)
++                #expect(payload["request_id"]?.string?.isEmpty == false)
++            }
++            let unread = payload["unread"]?.bool
+             let (drops, refuses) = lock.withLock { (_dropsWrites, _refuses) }
+             if drops { throw URLError(.notConnectedToInternet) }
+             if let refuses { throw HTTPError(status: refuses, body: #"{"detail":"Exclusive maintenance refused"}"#) }
+--- a/Tests/ReadSync/ReadSyncBotTests.swift
++++ b/Tests/ReadSync/ReadSyncBotTests.swift
+@@ -32,6 +32,15 @@
+         for store in stores {
+             #expect(await BotsTest.waitUntil { store.phase == .full && store.readLearnsOut.isEmpty && store.readLearnQueue.isEmpty })
+         }
++    }
++
++    @Test func staleReadsCannotAcknowledgeANewerReply() async throws {
++        let hermes = gateway()
++        #expect(BotStore.readTolerance == 0.001)
++        await #expect(throws: CancellationError.self) {
++            try await SessionWrite.botRead(hermes.device(), id: "reg", profile: "herald", through: Self.t0 - 0.01)
++        }
++        #expect(hermes.patches.isEmpty)
+     }
+ 
+     @Test func aReadOnOneDeviceClearsTheDotOnTheOther() async throws {

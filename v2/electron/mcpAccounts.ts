@@ -2,6 +2,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { record, string } from '../src/shared/identity'
 import type { GatewayHttp } from './gatewayHttp'
 import { authorizationPage, openAuthorizationPage } from './authorizationPage'
+import { maskSecrets } from '../src/shared/maskSecrets'
 import { validProfile } from './connection'
 import { mcpCallback } from './mcpCallback'
 export type McpAccount = {
@@ -19,12 +20,14 @@ type Index = { servers: McpAccount[]; revision: string }
 type SignIn = { ticket: string; host: string; server: string; opened?: boolean }
 export type AccountQuery = { profile: string } & (
   | { action: 'list' }
+  | { action: 'configuration'; name: string }
+  | { action: 'logs'; name: string }
   | { action: 'shop'; revision: string }
   | { action: 'start' | 'enable' | 'disable' | 'removeShop'; name: string; revision: string }
   | { action: 'open'; ticket: string; host: string }
   | { action: 'poll' | 'cancel'; ticket: string }
 )
-type Response = { index?: Index; login?: SignIn; message?: string }
+type Response = { content?: string; index?: Index; login?: SignIn; message?: string }
 export type McpAccountOps = { mcpAccounts: [AccountQuery, Response] }
 export type ServiceRpc = (
   profile: string,
@@ -56,6 +59,40 @@ const shopConfig = {
   oauth: { client_id: '5c733ab2-1903-400a-891e-7ba20c09e2a3', scope: 'personal_agent', redirect_port: 12345 },
   enabled: true,
 }
+export function maskedConnector(value: unknown) {
+  // Only display known non-secret scalar settings. Even command arguments and URL paths may carry keys.
+  const entry = record(value)
+  const url = URL.parse(string(entry.url))
+  const output: Record<string, unknown> = {}
+  for (const key of ['enabled', 'timeout', 'connect_timeout', 'startup_timeout', 'request_timeout', 'verify_ssl'])
+    if (typeof entry[key] === 'boolean' || typeof entry[key] === 'number') output[key] = entry[key]
+  for (const key of ['transport', 'protocol', 'auth'])
+    if (['stdio', 'sse', 'http', 'streamable_http', 'stateless', 'oauth', 'bearer', 'none'].includes(string(entry[key])))
+      output[key] = entry[key]
+  if (url && ['https:', 'http:'].includes(url.protocol)) output.url = url.origin + '/…'
+  for (const key of ['command', 'args', 'cwd', 'env', 'headers', 'oauth', 'tools'])
+    if (Object.hasOwn(entry, key)) output[key] = '[hidden]'
+  return JSON.stringify(output, null, 2)
+}
+export function connectorLines(raw: unknown, name: string, stdio: boolean) {
+  if (!Array.isArray(raw)) return
+  let found = false, active = false
+  const lines: string[] = []
+  const pattern = new RegExp('(^|[^\\w.:-])' + name.replace(/\./g, '\\.') + '([^\\w.:-]|$)', 'i')
+  for (const value of raw.slice(-500)) {
+    const line = string(value)
+    const marker = /^=+ starting MCP server '(.+)' =+$/.exec(line.trim())
+    if (stdio && marker) {
+      active = marker[1] === name
+      if (active) { found = true; lines.length = 0 }
+    } else if (stdio ? active : pattern.test(line)) lines.push(line)
+  }
+  if (stdio && !found) return
+  return maskSecrets(lines.join('\n')).split('\n').map(line =>
+    /(?:passw|secret|token|authorization|cookie|credential|api[-_ ]?key|private key|bearer|https?:\/\/|[a-z0-9_=-]{32,})/i.test(line)
+      ? '[private line]' : line.slice(0, 2000)).join('\n')
+}
+
 export class McpAccounts {
   private active?: Flow
   private busy = false
@@ -148,6 +185,29 @@ export class McpAccounts {
       }
     }
     if (q.action === 'list') return { index: await list() }
+    if (q.action === 'configuration' || q.action === 'logs') {
+      const server = (await list()).servers.find(s => s.name === q.name)
+      if (!server) throw Error(stale)
+      const base = { profile, includeDefaultProfile: true, current: () => identity === this.owner(profile) && epoch === this.epoch }
+      if (q.action === 'configuration') {
+        if (!server.configurable) return { content: 'Managed by a plugin.' }
+        const data = await this.http({ ...base, path: '/api/config' })
+        check()
+        const entries = record(data.mcp_servers)
+        if (!Object.hasOwn(entries, server.name)) throw Error(stale)
+        return { content: maskedConnector(entries[server.name]) }
+      }
+      const logs = async (file: string, query: Record<string, string>) => {
+        check()
+        const data = await this.http({ ...base, path: '/api/logs', query: { file, ...query } })
+        check()
+        return connectorLines(data.lines, server.name, file === 'mcp')
+      }
+      const section = server.host ? undefined : await logs('mcp', { lines: '500' }).catch(() => undefined)
+      const content = section ?? await logs('agent', { lines: '300', search: server.name })
+      if (content == null) throw Error('Connector logs are unavailable on this gateway.')
+      return { content: content || 'No recent entries for this connector.' }
+    }
     if ((q.action === 'shop' || q.action === 'removeShop') && profile !== 'default')
       throw Error('Manage Shop Pay on the default Bot.')
     if ('ticket' in q) {

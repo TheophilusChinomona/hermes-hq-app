@@ -1,8 +1,9 @@
 import { useEffect, useState, useRef } from 'react'
 import { errorText } from '../../shared/identity'
-import { pluginOrigin, type PluginManagement, type PluginReport } from '../../shared/plugins'
+import { countsForPluginBadge, pluginOrigin, type PluginManagement, type PluginReport } from '../../shared/plugins'
 import { managePlugin } from '../../pluginUpdates'
-import { useHQ } from '../../store'
+import { localMainBot } from '../../shared/mainBot'
+import { startDraft, useHQ } from '../../store'
 import { Row, Toggle } from '../ui'
 
 export function InstallPlugin({
@@ -12,6 +13,7 @@ export function InstallPlugin({
   catalogEntry = false,
   label,
   installed = false,
+  addOns = false,
   maintenance,
 }: {
   profile: string
@@ -20,6 +22,7 @@ export function InstallPlugin({
   catalogEntry?: boolean
   label?: string
   installed?: boolean
+  addOns?: boolean
   maintenance?: () => void
 }) {
   const [address, type] = useState(source ?? '')
@@ -30,7 +33,12 @@ export function InstallPlugin({
   const [automatic, confirm] = useState<boolean>()
   const readonly = useHQ((s) => s.host?.readOnly || s.status !== 'online')
   const locked = busy || readonly
-  const updated = report?.plugins?.filter((p) => p.updatable).length || 0
+  const rows = report?.plugins?.filter(p => !addOns || !countsForPluginBadge(p.name))
+  const updated = rows?.filter((p) => p.updatable && countsForPluginBadge(p.name)).length || 0
+  const mainId = useHQ(localMainBot)
+  const main = useHQ(s => s.bots.find(b => b.id === mainId && !b.hidden && !b.members && !b.gatewayReadOnly))
+  const computer = (report?.computer ?? rows?.filter(p => p.needsComputer).map(p => p.name) ?? [])
+    .filter(name => /^[\w][\w.-]{0,127}$/.test(name))
   const started = useRef(false)
   const heading = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -140,6 +148,12 @@ export function InstallPlugin({
               ))}
             </ul>
           )}
+          {main && !locked && computer.length > 0 &&
+            <Row detail="Open a draft to review the new Python packages on the Hermes computer."
+              action={() => startDraft(main.id, 'Please review the Python dependencies needed to update ' +
+                computer.join(', ') + ' for @' + profile + '. Show me the changes and ask for approval before installing.')}>
+              Ask {main.name} to Update
+            </Row>}
           {report.plugins && (
             <div className="agent-actions left">
               <button
@@ -160,11 +174,21 @@ export function InstallPlugin({
               )}
             </div>
           )}
-          {report.plugins?.length === 0 && <p>No installed plugins.</p>}
-          {report.plugins?.map((p) => (
+          {rows?.length === 0 && <p>{addOns ? 'No HQ add-ons reported for this Bot.' : 'No installed plugins.'}</p>}
+          {addOns && main && !locked && rows && !rows.some(p=>['hermes-hq-push','dispatch-push'].includes(p.name)) && (
+            <Row detail="Opens a draft for review. Nothing is sent automatically."
+              action={()=>startDraft(main.id, 'Please check whether the Hermes HQ push add-on is installed on @' + profile +
+                ' and review the installation steps with me before making any changes.')}>
+              Ask {main.name} about push setup
+            </Row>
+          )}
+          {rows?.map((p) => (
             <Row
               key={p.key}
               detail={[
+                !countsForPluginBadge(p.name) && 'HQ add-on',
+                p.requiredVersion && 'HQ needs ' + p.requiredVersion,
+                p.needsComputer && 'Review on the Hermes computer',
                 p.version,
                 p.source,
                 p.held ? 'Pinned · ' + p.held : p.available ? 'Update · ' + p.available : '',
@@ -173,6 +197,12 @@ export function InstallPlugin({
                 .join(' · ')}
               right={
                 <div className="agent-actions left">
+                  {main && p.requiredVersion && !p.updatable && !p.held &&
+                    <button className="secondary" disabled={locked}
+                      onClick={() => startDraft(main.id, 'Please review the HQ add-on ' + p.name + ' on @' + profile +
+                        '. HQ needs version ' + p.requiredVersion + '. Show the source and permissions and ask before updating or restarting.')}>
+                      Draft update request
+                    </button>}
                   {p.updatable && (
                     <button
                       className="secondary"
@@ -185,7 +215,7 @@ export function InstallPlugin({
                       Update
                     </button>
                   )}
-                  {p.removable && (
+                  {!addOns && p.removable && (
                     <button
                       className="secondary danger"
                       aria-label={'Remove ' + p.name}
@@ -203,7 +233,7 @@ export function InstallPlugin({
               {p.name}
             </Row>
           ))}
-          {report.automatic !== undefined && (
+          {!addOns && report.automatic !== undefined && (
             <Row
               detail={
                 'Hermes can install eligible updates for @' +

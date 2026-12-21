@@ -142,6 +142,12 @@ export function readTiming(schedule: string): Timing {
   }
 }
 
+export function canUndoJob(job: CronJobRow) {
+  return !!job.job_id && job.job_id !== 'unknown' && !job.last_run_at && !job.manual_run_at && !job.running &&
+    !job.bot_working && !job.last_status && !['completed','expired','running','claimed'].includes(job.state || '') &&
+    !['claimed','running'].includes(String(job.latest_run_status).toLowerCase())
+}
+
 export function unchangedJob(before:CronJobRow,current:CronJobRow[]){
   const found=current.filter(j=>j.job_id===before.job_id)
   const describe=(j:CronJobRow)=>JSON.stringify([j.job_id,j.name,j.prompt_preview,j.schedule,j.model,j.provider,j.repeat,

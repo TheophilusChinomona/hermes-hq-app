@@ -201,7 +201,27 @@ export type LinkedSession = {
   running?: boolean
 }
 export type LinkedFile = { id: string; name: string; available?: boolean; memo?: boolean }
+export type LinkedQueue = { ticket: string; text: string; edit: boolean; steer: boolean; cancel: boolean }
+export type LinkedPrompt = {
+  ticket: string
+  type: 'clarify' | 'secret' | 'sudo'
+  title: string
+  detail?: string
+  minimized?: boolean
+  items: { question: string; choices?: string[] | null; multi?: boolean; locked?: boolean }[]
+}
 export type LinkedRow = {
+  cards?: {
+    title: string
+    overline: string
+    body?: string
+    details: string[]
+    note?: string
+    amount?: string
+    before?: string
+    after?: string
+    choices?: string[]
+  }[]
   role: 'user' | 'assistant' | 'error'
   text: string
   files?: LinkedFile[]
@@ -210,6 +230,7 @@ export type LinkedRow = {
   streaming?: boolean
 }
 export type LinkedView = {
+  canTranscribe?: boolean
   rows: LinkedRow[]
   face?: Drawing
   scope?: string
@@ -218,6 +239,12 @@ export type LinkedView = {
   more?: boolean
   attachments?: LinkedFile[]
   writable?: boolean
+  canQueue?: boolean
+  queue?: LinkedQueue[]
+  held?: boolean
+  prompt?: LinkedPrompt
+  canSide?: boolean
+  side?: import('./clawSide').SideState
   approval?: { ticket: string; title: string; detail?: string; choices: ('once' | 'deny')[] }
   running: boolean
   blocked?: string
@@ -229,9 +256,18 @@ export type LinkedRequest =
       | { action: 'sessions'; more?: boolean; search?: boolean }
       | { action: 'select'; session?: string; fresh?: boolean }
       | { action: 'pick' }
-      | { action: 'memo'; data: ArrayBuffer; wave: number[] }
+      | { action: 'memo'; data: ArrayBuffer; wave: number[]; typedTranscript?: string; transcribe?: boolean }
       | { action: 'remove' | 'saveFile'; file: string }
       | { action: 'answer'; ticket: string; value: 'once' | 'deny' }
-      | { action: 'send'; text: string; memoId?: string }
+      | { action: 'clarify'; ticket: string; answers?: string[]; dismiss?: boolean; explain?: boolean }
+      | { action: 'protected'; ticket: string; decline?: boolean }
+      | {
+          action: 'queue'
+          ticket: string
+          operation: 'cancel' | 'steer' | 'resume' | 'replace'
+          text?: string
+        }
+      | { action: 'side'; request: import('./clawSide').SideAction }
+      | { action: 'send'; queued?: boolean; text: string; memoId?: string }
     ))
   | { action: 'close'; token: string }

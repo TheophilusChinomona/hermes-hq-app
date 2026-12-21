@@ -167,12 +167,31 @@ test('sign-in checks secure storage before redeeming a setup code or replacing a
   assert.deepEqual(readFileSync(file), before)
 })
 
+test('legacy overrides cannot shadow gateway identity or survive a local edit',async t=>{
+  const {root,cipher}=vault(t)
+  const path=join(root,'bot-appearance.bin')
+  writeFileSync(path,cipher.encryptString(JSON.stringify({maple:{name:'Old',photoData:null,pinned:true}})))
+  const profiles=new OpenClawProfiles(root,cipher)
+  const bot={...toBot({name:'maple',path:'',display_name:'Maple'}),photo:true}
+  assert.deepEqual(profiles.apply([bot]),[{...bot,pinned:true}])
+  const update=t.mock.fn(async()=>({name:'Fern'}))
+  await assert.rejects(profiles.save(bot.id,{name:' '},update))
+  await assert.rejects(profiles.save(bot.id,{name:'Fern',description:'New'},async()=>{throw Error('Refused')}))
+  assert.equal(update.mock.callCount(),0)
+  assert.equal(profiles.apply([bot])[0].description,bot.description)
+  const result=await profiles.save(bot.id,{name:'Fern',description:'Note'},update)
+  assert.equal(update.mock.callCount(),1)
+  assert.equal(result.name,'Fern')
+  assert.deepEqual(JSON.parse(cipher.decryptString(readFileSync(path))),{maple:{description:'Note',pinned:true}})
+  assert.equal(profiles.apply([{...bot,name:'Changed elsewhere'}])[0].name,'Changed elsewhere')
+})
+
 test('unreadable local appearance settings preserve the live roster and block destructive edits', (t) => {
   const { root, cipher } = vault(t)
   const profiles = new OpenClawProfiles(root, cipher)
   const bot = toBot({ name: 'maple', path: '', display_name: 'Maple' })
   profiles.apply([bot])
-  profiles.edit(bot.id, { name: 'Notebook', pinned: true })
+  profiles.edit(bot.id, { description: 'Notebook', pinned: true })
   const file = join(root, 'bot-appearance.bin')
   const before = readFileSync(file)
   cipher.isEncryptionAvailable = () => false
@@ -181,7 +200,7 @@ test('unreadable local appearance settings preserve the live roster and block de
   assert.throws(() => profiles.edit(bot.id, { name: 'Replacement' }))
   assert.deepEqual(readFileSync(file), before)
   cipher.isEncryptionAvailable = () => true
-  assert.deepEqual(profiles.apply([live]), [{ ...live, name: 'Notebook', pinned: true }])
+  assert.deepEqual(profiles.apply([live]), [{ ...live, description: 'Notebook', pinned: true }])
   writeFileSync(file, 'damaged')
   const reopened = new OpenClawProfiles(root, cipher)
   assert.deepEqual(reopened.apply([live]), [live])
@@ -374,4 +393,33 @@ test('both picker sign-ins keep the active gateway across relaunch and reject a 
   app.select('')
   app.add(hermes, 'Studio', '')
   assert.equal(open().list().active, '')
+})
+
+test('OpenClaw pairing envelopes, copied messages and links keep the encoded endpoint and restrictions', async (t) => {
+  const fingerprint = 'ab'.repeat(32)
+  const code = Buffer.from(JSON.stringify({ host: 'claw.example.org', tls: true, port: 443,
+    bootstrapToken: 'example', tlsFingerprint: fingerprint })).toString('base64url')
+  const envelope = JSON.stringify({ setupCode: code, gatewayUrl: 'wss://wrong.invalid', access: 'limited' })
+  for (const raw of [envelope, 'Setup code: `' + code + '`\nGateway: wss://wrong.invalid',
+      'openclaw://gateway?host=claw.example.org&tls=1&port=443&bootstrapToken=example&tlsFingerprint=' + fingerprint]) {
+    const setup = openClawSetup(raw)
+    assert.equal(setup.address, 'wss://claw.example.org/')
+    assert.equal(setup.tlsFingerprint, Array(32).fill('AB').join(':'))
+    assert.equal(setup.bootstrapToken, 'example')
+  }
+  assert.equal(openClawSetup(envelope).limitedAccess, true)
+  assert.equal(openClawSetup('openclaw://gateway?host=claw.example.org&tls=true&password=demo').password, 'demo')
+  assert.equal(openClawSetup('{"host":"claw.example.org","token":"demo"}').token, 'demo')
+  for (const bad of [
+    JSON.stringify({ setupCode: code, tlsFingerprint: 'cd'.repeat(32) }),
+    JSON.stringify({ setupCode: code, expiresAtMs: 1 }),
+    'openclaw://gateway?host=remote.example.org&tls=false&token=demo',
+    'openclaw://gateway?host=claw.example.org&host=other.example.org&tls=true&token=demo',
+    'openclaw://gateway?host=claw.example.org&tls=true&password=demo&token=extra',
+    'Setup code: ' + code + '\nSetup code: ' + code,
+  ]) assert.throws(() => openClawSetup(bad))
+  const { open } = vault(t)
+  await assert.rejects(new OpenClawSignIn().connect(open(), {
+    name: 'Sample', address: 'wss://claw.example.org', method: 'setup', secret: envelope, management: true,
+  }, new AbortController().signal), /chat access only/)
 })

@@ -461,6 +461,10 @@ test.describe('OpenClaw in a fresh HQ window', () => {
       })
       await remote.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
       await expect(remote.locator('.chat-title')).toContainText('Nova')
+      const tabs = await remote.evaluate(() => window.hq.call('gatewayTabs', {}))
+      expect(tabs.gateways.map((g) => g.id)).toContain(tabs.id)
+      expect(tabs.available).toBe(true)
+      await expect(remote.getByText('Choose an available gateway tab.')).toHaveCount(0)
       expect(studio.auth[0].auth).toEqual({ bootstrapToken: 'temporary-grant' })
       expect(studio.auth[1].auth).toEqual({ deviceToken: 'fictional-device' })
       const draft = remote.locator('#composer')
@@ -509,7 +513,7 @@ test.describe('OpenClaw in a fresh HQ window', () => {
       await expect(panel).toBeVisible()
       await remote.keyboard.press('Escape')
       await expect(draft).toHaveValue('Private draft')
-      await remote.evaluate(() => window.hq.call('edit', { profile: 'main', changes: { name: 'Notebook' } }))
+      await expect(remote.evaluate(() => window.hq.call('edit', { profile: 'main', changes: { name: 'Notebook' } }))).rejects.toThrow(/management access/)
       await remote.evaluate(() => window.hq.call('edit', { profile: 'maple', changes: { hidden: true } }))
       const win = await app.browserWindow(remote)
       await win.evaluate((w) => w.setSize(520, 500))
@@ -536,7 +540,7 @@ test.describe('OpenClaw in a fresh HQ window', () => {
       await remote.close()
       const directory = await page.evaluate(() => window.hq.call('gatewayDirectory', { refresh: true }))
       const saved = directory.find((group) => group.id)!
-      expect(saved.bots.map((b) => b.name)).toEqual(['Notebook'])
+      expect(saved.bots.map((b) => b.name)).toEqual(['Nova'])
       expect(JSON.stringify(saved)).not.toMatch(/Private draft|proofs|fictional|password|reenrolled/)
       expect(studio.calls.findLast((c) => c.method === 'sessions.list')?.params).toMatchObject({
         includeLastMessage: false,
@@ -545,7 +549,7 @@ test.describe('OpenClaw in a fresh HQ window', () => {
       await page.evaluate((id) => window.hq.call('gatewayUse', { id }), saved.id)
       await expect.poll(() => app.windows().length).toBe(2)
       const reopened = app.windows().find((w) => w !== page)!
-      await expect(reopened.locator('.chat-title')).toContainText('Notebook')
+      await expect(reopened.locator('.chat-title')).toContainText('Nova')
       await expect(reopened.locator('#composer')).toHaveValue('Private draft')
       await expect(button(reopened, 'Send message')).toBeDisabled()
       expect(studio.calls.filter((c) => c.method === 'chat.send')).toHaveLength(0)
@@ -610,10 +614,13 @@ test('Cancelling leaves no saved device, and a gateway-issued read-only grant ca
     await expect(lock).toHaveAttribute('aria-checked', 'true')
     await expect(lock).toBeDisabled()
     await expect(remote.getByText(/OpenClaw gave this device read-only access/)).toBeVisible()
-    const local = await remote.evaluate(() =>
+    await expect(remote.evaluate(() =>
       window.hq.call('edit', { profile: 'maple', changes: { name: 'Maple studio' } }),
+    )).rejects.toThrow(/Read-only gateway/)
+    const local = await remote.evaluate(() =>
+      window.hq.call('edit', { profile: 'maple', changes: { description: 'My studio' } }),
     )
-    expect(local.name).toBe('Maple studio')
+    expect(local.description).toBe('My studio')
     expect(studio.calls.some((c) => c.method === 'agents.update')).toBe(false)
     expect(await remote.evaluate(() => window.hq.call('gatewayReadOnly', { enabled: false }))).toBe(true)
     await remote.keyboard.press('Escape')
@@ -774,4 +781,47 @@ test('OpenClaw transient connection failure preserves the entered token for retr
   await expect(dialog.getByRole('button', { name: 'Try again', exact: true })).toBeEnabled()
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
+})
+
+test('OpenClaw chat stages answers and keeps the active reply during queue and steer', async ({ hq }) => {
+  const studio = await gateway(false)
+  try {
+    const question = {
+      id: 'ink-question',
+      sessionKey: sid,
+      agentId: 'main',
+      questions: [{ questionId: 'ink', question: 'Choose the ink', options: [{ label: 'Blue', value: 'cyan' }] }],
+    }
+    studio.methods['question.list'] = () => ({ questions: [] })
+    studio.methods['question.get'] = () => ({ question })
+    studio.methods['question.resolve'] = () => ({ ok: true })
+    const remote = await openStudio(hq, studio)
+    const composer = remote.locator('#composer')
+    await composer.fill('Review this proof')
+    await composer.press('Enter')
+    const sends = () => studio.calls.filter((call) => call.method === 'chat.send')
+    await expect.poll(() => sends().length).toBe(1)
+    await composer.fill('Leave the margins alone')
+    studio.event('question.requested', { question })
+    const prompt = remote.getByRole('group', { name: 'OpenClaw request' })
+    await expect(prompt).toContainText('Choose the ink')
+    await prompt.getByRole('button', { name: 'Blue' }).press('Space')
+    expect(studio.calls.some((call) => call.method === 'question.resolve')).toBe(false)
+    await prompt.getByRole('button', { name: 'Submit' }).press('Enter')
+    await expect(prompt).toHaveCount(0)
+    expect(studio.calls.find((call) => call.method === 'question.resolve')?.params).toEqual({
+      id: question.id, answers: { answers: { ink: ['cyan'] } },
+    })
+    await expect(composer).toHaveValue('Leave the margins alone')
+    await remote.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+    await composer.press('Enter')
+    await expect.poll(() => sends().length).toBe(2)
+    await composer.fill('Add a second version')
+    await composer.press('Meta+Enter')
+    await expect.poll(() => sends().length).toBe(3)
+    expect(sends().slice(1).map((call) => call.params.queueMode).sort()).toEqual(['followup', 'steer'])
+    await expect(button(remote, 'Stop reply')).toBeVisible()
+  } finally {
+    studio.close()
+  }
 })

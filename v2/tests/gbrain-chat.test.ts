@@ -4,11 +4,10 @@ import { brainCitation, brainQuestion } from '../src/shared/gbrain'
 import { humanPreview, requestText } from '../src/shared/conversationText'
 import { toMessages } from '../src/shared/messages'
 
-test('GBrain sends citation guidance without exposing the app note in the chat or its preview', () => {
-  const raw = brainQuestion(' When is the demo? ')
+test('GBrain appends visible guidance to an unsent draft and still reads legacy notes', () => {
   const shown = 'Ask GBrain · When is the demo?'
-  assert.match(raw, /Use GBrain read tools/)
-  assert.match(raw, /#gbrain\/slug\?source_id=id/)
+  assert.equal(brainQuestion(' When is the demo? ', 'Earlier'), 'Earlier\n\n' + shown + '\nPlease link the GBrain sources you used.')
+  const raw = shown + '\n\n[Hermes HQ GBrain note, not from the person: Use GBrain read tools to answer this question. Cite pages as [Title](#gbrain/slug?source_id=id) using the returned slug and source ID. Omit the query string if no source ID is available. Say when you cannot find evidence.]'
   assert.equal(requestText(raw), shown)
   assert.equal(humanPreview(raw), shown)
   assert.equal(humanPreview(raw.slice(0, -20)), shown)
