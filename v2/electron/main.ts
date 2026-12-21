@@ -10,10 +10,12 @@ import {
   dialog,
   ipcMain,
   nativeTheme,
+  net,
   powerMonitor,
   screen,
   protocol,
   safeStorage,
+  session,
   shell,
 } from 'electron'
 import { existsSync, readFileSync, writeFileSync,unlinkSync } from 'node:fs'
@@ -162,11 +164,19 @@ import { SSHSignIn } from './sshIdentity'
 import { sshPreviewTarget } from '../src/shared/ssh'
 import { SSHGateway } from './sshGateway'
 import { remoteAttach } from './remoteTransport'
-import { clientFor, localInstallation } from './connection'
+import { clientFor, hydrateMacLoginEnv, localInstallation } from './connection'
+import {
+  createProxyTlsSocket,
+  installSystemCACertificates,
+  installSystemNetwork,
+  resolveSystemProxy,
+} from './systemNetwork'
+import { setNetworkProxy } from './networkProxy'
 import { mkdirSync, rmSync } from 'node:fs'
 
 declare const HQ_MAC_BETA: boolean
 protocol.registerSchemesAsPrivileged([{scheme:'hq-plugin',privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}},{scheme:'hq-media',privileges:{standard:true,secure:true,stream:true,corsEnabled:true}}])
+installSystemCACertificates()
 
 // A packaged app inherits its product name and data directory from its manifest.
 if (!app.isPackaged) {
@@ -437,10 +447,13 @@ function activate() {
   openDesktop(id)
 }
 
+let startupReady: Promise<void> = Promise.resolve()
+
 async function receiveMacShare(path: string) {
   const ticket = shareTicket(path)
   if (!mac || !ticket) return
   await app.whenReady()
+  await startupReady
   activate()
   const gateway = windows.has(last) ? last : windows.keys().next().value
   if (gateway === undefined) return
@@ -510,7 +523,24 @@ function desktop(id: string) {
     deliver()
   }
   const live = new Map<string, string>()
-  let pending: AbortController | undefined
+  let pending: { attempt: AbortController; kind: 'probe' | 'sshConnect' | 'other' } | undefined
+  function beginAttempt(kind: 'probe' | 'sshConnect' | 'other', busy: string) {
+    if (pending) {
+      if (pending.kind !== 'probe') throw Error(busy)
+      pending.attempt.abort()
+      pending = undefined
+    }
+    const attempt = new AbortController()
+    const current = { attempt, kind }
+    pending = current
+    return {
+      attempt,
+      isCurrent: () => pending === current,
+      finish: () => {
+        if (pending === current) pending = undefined
+      },
+    }
+  }
   const pairing = new OpenClawSignIn()
   const sshSignIn=new SSHSignIn()
   const localOnly = 'This tool requires a local Hermes installation. Switch to Local Hermes in Gateways.'
@@ -1212,9 +1242,9 @@ function desktop(id: string) {
       else live.delete(token)
     },
     cloud:async q=>{
-      if(!mac||pending)throw Error('Finish or cancel the current sign-in first.')
-      const attempt=new AbortController()
-      pending=attempt
+      if(!mac)throw Error('Finish or cancel the current sign-in first.')
+      const flight=beginAttempt('other','Finish or cancel the current sign-in first.')
+      const {attempt}=flight
       try{
         return await cloud.command(id,q,attempt.signal,{
           open:url=>shell.openExternal(url),
@@ -1231,13 +1261,13 @@ function desktop(id: string) {
             openDesktop(next,true)
           }
         })
-      }finally{if(pending===attempt)pending=undefined}
+      }finally{flight.finish()}
     },
     sshInspect:async input=>{
-      if(!mac||pending)throw Error('Finish or cancel the sign-in in progress.')
+      if(!mac || (pending && pending.kind!=='probe'))throw Error('Finish or cancel the sign-in in progress.')
       accounts.prepareSignIn()
-      const attempt=new AbortController()
-      pending=attempt
+      const flight=beginAttempt('other','Finish or cancel the sign-in in progress.')
+      const {attempt}=flight
       try{
         if('existing' in input){
           const login=accounts.sshRecord(input.existing)
@@ -1245,14 +1275,14 @@ function desktop(id: string) {
           return await sshSignIn.inspect(login,attempt.signal,{id:input.existing,login})
         }
         return await sshSignIn.inspect(input,attempt.signal)
-      }finally{if(pending===attempt)pending=undefined}
+      }finally{flight.finish()}
     },
     sshConnect:async input=>{
-      if(!mac||pending)throw Error('Finish or cancel the sign-in in progress.')
+      if(!mac || (pending && pending.kind!=='probe'))throw Error('Finish or cancel the sign-in in progress.')
       if(!releaseTools())throw Error('Gateway change cancelled.')
       if(typeof input.name!=='string'||/[\x00-\x1f\x7f]/.test(input.name))throw Error('Check the gateway name.')
-      const attempt=new AbortController()
-      pending=attempt
+      const flight=beginAttempt('sshConnect','Finish or cancel the sign-in in progress.')
+      const {attempt}=flight
       let link:SSHGateway|undefined
       const cancel=()=>link?.close()
       try{
@@ -1269,25 +1299,24 @@ function desktop(id: string) {
       }finally{
         attempt.signal.removeEventListener('abort',cancel)
         link?.close()
-        if(pending===attempt)pending=undefined
+        flight.finish()
       }
     },
     gatewayProbe: async({address,access})=>{
-      if (pending) throw Error('Finish or cancel the sign-in in progress.')
-      const attempt=new AbortController()
-      pending=attempt
-      try {return await inspectGateway(address,attempt.signal,access)}
-      finally{if(pending===attempt) pending=undefined}
+      const flight=beginAttempt('probe','Finish or cancel the sign-in in progress.')
+      try {return await inspectGateway(address,flight.attempt.signal,access)}
+      finally{flight.finish()}
     },
     gatewayAdd: async (input) => {
       const {address,name,access}=input
       const linking = input.stayInPicker === true
       if(!linking && !releaseTools()) throw Error('Gateway change cancelled.')
-      if (pending) throw new Error('Finish or cancel the sign-in in progress.')
+      if (pending && pending.kind !== 'probe') throw new Error('Finish or cancel the sign-in in progress.')
       if (typeof name !== 'string' || typeof address !== 'string')
         throw new Error('Check the gateway address and name.')
-      const attempt = new AbortController()
-      pending = attempt
+      accounts.prepareSignIn()
+      const flight = beginAttempt('other', 'Finish or cancel the sign-in in progress.')
+      const { attempt } = flight
       gatewayStage('sign-in-started')
       let popup: ReturnType<typeof accessSignIn>|undefined
       try {
@@ -1301,32 +1330,30 @@ function desktop(id: string) {
         if (mac) app.focus({ steal: true })
         openDesktop(gateway, true, linking)
       } catch (error) {
-        if (pending === attempt) gatewayStage('sign-in-failed')
+        if (flight.isCurrent()) gatewayStage('sign-in-failed')
         throw error
       } finally {
         popup?.close()
-        if (pending === attempt) pending = undefined
+        flight.finish()
       }
     },
     openClawFind:async()=>{
-      if(!mac||pending)throw Error('Finish the connection in progress first.')
-      const attempt=pending=new AbortController()
-      try{return await discoverOpenClaw(attempt.signal)}
-      finally{if(pending===attempt)pending=undefined}
+      if(!mac)throw Error('Finish the connection in progress first.')
+      const flight=beginAttempt('probe','Finish the connection in progress first.')
+      try{return await discoverOpenClaw(flight.attempt.signal)}
+      finally{flight.finish()}
     },
     openClawInspect:async({address})=>{
-      if(pending)throw Error('Finish the connection in progress first.')
-      const attempt=pending=new AbortController()
-      try{return await inspectOpenClawCertificate(address,attempt.signal)}
-      finally{if(pending===attempt)pending=undefined}
+      const flight=beginAttempt('probe','Finish the connection in progress first.')
+      try{return await inspectOpenClawCertificate(address,flight.attempt.signal)}
+      finally{flight.finish()}
     },
     openClawAdd: async (input) => {
       const linking = input.stayInPicker === true
       if (linking && input.gateway) throw Error('Reconnect an existing gateway from Gateways.')
       if (!linking && !releaseTools()) throw Error('Gateway change cancelled.')
-      if (pending) throw Error('Finish or cancel the sign-in in progress.')
-      const attempt = new AbortController()
-      pending = attempt
+      const flight = beginAttempt('other', 'Finish or cancel the sign-in in progress.')
+      const { attempt } = flight
       try {
         if(input.management===true)await approveDevice('management')
         attempt.signal.throwIfAborted()
@@ -1337,21 +1364,23 @@ function desktop(id: string) {
           return { pairing: error.message }
         // Retrying this address after a network failure must reuse the device
         // the user just approved. Cancel and closing the dialog clear its key.
-        if (pending === attempt && !(error instanceof OpenClawError &&
+        if (flight.isCurrent() && !(error instanceof OpenClawError &&
             ['CONNECT_FAILED', 'CONNECTION_LOST', 'TIMEOUT', 'RATE_LIMITED'].includes(error.code)))
           pairing.clear()
         throw error
       } finally {
-        if (pending === attempt) pending = undefined
+        flight.finish()
       }
     },
     gatewayCancel: () => {
-      if (pending) gatewayStage('sign-in-cancelled')
-      pending?.abort()
+      const prior = pending
+      if (prior) gatewayStage('sign-in-cancelled')
+      prior?.attempt.abort()
+      pending = undefined
+      if (prior?.kind === 'sshConnect') return
       cloud.discard(id)
       sshSignIn.clear()
       pairing.clear()
-      pending = undefined
     },
     gatewayBackground: ({enabled})=>background.option(id,enabled),
     gatewayPresence: state=>{
@@ -1469,32 +1498,42 @@ function desktop(id: string) {
       guideBookmark = topic
       for (const window of windows.values()) window.emit({ kind: 'guideBookmark', topic })
     },
-    host: () => ({
-      guideBookmark,
-      appUpdate: updates?.phase,
-      readOnly:readOnly || deviceReadOnly,forcedReadOnly,deviceReadOnly,
-      attachmentLimitMB: attachmentLimit.read(),
-      hardware: !existsSync(hardwarePath),
-      startupHardware,
-      name: process.env.HQ_BOT_NAME || userInfo().username,
-      machine: hostname().replace(/\.local$/, ''),
-      system: process.getSystemVersion(),
-      version: app.getVersion(),
-      platform: process.platform,
-      quitReminders:!id&&!!quitReminders,
-      macPush:!!push,
-      protectedPrompt:!!macNative,
-      nativeWorkspace: hasWorkspace(),
-      gatewayId: favoriteGatewayId,
-      favoriteAccountDigest: favoriteAccountDigest(accounts, id),
-      gatewayName: id ? accounts.name(id) : undefined,
-      canSwitchGateways: accounts.canSwitchGateways,
-      account:id?accounts.identity(id):undefined,
-      engine:claw ? 'openclaw' : undefined,
-      clawCatalogs: claw?.catalogs,
-      gatewayPrefill: id ? undefined : takeGatewayPrefill(),
-      zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    }),
+    host: () => {
+      let digest: string | undefined
+      let gatewayName: string | undefined
+      let account: { user: string; provider: string } | undefined
+      if (id) {
+        try { digest = favoriteAccountDigest(accounts, id) } catch {}
+        try { gatewayName = accounts.name(id) } catch { gatewayName = 'Remote gateway' }
+        try { account = accounts.identity(id) } catch {}
+      }
+      return {
+        guideBookmark,
+        appUpdate: updates?.phase,
+        readOnly:readOnly || deviceReadOnly,forcedReadOnly,deviceReadOnly,
+        attachmentLimitMB: attachmentLimit.read(),
+        hardware: !existsSync(hardwarePath),
+        startupHardware,
+        name: process.env.HQ_BOT_NAME || userInfo().username,
+        machine: hostname().replace(/\.local$/, ''),
+        system: process.getSystemVersion(),
+        version: app.getVersion(),
+        platform: process.platform,
+        quitReminders:!id&&!!quitReminders,
+        macPush:!!push,
+        protectedPrompt:!!macNative,
+        nativeWorkspace: hasWorkspace(),
+        gatewayId: favoriteGatewayId,
+        favoriteAccountDigest: digest,
+        gatewayName,
+        canSwitchGateways: accounts.canSwitchGateways,
+        account,
+        engine:claw ? 'openclaw' : undefined,
+        clawCatalogs: claw?.catalogs,
+        gatewayPrefill: id ? undefined : takeGatewayPrefill(),
+        zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      }
+    },
     favoriteStatus: async ({profile}) => {
       const owner = localOwnerRoot(profile)
       if (!owner || claw) throw Error('Choose a Hermes Bot on this gateway.')
@@ -2243,7 +2282,7 @@ function desktop(id: string) {
       reveal.clear()
       passwords.clear();wallet.clear();mcpAccounts.clear();nous.clear();composio.clear();dashboard.clear()
       providerAuth.clear()
-      pending?.abort()
+      pending?.attempt.abort()
       cloud.discard(id)
       sshSignIn.clear()
       pairing.clear()
@@ -2331,7 +2370,7 @@ function desktop(id: string) {
       clawTools?.clear()
       claw?.close()
       hermes.close()
-      emit({ kind: 'navigate', action: claw ? 'reauthenticated' : 'refresh' })
+      emit({ kind: 'navigate', action: 'reauthenticated' })
     },
     shutdown: () => {
       continuity.endRestore()
@@ -2339,7 +2378,7 @@ function desktop(id: string) {
       reveal.clear()
       passwords.clear();wallet.clear();mcpAccounts.clear();nous.clear();composio.clear();dashboard.clear()
       providerAuth.clear()
-      pending?.abort()
+      pending?.attempt.abort()
       terminal.close()
       screens.close();words.close();void liveVoice.close()
       boardEvents.close();watcher.close()
@@ -2570,8 +2609,11 @@ else {
     event.preventDefault()
     void receiveMacShare(path)
   })
-  app.on('second-instance',(_event,argv)=>void app.whenReady().then(()=>externalEntry(argv)))
-  app.whenReady().then(() => {
+  startupReady = app.whenReady().then(async () => {
+    await hydrateMacLoginEnv({ isPackaged: app.isPackaged })
+    const proxySession = session.fromPartition('hq-net-proxy')
+    installSystemNetwork({ app, session: proxySession, net })
+    setNetworkProxy({ resolve: resolveSystemProxy, openTls: createProxyTlsSocket })
     setup()
     dockIcon?.start()
     if (mac) void shares.initialize().catch(() => {})
@@ -2588,6 +2630,7 @@ else {
       if (!windows.size) activate()
     })
   })
+  app.on('second-instance',(_event,argv)=>void startupReady.then(()=>externalEntry(argv)))
   app.on('window-all-closed', () => {
     if(!mac||!app.isPackaged)app.quit()
   })

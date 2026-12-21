@@ -525,16 +525,55 @@
   z-index: 5;
 }
 
-.shell > button.offline-toast {
-  pointer-events: auto;
+.shell > .offline-bar {
   position: fixed;
   z-index: 20;
   bottom: 76px;
   left: 50%;
   transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--gap-compact);
+  max-width: min(460px, calc(100vw - 32px));
+  pointer-events: none;
+  animation: toast-enter var(--motion-fade) var(--ease-snap);
+}
+.shell > .offline-bar .offline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--gap-compact);
+  pointer-events: auto;
+}
+.shell > .offline-bar button.pill {
   box-shadow: var(--shadow);
   font-size: var(--type-control);
-  animation: toast-enter var(--motion-fade) var(--ease-snap);
+}
+.shell > .offline-bar .offline-reauth,
+.shell > .offline-bar .offline-reauth:hover:not(:disabled) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--inverse);
+}
+.shell > .offline-bar .offline-reauth:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.shell > .offline-bar .offline-error {
+  pointer-events: auto;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: var(--radius-field);
+  background: var(--pop);
+  border: 1px solid var(--line);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: var(--type-caption);
+  line-height: 1.4;
+  text-align: center;
+  user-select: text;
+  overflow-wrap: anywhere;
 }
 .resizer:focus-visible::after {
   background: var(--blue);

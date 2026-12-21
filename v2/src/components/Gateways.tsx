@@ -38,23 +38,27 @@ type Gateway = RemoteGatewayState['gateways'][number]
 type Entry = GatewayEntry | 'reauth' | 'guide' | 'access'
 export const localGateway: Gateway = { id: '', name: 'Local Hermes', base: 'On this Mac' }
 
-function useGatewayDirectory(close?: () => void, initialError = '') {
+function useGatewayDirectory(close?: () => void, initialError = '', paused = false) {
   const list = useResource(
-    async () => (window.hq.utility ? undefined : window.hq.call('gatewayList', undefined)),
+    async () => (window.hq?.utility ? undefined : window.hq.call('gatewayList', undefined)),
     [],
     true,
   )
   const [edit, setEdit] = useState<Gateway | GatewayEntry>()
   const [error, setError] = useState(initialError)
   const [opening, setOpening] = useState<string>()
+  const pausedRef = useRef(paused || !!edit)
+  pausedRef.current = paused || !!edit
   const state = list.value
   const selected = state?.active ? state.gateways.find((g) => g.id === state.active) : localGateway
   const others = state ? [localGateway, ...state.gateways].filter((g) => g.id !== state.active) : []
 
   // A sign-in can open a new window, and another window can rename or remove a gateway.
   useEffect(() => {
-    if (window.hq.utility) return
-    const refresh = list.reload
+    if (window.hq?.utility) return
+    const refresh = () => {
+      if (!pausedRef.current) list.reload()
+    }
     const stop = useHQ.subscribe((next, previous) => {
       if (!close && previous.gatewayOpen && !next.gatewayOpen) refresh()
     })
@@ -203,8 +207,8 @@ export function SettingsGateways({ children }: { children: ReactNode }) {
 // Detached Settings delegates sign-in and gateway selection to its owning chat window.
 export function GatewayDirectory() {
   const directory = useSavedGateways()
-  const { list, opening } = directory
-  const utility = window.hq.utility
+  const { opening } = directory
+  const utility = window.hq?.utility
   const busy = opening !== undefined
   return (
     <Section
@@ -214,7 +218,7 @@ export function GatewayDirectory() {
         <button
           type="button"
           className="primary"
-          disabled={busy || (!utility && !list.value)}
+          disabled={busy}
           onClick={() => openGateways('add')}
         >
           <Plus size={16} /> Add gateway
@@ -240,14 +244,17 @@ export function GatewayDirectory() {
 export function Gateways({ close, entry: request }: { close: () => void; entry?: Exclude<State['gatewayOpen'], boolean> }) {
   const entry = typeof request === 'string' ? request : undefined
   const failed = typeof request === 'object' ? request : undefined
-  const directory = useGatewayDirectory(close, failed?.error)
+  const [linking, link] = useState(false)
+  const [switched, setSwitched] = useState<string>()
+  const directory = useGatewayDirectory(close, failed?.error, Boolean(entry || linking || switched !== undefined))
   const { list, selected, opening, edit, setEdit, error, setError } = directory
   const background = useResource(() => window.hq.call('gatewayBackground', {}), [], true)
   const version = useHQ((s) => s.host?.version)
   const host = useHQ((s) => s.host)
+  const status = useHQ((s) => s.status)
+  const connectionError = useHQ((s) => s.error)
   const tabs = useHQ((s) => s.gatewayTabs)
   const [all, setAll] = useState(false)
-  const [linking, link] = useState(false)
   const [returnTo, restore] = useState<string>()
   const [name, setName] = useState('')
   const [rename, setRename] = useState<Gateway>()
@@ -357,9 +364,27 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
       restore('bots')
     }} />
 
+  if (switched !== undefined)
+    return (
+      <OpenClawSignIn
+        initialAddress={switched}
+        initialError=""
+        cancel={() => setSwitched(undefined)}
+        close={close}
+      />
+    )
+
   // A different window may have removed the menu selection before the switch finished.
+  const direct =
+    entry === 'guide' ||
+    entry === 'add' ||
+    entry === 'access' ||
+    entry === 'openclaw' ||
+    entry === 'ssh' ||
+    entry === 'cloud'
+  const directEdit = typeof edit === 'string'
   const retry = failed && state?.gateways.find((g) => g.id === failed.id)
-  if (state && entry !== 'bots' && (entry || retry || edit)) {
+  if (entry !== 'bots' && (direct || directEdit || (state && (entry || retry || edit)))) {
     if (entry === 'cloud' || edit === 'cloud')
       return (
         <CloudGateways
@@ -370,6 +395,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
               : () => {
                   setEdit(undefined)
                   setError('')
+                  list.reload()
                   restore('cloud')
                 }
           }
@@ -379,21 +405,32 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
       entry === 'reauth' ? (selected?.id ? selected : undefined) : retry ?? (typeof edit === 'string' ? undefined : edit)
     const method = entry ?? (typeof edit === 'string' ? edit : undefined)
     const Login = signInFor(gateway, method)
+    const finishEdit =
+      entry || retry
+        ? close
+        : () => {
+            restore(gateway?.id ?? method)
+            setError('')
+            setEdit(undefined)
+            list.reload()
+          }
+    if (Login === GatewaySignIn)
+      return (
+        <GatewaySignIn
+          gateway={gateway}
+          start={entry === 'guide' || entry === 'access' ? entry : undefined}
+          prefill={entry === 'add' ? host?.gatewayPrefill : undefined}
+          initialError={error}
+          onOpenClaw={!gateway ? (address) => setSwitched(address) : undefined}
+          cancel={finishEdit}
+          close={close}
+        />
+      )
     return (
       <Login
         gateway={gateway}
-        start={entry === 'guide' || entry === 'access' ? entry : undefined}
-        prefill={entry === 'add' ? host?.gatewayPrefill : undefined}
         initialError={error}
-        cancel={
-          entry || retry
-            ? close
-            : () => {
-                restore(gateway?.id ?? method)
-                setError('')
-                setEdit(undefined)
-              }
-        }
+        cancel={finishEdit}
         close={close}
       />
     )
@@ -428,7 +465,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
               {working ? 'Removing…' : 'Remove gateway'}
             </button>
           </>
-        ) : state ? (
+        ) : state || list.error ? (
           <>
             <button
               className="secondary"
@@ -534,6 +571,11 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
                     )
                   }
                 >
+                  {status === 'offline' && connectionError && (
+                    <Row className="gateway-description" detail={<span role="status">{connectionError}</span>}>
+                      Offline
+                    </Row>
+                  )}
                   <Row
                     className="gateway-description"
                     detail={

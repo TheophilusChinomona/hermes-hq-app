@@ -1,6 +1,6 @@
 # HQ 2 Preview for Apple silicon
 
-The unlisted download is at `https://gethqapp.com/beta`. Anyone with the link can download the beta. Keep the path out of public navigation and sitemaps. Both the page and the beta endpoints request no indexing.
+The beta download is unlisted. Keep the path out of public navigation and sitemaps. Both the page and the beta endpoints request no indexing.
 
 Quit HQ 2 Preview and its Workspace, unzip the download and drag **HQ 2 Preview** to Applications. Replace a previous preview if prompted. Open it there. The preview uses its own bundle ID, Keychain groups and local profile. Stable HQ stays installed. Previews through 2.0.4 and builds made with `package:mac-preview` require this one-time manual install.
 

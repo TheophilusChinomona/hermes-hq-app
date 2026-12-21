@@ -10,6 +10,11 @@ export class OpenClawError extends Error {
 
 export function openClawAddress(raw: string) {
   const value = typeof raw === 'string' ? raw.trim() : ''
+  if (value && value.length <= 2048 && !/:\/\//.test(value) && !/[\s\\?#\x00-\x1f\x7f@]/.test(value))
+    throw new OpenClawError(
+      'INVALID_ADDRESS',
+      'Include wss:// (or ws:// for this Mac) in the OpenClaw gateway address.',
+    )
   const url = URL.parse(value)
   if (
     !url ||

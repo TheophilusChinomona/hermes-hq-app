@@ -1,4 +1,6 @@
 import { useShallow } from 'zustand/react/shallow'
+import { isRemote } from './shared/availability'
+import { needsReauth } from './shared/gateways'
 import { conversationFrame } from './threadViews'
 import { chatLayout, narrowQuery, overlayQuery } from './shared/notifications'
 import { startReplyReader } from './replyReader'
@@ -243,8 +245,10 @@ function App() {
   useRefreshLinkedBots()
   const monitor=useHQ(s=>s.tileMonitor)
   const noChat=useHQ(s=>s.noChat)
+  const host = useHQ((s) => s.host)
+  const error = useHQ((s) => s.error)
   const gatewayOpen = useHQ((s) => s.gatewayOpen)
-  const gatewayName = useHQ((s) => s.host?.gatewayName)
+  const gatewayName = host?.gatewayName
   const prefs = useHQ(
     useShallow((s) => ({
       compact: s.prefs.compact,
@@ -280,6 +284,8 @@ function App() {
   const promptReconnect = useHQ(s=>s.host?.engine==='openclaw') && !workspace &&
     t?.promptDisconnected && t.prompts[0] && !t.prompts[0].minimized
   const reconnecting=useHQ(s=>s.status==='connecting')
+  const offlineError = !reconnecting && error && !/^Reconnecting to /.test(error) ? error : undefined
+  const offlineReauth = !!offlineError && isRemote(host) && needsReauth(offlineError)
   const systemContrast = useMedia('(prefers-contrast: more)')
   const systemDark = useMedia('(prefers-color-scheme: dark)')
   const narrow = useMedia(narrowQuery),
@@ -303,7 +309,7 @@ function App() {
   useLayoutEffect(() => {
     const prior = previous.current
     previous.current = { mainVisible, replyVisible }
-    if (window.hq.utility) return
+    if (window.hq?.utility) return
     readVisibleChats(mainVisible && !prior.mainVisible, replyVisible && !prior.replyVisible)
   }, [mainVisible, replyVisible])
   useLayoutEffect(() => {
@@ -366,8 +372,8 @@ function App() {
   }, [prefs.appearance, theme, dark, accent, faceColor, bot?.id, bot?.color, bot?.head?.color])
   useEffect(window.hq?.utility ? startUtility : start, [])
   useEffect(() => { if (!window.hq?.utility) return warmIdle() }, [])
-  useEffect(()=>{if(!window.hq.utility)return startReplyReader()},[])
-  useEffect(() => { if (!window.hq.utility) return startMacShortcuts() }, [])
+  useEffect(()=>{if(!window.hq?.utility)return startReplyReader()},[])
+  useEffect(() => { if (!window.hq?.utility) return startMacShortcuts() }, [])
   usePluginUpdateChecks()
   useDesktopKeys()
   const railHidden=useHQ(s=>s.railHidden)
@@ -569,10 +575,24 @@ function App() {
           {monitor&&<Suspense fallback={null}><TileMonitor key={monitor.id} {...monitor} dark={dark} contrast={contrast}/></Suspense>}
           <ConfirmWorkspaceExit />
           {offline && !promptReconnect && (
-            <button className="offline-toast pill" disabled={reconnecting} onClick={() => void loadRoster('retry')}>
-              <CloudOff size={15} />
-              {reconnecting?'Connecting…':'Offline · Reconnect'}
-            </button>
+            <div className="offline-bar">
+              {offlineError && (
+                <span className="offline-error" role="status" title={offlineError}>
+                  {offlineError}
+                </span>
+              )}
+              <div className="offline-actions">
+                <button className="offline-toast pill" disabled={reconnecting} onClick={() => void loadRoster('retry')}>
+                  <CloudOff size={15} />
+                  {reconnecting ? 'Connecting…' : 'Offline · Reconnect'}
+                </button>
+                {offlineReauth && (
+                  <button className="pill offline-reauth" onClick={() => set({ gatewayOpen: 'reauth' })}>
+                    Sign in again
+                  </button>
+                )}
+              </div>
+            </div>
           )}
           <Modals bot={bot} />
         </>

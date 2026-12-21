@@ -1,0 +1,537 @@
+diff --git a/App/Chat/Voice/TalkController.swift b/App/Chat/Voice/TalkController.swift
+index 6fa22e0..ae7fd56 100644
+--- a/App/Chat/Voice/TalkController.swift
++++ b/App/Chat/Voice/TalkController.swift
+@@ -124,6 +124,7 @@ import UIKit
+         await VoiceGateway.liveStatus(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile)
+     }
+     var exchangeLive: (@MainActor (any ChatVoiceTurns, String, JSONValue) async throws -> String)?
++    var exchangeLiveAnswer: (@MainActor (any ChatVoiceTurns, String, JSONValue) async throws -> LiveSessionAnswer)?
+     /// The conversation's Speak Replies, read when a conversation starts and whenever the switch changes (rule 7).
+     var speaksReplies: @MainActor () -> Bool = { TalkController.speaksInConversation }
+     /// Voice works only while the app is on screen (§5.7).
+@@ -1239,13 +1240,22 @@ extension TalkController {
+             } else {
+                 let lease = LiveVoiceLease()
+                 conversation.liveLease = lease
+-                let exchange: @MainActor (any ChatVoiceTurns, String, JSONValue) async throws -> String = exchangeLive ?? { chat, sdp, history in
+-                    let answer = try await VoiceGateway.liveSession(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile,
+-                                                                    sdp: sdp, history: history, lease: lease)
+-                    if let notice = lease.notice { (chat as? LiveChatSession)?.onNotice?(notice) }
+-                    return answer
+-                }
+-                try await transport.start(history: .array([])) { sdp in
++                let exchange: @MainActor (any ChatVoiceTurns, String, JSONValue) async throws -> LiveSessionAnswer
++                if let exchangeLiveAnswer {
++                    exchange = exchangeLiveAnswer
++                } else if let legacy = exchangeLive {
++                    exchange = { chat, sdp, history in
++                        LiveSessionAnswer(sdp: try await legacy(chat, sdp, history), dialect: .live)
++                    }
++                } else {
++                    exchange = { chat, sdp, history in
++                        let answer = try await VoiceGateway.liveSessionAnswer(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile,
++                                                                              sdp: sdp, history: history, lease: lease)
++                        if let notice = lease.notice { (chat as? LiveChatSession)?.onNotice?(notice) }
++                        return answer
++                    }
++                }
++                let negotiate: @MainActor (String) async throws -> LiveSessionAnswer = { sdp in
+                     let history = try await resolve()
+                     do {
+                         return try await exchange(chat, sdp, history.wide)
+@@ -1256,6 +1265,11 @@ extension TalkController {
+                         return try await exchange(chat, sdp, history.narrow)
+                     }
+                 }
++                if let typed = transport as? any LiveDialectTransport {
++                    try await typed.start(history: .array([]), exchangeAnswer: negotiate)
++                } else {
++                    try await transport.start(history: .array([])) { sdp in try await negotiate(sdp).sdp }
++                }
+             }
+         } catch is CancellationError {
+             return
+diff --git a/HermesKit/Voice/LiveVoiceSession.swift b/HermesKit/Voice/LiveVoiceSession.swift
+index edb0608..a8fffc7 100644
+--- a/HermesKit/Voice/LiveVoiceSession.swift
++++ b/HermesKit/Voice/LiveVoiceSession.swift
+@@ -41,6 +41,11 @@ nonisolated enum LiveVoiceError: Error, Equatable, Sendable {
+     func instruct(_ text: String)
+ }
+ 
++/// A live transport that accepts the gateway's negotiated wire dialect alongside the SDP answer.
++@MainActor protocol LiveDialectTransport: LiveVoiceTransport {
++    func start(history: JSONValue, exchangeAnswer: @escaping @MainActor (String) async throws -> LiveSessionAnswer) async throws
++}
++
+ extension LiveVoiceTransport {
+     /// One `session.commentary.append` per chunk: the voice says them aloud, paraphrased.
+     func speak(delegationId: String?, text: String) {
+@@ -59,13 +64,14 @@ extension LiveVoiceTransport {
+ 
+ // MARK: - The real one
+ 
+-@MainActor final class WebRTCLiveVoice: LiveVoiceTransport {
++@MainActor final class WebRTCLiveVoice: LiveDialectTransport {
+     var onEvent: ((LiveServerEvent) -> Void)?
+     var onDropped: ((String) -> Void)?
+     var onMicLevel: ((Double) -> Void)?
+     var onSpeaking: ((Bool) -> Void)?
+     private(set) var speakerLevel = 0.0
+ 
++    private var dialect: LiveWireDialect = .live
+     private var core: WebRTCLiveCore?
+     private var track: RTCAudioTrack?
+     private var statsTimer: Timer?
+@@ -94,9 +100,15 @@ extension LiveVoiceTransport {
+     }()
+ 
+     func start(history: JSONValue, exchange: @escaping @MainActor (String) async throws -> String) async throws {
++        try await start(history: history, exchangeAnswer: { sdp in
++            LiveSessionAnswer(sdp: try await exchange(sdp), dialect: .live)
++        })
++    }
++
++    func start(history: JSONValue, exchangeAnswer: @escaping @MainActor (String) async throws -> LiveSessionAnswer) async throws {
+         AppLog.trace("voice", "gpt-live transport starting")
+         #if DEBUG
+-        if Self.withoutAudio { return try await connect(exchange: exchange) }
++        if Self.withoutAudio { return try await connect(exchange: exchangeAnswer) }
+         #endif
+         switch AVAudioApplication.shared.recordPermission {
+         case .undetermined:
+@@ -148,7 +160,7 @@ extension LiveVoiceTransport {
+         rtc.audioSessionDidActivate(AVAudioSession.sharedInstance())
+         rtc.isAudioEnabled = true
+         do {
+-            try await connect(exchange: exchange)
++            try await connect(exchange: exchangeAnswer)
+             AppLog.trace("voice", "gpt-live transport connected")
+         } catch {
+             rtc.isAudioEnabled = false
+@@ -163,12 +175,12 @@ extension LiveVoiceTransport {
+     }
+ 
+     /// The peer, its microphone track and event channel, the offer for the answer.
+-    private func connect(exchange: @escaping @MainActor (String) async throws -> String) async throws {
++    private func connect(exchange: @escaping @MainActor (String) async throws -> LiveSessionAnswer) async throws {
+         guard !finished else { throw CancellationError() }
+         let core = WebRTCLiveCore()
+         self.core = core
+         core.onMessage = { [weak self] raw in
+-            guard let self, !self.finished, let event = LiveServerEvent.parse(raw) else { return }
++            guard let self, !self.finished, let event = LiveServerEvent.parse(raw, dialect: self.dialect) else { return }
+             if case .closed = event {
+                 self.sawClosed = true
+                 self.wakeConfirmWaiters()
+@@ -212,14 +224,15 @@ extension LiveVoiceTransport {
+         let answer = try await exchange(local)
+         let exchangedMs = AppLog.ms(since: began)
+         guard !finished else { throw CancellationError() }
+-        try await core.setAnswer(answer)
++        dialect = answer.dialect
++        try await core.setAnswer(answer.sdp)
+         AppLog.note("voice", "gpt-live start steps: offer \(offered) ms, routes \(gatheredMs - offered) ms (\(gather.how), "
+             + "\(gather.candidates) found), session \(exchangedMs - gatheredMs) ms, answer \(AppLog.ms(since: began) - exchangedMs) ms")
+         startStats()
+     }
+ 
+     func send(_ event: String) {
+-        core?.send(event)
++        for frame in dialect.frames(event) { core?.send(frame) }
+     }
+ 
+     func setMuted(_ muted: Bool) {
+@@ -241,7 +254,7 @@ extension LiveVoiceTransport {
+         }
+         closing = true
+         if let core, core.isOpen, !sawClosed {
+-            core.send(LiveVoiceWire.close)
++            send(LiveVoiceWire.close)
+             await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+                 confirmWaiters.append(waiter)
+                 Task { @MainActor [weak self] in
+@@ -479,7 +492,7 @@ nonisolated final class WebRTCLiveCore: NSObject, RTCPeerConnectionDelegate, RTC
+ 
+ #if DEBUG
+ /// Tests and UI tests: a scripted GPT-Live session. `script` is played on start; `respond` answers a sent event.
+-@MainActor final class FixtureLiveVoice: LiveVoiceTransport {
++@MainActor final class FixtureLiveVoice: LiveDialectTransport {
+     var onEvent: ((LiveServerEvent) -> Void)?
+     var onDropped: ((String) -> Void)?
+     var onMicLevel: ((Double) -> Void)?
+@@ -493,23 +506,30 @@ nonisolated final class WebRTCLiveCore: NSObject, RTCPeerConnectionDelegate, RTC
+     static var sent: [String] = []
+     static var exchanged: [String] = []
+ 
++    private var dialect: LiveWireDialect = .live
+     private var closed = false
+ 
+     func start(history: JSONValue, exchange: @escaping @MainActor (String) async throws -> String) async throws {
++        try await start(history: history, exchangeAnswer: { sdp in
++            LiveSessionAnswer(sdp: try await exchange(sdp), dialect: .live)
++        })
++    }
++
++    func start(history: JSONValue, exchangeAnswer: @escaping @MainActor (String) async throws -> LiveSessionAnswer) async throws {
+         if let error = Self.failWith { throw error }
+         let offer = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=hq-fixture\r\nt=0 0\r\n"
+-        let answer = try await exchange(offer)
+-        Self.exchanged.append(answer)
++        let answer = try await exchangeAnswer(offer)
++        dialect = answer.dialect
++        Self.exchanged.append(answer.sdp)
+         for step in Self.script {
+             Task { @MainActor [weak self] in
+                 try? await Task.sleep(for: .seconds(step.after))
+-                guard let self, !self.closed, let event = LiveServerEvent.parse(step.raw) else { return }
+-                self.onEvent?(event)
++                self?.play(step.raw)
+             }
+         }
+     }
+ 
+-    func send(_ event: String) { Self.sent.append(event) }
++    func send(_ event: String) { Self.sent.append(contentsOf: dialect.frames(event)) }
+     func setMuted(_ muted: Bool) { send(LiveVoiceWire.mute(muted)) }
+ 
+     func close() async {
+@@ -520,7 +540,7 @@ nonisolated final class WebRTCLiveCore: NSObject, RTCPeerConnectionDelegate, RTC
+ 
+     /// Plays one event now, as OpenAI would.
+     func play(_ raw: String) {
+-        guard !closed, let event = LiveServerEvent.parse(raw) else { return }
++        guard !closed, let event = LiveServerEvent.parse(raw, dialect: dialect) else { return }
+         onEvent?(event)
+     }
+ }
+diff --git a/HermesKit/Voice/LiveVoiceWire.swift b/HermesKit/Voice/LiveVoiceWire.swift
+index 3c47712..f2b796c 100644
+--- a/HermesKit/Voice/LiveVoiceWire.swift
++++ b/HermesKit/Voice/LiveVoiceWire.swift
+@@ -85,11 +85,21 @@ nonisolated enum LiveServerEvent: Sendable, Equatable {
+     case closed(reason: String, usageSeconds: Double?)
+     case other(type: String)
+ 
+-    static func parse(_ raw: String) -> LiveServerEvent? {
++    static func parse(_ raw: String, dialect: LiveWireDialect = .live) -> LiveServerEvent? {
+         guard let json = try? JSONValue.parse(Data(raw.utf8)), let type = json["type"]?.string else { return nil }
+         switch type {
+         case "session.started":
+             return .started(sessionId: json["session"]?["id"]?.string)
++        case "input_transcript.added", "output_transcript.added":
++            guard dialect == .frameless else { return .other(type: type) }
++            return .transcript(LiveTranscriptFragment(speaker: type == "input_transcript.added" ? .user : .assistant,
++                                                      text: json["item"]?["text"]?.string ?? "",
++                                                      startMs: Self.int(json["start_ms"]), endMs: Self.int(json["end_ms"])))
++        case "delegation.created":
++            let item = json["item"]
++            guard dialect == .frameless, item?["type"]?.string == "delegation", item?["target"]?.string == "client",
++                  let id = item?["id"]?.string, !id.isEmpty else { return .other(type: type) }
++            return .delegation(id: id)
+         case "session.input_transcript.delta", "session.output_transcript.delta":
+             return .transcript(LiveTranscriptFragment(speaker: type == "session.input_transcript.delta" ? .user : .assistant,
+                                                       text: json["delta"]?.string ?? "",
+@@ -121,6 +131,62 @@ nonisolated enum LiveServerEvent: Sendable, Equatable {
+     }
+ }
+ 
++/// Data-channel wire dialect returned by the gateway when opening a GPT-Live call.
++nonisolated enum LiveWireDialect: Sendable, Equatable {
++    case live, frameless
++
++    /// ChatGPT/Codex subscriptions speak frameless bidi (`voice-live-wire.ts`).
++    func frames(_ raw: String) -> [String] {
++        guard self == .frameless, let json = try? JSONValue.parse(Data(raw.utf8)),
++              let type = json["type"]?.string, var fields = json.object else { return [raw] }
++        let channel: String
++        switch type {
++        case "session.input_audio.mute", "session.input_audio.unmute":
++            fields["type"] = .string(type == "session.input_audio.mute" ? "input_audio.pause" : "input_audio.resume")
++            return [LiveVoiceWire.event(fields)]
++        case "session.commentary.append": channel = "speakable"
++        case "session.instructions.append", "session.thinking.append": channel = "commentary"
++        default: return [raw]
++        }
++        var base: [String: JSONValue] = ["type": "session.context.append", "channel": .string(channel)]
++        if let id = json["delegation_id"]?.string, !id.isEmpty {
++            base["type"] = "delegation.context.append"
++            base["delegation_item_id"] = .string(id)
++        }
++        return pieces(json["content"]?.string ?? "").enumerated().map { index, text in
++            var frame = base
++            if let id = json["event_id"]?.string {
++                frame["event_id"] = .string(index == 0 ? id : "\(id)_\(index)")
++            }
++            frame["content"] = .array([["type": "input_text", "text": .string(text)]])
++            return LiveVoiceWire.event(frame)
++        }
++    }
++
++    /// Codex caps each context append at 500 UTF-8 bytes.
++    private func pieces(_ text: String) -> [String] {
++        var result: [String] = [], piece = "", bytes = 0
++        for scalar in text.unicodeScalars {
++            let size = scalar.utf8.count
++            if bytes + size > 500 && !piece.isEmpty {
++                result.append(piece)
++                piece = ""
++                bytes = 0
++            }
++            piece.unicodeScalars.append(scalar)
++            bytes += size
++        }
++        if !piece.isEmpty { result.append(piece) }
++        return result
++    }
++}
++
++/// Validated SDP answer and wire dialect for a single GPT-Live session.
++nonisolated struct LiveSessionAnswer: Sendable, Equatable {
++    var sdp: String
++    var dialect: LiveWireDialect
++}
++
+ nonisolated enum LiveVoiceWire {
+     /// OpenAI's cap is 500 tokens per append; ~4 characters a token, with headroom (`voice-live.ts:75-76`).
+     static let appendCharLimit = 1_400
+@@ -165,11 +231,16 @@ nonisolated enum LiveVoiceWire {
+         return (try? JSONValue.object(fields).encoded()) ?? Data()
+     }
+ 
+-    /// The answer's SDP, or nil.
+-    static func answerSDP(_ data: Data) -> String? {
++    /// The answer's SDP and negotiated wire dialect, or nil.
++    static func sessionAnswer(_ data: Data) -> LiveSessionAnswer? {
+         guard let json = try? JSONValue.parse(data), json["ok"]?.bool != false,
+               json["transport"]?["type"]?.string == "webrtc", let sdp = json["transport"]?["sdp"]?.string, !sdp.isEmpty else { return nil }
+-        return sdp
++        return LiveSessionAnswer(sdp: sdp, dialect: json["protocol"]?.string == "frameless_bidi" ? .frameless : .live)
++    }
++
++    /// The answer's SDP, or nil.
++    static func answerSDP(_ data: Data) -> String? {
++        sessionAnswer(data)?.sdp
+     }
+ 
+     // MARK: Sent on the data channel
+@@ -363,7 +434,7 @@ nonisolated enum LiveVoiceWire {
+ 
+     private static func id(_ delegationId: String?) -> JSONValue { delegationId.map { .string($0) } ?? .null }
+ 
+-    private static func event(_ fields: [String: JSONValue]) -> String {
++    fileprivate static func event(_ fields: [String: JSONValue]) -> String {
+         let data = (try? JSONValue.object(fields).encoded()) ?? Data()
+         return String(decoding: data, as: UTF8.self)
+     }
+diff --git a/HermesKit/Voice/VoiceGateway.swift b/HermesKit/Voice/VoiceGateway.swift
+index 94fcd51..91b1d65 100644
+--- a/HermesKit/Voice/VoiceGateway.swift
++++ b/HermesKit/Voice/VoiceGateway.swift
+@@ -338,9 +338,9 @@ nonisolated extension VoiceGateway {
+ 
+     static func forgetLiveStatus() { keptStatus.mutate { $0.removeAll() } }
+ 
+-    /// `LiveVoiceWire.sessionPath`: trades the phone's offer for OpenAI's answer. Throws `VoiceFailure` with
++    /// `LiveVoiceWire.sessionPath`: trades the phone's offer for OpenAI's answer and wire dialect. Throws `VoiceFailure` with
+     /// the gateway's own words (no key: 503; OpenAI refused: 502).
+-    static func liveSession(client: any GatewayClient, profile: String?, sdp: String, history: JSONValue, lease: LiveVoiceLease? = nil) async throws -> String {
++    static func liveSessionAnswer(client: any GatewayClient, profile: String?, sdp: String, history: JSONValue, lease: LiveVoiceLease? = nil) async throws -> LiveSessionAnswer {
+         guard let transfers = client as? any GatewayTransfers else { throw VoiceFailure(reason: "This gateway can’t start GPT-Live.", detail: nil) }
+         let data: Data
+         do {
+@@ -352,7 +352,7 @@ nonisolated extension VoiceGateway {
+             throw VoiceWire.failure(error, doing: "start GPT-Live")
+         }
+         await lease?.register(data, client: client, profile: profile)
+-        guard let answer = LiveVoiceWire.answerSDP(data) else {
++        guard let answer = LiveVoiceWire.sessionAnswer(data) else {
+             await lease?.close()
+             let said = (try? JSONValue.parse(data)).flatMap { $0["detail"]?.string ?? $0["error"]?.string }
+             AppLog.note("voice", "gpt-live session start: answer not understood")
+@@ -362,6 +362,10 @@ nonisolated extension VoiceGateway {
+         AppLog.trace("voice", "gpt-live session started")
+         return answer
+     }
++
++    static func liveSession(client: any GatewayClient, profile: String?, sdp: String, history: JSONValue, lease: LiveVoiceLease? = nil) async throws -> String {
++        try await liveSessionAnswer(client: client, profile: profile, sdp: sdp, history: history, lease: lease).sdp
++    }
+ }
+ 
+ /// One exchange per call. A late answer after hang-up still belongs to the original gateway and profile.
+diff --git a/Tests/Talk/GPTLiveTests.swift b/Tests/Talk/GPTLiveTests.swift
+index 6d1a501..c661e42 100644
+--- a/Tests/Talk/GPTLiveTests.swift
++++ b/Tests/Talk/GPTLiveTests.swift
+@@ -75,6 +75,60 @@ struct GPTLiveWireTests {
+         #expect(LiveServerEvent.parse("not json") == nil)
+     }
+ 
++    @Test func onlyTheNegotiatedCallAcceptsFramelessItems() throws {
++        let data = Data(#"{"ok":true,"protocol":"frameless_bidi","transport":{"type":"webrtc","sdp":"v=0\r\nanswer"}}"#.utf8)
++        let call = try #require(LiveVoiceWire.sessionAnswer(data))
++        #expect(call.sdp == "v=0\r\nanswer")
++        #expect(call.dialect == .frameless)
++        let input = #"{"type":"input_transcript.added","item":{"text":"hi "},"start_ms":10,"end_ms":40}"#
++        let output = #"{"type":"output_transcript.added","item":{"text":"Hello"},"start_ms":70,"end_ms":90}"#
++        #expect(LiveServerEvent.parse(input, dialect: call.dialect) == .transcript(.init(speaker: .user, text: "hi ", startMs: 10, endMs: 40)))
++        #expect(LiveServerEvent.parse(output, dialect: call.dialect) == .transcript(.init(speaker: .assistant, text: "Hello", startMs: 70, endMs: 90)))
++        for item in [#"{"id":"d","type":"delegation","target":"server"}"#, #"{"id":"d","type":"message","target":"client"}"#,
++                     #"{"type":"delegation","target":"client"}"#, #"{"id":"","type":"delegation","target":"client"}"#] {
++            let raw = #"{"type":"delegation.created","item":\#(item)}"#
++            #expect(LiveServerEvent.parse(raw, dialect: call.dialect) == .other(type: "delegation.created"))
++        }
++        let unknown = Data(#"{"protocol":"future","transport":{"type":"webrtc","sdp":"v=0"}}"#.utf8)
++        let ordinary = try #require(LiveVoiceWire.sessionAnswer(unknown))
++        #expect(ordinary.dialect == .live)
++        #expect(LiveServerEvent.parse(input, dialect: ordinary.dialect) == .other(type: "input_transcript.added"))
++        let event = try #require(LiveVoiceWire.instructions("Stay quiet"))
++        #expect(ordinary.dialect.frames(event) == [event])
++        #expect(call.dialect.frames(LiveVoiceWire.close) == [LiveVoiceWire.close])
++    }
++
++    @Test func framelessAppendsKeepTypedContentAndSplitAtUTF8Boundaries() throws {
++        let dialect = LiveWireDialect.frameless
++        func frames(_ event: String) throws -> [JSONValue] {
++            try dialect.frames(event).map { try JSONValue.parse(Data($0.utf8)) }
++        }
++        let quiet = try #require(LiveVoiceWire.instructions("Stay quiet"))
++        let status = try #require(LiveVoiceWire.thinking(delegationId: "d1", "Checking"))
++        #expect(try frames(quiet) == [["type": "session.context.append", "channel": "commentary",
++                                       "content": [["type": "input_text", "text": "Stay quiet"]]]])
++        #expect(try frames(status) == [["type": "delegation.context.append", "delegation_item_id": "d1",
++                                        "channel": "commentary", "content": [["type": "input_text", "text": "Checking"]]]])
++        #expect(try frames(LiveVoiceWire.mute(true)) == [["type": "input_audio.pause"]])
++        #expect(try frames(LiveVoiceWire.mute(false)) == [["type": "input_audio.resume"]])
++        let empty: JSONValue = ["type": "session.instructions.append", "content": ""]
++        #expect(try frames(String(decoding: try empty.encoded(), as: UTF8.self)).isEmpty)
++        let text = String(repeating: "a", count: 499) + "🙂" + String(repeating: "\u{301}", count: 300)
++        let event: JSONValue = ["type": "session.commentary.append", "event_id": "e", "delegation_id": "d1", "content": .string(text)]
++        let sent = try frames(String(decoding: try event.encoded(), as: UTF8.self))
++        #expect(sent.compactMap { $0["event_id"]?.string } == ["e", "e_1", "e_2"])
++        var pieces: [String] = []
++        for frame in sent {
++            #expect(frame["type"]?.string == "delegation.context.append")
++            #expect(frame["delegation_item_id"]?.string == "d1")
++            #expect(frame["channel"]?.string == "speakable")
++            #expect(frame["content"]?[0]?["type"]?.string == "input_text")
++            pieces.append(try #require(frame["content"]?[0]?["text"]?.string))
++        }
++        #expect(pieces.map { $0.utf8.count } == [499, 500, 104])
++        #expect(Array(pieces.joined().utf8) == Array(text.utf8))
++    }
++
+     @Test func sentEventsCarryTheDelegationAndStayUnderTheCap() throws {
+         let long = String(repeating: "This is a sentence. ", count: 200)
+         let chunks = LiveVoiceWire.commentary(delegationId: "d1", long)
+@@ -154,7 +208,10 @@ struct GPTLiveWireTests {
+         #expect(body["sdp"]?.string == sdp)
+         #expect(body["history"] == nil)
+         let answer = Data(#"{"ok":true,"session":{"id":"s"},"transport":{"type":"webrtc","sdp":"v=0\r\nanswer"}}"#.utf8)
++        #expect(LiveVoiceWire.sessionAnswer(answer)?.sdp == "v=0\r\nanswer")
++        #expect(LiveVoiceWire.sessionAnswer(answer)?.dialect == .live)
+         #expect(LiveVoiceWire.answerSDP(answer) == "v=0\r\nanswer")
++        #expect(LiveVoiceWire.sessionAnswer(Data(#"{"ok":false,"detail":"no key"}"#.utf8)) == nil)
+         #expect(LiveVoiceWire.answerSDP(Data(#"{"ok":false,"detail":"no key"}"#.utf8)) == nil)
+     }
+ }
+@@ -708,6 +765,48 @@ struct GPTLiveControllerTests {
+         FixtureLiveVoice.sent.compactMap { try? JSONValue.parse(Data($0.utf8)) }.filter { $0["type"]?.string == type }
+     }
+ 
++    @Test func framelessSpeechDelegatesOnceAndSpeaksTheResult() async throws {
++        let answer = #"{"ok":true,"protocol":"frameless_bidi","transport":{"type":"webrtc","sdp":"v=0\r\nanswer"}}"#
++        let client = VoiceFakeClient()
++        client.onRest { _, _, _ in Data(answer.utf8) }
++        let (talk, box) = make()
++        talk.exchangeLiveAnswer = { _, sdp, history in
++            try await VoiceGateway.liveSessionAnswer(client: client, profile: nil, sdp: sdp, history: history)
++        }
++        let chat = FakeTalkChat()
++        talk.setFront(chat, onScreen: true)
++        talk.start(in: chat, name: "Ivy")
++        #expect(await waitUntil { talk.view?.phase == .listening })
++        #expect(sent("session.instructions.append").isEmpty)
++        #expect(sent("session.context.append").first?["channel"]?.string == "commentary")
++        let transport = try #require(box.transport)
++        transport.play(#"{"type":"delegation.created","item":{"id":"early","type":"delegation","target":"client"}}"#)
++        #expect(chat.delegated.isEmpty)
++        #expect(sent("delegation.context.append").first?["delegation_item_id"]?.string == "early")
++        transport.play(#"{"type":"input_transcript.added","item":{"text":"Check the list"},"start_ms":10,"end_ms":90}"#)
++        transport.play(#"{"type":"delegation.created","item":{"id":"d1","type":"delegation","target":"client"}}"#)
++        #expect(await waitUntil { chat.delegated.count == 1 })
++        #expect(chat.delegated.first?.text == "Check the list")
++        chat.reply("m1", "Two items.", done: true)
++        #expect(await waitUntil {
++            self.sent("delegation.context.append").contains {
++                $0["delegation_item_id"]?.string == "d1" && $0["channel"]?.string == "speakable"
++                    && $0["content"]?[0]?["type"]?.string == "input_text"
++                    && $0["content"]?[0]?["text"]?.string == "Two items."
++            }
++        })
++        #expect(sent("session.commentary.append").isEmpty)
++        #expect(chat.delegated.count == 1)
++        talk.toggleMute()
++        #expect(!sent("input_audio.pause").isEmpty)
++        talk.toggleMute()
++        #expect(!sent("input_audio.resume").isEmpty)
++        talk.end()
++        #expect(await waitUntil { !talk.isLive })
++        await talk.resetForTests()
++        #expect(!sent("session.close").isEmpty)
++    }
++
+     @Test func aConversationDelegatesToTheChatAndSpeaksTheReply() async throws {
+         let (talk, box) = make()
+         let chat = FakeTalkChat()
+@@ -898,4 +997,48 @@ struct GPTLiveWebRTCTests {
+         #expect(types.contains("session.close"))
+         #expect(sent.first { $0["type"]?.string == "session.commentary.append" }?["content"]?.string == "It is sunny.")
+     }
++
++    @Test func theRealPeerTranslatesFramelessBidiEventsBothWays() async throws {
++        WebRTCLiveVoice.withoutAudio = true
++        defer { WebRTCLiveVoice.withoutAudio = false }
++        let voice = WebRTCLiveVoice()
++        var events: [LiveServerEvent] = []
++        var dropped: [String] = []
++        voice.onEvent = { events.append($0) }
++        voice.onDropped = { dropped.append($0) }
++        let base = self.base
++        try await voice.start(history: .array([]), exchangeAnswer: { sdp in
++            var comps = URLComponents(url: base.appending(path: "session"), resolvingAgainstBaseURL: false)!
++            comps.queryItems = [URLQueryItem(name: "protocol", value: "frameless_bidi")]
++            var request = URLRequest(url: comps.url!)
++            request.httpMethod = "POST"
++            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
++            request.httpBody = LiveVoiceWire.sessionBody(sdp: sdp, history: .array([]))
++            let (data, _) = try await URLSession.shared.data(for: request)
++            guard let answer = LiveVoiceWire.sessionAnswer(data) else { throw VoiceFailure(reason: "no answer", detail: nil) }
++            return answer
++        })
++        #expect(await waitUntil(timeout: .seconds(15)) { events.contains(.started(sessionId: "sess_fake")) })
++        #expect(await waitUntil(timeout: .seconds(5)) { events.contains(.delegation(id: "del_fake")) })
++        #expect(events.contains(.transcript(LiveTranscriptFragment(speaker: .user, text: "What's the weather?", startMs: 0, endMs: 900))))
++        LiveVoiceWire.commentary(delegationId: "del_fake", "It is sunny.").forEach(voice.send)
++        voice.setMuted(true)
++        await voice.close()
++        #expect(events.contains(.closed(reason: "close_requested", usageSeconds: 3)))
++        #expect(dropped.isEmpty)
++        let (data, _) = try await URLSession.shared.data(from: base.appending(path: "log"))
++        let log = try #require(try? JSONValue.parse(data))
++        guard case .array(let sent) = log else { Issue.record("no log"); return }
++        let types = sent.compactMap { $0["type"]?.string }
++        #expect(types.contains("delegation.context.append"))
++        #expect(types.contains("input_audio.pause"))
++        #expect(types.contains("session.close"))
++        #expect(!types.contains("session.commentary.append"))
++        #expect(!types.contains("session.input_audio.mute"))
++        let reply = sent.first { $0["type"]?.string == "delegation.context.append" }
++        #expect(reply?["delegation_item_id"]?.string == "del_fake")
++        #expect(reply?["channel"]?.string == "speakable")
++        #expect(reply?["content"]?[0]?["type"]?.string == "input_text")
++        #expect(reply?["content"]?[0]?["text"]?.string == "It is sunny.")
++    }
+ }

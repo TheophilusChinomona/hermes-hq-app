@@ -6,6 +6,7 @@ import { maskSecrets } from '../src/shared/maskSecrets'
 import {
   callId,
   liveEngines,
+  parseLiveProtocol,
   replayedVoiceEvent,
   voiceEvent,
   wireHistory,
@@ -226,7 +227,8 @@ export class LiveVoice {
           : fallback === 'api_key' ? 'GPT-Live switched to your API key for this call.'
           : fallback === 'subscription' ? 'GPT-Live switched to your subscription for this call.'
           : undefined
-        return { sdp, greeting, ...(notice ? { notice } : {}) }
+        const protocol = parseLiveProtocol(response.protocol)
+        return { sdp, greeting, protocol, ...(notice ? { notice } : {}) }
       }
       const secret =
         string(response.token) ||

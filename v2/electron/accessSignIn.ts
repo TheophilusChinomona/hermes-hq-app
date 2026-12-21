@@ -9,7 +9,9 @@ import type { AccessToken } from '../src/shared/gateways'
 export function accessSignIn(parent:BrowserWindow,address:string,token:AccessToken,attempt:AbortController){
   const signal=attempt.signal
   const base=normalizeGateway(address)
+  const baseOrigin=new URL(base).origin
   const service=accessHeaders(token)
+  const allowedTypes=new Set(['mainFrame','subFrame','xmlHttpRequest','script','stylesheet','image','other'])
   let popup:BrowserWindow|undefined
   let done=false
   const close=()=>{
@@ -34,7 +36,7 @@ export function accessSignIn(parent:BrowserWindow,address:string,token:AccessTok
       if(!address || (address.protocol!=='https:' && !returning) || address.username || address.password){
         respond({cancel:true});return
       }
-      if(details.resourceType==='mainFrame' && address.href.startsWith(base+'/'))Object.assign(headers,service)
+      if(address.origin===baseOrigin && allowedTypes.has(details.resourceType))Object.assign(headers,service)
       respond({requestHeaders:headers})
     })
     popup=new BrowserWindow({parent,title:'Gateway sign-in',width:620,height:760,minWidth:360,minHeight:420,

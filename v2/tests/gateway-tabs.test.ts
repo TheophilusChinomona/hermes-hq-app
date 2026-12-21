@@ -68,13 +68,13 @@ test('combined tabs require two Hermes gateways, explicit opt-in, and a particip
 
 test('duplicate gateway names stay distinct through reordering without renaming the saved accounts', (t) => {
   const { tabs, directory } = fixture(t)
-  directory.gateways.push({ ...studio, id: 'alex' }, { ...studio, id: 'studio3', name: 'Local Hermes' })
+  directory.gateways.push({ ...studio, id: 'studioB' }, { ...studio, id: 'studio3', name: 'Local Hermes' })
   const labels = () => Object.fromEntries(tabs.request('', {}).gateways.map((g) => [g.id, g.name]))
   const names = labels()
   assert.deepEqual(names, {
     '': 'Local Hermes',
     studio: 'Studio',
-    alex: 'Studio (2)',
+    studioB: 'Studio (2)',
     studio3: 'Local Hermes (2)',
   })
   directory.gateways.reverse()

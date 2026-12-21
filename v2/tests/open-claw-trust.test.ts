@@ -6,8 +6,10 @@ import { createServer } from 'node:https'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import tls from 'node:tls'
 import { WebSocketServer } from 'ws'
 import { advertisedClaw } from '../electron/openClawDiscovery'
+import { setNetworkProxy } from '../electron/networkProxy'
 import { certificatePin, openClawSetup } from '../src/shared/openClaw'
 import { inspectOpenClawCertificate } from '../electron/openClawTrust'
 import { OpenClawTransport, createOpenClawCredentials } from '../electron/openClawTransport'
@@ -132,5 +134,102 @@ test(
     await saved.connect()
     assert.equal(logins, 2)
     saved.close()
+  },
+)
+
+test(
+  'certificate inspection and pinned wss:// connections honor networkProxy hooks and still enforce exact fingerprint matching',
+  { timeout: 18000, skip: process.platform !== 'darwin' },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-tls-proxy-'))
+    const key = join(dir, 'key.pem')
+    const cert = join(dir, 'cert.pem')
+    t.after(() => {
+      setNetworkProxy(null)
+      rmSync(dir, { recursive: true, force: true })
+    })
+    execFileSync(
+      '/usr/bin/openssl',
+      [
+        'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=fixture.invalid',
+      ],
+      { stdio: 'ignore' },
+    )
+    const server = createServer({ key: readFileSync(key), cert: readFileSync(cert) })
+    const ws = new WebSocketServer({ server })
+    let connects = 0
+    ws.on('connection', (socket) => {
+      connects++
+      socket.on('message', (raw) => {
+        const m = JSON.parse(raw.toString())
+        if (m.method !== 'connect') return
+        socket.send(
+          JSON.stringify({
+            type: 'res',
+            id: m.id,
+            ok: true,
+            payload: {
+              type: 'hello-ok',
+              protocol: 4,
+              auth: { role: 'operator', scopes: ['operator.read'], deviceToken: 'proxied-pinned' },
+            },
+          }),
+        )
+      })
+      socket.send(
+        JSON.stringify({
+          type: 'event',
+          event: 'connect.challenge',
+          payload: { nonce: 'proxy-pin-nonce', ts: Date.now() },
+        }),
+      )
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => {
+      for (const s of ws.clients) s.terminate()
+      ws.close()
+      server.closeAllConnections()
+      server.close()
+    })
+    const port = (server.address() as { port: number }).port
+    const url = 'wss://127.0.0.1:' + port
+    let proxyOpens = 0
+    setNetworkProxy({
+      resolve: async () => 'PROXY 127.0.0.1:8080',
+      openTls: async (rule, targetHost, targetPort, tlsOpts) => {
+        assert.equal(rule, 'PROXY 127.0.0.1:8080')
+        assert.equal(tlsOpts.rejectUnauthorized, false)
+        proxyOpens++
+        return await new Promise<tls.TLSSocket>((resolve, reject) => {
+          const sock = tls.connect({ host: targetHost, port: targetPort, ...tlsOpts })
+          sock.once('secureConnect', () => resolve(sock))
+          sock.once('error', reject)
+        })
+      },
+    })
+    const info = await inspectOpenClawCertificate(url, new AbortController().signal)
+    assert.equal(info.trusted, false)
+    assert.equal(proxyOpens, 1)
+    assert.equal(connects, 0)
+
+    const wrong = new OpenClawTransport(
+      url,
+      createOpenClawCredentials({ token: 'secret', tlsFingerprint: '0'.repeat(64) }),
+    )
+    await assert.rejects(wrong.connect(), /fingerprint/)
+    assert.equal(proxyOpens, 2)
+    assert.equal(connects, 0)
+
+    const right = new OpenClawTransport(
+      url,
+      createOpenClawCredentials({ token: 'secret', tlsFingerprint: info.fingerprint }),
+    )
+    t.after(() => right.close())
+    await right.connect()
+    assert.equal(right.credentials.deviceToken, 'proxied-pinned')
+    assert.equal(proxyOpens, 3)
+    assert.equal(connects, 1)
   },
 )

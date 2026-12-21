@@ -10,7 +10,8 @@ import { gatewayBinding, validProfile } from './connection'
 import { localTicket } from './gatewayHttp'
 import type { Hermes } from './gateway'
 import { socketTicket, type AuthenticatedFetch } from './remoteTransport'
-import { accessHeaders } from './remoteAuth'
+import { accessHeaders, isPrivateCleartextHost } from './remoteAuth'
+import { proxiedTlsConnection, resolveProxyRule } from './networkProxy'
 import type { SSHSocket } from './sshGateway'
 
 type Remote = {
@@ -137,7 +138,9 @@ export function openRecognizer(hermes: Hermes, packaged: boolean, remote?: () =>
       const host = remote()
       if (host.ssh) return gatewayRecognizer(await host.ssh(path, limit), report, fail)
       url = new URL(host.base)
-      if (url.protocol !== 'https:' || url.hash || url.search || url.username || url.password)
+      const allowedProtocol =
+        url.protocol === 'https:' || (url.protocol === 'http:' && isPrivateCleartextHost(url.hostname))
+      if (!allowedProtocol || url.hash || url.search || url.username || url.password)
         throw Error('Choose a secure gateway.')
       url = new URL(url.href.replace(/\/+$/, '') + path)
       url.searchParams.set('ticket', await socketTicket(host.authenticatedFetch))
@@ -154,8 +157,11 @@ export function openRecognizer(hermes: Hermes, packaged: boolean, remote?: () =>
       protocols = ['hermes-gateway-v1', 'hermes-gateway-ticket.' + ticket]
     }
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    const proxyRule = url.protocol === 'wss:' ? await resolveProxyRule(url.origin + url.pathname) : undefined
+    const createConnection = proxyRule ? proxiedTlsConnection(url.href, undefined, proxyRule) : undefined
     const socket = new WS(url, protocols, {
       headers,
+      ...(createConnection ? { createConnection } : {}),
       maxPayload: limit,
       perMessageDeflate: false,
       followRedirects: false,

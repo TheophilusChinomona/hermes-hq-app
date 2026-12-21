@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { once } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer as createHttpsServer } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
+import tls from 'node:tls'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { setNetworkProxy } from '../electron/networkProxy'
+import { observerUrl, socket as openLiveSocket } from '../electron/claw/liveSocket'
+import type { Page as ClawPage } from '../electron/claw/page'
 import {
+  classifyOpenClawConnectError,
   createOpenClawCredentials,
   isOpenClawCredentials,
   openClawAddress,
@@ -457,3 +467,183 @@ test('plugin progress is correlated before delivery and capability tokens never 
   assert.deepEqual(progress,['install · working'])
   client.close()
 })
+
+test('OpenClaw transport classifies TLS, Local Network, refused, DNS and HTTP upgrade errors without leaking raw text', () => {
+  const wss = 'wss://claw.example.invalid:18789/'
+  const tlsErr = classifyOpenClawConnectError(
+    Object.assign(new Error('secret-host'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }),
+    wss,
+  )
+  assert.equal(tlsErr.code, 'CONNECT_FAILED')
+  assert.match(tlsErr.message, /TLS certificate.*Check certificate.*Keychain Access/)
+  assert.doesNotMatch(tlsErr.message, /secret-host/)
+
+  const altErr = classifyOpenClawConnectError(
+    Object.assign(new Error('secret'), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' }),
+    wss,
+  )
+  assert.equal(altErr.code, 'CONNECT_FAILED')
+  assert.match(altErr.message, /hostname/)
+
+  const wrongVer = classifyOpenClawConnectError(
+    Object.assign(new Error('wrong version number'), { code: 'EPROTO' }),
+    wss,
+  )
+  assert.equal(wrongVer.code, 'CONNECT_FAILED')
+  assert.match(wrongVer.message, /does not appear to speak TLS/)
+
+  const localNet = classifyOpenClawConnectError(
+    new AggregateError([Object.assign(new Error('secret'), { code: 'EHOSTUNREACH' })]),
+    wss,
+  )
+  assert.equal(localNet.code, 'CONNECT_FAILED')
+  assert.match(localNet.message, /Local Network/)
+
+  assert.match(
+    classifyOpenClawConnectError(Object.assign(new Error('x'), { code: 'EPERM' }), wss).message,
+    /Local Network/,
+  )
+  assert.match(
+    classifyOpenClawConnectError(Object.assign(new Error('x'), { code: 'ECONNREFUSED' }), wss).message,
+    /refused/,
+  )
+  assert.match(
+    classifyOpenClawConnectError(Object.assign(new Error('x'), { code: 'ENOTFOUND' }), wss).message,
+    /Tailscale/,
+  )
+  assert.match(
+    classifyOpenClawConnectError(new Error('Unexpected server response: 403'), wss).message,
+    /refused the WebSocket upgrade/,
+  )
+  assert.match(
+    classifyOpenClawConnectError(new Error('Unexpected server response: 404'), wss).message,
+    /No OpenClaw WebSocket endpoint/,
+  )
+})
+
+test(
+  'unpinned wss:// OpenClawTransport honors networkProxy hooks when a PROXY rule is returned',
+  { timeout: 15000, skip: process.platform !== 'darwin' },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-claw-proxy-'))
+    const key = join(dir, 'key.pem')
+    const cert = join(dir, 'cert.pem')
+    t.after(() => {
+      setNetworkProxy(null)
+      rmSync(dir, { recursive: true, force: true })
+    })
+    execFileSync('/usr/bin/openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1',
+    ], { stdio: 'ignore' })
+    const server = createHttpsServer({ key: readFileSync(key), cert: readFileSync(cert) })
+    const wss = new WebSocketServer({ server })
+    wss.on('connection', (ws) => {
+      ws.on('message', (data) => {
+        const frame = JSON.parse(data.toString()) as Frame
+        if (frame.method === 'connect') ok(ws, frame.id, hello)
+      })
+      send(ws, { type: 'event', event: 'connect.challenge', payload: { nonce: 'proxy-nonce', ts: Date.now() } })
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const port = (server.address() as { port: number }).port
+    t.after(() => {
+      for (const s of wss.clients) s.terminate()
+      wss.close()
+      server.closeAllConnections()
+      server.close()
+    })
+    let proxyUsed = 0
+    setNetworkProxy({
+      resolve: async () => 'PROXY 127.0.0.1:8080',
+      openTls: async (rule, targetHost, targetPort, tlsOpts) => {
+        assert.equal(rule, 'PROXY 127.0.0.1:8080')
+        proxyUsed++
+        return await new Promise<tls.TLSSocket>((resolve, reject) => {
+          const sock = tls.connect({ host: targetHost, port: targetPort, ...tlsOpts, rejectUnauthorized: false })
+          sock.once('secureConnect', () => resolve(sock))
+          sock.once('error', reject)
+        })
+      },
+    })
+    const client = new OpenClawTransport(`wss://127.0.0.1:${port}`, createOpenClawCredentials({ token: 'proxy-token' }))
+    t.after(() => client.close())
+    const reply = await client.connect()
+    assert.equal(reply.protocol, 4)
+    assert.equal(proxyUsed, 1)
+  },
+)
+
+test(
+  'unpinned OpenClaw live observer sockets honor networkProxy hooks without leaking stream tokens to PAC scripts',
+  { timeout: 15000, skip: process.platform !== 'darwin' },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-claw-live-proxy-'))
+    const key = join(dir, 'key.pem')
+    const cert = join(dir, 'cert.pem')
+    t.after(() => {
+      setNetworkProxy(null)
+      rmSync(dir, { recursive: true, force: true })
+    })
+    execFileSync('/usr/bin/openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1',
+    ], { stdio: 'ignore' })
+    const server = createHttpsServer({ key: readFileSync(key), cert: readFileSync(cert) })
+    const wss = new WebSocketServer({ server })
+    let sawUrl = ''
+    wss.on('connection', (ws, req) => {
+      sawUrl = req.url ?? ''
+      ws.send('live-frame')
+      ws.close()
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const port = (server.address() as { port: number }).port
+    t.after(() => {
+      for (const s of wss.clients) s.terminate()
+      wss.close()
+      server.closeAllConnections()
+      server.close()
+    })
+    const resolved: string[] = []
+    let proxyOpens = 0
+    setNetworkProxy({
+      resolve: async (url) => {
+        resolved.push(url)
+        return 'PROXY 127.0.0.1:8080'
+      },
+      openTls: async (rule, targetHost, targetPort, tlsOpts) => {
+        assert.equal(rule, 'PROXY 127.0.0.1:8080')
+        proxyOpens++
+        return await new Promise<tls.TLSSocket>((resolve, reject) => {
+          const sock = tls.connect({ host: targetHost, port: targetPort, ...tlsOpts, rejectUnauthorized: false })
+          sock.once('secureConnect', () => resolve(sock))
+          sock.once('error', reject)
+        })
+      },
+    })
+    const base = `wss://127.0.0.1:${port}`
+    const target = observerUrl(base, '/desktop/observe?token=secret-stream-token')
+    assert.ok(target)
+    const ac = new AbortController()
+    const fakePage = {
+      signal: ac.signal,
+      writable: () => true,
+      wire: { valid: () => true },
+      host: { gateway: () => base },
+    } as unknown as ClawPage
+    const ws = openLiveSocket(fakePage, target, 1024 * 1024)
+    t.after(() => ws.terminate())
+    const msg = await new Promise<string>((resolve, reject) => {
+      ws.once('message', (data) => resolve(data.toString()))
+      ws.once('error', reject)
+    })
+    assert.equal(msg, 'live-frame')
+    assert.deepEqual(resolved, [`wss://127.0.0.1:${port}/desktop/observe`])
+    assert.equal(resolved[0].includes('secret-stream-token'), false)
+    assert.equal(proxyOpens, 1)
+    assert.equal(sawUrl, '/desktop/observe?token=secret-stream-token')
+  },
+)

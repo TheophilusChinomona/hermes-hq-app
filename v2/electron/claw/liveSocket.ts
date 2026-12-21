@@ -1,5 +1,6 @@
 import WebSocket from 'ws'
 import { openClawAddress } from '../../src/shared/openClaw'
+import { proxiedTlsConnection } from '../networkProxy'
 import { pinnedConnection } from '../openClawTrust'
 import { type Page } from './page'
 
@@ -38,8 +39,9 @@ export function socket(p: Page, url: URL, maxPayload: number) {
   )
     throw Error('Reconnect to this gateway before opening a live stream.')
   const pin = p.host.fingerprint?.()
+  const createConnection = pin ? pinnedConnection(base, pin, p.signal) : proxiedTlsConnection(url.href, p.signal)
   const ws = new WebSocket(url, {
-    ...(pin ? { createConnection: pinnedConnection(base, pin, p.signal) } : {}),
+    ...(createConnection ? { createConnection } : {}),
     maxPayload,
     perMessageDeflate: false,
     followRedirects: false,

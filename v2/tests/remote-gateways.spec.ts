@@ -323,3 +323,75 @@ test('Studio files keep the source chat, remote version history, saved page and 
     studio.gateway.close()
   }
 })
+
+test('expired remote session shows the error and Sign in again reconnects the offline Hermes window', async ({
+  hq: { app, page },
+}) => {
+  test.setTimeout(120000)
+  const studio = new Fixture()
+  try {
+    await installStudio(app, studio)
+    await app.evaluate(() => {
+      ;(globalThis as typeof globalThis & { studioAttempts: number }).studioAttempts = 1
+    })
+    await jasper(page)
+    await page.evaluate((address) => window.hq.call('gatewayAdd', { address, name: 'Studio' }), base)
+    await expect.poll(() => app.windows().length).toBe(2)
+    const remote = app.windows().find((w) => w !== page)!
+    await jasper(remote)
+    await remote.locator('#composer').fill('Draft before expiry')
+    await expect
+      .poll(async () => remote.evaluate(async () => (await window.hq.call('recentChats', undefined))?.selected))
+      .toBe('jasper::')
+
+    await app.evaluate(() => {
+      const prior = globalThis.fetch
+      let expired = true
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input)
+        if (url.pathname === '/auth/native/token') {
+          expired = false
+          return prior(input, init)
+        }
+        if (expired && url.pathname === '/api/auth/ws-ticket') {
+          return new Response(null, { status: 403 })
+        }
+        return prior(input, init)
+      }
+    })
+    for (const socket of studio.gateway.clients) socket.terminate()
+
+    await remote.reload()
+    await expect(remote.getByRole('button', { name: 'Offline · Reconnect', exact: true })).toBeVisible()
+    await expect(remote.locator('.offline-error')).toContainText(/Sign in again/)
+    const reauth = remote.getByRole('button', { name: 'Sign in again', exact: true })
+    await expect(reauth).toBeVisible()
+    await expect(remote.locator('#composer')).toHaveValue('Draft before expiry')
+
+    await remote.locator('.place-bar').getByRole('button', { name: 'More', exact: true }).click()
+    await remote
+      .getByRole('group', { name: 'More destinations' })
+      .getByRole('button', { name: 'Gateways', exact: true })
+      .click()
+    const gateways = remote.getByRole('dialog', { name: 'Gateways', exact: true })
+    await expect(gateways).toContainText(/did not accept this sign-in|Sign in again/)
+    await remote.keyboard.press('Escape')
+    await expect(gateways).toBeHidden()
+
+    await reauth.click()
+    const login = remote.getByRole('dialog', { name: 'Sign in again', exact: true })
+    await expect(login.getByLabel('Gateway address')).toHaveValue(base)
+    await button(remote, 'Continue').click()
+    await button(remote, 'Sign in with Nous').click()
+    await expect(login).toBeHidden()
+    await expect(remote.locator('.offline-toast')).toHaveCount(0)
+    await expect(remote.locator('.cached-chat')).toHaveCount(0)
+    await expect(remote.locator('#composer')).toHaveValue('Draft before expiry')
+    await remote.locator('#composer').press('Enter')
+    await expect(remote.locator('.message').last()).toContainText('Received Draft before expiry')
+    await remote.close()
+  } finally {
+    for (const socket of studio.gateway.clients) socket.terminate()
+    studio.gateway.close()
+  }
+})

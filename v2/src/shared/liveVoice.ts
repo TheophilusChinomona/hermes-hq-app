@@ -20,7 +20,16 @@ export type VoiceControl = { profile: string; id: string } & (
   | { action: 'answer'; call: string; text: string }
   | { action: 'close' | 'interrupt' | 'clear' | 'respond' }
 )
-export type LiveVoiceOps = { liveVoice: [VoiceControl, { sdp?: string; greeting?: string; rate?: number; notice?: string }] }
+export type LiveWireProtocol = 'live' | 'frameless_bidi'
+export function parseLiveProtocol(value: unknown): LiveWireProtocol {
+  return value === 'frameless_bidi' ? 'frameless_bidi' : 'live'
+}
+export type LiveVoiceOps = {
+  liveVoice: [
+    VoiceControl,
+    { sdp?: string; greeting?: string; rate?: number; notice?: string; protocol?: LiveWireProtocol },
+  ]
+}
 export type VoiceEvent = { kind: 'liveVoice'; profile: string; id: string; event: LiveEvent }
 
 export function voiceHistory(rows: Message[]): Spoken[] {
@@ -70,6 +79,7 @@ export function voiceEvent(
   raw: string,
   engine: VoiceEngine,
   refuse?: (call: string) => void,
+  protocol: LiveWireProtocol = 'live',
 ): LiveEvent | undefined {
   if (typeof raw !== 'string' || raw.length > 1048576) return
   try {
@@ -92,6 +102,18 @@ export function voiceEvent(
       return { kind: ['incomplete', 'cancelled'].includes(status) ? 'interrupt' : 'ended' }
     }
     if (engine === 'gpt-live') {
+      if (protocol === 'frameless_bidi') {
+        if (type === 'input_transcript.added' || type === 'output_transcript.added') {
+          const text = string(record(data.item).text).slice(0, 8000)
+          return { kind: type === 'input_transcript.added' ? 'input' : 'output', text, ...marker }
+        }
+        if (type === 'delegation.created') {
+          const item = record(data.item)
+          if (item.type === 'delegation' && item.target === 'client' && callId(item.id))
+            return { kind: 'ask', call: item.id }
+          return
+        }
+      }
       if (type === 'session.started') return { kind: 'ready' }
       if (type === 'session.input_transcript.delta') return { kind: 'input', text: delta, ...marker }
       if (type === 'session.output_transcript.delta') return { kind: 'output', text: delta, ...marker }
@@ -234,9 +256,55 @@ export class SpokenExchange {
   }
 }
 
-export function liveAnswer(call: string, text: string) {
+function framelessContext(text: string, channel: 'commentary' | 'speakable', call?: string): string[] {
+  const clean = text.replace(/[\uD800-\uDBFF]$/, '')
+  if (!clean) return []
+  const encoder = new TextEncoder()
+  const frames: string[] = []
+  const target = call
+    ? { type: 'delegation.context.append', delegation_item_id: call, channel }
+    : { type: 'session.context.append', channel }
+  let piece = ''
+  let bytes = 0
+  const flush = () => {
+    frames.push(JSON.stringify({ ...target, content: [{ type: 'input_text', text: piece }] }))
+    piece = ''
+    bytes = 0
+  }
+  for (const char of clean) {
+    const size = encoder.encode(char).length
+    if (bytes + size > 500 && piece) flush()
+    piece += char
+    bytes += size
+  }
+  if (piece) flush()
+  return frames
+}
+
+export function liveInstructions(content: string, protocol: LiveWireProtocol = 'live'): string[] {
+  const clean = content.trim().slice(0, 1400).replace(/[\uD800-\uDBFF]$/, '')
+  if (!clean) return []
+  if (protocol === 'frameless_bidi') return framelessContext(clean, 'commentary')
+  return [JSON.stringify({ type: 'session.instructions.append', content: clean, delegation_id: null })]
+}
+
+export function liveGreeting(content: string, protocol: LiveWireProtocol = 'live'): string[] {
+  const clean = content.trim().slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '')
+  if (!clean) return []
+  if (protocol === 'frameless_bidi') return framelessContext(clean, 'speakable')
+  return [JSON.stringify({ type: 'session.commentary.append', content: clean, delegation_id: null })]
+}
+
+export function liveMute(muted: boolean, protocol: LiveWireProtocol = 'live'): string[] {
+  if (protocol === 'frameless_bidi')
+    return [JSON.stringify({ type: muted ? 'input_audio.pause' : 'input_audio.resume' })]
+  return [JSON.stringify({ type: muted ? 'session.input_audio.mute' : 'session.input_audio.unmute' })]
+}
+
+export function liveAnswer(call: string, text: string, protocol: LiveWireProtocol = 'live'): string[] {
   if (!callId(call)) return []
-  const safe = maskSecrets(text.trim()).slice(0, 6000) || 'No spoken result.'
+  const safe = maskSecrets(text.trim()).slice(0, 6000).replace(/[\uD800-\uDBFF]$/, '') || 'No spoken result.'
+  if (protocol === 'frameless_bidi') return framelessContext(safe, 'speakable', call)
   const frames: string[] = []
   for (let offset = 0; offset < safe.length; offset += 1500)
     frames.push(

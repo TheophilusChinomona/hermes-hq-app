@@ -3,12 +3,18 @@ import { createHash } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
+  classifyNetworkError,
   createRemoteSession,
+  inspectGateway,
+  isPrivateCleartextHost,
   isRemoteCredentials,
   normalizeGateway,
   signInRemote,
   type RemoteCredentials,
 } from '../electron/remoteAuth'
+import { GatewayConfigurationError } from '../vendor/hermes/node/gateway-client'
+import { needsReauth } from '../src/shared/gateways'
+import { classifyOpenClawConnectError } from '../electron/openClawTransport'
 
 const base = 'https://studio.example.invalid:10000/hq'
 const status = { auth_required: true, auth_providers: ['nous'], auth_flows: ['native_pkce'] }
@@ -299,4 +305,285 @@ test('a network error never exposes the URL, token, or gateway response', async 
     assert.doesNotMatch(error.message, /example.invalid|private|fixture-access/)
     return true
   })
+})
+
+test('private-network http:// is allowed for loopback, LAN, ULA and Tailscale while public and single-label hosts stay HTTPS-only', () => {
+  for (const [input, expected] of [
+    ['http://127.0.0.1:9119/', 'http://127.0.0.1:9119'],
+    ['http://localhost:9119/hq/', 'http://localhost:9119/hq'],
+    ['http://[::1]:9119', 'http://[::1]:9119'],
+    ['http://10.0.0.5:9119', 'http://10.0.0.5:9119'],
+    ['http://172.16.0.1:9119', 'http://172.16.0.1:9119'],
+    ['http://172.31.255.4:9119', 'http://172.31.255.4:9119'],
+    ['http://192.168.1.42:9119/api/status', 'http://192.168.1.42:9119'],
+    ['http://169.254.1.2:9119', 'http://169.254.1.2:9119'],
+    ['http://[fe80::1]:9119', 'http://[fe80::1]:9119'],
+    ['http://[fd7a:115c:a1e0::1]:9119', 'http://[fd7a:115c:a1e0::1]:9119'],
+    ['http://100.64.0.10:9119', 'http://100.64.0.10:9119'],
+    ['http://100.127.255.254:9119', 'http://100.127.255.254:9119'],
+    ['http://studio.tailnet.ts.net:9119', 'http://studio.tailnet.ts.net:9119'],
+    ['http://studio.local:9119', 'http://studio.local:9119'],
+    ['http://studio.lan:9119', 'http://studio.lan:9119'],
+    ['http://studio.internal:9119', 'http://studio.internal:9119'],
+    ['http://studio.home.arpa:9119', 'http://studio.home.arpa:9119'],
+  ] as const) {
+    assert.equal(normalizeGateway(input), expected)
+    assert.equal(isRemoteCredentials({ ...saved, base: expected }), true)
+  }
+  for (const rejected of [
+    'http://gateway',
+    'http://remote',
+    'http://studio.example',
+    'http://studio.example.invalid:9119',
+    'http://8.8.8.8:9119',
+    'http://172.32.0.1:9119',
+    'http://100.63.255.255:9119',
+    'http://100.128.0.1:9119',
+    'http://.local:9119',
+    'http://..ts.net:9119',
+    'http://..local:9119',
+    'http://a..local:9119',
+    'http://studio.local..:9119',
+    'http://-bad.local:9119',
+  ]) {
+    assert.throws(() => normalizeGateway(rejected), /HTTPS address/)
+    assert.equal(isRemoteCredentials({ ...saved, base: rejected }), false)
+  }
+  assert.equal(isPrivateCleartextHost('gateway'), false)
+  assert.equal(isPrivateCleartextHost('fc00:evil.com'), false)
+  assert.equal(isPrivateCleartextHost('fe80:not-ipv6'), false)
+  assert.equal(isPrivateCleartextHost('..ts.net'), false)
+  assert.equal(isPrivateCleartextHost('a..local'), false)
+  assert.equal(isPrivateCleartextHost('studio.local..'), false)
+  assert.equal(isPrivateCleartextHost('studio.local.'), true)
+  assert.equal(isPrivateCleartextHost('100.100.100.100'), true)
+})
+
+test('network errors classify TLS, HTTP-on-HTTPS, Local Network, refused and DNS causes without leaking details', () => {
+  const errWithCode = (code: string, msg = 'secret-host.invalid') =>
+    new TypeError('fetch failed', { cause: Object.assign(new Error(msg), { code }) })
+  const httpsUrl = 'https://studio.example.invalid:9119/api/status'
+  const privateHttps = 'https://192.168.1.5:9119/api/status'
+
+  for (const code of ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY']) {
+    const text = classifyNetworkError(errWithCode(code), httpsUrl)
+    assert.match(text, /HTTPS gateway/)
+    assert.match(text, /Keychain Access/)
+    assert.doesNotMatch(text, /secret-host/)
+  }
+  assert.match(classifyNetworkError(errWithCode('ERR_TLS_CERT_ALTNAME_INVALID'), httpsUrl), /HTTPS gateway.*hostname/i)
+  assert.match(classifyNetworkError(errWithCode('CERT_HAS_EXPIRED'), httpsUrl), /HTTPS gateway.*expired/i)
+  assert.match(classifyNetworkError(errWithCode('ERR_SSL_WRONG_VERSION_NUMBER'), privateHttps), /HTTPS gateway.*http:\/\//)
+  assert.match(
+    classifyNetworkError(errWithCode('EPROTO', 'write EPROTO ssl3_get_record:wrong version number'), privateHttps),
+    /HTTPS gateway.*http:\/\//,
+  )
+  assert.match(classifyNetworkError(errWithCode('ERR_SSL_WRONG_VERSION_NUMBER'), httpsUrl), /HTTPS gateway.*does not appear to speak HTTPS/)
+  const aggregateUnreach = new TypeError('fetch failed', {
+    cause: new AggregateError([Object.assign(new Error('secret'), { code: 'EHOSTUNREACH' })]),
+  })
+  assert.match(classifyNetworkError(aggregateUnreach, httpsUrl), /HTTPS gateway.*Local Network/)
+  assert.match(classifyNetworkError(errWithCode('EPERM'), httpsUrl), /HTTPS gateway.*Local Network/)
+  assert.match(classifyNetworkError(errWithCode('ECONNREFUSED'), httpsUrl), /HTTPS gateway.*refused/)
+  assert.match(classifyNetworkError(errWithCode('ENOTFOUND'), httpsUrl), /HTTPS gateway.*Tailscale/)
+  assert.match(classifyNetworkError(errWithCode('EAI_AGAIN'), 'http://192.168.1.5:9119/api/status'), /gateway.*Tailscale/)
+})
+
+test('password cookies accept valid Domain attributes and trailing-slash subpaths while rejecting unrelated domains', async (t) => {
+  const subBase = 'https://sub.studio.example.invalid/app'
+  let capturedCookie = ''
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const path = url.slice(subBase.length)
+    if (path === '/api/status') return Response.json({ auth_required: true, auth_providers: ['staff'] })
+    if (path === '/api/auth/providers') return Response.json({ providers: [{ name: 'staff', supports_password: true }] })
+    if (path === '/auth/password-login') {
+      const headers = new Headers()
+      headers.append('set-cookie', 'hermes_session_at=domain-ok; Domain=.studio.example.invalid; Path=/app/; Secure; HttpOnly')
+      headers.append('set-cookie', 'hermes_session_rt=rt-ok; Domain=sub.studio.example.invalid; Path=/app; Secure; HttpOnly')
+      headers.append('set-cookie', 'hermes_session_provider=bad-domain; Domain=other.example.invalid; Path=/')
+      headers.append('set-cookie', '__Host-hermes_session_provider=bad-host; Domain=sub.studio.example.invalid; Path=/')
+      headers.append('set-cookie', 'hermes_session_provider=bad-tld; Domain=invalid; Path=/')
+      return Response.json({ ok: true }, { headers })
+    }
+    assert.equal(path, '/api/auth/me')
+    capturedCookie = new Headers(init.headers).get('cookie') ?? ''
+    // Also verify /api/auth/me without numeric user_id falls back cleanly to authenticated username.
+    return Response.json({ ok: true, provider: 'staff' })
+  })
+  const creds = await signInRemote(
+    subBase,
+    async () => assert.fail('unexpected browser'),
+    AbortSignal.timeout(4000),
+    { method: 'password', username: 'alex', password: 'fixture-password' },
+  )
+  assert.equal(creds.userId, 'alex')
+  assert.equal(creds.cookies?.hermes_session_at, 'domain-ok')
+  assert.equal(creds.cookies?.hermes_session_rt, 'rt-ok')
+  assert.equal(creds.cookies?.hermes_session_provider, undefined)
+  assert.equal(creds.cookies?.['__Host-hermes_session_provider'], undefined)
+  assert.match(capturedCookie, /hermes_session_at=domain-ok/)
+  assert.match(capturedCookie, /hermes_session_rt=rt-ok/)
+})
+
+test('cookie 401 refreshes single-flight via /api/auth/me, avoids ws-ticket starvation, and fails terminally on /api/auth/me 401', async (t) => {
+  const cookieCreds: RemoteCredentials = {
+    base,
+    userId: 'alex',
+    provider: 'basic',
+    accessToken: '',
+    refreshToken: '',
+    obtainedAt: Date.now() / 1000,
+    expiresAt: 0,
+    cookies: { hermes_session_at: 'stale-at', hermes_session_rt: 'valid-rt' },
+  }
+  let meCalls = 0
+  let releaseSlow!: () => void
+  const slowStarted = new Promise<void>((resolve) => {
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const path = url.slice(base.length)
+      const cookie = new Headers(init.headers).get('cookie') ?? ''
+      if (path === '/api/slow') {
+        resolve()
+        await new Promise<void>((done) => {
+          releaseSlow = done
+        })
+        return Response.json({ ok: true })
+      }
+      if (path === '/api/auth/me') {
+        meCalls++
+        if (cookie.includes('revoked-rt')) return new Response(null, { status: 401 })
+        await delay(10)
+        return Response.json(
+          { ok: true },
+          { headers: { 'set-cookie': 'hermes_session_at=fresh-at; Path=/hq/; Secure; HttpOnly' } },
+        )
+      }
+      if (cookie.includes('stale-at')) return new Response(null, { status: 401 })
+      assert.match(cookie, /hermes_session_at=fresh-at/)
+      return Response.json({ ticket: 'ws-ticket-ok' })
+    })
+  })
+  const savedRotations: string[] = []
+  const session = createRemoteSession(cookieCreds, async (next) => {
+    savedRotations.push(next.cookies!.hermes_session_at)
+  })
+  // Start a slow request on cookieFlight, then verify /api/auth/ws-ticket is NOT starved behind it and renews 401!
+  const slow = session.authenticatedFetch('/api/slow')
+  await slowStarted
+  const [ticketA, ticketB] = await Promise.all([
+    session.authenticatedFetch('/api/auth/ws-ticket', { method: 'POST', body: '{}' }),
+    session.authenticatedFetch('/api/auth/ws-ticket', { method: 'POST', body: '{}' }),
+  ])
+  assert.equal(ticketA.status, 200)
+  assert.equal(ticketB.status, 200)
+  assert.equal(meCalls, 1, 'concurrent 401 ticket requests must share one /api/auth/me renewal')
+  assert.deepEqual(savedRotations, ['fresh-at'])
+  releaseSlow()
+  assert.equal((await slow).status, 200)
+
+  // Unrecoverable 401 from /api/auth/me must throw GatewayConfigurationError.
+  const revoked = createRemoteSession(
+    { ...cookieCreds, cookies: { hermes_session_at: 'stale-at', hermes_session_rt: 'revoked-rt' } },
+    async () => {},
+  )
+  await assert.rejects(
+    revoked.authenticatedFetch('/api/auth/ws-ticket', { method: 'POST', body: '{}' }),
+    (err: unknown) => err instanceof GatewayConfigurationError,
+  )
+})
+
+test('Cloudflare Access detects relative /cdn-cgi/access/login, avoids JSON false positives with Access headers, and follows same-origin 308', async (t) => {
+  let mode: 'relative' | 'json-with-access' | 'redirect-same' | 'redirect-cross' = 'relative'
+  const seen: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    seen.push(url)
+    if (mode === 'relative') {
+      return new Response(null, { status: 302, headers: { location: '/cdn-cgi/access/login/studio.example.invalid' } })
+    }
+    if (mode === 'json-with-access') {
+      return Response.json({ error: 'forbidden' }, { status: 403, headers: { 'cf-ray': 'abc123' } })
+    }
+    if (mode === 'redirect-same') {
+      if (url === base + '/api/status') return new Response(null, { status: 308, headers: { location: '/hq/api/status/' } })
+      return Response.json(status)
+    }
+    return new Response(null, { status: 308, headers: { location: 'https://outside.invalid/api/status' } })
+  })
+  const relative = await inspectGateway(base, AbortSignal.timeout(4000))
+  assert.equal(relative.protected, true)
+
+  mode = 'json-with-access'
+  await assert.rejects(
+    inspectGateway(base, AbortSignal.timeout(4000), { client: 'id', secret: 'sec' }),
+    /No Hermes gateway found/,
+  )
+
+  mode = 'redirect-same'
+  const redirected = await inspectGateway(base, AbortSignal.timeout(4000))
+  assert.equal(redirected.browser, 'Nous')
+  assert.equal(redirected.outdated, false)
+
+  mode = 'redirect-cross'
+  seen.length = 0
+  await assert.rejects(inspectGateway(base, AbortSignal.timeout(4000)), /No Hermes gateway found/)
+  assert.deepEqual(seen, [base + '/api/status'])
+})
+
+test('revoked OAuth refresh throws GatewayConfigurationError while transient proactive failure falls back to still-valid access token', async (t) => {
+  let mode: 'revoked' | 'transient' = 'revoked'
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const path = url.slice(base.length)
+    if (path === '/auth/native/refresh') {
+      if (mode === 'revoked') return new Response(null, { status: 401 })
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('net'), { code: 'ECONNRESET' }) })
+    }
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer ' + pair.access_token)
+    return Response.json({ ok: true })
+  })
+  const expiredSession = createRemoteSession({ ...saved, expiresAt: Date.now() / 1000 - 10 }, async () => {})
+  await assert.rejects(
+    expiredSession.authenticatedFetch('/api/ping'),
+    (err: unknown) => err instanceof GatewayConfigurationError,
+  )
+
+  mode = 'transient'
+  const dueSoon = Date.now() / 1000 + 30
+  const validSession = createRemoteSession({ ...saved, obtainedAt: dueSoon - 3600, expiresAt: dueSoon }, async () => {})
+  const res = await validSession.authenticatedFetch('/api/ping')
+  assert.equal(res.status, 200)
+})
+
+test('needsReauth matches backend auth refusals and never misfires on TLS, Local Network or transport errors', () => {
+  for (const authError of [
+    'The gateway did not accept this sign-in. Sign in with the Nous account used to set it up.',
+    'The gateway session expired. Sign in again.',
+    'Sign in to this gateway again.',
+    'Sign in again to refresh your session.',
+    'Hermes refused the connection. Sign in again.',
+    'Hermes redirected the connection. Sign in again.',
+    'Sign in to the gateway again.',
+    'OpenClaw refused this sign-in. Check your token, password or paired device.',
+    'HQ couldn’t save the new device grant. Sign in again.',
+  ]) {
+    assert.equal(needsReauth(authError), true, `Expected needsReauth to match: ${authError}`)
+  }
+  const errWithCode = (code: string) =>
+    new TypeError('fetch failed', { cause: Object.assign(new Error('net'), { code }) })
+  for (const nonAuthError of [
+    classifyNetworkError(errWithCode('CERT_HAS_EXPIRED'), 'https://studio.example.invalid/api/status'),
+    classifyNetworkError(errWithCode('DEPTH_ZERO_SELF_SIGNED_CERT'), 'https://studio.example.invalid/api/status'),
+    classifyNetworkError(errWithCode('ERR_TLS_CERT_ALTNAME_INVALID'), 'https://studio.example.invalid/api/status'),
+    classifyNetworkError(errWithCode('EHOSTUNREACH'), 'https://studio.example.invalid/api/status'),
+    classifyNetworkError(errWithCode('EPERM'), 'https://studio.example.invalid/api/status'),
+    classifyNetworkError(errWithCode('ECONNREFUSED'), 'https://studio.example.invalid/api/status'),
+    classifyNetworkError(errWithCode('ENOTFOUND'), 'https://studio.example.invalid/api/status'),
+    classifyNetworkError(errWithCode('ERR_SSL_WRONG_VERSION_NUMBER'), 'https://192.168.1.5:9119/api/status'),
+    classifyOpenClawConnectError(Object.assign(new Error('x'), { code: 'EHOSTUNREACH' }), 'wss://claw.example.invalid/').message,
+    classifyOpenClawConnectError(Object.assign(new Error('x'), { code: 'CERT_HAS_EXPIRED' }), 'wss://claw.example.invalid/').message,
+    classifyOpenClawConnectError(Object.assign(new Error('x'), { code: 'ECONNREFUSED' }), 'wss://claw.example.invalid/').message,
+    'Check this device’s chat permissions in OpenClaw.',
+    'Connect to the SSH gateway again.',
+  ]) {
+    assert.equal(needsReauth(nonAuthError), false, `Expected needsReauth NOT to match: ${nonAuthError}`)
+  }
 })

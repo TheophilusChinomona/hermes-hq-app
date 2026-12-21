@@ -236,11 +236,12 @@ type Props = {
   start?: 'guide' | 'access'
   prefill?: { address: string; name: string }
   initialError: string
+  onOpenClaw?: (address: string) => void
   cancel: () => void
   close: () => void
 }
 
-export function GatewaySignIn({ gateway, start, prefill, initialError, cancel, close, stayInPicker }: Props) {
+export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenClaw, cancel, close, stayInPicker }: Props) {
   const form = useId()
   const [address, setAddress] = useState(gateway?.base ?? prefill?.address ?? '')
   const [name, setName] = useState(gateway?.name ?? prefill?.name ?? '')
@@ -254,6 +255,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, cancel, c
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, fail] = useState(initialError)
+  const [openClawMatch, setOpenClawMatch] = useState('')
   const [pending, wait] = useState<'probe' | 'login' | 'cancel'>()
   const attempt = useRef<symbol | undefined>(undefined)
   const body = useRef<HTMLDivElement>(null)
@@ -309,11 +311,13 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, cancel, c
     else if (guide) help(undefined)
     else if (options) {
       fail('')
+      setOpenClawMatch('')
       discovered(undefined)
       setPassword('')
       setSecret('')
     } else if (access) {
       fail('')
+      setOpenClawMatch('')
       resetAccess()
     } else cancel()
   }
@@ -331,11 +335,17 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, cancel, c
     const service = access ? { client: client.trim(), secret } : undefined
     wait(options ? 'login' : 'probe')
     fail('')
+    setOpenClawMatch('')
     try {
       if (!options) {
         const found = await window.hq.call('gatewayProbe', { address: address.trim(), access: service })
         if (attempt.current !== id) return
-        if (found.protected) {
+        if (found.openClaw) {
+          setAddress(found.address)
+          setOpenClawMatch(found.address.replace(/^http(s?):/i, 'ws$1:'))
+          setSecret('')
+          fail('This address is an OpenClaw gateway, not Hermes. Connect with OpenClaw instead.')
+        } else if (found.protected) {
           setAddress(found.address)
           protect(true)
           setSecret('')
@@ -364,15 +374,20 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, cancel, c
       if (attempt.current !== id) return
       const message = errorText(e)
       setPassword('')
-      setSecret('')
-      if (access || message.includes('Cloudflare Access')) {
-        protect(true)
-        discovered(undefined)
+      const accessError = /Cloudflare|Access administrator|service token/i.test(message)
+      if (!options || accessError) {
+        setSecret('')
+        if (accessError) {
+          protect(true)
+          discovered(undefined)
+        }
       }
       fail(
-        !options && message.includes('Couldn’t reach the HTTPS gateway')
+        !options &&
+          message.includes('Couldn’t reach the HTTPS gateway') &&
+          !/Local Network|certificate|plain HTTP|speak HTTPS|refused/i.test(message)
           ? message +
-              ' Keep the other computer awake. If you use Tailscale, check that both devices are connected to the same network.'
+              ' Keep the other computer awake. Check Local Network permission in macOS System Settings and that this Mac trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.'
           : message,
       )
     } finally {
@@ -554,6 +569,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, cancel, c
                   value={address}
                   change={(value) => {
                     setAddress(value)
+                    setOpenClawMatch('')
                     setUsername('')
                     setClient('')
                     setSecret('')
@@ -625,6 +641,13 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, cancel, c
           <p ref={alert} className="error" role="alert">
             {error}
           </p>
+        )}
+        {!guide && openClawMatch && onOpenClaw && (
+          <div className="gateway-options">
+            <button type="button" className="primary" onClick={() => onOpenClaw(openClawMatch)}>
+              Connect with OpenClaw <ArrowRight size={16} />
+            </button>
+          </div>
         )}
       </div>
     </Dialog>

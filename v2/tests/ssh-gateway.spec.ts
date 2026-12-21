@@ -55,3 +55,47 @@ test('SSH host review precedes credentials and closing it preserves the chat', a
     server.close()
   }
 })
+
+test('cancelling SSH sign-in during Step 2 aborts connect and stays on Step 2 for retry', async ({
+  hq: { page },
+}) => {
+  let hold = true
+  const server = new SSH.Server({ hostKeys: [checkedSSHKey().privateKey] }, (peer) => {
+    peer.on('error', () => {})
+    peer.on('authentication', (auth) => {
+      if (!hold) auth.reject()
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    await jasper(page)
+    await page.getByRole('button', { name: 'More', exact: true }).click()
+    await page.getByRole('button', { name: 'Gateways', exact: true }).click()
+    await page.getByRole('button', { name: /Connect with SSH/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Connect with SSH' })
+    await dialog.getByLabel('SSH host').fill('127.0.0.1')
+    await dialog.getByLabel('SSH user').fill('artist')
+    await dialog.getByLabel('SSH port').fill(String((server.address() as { port: number }).port))
+    await dialog.getByLabel('Hermes port').press('Enter')
+    await expect(dialog.locator('code')).toHaveText(/^SHA256:/)
+    await dialog.getByLabel('I verified this host key').check()
+    await dialog.getByLabel(/using SFTP/).check()
+    await dialog.getByLabel('One-time SSH password').fill('fictional')
+    await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
+    const cancelSignIn = dialog.getByRole('button', { name: 'Cancel sign-in', exact: true })
+    await expect(cancelSignIn).toBeVisible()
+    await cancelSignIn.click()
+    await expect(dialog).toBeVisible()
+    await expect(dialog.locator('code')).toHaveText(/^SHA256:/)
+    await expect(dialog.getByLabel('One-time SSH password')).toHaveValue('')
+    await expect(dialog.getByRole('button', { name: 'Connect', exact: true })).toBeVisible()
+
+    hold = false
+    await dialog.getByLabel('One-time SSH password').fill('fictional')
+    await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('one-time password')
+  } finally {
+    server.close()
+  }
+})

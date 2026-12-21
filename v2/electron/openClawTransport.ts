@@ -10,6 +10,7 @@ import WebSocket from 'ws'
 import { pluginChallenge } from './claw/consent'
 import pkg from '../package.json' with { type: 'json' }
 import { record } from '../src/shared/identity'
+import { proxiedTlsConnection } from './networkProxy'
 import { pinnedConnection } from './openClawTrust'
 import { certificatePin, OpenClawError, openClawAddress } from '../src/shared/openClaw'
 export { OpenClawError, openClawAddress }
@@ -254,6 +255,97 @@ function connectionLost() {
   return new OpenClawError('CONNECTION_LOST', 'The connection to OpenClaw was interrupted.')
 }
 
+const tlsCertCodes = new Set([
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'ERR_TLS_SELF_SIGNED_CERT_IN_CHAIN',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_GET_ISSUER_CERT',
+])
+const localNetCodes = new Set(['EHOSTUNREACH', 'EPERM', 'ENETUNREACH', 'EHOSTDOWN'])
+const dnsCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME'])
+
+function inspectSocketError(err: unknown, depth = 0): { code?: string; message?: string } {
+  if (!err || typeof err !== 'object' || depth > 4) return {}
+  const e = err as { code?: unknown; message?: unknown; cause?: unknown; errors?: unknown }
+  const code = typeof e.code === 'string' && e.code ? e.code : undefined
+  const message = typeof e.message === 'string' && e.message ? e.message : undefined
+  if (code) return { code, message }
+  if (e.cause) {
+    const nested = inspectSocketError(e.cause, depth + 1)
+    if (nested.code) return nested
+  }
+  if (Array.isArray(e.errors)) {
+    for (const item of e.errors) {
+      const nested = inspectSocketError(item, depth + 1)
+      if (nested.code) return nested
+    }
+  }
+  return { message }
+}
+
+export function classifyOpenClawConnectError(err: unknown, address: string): OpenClawError {
+  if (err instanceof OpenClawError) return err
+  const { code, message = '' } = inspectSocketError(err)
+  if (code && tlsCertCodes.has(code)) {
+    if (code === 'ERR_TLS_CERT_ALTNAME_INVALID')
+      return new OpenClawError(
+        'CONNECT_FAILED',
+        'Could not verify the OpenClaw TLS certificate because its hostname does not match this address. Use Check certificate to pin it, or check the address.',
+      )
+    return new OpenClawError(
+      'CONNECT_FAILED',
+      'Could not verify the OpenClaw TLS certificate. Use Check certificate to pin it, or trust its CA in macOS Keychain Access.',
+    )
+  }
+  if (
+    address.startsWith('wss://') &&
+    (code === 'ERR_SSL_WRONG_VERSION_NUMBER' ||
+      code === 'ERR_SSL_PACKET_LENGTH_TOO_LONG' ||
+      (code === 'EPROTO' && /wrong version number|packet length too long|http request/i.test(message)))
+  )
+    return new OpenClawError(
+      'CONNECT_FAILED',
+      'Could not connect over wss:// — this port does not appear to speak TLS. Check the OpenClaw port and TLS setting.',
+    )
+  if (code && localNetCodes.has(code))
+    return new OpenClawError(
+      'CONNECT_FAILED',
+      'Could not reach the OpenClaw gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.',
+    )
+  if (code === 'ECONNREFUSED')
+    return new OpenClawError(
+      'CONNECT_FAILED',
+      'OpenClaw refused the connection. Check that the OpenClaw gateway is running and the port is open.',
+    )
+  if (code && dnsCodes.has(code))
+    return new OpenClawError(
+      'CONNECT_FAILED',
+      'Could not find the OpenClaw gateway host. Check the address, DNS, VPN or Tailscale.',
+    )
+  if (code === 'ETIMEDOUT')
+    return new OpenClawError('TIMEOUT', 'OpenClaw didn’t respond. Check the gateway address and try again.')
+  const statusMatch = /Unexpected server response:\s*(\d{3})/i.exec(message)
+  if (statusMatch) {
+    const status = Number(statusMatch[1])
+    if (status === 401 || status === 403)
+      return new OpenClawError(
+        'CONNECT_FAILED',
+        'OpenClaw or a proxy refused the WebSocket upgrade. Check your sign-in details or access proxy.',
+      )
+    if (status === 404)
+      return new OpenClawError(
+        'CONNECT_FAILED',
+        'No OpenClaw WebSocket endpoint was found at this address. Check the URL and path.',
+      )
+  }
+  return gatewayError(undefined, true)
+}
+
 function limit(value: unknown, fallback: number, maximum: number) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
     ? Math.min(maximum, value)
@@ -316,16 +408,11 @@ export class OpenClawTransport {
     let socket: WebSocket
     try {
       this.verification = new AbortController()
+      const createConnection = this.current.tlsFingerprint
+        ? pinnedConnection(this.address, this.current.tlsFingerprint, this.verification.signal)
+        : proxiedTlsConnection(this.address, this.verification.signal)
       socket = new WebSocket(this.address, {
-        ...(this.current.tlsFingerprint
-          ? {
-              createConnection: pinnedConnection(
-                this.address,
-                this.current.tlsFingerprint,
-                this.verification.signal,
-              ),
-            }
-          : {}),
+        ...(createConnection ? { createConnection } : {}),
         followRedirects: false,
         perMessageDeflate: false,
         handshakeTimeout: 30000,
@@ -350,7 +437,7 @@ export class OpenClawTransport {
       const lost = () => fail(this.hello ? connectionLost() : gatewayError(undefined, true))
       socket.on('error', (e) => {
         if (e instanceof OpenClawError) fail(e)
-        else lost()
+        else fail(this.hello ? connectionLost() : classifyOpenClawConnectError(e, this.address))
       })
       socket.on('close', lost)
       let connectId: string | undefined

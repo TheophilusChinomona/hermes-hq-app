@@ -40,6 +40,10 @@ export class GatewayReachability {
   wake() {
     this.holdUntil = 0
   }
+  peek(): 'offline' | 'stall' | undefined {
+    if (this.held && this.clock() < this.holdUntil) return this.held
+    return undefined
+  }
   // Capture a socket generation. A late timeout from the old connection
   // must not put a freshly reconnected gateway back into a stall.
   admit() {

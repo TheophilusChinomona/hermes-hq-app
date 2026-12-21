@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
 import { isIP } from 'node:net'
+import { homedir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
 import SSH, { type Client, type IdentityCallback, type ParsedKey, type SFTPWrapper } from 'ssh2'
 import type { SSHChoice, SSHChallenge, SSHHost } from '../src/shared/ssh'
 
@@ -51,11 +54,208 @@ export function isSSHRecord(record: SSHRecord) {
   }
 }
 
+export type SSHConfigEntry = {
+  hostName?: string
+  user?: string
+  port?: number
+  identityAgent?: string
+  identityFiles: string[]
+  exactMatch: boolean
+}
+
+function globMatch(pattern: string, value: string): boolean {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
+  return new RegExp('^' + escaped + '$', 'i').test(value)
+}
+
+function hostPatternsMatch(patterns: string[], alias: string): { matched: boolean; exact: boolean } {
+  let positive = false
+  let exact = false
+  for (const raw of patterns) {
+    if (!raw) continue
+    if (raw.startsWith('!')) {
+      if (globMatch(raw.slice(1), alias)) return { matched: false, exact: false }
+    } else if (globMatch(raw, alias)) {
+      positive = true
+      if (raw !== '*' && raw !== '*.*') exact = true
+    }
+  }
+  return { matched: positive, exact }
+}
+
+function expandConfigPath(raw: string, homeDir: string): string {
+  const quoted = /^"(.*)"$/.exec(raw.trim())
+  const unquoted = quoted ? quoted[1].trim() : raw.trim().replaceAll('\\ ', ' ')
+  if (!unquoted) return ''
+  const envExpanded = unquoted
+    .replace(/^\$\{HOME\}(?=\/|$)/, homeDir)
+    .replace(/^\$HOME(?=\/|$)/, homeDir)
+    .replace(/^%d(?=\/|$)/, homeDir)
+  if (envExpanded === '~') return homeDir
+  if (envExpanded.startsWith('~/')) return join(homeDir, envExpanded.slice(2))
+  return envExpanded
+}
+
+function tokenizeConfigValues(raw: string): string[] {
+  const out: string[] = []
+  let current = ''
+  let inQuotes = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (ch === '"') {
+      inQuotes = !inQuotes
+      continue
+    }
+    if (!inQuotes && /\s/.test(ch)) {
+      if (current) {
+        out.push(current)
+        current = ''
+      }
+      continue
+    }
+    current += ch
+  }
+  if (current) out.push(current)
+  return out
+}
+
+function validHostName(value: string): boolean {
+  const host = value.trim().replace(/^\[([^\]]+)\]$/, '$1').toLowerCase()
+  return (
+    !!host &&
+    host.length <= 253 &&
+    (isIP(host) !== 0 ||
+      host.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
+  )
+}
+
+/**
+ * Safely parses OpenSSH `ssh_config(5)` for a single host alias without executing
+ * `Match exec`, `ProxyCommand`, or external includes. First matching directive wins.
+ */
+export function parseSSHConfig(text: string, hostAlias: string, homeDir = homedir()): SSHConfigEntry {
+  const entry: SSHConfigEntry = { identityFiles: [], exactMatch: false }
+  const alias = hostAlias.trim().toLowerCase()
+  if (!alias) return entry
+  let active = true
+  let blockExact = false
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const match = /^([A-Za-z][A-Za-z0-9_-]*)(?:\s*=\s*|\s+)(.+)$/.exec(line)
+    if (!match) continue
+    const key = match[1].toLowerCase()
+    const rawVal = match[2].trim()
+    if (key === 'match') {
+      active = false
+      blockExact = false
+      continue
+    }
+    if (key === 'host') {
+      const result = hostPatternsMatch(tokenizeConfigValues(rawVal), alias)
+      active = result.matched
+      blockExact = result.exact
+      if (active && blockExact) entry.exactMatch = true
+      continue
+    }
+    if (!active) continue
+    const val = rawVal.replace(/^"(.*)"$/, '$1').trim()
+    if (!val) continue
+    if (key === 'hostname' && entry.hostName === undefined) {
+      const expanded = val.replaceAll('%h', alias).toLowerCase()
+      if (validHostName(expanded)) entry.hostName = expanded.replace(/^\[([^\]]+)\]$/, '$1')
+    } else if (key === 'user' && entry.user === undefined) {
+      if (/^[\w.][\w.\-@]{0,127}$/.test(val)) entry.user = val
+    } else if (key === 'port' && entry.port === undefined) {
+      if (/^\d{1,5}$/.test(val)) {
+        const port = Number(val)
+        if (port >= 1 && port <= 65535) entry.port = port
+      }
+    } else if (key === 'identityagent' && entry.identityAgent === undefined) {
+      if (/^none$/i.test(val)) entry.identityAgent = 'none'
+      else if (val === 'SSH_AUTH_SOCK' || val === '$SSH_AUTH_SOCK') entry.identityAgent = 'SSH_AUTH_SOCK'
+      else {
+        const expanded = expandConfigPath(val, homeDir)
+        if (expanded && isAbsolute(expanded) && !/[\x00-\x1f\x7f]/.test(expanded))
+          entry.identityAgent = expanded
+      }
+    } else if (key === 'identityfile') {
+      const expanded = expandConfigPath(val, homeDir)
+      if (expanded && !/[\x00-\x1f\x7f]/.test(expanded)) {
+        const resolved = isAbsolute(expanded) ? expanded : resolve(homeDir, expanded)
+        if (!entry.identityFiles.includes(resolved) && entry.identityFiles.length < 16)
+          entry.identityFiles.push(resolved)
+      }
+    }
+  }
+  return entry
+}
+
+const MAX_SSH_CONFIG_BYTES = 256 * 1024
+
+export function resolveSSHConfig(
+  hostAlias: string,
+  options: { configPath?: string; homeDir?: string } = {},
+): SSHConfigEntry {
+  const homeDir = options.homeDir ?? homedir()
+  const configPath = options.configPath ?? join(homeDir, '.ssh', 'config')
+  try {
+    const info = statSync(configPath)
+    if (!info.isFile() || info.size > MAX_SSH_CONFIG_BYTES) return { identityFiles: [], exactMatch: false }
+    return parseSSHConfig(readFileSync(configPath, 'utf8'), hostAlias, homeDir)
+  } catch {
+    return { identityFiles: [], exactMatch: false }
+  }
+}
+
+export function wellKnownMacAgentSockets(homeDir = homedir()): string[] {
+  return [
+    join(homeDir, 'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock'),
+    join(homeDir, '.1password/agent.sock'),
+    join(homeDir, 'Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh'),
+  ]
+}
+
+function isSocketPath(path: string): boolean {
+  try {
+    return statSync(path).isSocket()
+  } catch {
+    return false
+  }
+}
+
+export function candidateAgentSockets(
+  config?: Pick<SSHConfigEntry, 'identityAgent'>,
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir = homedir(),
+  platform: NodeJS.Platform = process.platform,
+  checkSocket: (path: string) => boolean = isSocketPath,
+): { primary: string[]; fallback: string[] } {
+  if (config?.identityAgent === 'none') return { primary: [], fallback: [] }
+  const primary: string[] = []
+  const fallback: string[] = []
+  const add = (list: string[], path?: string) => {
+    if (!path || primary.includes(path) || fallback.includes(path)) return
+    if (checkSocket(path)) list.push(path)
+  }
+  if (config?.identityAgent && config.identityAgent !== 'SSH_AUTH_SOCK') {
+    add(primary, config.identityAgent)
+  }
+  if (env.SSH_AUTH_SOCK) add(primary, env.SSH_AUTH_SOCK)
+  if (platform === 'darwin') {
+    for (const sock of wellKnownMacAgentSockets(homeDir)) add(fallback, sock)
+  }
+  return { primary, fallback }
+}
+
 // Never enumerate or import ~/.ssh files. An agent signs with the one identity
 // the user chose, and only after the server has proved the pinned host key.
 class SelectedAgent extends SSH.OpenSSHAgent {
-  constructor(private selected: string) {
-    super(process.env.SSH_AUTH_SOCK!)
+  constructor(
+    private selected: string,
+    socketPath: string,
+  ) {
+    super(socketPath)
   }
   override getIdentities(done: IdentityCallback<ParsedKey>) {
     super.getIdentities((err, keys) =>
@@ -66,23 +266,128 @@ class SelectedAgent extends SSH.OpenSSHAgent {
     )
   }
 }
-function availableKeys() {
-  return new Promise<SSHChallenge['keys']>((resolve) => {
-    if (!process.env.SSH_AUTH_SOCK) return resolve([])
-    const timer = setTimeout(() => resolve([]), 1800)
-    new SSH.OpenSSHAgent(process.env.SSH_AUTH_SOCK).getIdentities((_, keys) => {
+
+function readAgentIdentities(socketPath: string): Promise<SSHChallenge['keys']> {
+  return new Promise<SSHChallenge['keys']>((resolveKeys) => {
+    let settled = false
+    const finish = (keys: SSHChallenge['keys']) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
-      resolve(
-        (keys ?? [])
-          .filter((key): key is ParsedKey => 'getPublicSSH' in key)
-          .slice(0, 40)
-          .map((key) => ({ fingerprint: digest(key.getPublicSSH()), algorithm: key.type })),
-      )
-    })
+      resolveKeys(keys)
+    }
+    const timer = setTimeout(() => finish([]), 1800)
+    try {
+      new SSH.OpenSSHAgent(socketPath).getIdentities((_, keys) => {
+        finish(
+          (keys ?? [])
+            .filter((key): key is ParsedKey => 'getPublicSSH' in key)
+            .slice(0, 40)
+            .map((key) => ({ fingerprint: digest(key.getPublicSSH()), algorithm: key.type })),
+        )
+      })
+    } catch {
+      finish([])
+    }
   })
 }
 
-function handshake(q: SSHHost, signal: AbortSignal, auth?: { login: SSHLogin; password?: string }) {
+export async function availableKeys(
+  host?: string,
+  options: {
+    config?: SSHConfigEntry
+    env?: NodeJS.ProcessEnv
+    homeDir?: string
+    platform?: NodeJS.Platform
+    checkSocket?: (path: string) => boolean
+    readSocket?: (path: string) => Promise<SSHChallenge['keys']>
+  } = {},
+): Promise<SSHChallenge['keys']> {
+  const cfg = options.config ?? (host ? resolveSSHConfig(host) : undefined)
+  const { primary, fallback } = candidateAgentSockets(
+    cfg,
+    options.env,
+    options.homeDir,
+    options.platform,
+    options.checkSocket,
+  )
+  const reader = options.readSocket ?? readAgentIdentities
+  const seen = new Map<string, SSHChallenge['keys'][number]>()
+  const collect = async (paths: string[]) => {
+    const groups = await Promise.all(paths.map((p) => reader(p)))
+    for (const group of groups) {
+      for (const item of group) {
+        if (!seen.has(item.fingerprint) && seen.size < 40) seen.set(item.fingerprint, item)
+      }
+    }
+  }
+  if (primary.length) await collect(primary)
+  if (!seen.size && fallback.length) await collect(fallback)
+  return [...seen.values()]
+}
+
+async function findAgentSocketForKey(
+  selectedFingerprint: string,
+  cfg?: SSHConfigEntry,
+): Promise<string | undefined> {
+  const { primary, fallback } = candidateAgentSockets(cfg)
+  const ordered = [...primary, ...fallback]
+  if (!ordered.length) return undefined
+  for (const sock of ordered) {
+    const keys = await readAgentIdentities(sock)
+    if (keys.some((k) => k.fingerprint === selectedFingerprint)) return sock
+  }
+  return ordered[0]
+}
+
+const localNetCodes = new Set(['EHOSTUNREACH', 'EPERM', 'ENETUNREACH', 'EHOSTDOWN'])
+const dnsCodes = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME'])
+
+function extractSSHCode(err: unknown, depth = 0): string | undefined {
+  if (!err || typeof err !== 'object' || depth > 4) return undefined
+  const e = err as { code?: unknown; cause?: unknown; errors?: unknown }
+  if (typeof e.code === 'string' && e.code) return e.code
+  if (e.cause) {
+    const nested = extractSSHCode(e.cause, depth + 1)
+    if (nested) return nested
+  }
+  if (Array.isArray(e.errors)) {
+    for (const item of e.errors) {
+      const nested = extractSSHCode(item, depth + 1)
+      if (nested) return nested
+    }
+  }
+  return undefined
+}
+
+export function classifySSHError(error: unknown, isPasswordAuth = false): string {
+  const e = (error && typeof error === 'object' ? error : {}) as { level?: string; message?: string }
+  if (e.level === 'client-authentication')
+    return isPasswordAuth ? 'SSH did not accept this one-time password.' : refused
+  const code = extractSSHCode(error)
+  if (code && localNetCodes.has(code))
+    return 'Could not reach the SSH service. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.'
+  if (code === 'ECONNREFUSED')
+    return 'The SSH service refused the connection. Check that SSH is running on this host and port.'
+  if (code && dnsCodes.has(code))
+    return 'Could not find the SSH host. Check the address, DNS, VPN or Tailscale connection.'
+  if (code === 'ETIMEDOUT' || e.level === 'client-timeout' || /timed?\s*out/i.test(e.message ?? ''))
+    return 'The SSH connection timed out. Check the host address, port and firewall.'
+  return 'Could not reach the SSH service. Check the address, port and network.'
+}
+
+async function handshake(q: SSHHost, signal: AbortSignal, auth?: { login: SSHLogin; password?: string }) {
+  const cfg = resolveSSHConfig(q.host)
+  const connectHost = cfg.hostName ?? q.host
+  const connectPort = q.port === 22 && cfg.exactMatch && cfg.port ? cfg.port : q.port
+  const login = auth?.login
+  let agentSocket: string | undefined
+  if (login?.agentKey) {
+    if (signal.aborted) throw Error(stopped)
+    agentSocket = await findAgentSocketForKey(login.agentKey, cfg)
+    if (signal.aborted) throw Error(stopped)
+    if (!agentSocket) throw Error('Unlock your SSH agent and reconnect.')
+  }
   return new Promise<{ client: Client; fingerprint: string; algorithm: string }>((resolve, reject) => {
     const client = new SSH.Client()
     let settled = false,
@@ -102,22 +407,14 @@ function handshake(q: SSHHost, signal: AbortSignal, auth?: { login: SSHLogin; pa
     if (signal.aborted) return abort()
     signal.addEventListener('abort', abort, { once: true })
     client.once('ready', () => finish())
-    client.on('error', (e: Error & { level?: string }) =>
-      finish(
-        e.level === 'client-authentication'
-          ? auth?.password
-            ? 'SSH did not accept this one-time password.'
-            : refused
-          : 'Could not reach the SSH service. Check the address, port and network.',
-      ),
+    client.on('error', (e: Error & { level?: string; code?: string }) =>
+      finish(classifySSHError(e, !!auth?.password)),
     )
     client.once('close', () => finish('The SSH connection closed. Check your network and try again.'))
-    const login = auth?.login
-    if (login?.agentKey && !process.env.SSH_AUTH_SOCK) return finish('Unlock your SSH agent and reconnect.')
     try {
       client.connect({
-        host: q.host,
-        port: q.port,
+        host: connectHost,
+        port: connectPort,
         username: q.user,
         readyTimeout: 16000,
         keepaliveInterval: 20000,
@@ -138,8 +435,8 @@ function handshake(q: SSHHost, signal: AbortSignal, auth?: { login: SSHLogin; pa
         },
         ...(auth?.password
           ? { password: auth.password }
-          : login?.agentKey
-            ? { agent: new SelectedAgent(login.agentKey) }
+          : login?.agentKey && agentSocket
+            ? { agent: new SelectedAgent(login.agentKey, agentSocket) }
             : login?.privateKey
               ? { privateKey: login.privateKey }
               : {}),
@@ -218,7 +515,10 @@ export class SSHSignIn {
     const target = validateHost(input)
     const prior = this.pending
     this.clear()
-    const [{ fingerprint, algorithm }, keys] = await Promise.all([handshake(target, signal), availableKeys()])
+    const [{ fingerprint, algorithm }, keys] = await Promise.all([
+      handshake(target, signal),
+      availableKeys(target.host),
+    ])
     if (signal.aborted) throw Error(stopped)
     if (
       existing &&

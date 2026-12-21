@@ -3,7 +3,8 @@ import type {Hermes} from './gateway'
 import type {AccessToken} from '../src/shared/gateways'
 import {socketTicket,type AuthenticatedFetch} from './remoteTransport'
 import {localTicket} from './gatewayHttp'
-import {accessHeaders} from './remoteAuth'
+import {accessHeaders,isPrivateCleartextHost} from './remoteAuth'
+import {proxiedTlsConnection,resolveProxyRule} from './networkProxy'
 import {gatewayBinding} from './connection'
 
 type Remote={base:string|URL;authenticatedFetch:AuthenticatedFetch;access?:AccessToken;ssh?:import('./sshGateway').SSHSocket}
@@ -26,7 +27,8 @@ export function pluginSocket(hermes:Hermes,remote?:()=>Remote):ConnectPlugin<She
     }else if(remote){
       const session=remote()
       url=new URL(session.base)
-      if(url.protocol!=='https:'||url.search||url.hash||url.username||url.password)throw Error('Choose a secure gateway.')
+      const allowedProtocol=url.protocol==='https:'||(url.protocol==='http:'&&isPrivateCleartextHost(url.hostname))
+      if(!allowedProtocol||url.search||url.hash||url.username||url.password)throw Error('Choose a secure gateway.')
       ticket=await socketTicket(session.authenticatedFetch)
       headers=accessHeaders(session.access)
     }else{
@@ -46,8 +48,10 @@ export function pluginSocket(hermes:Hermes,remote?:()=>Remote):ConnectPlugin<She
       url.search=new URLSearchParams({session,cols:String(cols),rows:String(rows),since:String(since)}).toString()
     }
     if(ssh)return ssh(url.pathname+url.search,limit)
+    const proxyRule=url.protocol==='wss:'?await resolveProxyRule(url.origin+url.pathname):undefined
     url.searchParams.set('ticket',ticket)
-    const socket=new WS(url.href,{headers,followRedirects:false,handshakeTimeout:20_000,maxPayload:limit,perMessageDeflate:false})
+    const createConnection=proxyRule?proxiedTlsConnection(url.href,undefined,proxyRule):undefined
+    const socket=new WS(url.href,{headers,...(createConnection?{createConnection}:{}),followRedirects:false,handshakeTimeout:20_000,maxPayload:limit,perMessageDeflate:false})
     // Socket errors can contain the request URL. Callers report only a fixed
     // error and never send socket details to the renderer.
     socket.on('error',()=>{})

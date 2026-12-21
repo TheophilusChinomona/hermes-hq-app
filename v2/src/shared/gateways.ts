@@ -44,6 +44,13 @@ export type GatewaySnapshot = GatewayPresence & {
   alerts?: Pick<import('./notifications').NotificationPrefs, 'notifications' | 'disabledAlerts'>
 }
 
+const reauthPattern =
+  /sign[ -]?in(?: to [\w ]+)? again|did not accept this sign-in|refused this sign-in|session expired|token expired|unauthoriz|not authorized|invalid credentials|access refused|401\b/i
+
+export function needsReauth(error?: string): boolean {
+  return !!error && reauthPattern.test(error)
+}
+
 export function safePresence(value:GatewayPresence, drawings=false):GatewayPresence {
   const state=value.state
   if(!['online','offline','connecting','closed'].includes(state) || !Array.isArray(value.bots)) throw Error('Invalid gateway summary.')

@@ -8,6 +8,20 @@ HQ Bot brings Hermes and OpenClaw into the same messenger on Mac, iPhone and iPa
 
 **Changing the interface?** Start with the [design guide](DESIGN.md#before-opening-a-pr) and [click and tap limits](DESIGN.md#navigation-limits) for desktop, iPhone and iPad. Use the [PR examples and checks](CONTRIBUTING.md) to show the route, design evidence and test results. Run `npm run check:design` for desktop.
 
+## Building from this repository
+
+Run the commands below from `v2/`. The Mac Workspace and simulator builds use
+`git archive` to read the native revision pinned in [workspace.py](scripts/workspace.py)
+from the parent repository. Use a full clone or fetch the pinned revision first.
+Set `HQ_WORKSPACE_SOURCE` to use a different local clone with that revision.
+
+The Mac companion and iOS simulator app include the pinned source license as
+`HQ-LICENSE.txt`. See [third-party notices](THIRD_PARTY.md) for the desktop
+dependencies and bundled fonts.
+
+Public builds use the same placeholder phone service as the native source.
+The phone tests use a fictional provider. Live calling requires a configured build.
+
 ## HQ migration preview
 
 Moving from HQ 1? Open **More → HQ 2 guide** on Mac, iPhone or iPad. Start before sign-in from **Welcome**, or search for **walkthrough** in the app. The guide works offline and remembers the last topic you opened on this device. Start with a familiar Bot and conversation, then check any unsent work on the device where you wrote it. The Mac guide also explains how to import a copy of local HQ 1 drafts.

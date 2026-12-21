@@ -160,6 +160,8 @@ export class Hermes {
   }
   readonly readCache = new ReadCache()
   private readyClients = new WeakSet<GatewayClient>()
+  private clientState = new WeakMap<GatewayClient, 'connecting' | 'online' | 'reconnecting' | 'offline'>()
+  private clientBootstrapFailed = new WeakSet<GatewayClient>()
   private previewVersion = new Map<string, number>()
   private remoteSessionsMissing = false
   invalidateProfiles(profile?: string) {
@@ -359,15 +361,47 @@ export class Hermes {
     const c = this.makeClient(profile, start)
     this.clients.set(profile, c)
     this.connections.set(c, ++this.nextConnection)
+    this.clientState.set(c, 'connecting')
     let reconnecting = false
+    let reconnectSeq = 0
     c.on('event', (e: GatewayEvent) => {
       if (this.clients.get(profile) !== c) return
-      if (e.type === 'gateway.reconnecting') reconnecting = true
-      if (e.type === 'gateway.ready' || e.type === 'gateway.start_timeout') reconnecting = false
-      if (e.type === 'gateway.ready')reachability(c).socket(true)
-      if (e.type === 'gateway.reconnecting')reachability(c).reconnect()
-      if (e.type === 'gateway.start_timeout')reachability(c).socket(false)
-      this.onEvent(profile, e)
+      const wasReconnecting = reconnecting
+      if (e.type === 'gateway.reconnecting') {
+        reconnecting = true
+        reconnectSeq++
+        this.clientState.set(c, 'reconnecting')
+      }
+      if (e.type === 'gateway.ready') {
+        reconnecting = false
+        this.clientBootstrapFailed.delete(c)
+        this.clientState.set(c, 'online')
+      }
+      if (e.type === 'gateway.start_timeout') {
+        this.clientBootstrapFailed.add(c)
+        if (!wasReconnecting) this.clientState.set(c, 'offline')
+      }
+      if (e.type === 'gateway.ready') reachability(c).socket(true)
+      if (e.type === 'gateway.reconnecting') reachability(c).reconnect()
+      if (e.type === 'gateway.start_timeout') reachability(c).socket(false)
+      this.onEvent(profile, e, wasReconnecting)
+      if (e.type === 'gateway.start_timeout' && wasReconnecting) {
+        // When a reconnect attempt fails terminally (e.g. GatewayConfigurationError),
+        // GatewayClient emits start_timeout without scheduling another reconnect.
+        // Non-terminal retries emit gateway.reconnecting synchronously right after.
+        const seqAtTimeout = reconnectSeq
+        const payload = record(e.payload)
+        if (payload.python === 'gateway ensure') {
+          queueMicrotask(() => {
+            if (this.clients.get(profile) !== c) return
+            if (reconnectSeq === seqAtTimeout && this.clientState.get(c) === 'reconnecting') {
+              reconnecting = false
+              this.clientState.set(c, 'offline')
+              this.emit({ kind: 'connection', profile, state: 'offline' })
+            }
+          })
+        }
+      }
     })
     c.on('request', (r: ServerRequest) => {
       if (this.clients.get(profile) === c) this.onRequest(profile, r)
@@ -395,7 +429,10 @@ export class Hermes {
     this.browser?.revoke(profile)
     // A transport exit follows gateway.reconnecting synchronously. Preserve
     // that event so the renderer doesn't start a second recovery timer.
-    if (!reconnecting) this.emit({ kind: 'connection', profile, state: 'offline' })
+    if (!reconnecting) {
+      this.clientState.set(c, 'offline')
+      this.emit({ kind: 'connection', profile, state: 'offline' })
+    }
   }
   private async processClosed(profile: string, sid: string, id: string) {
     const client = this.clients.get(profile)
@@ -419,7 +456,7 @@ export class Hermes {
       if (client === this.clients.get(profile)) this.finishedProcesses.delete(key)
     }
   }
-  private onEvent(profile: string, e: GatewayEvent) {
+  private onEvent(profile: string, e: GatewayEvent, wasReconnecting = false) {
     const { type, session_id: sid } = e
     if (type === 'sessions.changed') {
       this.readCache.invalidateDomain('sessions', profile)
@@ -455,6 +492,7 @@ export class Hermes {
         // connection will issue fresh frames for any still-open requests.
         for (const key of this.requests.keys()) if (JSON.parse(key)[0] === profile) this.requests.delete(key)
       }
+      if (type === 'gateway.start_timeout' && wasReconnecting) return
       this.emit({
         kind: 'connection',
         profile,
@@ -915,9 +953,19 @@ export class Hermes {
     return this.client(profile).request(method, params)
   }
   async roster({ restart, start }: Ops['roster'][0]) {
-    if (restart || start) this.close()
-    this.client('default', start)
-    return this.profiles.list()
+    const existing = this.clients.get('default')
+    const stale =
+      !!existing && (this.clientBootstrapFailed.has(existing) || this.clientState.get(existing) === 'offline')
+    if (restart || start || stale) this.close()
+    const current = this.client('default', start)
+    try {
+      return await this.profiles.list()
+    } catch (error) {
+      if (this.clients.get('default') === current && this.clientState.get(current) !== 'online') {
+        this.clientBootstrapFailed.add(current)
+      }
+      throw error
+    }
   }
   // The precise title lookup is separate from the searchable session picker.
   // A failed read never means "no chat": only a confirmed absence may create one.
@@ -954,8 +1002,6 @@ export class Hermes {
     if (!this.remote || this.remoteSessionsMissing) return
     const remote = this.remote
     const gate = reachability(this.peekClient('default') ?? remote)
-    const peek = gate.admit()
-    if (peek === 'offline' || peek === 'stall') return
     try {
       return await this.readCache.get('sessions', '*', 'profiles-all', 0, async () => {
         const note = gate.admit()

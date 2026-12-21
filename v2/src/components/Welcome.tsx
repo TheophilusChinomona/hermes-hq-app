@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import scene from '../../assets/hq-dawn.svg'
 import { isRemote } from '../shared/availability'
+import { needsReauth } from '../shared/gateways'
 import { openNative } from '../native'
 import { cancelSetup, get, loadRoster, modal, openAgent, set, useHQ } from '../store'
 import { HQ2Guide } from './HQ2Guide'
@@ -349,7 +350,7 @@ export function Welcome() {
     if (get().status === 'offline') fail(attempt)
     wait(undefined)
   }
-  const login = /sign[ -]?in|expired|authoriz|credential|permission/i.test(error || '')
+  const login = needsReauth(error)
   const readOnly = host?.readOnly
   const busy = !!pending || connecting
   const initial = connecting && !presented
@@ -429,8 +430,13 @@ export function Welcome() {
                               ? 'Use the address saved for this gateway.'
                               : 'Check the connection to your gateway.'
                           }
-                          disabled={busy}
-                          action={() => (login ? set({ gatewayOpen: 'reauth' }) : void connect('retry'))}
+                          disabled={login ? !!pending : busy}
+                          action={() => {
+                            if (login) {
+                              if (connecting) cancel()
+                              set({ gatewayOpen: 'reauth' })
+                            } else void connect('retry')
+                          }}
                         />
                       </>
                     ) : (
@@ -518,8 +524,15 @@ export function Welcome() {
                       <Spinner />{' '}
                       {pending === 'start' ? 'Starting Hermes on this Mac…' : 'Checking the connection…'}
                     </p>
+                  ) : remote && !initial && (failed || error) ? (
+                    <div className="welcome-error" role="alert">
+                      <p>
+                        {error || 'HQ still can’t reach the gateway. Check that it’s running and try again.'}
+                      </p>
+                    </div>
                   ) : (
-                    (failed || remote || installation === 'override') &&
+                    !remote &&
+                    (failed || installation === 'override') &&
                     !initial && (
                       <div className="welcome-error" role="alert">
                         <p>
@@ -529,9 +542,7 @@ export function Welcome() {
                               ? 'Hermes didn’t start. Open setup to check your model and diagnose the connection.'
                               : failed && installation === 'missing'
                                 ? 'HQ couldn’t find Hermes. Choose “I’m starting from scratch” for installation help.'
-                                : failed
-                                  ? 'HQ still can’t reach the gateway. Check that it’s running and try again.'
-                                  : null}
+                                : 'HQ still can’t reach the gateway. Check that it’s running and try again.'}
                         </p>
                         {error && (
                           <details>
@@ -551,8 +562,14 @@ export function Welcome() {
                     {remote ? (
                       <button
                         className="link"
-                        disabled={busy}
-                        onClick={() => (login ? void connect('retry') : set({ gatewayOpen: 'reauth' }))}
+                        disabled={login ? busy : !!pending}
+                        onClick={() => {
+                          if (login) void connect('retry')
+                          else {
+                            if (connecting) cancel()
+                            set({ gatewayOpen: 'reauth' })
+                          }
+                        }}
                       >
                         {login ? 'Try again' : 'Sign in again'}
                       </button>
@@ -593,6 +610,14 @@ export function Welcome() {
                       </button>
                     )}
                   </div>
+                  {!remote && !failed && installation !== 'override' && !pending && !initial && error && (
+                    <div className="welcome-error">
+                      <details>
+                        <summary>Connection details</summary>
+                        <p>{error}</p>
+                      </details>
+                    </div>
+                  )}
                 </>
               )}
             </>

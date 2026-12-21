@@ -365,3 +365,38 @@ test('guidance starts privately and keeps direct access to advanced sign-in', as
   await expect(button(page, 'Advanced setup')).toBeFocused()
   expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
 })
+
+test('a locked gateway vault still opens the setup guide and Add gateway', async ({
+  hq: { app, page },
+}) => {
+  await expect(page.getByRole('heading', { name: 'Welcome to HQ' })).toBeVisible()
+  const win = await app.browserWindow(page)
+  try {
+    await win.evaluate(({ webContents }) => {
+      webContents.ipc.handle('hq:call', (_event: unknown, method: string) => {
+        if (method === 'gatewayList')
+          throw Error('HQ couldn’t open your saved gateways. Unlock Keychain and reopen HQ.')
+        if (method === 'gatewayBackground') return false
+        throw Error('Unexpected call: ' + method)
+      })
+    })
+    await button(page, 'Help me connect my Bot').click()
+    await expect(page.getByRole('dialog', { name: 'Find your address' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await button(page, 'I have an address').click()
+    await expect(page.getByRole('dialog', { name: 'Add gateway' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await button(page, 'Gateways').click()
+    const gateways = page.getByRole('dialog', { name: 'Gateways', exact: true })
+    await expect(gateways).toContainText('Unlock Keychain')
+    const add = gateways.getByRole('button', { name: 'Add gateway', exact: true })
+    await expect(add).toBeEnabled()
+    await add.click()
+    await expect(page.getByRole('dialog', { name: 'Add gateway', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await win.evaluate(({ webContents }) => webContents.ipc.removeHandler('hq:call'))
+  } finally {
+    await win.dispose()
+  }
+})

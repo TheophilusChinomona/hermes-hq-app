@@ -1,6 +1,7 @@
 import WS from 'ws'
 import type { AccessToken } from '../src/shared/gateways'
-import { accessHeaders } from './remoteAuth'
+import { proxiedTlsConnection, resolveProxyRule } from './networkProxy'
+import { accessHeaders, isPrivateCleartextHost } from './remoteAuth'
 import { GatewayConfigurationError, type GatewayConnection } from '../vendor/hermes/node/gateway-client'
 
 export type AuthenticatedFetch = (path: string, init?: RequestInit) => Promise<Response>
@@ -16,13 +17,21 @@ export async function remoteAttach(
   access?: AccessToken,
 ): Promise<GatewayConnection> {
   const url = URL.parse(base.toString())
-  if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
+  const allowedProtocol =
+    url?.protocol === 'https:' ||
+    (url?.protocol === 'http:' && isPrivateCleartextHost(url.hostname))
+  if (!url || !allowedProtocol || url.username || url.password || url.search || url.hash)
     throw new GatewayConfigurationError('Use the HTTPS address of the Hermes dashboard.')
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(profile) || (rooms && profile !== 'default'))
     throw new GatewayConfigurationError('Invalid Hermes profile for this connection.')
 
   const ticket=await socketTicket(authenticatedFetch)
-  return dashboardTarget(url,profile,ticket,access)
+  const wsPath = url.pathname.replace(/\/+$/, '') + '/api/ws'
+  const proxyRule =
+    url.protocol === 'https:'
+      ? await resolveProxyRule('wss://' + url.host + wsPath)
+      : undefined
+  return dashboardTarget(url,profile,ticket,access,proxyRule)
 }
 
 export async function socketTicket(authenticatedFetch:AuthenticatedFetch){
@@ -37,6 +46,8 @@ export async function socketTicket(authenticatedFetch:AuthenticatedFetch){
     await response.body?.cancel().catch(() => {})
     if (response.status === 401 || response.status === 403)
       throw new GatewayConfigurationError('Hermes refused the connection. Sign in again.')
+    if (response.redirected || (response.status >= 300 && response.status < 400))
+      throw new GatewayConfigurationError('Hermes redirected the connection. Sign in again.')
     throw new Error('Could not start the Hermes connection.')
   }
   const data: unknown = await response.json().catch(() => null)
@@ -46,20 +57,27 @@ export async function socketTicket(authenticatedFetch:AuthenticatedFetch){
 
   return ticket
 }
-function dashboardTarget(url:URL,profile:string,ticket:string,access?:AccessToken):GatewayConnection{
+function dashboardTarget(url:URL,profile:string,ticket:string,access?:AccessToken,proxyRule?:string):GatewayConnection{
   // Never dial a URL supplied in the ticket response or put a bearer in a subprotocol.
-  url.protocol = 'wss:'
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   url.pathname = url.pathname.replace(/\/+$/, '') + '/api/ws'
   url.searchParams.set('profile', profile)
   url.searchParams.set('ticket', ticket)
+  const createConnection = proxyRule ? proxiedTlsConnection(url.href, undefined, proxyRule) : undefined
+  const useCustomSocket = Boolean(access || createConnection)
   return {
     url: url.href,
     protocols: [],
     profile_id: profile,
     instance_id: 'dashboard',
     dashboardProfile: profile,
-    ...(access ? {dashboardSocket:()=>{
-      const socket=new WS(url.href,{headers:accessHeaders(access),followRedirects:false,handshakeTimeout:20_000})
+    ...(useCustomSocket ? {dashboardSocket:()=>{
+      const socket=new WS(url.href,{
+        ...(access ? {headers:accessHeaders(access)} : {}),
+        ...(createConnection ? {createConnection} : {}),
+        followRedirects:false,
+        handshakeTimeout:20_000,
+      })
       return socket as unknown as WebSocket
     }}:{}),
   }

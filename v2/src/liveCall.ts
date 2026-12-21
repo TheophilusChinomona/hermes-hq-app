@@ -1,5 +1,15 @@
 import { captureFrames } from './pcmCapture'
-import { liveAnswer, voiceEvent, type LiveEvent, type VoiceEngine, type Spoken } from './shared/liveVoice'
+import {
+  liveAnswer,
+  liveGreeting,
+  liveInstructions,
+  liveMute,
+  voiceEvent,
+  type LiveEvent,
+  type LiveWireProtocol,
+  type VoiceEngine,
+  type Spoken,
+} from './shared/liveVoice'
 
 type Capture = Awaited<ReturnType<typeof captureFrames>>
 type Controls =
@@ -27,6 +37,7 @@ export class LiveCall {
   private ended = false
   private opening = false
   private greeting = ''
+  private protocol: LiveWireProtocol = 'live'
   constructor(
     private profile: string,
     private engine: VoiceEngine,
@@ -54,7 +65,7 @@ export class LiveCall {
         window.clearTimeout(this.deadline)
         this.ready = true
         if (this.greeting && this.engine === 'gpt-live')
-          this.write({ type: 'session.instructions.append', content: this.greeting, delegation_id: null })
+          this.write(liveGreeting(this.greeting, this.protocol))
         break
       case 'interrupt':
         this.flush()
@@ -65,10 +76,10 @@ export class LiveCall {
     }
     this.incoming(event)
   }
-  private write(frame: Record<string, unknown>) {
+  private write(frames: string[]) {
     if (this.ended || this.channel?.readyState !== 'open') return
     try {
-      this.channel.send(JSON.stringify(frame))
+      for (const frame of frames) this.channel.send(frame)
     } catch {
       this.fail()
     }
@@ -132,7 +143,7 @@ export class LiveCall {
     pc.addTrack(mic.getAudioTracks()[0], mic)
     const channel = (this.channel = pc.createDataChannel('oai-events'))
     channel.onmessage = ({ data }) => {
-      const event = voiceEvent(data, 'gpt-live')
+      const event = voiceEvent(data, 'gpt-live', undefined, this.protocol)
       if (event) this.receive(event)
     }
     channel.onopen = () => this.receive({ kind: 'ready' })
@@ -163,6 +174,7 @@ export class LiveCall {
     if (this.ended) return
     if (answer.notice) this.notice(answer.notice)
     this.greeting = answer.greeting || ''
+    this.protocol = answer.protocol ?? 'live'
     if (!answer.sdp) throw Error(interrupted)
     await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
   }
@@ -236,8 +248,7 @@ export class LiveCall {
   setMuted(value: boolean) {
     this.muted = value
     for (const track of this.mic?.getAudioTracks() || []) track.enabled = !value
-    if (this.engine === 'gpt-live')
-      this.write({ type: value ? 'session.input_audio.mute' : 'session.input_audio.unmute' })
+    if (this.engine === 'gpt-live') this.write(liveMute(value, this.protocol))
     else if (value) this.control({ action: 'clear' })
   }
   quiet(value: boolean) {
@@ -248,17 +259,12 @@ export class LiveCall {
   interrupt() {
     this.flush()
     if (this.engine === 'gpt-live')
-      this.write({
-        type: 'session.instructions.append',
-        content: 'Stop speaking now and listen to the user.',
-        delegation_id: null,
-      })
+      this.write(liveInstructions('Stop speaking now and listen to the user.', this.protocol))
     else this.control({ action: 'interrupt' })
   }
   answer(call: string, text: string) {
-    if (this.engine === 'gpt-live') {
-      for (const frame of liveAnswer(call, text)) this.write(JSON.parse(frame))
-    } else this.control({ action: 'answer', call, text })
+    if (this.engine === 'gpt-live') this.write(liveAnswer(call, text, this.protocol))
+    else this.control({ action: 'answer', call, text })
   }
   close() {
     if (this.ended) return

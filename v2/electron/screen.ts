@@ -10,7 +10,8 @@ import type {
 import type { ScreenOwner, ScreenPacket } from '../src/shared/types'
 import WS from 'ws'
 import type {AccessToken} from '../src/shared/gateways'
-import {accessHeaders} from './remoteAuth'
+import {accessHeaders,isPrivateCleartextHost} from './remoteAuth'
+import {proxiedTlsConnection,resolveProxyRule} from './networkProxy'
 import { gatewayOrigin } from './connection'
 
 export function displayUrl(origin: string | undefined, path: string, ticket: string) {
@@ -28,10 +29,11 @@ export function displayUrl(origin: string | undefined, path: string, ticket: str
 type RemoteDisplay={base:URL|string;access?:AccessToken;ssh?:import('./sshGateway').SSHSocket}
 export function displayRemoteUrl(base:string|URL,path:string,ticket:string) {
   const url=new URL(base)
-  if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||
+  const allowedProtocol=url.protocol==='https:'||(url.protocol==='http:'&&isPrivateCleartextHost(url.hostname))
+  if(!allowedProtocol||url.username||url.password||url.search||url.hash||
     path!=='/api/display/ws'||typeof ticket!=='string'||!ticket.trim()||ticket.length>8192)
     throw Error('This gateway can’t open a protected display.')
-  url.protocol='wss:'
+  url.protocol=url.protocol==='https:'?'wss:':'ws:'
   url.pathname=url.pathname.replace(/\/+$/,'')+path
   url.searchParams.set('display_ticket',ticket)
   return url
@@ -76,7 +78,10 @@ export class Screens {
       if (!result.running || !result.viewer_id) throw new Error('Wake the computer first.')
       const remote=this.remote?.()
       const url=remote?displayRemoteUrl(remote.ssh?'https://hq-ssh.invalid':remote.base,result.path,result.ticket):displayUrl(gatewayOrigin.get(client),result.path,result.ticket)
-      const socket=remote?.ssh?await remote.ssh('/api/display/ws?display_ticket='+encodeURIComponent(result.ticket),32*1024*1024,true) as unknown as WebSocket:remote?new WS(url,{headers:accessHeaders(remote.access),followRedirects:false,handshakeTimeout:20000,
+      const proxyRule=remote&&!remote.ssh&&url.protocol==='wss:'?await resolveProxyRule(url.origin+url.pathname):undefined
+      if(this.active!==feed)return
+      const createConnection=proxyRule?proxiedTlsConnection(url.href,undefined,proxyRule):undefined
+      const socket=remote?.ssh?await remote.ssh('/api/display/ws?display_ticket='+encodeURIComponent(result.ticket),32*1024*1024,true) as unknown as WebSocket:remote?new WS(url,{headers:accessHeaders(remote.access),...(createConnection?{createConnection}:{}),followRedirects:false,handshakeTimeout:20000,
         maxPayload:32*1024*1024,perMessageDeflate:false}) as unknown as WebSocket:new WebSocket(url)
       if(this.active!==feed){socket.close();return}
       socket.binaryType = 'arraybuffer'

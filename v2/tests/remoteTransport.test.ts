@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer as createHttpsServer } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
+import tls from 'node:tls'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { setNetworkProxy } from '../electron/networkProxy'
 import { remoteAttach } from '../electron/remoteTransport'
-import { GatewayClient } from '../vendor/hermes/node/gateway-client'
+import { GatewayClient, GatewayConfigurationError } from '../vendor/hermes/node/gateway-client'
 
 const base = 'https://studio.example:10000/subpath/'
 
@@ -290,4 +297,93 @@ test('overlapping canonical attaches preserve each chat’s own frames and fence
   assert.equal(seen.length,0)
   for(const hold of pending.reverse()) client.settleAttach(hold,{replay_epoch:'e',last_sequence:7})
   assert.deepEqual(seen,pending.map(hold=>hold!.sid+'-8'))
+})
+
+test('remote attach allows private-network http:// as ws://, rejects unexpected redirects as terminal, and honors networkProxy hooks', async (t) => {
+  for (const [input, expectedOrigin] of [
+    ['http://127.0.0.1:9119', 'ws://127.0.0.1:9119'],
+    ['http://192.168.1.20:9119/sub', 'ws://192.168.1.20:9119'],
+    ['http://100.64.0.9:9119', 'ws://100.64.0.9:9119'],
+    ['http://studio.tailnet.ts.net:9119', 'ws://studio.tailnet.ts.net:9119'],
+  ] as const) {
+    const grant = await remoteAttach(input, 'default', async () => Response.json({ ticket: 'lan-ticket' }))
+    const u = new URL(grant.url)
+    assert.equal(u.origin, expectedOrigin)
+    assert.equal(u.protocol, 'ws:')
+    assert.equal(u.searchParams.get('ticket'), 'lan-ticket')
+  }
+
+  await assert.rejects(
+    remoteAttach('http://gateway', 'default', async () => assert.fail('must not fetch')),
+    (err: unknown) => err instanceof GatewayConfigurationError,
+  )
+
+  await assert.rejects(
+    remoteAttach(base, 'default', async () => new Response(null, { status: 302, headers: { location: 'https://login.example/' } })),
+    (err: unknown) => err instanceof GatewayConfigurationError && /redirected/i.test(err.message),
+  )
+
+  if (process.platform === 'darwin') {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-remote-proxy-'))
+    const key = join(dir, 'key.pem')
+    const cert = join(dir, 'cert.pem')
+    t.after(() => {
+      setNetworkProxy(null)
+      rmSync(dir, { recursive: true, force: true })
+    })
+    execFileSync('/usr/bin/openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1',
+    ], { stdio: 'ignore' })
+    const server = createHttpsServer({ key: readFileSync(key), cert: readFileSync(cert) })
+    const wss = new WebSocketServer({ server })
+    let sawPath = ''
+    wss.on('connection', (ws, req) => {
+      sawPath = req.url ?? ''
+      ws.send('proxied-ok')
+      ws.close()
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const port = (server.address() as { port: number }).port
+    t.after(() => {
+      for (const s of wss.clients) s.terminate()
+      wss.close()
+      server.closeAllConnections()
+      server.close()
+    })
+    const resolvedUrls: string[] = []
+    let openTlsCalls = 0
+    setNetworkProxy({
+      resolve: async (url) => {
+        resolvedUrls.push(url)
+        return 'PROXY 127.0.0.1:8888; DIRECT'
+      },
+      openTls: async (rule, targetHost, targetPort, tlsOpts) => {
+        assert.equal(rule, 'PROXY 127.0.0.1:8888')
+        assert.equal(targetHost, '127.0.0.1')
+        assert.equal(targetPort, port)
+        openTlsCalls++
+        return await new Promise<tls.TLSSocket>((resolve, reject) => {
+          const sock = tls.connect({ host: targetHost, port: targetPort, ...tlsOpts, rejectUnauthorized: false })
+          sock.once('secureConnect', () => resolve(sock))
+          sock.once('error', reject)
+        })
+      },
+    })
+    const grant = await remoteAttach(`https://127.0.0.1:${port}/hq`, 'default', async () =>
+      Response.json({ ticket: 'secret-proxy-ticket' }),
+    )
+    assert.deepEqual(resolvedUrls, [`wss://127.0.0.1:${port}/hq/api/ws`])
+    assert.equal(resolvedUrls[0].includes('secret-proxy-ticket'), false)
+    assert.ok(grant.dashboardSocket)
+    const sock = grant.dashboardSocket!()
+    const reply = await new Promise<string>((resolve, reject) => {
+      sock.onmessage = (ev) => resolve(String(ev.data))
+      sock.onerror = () => reject(new Error('proxied ws failed'))
+    })
+    assert.equal(reply, 'proxied-ok')
+    assert.equal(openTlsCalls, 1)
+    assert.match(sawPath, /^\/hq\/api\/ws\?profile=default&ticket=secret-proxy-ticket$/)
+  }
 })

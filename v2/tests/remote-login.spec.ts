@@ -179,3 +179,80 @@ test('a gateway check only asks for the sign-in methods this address offers', as
   await expect(page.locator('#composer')).toHaveValue('Local draft')
   expect(app.windows()).toHaveLength(1)
 })
+
+test('private-network http:// probes cleanly and specific backend network errors are not duplicated', async ({
+  hq: { app, page },
+}) => {
+  const privateHttp = 'http://192.168.1.50:9119'
+  const privateHttps = 'https://192.168.1.50:9119'
+  await jasper(page)
+  await app.evaluate(
+    (_electron, { privateHttp, privateHttps, address }) => {
+      let mode: 'http-ok' | 'wrong-version' | 'self-signed' | 'local-net' = 'http-ok'
+      ;(globalThis as typeof globalThis & { setProbeMode?: (m: typeof mode) => void }).setProbeMode = (m) => {
+        mode = m
+      }
+      globalThis.fetch = async (input) => {
+        const url = new URL(input instanceof Request ? input.url : input)
+        if (mode === 'http-ok' && url.origin === privateHttp && url.pathname === '/api/status') {
+          return Response.json({
+            auth_required: true,
+            auth_providers: ['nous'],
+            auth_flows: ['native_pkce'],
+          })
+        }
+        if (mode === 'wrong-version' && url.origin === privateHttps) {
+          throw new TypeError('fetch failed', {
+            cause: Object.assign(new Error('wrong version number'), { code: 'ERR_SSL_WRONG_VERSION_NUMBER' }),
+          })
+        }
+        if (mode === 'self-signed' && url.origin === address) {
+          throw new TypeError('fetch failed', {
+            cause: Object.assign(new Error('self signed'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }),
+          })
+        }
+        if (mode === 'local-net' && url.origin === address) {
+          throw new TypeError('fetch failed', {
+            cause: Object.assign(new Error('host unreachable'), { code: 'EHOSTUNREACH' }),
+          })
+        }
+        throw Error('Unexpected probe request')
+      }
+    },
+    { privateHttp, privateHttps, address },
+  )
+
+  await button(page, 'More').click()
+  await button(page, 'Gateways').click()
+  await button(page, 'Add gateway').click()
+  const dialog = page.getByRole('dialog', { name: 'Add gateway' })
+  const field = page.getByLabel('Gateway address')
+  const alert = dialog.getByRole('alert')
+
+  await field.fill(privateHttp)
+  await field.press('Enter')
+  await expect(dialog).toContainText(privateHttp)
+  await expect(button(page, 'Sign in with Nous')).toBeVisible()
+  await button(page, 'Back').click()
+
+  await app.evaluate(() => (globalThis as typeof globalThis & { setProbeMode: (m: string) => void }).setProbeMode('wrong-version'))
+  await field.fill(privateHttps)
+  await field.press('Enter')
+  await expect(alert).toContainText('plain HTTP')
+  await expect(alert).not.toContainText('Keep the other computer awake')
+
+  await app.evaluate(() => (globalThis as typeof globalThis & { setProbeMode: (m: string) => void }).setProbeMode('self-signed'))
+  await field.fill(address)
+  await field.press('Enter')
+  await expect(alert).toContainText('Keychain Access')
+  await expect(alert).not.toContainText('Keep the other computer awake')
+
+  await app.evaluate(() => (globalThis as typeof globalThis & { setProbeMode: (m: string) => void }).setProbeMode('local-net'))
+  await field.fill(address)
+  await field.press('Enter')
+  await expect(alert).toContainText('Local Network')
+  await expect(alert).not.toContainText('Keep the other computer awake')
+
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+})

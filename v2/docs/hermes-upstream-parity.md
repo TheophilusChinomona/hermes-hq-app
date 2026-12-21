@@ -17,7 +17,7 @@ The pool claim handler moved out of the web routers. A removed decorator alone d
 | Gateway | The generated TypeScript contract matches the release. HQ retains dashboard authentication, profile selection, bounded replay, cancellation and metadata-only resume for paged history. The clients set the graphical reply format only after the gateway advertises it and preserve explicit voice formats. |
 | Recovery | The chat queue separates unknown executions from editable messages. **Check again** asks Hermes to check a detached worker. A separate review and confirmation are required to resolve an interrupted turn. Recovery never resends the original message. Restored questions keep the server deadline. |
 | Chat | Stop warns if a hold will not survive a restart. Unsaved replies remain visible with a local warning. Goal actions and slash commands preserve the generated continuation and its validation token through the queue. |
-| GPT-Live | A funding change is disclosed using a local message. Hang-up releases the session with the original gateway and profile, including when a response arrives late. Legacy calls without a release ID need no release request. |
+| GPT-Live | A funding change is disclosed using a local message. Hang-up releases the session with the original gateway and profile, including when a response arrives late. Legacy calls without a release ID need no release request. Calls returning `protocol: "frameless_bidi"` translate data-channel transcripts, client delegations, context appends (500-byte UTF-8 chunks), greetings and mute/unmute on desktop, iPhone, iPad and the Mac companion while keeping the standard Live API and Grok paths unchanged. |
 | Vault | Mac binds the reviewed item revision to an edit. A stale edit requires a fresh review. The mobile API accepts the same revision for edits. Its existing add and remove actions are unchanged. |
 | Catalog and limits | Both clients already handle catalog invalidation and distinguish the last known provider allowance from a current reading. |
 
@@ -33,7 +33,7 @@ Resolving a released turn takes two, **Review** then **End reply**. Pins, search
 
 ## Repeat the review
 
-From the private repository root, run the following commands. The first uses the published GitHub release and verifies the pinned tag, including annotated tags. It exits 0 for a match, 2 for a newer release and 1 when verification fails. The second command tests that behavior offline.
+From the repository root, run the following commands. The first uses the published GitHub release and verifies the pinned tag, including annotated tags. It exits 0 for a match, 2 for a newer release and 1 when verification fails. The second command tests that behavior offline.
 
 ```sh
 python3 -B v2/scripts/hermes-upstream-audit.py --check-latest

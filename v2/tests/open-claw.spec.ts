@@ -1,4 +1,6 @@
 import { gateway, openStudio, sid, intro } from './support/open-claw'
+import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
@@ -745,4 +747,31 @@ test('a pinned setup code requires fresh fingerprint confirmation after every ed
   ).toBeLessThanOrEqual(1)
   await page.keyboard.press('Escape')
   await expect(page.locator('#composer')).toBeVisible()
+})
+
+test('OpenClaw transient connection failure preserves the entered token for retry', async ({
+  hq: { page },
+}) => {
+  const probe = createServer()
+  probe.listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const { port } = probe.address() as { port: number }
+  probe.close()
+  await once(probe, 'close')
+
+  await jasper(page)
+  await button(page, 'Search').click()
+  const search = page.getByRole('combobox')
+  await search.fill('OpenClaw')
+  await search.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Connect to OpenClaw' })
+  await dialog.getByLabel('Gateway address').fill('ws://127.0.0.1:' + port)
+  const token = dialog.getByLabel('Gateway token')
+  await token.fill('fictional-keep-token')
+  await token.press('Enter')
+  await expect(dialog.getByRole('alert')).toContainText('OpenClaw refused the connection')
+  await expect(token).toHaveValue('fictional-keep-token')
+  await expect(dialog.getByRole('button', { name: 'Try again', exact: true })).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
 })

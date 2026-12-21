@@ -39,7 +39,14 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
     [],
   )
   function back() {
-    if (pending || !review) return cancel()
+    if (pending) {
+      ++ref.current
+      wait(false)
+      secret('')
+      void window.hq.call('gatewayCancel', undefined).catch((e) => fail(errorText(e)))
+      return
+    }
+    if (!review) return cancel()
     setReview(undefined)
     accept(false)
     pick('')

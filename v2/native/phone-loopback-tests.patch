@@ -1,11 +1,11 @@
 --- a/HermesKit/Voice/LiveVoiceSession.swift
 +++ b/HermesKit/Voice/LiveVoiceSession.swift
 @@ -96,7 +96,7 @@
-     func start(history: JSONValue, exchange: @escaping @MainActor (String) async throws -> String) async throws {
+     func start(history: JSONValue, exchangeAnswer: @escaping @MainActor (String) async throws -> LiveSessionAnswer) async throws {
          AppLog.trace("voice", "gpt-live transport starting")
          #if DEBUG
--        if Self.withoutAudio { return try await connect(exchange: exchange) }
-+        if Self.withoutAudio { return try await connect(exchange: exchange, audio: false) }
+-        if Self.withoutAudio { return try await connect(exchange: exchangeAnswer) }
++        if Self.withoutAudio { return try await connect(exchange: exchangeAnswer, audio: false) }
          #endif
          switch AVAudioApplication.shared.recordPermission {
          case .undetermined:
@@ -13,8 +13,8 @@
      }
  
      /// The peer, its microphone track and event channel, the offer for the answer.
--    private func connect(exchange: @escaping @MainActor (String) async throws -> String) async throws {
-+    private func connect(exchange: @escaping @MainActor (String) async throws -> String, audio: Bool = true) async throws {
+-    private func connect(exchange: @escaping @MainActor (String) async throws -> LiveSessionAnswer) async throws {
++    private func connect(exchange: @escaping @MainActor (String) async throws -> LiveSessionAnswer, audio: Bool = true) async throws {
          guard !finished else { throw CancellationError() }
          let core = WebRTCLiveCore()
          self.core = core

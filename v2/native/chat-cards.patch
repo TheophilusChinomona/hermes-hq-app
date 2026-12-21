@@ -1210,7 +1210,7 @@ index 000000000..a01c49e82
 +}
 diff --git a/Tests/Activity/ChatCardsTests.swift b/Tests/Activity/ChatCardsTests.swift
 new file mode 100644
-index 000000000..f7cf7c81e
+index 000000000..2095459c6
 --- /dev/null
 +++ b/Tests/Activity/ChatCardsTests.swift
 @@ -0,0 +1,344 @@
@@ -1253,10 +1253,10 @@ index 000000000..f7cf7c81e
 +
 +struct ChatCardsWireTests {
 +    @Test func taskDecodesSessionIdFromThePluginsJSON() throws {
-+        let json = try JSONValue.parse(Data(taskJSON("t_1", status: "running", session: "local-2ab30256939b", summary: "Building",
++        let json = try JSONValue.parse(Data(taskJSON("t_1", status: "running", session: "local-demo0002", summary: "Building",
 +                                                      run: 1200).utf8))
 +        let task = try #require(KanbanTask(json: json))
-+        #expect(task.sessionId == "local-2ab30256939b")
++        #expect(task.sessionId == "local-demo0002")
 +        #expect(task.currentRunStartedAt == 1200)
 +        #expect(task.latestSummary == "Building")
 +    }
@@ -1560,7 +1560,7 @@ index 000000000..f7cf7c81e
 +}
 diff --git a/Tests/Fixtures/kanban/plugin-board.json b/Tests/Fixtures/kanban/plugin-board.json
 new file mode 100644
-index 000000000..2c433ac7e
+index 000000000..0ecf7a96d
 --- /dev/null
 +++ b/Tests/Fixtures/kanban/plugin-board.json
 @@ -0,0 +1,206 @@
@@ -1601,14 +1601,14 @@ index 000000000..2c433ac7e
 +     "completed_at": null,
 +     "completion_contract": "local-only",
 +     "consecutive_failures": 0,
-+     "created_at": 1797213732,
++     "created_at": 1700000000,
 +     "created_by": null,
 +     "current_run_id": null,
 +     "current_run_started_at": null,
 +     "current_step_key": null,
 +     "goal_max_turns": null,
 +     "goal_mode": false,
-+     "id": "t_55f24613",
++     "id": "t_00000001",
 +     "idempotency_key": null,
 +     "last_failure_error": null,
 +     "last_heartbeat_at": null,
@@ -1655,14 +1655,14 @@ index 000000000..2c433ac7e
 +     "completed_at": null,
 +     "completion_contract": "local-only",
 +     "consecutive_failures": 0,
-+     "created_at": 1797213732,
++     "created_at": 1700000000,
 +     "created_by": null,
 +     "current_run_id": null,
 +     "current_run_started_at": null,
 +     "current_step_key": null,
 +     "goal_max_turns": null,
 +     "goal_mode": false,
-+     "id": "t_0a5ff033",
++     "id": "t_00000002",
 +     "idempotency_key": null,
 +     "last_failure_error": null,
 +     "last_heartbeat_at": null,
@@ -1718,14 +1718,14 @@ index 000000000..2c433ac7e
 +     "completed_at": null,
 +     "completion_contract": "local-only",
 +     "consecutive_failures": 0,
-+     "created_at": 1797213732,
++     "created_at": 1700000000,
 +     "created_by": null,
 +     "current_run_id": null,
 +     "current_run_started_at": null,
 +     "current_step_key": null,
 +     "goal_max_turns": null,
 +     "goal_mode": false,
-+     "id": "t_9685f34c",
++     "id": "t_00000003",
 +     "idempotency_key": null,
 +     "last_failure_error": null,
 +     "last_heartbeat_at": null,
@@ -1767,13 +1767,13 @@ index 000000000..2c433ac7e
 +  }
 + ],
 + "latest_event_id": 4,
-+ "now": 1797213732,
++ "now": 1700000000,
 + "tenants": []
 +}
 \ No newline at end of file
 diff --git a/Tests/Fixtures/kanban/plugin-boards.json b/Tests/Fixtures/kanban/plugin-boards.json
 new file mode 100644
-index 000000000..4e39709cd
+index 000000000..a03f2af1e
 --- /dev/null
 +++ b/Tests/Fixtures/kanban/plugin-boards.json
 @@ -0,0 +1,27 @@
@@ -1786,8 +1786,8 @@ index 000000000..4e39709cd
 +    "blocked": 1,
 +    "ready": 2
 +   },
-+   "created_at": 1797213732,
-+   "db_path": "/Users/me/.hermes/kanban/boards/zz-scratch-chatcards/kanban.db",
++   "created_at": 1700000000,
++   "db_path": "/Users/me/.hermes/kanban/boards/scratch/kanban.db",
 +   "default_workdir": null,
 +   "default_workspace_kind": "scratch",
 +   "description": "",

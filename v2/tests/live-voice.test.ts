@@ -9,6 +9,10 @@ import {
   voiceHistory,
   wireHistory,
   liveAnswer,
+  liveGreeting,
+  liveInstructions,
+  liveMute,
+  parseLiveProtocol,
   SpokenExchange,
   type VoiceEvent,
 } from '../src/shared/liveVoice'
@@ -29,7 +33,7 @@ test('GPT-Live reports only the new funding source when the gateway switches cre
     () => 'studio', () => {})
   try {
     assert.deepEqual(await voice.run(start), {
-      sdp: start.sdp, greeting: '', notice: 'GPT-Live switched to Nous credits for this call.',
+      sdp: start.sdp, greeting: '', protocol: 'live', notice: 'GPT-Live switched to Nous credits for this call.',
     })
   } finally {
     await voice.close()
@@ -64,7 +68,7 @@ test('GPT-Live preserves SDP but withholds credentials and releases a billed ses
   await assert.rejects(call, /Could not start/)
   assert.deepEqual(releases, [{ engine: 'gpt-live', release_id: 'private' }])
   const result = await voice.run(start)
-  assert.deepEqual(result, { sdp: start.sdp, greeting: '' })
+  assert.deepEqual(result, { sdp: start.sdp, greeting: '', protocol: 'live' })
   await voice.run({ ...start, profile: 'else', action: 'close' })
   assert.equal(releases.length, 1)
   await Promise.all([voice.close(), voice.close()])
@@ -182,4 +186,170 @@ test('only reviewed text goes to the live provider', () => {
   )
   assert.doesNotMatch(JSON.stringify(history), /private/)
   assert.throws(() => wireHistory([{ role: 'user', text: 'x'.repeat(2500) }]))
+})
+
+test('GPT-Live forwards frameless_bidi protocol and defaults absent or unknown values to live', async () => {
+  for (const [wire, expected] of [
+    ['frameless_bidi', 'frameless_bidi'],
+    ['live', 'live'],
+    ['future_dialect', 'live'],
+    [undefined, 'live'],
+  ] as const) {
+    const voice = new LiveVoice(
+      async (q) =>
+        q.path.endsWith('/status')
+          ? { engines: { 'gpt-live': { available: true } } }
+          : {
+              ok: true,
+              protocol: wire,
+              greeting: 'Welcome.',
+              transport: { type: 'webrtc', sdp: start.sdp },
+              ...(wire === 'frameless_bidi' ? { auth_fallback: { to: 'subscription' } } : {}),
+            },
+      () => 'studio',
+      () => {},
+    )
+    try {
+      assert.equal(parseLiveProtocol(wire), expected)
+      assert.deepEqual(await voice.run({ ...start, id: randomUUID() }), {
+        sdp: start.sdp,
+        greeting: 'Welcome.',
+        protocol: expected,
+        ...(wire === 'frameless_bidi'
+          ? { notice: 'GPT-Live switched to your subscription for this call.' }
+          : {}),
+      })
+    } finally {
+      await voice.close()
+    }
+  }
+})
+
+test('frameless_bidi inbound parser maps transcripts and client delegations only for negotiated GPT-Live calls', () => {
+  const input = { type: 'input_transcript.added', item: { id: 'i1', text: 'Find the weather.' }, event_id: 'e1' }
+  const output = { type: 'output_transcript.added', item: { id: 'o1', text: 'Checking.' }, event_id: 'e2' }
+  const ask = { type: 'delegation.created', item: { type: 'delegation', target: 'client', id: 'd1' } }
+
+  // Ignored on standard live and grok-live.
+  for (const frame of [input, output, ask]) {
+    assert.equal(voiceEvent(JSON.stringify(frame), 'gpt-live', undefined, 'live'), undefined)
+    assert.equal(voiceEvent(JSON.stringify(frame), 'grok-live', undefined, 'frameless_bidi'), undefined)
+  }
+
+  // Accepted on frameless_bidi without propagating per-delta item ids.
+  assert.deepEqual(voiceEvent(JSON.stringify(input), 'gpt-live', undefined, 'frameless_bidi'), {
+    kind: 'input',
+    text: 'Find the weather.',
+    eventId: 'e1',
+  })
+  assert.deepEqual(voiceEvent(JSON.stringify(output), 'gpt-live', undefined, 'frameless_bidi'), {
+    kind: 'output',
+    text: 'Checking.',
+    eventId: 'e2',
+  })
+  assert.equal(
+    voiceEvent(
+      JSON.stringify({ ...input, item: { text: 'x'.repeat(8001) } }),
+      'gpt-live',
+      undefined,
+      'frameless_bidi',
+    )?.kind,
+    'input',
+  )
+  const capped = voiceEvent(
+    JSON.stringify({ ...input, item: { text: 'x'.repeat(8001) } }),
+    'gpt-live',
+    undefined,
+    'frameless_bidi',
+  )
+  assert.equal(capped?.kind === 'input' ? capped.text.length : 0, 8000)
+
+  // Reject non-client, wrong-type, or invalid delegation ids.
+  for (const bad of [
+    { target: 'server' },
+    { target: undefined },
+    { type: 'message' },
+    { id: '' },
+    { id: 'bad id' },
+    { id: 9 },
+  ]) {
+    assert.equal(
+      voiceEvent(
+        JSON.stringify({ type: 'delegation.created', item: { ...ask.item, ...bad }, delegation: { id: 'wrong' } }),
+        'gpt-live',
+        undefined,
+        'frameless_bidi',
+      ),
+      undefined,
+    )
+  }
+
+  // Deduplicates replayed frames and enforces unheard-speech guard.
+  const dialog = new SpokenExchange()
+  assert.equal(dialog.accept(voiceEvent(JSON.stringify(ask), 'gpt-live', undefined, 'frameless_bidi')!), 'unheard')
+  const fresh = { ...ask, item: { ...ask.item, id: 'd2' } }
+  const requests = [input, input, output, output, fresh, fresh]
+    .map((frame) => voiceEvent(JSON.stringify(frame), 'gpt-live', undefined, 'frameless_bidi')!)
+    .map((event) => dialog.accept(event))
+    .filter((item) => item !== undefined)
+  assert.deepEqual(requests, [
+    { call: 'd2', request: 'Find the weather.', context: 'User: Find the weather.\nVoice: Checking.' },
+  ])
+})
+
+test('outbound wire helpers translate greeting, instructions, mute and answers with 500-byte UTF-8 chunking', () => {
+  // Standard live wire shapes.
+  assert.deepEqual(liveGreeting('Hello!', 'live').map((s) => JSON.parse(s)), [
+    { type: 'session.commentary.append', content: 'Hello!', delegation_id: null },
+  ])
+  assert.deepEqual(liveInstructions('Stay quiet.', 'live').map((s) => JSON.parse(s)), [
+    { type: 'session.instructions.append', content: 'Stay quiet.', delegation_id: null },
+  ])
+  assert.deepEqual(liveMute(true, 'live').map((s) => JSON.parse(s)), [{ type: 'session.input_audio.mute' }])
+  assert.deepEqual(liveMute(false, 'live').map((s) => JSON.parse(s)), [{ type: 'session.input_audio.unmute' }])
+  assert.deepEqual(liveGreeting('   ', 'live'), [])
+  assert.deepEqual(liveInstructions('   ', 'live'), [])
+
+  // Frameless bidi wire shapes.
+  assert.deepEqual(liveGreeting('Hello!', 'frameless_bidi').map((s) => JSON.parse(s)), [
+    { type: 'session.context.append', channel: 'speakable', content: [{ type: 'input_text', text: 'Hello!' }] },
+  ])
+  assert.deepEqual(liveInstructions('Stay quiet.', 'frameless_bidi').map((s) => JSON.parse(s)), [
+    { type: 'session.context.append', channel: 'commentary', content: [{ type: 'input_text', text: 'Stay quiet.' }] },
+  ])
+  assert.deepEqual(liveMute(true, 'frameless_bidi').map((s) => JSON.parse(s)), [{ type: 'input_audio.pause' }])
+  assert.deepEqual(liveMute(false, 'frameless_bidi').map((s) => JSON.parse(s)), [{ type: 'input_audio.resume' }])
+  assert.deepEqual(liveAnswer('bad id', 'ignored', 'frameless_bidi'), [])
+  assert.deepEqual(liveAnswer('d1', 'password: fictional', 'frameless_bidi').map((s) => JSON.parse(s)), [
+    {
+      type: 'delegation.context.append',
+      delegation_item_id: 'd1',
+      channel: 'speakable',
+      content: [{ type: 'input_text', text: 'password: [redacted]' }],
+    },
+  ])
+  assert.deepEqual(liveAnswer('d1', '   ', 'frameless_bidi').map((s) => JSON.parse(s)), [
+    {
+      type: 'delegation.context.append',
+      delegation_item_id: 'd1',
+      channel: 'speakable',
+      content: [{ type: 'input_text', text: 'No spoken result.' }],
+    },
+  ])
+
+  // UTF-8 safe 500-byte chunking across emoji, CJK, and length-cap surrogate boundaries.
+  const longText = 'x'.repeat(499) + '🌕' + 'y'.repeat(998) + '🌗' + 'き'.repeat(200)
+  const answerFrames = liveAnswer('d1', longText, 'frameless_bidi').map((s) => JSON.parse(s))
+  assert.ok(answerFrames.length > 3)
+  assert.ok(answerFrames.every((f) => f.type === 'delegation.context.append' && f.delegation_item_id === 'd1' && f.channel === 'speakable'))
+  assert.ok(answerFrames.every((f) => Buffer.byteLength(f.content[0].text, 'utf8') <= 500))
+  assert.equal(answerFrames.map((f) => f.content[0].text).join(''), longText)
+
+  // Trailing lone high surrogate after slicing at 1000 / 1400 / 6000 is stripped cleanly.
+  const greetingCut = liveGreeting('a'.repeat(999) + '🌘', 'frameless_bidi').map((s) => JSON.parse(s))
+  assert.equal(greetingCut.map((f) => f.content[0].text).join(''), 'a'.repeat(999))
+  const instrCut = liveInstructions('b'.repeat(1399) + '🌘', 'frameless_bidi').map((s) => JSON.parse(s))
+  assert.equal(instrCut.map((f) => f.content[0].text).join(''), 'b'.repeat(1399))
+  const replyCut = liveAnswer('d1', 'c'.repeat(5999) + '🌗', 'frameless_bidi').map((s) => JSON.parse(s))
+  assert.equal(replyCut.map((f) => f.content[0].text).join(''), 'c'.repeat(5999))
 })

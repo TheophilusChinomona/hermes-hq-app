@@ -1,7 +1,7 @@
 import {reachability,remoteProfileTarget} from './gatewayReachability'
 import {execFile} from 'node:child_process'
 import {record,string} from '../src/shared/identity'
-import {gatewayBinding,localCommand,validProfile} from './connection'
+import {bootstrap,gatewayBinding,localCommand,validProfile} from './connection'
 import type {Hermes} from './gateway'
 import type {AuthenticatedFetch} from './remoteTransport'
 
@@ -40,19 +40,71 @@ export function ticketResponse(stdout:string,expected:BoundGateway){
    return string(answer.ticket)
  }catch{throw new GatewayHttpError(0,'The gateway changed or cannot issue a local service ticket. Reconnect and check its version.')}
 }
+const ticketBootstrap=`
+import contextlib, os, sys
+from pathlib import Path
+root = Path(sys.argv.pop(1))
+base = Path(sys.argv.pop(1))
+profile = sys.argv.pop(1)
+sys.path.insert(0, str(root))
+with contextlib.redirect_stdout(sys.stderr):
+    try:
+        from pm.environments import activate_dependencies
+        activate_dependencies(root)
+    except ImportError:
+        import hermes_bootstrap  # noqa: F401
+    os.environ["HERMES_HOME"] = str(base)
+    from hermes_cli.main import main
+sys.argv = ["hermes", "--profile", profile, "gateway", "tickets", "--serve"]
+main()
+`
+function ticketError(err:unknown){
+ const info=err as {code?:unknown;killed?:unknown;signal?:unknown;name?:unknown}
+ const code=typeof info?.code==='string'?info.code:undefined
+ if(code==='ENOENT')return new GatewayHttpError(0,'Install Hermes Agent or set HQ_BOT_HERMES to the path of the Hermes CLI.')
+ if(info?.killed===true||info?.signal==='SIGTERM'||info?.signal==='SIGKILL'||code==='ETIMEDOUT'||info?.name==='TimeoutError')
+   return new GatewayHttpError(0,'Hermes took too long to issue a local service ticket. Try again shortly.')
+ return new GatewayHttpError(0,'Update Hermes to a version with gateway tickets, then reconnect.')
+}
+function runTicketProcess(bin:string,args:string[],env:NodeJS.ProcessEnv,cwd:string,owner:BoundGateway,purpose:Purpose|'interactive'){
+ return new Promise<string>((resolve,reject)=>{
+   let settled=false
+   const done=(err?:unknown,ticket?:string)=>{
+     if(settled)return
+     settled=true
+     if(err!==undefined)reject(err)
+     else resolve(ticket!)
+   }
+   const child=execFile(bin,args,{env,cwd,timeout:16000,maxBuffer:65536,windowsHide:true},(err,out)=>{
+     if(err)return done(err)
+     try{done(undefined,ticketResponse(out,owner))}catch(e){done(e)}
+   })
+   child.stdin?.once('error',err=>done(err))
+   child.stdin?.end(JSON.stringify({id:1,purpose})+'\n')
+ })
+}
 // Protocol 1 does not negotiate multi-request support. Keep the one-shot
 // exchange even when several reads share the same connection setup.
 export async function localTicket(profile:string,owner:BoundGateway,purpose:Purpose|'interactive'){
  const {bin,cwd,env}=localCommand()
- return new Promise<string>((resolve,reject)=>{
-   const failure=()=>reject(new GatewayHttpError(0,'Update Hermes to a version with gateway tickets, then reconnect.'))
-   const child=execFile(bin,['--profile',profile,'gateway','tickets','--serve'],{env,cwd,timeout:16000,maxBuffer:65536,windowsHide:true},(err,out)=>{
-     if(err)return failure()
-     try{resolve(ticketResponse(out,owner))}catch(e){reject(e)}
-   })
-   child.stdin?.once('error',failure)
-   child.stdin?.end(JSON.stringify({id:1,purpose})+'\n')
- })
+ try{
+   return await runTicketProcess(bin,['--profile',profile,'gateway','tickets','--serve'],env,cwd,owner,purpose)
+ }catch(err){
+   if(err instanceof GatewayHttpError)throw err
+   const code=typeof (err as NodeJS.ErrnoException|undefined)?.code==='string'?(err as NodeJS.ErrnoException).code:undefined
+   if(code==='ENOENT'&&!process.env.HQ_BOT_HERMES){
+     const fast=bootstrap(profile)
+     if(fast){
+       try{
+         return await runTicketProcess(fast.python,['-I','-c',ticketBootstrap,fast.root,fast.base,profile],{...env,HERMES_HOME:fast.base},cwd,owner,purpose)
+       }catch(fallbackErr){
+         if(fallbackErr instanceof GatewayHttpError)throw fallbackErr
+         throw ticketError(fallbackErr)
+       }
+     }
+   }
+   throw ticketError(err)
+ }
 }
 export async function responseBytes(response:Response,limit:number){
  if(!response.ok||response.redirected || Number(response.headers.get('content-length'))>limit){

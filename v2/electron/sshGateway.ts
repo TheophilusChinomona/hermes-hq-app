@@ -1,6 +1,6 @@
 import { Agent as HttpAgent, request, type ClientRequestArgs } from 'node:http'
 import { Readable, Transform, type Duplex } from 'node:stream'
-import { createGunzip, createInflate } from 'node:zlib'
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import type { Socket } from 'node:net'
 import type { Client, ClientChannel } from 'ssh2'
 import WS from 'ws'
@@ -12,13 +12,20 @@ import type { AuthenticatedFetch } from './remoteTransport'
 
 export const offlineSSH = 'Connect to the SSH gateway again.'
 const unavailable = 'Hermes did not answer on this SSH host. Check its dashboard port and start Hermes there.'
+const forwardingDisabled =
+  'SSH port forwarding is disabled on this server (AllowTcpForwarding). Enable local TCP forwarding in sshd_config and try again.'
+const requiresAccount = 'This dashboard requires an account. Connect to its HTTPS address and sign in.'
 const invalid = 'Invalid SSH gateway request.'
 const MAX_HTTP_CHANNELS = 4
 const MAX_DECOMPRESSED_BYTES = 32 * 1024 * 1024
 const TOKEN_MAX_BYTES = 2 * 1024 * 1024
 const INLINE_BUFFER_LIMIT = 256 * 1024
+
+class ForwardConnectError extends Error {}
+class RedirectError extends Error {}
+
 export function pageToken(text: string) {
-  return /__HERMES_SESSION_TOKEN__\s*=\s*"([A-Za-z0-9_\-.~+/=]{8,512})"/.exec(text)?.[1]
+  return /__HERMES_SESSION_TOKEN__\s*=\s*(['"])([A-Za-z0-9_\-.~+/=]{8,512})\1/.exec(text)?.[2]
 }
 function route(path: string) {
   if (
@@ -34,15 +41,44 @@ function route(path: string) {
   return url.pathname + url.search
 }
 
+export function classifyForwardError(err: unknown): Error {
+  const e = (err && typeof err === 'object' ? err : {}) as {
+    reason?: unknown
+    code?: unknown
+    message?: unknown
+  }
+  const reason = typeof e.reason === 'string' ? e.reason.toUpperCase() : ''
+  const msg = typeof e.message === 'string' ? e.message : ''
+  if (
+    e.reason === 1 ||
+    reason === 'ADMINISTRATIVELY_PROHIBITED' ||
+    e.code === 1 ||
+    /administratively prohibited|forwarding.*disabled|allowtcpforwarding/i.test(msg)
+  )
+    return new Error(forwardingDisabled)
+  if (/not connected|closed|ended|destroyed/i.test(msg)) return new Error(offlineSSH)
+  if (
+    e.reason === 2 ||
+    reason === 'CONNECT_FAILED' ||
+    e.code === 2 ||
+    e.code === 'ECONNREFUSED' ||
+    /connect failed|econnrefused|open failed/i.test(msg)
+  )
+    return new ForwardConnectError(unavailable)
+  return new ForwardConnectError(unavailable)
+}
+
 export function forwardedChannel(client: Client, host: string, port: number, signal: AbortSignal) {
   return new Promise<ClientChannel>((resolve, reject) => {
     if (signal.aborted) return reject(Error(offlineSSH))
     let settled = false
-    const abort = () => {
+    const fail = (error: Error) => {
       if (settled) return
       settled = true
-      reject(Error(unavailable))
+      signal.removeEventListener('abort', abort)
+      reject(error)
     }
+    const abort = () => fail(Error(unavailable))
     signal.addEventListener('abort', abort, { once: true })
     const done = (err: Error | undefined, channel?: ClientChannel) => {
       signal.removeEventListener('abort', abort)
@@ -50,7 +86,7 @@ export function forwardedChannel(client: Client, host: string, port: number, sig
         channel?.destroy()
         return
       }
-      if (err || !channel) return abort()
+      if (err || !channel) return fail(err ? classifyForwardError(err) : new ForwardConnectError(unavailable))
       channel.on('error', () => {})
       settled = true
       resolve(channel)
@@ -58,9 +94,33 @@ export function forwardedChannel(client: Client, host: string, port: number, sig
     try {
       client.forwardOut('127.0.0.1', 0, host, port, done)
     } catch {
-      done(Error(offlineSSH))
+      fail(Error(offlineSSH))
     }
   })
+}
+
+async function forwardedDashboardChannel(
+  client: Client,
+  preferredHost: () => '127.0.0.1' | '::1',
+  port: number,
+  signal: AbortSignal,
+  onFallback?: (host: '::1') => void,
+): Promise<ClientChannel> {
+  const host = preferredHost()
+  try {
+    return await forwardedChannel(client, host, port, signal)
+  } catch (err) {
+    if (host === '127.0.0.1' && err instanceof ForwardConnectError && !signal.aborted) {
+      try {
+        const channel = await forwardedChannel(client, '::1', port, signal)
+        onFallback?.('::1')
+        return channel
+      } catch {
+        throw err
+      }
+    }
+    throw err
+  }
 }
 
 function compatSocket(channel: ClientChannel) {
@@ -73,14 +133,21 @@ function compatSocket(channel: ClientChannel) {
   return sock as unknown as Socket
 }
 
-function createChannelAgent(client: Client, dashboard: number, life: AbortSignal, keepAlive = true) {
+function createChannelAgent(
+  client: Client,
+  dashboard: number,
+  life: AbortSignal,
+  getHost: () => '127.0.0.1' | '::1',
+  onFallback?: (host: '::1') => void,
+  keepAlive = true,
+) {
   class SSHAgent extends HttpAgent {
     override createConnection(
       _options: ClientRequestArgs,
       cb?: (err: Error | null, stream: Duplex) => void,
     ) {
       const signal = AbortSignal.any([life, AbortSignal.timeout(20000)])
-      forwardedChannel(client, '127.0.0.1', dashboard, signal).then(
+      forwardedDashboardChannel(client, getHost, dashboard, signal, onFallback).then(
         (channel) => cb?.(null, compatSocket(channel)),
         (error) => cb?.(error instanceof Error ? error : Error(unavailable), undefined as unknown as Duplex),
       )
@@ -108,7 +175,9 @@ function decodedBody(res: Readable, encoding: string) {
       ? createGunzip()
       : normalized === 'deflate'
         ? createInflate()
-        : undefined
+        : normalized === 'br'
+          ? createBrotliDecompress()
+          : undefined
   if (!decoder) {
     res.destroy()
     throw Error('The gateway returned an unsupported response encoding.')
@@ -144,6 +213,7 @@ type HttpSlot = { release: () => void }
 type Link = {
   client: Client
   agent: HttpAgent
+  dashboardHost: '127.0.0.1' | '::1'
   token: string
   staleToken?: string
   refreshing?: Promise<string>
@@ -341,7 +411,7 @@ async function overChannel(
     headers.delete(key)
   if (token) headers.set('authorization', 'Bearer ' + token)
   headers.set('host', '127.0.0.1:' + port)
-  headers.set('accept-encoding', 'gzip, deflate')
+  headers.set('accept-encoding', 'gzip, deflate, br')
   return new Promise<Response>((resolve, reject) => {
     let responded = false
     const out = request(
@@ -360,7 +430,11 @@ async function overChannel(
         if (status < 200 || status >= 600 || (status >= 300 && status < 400 && status !== 304)) {
           res.destroy()
           finish()
-          reject(Error('Hermes returned an unexpected redirect.'))
+          reject(
+            status >= 300 && status < 400
+              ? new RedirectError('Hermes returned an unexpected redirect.')
+              : Error('Hermes returned an unexpected redirect.'),
+          )
           return
         }
         const result = new Headers()
@@ -388,10 +462,14 @@ async function overChannel(
         }
       },
     )
-    out.once('error', () => {
+    out.once('error', (err: Error) => {
       finish()
       if (!responded && out.reusedSocket && (data.method === 'GET' || data.method === 'HEAD')) {
         reject(new StaleSocketError(unavailable))
+        return
+      }
+      if (err.message === forwardingDisabled || err.message === offlineSSH) {
+        reject(err)
         return
       }
       reject(Error(unavailable))
@@ -434,16 +512,35 @@ export class SSHGateway {
   }
   private async readToken(link: Link) {
     // Use a dedicated one-shot channel so stalled pooled HTTP requests cannot block token refresh.
-    const controlAgent = createChannelAgent(link.client, this.login.dashboard, this.life.signal, false)
+    const controlAgent = createChannelAgent(
+      link.client,
+      this.login.dashboard,
+      this.life.signal,
+      () => link.dashboardHost,
+      (host) => {
+        link.dashboardHost = host
+      },
+      false,
+    )
     const signal = AbortSignal.any([this.life.signal, AbortSignal.timeout(20000)])
     try {
-      const page = await overChannel(controlAgent, this.login.dashboard, '/', { headers: { accept: 'text/html' }, signal })
+      let page: Response
+      try {
+        page = await overChannel(controlAgent, this.login.dashboard, '/', { headers: { accept: 'text/html' }, signal })
+      } catch (err) {
+        if (err instanceof RedirectError) throw Error(requiresAccount)
+        throw err
+      }
+      if (page.status === 401 || page.status === 403) {
+        await page.body?.cancel()
+        throw Error(requiresAccount)
+      }
       if (!page.ok) {
         await page.body?.cancel()
         throw Error(unavailable)
       }
       const token = pageToken(new TextDecoder().decode(await responseBytes(page, TOKEN_MAX_BYTES)))
-      if (!token) throw Error('This dashboard requires an account. Connect to its HTTPS address and sign in.')
+      if (!token) throw Error(requiresAccount)
       return token
     } finally {
       controlAgent.destroy()
@@ -469,8 +566,16 @@ export class SSHGateway {
   }
   private async connect(): Promise<Link> {
     const client = await openSSH(this.login, this.life.signal)
-    const agent = createChannelAgent(client, this.login.dashboard, this.life.signal)
-    const link: Link = { client, agent, token: '', activeHttp: 0, httpWaiters: [] }
+    const agent = createChannelAgent(
+      client,
+      this.login.dashboard,
+      this.life.signal,
+      () => link.dashboardHost,
+      (host) => {
+        link.dashboardHost = host
+      },
+    )
+    const link: Link = { client, agent, dashboardHost: '127.0.0.1', token: '', activeHttp: 0, httpWaiters: [] }
     const close = () => {
       agent.destroy()
       if (this.ready?.client === client) {
@@ -518,11 +623,14 @@ export class SSHGateway {
         ? await this.refreshToken(link, link.token)
         : link.token
     if (!display) target.searchParams.set('token', sentToken)
-    const channel = await forwardedChannel(
+    const channel = await forwardedDashboardChannel(
       link.client,
-      '127.0.0.1',
+      () => link.dashboardHost,
       this.login.dashboard,
       AbortSignal.any([this.life.signal, AbortSignal.timeout(20000)]),
+      (host) => {
+        link.dashboardHost = host
+      },
     )
     const timer = setTimeout(() => channel.destroy(), 20000)
     channel.once('close', () => clearTimeout(timer))

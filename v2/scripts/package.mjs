@@ -127,7 +127,7 @@ try {
       NSCalendarsFullAccessUsageDescription: 'Find or add events when enabled in Device Access.',
       NSRemindersUsageDescription: 'Import selected reminders into Tasks or share reminders through Device Access.',
       NSRemindersFullAccessUsageDescription: 'Import selected reminders into Tasks or share reminders through Device Access.',
-      NSLocalNetworkUsageDescription: 'Find OpenClaw gateways advertised on your local network when you choose Find nearby.',
+      NSLocalNetworkUsageDescription: 'HQ discovers and connects to Hermes and OpenClaw gateways on your local network or Tailscale.',
       NSBonjourServices: ['_openclaw-gw._tcp'],
       NSSpeechRecognitionUsageDescription: 'Show live words during dictation, voice memos and voice chat on this Mac.',
       NSMicrophoneUsageDescription:

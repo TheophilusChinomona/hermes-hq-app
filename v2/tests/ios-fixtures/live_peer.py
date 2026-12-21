@@ -10,6 +10,7 @@ from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 async def session(request):
     state = request.app
     offer = await request.json()
+    frameless = request.query.get("protocol") == "frameless_bidi"
     peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     state["peers"].add(peer)
     state["log"].clear()
@@ -37,8 +38,12 @@ async def session(request):
                 send("session.closed", reason="close_requested", usage={"seconds": 3})
 
         send("session.started", session={"id": "sess_fake"})
-        send("session.input_transcript.delta", delta="What's the weather?", start_ms=0, end_ms=900)
-        send("session.delegation.created", delegation={"id": "del_fake"})
+        if frameless:
+            send("input_transcript.added", item={"id": "item_fake_1", "type": "input_transcript", "text": "What's the weather?"}, start_ms=0, end_ms=900)
+            send("delegation.created", item={"id": "del_fake", "type": "delegation", "target": "client"})
+        else:
+            send("session.input_transcript.delta", delta="What's the weather?", start_ms=0, end_ms=900)
+            send("session.delegation.created", delegation={"id": "del_fake"})
 
     await peer.setRemoteDescription(RTCSessionDescription(sdp=offer["sdp"], type="offer"))
     # The simulator shares the Mac's loopback. Restrict ICE to that interface
@@ -49,7 +54,10 @@ async def session(request):
         answer = await peer.createAnswer()
         answer.sdp = answer.sdp.replace("a=setup:active", "a=setup:passive")
         await peer.setLocalDescription(answer)
-    return web.json_response({"transport": {"type": "webrtc", "sdp": peer.localDescription.sdp}})
+    body = {"transport": {"type": "webrtc", "sdp": peer.localDescription.sdp}}
+    if frameless:
+        body["protocol"] = "frameless_bidi"
+    return web.json_response(body)
 
 
 async def log(request):

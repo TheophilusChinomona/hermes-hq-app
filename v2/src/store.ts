@@ -42,6 +42,7 @@ import type { GatewayTabSnapshot, GatewaySelection } from './shared/gatewayTabs'
 import { editGatewayTabs, receiveGatewayTabs, removeTabDestination, renameTabDestination } from './windowTabSync'
 import { defaultRail } from './shared/rail'
 import { canOpenAgent, canOpenWork, canOpenPreference, isOpenClaw, isRemote } from './shared/availability'
+import { needsReauth } from './shared/gateways'
 import {appMethods,type GroupState} from './shared/appGroups'
 import {rowReactions} from './shared/reactions'
 import {assistantText,displayText,hiddenBody,hiddenMessage} from './shared/displayContent'
@@ -1095,14 +1096,14 @@ let rosterEpoch = 0
 let setupRequest:string|undefined
 let setupPaused=false
 export function cancelSetup(){
-  if(get().bots.length||get().status!=='connecting'||!setupRequest)return
+  if(get().bots.length||get().status!=='connecting')return
   const id=setupRequest
   setupRequest=undefined
   setupPaused=true
   ++rosterVersion
   ++rosterEpoch
   set({status:'offline',error:undefined})
-  void window.hq.call('cancelSetup',{id}).catch(toast)
+  if(id)void window.hq.call('cancelSetup',{id}).catch(toast)
 }
 const portraitInFlight = new Map<string, Promise<void>>()
 const portraitWaiters: (() => void)[] = []
@@ -1299,9 +1300,28 @@ async function previews(bots: Bot[], version: number) {
   const entries = Object.entries(initialSeen).filter(([id]) => get().prefs.seen[id] == null)
   if (entries.length) pref({ seen: { ...get().prefs.seen, ...Object.fromEntries(entries) } })
 }
+let hostVersion = 0
+let hostInitialized = false
+async function loadHost(initial = false) {
+  const version = ++hostVersion
+  const host = await window.hq.call('host', undefined)
+  if (version !== hostVersion) return get().host
+  if (initial && !hostInitialized) {
+    hostInitialized = true
+    if (host.platform === 'darwin' && !isOpenClaw(host))
+      void window.hq.call('gatewayTabs', {}).then(receiveGatewayTabs).catch(toast)
+    if (isOpenClaw(host) && !existingSettings) pref(defaultRail(host))
+  }
+  set({
+    host,
+    ...(initial && host.gatewayPrefill ? { gatewayOpen: 'add' as const } : {}),
+  })
+  return host
+}
 export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' | 'start' | 'poll' = 'refresh') {
   if (changingHandle) return
   const version = ++rosterVersion
+  if (mode === 'retry' || mode === 'start' || mode === 'boot') transportRetry = false
   if (mode !== 'poll') {
     ++rosterEpoch
     verifiedPreviews.clear()
@@ -1319,12 +1339,13 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
     if (version !== rosterVersion) return
     // Read the negotiated catalog support and effective device permissions
     // after sign-in. Neither is known when the window first requests its host.
-    const host = get().host
+    let host = get().host
+    if (!host) host = await loadHost(true).catch(() => undefined)
+    if (version !== rosterVersion) return
     if (isOpenClaw(host) && (mode !== 'poll' || !host?.clawCatalogs ||
         !!host.deviceReadOnly !== roster.some(bot=>bot.gatewayReadOnly))) {
-      const policy = await window.hq.call('host', undefined)
+      await loadHost(false).catch(() => undefined)
       if (version !== rosterVersion) return
-      set({host:policy})
     }
     const previousBots = get().bots
     const oldById = new Map(previousBots.map((b) => [b.id, b]))
@@ -1385,7 +1406,7 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
       // A roster refresh behind a workspace must not leave a branch or drop an open reply.
       if (get().key.startsWith(keyFor(destination.id,'draft-')) && current()) {
         // Local new-chat drafts have no session to resume yet.
-      } else if ((mode === 'recover' || get().workspace || get().noChat || isOpenClaw(get().host)) && current() && get().active === destination.id) {
+      } else if ((mode === 'recover' || get().workspace || get().noChat || get().modal === 'agent' || isOpenClaw(get().host)) && current() && get().active === destination.id) {
         if (!current().submitting && !get().key.includes('::draft-')) {
           openingActiveMain = !current().requested && !get().workspace && !get().noChat
           void loadChat(get().key, true)
@@ -1440,6 +1461,8 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
         localBots: recovery?.bots ?? [], installation: recovery?.installation,
       })
     }
+  } finally {
+    if (version === rosterVersion) setupRequest = undefined
   }
 }
 
@@ -3240,9 +3263,9 @@ export function receive(ev: DesktopEvent) {
       if (ev.action === 'editLinkedBot') return modal('edit', bot.id)
       return set({ manage: { profile: bot.id }, sidebarOpen: false })
     }
-    // A new device grant can arrive while Gateways is still open. Reconnect
-    // without dismissing settings, changing the selection or clearing a draft.
-    if (ev.action === 'reauthenticated' && isOpenClaw(get().host)) {
+    // A new sign-in or device grant can arrive while Gateways or Settings is still open.
+    // Reconnect without dismissing settings, changing the selection or clearing a draft.
+    if (ev.action === 'reauthenticated') {
       void loadRoster('retry')
       return
     }
@@ -3321,13 +3344,24 @@ export function receive(ev: DesktopEvent) {
     if (ev.state === 'online' && get().status !== 'online' &&
         (get().status === 'connecting' || current()?.cachedAt || !get().bots.length || pendingReady.size)) {
       pendingReady.add(ev.profile)
-      if (ev.profile === 'default' && canReconnect()) void loadRoster('recover')
+      const s = get()
+      if (ev.profile === 'default' && s.status === 'offline' && !setupPaused && !s.gatewayOpen && !s.modal && !s.localGuide)
+        void loadRoster('recover')
       return
     }
-    if (ev.profile === 'default' && get().bots.length) {
+    if (ev.profile === 'default' && get().bots.length && (ev.state === 'online' || get().status !== 'connecting')) {
+      const priorError = get().error
+      const keepError = get().status === 'offline' && !!priorError && !/^Reconnecting to /.test(priorError)
       set({
         status: ev.state === 'online' ? 'online' : 'offline',
-        error: ev.state === 'online' ? undefined : isOpenClaw(get().host) ? 'Reconnecting to OpenClaw…' : 'Reconnecting to Hermes…',
+        error:
+          ev.state === 'online'
+            ? undefined
+            : keepError
+              ? priorError
+              : isOpenClaw(get().host)
+                ? 'Reconnecting to OpenClaw…'
+                : 'Reconnecting to Hermes…',
       })
     }
     if (ev.state === 'online') resumeProfile(ev.profile)
@@ -3615,7 +3649,7 @@ export function command(action: string, profile?: string, sid?: string) {
 let transportRetry = false
 function canReconnect() {
   const s = get()
-  if (/sign in|sign-in|authorization|unauthoriz|not authorized|permission|access refused|expired|credentials/i.test(s.error ?? '')) return false
+  if (needsReauth(s.error)) return false
   return !setupPaused && !transportRetry && s.status === 'offline' && (s.bots.length > 0 ||
     (!s.modal && !s.localGuide && !s.gatewayOpen && s.installation !== 'missing' && s.installation !== 'override'))
 }
@@ -3685,15 +3719,12 @@ export function start() {
       }
     },180)
   })
-  void window.hq.call('host', undefined).then((host) => {
-    if (host.platform === 'darwin' && !isOpenClaw(host))
-      void window.hq.call('gatewayTabs', {}).then(receiveGatewayTabs).catch(toast)
-    if (isOpenClaw(host) && !existingSettings) pref(defaultRail(host))
-    set({ host, ...(host.gatewayPrefill ? { gatewayOpen: 'add' as const } : {}) })
-  })
+  const hostReady = loadHost(true).catch(() => undefined)
   let mounted=true
-  void readRecent(get,set,(key)=>read('draft:'+key,'')).catch(()=>toast('Unable to read the offline copy. Check secure storage.'))
-    .then(()=>{
+  void Promise.all([
+    hostReady,
+    readRecent(get,set,(key)=>read('draft:'+key,'')).catch(()=>toast('Unable to read the offline copy. Check secure storage.')),
+  ]).then(()=>{
        if(!mounted)return
        // A shelf may predate the last keystroke. Reopen the exact draft the
        // user chose, even when that project has no saved conversation yet.
@@ -3705,6 +3736,7 @@ export function start() {
          const fresh = newDraft(last, project)
          set(s=>({key,active:last,threads:{...s.threads,[key]:fresh}}))
        }
+       if(setupPaused)return
        return loadRoster('boot')
     }).then(async () => {
     if (!mounted||!get().bots.length) return
@@ -3752,24 +3784,56 @@ export function start() {
   window.addEventListener('focus', onFocus)
   onVisibilityChange(onFocus)
   document.addEventListener(resumedInteraction, refreshAfterIdle)
-  let backoff=0
-  let reconnect:ReturnType<typeof setTimeout>|undefined
-  const reconnectWhenVisible=()=>{
+  let backoff = 0
+  let reconnect: ReturnType<typeof setTimeout> | undefined
+  const canAttemptNow = (s: State) =>
+    canReconnect() &&
+    (navigator.onLine || !isRemote(s.host)) &&
+    (!windowHidden() || (isOpenClaw(s.host) && s.bots.length > 0))
+  const scheduleReconnect = () => {
+    clearTimeout(reconnect)
+    reconnect = undefined
+    const s = get()
+    if (s.status !== 'offline' || !canReconnect()) return
+    const delay = Math.min(120000, 5000 * 2 ** Math.min(5, backoff))
+    reconnect = setTimeout(() => {
+      reconnect = undefined
+      const now = get()
+      if (!canAttemptNow(now)) return
+      backoff = Math.min(5, backoff + 1)
+      void loadRoster('recover')
+    }, delay)
+  }
+  const reconnectWhenVisible = () => {
     const s = get()
     // OpenClaw has no transport retry. Keep established notification
     // subscriptions alive while minimized. Never restart sibling profiles.
-    if(canReconnect() && navigator.onLine && (!windowHidden() ||
-        (isOpenClaw(s.host) && s.bots.length > 0)))
+    if (canAttemptNow(s)) {
+      clearTimeout(reconnect)
+      reconnect = undefined
       void loadRoster('recover')
+    } else if (s.status === 'offline' && canReconnect() && !reconnect) {
+      scheduleReconnect()
+    }
   }
-  const observe=useHQ.subscribe((s,prior)=>{
-    if(s.status===prior.status)return
-    clearTimeout(reconnect)
-    if(s.status==='online') backoff=0
-    if(s.status==='offline' && canReconnect())
-      reconnect=setTimeout(reconnectWhenVisible,Math.min(120000,5000*2**Math.min(5,backoff++)))
+  const observe = useHQ.subscribe((s, prior) => {
+    if (s.status !== prior.status) {
+      clearTimeout(reconnect)
+      reconnect = undefined
+      if (s.status === 'online') {
+        backoff = 0
+        return
+      }
+      if (s.status === 'offline') scheduleReconnect()
+      return
+    }
+    const dialogClosed =
+      (prior.gatewayOpen && !s.gatewayOpen) ||
+      (prior.modal && !s.modal) ||
+      (prior.localGuide && !s.localGuide)
+    if (s.status === 'offline' && dialogClosed && !reconnect) scheduleReconnect()
   })
-  window.addEventListener('online',reconnectWhenVisible)
+  window.addEventListener('online', reconnectWhenVisible)
   onVisibilityChange(reconnectWhenVisible)
   const timer = setInterval(() => {
     if (!windowHidden() && (!displayIdle() || Date.now() - lastCheck >= 120_000)) {
@@ -3800,6 +3864,7 @@ export function start() {
     flushPersistence()
     window.removeEventListener('storage', storageChanged)
     mounted=false
+    hostInitialized=false
     stopDeliveries()
     stopSync()
     stopMarks()

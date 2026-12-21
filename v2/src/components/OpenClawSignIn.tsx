@@ -11,14 +11,15 @@ import { Field } from './GatewaySignIn'
 type Props = {
   stayInPicker?: boolean
   gateway?: RemoteGatewayState['gateways'][number]
+  initialAddress?: string
   initialError: string
   cancel: () => void
   close: () => void
 }
 
-export function OpenClawSignIn({ gateway, initialError, cancel, close, stayInPicker }: Props) {
+export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, close, stayInPicker }: Props) {
   const form = useId()
-  const [address, setAddress] = useState(gateway?.base ?? '')
+  const [address, setAddress] = useState(gateway?.base ?? initialAddress ?? '')
   const [checkedAddress, checkAddress] = useState(false)
   const [name, setName] = useState(gateway?.name ?? '')
   const [method, choose] = useState<OpenClawLogin['method']>('token')
@@ -33,6 +34,7 @@ export function OpenClawSignIn({ gateway, initialError, cancel, close, stayInPic
   const [accepted, trust] = useState('')
   const attempt = useRef<symbol | undefined>(undefined)
   const body = useRef<HTMLDivElement>(null)
+  const pinRef = useRef<HTMLDivElement>(null)
   const stop = useRef<HTMLButtonElement>(null)
   const setup = method === 'setup'
   let destination = setup ? '' : address.trim()
@@ -112,16 +114,24 @@ export function OpenClawSignIn({ gateway, initialError, cancel, close, stayInPic
   useEffect(() => {
     if (error) body.current?.querySelector('[role=alert]')?.scrollIntoView({ block: 'nearest' })
   }, [error, pending])
+  useEffect(() => {
+    if (fingerprint) pinRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [fingerprint])
   useEffect(
     () => () => {
-      attempt.current = undefined
-      void window.hq.call('gatewayCancel', undefined).catch(() => {})
+      if (attempt.current) {
+        attempt.current = undefined
+        void window.hq.call('gatewayCancel', undefined).catch(() => {})
+      }
     },
     [],
   )
 
   function back() {
-    if (!attempt.current) return cancel()
+    if (!attempt.current) {
+      void window.hq.call('gatewayCancel', undefined).catch(() => {})
+      return cancel()
+    }
     attempt.current = undefined
     setSecret('')
     void window.hq.call('gatewayCancel', undefined).catch((e) => fail(errorText(e)))
@@ -151,8 +161,11 @@ export function OpenClawSignIn({ gateway, initialError, cancel, close, stayInPic
       else close()
     } catch (e) {
       if (id !== attempt.current) return
-      setSecret('')
-      fail(errorText(e))
+      const message = errorText(e)
+      if (/refused this sign-in|setup code is invalid|sign-in details/i.test(message)) {
+        setSecret('')
+      }
+      fail(message)
     } finally {
       if (id === attempt.current) {
         attempt.current = undefined
@@ -343,7 +356,7 @@ export function OpenClawSignIn({ gateway, initialError, cancel, close, stayInPic
               </div>
             )}
             {fingerprint && (
-              <div className="claw-pin">
+              <div className="claw-pin" ref={pinRef}>
                 <p>
                   {setupPin
                     ? 'Setup code certificate'
@@ -384,6 +397,20 @@ export function OpenClawSignIn({ gateway, initialError, cancel, close, stayInPic
                 {error || codeError || addressError}
               </p>
             )}
+            {!setup &&
+              !finding &&
+              destination.startsWith('wss://') &&
+              !addressError &&
+              !fingerprint &&
+              error &&
+              /couldn’t sign in|certificate|tls|interrupted|didn’t respond/i.test(error) && (
+                <p className="hint">
+                  Using a private or self-signed certificate?{' '}
+                  <button type="button" className="link" onClick={() => void check('certificate')}>
+                    Inspect certificate
+                  </button>
+                </p>
+              )}
           </form>
         )}
       </div>
