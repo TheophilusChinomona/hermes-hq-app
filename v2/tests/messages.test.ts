@@ -86,6 +86,16 @@ test('deferred chat drops provider-only fields and resyncs overflows without los
   }
 })
 
+test('revised or commentary text stays out of early Talk playback across appends', () => {
+  for (const flags of [{ replace: true }, { phase: 'commentary' }, { channel: 'commentary' },
+    { display_kind: 'commentary' }, { redacted: true }, { protectedTurn: true }]) {
+    const first = streamDelta(event('message.delta', { text: 'A partial sentence', ...flags }, 1))
+    const more = streamDelta(event('message.delta', { text: ' that is still growing', offset: 18 }, 2))
+    const t = eventIn(eventIn(fresh(), first), more)
+    assert.equal(t.segmentBuffer?.deferSpeech, true)
+  }
+})
+
 test('a held receipt keeps more than four thousand single-character deltas and completes exactly once', () => {
   const pending = new DeferredChat()
   for (let i = 0; i < 4097; i++) pending.push(streamDelta(event('message.delta', { text: 'x', offset: i }, i+1)))

@@ -23,6 +23,10 @@ export const date = (v: unknown) => {
   const n = typeof v === 'number' ? (v < 1e11 ? v * 1000 : v) : Date.parse(string(v))
   return Number.isFinite(n) && n > 0 ? new Date(n).toLocaleString() : ''
 }
+// OpenClaw selectors must identify an agent without truncation or Unicode folding.
+export const validAgentId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id) &&
+  !Object.hasOwn(Object.prototype, id) && id !== 'prototype'
 export const validKey = (k: string) =>
   !!k && k.length <= 512 && !['__proto__', 'constructor', 'prototype'].includes(k) && !/[\x00-\x1f]/.test(k)
 export function pathPatch(path: string[], value: unknown): Data {
@@ -30,10 +34,23 @@ export function pathPatch(path: string[], value: unknown): Data {
     throw Error('Choose a valid configuration path.')
   return path.reduceRight<unknown>((object, key) => ({ [key]: object }), value) as Data
 }
-export const sensitive = (key: string) =>
-  /(?:token$|^tokens$|passwd|password|secret|passphrase|credentials?|cookie|apikey|privatekey|setupcode|viewticket|tokenquery|authorization|bearer|authheader|^keymaterial$|clientkey|^args$|^headers$|^env$)/i.test(
-    key.replace(/[-_]/g, ''),
+const keyWords = (key: string) =>
+  key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[-_./:\s]+/g, ' ')
+    .trim()
+export const sensitive = (key: string) => {
+  const compact = key.replace(/[-_]/g, '')
+  const words = keyWords(key)
+  return (
+    /(?:token(?!s)|^tokens$|passwd|password|secret|passphrase|credentials?|cookie|apikey|privatekey|signingkey|clientcert|accesskey|webhookurl|jwt|setupcode|viewticket|tokenquery|authorization|bearer|authheader|^keymaterial$|clientkey|^args$|^headers$|^env$)/i.test(
+      compact,
+    ) || /\b(?:pat|pass)\d*\b/i.test(words)
   )
+}
+export const sensitiveEnv = (key: string) =>
+  sensitive(key) || /\b(?:key|o?auth|cert(?:ificate)?|private|signing|webhook)\d*\b/i.test(keyWords(key))
 export const safe = (raw: unknown, limit = 4000) =>
   maskSecrets(scalar(raw))
     .replace(

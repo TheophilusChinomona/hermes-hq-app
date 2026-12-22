@@ -166,6 +166,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
   const find = useHQ((s) => s.find),
     focusMessage = useHQ((s) => s.focusMessage)
   const claw=useHQ(s=>s.host?.engine==='openclaw')
+  const online=useHQ(s=>s.status==='online')
   const readOnly=useHQ(s=>s.host?.readOnly)
   const canConnect=useHQ(s=>s.host?.engine!=='openclaw'&&s.status==='online'&&!s.host?.readOnly)
   const { reactionTouched, reactionEnabled } = prefs
@@ -301,6 +302,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
     e.preventDefault()
     dropOver(false)
     if (!e.dataTransfer.files.length) return
+    if (get().host?.readOnly || get().threads[key]?.readonly) return
     if (bot.members && !t.roomFiles) return toast('This group does not support attachments.')
     try {
       const files = await Promise.all([...e.dataTransfer.files].map((f) => window.hq.dropped(f)))
@@ -350,6 +352,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault()
+          if (readOnly || t.readonly) return
           dropOver(true)
           // Finder can consume Escape without a dragleave or key event in
           // Chromium. An active desktop drag keeps dispatching dragover.
@@ -452,7 +455,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
           ]}
           items={menuGroups([
             ...botActions.slice(1),
-            ...(claw && t.sid ? [{ label: 'Side Chat', hint: '/btw', action: () => openSide(key) }] : []),
+            ...(claw && t.sid ? [{ label: 'Side Chat', hint: '/btw', disabled: !online, action: () => openSide(key) }] : []),
             ...(!bot.members ? [{ label: 'New chat', icon: SquarePen, hint: '⌥ ⌘ N', action: newChat }] : []),
             ...(!claw && !bot.members && t.sid && !t.readonly && !t.archived
               ? [{ label: 'Branch chat', icon: GitBranch, action: () => void branchChat(key) }]
@@ -542,7 +545,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
                   : <ChatStarters bot={bot} thread={t} />)}
               {!bot.members && !prefs.hideChatTips && (
                 <div className="intro-actions">
-                  <button className="pill small" onClick={() => void chooseFiles()}>
+                  <button className="pill small" disabled={readOnly || !!t.readonly} onClick={() => void chooseFiles()}>
                     <Paperclip size={14} />
                     Add files
                   </button>
@@ -581,9 +584,9 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
         )}
         {!bot.members && t.sid && !t.profile.startsWith('room:') && !t.loading && (
           <>
-             <WorkShelf key={'work:'+JSON.stringify([key,t.profile,t.sid])} t={t} sid={t.sid} chatKey={key}/>
+             {!claw && <WorkShelf key={'work:'+JSON.stringify([key,t.profile,t.sid])} t={t} sid={t.sid} chatKey={key}/>}
              {!!cards.length && <KanbanCards key={'cards:' + t.sid} cards={cards} profile={t.profile} threadKey={key} />}
-             <Helpers key={JSON.stringify([key, t.profile, t.sid])} threadKey={key} t={t} sid={t.sid} />
+             {!claw && <Helpers key={JSON.stringify([key, t.profile, t.sid])} threadKey={key} t={t} sid={t.sid} />}
           </>
         )}
         <div id="paused-voice" />

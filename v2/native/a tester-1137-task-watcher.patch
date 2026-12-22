@@ -1,0 +1,265 @@
+diff --git a/App/Pages/Tasks/TaskPage.swift b/App/Pages/Tasks/TaskPage.swift
+index 5508c3f..87cba92 100644
+--- a/App/Pages/Tasks/TaskPage.swift
++++ b/App/Pages/Tasks/TaskPage.swift
+@@ -1,7 +1,8 @@
+ // [tasks-first] Owner 2026-11-12 ("pure task management first, agent stuff second"; mockups 3 and 4): only a task with
+-// a bot on it (or a conversation it already had) is a chat's page. A task of your own stands alone (`TodoSheetHost`):
+-// no bot's name, no message box. On a shared task the bar names the task's list, not its bot, and the chat's own
+-// message box shows with the chat only: the task's view has a one-line box of its own that opens it.
++// a bot assigned to or watching it (or a conversation it already had) is a chat's page. A task of your own with
++// neither stands alone (`TodoSheetHost`): no bot's name, no message box. On a shared task the bar names the task's
++// list, not its bot, and the chat's own message box shows with the chat only: the task's view has a one-line box of
++// its own that opens it.
+ //
+ // [tasks] A task's page is the task's own chat (owner 2026-11-05, "Yes" to: the task's chat on the task page itself,
+ // not sliding over it). Owner 2026-11-07 (Pinned Task, step 3): the task's brief (TodoSheetView) is pinned under the
+@@ -116,7 +117,8 @@ enum TaskPage {
+     static func make(model sheet: TodoSheetModel) -> ChatViewController? {
+         let store = sheet.store, context = sheet.context
+         guard let task = store.task(sheet.taskID) else { return nil }
+-        guard TodoViews.hasTeammate(task) || TaskChatLinks.link(task, account: context.account) != nil else { return nil }
++        guard TaskChatLinks.offersChat(for: task, sections: store.sections)
++            || TaskChatLinks.link(task, account: context.account) != nil else { return nil }
+         guard let chatModel = chatModel(task, store: store, context: context),
+               let chat = context.makeChat(chatModel) as? ChatViewController else { return nil }
+         sheet.embedded = true
+@@ -227,7 +229,8 @@ enum TaskPage {
+     static func makeBeside(model sheet: TodoSheetModel) -> ChatViewController? {
+         let store = sheet.store, context = sheet.context
+         guard let task = store.task(sheet.taskID) else { return nil }
+-        guard TodoViews.hasTeammate(task) || TaskChatLinks.link(task, account: context.account) != nil else { return nil }
++        guard TaskChatLinks.offersChat(for: task, sections: store.sections)
++            || TaskChatLinks.link(task, account: context.account) != nil else { return nil }
+         guard let chatModel = chatModel(task, store: store, context: context),
+               let chat = context.makeChat(chatModel) as? ChatViewController else { return nil }
+         sheet.split = true
+@@ -255,6 +258,7 @@ enum TaskPage {
+     /// The task's chat: the one it has, else a new hidden one with the bot that knows the task, made on the first
+     /// message. Typed words go out with the task's details the first time (your bubble keeps your words).
+     static func chatModel(_ task: TodoTask, store: TasksStore, context: MorePages.Context) -> (any ChatSessionModel)? {
++        guard let task = store.task(task.id) else { return nil }
+         let account = context.account
+         let model: any ChatSessionModel
+         let link = TaskChatLinks.link(task, account: account)
+@@ -265,7 +269,8 @@ enum TaskPage {
+             model = context.pages.chat(for: SessionSummary(id: link.sessionId, profile: link.profile, title: task.title, preview: nil,
+                                                            lastActive: nil, source: nil, unread: false, isRunning: false))
+         } else {
+-            guard let bot = TaskChatLinks.bot(for: task, bots: context.bots) else { return nil }
++            if store.readOnlyGateway, TodoLists.watchingBot(task, sections: store.sections) != nil { return nil }
++            guard let bot = TaskChatLinks.bot(for: task, bots: context.bots, sections: store.sections) else { return nil }
+             let id = task.id
+             model = context.pages.taskChat(for: bot, sessionTitle: TaskChatLinks.sessionTitle(task), shownTitle: task.title) { stored in
+                 let made = TodoChat(profile: bot.id, sessionId: stored)
+diff --git a/App/Pages/Tasks/TasksHub.swift b/App/Pages/Tasks/TasksHub.swift
+index 12789ac..2e363f6 100644
+--- a/App/Pages/Tasks/TasksHub.swift
++++ b/App/Pages/Tasks/TasksHub.swift
+@@ -435,9 +435,19 @@ enum TaskChatLinks {
+         }
+     }
+ 
+-    /// The bot with the task's context: its helper, else the bot whose chat it came from or that added it, else Hermes.
+-    static func bot(for task: TodoTask, bots: [Bot]) -> Bot? {
+-        let picks = [task.helper, task.source?.profile, task.createdBy, "default"].compactMap { $0 }
++    /// A task with a helper or the watcher shown in its who row offers its own chat. Existing links remain usable
++    /// separately, even after the helper or watcher goes away.
++    static func offersChat(for task: TodoTask, sections: [TodoUserSection]) -> Bool {
++        TodoViews.hasTeammate(task) || TodoLists.watchingBot(task, sections: sections) != nil
++    }
++
++    /// Prefer the assignee; on your own task use exactly the displayed watcher, not its creator or source bot.
++    /// Keep the older fallback for explicit Ask to Help requests on tasks without a teammate or watcher.
++    static func bot(for task: TodoTask, bots: [Bot], sections: [TodoUserSection] = []) -> Bot? {
++        if let recipient = task.helper ?? TodoLists.watchingBot(task, sections: sections) {
++            return bots.first { $0.id == recipient }
++        }
++        let picks = [task.source?.profile, task.createdBy, "default"].compactMap { $0 }
+         for pick in picks { if let bot = bots.first(where: { $0.id == pick }) { return bot } }
+         return bots.first
+     }
+diff --git a/App/Pages/Tasks/TodoSheet.swift b/App/Pages/Tasks/TodoSheet.swift
+index 8a825e4..253727d 100644
+--- a/App/Pages/Tasks/TodoSheet.swift
++++ b/App/Pages/Tasks/TodoSheet.swift
+@@ -736,8 +736,10 @@ final class TodoSheetModel {
+ 
+     /// The bot the task's chat is (or will be) with.
+     func chatBot(_ task: TodoTask) -> String {
+-        if let link = chatLink(task), task.helper == nil || link.profile == task.helper { return link.profile }
+-        return TaskChatLinks.bot(for: task, bots: context.bots)?.id ?? "default"
++        // A list can change while the composer is open. Name the chat that will receive the draft.
++        if let chat { return chat.session.profile }
++        if let link = chatLink(task) { return link.profile }
++        return TaskChatLinks.bot(for: task, bots: context.bots, sections: store.sections)?.id ?? "default"
+     }
+ 
+ }
+diff --git a/HermesKit/Pages/Tasks/TodoLists.swift b/HermesKit/Pages/Tasks/TodoLists.swift
+index 28a2607..d9f4352 100644
+--- a/HermesKit/Pages/Tasks/TodoLists.swift
++++ b/HermesKit/Pages/Tasks/TodoLists.swift
+@@ -357,11 +357,16 @@ nonisolated enum TodoLists {
+     /// On a task's who row, in words: the list's bot looks after a task of yours it has no part of. Nil when the bot
+     /// is already on the task (its face says so), for a bot's own task, and for a finished one.
+     static func watchedBy(_ task: TodoTask, sections: [TodoUserSection], botName: (String?) -> String) -> String? {
+-        guard !task.isDone, task.whoKind == .me, let id = task.section,
+-              let bot = sections.first(where: { $0.id == id })?.bot else { return nil }
++        guard let bot = watchingBot(task, sections: sections) else { return nil }
+         return "watched by \(botName(bot))"
+     }
+ 
++    /// The same watcher used by the who row and the task's chat; never another list's keeper.
++    static func watchingBot(_ task: TodoTask, sections: [TodoUserSection]) -> String? {
++        guard !task.isDone, task.whoKind == .me, let id = task.section else { return nil }
++        return sections.first(where: { $0.id == id })?.bot
++    }
++
+     // MARK: Where a task came from
+ 
+     /// "Email · Ivy · Nov 13": the source row on a task a bot added. Nil when the bot gave none.
+diff --git a/Tests/Pages/TaskWatcherChatTests.swift b/Tests/Pages/TaskWatcherChatTests.swift
+new file mode 100644
+index 0000000..fd69db4
+--- /dev/null
++++ b/Tests/Pages/TaskWatcherChatTests.swift
+@@ -0,0 +1,138 @@
++import Foundation
++import Testing
++import UIKit
++@testable import HermesHQNative
++
++@MainActor @Suite(.serialized)
++struct TaskWatcherChatTests {
++    private var bots: [Bot] {
++        ["default", "ivy", "otto"].map {
++            Bot(id: $0, name: $0.capitalized, role: nil, preview: nil, lastActive: nil, isWorking: false,
++                unread: false, pinned: false, pinOrder: nil, sectionName: nil, hidden: false,
++                canonicalSessionId: nil, head: nil)
++        }
++    }
++    private var sections: [TodoUserSection] {
++        [TodoUserSection(id: "other", name: "Other", bot: "otto"),
++         TodoUserSection(id: "work", name: "Work", bot: "ivy")]
++    }
++    private func task(_ extra: [String: JSONValue] = [:]) throws -> TodoTask {
++        var fields: [String: JSONValue] = ["id": .string("watcher-" + UUID().uuidString), "rev": 1,
++            "title": "Draft the release outline", "who": "me", "status": "open", "section": "work",
++            "created_by": "otto", "source": ["kind": "chat", "profile": "otto", "session_id": "demo-source"]]
++        fields.merge(extra) { _, value in value }
++        return try JSONDecoder().decode(TodoTask.self, from: JSONValue.object(fields).encoded())
++    }
++
++    @Test func assignedBotWins() throws {
++        for who in ["bot", "together"] {
++            let t = try task(["who": .string(who), "bot": "otto"])
++            #expect(TaskChatLinks.bot(for: t, bots: bots, sections: sections)?.id == "otto")
++            #expect(TaskChatLinks.offersChat(for: t, sections: sections))
++        }
++    }
++
++    @Test func ownerOrMissingAssigneeUsesTheDisplayedWatcher() throws {
++        for who in [JSONValue.string("me"), .null] {
++            let t = try task(["who": who, "bot": .null])
++            #expect(TodoLists.watchedBy(t, sections: sections, botName: { $0 ?? "" }) == "watched by ivy")
++            #expect(TaskChatLinks.bot(for: t, bots: bots, sections: sections)?.id == "ivy")
++            #expect(TaskChatLinks.offersChat(for: t, sections: sections))
++        }
++    }
++
++    @Test func missingAssigneeDoesNotRedirectToWatcherOrCreator() throws {
++        let t = try task(["who": "bot", "bot": "away"])
++        #expect(TaskChatLinks.bot(for: t, bots: bots, sections: sections) == nil)
++    }
++
++    @Test func noWatcherDoesNotInventAChat() throws {
++        let cases: [[String: JSONValue]] = [["section": .null], ["section": "missing"], ["status": "done"]]
++        for extra in cases {
++            #expect(!TaskChatLinks.offersChat(for: try task(extra), sections: sections))
++        }
++        #expect(!TaskChatLinks.offersChat(for: try task(), sections: [TodoUserSection(id: "work", name: "Work")]))
++        #expect(TaskChatLinks.bot(for: try task(), bots: bots.filter { $0.id != "ivy" }, sections: sections) == nil)
++    }
++
++    @Test func openingWatcherChatKeepsTaskContextAndLinksItsCreatedSession() async throws {
++        let t = try task()
++        let wire = try JSONValue.parse(JSONEncoder().encode(t))
++        let lists = try JSONValue.parse(JSONEncoder().encode(sections))
++        let client = PagesFakeClient { request in
++            if request.method == "GET", request.path == TasksAPI.base {
++                return ["rev": 1, "tasks": .array([wire]), "sections": lists, "settings": .object([:])]
++            }
++            if request.method == "PATCH", var updated = wire.object {
++                updated["chat"] = request.body?.object?["chat"]
++                updated["rev"] = 2
++                return .object(updated)
++            }
++            return .object([:])
++        }
++        let store = TasksStore(api: TasksAPI(client: client), account: client.account, directory: nil)
++        await store.refresh()
++        let pages = WatcherPages(client: client, bots: bots)
++        let context = MorePages.Context(services: FakeAppServices(), pages: pages, client: client,
++                                       account: client.account, makeChat: { ChatViewController(session: $0) })
++        defer { TaskChatLinks.clear(task: t.id, account: client.account) }
++        // Both the embedded page (phone, iPad and Mac Tasks window) and the Mac inspector use the same watcher.
++        let embedded = TodoSheet.page(taskID: t.id, store: store, context: context, beside: false)
++        #expect(embedded is ChatViewController)
++        #expect(TodoSheet.model(of: embedded)?.chat?.session.profile == "ivy")
++        let beside = TodoSheet.page(taskID: t.id, store: store, context: context, beside: true)
++        #expect(TodoSheet.model(of: beside)?.split == true)
++        #expect(TodoSheet.model(of: beside)?.keptChat?.session.profile == "ivy")
++        let model = try #require(TaskPage.chatModel(t, store: store, context: context) as? LiveChatSession)
++        #expect(model.profile == "ivy")
++        #expect(pages.createdTitle == TaskChatLinks.sessionTitle(t))
++        #expect(model.pendingScope == "task." + t.id)
++        #expect(TaskChatLinks.link(t, account: client.account) == nil, "Opening does not create an empty chat")
++        let outgoing = try #require(model.wrapsSend?("What should I do next?"))
++        #expect(outgoing.display == "What should I do next?")
++        #expect(outgoing.text.contains(t.id) && outgoing.text.contains(t.title))
++
++        let created = try #require(pages.created)
++        created("demo-watcher-session")
++        // The store publishes its optimistic chat before its asynchronous PATCH reaches the client.
++        for _ in 0..<100 where TaskChatLinks.unsaved(t, account: client.account) {
++            try await Task.sleep(for: .milliseconds(10))
++        }
++        #expect(!TaskChatLinks.unsaved(t, account: client.account))
++        let linked = try #require(store.task(t.id))
++        #expect(linked.chat == TodoChat(profile: "ivy", sessionId: "demo-watcher-session"))
++        #expect(client.log.contains { $0.method == "PATCH" && $0.path == TasksAPI.base + "/" + t.id
++            && $0.body?.object?["chat"] == TodoChat(profile: "ivy", sessionId: "demo-watcher-session").json })
++        #expect(TaskChatLinks.link(linked, account: client.account)?.sessionId == "demo-watcher-session")
++        // The caller still has the original task. Reopening must see the newly saved link.
++        _ = TaskPage.chatModel(t, store: store, context: context)
++        #expect(pages.reopened?.profile == "ivy" && pages.reopened?.id == "demo-watcher-session")
++    }
++}
++
++@MainActor private final class WatcherPages: PagesServices {
++    let client: PagesFakeClient
++    let bots: [Bot]
++    var created: (@MainActor (String) -> Void)?
++    var createdTitle: String?
++    var reopened: SessionSummary?
++    var account: GatewayAccount? { client.account }
++    var gateway: (any GatewayClient)? { client }
++    var readOnlyGateway: Bool { false }
++    var onSignOutPages: (() -> Void)?
++    init(client: PagesFakeClient, bots: [Bot]) { self.client = client; self.bots = bots }
++    func chat(for session: SessionSummary) -> ChatSessionModel {
++        reopened = session
++        return UnavailableChat(title: session.title, profile: session.profile, head: nil)
++    }
++    func taskChat(for bot: Bot, sessionTitle: String, shownTitle: String,
++                  created: @escaping @MainActor (String) -> Void) -> ChatSessionModel {
++        self.created = created
++        createdTitle = sessionTitle
++        let live = LiveChatSession(client: client, account: client.account, profile: bot.id, storedSessionId: nil,
++                                   title: shownTitle, head: nil, cache: makeTempCache(), resolveSessionId: nil,
++                                   startsNew: true, frameMode: .manual)
++        live.opensOnFirstSend = true
++        return live
++    }
++}

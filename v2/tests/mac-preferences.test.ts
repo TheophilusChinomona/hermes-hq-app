@@ -40,3 +40,18 @@ test('each shared completion sound keeps its selected variant while muted and re
   assert.equal(completionSound({appearance:{'hqn.completionSoundOn':true,'hqn.completionSoundVariant':-1}}),'1')
   assert.equal(completionSound({appearance:{}}),'')
 })
+
+test('completion volume normalizes the mixed peak with headroom and respects silence', async () => {
+  const {cueGain, cueVolume} = await import('../src/completionSound')
+  assert.equal(cueVolume(undefined), 65)
+  assert.equal(cueVolume(NaN), 65)
+  assert.equal(cueVolume(200), 100)
+  assert.equal(cueVolume(-5), 0)
+  for (const peak of [0.008, 0.033, 0.08, 1.2]) {
+    const mix = new Float32Array([-peak, peak / 2])
+    for (const volume of [0, 25, 65, 100]) {
+      assert(Math.abs(-mix[0] * cueGain(mix, volume) - volume * 0.007) < 1e-6)
+    }
+  }
+  assert.equal(cueGain(new Float32Array(10), 100), 0)
+})

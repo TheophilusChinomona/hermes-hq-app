@@ -8,7 +8,7 @@ const reads=new Set<keyof Ops>([
   'historyThumbnail','verifySession','replyAudience','settingsIndex','menuCommands',
   'commandHistory','referenceList','referenceReview','cancelUpload',
   'reviewAppUpdate', 'clawUpdates', 'guideBookmark',
-  'dockIcon','speechStatus','systemChat','shareMenuSettings','desktopMenu','closeWindow','host','gatewayInfo','localRoster','preview','history','sessions','searchMessages','taskReminders','reminderSchedule','taskPage','tasks',
+  'dockIcon','speechStatus','systemChat','shareMenuSettings','desktopMenu','closeWindow','host','gatewayInfo','localRoster','preview','history','sessions','searchMessages','taskChatIndex','taskReminders','reminderSchedule','taskPage','tasks',
   'connectorHealth','marketplace','skillInfo','serverFilters','toolOptions','toolModels','toolsetUsage','endpoints','skillContent','learningGraph','learningRecord','clawCommands','clawRead','clawAnalytics','clawUsageDetail','clawUsage','maintenanceCheck','maintenanceReceipt','maintenanceStatus','billing','gatewayUsage','mergedChats','projectReview','agentUsage','agentLogs','agentConfig','agentCommands','agentCardEvidence','artifactList','remotePreview','replyImage','artifactPreview','tilePreview','tileWindow','getGroupFile',
   'toolOutput','modelContext','modelControls','recentChats','keepChats','clearChats','draftIndex','draftFiles','restoreFiles','recoveryList',
   'recoveryRemove','recoveryCheck','recoveryReview','recoveryDraft','gatewayRename','gatewayList','sshInspect','sshConnect','cancelSetup','gatewayProbe','gatewayAdd','openClawFind','openClawInspect','openClawAdd','gatewayCancel',
@@ -22,7 +22,7 @@ const queries=new Set<RpcName>([
   'profiles.describe','profiles.get_asset','projects.list','projects.tree','projects.project_sessions','session.context_breakdown',
   'session.control.read','rollback.list','rollback.diff','inbox.list','subagent.tail','learning.frames','insights.get',
   'bot_delivery.list','delegation.status','session.foreign.list','session.foreign.preview','subagent.list','process.list','plugins.list','mcp.servers.status','commands.catalog','setup.status','setup.runtime_check','mcp.catalog',
-  'model.options','session.stats','usage.bars','connectors.catalog','connectors.list','connectors.operation.status',
+  'model.options','session.stats','session.account_usage','usage.bars','connectors.catalog','connectors.list','connectors.operation.status',
   'connectors.tools','vault.list','vault.sources','display.status','display.thumbnail','groups.list','groups.log',
   'groups.state','groups.capabilities'
 ])

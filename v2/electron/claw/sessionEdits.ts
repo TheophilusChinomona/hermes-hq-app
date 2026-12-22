@@ -1,9 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import type { ClawField } from '../../src/shared/clawTools'
-import { label, parts, pick, textField, type Data, type Values } from './fields'
+import { at, label, parts, pick, safe, text, textField, type Data, type Values } from './fields'
 import { row, type Page, type Screen } from './page'
 import { agentOf, keyOf, sessionOf, sessionTitle } from './sessions'
-import { archived, busy, current, pinned, revision, sessionGroup, unread, wake } from './sessionCatalog'
+import {
+  archived,
+  busy,
+  checkSessionReply,
+  current,
+  pinned,
+  revision,
+  sessionGroup,
+  unread,
+  wake,
+} from './sessionCatalog'
 import { categoryPicker, freshGroups } from './sessionGroups'
 
 export function snoozeChoices(now = new Date()) {
@@ -131,9 +141,35 @@ export function sessionEdits(p: Page, s: Data, groups: Data[] | undefined, detai
         const fresh = await current(p, key, s, true)
         if (fresh.updatedAt !== s.updatedAt || fresh.messageCount !== s.messageCount)
           throw Error('New activity arrived. Review this session again.')
-        const result = await p.call(method, { key }, 'admin', 60000)
+        const params: Data =
+          method === 'sessions.delete'
+            ? revision(s)
+            : method === 'sessions.reset'
+              ? {
+                  key,
+                  ...(agent ? { agentId: agent } : {}),
+                  ...(typeof s.sessionId === 'string' && s.sessionId.trim()
+                    ? { expectedSessionId: s.sessionId }
+                    : {}),
+                }
+              : {
+                  key,
+                  ...(agent ? { agentId: agent } : {}),
+                }
+        const result = await p.call(method, params, 'admin', 60000)
         if (result.deleted === false || result.reset === false)
           throw Error('The gateway declined this change.')
+        if (method === 'sessions.compact' && result.compacted === false) {
+          const pending = at(result, 'result', 'details', 'pending') === true
+          const reason = safe(text(result.reason), 240)
+          return {
+            notice: pending
+              ? 'Compaction started. Check back shortly.'
+              : reason
+                ? 'Session was not compacted: ' + reason
+                : 'Session was not compacted.',
+          }
+        }
         const deleted = method === 'sessions.delete'
         p.wire.changedSession?.(key, deleted ? 'delete' : 'history')
         return { notice: action + ' completed.', next: deleted ? 'back' : undefined }
@@ -154,6 +190,7 @@ export function sessionEdits(p: Page, s: Data, groups: Data[] | undefined, detai
           { parentSessionKey: key, fork: true, forkFrom: 'last-completed', idempotencyKey },
           'write',
         )
+        checkSessionReply(result, key, true)
         const next = keyOf(result)
         if (next === key || !sessionOf(next, agent))
           throw Error('The gateway did not identify the fork. Check your session list before retrying.')

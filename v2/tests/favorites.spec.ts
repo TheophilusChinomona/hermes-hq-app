@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { AxeBuilder } from '@axe-core/playwright'
-import { actionNames, type QuickKind } from '../src/shared/quickActions'
+import { actionNames, quickSizes, type QuickKind } from '../src/shared/quickActions'
 import { test, expect, jasper, Fixture } from './support/fixture'
 import { base, installStudio } from './support/studio'
 import { studioFiles } from './support/remote-library'
@@ -57,7 +57,7 @@ test('G15 exact remote ID can open and edit, a same-named Bot on another gateway
       }),
     )
     await seed(remote, [owner, foreign, native, other, ...fromMac])
-    await expect(favorites(remote).getByText(/Assigned to another gateway/)).toHaveCount(34)
+    await expect(favorites(remote).getByText(/Assigned to another gateway/)).toHaveCount(fromMac.length + 1)
     await expect(favorites(remote)).not.toContainText('Private local text')
     await expect(button(card(remote, native.name), native.name)).toBeEnabled()
     await expect(button(card(remote, other.name), other.name)).toBeDisabled()
@@ -624,4 +624,124 @@ test('G17 and G20 keyboard editors, delivery choices, both appearances and reduc
   const scan = await new AxeBuilder({ page }).setLegacyMode().include('.quick-actions').analyze()
   expect(scan.violations.filter((v) => ['critical', 'serious'].includes(v.impact || ''))).toEqual([])
   expect(sent(server)).toEqual([])
+})
+
+test('Limits follows the current Bot and opens its plan without displacing Usage or the draft', async ({
+  hq: { page, server, resize },
+}) => {
+  let sessionUsed = 40
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (method !== 'model.options') return answer(profile, method, params)
+    const current = profile === 'jasper'
+    const slug = current ? 'openai-codex' : 'anthropic'
+    return { provider: slug, providers: [
+      { slug, name: current ? 'OpenAI Codex' : 'Claude', is_current: true, authenticated: true, models: ['demo'],
+        usage: { windows: [
+          { label: 'Session', used_percent: current ? sessionUsed : 80 },
+          { label: 'Weekly', used_percent: 10, resets_at: new Date(Date.now()+3600000).toISOString() },
+          { label: 'Expired', used_percent: 99, resets_at: new Date(Date.now()-60000).toISOString() },
+        ] } },
+      { slug: 'nous', name: 'Nous', authenticated: true, models: ['other'],
+        usage: { windows: [{ label: 'Other plan', used_percent: 98 }] } },
+    ] }
+  }
+  await resize(1320, 820)
+  await jasper(page)
+  await page.locator('#composer').fill('Keep this draft')
+  await button(page.getByRole('navigation', { name: 'Workspace' }), 'More').click()
+  const more = page.getByRole('group', { name: 'More destinations' })
+  await button(more, 'Pin Favorites').click()
+  await button(more, 'Favorites').press('Enter')
+  await button(favorites(page), 'Add action').click()
+  const gallery = dialog(page, 'Add to Favorites')
+  await expect(button(gallery,'Usage')).toBeVisible()
+  await gallery.getByLabel('Find an action').fill('allowance')
+  await button(gallery,'Limits').click()
+  const editor = dialog(page,'Edit Limits')
+  await editor.getByLabel('Size', {exact:true}).selectOption('wide')
+  await button(editor,'Save action').click()
+  const tile = card(page,'Limits')
+  await expect(tile).toContainText('60% left')
+  await expect(tile).toContainText('90% left')
+  await expect(tile).not.toContainText('Expired')
+  await expect(tile).not.toContainText('Other plan')
+  await tile.scrollIntoViewIfNeeded()
+  await page.screenshot({path:'test-results/limits-desktop.png',scale:'css'})
+  const open = tile.getByRole('button',{name:/60% left/})
+  await open.press('Enter')
+  const sheet = dialog(page,'Limits')
+  await expect(sheet).toContainText('Jasper')
+  await expect(sheet).toContainText('60% left')
+  await page.screenshot({path:'test-results/limits-details.png',scale:'css'})
+  await page.keyboard.press('Escape')
+  await expect(open).toBeFocused()
+  sessionUsed = 43
+  await button(favorites(page), 'Refresh cards').click()
+  await expect(tile).toContainText('57% left')
+  await button(page.getByRole('navigation', { name: 'Workspace' }), 'Chat').click()
+  await expect(page.locator('#composer')).toHaveValue('Keep this draft')
+  await page.getByTitle('Atlas',{exact:true}).click()
+  await pinned(page)
+  await expect(tile).toContainText('20% left')
+  await expect(tile).not.toContainText('57% left')
+  await resize(520,500)
+  await page.emulateMedia({colorScheme:'light',reducedMotion:'reduce'})
+  await tile.scrollIntoViewIfNeeded()
+  await page.screenshot({path:'test-results/limits-compact.png',scale:'css'})
+})
+
+test('Usage Bars updates every Limits card, keeping its warning, reset and tightest window first', async ({
+  hq: { page, server, resize },
+}) => {
+  const answer = server.answer.bind(server)
+  const reset = new Date(Date.now() + 3_600_000).toISOString()
+  server.answer = (profile, method, params) => method === 'model.options' ? {
+    provider: 'anthropic',
+    providers: [{
+      slug: 'anthropic', name: 'Claude', authenticated: true, is_current: true, models: ['demo'],
+      usage: { windows: [
+        { label: 'Session', used_percent: 16 },
+        { label: 'Weekly', used_percent: 94, resets_at: reset },
+      ] },
+    }],
+  } : answer(profile, method, params)
+
+  await resize(1440, 900)
+  await jasper(page)
+  const sizes = Object.keys(quickSizes) as (keyof typeof quickSizes)[]
+  await seed(page, sizes.map(size => item('limits', quickSizes[size], { size })))
+  const weeklyReset = card(page, 'Wide').getByText(/^Resets /)
+  await expect(weeklyReset).toBeVisible()
+  const originalReset = await weeklyReset.innerText()
+
+  for (const direction of ['left', 'used'] as const) {
+    const used = direction === 'used'
+    if (used) {
+      await button(page, 'Settings').click()
+      const settings = dialog(page, 'Settings')
+      await button(settings, 'Appearance').click()
+      await settings.getByLabel('Usage Bars', { exact: true }).selectOption('used')
+      await page.keyboard.press('Escape')
+    }
+    for (const size of sizes) {
+      const tile = card(page, quickSizes[size])
+      const open = tile.getByRole('button', { name: /Weekly/ })
+      const compact = size === 'mini' || size === 'small'
+      await expect(open).toHaveAccessibleName(used ? /Weekly 94% used/ : /Weekly 6% left/)
+      await expect(open).not.toContainText(used ? '% left' : '% used')
+      await expect(open.getByText(originalReset, { exact: true })).toHaveCount(1)
+      const readings = open.locator('span[data-tone]')
+      await expect(readings).toHaveCount(compact ? 1 : 2)
+      await expect(readings.first()).toContainText('Weekly')
+      await expect(readings.first()).toHaveAttribute('data-tone', 'low')
+      await expect(readings.first().locator('progress')).toHaveJSProperty('value', used ? 94 : 6)
+      if (!compact) {
+        await expect(open).toHaveAccessibleName(used ? /Session 16% used/ : /Session 84% left/)
+        await expect(readings.last()).toHaveAttribute('data-tone', 'normal')
+        await expect(readings.last().locator('progress')).toHaveJSProperty('value', used ? 16 : 84)
+      }
+    }
+    await card(page, 'Wide').screenshot({ path: 'test-results/limits-' + direction + '.png', scale: 'css' })
+  }
 })

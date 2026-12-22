@@ -7,7 +7,11 @@ import WebKit
     private var initialLoad: WKNavigation?
     private var started = false
 
-    init(html: String, onFailure: @escaping () -> Void) {
+    private var painted: (() -> Void)?
+
+    init(html: String, drawingAllowed: (@MainActor () -> Bool)? = nil, painted: (() -> Void)? = nil,
+         onFailure: @escaping () -> Void) {
+        self.painted = painted
         self.onFailure = onFailure
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -44,7 +48,7 @@ import WebKit
             let rules = try? await WKContentRuleListStore.default()?.compileContentRuleList(
                 forIdentifier: "hq-inline-page-v1", encodedContentRuleList: Self.rules)
             guard let self, self.onFailure != nil else { return }
-            guard let rules else { fail(); return }
+            guard let rules, drawingAllowed?() != false else { fail(); return }
             configuration.userContentController.add(rules)
             initialLoad = load(URLRequest(url: Document.url))
             if initialLoad == nil { fail() }
@@ -69,6 +73,13 @@ import WebKit
         return .allow
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard navigation === initialLoad else { return }
+        let callback = painted
+        painted = nil
+        callback?()
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         if navigation === initialLoad { fail() }
     }
@@ -80,6 +91,7 @@ import WebKit
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { fail() }
 
     func invalidate() {
+        painted = nil
         onFailure = nil
         navigationDelegate = nil
         uiDelegate = nil

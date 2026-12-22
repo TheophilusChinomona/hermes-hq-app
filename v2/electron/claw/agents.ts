@@ -21,7 +21,7 @@ import { schedules } from './schedules'
 import { decoded, picture } from './transfers'
 
 const validId = (id: string) =>
-  /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(id) && !Object.hasOwn(Object.prototype, id)
+  /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id) && !Object.hasOwn(Object.prototype, id)
 const nameOf = (agent: Data) => text(at(agent, 'identity', 'name')) || label(agent, 'name', 'id')
 const summary = (agent: Data) => [
   agent.id,

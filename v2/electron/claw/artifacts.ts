@@ -5,13 +5,18 @@ import { row, screen, type Page } from './page'
 import { decoded, picture, save } from './transfers'
 
 const method = 'artifacts.download'
+const validAgentId = (id: string) =>
+  /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id) && !Object.hasOwn(Object.prototype, id)
 export type Scope = { sessionKey?: string; runId?: string; agentId?: string }
 function scoped(input: Scope) {
   if (!input.sessionKey && !input.runId) throw Error('Choose a session or run first.')
+  const agentId = input.agentId?.trim()
+  if (agentId && !validAgentId(agentId))
+    throw Error('Enter a valid agent ID (up to 64 letters, numbers, hyphens or underscores).')
   return {
     ...(input.sessionKey ? { sessionKey: input.sessionKey } : {}),
     ...(input.runId ? { runId: input.runId } : {}),
-    ...(input.agentId ? { agentId: input.agentId } : {}),
+    ...(agentId ? { agentId } : {}),
   }
 }
 function artifact(p: Page, scope: Scope, d: Data) {

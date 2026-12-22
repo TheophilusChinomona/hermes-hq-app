@@ -183,13 +183,14 @@ function LoginChooser({target,profile,onClose}:{target:LoginTarget;profile:strin
 
 export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { bot: Bot; scope: string; overlay: boolean }) {
   const readOnly=useHQ(s=>s.host?.readOnly)
+  const draftReadOnly=useHQ(s=>!!(s.host?.readOnly||s.threads[s.key]?.readonly))
   const botBrowser=useHQ(s=>!isOpenClaw(s.host))&&!bot.members
   const { tabs, selected, pins,owner } = usePages((s) => s[scope])
   const [actions,menu]=useState<MenuPoint>()
   const [forget,confirm]=useState(false)
   const [signOut,confirmSignOut]=useState(false)
   const [login,chooseLogin]=useState<LoginTarget>()
-  const [share,consent]=useState<{id:string;url:string}>()
+  const [share,consent]=useState<{id:string;url:string;document?:number;scope:string;botId:string}>()
   const tab = tabs.find((item) => item.id === selected)!
   useLayoutEffect(() => {
     if (login && (login.id !== tab?.id || login.document !== tab?.document || readOnly)) {
@@ -197,6 +198,21 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
       if (!readOnly) toast('This page changed. Choose a login again.')
     }
   }, [login, tab?.id, tab?.document, readOnly])
+  useLayoutEffect(() => {
+    if (
+      share &&
+      (share.id !== tab?.id ||
+        share.url !== tab?.url ||
+        share.document !== tab?.document ||
+        share.scope !== scope ||
+        share.botId !== bot.id ||
+        !botBrowser ||
+        !owner.sid ||
+        readOnly)
+    ) {
+      consent(undefined)
+    }
+  }, [share, tab?.id, tab?.url, tab?.document, scope, bot.id, botBrowser, owner.sid, readOnly])
   const address = useRef<HTMLInputElement>(null)
   const [draft, edit] = useState<string>()
   const [invalid, warn] = useState(false)
@@ -229,12 +245,13 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
     return () => window.removeEventListener('keydown', shortcut)
   }, [selected])
   const ask = () => {
-    if (!loaded || current()?.browserScope !== scope) return
+    const target = current()
+    if (!loaded || target?.browserScope !== scope || get().host?.readOnly || target.readonly) return
     const page = [tab.title.replace(/\s+/g, ' ').trim().slice(0, 200), tab.url].filter(Boolean).join('\n')
     // Move the caret as part of this click. A delayed focus change can put
     // the user's next Return in the composer instead of the address bar.
     flushSync(() => {
-      setDraft([current().draft, page].filter(Boolean).join('\n\n') + '\n')
+      setDraft([target.draft, page].filter(Boolean).join('\n\n') + '\n')
       if (overlay) closeBrowser()
     })
     const input = document.querySelector<HTMLTextAreaElement>('#composer')
@@ -292,8 +309,8 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
       label:'Fill saved login…',icon:KeyRound,disabled:tab.loading||!tab.document,
       action:()=>chooseLogin({id:tab.id,origin:new URL(tab.url).origin,document:tab.document!})}]:[]),
     ...(botBrowser&&owner.sid&&loaded&&!tab.privateApp&&!tab.detached&&!readOnly?[{
-      label:tab.sharing?'Stop sharing page':'Share page with '+bot.name+'…',icon:tab.sharing?EyeOff:Eye,disabled:tab.loading,
-      action:()=>tab.sharing?stop():consent({id:tab.id,url:tab.url})}]:[]),
+      label:tab.sharing?'Stop sharing page':'Share page with '+bot.name+'…',icon:tab.sharing?EyeOff:Eye,disabled:tab.loading||(!tab.sharing&&tab.document===undefined),
+      action:()=>tab.sharing?stop():consent({id:tab.id,url:tab.url,document:tab.document,scope,botId:bot.id})}]:[]),
     ...(pins.length?[{label:'Pinned pages',icon:Pin,sub:pins.map(url=>({label:url,action:()=>newTab(scope,url)}))}]:[]),
     {label:'Clear website data…',divider:true,icon:Trash2,danger:true,action:()=>confirmSignOut(true)},
     {label:'Clear chat tabs…',icon:Trash2,danger:true,action:()=>confirm(true)}
@@ -309,7 +326,7 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
               className="pill small browser-ask"
               title="Add this page to your draft"
               onClick={ask}
-              disabled={tab.loading}
+              disabled={tab.loading || draftReadOnly}
             >
               <MessageCirclePlus size={15} />
               <span className="ellipsis">{actionName}</span>
@@ -441,10 +458,25 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
         <button className="pill small" onClick={stop}>Stop sharing</button>
       </div>}
       {login && login.id === tab.id && login.document === tab.document && !readOnly && <LoginChooser target={login} profile={owner.profile} onClose={()=>chooseLogin(undefined)}/>}
-      {share&&<Dialog label={'Share with '+bot.name+'?'} header onClose={()=>consent(undefined)} footer={<>
-        <button className="secondary" onClick={()=>consent(undefined)}>Cancel</button>
-        <button className="pill" onClick={()=>{consent(undefined);void browserCommand({action:'share',...share,enabled:true}).catch(toast)}}>Share page</button>
-      </>}><div className="dialog-body">{bot.name} can read visible text, the address and controls on <strong>{new URL(share.url).host}</strong>, scroll and highlight items. You’ll be asked before clicks or typing. Sharing ends when you leave this page.</div></Dialog>}
+      {share &&
+        share.id === tab.id &&
+        share.url === tab.url &&
+        share.document === tab.document &&
+        share.scope === scope &&
+        share.botId === bot.id &&
+        botBrowser &&
+        owner.sid &&
+        !readOnly && (
+          <Dialog label={'Share with '+bot.name+'?'} header onClose={()=>consent(undefined)} footer={<>
+            <button className="secondary" onClick={()=>consent(undefined)}>Cancel</button>
+            <button className="pill" onClick={()=>{
+              const chosen=share
+              consent(undefined)
+              if(!readOnly&&chosen.id===tab.id&&chosen.url===tab.url&&typeof chosen.document==='number'&&chosen.document===tab.document)
+                void browserCommand({action:'share',id:chosen.id,url:chosen.url,document:chosen.document,enabled:true}).catch(toast)
+            }}>Share page</button>
+          </>}><div className="dialog-body">{bot.name} can read visible text, the address and controls on <strong>{new URL(share.url).host}</strong>, scroll and highlight items. You’ll be asked before clicks or typing. Sharing ends when you leave this page.</div></Dialog>
+        )}
       {signOut&&<Dialog label="Clear website data?" header onClose={()=>confirmSignOut(false)} footer={<>
         <button className="secondary" onClick={()=>confirmSignOut(false)}>Cancel</button>
         <button className="pill" onClick={()=>{confirmSignOut(false);void clearSiteData(scope).catch(toast)}}>Clear data</button>

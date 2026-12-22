@@ -22,6 +22,7 @@ import {
   wireFrameText
 } from '../json-rpc-channel.js'
 import { reconnectBackoffDelayMs } from '../reconnect-backoff.js'
+import { DashboardSessions, type DashboardHistory } from './dashboard-sessions.js'
 
 const MAX_GATEWAY_LOG_LINES = 200
 const MAX_LOG_LINE_BYTES = 4096
@@ -179,6 +180,8 @@ export class GatewayClient extends EventEmitter {
   private bootstrapError: Error | null = null
   private dashboardProfile?: string
   private dashboardOwner?: string
+  private standalone?: DashboardSessions
+  dashboardHistory?: DashboardHistory
   private dashboardReady?: { resolve: () => void; reject: (error: Error) => void }
   private localStarted = false
   private localGeneration = 0
@@ -218,6 +221,7 @@ export class GatewayClient extends EventEmitter {
         timeoutMs: 10_000
       },
       onEvent: ev => this.publishWire(ev as AnyGatewayEvent),
+      deferOpenRequests: () => !!this.standalone,
       onHeartbeatFailure: () => this.onHeartbeatFailure(),
       onRequestHandlerError: (error, req) =>
         this.pushLog(`[protocol] server request handler crashed: ${req.method} (${error.message})`),
@@ -230,6 +234,11 @@ export class GatewayClient extends EventEmitter {
     // listeners. Default 10-cap triggers spurious warnings.
     this.setMaxListeners(0)
     this.channel.onRequest(request => {
+      if (this.standalone && request.params.session_id) {
+        const session_id = this.standalone.storedId(request.params.session_id)
+        if (!session_id) return request.decline?.('This conversation is not open.')
+        request = { ...request, params: { ...request.params, session_id } }
+      }
       if (this.subscribed) {
         this.emit('request', request)
       } else {
@@ -242,6 +251,10 @@ export class GatewayClient extends EventEmitter {
     return this.attachUrl !== null
   }
 
+  get standaloneDashboard(): boolean {
+    return !!this.standalone
+  }
+
   /** Frames off the socket. On a canonical gateway the owner's execution stamp rides on
    * the params (`authority_epoch`/`execution_generation`); fold it into the payload the
    * pre-cutover handlers read, and let this client own readiness (it publishes
@@ -252,15 +265,21 @@ export class GatewayClient extends EventEmitter {
       const pending = this.dashboardReady
       if (!pending || this.isCanonical) { return }
       const ready = ev as GatewayEvent<'gateway.ready'>
-      if (ready.payload?.session_authority !== true) {
-        pending.reject(new GatewayConfigurationError('This Hermes dashboard needs session authority to support HQ chat. Enable gateway sessions in Hermes and reconnect.'))
+      if (!ready.payload || typeof ready.payload !== 'object' || Array.isArray(ready.payload) ||
+          (ready.payload.session_authority != null && typeof ready.payload.session_authority !== 'boolean')) {
+        pending.reject(new GatewayConfigurationError('Hermes returned an invalid dashboard handshake.'))
         this.dashboardReady = undefined
         this.closeGatewaySocket()
         return
       }
-      // The channel has already issued client.hello or client.capabilities.
-      // Hold even an early roster request until runtime.describe succeeds.
       this.dashboardOwner = ready.payload.skin_profile ?? undefined
+      // Standalone dashboards serve the original session RPCs directly.
+      // Only a session authority implements runtime.describe.
+      if (ready.payload.session_authority !== true) {
+        this.standalone = new DashboardSessions(this.dashboardProfile)
+        this.publish(ev)
+        return
+      }
       this.adoptCanonicalAttach(ready)
       return
     }
@@ -279,6 +298,11 @@ export class GatewayClient extends EventEmitter {
       return
     }
 
+    if (this.standalone && ev.session_id) {
+      const stored = this.standalone.storedId(ev.session_id)
+      if (!stored) return
+      ev.session_id = stored
+    }
     if (this.isCanonical) {
       // An idle frame (session.info from _publish_pending) carries its stamp in the payload only
       // (B2-18): fall back to it, and never stamp an absent value over it.
@@ -887,6 +911,7 @@ export class GatewayClient extends EventEmitter {
     this.closeSidecarSocket()
     this.dashboardProfile = undefined
     this.dashboardOwner = undefined
+    this.standalone = undefined
 
     if (attachUrl) {
       // Each explicit connection negotiates its wire from the listener's ready frame.
@@ -1036,7 +1061,9 @@ export class GatewayClient extends EventEmitter {
   }
 
   private requestOverWebSocket<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<T> {
+    const generation = this.localGeneration
     return this.ensureAttachedWebSocket(method).then(() => {
+      if (this.dashboardProfile && generation !== this.localGeneration) throw this.notConnected(method)
       // Dashboard sockets may be host-scoped. The server selects a named
       // profile per request, even if the upgrade URL included the same name.
       // Add this routing field after canonical session.create validation.
@@ -1082,6 +1109,15 @@ export class GatewayClient extends EventEmitter {
       if (this.disposed || generation !== this.localGeneration) { throw this.notConnected(method) }
       if (this.bootstrapError) { throw this.bootstrapError }
 
+      if (this.standalone) {
+        return this.standalone.request(method, params,
+          (verb, body) => this.requestOverWebSocket(verb, body, timeoutMs), this.dashboardHistory
+        ).then(result => {
+          if (this.disposed || generation !== this.localGeneration) throw this.notConnected(method)
+          if (method === 'session.resume') this.hydrateSharedPrompts(result)
+          return result as T
+        })
+      }
       return this.requestCanonical<T>(method, params, timeoutMs)
     })
   }

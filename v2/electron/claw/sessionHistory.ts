@@ -93,7 +93,12 @@ async function turns(p: Page, sessionKey: string) {
   const data = await p.call('chat.history', { sessionKey, limit: 100 })
   checkSessionReply(data, sessionKey)
   return rows(data.messages)
-    .filter((m) => ['user', 'human'].includes(text(m.role).toLowerCase()) && m.display !== false)
+    .filter(
+      (m) =>
+        ['user', 'human'].includes(text(m.role).toLowerCase()) &&
+        m.display !== false &&
+        at(m, '__openclaw', 'silentTurnActivity') !== true,
+    )
     .map((m) => {
       const id = text(at(m, '__openclaw', 'id')) || label(m, 'entryId', 'id')
       const content = Array.isArray(m.content)

@@ -192,6 +192,8 @@ Use **Search settings** to find a page, control or saved gateway by name. Press 
 
 The rings around provider icons in the far-left rail show how much of each allowance remains. Two rings indicate two time windows. Hover for percentages and time until reset. Click or press Enter for exact reset dates, usage by model and **Refresh usage limits**. The meters follow the selected Bot in Chat and work views, even with the Bot list closed. The current provider comes first and each login has its own meter. Open **+N** to see providers that don’t fit.
 
+For an OpenRouter chat, open the provider meter or **Settings → Usage** to see the credit balance and API key spending reported by Hermes. A key with a spending cap also shows the percentage left when available. On iPhone and iPad, tap the usage rings in **More**.
+
 With Local Hermes, the sidebar sliders and **⇧ ⌘ ,** jump straight to **Bot → Advanced settings** in the same window. Use **⌘ K** to find a control by name, such as “Theme” or “Reasoning effort”. When a local gateway is offline, choose **Open local settings** for setup and recovery.
 
 You can add and switch gateways without HQ Workspace. Remote windows keep supported settings and hide local-only controls. **Usage** shows chat totals and the details reported by the provider. You can still find it by searching for “billing”.

@@ -28,6 +28,7 @@ import type { Bot, Thread } from '../shared/types'
 import { waitingForFiles } from '../continuity'
 import {
   addFiles,
+  canEditDraft,
   chooseFiles,
   findInChat,
   selectBot,
@@ -168,13 +169,24 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   const model = starting && headerModel(bot, t)
   const modelLabel = model ? alias(prefs.providerPrefs, t.modelOverride?.provider || t.provider || bot.provider, model.id) || model.name : 'Model'
   const commands = () => claw ? catalog.show() : openAgent('slash', slash ? t.draft.trim() : undefined, bot.id, slash ? t.draft : undefined)
+  const draftReadOnly = !!(readOnly || t.readonly)
   const files: Action = {
     icon: Paperclip,
     label: 'Add files',
     hint: '⌘ O',
-    action: () => void chooseFiles(false, key),
+    disabled: draftReadOnly,
+    action: () => {
+      if (!get().host?.readOnly && !get().threads[key]?.readonly) void chooseFiles(false, key)
+    },
   }
-  const link: Action = { icon: Link2, label: 'Add link…', action: () => showLink(key) }
+  const link: Action = {
+    icon: Link2,
+    label: 'Add link…',
+    disabled: draftReadOnly,
+    action: () => {
+      if (!get().host?.readOnly && !get().threads[key]?.readonly) showLink(key)
+    },
+  }
   const prompts: Action = {
     icon: MessageSquareText,
     label: 'Prompt library',
@@ -182,7 +194,14 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   }
   const attachments: Action[] = [files]
   if (local)
-    attachments.push({ icon: FolderOpen, label: 'Add folder', action: () => void chooseFiles(true, key) })
+    attachments.push({
+      icon: FolderOpen,
+      label: 'Add folder',
+      disabled: draftReadOnly,
+      action: () => {
+        if (!get().host?.readOnly && !get().threads[key]?.readonly) void chooseFiles(true, key)
+      },
+    })
   attachments.push(link)
   const speech = useHQ((s) => canUseMicrophone(s.host,s.prefs))
   const memoMic=!chatKey&&!bot.members&&prefs.micButtonMode==='memo'
@@ -213,7 +232,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
           speech && t.appGroup ? [memoAction] : [], [prompts])
       : menuGroups(attachments, voice, [
           ...(claw && t.sid
-            ? [{ icon: MessageSquareText, label: 'Side Chat', hint: '/btw', action: () => openSide(key) }]
+            ? [{ icon: MessageSquareText, label: 'Side Chat', hint: '/btw', disabled: !online, action: () => openSide(key) }]
             : []),
           { icon: Cpu, label: 'Model', action: () => modal('model') },
           { icon: Brain, label: 'Quick thinking', action: () => modal('quickThinking') },
@@ -356,6 +375,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     const files = Array.from(e.clipboardData.files)
     if (!files.length || pictureOfText(e.clipboardData, files)) return
     e.preventDefault()
+    if (get().host?.readOnly || get().threads[key]?.readonly) return
     if (bot.members && !t.roomFiles) return toast('This group does not support attachments.')
     if (t.files.length + files.length > maxChatFiles) return toast(chatFileLimitMessage)
     for (const file of files) {
@@ -394,6 +414,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
       if(t.quoted)update(key,{quoted:undefined})
       return
     }
+    if(claw&&catalog.rejectAttached())return
     if(!blocked&&claw&&catalog.execute())return
     if (slash && (t.files.length || t.links?.length || t.quoted))
       return toast('Send attachments and quoted replies separately from chat commands.')
@@ -483,27 +504,55 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
         {t.quoted && (
           <div className="quote-preview">
             <span className="ellipsis">{t.quoted.text}</span>
-            <Button plain icon={X} label="Cancel reply" onClick={() => update(key, { quoted: undefined })} />
+            <Button
+              plain
+              icon={X}
+              label="Cancel reply"
+              disabled={draftReadOnly}
+              onClick={() => {
+                if (canEditDraft(get().host, get().threads[key])) update(key, { quoted: undefined })
+              }}
+            />
           </div>
         )}
         {(t.files.length > 0 || !!t.links?.length) && (
           <div className="attachment-tray">
-            {t.links?.map(url=><DraftLink key={url} url={url} remove={()=>update(key,old=>({...old,links:old.links?.filter(value=>value!==url)}))}/>)}
+            {t.links?.map(url=><DraftLink key={url} url={url} remove={()=>{
+              if (canEditDraft(get().host, get().threads[key]))
+                update(key,old=>({...old,links:old.links?.filter(value=>value!==url)}))
+            }}/>)}
             {t.files.map((f) => (
               <FileChip
                 file={f}
                 chatKey={key}
                 key={f.id}
                 preview={mentions.preview(f)}
-                repair={f.missing&&f.mime!==referenceMime?async()=>{
+                repair={f.missing&&f.mime!==referenceMime&&!draftReadOnly?async()=>{
+                  const originScope = gatewayScope(get().host, get().gatewayTabs?.id)
+                  const originThread = get().threads[key]
+                  const originProfile = originThread?.profile
+                  const originSid = originThread?.sid
                   try {
                     const chosen=await window.hq.call('pick',{folder:f.mime==='inode/directory'})
                     if (!chosen.length) return
                     if (chosen.length!==1) return toast('Choose one replacement file.')
+                    const now = get(), thread = now.threads[key]
+                    if (
+                      !thread ||
+                      !canEditDraft(now.host, thread) ||
+                      thread.profile !== originProfile ||
+                      thread.sid !== originSid ||
+                      gatewayScope(now.host, now.gatewayTabs?.id) !== originScope ||
+                      !thread.files.some(file=>file.id===f.id)
+                    )
+                      return
                     update(key, old=>({...old,files:old.files.map(file=>file.id===f.id ? chosen[0] : file)}))
                   } catch(e){toast(e)}
                 }:undefined}
-                remove={() => update(key, { files: t.files.filter((q) => q.id !== f.id) })}
+                remove={draftReadOnly ? undefined : () => {
+                  if (canEditDraft(get().host, get().threads[key]))
+                    update(key, { files: t.files.filter((q) => q.id !== f.id) })
+                }}
               />
             ))}
           </div>
@@ -517,7 +566,10 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
               icon={X}
               size={13}
               label="Use profile model"
-              onClick={() => update(key, { modelOverride: undefined })}
+              disabled={draftReadOnly}
+              onClick={() => {
+                if (canEditDraft(get().host, get().threads[key])) update(key, { modelOverride: undefined })
+              }}
             />
           </div>
         )}
@@ -570,9 +622,10 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
                   modal('quickThinking')
                 }
               }}
-              readOnly={!!t.readonly || !!(chatKey && (t.loading || (t.branch && t.submitting)))}
+              readOnly={draftReadOnly || !!(chatKey && (t.loading || (t.branch && t.submitting)))}
               onSelect={({currentTarget: field}) => move(field.selectionStart === field.selectionEnd ? field.selectionStart : -1)}
               onChange={(e) => {
+                if (!canEditDraft(get().host, get().threads[key])) return
                 setDraft(e.target.value, key)
                 move(e.target.selectionStart)
               }}
@@ -580,7 +633,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
                 if (e.nativeEvent.isComposing) return
                 if (mentions.keyDown(e)) return
                 if (!mentions.visible && (claw ? catalog.keyDown(e) : completions.keyDown(e))) return
-                if (e.key === 'Escape' && t.quoted) {
+                if (e.key === 'Escape' && t.quoted && canEditDraft(get().host, get().threads[key])) {
                   update(key, { quoted: undefined })
                   e.stopPropagation()
                 }
@@ -642,7 +695,23 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
             <Button
               icon={slash ? Terminal : ArrowUp}
               className="send"
-              label={slash ? 'Review chat command' : inThread?'Send in thread': steer?'Steer reply': t.running && !catalog.stop ? 'Queue message' : 'Send message'}
+              label={
+                claw && sideCommand(t.draft) && !t.files.length && !t.links?.length
+                  ? 'Ask in Side Chat'
+                  : catalog.stop
+                    ? 'Stop reply (/stop)'
+                    : catalog.actionLabel
+                      ? catalog.actionLabel
+                      : slash
+                        ? 'Review chat command'
+                        : inThread
+                          ? 'Send in thread'
+                          : steer
+                            ? 'Steer reply'
+                            : t.running
+                              ? 'Queue message'
+                              : 'Send message'
+              }
               disabled={blocked || !canSend}
               onClick={()=>submit()}
               size={20}
@@ -669,7 +738,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
       {asking === key && privateChat && (
         <GBrainAsk profile={t.profile} chatKey={key} onClose={() => ask(undefined)} />
       )}
-      {linkFor===key && <AddLink chatKey={key} close={()=>{showLink(undefined);input.current?.focus()}}/>}
+      {linkFor===key && !draftReadOnly && <AddLink chatKey={key} close={()=>{showLink(undefined);input.current?.focus()}}/>}
       {menu && (
         <Menu
           at={menu}

@@ -72,6 +72,7 @@ export type ClawAction = {
   danger?: boolean
 }
 export type ClawRow = {
+  allowanceLeft?: number
   diagnostics?: string
   title: string
   detail?: string

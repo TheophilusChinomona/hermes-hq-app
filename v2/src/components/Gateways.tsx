@@ -94,9 +94,13 @@ function signInFor(gateway?: Gateway, entry?: Entry) {
   return GatewaySignIn
 }
 
-export function gatewayAddress(gateway: Gateway) {
+export function gatewayAddress(gateway: Gateway, platform?: string) {
   const prefix = gateway.engine === 'openclaw' ? 'OpenClaw · ' : gateway.transport === 'ssh' ? 'SSH · ' : ''
-  return prefix + gateway.base
+  const base =
+    !gateway.id && gateway.base === 'On this Mac' && platform !== 'darwin'
+      ? 'On this computer'
+      : gateway.base
+  return prefix + base
 }
 
 function GatewayRows({
@@ -110,6 +114,7 @@ function GatewayRows({
 }) {
   const { list, selected, others, open, opening } = directory
   const account = useHQ((s) => s.host?.account)
+  const platform = useHQ((s) => s.host?.platform)
   const status = useHQ((s) => s.status)
   const writable = useHQ(s => !s.host?.readOnly)
   const update = useResource(async () => {
@@ -128,7 +133,7 @@ function GatewayRows({
           detail={
             <>
               {identity && <span title={identity}>{identity}</span>}
-              <span title={gatewayAddress(selected)}>{gatewayAddress(selected)}</span>
+              <span title={gatewayAddress(selected, platform)}>{gatewayAddress(selected, platform)}</span>
             </>
           }
           right={
@@ -160,7 +165,7 @@ function GatewayRows({
       )}
       {others.map((gateway) => {
         const Icon = gateway.id ? Server : Laptop
-        const address = gatewayAddress(gateway)
+        const address = gatewayAddress(gateway, platform)
         return (
           <div key={gateway.id} className="gateway-choice">
             <button
@@ -267,6 +272,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
   const host = useHQ((s) => s.host)
   const status = useHQ((s) => s.status)
   const connectionError = useHQ((s) => s.error)
+  const mac = host?.platform === 'darwin'
   const tabs = useHQ((s) => s.gatewayTabs)
   const [all, setAll] = useState(false)
   const [returnTo, restore] = useState<string>()
@@ -514,7 +520,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
             }}
           >
             <label className="field-label" htmlFor={form + '-rename'}>
-              Gateway name on this Mac
+              {mac ? 'Gateway name on this Mac' : 'Gateway name on this computer'}
             </label>
             <input
               id={form + '-rename'}
@@ -529,7 +535,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
           </form>
         ) : remove ? (
           <p>
-            Remove the saved sign-in for <strong>{remove.name}</strong> from this Mac? The gateway and its
+            Remove the saved sign-in for <strong>{remove.name}</strong> from this {mac ? 'Mac' : 'computer'}? The gateway and its
             chats will stay intact. This removes the phone key and local call history saved for this gateway.
           </p>
         ) : (
@@ -612,7 +618,11 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
                   </Row>
                   <Row
                     className="gateway-description"
-                    detail="After closing this window, check this gateway every minute and count unread Bots in the Dock. Stops when you quit HQ Bot."
+                    detail={
+                      mac
+                        ? 'After closing this window, check this gateway every minute and count unread Bots in the Dock. Stops when you quit HQ Bot.'
+                        : 'After closing this window, check this gateway every minute and count unread Bots in the app icon. Stops when you quit HQ Bot.'
+                    }
                     right={
                       <Toggle
                         label="Check in the background"

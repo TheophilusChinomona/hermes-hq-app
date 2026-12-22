@@ -1,3 +1,4 @@
+import type { UserContext } from './userText'
 import type {
   CanonicalPendingPrompt,
   StoredTranscriptRow,
@@ -6,7 +7,7 @@ import type {
 import {parseMemo} from './voiceMemo'
 import type { Attachment, DesktopEvent, Message, Question, Thread } from './types'
 import {displayMetadata,rowReactions} from './reactions'
-import { displayText, hiddenBody, hiddenMessage, publicCommentary } from './displayContent'
+import { commentary, displayText, hiddenBody, hiddenMessage, publicCommentary } from './displayContent'
 import { assistantMedia, placedMedia } from './mediaText'
 import {displayExtras} from './changedFiles'
 import { cardTool, conflictingOrderResult, deferredCard, jsonRecord } from './chatCards'
@@ -236,7 +237,9 @@ export function storedQuestionSource(row: StoredTranscriptRow | TranscriptMessag
 }
 
 export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],output?: (row:StoredTranscriptRow|TranscriptMessage,value:string)=>string|undefined,
-    capture?:(row:StoredTranscriptRow|TranscriptMessage)=>string|undefined): Message[] {
+    capture?:(row:StoredTranscriptRow|TranscriptMessage)=>string|undefined,
+    context?: UserContext): Message[] {
+  const firstUser = context?.firstThreadPage ? input.find(row => row.role === 'user') : undefined
   const out: Message[] = []
   const questionSources = new Map<string,string>()
   let triggered: Message['update']
@@ -299,7 +302,7 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
       })
       continue
     }
-    const visible = visibleRow(row, text)
+    const visible = visibleRow(row, text, row === firstUser ? context : context?.submitted ? { submitted: context.submitted } : undefined)
     // A job posted as a request can wake the Bot without delivering a report.
     // Tool steps between the trigger and its answer do not end that turn.
     if (row.role === 'user') triggered = visible?.update?.kind === 'job' ? visible.update : undefined
@@ -431,7 +434,8 @@ export function streamDelta(event: ChatEvent): ChatEvent {
       replace: p.replace === true,
       offset: typeof p.offset === 'number' ? p.offset : undefined,
       segment: typeof p.segment === 'number' ? p.segment : undefined,
-      phase: p.phase === 'commentary' ? 'commentary' : undefined,
+      phase: commentary(p) ? 'commentary' : undefined,
+      ...(p.risk || p.redacted || p.protectedTurn || p.author || p.display_metadata ? { deferSpeech: true } : {}),
     } : event.type === 'thinking.delta' ? { text: typeof p.text === 'string' ? p.text : '' } : {}
   return { ...event, payload }
 }
@@ -488,7 +492,7 @@ export function streamEvents(chat: Thread, events: ChatEvent[], now = Date.now()
       if (next.type !== first.type || next.profile !== first.profile || next.sid !== first.sid ||
           next.epoch !== first.epoch || next.run !== first.run || next.generation !== first.generation ||
           next.seq !== (seq == null ? undefined : seq + 1) || q.replace || q.segment !== p.segment ||
-          q.phase !== p.phase || hiddenBody(q)) break
+          q.phase !== p.phase || q.deferSpeech !== p.deferSpeech || hiddenBody(q)) break
       if (p.offset != null || q.offset != null) {
         if (typeof p.offset !== 'number' || !Number.isSafeInteger(p.offset) || p.offset < 0 ||
             q.offset !== p.offset + text.length) break
@@ -682,6 +686,8 @@ export function eventIn(
         id: old?.id ?? id,
         source,
         ...(incomplete && { incomplete: true }),
+        // A correction or a non-answer segment needs the authoritative final text.
+        ...((old?.deferSpeech || p.replace === true || p.deferSpeech === true || commentary(p)) && { deferSpeech: true }),
         segment: segment ?? old?.segment,
         run: run ?? old?.run,
         since: old?.since ?? now,

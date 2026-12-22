@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { openClawLimits } from '../electron/clawSections'
-import { primaryWindow, providerLimits } from '../src/shared/usageLimits'
+import { canWarmUsage, openRouterRow, openRouterUsage, primaryWindow, providerLimits } from '../src/shared/usageLimits'
 import type { ModelOptionProvider, UsageModel } from '../vendor/hermes/gateway-contract.generated'
 
 const now = Date.parse('2026-11-25T12:00:00Z')
@@ -11,6 +11,48 @@ const expired = new Date(now).toISOString()
 const weekly = { label: 'Weekly', used_percent: 75, resets_at }
 const studio = { name: 'Studio', slug: 'studio', usage: { windows: [weekly] } }
 const scope = { now, current: studio.slug }
+
+test('OpenRouter prepaid credits and key spending supplement, never replace, the catalog quota', () => {
+  const router = { slug: 'openrouter', name: 'OpenRouter', authenticated: true }
+  const spend = 'API key usage: $7.66 total • $0.20 today • $2.20 this week • $3.50 this month'
+  const openRouter = openRouterUsage({
+    nous_route: false,
+    lines: ['Provider: openrouter', 'Credits balance: $12.34', spend, 'Unavailable: private'],
+    nous_lines: ['Credits balance: $40.00'],
+  })
+  const context = { now, current: 'openrouter', openRouter }
+  const [prepaid] = providerLimits({ ...context, providers: [router] })
+  assert.equal(prepaid.balance, '$12.34')
+  assert.deepEqual(prepaid.notes, [
+    { label: '$12.34 credits left' },
+    { label: '$7.66 spent on this key • $0.20 today • $2.20 this week • $3.50 this month' },
+  ])
+  assert.equal(primaryWindow(prepaid), undefined)
+  const usage = { windows: [{ label: 'API key quota', used_percent: 25 }] }
+  const groups = providerLimits({ ...context, providers: [{ ...router, usage }] })
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0].windows.length, 1)
+  assert.equal(primaryWindow(groups[0])?.left, 75)
+  assert.equal(groups[0].balance, '$12.34')
+  assert.equal(openRouterRow([router], 'other'), undefined)
+  assert.equal(openRouterRow([router, router], 'openrouter'), undefined)
+  for (const extra of [{ authenticated: false }, { is_user_defined: true },
+    { usage: { accounts: [{ id: 'one', state: 'unknown' as const }] } }]) {
+    assert.equal(openRouterRow([{ ...router, ...extra }], 'openrouter'), undefined)
+  }
+})
+
+test('OpenRouter accepts zero and ignores other accounts and arbitrary CLI text', () => {
+  const lines = ['Provider: openrouter', 'Credits balance: $0.00', 'API key usage: $1.00 total • private']
+  assert.deepEqual(openRouterUsage({ lines, nous_route: false }), { balance: '$0.00', spend: undefined })
+  assert.equal(openRouterUsage({ lines, nous_route: true }), undefined)
+  for (const invalid of [
+    ['Provider: openai-codex', 'Credits balance: $2.00'],
+    ['Provider: openrouter', 'Credits balance: $2.00 private'],
+    ['Provider: other', ...lines],
+    ['Credits balance: $4.00'],
+  ]) assert.equal(openRouterUsage({ lines: invalid, nous_route: false }), undefined)
+})
 
 test('plan gauges replace duplicate legacy windows, even when paused', () => {
   const plan = {
@@ -276,4 +318,28 @@ test('OpenClaw limits keep separate plans, valid reset units and bounded windows
   const over = openClawLimits({ providers: Array(200).fill({ windows: Array(100).fill({ usedPercent: 1 }) }) })
   assert.equal(over.groups.length, 64)
   assert.ok(over.groups.every(g => g.windows.length === 24))
+})
+
+test('a missing Claude read keeps the signed-in provider visible without inventing a limit', () => {
+  const row = { slug: 'anthropic', name: 'Claude', authenticated: true, models: ['example'] }
+  assert.equal(canWarmUsage(row), false)
+  assert.equal(canWarmUsage({ ...row, slug: 'openrouter' }), false)
+  assert.equal(canWarmUsage({ ...row, slug: 'openai-codex' }), true)
+  const read = (provider: ModelOptionProvider) =>
+    providerLimits({ now, providers: [provider], current: provider.slug })
+  for (const usage of [undefined, { windows: [] }]) {
+    const groups = read({ ...row, usage })
+    assert.equal(groups.length, 1)
+    assert.deepEqual(groups[0].windows, [])
+    assert.deepEqual(groups[0].notes, [{ label: 'Limits unavailable' }])
+  }
+  assert.deepEqual(read({ ...row, authenticated: false }), [])
+  assert.deepEqual(read({ ...row, is_user_defined: true }), [])
+  assert.deepEqual(read({ ...row, usage: { windows: [], unavailable: true, show_unavailable: false } }), [])
+  assert.deepEqual(read({ ...row, slug: 'openrouter', usage: { windows: [] } }), [])
+  const pool = read({ ...row, usage: { windows: [], accounts: [
+    { id: 'one', state: 'unknown', windows: [] },
+    { id: 'two', state: 'unavailable', windows: [] },
+  ] } })
+  assert.deepEqual(pool.map((p) => p.status), ['Limits unavailable', 'Signed out'])
 })

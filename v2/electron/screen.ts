@@ -41,7 +41,7 @@ export function displayRemoteUrl(base:string|URL,path:string,ticket:string) {
 // noVNC still needs to negotiate and request frames while watching. Input
 // generated before a control change must not be delivered after it.
 export function isViewerInput(bytes:ArrayBuffer){
-  return [4,5,6,250,255].includes(new Uint8Array(bytes)[0])
+  return [4,5,6,250,251,255].includes(new Uint8Array(bytes)[0])
 }
 
 export function leaseOwner(lease: DisplayLease | undefined, viewer: string): ScreenOwner {
@@ -67,6 +67,7 @@ type Feed = {
 // process. The sandbox receives only RFB bytes tagged with the open view's id.
 export class Screens {
   private active?: Feed
+  private viewers = new WeakMap<GatewayClient, Map<string, string>>()
   constructor(private emit: (packet: ScreenPacket) => void,private remote?:()=>RemoteDisplay) {}
   async open(client: GatewayClient, profile: string, id: string) {
     if (!/^[\w-]{8,80}$/.test(id)) throw new Error('Invalid screen view.')
@@ -74,16 +75,28 @@ export class Screens {
     const feed: Feed = { profile, id, client, owner: 'another', epoch: -1 }
     this.active = feed
     try {
-      const result = await client.request<DisplayObserveResult>('display.observe', { profile }, 16000)
+      const prior = this.viewers.get(client)?.get(profile)
+      const result = await client.request<DisplayObserveResult>(
+        'display.observe',
+        prior ? { profile, viewer_id: prior } : { profile },
+        16000,
+      )
       if (this.active !== feed) return
       if (!result.running || !result.viewer_id) throw new Error('Wake the computer first.')
+      let known = this.viewers.get(client)
+      if (!known) {
+        known = new Map()
+        this.viewers.set(client, known)
+      }
+      known.set(profile, result.viewer_id)
       const remote=this.remote?.()
       const url=remote?displayRemoteUrl(remote.ssh?'https://hq-ssh.invalid':remote.base,result.path,result.ticket):displayUrl(gatewayOrigin.get(client),result.path,result.ticket)
       const proxyRule=remote&&!remote.ssh&&url.protocol==='wss:'?await resolveProxyRule(url.origin+url.pathname):undefined
       if(this.active!==feed)return
       const createConnection=proxyRule?proxiedTlsConnection(url.href,undefined,proxyRule):undefined
       const socket=remote?.ssh?await remote.ssh('/api/display/ws?display_ticket='+encodeURIComponent(result.ticket),32*1024*1024,true) as unknown as WebSocket:remote?new WS(url,{headers:accessHeaders(remote.access),...(createConnection?{createConnection}:{}),followRedirects:false,handshakeTimeout:20000,
-        maxPayload:32*1024*1024,perMessageDeflate:false}) as unknown as WebSocket:new WebSocket(url)
+        maxPayload:32*1024*1024,perMessageDeflate:false}) as unknown as WebSocket:new WS(url,{followRedirects:false,handshakeTimeout:20000,
+        maxPayload:32*1024*1024,perMessageDeflate:false}) as unknown as WebSocket
       if(this.active!==feed){socket.close();return}
       socket.binaryType = 'arraybuffer'
       feed.socket = socket
@@ -140,7 +153,7 @@ export class Screens {
   }
   async control(id: string, take: boolean, force = false) {
     const feed = this.active
-    if (!feed || feed.id !== id || !feed.viewer || feed.socket?.readyState !== WebSocket.OPEN)
+    if (!feed || feed.id !== id || !feed.viewer || feed.socket?.readyState !== WS.OPEN)
       throw new Error('Reconnect the screen first.')
     if (feed.changing) throw new Error('A control change is already in progress.')
     feed.changing = true
@@ -179,7 +192,7 @@ export class Screens {
     const feed = this.active
     if (!feed || id !== feed.id || !(bytes instanceof ArrayBuffer) || bytes.byteLength > 1024 * 1024) return
     if(isViewerInput(bytes)&&(feed.owner!=='you'||feed.changing))return
-    if (feed.socket?.readyState === WebSocket.OPEN) feed.socket.send(bytes)
+    if (feed.socket?.readyState === WS.OPEN) feed.socket.send(bytes)
   }
   private release(feed: Feed) {
     if (feed.viewer)

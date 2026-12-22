@@ -1,3 +1,4 @@
+import { isTaskRow } from '../shared/taskChatIndex'
 import { flushSync } from 'react-dom'
 import { desktopAction } from '../desktopKeys'
 import { searchText } from '../shared/searchText'
@@ -115,6 +116,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
   const ids = profile ? [profile.id] : bots.filter(b => !b.members && !b.hidden).map(b => b.id)
   const roster = JSON.stringify(ids)
   const search = useMemo(() => ({ owner, q, wire, profileId, ids }), [owner, q, wire, profileId, roster])
+  const sideUnread = useHQ(s => s.sideUnread)
   const linkedBots = useHQ(s => s.linkedBots)
   const hits: Hit[] = []
   const target = workProfile()
@@ -129,7 +131,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         section: 'Bots',
         icon: <GroupFace bot={b} size={28} />,
         name: b.name,
-        unread: hasUnread(b, prefs),
+        unread: hasUnread(b, prefs) || sideUnread.has(b.id),
         action: () => void selectBot(b.id),
       })
     }
@@ -279,7 +281,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
       if(matchWords('Edit pins sidebar layout order tabs separators pinned destinations',q))hits.push({
         section:'Workspace',name:'Edit pins',detail:'Show, hide or reorder destinations for this gateway',icon:<navigationIcons.pin size={20}/>,action:()=>modal('pins')
       })
-      if (matchWords('Usage gateway history tokens sessions cost analytics', q)) {
+      if (!openClaw && matchWords('Usage gateway history tokens sessions cost analytics', q)) {
         const Icon = railItem('usage').icon
         hits.push({ section: 'Workspace', name: 'Usage', detail: 'Gateway usage history',
           icon: <Icon size={20}/>, action: () => openRail('usage') })
@@ -351,7 +353,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           action: showLinkedBots,
         })
       for (const { section, route, name, detail, fieldKey } of configurationResults(q, host, fields)) {
-        if (route.page==='system' && route.query===(openClaw?'usage':'gateway-usage') && hits.some(h => h.name==='Usage')) continue
+        if (!openClaw && route.page==='system' && route.query==='gateway-usage' && hits.some(h => h.name==='Usage')) continue
         if (openClaw && markets.some(({ id }) => clawPlaces[id] === route.query)) continue
         // Keep richer gateway search terms. Don't duplicate a common work result.
         if (openClaw && (route.query === 'schedules' || route.query === 'jobs' || route.query === 'projects')) {
@@ -575,10 +577,19 @@ type History = { search: SearchRequest; rows: Found[]; busy: boolean; cursor?: s
 function SearchHistory(props: Palette) {
   const { search, bots, profile, local, remote, openClaw, botSettings, query } = props
   const { q, wire, profileId } = search
+  const tasks = useHQ(s => s.taskChats)
+  const unread = useHQ(s => s.sideUnread)
   const [page, show] = useState<History>()
   const controller = useRef<AbortController | null>(null)
+  const moreController = useRef<AbortController | null>(null)
   const current = page?.search === search ? page : undefined
+  useEffect(() => () => {
+    moreController.current?.abort()
+    moreController.current = null
+  }, [search])
   useLayoutEffect(() => {
+    moreController.current?.abort()
+    moreController.current = null
     if (!profileId && q.length < 2) {
       show(undefined)
       return
@@ -630,12 +641,19 @@ function SearchHistory(props: Palette) {
       clearTimeout(timer)
       read.abort()
       controller.current = null
+      moreController.current?.abort()
+      moreController.current = null
     }
   }, [search])
 
   async function more() {
-    const signal = controller.current?.signal
-    if (!profileId || !current?.cursor || current.busy || !signal) return
+    if (!profileId || !current?.cursor || current.busy) return
+    moreController.current?.abort()
+    const read = new AbortController()
+    moreController.current = read
+    const { signal } = read
+    const cacheKey = 'search.history:' + JSON.stringify([profileId, wire, search.ids])
+    const startedEpoch = currentReadEpoch()
     show({ ...current, busy: true, error: undefined })
     try {
       const data = await sessionPage({
@@ -647,9 +665,13 @@ function SearchHistory(props: Palette) {
       const rows = mergeHistory([...previous.keys(), ...data.sessions])
         .filter(row => q || ordinaryChat(row))
         .map(row => previous.get(row) ?? { row, profile: profileId })
-      show({ search, rows, cursor: data.next_cursor || undefined, busy: false })
+      const cursor = data.next_cursor || undefined
+      writeCached(search.owner, cacheKey, { rows, cursor }, { profile: profileId, domain: 'search', startedEpoch })
+      show({ search, rows, cursor, busy: false })
     } catch (e) {
       if (!signal.aborted) show({ ...current, error: errorText(e), busy: false })
+    } finally {
+      if (moreController.current === read) moreController.current = null
     }
   }
   // A frame can add several profiles. Format each returned row once per
@@ -672,7 +694,8 @@ function SearchHistory(props: Palette) {
         key: JSON.stringify(['chat', id, sid]),
         name: row.title || short(cleanPreviewText(row.preview || row.last_reply)) || 'Untitled chat',
         section: 'Chats',
-        detail: [!profileId ? bot.name : '', row.source, sessionCount(row, openClaw), date,
+        unread: unread.get(id)?.has(sid),
+        detail: [!profileId ? bot.name : '', !isTaskRow(row) && row.source, !isTaskRow(row) && sessionCount(row, openClaw), date,
           openClaw&&q&&row.preview&&row.preview!==row.title?short(cleanPreviewText(row.preview),120):'']
           .filter(Boolean)
           .join(' · '),
@@ -682,11 +705,21 @@ function SearchHistory(props: Palette) {
       formatted.set(found, hit)
       return hit
     }
-  }, [bots, search, openClaw])
+  }, [bots, search, openClaw, unread])
   const hits = [...local]
+  const linked = new Set<string>()
+  if (profileId || q.length >= 2) for (const id of search.ids) {
+    for (const row of tasks.get(id) ?? []) {
+      if (q && !searchText(row.title).includes(q)) continue
+      const hit = chatHit({ profile: id, row })
+      if (!hit?.key || linked.has(hit.key)) continue
+      linked.add(hit.key)
+      hits.push(hit)
+    }
+  }
   for (const found of current?.rows ?? []) {
     const hit = chatHit(found)
-    if (hit) hits.push(hit)
+    if (hit && (!hit.key || !linked.has(hit.key))) hits.push(hit)
   }
   const route = fieldRoute(query.trim(), get().host)
   if (!profile && !openClaw && q.length > 1 && (hits.length || /[._]/.test(q)))

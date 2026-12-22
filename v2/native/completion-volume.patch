@@ -1,0 +1,107 @@
+--- a/App/Audio/CompletionCue.swift
++++ b/App/Audio/CompletionCue.swift
+@@ -117,5 +117,4 @@
+             player?.stop()
+             let made = try? AVAudioPlayer(data: data)
+-            made?.volume = 1
+             let delegate = CueReleaseDelegate { finishedID in
+                 AudioWork.later {
+@@ -132,4 +131,7 @@
+             player?.prepareToPlay()
+         }
++        // Apply the device preference on every play, including a cached cue.
++        let percent = UserDefaults.standard.object(forKey: CompletionVolume.key) as? Double
++        player?.volume = CompletionVolume.gain(percent)
+         player?.currentTime = 0
+         player?.play()
+@@ -168,4 +170,14 @@
+ #endif
+ 
++nonisolated enum CompletionVolume {
++    static let key = "hq.local.completionVolume"
++    static let standard = 65.0
++
++    static func gain(_ percent: Double?) -> Float {
++        guard let percent, percent.isFinite else { return Float(standard / 100) }
++        return Float(min(100, max(0, percent)) / 100)
++    }
++}
++
+ /// The cue's samples (pure math, any thread).
+ nonisolated enum CompletionCueSynth {
+@@ -256,6 +268,6 @@
+     static func wavData(samples: [Float]) -> Data? {
+         let peak = samples.map(abs).max() ?? 0
+-        // The web's level is quiet by design; leave it, only guard against clipping.
+-        let scale: Float = peak > 0.98 ? 0.98 / peak : 1
++        // Normalize the finished mix once. Retain headroom even at full volume.
++        let scale: Float = peak > 0 ? 0.7 / peak : 1
+         var pcm = Data(capacity: samples.count * 2)
+         for sample in samples {
+--- a/App/Settings/SoundsHapticsPage.swift
++++ b/App/Settings/SoundsHapticsPage.swift
+@@ -6,9 +6,10 @@
+ enum SoundsHapticsRows {
+     static let completionSound = "row:completion-sound"
++    static let volume = "row:completion-volume"
+     static let sound = "row:sound"
+     static let haptics = "row:haptics"
+ 
+     static func contains(_ row: String) -> Bool {
+-        row == completionSound || row == sound || row == haptics
++        row == completionSound || row == volume || row == sound || row == haptics
+     }
+ }
+@@ -86,4 +87,6 @@
+                 }
+                 .revealRow(SoundsHapticsRows.completionSound, revealed)
++            CompletionVolumeRow()
++                .revealRow(SoundsHapticsRows.volume, revealed)
+             if model.completionSound {
+                 if DeviceWord.isMac {
+@@ -131,2 +134,19 @@
+     }
+ }
++
++struct CompletionVolumeRow: View {
++    @AppStorage(CompletionVolume.key) private var volume = CompletionVolume.standard
++
++    var body: some View {
++        VStack(alignment: .leading, spacing: 6) {
++            Text("Completion Volume · \(Int(volume))%")
++                .accessibilityHidden(true)
++            Slider(value: $volume, in: 0...100, step: 5, onEditingChanged: { editing in
++                if !editing && CompletionCue.isOn { CompletionCue.preview(CompletionCue.variant) }
++            })
++            .accessibilityLabel("Completion Volume")
++            .accessibilityValue("\(Int(volume))%")
++            .accessibilityIdentifier("settings.completion-volume")
++        }
++    }
++}
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -1138,2 +1138,4 @@
+                         .revealRow(SoundsHapticsRows.completionSound, model.revealed)
++                    CompletionVolumeRow()
++                        .revealRow(SoundsHapticsRows.volume, model.revealed)
+                     if model.completionSound {
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -254,6 +254,7 @@
+         .init(id: "app:message-reactions", label: "Message Reactions", context: "Chat", keywords: ["reactions", "tapback", "tapbacks", "emoji", "react", "like", ChatRowNotes.messageReactions], target: .root("row:message-reactions")),
+         .init(id: "app:intro-splash", label: introSplashLabel, context: "Appearance", keywords: ["intro splash", "intro", "greeting", "empty chat", "face", "welcome"], target: .root("row:intro-splash")),
+         .init(id: "app:completion-sound", label: "Completion Sound", context: soundsSection, keywords: ["sound", "chime", "cue", "reply finished"], target: .root("row:completion-sound")),
++        .init(id: "app:completion-volume", label: "Completion Volume", context: soundsSection, keywords: ["reply", "sound", "loudness", "louder", "quieter"], target: .root("row:completion-volume")),
+         .init(id: "app:sound", label: "Sound", context: soundsSection, keywords: ["chime", "preset", "preview", "tone"], target: .root("sound-picker")),
+         .init(id: "app:thinking-drive", label: "Thinking Bar", context: "Appearance", keywords: ["lightspeed", "afterburner", "calm", "hyperspace", "warp", "thinking", "effort", "reasoning", "slider", "model panel", "animation"], target: .root("row:thinking-drive")),   // [thinking-drive]
+         .init(id: "app:licenses", label: "Open-Source Licenses", context: "About", keywords: ["licence", "license", "open source"], target: .root("licenses")),
+@@ -420,7 +421,7 @@
+         "tab-order", "app-icon", "tool-calls", "sound-picker", "attachment-limit",
+         "row:desktop-look", "row:high-contrast", "row:desktop-radius", "row:chat-background",
+         "row:usage-placement", "row:page-input", "row:working-ring", "row:usage-bars", "row:density", "row:ui-scale", "row:appearance",
+-        "row:haptics", "row:completion-sound", "row:thinking-drive",
++        "row:haptics", "row:completion-sound", "row:completion-volume", "row:thinking-drive",
+         "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:quick-thinking-swipe",
+         "row:open-links-in", "row:new-chat-mode", "row:new-chat-key", "row:shortcut-default-bot",
+         "row:tips", "row:session-strip", "row:intro-splash", "row:swipe-left", "row:show-task-progress",

@@ -316,8 +316,12 @@
 .bot-entry:is(:hover, :focus-within):not(.tile) .bot-button {
   padding-right: 38px;
 }
-.bot-entry:is(:hover, :focus-within) .unread-dot {
-  display: none;
+.tile .bot-portrait .unread-dot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 12px;
+  height: 12px;
 }
 .bot-group {
   margin-top: 20px;

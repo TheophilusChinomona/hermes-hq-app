@@ -42,6 +42,7 @@ import { useUtilityIndex } from './useUtilityIndex'
 import { short } from '../shared/messages'
 import type { Bot, Message, Thread } from '../shared/types'
 import { voiceProfile, speak } from '../voice'
+import { gatewayVoiceEnabled } from '../shared/voicePreferences'
 import { Button, Feedback, Row, Section, Select, Spinner, useResource } from './ui'
 import { GroupFace } from './Sidebar'
 import { navigationIcons } from './NavigationIcon'
@@ -138,6 +139,7 @@ export function useVoices() {
 export function VoiceSelector({ profile }: { profile: string }) {
   const voices = useVoices()
   const prefs = useHQ((s) => s.prefs)
+  const gatewaySpeech = useHQ((s) => !isOpenClaw(s.host) && !s.host?.readOnly && gatewayVoiceEnabled(s.prefs))
   const [expanded, expand] = useState(false)
   const setting = voiceProfile(profile)
   const current = voices.find((v) => v.voiceURI === setting.voice) || voices.find((v) => v.default)
@@ -154,7 +156,7 @@ export function VoiceSelector({ profile }: { profile: string }) {
             aria-expanded={expanded}
             onClick={() => expand(!expanded)}
           >
-            <span className="ellipsis">{prefs.gatewaySpeech?'Gateway':current?.name || 'System'}</span>
+            <span className="ellipsis">{gatewaySpeech?'Gateway':current?.name || 'System'}</span>
             <small>{setting.speed.toFixed(1)}x</small>
             <ChevronDown size={13} />
           </button>
@@ -164,7 +166,7 @@ export function VoiceSelector({ profile }: { profile: string }) {
       </Row>
       {expanded && (
         <>
-          {!prefs.gatewaySpeech&&<Row
+          {!gatewaySpeech&&<Row
             right={
               <Select
                 label="Speaking voice"

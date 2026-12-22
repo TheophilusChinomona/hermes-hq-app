@@ -17,7 +17,7 @@ for (const upgraded of [false, true]) {
       migrateControls(first)
       const sent = outgoing(first)
       const settings = Object.keys(sent.settings!)
-      assert.equal(settings.length, 58)
+      assert.equal(settings.length, 59)
       const exact = new Set(settings.filter((k) => hqSettingKeys.has(k)))
       assert.deepEqual(
         [...hqSettingKeys].filter((k) => !exact.has(k)),
@@ -53,6 +53,7 @@ for (const upgraded of [false, true]) {
       assert.deepEqual(outgoing(second), reply)
       assert.equal(second.appearance['hqn.attachmentLimitMb'], undefined)
       assert.equal(second.appearance['hqn.sessionStrip'], false)
+      assert.equal(second.appearance['hqn.usageBars'], 'used')
       assert.equal(second.approvalActions, false)
       assert.equal(second.gatewaySpeech, false)
       assert.deepEqual(commandStars(second.appearance[commandKey]), ['/status', '/model'])

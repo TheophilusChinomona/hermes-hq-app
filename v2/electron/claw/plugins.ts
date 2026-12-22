@@ -72,7 +72,7 @@ async function change(
   if (
     method === 'plugins.setEnabled' &&
     list &&
-    !rows(list.plugins).some(
+    !rows(list.plugins ?? list.items).some(
       (item) => item.id === t.pluginId && item.installed === true && item.enabled !== params.enabled,
     )
   )
@@ -278,7 +278,7 @@ function detail(item: Data) {
     const details = record(data?.detail ?? data)
     const list = await p.optional('plugins.list')
     const present =
-      rows(list?.plugins).some((d) => d.installed && (d.catalogId === id || d.id === t.pluginId)) ||
+      rows(list?.plugins ?? list?.items).some((d) => d.installed && (d.catalogId === id || d.id === t.pluginId)) ||
       local.installed
     const allow = list?.mutationAllowed !== false && !present && local.action !== 'unavailable'
     const author = text(details.author ?? cat.author)

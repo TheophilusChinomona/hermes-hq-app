@@ -1,0 +1,595 @@
+diff --git a/App/Chat/PhoneBotChatsDrawer.swift b/App/Chat/PhoneBotChatsDrawer.swift
+index 27a72a0..e3a0c14 100644
+--- a/App/Chat/PhoneBotChatsDrawer.swift
++++ b/App/Chat/PhoneBotChatsDrawer.swift
+@@ -257,6 +257,7 @@ nonisolated struct BotChatsDrawerHaptics: Equatable {
+     /// A close is under way; its work (a pick's navigation) waits in `pendingAfterClose` so no interruption loses it.
+     private var closing = false
+     private var pendingAfterClose: [() -> Void] = []
++    private var pendingLinkedClose: [(Bool) -> Void] = []
+     /// [swipe-left] A Side Question or Browser swipe in progress: crossed the commit distance yet.
+     private var actionArmed = false
+ 
+@@ -517,9 +518,12 @@ nonisolated struct BotChatsDrawerHaptics: Equatable {
+         animator?.stopAnimation(true)
+         animator = nil
+         pendingAfterClose = []
++        let linkedAfter = pendingLinkedClose
++        pendingLinkedClose = []
+         keysWereUp = false
+         navigatesAway = true
+         teardownOverlay()
++        linkedAfter.forEach { $0(false) }
+     }
+ 
+     /// [keys-return] Down for the drawer, remembering whether they were up. Not `stowKeys()`: the drawer isn't a
+@@ -651,7 +655,7 @@ nonisolated struct BotChatsDrawerHaptics: Equatable {
+     // MARK: Overlay pan (close / interrupt)
+ 
+-    fileprivate func handleDismissPan(_ pan: UIPanGestureRecognizer) {
+-        guard let overlay, let hostView else { return }
++    func handleDismissPan(_ pan: UIPanGestureRecognizer) {
++        guard let overlay, let hostView, !pickCommitted else { return }
+         let sign = BotChatsDrawerRules.inwardSign(isRTL: isRTL)
+         switch pan.state {
+         case .began:
+@@ -783,15 +787,21 @@ nonisolated struct BotChatsDrawerHaptics: Equatable {
+         if linked == nil { app?.setChatList(self, shown: false) }
+         let after = pendingAfterClose
+         pendingAfterClose = []
++        let linkedAfter = pendingLinkedClose
++        pendingLinkedClose = []
+         pickCommitted = false
+         let keysBack = keysWereUp && !navigatesAway
+         let stayed = !navigatesAway
+         keysWereUp = false
+         if let launcher, hadOverlay {
+-            launcher.dismiss(animated: false) { after.forEach { $0() } }
++            launcher.dismiss(animated: false) {
++                after.forEach { $0() }
++                linkedAfter.forEach { $0(true) }
++            }
+             return
+         }
+         after.forEach { $0() }
++        linkedAfter.forEach { $0(true) }
+         guard hadOverlay else { return }
+         if keysBack {
+             screen?.focusComposer()
+@@ -924,10 +934,15 @@ nonisolated struct BotChatsDrawerHaptics: Equatable {
+         overlay?.invalidateList()
+     }
+ 
+-    func closeLinked(then action: (() -> Void)?) {
+-        guard linked != nil, overlay != nil, !pickCommitted, !closing else { return }
+-        if action != nil { commitPick() }
+-        close(haptic: action == nil, completion: action)
++    @discardableResult
++    func closeLinked(then action: ((Bool) -> Void)?) -> Bool {
++        guard linked != nil, overlay != nil, !pickCommitted, !closing else { return false }
++        if let action {
++            commitPick()
++            pendingLinkedClose.append(action)
++        }
++        close(haptic: action == nil, completion: nil)
++        return true
+     }
+ 
+     fileprivate func openBotChat(_ profile: String) {
+diff --git a/App/Integration/M2Wiring.swift b/App/Integration/M2Wiring.swift
+index 21f5853..d4d45da 100644
+--- a/App/Integration/M2Wiring.swift
++++ b/App/Integration/M2Wiring.swift
+@@ -112,7 +112,12 @@ import UIKit
+                 guard let model, let client = model.gateway, let account = model.account else { return nil }
+                 return OpenClawSystemsWorktreesScreen.make(client: client, account: account)
+             }
+-            return [live, systems]
++            let portals = MoreRow(id: "openclaw-portals", title: OpenClawPageTitle.portals, symbol: "globe", image: nil,
++                                  tile: UIColor(red: 0, green: 0x7A / 255, blue: 1, alpha: 1)) { [weak model] in
++                guard let model, let client = model.gateway, let account = model.account else { return nil }
++                return OpenClawSystemsWorktreesScreen.make(client: client, account: account, initialTab: .portals)
++            }
++            return [live, systems, portals]
+         }
+ 
+         // OpenClaw-native Insights rows (Dreaming, Activity, Memory & Wiki, Meetings & Logbook).
+@@ -133,12 +138,17 @@ import UIKit
+                 guard let model, let client = model.gateway, let account = model.account else { return nil }
+                 return OpenClawMemoryWikiScreen.make(client: client, account: account, bots: model.bots)
+             }
++            let memoryImport = MoreRow(id: "openclaw-memory-import", title: OpenClawPageTitle.memoryImport, symbol: "square.and.arrow.down", image: nil,
++                                       tile: UIColor(red: 0x5E / 255, green: 0x5C / 255, blue: 0xE6 / 255, alpha: 1)) { [weak model] in
++                guard let model, let client = model.gateway, let account = model.account else { return nil }
++                return OpenClawMemoryImportScreen.make(client: client, account: account, bots: model.bots)
++            }
+             let meetings = MoreRow(id: "openclaw-meetings", title: OpenClawPageTitle.meetings, symbol: "text.bubble.fill", image: nil,
+                                    tile: UIColor(red: 0x00 / 255, green: 0xA2 / 255, blue: 0xB8 / 255, alpha: 1)) { [weak model] in
+                 guard let model, let client = model.gateway, let account = model.account else { return nil }
+                 return OpenClawMeetingsLogbookScreen.make(client: client, account: account)
+             }
+-            return [dreaming, activity, memory, meetings]
++            return [dreaming, activity, memory, memoryImport, meetings]
+         }
+ 
+         // More promotes the available marketplaces from this registry. Search and pinned tabs
+diff --git a/App/Intents/TaskAndJobIntents.swift b/App/Intents/TaskAndJobIntents.swift
+index d4ad06c..8dc011d 100644
+--- a/App/Intents/TaskAndJobIntents.swift
++++ b/App/Intents/TaskAndJobIntents.swift
+@@ -353,12 +353,7 @@ struct RunJobIntent: AppIntent {
+             defer { client.shutdown() }
+             do {
+                 return try await runOpenClaw(record, wait: wait, client: client) {
+-                    guard let current = AccountVault.app.peek(), current.key == stored.key, current.isOpenClaw,
+-                          current.openclaw?.devicePrivateKey == stored.openclaw?.devicePrivateKey,
+-                          current.openclaw?.operatorScopes == stored.openclaw?.operatorScopes,
+-                          current.access == stored.access, current.ssh == nil else {
+-                        throw AskBotError.message("The gateway changed. Check Jobs in HQ before running this shortcut again.")
+-                    }
++                    try Self.checkAccount(stored: stored, current: AccountVault.app.peek())
+                 }
+             } catch let error as AskBotError { throw error }
+             catch is CancellationError { throw CancellationError() }
+@@ -393,6 +388,16 @@ struct RunJobIntent: AppIntent {
+         return (text, text)
+     }
+ 
++    static func checkAccount(stored: StoredAccount, current: StoredAccount?) throws {
++        guard let current, current.key == stored.key, current.isOpenClaw,
++              current.openclaw?.devicePrivateKey == stored.openclaw?.devicePrivateKey,
++              current.openclaw?.operatorScopes == stored.openclaw?.operatorScopes,
++              current.openclaw?.tlsFingerprint == stored.openclaw?.tlsFingerprint,
++              current.access == stored.access, current.ssh == nil else {
++            throw AskBotError.message("The gateway changed. Check Jobs in HQ before running this shortcut again.")
++        }
++    }
++
+     /// Unlike Hermes, cron.run(force) runs once without changing the schedule. The ID alone
+     /// doesn't establish ownership. Verify the live job first, even for a background tile.
+     static func runOpenClaw(_ record: JobShortcutRecord, wait: Bool, client: any OpenClawNativeRPC,
+@@ -411,10 +416,11 @@ struct RunJobIntent: AppIntent {
+         var owner = OpenClawTranslation.cronAgentID(for: job, defaultAgentId: "")
+         if owner.isEmpty {
+             let agents = try await client.openClawNativeRequest("agents.list", timeout: .seconds(12))
+-            owner = agents["defaultId"]?.string ?? ""
++            let defaultId = agents["defaultId"]?.string ?? ""
++            owner = OpenClawTranslation.validAgentID(defaultId) ? defaultId : ""
+         }
+         guard !id.isEmpty, (job["id"]?.string ?? job["jobId"]?.string) == id,
+-              !owner.isEmpty, owner == record.owner, record.key == owner + "|" + id else { throw changed }
++              OpenClawTranslation.validAgentID(owner), owner == record.owner, record.key == owner + "|" + id else { throw changed }
+         if job["state"]?["runningAtMs"]?.double != nil { throw AskBotError.message("This job is already running.") }
+ 
+         func history() async throws -> [CronRun] {
+diff --git a/App/Share/ShareRosterRows.swift b/App/Share/ShareRosterRows.swift
+index be5c985..5bb3f9f 100644
+--- a/App/Share/ShareRosterRows.swift
++++ b/App/Share/ShareRosterRows.swift
+@@ -26,7 +26,7 @@ nonisolated enum ShareRosterRows {
+         for bot in bots {
+             guard rows.count < ShareRules.maxBots else { break }
+             let name = String(bot.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(ShareRules.maxNameLength))
+-            guard !bot.hidden, ShareRules.validProfile(bot.id), !name.isEmpty else { continue }
++            guard !bot.hidden, openClaw ? ShareRules.validOpenClawAgentID(bot.id) : ShareRules.validProfile(bot.id), !name.isEmpty else { continue }
+             let session: String
+             if openClaw {
+                 guard let key = bot.canonicalSessionId, ShareRules.openClawSession(key, profile: bot.id) else { continue }
+diff --git a/HermesKit/Net/LiveGatewayClient.swift b/HermesKit/Net/LiveGatewayClient.swift
+index cae8028..d2133ad 100644
+--- a/HermesKit/Net/LiveGatewayClient.swift
++++ b/HermesKit/Net/LiveGatewayClient.swift
+@@ -587,10 +587,12 @@ nonisolated enum GatewayWritePolicy {
+     static func allowsRPC(_ method: String, openClaw: Bool = false) -> Bool {
+         if openClaw {
+             return ["agents.list", "agent.identity.get", "sessions.list", "sessions.get", "sessions.preview",
+-                    "sessions.groups.list", "chat.history", "models.list", "health", "status", "usage.status",
+-                    "sessions.usage", "config.get", "config.schema", "skills.status", "cron.list", "cron.status",
++                    "sessions.search", "sessions.groups.list", "sessions.groups.defaults", "chat.history",
++                    "models.list", "health", "status", "usage.status", "usage.cost",
++                    "sessions.usage", "config.get", "config.schema", "skills.status", "cron.list", "cron.get", "cron.status",
+                     "cron.runs", "exec.approval.list", "plugin.approval.list", "openclaw.approval.list",
+-                    "question.list", "projects.list", "sessions.catalog.list", "agents.workspace.list",
++                    "question.list", "projects.list", "sessions.catalog.list", "sessions.catalog.read",
++                    "agents.workspace.list", "agents.workspace.get",
+                     "channels.status", "gateway.identity.get", "logs.tail", "agents.files.list", "agents.files.get"].contains(method)
+         }
+         return ["profiles.list", "profiles.describe", "profiles.get_asset", "session.list", "session.active_list",
+diff --git a/HermesKit/OpenClaw/OpenClawConnection.swift b/HermesKit/OpenClaw/OpenClawConnection.swift
+index ef92689..79be048 100644
+--- a/HermesKit/OpenClaw/OpenClawConnection.swift
++++ b/HermesKit/OpenClaw/OpenClawConnection.swift
+@@ -54,6 +54,7 @@ actor OpenClawConnection {
+     private var paused = false
+     private var holdBackground = false
+     private var activeGrant = OpenClawHandshakeInfo.empty
++    private var acquiredDesktopObservers: Set<String> = []
+     private var attempt = 0
+     private var nextReqSeq = 0
+ 
+@@ -237,7 +238,10 @@ actor OpenClawConnection {
+         guard let socket, ready else {
+             throw RPCError.notSent(lastFailureValue ?? .socketDead)
+         }
+-        if let policyKey, GatewayLock.locked(policyKey), !GatewayWritePolicy.allowsRPC(method, openClaw: true) {
++        let releasePath = method == "desktop.release" ? params["wsPath"]?.nonEmptyString : nil
++        let allowLockedRelease = releasePath.map(acquiredDesktopObservers.contains) == true
++        if let policyKey, GatewayLock.locked(policyKey), !allowLockedRelease,
++           !GatewayWritePolicy.allowsRPC(method, openClaw: true) {
+             throw GatewayWritePolicy.refusal
+         }
+         // Recheck after waiting for a socket. A new hello can remove a grant
+@@ -296,6 +300,11 @@ actor OpenClawConnection {
+             } onCancel: {
+                 Task { await self.cancelRequest(id: id) }
+             }
++            if method == "desktop.observe", let path = RosterText.trimmed(result["wsPath"]), !path.isEmpty {
++                acquiredDesktopObservers.insert(path)
++            } else if let releasePath {
++                acquiredDesktopObservers.remove(releasePath)
++            }
+             trace?.record(.success(result))
+             return result
+         } catch {
+@@ -617,6 +626,7 @@ actor OpenClawConnection {
+     private func closeSocket(reason: String, notifyFailure: GatewayFailure?) {
+         socketEpoch += 1
+         ready = false
++        acquiredDesktopObservers.removeAll()
+         handshakeTask?.cancel(); handshakeTask = nil
+         pingTask?.cancel(); pingTask = nil
+         receiveTask?.cancel(); receiveTask = nil
+diff --git a/HermesKit/OpenClaw/OpenClawGatewayClient.swift b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+index 8d77a92..41fc87b 100644
+--- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
++++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+@@ -654,7 +654,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         // Bot Info reads the agent's default independently of the active session.
+         if verb == "GET", path == "/api/model/info" {
+             let profiles = try await fetchProfilesList(includeSessions: false, timeout: dur)
+-            let id = query.first(where: { $0.name == "profile" })?.value ?? defaultAgent()
++            let id = try await resolveAgentId(from: query, timeout: dur)
+             let matches = profiles["profiles"]?.array?.filter { $0["name"]?.string == id } ?? []
+             guard matches.count == 1, let profile = matches.first else {
+                 throw HTTPError(status: 404, body: "This Bot is no longer available.")
+@@ -678,7 +678,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+                   openClawHandshake.hasScope("operator.admin", method: "agents.update") else {
+                 throw HTTPError(status: 403, body: "Changing a Bot’s default model requires management access.")
+             }
+-            let agentId = query.first(where: { $0.name == "profile" })?.value ?? defaultAgent()
++            let agentId = try await resolveAgentId(from: query, timeout: dur)
+             let model = RosterText.trimmed(bodyJSON?["model"]) ?? ""
+             let provider = RosterText.trimmed(bodyJSON?["provider"]) ?? ""
+             let modelValue: JSONValue
+diff --git a/HermesKit/Settings/TabOrder.swift b/HermesKit/Settings/TabOrder.swift
+index bf29d7e..3da40e1 100644
+--- a/HermesKit/Settings/TabOrder.swift
++++ b/HermesKit/Settings/TabOrder.swift
+@@ -66,7 +66,7 @@ nonisolated enum TabChoice: Hashable, Sendable {
+                                    "openclaw-systems", "openclaw-custodian", "openclaw-meetings", "openclaw-profile", "openclaw-debug", "openclaw-live",
+                                    "openclaw-workboard", "openclaw-dreaming", "openclaw-skill-workshop", "openclaw-dashboards", "openclaw-activity", "openclaw-labs",
+                                    "shopping", "openclaw-questions", "openclaw-memory-import",
+-                                   PluginCatalogEntry.gbrainRowID, "connect-apps"]
++                                   PluginCatalogEntry.gbrainRowID, "connect-apps", "openclaw-portals"]
+     /// [favorites-retired] A page that is gone → the page its stored tab (key or tag) now opens. Owner 2026-11-22: the
+     /// Quick Actions page replaces Favorites.
+     static let retired = ["favorites": "quick-actions"]
+diff --git a/ShareKit/ShareKeychain.swift b/ShareKit/ShareKeychain.swift
+index 3b80cba..0bb2e5a 100644
+--- a/ShareKit/ShareKeychain.swift
++++ b/ShareKit/ShareKeychain.swift
+@@ -109,6 +109,32 @@ nonisolated struct ShareOpenClawCredentials: Decodable, Equatable, Sendable {
+     let operatorScopes: [String]?
+     let devicePrivateKey: Data
+     let clientId: String
++    let tlsFingerprint: String?
++
++    init(token: String? = nil, password: String? = nil, deviceToken: String? = nil, bootstrapToken: String? = nil,
++         operatorScopes: [String]? = nil, devicePrivateKey: Data, clientId: String, tlsFingerprint: String? = nil) {
++        self.token = token
++        self.password = password
++        self.deviceToken = deviceToken
++        self.bootstrapToken = bootstrapToken
++        self.operatorScopes = operatorScopes
++        self.devicePrivateKey = devicePrivateKey
++        self.clientId = clientId
++        self.tlsFingerprint = tlsFingerprint
++    }
++
++    /// Mirrors `OpenClawCertificate.normalize`: accepts 64 hex chars or 32 colon-separated pairs, with optional SHA-256 prefix.
++    static func normalizeFingerprint(_ raw: String) -> String? {
++        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
++            .replacingOccurrences(of: "^SHA-?256[: ] *", with: "", options: .regularExpression)
++        guard value.range(of: "^(?:[0-9A-F]{64}|(?:[0-9A-F]{2}:){31}[0-9A-F]{2})$", options: .regularExpression) != nil else { return nil }
++        let hex = Array(value.filter { $0 != ":" })
++        return stride(from: 0, to: hex.count, by: 2).map { String(hex[$0...($0 + 1)]) }.joined(separator: ":")
++    }
++
++    static func matchesCertificate(_ der: Data, pin: String) -> Bool {
++        SHA256.hash(data: der).map { String(format: "%02X", $0) }.joined(separator: ":") == pin
++    }
+ 
+     var chatScopes: [String] {
+         guard let operatorScopes else { return ["operator.read", "operator.write"] }
+@@ -120,6 +146,34 @@ nonisolated struct ShareOpenClawCredentials: Decodable, Equatable, Sendable {
+         scopes.contains("operator.write") || scopes.contains("operator.sessions.write") || scopes.contains("operator.admin")
+     }
+ 
++    /// Mirrors `OpenClawHandshakeInfo.parse` for `hello-ok` send authorization, failing closed on ambiguous or malformed grants.
++    static func allowsSend(hello: [String: Any]) -> Bool {
++        guard hello["type"] as? String == "hello-ok",
++              let proto = hello["protocol"] as? NSNumber,
++              CFGetTypeID(proto) != CFBooleanGetTypeID(),
++              proto.intValue == 4, proto.doubleValue == 4 else {
++            return false
++        }
++        let auth = hello["auth"] as? [String: Any]
++        guard hello["auth"] == nil || auth != nil else { return false }
++        if let role = auth?["role"], role as? String != "operator" { return false }
++        let supplied = auth?["scopes"] != nil || auth?["deviceTokens"] != nil
++        guard supplied else { return true }
++        let rawList: Any?
++        if let direct = auth?["scopes"] {
++            rawList = direct
++        } else {
++            guard let tokens = auth?["deviceTokens"] as? [[String: Any]] else { return false }
++            let matches = tokens.filter { $0["role"] as? String == "operator" }
++            guard matches.count == 1 else { return false }
++            rawList = matches[0]["scopes"]
++        }
++        guard let values = rawList as? [Any] else { return false }
++        let names = values.compactMap { $0 as? String }.filter { !$0.isEmpty }
++        guard names.count == values.count else { return false }
++        return canSend(names)
++    }
++
+     func connect(_ challenge: [String: Any]) throws -> [String: Any] {
+         let badChallenge = ShareFailure.refused("OpenClaw sent an invalid sign-in challenge. Check the gateway and its clock.")
+         guard let nonce = (challenge["nonce"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+@@ -273,6 +327,10 @@ nonisolated enum ShareAccounts {
+                   let credentials = try? JSONDecoder().decode(ShareOpenClawCredentials.self, from: json),
+                   credentials.devicePrivateKey.count == 32, ShareRules.validProfile(credentials.clientId),
+                   credentials.clientId.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
++            if let pin = credentials.tlsFingerprint {
++                guard let normalized = ShareOpenClawCredentials.normalizeFingerprint(pin), normalized == pin,
++                      URLComponents(string: url)?.scheme?.lowercased() == "https" else { return nil }
++            }
+             return ShareAccount(key: ShareRules.accountKey(url: url, username: username), url: url, username: username,
+                                 cookies: [], access: CloudflareAccess(entry: entry), overSSH: entry["ssh"] != nil, openClaw: credentials)
+         }
+diff --git a/ShareKit/ShareRules.swift b/ShareKit/ShareRules.swift
+index ef57b2f..9fcff6e 100644
+--- a/ShareKit/ShareRules.swift
++++ b/ShareKit/ShareRules.swift
+@@ -20,11 +20,15 @@ nonisolated enum ShareRules {
+     static func validSession(_ id: String) -> Bool {
+         !id.isEmpty && id.count <= 160 && id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil
+     }
++    /// Matches `OpenClawTranslation.validAgentID`: ASCII letter/digit followed by up to 63 ASCII alnum/`_`/`-`.
++    static func validOpenClawAgentID(_ name: String) -> Bool {
++        name.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\z", options: .regularExpression) != nil
++    }
+     /// Only an agent's own primary chat. The live agents.list must also confirm its main key before sending.
+     static func openClawSession(_ session: String, profile: String) -> Bool {
+         let parts = session.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+         return parts.count == 3 && parts[0] == "agent" && parts[1] == profile
+-            && validProfile(profile) && validProfile(String(parts[2]))
++            && validOpenClawAgentID(profile) && validProfile(String(parts[2]))
+             && !session.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+     }
+ 
+diff --git a/ShareKit/ShareSender.swift b/ShareKit/ShareSender.swift
+index cfe3b0f..8722230 100644
+--- a/ShareKit/ShareSender.swift
++++ b/ShareKit/ShareSender.swift
+@@ -6,8 +6,55 @@
+ // share to send later (spec D17). Nothing is logged.
+ 
+ import Foundation
++import Security
+ import UniformTypeIdentifiers
+ 
++/// Dedicated URLSession delegate enforcing OpenClaw leaf-certificate SHA-256 pinning and refusing redirects.
++nonisolated final class SharePinningDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
++    let tlsFingerprint: String?
++    private let lock = NSLock()
++    private var rejectedTasks: Set<Int> = []
++
++    init(tlsFingerprint: String?) {
++        self.tlsFingerprint = tlsFingerprint
++        super.init()
++    }
++
++    func takeRejected(for task: URLSessionTask) -> Bool {
++        lock.withLock { rejectedTasks.remove(task.taskIdentifier) != nil }
++    }
++
++    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
++                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
++        completionHandler(nil)
++    }
++
++    private func handleServerTrust(_ challenge: URLAuthenticationChallenge,
++                                   task: URLSessionTask,
++                                   completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
++        guard let pin = tlsFingerprint, challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
++            completionHandler(.performDefaultHandling, nil)
++            return
++        }
++        guard let trust = challenge.protectionSpace.serverTrust,
++              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
++              let leaf = chain.first,
++              ShareOpenClawCredentials.matchesCertificate(SecCertificateCopyData(leaf) as Data, pin: pin) else {
++            lock.withLock { _ = rejectedTasks.insert(task.taskIdentifier) }
++            completionHandler(.cancelAuthenticationChallenge, nil)
++            return
++        }
++        lock.withLock { _ = rejectedTasks.remove(task.taskIdentifier) }
++        completionHandler(.useCredential, URLCredential(trust: trust))
++    }
++
++    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
++                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
++        handleServerTrust(challenge, task: task, completionHandler: completionHandler)
++    }
++
++}
++
+ nonisolated struct ShareAttachment: Equatable, Sendable {
+     enum Kind: Equatable, Sendable { case image, file }
+     let kind: Kind
+@@ -86,9 +133,29 @@ nonisolated final class ShareSender: NSObject, URLSessionTaskDelegate, @unchecke
+         self.connect = connect; self.progress = progress
+     }
+ 
+-    private func openSocket(_ url: URL, openClaw: Bool = false) async throws -> any ShareRPC {
++    private func openSocket(_ url: URL, openClaw: Bool = false, tlsFingerprint: String? = nil) async throws -> any ShareRPC {
+         if let connect { return try await connect(session, url) }
+-        return try await ShareSocket.open(session: session, url: url, readyWait: openClaw ? 12 : 5, openClaw: openClaw)
++        guard let tlsFingerprint else {
++            return try await ShareSocket.open(session: session, url: url, readyWait: openClaw ? 12 : 5, openClaw: openClaw)
++        }
++        let config = URLSessionConfiguration.ephemeral
++        config.timeoutIntervalForRequest = 30
++        config.timeoutIntervalForResource = 15 * 60
++        config.urlCache = nil
++        config.requestCachePolicy = .reloadIgnoringLocalCacheData
++        config.httpShouldSetCookies = false
++        if let headers = account?.access?.headers { config.httpAdditionalHeaders = headers }
++        if !protocols.isEmpty { config.protocolClasses = protocols + (config.protocolClasses ?? []) }
++        let delegate = SharePinningDelegate(tlsFingerprint: tlsFingerprint)
++        let pinnedSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
++        do {
++            let socket = try await ShareSocket.open(session: pinnedSession, url: url, readyWait: openClaw ? 12 : 5,
++                                                    openClaw: openClaw, tlsFingerprint: tlsFingerprint, ownedSession: pinnedSession)
++            return socket
++        } catch {
++            pinnedSession.invalidateAndCancel()
++            throw error
++        }
+     }
+ 
+     /// Made on first use (a share refused before its first request never makes one); the session retains this sender
+@@ -306,6 +373,17 @@ nonisolated final class ShareSender: NSObject, URLSessionTaskDelegate, @unchecke
+         parts.scheme = parts.scheme?.lowercased() == "https" ? "wss" : "ws"
+         if parts.path.isEmpty { parts.path = "/" }
+         guard let url = parts.url else { throw ShareFailure.needsApp }
++        let pinnedFingerprint: String?
++        if let rawPin = device.tlsFingerprint {
++            guard url.scheme?.lowercased() == "wss",
++                  let normalized = ShareOpenClawCredentials.normalizeFingerprint(rawPin),
++                  normalized == rawPin else {
++                throw ShareFailure.refused("This OpenClaw gateway requires a verified secure certificate. Reconnect in HQ and try again.")
++            }
++            pinnedFingerprint = normalized
++        } else {
++            pinnedFingerprint = nil
++        }
+ 
+         func checkAccount() throws {
+             try live()
+@@ -316,20 +394,13 @@ nonisolated final class ShareSender: NSObject, URLSessionTaskDelegate, @unchecke
+         }
+ 
+         progress(.connecting)
+-        let socket = try await openSocket(url, openClaw: true)
++        let socket = try await openSocket(url, openClaw: true, tlsFingerprint: pinnedFingerprint)
+         defer { socket.close() }
+         guard let challenge = socket.openClawChallenge else { throw ShareFailure.timedOut }
+         try checkAccount()
+         let hello = try await socket.call("connect", device.connect(challenge.object), timeout: 12)
+-        let auth = hello["auth"] as? [String: Any]
+         let features = hello["features"] as? [String: Any]
+-        // A legacy hello may omit scopes. An explicitly empty grant is read-only.
+-        let tokens = auth?["deviceTokens"] as? [[String: Any]]
+-        let grant = auth?["scopes"] ?? tokens?.first(where: { $0["role"] as? String == "operator" })?["scopes"]
+-        guard hello["type"] as? String == "hello-ok", hello["protocol"] as? Int == 4,
+-              hello["auth"] == nil || auth != nil,
+-              auth?["role"] == nil || auth?["role"] as? String == "operator",
+-              grant == nil || ShareOpenClawCredentials.canSend(grant as? [String] ?? []) else {
++        guard ShareOpenClawCredentials.allowsSend(hello: hello) else {
+             throw ShareFailure.refused("OpenClaw didn’t grant this device permission to send messages. Check access in HQ.")
+         }
+         if let methods = features?["methods"] as? [String], !methods.isEmpty,
+diff --git a/ShareKit/ShareSocket.swift b/ShareKit/ShareSocket.swift
+index 2b7d945..603c894 100644
+--- a/ShareKit/ShareSocket.swift
++++ b/ShareKit/ShareSocket.swift
+@@ -48,20 +48,37 @@ nonisolated final class ShareSocket: ShareRPC, @unchecked Sendable {
+     private var listener: (@Sendable (ShareSocketEvent) -> Void)?
+ 
+     private let openClaw: Bool
++    private let ownedSession: URLSession?
++    private let pinDelegate: SharePinningDelegate?
+     private var challenge: ShareJSON?
+     var openClawChallenge: ShareJSON? { lock.withLock { challenge } }
+ 
+-    private init(_ task: URLSessionWebSocketTask, openClaw: Bool) {
++    private init(_ task: URLSessionWebSocketTask, openClaw: Bool, ownedSession: URLSession?, pinDelegate: SharePinningDelegate?) {
+         self.task = task
+         self.openClaw = openClaw
++        self.ownedSession = ownedSession
++        self.pinDelegate = pinDelegate
+     }
+ 
+     /// Wait for the first frame. Older Hermes gateways may omit gateway.ready. OpenClaw must
+     /// supply a challenge before the sender can sign a connect request.
+-    static func open(session: URLSession, url: URL, readyWait: Double = 5, openClaw: Bool = false) async throws -> ShareSocket {
++    static func open(session: URLSession, url: URL, readyWait: Double = 5, openClaw: Bool = false,
++                     tlsFingerprint: String? = nil, ownedSession: URLSession? = nil) async throws -> ShareSocket {
++        let pinDelegate: SharePinningDelegate?
++        if let tlsFingerprint {
++            guard url.scheme?.lowercased() == "wss",
++                  ShareOpenClawCredentials.normalizeFingerprint(tlsFingerprint) == tlsFingerprint,
++                  let delegate = session.delegate as? SharePinningDelegate,
++                  delegate.tlsFingerprint == tlsFingerprint else {
++                throw ShareFailure.refused("This OpenClaw gateway requires a verified secure certificate. Reconnect in HQ and try again.")
++            }
++            pinDelegate = delegate
++        } else {
++            pinDelegate = nil
++        }
+         let task = session.webSocketTask(with: URLRequest(url: url))
+         task.maximumMessageSize = ShareReach.maximumMessageSize
+-        let socket = ShareSocket(task, openClaw: openClaw)
++        let socket = ShareSocket(task, openClaw: openClaw, ownedSession: ownedSession, pinDelegate: pinDelegate)
+         task.resume()
+         socket.receive()
+         await withTaskCancellationHandler {
+@@ -97,7 +114,11 @@ nonisolated final class ShareSocket: ShareRPC, @unchecked Sendable {
+             guard let self else { return }
+             switch result {
+             case .failure(let error):
+-                self.fail(ShareFailure.transport(error))
++                if self.pinDelegate?.takeRejected(for: self.task) == true {
++                    self.fail(ShareFailure.refused("The gateway certificate didn’t match. Verify the fingerprint with the gateway owner."))
++                } else {
++                    self.fail(ShareFailure.transport(error))
++                }
+             case .success(let message):
+                 var text: String?
+                 switch message {
+@@ -250,6 +271,7 @@ nonisolated final class ShareSocket: ShareRPC, @unchecked Sendable {
+     func close() {
+         fail(ShareFailure.cancelled)
+         task.cancel(with: .normalClosure, reason: nil)
++        ownedSession?.invalidateAndCancel()
+     }
+ }
+ 
+diff --git a/Tests/Settings/SettingsOrganizationTests.swift b/Tests/Settings/SettingsOrganizationTests.swift
+index 30bd23e..6d547a5 100644
+--- a/Tests/Settings/SettingsOrganizationTests.swift
++++ b/Tests/Settings/SettingsOrganizationTests.swift
+@@ -106,9 +106,9 @@ import UIKit
+         // Files, Channels and Status routes use their existing More IDs.
+         let work: Set<String> = [
+             "openclaw-workboard", "openclaw-dashboards", "openclaw-questions", "openclaw-custodian",
+-            "openclaw-live", "openclaw-systems",
++            "openclaw-live", "openclaw-systems", "openclaw-portals",
+             "openclaw-skills", "openclaw-skill-workshop", "openclaw-plugins", "openclaw-mcp",
+-            "openclaw-dreaming", "openclaw-activity", "openclaw-memory", "openclaw-meetings",
++            "openclaw-dreaming", "openclaw-activity", "openclaw-memory", "openclaw-memory-import", "openclaw-meetings",
+         ]
+         let native = Set(SettingsSearch.openClawMoreKeywords.keys)
+         let outsideSettings = native.filter { !SettingsDirectory.isSetupPage($0) }

@@ -1,0 +1,287 @@
+diff --git a/App/Browser/PreviewTab.swift b/App/Browser/PreviewTab.swift
+index 82c1cd6..251ab4e 100644
+--- a/App/Browser/PreviewTab.swift
++++ b/App/Browser/PreviewTab.swift
+@@ -479,7 +479,7 @@ enum PreviewTarget: Equatable {
+     }
+ 
+     static func unreachableNotice(_ address: String, bot: String) -> String {
+-        "\(bot) opened \(address), a page on its own computer. It can’t be shown on this \(DeviceWord.name)."
++        "This address, \(address), is on \(bot)’s computer. It can’t be shown on this \(DeviceWord.name)."
+     }
+ }
+ 
+diff --git a/HermesKit/Chat/PreviewSuggestion.swift b/HermesKit/Chat/PreviewSuggestion.swift
+index c2be3df..1992b8b 100644
+--- a/HermesKit/Chat/PreviewSuggestion.swift
++++ b/HermesKit/Chat/PreviewSuggestion.swift
+@@ -39,6 +39,9 @@ nonisolated enum PreviewSuggestion: Equatable, Hashable, Sendable {
+                 guard let host = url.host?.lowercased(), !host.contains("%"), LinkTargets.isLoopback(host: host),
+                       (1...65535).contains(url.port ?? 80), !text.contains(where: \.isWhitespace) else { return nil }
+                 guard !modelEndpoint.test(url.path) else { return nil }
++                // Browser control endpoints are not pages, even for an explicit destination.
++                let components = (url.path as NSString).standardizingPath.lowercased().split(separator: "/")
++                guard url.port != 9222, components.first != "json", components.first != "devtools" else { return nil }
+                 url.host = host
+                 url.scheme = url.scheme?.lowercased()
+                 if url.path.isEmpty { url.path = "/" }
+@@ -63,12 +66,53 @@ nonisolated enum PreviewSuggestion: Equatable, Hashable, Sendable {
+         return .html(absolute)
+     }
+ 
+-    private static let links = try! NSRegularExpression(pattern: #"(?i)\b(?:https?|file)://[^\s<>"'`\x00-\x1f]+"#)
+     private static let ignored: Set<String> = [
+         "read_file", "list_files", "search_files", "web_search", "web_extract", "session_search", "session_search_recall",
+         "drive_preview", "annotate_preview", "gui_tour", "browser_vault"
+     ]
+ 
++    // A URL by itself (including a structured `url` in an arbitrary tool result) is not evidence of a preview.
++    // Be conservative about shell launches; opaque execute_code output cannot establish what was run.
++    private static let serverCommand = try! NSRegularExpression(pattern:
++        #"(?m)(?:^|&&|;)[ \t]*(?:exec[ \t]+)?(?:(?:npm|pnpm|yarn|bun)[ \t]+(?:run[ \t]+)?(?:dev|start|serve|preview)\b|(?:npx[ \t]+)?(?:vite|next[ \t]+dev|http-server|serve|uvicorn|flask[ \t]+run)\b|python(?:3(?:\.\d+)?)?[ \t]+-m[ \t]+(?:http\.server|uvicorn|flask)\b)"#)
++    private static let serverAnnouncement = try! NSRegularExpression(pattern:
++        #"(?i)^\s*(?:[➜>*-]\s*)?(?:local\s*:|(?:server\s+|uvicorn\s+)?(?:listening|running|serving|available|started|ready)\s+(?:on|at)\s*:?)\s*(https?://[^\s<>"'`\x00-\x1f]+)"#)
++
++    private static func canAnnounceServer(tool: String, args: [String: JSONValue]) -> Bool {
++        if ["process", "process_manage"].contains(tool) {
++            // A polling result may be the first time a background server announces its address.
++            return ["poll", "log", "wait"].contains(args["action"]?.string ?? "")
++        }
++        guard tool == "terminal", let command = args["command"]?.string, command.utf8.count <= 8192,
++              !command.contains("<<") else { return false }
++        // Ignore quoted documentation, comments and escaped separators. This is deliberately not a shell parser:
++        // ambiguous/opaque launches can still be opened explicitly with desktop_preview.
++        var executable = ""
++        var quote: Character?
++        var escaped = false
++        var comment = false
++        for character in command {
++            if comment {
++                if character.isNewline { comment = false; executable.append("\n") }
++            } else if escaped {
++                executable.append(" "); escaped = false
++            } else if character == "\\", quote != "'" {
++                escaped = true; executable.append(" ")
++            } else if let current = quote {
++                if character == current { quote = nil }
++                executable.append(" ")
++            } else if character == "'" || character == "\"" {
++                quote = character; executable.append(" ")
++            } else if character == "#" {
++                comment = true
++            } else {
++                executable.append(character)
++            }
++        }
++        guard quote == nil, !escaped else { return false }
++        return serverCommand.firstMatch(in: executable, range: NSRange(executable.startIndex..., in: executable)) != nil
++    }
++
+     static func discover(tool: String, args: [String: JSONValue], result: [String: JSONValue],
+                          output: String?, summary: String?, diff: String?) -> [Self] {
+         guard !ignored.contains(tool), tool != "desktop_preview" || args["action"]?.string == "open" else { return [] }
+@@ -78,10 +122,9 @@ nonisolated enum PreviewSuggestion: Equatable, Hashable, Sendable {
+             found.append(candidate)
+             if found.count > limit { found.removeFirst() }
+         }
+-        // Successful writes and navigation can report just "ok", leaving the destination on the original call.
+-        // For other tools only inspect their result, never a command or arbitrary argument.
++        // Only tools with destination semantics may supply structured links. A `url` in diagnostics is just data.
+         let namedTarget = ChangedFiles.isEditTool(tool) || tool == "desktop_preview" || tool == "browser_navigate"
+-        for object in namedTarget ? [args, result] : [result] {
++        for object in namedTarget ? [args, result] : (tool == "dev_server" ? [result] : []) {
+             for key in ["url", "preview", "target", "path", "file_path", "file", "filepath", "target_file"] {
+                 add(object[key]?.string)
+             }
+@@ -89,21 +132,16 @@ nonisolated enum PreviewSuggestion: Equatable, Hashable, Sendable {
+         if found.isEmpty, ChangedFiles.isEditTool(tool), let diff {
+             add(ChangedFiles.path(args: [:], diff: diff))
+         }
+-        // The common dev-server case is a line of terminal output, sometimes with ANSI styling or Markdown punctuation.
+-        if ["terminal", "execute_code", "process", "process_manage"].contains(tool) {
+-            for case let raw? in [output, summary] where raw.utf8.count <= 8192 {
+-                let text = raw.contains("\u{1B}") ? BackgroundProcess.cleanOutput(raw) : raw
+-                if text.contains("://") {
+-                    for match in links.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+-                        guard let range = Range(match.range, in: text) else { continue }
+-                        var address = text[range]
+-                        while let last = address.last, ".,;)}>".contains(last) { address.removeLast() }
+-                        add(String(address))
+-                    }
+-                }
+-                if text.localizedCaseInsensitiveContains(".htm") {
+-                    for file in FileLinks.bare(in: text) { add(file.path) }
+-                }
++        // Match only the address a server announces, not other links printed alongside it, nor a generated summary.
++        if canAnnounceServer(tool: tool, args: args), let output, output.utf8.count <= 8192 {
++            let text = output.contains("\u{1B}") ? BackgroundProcess.cleanOutput(output) : output
++            for line in text.split(whereSeparator: \.isNewline) {
++                let line = String(line)
++                guard let match = serverAnnouncement.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
++                      let range = Range(match.range(at: 1), in: line) else { continue }
++                var address = line[range]
++                while let last = address.last, ".,;)}>".contains(last) { address.removeLast() }
++                add(String(address))
+             }
+         }
+         return found
+diff --git a/Tests/Browser/PreviewSuggestionIntentTests.swift b/Tests/Browser/PreviewSuggestionIntentTests.swift
+new file mode 100644
+index 0000000..b720b17
+--- /dev/null
++++ b/Tests/Browser/PreviewSuggestionIntentTests.swift
+@@ -0,0 +1,72 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@MainActor
++struct PreviewSuggestionIntentTests {
++    private func suggestions(_ tool: String = "terminal", args: [String: JSONValue] = [:],
++                             result: JSONValue) -> [PreviewSuggestion] {
++        ToolPresentation.detail(args: args, argsText: nil, result: result, isError: false,
++                                inlineDiff: nil, payloadRef: nil, toolName: tool).previewSuggestions
++    }
++
++    @Test func printedCDPExampleDoesNotSuggestAPreview() {
++        #expect(suggestions(args: ["command": "printf '%s\\n' 'http://127.0.0.1:9222/json/new?https://example.com'"],
++                            result: ["output": "http://127.0.0.1:9222/json/new?https://example.com", "exit_code": 0]).isEmpty)
++    }
++
++    @Test(arguments: ["terminal", "execute_code", "process", "process_manage"])
++    func passiveOutputDoesNotEstablishPreviewIntent(_ tool: String) {
++        #expect(suggestions(tool, result: ["output": "README example: http://localhost:5173/\nhttp://localhost:3000/index.html"])
++            .isEmpty)
++        #expect(suggestions(tool, result: ["url": "http://localhost:5173/"]).isEmpty)
++    }
++
++    @Test func printedServerDocumentationIsNotAServerStart() {
++        #expect(suggestions(args: ["command": "printf '%s\\n' 'Local: http://localhost:5173'"],
++                            result: ["output": "Local: http://localhost:5173"]).isEmpty)
++        #expect(suggestions("execute_code", args: ["code": "print('Local: http://localhost:5173')"],
++                            result: ["output": "Local: http://localhost:5173"]).isEmpty)
++    }
++
++    @Test(arguments: ["printf '%s' '; npm run dev'", "printf 'hello\\nnpm run dev'", "cat <<EOF\nnpm run dev\nEOF",
++                      "echo x # npm run dev", "printf '%s' \\; npm run dev"])
++    func quotedServerCommandsDoNotEstablishIntent(_ command: String) {
++        #expect(suggestions(args: ["command": .string(command)], result: ["output": "Local: http://localhost:5173"]).isEmpty)
++    }
++
++    @Test func devServerOnlySuggestsItsAnnouncedAddress() {
++        #expect(suggestions(args: ["command": "npm run dev", "background": true], result: ["output": """
++            > vite
++            VITE ready in 123 ms
++              ➜  Local:   http://localhost:5173/
++            Documentation: http://localhost:9999/example
++            """] ) == [.web("http://localhost:5173/")])
++    }
++
++    @Test func processPollCanReportAServerAnnouncement() {
++        #expect(suggestions("process_manage", args: ["action": "poll", "session_id": "server"],
++                            result: ["output": "Listening on http://127.0.0.1:8000/"])
++            == [.web("http://127.0.0.1:8000/")])
++    }
++
++    @Test(arguments: ["http://127.0.0.1:9222/json/new?https://example.com", "http://localhost:9222/",
++                      "http://[::1]:9333/json", "http://localhost:9333/json/list", "http://localhost:9333/devtools/page/123",
++                      "http://localhost:9333/%6ason/list", "http://localhost:9333/other/../devtools/page/123"])
++    func browserControlEndpointsNeverSuggest(_ address: String) {
++        #expect(suggestions("desktop_preview", args: ["action": "open", "url": .string(address)],
++                            result: ["success": true]).isEmpty)
++        #expect(suggestions("dev_server", result: ["url": .string(address)]).isEmpty)
++        #expect(suggestions(args: ["command": "npm run dev"], result: ["output": .string("Local: \(address)")]).isEmpty)
++    }
++
++    @Test func explicitDesktopOpenStillSuggests() {
++        #expect(suggestions("desktop_preview", args: ["action": "open", "url": "http://localhost:5173/report?view=1#top"],
++                            result: ["success": true]) == [.web("http://localhost:5173/report?view=1#top")])
++    }
++
++    @Test func unreachableNoticeDoesNotClaimNavigation() {
++        #expect(PreviewTarget.unreachableNotice("http://localhost:5173/", bot: "Hermes")
++            == "This address, http://localhost:5173/, is on Hermes’s computer. It can’t be shown on this \(DeviceWord.name).")
++    }
++}
+diff --git a/Tests/Browser/PreviewSuggestionTests.swift b/Tests/Browser/PreviewSuggestionTests.swift
+index 63b20f1..3790646 100644
+--- a/Tests/Browser/PreviewSuggestionTests.swift
++++ b/Tests/Browser/PreviewSuggestionTests.swift
+@@ -14,11 +14,11 @@ struct PreviewSuggestionTests {
+     @Test func addressesPreservePortsPathsQueriesAndFragments() {
+         let output = """
+         Local: http://localhost:8080/?theme=light#top
+-        [switch](http://localhost:8080/?theme=dark#top)
+-        http://localhost:8080/?theme=dark#end
+-        http://localhost:8081/?theme=dark#end
++        Local: http://localhost:8080/?theme=dark#top
++        Local: http://localhost:8080/?theme=dark#end
++        Local: http://localhost:8081/?theme=dark#end
+         """
+-        let links = detail(result: ["stdout": .string(output), "exit_code": 0]).previewSuggestions
++        let links = detail(args: ["command": "npm run dev"], result: ["stdout": .string(output), "exit_code": 0]).previewSuggestions
+         #expect(links.map(\.target) == [
+             "http://localhost:8080/?theme=light#top", "http://localhost:8080/?theme=dark#top",
+             "http://localhost:8080/?theme=dark#end", "http://localhost:8081/?theme=dark#end",
+@@ -38,8 +38,8 @@ struct PreviewSuggestionTests {
+         Local: \u{001B}[36mhttp://localhost:5173/index.html?x=a%23b#first\u{001B}[0m
+         Saved /tmp/results.HTML and file:///tmp/my%20report.htm.
+         """
+-        #expect(detail(result: ["stdout": .string(output)]).previewSuggestions == [
+-            .web("http://localhost:5173/index.html?x=a%23b#first"), .html("/tmp/my report.htm"), .html("/tmp/results.HTML"),
++        #expect(detail(args: ["command": "npm run dev"], result: ["stdout": .string(output)]).previewSuggestions == [
++            .web("http://localhost:5173/index.html?x=a%23b#first"),
+         ])
+     }
+ 
+@@ -55,17 +55,18 @@ struct PreviewSuggestionTests {
+         }
+         let page = "http://127.0.0.1:8094/ui?source=/v1/models"
+         let output = "Checking \(api)\nLocal: \(page)\nhttp://localhost:8094/v1/chat/completions"
+-        #expect(detail(result: ["stdout": .string(output), "exit_code": 0]).previewSuggestions == [.web(page)])
++        #expect(detail(args: ["command": "npm run dev"], result: ["stdout": .string(output), "exit_code": 0]).previewSuggestions == [.web(page)])
+         #expect(detail("process", result: ["output": .string(api)]).previewSuggestions.isEmpty)
+-        #expect(detail("server", result: ["url": "https://[::1]:8094/v1/models/?list=1#top"]).previewSuggestions.isEmpty)
+-        #expect(detail(result: ["url": "http://localhost:8094/v1/models.html"]).previewSuggestions ==
++        #expect(detail("dev_server", result: ["url": "https://[::1]:8094/v1/models/?list=1#top"]).previewSuggestions.isEmpty)
++        #expect(detail("dev_server", result: ["url": "http://localhost:8094/v1/models.html"]).previewSuggestions ==
+                 [.web("http://localhost:8094/v1/models.html")])
+     }
+ 
+     @Test func unreachablePagesDoNotOfferChipsOrNotices() {
+         let page = "http://localhost:5173/ui"
+-        let result = detail(result: ["stdout": .string("Saved /tmp/report.html\nLocal: " + page)])
+-        #expect(PreviewSuggestion.recent(in: [row(["1"])], folder: nil, allowLoopback: false) { _, _ in result }
++        let saved = detail("write_file", args: ["path": "/tmp/report.html"], result: ["success": true])
++        let server = detail("dev_server", result: ["url": .string(page)])
++        #expect(PreviewSuggestion.recent(in: [row(["1", "2"])], folder: nil, allowLoopback: false) { _, id in id == "1" ? saved : server }
+                 == [.html("/tmp/report.html")])
+         #expect(PreviewTarget.automatic(page, allowLoopback: false) == nil)
+         #expect(PreviewTarget.automatic(page, allowLoopback: true) == .page(URL(string: page)!))
+@@ -89,14 +90,15 @@ struct PreviewSuggestionTests {
+         for invalid in ["javascript:bad()", "data:text/html,hi", "http://localhost.example.com/",
+                         "http://user@localhost:4321/", "http://localhost:70000/", "http://localhost:0/",
+                         "file://example.com/a.htm", "https://example.com/a.html", "//example.com/index.html"] {
+-            #expect(detail(result: ["url": .string(invalid)]).previewSuggestions.isEmpty)
++            #expect(detail("dev_server", result: ["url": .string(invalid)]).previewSuggestions.isEmpty)
+         }
+     }
+ 
+     @Test func htmlFilesResolveInsideChatFolder() {
+         let fromWrite = detail("write_file", args: ["path": "./dist/My Page.html"], result: ["success": true])
+         let fromPatch = detail("patch", result: ["success": true], diff: "--- a/start.htm\n+++ b/start.htm\n+hello")
+-        let fromURI = detail(result: ["preview": "file:///tmp/my%20page.htm"])
++        let fromURI = detail("desktop_preview", args: ["action": "open", "url": "file:///tmp/my%20page.htm"],
++                             result: ["success": true])
+         let results = ["1": fromWrite, "2": fromPatch, "3": fromURI]
+         let message = row(["1", "2", "3"])
+         let links = PreviewSuggestion.recent(in: [message], folder: "/Users/me/project") { _, call in results[call] }
+@@ -116,7 +118,7 @@ struct PreviewSuggestionTests {
+         let message = row(["1", "2", "3", "4", "5", "2"])
+         func links(_ messages: [ChatMessage]) -> [String] {
+             PreviewSuggestion.recent(in: messages, folder: nil) { _, call in
+-                detail(result: ["url": .string("http://localhost:3000/#\(call)")])
++                detail("dev_server", result: ["url": .string("http://localhost:3000/#\(call)")])
+             }.map(\.target)
+         }
+         #expect(links([message]) == ["2", "5", "4", "3"].map { "http://localhost:3000/#\($0)" })

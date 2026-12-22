@@ -80,6 +80,7 @@ export function ReportChart({ chart, title }: { chart: NonNullable<ClawRow['char
         onPointerMove={(e) => {
           if (e.pointerType === 'mouse') {
             const r = e.currentTarget.getBoundingClientRect()
+            if (r.width <= 0) return
             set(
               Math.max(
                 0,

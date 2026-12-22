@@ -114,10 +114,9 @@ function account(p: Page, r: Data, caps: Data) {
         ),
     ),
     ...rows(usage.windows).map((w) =>
-      row(
-        text(w.label) || 'Usage',
-        typeof w.usedPercent === 'number' ? w.usedPercent + '% used' : 'Unavailable',
-      ),
+      typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)
+        ? { ...row(text(w.label) || 'Usage'), allowanceLeft: 100 - w.usedPercent }
+        : row(text(w.label) || 'Usage', 'Unavailable'),
     ),
     ...profiles.map((a) =>
       row(

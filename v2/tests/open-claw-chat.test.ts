@@ -897,25 +897,64 @@ test('Snoozing hides a session until it wakes while explicit search still finds 
   assert.equal((await chat.sessions({ profile })).sessions[0].id, other)
 })
 
+test('OpenClaw never truncates an agent selector into a different profile', async () => {
+  const { chat, mock } = fixture()
+  const longest = 'a'.repeat(64)
+  mock['agents.list'] = () => ({
+    defaultId: longest,
+    agents: [longest + 'b', longest, 'K', 'ops 中文', 'Sample-2_x'].map((id) => ({ id })),
+  })
+  assert.deepEqual((await chat.roster()).map((bot) => bot.id), [longest, 'Sample-2_x'])
+})
+
 test('Explicit gateway search uses the message index alongside titles without crossing agents or duplicating results',async()=>{
  const {chat,mock,calls}=fixture(undefined,undefined,['sessions.search'])
  mock['sessions.list']=()=>({sessions:[{key:other,agentId:profile,label:'Weekend',lastMessagePreview:'Newest'}]})
- mock['sessions.search']=()=>({results:[
+ mock['sessions.search']=()=>({sessions:[{key:'global',agentId:'nova'}],results:[
    {sessionKey:other,snippet:'Weekend proofs'},
    {sessionKey:other,snippet:'Second match'},
    {sessionKey:'agent:juniper:extra',snippet:'Proof from storage'},
    {sessionKey:'agent:nova:other',snippet:'Private elsewhere'},
    {sessionId:'agent:juniper:wrong',agentId:'nova',snippet:'Wrong agent'},
+   {sessionKey:'global',snippet:'Conflicting owner'},
  ]})
  await chat.roster()
  const result=await chat.sessions({profile,query:'proof'})
- assert.deepEqual(result.sessions.map(s=>[s.title,s.preview]),[['Weekend','Weekend proofs'],['Proof from storage','Proof from storage']])
+ assert.deepEqual(
+   result.sessions.map((s) => [s.title, s.preview, (s as { snippetTitle?: boolean }).snippetTitle]),
+   [
+     ['Weekend', 'Weekend proofs', undefined],
+     ['Proof from storage', 'Proof from storage', true],
+   ],
+ )
  assert.deepEqual((await chat.sessions({profile})).sessions.map(s=>s.preview),['Newest'])
  await chat.sessions({profile,query:'proof',scope:'archived'})
  await chat.sessions({profile,query:'proof',cursor:'3'})
- assert.deepEqual(calls.filter(c=>c.method==='sessions.search').map(c=>c.params),[{query:'proof',agentId:profile,limit:25}])
+ const expected={query:'proof',scope:{agentId:profile,includeGlobal:true},limit:25}
+ const searches=()=>calls.filter(c=>c.method==='sessions.search').map(c=>c.params)
+ assert.deepEqual(searches(),[expected])
  mock['sessions.search']=()=>{throw Error('Index unavailable')}
  assert.equal((await chat.sessions({profile,query:'proof'})).sessions.length,1)
+ assert.deepEqual(searches(),[expected,expected])
+})
+
+test('A secondary agent cannot search global transcripts or use a foreign session owner', async () => {
+  const { chat, mock, calls } = fixture(undefined, undefined, ['sessions.search'])
+  mock['sessions.list'] = () => ({ sessions: [] })
+  mock['sessions.search'] = () => ({
+    sessions: [{ key: 'agent:nova:wrong', agentId: profile }],
+    results: [
+      { sessionKey: 'agent:nova:note', snippet: 'Proof' },
+      { sessionKey: 'agent:nova:wrong', snippet: 'Other' },
+      { sessionKey: 'global', snippet: 'Private' },
+      { sessionKey: sid, agentId: 'nova', snippet: 'Conflicting key' },
+    ],
+  })
+  await chat.roster()
+  const result = await chat.sessions({ profile: 'nova', query: 'proof' })
+  assert.deepEqual(result.sessions.map((s) => s.id), ['agent:nova:note'])
+  assert.deepEqual(calls.filter((c) => c.method === 'sessions.search').map((c) => c.params),
+    [{ query: 'proof', scope: { agentId: 'nova' }, limit: 25 }])
 })
 
 test('Plugin and system requests stay review-only and bound to their kind, expiry and agent',async()=>{
@@ -1291,4 +1330,360 @@ test('roster resolves gateway image references in bounded batches and ignores fo
   assert.equal(a.calls.filter(c=>c.method==='agent.identity.get').length,9)
   assert.equal(bots.filter(b=>b.avatarRevision).length,8)
   assert.equal(bots.find(b=>b.id==='bot1')?.photo,false)
+})
+
+test('OpenClaw history hides silentTurnActivity rows while preserving restored rows and physical offsets', async () => {
+  const { chat, mock } = fixture()
+  await chat.roster()
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    sessionId: 'silent-1',
+    messages: [
+      { role: 'user', content: 'Heartbeat check', __openclaw: { seq: 1, silentTurnActivity: true } },
+      {
+        role: 'assistant',
+        content: [{ type: 'toolCall', name: 'check_inbox', id: 'c1', arguments: {} }],
+        __openclaw: { seq: 2, silentTurnActivity: true },
+      },
+      { role: 'toolResult', toolCallId: 'c1', content: '0 unread', __openclaw: { seq: 3, silentTurnActivity: true } },
+      { role: 'user', content: 'What is on the schedule?', __openclaw: { seq: 4 } },
+      { role: 'assistant', content: 'Lunch at noon.', __openclaw: { seq: 5, silentTurnActivity: false } },
+    ],
+    totalMessages: 10,
+    nextOffset: 5,
+    hasMore: true,
+  })
+  const opened = await chat.open(base)
+  assert.deepEqual(
+    opened.rows.map((r) => [r.role, r.text]),
+    [
+      ['user', 'What is on the schedule?'],
+      ['assistant', 'Lunch at noon.'],
+    ],
+  )
+  assert.doesNotMatch(JSON.stringify(opened.rows), /Heartbeat|check_inbox|0 unread/)
+  assert.equal(opened.next, '5')
+})
+
+test('OpenClaw model catalog and reasoning selection allow advertised adaptive and persistent levels only', async () => {
+  const { chat, calls, mock } = fixture()
+  mock['models.list'] = () => ({
+    models: [
+      {
+        id: 'openai/gpt-6.3-astra',
+        provider: 'openai',
+        reasoning: true,
+        thinkingLevels: [{ id: 'off' }, { id: 'high' }, { id: 'persistent' }],
+      },
+      {
+        id: 'google/gemini-2.5-pro',
+        provider: 'google',
+        reasoning: true,
+        thinkingLevels: ['off', 'adaptive'],
+      },
+    ],
+  })
+  await chat.roster()
+  const opened = await chat.open(base)
+  const options = await chat.rpc(profile, 'model.options', { session_id: sid })
+  assert.ok('providers' in options && options.providers)
+  const openai = options.providers.find((p) => p.slug === 'openai')
+  const google = options.providers.find((p) => p.slug === 'google')
+  assert.deepEqual(openai?.capabilities?.['gpt-6.3-astra']?.reasoning_efforts, ['none', 'high', 'persistent'])
+  assert.deepEqual(google?.capabilities?.['gemini-2.5-pro']?.reasoning_efforts, ['none', 'adaptive'])
+
+  await assert.rejects(
+    chat.modelChange({
+      ...base,
+      generation: opened.generation,
+      revision: opened.revision!,
+      action: 'model',
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      effort: 'adaptive',
+    }),
+    /reasoning effort/,
+  )
+  await chat.modelChange({
+    ...base,
+    generation: opened.generation,
+    revision: opened.revision!,
+    action: 'model',
+    provider: 'openai',
+    model: 'gpt-6.3-astra',
+    effort: 'persistent',
+  })
+  assert.equal(calls.at(-1)?.params.thinkingLevel, 'persistent')
+
+  const refreshed = await chat.open(base)
+  await chat.modelChange({
+    ...base,
+    generation: refreshed.generation,
+    revision: refreshed.revision!,
+    action: 'model',
+    provider: 'google',
+    model: 'gemini-2.5-pro',
+    effort: 'adaptive',
+  })
+  assert.equal(calls.at(-1)?.params.thinkingLevel, 'adaptive')
+})
+
+test('chat.abort no-active-run refreshes history before clearing stale run state and never auto-resends', async () => {
+  for (const abortResponse of [
+    { aborted: false },
+    { ok: true, status: 'no-active-run' },
+    { ok: true, abortedRunId: null },
+  ]) {
+    const { chat, calls, mock, events } = fixture()
+    await chat.roster()
+    await chat.open(base)
+    const sent = await chat.send(send)
+    mock['chat.abort'] = () => abortResponse
+    mock['chat.history'] = () => ({
+      sessionKey: sid,
+      sessionId: 'backing-1',
+      messages: [{ role: 'assistant', content: 'Already finished.' }],
+      sessionInfo: { hasActiveRun: false },
+    })
+    events.length = 0
+    const beforeHistoryCalls = calls.filter((c) => c.method === 'chat.history').length
+    const res = await chat.rpc(profile, 'session.interrupt', {
+      session_id: sid,
+      execution_generation: sent.generation,
+    })
+    assert.deepEqual(res, { status: 'not_interrupted', interrupted: false })
+    assert.equal(calls.filter((c) => c.method === 'chat.history').length, beforeHistoryCalls + 1)
+    assert.equal(calls.filter((c) => c.method === 'chat.send').length, 1)
+    assert.ok(events.some((e) => e.kind === 'chat' && e.type === 'session.replay_gap' && e.sid === sid))
+    // Stale run was cleared after fresh history confirmed hasActiveRun: false, so sending a new user turn works.
+    const next = await chat.send({ ...send, id: 'sample-2', text: 'Next message' })
+    assert.equal(next.status, 'started')
+    chat.close()
+  }
+
+  // If the follow-up chat.history read fails, do not blindly clear the active run.
+  const { chat, mock } = fixture()
+  await chat.roster()
+  await chat.open(base)
+  const sent = await chat.send(send)
+  mock['chat.abort'] = () => ({ status: 'no-active-run' })
+  mock['chat.history'] = () => {
+    throw Error('history unavailable')
+  }
+  await assert.rejects(
+    chat.rpc(profile, 'session.interrupt', { session_id: sid, execution_generation: sent.generation }),
+    /history unavailable/,
+  )
+  await assert.rejects(chat.send({ ...send, id: 'sample-blocked', text: 'Still active' }), /Wait/)
+})
+
+test('OpenClaw roster enforces strict 64-character agentId ceiling', async () => {
+  const ok64 = 'a'.repeat(64)
+  const tooLong65 = 'b'.repeat(65)
+  const { chat, mock } = fixture()
+  mock['agents.list'] = () => ({
+    defaultId: ok64,
+    mainKey: 'main',
+    agents: [{ id: ok64, name: 'Sixty Four' }, { id: tooLong65, name: 'Too Long' }],
+  })
+  const bots = await chat.roster()
+  assert.deepEqual(
+    bots.map((b) => b.id),
+    [ok64],
+  )
+})
+
+test('sessions.search excludes conflicting owners across results and metadata and rejects empty or null agentId', async () => {
+  const { chat, mock, event, events } = fixture(undefined, ['operator.read', 'operator.write'], ['sessions.search', 'session.reactions.list', 'progressCard.get'])
+  mock['sessions.list'] = () => ({
+    sessions: [
+      { key: other, label: 'Shared without owner' },
+      { key: 'agent:juniper:null-owner', agentId: null, label: 'Null owner' },
+      { key: 'agent:juniper:empty-owner', agentId: '', label: 'Empty owner' },
+      { key: 'agent:juniper:valid', agentId: profile, label: 'Valid' },
+    ],
+  })
+  mock['sessions.search'] = () => ({
+    sessions: [{ key: 'global', agentId: null }],
+    results: [
+      { sessionKey: other, agentId: 'nova', snippet: 'Foreign hit' },
+      { sessionKey: 'global', snippet: 'Null-excluded global' },
+      { sessionKey: 'agent:juniper:null-result', agentId: null, snippet: 'Null hit' },
+      { sessionKey: 'agent:juniper:empty-result', agentId: '', snippet: 'Empty hit' },
+      { sessionKey: 'agent:juniper:valid', snippet: 'Valid hit' },
+    ],
+  })
+  await chat.roster()
+  const found = await chat.sessions({ profile, query: 'hit' })
+  assert.deepEqual(found.sessions.map((s) => s.id), ['agent:juniper:valid'])
+
+  for (const badAgent of ['', null]) {
+    mock['chat.history'] = () => ({ sessionKey: sid, agentId: badAgent, messages: [] })
+    await assert.rejects(chat.open(base), /changed/)
+  }
+  mock['chat.history'] = () => ({ sessionKey: sid, sessionId: 'backing-1', messages: [{ id: 'm1', role: 'assistant', content: 'Hi' }] })
+  mock['session.reactions.list'] = () => ({ sessionKey: sid, agentId: '', reactions: [{ messageId: 'm1', author: 'user', emoji: '👍' }] })
+  assert.equal((await chat.open(base)).rows[0].reaction, undefined)
+
+  events.length = 0
+  event('chat', { state: 'delta', sessionKey: sid, runId: 'bad-null', agentId: null, deltaText: 'leak' })
+  event('chat', { state: 'delta', sessionKey: sid, runId: 'bad-empty', agentId: '', deltaText: 'leak' })
+  event('chat', { state: 'delta', sessionKey: sid, runId: 'bad-data', data: { agentId: '' }, deltaText: 'leak' })
+  event('exec.approval.requested', { id: 'bad-apr', sessionKey: sid, agentId: null, request: { command: 'echo x' }, expiresAtMs: Date.now() + 60000 })
+  event('exec.approval.requested', { id: 'bad-apr-2', sessionKey: sid, request: { command: 'echo x', agentId: '' }, expiresAtMs: Date.now() + 60000 })
+  assert.deepEqual(events, [])
+  await assert.rejects(chat.rpc(profile, 'cron.manage', {}), /not supported/i)
+})
+
+test('readSection enforces operator grants before sending RPCs', async () => {
+  const empty = fixture(undefined, [], ['device.pair.list', 'node.list'])
+  await empty.chat.roster()
+  await assert.rejects(empty.chat.readSection({ profile, section: 'devices' }), /permissions/)
+  await assert.rejects(empty.chat.readSection({ profile, section: 'nodes' }), /permissions/)
+  assert.ok(empty.calls.every((c) => ['agents.list', 'sessions.list'].includes(c.method)))
+
+  const pairingOnly = fixture(undefined, ['operator.pairing'], ['device.pair.list', 'node.list'])
+  pairingOnly.mock['device.pair.list'] = () => ({ paired: [{ displayName: 'Desk' }] })
+  await pairingOnly.chat.roster()
+  assert.deepEqual(await pairingOnly.chat.readSection({ profile, section: 'devices' }), [{ name: 'Desk', detail: '' }])
+  await assert.rejects(pairingOnly.chat.readSection({ profile, section: 'nodes' }), /permissions/)
+})
+
+test('concurrent idle chat.send calls are rejected during attachment preparation and in-flight submit', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-openclaw-race-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const files = new Files(dir, true)
+  const filePath = join(dir, 'note.txt')
+  writeFileSync(filePath, 'Sample')
+  const picked = await files.pick(filePath)
+  const reading = hold()
+  const releaseRead = hold()
+  const readBytes = files.bytesFor.bind(files)
+  files.bytesFor = async (file) => {
+    reading.resolve()
+    await releaseRead.promise
+    return readBytes(file)
+  }
+
+  const { chat, mock, calls } = fixture(files)
+  await chat.roster()
+  await chat.open(base)
+  const sending = hold()
+  const releaseSend = hold()
+  mock['chat.send'] = async (params) => {
+    sending.resolve()
+    await releaseSend.promise
+    return { status: 'started', runId: params.idempotencyKey }
+  }
+  const first = chat.send({ ...send, id: 'race-1', files: [picked] })
+  await reading.promise
+  await assert.rejects(chat.send({ ...send, id: 'race-2' }), /finish sending/)
+  releaseRead.resolve()
+  await sending.promise
+  await assert.rejects(chat.send({ ...send, id: 'race-3' }), /finish sending/)
+  releaseSend.resolve()
+  assert.equal((await first).status, 'started')
+  assert.equal(calls.filter((c) => c.method === 'chat.send').length, 1)
+})
+
+test('cancelling an existing-chat upload immediately releases preparing while keeping late-result cancellation checks', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-openclaw-cancel-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const files = new Files(dir, true)
+  const filePath = join(dir, 'draft.txt')
+  writeFileSync(filePath, 'Sample')
+  const picked = await files.pick(filePath)
+  const reading = hold()
+  const releaseRead = hold()
+  let reads = 0
+  const readBytes = files.bytesFor.bind(files)
+  files.bytesFor = async (file) => {
+    reads++
+    if (reads === 1) {
+      reading.resolve()
+      await releaseRead.promise
+    }
+    return readBytes(file)
+  }
+  const { chat, calls } = fixture(files)
+  await chat.roster()
+  await chat.open(base)
+  const uploads = new Uploads()
+  const firstReq = { ...send, id: 'cancel-1', files: [picked], uploadAttempt: 'attempt-1' }
+  const first = uploads.prepare(firstReq, (upload) => chat.send(firstReq, undefined, upload))
+  await reading.promise
+  assert.equal(uploads.cancel({ profile, id: firstReq.id, attempt: 'attempt-1' }), true)
+  await assert.rejects(first, /cancelled before sending/)
+  // Resend immediately with the same message ID BEFORE the suspended bytesFor() resolves.
+  const secondReq = { ...send, id: 'cancel-1', text: 'Retry after cancel', files: [] }
+  assert.equal((await chat.send(secondReq)).status, 'started')
+  // Now resolve the stale read and verify it never submits a second chat.send.
+  releaseRead.resolve()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.deepEqual(
+    calls.filter((c) => c.method === 'chat.send').map((c) => c.params.message),
+    ['Retry after cancel'],
+  )
+})
+
+test('roster drops cached global when primary disappears and live refresh falls back to the first bot', async () => {
+  const { chat, mock, event, events } = fixture()
+  mock['sessions.list'] = () => ({ sessions: [{ key: 'global', label: 'Global' }] })
+  await chat.roster()
+  assert.equal((await chat.sessions({ profile })).sessions.some((s) => s.id === 'global'), true)
+  mock['agents.list'] = () => ({ defaultId: 'missing', agents: [{ id: 'nova', name: 'Nova' }] })
+  await chat.roster()
+  events.length = 0
+  event('sessions.changed', {})
+  event('config.changed', {})
+  assert.deepEqual(
+    events.filter((e) => e.kind === 'refresh').map((e) => e.profile),
+    ['nova', 'nova'],
+  )
+  await assert.rejects(chat.rename({ profile: 'nova', sid: 'global', title: 'Renamed' }), /changed/)
+})
+
+test('trailing whitespace before a tool call does not re-emit pre-tool text on final frame', async () => {
+  const { chat, frame, event, events, drain } = fixture()
+  await chat.roster()
+  let thread = { ...emptyThread(profile), ...(await chat.open(base)) }
+  await chat.send(send)
+  frame('delta', { seq: 1, deltaText: 'Checking. ' })
+  event('agent', { runId: send.id, stream: 'tool', data: { phase: 'start', toolCallId: 't1', name: 'read' } })
+  frame('final', { message: { content: 'Checking.' } })
+  const complete = events.find((e) => e.kind === 'chat' && e.type === 'message.complete')
+  assert.ok(complete?.kind === 'chat')
+  assert.equal(complete.payload.text, '')
+  thread = drain(thread)
+  assert.deepEqual(
+    thread.rows.filter((r) => r.role === 'assistant').map((r) => r.text.trim()),
+    ['Checking.'],
+  )
+})
+
+test('patch preserves returned sessionId and restore clears readonly on writable chats', async () => {
+  const { chat, mock, calls } = fixture()
+  mock['sessions.list'] = () => ({ sessions: [{ key: other, label: 'Draft' }] })
+  mock['sessions.patch'] = ({ key, archived }) => ({ key, ok: true, entry: { sessionId: 'server-sid', archived } })
+  await chat.roster()
+  const page = await chat.sessions({ profile })
+  await chat.sessionAction({ profile, sid: other, action: 'pin', listed: reviewStamp(page.sessions[0]) })
+  mock['sessions.patch'] = ({ key, archived }) => ({ key, ok: true, entry: { sessionId: '', archived } })
+  await chat.sessionAction({ profile, sid: other, action: 'archive', listed: reviewStamp(page.sessions[0]) })
+  assert.equal(calls.at(-1)?.params.expectedSessionId, 'server-sid')
+  mock['chat.history'] = () => ({ sessionKey: other, messages: [] })
+  await chat.open({ profile, sid: other })
+  await assert.rejects(chat.send({ ...send, sid: other }), /Restore/)
+  await chat.sessionAction({ profile, sid: other, action: 'restore', listed: reviewStamp(page.sessions[0]) })
+  assert.equal(calls.at(-1)?.params.expectedSessionId, 'server-sid')
+  assert.equal((await chat.send({ ...send, sid: other, id: 'after-restore' })).status, 'started')
+})
+
+test('empty authorized roster rejects with NO_AGENTS code', async () => {
+  const { chat, mock } = fixture()
+  mock['agents.list'] = () => ({ agents: [] })
+  await assert.rejects(chat.roster(), (err: unknown) => {
+    assert.equal((err as { code?: string }).code, 'NO_AGENTS')
+    return true
+  })
 })

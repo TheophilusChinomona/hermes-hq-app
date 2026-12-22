@@ -9,6 +9,8 @@ const clean = (v: unknown) => maskSecrets(string(v)).trim().slice(0, 4000)
 const rows = (v: unknown) => (Array.isArray(v) ? v.slice(0, 500).map(record) : [])
 const line = (...v: unknown[]) => v.map(clean).filter(Boolean).join(' · ')
 const flag = (v: unknown, on: string, off: string) => (typeof v === 'boolean' ? (v ? on : off) : '')
+const wrongAgent = (value: unknown, agentId: string) => value !== undefined && value !== agentId
+const agentChanged = 'This section changed. Refresh and try again.'
 // The sidebar needs percentages and reset times only. Keep provider
 // credentials, raw errors and the full gateway response in the main process.
 export function openClawLimits(status: unknown, now = Date.now()) {
@@ -77,15 +79,11 @@ export async function clawSection(
         ),
       )
     case 'usage':
-      return rows((await request('usage.status')).providers).map((p) =>
-        detail(
-          string(p.displayName) || string(p.provider),
-          p.plan,
-          ...rows(p.windows).map((w) =>
-            typeof w.usedPercent === 'number' ? line(w.label, w.usedPercent + '% used') : '',
-          ),
-        ),
-      )
+      return rows((await request('usage.status')).providers).map((p) => ({
+        ...detail(string(p.displayName) || string(p.provider), p.plan),
+        allowances: rows(p.windows).flatMap(w => typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)
+          ? [{label: clean(w.label), left: 100 - w.usedPercent}] : []),
+      }))
     case 'logs': {
       const data = await request('logs.tail', { limit: 100 })
       if (!Array.isArray(data.lines)) return []
@@ -107,15 +105,20 @@ export async function clawSection(
       const v = await request('tts.status')
       return [detail('Text to speech', flag(v.enabled, 'Enabled', 'Disabled'), v.provider, v.auto)]
     }
-    case 'skills':
-      return rows((await request('skills.status', agent)).skills).map((s) =>
-        detail(
-          string(s.name),
-          s.description,
-          flag(s.disabled, 'Disabled', 'Enabled'),
-          flag(s.eligible, 'Ready', 'Missing requirements'),
-        ),
-      )
+    case 'skills': {
+      const r = await request('skills.status', agent)
+      if (wrongAgent(r.agentId, agentId)) throw Error(agentChanged)
+      return rows(r.skills)
+        .filter((s) => !wrongAgent(s.agentId, agentId))
+        .map((s) =>
+          detail(
+            string(s.name),
+            s.description,
+            flag(s.disabled, 'Disabled', 'Enabled'),
+            flag(s.eligible, 'Ready', 'Missing requirements'),
+          ),
+        )
+    }
     case 'plugins': {
       const result = await request('plugins.list')
       return rows(result.plugins ?? result.items)
@@ -140,10 +143,14 @@ export async function clawSection(
       if (typeof query !== 'string' || !query.trim() || query.length > 500)
         throw Error('Enter a memory search up to 500 characters.')
       const r = await request('memory.search', { agentId, query: query.trim(), maxResults: 30 })
-      return rows(r.results).map((m) => detail(string(m.path) || 'Memory', m.snippet))
+      if (wrongAgent(r.agentId, agentId)) throw Error(agentChanged)
+      return rows(r.results)
+        .filter((m) => !wrongAgent(m.agentId, agentId))
+        .map((m) => detail(string(m.path) || 'Memory', m.snippet))
     }
     case 'dreams': {
       const diary = await request('doctor.memory.dreamDiary', agent)
+      if (wrongAgent(diary.agentId, agentId)) throw Error(agentChanged)
       return diary.found === false
         ? []
         : [{ name: 'Dream diary', detail: maskSecrets(string(diary.content)).slice(0, 64000) }]
@@ -164,15 +171,22 @@ export async function clawSection(
         ),
       )
     case 'files': {
-      const files = rows((await request('agents.files.list', agent)).files).filter((f) =>
-        /^[\w.-]+\.md$/i.test(string(f.name)),
+      const listed = await request('agents.files.list', agent)
+      if (wrongAgent(listed.agentId, agentId)) throw Error(agentChanged)
+      const files = rows(listed.files).filter((f) =>
+        !wrongAgent(f.agentId, agentId) && /^[\w.-]+\.md$/i.test(string(f.name)),
       )
       if (query !== undefined) {
         if (typeof query !== 'string' || !files.some((f) => !f.missing && f.name === query))
           throw Error('Choose an available agent file.')
         const response = await request('agents.files.get', { agentId, name: query })
         const f = record(response.file ?? response)
-        if ((f.name && f.name !== query) || typeof f.content !== 'string')
+        if (
+          wrongAgent(response.agentId, agentId) ||
+          wrongAgent(f.agentId, agentId) ||
+          (f.name && f.name !== query) ||
+          typeof f.content !== 'string'
+        )
           throw Error('This file changed. Refresh the list.')
         return [{ name: query, detail: maskSecrets(f.content).slice(0, 128000) }]
       }

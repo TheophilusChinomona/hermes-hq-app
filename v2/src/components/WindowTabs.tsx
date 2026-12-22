@@ -57,6 +57,7 @@ export const WindowTabs = memo(function WindowTabs() {
   const threads = get().threads
   const bots = useHQ((s) => s.bots)
   const prefs = useHQ((s) => s.prefs)
+  const sideUnread = useHQ(s => s.sideUnread)
   const recording = useHQ((s) => s.recording)
   const readOnly = useHQ((s) => s.host?.readOnly)
   const pending = useSessionChanges((s) => s.pending)
@@ -94,7 +95,7 @@ export const WindowTabs = memo(function WindowTabs() {
               : ''
           : thread?.running
             ? 'Working'
-            : (side ? thread?.unread : bot && hasUnread(bot, prefs))
+            : (side ? thread?.unread || (tab.sid && sideUnread.get(tab.profile)?.has(tab.sid)) : bot && hasUnread(bot, prefs))
               ? 'Unread'
               : ''
     return [{ tab, id, side, name, owner, gateway, status }]
@@ -115,7 +116,7 @@ export const WindowTabs = memo(function WindowTabs() {
     focusTab(items.findIndex((item) => item.id === returnFocus.current))
     returnFocus.current = undefined
   }, [local, shared])
-  useLayoutEffect(() => updateTabLabels(tabs), [bots, threadSignature, local, shared, prefs, recording])
+  useLayoutEffect(() => updateTabLabels(tabs), [bots, threadSignature, local, shared, prefs, recording, sideUnread])
 
   function close(index: number, mode: CloseMode = 'one') {
     const anchor = items[index]

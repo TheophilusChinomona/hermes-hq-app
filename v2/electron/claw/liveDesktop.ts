@@ -194,6 +194,16 @@ export function viewerPacket(data: Buffer) {
     case 3:
     case 150:
       return data.length === 10
+    case 6: {
+      if (data.length < 12 || data[1] !== 0 || data[2] !== 0 || data[3] !== 0) return false
+      const len = data.readInt32BE(4)
+      if (len >= 0 || -len < 4 || -len > 64 || data.length !== 8 - len) return false
+      const flags = data.readUInt32BE(8)
+      if ((flags & 0x01000000) === 0 || (flags & 0x00ffff00) !== 0) return false
+      let formats = 0
+      for (let bits = flags & 0xff; bits; bits &= bits - 1) formats++
+      return -len === 4 + formats * 4
+    }
     case 248:
       return data.length >= 9 && data.length === 9 + data[8]
     default:

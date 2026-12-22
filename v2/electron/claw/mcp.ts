@@ -63,6 +63,7 @@ export function splitArguments(value: string) {
   return args
 }
 const validName = (name: string) => validKey(name) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)
+const validNewName = (name: string) => validKey(name) && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(name)
 const servers = (base: Config) => record(at(base.value, 'mcp', 'servers'))
 const path = (name: string, fields: Data | null) => pathPatch(['mcp', 'servers', name], fields)
 const editor = (p: Page, base: Config, stdio: boolean, name = '') => {
@@ -79,24 +80,34 @@ const editor = (p: Page, base: Config, stdio: boolean, name = '') => {
     (key) => existing[key] != null,
   )
   const keepArgs = stdio && command && editing && Array.isArray(existing.args)
+  const dotted = name.includes('.')
   const build = (v: Values) => {
     const key = name || v.name
-    if (!validName(key))
+    if (!name ? !validNewName(key) : !validName(key))
       throw Error(
-        'Start the server name with a letter or number. Use only letters, numbers, dots, hyphens or underscores.',
+        name
+          ? 'Start the server name with a letter or number. Use only letters, numbers, dots, hyphens or underscores.'
+          : 'Start the server name with a letter or number. Use only letters, numbers, hyphens or underscores.',
       )
     if (!name && Object.hasOwn(servers(base), key))
       throw Error('This server already exists. Open the existing entry to change it.')
     const fields: Data = {}
     const paths: string[] = []
-    const replaceArgs = () => paths.push('mcp.servers.' + key + '.args')
+    const replaceArgs = () => {
+      if (dotted)
+        throw Error(
+          'Server names containing dots cannot safely replace or clear nested lists here. Edit this server on the gateway.',
+        )
+      paths.push('mcp.servers.' + key + '.args')
+    }
     if (stdio) {
       if (v.target) fields.command = v.target
       else if (!target) throw Error('Enter the command to launch.')
       if (keepArgs && v.mode === 'keep' && v.args) throw Error('Choose Replace to use the new arguments.')
-      if (!keepArgs || v.mode !== 'keep') {
+      if (dotted && v.args) replaceArgs()
+      if (!dotted && (!keepArgs || v.mode !== 'keep')) {
         const args = splitArguments(v.args || '')
-        if (args.length || editing) {
+        if (args.length || (editing && Array.isArray(existing.args))) {
           fields.args = args.length ? args : null
           replaceArgs()
         }
@@ -129,8 +140,12 @@ const editor = (p: Page, base: Config, stdio: boolean, name = '') => {
       for (const key of storedAccess) fields[key] = null
       if (!Object.hasOwn(fields, 'auth')) fields.auth = null
     }
-    if (moved && keepArgs && v.mode === 'keep')
-      throw Error('Choose Replace or clear when changing the command so hidden arguments stay private.')
+    if (moved && keepArgs && (dotted || v.mode === 'keep'))
+      throw Error(
+        dotted
+          ? 'Server names containing dots cannot change command while keeping saved arguments here. Edit this server on the gateway.'
+          : 'Choose Replace or clear when changing the command so hidden arguments stay private.',
+      )
     return { value: path(key, fields), paths }
   }
   return p.edit(
@@ -167,7 +182,7 @@ const editor = (p: Page, base: Config, stdio: boolean, name = '') => {
             ),
           ]
         : []),
-      ...(stdio
+      ...(stdio && !dotted
         ? [
             ...(keepArgs
               ? [
@@ -188,7 +203,9 @@ const editor = (p: Page, base: Config, stdio: boolean, name = '') => {
               private: true,
             },
           ]
-        : [
+        : stdio
+          ? []
+          : [
             pick(
               'transport',
               'Transport',
@@ -254,12 +271,10 @@ async function configuration(p: Page, base: Config) {
       .map(([name, raw]) => {
         const d = record(raw)
         const on = d.enabled !== false
+        const dotted = name.includes('.')
         const host = URL.parse(text(d.url))
         const stdio = !!d.command
-        const paths = [
-          'mcp.servers.' + name,
-          ...listPaths(d, 'mcp.servers.' + name),
-        ]
+        const paths = dotted ? [] : ['mcp.servers.' + name, ...listPaths(d, 'mcp.servers.' + name)]
         const oauth =
           on &&
           d.auth === 'oauth' &&
@@ -275,9 +290,10 @@ async function configuration(p: Page, base: Config) {
             d.sslVerify === false ? 'TLS verification off' : d.clientCert || d.clientKey ? 'Mutual TLS' : '',
             d.toolFilter ? 'Filtered tools' : '',
             d.supportsParallelToolCalls ? 'Parallel calls' : '',
+            dotted ? 'Edit nested lists and remove on the gateway' : '',
           ),
           editor(p, base, stdio, name),
-          editor(p, base, !stdio, name),
+          !dotted && editor(p, base, !stdio, name),
           patch(
             p,
             base,
@@ -289,16 +305,17 @@ async function configuration(p: Page, base: Config) {
             true,
           ),
           oauth && frameLink(p, 'config.get', '/settings/mcp', 'MCP sign-in for ' + name, 'Sign in'),
-          patch(
-            p,
-            base,
-            'Remove server',
-            'Remove the server and all saved settings for ' + name + '.',
-            [],
-            () => path(name, null),
-            () => paths,
-            true,
-          ),
+          !dotted &&
+            patch(
+              p,
+              base,
+              'Remove server',
+              'Remove the server and all saved settings for ' + name + '.',
+              [],
+              () => path(name, null),
+              () => paths,
+              true,
+            ),
         )
       }),
   )

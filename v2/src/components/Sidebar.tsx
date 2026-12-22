@@ -147,8 +147,8 @@ function unreadSideChats(threads: ReturnType<typeof threadMeta>) {
 }
 
 export function botStatusActions(bot: Bot, inChat = false): Action[] {
-  const { prefs, threads } = get()
-  const unread = hasUnread(bot, prefs) || hasUnreadSideChat(bot.id, threads)
+  const { prefs, threads, host } = get()
+  const unread = hasUnread(bot, prefs) || get().sideUnread.has(bot.id) || hasUnreadSideChat(bot.id, threads)
   const target = bot.members ? 'group' : 'Bot'
   return [
     {
@@ -157,7 +157,7 @@ export function botStatusActions(bot: Bot, inChat = false): Action[] {
       action: () => (unread ? markSeen(bot.id, Date.now(), true) : markUnread(bot.id)),
     },
     ...botMuteActions(bot),
-    ...(bot.id !== 'default' && !bot.primary ? [pinAction(bot)] : []),
+    ...(!bot.primary && (isOpenClaw(host) || bot.id !== 'default') ? [pinAction(bot)] : []),
   ]
 }
 
@@ -185,7 +185,8 @@ function botActions(bot: Bot): Action[] {
       { label: 'Chat history', icon: navigationIcons.history, action: () => modal('sessions', bot.id) },
     )
     if(isOpenClaw(host)){
-      details.push({label:'Agent settings and files',leading:<navigationIcons.advanced className="setting-mark" size={18}/>,action:()=>openAgent('system','agentFiles',bot.id)})
+      if (canOpenAgent(host, 'system', 'agentFiles') && host?.clawCatalogs?.agentFiles)
+        details.push({label:'Agent settings and files',leading:<navigationIcons.advanced className="setting-mark" size={18}/>,action:()=>openAgent('system','agentFiles',bot.id)})
       if (workRoute(host, 'jobs'))
         details.push({ label: 'Scheduled jobs', icon: navigationIcons.jobs, action: () => openWork('jobs', bot.id) })
     }
@@ -202,7 +203,7 @@ function botActions(bot: Bot): Action[] {
     if (!bot.hidden) organize.push(chatModeMenu(bot, prefs))
   }
   const visibility: Action[] = []
-  if (bot.id !== 'default' && !bot.primary) {
+  if (!bot.primary && (isOpenClaw(host) || bot.id !== 'default')) {
     organize.push({
       label: 'Move to section',
       icon: FolderInput,
@@ -232,8 +233,8 @@ function botActions(bot: Bot): Action[] {
   }
   return menuGroups(details, botStatusActions(bot), organize, visibility)
 }
-function orderedPins(visible: Bot[], order: string[]) {
-  const main = visible.find(b=>b.primary)?.id ?? 'default'
+function orderedPins(visible: Bot[], order: string[], claw: boolean) {
+  const main = visible.find(b=>b.primary)?.id ?? (claw ? 'main' : 'default')
   return pinnedTiles(visible, true, (b) => b.id, [main, ...order.filter((id) => id !== main)])
 }
 
@@ -265,6 +266,7 @@ const BotPortrait = memo(function BotPortrait({ bot, tile, unread, main }: { bot
   return (
     <span className="bot-portrait">
       {bot.members ? <GroupFace bot={bot} size={size} /> : <Face bot={portrait} working={working} pose={pose} size={size} />}
+      {tile && working && unread && <span className="unread-dot" />}
       {(unread || working || main) && (
         <span aria-hidden="true" className={`badge ${working ? 'busy' : !unread ? 'main-star' : ''}`}>
           {!working && !unread ? '★' : ''}
@@ -277,14 +279,18 @@ const BotPortrait = memo(function BotPortrait({ bot, tile, unread, main }: { bot
 const BotRow = memo(function BotRow({
   bot,
   main,
+  claw,
   tile,
+  menuOpen,
   open,
   drop,
 }: {
   bot: Bot
   main: boolean
+  claw: boolean
   tile?: boolean
-  open: (at: MenuPoint, items: Action[]) => void
+  menuOpen?: boolean
+  open: (at: MenuPoint, items: Action[], creation?: boolean, botId?: string) => void
   drop: (e: DragEvent, bot: Bot) => void
 }) {
   const muted = useHQ((s) => isMuted(s.prefs, bot.id))
@@ -304,7 +310,7 @@ const BotRow = memo(function BotRow({
       }
     }),
   )
-  const sideUnread = useHQ((s) => unreadSideChats(threadMeta(s)).has(bot.id))
+  const sideUnread = useHQ((s) => s.sideUnread.has(bot.id) || unreadSideChats(threadMeta(s)).has(bot.id))
   const unread = ownUnread || sideUnread
   const swipe = useBotSwipe(() => modal('sessions', bot.id))
   const working = rowState.running || rowState.cardActive
@@ -325,12 +331,17 @@ const BotRow = memo(function BotRow({
   const more = (e: MouseEvent<HTMLElement>) => {
     e.preventDefault()
     e.stopPropagation()
-    open(e.type === 'contextmenu' ? { x: e.clientX, y: e.clientY } : anchor(e, false, true), botActions(bot))
+    open(
+      e.type === 'contextmenu' ? { x: e.clientX, y: e.clientY } : anchor(e, false, true),
+      botActions(bot),
+      false,
+      e.type === 'click' ? bot.id : undefined,
+    )
   }
   return (
     <><div
       className={`bot-entry ${tile ? 'tile' : ''} ${active ? 'selected' : ''} ${unread ? 'unread' : ''}`}
-      draggable={!bot.primary && bot.id !== 'default'}
+      draggable={!bot.primary && (claw || bot.id !== 'default')}
       onContextMenu={more}
       onDragStart={(e) => {
         e.dataTransfer.setData('application/x-hq-bot', bot.id)
@@ -375,6 +386,7 @@ const BotRow = memo(function BotRow({
           className="row-more"
           size={17}
           aria-haspopup="menu"
+          aria-expanded={!!menuOpen}
           onClick={more}
         />
       )}
@@ -408,7 +420,9 @@ export function SidebarToggle({ narrow, expanded }: { narrow: boolean; expanded:
 export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
   const bots = useHQ((s) => s.bots)
   const status = useHQ((s) => s.status)
-  const claw = useHQ(s=>isOpenClaw(s.host))
+  const host = useHQ((s) => s.host)
+  const claw = isOpenClaw(host)
+  const readOnly = !!host?.readOnly
   const prefs = useHQ(
     useShallow((s) => ({
       compact: s.prefs.compact,
@@ -428,11 +442,13 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
   const unreadKey = useHQ((s) => {
     const side = unreadSideChats(threadMeta(s))
     return s.bots
-      .filter((b) => !b.hidden && (hasUnread(b, s.prefs) || side.has(b.id)))
+      .filter((b) => !b.hidden && (hasUnread(b, s.prefs) || s.sideUnread.has(b.id) || side.has(b.id)))
       .map((b) => b.id)
       .join('\0')
   })
   const scroller = useRef<HTMLDivElement>(null)
+  const [botQuery, findBot] = usePageQuery('bots')
+  const term = botQuery.trim().toLowerCase().replace(/^@/, '')
   const [unreadAbove, above] = useState<HTMLElement>(),
     [unreadBelow, below] = useState<HTMLElement>()
   useLayoutEffect(() => {
@@ -464,21 +480,19 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       ro.disconnect()
       el.removeEventListener('scroll', schedule)
     }
-  }, [bots, unreadKey, prefs.botVisibility, prefs.showHiddenBots, prefs.flatBots, prefs.collapsed, prefs.pinned, prefs.rowOrder, prefs.botSort, prefs.pinnedLook])
+  }, [bots, unreadKey, term, prefs.botVisibility, prefs.showHiddenBots, prefs.flatBots, prefs.collapsed, prefs.pinned, prefs.rowOrder, prefs.botSort, prefs.pinnedLook])
   const jump = (item: HTMLElement) =>
     item.scrollIntoView({
       block: 'center',
       behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
     })
-  const [menu, showMenu] = useState<{ at: MenuPoint; items: Action[]; creation?: boolean }>()
-  const open = (at: MenuPoint, items: Action[], creation = false) =>
-    showMenu(old => at.trigger && old?.at.trigger === at.trigger ? undefined : { at, items, creation })
-  const [botQuery, findBot] = usePageQuery('bots')
-  const term = botQuery.trim().toLowerCase().replace(/^@/, '')
+  const [menu, showMenu] = useState<{ at: MenuPoint; items: Action[]; creation?: boolean; botId?: string }>()
+  const open = (at: MenuPoint, items: Action[], creation = false, botId?: string) =>
+    showMenu(old => at.trigger && old?.at.trigger === at.trigger ? undefined : { at, items, creation, botId })
   const { main, pins, rows, hidden, groups } = useMemo(() => {
     const visible = bots.filter((b) => !b.hidden)
     const main = prefs.main
-    const pins = prefs.botVisibility === 'none' ? [] : orderedPins(visible, prefs.pinned)
+    const pins = prefs.botVisibility === 'none' ? [] : orderedPins(visible, prefs.pinned, claw)
     const pinnedSet = new Set(pins)
     // Sorting or dragging the flat list should move Bots without reordering their sections.
     const members = visible.filter((b) => !pinnedSet.has(b))
@@ -497,7 +511,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     if (hidden.length && prefs.showHiddenBots !== false && (!prefs.botVisibility || prefs.botVisibility === 'all'))
       groups.push('Hidden Bots')
     return { main, pins, rows, hidden, groups }
-  }, [bots, prefs.main, prefs.botVisibility, prefs.pinned, prefs.botSort, prefs.rowOrder, prefs.flatBots, prefs.sections, prefs.showHiddenBots])
+  }, [bots, claw, prefs.main, prefs.botVisibility, prefs.pinned, prefs.botSort, prefs.rowOrder, prefs.flatBots, prefs.sections, prefs.showHiddenBots])
   const linked = useLinkedBotRows(pins.length)
   const rearrange = (section: string, by: number) => {
     const next = groups.filter((g) => g !== 'Hidden Bots'),
@@ -509,7 +523,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
   function drop(e: DragEvent, target?: Bot, section?: string, pin = false) {
     const id = e.dataTransfer.getData('application/x-hq-bot')
     const b = bots.find((x) => x.id === id)
-    if (!b || b.primary || id === 'default' || target?.id === id || (!b.members&&(section||target?.section)==='Group chats'&&!target?.pinned)) return
+    if (!b || b.primary || (!claw && id === 'default') || target?.id === id || (!b.members&&(section||target?.section)==='Group chats'&&!target?.pinned)) return
     e.stopPropagation()
     e.preventDefault()
     const toPins = target?.pinned || pin
@@ -527,8 +541,8 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     else void editBot(id, patch).then(commit).catch(toast)
   }
   const newMenu: Action[] = [
-    ...(!claw ? [{ label: 'New Bot', icon: Shapes, hint: '⌥ ⇧ ⌘ N', action: () => modal('new') }] :
-      [{label:'Manage agents',icon:Shapes,action:()=>openAgent('system','agentManager')}]),
+    ...(!claw ? [{ label: 'New Bot', icon: Shapes, hint: '⌥ ⇧ ⌘ N', disabled: readOnly, action: () => modal('new') }] :
+      canOpenAgent(host, 'system', 'agentManager') ? [{label:'Manage agents',icon:Shapes,action:()=>openAgent('system','agentManager')}] : []),
     { label: 'Add Bots from gateways', icon: Server, action: showLinkedBots },
     {
       label: main ? 'Chat with ' + bots.find(b => b.id === main)?.name : 'Chat with…',
@@ -540,7 +554,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
         else modal('newBotChatWith')
       },
     },
-    { label: 'New chat', icon: SquarePen, hint: '⌥ ⌘ N', action: newChat },
+    { label: 'New chat', icon: SquarePen, hint: '⌥ ⌘ N', disabled: readOnly, action: newChat },
     ...(!claw ? [{ label: 'New group chat', icon: Users, action: () => modal('group') }] : []),
     {
       label: 'New section',
@@ -628,6 +642,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
           icon={Plus}
           label={claw ? "New chat" : "New Bot"}
           size={21}
+          disabled={readOnly}
           onClick={claw ? newChat : () => modal('new')}
           onKeyDown={e=>{
             if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){
@@ -669,7 +684,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
         }}
       >
         {term ? bots.filter(b => !b.hidden && [b.name, b.id].some(v => v.toLowerCase().includes(term)))
-          .map(b => <BotRow key={b.id} bot={b} main={main === b.id} open={open} drop={drop} />) : <>
+          .map(b => <BotRow key={b.id} bot={b} main={main === b.id} claw={claw} menuOpen={menu?.botId === b.id} open={open} drop={drop} />) : <>
         <GuideInvitation />
         {prefs.botVisibility&&prefs.botVisibility!=='all'&&!linked.pins.length&&
           <button className="secondary" onClick={()=>pref({botVisibility:'all'})}>Show all Bots</button>}
@@ -681,7 +696,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
           {linked.pins.map((entry, slot) => {
             if (typeof entry !== 'number') return entry
             const b = pins[entry]
-            return <BotRow key={b.id} bot={b} main={main === b.id} tile={prefs.pinnedLook!=='rows'} open={open}
+            return <BotRow key={b.id} bot={b} main={main === b.id} claw={claw} tile={prefs.pinnedLook!=='rows'} menuOpen={menu?.botId === b.id} open={open}
               drop={e => {
                 linked.drop(e, true, slot)
                 if (!e.defaultPrevented) drop(e, b)
@@ -773,7 +788,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
                   />
                 )}
               </div>}
-              {!collapsed && members.map((b) => <BotRow key={b.id} bot={b} main={main === b.id} open={open} drop={drop} />)}
+              {!collapsed && members.map((b) => <BotRow key={b.id} bot={b} main={main === b.id} claw={claw} menuOpen={menu?.botId === b.id} open={open} drop={drop} />)}
             </section>
           )
         })}

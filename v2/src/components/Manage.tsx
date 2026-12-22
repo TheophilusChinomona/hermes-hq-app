@@ -25,6 +25,7 @@ import {
 import type { Bot, Inspection } from '../shared/types'
 import { openNative } from '../native'
 import { botActions, workRoute } from '../shared/gatewayActions'
+import { isOpenClaw } from '../shared/availability'
 import { openWork, openWorkRoute } from '../rail'
 import { botStatus } from '../hq/bot-status'
 import { isMuted } from '../shared/notifications'
@@ -43,6 +44,7 @@ const tabId = (tab: (typeof sections)[number]) => 'manage-' + sections.indexOf(t
 function Profile({ bot }: { bot: Bot }) {
   const quiet = useHQ((s) => isMuted(s.prefs, bot.id))
   const pin = pinAction(bot)
+  const claw = useHQ((s) => isOpenClaw(s.host))
   const readOnly = useHQ((s) => !!s.host?.readOnly && s.host.engine !== 'openclaw')
   const thread = useHQ((s) =>
     !s.noChat && s.threads[s.key]?.profile === bot.id ? s.threads[s.key] : undefined,
@@ -82,7 +84,7 @@ function Profile({ bot }: { bot: Bot }) {
           <MessageCircle size={16} />
           Chat
         </button>
-        {!bot.primary && bot.id !== 'default' && (
+        {!bot.primary && (claw || bot.id !== 'default') && (
           <Button icon={pin.icon} label={pin.label} onClick={pin.action} disabled={readOnly} />
         )}
         <Button

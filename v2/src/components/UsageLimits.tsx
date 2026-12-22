@@ -6,7 +6,7 @@ import { threadFor, useStatus, useUsage, useUsageProfile } from './useUsage'
 import { RefreshCw } from 'lucide-react'
 import { useHQ } from '../store'
 import { providerMark } from '../shared/header-model'
-import { activePlanWindows, onDemand, type ProviderLimits } from '../shared/usageLimits'
+import { activePlanWindows, canWarmUsage, type ProviderLimits } from '../shared/usageLimits'
 import { usageAccounts, UsageMeter } from './UsageMeter'
 import { Button } from './ui'
 import './UsageLimits.css'
@@ -52,6 +52,41 @@ function MeterList({
   )
 }
 
+export function useWarmUsage(entry: ProfileUsage, catalog: ReturnType<typeof useUsage>['catalog'], rows: ReturnType<typeof useUsage>['rows']) {
+  // Check for a cold allowance after one second. Keep the later readbacks
+  // for slow pools without polling the separate on-demand endpoint.
+  useEffect(() => {
+    if (!catalog.value || catalog.loading) return
+    const manualPending = entry.manualWarm && !entry.warmTries
+    const ordinary = rows.filter(canWarmUsage)
+    const cold = ordinary.some((p) =>
+      (!p.usage && !p.plan_usage && p.limit?.scope !== 'account') ||
+      (Array.isArray(p.usage?.accounts) && p.usage.accounts.some((a) => a?.state === 'unknown' && !a.windows?.length)),
+    )
+    if (!cold && !(manualPending && ordinary.length)) return
+    const warmDelays = cold ? [1000, 3000, 6000] : [4000]
+    const attempt = entry.warmTries
+    if (entry.warmTries >= warmDelays.length) return
+    const delay = Math.max(0, catalog.at + warmDelays[entry.warmTries] - Date.now())
+    const retry = () => {
+      if (windowHidden()) return
+      offVisibilityChange(retry)
+      if (entry.warmTries !== attempt || entry.catalog.snapshot().at !== catalog.at) return
+      entry.warmTries++
+      entry.catalog.invalidate()
+    }
+    const timer = window.setTimeout(() => {
+      if (windowHidden()) onVisibilityChange(retry)
+      else retry()
+    }, delay)
+    return () => {
+      window.clearTimeout(timer)
+      offVisibilityChange(retry)
+    }
+  }, [catalog.value, catalog.loading, catalog.at, entry])
+
+}
+
 function Limits({ profile, sid, entry }: {
   profile: string
   sid?: string
@@ -70,36 +105,7 @@ function Limits({ profile, sid, entry }: {
     if (previous.current.sid === sid && previous.current.running && running === false) entry.refresh()
     previous.current = { sid, running }
   }, [sid, running, entry])
-  // Check for a cold allowance after one second. Keep the later readbacks
-  // for slow pools without polling the separate on-demand endpoint.
-  useEffect(() => {
-    if (!catalog.value || catalog.loading) return
-    const manualPending = entry.manualWarm && !entry.warmTries
-    const ordinary = rows.filter((p) => p && !p.is_user_defined && p.authenticated !== false && !onDemand(p))
-    const cold = ordinary.some((p) =>
-      (!p.usage && !p.plan_usage && p.limit?.scope !== 'account') ||
-      (Array.isArray(p.usage?.accounts) && p.usage.accounts.some((a) => a?.state === 'unknown' && !a.windows?.length)),
-    )
-    if (!cold && !(manualPending && ordinary.length)) return
-    const warmDelays = cold ? [1000, 3000, 6000] : [4000]
-    if (entry.warmTries >= warmDelays.length) return
-    const delay = Math.max(0, catalog.at + warmDelays[entry.warmTries] - Date.now())
-    const retry = () => {
-      if (windowHidden()) return
-      offVisibilityChange(retry)
-      entry.warmTries++
-      entry.catalog.invalidate()
-    }
-    const timer = window.setTimeout(() => {
-      if (windowHidden()) onVisibilityChange(retry)
-      else retry()
-    }, delay)
-    return () => {
-      window.clearTimeout(timer)
-      offVisibilityChange(retry)
-    }
-  }, [catalog.value, catalog.loading, catalog.at, entry])
-
+  useWarmUsage(entry, catalog, rows)
   const loading = limits.loading || stats.loading
   const failed = !!limits.error
   if (!groups.length && !failed && !requested && !loading) return null
@@ -107,11 +113,13 @@ function Limits({ profile, sid, entry }: {
   return <RailMeters groups={groups} loading={loading} failed={failed} reload={reload} />
 }
 
-function RailMeters({ groups, loading, reload, failed }: {
+function RailMeters({ groups, loading, reload, failed, refreshing, delayed }: {
   groups: ProviderLimits[]
   loading: boolean
   reload: () => void
   failed: boolean
+  refreshing?: boolean
+  delayed?: boolean
 }) {
   const rail = useRef<HTMLElement>(null)
   const restore = useRef(false)
@@ -122,23 +130,56 @@ function RailMeters({ groups, loading, reload, failed }: {
         rail.current?.querySelector<HTMLButtonElement>('.limit-meter')?.focus({ preventScroll: true })
     }
   }, [groups.length])
+  const title = failed
+    ? 'Couldn’t load limits. Try refreshing.'
+    : loading
+      ? 'Loading usage limits…'
+      : delayed
+        ? 'Provider limits are still updating. Refresh to check again.'
+        : refreshing
+          ? 'Provider is refreshing usage limits. Refresh usage limits.'
+          : 'No limits reported. Refresh usage limits.'
   return (
     <section ref={rail} className="rail-limits" aria-label="Usage limits">
       {groups.length ? (
-        <MeterList groups={groups} reload={reload} loading={loading} />
+        <>
+          <MeterList groups={groups} reload={reload} loading={loading} />
+          {!loading && delayed && (
+            <>
+              <Button
+                icon={RefreshCw}
+                label="Refresh usage limits"
+                busy={loading}
+                aria-disabled={loading}
+                title={title}
+                onClick={() => { if (!loading) reload() }}
+              />
+              <span className="sr-only" role="status">
+                Provider limits are still updating. Try refreshing again.
+              </span>
+            </>
+          )}
+        </>
       ) : (
-        <Button
-          icon={RefreshCw}
-          label="Refresh usage limits"
-          busy={loading}
-          aria-disabled={loading}
-          onFocus={() => { restore.current = true }}
-          onBlur={() => { restore.current = false }}
-          title={
-            failed ? 'Couldn’t load limits. Try refreshing.' : 'No limits reported. Refresh usage limits.'
-          }
-          onClick={() => { if (!loading) reload() }}
-        />
+        <>
+          <Button
+            icon={RefreshCw}
+            label="Refresh usage limits"
+            busy={loading}
+            aria-disabled={loading}
+            onFocus={() => { restore.current = true }}
+            onBlur={() => { restore.current = false }}
+            title={title}
+            onClick={() => { if (!loading) reload() }}
+          />
+          {!loading && (refreshing || delayed) && (
+            <span className="sr-only" role="status">
+              {delayed
+                ? 'Provider limits are still updating. Try refreshing again.'
+                : 'Updating provider limits…'}
+            </span>
+          )}
+        </>
       )}
     </section>
   )
@@ -171,7 +212,18 @@ function OpenClawLimits({ profile, entry }: { profile: string; entry: ProfileUsa
   const groups = activePlanWindows(result.value?.groups ?? [], now)
     .sort((a, b) => Number(isCurrent(b)) - Number(isCurrent(a)))
   if (!groups.length && !result.error && !result.value?.refreshing && !result.loading) return null
-  return <RailMeters groups={groups} failed={!!result.error} loading={result.loading} reload={reload} />
+  const refreshing = !!result.value?.refreshing && !result.refreshExhausted
+  const delayed = !!result.value?.refreshing && !!result.refreshExhausted
+  return (
+    <RailMeters
+      groups={groups}
+      failed={!!result.error}
+      loading={result.loading}
+      refreshing={refreshing}
+      delayed={delayed}
+      reload={reload}
+    />
+  )
 }
 
 export function UsageLimits() {

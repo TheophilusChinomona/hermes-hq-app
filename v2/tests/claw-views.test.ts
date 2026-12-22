@@ -123,13 +123,21 @@ test('Watching cannot send input. Control requires a decoded frame and a fresh t
   assert.equal(a.state.approvals, 3)
   a.service.clear()
 })
-test('Desktop viewing accepts only protocol negotiation and repaint packets', () => {
-  for (const bytes of [[1], [3, ...Array(9).fill(0)], [2, 0, 0, 1, 0, 0, 0, 1], Buffer.from('RFB 003.008\n')])
+test('Desktop viewing accepts only protocol negotiation, repaint, and extended clipboard caps packets', () => {
+  for (const bytes of [
+    [1],
+    [3, ...Array(9).fill(0)],
+    [2, 0, 0, 1, 0, 0, 0, 1],
+    Buffer.from('RFB 003.008\n'),
+    [6, 0, 0, 0, 0xff, 0xff, 0xff, 0xf8, 0x1f, 0, 0, 0x01, 0, 0, 0, 0],
+  ])
     assert.ok(viewerPacket(Buffer.from(bytes)))
   for (const bytes of [
     [4],
     [5],
     [6],
+    [6, 0, 0, 0, 0, 0, 0, 2, 65, 66],
+    [6, 0, 0, 0, 0xff, 0xff, 0xff, 0xf8, 0x10, 0, 0, 0x01, 0, 0, 0, 0],
     [250],
     [255],
     [2, 0, 0, 1, 0, 0, 0, 0, 5],

@@ -1,0 +1,570 @@
+diff --git a/App/Chat/ChatRow.swift b/App/Chat/ChatRow.swift
+index 76d07bc..191130e 100644
+--- a/App/Chat/ChatRow.swift
++++ b/App/Chat/ChatRow.swift
+@@ -361,11 +361,6 @@ nonisolated enum TurnClock {
+ 
+ nonisolated enum ChatRowBuilder {
+-    static let inlineTailMessageId = "waiting-followups"
+-
+     struct Input {
+         var messages: [ChatMessage]
+-        var inlineFollowUps: [QueuedMessage] = []
+-        var cancellableFollowUps: Set<String> = []
+-        var cancellingFollowUps: Set<String> = []
+         var isRunning: Bool
+         var botName: String
+@@ -574,6 +569,5 @@ nonisolated enum ChatRowBuilder {
+         }
+         let unanchoredThreads = upper == messages.count ? ThreadRows.unanchoredRows(input: input) : []
+-        if upper == lower && !(upper == messages.count && (input.isRunning || !typing.isEmpty || !unanchoredThreads.isEmpty
+-            || !input.inlineFollowUps.isEmpty)) { return [] }
++        if upper == lower && !(upper == messages.count && (input.isRunning || !typing.isEmpty || !unanchoredThreads.isEmpty)) { return [] }
+         applyRunsAndGaps(&rows, messages: messages, from: contextStart, ownName: input.speakerName,
+                          ownFace: input.ownFace)
+@@ -583,27 +577,4 @@ nonisolated enum ChatRowBuilder {
+         // [questions] The approval card (and a question note with no running part) at the newest end.
+         if upper == messages.count {
+-            // Pending follow-ups are ordinary outgoing bubbles. Build them separately so an
+-            // unsent message can never become the anchor for the currently streaming reply.
+-            for item in input.inlineFollowUps {
+-                if let file = item.memo {
+-                    let transcript = file.words.map { VoiceMemo.Transcript.text($0) } ?? .pending
+-                    let memo = VoiceMemo(path: file.path, transcript: transcript, rest: item.text)
+-                    rows.append(memoRow(memo, id: "\(item.bubbleID)|b0", messageId: inlineTailMessageId,
+-                                        pending: true, failed: false, input: input))
+-                }
+-                if item.memo == nil || !item.text.isEmpty {
+-                    rows.append(userTextRow(id: "\(item.bubbleID)|b\(item.memo == nil ? 0 : 1)", messageId: inlineTailMessageId,
+-                                            text: item.text, pending: true, input: input))
+-                }
+-                let cancelling = input.cancellingFollowUps.contains(item.id)
+-                let canCancel = !cancelling && input.cancellableFollowUps.contains(item.id)
+-                let words = cancelling ? "Cancelling…" : (canCancel ? "Waiting… · Cancel" : "Waiting…")
+-                let state = SendStateRow(text: words, actionable: canCancel, cancelFollowUp: canCancel ? item.id : nil)
+-                rows.append(ChatRow(id: "\(item.bubbleID)|send", messageId: inlineTailMessageId, scope: input.scope,
+-                                    fingerprint: RowHash.of(words), kind: .sendState(state),
+-                                    gapAbove: 2, variant: 0))
+-                // A queued memo can also have a separate caption.
+-                owners.append(contentsOf: repeatElement(-1, count: rows.count - owners.count))
+-            }
+             for row in unanchoredThreads {
+                 rows.append(row)
+@@ -624,10 +595,9 @@ nonisolated enum ChatRowBuilder {
+ 
+     private static func userTextRow(id: String, messageId: String, text: String, pending: Bool, input: Input) -> ChatRow {
+-        let waiting = messageId == inlineTailMessageId
+         let bubble = BubbleRow(mine: true, text: text, markdown: true, partIndex: 0, joinsAbove: false,
+-                               joinsBelow: false, tail: waiting, time: nil, pending: pending,
++                               joinsBelow: false, tail: false, time: nil, pending: pending,
+                                streaming: false, speaker: "You", expanded: input.expanded.contains(id))
+         return ChatRow(id: id, messageId: messageId, scope: input.scope, fingerprint: bubbleFingerprint(text, mine: true, speaker: "You"),
+-                       kind: .bubble(bubble), gapAbove: ChatMetrics.turnGap, variant: waiting ? bubble.expanded.hashValue : 0)
++                       kind: .bubble(bubble), gapAbove: ChatMetrics.turnGap, variant: 0)
+     }
+ 
+diff --git a/App/Chat/ChatRowModel.swift b/App/Chat/ChatRowModel.swift
+index f6e796e..5328d89 100644
+--- a/App/Chat/ChatRowModel.swift
++++ b/App/Chat/ChatRowModel.swift
+@@ -127,5 +127,4 @@ struct ChatRowModel {
+         var ids = Set(messages[lo...].map(\.id))
+         ids.insert("waiting")
+-        ids.insert(ChatRowBuilder.inlineTailMessageId)
+         ids.insert(PromptRows.tailMessageId)   // [questions] the approval card / question note after the newest message
+         var prefix = 0
+@@ -226,5 +225,4 @@ struct ChatRowModel {
+         if hi == messages.count - 1 {
+             ids.insert("waiting")
+-            ids.insert(ChatRowBuilder.inlineTailMessageId)
+             ids.insert(PromptRows.tailMessageId)
+         }
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index b0287c6..58c77dc 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -973,13 +973,4 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+             input.questionDismissals = .snapshot(scope: questionScope, messages: messages)
+         }
+-        if let live = session as? LiveChatSession {
+-            input.inlineFollowUps = live.inlineFollowUps
+-            input.cancellableFollowUps = Set(input.inlineFollowUps.compactMap { item in
+-                live.inlineCancellationTarget(item.id) == nil ? nil : item.id
+-            })
+-            input.cancellingFollowUps = Set(input.inlineFollowUps.compactMap { item in
+-                live.isInlineFollowUpCancelling(item.id) ? item.id : nil
+-            })
+-        }
+         input.waitingSends = (session as? ChatSessionMoreActions)?.heldSendAgain ?? [:]
+         input.media = (session as? ChatAttachmentSending)?.mediaSnapshot ?? .empty             // [attachments]
+@@ -7022,5 +7013,5 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     func rebuildMessage(_ messageId: String) {
+         let messages = session.messages
+-        if messageId == ChatRowBuilder.inlineTailMessageId || messageId == PromptRows.tailMessageId {
++        if messageId == PromptRows.tailMessageId {
+             model.rebuildNewest(input(), fromMessage: max(0, messages.count - 1))
+         } else {
+diff --git a/HermesKit/Chat/LiveChatSession+ServerQueue.swift b/HermesKit/Chat/LiveChatSession+ServerQueue.swift
+index 758202c..58b1f9c 100644
+--- a/HermesKit/Chat/LiveChatSession+ServerQueue.swift
++++ b/HermesKit/Chat/LiveChatSession+ServerQueue.swift
+@@ -24,7 +24,7 @@ extension ChatQueueing {
+     /// A paused message needs the card's Resume, Edit and Delete controls.
+     var showsPausedQueue: Bool { isQueueParked || serverQueueHeld }
+-    var queueCardMessages: [QueuedMessage] {
+-        showsPausedQueue ? queuedMessages : queuedMessages.filter { !$0.isInlineFollowUp }
+-    }
++    /// Every message HQ still owes Hermes stands in the queue card with Send Now, Edit and Delete,
++    /// whether it was typed as Steer, Auto or Queue (#1252). Nothing waiting is drawn in the transcript.
++    var queueCardMessages: [QueuedMessage] { queuedMessages }
+ }
+ 
+@@ -42,12 +42,20 @@ extension LiveChatSession {
+         // bubble is already in the transcript. Never show a second copy or offer to steer it.
+         let foreground = turn.busy ? turn.userAnchorId.map { "hq-" + $0 } : nil
+-        return serverAdmissions.filter { $0.inputId != foreground && $0.isComposerMessage && $0.status != "terminal" }
++        // A steering row was taken into the running turn: it is delivered, not waiting.
++        return serverAdmissions.filter {
++            $0.inputId != foreground && $0.isComposerMessage && $0.status != "terminal" && !$0.steering
++        }
+     }
+ 
++    /// What the gateway holds for after this reply. The queue card draws it with its usual actions.
+     var serverQueuedMessages: [QueuedMessage] {
+-        PendingAdmissions.queuedMessages(from: waitingAdmissions.filter { showsPausedQueue || $0.inlineFollowUp == nil })
++        // A Check bubble that still stands for the same send must not show twice.
++        PendingAdmissions.queuedMessages(from: waitingAdmissions.filter {
++            $0.inlineFollowUp.map { indexById[$0.bubbleID] == nil } ?? true
++        })
+     }
+ 
+-    /// Keep unsent words out of history matching, turn anchors, and the persistent transcript.
++    /// Follow-ups sent while busy and not yet taken, by their stable IDs. Never drawn in the transcript
++    /// (the queue card shows them); the send path uses it to keep typing order.
+     /// The same bubble ID moves from our outbox to pending, and finally to the live turn.
+     var inlineFollowUps: [QueuedMessage] {
+@@ -130,4 +138,6 @@ extension LiveChatSession {
+             scheduleFlush()
+         }
++        // A reconnect may report a successful steer before the request returns.
++        for row in next where row.steering && row.isComposerMessage { deliverSteeredAdmission(row) }
+     }
+ 
+@@ -376,4 +386,5 @@ extension LiveChatSession {
+         }
+         let revision = serverQueueRevision
++        let row = serverAdmissions.first(where: { $0.id == id })
+         do {
+             let result = try await client.call(steer ? "prompt.steer_queued" : "prompt.cancel", .object(params), timeout: .seconds(15))
+@@ -394,4 +405,5 @@ extension LiveChatSession {
+                 return false
+             }
++            if result["status"]?.string == "started", let row { deliverSteeredAdmission(row) }
+             if revision == serverQueueRevision {
+                 if result["status"]?.string == "terminal" {
+@@ -409,4 +421,21 @@ extension LiveChatSession {
+     }
+ 
++    /// Draws a queued message the running turn just took as a normal sent bubble under the reply, the way
++    /// a typed steer is drawn. Hermes reads it into the turn; history puts the stored row in its place later.
++    /// Safe to call again for the same row: the bubble's ID comes from the submission ID, so a snapshot and a
++    /// reply that both report the take draw one bubble, and repeated words stay separate (one ID each).
++    private func deliverSteeredAdmission(_ row: PendingAdmission) {
++        guard turn.busy, !row.text.isEmpty else { return }
++        let prefix = "hq-local-user-"
++        let queuedId = row.inputId.hasPrefix(prefix) ? String(row.inputId.dropFirst(prefix.count)) : "steered-" + row.id
++        // Another device's message that the foreign-steer look already drew stands for this one.
++        let drawnByLook = messages.contains {
++            turn.correctionIds.contains($0.id) && $0.id.hasPrefix("local-user-correction-") && $0.plainText == row.text
++        }
++        guard indexById["local-user-" + queuedId] == nil, !drawnByLook else { return }
++        let steer = beginSteer(shown: row.text, queuedId: queuedId)
++        updateMessage(steer.localId) { $0.isPending = false }
++    }
++
+     func resumeServerQueue() {
+         guard serverQueueHeld, !resumingServerQueue, let rid = runtimeSessionId else { return }
+diff --git a/Tests/Chat/ConversationGuidanceTests.swift b/Tests/Chat/ConversationGuidanceTests.swift
+index 48fc4c3..5550653 100644
+--- a/Tests/Chat/ConversationGuidanceTests.swift
++++ b/Tests/Chat/ConversationGuidanceTests.swift
+@@ -174,5 +174,5 @@ struct ConversationGuidanceTests {
+         #expect((prompt["api_text"] != nil) == (mode == .auto))
+         #expect(s.inlineFollowUps.count == (mode == .queue ? 0 : 1))
+-        #expect(s.serverQueuedMessages.count == (mode == .queue ? 1 : 0))
++        #expect(s.serverQueuedMessages.count == 1, "every mode shows a held message in the queue card")
+     }
+ 
+diff --git a/Tests/Chat/ServerQueueTests.swift b/Tests/Chat/ServerQueueTests.swift
+index 8461049..e2e5600 100644
+--- a/Tests/Chat/ServerQueueTests.swift
++++ b/Tests/Chat/ServerQueueTests.swift
+@@ -75,5 +75,5 @@ struct ServerQueueTests {
+         s.send("What time is it?", mode: .auto)
+         let pending = try #require(s.inlineFollowUps.first)
+-        #expect(pending.isAuto && s.queueCardMessages.isEmpty)
++        #expect(pending.isAuto && s.queueCardMessages.map(\.id) == [pending.id], "a held message stands in the queue card")
+         let receipt = "accepted-hq-" + pending.bubbleID
+         #expect(await waitUntil { s.isServerQueueItem(receipt) })
+@@ -219,12 +219,12 @@ struct ServerQueueTests {
+         #expect(await waitUntil { s.isServerQueueItem("second") })
+         #expect(h.client.calls("prompt.submit").first?.params["submission_id"]?.string == "hq-" + id)
+-        #expect(s.inlineFollowUps.map(\.bubbleID) == [id])
+-        #expect(s.queueCardMessages.isEmpty && s.serverQueuedMessages.isEmpty && card.isHidden)
++        #expect(s.serverQueuedMessages.map(\.id) == ["second"] && s.serverQueuedMessages.map(\.text) == [question])
++        await h.emit([h.event("session.info", ["running": true, "pending": [
++            ["admission_id": "second", "input_id": .string("hq-" + id), "status": "queued", "text": .string(question),
++             "controls": ["steer"]]]])])
++        #expect(await waitUntil { !card.isHidden && card.items.map(\.id) == ["second"] })
+         var model = ChatRowModel()
+         model.rebuildAll(chat.input(), syncMessages: 100, oldestShown: nil)
+-        let pending = model.allRows.filter { $0.id == id + "|b0" }
+-        #expect(pending.count == 1)
+-        guard case .bubble(let bubble) = pending.first?.kind else { Issue.record("Expected an outgoing bubble"); return }
+-        #expect(bubble.mine && bubble.pending && bubble.text == question)
++        #expect(!model.allRows.contains { $0.id.hasPrefix(id) }, "a held message is a queue row, not a second transcript bubble")
+         await h.emit([h.event("message.complete", ["admission_id": "running", "text": "Done"]),
+                       h.event("message.start", ["admission_id": "second"]), h.event("message.delta", ["text": "Yes"])])
+@@ -259,6 +259,6 @@ struct ServerQueueTests {
+         #expect(h.client.calls("session.redirect").count == 1)
+         #expect(h.client.calls("prompt.submit").map { $0.params["text"] } == ["Compare room A", "Actually use room B"])
+-        #expect(s.inlineFollowUps.map(\.text) == ["Compare room A", "Actually use room B"])
+-        #expect(s.queueCardMessages.isEmpty && s.serverQueuedMessages.isEmpty)
++        #expect(s.serverQueuedMessages.map(\.text) == ["Compare room A", "Actually use room B"])
++        #expect(s.queueCardMessages.isEmpty)
+     }
+ 
+@@ -278,7 +278,6 @@ struct ServerQueueTests {
+         s.applyForeignSteers(snapshot)
+         #expect(s.messages.count == count)
+-        #expect(s.inlineFollowUps.map(\.id) == ["queued-inline-a", "queued-inline-b"])
+         #expect(s.queueCardMessages.map(\.id) == ["manual"])
+-        #expect(s.serverQueuedMessages.map(\.id) == ["d"])
++        #expect(s.serverQueuedMessages.map(\.id) == ["a", "b", "d"])
+         s.applyServerQueue(from: ["pending": rows, "queue_held": true])
+         #expect(s.inlineFollowUps.isEmpty)
+@@ -299,6 +298,5 @@ struct ServerQueueTests {
+         s.applyServerQueue(from: ["pending": [["admission_id": "there", "input_id": .string("hq-" + id), "text": "more"]]])
+         #expect(s.messages.last?.error != LiveChatSession.unconfirmedMark)
+-        #expect(s.inlineFollowUps.map(\.bubbleID) == [id])
+-        #expect(s.serverQueuedMessages.isEmpty && h.client.calls("prompt.submit").count == 1)
++        #expect(s.serverQueuedMessages.map(\.id) == ["there"] && h.client.calls("prompt.submit").count == 1)
+     }
+ 
+@@ -537,25 +535,34 @@ struct ServerQueueTests {
+     }
+ 
+-    @Test func cancelWaitingBubbleResolvesTheCurrentAdmission() async throws {
++    @Test func cancelHeldFollowUpUsesTheCurrentAdmissionAndPreservesDraft() async throws {
+         let (h, s) = try await busy()
+         let chat = ChatViewController(session: s)
+         chat.loadViewIfNeeded()
+-        s.applyServerQueue(from: ["pending": [
+-            ["admission_id": "opaque", "input_id": "hq-local-user-queued-inline-a", "text": "Follow up"]
+-        ]])
+-        var model = ChatRowModel()
+-        model.rebuildAll(chat.input(), syncMessages: 100, oldestShown: nil)
+-        let row = try #require(model.allRows.first { $0.id == "local-user-queued-inline-a|send" })
+-        let layout = TextLayout.make(row, width: 320, style: ChatStyleCache.shared.style(for: .large))
+-        let cell = ChatLineCell(style: .default, reuseIdentifier: nil)
+-        cell.delegate = chat
+-        cell.configure(row, layout: layout)
+-        #expect(cell.accessibilityIdentifier == "chat.queue.cancel")
+-        #expect(layout.height >= 44)
+-        h.client.onCall { _, _ in ["admission_id": "opaque", "status": "terminal", "outcome": "cancelled"] }
+-        #expect(cell.accessibilityActivate())
+-        try #require(await waitUntil { s.inlineFollowUps.isEmpty })
+-        #expect(h.client.calls("prompt.cancel").first?.params["admission_id"]?.string == "opaque")
+-        #expect(s.isRunning && h.client.calls("session.interrupt").isEmpty)
++        chat.composer.text = "Keep this draft"
++        let card = try #require(chat.view.subviews.compactMap { $0 as? ChatQueueCard }.first)
++        func button(in view: UIView) -> UIButton? {
++            if let b = view as? UIButton, b.accessibilityIdentifier == "queue.cancel" { return b }
++            return view.subviews.lazy.compactMap { button(in: $0) }.first
++        }
++        let held: JSONValue = ["running": true, "pending": [
++            ["admission_id": "opaque", "input_id": "hq-local-user-queued-inline-a", "status": "queued", "text": "Follow up"]
++        ]]
++        await h.emit([h.event("session.info", held)])
++        try #require(await waitUntil { !card.isHidden && button(in: card) != nil })
++        let cancel = try #require(button(in: card))
++        #expect(cancel.accessibilityLabel == "Cancel queued message")
++        #expect(card.items.map(\.id) == ["opaque"] && waitingRows(chat).isEmpty)
++        h.client.onCall { _, _ in
++            try await Task.sleep(for: .milliseconds(120))
++            return ["admission_id": "opaque", "status": "terminal", "outcome": "cancelled"]
++        }
++        cancel.sendActions(for: .primaryActionTriggered)
++        try #require(await waitUntil { s.cancellingQueueIds.contains("opaque") })
++        #expect(!s.canDiscardQueued("opaque") && !s.canSteer("opaque"))
++        cancel.sendActions(for: .primaryActionTriggered)
++        try #require(await waitUntil { s.serverQueuedMessages.isEmpty })
++        #expect(h.client.calls("prompt.cancel").map { $0.params["admission_id"]?.string } == ["opaque"])
++        #expect(chat.composer.text == "Keep this draft" && s.isRunning)
++        #expect(h.client.calls("session.interrupt").isEmpty && h.client.calls("prompt.submit").isEmpty)
+     }
+ 
+@@ -566,53 +573,11 @@ struct ServerQueueTests {
+         let item = QueuedMessage(id: "queued-inline-local", text: "Follow up")
+         s.queuedMessages = [item]
+-        #expect(s.inlineCancellationTarget(item.id) == item.id)
+-        chat.chatCellCancelQueued(item.id)
++        let card = try #require(chat.view.subviews.compactMap { $0 as? ChatQueueCard }.first)
++        #expect(s.queueCardMessages.map(\.id) == [item.id] && s.canDiscardQueued(item.id))
++        card.onDelete?(item.id)
+         #expect(s.queuedMessages.isEmpty && s.inlineFollowUps.isEmpty)
+         #expect(s.isRunning && h.client.calls("prompt.cancel").isEmpty && h.client.calls("session.interrupt").isEmpty)
+     }
+ 
+-    @Test func waitingBubbleContextMenuOffersCopyAndCancel() async throws {
+-        let (h, s) = try await busy()
+-        let chat = ChatViewController(session: s)
+-        chat.loadViewIfNeeded()
+-        chat.composer.text = "Keep this draft"
+-        s.applyServerQueue(from: ["pending": [
+-            ["admission_id": "opaque", "input_id": "hq-local-user-queued-inline-a", "text": "Follow up"]
+-        ]])
+-        func actions(in menu: UIMenu) -> [UIAction] {
+-            menu.children.flatMap { element -> [UIAction] in
+-                if let action = element as? UIAction { return [action] }
+-                if let sub = element as? UIMenu { return actions(in: sub) }
+-                return []
+-            }
+-        }
+-        let menu = try #require(chat.chatCellMenu(rowId: "local-user-queued-inline-a|b0", source: chat.view))
+-        #expect(menu.title == "You · Waiting")
+-        let items = actions(in: menu)
+-        #expect(items.map(\.title) == ["Copy", "Cancel Message"])
+-        let cancel = try #require(items.first { $0.accessibilityIdentifier == "message.cancelQueued" })
+-        #expect(cancel.attributes.contains(.destructive) && !cancel.attributes.contains(.disabled))
+-
+-        s.cancellingQueueIds.insert("opaque")
+-        var model = ChatRowModel()
+-        model.rebuildAll(chat.input(), syncMessages: 100, oldestShown: nil)
+-        let row = try #require(model.allRows.first { $0.id == "local-user-queued-inline-a|send" })
+-        if case .sendState(let state) = row.kind {
+-            #expect(state.text == "Cancelling…" && !state.actionable && state.cancelFollowUp == nil)
+-        } else {
+-            Issue.record("Expected sendState row")
+-        }
+-        let busyMenu = try #require(chat.chatCellMenu(rowId: "local-user-queued-inline-a|b0", source: chat.view))
+-        let busyCancel = try #require(actions(in: busyMenu).first { $0.accessibilityIdentifier == "message.cancelQueued" })
+-        #expect(busyCancel.title == "Cancelling…" && busyCancel.attributes.contains(.disabled))
+-        s.cancellingQueueIds.remove("opaque")
+-
+-        h.client.onCall { _, _ in ["admission_id": "opaque", "status": "terminal", "outcome": "cancelled"] }
+-        chat.chatCellCancelQueued("queued-inline-a")
+-        try #require(await waitUntil { s.inlineFollowUps.isEmpty })
+-        #expect(h.client.calls("prompt.cancel").first?.params["admission_id"]?.string == "opaque")
+-        #expect(chat.composer.text == "Keep this draft" && s.isRunning)
+-    }
+-
+     @Test func reclaimedOrReboundRuntimeClearsStaleServerAdmissions() async throws {
+         let (h, s) = try await busy()
+@@ -647,4 +612,167 @@ struct ServerQueueTests {
+     }
+ 
++    // MARK: #1252 · a held Steer or Auto message is a queue row, a taken one is a sent bubble
++
++    private func waitingRows(_ chat: ChatViewController) -> [ChatRow] {
++        var model = ChatRowModel()
++        model.rebuildAll(chat.input(), syncMessages: 100, oldestShown: nil)
++        return model.allRows.filter {
++            if case .sendState(let state) = $0.kind { return state.text == "Waiting…" }
++            return false
++        }
++    }
++
++    @Test(arguments: [SendWhileBusy.steer, .auto])
++    func aRefusedSteerHeldByHermesStandsInTheQueueCardWithItsActions(mode: SendWhileBusy) async throws {
++        let (h, s) = try await busy()
++        let chat = ChatViewController(session: s)
++        chat.loadViewIfNeeded()
++        let card = try #require(chat.view.subviews.compactMap { $0 as? ChatQueueCard }.first)
++        h.client.onCall { method, p in
++            if method == "session.redirect" { return ["status": "rejected", "delivered": false] }
++            if method == "prompt.submit" { return ["admission_id": "held", "status": "queued"] }
++            return [:]
++        }
++        s.send("Use room B", mode: mode)
++        await s.typedSteerChain?.value
++        try #require(await waitUntil { s.isServerQueueItem("held") })
++        let input = try #require(h.client.calls("prompt.submit").first?.params["submission_id"]?.string)
++        #expect(input.hasPrefix("hq-local-user-queued-inline-"))
++        await h.emit([h.event("session.info", ["running": true, "pending": [
++            ["admission_id": "held", "input_id": .string(input), "status": "queued",
++             "text": "Use room B", "controls": ["steer"]]]])])
++        #expect(s.serverQueuedMessages.map(\.text) == ["Use room B"])
++        #expect(await waitUntil { !card.isHidden && card.items.map(\.id) == ["held"] })
++        #expect(s.canSteer("held") && s.canDiscardQueued("held"), "Steer now and Delete are offered")
++        #expect(waitingRows(chat).isEmpty, "no grey Waiting… row")
++        s.discardQueued("held")
++        #expect(await waitUntil { h.client.calls("prompt.cancel").first?.params["admission_id"]?.string == "held" })
++    }
++
++    @Test func aHeldMessageOfTheLocalQueueCanBeEditedDeletedAndSteered() async throws {
++        let (h, s) = try await busy(holdSupport: false)
++        let chat = ChatViewController(session: s)
++        chat.loadViewIfNeeded()
++        h.client.onCall { method, _ in method == "session.redirect" ? ["status": "rejected", "delivered": false] : [:] }
++        s.send("Check the second page", mode: .steer)
++        await s.typedSteerChain?.value
++        let item = try #require(s.queueCardMessages.first)
++        #expect(item.isInlineFollowUp && item.text == "Check the second page")
++        #expect(s.canEditQueued(item.id) && s.canDiscardQueued(item.id) && s.canSteer(item.id))
++        #expect(waitingRows(chat).isEmpty)
++        #expect(s.beginQueuedEdit(item.id) == "Check the second page")
++        s.saveQueuedEdit(item.id, text: "Check the third page")
++        #expect(s.queueCardMessages.map(\.text) == ["Check the third page"])
++        s.discardQueued(item.id)
++        #expect(s.queueCardMessages.isEmpty && s.inlineFollowUps.isEmpty)
++    }
++
++    @Test func aSteerTheTurnTookBecomesASentBubbleAndLeavesTheQueue() async throws {
++        let (h, s) = try await busy()
++        let chat = ChatViewController(session: s)
++        chat.loadViewIfNeeded()
++        s.applyServerQueue(from: ["running": true, "pending": [
++            ["admission_id": "held", "input_id": "hq-local-user-queued-inline-x", "status": "queued", "text": "Use room B",
++             "controls": ["steer"]]]])
++        #expect(s.serverQueuedMessages.map(\.id) == ["held"])
++        h.client.onCall { method, p in ["admission_id": p["admission_id"] ?? .null, "status": "started"] }
++        #expect(await s.steerQueued("held"))
++        #expect(s.serverQueuedMessages.isEmpty, "the turn has it: nothing waits")
++        let bubbles = s.messages.filter { $0.role == .user && $0.plainText == "Use room B" }
++        #expect(bubbles.count == 1 && bubbles.first?.isPending == false)
++        #expect(waitingRows(chat).isEmpty)
++        await h.emit([h.event("message.complete", ["admission_id": "held", "outcome": "steered"])])
++        #expect(s.serverQueuedMessages.isEmpty && s.messages.filter { $0.plainText == "Use room B" }.count == 1)
++    }
++
++    @Test func aSteeringRowInASnapshotIsDeliveredNotWaiting() async throws {
++        let (_, s) = try await busy()
++        let held: JSONValue = ["admission_id": "held", "input_id": "hq-local-user-queued-inline-y", "status": "queued",
++                               "text": "Use room C", "controls": ["steer"]]
++        s.applyServerQueue(from: ["running": true, "pending": [held]])
++        #expect(s.serverQueuedMessages.map(\.id) == ["held"])
++        // Resume after the app was in the background: Hermes already applied it (steering), then dropped it.
++        s.applyServerQueue(from: ["running": true, "pending": [
++            ["admission_id": "held", "input_id": "hq-local-user-queued-inline-y", "status": "started", "steering": true,
++             "text": "Use room C"]]])
++        #expect(s.serverQueuedMessages.isEmpty && s.inlineFollowUps.isEmpty)
++        s.applyServerQueue(from: ["running": true, "pending": []])
++        #expect(s.serverQueuedMessages.isEmpty && s.serverAdmissions.isEmpty)
++    }
++
++    private func heldRow(_ id: String, _ key: String, _ text: String, steering: Bool = false) -> JSONValue {
++        var row: [String: JSONValue] = ["admission_id": .string(id), "input_id": .string("hq-local-user-queued-inline-" + key),
++                                        "status": .string(steering ? "started" : "queued"), "text": .string(text)]
++        if steering { row["steering"] = true } else { row["controls"] = ["steer"] }
++        return .object(row)
++    }
++
++    private func bubbles(_ s: LiveChatSession, _ text: String) -> [ChatMessage] {
++        s.messages.filter { $0.role == .user && $0.plainText == text }
++    }
++
++    @Test func aSnapshotAloneThatMarksARowSteeringDrawsOneBubble() async throws {
++        let (_, s) = try await busy()
++        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "p", "Use room D")]])
++        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "p", "Use room D", steering: true)]])
++        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "p", "Use room D", steering: true)]])
++        #expect(bubbles(s, "Use room D").count == 1)
++        #expect(s.serverQueuedMessages.isEmpty)
++    }
++
++    @Test func aSnapshotBeforeTheSteerQueuedReplyStillDrawsOneBubble() async throws {
++        let (h, s) = try await busy()
++        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "q", "Use room E")]])
++        let taken: JSONValue = ["running": true, "pending": [heldRow("h", "q", "Use room E", steering: true)]]
++        h.client.onCall { method, p in
++            if method == "prompt.steer_queued" {
++                // The snapshot that drops the row lands before the reply.
++                await MainActor.run { s.applyServerQueue(from: taken) }
++                return ["admission_id": p["admission_id"] ?? .null, "status": "started"]
++            }
++            return [:]
++        }
++        #expect(await s.steerQueued("h"))
++        #expect(bubbles(s, "Use room E").count == 1)
++        #expect(s.serverQueuedMessages.isEmpty)
++    }
++
++    @Test func previousTurnCorrectionCannotSwallowAnIdenticalFollowUp() async throws {
++        let (_, s) = try await busy()
++        s.appendMessage(ChatMessage(id: "local-user-correction-prev", role: .user, parts: [.text("Yes")], timestamp: Date(), rowId: nil))
++        s.applyServerQueue(from: ["running": true, "pending": [heldRow("a", "r1", "Yes", steering: true)]])
++        #expect(bubbles(s, "Yes").count == 2)
++    }
++
++    @Test func repeatedWordsTakenTogetherDrawTwoBubbles() async throws {
++        let (_, s) = try await busy()
++        s.applyServerQueue(from: ["running": true, "pending": [heldRow("a", "r1", "Yes"), heldRow("b", "r2", "Yes")]])
++        s.applyServerQueue(from: ["running": true, "pending": [heldRow("a", "r1", "Yes", steering: true),
++                                                                heldRow("b", "r2", "Yes", steering: true)]])
++        #expect(bubbles(s, "Yes").count == 2)
++    }
++
++    @Test func aBubbleTheForeignSteerLookDrewIsNotDrawnTwice() async throws {
++        let (h, s) = try await busy()
++        let snapshot: JSONValue = ["running": true, "inflight": ["user": "first", "assistant": "Working on it", "corrections": ["Use room F"]]]
++        s.applyForeignSteers(snapshot)
++        let before = bubbles(s, "Use room F").count
++        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "f", "Use room F")]])
++        h.client.onCall { method, p in
++            method == "prompt.steer_queued" ? ["admission_id": p["admission_id"] ?? .null, "status": "started"] : [:]
++        }
++        #expect(await s.steerQueued("h"))
++        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "f", "Use room F", steering: true)]])
++        #expect(bubbles(s, "Use room F").count == before)
++        #expect(before == 1)
++    }
++
++    @Test func gatewayHeldRowsOfferNoEdit() async throws {
++        let (_, s) = try await busy()
++        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "e", "Use room G")]])
++        #expect(s.canSteer("h") && s.canDiscardQueued("h"))
++        #expect(!s.canEditQueued("h"))
++    }
++
+     @Test func serverHoldIsVisibleAndSurvivesFailedResume() async throws {
+         let (h, s) = try await busy()
+@@ -769,5 +897,5 @@ struct ServerQueueTests {
+         s.send("stay here")
+         #expect(await waitUntil { s.queuedMessages.first?.text == "stay here" })
+-        #expect(s.inlineFollowUps.map(\.text) == ["stay here"] && s.queueCardMessages.isEmpty)
++        #expect(s.queueCardMessages.map(\.text) == ["stay here"])
+         #expect(sideChats == 0)
+         #expect(h.drafts.isEmpty && s.sendFailure == nil)
+diff --git a/Tests/Composer/TypedSteerTests.swift b/Tests/Composer/TypedSteerTests.swift
+index 19fec6e..fe5663d 100644
+--- a/Tests/Composer/TypedSteerTests.swift
++++ b/Tests/Composer/TypedSteerTests.swift
+@@ -78,5 +78,5 @@ struct TypedSteerTests {
+         #expect(await waitUntil { s.queuedMessages.map(\.text) == ["next thing"] })
+         #expect(s.inlineFollowUps.map(\.bubbleID) == [id])
+-        #expect(s.queueCardMessages.isEmpty && h.notices.isEmpty)
++        #expect(s.queueCardMessages.map(\.text) == ["next thing"] && h.notices.isEmpty)
+         await h.emit([h.event("message.delta", ["text": ", almost done"])])
+         #expect(tail(s, 2) == ["user: first", "bot: Working on it, almost done"], "the reply carried on in its own bubble")
+@@ -115,5 +115,5 @@ struct TypedSteerTests {
+         #expect(h.client.calls("session.steer").isEmpty)
+         #expect(s.inlineFollowUps.map(\.text) == ["I have another thought"])
+-        #expect(s.queueCardMessages.isEmpty)
++        #expect(s.queueCardMessages.map(\.text) == ["I have another thought"])
+     }
+ 
+@@ -299,5 +299,5 @@ struct TypedSteerTests {
+         #expect(!s.messages.contains { texts($0) == "later please" })
+         #expect(h.notices == (fromQueue ? [SteerRule.failedNotice] : []))
+-        #expect(s.queueCardMessages.count == (fromQueue ? 1 : 0))
++        #expect(s.queueCardMessages.count == 1)
+     }
+ 
+@@ -351,5 +351,5 @@ struct TypedSteerTests {
+         s.send("two")
+         #expect(s.queuedMessages.map(\.text) == ["one", "two"], "queued at once, no second redirect")
+-        #expect(s.inlineFollowUps.map(\.text) == ["one", "two"] && s.queueCardMessages.isEmpty)
++        #expect(s.inlineFollowUps.map(\.text) == ["one", "two"] && s.queueCardMessages.map(\.text) == ["one", "two"])
+         try? await Task.sleep(for: .milliseconds(80))
+         #expect(h.client.calls("session.redirect").count == 1)

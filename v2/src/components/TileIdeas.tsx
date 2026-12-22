@@ -38,7 +38,8 @@ const catalog = [
     keywords: ['calendar', 'schedule', 'meeting', 'assistant', 'agenda', 'google', 'outlook'],
   },
   {
-    words: 'Unread emails that need a reply',
+    words: 'Unread emails I can select to trash or file',
+    format: 'email' as const,
     Icon: Mail,
     tone: ideaTones['envelope.badge'],
     keywords: ['mail', 'email', 'gmail', 'inbox', 'outlook', 'assistant'],
@@ -135,7 +136,7 @@ const catalog = [
   },
 ]
 
-export function TileIdeas({ bot, choose }: { bot: Bot; choose: (text: string) => void }) {
+export function TileIdeas({ bot, choose }: { bot: Bot; choose: (text: string, format?: 'email') => void }) {
   const [expanded, expand] = useState(false)
   const next = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
@@ -153,8 +154,8 @@ export function TileIdeas({ bot, choose }: { bot: Bot; choose: (text: string) =>
     <>
       <span className="field-label">Ideas</span>
       <div className="tile-ideas" aria-label="Tile ideas" role="group">
-        {(expanded ? ideas : ideas.slice(0, 6)).map(({ words, Icon, tone, fit }, index) => (
-          <button ref={index === 6 ? next : undefined} key={words} onClick={() => choose(words)}>
+        {(expanded ? ideas : ideas.slice(0, 6)).map(({ words, Icon, tone, fit, format }, index) => (
+          <button ref={index === 6 ? next : undefined} key={words} onClick={() => choose(words, format)}>
             <Icon size={16} data-hq-tone={tone} />
             {words}
             {fit && <span title="Matches this Bot’s role">Fit</span>}

@@ -54,8 +54,9 @@ extension PhoneDock {
                     format: "identifier == %@ AND value CONTAINS %@", "more.usage.stack", "72% left"))
                 XCTAssertTrue(reading.firstMatch.waitForExistence(timeout: 8), title)
             }
-            XCTAssertGreaterThanOrEqual(rings.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(rings.frame.height, 44)
+            // XCTest sometimes reports a 44 pt frame as 43.99999999999997 after conversion.
+            XCTAssertGreaterThanOrEqual(rings.frame.width + 1e-9, 44)
+            XCTAssertGreaterThanOrEqual(rings.frame.height + 1e-9, 44)
         }
         func checkPanel() {
             tap(rings)
@@ -71,10 +72,15 @@ extension PhoneDock {
                 XCTAssertTrue(provider.wait(for: \.isHittable, toEqual: true, timeout: 6))
                 XCTAssertTrue(provider.label.contains("72% left"))
                 let anthropic = app.buttons["more.usage.provider.anthropic"].firstMatch
-                XCTAssertTrue(anthropic.waitForExistence(timeout: 5))
                 if slowPicker {
-                    // Both the initial reading and a cold catalog readback must
-                    // reach this open panel before the live Google request returns.
+                    // The cold Codex reading arrives while Google is still loading.
+                    // Claude should display a note without a tappable percentage.
+                    let codex = app.buttons["more.usage.provider.openai-codex"].firstMatch
+                    XCTAssertTrue(codex.waitForExistence(timeout: 5))
+                    XCTAssertTrue(codex.label.contains("63% left"))
+                    let unavailable = all.matching(NSPredicate(format: "label CONTAINS %@", "Limits unavailable")).firstMatch
+                    XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
+                    XCTAssertFalse(anthropic.exists)
                     let google = app.buttons["more.usage.provider.google"].firstMatch
                     let refresh = app.buttons["more.usage.refresh"].firstMatch
                     XCTAssertFalse(google.exists)
@@ -84,11 +90,13 @@ extension PhoneDock {
                     slowPicker = false
                     XCTAssertTrue(google.waitForExistence(timeout: 5))
                     XCTAssertTrue(google.label.contains("60.6% left"))
-                    XCTAssertTrue(anthropic.label.contains("19% left"))
                     XCTAssertTrue(provider.label.contains("72% left"))
                     XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 5))
                     shot("Usage after the slow provider responds")
+                    tap(refresh)
                 }
+                XCTAssertTrue(anthropic.waitForExistence(timeout: 5))
+                XCTAssertTrue(anthropic.label.contains("19% left"))
             }
             tap(close)
             XCTAssertTrue(close.waitForNonExistence(timeout: 5))
@@ -121,7 +129,103 @@ extension PhoneDock {
             }
         }
 
+        func showUsed() {
+            let field = all["more.search.field"].firstMatch
+            for _ in 0..<4 where !field.isHittable {
+                app.collectionViews["more.list"].firstMatch.swipeDown()
+            }
+            tap(field)
+            field.typeText("usage bars")
+            tap(all["more.result.settings.app:usage-bars"].firstMatch)
+            let bars = app.buttons["settings.usage-bars"].firstMatch
+            XCTAssertTrue(bars.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            XCTAssertEqual(bars.value as? String, "Show Left")
+            tap(bars)
+            tap(app.buttons["Show Used"].firstMatch)
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == %@ AND value == %@", "settings.usage-bars", "Show Used")).firstMatch.waitForExistence(timeout: 5))
+            shot("Allowance setting")
+            tap(app.navigationBars["Appearance"].buttons["settings.close"].firstMatch)
+            tap(app.buttons["more.search.cancel"].firstMatch)
+            let switched = app.buttons.matching(NSPredicate(
+                format: "identifier == %@ AND value CONTAINS %@", "more.usage.stack", "28% used"))
+            XCTAssertTrue(switched.firstMatch.waitForExistence(timeout: 6))
+        }
+
+        if Bundle(for: PhoneDock.self).url(forResource: "limits", withExtension: "txt") != nil {
+            let favorites = all["more-row-quick-actions"].firstMatch
+            for _ in 0..<5 where !favorites.isHittable { app.collectionViews["more.list"].firstMatch.swipeUp() }
+            tap(favorites)
+            tap(app.buttons["quick-actions.add"].firstMatch)
+            let search = app.searchFields.firstMatch
+            tap(search)
+            search.typeText("Limits")
+            let add = app.buttons["Add Limits"].firstMatch
+            let found = add.waitForExistence(timeout: 4)
+            shot("Limits gallery")
+            XCTAssertTrue(found)
+            guard found else { return }
+            tap(add)
+            guard add.waitForNonExistence(timeout: 6) else {
+                shot("Limits gallery after Add")
+                return XCTFail("Adding the Limits card did not close the gallery.")
+            }
+            let grid = app.collectionViews["quick-actions.grid"].firstMatch
+            let tile = all.matching(NSPredicate(format: "label BEGINSWITH %@", "Limits")).firstMatch
+            func checkTile(_ expected: String, shotName name: String) {
+                XCTAssertTrue(grid.wait(for: \.isHittable, toEqual: true, timeout: 6))
+                for _ in 0..<6 where !tile.isHittable { grid.swipeUp() }
+                guard tile.wait(for: \.isHittable, toEqual: true, timeout: 6) else {
+                    shot("Limits missing")
+                    return XCTFail("New Limits card missing from Favorites. \(grid.debugDescription)")
+                }
+                let reading = NSPredicate(format: "value CONTAINS %@", expected)
+                let loaded = expectation(for: reading, evaluatedWith: tile)
+                let result = XCTWaiter.wait(for: [loaded], timeout: 12)
+                shot(name)
+                XCTAssertEqual(result, .completed, tile.debugDescription)
+            }
+            checkTile("58% left", shotName: "Limits tile")
+            let leftValue = tile.value as? String
+            XCTAssertTrue(leftValue?.contains("resets ") == true)
+            tap(tile)
+            let sheet = app.navigationBars.matching(identifier: "Usage & Limits")
+            let opened = sheet.firstMatch.waitForExistence(timeout: 6)
+            shot("Limits sheet")
+            XCTAssertTrue(opened)
+            XCTAssertEqual(sheet.count, 1)
+            XCTAssertFalse(app.buttons["usage.report"].exists)
+            XCTAssertTrue(all["usage.list"].firstMatch.waitForExistence(timeout: 6))
+            tap(app.buttons["sheet.close"].firstMatch)
+            XCTAssertTrue(sheet.firstMatch.waitForNonExistence(timeout: 6))
+            XCTAssertTrue(tile.isHittable)
+            tap(app.navigationBars.buttons["BackButton"].firstMatch)
+            XCTAssertTrue(gear.waitForExistence(timeout: 6))
+
+            // Changing the preference must update the same saved card and its VoiceOver value.
+            showUsed()
+            for _ in 0..<5 where !favorites.isHittable { app.collectionViews["more.list"].firstMatch.swipeUp() }
+            tap(favorites)
+            checkTile("42% used", shotName: "Limits used")
+            XCTAssertEqual(tile.value as? String, leftValue?.replacingOccurrences(of: "58% left", with: "42% used"))
+            tap(app.navigationBars.buttons["BackButton"].firstMatch)
+            XCTAssertTrue(gear.waitForExistence(timeout: 6))
+            return
+        }
+
         // The untouched installation must offer usage before Settings is ever opened.
+        if Bundle(for: PhoneDock.self).url(forResource: "usage-openrouter", withExtension: "txt") != nil {
+            let reading = app.buttons.matching(NSPredicate(
+                format: "identifier == %@ AND value CONTAINS %@", "more.usage.stack", "$12.34 credits left")).firstMatch
+            tap(reading)
+            let summary = all.matching(NSPredicate(format: "label CONTAINS %@", "$7.66 spent on this key")).firstMatch
+            XCTAssertTrue(summary.waitForExistence(timeout: 8))
+            XCTAssertTrue(summary.label.contains("OpenRouter"))
+            XCTAssertTrue(summary.label.contains("$0.20 today"))
+            XCTAssertFalse(summary.label.contains("% left"))
+            shot("OpenRouter prepaid usage")
+            tap(app.buttons["sheet.close"].firstMatch)
+            return
+        }
         checkButton("More")
         checkPanel()
         shot("Usage on More before changing settings")
@@ -159,6 +263,16 @@ extension PhoneDock {
         tab("More")
         checkButton("More")
         checkPanel()
+
+        // Open the preference through search, then check the existing rings and panel in place.
+        guard !empty, Bundle(for: PhoneDock.self).url(forResource: "usage-placement", withExtension: "txt") != nil else { return }
+        showUsed()
+        tap(rings)
+        let provider = app.buttons["more.usage.provider.openai"].firstMatch
+        XCTAssertTrue(provider.waitForExistence(timeout: 6))
+        XCTAssertTrue(provider.label.contains("28% used"), provider.label)
+        shot("Allowance used")
+        tap(app.buttons["sheet.close"].firstMatch)
     }
 
     private func releaseUsagePicker() {

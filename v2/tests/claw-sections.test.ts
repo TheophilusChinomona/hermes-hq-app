@@ -50,3 +50,78 @@ test('the job list says when the gateway turned a job off', async () => {
     { name: 'Notes', detail: 'Paused' },
   ])
 })
+
+test('agent-scoped sections reject mismatched, empty or null agentId and drop foreign rows', async () => {
+  for (const badAgent of ['other', '', null]) {
+    await assert.rejects(
+      clawSection(async () => ({ agentId: badAgent, skills: [{ name: 'ok' }] }), { profile: 'studio', section: 'skills' }),
+      /changed/,
+    )
+    await assert.rejects(
+      clawSection(async () => ({ agentId: badAgent, results: [{ path: 'a.md', snippet: 'x' }] }), {
+        profile: 'studio',
+        section: 'memory',
+        query: 'note',
+      }),
+      /changed/,
+    )
+    await assert.rejects(
+      clawSection(async () => ({ agentId: badAgent, content: 'dream' }), { profile: 'studio', section: 'dreams' }),
+      /changed/,
+    )
+    await assert.rejects(
+      clawSection(async () => ({ agentId: badAgent, files: [{ name: 'SOUL.md' }] }), { profile: 'studio', section: 'files' }),
+      /changed/,
+    )
+    await assert.rejects(
+      clawSection(
+        async (method) =>
+          method === 'agents.files.list'
+            ? { files: [{ name: 'SOUL.md' }] }
+            : { file: { name: 'SOUL.md', agentId: badAgent, content: 'secret' } },
+        { profile: 'studio', section: 'files', query: 'SOUL.md' },
+      ),
+      /changed/,
+    )
+  }
+  assert.deepEqual(
+    await clawSection(
+      async () => ({
+        skills: [
+          { name: 'mine', agentId: 'studio' },
+          { name: 'foreign', agentId: 'other' },
+          { name: 'empty', agentId: '' },
+          { name: 'nul', agentId: null },
+        ],
+      }),
+      { profile: 'studio', section: 'skills' },
+    ),
+    [{ name: 'mine', detail: '' }],
+  )
+  assert.deepEqual(
+    await clawSection(
+      async () => ({
+        results: [
+          { path: 'mine.md', snippet: 'ok' },
+          { path: 'foreign.md', agentId: 'other', snippet: 'no' },
+          { path: 'empty.md', agentId: '', snippet: 'no' },
+        ],
+      }),
+      { profile: 'studio', section: 'memory', query: 'ok' },
+    ),
+    [{ name: 'mine.md', detail: 'ok' }],
+  )
+  assert.deepEqual(
+    await clawSection(
+      async () => ({
+        files: [
+          { name: 'SOUL.md' },
+          { name: 'FOREIGN.md', agentId: 'other' },
+          { name: 'EMPTY.md', agentId: null },
+        ],
+      }),
+      { profile: 'studio', section: 'files' },
+    ),
+    [{ name: 'SOUL.md', detail: '', file: 'SOUL.md' }],
+  )
+})

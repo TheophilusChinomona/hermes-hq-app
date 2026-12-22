@@ -1,0 +1,177 @@
+diff --git a/HermesKit/Chat/SidebarUsage.swift b/HermesKit/Chat/SidebarUsage.swift
+index 1ae8103..a087011 100644
+--- a/HermesKit/Chat/SidebarUsage.swift
++++ b/HermesKit/Chat/SidebarUsage.swift
+@@ -146,7 +146,8 @@ nonisolated enum SidebarUsage {
+             return UsageGauge(id: "\(id).pool.\(idx)", title: label, left: avg,
+                               reset: resetText[label], resetsAt: resets[label])
+         }
+-        let note = gauges.isEmpty ? items.compactMap(\.note).first : nil
++        let note = gauges.isEmpty ? items.compactMap(\.note).first
++            : items.compactMap(\.note).first { $0.hasPrefix("Limits unavailable · as of ") }
+         return SidebarUsageRow(id: id, title: title, accountCount: items.count,
+                                gauges: tightest(gauges), note: note, all: gauges)
+     }
+@@ -247,7 +248,11 @@ nonisolated enum SidebarUsage {
+     static func hasPendingUsage(_ row: ModelProviderRow) -> Bool {
+         guard row.authenticated != false, !row.models.isEmpty else { return false }
+         if row.limit?.account == true { return false }
+-        if row.plan != nil { return false }
++        // Missing usage is not evidence that an API-key quota is loading. Only known subscription providers
++        // have a bounded warm-up when inventory omits usage; an omitted OpenRouter usage clears its old cap too.
++        if row.usage == nil, !UsageLimitsModel.canWarmUsage(row) { return false }
++        if row.slug == "openrouter", let usage = row.usage, usage.windows.isEmpty, usage.accounts?.isEmpty != false { return false }
++        if row.plan != nil || UsageLimitsModel.isClaude(row) { return false }
+         if let accounts = row.usage?.accounts, !accounts.isEmpty {
+             return accounts.contains { $0.state == .unknown && $0.windows.isEmpty }
+         }
+@@ -260,7 +265,7 @@ nonisolated enum SidebarUsage {
+         guard let known else { return false }
+         let knownSlugs = Set(known.providers.filter(hasReportedUsage).map(\.slug))
+         guard !knownSlugs.isEmpty else { return false }
+-        return incoming.providers.contains { knownSlugs.contains($0.slug) && hasPendingUsage($0) }
++        return incoming.providers.contains { knownSlugs.contains($0.slug) && hasPendingUsage($0) && UsageLimitsModel.canWarmUsage($0) }
+     }
+ 
+     /// Carries forward previously known allowance gauges for providers that are STILL signed in on `incoming` yet
+@@ -275,15 +280,27 @@ nonisolated enum SidebarUsage {
+         incoming: ModelOptions,
+         sameProfile: ModelOptions?,
+         displayed: ModelOptions?,
+-        isProvisional: Bool
++        isProvisional: Bool,
++        now: Date = Date()
+     ) -> ModelOptions {
+         var result = incoming
+         for index in result.providers.indices {
+             var row = result.providers[index]
+-            guard hasPendingUsage(row) else { continue }
++            if UsageLimitsModel.isClaude(row), var usage = row.usage, !usage.windows.isEmpty, !usage.isStale {
++                usage.observedAt = usage.observedAt ?? now
++                row.usage = usage
++                result.providers[index] = row
++            }
++            // An unavailable Claude reading is settled, not pending. Its own previous subscription windows
++            // may still be shown with their original stale timestamp, never another profile's reading.
++            let staleClaude = UsageLimitsModel.isClaude(row) && row.authenticated != false
++                && !row.models.isEmpty && row.usage == nil && row.plan == nil && row.limit?.account != true
++            guard hasPendingUsage(row) || staleClaude else { continue }
+             let own = sameProfile?.providers.first { $0.slug == row.slug && hasReportedUsage($0) }
+-            let cross = isProvisional ? displayed?.providers.first { $0.slug == row.slug && hasReportedUsage($0) } : nil
+-            guard let fallback = own ?? cross else { continue }
++            let cross = isProvisional && !staleClaude ? displayed?.providers.first { $0.slug == row.slug && hasReportedUsage($0) } : nil
++            guard let fallback = own ?? cross,
++                  !staleClaude || (fallback.name == row.name && fallback.usage?.accounts?.isEmpty != false
++                      && fallback.usage?.observedAt != nil) else { continue }
+ 
+             if var usage = row.usage, var accounts = usage.accounts, !accounts.isEmpty {
+                 if let prevAccounts = fallback.usage?.accounts {
+@@ -311,6 +328,11 @@ nonisolated enum SidebarUsage {
+                     row.usage = usage
+                 }
+             }
++            if staleClaude, var usage = row.usage {
++                usage.isStale = true
++                usage.observedAt = fallback.usage?.observedAt ?? now
++                row.usage = usage
++            }
+             result.providers[index] = row
+         }
+         return result
+@@ -463,7 +485,8 @@ final class SidebarUsageEngine {
+             incoming: loaded,
+             sameProfile: existingOwn,
+             displayed: displayed,
+-            isProvisional: needsFollowUp
++            isProvisional: needsFollowUp,
++            now: ts
+         )
+ 
+         if !needsFollowUp {
+@@ -613,7 +636,8 @@ final class SidebarUsageEngine {
+             incoming: incoming,
+             sameProfile: existingOwn,
+             displayed: settled ? nil : options,
+-            isProvisional: !settled
++            isProvisional: !settled,
++            now: ts
+         )
+         if settled {
+             cacheByProfile[key] = ProfileSnapshot(options: merged, askedAt: ts, updatedAt: ts)
+diff --git a/HermesKit/Chat/UsageLimits.swift b/HermesKit/Chat/UsageLimits.swift
+index 11ab049..f8c04b6 100644
+--- a/HermesKit/Chat/UsageLimits.swift
++++ b/HermesKit/Chat/UsageLimits.swift
+@@ -47,6 +47,9 @@ nonisolated struct UsageAccount: Hashable, Sendable {
+ nonisolated struct ProviderUsage: Hashable, Sendable {
+     var windows: [UsageWindow]
+     var accounts: [UsageAccount]?
++    /// Local receipt time of the last successful reading, retained across missing/error responses.
++    var observedAt: Date? = nil
++    var isStale = false
+ 
+     init?(json: JSONValue?) {
+         guard let json, json.object != nil else { return nil }
+@@ -366,6 +369,21 @@ nonisolated struct UsageBlock: Hashable, Sendable, Identifiable {
+ nonisolated enum UsageLimitsModel {
+     static let notReported = "Not reported yet"
+     static let refilledNote = "Refilled"
++    static let limitsUnavailable = "Limits unavailable"
++
++    /// inventory omits usage on an OAuth fetch error; that is not a pay-as-you-go login.
++    static func isClaude(_ row: ModelProviderRow) -> Bool {
++        ["anthropic", "claude", "claude-code"].contains(row.slug.lowercased())
++    }
++
++    /// The catalog has no upstream error/Retry-After field. Do not amplify missing Claude usage with
++    /// the warm-up retry; the ordinary event-driven refresh cadence can recover it later.
++    static func canWarmUsage(_ row: ModelProviderRow) -> Bool {
++        guard !isClaude(row) else { return false }
++        // A missing usage key on an arbitrary API provider is a complete catalog answer, not an endless
++        // pending quota. These subscription backends alone use inventory's omitted-usage warm-up contract.
++        return row.usage != nil || ["nous", "nous-portal", "openai-codex", "codex"].contains(row.slug.lowercased())
++    }
+ 
+     private static func passed(_ date: Date?, _ now: Date) -> Bool { date.map { $0 <= now } ?? false }
+ 
+@@ -376,6 +394,10 @@ nonisolated enum UsageLimitsModel {
+             let title = providerTitle(row)
+             let current = row.matches(currentProvider)
+             var limitNotes: [String] = []
++            let readingTime = row.usage?.isStale == true ? (row.usage?.observedAt ?? now) : now
++            if row.usage?.isStale == true {
++                limitNotes.append("Limits unavailable · as of " + clock(readingTime, now: now))
++            }
+             if let limit = row.limit, !passed(limit.resetsAt, now) {
+                 let when = limit.resetsAt.map { " · back \(UsageDates.until($0, now: now))" } ?? ""
+                 limitNotes.append(limit.account ? "Rate limited\(when)"
+@@ -393,7 +415,7 @@ nonisolated enum UsageLimitsModel {
+                     var notes = i == 0 ? limitNotes : []
+                     switch account.state {
+                     case .unavailable: notes.append("Signed out")
+-                    case .unknown where account.windows.isEmpty: notes.append(notReported)
++                    case .unknown where account.windows.isEmpty: notes.append(isClaude(row) ? limitsUnavailable : notReported)
+                     case .limited where account.windows.isEmpty && passed(account.resetsAt, now): notes.append(refilledNote)
+                     case .limited where account.windows.isEmpty:
+                         notes.append("Used up" + (account.resetsAt.map { " · resets \(UsageDates.until($0, now: now))" } ?? ""))
+@@ -406,7 +428,10 @@ nonisolated enum UsageLimitsModel {
+                 }
+             } else if let windows = row.usage?.windows, !windows.isEmpty {
+                 out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
+-                                      gauges: windowGauges(windows, id: row.slug, now: now), notes: limitNotes))
++                                      gauges: windowGauges(windows.filter { !passed($0.resetsAt, now) }, id: row.slug, now: now), notes: limitNotes))
++            } else if isClaude(row), !row.models.isEmpty, limitNotes.isEmpty {
++                out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
++                                      gauges: [], notes: [limitsUnavailable]))
+             } else if !limitNotes.isEmpty {
+                 out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: limitNotes))
+             }
+@@ -422,7 +447,7 @@ nonisolated enum UsageLimitsModel {
+     /// login with no balance (owner, 2026-10-30).
+     static func worthAskingAgain(_ options: ModelOptions) -> Bool {
+         options.providers.contains { row in
+-            guard row.authenticated != false, !row.models.isEmpty else { return false }
++            guard row.authenticated != false, !row.models.isEmpty, canWarmUsage(row) else { return false }
+             if let accounts = row.usage?.accounts { return accounts.contains { $0.state == .unknown && $0.windows.isEmpty } }
+             return row.usage == nil && row.plan == nil
+         }

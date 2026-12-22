@@ -1,0 +1,862 @@
+diff --git a/Tests/Settings/CredentialPoolTests.swift b/Tests/Settings/CredentialPoolTests.swift
+index e30a0d1..74b39ef 100644
+--- a/Tests/Settings/CredentialPoolTests.swift
++++ b/Tests/Settings/CredentialPoolTests.swift
+@@ -96,4 +96,5 @@ import Testing
+             entries: entries,
+             usageAccounts: usageAccounts,
++            direction: .left,
+             now: now
+         )
+@@ -116,4 +117,11 @@ import Testing
+         #expect(views[2].kindBadge == "API Key")
+         #expect(!views[2].isPrimary)
++
++        // [usage-bars] Show Used: the line, and so VoiceOver's label, says what is used, not what is left.
++        let used = CredentialPoolSupport.accountViews(providerId: "anthropic", entries: entries, usageAccounts: usageAccounts,
++                                                      direction: .used, now: now)
++        #expect(used[1].detailLine.contains("Session 18% used"))
++        #expect(!used[1].detailLine.contains("left"))
++        #expect(used[1].leftFraction == views[1].leftFraction, "the bar is drawn from what is left, whichever way it reads")
+     }
+ 
+diff --git a/App/Chat/Menus/ChatMenus.swift b/App/Chat/Menus/ChatMenus.swift
+index 5d87548..e7c6eb1 100644
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -500,5 +500,5 @@ final class ChatMenus: NSObject, ModelSwitchUI {
+         let contextSummary: String? = usedFact.map { "\($0.value) context" }
+             ?? state.facts.first { $0.title == ModelPanelState.Fact.contextTitle }.map { "\($0.value) context" }
+-        let weeklySummary = state.facts.first { $0.title == "Plan" }?.value
++        let weeklySummary = state.facts.first { $0.title == "Plan" }.map(ModelPanelModel.planSummary)
+         return ComposerModelCard(name: state.name, provider: state.provider,
+                                  providerSlug: providerSlug, modelId: modelId,
+@@ -650,5 +650,5 @@ final class ChatMenus: NSObject, ModelSwitchUI {
+                                           compressions: live?.menus.usage?.compressions,
+                                           price: isOpenClaw ? nil : ModelPricesModel.menuSubtitle(options, model: current.id, provider: current.provider, fallback: listed),
+-                                          limit: isOpenClaw ? nil : UsageLimitsModel.menuSubtitle(options, provider: current.provider))
++                                          limit: isOpenClaw ? nil : UsageLimitsModel.menuSubtitle(options, provider: current.provider, direction: UsageBarDirection.chosen))
+         if isOpenClaw {
+             built.fastSupported = false
+@@ -1088,5 +1088,5 @@ final class ChatMenus: NSObject, ModelSwitchUI {
+         return [
+             prompts,
+-            row("usage", "Usage & Limits", UsageLimitsModel.menuSubtitle(options, provider: current.provider),
++            row("usage", "Usage & Limits", UsageLimitsModel.menuSubtitle(options, provider: current.provider, direction: UsageBarDirection.chosen),
+                 "gauge.with.dots.needle.33percent", needsGateway: true) { $0.presentUsage() },
+             row("prices", "Model Prices", ModelPricesModel.menuSubtitle(options, model: current.id, provider: current.provider,
+diff --git a/App/Mac/MacSidebar.swift b/App/Mac/MacSidebar.swift
+index a1ade4e..6008158 100644
+--- a/App/Mac/MacSidebar.swift
++++ b/App/Mac/MacSidebar.swift
+@@ -817,6 +817,6 @@ final class MacSidebar: UIView {
+             }
+         })
+-        // [sidebar-usage] The plans' numbers changed, or Settings › Tabs turned the block on or off.
+-        for name in [SidebarUsageStore.changed, SidebarUsageStore.shownChanged] {
++        // [sidebar-usage] The plans' numbers changed, Settings › Tabs turned the block on or off, or Usage Bars flipped.
++        for name in [SidebarUsageStore.changed, SidebarUsageStore.shownChanged, UsageBarDirection.didChange] {   // [usage-bars]
+             sceneTokens.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                 MainActor.assumeIsolated { self?.showUsage(animated: true) }
+diff --git a/App/Mac/MacSidebarUsage.swift b/App/Mac/MacSidebarUsage.swift
+index f0189e2..1586894 100644
+--- a/App/Mac/MacSidebarUsage.swift
++++ b/App/Mac/MacSidebarUsage.swift
+@@ -238,5 +238,6 @@ final class MacSidebarUsage: UIView {
+     func show(_ rows: [SidebarUsageRow], more: Int, folded: Bool) {
+         let chrome = MacSidebar.chrome
+-        let next = "\(folded)|\(chrome)|\(Theme.isDesktop)|\(more)|" + rows.map { row in
++        let direction = UsageBarDirection.chosen   // [usage-bars]
++        let next = "\(folded)|\(direction.rawValue)|\(chrome)|\(Theme.isDesktop)|\(more)|" + rows.map { row in
+             "\(row.id)|\(row.title)|\(row.accountCount)|\(row.note ?? "")|"
+                 + row.all.map { "\($0.title)\(Int($0.left * 1000))\($0.reset ?? "")" }.joined()
+@@ -254,5 +255,5 @@ final class MacSidebarUsage: UIView {
+         stack.alignment = folded ? .center : .fill
+         for row in rows {
+-            let plan: UIControl = folded ? UsageRing(row: row) : UsagePlan(row: row)
++            let plan: UIControl = folded ? UsageRing(row: row, direction: direction) : UsagePlan(row: row, direction: direction)
+             plan.addAction(UIAction { [weak self, weak plan] _ in
+                 guard let self, let plan else { return }
+@@ -297,5 +298,5 @@ private final class UsagePlan: UIControl {
+     private var hovered = false
+ 
+-    init(row: SidebarUsageRow) {
++    init(row: SidebarUsageRow, direction: UsageBarDirection) {
+         super.init(frame: .zero)
+         let chrome = MacSidebar.chrome
+@@ -347,7 +348,7 @@ private final class UsagePlan: UIControl {
+             name.textColor = HQPalette.label.withAlphaComponent(0.68)
+             name.lineBreakMode = .byClipping
+-            let bar = UsageBarView(left: gauge.left, ink: MacSidebarUsage.ink(gauge))
++            let bar = UsageBarView(fill: direction.fill(left: gauge.left), ink: MacSidebarUsage.ink(gauge))
+             let figure = UILabel()
+-            figure.text = SidebarUsage.figure(gauge)
++            figure.text = SidebarUsage.figure(gauge, direction)
+             figure.font = figureFont
+             figure.textAlignment = .right
+@@ -378,8 +379,8 @@ private final class UsagePlan: UIControl {
+         isAccessibilityElement = true
+         accessibilityTraits = .button
+-        accessibilityLabel = SidebarUsage.spoken(row)
++        accessibilityLabel = SidebarUsage.spoken(row, direction)
+         accessibilityHint = "Shows every plan"
+         accessibilityIdentifier = "mac-sidebar.usage." + row.id
+-        toolTip = SidebarUsage.tip(row)
++        toolTip = SidebarUsage.tip(row, direction)
+         MacHover.drawsOwnHover(self)
+         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
+@@ -409,14 +410,14 @@ private final class UsageRing: UIControl {
+     private let trackLayer = CAShapeLayer()
+     private let ringLayer = CAShapeLayer()
+-    private let left: Double
++    private let share: Double   // how much of the ring is drawn: what is left or used (Usage Bars)
+     private let ink: UIColor
+     private var hovered = false
+     private let side: CGFloat
+ 
+-    init(row: SidebarUsageRow) {
++    init(row: SidebarUsageRow, direction: UsageBarDirection) {
+         let chrome = MacSidebar.chrome
+         // 38 pt outer ring with 2.5 pt stroke leaves 33 pt inner diameter — plenty of room for "100%" without clipping.
+         side = (38 * chrome).rounded()
+-        left = row.tightest?.left ?? 0
++        share = row.ringFill(direction)
+         ink = row.tightest.map(MacSidebarUsage.ink) ?? HQPalette.orange
+         super.init(frame: .zero)
+@@ -435,5 +436,5 @@ private final class UsageRing: UIControl {
+ 
+         let value = UILabel()
+-        let text = row.ringText
++        let text = row.ringText(direction)
+         let valueSize: CGFloat = text.count >= 4 ? 9 : 10.5
+         value.font = HQFont.monoDigit(ofSize: (valueSize * chrome).rounded(), weight: .semibold)
+@@ -494,8 +495,8 @@ private final class UsageRing: UIControl {
+         isAccessibilityElement = true
+         accessibilityTraits = .button
+-        accessibilityLabel = SidebarUsage.spoken(row)
++        accessibilityLabel = SidebarUsage.spoken(row, direction)
+         accessibilityHint = "Shows every plan"
+         accessibilityIdentifier = "mac-sidebar.usage." + row.id
+-        toolTip = SidebarUsage.tip(row)
++        toolTip = SidebarUsage.tip(row, direction)
+         MacHover.drawsOwnHover(self)
+         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
+@@ -510,9 +511,9 @@ private final class UsageRing: UIControl {
+         let radius = (side - line) / 2
+         let centre = CGPoint(x: ringHost.bounds.midX, y: ringHost.bounds.midY)
+-        // From twelve o'clock, clockwise: what is left of the allowance.
++        // From twelve o'clock, clockwise: what is left of the allowance, or what is used of it.
+         let whole = UIBezierPath(arcCenter: centre, radius: radius, startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: true)
+         trackLayer.path = whole.cgPath
+         ringLayer.path = whole.cgPath
+-        ringLayer.strokeEnd = left <= 0 ? 0 : max(0.02, left)
++        ringLayer.strokeEnd = share <= 0 ? 0 : max(0.02, share)
+         colour()
+     }
+@@ -538,12 +539,12 @@ private final class UsageRing: UIControl {
+ }
+ 
+-/// A thin bar of what is left, from the leading edge.
++/// A thin bar from the leading edge: what is left or what is used (`fill`, by Usage Bars); the ink is by what is left.
+ private final class UsageBarView: UIView {
+     static var height: CGFloat { max(3, (4 * MacSidebar.chrome).rounded()) }
+     private let fill = UIView()
+-    private let left: Double
++    private let share: Double
+ 
+-    init(left: Double, ink: UIColor) {
+-        self.left = max(0, min(1, left))
++    init(fill share: Double, ink: UIColor) {
++        self.share = max(0, min(1, share))
+         super.init(frame: .zero)
+         backgroundColor = MacSidebarUsage.track
+@@ -562,6 +563,6 @@ private final class UsageBarView: UIView {
+         layer.cornerRadius = bounds.height / 2
+         fill.layer.cornerRadius = bounds.height / 2
+-        // Something left always shows as at least a dot; nothing left shows nothing.
+-        let width = left <= 0 ? 0 : max(bounds.height, bounds.width * left)
++        // Something to show is always at least a dot; nothing shows nothing.
++        let width = share <= 0 ? 0 : max(bounds.height, bounds.width * share)
+         fill.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+     }
+@@ -598,4 +599,5 @@ private struct SidebarUsagePanelView: View {
+     @State private var refreshing = SidebarUsageStore.shared.isRefreshing
+     @State private var now = Date()
++    @AppStorage(UsageBarDirection.key) private var direction: UsageBarDirection = .left   // [usage-bars]
+ 
+     /// False only to measure: the panel is as tall as what it lists, and a scroll view has no height of its own.
+@@ -675,5 +677,5 @@ private struct SidebarUsagePanelView: View {
+                                     Spacer(minLength: 12)
+                                     // One line: "7% left · resets in 2h 12m" broke after "in" at the panel's width.
+-                                    Text(gauge.detail).foregroundStyle(Color.hqLabel2).monospacedDigit()
++                                    Text(gauge.detail(direction)).foregroundStyle(Color.hqLabel2).monospacedDigit()
+                                         .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
+                                 }
+@@ -682,5 +684,5 @@ private struct SidebarUsagePanelView: View {
+                             }
+                             .accessibilityElement(children: .ignore)
+-                            .accessibilityLabel("\(label), \(gauge.detail)")
++                            .accessibilityLabel("\(label), \(gauge.detail(direction))")
+                         }
+                         ForEach(block.notes, id: \.self) { note in
+diff --git a/App/OpenClaw/Gateway/OpenClawGatewayPieces.swift b/App/OpenClaw/Gateway/OpenClawGatewayPieces.swift
+index f7f69df..444a931 100644
+--- a/App/OpenClaw/Gateway/OpenClawGatewayPieces.swift
++++ b/App/OpenClaw/Gateway/OpenClawGatewayPieces.swift
+@@ -165,5 +165,5 @@ struct OpenClawGatewayBar: View {
+                     Capsule()
+                         .fill(tone == .neutral ? OCColor.accent : tone.color)
+-                        .frame(width: max(dp(3), proxy.size.width * part))
++                        .frame(width: part > 0 ? max(dp(3), proxy.size.width * part) : 0)   // [usage-bars] nothing used draws nothing
+                 }
+             }
+diff --git a/App/OpenClaw/Gateway/OpenClawGatewayStatusTab.swift b/App/OpenClaw/Gateway/OpenClawGatewayStatusTab.swift
+index 510123f..1fa2505 100644
+--- a/App/OpenClaw/Gateway/OpenClawGatewayStatusTab.swift
++++ b/App/OpenClaw/Gateway/OpenClawGatewayStatusTab.swift
+@@ -10,4 +10,5 @@ struct OpenClawGatewayStatusTab: View {
+     @Environment(\.horizontalSizeClass) private var sizeClass
+     @State private var detailsOpen = false
++    @AppStorage(UsageBarDirection.key) private var usageBars: UsageBarDirection = .left   // [usage-bars]
+ 
+     private var wide: Bool { sizeClass == .regular }
+@@ -350,4 +351,13 @@ struct OpenClawGatewayStatusTab: View {
+     }
+ 
++    /// The bar's colour is by what is left, in either direction (red under a tenth, orange under a quarter).
++    private func usageTone(_ left: Double) -> OCTone {
++        switch SidebarUsage.level(left: left) {
++        case .low: .bad
++        case .warning: .warn
++        case .fine: .neutral
++        }
++    }
++
+     private func providerTitle(_ provider: OpenClawProviderQuota) -> String {
+         provider.plan.map { "\(provider.displayName) · \($0)" } ?? provider.displayName
+@@ -356,14 +366,14 @@ struct OpenClawGatewayStatusTab: View {
+     private func usageWindow(_ provider: OpenClawProviderQuota,
+                              _ window: OpenClawProviderQuotaWindow) -> some View {
+-        let used = min(100, max(0, window.usedPercent))
++        let left = window.leftFraction   // [usage-bars] the bar and the figure follow Settings › Appearance › Usage Bars; the tone is by what is left
+         return VStack(alignment: .leading, spacing: dp(6)) {
+             HStack(alignment: .firstTextBaseline) {
+                 Text(providerTitle(provider)).font(OCLook.rowTitle).foregroundStyle(Color.hqLabel)
+                 Spacer(minLength: dp(8))
+-                Text(String(format: "%.0f%%", window.usedPercent))
++                Text(usageBars.text(left: left))
+                     .font(OCLook.mono)
+-                    .foregroundStyle(window.usedPercent >= 90 ? Color.hqRed : Color.hqLabel)
++                    .foregroundStyle(SidebarUsage.level(left: left) == .low ? Color.hqRed : Color.hqLabel)
+             }
+-            OpenClawGatewayBar(fraction: used / 100, tone: used >= 90 ? .bad : (used >= 75 ? .warn : .neutral))
++            OpenClawGatewayBar(fraction: usageBars.fill(left: left), tone: usageTone(left))
+             Text(window.resetAt.map { "\(window.label) · Resets \($0.formatted(date: .abbreviated, time: .shortened))" } ?? window.label)
+                 .font(Font.hq(.caption))
+diff --git a/App/OpenClaw/OpenClawModelsSearchView.swift b/App/OpenClaw/OpenClawModelsSearchView.swift
+index f21c727..6584b0c 100644
+--- a/App/OpenClaw/OpenClawModelsSearchView.swift
++++ b/App/OpenClaw/OpenClawModelsSearchView.swift
+@@ -1485,4 +1485,5 @@ private struct OpenClawProviderCard: View {
+     var wide: Bool
+     @State private var openDetails: Set<String> = []
++    @AppStorage(UsageBarDirection.key) private var usageBars: UsageBarDirection = .left   // [usage-bars]
+ 
+     private typealias Profile = OpenClawModelsModel.ProfileRow
+@@ -1840,5 +1841,6 @@ private struct OpenClawProviderCard: View {
+ 
+     private func usageWindow(_ window: OpenClawModelsModel.UsageWindow) -> some View {
+-        let left = min(max(100 - window.usedPercent, 0), 100)
++        let share = min(max(1 - window.usedPercent / 100, 0), 1)   // what is left, 0…1, as sent (not rounded first)
++        let left = share * 100
+         let tone: Color = left > 25 ? Color.hqGreen : (left > 10 ? Color.hqOrange : Color.hqRed)
+         return VStack(alignment: .leading, spacing: dp(4)) {
+@@ -1846,10 +1848,10 @@ private struct OpenClawProviderCard: View {
+                 Text(window.label).font(OCLook.rowNote).foregroundStyle(Color.hqLabel2)
+                 Spacer(minLength: 0)
+-                Text("\(Int(left.rounded()))% left").font(Font.hq(.footnote, weight: .semibold)).foregroundStyle(Color.hqLabel)
++                Text(usageBars.text(left: share)).font(Font.hq(.footnote, weight: .semibold)).foregroundStyle(Color.hqLabel)
+             }
+             Capsule().fill(OCColor.inset).frame(height: dp(4))
+                 .overlay(alignment: .leading) {
+                     GeometryReader { geo in
+-                        Capsule().fill(tone).frame(width: geo.size.width * CGFloat(left) / 100)
++                        Capsule().fill(tone).frame(width: geo.size.width * CGFloat(usageBars.fill(left: share)))
+                     }
+                 }
+diff --git a/App/Pages/More/CommandCenter/OpenClawUsageEnhancements.swift b/App/Pages/More/CommandCenter/OpenClawUsageEnhancements.swift
+index 0d05702..6627d42 100644
+--- a/App/Pages/More/CommandCenter/OpenClawUsageEnhancements.swift
++++ b/App/Pages/More/CommandCenter/OpenClawUsageEnhancements.swift
+@@ -1427,4 +1427,5 @@ private struct OpenClawUsageDailyCard: View {
+ private struct OpenClawUsageQuotas: View {
+     var model: OpenClawUsageExtraModel
++    @AppStorage(UsageBarDirection.key) private var usageBars: UsageBarDirection = .left   // [usage-bars]
+ 
+     var body: some View {
+@@ -1458,5 +1459,5 @@ private struct OpenClawUsageQuotas: View {
+     private func window(_ w: OpenClawProviderQuotaWindow) -> some View {
+         let low = w.leftFraction < 0.15
+-        let left = "\(Int((w.leftFraction * 100).rounded()))% left"
++        let left = usageBars.text(left: w.leftFraction)
+         let reset = w.resetAt.map { " · Resets \(UsageDates.until($0, now: Date()))" } ?? ""
+         return VStack(alignment: .leading, spacing: dp(4)) {
+@@ -1468,5 +1469,5 @@ private struct OpenClawUsageQuotas: View {
+                     .foregroundStyle(low ? Color.hqRed : Color.hqLabel)
+             }
+-            ProgressView(value: w.leftFraction)
++            ProgressView(value: usageBars.fill(left: w.leftFraction))
+                 .tint(low ? Color.hqRed : Color.hqTint)
+                 .accessibilityHidden(true)
+diff --git a/App/Pages/More/CommandCenter/UsageDashboard.swift b/App/Pages/More/CommandCenter/UsageDashboard.swift
+index ff0f89e..83da6f4 100644
+--- a/App/Pages/More/CommandCenter/UsageDashboard.swift
++++ b/App/Pages/More/CommandCenter/UsageDashboard.swift
+@@ -17,4 +17,5 @@ struct UsageDashboard: View {
+     /// [Mac AAA 2026-11-16] The headline's height, so "No Usage Yet" can sit where every page's empty state does.
+     @State private var headlineHeight: CGFloat = 0
++    @AppStorage(UsageBarDirection.key) private var usageBars: UsageBarDirection = .left   // [usage-bars]
+ 
+     enum Metric: String, CaseIterable, Identifiable {
+@@ -205,6 +206,6 @@ struct UsageDashboard: View {
+                                 share(
+                                     name: w.label,
+-                                    value: "\(Int((w.leftFraction * 100).rounded()))% left",
+-                                    part: w.leftFraction,
++                                    value: usageBars.text(left: w.leftFraction),
++                                    part: usageBars.fill(left: w.leftFraction),
+                                     note: w.resetAt.map { "Resets \(UsageDates.until($0, now: Date()))" }
+                                 )
+@@ -248,5 +249,5 @@ struct UsageDashboard: View {
+                 .overlay(alignment: .leading) {
+                     GeometryReader { box in
+-                        Capsule().fill(Color.hqTint).frame(width: max(6, box.size.width * min(1, max(0, part))))
++                        Capsule().fill(Color.hqTint).frame(width: part > 0 ? max(6, box.size.width * min(1, part)) : 0)   // [usage-bars] nothing used draws nothing
+                     }
+                 }
+diff --git a/App/Settings/Config/ProviderAccountsSection.swift b/App/Settings/Config/ProviderAccountsSection.swift
+index 8cba040..d16d39b 100644
+--- a/App/Settings/Config/ProviderAccountsSection.swift
++++ b/App/Settings/Config/ProviderAccountsSection.swift
+@@ -16,4 +16,5 @@ struct ProviderAccountsSection: View {
+ 
+     @State private var strategySaving = false
++    @AppStorage(UsageBarDirection.key) private var usageBars: UsageBarDirection = .left   // [usage-bars]
+ 
+     private var poolKey: String { CredentialPoolSupport.poolKey(for: row.id) }
+@@ -21,5 +22,5 @@ struct ProviderAccountsSection: View {
+     private var usageAccounts: [UsageAccount] { model.usageAccounts(for: row.id) }
+     private var accountViews: [CredentialPoolAccountView] {
+-        CredentialPoolSupport.accountViews(providerId: row.id, entries: entries, usageAccounts: usageAccounts)
++        CredentialPoolSupport.accountViews(providerId: row.id, entries: entries, usageAccounts: usageAccounts, direction: usageBars)
+     }
+     private var configStore: GatewayConfigStore? { router.gatewaySettings?.configStore }
+diff --git a/App/Settings/Config/VaultBillingPages.swift b/App/Settings/Config/VaultBillingPages.swift
+index 02faea0..19a02fd 100644
+--- a/App/Settings/Config/VaultBillingPages.swift
++++ b/App/Settings/Config/VaultBillingPages.swift
+@@ -295,4 +295,5 @@ struct BillingPageView: View {
+     @State private var error: String?
+     @Environment(\.openURL) private var openURL
++    @AppStorage(UsageBarDirection.key) private var usageBars: UsageBarDirection = .left   // [usage-bars]
+ 
+     var body: some View {
+@@ -353,5 +354,5 @@ struct BillingPageView: View {
+                     // Stress test 2026-10-28 #86 (both): two rows were called "Plan" ("Plus", and "$12.50 of $20.00 left").
+                     if let bar = usage["plan_bar"], !bar.isNull { usageBar("Plan Allowance", bar) }
+-                    if let bar = usage["topup_bar"], !bar.isNull { usageBar("Top-Up", bar) }
++                    if let bar = usage["topup_bar"], !bar.isNull { usageBar("Top-Up", bar, balance: true) }
+                     if let total = RosterText.trimmed(usage["total_spendable_display"]) {
+                         InfoRow("Available", value: BillingText.money(total))
+@@ -380,17 +381,23 @@ struct BillingPageView: View {
+     }
+ 
+-    private func usageBar(_ title: String, _ bar: JSONValue) -> some View {
+-        let fraction = min(1, max(0, bar["fill_fraction"]?.double ?? 0))
+-        return VStack(alignment: .leading, spacing: dp(6)) {
+-            HStack {
+-                Text(title).foregroundStyle(Color.hqLabel)
+-                Spacer()
+-                Text(BillingText.money("\(RosterText.trimmed(bar["remaining_display"]) ?? "") of \(RosterText.trimmed(bar["total_display"]) ?? "") left"))
+-                    .foregroundStyle(Color.hqLabel2)
++    @ViewBuilder private func usageBar(_ title: String, _ bar: JSONValue, balance: Bool = false) -> some View {
++        let remaining = RosterText.trimmed(bar["remaining_display"])
++        if !balance || RosterText.trimmed(bar["total_display"]) != nil, let left = UsageBarDirection.planLeft(bar) {
++            VStack(alignment: .leading, spacing: dp(6)) {
++                HStack {
++                    Text(title).foregroundStyle(Color.hqLabel)
++                    Spacer()
++                    Text(BillingText.money(usageBars.amountLine(remaining: remaining,
++                        spent: RosterText.trimmed(bar["spent_display"]),
++                        total: RosterText.trimmed(bar["total_display"]), left: left)))
++                        .foregroundStyle(Color.hqLabel2)
++                }
++                ProgressView(value: usageBars.fill(left: left)).tint(Color.hqTint)
+             }
+-            ProgressView(value: 1 - fraction).tint(Color.hqTint)
++            .hqRowPadding(4)
++            .accessibilityElement(children: .combine)
++        } else if let remaining {
++            InfoRow(title, value: BillingText.money(remaining + " left"))
+         }
+-        .hqRowPadding(4)   // [mac] Stress test 2026-10-28 round 9: the list's one room on the Mac
+-        .accessibilityElement(children: .combine)
+     }
+ 
+diff --git a/App/Settings/SettingsRootView.swift b/App/Settings/SettingsRootView.swift
+index 14aa7b0..f20083d 100644
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -1935,4 +1935,5 @@ extension SettingsRowLabel {
+         "rectangle.compress.vertical": ("rectangle.compress.vertical", Tile.teal),
+         "circle.dashed": ("circle.dashed", Tile.orange),
++        "chart.bar.fill": ("chart.bar.fill", Tile.green),   // [usage-bars] Usage Bars
+         "rectangle.topthird.inset.filled": ("rectangle.topthird.inset.filled", Tile.purple),
+         "dock.rectangle": ("dock.rectangle", Tile.teal),
+diff --git a/App/Sync/SyncHub.swift b/App/Sync/SyncHub.swift
+index 1577c97..387806f 100644
+--- a/App/Sync/SyncHub.swift
++++ b/App/Sync/SyncHub.swift
+@@ -170,5 +170,5 @@ import UIKit
+                      KanbanTabOverride.didChange, AttachmentLimit.didChange, TalkController.readRepliesAloudChanged,
+                      TalkController.engineChanged, MicButtonMode.didChange, PhoneVoiceChoice.changed, WordFixes.changed, ArtifactPins.viewChanged,
+-                     WorkingRing.didChange] {
++                     WorkingRing.didChange, UsageBarDirection.didChange] {
+             center.post(name: name, object: nil)
+         }
+diff --git a/App/Theme/Theme.swift b/App/Theme/Theme.swift
+index bf5a6ea..ef00814 100644
+--- a/App/Theme/Theme.swift
++++ b/App/Theme/Theme.swift
+@@ -290,5 +290,5 @@ final class Theme {
+     }
+ 
+-    /// Resets every on-device appearance setting (theme, look, scale, bubbles, backgrounds, working ring, light/dark)
++    /// Resets every on-device appearance setting (theme, look, scale, bubbles, backgrounds, working ring, usage bars, light/dark)
+     /// back to the shipped defaults.
+     func resetAppearance() {
+@@ -298,4 +298,5 @@ final class Theme {
+         Backdrop.chats.reset()
+         WorkingRing.isOn = false
++        UsageBarDirection.chosen = .left
+         ThinkingDrive.chosen = .lightspeed
+         BotChatsStyle.saved = .branch
+diff --git a/HermesKit/Chat/ModelPanelModel.swift b/HermesKit/Chat/ModelPanelModel.swift
+index 3cbc677..b583996 100644
+--- a/HermesKit/Chat/ModelPanelModel.swift
++++ b/HermesKit/Chat/ModelPanelModel.swift
+@@ -287,6 +287,8 @@ nonisolated extension ModelPanelModel {
+             case "Plan":
+                 let spoken = fact.spoken ?? fact.value
+-                if fact.value.hasSuffix(" left"), let space = fact.value.firstIndex(of: " ") {
+-                    return FactPart(title: fact.title, figure: String(fact.value[..<space]), words: String(fact.value[space...]), spoken: spoken)
++                if UsageBarDirection.allCases.contains(where: { fact.value.hasSuffix(" " + $0.word) }), let space = fact.value.firstIndex(of: " ") {
++                    // Show Used would read "18% used · Included · 38% used": the plan's share names its window ("38% weekly used").
++                    let figure = String(fact.value[..<space])
++                    return FactPart(title: fact.title, figure: figure, words: String(planSummary(fact).dropFirst(figure.count)), spoken: spoken)
+                 }
+                 guard fact.caption != "Plan" else { return FactPart(title: fact.title, figure: "", words: fact.value, spoken: spoken) }
+@@ -340,4 +342,14 @@ nonisolated extension ModelPanelModel {
+     }
+ 
++    /// The plan's share as one phrase beside other figures (the Mac selector's line, the + menu's subtitle): "62% left"
++    /// stays as it is, but "38% used" says which allowance it is of ("38% weekly used"), since the context's share
++    /// beside it also reads "used".
++    static func planSummary(_ fact: ModelPanelState.Fact) -> String {
++        guard fact.value.hasSuffix(" " + UsageBarDirection.used.word), fact.caption != "Plan", !fact.caption.isEmpty,
++              let space = fact.value.firstIndex(of: " ") else { return fact.value }
++        let window = fact.caption.prefix(1).lowercased() + fact.caption.dropFirst()
++        return "\(fact.value[..<space]) \(window) \(UsageBarDirection.used.word)"
++    }
++
+     /// "Weekly · 62% left" reads "62% left" over "Weekly"; "Rate limited · back in 2 h" reads "Rate limited" over
+     /// "Back in 2 h"; anything else whole over "Plan".
+@@ -347,5 +359,5 @@ nonisolated extension ModelPanelModel {
+             return ModelPanelState.Fact(title: "Plan", value: limit, caption: "Plan")
+         }
+-        if parts[1].hasSuffix(" left") { return ModelPanelState.Fact(title: "Plan", value: parts[1], caption: parts[0], spoken: limit) }
++        if UsageBarDirection.allCases.contains(where: { parts[1].hasSuffix(" " + $0.word) }) { return ModelPanelState.Fact(title: "Plan", value: parts[1], caption: parts[0], spoken: limit) }
+         let caption = parts[1].prefix(1).uppercased() + parts[1].dropFirst()
+         return ModelPanelState.Fact(title: "Plan", value: parts[0], caption: caption, spoken: limit)
+diff --git a/HermesKit/Chat/UsageBarDirection.swift b/HermesKit/Chat/UsageBarDirection.swift
+new file mode 100644
+index 0000000..29affd3
+--- /dev/null
++++ b/HermesKit/Chat/UsageBarDirection.swift
+@@ -0,0 +1,112 @@
++// [usage-bars] Settings › Appearance › Usage Bars (issue #1242): which way a bar or ring that stands for an allowance
++// reads. Show Left (the default, and how the bars always were) draws what is left and drains from the right as the
++// allowance is used; Show Used draws what is used and fills from the left. The rule is one place, here, so every bar,
++// ring and label (the Usage & Limits page, the Mac sidebar, the Plan tile in the model panel, the billing pages)
++// reads the same way.
++//
++// What does not move with the choice: the warning colours (orange under a quarter left, red under a tenth) are by
++// what is LEFT in both modes, so a nearly full "used" bar still turns red. The even-pace tick mirrors with the bar
++// (an even pace has used `elapsed` of the allowance, so it sits at `elapsed` when the bar shows used and at
++// `1 − elapsed` when it shows left). The context bar in This Chat is not an allowance of a plan: it always shows
++// used (how full the window is) and is not part of this setting.
++
++import Foundation
++
++nonisolated enum UsageBarDirection: String, CaseIterable, Identifiable, Sendable {
++    case left, used
++
++    var id: String { rawValue }
++
++    /// `UserDefaults` key (synced with the other Appearance settings, `SyncedSettingKeys`).
++    static let key = "hqn.usageBars"
++    /// Posted when the choice changes on this device or arrives from another one: views drawn by hand redraw.
++    static let didChange = Notification.Name("hqn.usageBars.changed")
++
++    /// What the person picked; Show Left until they pick otherwise (an unknown stored value reads as the default).
++    static var chosen: UsageBarDirection {
++        get { stored(UserDefaults.standard.string(forKey: key)) }
++        set {
++            guard newValue != chosen else { return }
++            UserDefaults.standard.set(newValue.rawValue, forKey: key)   // both values stored, as Working Ring's are
++            NotificationCenter.default.post(name: didChange, object: nil)
++        }
++    }
++
++    static func stored(_ raw: String?) -> UsageBarDirection { raw.flatMap(Self.init(rawValue:)) ?? .left }
++
++    /// The picker's words.
++    var title: String {
++        switch self {
++        case .left: "Show Left"
++        case .used: "Show Used"
++        }
++    }
++
++    /// The one word after a figure ("84% left", "16% used").
++    var word: String {
++        switch self {
++        case .left: "left"
++        case .used: "used"
++        }
++    }
++
++    /// What the settings row says under it.
++    var note: String {
++        switch self {
++        case .left: "Bars show what is left of an allowance and drain from right to left as it is used."
++        case .used: "Bars show how much of an allowance is used and fill from left to right."
++        }
++    }
++
++    private static func clamp(_ value: Double) -> Double { value.isNaN ? 0 : max(0, min(1, value)) }
++
++    // Current gateways publish pct_used. Older HQ 2 catalogs only supply a remaining fraction.
++    static func planLeft(_ bar: JSONValue?) -> Double? {
++        if let used = bar?["pct_used"]?.double, used.isFinite { return 1 - clamp(used / 100) }
++        guard let fill = bar?["fill_fraction"]?.double, fill.isFinite else { return nil }
++        return clamp(fill)
++    }
++
++    /// The whole percent left, the one number both words come from, so "84% left" and "16% used" always add to 100.
++    static func percentLeft(_ left: Double) -> Int { Int((clamp(left) * 100).rounded()) }
++
++    /// How much of the bar or ring is drawn, 0…1, for `left` of the allowance still left.
++    func fill(left: Double) -> Double {
++        switch self {
++        case .left: Self.clamp(left)
++        case .used: 1 - Self.clamp(left)
++        }
++    }
++
++    /// The figure in the bar's direction ("84%" or "16%").
++    func percent(left: Double) -> String {
++        let leftPercent = Self.percentLeft(left)
++        return "\(self == .left ? leftPercent : 100 - leftPercent)%"
++    }
++
++    /// "84% left" or "16% used".
++    func text(left: Double) -> String { "\(percent(left: left)) \(word)" }
++
++    /// A money allowance in words, with the amounts the gateway shows: "$7.50 of $10.00 left" or "$2.50 of $10.00 used".
++    /// Show Used says the amount spent when the gateway gave it (`spent`), else the share ("25% of $10.00 used"), else
++    /// just the share. Missing amounts fall back to the reported percentage.
++    func amountLine(remaining: String?, spent: String?, total: String?, left: Double) -> String {
++        switch self {
++        case .left:
++            if let remaining { return remaining + (total.map { " of " + $0 } ?? "") + " left" }
++            return text(left: left)
++        case .used:
++            if let spent, let total { return "\(spent) of \(total) used" }
++            if let total { return "\(percent(left: left)) of \(total) used" }
++            return text(left: left)
++        }
++    }
++
++    /// Where the even-pace tick sits along the bar, 0…1 from the leading edge, when `elapsed` of the window is gone.
++    func marker(elapsed: Double) -> Double {
++        switch self {
++        case .left: 1 - Self.clamp(elapsed)
++        case .used: Self.clamp(elapsed)
++        }
++    }
++}
+diff --git a/HermesKit/Settings/CredentialPool.swift b/HermesKit/Settings/CredentialPool.swift
+index a6a5fb9..c715fa4 100644
+--- a/HermesKit/Settings/CredentialPool.swift
++++ b/HermesKit/Settings/CredentialPool.swift
+@@ -324,4 +324,5 @@ nonisolated enum CredentialPoolSupport {
+                              entries: [CredentialPoolEntry],
+                              usageAccounts: [UsageAccount] = [],
++                             direction: UsageBarDirection,
+                              now: Date = Date()) -> [CredentialPoolAccountView] {
+         let key = poolKey(for: providerId)
+@@ -386,6 +387,5 @@ nonisolated enum CredentialPoolSupport {
+             } else if let tightest = tightestWindow {
+                 let title = SidebarUsage.shortTitle(tightest.window.label)
+-                let pct = UsageLimitsModel.percent(tightest.left)
+-                var text = "\(title) \(pct) left"
++                var text = "\(title) \(direction.text(left: tightest.left))"
+                 if let reset = tightest.window.resetsAt, reset > now {
+                     text += " · resets \(UsageDates.until(reset, now: now))"
+diff --git a/HermesKit/Settings/SettingsSync.swift b/HermesKit/Settings/SettingsSync.swift
+index 13e6f4d..07d8a3e 100644
+--- a/HermesKit/Settings/SettingsSync.swift
++++ b/HermesKit/Settings/SettingsSync.swift
+@@ -19,5 +19,5 @@ nonisolated enum SyncedSettingKeys {
+         "hqn.theme.highContrast", "hqn.theme.bubbleCorners", "hqn.theme.bubbleStyle", "hqn.theme.glassBubbles", "hqn.theme.topEdge",
+         "hqn.theme.desktopCorners", "hqn.theme.desktopRadius", "hqn.theme.desktopComposer", "hqn.theme.messageColour",
+-        "hqn.theme.plainReplies", "hqn.workingRing",
++        "hqn.theme.plainReplies", "hqn.workingRing", "hqn.usageBars",
+         "hqn.head.style",
+         // Chat
+diff --git a/Tests/Chat/UsageBarDirectionTests.swift b/Tests/Chat/UsageBarDirectionTests.swift
+new file mode 100644
+index 0000000..9898945
+--- /dev/null
++++ b/Tests/Chat/UsageBarDirectionTests.swift
+@@ -0,0 +1,220 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++/// [usage-bars] Issue #1242: Settings › Appearance › Usage Bars. Show Left (the default) draws what is left and drains;
++/// Show Used draws what is used and fills. The mapping from an allowance's `left` to the bar, the words, the pace tick
++/// and the sidebar's strings is `UsageBarDirection`; the colours stay by what is left.
++@Suite(.serialized) struct UsageBarDirectionTests {
++    private func gauge(_ left: Double) -> UsageGauge { UsageGauge(id: "g", title: "Weekly", left: left, reset: "resets in 2d") }
++
++    @Test func showLeftIsTheDefaultAndAnUnknownValueReadsAsIt() {
++        #expect(UsageBarDirection.stored(nil) == .left)
++        #expect(UsageBarDirection.stored("sideways") == .left)
++        #expect(UsageBarDirection.stored("used") == .used)
++        #expect(UsageBarDirection.allCases.map(\.title) == ["Show Left", "Show Used"])
++    }
++
++    @Test func theBarIsWhatIsLeftOrWhatIsUsed() {
++        #expect(UsageBarDirection.left.fill(left: 0.84) == 0.84)
++        #expect(abs(UsageBarDirection.used.fill(left: 0.84) - 0.16) < 1e-9)
++        #expect(UsageBarDirection.left.fill(left: 0) == 0)
++        #expect(UsageBarDirection.used.fill(left: 0) == 1)
++        #expect(UsageBarDirection.left.fill(left: 1) == 1)
++        #expect(UsageBarDirection.used.fill(left: 1) == 0)
++    }
++
++    @Test func outOfRangeOrBrokenNumbersAreHeldInsideTheBar() {
++        #expect(UsageBarDirection.left.fill(left: 1.4) == 1)
++        #expect(UsageBarDirection.left.fill(left: -0.2) == 0)
++        #expect(UsageBarDirection.used.fill(left: 1.4) == 0)
++        #expect(UsageBarDirection.used.fill(left: -0.2) == 1)
++        #expect(UsageBarDirection.used.fill(left: .nan) == 1)
++        #expect(UsageBarDirection.left.percent(left: .nan) == "0%")
++    }
++
++    @Test func billingUsesTheReportedPercentBeforeLegacyFill() {
++        let bar: JSONValue = ["pct_used": 37.5, "fill_fraction": 0.375]
++        #expect(UsageBarDirection.planLeft(bar) == 0.625)
++        #expect(UsageBarDirection.planLeft(["fill_fraction": 0.84]) == 0.84)
++        #expect(UsageBarDirection.planLeft([:]) == nil)
++    }
++
++    @Test func theLabelFollowsTheChoice() {
++        #expect(UsageBarDirection.left.text(left: 0.84) == "84% left")
++        #expect(UsageBarDirection.used.text(left: 0.84) == "16% used")
++        #expect(UsageBarDirection.left.percent(left: 0.84) == "84%")
++        #expect(UsageBarDirection.used.percent(left: 0.84) == "16%")
++        #expect(UsageBarDirection.left.word == "left" && UsageBarDirection.used.word == "used")
++    }
++
++    @Test func leftAndUsedAlwaysAddUpToAHundred() {
++        for step in 0...1000 {
++            let left = Double(step) / 1000
++            let a = Int(UsageBarDirection.left.percent(left: left).dropLast())!
++            let b = Int(UsageBarDirection.used.percent(left: left).dropLast())!
++            #expect(a + b == 100, "left \(left)")
++        }
++        // 84.5 % rounds up for left; used is the rest, not a second rounding (which would say 16 and add up to 101).
++        #expect(UsageBarDirection.left.percent(left: 0.845) == "85%")
++        #expect(UsageBarDirection.used.percent(left: 0.845) == "15%")
++    }
++
++    @Test func theEvenPaceTickMirrorsWithTheBar() {
++        // A window 30 % gone: an even pace has 70 % left (tick at 70 % from the edge while the bar drains) and 30 % used.
++        #expect(abs(UsageBarDirection.left.marker(elapsed: 0.3) - 0.7) < 1e-9)
++        #expect(UsageBarDirection.used.marker(elapsed: 0.3) == 0.3)
++        // An allowance with 50 % left has used more than an even pace (30 %) by now: its bar ends short of the tick when
++        // draining and past it when filling, so burning faster than an even pace reads the same in both.
++        let leftBehind = UsageBarDirection.left.fill(left: 0.5) < UsageBarDirection.left.marker(elapsed: 0.3)
++        let usedAhead = UsageBarDirection.used.fill(left: 0.5) > UsageBarDirection.used.marker(elapsed: 0.3)
++        #expect(leftBehind && usedAhead)
++    }
++
++    @Test func theWarningColoursStayByWhatIsLeft() {
++        // The colour is chosen from `left` alone (`SidebarUsage.level(left:)`), never from the bar's width, so a nearly
++        // full Show Used bar is the red one and the same allowance is the same colour in both modes.
++        #expect(SidebarUsage.level(left: 0.05) == .low)
++        #expect(SidebarUsage.level(left: 0.0999) == .low && SidebarUsage.level(left: 0.1) == .warning)
++        #expect(SidebarUsage.level(left: 0.2499) == .warning && SidebarUsage.level(left: 0.25) == .fine)
++        #expect(SidebarUsage.level(left: 0.6) == .fine)
++        for left in stride(from: 0.0, through: 1.0, by: 0.05) {
++            // HQ 2 gauges include the provider's warning boundaries. A raw fraction has no provider policy.
++            let reading = gauge(left)
++            let level = SidebarUsage.level(reading)
++            #expect(reading.low == (level == .low))
++            #expect(reading.warning == (level != .fine))
++            #if targetEnvironment(macCatalyst)
++            #expect(level == SidebarUsage.level(left: left))
++            #else
++            let expected: SidebarUsage.Level = left <= 0.10 ? .low : left <= 0.25 ? .warning : .fine
++            #expect(level == expected)
++            #endif
++        }
++        #expect(UsageBarDirection.used.fill(left: 0.05) > 0.9, "the red bar is the nearly full one in Show Used")
++        #expect(UsageBarDirection.left.fill(left: 0.05) < 0.1, "and the nearly empty one in Show Left")
++    }
++
++    @Test func aGaugeSaysItInTheChosenWords() {
++        #expect(gauge(0.62).text(.left) == "62% left")
++        #expect(gauge(0.62).detail(.left) == "62% left · resets in 2d")
++        #expect(gauge(0.62).text(.used) == "38% used")
++        #expect(gauge(0.62).detail(.used) == "38% used · resets in 2d")
++    }
++
++    @Test func theSidebarsFiguresFollowTheChoice() {
++        let row = SidebarUsageRow(id: "a", title: "Claude", accountCount: 1, gauges: [gauge(0.62)], note: nil, all: [gauge(0.62), gauge(0.24)])
++        #expect(SidebarUsage.figure(gauge(0.62), .left) == "62%")
++        #expect(SidebarUsage.figure(gauge(0.62), .used) == "38%")
++        #expect(row.ringText(.left) == "24%")
++        #expect(row.ringText(.used) == "76%", "the ring's figure is the tightest allowance, as used")
++        #expect(SidebarUsage.spoken(row, .left).contains("62% left"))
++        #expect(SidebarUsage.spoken(row, .used).contains("38% used") && !SidebarUsage.spoken(row, .used).contains("left"))
++        #expect(SidebarUsage.tip(row, .used).contains("Weekly: 38% used · resets in 2d"))
++        #expect(SidebarUsage.tip(row, .left).contains("Weekly: 62% left"))
++        let noted = SidebarUsageRow(id: "b", title: "Other", accountCount: 1, gauges: [], note: "Rate limited · back in 2h", all: [])
++        #expect(noted.ringText(.used) == "!")
++    }
++
++    @Test func theFoldedRingDrawsWhatTheChoiceSaysAndNothingForARateLimit() {
++        let row = SidebarUsageRow(id: "a", title: "Claude", accountCount: 1, gauges: [gauge(0.62)], note: nil, all: [gauge(0.62), gauge(0.24)])
++        #expect(row.ringFill(.left) == 0.24)
++        #expect(abs(row.ringFill(.used) - 0.76) < 1e-9)
++        // Rate limited with no number: "!" and an empty ring in both modes. Show Used must not paint a full orange ring,
++        // which would claim the plan is used up to a figure nobody sent.
++        let noted = SidebarUsageRow(id: "b", title: "Other", accountCount: 1, gauges: [], note: "Rate limited · back in 2h", all: [])
++        #expect(noted.ringFill(.left) == 0 && noted.ringFill(.used) == 0)
++        // An allowance with nothing used draws nothing in Show Used, nothing left draws nothing in Show Left.
++        let fresh = SidebarUsageRow(id: "c", title: "Fresh", accountCount: 1, gauges: [gauge(1)], note: nil, all: [gauge(1)])
++        #expect(fresh.ringFill(.used) == 0 && fresh.ringFill(.left) == 1)
++    }
++
++    @Test func theMenuSubtitleAndPlanTileFollowTheChoice() throws {
++        // The ⋯ row's subtitle, built from the gateway's catalog by the real function, in both directions.
++        let options = ModelOptions(json: [
++            "providers": [["slug": "anthropic", "name": "Anthropic", "models": ["opus"], "authenticated": true,
++                           "usage": ["windows": [["label": "Weekly", "used_percent": 38.0]]]]],
++        ])
++        let now = Date()
++        let subtitleLeft = try #require(UsageLimitsModel.menuSubtitle(options, provider: "anthropic", now: now, direction: .left))
++        let subtitleUsed = try #require(UsageLimitsModel.menuSubtitle(options, provider: "anthropic", now: now, direction: .used))
++        #expect(subtitleLeft == "Weekly · 62% left")
++        #expect(subtitleUsed == "Weekly · 38% used")
++        // The Plan tile reads the figure over the window either way.
++        let left = ModelPanelModel.planFact(subtitleLeft)
++        #expect(left.value == "62% left" && left.caption == "Weekly" && left.spoken == "Weekly · 62% left")
++        let used = ModelPanelModel.planFact(subtitleUsed)
++        #expect(used.value == "38% used" && used.caption == "Weekly" && used.spoken == "Weekly · 38% used")
++        let parts = ModelPanelModel.factParts([used])
++        #expect(parts.first?.figure == "38%" && parts.first?.words == " weekly used")
++        // A limit that isn't an allowance still reads as before.
++        let limited = ModelPanelModel.planFact("Rate limited · back in 2h")
++        #expect(limited.value == "Rate limited" && limited.caption == "Back in 2h")
++    }
++
++    @Test func theMacFactsLineAndPlusMenuNameThePlansWindowInShowUsed() {
++        // Next to the context's own "18% used" the plan's share would read the same: it names its window instead.
++        let context = ModelPanelState.Fact(title: "Context used", value: "18%", caption: "Context")
++        let price = ModelPanelModel.priceFact("Included")
++        let usedPlan = ModelPanelModel.planFact("Weekly · 38% used")
++        let line = ModelPanelModel.factParts([context, price, usedPlan]).map { $0.figure + $0.words }
++        #expect(line.first == "18% used" && line.last == "38% weekly used", "\(line)")
++        #expect(Set(line).count == line.count)
++        #expect(ModelPanelModel.factParts([usedPlan]).first?.spoken == "Weekly · 38% used", "VoiceOver keeps the whole sentence")
++        // The + menu's subtitle reads the same phrase.
++        #expect(ModelPanelModel.planSummary(usedPlan) == "38% weekly used")
++        #expect(ModelPanelModel.planSummary(ModelPanelModel.planFact("Weekly · 62% left")) == "62% left", "Show Left is as it was")
++        #expect(ModelPanelModel.planSummary(ModelPanelModel.planFact("Opus week · 10% used")) == "10% opus week used")
++        #expect(ModelPanelModel.planSummary(ModelPanelModel.planFact("Rate limited · back in 2h")) == "Rate limited")
++        #expect(ModelPanelModel.factParts([ModelPanelModel.planFact("Weekly · 62% left")]).first.map { $0.figure + $0.words } == "62% left")
++    }
++
++    @Test func theOpenClawQuotaWindowsFollowTheChoice() {
++        let window = OpenClawProviderQuotaWindow(id: "w", label: "Weekly", usedPercent: 38, resetAt: nil)
++        #expect(UsageBarDirection.left.text(left: window.leftFraction) == "62% left")
++        #expect(UsageBarDirection.used.text(left: window.leftFraction) == "38% used")
++        #expect(abs(UsageBarDirection.left.fill(left: window.leftFraction) - 0.62) < 1e-9)
++        #expect(abs(UsageBarDirection.used.fill(left: window.leftFraction) - 0.38) < 1e-9)
++        // A used-up window is red in both modes (nothing left), a fresh one is neither.
++        let spent = OpenClawProviderQuotaWindow(id: "s", label: "Daily", usedPercent: 96, resetAt: nil)
++        #expect(SidebarUsage.level(left: spent.leftFraction) == .low)
++        #expect(SidebarUsage.level(left: window.leftFraction) == .fine)
++        #expect(UsageBarDirection.used.fill(left: OpenClawProviderQuotaWindow(id: "f", label: "Daily", usedPercent: 0, resetAt: nil).leftFraction) == 0, "nothing used draws nothing")
++    }
++
++    @Test func aMoneyAllowanceReadsInTheChosenWords() {
++        #expect(UsageBarDirection.left.amountLine(remaining: "$7.50", spent: "$2.50", total: "$10.00", left: 0.75) == "$7.50 of $10.00 left")
++        // Show Used says what was spent when the gateway sent it, the share only as a fallback.
++        #expect(UsageBarDirection.used.amountLine(remaining: "$7.50", spent: "$2.50", total: "$10.00", left: 0.75) == "$2.50 of $10.00 used")
++        #expect(UsageBarDirection.used.amountLine(remaining: "$7.50", spent: nil, total: "$10.00", left: 0.75) == "25% of $10.00 used")
++        #expect(UsageBarDirection.used.amountLine(remaining: nil, spent: nil, total: nil, left: 0.75) == "25% used")
++        #expect(UsageBarDirection.used.amountLine(remaining: nil, spent: "$2.50", total: nil, left: 0.75) == "25% used")
++        #expect(UsageBarDirection.left.amountLine(remaining: nil, spent: nil, total: nil, left: 0.75) == "75% left")
++    }
++
++    @Test func theChoiceIsStoredAndSyncs() {
++        #expect(SyncedSettingKeys.settings.contains(UsageBarDirection.key))
++        let saved = UserDefaults.standard.object(forKey: UsageBarDirection.key)
++        defer {
++            if let saved { UserDefaults.standard.set(saved, forKey: UsageBarDirection.key) } else { UserDefaults.standard.removeObject(forKey: UsageBarDirection.key) }
++        }
++        UserDefaults.standard.removeObject(forKey: UsageBarDirection.key)
++        #expect(UsageBarDirection.chosen == .left)
++        UsageBarDirection.chosen = .used
++        #expect(UserDefaults.standard.string(forKey: UsageBarDirection.key) == "used")
++        #expect(UsageBarDirection.chosen == .used)
++        UsageBarDirection.chosen = .left
++        #expect(UsageBarDirection.chosen == .left)
++    }
++
++    @Test func theSettingIsFoundInSearchAndOnAppearance() {
++        func find(_ words: String) -> [SettingsSearchEntry] { SettingsSearch.results(words, in: SettingsSearch.appRows) }
++        #expect(find("usage bars").first?.target == .root(AppearanceRows.usageBars))
++        #expect(find("show used").first?.label == "Usage Bars")
++        #expect(find("allowance").first?.label == "Usage Bars" && find("remaining").first?.label == "Usage Bars")
++        // Its words don't outrank a row called by them: "left" finds Swipe Left first.
++        #expect(find("left").first?.label == SettingsSearch.swipeLeftLabel, "\(find("left").map(\.label))")
++        #expect(AppearanceRows.contains(AppearanceRows.usageBars))
++        #expect(SettingsRootModel.category(ofRow: AppearanceRows.usageBars) == .appearance)
++    }
++}
+diff --git a/Tests/Chat/UsageAvailabilityTests.swift b/Tests/Chat/UsageAvailabilityTests.swift
+--- a/Tests/Chat/UsageAvailabilityTests.swift
++++ b/Tests/Chat/UsageAvailabilityTests.swift
+@@ -53,4 +53,4 @@
+         #expect(pool.gauges.isEmpty)
+         #expect(pool.note == "Limits unavailable")
+-        #expect(listed.rows.first { $0.id == "openai-codex" }?.gauges.map(SidebarUsage.figure) == ["32%"])
++        #expect(listed.rows.first { $0.id == "openai-codex" }?.gauges.map { SidebarUsage.figure($0, .left) } == ["32%"])
+     }

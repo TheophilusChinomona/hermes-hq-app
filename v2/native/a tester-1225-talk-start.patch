@@ -1,0 +1,1394 @@
+diff --git a/App/Chat/Voice/TalkController.swift b/App/Chat/Voice/TalkController.swift
+index 6fa22e0..29f9c5f 100644
+--- a/App/Chat/Voice/TalkController.swift
++++ b/App/Chat/Voice/TalkController.swift
+@@ -45,6 +45,10 @@ import UIKit
+         var lastRunning: Bool?
+         var lastOpen: Bool?
+         var replyTimer: Timer?
++        /// [timing] The reply that was newest when the turn was sent: its text is not the new turn's first words.
++        var timedAfterReply: String?
++        /// [timing] The turn's first words were passed on (they skip the reply throttle).
++        var firstReplyPassed = false
+         // [gpt-live] (docs/spec/3x-gpt-live.md §4)
+         var engine: TalkEngine = .standard
+         var liveState = LiveTalkState()
+@@ -210,7 +214,11 @@ import UIKit
+     }
+ 
+     private static func readRepliesAloudSwitched() {
+-        if shared.live != nil { shared.send(.speaksReplies(shared.speaksReplies())) }
++        if shared.live != nil {
++            let enabled = shared.speaksReplies()
++            if !enabled { shared.speaker.cancelPrepared() }
++            shared.send(.speaksReplies(enabled))
++        }
+         NotificationCenter.default.post(name: readRepliesAloudChanged, object: nil)
+     }
+ 
+@@ -447,6 +455,7 @@ import UIKit
+                 return
+             }
+             if let words = take.words { conversation.heard[take.url] = words }   // [live words]
++            if take.heardSpeech { TalkTiming.begin() }   // [timing]
+             self.send(.takeEnded(file: take.url, heardSpeech: take.heardSpeech, meterFailed: take.meterFailed, ms: take.ms))
+         }
+         capture.onBargeSpeech = { [weak self, weak conversation] in
+@@ -462,6 +471,7 @@ import UIKit
+                 return
+             }
+             if let take, let words = take.words { conversation.heard[take.url] = words }   // [live words]
++            if take != nil { TalkTiming.begin() }   // [timing]
+             self.send(.bargeUtterance(file: take?.url))
+         }
+         capture.onEngineReplaced = { [weak self, weak conversation] in
+@@ -687,6 +697,7 @@ import UIKit
+         case .transcribe(let file):
+             let chat = conversation.chat, transcribe = self.transcribe
+             let heard = conversation.heard.removeValue(forKey: file)   // [live words]
++            TalkTiming.mark(.transcribeStart)   // [timing]
+             Task { [weak self, weak conversation] in
+                 // [live words] This device's words, else the gateway's transcription.
+                 let result: Result<String, VoiceFailure>
+@@ -694,7 +705,9 @@ import UIKit
+                 TalkCaptureCore.discard(file)
+                 guard let self, let conversation, self.live === conversation else { return }
+                 switch result {
+-                case .success(let words): self.send(.transcript(words))
++                case .success(let words):
++                    TalkTiming.mark(.transcriptReady)   // [timing]
++                    self.send(.transcript(words))
+                 case .failure(let failure):
+                     VoiceEvents.note("transcription failed: \(failure.reason)")
+                     AppLog.note("talk", "transcription failed \(AppLog.tag(conversation.chat.memoScope))")
+@@ -707,10 +720,19 @@ import UIKit
+             conversation.heard.removeValue(forKey: file)?.cancel()   // [live words]
+         case .submit(let text, let interrupted):
+             clearWords(conversation)   // [live words] the words are the person's bubble now
++            conversation.timedAfterReply = conversation.chat.newestReply?.messageId   // [timing]
++            conversation.firstReplyPassed = false
+             conversation.chat.sendSpoken(text, interrupted: interrupted)
++            TalkTiming.mark(.promptSent)   // [timing]
++            // The reply will be spoken: its speech socket opens now, while the model thinks (#729).
++            if speaksReplies() {
++                let chat = conversation.chat
++                speaker.prepare(profile: chat.profile.isEmpty ? nil : chat.profile, client: chat.voiceClient, host: conversation.capture.playbackHost)
++            }
+             conversation.lastRunning = conversation.chat.isRunning
+             send(.turnRunning(conversation.chat.isRunning))
+         case .stopTurn:
++            speaker.cancelPrepared()
+             conversation.chat.stop()
+         case .openSpeech(let messageId):
+             let chat = conversation.chat
+@@ -773,6 +795,8 @@ import UIKit
+         mutedInBackgroundSince = nil
+         conversation.session = nil
+         if speaker.owner == .conversation { speaker.stop() }
++        speaker.cancelPrepared()
++        TalkTiming.drop("conversation ended")
+         KeepAwake.release(.conversation)
+         chat.voiceClient.holdThroughBackground(false)  // [talk-background]
+         // A pause or a failure with the app away leaves the card saying so: no warning is felt in the background, and
+@@ -890,9 +914,18 @@ import UIKit
+         if !chat.allowsTalk { finish(conversation, .gone); return }
+         if case .signedOut = chat.connection { finish(conversation, .gone); return }
+         checkQuestion(conversation)
++        // [timing] The reply's first words for this turn (the earlier reply is not them).
++        var firstWords = false
++        if !conversation.engine.isLive, !conversation.firstReplyPassed, let newest = chat.newestReply,
++           newest.messageId != conversation.timedAfterReply, !ChatText.trimmed(newest.text).isEmpty {
++            conversation.firstReplyPassed = true
++            firstWords = true
++            TalkTiming.mark(.firstDelta)
++        }
+         let running = chat.isRunning, open = chat.connection == .ready
+         if open != conversation.lastOpen {
+             conversation.lastOpen = open
++            if !open { speaker.cancelPrepared() }
+             send(.connection(open: open))
+         }
+         if running != conversation.lastRunning {
+@@ -908,6 +941,14 @@ import UIKit
+             conversation.lastTool = chat.runningToolTitle
+             sendLive(.tool(conversation.lastTool))
+         }
++        // [timing] The turn's first words are passed on at once, not on the next tick: the speech starts from them (#729).
++        if firstWords {
++            conversation.replyTimer?.invalidate()
++            conversation.replyTimer = nil
++            send(.reply(chat.newestReply))
++            passOnReplies(conversation)
++            return
++        }
+         guard conversation.replyTimer == nil else { return }
+         let timer = Timer(timeInterval: 0.1, repeats: false) { [weak self, weak conversation] _ in
+             MainActor.assumeIsolated {
+diff --git a/App/Debug/TalkDebugHooks.swift b/App/Debug/TalkDebugHooks.swift
+index ac1b619..169bc6e 100644
+--- a/App/Debug/TalkDebugHooks.swift
++++ b/App/Debug/TalkDebugHooks.swift
+@@ -74,6 +74,9 @@ enum TalkDebugHooks {
+         case "silent": EngineSpeechOutput.silent.withLock { $0 = true }
+         default: break
+         }
++        // #729 timing runs compare the old way (the socket opens when the reply's first words arrive, no cut at a comma).
++        if defaults.object(forKey: "HQDebugTalkPrepare") != nil { TalkSpeaker.preparesAtSend = defaults.bool(forKey: "HQDebugTalkPrepare") }
++        if defaults.object(forKey: "HQDebugTalkFirstClause") != nil { TalkSpeaker.cutsFirstClause = defaults.bool(forKey: "HQDebugTalkFirstClause") }
+         // §7.7: the iPhone's voice fails too, so a failing computer voice ends the reading with its reason (§7.6).
+         if defaults.string(forKey: "HQDebugPhoneVoice") == "fails" {
+             TalkSpeaker.shared.makePhoneRenderer = {
+@@ -191,6 +194,7 @@ enum TalkDebugHooks {
+         json["eventsTotal"] = VoiceEvents.total
+         json["copied"] = VoiceClipboard.last
+         json["pill"] = TalkAwayPill.isShowing            // what the Bots list's Undo pill asks (§2.5)
++        json["timing"] = TalkTiming.last?.line ?? ""     // [timing] the last turn's line (#729)
+         if let fixture = TalkSpeaker.shared.output as? FixtureSpeechOutput {
+             json["spokenBytes"] = fixture.scheduledBytes
+             json["clips"] = fixture.clips
+diff --git a/HermesKit/Voice/SpeechText.swift b/HermesKit/Voice/SpeechText.swift
+index d238429..cbdf8d7 100644
+--- a/HermesKit/Voice/SpeechText.swift
++++ b/HermesKit/Voice/SpeechText.swift
+@@ -230,3 +230,73 @@ nonisolated struct SentenceBuffer: Sendable {
+         return cut.sentences
+     }
+ }
++
++
++// MARK: - The first words of a reply (docs/spec/3x-talk.md §4.4, #729)
++
++/// When the first words of a conversation's reply may be cut short. The gateway cuts what it speaks at a sentence's end
++/// (after `.`, `!` or `?` and a space, at least 20 characters in); an opening that runs on for a long clause is not
++/// heard until it ends. `FirstClause` says where the phone may end it a little earlier, at a comma, so the first
++/// audio starts while the rest of the sentence is still being written.
++nonisolated struct FirstClause: Sendable, Equatable {
++    /// The spoken head must be at least this long (the gateway merges anything shorter than 20 into the next piece).
++    var minHead = 28
++    /// A cut is looked for once the reply is this long with no sentence end in it.
++    var trigger = 56
++    /// The longest the first words wait for a place to cut (seconds); then they go as they are.
++    var holdSeconds = 0.45
++
++    /// A streaming gateway can buffer the prefix that necessarily precedes any legal cut.
++    var prefill = false
++    static let standard = FirstClause()
++    static let streaming = FirstClause(prefill: true)
++}
++
++nonisolated enum FirstChunk: Equatable, Sendable {
++    /// Not enough yet to say.
++    case hold
++    /// The gateway will find its own cut (or there is no clause to end): send as written.
++    case release
++    /// End the first piece after this many Unicode scalars of the written reply.
++    case cut(scalars: Int)
++}
++
++nonisolated extension SpeechText {
++    /// The gateway's own minimum for a spoken piece (`SentenceChunker.min_len`).
++    static let gatewayMinSentence = 20
++    private static let clauseEnds: Set<Unicode.Scalar> = [",", ";", ":", "\u{2014}", "\u{2013}"]
++    private static let sentenceEnds: Set<Unicode.Scalar> = [".", "!", "?"]
++    /// Anything that could be Markdown in the middle of being written: such an opening is never cut.
++    private static let markupScalars: Set<Unicode.Scalar> = ["*", "_", "`", "[", "]", "(", ")", "<", ">", "~", "|", "#", "\\"]
++
++    static func firstChunk(of raw: String, _ rule: FirstClause = .standard) -> FirstChunk {
++        // A buffered or restored reply can arrive in one large frame. Only inspect short openings.
++        guard raw.utf8.count <= 2048, !raw.contains("```"), !raw.contains("\n\n") else { return .release }
++        let scalars = Array(raw.unicodeScalars)
++        func head(_ end: Int) -> String {
++            var view = String.UnicodeScalarView()
++            view.append(contentsOf: scalars[0...end])
++            return String(view).trimmingCharacters(in: .whitespacesAndNewlines)
++        }
++        // A sentence end the gateway will cut at: it speaks the first piece without our help.
++        var index = 0
++        while index + 1 < scalars.count {
++            if sentenceEnds.contains(scalars[index]), scalars[index + 1].properties.isWhitespace,
++               head(index).count >= gatewayMinSentence { return .release }
++            index += 1
++        }
++        guard scalars.count >= rule.trigger else { return .hold }
++        // The latest comma (or colon, or dash) followed by a space that leaves a head long enough, in plain words.
++        var best: Int?
++        index = 0
++        while index + 1 < scalars.count {
++            if clauseEnds.contains(scalars[index]), scalars[index + 1].properties.isWhitespace,
++               !scalars[0...index].contains(where: markupScalars.contains), head(index).count >= rule.minHead {
++                best = index
++            }
++            index += 1
++        }
++        guard let best else { return .release }
++        return .cut(scalars: best + 1)
++    }
++}
+diff --git a/HermesKit/Voice/TalkSpeaker.swift b/HermesKit/Voice/TalkSpeaker.swift
+index 82c52b7..f6cd956 100644
+--- a/HermesKit/Voice/TalkSpeaker.swift
++++ b/HermesKit/Voice/TalkSpeaker.swift
+@@ -70,10 +70,17 @@ nonisolated enum SpeechOutcome: Equatable, Sendable {
+     func stop()
+     /// The conversation's engine was rebuilt: what is still to be spoken plays through the new one.
+     func rehost(_ host: TalkPlaybackHost?)
++    /// A turn was just sent: the speech socket and the speaker are made ready now, so the reply's first words find them
++    /// open (#729). Costs nothing when no reply is ever spoken: what was not used closes by itself.
++    func prepare(profile: String?, client: any GatewayClient, host: TalkPlaybackHost?)
++    /// Whatever `prepare` made ready is closed (the conversation ended, or the turn made no speech).
++    func cancelPrepared()
+ }
+ 
+ extension TalkSpeaking {
+     func rehost(_ host: TalkPlaybackHost?) {}
++    func prepare(profile: String?, client: any GatewayClient, host: TalkPlaybackHost?) {}
++    func cancelPrepared() {}
+ }
+ 
+ extension Notification.Name {
+@@ -86,6 +93,9 @@ extension Notification.Name {
+     func begin(sampleRate: Double, channels: Int, host: TalkPlaybackHost?) async throws
+     /// Little-endian int16 PCM in the format `begin` named.
+     func schedule(_ pcm: Data)
++    /// Gets the conversation's engine ready for a stream of this format before the first audio exists (best effort: a
++    /// stream that begins in another format simply begins again).
++    func prepare(sampleRate: Double, channels: Int, host: TalkPlaybackHost?) async
+     /// Seconds of scheduled audio not yet played.
+     var pending: TimeInterval { get }
+     /// Plays one clip to its end. Returns early when `stop()` is called.
+@@ -94,10 +104,61 @@ extension Notification.Name {
+     var level: Double { get }
+ }
+ 
++extension SpeechOutput {
++    func prepare(sampleRate: Double, channels: Int, host: TalkPlaybackHost?) async {}
++}
++
++// MARK: - A speech socket opened ahead of the reply
++
++/// A speech socket opened when a turn is sent, before the reply has a word (#729). The ticket, the connection and the
++/// gateway's own set-up (its voice provider is resolved when a socket opens) all happen while the model thinks, so the
++/// reply's first words go out on an open socket instead of starting from nothing. Not used within `lifetime`, it closes.
++@MainActor final class PreparedSpeech {
++    let key: String
++    let profile: String?
++    let openedAt = CACurrentMediaTime()
++    private let task: Task<URLSessionWebSocketTask, any Error>
++    private var expiry: Task<Void, Never>?
++    private(set) var claimed = false
++
++    init(key: String, profile: String?, lifetime: TimeInterval, connect: @escaping @MainActor () async throws -> URLSessionWebSocketTask,
++         expired: @escaping @MainActor (PreparedSpeech) -> Void) {
++        self.key = key
++        self.profile = profile
++        task = Task { try await connect() }
++        expiry = Task { [weak self] in
++            try? await Task.sleep(for: .seconds(lifetime))
++            guard !Task.isCancelled, let self else { return }
++            expired(self)
++        }
++    }
++
++    /// The socket, open (or on its way). Nil when it could not be made: the session connects itself.
++    func take() async -> URLSessionWebSocketTask? {
++        claimed = true
++        expiry?.cancel()
++        return try? await task.value
++    }
++
++    func close() {
++        guard !claimed else { return }
++        claimed = true
++        expiry?.cancel()
++        let task = self.task
++        task.cancel()
++        Task {
++            if let socket = try? await task.value { socket.cancel(with: .normalClosure, reason: nil) }
++        }
++    }
++}
++
+ // MARK: - The speaker
+ 
+ @MainActor final class TalkSpeaker: TalkSpeaking {
+     static let shared = TalkSpeaker(output: EngineSpeechOutput())
++    /// The two #729 speed-ups; DEBUG launch arguments switch them off to time the old way (`-HQDebugTalkPrepare NO`).
++    static var preparesAtSend = true
++    static var cutsFirstClause = true
+ 
+     var output: any SpeechOutput
+     private(set) var state: SpeechState = .idle {
+@@ -116,6 +177,16 @@ extension Notification.Name {
+     var fallback = PhoneVoiceFallback.shared
+     var choice: @MainActor () -> PhoneVoiceChoice = { PhoneVoiceChoice.current() }
+     var phoneVoiceAfter = VoiceWire.phoneVoiceAfter
++    /// How a speech socket is made (tests swap it; the real one mints a ticket and dials the gateway).
++    var connect: @MainActor (any GatewayClient, String?) async throws -> URLSessionWebSocketTask = { client, profile in
++        try await VoiceGateway.speakSocket(client: client, profile: profile)
++    }
++    /// A prepared socket nobody used closes after this long (a reply that takes minutes of tools opens its own).
++    var preparedLifetime: TimeInterval = 45
++    private(set) var prepared: PreparedSpeech?
++    /// Sockets prepared and sessions that began on one (tests and the timing line read them).
++    private(set) var prepares = 0
++    private(set) var preparedUsed = 0
+     /// How long `runPhone` tolerates `output.pending` making no progress before breaking out cleanly.
+     var phonePendingStallLimit: TimeInterval = 5.0
+     private var observers: [any NSObjectProtocol] = []
+@@ -157,18 +228,58 @@ extension Notification.Name {
+     var level: Double { if case .speaking = state { return output.level } else { return 0 } }
+     var isAudible: Bool { if case .speaking = state { return true } else { return false } }
+ 
++    /// Where a conversation's reply starts: the computer's voice unless the iPhone's was chosen or the computer's failed lately.
++    private func startOf(owner: SpeechOwner, key: String) -> PhoneVoiceStart {
++        owner == .diagnostics ? .gateway : choice() == .phone ? .chosen : fallback.isFailing(key) ? .remembered : .gateway
++    }
++
++    func prepare(profile: String?, client: any GatewayClient, host: TalkPlaybackHost?) {
++        let key = PhoneVoiceFallback.key(account: client.account.id, profile: profile)
++        guard Self.preparesAtSend, session == nil, startOf(owner: .conversation, key: key) == .gateway else { return }
++        if let kept = prepared, kept.key == key, !kept.claimed { return }   // the same conversation's, still open
++        cancelPrepared()
++        prepares += 1
++        let connect = self.connect
++        prepared = PreparedSpeech(key: key, profile: profile, lifetime: preparedLifetime, connect: {
++            let socket = try await connect(client, profile)
++            socket.resume()
++            return socket
++        }, expired: { [weak self] made in
++            guard let self, self.prepared === made else { return }
++            VoiceEvents.note("speech: prepared socket unused, closed")
++            self.cancelPrepared()
++        })
++        AppLog.trace("voice", "speech socket prepared at send")
++        let output = self.output
++        Task { await output.prepare(sampleRate: VoiceWire.assumedSampleRate, channels: 1, host: host) }
++    }
++
++    func cancelPrepared() {
++        prepared?.close()
++        prepared = nil
++    }
++
++    /// The prepared socket for this reply, if there is one for the same gateway and profile (it is then used up).
++    private func takePrepared(key: String) -> PreparedSpeech? {
++        guard let kept = prepared else { return nil }
++        prepared = nil
++        guard kept.key == key, !kept.claimed else { kept.close(); return nil }
++        preparedUsed += 1
++        return kept
++    }
++
+     func open(messageId: String, profile: String?, client: any GatewayClient, owner: SpeechOwner, host: TalkPlaybackHost?) -> any SpeechSession {
+         stop()
+         opened += 1
+         let key = PhoneVoiceFallback.key(account: client.account.id, profile: profile)
+         // Voice Diagnostics tests the computer's voice itself: never the iPhone's.
+-        let start: PhoneVoiceStart = owner == .diagnostics ? .gateway
+-            : choice() == .phone ? .chosen
+-            : fallback.isFailing(key) ? .remembered
+-            : .gateway
++        let start = startOf(owner: owner, key: key)
+         if start == .gateway { gatewayTries += 1 }
++        // Only a conversation's reply is prepared at send; anything else (Read Aloud) connects as it always did.
++        let warm = owner == .conversation && start == .gateway ? takePrepared(key: key) : nil
++        if warm == nil { cancelPrepared() }
+         let made = StreamSpeechSession(messageId: messageId, profile: profile, client: client, owner: owner, host: host, speaker: self,
+-                                       key: key, start: start)
++                                       key: key, start: start, prepared: warm)
+         session = made
+         self.owner = owner
+         state = .preparing(messageId)
+@@ -269,6 +380,9 @@ nonisolated enum PhoneVoiceStart: Sendable, Equatable { case gateway, chosen, re
+     private var waiters: [CheckedContinuation<SpeechOutcome, Never>] = []
+     // The clip fallback.
+     private var clipQueue: [String] = []
++    /// The socket opened when the turn was sent, until this session takes it (#729).
++    private var prepared: PreparedSpeech?
++    private var textFramesSent = 0
+     /// Clips asked for and not yet played: the iPhone's voice starts with them when the computer's fails.
+     private var asked: [(sentence: String, clip: Task<SpeechClip, any Error>)] = []
+     // The iPhone's voice (§7.7).
+@@ -285,7 +399,8 @@ nonisolated enum PhoneVoiceStart: Sendable, Equatable { case gateway, chosen, re
+     static let charactersPerSecond = 13.0
+ 
+     init(messageId: String, profile: String?, client: any GatewayClient, owner: SpeechOwner, host: TalkPlaybackHost?, speaker: TalkSpeaker,
+-         key: String = "", start: PhoneVoiceStart = .gateway) {
++         key: String = "", start: PhoneVoiceStart = .gateway, prepared: PreparedSpeech? = nil) {
++        self.prepared = prepared
+         self.messageId = messageId
+         self.profile = profile
+         self.client = client
+@@ -313,6 +428,8 @@ nonisolated enum PhoneVoiceStart: Sendable, Equatable { case gateway, chosen, re
+     func append(_ fullTextSoFar: String) {
+         guard mode != .ended else { return }
+         text.set(fullTextSoFar)
++        // The first words don't wait for the next tick of the feed (#729).
++        if owner == .conversation, textFramesSent == 0, mode == .streaming { pump() }
+     }
+ 
+     func finish() {
+@@ -341,10 +458,26 @@ nonisolated enum PhoneVoiceStart: Sendable, Equatable { case gateway, chosen, re
+         do {
+             try await speaker?.acquireIfNeeded(for: self)
+             guard mode == .connecting else { return }
+-            let task = try await VoiceGateway.speakSocket(client: client, profile: profile)
++            let opening = CACurrentMediaTime()
++            var task: URLSessionWebSocketTask?
++            if let prepared {
++                self.prepared = nil
++                task = await prepared.take()   // already resumed when it was made
++                if task != nil, owner == .conversation { TalkTiming.note("tts_socket", "prepared at send") }
++            }
++            if task == nil {
++                guard mode == .connecting, let speaker else { return }
++                let made = try await speaker.connect(client, profile)
++                made.resume()
++                task = made
++                if owner == .conversation { TalkTiming.note("tts_socket", "opened on demand") }
++            }
++            guard let task else { return }
+             guard mode == .connecting else { task.cancel(with: .normalClosure, reason: nil); return }
+             socket = task
+-            task.resume()
++            if owner == .conversation {
++                TalkTiming.note("tts_socket_wait", "\(Int((CACurrentMediaTime() - opening) * 1000)) ms")
++            }
+             mode = .streaming
+             pump()
+             while mode == .streaming {
+@@ -430,6 +563,7 @@ nonisolated enum PhoneVoiceStart: Sendable, Equatable { case gateway, chosen, re
+         // bytes wait for the next frame (dropping them would shift every later sample by a byte: loud static).
+         let whole = PCMCarry.take(&carry, adding: data, frameBytes: 2 * channels)
+         guard !whole.isEmpty else { return }
++        if owner == .conversation { TalkTiming.mark(.firstAudio) }
+         if let streamRate { gatewaySeconds += Double(whole.count) / (2 * Double(channels) * streamRate) }
+         output?.schedule(whole)
+         becomeAudible()
+@@ -455,6 +589,7 @@ nonisolated enum PhoneVoiceStart: Sendable, Equatable { case gateway, chosen, re
+     private func becomeAudible() {
+         guard !audible, mode != .ended else { return }
+         audible = true
++        if owner == .conversation { TalkTiming.mark(.playback) }
+         speaker?.becameAudible(self)
+         onStarted?()
+     }
+@@ -471,8 +606,17 @@ nonisolated enum PhoneVoiceStart: Sendable, Equatable { case gateway, chosen, re
+             return
+         }
+         guard mode == .streaming, let socket else { return }
+-        if let next = text.nextStreamText(finished: finished) {
+-            socket.send(.string(VoiceWire.textFrame(next))) { _ in }
++        if let next = text.nextStreamText(finished: finished, firstClause: owner == .conversation && TalkSpeaker.cutsFirstClause ? .streaming : nil, now: CACurrentMediaTime()) {
++            if owner == .conversation, textFramesSent == 0 {
++                TalkTiming.mark(.firstSentence)
++                socket.send(.string(VoiceWire.textFrame(next))) { _ in
++                    let at = CACurrentMediaTime()
++                    Task { @MainActor in TalkTiming.mark(.ttsRequest, at: at) }
++                }
++            } else {
++                socket.send(.string(VoiceWire.textFrame(next))) { _ in }
++            }
++            textFramesSent += 1
+         }
+         if finished, !doneSent {
+             doneSent = true
+@@ -728,6 +872,9 @@ nonisolated enum PhoneVoiceStart: Sendable, Equatable { case gateway, chosen, re
+     private func complete(_ outcome: SpeechOutcome) {
+         guard mode != .ended else { return }
+         mode = .ended
++        // A stop can arrive between open() and the first turn of the connection task.
++        prepared?.close()
++        prepared = nil
+         carry = Data()
+         feed?.invalidate()
+         feed = nil
+@@ -761,6 +908,9 @@ nonisolated struct SpeechFeed: Sendable {
+     /// Written text not yet cut into sentences (the clip fallback).
+     private var uncut = ""
+     private(set) var sentencesFlushed = false
++    /// The first words' cut was settled (`FirstClause`).
++    private var firstDecided = false
++    private var heldSince: Double?
+ 
+     init() {}
+ 
+@@ -773,7 +923,9 @@ nonisolated struct SpeechFeed: Sendable {
+     }
+ 
+     /// The next text frame for the speech socket, or nil when nothing is new.
+-    mutating func nextStreamText(finished: Bool) -> String? {
++    /// `firstClause` (a conversation's reply): the very first words may be cut at a comma when the sentence runs on, and
++    /// wait up to `holdSeconds` (counted on `now`) for a place to cut. Everything after that goes as written.
++    mutating func nextStreamText(finished: Bool, firstClause: FirstClause? = nil, now: Double = 0) -> String? {
+         let count = raw.unicodeScalars.count
+         guard count > streamed else { return nil }
+         if finished, streamed == 0 {
+@@ -781,6 +933,33 @@ nonisolated struct SpeechFeed: Sendable {
+             let whole = SpeechText.sanitizeForSpeech(raw)
+             return whole.isEmpty ? nil : whole
+         }
++        if let rule = firstClause, !finished, !firstDecided {
++            switch SpeechText.firstChunk(of: raw, rule) {
++            case .release:
++                firstDecided = true
++            case .cut(let end):
++                firstDecided = true
++                let piece = raw.unicodeScalars.prefix(end).dropFirst(streamed)
++                streamed = end
++                return String(String.UnicodeScalarView(piece)) + "\n\n"
++            case .hold:
++                // Start the deadline only when there are actually words to hold back.
++                // The initial prefix may have taken several ticks to arrive.
++                if rule.prefill && count < rule.minHead { break }
++                let since = heldSince ?? now
++                heldSince = since
++                if now - since < rule.holdSeconds {
++                    // Don't add a 450 ms startup delay to a fast connection. Nothing before
++                    // minHead could contain our break, even if the next frame ends a clause.
++                    let end = min(count, rule.minHead - 1)
++                    guard rule.prefill, end > streamed else { return nil }
++                    let piece = raw.unicodeScalars.prefix(end).dropFirst(streamed)
++                    streamed = end
++                    return String(String.UnicodeScalarView(piece))
++                }
++                firstDecided = true
++            }
++        }
+         let next = suffix(from: streamed)
+         streamed = count
+         return next
+@@ -868,6 +1047,12 @@ nonisolated enum PCMCarry {
+         try await AudioWork.run { try box.begin(sampleRate: sampleRate, channels: channels, host: host, silent: silent) }
+     }
+ 
++    func prepare(sampleRate: Double, channels: Int, host: TalkPlaybackHost?) async {
++        guard host != nil else { return }   // outside a conversation the output has its own engine: nothing to hold
++        let box = self.box
++        try? await AudioWork.run { try box.prepare(sampleRate: sampleRate, channels: channels, host: host) }
++    }
++
+     func schedule(_ pcm: Data) {
+         let box = self.box
+         box.willSchedule(bytes: pcm.count)
+@@ -1042,6 +1227,17 @@ nonisolated final class SpeechEngineBox: @unchecked Sendable {
+         }
+     }
+ 
++    /// The conversation's engine takes the player in this format and runs, so `begin` has nothing left to set up.
++    func prepare(sampleRate: Double, channels: Int, host: TalkPlaybackHost?) throws {
++        guard let host, let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: AVAudioChannelCount(channels)) else { return }
++        let current = host.player.outputFormat(forBus: 0)
++        if current.sampleRate != sampleRate || current.channelCount != format.channelCount {
++            host.engine.disconnectNodeOutput(host.player)
++            host.engine.connect(host.player, to: host.engine.mainMixerNode, format: format)
++        }
++        if !host.engine.isRunning { try host.engine.start() }
++    }
++
+     /// On the main thread, before the buffer is handed to the audio queue: `pending` is right at once.
+     func willSchedule(bytes: Int) {
+         counters.withLock { $0.scheduledFrames += Double(bytes) / $0.bytesPerFrame }
+@@ -1128,6 +1324,9 @@ nonisolated final class SpeechEngineBox: @unchecked Sendable {
+         return 0.45 + 0.25 * sin(t * 5.3) * sin(t * 1.7 + 0.6)
+     }
+ 
++    private(set) var prepared = 0
++    func prepare(sampleRate: Double, channels: Int, host: TalkPlaybackHost?) async { prepared += 1 }
++
+     func begin(sampleRate: Double, channels: Int, host: TalkPlaybackHost?) async throws {
+         begun += 1
+         rate = sampleRate
+diff --git a/HermesKit/Voice/TalkTurnTiming.swift b/HermesKit/Voice/TalkTurnTiming.swift
+new file mode 100644
+index 0000000..5ab66f0
+--- /dev/null
++++ b/HermesKit/Voice/TalkTurnTiming.swift
+@@ -0,0 +1,134 @@
++// How long each step of a Talk turn takes, from the end of what the person said to the first sound of the answer
++// (docs/spec/3x-talk.md §4.5, issue #729). Like the desktop's Voice Chat timing it keeps only the moments and the
++// gaps between them, never a word of what was said or answered.
++//
++// One turn is timed at a time: it starts when a take ends with speech and is written once, when the answer becomes
++// audible (or when the turn is dropped). A step that did not happen in a turn (no live words, no speech stream) is
++// left out of the line.
++//
++//   talk timing: speech_end 0 · transcribe_start +4 · transcript_ready +912 · prompt_sent +930 · first_delta +2210 ·
++//                first_sentence +2480 · tts_request +2490 · first_audio +3105 · playback +3118 (ms)
++//
++// `AppLog` gets the summary as a note, and every moment as a detailed (trace) line the moment it happens.
++
++import Foundation
++import QuartzCore
++
++nonisolated enum TalkTurnMark: String, CaseIterable, Sendable {
++    /// The take ended (quiet after speech, Send Now or the longest take).
++    case speechEnd = "speech_end"
++    /// The recording (or the live words' last sound) was handed to the network.
++    case transcribeStart = "transcribe_start"
++    /// The whole recording is on the gateway (live words: Hermes was told the take ended).
++    case uploadDone = "upload_done"
++    /// The words of the turn are known.
++    case transcriptReady = "transcript_ready"
++    /// `prompt.submit` went out.
++    case promptSent = "prompt_sent"
++    /// The first piece of the reply's text arrived.
++    case firstDelta = "first_delta"
++    /// The speech session was given its first text (and the spoken reply's first sentence can be cut from it).
++    case firstSentence = "first_sentence"
++    /// The speech socket was open and the first text frame went out on it.
++    case ttsRequest = "tts_request"
++    /// The first audio bytes came back.
++    case firstAudio = "first_audio"
++    /// The first audio was handed to the speaker.
++    case playback = "playback"
++}
++
++nonisolated struct TalkTurnTiming: Sendable, Equatable {
++    private(set) var marks: [TalkTurnMark: Double] = [:]
++    /// Extra facts worth a number: how long the speech socket took to open, whether it was prepared at send.
++    private(set) var facts: [String: String] = [:]
++
++    var isFinished: Bool { marks[.playback] != nil }
++
++    /// The first time a moment happens counts; a later one of the same kind is ignored.
++    @discardableResult
++    mutating func mark(_ mark: TalkTurnMark, at time: Double) -> Bool {
++        guard marks[mark] == nil else { return false }
++        marks[mark] = time
++        return true
++    }
++
++    mutating func note(_ key: String, _ value: String) { facts[key] = value }
++
++    /// Milliseconds from the turn's start (the end of speech) to `mark`.
++    func ms(_ mark: TalkTurnMark) -> Int? {
++        guard let start = marks[.speechEnd], let at = marks[mark] else { return nil }
++        return Int(((at - start) * 1000).rounded())
++    }
++
++    /// Milliseconds between two moments, nil when either is missing.
++    func gap(_ from: TalkTurnMark, _ to: TalkTurnMark) -> Int? {
++        guard let a = marks[from], let b = marks[to] else { return nil }
++        return Int(((b - a) * 1000).rounded())
++    }
++
++    /// The one line the log keeps: every moment that happened, in order, as milliseconds since the end of speech.
++    var line: String {
++        var parts: [String] = []
++        for mark in TalkTurnMark.allCases {
++            guard let at = ms(mark) else { continue }
++            parts.append(mark == .speechEnd ? "\(mark.rawValue) 0" : "\(mark.rawValue) +\(at)")
++        }
++        var text = "talk timing: " + parts.joined(separator: " · ") + " (ms)"
++        if let gap = gap(.firstDelta, .playback) { text += " · text to sound \(gap)"  }
++        for key in facts.keys.sorted() { text += " · \(key) \(facts[key] ?? "")" }
++        return text
++    }
++}
++
++/// The turn being timed. Every moment is marked from the main actor.
++@MainActor enum TalkTiming {
++    private(set) static var current: TalkTurnTiming?
++    /// The last turn's timing, kept for tests and Voice Diagnostics.
++    private(set) static var last: TalkTurnTiming?
++    /// The time source (tests set it).
++    static var now: () -> Double = { CACurrentMediaTime() }
++
++    /// A turn starts: the take ended.
++    static func begin() {
++        if current != nil { drop("next turn began") }
++        current = TalkTurnTiming()
++        current?.mark(.speechEnd, at: now())
++    }
++
++    /// Marks `mark` in the turn being timed (nothing is timed: nothing happens).
++    static func mark(_ mark: TalkTurnMark, at time: Double? = nil) {
++        guard var turn = current else { return }
++        let at = time ?? now()
++        guard turn.mark(mark, at: at) else { return }
++        current = turn
++        if let ms = turn.ms(mark) { AppLog.trace("talk", "timing \(mark.rawValue) +\(ms) ms") }
++        if mark == .playback { finish() }
++    }
++
++    static func note(_ key: String, _ value: String) {
++        current?.note(key, value)
++    }
++
++    /// The turn's timing is written and the next one can begin.
++    static func finish() {
++        guard let turn = current else { return }
++        current = nil
++        last = turn
++        AppLog.note("talk", turn.line)
++    }
++
++    /// The turn ended without sound (stopped, failed, nothing to say): what happened so far is written once.
++    static func drop(_ why: String) {
++        guard var turn = current, turn.marks.count > 1 else { current = nil; return }
++        turn.note("ended", why)
++        current = nil
++        last = turn
++        AppLog.note("talk", turn.line)
++    }
++
++    static func reset() {
++        current = nil
++        last = nil
++        now = { CACurrentMediaTime() }
++    }
++}
+diff --git a/HermesKit/Voice/VoiceGateway.swift b/HermesKit/Voice/VoiceGateway.swift
+index 94fcd51..5ea657d 100644
+--- a/HermesKit/Voice/VoiceGateway.swift
++++ b/HermesKit/Voice/VoiceGateway.swift
+@@ -28,6 +28,9 @@ nonisolated struct SpeechClip: Sendable, Equatable {
+ 
+ nonisolated enum VoiceWire {
+     static let speakStream = "/api/audio/speak-stream"
++    /// The rate Hermes' voices speak at (24 kHz mono) until the stream's own `start` frame says otherwise: the speaker is
++    /// made ready for it when a turn is sent.
++    static let assumedSampleRate: Double = 24_000
+     /// One PCM frame is small; a message this large is not speech.
+     static let maxMessage = 4 * 1024 * 1024
+     static let transcribeTimeout: TimeInterval = 45
+diff --git a/Tests/Talk/TalkControllerTests.swift b/Tests/Talk/TalkControllerTests.swift
+index f28f361..d90bd62 100644
+--- a/Tests/Talk/TalkControllerTests.swift
++++ b/Tests/Talk/TalkControllerTests.swift
+@@ -100,6 +100,56 @@ struct TalkControllerTests {
+         #expect(AudioSessionCoordinator.shared.owner == nil)
+     }
+ 
++    /// #729: the speech socket and the speaker are made ready when the turn goes out, not when the reply's first
++    /// words arrive, and every step of the turn is timed.
++    @Test func theSpeechIsPreparedWhenTheTurnIsSentAndTheTurnIsTimed() async throws {
++        TalkTiming.reset()
++        let (talk, speaker, _) = make(script: "say:0.5;hold")
++        let chat = FakeTalkChat()
++        talk.start(in: chat, name: "Ivy")
++        #expect(await waitUntil(timeout: .seconds(6)) { chat.sent.count == 1 })
++        #expect(speaker.prepared.count == 1, "prepared once, as the turn was sent")
++        #expect(speaker.sessions.isEmpty, "no reply text yet: nothing is opened")
++        chat.reply("m1", "Here is", done: false)
++        #expect(await waitUntil { speaker.sessions.count == 1 })
++        #expect(speaker.openedAfterPrepare == 1, "the reply's session opened on what was prepared")
++        let turn = try #require(TalkTiming.current)
++        for mark in [TalkTurnMark.speechEnd, .transcribeStart, .transcriptReady, .promptSent, .firstDelta] {
++            #expect(turn.ms(mark) != nil, "\(mark.rawValue) was timed")
++        }
++        // The steps are in the order they happen.
++        let order = [TalkTurnMark.speechEnd, .transcribeStart, .transcriptReady, .promptSent, .firstDelta].compactMap(turn.ms)
++        #expect(order == order.sorted() && order.count == 5)
++        await talk.resetForTests()
++        #expect(speaker.preparedCancels >= 1, "ending the conversation closes what was prepared")
++        TalkTiming.reset()
++    }
++
++    @Test func reconnectingDiscardsTheSocketOpenedForThePreviousConnection() async throws {
++        let (talk, speaker, _) = make(script: "say:0.4;hold")
++        let chat = FakeTalkChat()
++        talk.start(in: chat, name: "Ivy")
++        #expect(await waitUntil(timeout: .seconds(6)) { speaker.prepared.count == 1 })
++        let before = speaker.preparedCancels
++        chat.connection = .reconnecting(attempt: 1)
++        chat.changed()
++        #expect(await waitUntil { speaker.preparedCancels > before })
++        chat.connection = .ready
++        chat.changed()
++        #expect(chat.sent.count == 1)
++        await talk.resetForTests()
++    }
++
++    @Test func nothingIsPreparedWhenTheReplyIsNotSpoken() async throws {
++        let (talk, speaker, _) = make(script: "say:0.4;hold")
++        talk.speaksReplies = { false }
++        let chat = FakeTalkChat()
++        talk.start(in: chat, name: "Ivy")
++        #expect(await waitUntil(timeout: .seconds(6)) { chat.sent.count == 1 })
++        #expect(speaker.prepared.isEmpty)
++        await talk.resetForTests()
++    }
++
+     @Test func withReadRepliesAloudOffTheReplyStaysTextAndTheMicrophoneComesBack() async throws {
+         let (talk, speaker, _) = make(script: "say:0.4;hold")
+         talk.speaksReplies = { false }
+diff --git a/Tests/Talk/TalkPreparedSpeechTests.swift b/Tests/Talk/TalkPreparedSpeechTests.swift
+new file mode 100644
+index 0000000..b59c709
+--- /dev/null
++++ b/Tests/Talk/TalkPreparedSpeechTests.swift
+@@ -0,0 +1,130 @@
++// The speech socket is made ready when a turn is sent (docs/spec/3x-talk.md §4.4, #729), so the reply's first words
++// find it open. The socket here is one that never connects: what is checked is when it is made, who uses it, and when
++// it is let go, not what the gateway says on it.
++
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@Suite("Talk prepared speech", .serialized)
++@MainActor
++struct TalkPreparedSpeechTests {
++    @MainActor final class Dials {
++        private(set) var profiles: [String?] = []
++        func socket(_ profile: String?) -> URLSessionWebSocketTask {
++            profiles.append(profile)
++            return URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:9/never")!)
++        }
++    }
++
++    private func rig(choice: PhoneVoiceChoice = .computer) -> (TalkSpeaker, FixtureSpeechOutput, Dials, VoiceFakeClient) {
++        let output = FixtureSpeechOutput()
++        let speaker = TalkSpeaker(output: output)
++        let dials = Dials()
++        speaker.connect = { _, profile in dials.socket(profile) }
++        speaker.choice = { choice }
++        speaker.fallback = PhoneVoiceFallback(now: { Date() })
++        return (speaker, output, dials, VoiceFakeClient())
++    }
++
++    @Test func theSocketAndTheSpeakerAreMadeReadyWhenTheTurnIsSent() async throws {
++        let (speaker, output, dials, client) = rig()
++        speaker.prepare(profile: "ivy", client: client, host: nil)
++        #expect(await waitUntil { dials.profiles.count == 1 }, "dialled at send, before any reply text")
++        #expect(dials.profiles == ["ivy"])
++        #expect(speaker.prepared != nil)
++        #expect(await waitUntil { output.prepared == 1 }, "the output was told to get ready for 24 kHz speech")
++        #expect(speaker.opened == 0, "no reply session yet")
++        speaker.cancelPrepared()
++    }
++
++    @Test func theRepliesSessionUsesThePreparedSocketInsteadOfDialling() async throws {
++        let (speaker, _, dials, client) = rig()
++        speaker.prepare(profile: "ivy", client: client, host: nil)
++        #expect(await waitUntil { dials.profiles.count == 1 })
++        _ = speaker.open(messageId: "m1", profile: "ivy", client: client, owner: .conversation, host: nil)
++        #expect(speaker.preparedUsed == 1)
++        #expect(speaker.prepared == nil, "it is used up")
++        try await Task.sleep(for: .milliseconds(150))
++        #expect(dials.profiles.count == 1, "one dial for the whole turn")
++        speaker.stop()
++    }
++
++    @Test func aReplyWithNothingPreparedDialsForItself() async throws {
++        let (speaker, _, dials, client) = rig()
++        _ = speaker.open(messageId: "m1", profile: "ivy", client: client, owner: .conversation, host: nil)
++        #expect(await waitUntil { dials.profiles.count == 1 })
++        #expect(speaker.preparedUsed == 0)
++        speaker.stop()
++    }
++
++    @Test func preparingAgainForTheSameBotKeepsTheOpenSocket() async throws {
++        let (speaker, _, dials, client) = rig()
++        speaker.prepare(profile: "ivy", client: client, host: nil)
++        speaker.prepare(profile: "ivy", client: client, host: nil)
++        #expect(await waitUntil { dials.profiles.count == 1 })
++        #expect(speaker.prepares == 1)
++        speaker.cancelPrepared()
++    }
++
++    @Test func aSocketForAnotherBotIsLetGoAndNeverUsed() async throws {
++        let (speaker, _, dials, client) = rig()
++        speaker.prepare(profile: "ivy", client: client, host: nil)
++        #expect(await waitUntil { dials.profiles.count == 1 })
++        _ = speaker.open(messageId: "m1", profile: "wren", client: client, owner: .conversation, host: nil)
++        #expect(speaker.preparedUsed == 0, "ivy's socket is not wren's")
++        #expect(await waitUntil { dials.profiles.count == 2 })
++        #expect(dials.profiles == ["ivy", "wren"])
++        speaker.stop()
++    }
++
++    @Test func stoppingBeforeTheSessionRunsClosesTheUnusedSocket() throws {
++        let (speaker, _, _, client) = rig()
++        speaker.prepare(profile: "ivy", client: client, host: nil)
++        let socket = try #require(speaker.prepared)
++        _ = speaker.open(messageId: "m1", profile: "ivy", client: client, owner: .conversation, host: nil)
++        speaker.stop()
++        #expect(socket.claimed)
++        #expect(speaker.prepared == nil)
++    }
++
++    @Test func aSocketNobodyUsedClosesByItself() async throws {
++        let (speaker, _, _, client) = rig()
++        speaker.preparedLifetime = 0.1
++        speaker.prepare(profile: "ivy", client: client, host: nil)
++        #expect(speaker.prepared != nil)
++        #expect(await waitUntil(timeout: .seconds(3)) { speaker.prepared == nil }, "closed after its lifetime")
++    }
++
++    @Test func nothingIsPreparedForTheIPhonesVoiceOrWhileSomethingSpeaks() async throws {
++        let (phone, _, phoneDials, client) = rig(choice: .phone)
++        phone.prepare(profile: "ivy", client: client, host: nil)
++        #expect(phone.prepared == nil && phone.prepares == 0, "the iPhone's voice never asks the computer")
++        #expect(phoneDials.profiles.isEmpty)
++
++        let (speaker, _, _, other) = rig()
++        _ = speaker.open(messageId: "m1", profile: "ivy", client: other, owner: .conversation, host: nil)
++        speaker.prepare(profile: "ivy", client: other, host: nil)
++        #expect(speaker.prepares == 0, "a reply is still being said: its own socket is the one")
++        speaker.stop()
++    }
++
++    @Test func aFailingVoiceIsNotPreparedEither() async throws {
++        let (speaker, _, dials, client) = rig()
++        let key = PhoneVoiceFallback.key(account: client.account.id, profile: "ivy")
++        speaker.fallback.remember(key)
++        speaker.prepare(profile: "ivy", client: client, host: nil)
++        #expect(speaker.prepares == 0)
++        #expect(dials.profiles.isEmpty)
++    }
++
++    @Test func readAloudLetsGoOfWhatWasPreparedForAConversation() async throws {
++        let (speaker, _, dials, client) = rig()
++        speaker.prepare(profile: "ivy", client: client, host: nil)
++        #expect(await waitUntil { dials.profiles.count == 1 })
++        _ = speaker.open(messageId: "m9", profile: "ivy", client: client, owner: .readAloud, host: nil)
++        #expect(speaker.prepared == nil)
++        #expect(speaker.preparedUsed == 0, "Read Aloud connects as it always did")
++        speaker.stop()
++    }
++}
+diff --git a/Tests/Talk/TalkTestSupport.swift b/Tests/Talk/TalkTestSupport.swift
+index 451ae2c..b4ba1df 100644
+--- a/Tests/Talk/TalkTestSupport.swift
++++ b/Tests/Talk/TalkTestSupport.swift
+@@ -117,9 +117,18 @@ import Foundation
+     var isAudible: Bool { if case .speaking = state { true } else { false } }
+     private(set) var sessions: [FakeSpeechSession] = []
+     private(set) var stops = 0
++    /// The profiles `prepare` was asked for, and how often `cancelPrepared` came (#729).
++    private(set) var prepared: [String?] = []
++    private(set) var preparedCancels = 0
++    /// What `open` had been told before it came: the session was opened after a prepare.
++    private(set) var openedAfterPrepare = 0
++
++    func prepare(profile: String?, client: any GatewayClient, host: TalkPlaybackHost?) { prepared.append(profile) }
++    func cancelPrepared() { preparedCancels += 1 }
+ 
+     func open(messageId: String, profile: String?, client: any GatewayClient, owner: SpeechOwner, host: TalkPlaybackHost?) -> any SpeechSession {
+         sessions.last?.resolve(.stopped)
++        if !prepared.isEmpty { openedAfterPrepare += 1 }
+         let session = FakeSpeechSession(messageId: messageId)
+         sessions.append(session)
+         state = .preparing(messageId)
+diff --git a/Tests/Talk/TalkTurnTimingTests.swift b/Tests/Talk/TalkTurnTimingTests.swift
+new file mode 100644
+index 0000000..1a05ad5
+--- /dev/null
++++ b/Tests/Talk/TalkTurnTimingTests.swift
+@@ -0,0 +1,202 @@
++// Per-turn timing (docs/spec/3x-talk.md §4.5, #729) and the first words of a reply: where a long opening may be cut at a
++// comma so the voice starts earlier, and that nothing else about what is sent changes.
++
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@Suite("Talk turn timing", .serialized)
++@MainActor
++struct TalkTurnTimingTests {
++    final class Clock { var now = 100.0 }
++
++    private func timed(_ clock: Clock) {
++        TalkTiming.reset()
++        TalkTiming.now = { clock.now }
++    }
++
++    @Test func aTurnIsTimedFromTheEndOfSpeechAndWrittenOnceWhenTheSoundStarts() {
++        let clock = Clock()
++        timed(clock)
++        TalkTiming.begin()
++        let steps: [(TalkTurnMark, Double)] = [(.transcribeStart, 0.01), (.transcriptReady, 0.9), (.promptSent, 0.02), (.firstDelta, 1.3),
++                                               (.firstSentence, 0.2), (.ttsRequest, 0.01), (.firstAudio, 0.6), (.playback, 0.01)]
++        for (mark, after) in steps {
++            clock.now += after
++            TalkTiming.mark(mark)
++        }
++        let turn = TalkTiming.last
++        #expect(TalkTiming.current == nil, "written once the sound starts")
++        #expect(turn?.ms(.speechEnd) == 0)
++        #expect(turn?.ms(.transcriptReady) == 910)
++        #expect(turn?.ms(.firstDelta) == 2_230)
++        #expect(turn?.ms(.playback) == 3_050)
++        #expect(turn?.gap(.firstDelta, .playback) == 820, "the gap #729 is about: the reply's first text to the first sound")
++        #expect(turn?.line.contains("text to sound 820") == true)
++        TalkTiming.reset()
++    }
++
++    @Test func theLineHoldsOnlyNumbersAndTheNamesOfTheSteps() {
++        let clock = Clock()
++        timed(clock)
++        TalkTiming.begin()
++        clock.now += 0.5
++        TalkTiming.mark(.transcriptReady)
++        TalkTiming.note("tts_socket", "prepared at send")
++        clock.now += 0.5
++        TalkTiming.mark(.playback)
++        let line = TalkTiming.last?.line ?? ""
++        #expect(line == "talk timing: speech_end 0 · transcript_ready +500 · playback +1000 (ms) · tts_socket prepared at send")
++        TalkTiming.reset()
++    }
++
++    @Test func aMomentCountsTheFirstTimeAndAStepThatDidNotHappenIsLeftOut() {
++        let clock = Clock()
++        timed(clock)
++        TalkTiming.begin()
++        clock.now += 1
++        TalkTiming.mark(.firstDelta)
++        clock.now += 1
++        TalkTiming.mark(.firstDelta)
++        #expect(TalkTiming.current?.ms(.firstDelta) == 1_000)
++        #expect(TalkTiming.current?.ms(.uploadDone) == nil)
++        #expect(TalkTiming.current?.line.contains("upload_done") == false)
++        TalkTiming.reset()
++    }
++
++    @Test func aTurnThatNeverSoundsIsWrittenWhenTheNextOneBeginsOrTheConversationEnds() {
++        let clock = Clock()
++        timed(clock)
++        TalkTiming.begin()
++        clock.now += 1
++        TalkTiming.mark(.transcriptReady)
++        TalkTiming.begin()
++        #expect(TalkTiming.last?.facts["ended"] == "next turn began")
++        #expect(TalkTiming.current?.marks.count == 1, "the new turn starts clean")
++        TalkTiming.drop("conversation ended")
++        #expect(TalkTiming.current == nil)
++        TalkTiming.reset()
++    }
++
++    @Test func nothingTimedMeansNothingHappens() {
++        TalkTiming.reset()
++        TalkTiming.mark(.playback)
++        TalkTiming.drop("nothing")
++        #expect(TalkTiming.current == nil && TalkTiming.last == nil)
++    }
++}
++
++@Suite("Talk first words")
++struct TalkFirstClauseTests {
++    private func send(_ text: String, rule: FirstClause = .standard, now: Double = 0, finished: Bool = false) -> String? {
++        var feed = SpeechFeed()
++        feed.set(text)
++        return feed.nextStreamText(finished: finished, firstClause: rule, now: now)
++    }
++
++    @Test func aLongOpeningIsCutAtItsLastCommaThatLeavesARealHead() {
++        let text = "Well, I looked at the build you asked about, and the unit tests all pass, but the "
++        // The latest comma followed by a space with at least 28 characters before it.
++        let cut = SpeechText.firstChunk(of: text)
++        guard case .cut(let scalars) = cut else { Issue.record("expected a cut, got \(cut)"); return }
++        #expect(String(String.UnicodeScalarView(text.unicodeScalars.prefix(scalars))) == "Well, I looked at the build you asked about, and the unit tests all pass,")
++        #expect(send(text) == "Well, I looked at the build you asked about, and the unit tests all pass,\n\n")
++    }
++
++    @Test func aSentenceEndTheGatewayCutsAtNeedsNoHelp() {
++        #expect(SpeechText.firstChunk(of: "Here is the plan for today. First we check the build, then we") == .release)
++        #expect(SpeechText.firstChunk(of: "Is it ready? Then we go on, and we carry on until it ends") == .release)
++    }
++
++    @Test func aShortFirstSentenceIsMergedLikeTheGatewayDoes() {
++        // "Sure." is under the gateway's 20 characters: it speaks it with what follows, so a long clause after it is
++        // cut at its own comma, and the head keeps the short sentence in front.
++        let text = "Sure. Let me check the build, and then the tests, which take a while to run so"
++        let cut = SpeechText.firstChunk(of: text)
++        guard case .cut(let scalars) = cut else { Issue.record("expected a cut, got \(cut)"); return }
++        #expect(String(String.UnicodeScalarView(text.unicodeScalars.prefix(scalars))) == "Sure. Let me check the build, and then the tests,")
++    }
++
++    @Test func wordsThatAreStillTooFewWaitForAPlaceToCutButNotForLong() {
++        #expect(SpeechText.firstChunk(of: "Let me look at") == .hold)
++        #expect(send("Let me look at", now: 10) == nil, "held")
++        var feed = SpeechFeed()
++        feed.set("Let me look at")
++        #expect(feed.nextStreamText(finished: false, firstClause: .standard, now: 10) == nil)
++        #expect(feed.nextStreamText(finished: false, firstClause: .standard, now: 10.2) == nil, "still within the hold")
++        #expect(feed.nextStreamText(finished: false, firstClause: .standard, now: 10.5) == "Let me look at", "past the hold they go as written")
++    }
++
++    @Test func aFinishedShortReplyIsNotHeldAtAll() {
++        #expect(send("Done", finished: true) == "Done")
++    }
++
++    @Test func markdownCodeAndLinksAreNeverCut() {
++        let bold = "Well, **this long opening, with bold words**, runs on without any end in sight at all"
++        #expect(SpeechText.firstChunk(of: bold) == .release)
++        let link = "Read [the docs for that thing](https://example.com/x), they explain it all very well so"
++        #expect(SpeechText.firstChunk(of: link) == .release)
++        #expect(SpeechText.firstChunk(of: "Here is the command, run it like this:\n```sh\nls -la\n```") == .release)
++        #expect(SpeechText.firstChunk(of: "First paragraph without an end\n\nsecond paragraph goes on") == .release)
++    }
++
++    @Test func numbersAndTimesAreNotClauses() {
++        #expect(SpeechText.firstChunk(of: "The meeting starts at 10:30 and costs 1,200 dollars for the whole group of us") == .release)
++    }
++
++    @Test func afterTheFirstCutEverythingGoesAsWrittenEveryCharacterOnce() {
++        let reply = "Well, I looked at the build you asked about, and the unit tests all pass, but the lint step is slow today. Everything else is fine."
++        for step in [1, 3, 7, 20] {
++            var feed = SpeechFeed()
++            var sent = ""
++            var clock = 0.0
++            for prefix in TalkSpeechFeedTests.growing(reply, step: step) {
++                feed.set(prefix)
++                clock += 0.15
++                sent += feed.nextStreamText(finished: false, firstClause: .standard, now: clock) ?? ""
++            }
++            sent += feed.nextStreamText(finished: true, firstClause: .standard, now: clock + 1) ?? ""
++            // Only the cut's own break is added; the written words are all there, in order.
++            #expect(sent.replacingOccurrences(of: "\n\n", with: "") == reply, "step \(step)")
++            #expect(sent.components(separatedBy: "\n\n").count <= 2, "one cut at most")
++        }
++    }
++
++    @Test func aFastSocketGetsThePrefixImmediatelyAndEveryScalarExactlyOnce() {
++        let start = "Here is what"
++        let clause = "Here is what I found in the sample, "
++        let text = clause + "and the rest of the report is ready."
++        var feed = SpeechFeed()
++        feed.set(start)
++        #expect(feed.nextStreamText(finished: false, firstClause: .streaming, now: 0) == start)
++        feed.set(text)
++        let head = feed.nextStreamText(finished: false, firstClause: .streaming, now: 0.1)
++        #expect(head == " I found in the sample,\n\n")
++        let rest = feed.nextStreamText(finished: true, firstClause: .streaming, now: 0.2)
++        #expect(start + (head ?? "").replacingOccurrences(of: "\n\n", with: "") + (rest ?? "") == text)
++        #expect(feed.nextStreamText(finished: true, firstClause: .streaming, now: 0.3) == nil)
++    }
++
++    @Test func theDeadlineStartsWhenTheFeedActuallyHoldsText() {
++        var feed = SpeechFeed()
++        let prefix = "Here is what I found about "
++        feed.set(prefix)
++        #expect(feed.nextStreamText(finished: false, firstClause: .streaming, now: 0) == prefix)
++        feed.set(prefix + "the build you ")
++        #expect(feed.nextStreamText(finished: false, firstClause: .streaming, now: 0.5) == nil)
++        feed.set(prefix + "the build you asked about earlier, and the rest")
++        #expect(feed.nextStreamText(finished: false, firstClause: .streaming, now: 0.7) == "the build you asked about earlier,\n\n")
++        #expect(feed.nextStreamText(finished: true, firstClause: .streaming, now: 0.8) == " and the rest")
++    }
++
++    @Test func withoutTheRuleTheFeedIsExactlyWhatItWas() {
++        var feed = SpeechFeed()
++        feed.set("Let me look at")
++        #expect(feed.nextStreamText(finished: false) == "Let me look at")
++    }
++
++    @Test func aPolishOpeningIsCutTheSameWay() {
++        let text = "Dobrze, sprawdziłem budowanie, o które pytałeś, i wszystkie testy przechodzą, ale krok z linterem jest"
++        if case .cut = SpeechText.firstChunk(of: text) {} else { Issue.record("expected a cut") }
++    }
++}
+diff --git a/UITests/talk/TalkEndToEndTests+Timing.swift b/UITests/talk/TalkEndToEndTests+Timing.swift
+new file mode 100644
+index 0000000..ae590b6
+--- /dev/null
++++ b/UITests/talk/TalkEndToEndTests+Timing.swift
+@@ -0,0 +1,45 @@
++// Talk turn timing end to end (docs/spec/3x-talk.md §4.5, #729). Runs one spoken turn against the stand-in gateway with
++// a slow upgrade for the speech socket (a far gateway) and a reply whose first sentence runs on, once the old way
++// (the speech socket opens when the reply's first words arrive, no cut at a comma) and once the new, and writes the
++// app's own timing line of each turn to the file named by HQN_TALK_TIMING_OUT. Skipped unless that is set.
++
++import XCTest
++
++extension TalkEndToEndTests {
++    @MainActor func testE40_TheTurnsTimingOldWayAndNew() throws {
++        guard let out = ProcessInfo.processInfo.environment["HQN_TALK_TIMING_OUT"], !out.isEmpty else {
++            throw XCTSkip("set TEST_RUNNER_HQN_TALK_TIMING_OUT to time the turns")
++        }
++        let connect = Double(ProcessInfo.processInfo.environment["HQN_TALK_TIMING_CONNECT"] ?? "") ?? 1.2
++        let start = Double(ProcessInfo.processInfo.environment["HQN_TALK_TIMING_START"] ?? "") ?? 0.5
++        let runs = Int(ProcessInfo.processInfo.environment["HQN_TALK_TIMING_RUNS"] ?? "") ?? 2
++        // One long opening with commas and no sentence end, then the rest.
++        let reply = "Here is what I found about the build you asked about earlier, and the unit tests all pass on this machine, "
++            + "but the lint step is slow today because the cache is cold. Everything else looks fine."
++        var lines: [String] = []
++        for variant in ["old", "new"] {
++            for run in 1...runs {
++                try account.control("/__fixture/voice", ["reset": true])
++                try account.control("/__fixture/voice", ["transcript": "What is the plan for today", "transcribeDelay": 0.4,
++                                                          "streamConnectDelay": connect, "streamStartDelay": start, "streamPace": 0.2])
++                // The reply streams in pieces of three words, 0.15 s apart, as a model's deltas come.
++                let words = reply.split(separator: " ").map(String.init)
++                let pieces = stride(from: 0, to: words.count, by: 3).map { words[$0..<min($0 + 3, words.count)].joined(separator: " ") + " " }
++                try account.control("/__fixture/plan", ["plans": [["replyDelay": 1.0, "chunks": pieces, "chunkDelay": 0.15]]])
++                let flag = variant == "new" ? "YES" : "NO"
++                let app = launch(["-HQDebugTalkPrepare", flag, "-HQDebugTalkFirstClause", flag], script: "say:1.5", speaks: true)
++                openChat(app, "ivy")
++                talk(app).tap()
++                XCTAssertTrue(dockTitle(app).waitForExistence(timeout: 8))
++                _ = titles(app, until: "Ivy is speaking", timeout: 40)
++                XCTAssertTrue(waitForTitle(app, "Listening", timeout: 40), "back to Listening after the answer")
++                let timing = probe(app)["timing"] as? String ?? ""
++                XCTAssertTrue(timing.hasPrefix("talk timing:"), "the turn was timed (\(timing))")
++                lines.append("\(variant) \(run): \(timing)")
++                end(app)
++                app.terminate()
++            }
++        }
++        try (lines.joined(separator: "\n") + "\n").write(toFile: out, atomically: true, encoding: .utf8)
++    }
++}
+diff --git a/UITests/talk/TalkEndToEndTests.swift b/UITests/talk/TalkEndToEndTests.swift
+index 06044fd..7e946bc 100644
+--- a/UITests/talk/TalkEndToEndTests.swift
++++ b/UITests/talk/TalkEndToEndTests.swift
+@@ -262,13 +262,22 @@ final class TalkEndToEndTests: XCTestCase {
+         openChat(app, "ivy")
+         talk(app).tap()
+         XCTAssertTrue(waitForTitle(app, "Thinking…", timeout: 25), "thinking (\(dockTitle(app).label))")
+-        XCTAssertEqual(dockHint(app), "Ivy is working on it. Talking now interrupts.")
++        XCTAssertTrue(waitUntil(timeout: 2) { self.dockHint(app) == "Ivy is working on it. Talking now interrupts." }, "the advice (\(dockHint(app)))")
+         let center = app.buttons["talk.dock.center"]
+         XCTAssertEqual(center.label, "Stop")
+         shot(app, "E04-thinking")
+         center.tap()
+         XCTAssertTrue(waitForTitle(app, "Listening", timeout: 10), "Stop goes back to Listening (\(dockTitle(app).label))")
+-        XCTAssertEqual((try voiceState()["streams"] as? [Any])?.count, 0, "nothing was spoken for the stopped turn")
++        // Talk can connect while thinking. Stop must close that connection without sending any text.
++        XCTAssertTrue(waitUntil(timeout: 5) {
++            guard let streams = (try? self.voiceState())?["streams"] as? [[String: Any]],
++                  let first = streams.first else { return false }
++            return first["closedBy"] as? String == "client"
++        }, "the unused speech connection closed")
++        let streams = try XCTUnwrap(try voiceState()["streams"] as? [[String: Any]])
++        let first = try XCTUnwrap(streams.first)
++        XCTAssertEqual(first["texts"] as? [String], [])
++        XCTAssertEqual(first["bytes"] as? Int, 0, "nothing was spoken for the stopped turn")
+ 
+         XCTAssertTrue(waitForTitle(app, "Ivy is speaking", timeout: 30), "the next turn speaks (\(dockTitle(app).label))")
+         XCTAssertEqual(center.label, "Interrupt")
+@@ -378,6 +387,31 @@ final class TalkEndToEndTests: XCTestCase {
+         XCTAssertEqual(probe(app)["takes"] as? Int, 0, "no take files are left behind")
+     }
+ 
++    // A chat reconnect during playback must not open another speech stream or repeat the opening.
++    @MainActor func testE07b_ReconnectingDuringSpeechReadsEachWordOnce() throws {
++        let pieces = ["Here is the plan for the morning, and the list of things we need to bring, ",
++                      "starting with the notebooks and the blue pens, then the water bottles and the maps. ",
++                      "The first train leaves the station just after nine."]
++        try account.control("/__fixture/voice", ["transcript": "Tell me the plan"])
++        try account.control("/__fixture/plan", ["plans": [["chunks": pieces, "chunkDelay": 0.3]]])
++        let app = launch(script: "say:1.5;quiet", speaks: true)
++        openChat(app, "ivy")
++        talk(app).tap()
++        XCTAssertTrue(waitForTitle(app, "Ivy is speaking", timeout: 30))
++        XCTAssertTrue(waitUntil(timeout: 5) {
++            (try? self.voiceState()["streams"] as? [[String: Any]])?.first?["done"] as? Bool == true
++        }, "the text is complete while the audio is still playing")
++        try account.control("/__fixture/voice", ["refuseSocketFor": 3, "dropSocket": true])
++        XCTAssertTrue(waitForTitle(app, "Reconnecting…", timeout: 12))
++        XCTAssertTrue(waitForTitle(app, "Listening", timeout: 45))
++        let streams = try XCTUnwrap(try voiceState()["streams"] as? [[String: Any]])
++        XCTAssertEqual(streams.count, 1)
++        let texts = try XCTUnwrap(streams.first?["texts"] as? [String])
++        XCTAssertEqual(texts.joined().replacingOccurrences(of: "\n\n", with: "").trimmingCharacters(in: .whitespaces), pieces.joined())
++        XCTAssertEqual(prompts().count, 1)
++        end(app)
++    }
++
+     // MARK: E07 Reconnecting: what was said is dropped, never sent late
+ 
+     @MainActor func testE07_ReconnectingDropsTheTake() throws {
+@@ -416,7 +450,7 @@ final class TalkEndToEndTests: XCTestCase {
+         XCTAssertEqual(ledger("transcribes").count, 1, "one take was transcribed: the second")
+         XCTAssertTrue(waitForTitle(app, "Listening", timeout: 25))
+         XCTAssertTrue(waitUntil(timeout: 3) { !hint.exists }, "the line went")
+-        XCTAssertEqual(dockHint(app), "Go ahead. It sends when you pause.")
++        XCTAssertTrue(waitUntil(timeout: 2) { self.dockHint(app) == "Go ahead. It sends when you pause." }, "the advice (\(dockHint(app)))")
+         XCTAssertEqual(state["socketDrops"] as? Int, 1)
+         end(app)
+     }
+diff --git a/docs/spec/3x-talk.md b/docs/spec/3x-talk.md
+index c378611..854fc95 100644
+--- a/docs/spec/3x-talk.md
++++ b/docs/spec/3x-talk.md
+@@ -326,6 +326,21 @@ get their turn. PCM frames are not sample-aligned (the gateway forwards its prov
+ sample wait for the next frame (`PCMCarry`), never dropped (`V:lib/voice-playback.ts:424`).
+ (`V:lib/voice-playback.ts:359-540`).
+ 
++**Opened when the turn is sent, and the first words (#729).** A conversation's speech socket is not left for the reply's
++first words to open. When a spoken turn goes out (`submit`, with Speak Replies on and the computer's voice in use),
++`TalkSpeaking.prepare` mints the ticket, dials the socket and gets the conversation's engine ready for 24 kHz mono
++(`SpeechOutput.prepare`: the player node connected in that format, the engine running), all while the model thinks. The
++reply's session takes that socket; one that nobody takes closes after 45 s, when the conversation ends, or when Read Aloud
++opens. Nothing is prepared for the iPhone's voice, for a computer voice that failed lately, or while a reply is still
++being said. The gateway cuts what it speaks at a sentence end (`.`, `!`, `?` and a space, 20 characters in, or a blank line),
++so an opening that runs on is not heard until it ends. Talk sends up to 27 initial characters immediately, then waits up to
++0.45 s for a place to be cut (`SpeechText.firstChunk`, `FirstClause`). When 56 characters are written and none of them is a
++sentence end the gateway would cut at, the first piece ends at the latest comma, semicolon, colon or dash followed by a
++space that leaves a head of 28 characters or more, and the frame carries a blank line after it (`"…, and the tests pass,\n\n"`),
++which is the gateway's own cut. Never in Markdown (`* _ ` [ ] ( ) < > ~ | # \`), a code fence, a number or a time. Everything
++after goes as written, each character once. The first text frame goes out the moment the first words arrive, not on the
++next 150 ms tick.
++
+ ### 3.4 Text to speech, one clip
+ 
+ `POST /api/audio/speak?profile=<profile>` body `{"text": "Your first meeting is at nine."}`, timeout 60 s.
+@@ -556,12 +571,31 @@ current one plays.
+ | End of speech → "Transcribing…" | ≤ 50 ms after the quiet window |
+ | Words back → bubble in the chat and "Thinking…" | same frame as the answer |
+ | First PCM frame → sound | ≤ 120 ms |
++| Reply's first words in the chat → first sound | the gateway's first sentence and nothing else: no socket set-up, no tick of the feed (#729) |
+ | Barge-in: speech → bot silent | ≤ 350 ms (300 ms window + one buffer) |
+ | Tap End → microphone indicator off | ≤ 300 ms |
+ | Main thread | no hitch over 16 ms from any audio call (all on `AudioWork.queue`) |
+ 
+ Each is a signpost in `MemoRecorder.signposts`' subsystem, category `talk`, so the stress tester can read them.
+ 
++**Per-turn timing (#729).** `TalkTiming` (`HermesKit/Voice/TalkTurnTiming.swift`) times each turn, like the desktop's Voice
++Chat timing, and keeps only moments and the gaps between them: never a word of what was said or answered. A turn starts when a
++take ends with speech and is written once as an `AppLog` note when the answer becomes audible (every moment is also a detailed
++`trace` line as it happens). A moment that did not happen in the turn is left out.
++
++```
++talk timing: speech_end 0 · transcribe_start +4 · transcript_ready +912 · prompt_sent +930 · first_delta +2210 ·
++             first_sentence +2480 · tts_request +2490 · first_audio +3105 · playback +3118 (ms) · text to sound 908 ·
++             tts_socket prepared at send
++```
++
++`speech_end` the take ended · `transcribe_start` the recording went to the network · `upload_done` the audio is all on the gateway
++(live transcription only) · `transcript_ready` the words are known · `prompt_sent` `prompt.submit` went out · `first_delta` the
++reply's first text · `first_sentence` the first words were cut and handed to the socket · `tts_request` they left the phone ·
++`first_audio` the first bytes of speech came back · `playback` they reached the speaker. `text to sound` is `first_delta` to
++`playback`: the gap issue 729 is about. A batch upload and the gateway's transcription are one request: its time is
++`transcribe_start` to `transcript_ready`. `tts_socket` says whether the reply's socket was prepared at send or opened on demand.
++
+ ---
+ 
+ ## 5. Ways in
+diff --git a/scripts/fixtures/voice-gateway.py b/scripts/fixtures/voice-gateway.py
+index f58c6e4..0c101ff 100755
+--- a/scripts/fixtures/voice-gateway.py
++++ b/scripts/fixtures/voice-gateway.py
+@@ -25,7 +25,8 @@ Live voice (docs/spec/3x-talk.md §12; ports 9900-9909):
+   POST   /api/audio/speak?profile=          one WAV clip (a 440 Hz tone, 0.06 s per character); controls speakDelay,
+                                             speakFail, speakMime, speakRaw
+   WS     /api/audio/speak-stream?profile=   text in, 24 kHz PCM out in 100 ms binary frames; controls streamMode
+-                                            (ok, fallback, refuse, drop, silent), streamStartDelay, streamPace,
++                                            (ok, fallback, refuse, drop, silent), streamStartDelay, streamConnectDelay (s, before the
++                                            upgrade answer: a far gateway), streamPace,
+                                             streamDropAfterMs, streamScript, streamRate, streamChannels; the ledger's
+                                             `spoken` is the text cleaned as the real gateway cleans it
+   WS     /api/audio/transcribe-stream?profile=   live speech to text (docs/spec/3x-live-words.md §2.3), the real
+@@ -129,7 +130,7 @@ DEFAULTS = {'filesStatus': None, 'uploadStatus': None, 'uploadDelay': 0, 'attach
+             # Live voice (3x-talk §12)
+             'transcripts': [], 'transcribeFailTimes': 0, 'transcribeRaw': None,
+             'speakDelay': 0, 'speakFail': None, 'speakMime': None, 'speakRaw': None,
+-            'streamMode': 'ok', 'streamStartDelay': 0, 'streamPace': 1, 'streamDropAfterMs': 300, 'streamScript': None,
++            'streamMode': 'ok', 'streamStartDelay': 0, 'streamConnectDelay': 0, 'streamPace': 1, 'streamDropAfterMs': 300, 'streamScript': None,
+             'streamRate': 24000, 'streamChannels': 1,
+             # Words from Hermes (3x-live-words §2.3)
+             'wordsMode': 'ok', 'wordsScript': 'Synthetic live transcript of what was said.', 'wordsFinal': None,
+@@ -450,6 +451,8 @@ def transcribe_stream(handler, profile):
+ 
+ def speak_stream(handler, profile):
+     """One /api/audio/speak-stream socket (3x-talk §3.3, §12.1, §12.3)."""
++    with LOCK: connect_delay = float(CONTROLS['streamConnectDelay'] or 0)
++    if connect_delay: time.sleep(connect_delay)   # a far gateway: the upgrade answer is slow (the simulator's loopback is not)
+     key = handler.headers['Sec-WebSocket-Key']
+     accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+     handler.connection.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'

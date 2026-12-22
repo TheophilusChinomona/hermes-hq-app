@@ -144,21 +144,29 @@ export function audit(filter: Data = {}, cursor = '') {
   return screen('Audit history', async (p) => {
     const params: Data = { limit: 60, ...filter, ...(cursor ? { cursor } : {}) }
     let result: Data | undefined
+    let activity = true
     try {
       result = await p.optional('audit.activity.list', params)
     } catch (e) {
       if ((e as { code?: string })?.code !== 'UNKNOWN_METHOD') throw e
     }
     if (!result) {
+      activity = false
       if (params.kind === 'message') delete params.kind
       result = await p.call('audit.list', params)
     }
     const items = rows(result.events ?? result.items)
     const next = text(result.nextCursor)
+    const droppedMessage = !activity && filter.kind === 'message'
+    const shownKind = droppedMessage ? '' : filter.kind
     p.group('Audit', [
       row(
         'Filter events',
-        parts(filter.kind || 'All kinds', filter.status || 'All statuses'),
+        parts(
+          shownKind || 'All kinds',
+          filter.status || 'All statuses',
+          droppedMessage ? 'Message filtering requires audit.activity.list' : '',
+        ),
         p.link(
           'Filter events',
           (v) =>
@@ -174,9 +182,9 @@ export function audit(filter: Data = {}, cursor = '') {
                 ['all', 'All kinds'],
                 ['agent_run', 'Agent run'],
                 ['tool_action', 'Tool action'],
-                ['message', 'Message'],
+                ...(activity ? ([['message', 'Message']] as [string, string][]) : []),
               ],
-              text(filter.kind),
+              text(shownKind) || 'all',
             ),
             pick(
               'status',

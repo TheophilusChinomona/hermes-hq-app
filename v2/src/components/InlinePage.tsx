@@ -42,7 +42,12 @@ export function FencedPage({ html, source }: { html: string; source: ReactNode }
 
 // Keep one frame in one place in the tree. Opening its containing dialog in
 // the top layer resizes the viewport without restarting the page or the game.
-export function InlinePage({ source, name }: { source: string; name: string }) {
+export function InlinePage({ source, name, previewFallback }: {
+  source: string
+  name: string
+  previewFallback?: ReactNode
+}) {
+  const preview = previewFallback !== undefined
   const dialog = useRef<HTMLDialogElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
   const sent = useRef<HTMLIFrameElement | null>(null)
@@ -60,13 +65,40 @@ export function InlinePage({ source, name }: { source: string; name: string }) {
       if (!frame.current || event.source !== frame.current.contentWindow) return
       if (event.data === 'hq-collapse-page' && dialog.current?.open) dialog.current.close()
       if (event.data === 'hq-page-running') window.clearTimeout(timer.current)
+      if (preview && event.data === 'hq-page-empty') end(true)
     }
     window.addEventListener('message', receive)
     return () => {
       window.clearTimeout(timer.current)
       window.removeEventListener('message', receive)
     }
-  }, [])
+  }, [preview])
+  const runner = (
+    <iframe
+      ref={frame}
+      title={preview ? name : 'Interactive page · ' + name}
+      tabIndex={preview ? -1 : undefined}
+      allow={preview ? "autoplay 'none'" : undefined}
+      sandbox="allow-scripts"
+      referrerPolicy="no-referrer"
+      src={inlinePageURL}
+      onLoad={(event) => {
+        // A sandbox without allow-same-origin has an opaque origin. Send
+        // once to this specific frame, never after a subsequent load.
+        if (sent.current === event.currentTarget) {
+          // Replacing the parser can fire load again. A blocked navigation
+          // also fires it, but leaves an empty document without our listener.
+          window.clearTimeout(timer.current)
+          timer.current = window.setTimeout(() => end(true), 1500)
+          event.currentTarget.contentWindow?.postMessage('hq-page-check', '*')
+          return
+        }
+        sent.current = event.currentTarget
+        event.currentTarget.contentWindow?.postMessage(preview ? { tile: source } : source, '*')
+      }}
+    />
+  )
+  if (preview) return ended ? <>{previewFallback}</> : runner
   return (
     <div className="inline-page-slot" data-keep-history="">
       <dialog
@@ -87,27 +119,7 @@ export function InlinePage({ source, name }: { source: string; name: string }) {
             </button>
           </div>
         ) : (
-          <iframe
-            ref={frame}
-            title={'Interactive page · ' + name}
-            sandbox="allow-scripts"
-            referrerPolicy="no-referrer"
-            src={inlinePageURL}
-            onLoad={(event) => {
-              // A sandbox without allow-same-origin has an opaque origin. Send
-              // once to this specific frame, never after a subsequent load.
-              if (sent.current === event.currentTarget) {
-                // Replacing the parser can fire load again. A blocked navigation
-                // also fires it, but leaves an empty document without our listener.
-                window.clearTimeout(timer.current)
-                timer.current = window.setTimeout(() => end(true), 1500)
-                event.currentTarget.contentWindow?.postMessage('hq-page-check', '*')
-                return
-              }
-              sent.current = event.currentTarget
-              event.currentTarget.contentWindow?.postMessage(source, '*')
-            }}
-          />
+          runner
         )}
         <div className="inline-page-footer">
           <small>Offline</small>

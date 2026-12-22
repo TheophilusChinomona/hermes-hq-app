@@ -19,7 +19,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import scene from '../../assets/hq-dawn.svg'
-import { isRemote } from '../shared/availability'
+import { isOpenClaw, isRemote } from '../shared/availability'
 import { needsReauth } from '../shared/gateways'
 import { openNative } from '../native'
 import { cancelSetup, get, loadRoster, modal, openAgent, set, useHQ } from '../store'
@@ -456,7 +456,11 @@ export function Welcome() {
                       primary={!remote && !installed && !readOnly}
                       icon={Link2}
                       title="I have an address"
-                      detail="Enter a Hermes link and sign in."
+                      detail={
+                        isOpenClaw(host)
+                          ? 'Enter a Hermes link to add another gateway.'
+                          : 'Enter a Hermes link and sign in.'
+                      }
                       action={() => set({ gatewayOpen: 'add' })}
                     />
                     <Choice

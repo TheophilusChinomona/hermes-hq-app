@@ -1,4 +1,4 @@
-import { autoReadable, talkEngine } from '../shared/voicePreferences'
+import { autoReadable, talkEngine, talkOpening } from '../shared/voicePreferences'
 import {LiveVoice} from './LiveVoice'
 import { createPortal } from 'react-dom'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
@@ -63,8 +63,23 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
   const dictating = answer !== 'idle' && answer !== 'reading'
   const online = useHQ((s) => s.status === 'online')
   const last = useRef(t.rows.at(-1)?.id)
+  const spoken = useRef<{ run: string; text: string }>(undefined)
+  function play(text: string) {
+    const id = ++attempt.current
+    change('Speaking')
+    void speak(text, bot.id)
+      .then(() => {
+        // The final message may have arrived while the opening was playing.
+        if (attempt.current === id) change(spoken.current ? 'Thinking' : 'Connecting')
+      })
+      .catch((e) => {
+        if (attempt.current === id) pause(e)
+      })
+  }
   function stop() {
     attempt.current++
+    if (spoken.current) request.current = false
+    spoken.current = undefined
     opening.current = false
     recording.current?.stop(true)
     recording.current = undefined
@@ -74,6 +89,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
   }
   function pause(e: unknown) {
     request.current = false
+    spoken.current = undefined
     fail(errorText(e))
     change('Call paused')
     meter(0)
@@ -167,14 +183,42 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
       if (stage !== 'Question') change('Question')
       return
     }
+    if (spoken.current && (t.activity === 'Stopping…' || silent)) {
+      stop()
+      change('Connecting')
+      return
+    }
+    if (spoken.current && stage === 'Speaking') {
+      const row = t.rows.findLast(m => m.role === 'assistant' || m.role === 'error')
+      if (!row || row.run !== spoken.current.run || !row.text.trimStart().startsWith(spoken.current.text) ||
+          row.commentary || row.stopped || (!row.pending && !autoReadable(row))) {
+        stop()
+        pause('The reply changed. Review it in chat before continuing.')
+        return
+      }
+    }
     if (stage === 'Speaking' || stage === 'Transcribing' || stage === 'Listening' || opening.current)
       return
     if (t.running || t.submitting) {
+      const row = t.rows.at(-1)
+      const stream = t.segmentBuffer
+      if (request.current && !spoken.current && !silent && !t.submitting && !bot.members &&
+          t.activity === 'Writing…' && row?.run && row.run === t.turn?.id &&
+          row.id === t.streamId && stream?.id === row.id && !stream.incomplete && !stream.deferSpeech) {
+        const text = talkOpening(row, stream.source)
+        if (text) {
+          spoken.current = { run: row.run, text }
+          play(text)
+          return
+        }
+      }
       change('Thinking')
       return
     }
     if (request.current) {
       request.current = false
+      const opening = spoken.current
+      spoken.current = undefined
       const message = t.rows.findLast((m) => m.role === 'assistant' || m.role === 'error')
       if (!message || message.id === last.current || t.rows.at(-1)?.delivery) {
         pause('No reply received. Check the conversation before continuing.')
@@ -186,16 +230,16 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
         return
       }
       if (!silent && autoReadable(message)) {
-        const id = ++attempt.current
-        change('Speaking')
-        void speak(message.text, bot.id)
-          .then(() => {
-            if (attempt.current === id) change('Connecting')
-          })
-          .catch((e) => {
-            if (attempt.current === id) pause(e)
-          })
-        return
+        const text = message.text.trimStart()
+        if (opening && (message.run !== opening.run || !text.startsWith(opening.text))) {
+          pause('The reply changed. Review it in chat before continuing.')
+          return
+        }
+        const rest = opening ? text.slice(opening.text.length).trimStart() : text
+        if (rest) {
+          play(rest)
+          return
+        }
       }
     }
     if (muted) {
@@ -289,6 +333,8 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
     t.held,
     t.queued.length,
     t.running,
+    t.activity,
+    t.segmentBuffer,
     t.submitting,
     t.prompts.length,
   ])
@@ -505,8 +551,13 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
             }}
           />
           {stage === 'Listening' && <Button icon={Check} label="Finish speaking" onClick={finish} />}
-          {stage === 'Thinking' && (
-            <Button icon={Square} label="Stop response" onClick={() => void interrupt()} />
+          {(stage === 'Thinking' || (stage === 'Speaking' && t.running)) && (
+            <Button icon={Square} label="Stop response" onClick={() => {
+              request.current = false
+              stop()
+              change('Thinking')
+              void interrupt(key)
+            }} />
           )}
           <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => modal()} />
           <Button

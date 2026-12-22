@@ -142,3 +142,115 @@ test('large task searches survive replacement, keyboard selection, Back and unre
     await reads.dispose()
   }
 })
+
+test('shared tasks send one first request only on explicit send, including after a plain save', async ({
+  hq: { page, server, resize },
+}, info) => {
+  await jasper(page)
+  const editor = page.locator('#composer')
+  await editor.fill('Keep these notes')
+  const panel = page.getByRole('main', { name: 'Tasks', exact: true })
+  const action = (name: string) => panel.getByRole('button', { name, exact: true })
+  const prompts = () => server.calls.filter((c) => c.method === 'prompt.submit')
+  const list = () => page.evaluate(() => window.hq.call('tasks', { profile: 'default' }))
+  for (const mode of ['Add and send', 'Send help request', 'Save and send']) {
+    await resize(1140, 820)
+    await page
+      .getByRole('navigation', { name: 'Workspace' })
+      .getByRole('button', { name: 'More', exact: true })
+      .click()
+    await page
+      .getByRole('group', { name: 'More destinations' })
+      .getByRole('button', { name: 'Tasks', exact: true })
+      .click()
+    const title = 'Review the samples for ' + mode
+    const before = prompts().length
+    await panel.getByLabel('Task title', { exact: true }).fill(title)
+    await action('Task options').click()
+    await expect(action('Add and send')).toHaveCount(0)
+    await panel.getByRole('combobox', { name: 'Assigned to' }).selectOption('together')
+    await panel.getByRole('combobox', { name: 'Bot', exact: true }).selectOption('atlas')
+    await panel.getByRole('textbox', { name: 'Notes' }).fill('Check the paper weight')
+    await expect(action('Add and send')).toBeEnabled()
+    if (mode !== 'Add and send') {
+      await action('Add task').click()
+      await expect(panel.getByLabel('Task title', { exact: true })).toHaveValue('')
+      await panel.getByRole('searchbox', { name: 'Search all tasks' }).fill(title)
+      await panel.getByRole('button', { name: 'Open ' + title }).click()
+      if (mode === 'Save and send')
+        await panel.getByRole('textbox', { name: 'Notes' }).fill('Check the paper weight again')
+    }
+    expect(prompts()).toHaveLength(before)
+    await resize(520, 500)
+    await page.emulateMedia({
+      colorScheme: mode === 'Send help request' ? 'light' : 'dark',
+      reducedMotion: 'reduce',
+    })
+    // The add-on refreshes the saved revision before enabling the first request.
+    await expect(action(mode)).toBeEnabled()
+    await action(mode).focus()
+    await expect(action(mode)).toBeInViewport()
+    await page.screenshot({ path: info.outputPath(mode.replaceAll(' ', '-') + '.png'), scale: 'css' })
+    await action(mode).press('Enter')
+    await expect.poll(() => prompts().length, { timeout: 15000 }).toBe(before + 1)
+    const saved = (await list()).tasks.filter((t) => t.title === title)
+    expect(saved).toHaveLength(1)
+    expect(saved[0].chat?.profile).toBe('atlas')
+    expect(prompts().at(-1)).toMatchObject({
+      profile: 'atlas',
+      params: {
+        session_id: saved[0].chat!.session_id,
+        text: expect.stringContaining('ask me which parts'),
+      },
+    })
+    const text = prompts().at(-1)!.params.text
+    expect(text).toContain(title)
+    expect(text).toContain(
+      mode === 'Save and send' ? 'Check the paper weight again' : 'Check the paper weight',
+    )
+    expect(text).toContain('(Task id ' + saved[0].id + ')')
+    await resize(1140, 820)
+    await jasper(page)
+    await expect(editor).toHaveValue('Keep these notes')
+    expect(prompts()).toHaveLength(before + 1)
+  }
+})
+
+test('failed chat creation leaves a single saved task and an unsent, editable recovery path', async ({
+  hq: { page, server },
+}) => {
+  await jasper(page)
+  const answer = server.answer.bind(server)
+  let refuse = true
+  server.answer = (profile, method, params) => {
+    if (refuse && method === 'session.create' && params.hidden) {
+      refuse = false
+      throw Error('Please try again')
+    }
+    return answer(profile, method, params)
+  }
+  await page
+    .getByRole('navigation', { name: 'Workspace' })
+    .getByRole('button', { name: 'More', exact: true })
+    .click()
+  await page
+    .getByRole('group', { name: 'More destinations' })
+    .getByRole('button', { name: 'Tasks', exact: true })
+    .click()
+  const panel = page.getByRole('main', { name: 'Tasks', exact: true })
+  const action = (name: string) => panel.getByRole('button', { name, exact: true })
+  const title = 'Try the new layout'
+  await panel.getByLabel('Task title', { exact: true }).fill(title)
+  await action('Task options').click()
+  await panel.getByRole('combobox', { name: 'Assigned to' }).selectOption('together')
+  await action('Add and send').click()
+  await expect(page.getByText(/Task saved. Couldn’t send the help request/)).toBeVisible()
+  await panel.getByRole('searchbox', { name: 'Search all tasks' }).fill(title)
+  await panel.getByRole('button', { name: 'Open ' + title }).click()
+  await expect(action('Send help request')).toBeEnabled()
+  await action('Review draft').click()
+  await expect(page.locator('#composer')).toHaveValue(/ask me which parts/)
+  const list = await page.evaluate(() => window.hq.call('tasks', { profile: 'default' }))
+  expect(list.tasks.filter((t) => t.title === title)).toHaveLength(1)
+  expect(server.calls.filter((c) => c.method === 'prompt.submit')).toHaveLength(0)
+})

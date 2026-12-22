@@ -1,3 +1,4 @@
+import { userText, type UserContext } from './userText'
 import { record, string } from './identity'
 import { voiceRecordMessage } from './voiceRecord'
 import { decisionMark, publicAnswer, requestText, responseText, scheduled, restatement, wakeup } from './conversationText'
@@ -117,7 +118,7 @@ function pluginData(meta: Record<string,unknown>) {
 
 // Classify before building bubbles. An unknown gateway type may supply a
 // display label, but its raw prompt is never an acceptable fallback.
-export function visibleRow(row: Record<string, unknown>, raw: string): Visible | undefined {
+export function visibleRow(row: Record<string, unknown>, raw: string, context?: UserContext): Visible | undefined {
   const kind = string(row.display_kind),
     speaker = row.role
   const meta = displayMetadata(row.display_metadata)
@@ -173,7 +174,19 @@ export function visibleRow(row: Record<string, unknown>, raw: string): Visible |
     return cmd.startsWith('/') ? { role: 'user', text: cmd, protectedTurn: true } : undefined
   }
   if (!['user', 'assistant', 'system'].includes(string(speaker))) return
-  const typed = speaker === 'assistant' ? text : typedRequest(row, text, meta)
+  // Respect a gateway's public text even when it is on an individual attachment.
+  let projected = text
+  if (speaker === 'user' && !Object.hasOwn(row, 'display_content') &&
+      ![row.text, row.content].some(parts => Array.isArray(parts) &&
+        parts.some(part => Object.hasOwn(record(part), 'display_content')))) {
+    const shown = userText(raw, {
+      typed_ask: meta.typed_ask ?? row.typed_ask,
+      submission_id: meta.submission_id ?? row.submission_id ?? meta.input_id ?? row.input_id,
+      gateway_input_owner: meta.gateway_input_owner,
+    }, context)
+    if (shown !== raw) projected = shown.replace(/\r\n/g, '\n').trim()
+  }
+  const typed = speaker === 'assistant' ? text : typedRequest(row, projected, meta)
   const voice = speaker === 'user' && voiceRecordMessage(typed)
   if (voice) return { role: 'user', ...voice }
   const ask = speaker === 'assistant' ? text : requestText(typed)

@@ -80,3 +80,31 @@
 .qa-dialog .qa-ask textarea {min-height:88px}
 .qa-dialog .qa-form label {max-width:100%}
 .qa-search .dialog-body {padding:var(--gap-compact) 16px 16px}
+
+.qa-limits, .qa-limits > span {
+  display: grid;
+  gap: var(--gap-compact);
+  justify-content: stretch;
+  align-content: start;
+  align-items: start;
+  text-align: left;
+  white-space: normal;
+  min-width: 0;
+}
+.qa-limits {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 184px), 1fr));
+  gap: 12px 18px;
+  width: 100%;
+  padding: 0;
+  border-radius: var(--radius-small);
+}
+.qa-limits > small { grid-column: 1 / -1 }
+.qa-limits:hover { background: var(--active) }
+.qa-limits strong { font-size: var(--type-subheading); font-variant-numeric: tabular-nums }
+.qa-limits [data-tone=warning] { color: var(--usage-warning) }
+.qa-limits [data-tone=low] { color: var(--danger) }
+.qa-limits progress { appearance: none; min-width: 0; height: 6px; border-radius: var(--radius-pill); overflow: hidden }
+.qa-limits progress::-webkit-progress-bar { background: var(--line) }
+.qa-limits progress::-webkit-progress-value { background: var(--positive); border-radius: var(--radius-pill) }
+.qa-limits [data-tone=warning] progress::-webkit-progress-value { background: var(--usage-warning) }
+.qa-limits [data-tone=low] progress::-webkit-progress-value { background: var(--danger) }

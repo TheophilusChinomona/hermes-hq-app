@@ -52,7 +52,7 @@ async function kanban({ page, server }: Session) {
   server.gateway.on('connection', (socket, request) => {
     const url = new URL(request.url!, 'http://localhost')
     if (url.pathname !== '/api/plugins/kanban/events') return
-    if (url.searchParams.get('ticket') !== 'fixture-default') return socket.terminate()
+    if (request.headers['x-hermes-gateway-ticket'] !== 'fixture-default' || url.searchParams.has('ticket')) return socket.terminate()
     sockets.set(url.searchParams.get('board')!, socket)
   })
   const watching = (board: string) => sockets.get(board)?.readyState === 1

@@ -17,7 +17,18 @@ export function modelPair(raw: unknown, hint?: unknown) {
   return { model, provider }
 }
 
-const effortIDs = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const effortIDs = new Set([
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'adaptive',
+  'persistent',
+])
 export const effort = (value: unknown) => (value === 'off' ? 'none' : string(value).toLowerCase())
 export function catalog(data: unknown, selected: { provider?: string; model?: string }): ModelOptionsResult {
   const providers = new Map<string, ModelOptionProvider>()

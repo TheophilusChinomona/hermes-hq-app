@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { AppWindow } from 'lucide-react'
-import { get, modal, navigate, set, toast, useHQ, receive, type State } from './store'
+import { captureHostVersion, get, mergeHostRead, modal, navigate, set, toast, useHQ, receive, type State } from './store'
 import { keyFor } from './shared/identity'
 import { emptyThread } from './shared/messages'
 import type { WindowView } from './shared/utilityWindows'
@@ -106,9 +106,11 @@ export function startUtility() {
   }
   window.addEventListener('keydown', keydown)
   let unsubscribe: (() => void) | undefined
+  const hostStarted = captureHostVersion()
   void Promise.all([window.hq.windowAction({ action: 'ready' }), window.hq.call('host', undefined)])
     .then(([view, host]) => {
       if (disposed || !view) return
+      const mergedHost = mergeHostRead(host, hostStarted)
       document.documentElement.dataset.utility = view.kind
       const key = keyFor(view.profile, 'chatOnly' in view && view.chatOnly ? view.sid || 'draft' : undefined)
       const opening: Partial<State> =
@@ -127,7 +129,7 @@ export function startUtility() {
       set({
         ...opening,
         status: 'online',
-        host,
+        host: mergedHost,
         bots: view.bots,
         active: view.profile,
         key,

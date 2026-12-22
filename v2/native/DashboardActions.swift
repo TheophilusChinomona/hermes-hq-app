@@ -87,6 +87,21 @@ extension ArtifactsViewController {
         return reading
     }
 
+    // Keep an explicitly chosen frame on this board only. Always request
+    // the ordinary picture too, so refreshes still discover changed files.
+    func dashboardPinPicture(_ pin: ArtifactPin, traits: UITraitCollection, pixels: CGFloat, shape: PageSnapshots.Shape) -> UIImage? {
+        let preview = dashboardReadings[pin.id]
+        let picture = pinPictures.picture(pin, traits: traits, pixels: pixels, shape: shape, preview: preview)
+        guard let reading = dashboardReadings[pin.id], let frame = reading.frame,
+              reading.legacy, reading.approved, reading.ownsSource, let path = pin.gatewayPath else { return picture }
+        guard PageSnapshots.shared.lastHash(path: path, context: pinPictures.context(pin)) == frame.hash else {
+            reading.frame = nil
+            return picture
+        }
+        guard PagePictureView.fills(frame.image.size, in: shape.size) else { return picture }
+        return frame.image
+    }
+
     func createDashboard(_ request: NewTileRequest) {
         guard canPresentDashboard, services?.readOnlyGateway == false,
               services?.bots.contains(where: { $0.id == request.bot.id }) == true,
@@ -161,21 +176,21 @@ extension ArtifactsViewController {
     private func presentDashboard(_ reading: DashboardReading) {
         let pin = reading.pin
         var review: ((String) -> Void)?
-        if services?.readOnlyGateway == false, let bot = services?.bots.first(where: { $0.id == pin.profile }) {
-            review = { [weak self] notes in
+        if services?.readOnlyGateway == false, services?.bots.contains(where: { $0.id == pin.profile && !$0.hidden }) == true {
+            review = { [weak self] draft in
                 guard let self else { return }
                 guard let services = self.services, !services.readOnlyGateway,
                     services.account?.id == self.store.account.id, reading.authorized(reading.generation),
                     self.navigationController != nil,
-                    services.bots.contains(where: { $0.id == bot.id && !$0.hidden }),
+                    let bot = services.bots.first(where: { $0.id == pin.profile && !$0.hidden }),
                     self.pins.pins.contains(where: { $0.id == pin.id && $0.value == pin.value && $0.profile == pin.profile && $0.sessionId == pin.sessionId })
                 else {
-                    PagesHUD.show("This chat is unavailable. Your comments are still here.", symbol: "exclamationmark.circle", from: self.presentedViewController ?? self)
+                    PagesHUD.show("This chat is unavailable. Your draft is still here.", symbol: "exclamationmark.circle", from: self.presentedViewController ?? self)
                     return
                 }
                 // Fill the local composer in this authorized main-actor turn.
-                // An account change during dismissal cannot redirect the notes.
-                self.dashboardDraft(bot, "About my tile \(pin.name) at \(pin.value)\n" + notes)
+                // An account change during dismissal cannot redirect the draft.
+                self.dashboardDraft(bot, draft)
                 self.dismiss(animated: true)
             }
         }

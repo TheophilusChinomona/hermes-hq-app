@@ -3,7 +3,7 @@
 import { createInterface } from 'node:readline'
 import { isAbsolute } from 'node:path'
 import { ManagedTiles } from './managedTiles'
-import { parseDashboard } from '../src/shared/dashboard'
+import { emailInstructions, parseDashboard } from '../src/shared/dashboard'
 
 const root = process.argv[2]
 if (!root || !isAbsolute(root)) throw Error('Choose a tile directory.')
@@ -13,7 +13,8 @@ const revision = { type: 'string', description: 'Current revision from tiles_get
 const dashboard = {
   type: 'object',
   description:
-    '{cards:[{kind,title,...}],source?,asOf?,seconds?}. 1–12 cards. metric or trend: value, optional change, tone (good/bad/neutral), points (2–120 numbers). chart: points, labels, style (line/bar). progress: value,max,shape (ring/bar). list, metrics or status: items [{label,value,tone?}]. text: text. Optional caption. seconds is 0 for manual or 30–86400.',
+    '{cards:[{kind,title,...}],source?,asOf?,seconds?}. 1–12 cards. metric or trend: value, optional change, tone (good/bad/neutral), points (2–120 numbers). chart: points, labels, style (line/bar). progress: value,max,shape (ring/bar). list, metrics or status: items [{label,value,tone?}]. text: text. Optional caption. seconds is 0 for manual or 30–86400. ' +
+    emailInstructions,
 }
 function tool(name: string, description: string, properties: Record<string, unknown>) {
   return {

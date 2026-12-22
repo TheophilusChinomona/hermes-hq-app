@@ -18,7 +18,11 @@ const levels = [
   ['xhigh', 'X-high', 'Extra high'],
   ['max', 'Max', 'Maximum'],
   ['ultra', 'Ultra', 'Ultra'],
+  ['adaptive', 'Auto', 'Adaptive'],
+  ['persistent', 'Persist', 'Persistent'],
 ]
+
+const standardLevels = new Set(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
 
 export function effortLabel(value?: string) {
   return levels.find(([id]) => id === (value || ''))?.[2] ?? value
@@ -32,7 +36,7 @@ export function effortOptions(capabilities?: ModelCapabilities) {
     if (capabilities?.reasoning === false) return false
     if (id === 'none' && capabilities?.can_disable_reasoning != null)
       return capabilities.can_disable_reasoning
-    return !offered?.length || offered.includes(id)
+    return offered?.length ? offered.includes(id) : standardLevels.has(id)
   })
 }
 

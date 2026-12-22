@@ -18,7 +18,7 @@ import { handleIssue } from './shared/botHandle'
 import { prepareTextDrafts, renamePreferences } from './shared/profileRename'
 import {transcript, wholeChat, transcriptFilename, defaultTranscript, type TranscriptOptions} from './shared/transcript'
 import {localMark,startReadSync} from './readSync'
-import {splitLinks,withLinks} from './shared/draftLinks'
+import {splitLinks,uniqueLinks,withLinks} from './shared/draftLinks'
 import { draftTitleKey, readDraftTitle } from './draftTitle'
 import { chatTitle } from './shared/sessionReview'
 import { referenceMime } from './shared/composerReferences'
@@ -32,7 +32,7 @@ import {busyMode,typedSend,type BusyMode} from './shared/busyMode'
 import {syncNames,type AdvancedPreferences,type SyncName,type SyncStatus} from './shared/sync'
 import { watchDeliveries,markDelivery } from './deliveries'
 import {readOnlyMessage} from './shared/readOnly'
-import {linkOf,noteSeen,returnNote,saveLink,setLink} from './sideThreads'
+import {linkOf,mainFor,noteSeen,returnNote,saveLink,setLink} from './sideThreads'
 import {createdThread,replyRef,threadKey,type ThreadInfo} from './shared/threads'
 import { lockedSession } from './sessionChanges'
 import {alertsOn,categories,computerCall,changeMute,cleanMutes,CreditClaims,creditKey,eventNotice,isForeground,isMuted,type ClearNotices,type NotificationPrefs} from './shared/notifications'
@@ -151,6 +151,7 @@ export type SettingsRoute =
 export type Preferences = NotificationPrefs & {
   checkPlugins?:boolean
   completionSound?:string
+  completionVolume?:number
   dictationKey?:string
   talkEngine?:Record<string,import('./shared/liveVoice').VoiceEngine|'standard'>
   dictationPreview?:boolean
@@ -267,6 +268,8 @@ export type Preferences = NotificationPrefs & {
   favorites: Record<string, Message[]>
 }
 export interface State {
+  taskChats: ReadonlyMap<string, import('./shared/taskChatIndex').TaskChatRow[]>
+  sideUnread: ReadonlyMap<string, ReadonlySet<string>>
   restoringFiles?: 'index' | ReadonlySet<string>
   linkedBots?: LinkedSource[]
   linkedTarget?: LinkedDestination
@@ -323,7 +326,7 @@ export interface State {
   status: 'connecting' | 'online' | 'offline'
   error?: string
   modal?: Modal
-  sideRequest?:import('./shared/clawSide').SideScope & {key:string;question?:string;selection?:string}
+  sideRequest?:import('./shared/clawSide').SideScope & {key:string;scope?:string;question?:string;selection?:string}
   phoneRequest?:import('./shared/phone').PhoneScope & {key:string;proposal?:string;call?:string}
   gatewayOpen?: boolean | GatewayEntry | 'reauth' | 'guide' | 'access' | 'bots' | { id: string; error: string }
   agentRoute?: SettingsRoute
@@ -520,6 +523,8 @@ export const useHQ = create<State>(() => ({
   windowTabs: readWindowTabs(read('windowTabs', [])),
   windowHistory: { history: [], index: -1 },
   taskSidebar: true,
+  taskChats: new Map(),
+  sideUnread: new Map(),
   prefs,
   bots: [],
   localBots: [],
@@ -538,13 +543,51 @@ export const useHQ = create<State>(() => ({
 }))
 export const get = useHQ.getState
 export const set = useHQ.setState
+
+// Store identifiers only. A task title comes from the current gateway's task
+// list, never from a persisted notification or a previous account.
+function sideKey(host?: HostInfo) {
+  return 'unread-chats.' + gatewayScope(host && { ...host, readOnly: false })
+}
+function readSideUnread(host?: HostInfo) {
+  const rows = read<unknown>(sideKey(host), [])
+  const result = new Map<string, Set<string>>()
+  if (Array.isArray(rows)) for (const pair of rows) {
+    if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !Array.isArray(pair[1])) continue
+    const ids = new Set<string>(pair[1].filter(id => typeof id === 'string' && id))
+    if (ids.size) result.set(pair[0], ids)
+  }
+  return result
+}
+export function setSideUnread(profile: string, sid?: string, unread = false) {
+  const {sideUnread, host} = get()
+  const previous = sideUnread.get(profile)
+  if (sid ? !!previous?.has(sid) === unread : !previous) return
+  const next = new Map(sideUnread)
+  const ids = new Set(sid ? previous : undefined)
+  if (sid && unread) ids.add(sid)
+  else if (sid) ids.delete(sid)
+  if (ids.size) next.set(profile, ids)
+  else next.delete(profile)
+  set({sideUnread: next})
+  save(sideKey(host), Array.from(next, ([id, chats]) => [id, [...chats]]))
+}
+function unseenSideReply(key: string, thread: Thread) {
+  update(key, {unread: true})
+  if (thread.requested && !thread.archived && !runKind(chatOrigin(thread)))
+    setSideUnread(thread.profile, thread.requested, true)
+  const side = linkOf(thread)
+  if (side) setLink(side[0], {unread: true})
+}
 useHQ.subscribe((state, previous) => {
   if (state.windowTabs !== previous.windowTabs && state.host?.platform === 'darwin')
     save('windowTabs', state.windowTabs.filter((tab) => !tab.draftKey))
   if (state.host !== previous.host) forgetMetadata()
   if ((state.host !== previous.host || state.gatewayTabs?.id !== previous.gatewayTabs?.id) &&
-      gatewayScope(state.host, state.gatewayTabs?.id) !== gatewayScope(previous.host, previous.gatewayTabs?.id))
+      (!previous.host || gatewayScope(state.host, state.gatewayTabs?.id) !== gatewayScope(previous.host, previous.gatewayTabs?.id))) {
     replyPictures.clear()
+    set({ taskChats: new Map(), sideUnread: readSideUnread(state.host) })
+  }
   const hash=state.host?.favoriteAccountDigest
   const board=state.prefs.quickBoard
   if(hash!==previous.host?.favoriteAccountDigest||board!==previous.prefs.quickBoard){
@@ -602,9 +645,35 @@ export const activeBot = () => get().bots.find((b) => b.id === get().active)
 function clearNotices(target:ClearNotices) {
   void window.hq?.call('clearNotices',target).catch(()=>{})
 }
+type HostField = 'readOnly' | 'canSwitchGateways' | 'gatewayName' | 'attachmentLimitMB' | 'guideBookmark' | 'appUpdate' | 'hardware' | 'gatewayPrefill'
+const hostFieldVersion = new Map<HostField, number>()
+const hostEventValues: Partial<HostInfo> = {}
+let hostRevision = 0
+let bootGeneration = 0
+export function captureHostVersion() {
+  return new Map(hostFieldVersion)
+}
+export function mergeHostRead(incoming: HostInfo, started: Map<HostField, number>): HostInfo {
+  const merged: HostInfo = { ...incoming }
+  for (const [field, rev] of hostFieldVersion) {
+    if (rev !== (started.get(field) ?? 0) && Object.hasOwn(hostEventValues, field)) {
+      Object.assign(merged, { [field]: hostEventValues[field] })
+    }
+  }
+  return merged
+}
+function patchHost(patch: Partial<HostInfo>) {
+  const rev = ++hostRevision
+  for (const key of Object.keys(patch) as HostField[]) {
+    hostFieldVersion.set(key, rev)
+    Object.assign(hostEventValues, { [key]: patch[key] })
+  }
+  const host = get().host
+  if (host) set({ host: { ...host, ...patch } })
+}
 export async function changeReadOnly(enabled:boolean){
   const readOnly=await window.hq.call('gatewayReadOnly',{enabled})
-  if(get().host)set({host:{...get().host!,readOnly}})
+  patchHost({ readOnly })
 }
 export function muteBot(profile:string,hours?:number|'forever'){
   pref(changeMute(get().prefs,profile,hours))
@@ -665,10 +734,41 @@ export function modal(name?: Modal, target?: string) {
   }
   set({ modal: name, target, shortcutMemo:undefined, phoneRequest:undefined,sideRequest:undefined, shareRequest:undefined, modelRequest:undefined, sessionQuery:undefined, ...(!name ? { sectionName: undefined } : {}) })
 }
+export function stableGatewayScope(host?: HostInfo, tab?: string) {
+  return JSON.stringify([
+    tab,
+    host?.gatewayId,
+    host?.engine,
+    host?.favoriteAccountDigest,
+    host?.account?.provider,
+    host?.account?.user,
+  ])
+}
 export function openSide(key:string,selection?:string,question?:string){
-  const thread=get().threads[key]
-  if(!isOpenClaw(get().host)||!thread?.sid||key!==get().key)return toast('Open an OpenClaw conversation first.')
-  set({modal:'sideChat',target:thread.profile,sideRequest:{key,profile:thread.profile,sid:thread.sid,selection,question}})
+  const {host,gatewayTabs,threads,key:activeKey}=get()
+  const thread=threads[key]
+  if(!isOpenClaw(host)||!thread?.sid||key!==activeKey)return toast('Open an OpenClaw conversation first.')
+  const scope=stableGatewayScope(host,gatewayTabs?.id)
+  set({modal:'sideChat',target:thread.profile,sideRequest:{key,profile:thread.profile,sid:thread.sid,scope,selection,question}})
+}
+export function consumeSideQuestion(expected:{key:string;profile:string;sid:string;scope?:string}){
+  const s=get()
+  const req=s.sideRequest
+  const scope=stableGatewayScope(s.host,s.gatewayTabs?.id)
+  if(
+    !req ||
+    !req.question?.trim() ||
+    s.modal!=='sideChat' ||
+    s.key!==expected.key ||
+    req.key!==expected.key ||
+    req.profile!==expected.profile ||
+    req.sid!==expected.sid ||
+    (req.scope!==undefined && req.scope!==scope) ||
+    (expected.scope!==undefined && expected.scope!==scope)
+  ) return undefined
+  const result={question:req.question.trim(),selection:req.selection}
+  set({sideRequest:{...req,question:undefined}})
+  return result
 }
 export function guardSettings(action: () => void) {
   const guard = get().guardSettingsClose
@@ -710,9 +810,14 @@ export function requestCloseBotInfo() {
 }
 
 export function workProfile() {
-  const { workspace, active, bots, manage } = get()
+  const { workspace, active, bots, manage, host } = get()
   const id = workspace?.profile || (typeof manage === 'object' ? manage.profile : active)
-  return bots.some((b) => b.id === id && !b.members) ? id : 'default'
+  if (bots.some((b) => b.id === id && !b.members)) return id
+  return (
+    bots.find((b) => b.primary && !b.members)?.id ??
+    bots.find((b) => !b.members && !b.hidden)?.id ??
+    (isOpenClaw(host) ? 'main' : 'default')
+  )
 }
 
 // Commit the route and remove inert before the next keystroke. A frame callback
@@ -896,26 +1001,65 @@ export function toast(message: unknown) {
   set({ notice: errorText(message) })
   noticeTimer = window.setTimeout(() => set({ notice: undefined }), 4400)
 }
-export function update(key: string, change: Partial<Thread> | ((thread: Thread) => Thread)) {
+const isDraftMutation = (old: Thread, next: Thread) =>
+  next.draft !== old.draft ||
+  next.draftTitle !== old.draftTitle ||
+  next.quoted !== old.quoted ||
+  next.links !== old.links ||
+  next.files !== old.files ||
+  next.modelOverride !== old.modelOverride
+function setThread(
+  key: string,
+  change: Partial<Thread> | ((thread: Thread) => Thread),
+  system = false,
+) {
   const previous=get().threads[key]
+  let blockedReason: string | undefined
   set((state) => {
     const old = state.threads[key]
     if (!old) return state
     const next = typeof change === 'function' ? change(old) : { ...old, ...change }
+    if (next === old) return state
+    if (!system && !canEditDraft(state.host, old) && isDraftMutation(old, next)) {
+      blockedReason = state.host?.readOnly ? readOnlyMessage : old.readonly
+      return state
+    }
     if(old.busyThread&&!next.running){
       return {threads:{...state.threads,[key]:{...next,busyThread:undefined,returning:!old.busyThread.optedOut}}}
     }
     return { threads: { ...state.threads, [key]: next } }
   })
+  if (blockedReason) return toast(blockedReason)
   const updated=get().threads[key]
   if(previous && updated && !updated.submitting && ((previous.files!==updated.files && (previous.files.length || updated.files.length)) || previous.links!==updated.links)) void persistFiles(key,updated.profile,updated.files,toast,updated.links)
 }
+export function update(key: string, change: Partial<Thread> | ((thread: Thread) => Thread)) {
+  return setThread(key, change, false)
+}
+export function canEditDraft(host?: HostInfo, thread?: Pick<Thread, 'readonly'>) {
+  return !host?.readOnly && !!thread && !thread.readonly
+}
 export function setDraft(text: string, key = get().key) {
+  if (!canEditDraft(get().host, get().threads[key])) return
   save('draft:' + key, text)
   set(state => {
     const threads = editDraft(state.threads, key, text)
     return threads === state.threads ? state : { threads }
   })
+}
+export function addLink(url: string, key = get().key) {
+  const thread = get().threads[key]
+  if (!canEditDraft(get().host, thread)) {
+    if (get().host?.readOnly || thread?.readonly)
+      toast(get().host?.readOnly ? readOnlyMessage : thread?.readonly)
+    return false
+  }
+  if (thread!.submitting) {
+    toast('Wait for this message to finish sending.')
+    return false
+  }
+  update(key, { links: uniqueLinks([...(thread!.links ?? []), url]) })
+  return true
 }
 export function patchBot(profile: string, values: Partial<Bot>) {
   set(s => {
@@ -1000,7 +1144,11 @@ export async function editBot(profile: string, changes: BotEdit) {
       ...(!updated.pendingSave ? { hasAvatar: updated.hasAvatar, photo: updated.photo, image: updated.image, avatarChecked: !!updated.image } : {}),
     } : {}),
   })
-  if (changes.pinned) pref({ pinned: [...get().prefs.pinned.filter((id) => id !== profile), profile] })
+  const pinned = get().prefs.pinned
+  if (changes.pinned === true && changes.hidden !== true)
+    pref({ pinned: [...pinned.filter((id) => id !== profile), profile] })
+  else if ((changes.pinned === false || changes.hidden === true) && pinned.includes(profile))
+    pref({ pinned: pinned.filter((id) => id !== profile) })
   return updated.pendingSave
 }
 let changingHandle = false
@@ -1053,6 +1201,9 @@ export async function changeBotHandle(bot: Bot, confirmation: string, next: stri
   }
   const key = s.active === profile ? next + s.key.slice(profile.length) : s.key
   renameTabDestination(profile, next)
+  for (const sid of s.sideUnread.get(profile) ?? []) setSideUnread(next, sid, true)
+  setSideUnread(profile)
+  window.dispatchEvent(new Event('hq.tasks.changed'))
   set({
     bots: [...s.bots.filter(b => b.id !== next && b.id !== profile), renamed],
     active: s.active === profile ? next : s.active, key, threads,
@@ -1101,6 +1252,8 @@ export async function removeBot(bot:Bot,confirmation:string){
   const destination=rest.find(b=>b.id==='default')??rest.find(b=>!b.hidden)
   if(id===active&&destination)await selectBot(destination.id)
   removeTabDestination(id)
+  setSideUnread(id)
+  window.dispatchEvent(new Event('hq.tasks.changed'))
   const { manage } = get()
   set({bots:rest,threads:omit(get().threads),modal:undefined,target:undefined,
     manage: typeof manage === 'object' && manage.profile === id ? false : manage})
@@ -1129,7 +1282,7 @@ export function markSeen(profile: string, time = Date.now(), all = false, visit 
   // A side chat's reply also marks its Bot unread.
   if(all)for(const [key,thread] of Object.entries(get().threads))
     if(thread.profile===profile&&thread.requested&&thread.unread){noteSeen(key);update(key,{unread:false})}
-  if(all) clearNotices({profile})
+  if(all) { setSideUnread(profile); clearNotices({profile}) }
   else if(t?.profile===profile && (t.sid||profile.startsWith('room:'))) clearNotices({profile,sid:profile.startsWith('room:')?undefined:t.sid})
   if (all || t?.profile !== profile || (!t.requested && get().key === keyFor(profile))) {
     if (seen[profile] === undefined || time > seen[profile]) changes.seen = { ...seen, [profile]: time }
@@ -1151,14 +1304,14 @@ let rosterEpoch = 0
 let setupRequest:string|undefined
 let setupPaused=false
 export function cancelSetup(){
-  if(get().bots.length||get().status!=='connecting')return
+  if(get().bots.length||get().status!=='connecting'||!setupRequest)return
   const id=setupRequest
   setupRequest=undefined
   setupPaused=true
   ++rosterVersion
   ++rosterEpoch
   set({status:'offline',error:undefined})
-  if(id)void window.hq.call('cancelSetup',{id}).catch(toast)
+  void window.hq.call('cancelSetup',{id}).catch(toast)
 }
 const portraitHistory = new PortraitHistory()
 export function savedPortrait(id: string) {
@@ -1292,7 +1445,18 @@ async function refreshFaces() {
   }
 }
 
+let clawPolling = false
 async function refreshRosterPreviews() {
+  if (isOpenClaw(get().host)) {
+    if (clawPolling || get().status !== 'online' || changingHandle) return
+    clawPolling = true
+    try {
+      await loadRoster('poll')
+    } finally {
+      clawPolling = false
+    }
+    return
+  }
   if (refreshingFaces) return
   const version = rosterVersion
   const roster = await refreshFaces()
@@ -1376,10 +1540,32 @@ async function previews(bots: Bot[], version: number) {
   const entries = Object.entries(initialSeen).filter(([id]) => get().prefs.seen[id] == null)
   if (entries.length) pref({ seen: { ...get().prefs.seen, ...Object.fromEntries(entries) } })
 }
+function closeOrphanedBotModals(bots: Bot[], rosterNow: Bot[]) {
+  const { manage, target, modal: view, active } = get()
+  if (typeof manage === 'object' && !bots.some((b) => b.id === manage.profile && !b.hidden))
+    set({ manage: false })
+  const botModals = new Set<Modal>([
+    'sessions', 'otherChats', 'edit', 'editFace', 'model', 'quickThinking', 'sideChat', 'agent',
+    'skills', 'apps', 'connectors', 'deleteBot', 'changeBotHandle', 'duplicateBot',
+    'compareBots', 'routines', 'phone', 'computer', 'screen', 'watchBrowser', 'share',
+  ])
+  const owner = target ?? (view && (botModals.has(view) || view === 'roomInfo' || view === 'members') ? active : undefined)
+  if (
+    owner &&
+    (typeof manage === 'object' || (view && (botModals.has(view) || view === 'roomInfo' || view === 'members'))) &&
+    !(view === 'share' || view === 'roomInfo' || view === 'members' ? rosterNow : bots).some(
+      (b) => b.id === owner && (typeof manage !== 'object' || !b.hidden),
+    )
+  )
+    modal()
+}
+const hasThreadDraft = (t?: Thread) =>
+  !!(t && (t.draft || t.files.length || t.links?.length || t.quoted))
 let hostVersion = 0
 let hostInitialized = false
 async function loadHost(initial = false) {
   const version = ++hostVersion
+  const started = captureHostVersion()
   const host = await window.hq.call('host', undefined)
   if (version !== hostVersion) return get().host
   if (initial && !hostInitialized) {
@@ -1388,16 +1574,21 @@ async function loadHost(initial = false) {
       void window.hq.call('gatewayTabs', {}).then(receiveGatewayTabs).catch(toast)
     if (isOpenClaw(host) && !existingSettings) pref(defaultRail(host))
   }
-  set({
-    host,
-    ...(initial && host.gatewayPrefill ? { gatewayOpen: 'add' as const } : {}),
-  })
-  return host
+  const merged = mergeHostRead(host, started)
+  set((s) => ({
+    host: merged,
+    ...(initial && merged.gatewayPrefill && !s.gatewayOpen ? { gatewayOpen: 'add' as const } : {}),
+  }))
+  return merged
 }
-export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' | 'start' | 'poll' = 'refresh') {
+export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' | 'start' | 'poll' = 'refresh', boot?: number) {
   if (changingHandle) return
   const version = ++rosterVersion
-  if (mode === 'retry' || mode === 'start' || mode === 'boot') transportRetry = false
+  const stale = () => version !== rosterVersion || (boot !== undefined && boot !== bootGeneration)
+  if (mode === 'retry' || mode === 'start' || mode === 'boot' || mode === 'refresh') {
+    transportRetry = false
+    reconnectPaused = false
+  }
   if (mode !== 'poll') {
     ++rosterEpoch
     verifiedPreviews.clear()
@@ -1407,22 +1598,36 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
   setupRequest=!get().bots.length&&mode!=='poll'?crypto.randomUUID():undefined
   if (mode !== 'poll') set({ error: undefined, status: get().bots.length && get().status==='online' ? 'online' : 'connecting' })
   try {
+    if (!get().host) {
+      const hostStarted = captureHostVersion()
+      const fetchedHost = await window.hq.call('host', undefined)
+      if (stale()) return
+      if (!hostInitialized) {
+        hostInitialized = true
+        if (fetchedHost.platform === 'darwin')
+          void window.hq.call('gatewayTabs', {}).then(receiveGatewayTabs).catch(toast)
+        if (isOpenClaw(fetchedHost) && !existingSettings) pref(defaultRail(fetchedHost))
+      }
+      const mergedHost = mergeHostRead(fetchedHost, hostStarted)
+      set((s) => ({
+        host: mergedHost,
+        ...(mergedHost.gatewayPrefill && !s.gatewayOpen ? { gatewayOpen: 'add' as const } : {}),
+      }))
+    }
     const portraitRead = portraitHistory.begin(get().host?.gatewayId)
     const roster = await window.hq.call('roster', {
       restart: mode === 'retry' || mode === 'start',
       start: mode === 'start',
       setupId: setupRequest,
     })
-    if (version !== rosterVersion) return
+    if (stale()) return
     // Read the negotiated catalog support and effective device permissions
     // after sign-in. Neither is known when the window first requests its host.
-    let host = get().host
-    if (!host) host = await loadHost(true).catch(() => undefined)
-    if (version !== rosterVersion) return
+    const host = get().host
     if (isOpenClaw(host) && (mode !== 'poll' || !host?.clawCatalogs ||
         !!host.deviceReadOnly !== roster.some(bot=>bot.gatewayReadOnly))) {
       await loadHost(false).catch(() => undefined)
-      if (version !== rosterVersion) return
+      if (stale()) return
     }
     const previousBots = get().bots
     const oldById = new Map(previousBots.map((b) => [b.id, b]))
@@ -1453,7 +1658,7 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
       .catch(() => existing)
     if (restoreRoom) {
       existing = await rooms
-      if (version !== rosterVersion) return
+      if (stale()) return
     }
     const rosterNow=[...bots,...existing]
     const destination =
@@ -1461,19 +1666,29 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
       existing.find((b) => b.id === get().active) ||
       bots.find((b) => !b.hidden) ||
       bots[0]
-    if (!destination) throw new Error('No Bots found. Check your gateway and sign-in.')
+    if (!destination) {
+      closeOrphanedBotModals([], [])
+      reconnectPaused = true
+      set({ bots: [] })
+      throw Object.assign(new Error('No Bots are available on this OpenClaw gateway. Check your account access.'), {
+        code: 'NO_AGENTS',
+        nonRetryable: true,
+        retryable: false,
+      })
+    }
+    // Capture the pre-poll active snapshot before committing polled previews/timestamps.
+    const prevActiveBot = previousBots.find((b) => b.id === destination.id)
+    const prevActiveThread = current()
     // A removed profile must never retarget an open editor or history to the current chat.
-    const { manage, target, modal: view } = get()
-    if (typeof manage === 'object' && !bots.some(b => b.id === manage.profile && !b.hidden))
-      set({ manage: false })
-    if (target && (view === 'sessions' || typeof manage === 'object' || view === 'edit' || view === 'editFace') &&
-        !bots.some(b => b.id === target && (typeof manage !== 'object' || !b.hidden))) modal()
+    closeOrphanedBotModals(bots, rosterNow)
     const warm=current()?.cachedAt
     if (mode !== 'poll' || !sameBots(get().bots, rosterNow) || get().status !== 'online' ||
         get().error || get().localBots.length || get().localGuide || get().installation) {
+      reconnectPaused = false
       set({ bots:rosterNow, localBots: [], localGuide: false, installation: undefined, status: 'online', error: undefined })
     }
     let openingActiveMain = false
+    const sessionChanged = !!destination.session && !!prevActiveThread?.sid && destination.session !== prevActiveThread.sid
     if (
       !current() || warm ||
       mode === 'retry' || mode === 'recover' ||
@@ -1484,10 +1699,17 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
       // A roster refresh behind a workspace must not leave a branch or drop an open reply.
       if (get().key.startsWith(keyFor(destination.id,'draft-')) && current()) {
         // Local new-chat drafts have no session to resume yet.
-      } else if ((mode === 'recover' || get().workspace || get().noChat || get().modal === 'agent' || isOpenClaw(get().host)) && current() && get().active === destination.id) {
+      } else if ((mode === 'recover' || get().workspace || get().noChat || isOpenClaw(get().host)) && current() && get().active === destination.id) {
         if (!current().submitting && !get().key.includes('::draft-')) {
-          openingActiveMain = !current().requested && !get().workspace && !get().noChat
-          void loadChat(get().key, true)
+          if (sessionChanged && !current().requested) {
+            if (!hasThreadDraft(current())) {
+              openingActiveMain = !get().workspace && !get().noChat
+              void loadChat(get().key, true, undefined, false, false, destination.session)
+            }
+          } else {
+            openingActiveMain = !current().requested && !get().workspace && !get().noChat
+            void loadChat(get().key, true)
+          }
         }
       } else {
         openingActiveMain = !destination.members && !get().noChat && !get().workspace &&
@@ -1497,6 +1719,26 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
           get().active === destination.id ? current()?.requested : undefined,
           true,
         )
+      }
+    } else if (
+      mode === 'poll' &&
+      prevActiveBot && !prevActiveBot.members &&
+      prevActiveThread?.sid && !prevActiveThread.loading && !prevActiveThread.cachedAt &&
+      !prevActiveThread.running && !prevActiveThread.requested && !prevActiveThread.submitting &&
+      get().key === keyFor(destination.id) &&
+      (sessionChanged ||
+        destination.lastActive > prevActiveBot.lastActive ||
+        destination.preview !== prevActiveBot.preview ||
+        destination.session !== prevActiveBot.session)
+    ) {
+      if (sessionChanged) {
+        if (!hasThreadDraft(prevActiveThread)) {
+          openingActiveMain = true
+          void loadChat(get().key, true, undefined, false, false, destination.session)
+        }
+      } else {
+        openingActiveMain = true
+        void loadChat(get().key, true)
       }
     }
     if (mode !== 'poll') {
@@ -1518,24 +1760,36 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
       }
       if (mode === 'poll') {
         const last = verifiedPreviews.get(b.id)
-        if (b.sessionStamp && last && last.stamp === b.sessionStamp && Date.now() - last.at < 180_000) return false
+        if (b.sessionStamp && last && last.stamp === b.sessionStamp && oldById.get(b.id)?.session === b.session && Date.now() - last.at < 180_000) return false
       }
       return true
     })
-    void refreshPreviews(previewBots.map(b => b.id), new Map(previewBots.map(b => [b.id, b])))
+    const baseline = mode === 'poll' && prevActiveBot && !prevActiveBot.members
+      ? { bot: prevActiveBot, thread: prevActiveThread }
+      : undefined
+    void refreshPreviews(previewBots.map(b => b.id), new Map(previewBots.map(b => [b.id, b])), baseline)
     if (!restoreRoom)
       void rooms.then((rows) => {
-        if (version !== rosterVersion) return
+        if (stale()) return
         const currentBots = get().bots
         const priorRooms = currentBots.filter((b) => b.members)
         if (!sameBots(priorRooms, rows))
           set((s) => ({ bots: [...s.bots.filter((b) => !b.members), ...rows] }))
       })
   } catch (error) {
-    if (version === rosterVersion) {
+    if (!stale()) {
+      const message = errorText(error)
+      const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+      const confirmedNoAgents =
+        code === 'NO_AGENTS' || /^No Bots (?:found|are available)\b/i.test(message)
+      if (isNonRetryable(error) || isTerminalErrorText(message) || confirmedNoAgents) reconnectPaused = true
+      if (confirmedNoAgents) {
+        closeOrphanedBotModals([], [])
+        set({ bots: [] })
+      }
       const recovery = get().bots.length ? undefined : await window.hq.call('localRoster', undefined).catch(() => undefined)
-      if (version === rosterVersion) set({
-        status: 'offline', error: errorText(error),
+      if (!stale()) set({
+        status: 'offline', error: message,
         localBots: recovery?.bots ?? [], installation: recovery?.installation,
       })
     }
@@ -1674,7 +1928,7 @@ async function readRoom(profile:string,previous?:Thread):Promise<Chat>{
 async function historyPage(profile: string, sid: string, cursor: string) {
   return profile.startsWith('room:')
     ? roomPage(sid, Number(cursor))
-    : window.hq.call('history', { profile, sid, cursor })
+    : window.hq.call('history', { profile, sid, cursor, ...(mainFor({profile, sid, requested: sid}) && {sideThread: true}) })
 }
 let requestN = 0
 const loading = new Map<string, number>()
@@ -1685,6 +1939,7 @@ export function sessionDirectoryScope(profile: string) {
     host?.account?.user, !!host?.readOnly, rosterEpoch, accountChanges.get(profile), previewEpochs.get(profile)])
 }
 const reloadAfter = new Set<string>()
+const pendingSessionReload = new Map<string, string>()
 const pendingReady = new Set<string>()
 const resumes = new Map<string, { profile: string; sid?: string; urgent: boolean }>()
 let resuming = 0
@@ -1735,7 +1990,19 @@ function revalidate(key: string) {
 function finishLoad(key: string) {
   if (reloadAfter.has(key) && !loading.has(key) && !get().threads[key]?.submitting) {
     reloadAfter.delete(key)
-    if (get().status === 'online') void loadChat(key, true)
+    const nextSession = pendingSessionReload.get(key)
+    pendingSessionReload.delete(key)
+    if (get().status === 'online') {
+      const latestThread = get().threads[key]
+      const botSession = latestThread && !latestThread.requested && !key.includes('::draft-')
+        ? get().bots.find((b) => b.id === latestThread.profile)?.session
+        : undefined
+      const targetSid = nextSession
+        ? (botSession && botSession !== nextSession ? botSession : nextSession)
+        : undefined
+      if (targetSid && latestThread?.sid && targetSid !== latestThread.sid && hasThreadDraft(latestThread)) return
+      void loadChat(key, !latestThread?.loading, undefined, false, false, targetSid)
+    }
   }
 }
 const openingPages = new Map<string, { key: string; request: number }>()
@@ -1882,19 +2149,31 @@ function recoverGap({ profile, sid }: Pick<ChatFrame, 'profile' | 'sid'>, receip
       if (!row || !row.text.trim() || announced.has(row.id) || (visible && !visible.has(row.id))) continue
       announced.add(row.id)
       if (thread.requested) {
-        update(target, {unread:true})
-        const side = linkOf(thread)
-        if (side) setLink(side[0], {unread:true})
+        unseenSideReply(target, thread)
       } else if (!get().prefs.unread.includes(profile)) pref({unread:[...get().prefs.unread, profile]})
       notifyEvent(target, event, thread, row.text)
     }
   })
 }
-export async function loadChat(key: string, quiet = false, connect?: 'retry' | 'start', returning = false, background = false) {
+export async function loadChat(
+  key: string,
+  quiet = false,
+  connect?: 'retry' | 'start',
+  returning = false,
+  background = false,
+  sessionOverride?: string,
+) {
   resumes.delete(key)
   flushDeltas(key)
   const thread = get().threads[key]
-  if (!thread || thread.submitting || loading.has(key) || (!thread.sid&&key.includes('::draft-'))) return
+  if (!thread || thread.submitting || (!thread.sid&&!sessionOverride&&key.includes('::draft-'))) return
+  if (loading.has(key)) {
+    if (quiet && sessionOverride && !thread.requested && !key.includes('::draft-')) {
+      pendingSessionReload.set(key, sessionOverride)
+      reloadAfter.add(key)
+    }
+    return
+  }
   // One OpenClaw socket serves all Bots. Reconnect through the roster so the
   // window and its open chats see the same device permissions and identity.
   if (connect && isOpenClaw(get().host) && get().status !== 'online') {
@@ -1902,23 +2181,26 @@ export async function loadChat(key: string, quiet = false, connect?: 'retry' | '
     return
   }
   const { profile, requested } = thread
+  const openSid = sessionOverride ?? (thread.sid || requested)
   const id = ++requestN
   const account = accountChanges.get(profile)
   reloadAfter.delete(key)
+  pendingSessionReload.delete(key)
   loading.set(key, id)
   if (!quiet) update(key, { loading: true, error: undefined, openingRows: undefined })
   const hermes = !profile.startsWith('room:') && !isOpenClaw(get().host)
   const opening = hermes && !quiet && !thread.rows.length && !thread.cachedAt && !thread.branch
     ? crypto.randomUUID() : undefined
   if (opening) openingPages.set(opening, { key, request: id })
-  const historyToken = returning && hermes && thread.sid && !thread.readonly && !thread.error &&
+  const historyToken = returning && hermes && !sessionOverride && thread.sid && !thread.readonly && !thread.error &&
     !thread.running && !thread.prompts.length && !thread.queued.length && !thread.rows.some(m => m.delivery || m.pending)
     ? verifiedPages.get(thread.rows) : undefined
   let reveal: ReturnType<typeof setTimeout> | undefined
   try {
     const chat = profile.startsWith('room:')
       ? await readRoom(profile, quiet ? thread : undefined)
-      : await window.hq.call('open', { profile, sid: thread.sid || requested, connect, showCards: get().prefs.richCards,
+      : await window.hq.call('open', { profile, sid: openSid, connect, showCards: get().prefs.richCards,
+          ...(hermes && mainFor({profile, sid: openSid, requested}) && {sideThread: true}),
           ...(opening && { opening }), ...(historyToken && { historyToken }), ...(background && hermes && { background }) })
     if (loading.get(key) !== id) return
     if (chat.subscriptionOnly) {
@@ -1945,6 +2227,31 @@ export async function loadChat(key: string, quiet = false, connect?: 'retry' | '
     const review= chat.sid ? await window.hq.call('recoveryReview',{profile,sid:chat.sid})
       .catch(()=>{toast('Unable to check unconfirmed messages. Review this chat before resending.')}) : undefined
     if (loading.get(key)!==id || get().threads[key]?.submitting) return
+    const isMainThread = !requested && !key.includes('::draft-')
+    const isSuperseded = () => {
+      if (!isMainThread || !chat.sid) return false
+      if (!quiet && !sessionOverride && !pendingSessionReload.has(key)) return false
+      const currentBotSession = get().bots.find((b) => b.id === profile)?.session
+      return (
+        !!currentBotSession &&
+        currentBotSession !== chat.sid &&
+        (currentBotSession !== openSid || pendingSessionReload.has(key))
+      )
+    }
+    const queueSupersedingSession = () => {
+      const latestSession = get().bots.find((b) => b.id === profile)?.session
+      if (latestSession) {
+        pendingSessionReload.set(key, latestSession)
+        reloadAfter.add(key)
+      }
+    }
+    const shouldAbortDraftSwap = (old?: Thread) =>
+      !!(quiet && isMainThread && old?.sid && chat.sid && chat.sid !== old.sid && hasThreadDraft(old))
+    if (isSuperseded()) {
+      queueSupersedingSession()
+      return
+    }
+    if (shouldAbortDraftSwap(get().threads[key])) return
     const arrived=new Set(review?.accepted)
     for (const confirmed of arrived) forgetRetry(confirmed)
     const restored:Message[]=[]
@@ -1954,7 +2261,14 @@ export async function loadChat(key: string, quiet = false, connect?: 'retry' | '
       restored.push({id:payload.id,role:'user',time,files:payload.files,...(voiceRecordMessage(payload.text) ?? {text:requestText(payload.text)}),
         delivery:'unknown',run:admission,roomThread:payload.roomThread})
     }
+    let committed = false
     update(key, (old) => {
+      if (isSuperseded()) {
+        queueSupersedingSession()
+        return old
+      }
+      if (shouldAbortDraftSwap(old)) return old
+      committed = true
       const same = chat.sid === old.sid
       const pending = same?old.rows.filter((m) => (m.delivery === 'failed' || m.delivery === 'unknown') && !arrived.has(m.id)):[]
       for(const item of restored) {
@@ -2027,6 +2341,8 @@ export async function loadChat(key: string, quiet = false, connect?: 'retry' | '
         compacting:continuing?old.compacting:undefined,
       }
     })
+    if (!committed) return
+    if (requested && isForeground(key, get(), document.hasFocus() && !windowHidden())) noteSeen(key)
     if (!requested && !key.includes('::draft-')) {
       const rows = get().threads[key]?.rows ?? chat.rows
       const last = lastShownMessage(rows, profile.startsWith('room:'))
@@ -2048,11 +2364,15 @@ export async function loadChat(key: string, quiet = false, connect?: 'retry' | '
             !thread.rows.some(row => row.id === member.id))
           notifyRoom(room, member)
       }
+      const lastTime = chat.rows.at(-1)?.time ?? 0
+      const currentBotSession = get().bots.find((b) => b.id === profile)?.session
+      const keepNewerSession =
+        !!openSid && chat.sid === openSid && !!currentBotSession && currentBotSession !== openSid
       patchBot(profile, {
         preview: short(cleanPreviewText(last?.text), 200),
         unreadAt: profile.startsWith('room:') || isOpenClaw(get().host) ? undefined : unreadTime(rows, !!chat.next),
-        lastActive: chat.rows.at(-1)?.time ?? 0,
-        session: chat.sid,
+        ...(lastTime > 0 ? { lastActive: Math.max(get().bots.find((b) => b.id === profile)?.lastActive || 0, lastTime) } : {}),
+        ...(!keepNewerSession ? { session: chat.sid } : {}),
       })
     }
   } catch (e) {
@@ -2181,7 +2501,7 @@ export async function selectBot(profile: string, sid?: string, force = false, or
     browserOpen: false,
     reply: undefined,
     ...(s.host?.platform==='darwin'&&s.info!=='sessions'?{info:s.prefs.inspectorPages?.[key]??(s.info==='helpers'?'activity':s.info)}:{}),
-    threads: { ...s.threads, [key]: {...thread,unread:false} },
+    threads: { ...s.threads, [key]: thread },
     manage: false,
     modal: undefined,
     target: undefined,
@@ -2195,7 +2515,7 @@ export async function selectBot(profile: string, sid?: string, force = false, or
   if (force) change()
   else showConversation(change)
   markSeen(profile, Date.now(), false, true)
-  if(thread.requested)noteSeen(key)
+  if(thread.requested && isForeground(key, get(), document.hasFocus() && !windowHidden()))noteSeen(key)
   if (get().status==='offline' && old?.cachedAt) return
   if (!old || force || old.error || old.cachedAt || (old.requested && !old.sid)) await loadChat(key)
   else if (!old.running && !old.submitting) void loadChat(key, true, undefined, true)
@@ -2416,7 +2736,7 @@ export function openReply(origin: Message,info?:ThreadInfo,additional?:string) {
     manage: false,
     find: false,
   }))
-  if(saved)noteSeen(key)
+  if(saved && isForeground(key, get(), document.hasFocus() && !windowHidden()))noteSeen(key)
   if (saved && !thread.running && !thread.submitting) void loadChat(key, !!thread.sid).then(() => {
     const s = get()
     if (s.reply?.key === key && isForeground(key, s, document.hasFocus() && !windowHidden())) noteSeen(key)
@@ -2472,6 +2792,8 @@ export async function earlier(key: string) {
 export async function addFiles(files: Attachment[], key = get().key) {
   const thread = get().threads[key]
   if (!thread || !files.length) return
+  if (!canEditDraft(get().host, thread))
+    return toast(get().host?.readOnly ? readOnlyMessage : thread.readonly)
   const limit = draftLimitError(files, get().host?.attachmentLimitMB)
   if (limit) return toast(limit)
   if([...thread.files,...files].filter(f=>f.memo).length>1)return toast('Send or remove the current memo before adding another.')
@@ -2488,14 +2810,19 @@ export async function addFiles(files: Attachment[], key = get().key) {
   update(key, (t) => ({ ...t, files: [...t.files, ...files] }))
 }
 export async function chooseFiles(folder = false, key = get().key) {
-  if (folder && isRemote(get().host)) return toast('Choose individual files for a remote gateway.')
   const t = get().threads[key]
+  if (!canEditDraft(get().host, t))
+    return toast(get().host?.readOnly ? readOnlyMessage : t?.readonly)
+  if (folder && isRemote(get().host)) return toast('Choose individual files for a remote gateway.')
   if (t?.profile.startsWith('room:') && (!t.roomFiles || folder))
     return toast(
       folder ? 'Choose individual files for a group chat.' : 'This group does not support attachments.',
     )
   try {
-    await addFiles(await window.hq.call('pick', { folder }), key)
+    const picked = await window.hq.call('pick', { folder })
+    if (!canEditDraft(get().host, get().threads[key]))
+      return toast(get().host?.readOnly ? readOnlyMessage : get().threads[key]?.readonly)
+    await addFiles(picked, key)
   } catch (e) {
     toast(e)
   }
@@ -2661,16 +2988,22 @@ export async function send(
   if (voice && (thread.branch || thread.running || thread.held || thread.queued.length || thread.prompts.length || !text?.trim()))
     return toast('Finish the pending chat action before talking.')
   if (!separate && thread.files.some(f=>f.missing)) return toast('Replace or remove missing files before sending.')
-  const typed = (text ?? thread.draft).trim()
-  if (!command && !isOpenClaw(get().host) && approvalRequest(typed)) {
-    if (background) throw Error(accessMessage)
-    return toast(accessMessage)
-  }
   const id = retryId ?? background?.id ?? crypto.randomUUID()
   const retry = retries.get(id)
   if(retry?.files.some(f=>f.missing))return toast('Edit the message to replace or remove the missing files.')
   if (retryId && (!retry || retry.profile !== thread.profile || (retry.sid && retry.sid !== thread.sid)))
     return toast('Check the original chat before retrying.')
+  const typed = (text ?? thread.draft).trim()
+  const outgoingText = (retry ? retry.text : typed).trim()
+  if (!command && !voice && isOpenClaw(get().host) && isOpenClawLocalCommand(outgoingText)) {
+    const msg = 'Keep OpenClaw commands separate from messages and attachments.'
+    if (background) throw Error(msg)
+    return toast(msg)
+  }
+  if (!command && !isOpenClaw(get().host) && approvalRequest(outgoingText)) {
+    if (background) throw Error(accessMessage)
+    return toast(accessMessage)
+  }
   const limit = draftLimitError(retry?.files ?? (separate ? background?.files ?? [] : thread.files), get().host?.attachmentLimitMB)
   if (limit) return toast(limit)
   const links=separate || retry ? undefined:thread.links
@@ -2772,7 +3105,7 @@ export async function send(
       clearOriginal()
       forgetRetry(id)
     } else retries.set(id, { ...payload, sid: receipt.sid, fresh: false })
-    update(key, (t) => {
+    setThread(key, (t) => {
       const correction=receipt.status==='steered'||receipt.status==='scheduled'
       const queued = receipt.status === 'queued'
       const done = receipt.status === 'terminal'
@@ -2798,7 +3131,7 @@ export async function send(
         held: false,
         activity: !done && !unknown ? 'Thinking…' : undefined,
       }
-    })
+    }, true)
     if(receipt.status==='steered')toast('Sent to the current reply')
     if(receipt.status==='scheduled')toast('Queued for the next reply')
     if(thread.browserScope && !thread.sid)relinkBrowser(thread.browserScope,receipt.sid)
@@ -2926,10 +3259,13 @@ export function restoreSend(
   files: Attachment[] = [],
 ) {
   const t = get().threads[key]
+  if (t && !canEditDraft(get().host, t)) {
+    toast(get().host?.readOnly ? readOnlyMessage : t.readonly)
+    return false
+  }
   if (
     !t ||
     t.submitting ||
-    t.readonly ||
     t.quoted ||
     t.files.length ||
     t.links?.length ||
@@ -3257,7 +3593,8 @@ export function receive(ev: DesktopEvent) {
     if (!host || modal || gatewayOpen || recording || discardWork || workEdit || guardBotInfoClose ||
         document.querySelector('dialog[open],:popover-open'))
       return toast('Finish the open action, then open the gateway link again.')
-    set({ host: { ...host, gatewayPrefill: { address: ev.address, name: '' } }, gatewayOpen: 'add' })
+    patchHost({ gatewayPrefill: { address: ev.address, name: '' } })
+    set({ gatewayOpen: 'add' })
     return
   }
   if (ev.kind === 'macShareReady' || ev.kind === 'macShortcut' || ev.kind === 'shortcutCancelled') return
@@ -3267,8 +3604,7 @@ export function receive(ev: DesktopEvent) {
   }
   if(ev.kind==='vaultChanged')return
   if(ev.kind==='utilityAccess'){
-    const host=get().host
-    if(host)set({host:{...host,readOnly:ev.readOnly}})
+    patchHost({ readOnly: ev.readOnly })
     return
   }
   if(ev.kind==='utilityOwner'){
@@ -3316,7 +3652,7 @@ export function receive(ev: DesktopEvent) {
     return
   }
   if (ev.kind==='awake') {
-    if(canReconnect()) void loadRoster('recover')
+    if(canReconnect() && navigator.onLine && !windowHidden()) void loadRoster('recover')
     else if(get().status==='online') {
       if (!windowHidden()) void refreshPreviews()
       void syncGroups()
@@ -3324,13 +3660,11 @@ export function receive(ev: DesktopEvent) {
     return
   }
   if (ev.kind === 'gatewaySwitching') {
-    const { host } = get()
-    if (host) set({ host: { ...host, canSwitchGateways: ev.available } })
+    patchHost({ canSwitchGateways: ev.available })
     return
   }
   if (ev.kind==='gatewayRenamed') {
-    const host=get().host
-    if(host) set({host:{...host,gatewayName:ev.name}})
+    patchHost({ gatewayName: ev.name })
     return
   }
   if(ev.kind==='upload'){
@@ -3351,23 +3685,19 @@ export function receive(ev: DesktopEvent) {
     return
   }
   if (ev.kind === 'attachmentLimit') {
-    const { host } = get()
-    if (host) set({ host: { ...host, attachmentLimitMB: ev.mb } })
+    patchHost({ attachmentLimitMB: ev.mb })
     return
   }
   if (ev.kind === 'guideBookmark') {
-    const { host } = get()
-    if (host) set({ host: { ...host, guideBookmark: ev.topic } })
+    patchHost({ guideBookmark: ev.topic })
     return
   }
   if (ev.kind === 'appUpdate') {
-    const { host } = get()
-    if (host) set({ host: { ...host, appUpdate: ev.phase } })
+    patchHost({ appUpdate: ev.phase })
     return
   }
   if (ev.kind === 'hardware') {
-    const { host } = get()
-    if (host) set({ host: { ...host, hardware: ev.enabled } })
+    patchHost({ hardware: ev.enabled })
     return
   }
   if (ev.kind === 'refresh' && ev.tasks) {
@@ -3404,6 +3734,7 @@ export function receive(ev: DesktopEvent) {
     // A new sign-in or device grant can arrive while Gateways or Settings is still open.
     // Reconnect without dismissing settings, changing the selection or clearing a draft.
     if (ev.action === 'reauthenticated') {
+      reconnectPaused = false
       void loadRoster('retry')
       return
     }
@@ -3480,14 +3811,16 @@ export function receive(ev: DesktopEvent) {
     // A transport can be ready even when the account's roster was refused.
     // A cold offline copy may only resume with a verified roster.
     if (ev.state === 'online' && get().status !== 'online' &&
-        (get().status === 'connecting' || current()?.cachedAt || !get().bots.length || pendingReady.size)) {
+        (get().status === 'connecting' || current()?.cachedAt || !get().bots.length || pendingReady.size ||
+          (isOpenClaw(get().host) && ev.profile === 'default' && canReconnect()))) {
       pendingReady.add(ev.profile)
-      const s = get()
-      if (ev.profile === 'default' && s.status === 'offline' && !setupPaused && !s.gatewayOpen && !s.modal && !s.localGuide)
+      if (ev.profile === 'default' && canReconnect())
         void loadRoster('recover')
       return
     }
     if (ev.profile === 'default' && get().bots.length && (ev.state === 'online' || get().status !== 'connecting')) {
+      if (ev.state === 'offline' && reconnectPaused) return
+      if (ev.state === 'online' && reconnectPaused && isOpenClaw(get().host)) return
       const priorError = get().error
       const keepError = get().status === 'offline' && !!priorError && !/^Reconnecting to /.test(priorError)
       set({
@@ -3633,15 +3966,13 @@ export function receive(ev: DesktopEvent) {
            if(state.prefs.appearance[autoReadKey]===true&&t.running&&autoReadable(last)&&
               !t.prompts.length&&key===state.key&&!state.reply&&!state.browserOpen)
              set({readingReply:{key,id:last.id,run:ev.run||last.run}})
-           else if(cue&&shouldPlayCue(key,when))void playCompletionSound(cue).catch(()=>{})
+           else if(cue&&shouldPlayCue(key,when))void playCompletionSound(cue,state.prefs.completionVolume).catch(()=>{})
          }
       }
       const viewed = ev.type==='message.complete' && last && inlineAnswerShown(next,last)
       if (!viewed && !isForeground(key,state,document.hasFocus() && !windowHidden())) {
         if(next.requested){
-          update(key,{unread:true})
-          const side=linkOf(next)
-          if(side)setLink(side[0],{unread:true})
+          unseenSideReply(key, next)
         }else if (!state.prefs.unread.includes(ev.profile)) pref({ unread: [...state.prefs.unread, ev.profile] })
         notifyEvent(key,ev,next,shown ? last.text : '')
       } else if(next.requested)noteSeen(key)
@@ -3656,14 +3987,19 @@ export function receive(ev: DesktopEvent) {
 
 let checking = false
 const pendingPreviews = new Map<string, Bot | undefined>()
-export async function refreshPreviews(profiles?: string[], roster?: Map<string, Bot>) {
+export async function refreshPreviews(
+  profiles?: string[],
+  roster?: Map<string, Bot>,
+  baseline?: { bot: Bot; thread?: Thread },
+) {
   if (get().status !== 'online') return
   for (const id of profiles ?? get().bots.map(bot => bot.id)) pendingPreviews.set(id, roster?.get(id))
   if (checking) return
   checking = true
   try {
     while (pendingPreviews.size && get().status === 'online') {
-      const before = activeBot(), opened = current()
+      const before = baseline?.bot ?? activeBot(), opened = baseline?.thread ?? current()
+      baseline = undefined
       const work = get().bots.filter(bot => !bot.members && pendingPreviews.has(bot.id))
         .map(bot => pendingPreviews.get(bot.id) ?? { ...bot, sessionStamp: undefined })
       pendingPreviews.clear()
@@ -3673,11 +4009,16 @@ export async function refreshPreviews(profiles?: string[], roster?: Map<string, 
       // An open or stream can update its own sidebar preview while the
       // remaining profiles are read. Do not replace that newer transcript
       // or invalidate a review someone has already started on it.
+      const sessionMoved = !!after?.session && !!t?.sid && after.session !== t.sid
       if (version === rosterVersion && before && before.id === after?.id && work.some(bot => bot.id === before.id) &&
           opened?.sid && !opened.loading && !opened.cachedAt && opened.sid === t?.sid && opened.rows === t.rows &&
-          (after.lastActive > before.lastActive || after.preview !== before.preview || after.session !== before.session) &&
+          (sessionMoved || after.lastActive > before.lastActive || after.preview !== before.preview || after.session !== before.session) &&
           !t.running && !t.requested && !t.submitting && !t.loading && get().key === keyFor(after.id)) {
-        void loadChat(get().key, true)
+        if (sessionMoved) {
+          if (!hasThreadDraft(t)) void loadChat(get().key, true, undefined, false, false, after.session)
+        } else {
+          void loadChat(get().key, true)
+        }
       }
     }
   } finally {
@@ -3793,10 +4134,53 @@ export function command(action: string, profile?: string, sid?: string) {
 }
 // A background retry must not dismiss a setup step or tear down an offline
 // Settings editor or terminal. An explicit check always remains available.
+const openClawLocalCommands = new Set(['/', '/help', '/commands', '/new', '/model', '/reset', '/clear', '/stop'])
+export function isOpenClawLocalCommand(text: string) {
+  const firstLine = text.trim().split(/\r?\n/, 1)[0].trim()
+  if (!firstLine.startsWith('/')) return false
+  const token = firstLine.split(/\s+/, 1)[0].toLowerCase()
+  return openClawLocalCommands.has(token)
+}
+let navGeneration = 0
+export const navigationGeneration = () => navGeneration
+export function bumpNavigation() {
+  return ++navGeneration
+}
+useHQ.subscribe((s, old) => {
+  if (
+    s.workspace !== old.workspace ||
+    s.active !== old.active ||
+    s.key !== old.key ||
+    s.modal !== old.modal ||
+    s.manage !== old.manage ||
+    s.noChat !== old.noChat ||
+    s.sessionPanel !== old.sessionPanel ||
+    s.gatewayOpen !== old.gatewayOpen
+  )
+    navGeneration++
+})
+const terminalErrorCodes = new Set([
+  'PAIRING_REQUIRED', 'NOT_PAIRED', 'AUTH_RATE_LIMITED', 'RATE_LIMITED',
+  'PROTOCOL_MISMATCH', 'PROTOCOL_VERSION_MISMATCH',
+  'CERTIFICATE_CHANGED', 'CERTIFICATE_UNAVAILABLE',
+  'UNAUTHORIZED', 'FORBIDDEN', 'BOOTSTRAP_TOKEN_INVALID', 'NO_AGENTS',
+])
+const terminalErrorPattern =
+  /sign in|sign-in|authorization|unauthoriz|not authorized|permission|access refused|expired|credentials|approve this device|pair(?:ing)? required|not paired|limiting requests|rate.?limit|certificate|fingerprint|supports protocol|protocol (?:4|mismatch|version)/i
+const isTerminalErrorText = (text?: string) => terminalErrorPattern.test(text ?? '')
+let reconnectPaused = false
+function isNonRetryable(error: unknown) {
+  if (error && typeof error === 'object') {
+    const rec = error as { nonRetryable?: unknown; retryable?: unknown; code?: unknown }
+    if (rec.retryable === false || rec.nonRetryable === true) return true
+    if (typeof rec.code === 'string' && terminalErrorCodes.has(rec.code)) return true
+  }
+  return false
+}
 let transportRetry = false
 function canReconnect() {
   const s = get()
-  if (needsReauth(s.error)) return false
+  if (needsReauth(s.error) || reconnectPaused || isTerminalErrorText(s.error)) return false
   return !setupPaused && !transportRetry && s.status === 'offline' && (s.bots.length > 0 ||
     (!s.modal && !s.localGuide && !s.gatewayOpen && s.installation !== 'missing' && s.installation !== 'override'))
 }
@@ -3834,7 +4218,7 @@ export function start() {
   let publish:ReturnType<typeof setTimeout>|undefined
   let signature=''
   const stopPresence=useHQ.subscribe((s,old)=>{
-    if(publish|| (s.bots===old.bots && !presenceChanged(s, old) && s.status===old.status && s.prefs.seen===old.prefs.seen && s.prefs.unread===old.prefs.unread && s.prefs.muteUntil===old.prefs.muteUntil && s.prefs.muted===old.prefs.muted &&
+    if(publish|| (s.bots===old.bots && !presenceChanged(s, old) && s.status===old.status && s.prefs.seen===old.prefs.seen && s.prefs.unread===old.prefs.unread && s.sideUnread===old.sideUnread && s.prefs.muteUntil===old.prefs.muteUntil && s.prefs.muted===old.prefs.muted &&
       s.prefs.mainBots===old.prefs.mainBots && s.prefs.notifications===old.prefs.notifications && s.prefs.disabledAlerts===old.prefs.disabledAlerts && s.host?.macPush===old.host?.macPush &&
       s.prefs.sessionPrefs.projectNotify===old.prefs.sessionPrefs.projectNotify &&
       s.prefs.projectMembership===old.prefs.projectMembership && s.prefs.projectRoots===old.prefs.projectRoots))return
@@ -3863,7 +4247,7 @@ export function start() {
         const head = b.usesDefaultFace && b.head ? { ...b.head, accentDot: main === b.id } : b.head
         return {profile:b.id,name:b.name,working:own.some(t=>t.running),
           face:b.members ? undefined : {shape:b.shape,color:b.color,head},
-          attention:needs?.sid,unread:!isMuted(state.prefs,b.id)&&hasUnread(b,state.prefs)?1:0}
+          attention:needs?.sid,unread:!isMuted(state.prefs,b.id)&&(hasUnread(b,state.prefs)||state.sideUnread.has(b.id))?1:0}
       })}
       const next=JSON.stringify(data)
       if(signature!==next) {
@@ -3872,27 +4256,55 @@ export function start() {
       }
     },180)
   })
-  const hostReady = loadHost(true).catch(() => undefined)
-  let mounted=true
+  let mounted = true
+  const myBoot = ++bootGeneration
+  const hostStarted = captureHostVersion()
+  const initialHost = window.hq.call('host', undefined).then((host) => {
+    if (!mounted || myBoot !== bootGeneration) return undefined
+    if (!hostInitialized) {
+      hostInitialized = true
+      if (host.platform === 'darwin')
+        void window.hq.call('gatewayTabs', {}).then(receiveGatewayTabs).catch(toast)
+      if (isOpenClaw(host) && !existingSettings) pref(defaultRail(host))
+    }
+    const merged = mergeHostRead(host, hostStarted)
+    set((s) => ({
+      host: merged,
+      ...(merged.gatewayPrefill && !s.gatewayOpen ? { gatewayOpen: 'add' as const } : {}),
+    }))
+    return merged
+  })
+  const bootRecent = readRecent(get, set, (key) => read('draft:' + key, ''))
+    .catch(() => toast('Unable to read the offline copy. Check secure storage.'))
   void Promise.all([
-    hostReady,
-    readRecent(get,set,(key)=>read('draft:'+key,'')).catch(()=>toast('Unable to read the offline copy. Check secure storage.')),
-  ]).then(()=>{
-       if(!mounted)return
-       // A shelf may predate the last keystroke. Reopen the exact draft the
-       // user chose, even when that project has no saved conversation yet.
-       const {last,openDraft}=get().prefs
-       const project=openDraft?.project
-       if(openDraft?.profile===last && typeof last==='string'&&
-         (!project || typeof project.id==='string'&&project.id.length<=512&&typeof project.name==='string')){
-         const key = newDraftKey(last, project?.id)
-         const fresh = newDraft(last, project)
-         set(s=>({key,active:last,threads:{...s.threads,[key]:fresh}}))
-       }
-       if(setupPaused)return
-       return loadRoster('boot')
-    }).then(async () => {
-    if (!mounted||!get().bots.length) return
+    initialHost.then(
+      (host) => ({ ok: true as const, host }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+    bootRecent,
+  ]).then(([hostResult]) => {
+    if (!mounted || myBoot !== bootGeneration) return
+    if (!hostResult.ok) {
+      const message = errorText(hostResult.error) || 'Could not initialize gateway connection.'
+      if (isNonRetryable(hostResult.error) || isTerminalErrorText(message)) reconnectPaused = true
+      set({ status: 'offline', error: message })
+      return
+    }
+    if (!hostResult.host) return
+    // A shelf may predate the last keystroke. Reopen the exact draft the
+    // user chose, even when that project has no saved conversation yet.
+    const {last,openDraft}=get().prefs
+    const project=openDraft?.project
+    if(openDraft?.profile===last && typeof last==='string'&&
+      (!project || typeof project.id==='string'&&project.id.length<=512&&typeof project.name==='string')){
+      const key = newDraftKey(last, project?.id)
+      const fresh = newDraft(last, project)
+      set(s=>({key,active:last,threads:{...s.threads,[key]:fresh}}))
+    }
+    if(setupPaused)return
+    return loadRoster('boot', myBoot)
+  }).then(async () => {
+    if (!mounted || myBoot !== bootGeneration || !get().bots.length) return
     const s=get(),page=s.prefs.launchPage
     const thread = current()
     const highlights = launchHighlights(read<string | undefined>('whatsNew', undefined), !!existingSettings || !!installation,
@@ -4025,6 +4437,7 @@ export function start() {
     window.removeEventListener('storage', storageChanged)
     mounted=false
     hostInitialized=false
+    if (bootGeneration === myBoot) bootGeneration++
     stopDeliveries()
     stopSync()
     stopViewing()

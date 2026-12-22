@@ -1,28 +1,19 @@
+import { allowance } from '../shared/allowance'
 import { providerMark } from '../shared/header-model'
 import type { Thread } from '../shared/types'
 import { primaryWindow } from '../shared/usageLimits'
-import { useUsage, useUsageProfile } from './useUsage'
-
-function formatPercent(value: number, precision: number) {
-  const clamped = Math.min(100, Math.max(0, value))
-  const text = clamped.toFixed(precision)
-  if (clamped > 0 && Number(text) === 0) return precision ? '<0.1%' : '<1%'
-  if (clamped < 100 && Number(text) === 100) return precision ? '>99.9%' : '>99%'
-  return text + '%'
-}
+import { useUsage, useUsageDirection, useUsageProfile } from './useUsage'
 
 function Meter({
   title,
   value,
-  precision = 0,
+  reading,
   detail,
-  used = false,
 }: {
   title: string
   value: number
-  precision?: number
+  reading: string
   detail: string
-  used?: boolean
 }) {
   const clamped = Math.min(100, Math.max(0, value))
   return (
@@ -31,9 +22,9 @@ function Meter({
         {title}
       </span>
       <strong>
-        {formatPercent(clamped, precision)} {used ? 'used' : 'left'}
+        {reading}
       </strong>
-      <progress aria-label={title} value={clamped} max={100} />
+      <progress aria-label={title} aria-valuetext={reading} value={clamped} max={100} />
       <small className="ellipsis" title={detail}>
         {detail}
       </small>
@@ -42,6 +33,7 @@ function Meter({
 }
 
 export function QuickUsage({ chat, current, fallback }: { chat: Thread; current?: string; fallback?: string }) {
+  const direction = useUsageDirection()
   const { profile, sid, usage } = chat
   const entry = useUsageProfile(profile)
   const { stats, groups, activeSlug, source } = useUsage(entry, {
@@ -66,27 +58,29 @@ export function QuickUsage({ chat, current, fallback }: { chat: Thread; current?
     group?.status === 'Rate limited'
       ? undefined
       : group && primaryWindow({ ...group, windows: group.windows.filter((w) => !w.modelOnly) })
+  const reading = plan && group && allowance(plan.left, group.precision, direction)
+  const contextPercent = context ? Math.min(100, Math.round((100 * used) / max)) : 0
   if (!context && !plan) return null
   return (
     <div className="quick-usage">
       {context && (
         <Meter
-          used
           title="Context"
-          value={Math.min(100, Math.round((100 * used) / max))}
+          reading={contextPercent + '% used'}
+          value={contextPercent}
           detail={used.toLocaleString() + ' used · ' + Math.max(0, max - used).toLocaleString() + ' left'}
         />
       )}
-      {plan && group && (
+      {plan && reading && (
         <Meter
           title={plan.label}
-          value={group.precision ? plan.left : Math.round(plan.left)}
-          precision={group.precision}
+          value={reading.fill}
+          reading={reading.text}
           detail={
             plan.resetsAt
               ? 'Resets ' +
                 new Date(plan.resetsAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
-              : plan.detail || 'Plan allowance'
+              : (direction === 'used' && plan.usedDetail) || plan.detail || 'Plan allowance'
           }
         />
       )}

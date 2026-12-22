@@ -173,7 +173,7 @@ export function updateTabLabels(tabs: WindowTab[]) {
     const bot = s.bots.find((b) => b.id === tab.profile)
     const side = sessionTab(tab)
     const raw = side ? thread?.title : bot?.name
-    const unread = !!(s.gatewayTabs?.enabled && (side ? thread?.unread : bot && hasUnread(bot, s.prefs)))
+    const unread = !!(s.gatewayTabs?.enabled && (side ? thread?.unread || (tab.sid && s.sideUnread.get(tab.profile)?.has(tab.sid)) : bot && hasUnread(bot, s.prefs)))
     const title = s.gatewayTabs?.enabled ? gatewayTabLabel(raw) : raw
     const busy = !!s.gatewayTabs?.enabled && tabIsBusy(tab)
     if ((title && title !== tab.title) || !!tab.busy !== busy || !!tab.unread !== unread)

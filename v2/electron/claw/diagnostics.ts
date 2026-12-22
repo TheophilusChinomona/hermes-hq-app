@@ -23,9 +23,16 @@ function formatLog(line: string) {
 }
 function feed() {
   let file = '',
+    epoch = '',
     cursor: number | undefined,
     lines: string[] = []
   return async (p: Page) => {
+    if (p.wire.epoch !== epoch) {
+      epoch = p.wire.epoch
+      file = ''
+      cursor = undefined
+      lines = []
+    }
     const result = await p.call('logs.tail', {
       limit: 500,
       maxBytes: 250000,

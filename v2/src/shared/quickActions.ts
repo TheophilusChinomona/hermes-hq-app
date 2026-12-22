@@ -7,7 +7,7 @@ export const actionNames={
  'job-card':'Jobs',kanban:'Kanban','gateway-status':'Gateway Status',usage:'Usage',approvals:'Approvals',
  'active-runs':'Active Runs','inline-ask':'Ask Here','live-peek':'Live Update',proactivity:'Check-ins',prompt:'Saved Prompt',
  'slash-command':'Run Command','quick-ask':'Quick Ask','dashboard-page':'Tile Page','files-folder':'Files Folder',
- link:'Open Link',routine:'Routine',section:'Section'
+ link:'Open Link',routine:'Routine',section:'Section',limits:'Limits'
 } as const
 export type QuickKind=keyof typeof actionNames
 export const quickSizes={mini:'Mini',small:'Small',wide:'Wide','tall-card':'Tall',large:'Large',banner:'Banner','extra-large':'Extra large'} as const
@@ -95,7 +95,7 @@ export const symbols:Record<QuickKind,[string,typeof quickColors[number]]>={
  search:['magnifyingglass','gray'],'dashboard-tile':['chart.xyaxis.line','accent'],tasks:['checklist','orange'],goal:['target','green'],
  'needs-you':['bell.badge.fill','orange'],'bot-card':['person.crop.circle.fill','accent'],'group-chat':['person.2.fill','teal'],
  'chat-session':['bubble.left.and.bubble.right.fill','indigo'],'job-card':['calendar.badge.clock','orange'],kanban:['rectangle.split.3x1.fill','yellow'],
- 'gateway-status':['gauge.with.dots.needle.67percent','gray'],usage:['chart.bar.fill','accent'],approvals:['checkmark.shield.fill','orange'],
+ 'gateway-status':['gauge.with.dots.needle.67percent','gray'],usage:['chart.bar.fill','accent'],limits:['gauge.with.dots.needle.33percent','accent'],approvals:['checkmark.shield.fill','orange'],
  'active-runs':['bolt.horizontal.circle.fill','accent'],'inline-ask':['text.bubble.fill','indigo'],'live-peek':['display','teal'],
  proactivity:['clock.badge.checkmark','orange'],prompt:['text.quote','indigo'],'slash-command':['command','pink'],'quick-ask':['sparkles','accent'],
  'dashboard-page':['rectangle.3.group.fill','orange'],'files-folder':['folder.fill','accent'],link:['globe','teal'],routine:['wand.and.stars','pink'],section:['line.3.horizontal','gray']
@@ -105,7 +105,7 @@ export const botTargets=new Set(['new-chat','talk','memo','send','open-chat','bo
 // never becomes an overview or falls through to the default Bot.
 const overviewKinds=new Set(['usage','kanban','proactivity','live-peek'])
 export const stepKinds=['send','run-job','slash-command','open-page','open-chat','open-tile'] as const
-export const liveKinds=new Set(['tasks','goal','needs-you','bot-card','job-card','kanban','gateway-status','usage','approvals','active-runs','inline-ask','live-peek','proactivity','group-chat','chat-session','dashboard-tile'])
+export const liveKinds=new Set(['tasks','goal','needs-you','bot-card','job-card','kanban','gateway-status','usage','limits','approvals','active-runs','inline-ask','live-peek','proactivity','group-chat','chat-session','dashboard-tile'])
 export function createAction(kind:QuickKind,pageId:string,profile:string,id:string=crypto.randomUUID()):QuickAction {
  const wide=['section','inline-ask','needs-you','approvals'].includes(kind)
  return {id,kind,name:actionNames[kind],symbol:symbols[kind][0],color:symbols[kind][1],short:false,wide,pageId,

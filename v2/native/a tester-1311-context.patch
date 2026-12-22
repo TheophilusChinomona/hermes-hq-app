@@ -1,0 +1,1222 @@
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+index 1943691..6612566 100644
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -535,4 +535,5 @@ final class AppModel: AppServices {
+                                    }, startsNew: true)
+         chat.pendingThreadSeed = threadSeed
++        if !allowsThreads { chat.pendingScope = "thread|\(UUID().uuidString)" }
+         chat.botName = bot.name
+         chat.modelName = extra["model"]?.string ?? botStore.profile(named: profile)?.model   // [project-new-chat-model] the project's own
+@@ -541,5 +542,5 @@ final class AppModel: AppServices {
+         }
+         chat.listsWhenStarted = extra["hidden"]?.bool != true   // [#440] a task's or a tile's chat stays off the lists
+-        if chat.listsWhenStarted {
++        if chat.listsWhenStarted, allowsThreads {
+             // #613: stable unsent draft scope per bot (and optional project folder) so switching away before sending
+             // keeps the composer draft when returning to a new session with this bot.
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index c81b194..b0287c6 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -6511,5 +6511,5 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         if SlashCommand.matches(text), !sendHasAttachments(), runCommand(text) { return }
+         // [threads] Reply in Thread: the words start a thread under the message it was chosen on.
+-        if !sendHasAttachments(), sendAsThreadReply(text) { return }
++        if sendAsThreadReply(text) { return }
+         let text = takeReplyQuote(into: text)
+         leadPinEnded = true   // [tasks] a send: the newest end wins over the task's details
+diff --git a/App/Chat/Debug/FakeChatSession+ThreadContext.swift b/App/Chat/Debug/FakeChatSession+ThreadContext.swift
+new file mode 100644
+index 0000000..206efc9
+--- /dev/null
++++ b/App/Chat/Debug/FakeChatSession+ThreadContext.swift
+@@ -0,0 +1,23 @@
++#if DEBUG
++import Foundation
++
++extension FakeChatSession {
++    /// Invented gateway rows through the production hydration path; no live account.
++    /// -HQDemoChat 0 -HQDemoAutoOpen -HQDemoThreadContext
++    static var threadContextMessages: [ChatMessage] {
++        let caption = "Check the blue kite."
++        let literal = UserTextProjection.autoTag + "\n\nThis tag is part of my message."
++        let seed = ThreadEnvelope.wrap(caption, history: "user:\nA kite\n\nassistant:\nA blue kite")
++        let auto = UserTextProjection.autoTag + "\n" + UserTextProjection.autoParagraph + "\n\n"
++        let rows: [JSONValue] = [
++            ["role": "user", "row_id": 1, "content": .string(auto + seed),
++             "display_metadata": ["submission_id": "hq-local-user-1-42", "gateway_input_owner": "00000000-0000-5000-8000-000000000001"]],
++            ["role": "assistant", "row_id": 2, "content": "Only your words are shown above."],
++            ["role": "user", "row_id": 3, "content": .string(literal),
++             "display_metadata": ["submission_id": "hq-local-user-2-42", "gateway_input_owner": "00000000-0000-5000-8000-000000000002"]],
++            ["role": "assistant", "row_id": 4, "content": "Your literal tag stays visible."],
++        ]
++        return Hydration.fold(rows, threadFirstUserRow: 1).messages
++    }
++}
++#endif
+diff --git a/App/Chat/Debug/FakeChatSession.swift b/App/Chat/Debug/FakeChatSession.swift
+index 5b26274..b8eb5a3 100644
+--- a/App/Chat/Debug/FakeChatSession.swift
++++ b/App/Chat/Debug/FakeChatSession.swift
+@@ -53,4 +53,5 @@ class FakeChatSession: ChatSessionModel, ChatSessionDetails {
+         all.removeLast(first)
+         older = all
++        if ChatDemo.flag("-HQDemoThreadContext") { messages += FakeChatSession.threadContextMessages }
+         if ChatDemo.flag("-HQDemoDrafts") { messages += FakeChatSession.draftMessages }
+         if ChatDemo.flag("-HQDemoSkippedQuestion") { messages += FakeChatSession.skippedQuestionMessages }
+diff --git a/App/Chat/Menus/ChatMenus+Actions.swift b/App/Chat/Menus/ChatMenus+Actions.swift
+index 6f1ea6b..6a7bfeb 100644
+--- a/App/Chat/Menus/ChatMenus+Actions.swift
++++ b/App/Chat/Menus/ChatMenus+Actions.swift
+@@ -529,5 +529,9 @@ extension ChatMenus {
+         guard let screen, let message = session.messages.last(where: { $0.id == messageId }),
+               let quote = Self.replyQuote(message: message) else { return }
+-        if screen.sendOverride != nil { (screen.composer.editBanner as? ComposerEditBanner)?.onCancel?() }
++        if screen.sendOverride != nil || screen.threadAnchorId != nil {
++            (screen.composer.editBanner as? ComposerEditBanner)?.onCancel?()
++        }
++        screen.threadAnchorId = nil
++        screen.composer.editBanner = nil
+         let bot = ((session as? ChatSessionDetails)?.botName ?? session.title).trimmingCharacters(in: .whitespaces)
+         let sender = message.role == .user ? "You" : (bot.isEmpty ? "Hermes" : bot)
+diff --git a/App/Chat/Threads/AppModel+Threads.swift b/App/Chat/Threads/AppModel+Threads.swift
+index 28606ae..d2e0192 100644
+--- a/App/Chat/Threads/AppModel+Threads.swift
++++ b/App/Chat/Threads/AppModel+Threads.swift
+@@ -45,4 +45,9 @@ final class BotChatThreads: ChatThreadsHost {
+     }
+ 
++    func start(text: String, attachments: [DraftAttachment], under anchor: ChatMessage?) -> String? {
++        guard let chat, let model, let bot = model.botStore?.bot(named: chat.profile) else { return nil }
++        return model.threadStore.start(text: text, attachments: attachments, in: chat, bot: bot, anchor: anchor)
++    }
++
+     func startQueued(_ item: QueuedMessage, under anchor: ChatMessage?) async -> Bool {
+         guard isCurrent, let chat, let model, let bot = model.botStore?.bot(named: chat.profile) else { return false }
+diff --git a/HermesKit/Chat/Hydration.swift b/HermesKit/Chat/Hydration.swift
+index 63ceabb..a32a191 100644
+--- a/HermesKit/Chat/Hydration.swift
++++ b/HermesKit/Chat/Hydration.swift
+@@ -15,4 +15,6 @@ nonisolated struct HydratedPage: Sendable {
+     var messages: [ChatMessage]
+     var meta: [String: MessageMeta]          // by message id (only non-default entries)
++    /// Original gateway rows, used only to rehydrate with explicit thread provenance.
++    var sourceRows: [JSONValue]? = nil
+ }
+ 
+@@ -24,7 +26,38 @@ nonisolated enum Hydration {
+ 
+     /// Folds REST rows (chronological) into messages: one per user row, one per assistant turn, system notices.
+-    static func fold(_ rows: [JSONValue], pageSeq: Int? = nil) -> HydratedPage {
++    static func fold(_ rows: [JSONValue], pageSeq: Int? = nil, threadFirstUserRow: Int? = nil) -> HydratedPage {
+         var folder = Folder(pageSeq: pageSeq ?? nextPageSeq())
+-        return folder.run(normalizeRows(rows))
++        var needsThreadRow = false
++        let input = rows.map { row -> JSONValue in
++            guard row["role"]?.string == "user", row["display_content"] == nil,
++                  case .object(var object) = row else { return row }
++            let first = threadFirstUserRow != nil && HistoryPage.rowId(row) == threadFirstUserRow
++            let metadata = row["display_metadata"]?.looseObject
++            func project(_ text: String) -> JSONValue {
++                let shown = UserTextProjection.project(text, firstThreadUser: first,
++                    originalUserText: metadata?["typed_ask"]?.string,
++                    submissionID: metadata?["submission_id"]?.string ?? row["submission_id"]?.string,
++                    gatewayInputOwner: metadata?["gateway_input_owner"]?.string)
++                if shown.hasPrefix("<thread-context") { needsThreadRow = true }
++                return .string(shown)
++            }
++            for key in ["content", "text"] {
++                if let text = object[key]?.string {
++                    object[key] = project(text)
++                } else if case .array(var parts)? = object[key],
++                          let i = parts.firstIndex(where: { $0.string != nil || $0["text"]?.string != nil }) {
++                    if let text = parts[i].string { parts[i] = project(text) }
++                    else if case .object(var part) = parts[i], part["display_content"] == nil, let text = part["text"]?.string {
++                        part["text"] = project(text)
++                        parts[i] = .object(part)
++                    }
++                    object[key] = .array(parts)
++                }
++            }
++            return .object(object)
++        }
++        var page = folder.run(normalizeRows(input))
++        if needsThreadRow && threadFirstUserRow == nil { page.sourceRows = rows }
++        return page
+     }
+ 
+diff --git a/HermesKit/Chat/LiveChatSession+Events.swift b/HermesKit/Chat/LiveChatSession+Events.swift
+index 1975b95..3e7d37c 100644
+--- a/HermesKit/Chat/LiveChatSession+Events.swift
++++ b/HermesKit/Chat/LiveChatSession+Events.swift
+@@ -416,6 +416,13 @@ extension LiveChatSession {
+         guard row > (OpenJoint.savedThrough(messages, meta: metaById) ?? 0),
+               let prompt = payload["inflight"]?["user"]?.nonEmptyString else { return false }
+-        let raw: JSONValue = ["role": "user", "content": .string(prompt), "row_id": .number(Double(row))]
+-        let page = InlineMediaStore.$accountId.withValue(account.id) { Hydration.fold([raw]) }
++        let inflight = payload["inflight"]
++        var raw: [String: JSONValue] = ["role": "user", "content": .string(prompt), "row_id": .number(Double(row))]
++        raw["display_content"] = inflight?["display_content"]
++        var meta = inflight?["display_metadata"]?.looseObject ?? [:]
++        if meta["submission_id"] == nil { meta["submission_id"] = inflight?["submission_id"] ?? payload["submission_id"] }
++        if !meta.isEmpty { raw["display_metadata"] = .object(meta) }
++        let page = InlineMediaStore.$accountId.withValue(account.id) {
++            Hydration.fold([.object(raw)], threadFirstUserRow: menus.isThread ? threadFirstUserRow : nil)
++        }
+         guard let user = Self.sentTitles.applied(to: page.messages).first, user.role == .user,
+               user.rowId == row, indexById[user.id] == nil else { return false }
+@@ -423,5 +430,5 @@ extension LiveChatSession {
+         metaById[user.id] = page.meta[user.id]
+         turn.userAnchorId = user.id
+-        turn.anchorPromptKey = Hydration.userDisplayKey(prompt)
++        turn.anchorPromptKey = Hydration.userDisplayKey(user.plainText)
+         applyKnownMediaSizes()
+         return true
+@@ -844,8 +851,29 @@ extension LiveChatSession {
+                 liveVoiceHeardRowIds.insert(finalRow)
+             }
++            guard TranscriptMerge.canExtendTerminal(shown, meta: metaById[shown.id], finalRow: finalRow,
++                                                    text: text, status: status) else {
++                // A folded interval/reaction target is not ownership. Nor may an interrupted,
++                // shorter or divergent terminal replace durable history. Resolve by reading it.
++                if let target { updateMessage(target) { $0.isStreaming = false } }
++                settleFlags()
++                changes.markState()
++                scheduleTurnEndRead()
++                return
++            }
++            // Exact last-row ownership, successful completion and compatible extension proved.
++            updateMessage(shown.id) { m in
++                m.parts = TranscriptMerge.mergeFinalText(m.parts, text)
++                m.isStreaming = false
++                LiveChatSession.sealTools(&m, summary: "Result unavailable")
++            }
+             if let t = target, t != shown.id, let i = indexById[t], messages[i].isLocal { removeMessage(t) }
+             target = nil
+             alreadyShown = true
+         }
++        if target == nil && !alreadyShown, finalRow != nil, !turn.busy {
++            // A delayed terminal for a deleted/rewritten row cannot recreate that row locally.
++            scheduleTurnEndRead()
++            return
++        }
+         if target == nil && !alreadyShown && (!ChatText.trimmed(text).isEmpty || isError) {
+             localCounter += 1
+@@ -858,4 +886,14 @@ extension LiveChatSession {
+         AppLog.trace("turn", "complete on \(lids): final text → \(AppLog.tag(target)) (\(targetWhy)), error=\(isError), already shown=\(alreadyShown), live row \(AppLog.tag(turn.streamId)) sealed, warning=\(p["warning"]?.nonEmptyString != nil)")
+         if let target {
++            if let i = indexById[target], !messages[i].isLocal {
++                guard let finalRow,
++                      TranscriptMerge.canExtendTerminal(messages[i], meta: metaById[target], finalRow: finalRow,
++                                                        text: text, status: status) else {
++                    // A stored row selected as the live/heartbeat target is still durable history.
++                    // Target selection is not write authorization (including errors and remote stops).
++                    settleFlags(); changes.markState(); scheduleTurnEndRead()
++                    return
++                }
++            }
+             let partial = p["partial"]?.bool == true
+             let errorText = (p["error"]?.nonEmptyString) ?? (ChatText.trimmed(text).isEmpty ? "Hermes couldn't finish this turn." : text)
+diff --git a/HermesKit/Chat/LiveChatSession+RightOpen.swift b/HermesKit/Chat/LiveChatSession+RightOpen.swift
+index 5719295..171bd3e 100644
+--- a/HermesKit/Chat/LiveChatSession+RightOpen.swift
++++ b/HermesKit/Chat/LiveChatSession+RightOpen.swift
+@@ -233,5 +233,6 @@ extension LiveChatSession {
+             }.value
+         }
+-        guard stillWanted(), case .save(let messages, let meta)? = result, !messages.isEmpty else { return }
++        guard stillWanted(), case .save(let messages, let meta)? = result, !messages.isEmpty,
++              !messages.contains(where: { $0.role == .user && ThreadEnvelope.isUnsafePreview($0.plainText) }) else { return }
+         await Task.detached(priority: .utility) {
+             cache.save(messages, meta: meta, account: account, profile: profile, storedId: storedId)
+diff --git a/HermesKit/Chat/LiveChatSession+Sync.swift b/HermesKit/Chat/LiveChatSession+Sync.swift
+index eb9ff9a..4086480 100644
+--- a/HermesKit/Chat/LiveChatSession+Sync.swift
++++ b/HermesKit/Chat/LiveChatSession+Sync.swift
+@@ -115,5 +115,6 @@ extension LiveChatSession {
+     /// next to it; the turn-end read then matches the sealed bubble to the stored reply.
+     @discardableResult
+-    func replaceTranscript(with folded: HydratedPage, replaceAll: Bool, older: [ChatMessage] = []) -> Bool {
++    func replaceTranscript(with unprojected: HydratedPage, replaceAll: Bool, older: [ChatMessage] = []) -> Bool {
++        let folded = projectThreadPage(unprojected)
+         let span = MainTrail.begin("chat.merge")          // [diagnostics] build 292
+         defer { MainTrail.end(span) }
+@@ -406,5 +407,5 @@ extension LiveChatSession {
+         let head = headRows
+         let joint = kept + head
+-        let folded = await LiveChatSession.foldOffMain(joint, accountId: account.id)
++        let folded = projectThreadPage(await LiveChatSession.foldOffMain(joint, accountId: account.id))
+         guard !Task.isCancelled, epoch == historyEpoch else { return }
+         // [smooth-open] The saved messages on top give way to the gateway's own for the rows just read (the same ids, so
+@@ -603,4 +604,5 @@ extension LiveChatSession {
+     /// 24-row read already made, used in place of the probe and the 24-row read while no turn runs.
+     func refreshTail(force: Bool, isCurrent: () -> Bool = { true }, seed: TailSeed? = nil) async {
++        await prepareThreadProjection()
+         guard let stored = readSessionId else { return }
+         // MENUS: after a rewind the stored rows were rewritten under new ids: read the newest page whole instead.
+@@ -971,5 +973,21 @@ extension LiveChatSession {
+     }
+ 
+-    private func graftInflightTurn(_ inflight: [String: JSONValue], running: Bool) {
++    private func graftInflightTurn(_ rawInflight: [String: JSONValue], running: Bool) {
++        var inflight = rawInflight
++        if let display = inflight["display_content"] {
++            inflight["user"] = display
++        } else if let user = inflight["user"]?.string {
++            let row = inflight["user_row_id"]?.positiveInt ?? inflight["persisted_turn"]?["user_row_id"]?.positiveInt
++            let metadata = inflight["display_metadata"]?.looseObject
++            let first = menus.isThread && row != nil && row == threadFirstUserRow
++            if menus.isThread && !first && ThreadEnvelope.isUnsafePreview(user) {
++                inflight["user"] = nil
++            } else {
++                inflight["user"] = .string(UserTextProjection.project(user, firstThreadUser: first,
++                    originalUserText: metadata?["typed_ask"]?.string,
++                    submissionID: metadata?["submission_id"]?.string ?? inflight["submission_id"]?.string,
++                    gatewayInputOwner: metadata?["gateway_input_owner"]?.string))
++            }
++        }
+         flushDeltas()
+         if running, let kind = inflight["display_kind"]?.nonEmptyString {
+diff --git a/HermesKit/Chat/Threads/ChatThread.swift b/HermesKit/Chat/Threads/ChatThread.swift
+index 09f0b53..163fe4c 100644
+--- a/HermesKit/Chat/Threads/ChatThread.swift
++++ b/HermesKit/Chat/Threads/ChatThread.swift
+@@ -373,5 +373,6 @@ nonisolated enum ThreadFetch {
+             visible = Array(visible.dropFirst(seedEnd + 1))
+         }
+-        let folded = Hydration.fold(visible)
++        let first = visible.first { $0["role"]?.string == "user" }.flatMap(HistoryPage.rowId)
++        let folded = Hydration.fold(visible, threadFirstUserRow: first)
+         var media = ChatMediaSnapshot()
+         for (id, meta) in folded.meta where !meta.attachments.isEmpty { media.attachments[id] = meta.attachments }
+@@ -379,4 +380,16 @@ nonisolated enum ThreadFetch {
+     }
+ 
++    @concurrent
++    static func firstUserID(client: any GatewayClient, storedId: String, profile: String?) async throws -> Int? {
++        guard !client.account.isOpenClaw else { return nil }
++        let request = HistoryRequest(storedSessionId: storedId, profile: profile, limit: 32, order: "oldest", inlineImages: false)
++        let (path, query) = request.core()
++        let data = try await client.get(path, query)
++        let page = try HistoryAPI.decodePage(data, request: request)
++        guard page.sessionId == nil || page.sessionId == storedId,
++              page.pagination?.order == nil || page.pagination?.order == "oldest" else { return nil }
++        return read(rows: page.rows).messages.first(where: { $0.role == .user })?.rowId
++    }
++
+     static func load(client: any GatewayClient, storedId: String, profile: String?) async throws -> Result {
+         read(rows: try await ChatTranscript.fetchAllRows(client: client, storedSessionId: storedId, profile: profile))
+diff --git a/HermesKit/Chat/TranscriptMerge.swift b/HermesKit/Chat/TranscriptMerge.swift
+index b1839ba..82c24eb 100644
+--- a/HermesKit/Chat/TranscriptMerge.swift
++++ b/HermesKit/Chat/TranscriptMerge.swift
+@@ -90,4 +90,13 @@ nonisolated enum TranscriptMerge {
+     static func isText(_ p: ChatPart) -> Bool { if case .text = p { return true } else { return false } }
+ 
++    /// Write authorization is narrower than `holds`, which is only a dedup hint.
++    static func canExtendTerminal(_ message: ChatMessage, meta: MessageMeta?, finalRow: Int,
++                                  text: String, status: String?) -> Bool {
++        guard status == "complete", !message.interrupted, message.error == nil,
++              meta?.lastRowId.map({ $0 == finalRow }) ?? (message.rowId == finalRow) else { return false }
++        let stored = ChatText.flat(texts(message.parts)), final = ChatText.flat(text)
++        return !final.isEmpty && (stored.isEmpty || final.hasPrefix(stored))
++    }
++
+     /// Merges the authoritative final text into a turn's parts. An empty final never wipes streamed text.
+     static func mergeFinalText(_ parts: [ChatPart], _ finalText: String) -> [ChatPart] {
+@@ -200,5 +209,6 @@ nonisolated enum TranscriptMerge {
+                         return f.rowId == row && unowned(f.id)
+                     }
+-                    return !shownCanonical.contains(f.id) && ChatText.flat(f.plainText) == ChatText.flat(local.plainText)
++                    return !shownCanonical.contains(f.id)
++                        && ChatText.flat(f.plainText) == ChatText.flat(local.plainText)
+                 }
+             case .assistant:
+diff --git a/HermesKit/Chat/UserTextProjection.swift b/HermesKit/Chat/UserTextProjection.swift
+new file mode 100644
+index 0000000..9832cf9
+--- /dev/null
++++ b/HermesKit/Chat/UserTextProjection.swift
+@@ -0,0 +1,175 @@
++import CryptoKit
++import Foundation
++
++nonisolated enum UserTextProjection {
++    static let autoTag = "[Hermes HQ Auto]"
++    // Exact contents of the shared ConversationGuidance.txt resource; a test pins their parity.
++    static let autoParagraph = "[Apply this guidance only to requests tagged [Hermes HQ Auto], including this one. For untagged requests, follow the agent's normal behavior. Respect the user's instructions and this agent's rules. Answer quick questions directly. For longer independent work, if delegate_task offers background delivery, call it with the goal and constraints. Once dispatch is confirmed, acknowledge briefly and end the turn without polling. Keep approvals in this chat. Answer unrelated questions while work continues. For a correction or stop, list helpers and steer or stop the matching subagent_id. Decide routine details yourself. For a material decision, ask here before acting or delegating. Immediately before each clarify call, after any work tools, write a visible plain-text paragraph in chat (at least 40 characters) describing what you found or propose, why it matters and what each option changes. Then use clarify with only the short question in each question field and the options in choices, recommended first. Group independent questions. If clarify is unavailable, ask in chat. After a skip or a request for context, respond in chat without another card this turn. Use real tool calls and report changes only after confirmation. Check results against the latest instructions. When returning a requested file, verify it is accessible from this chat and send MEDIA: followed by its actual absolute path on a separate line.]"
++    static let originalAutoParagraph = "[Apply this guidance only to requests tagged [Hermes HQ Auto], including this one. For untagged requests, follow the agent's normal behavior. Respect the user's instructions and this agent's rules. Answer quick questions directly. For longer independent work, if delegate_task offers background delivery, call it with the goal and constraints. Once dispatch is confirmed, acknowledge briefly and end the turn without polling. Keep approvals in this chat. Answer unrelated questions while work continues. For a correction or stop, list helpers and steer or stop the matching subagent_id. Ask if unclear. Use real tool calls and report changes only after confirmation. Check results against the latest instructions. When returning a requested file, verify it is accessible from this chat and send MEDIA: followed by its actual absolute path on a separate line.]"
++
++    // Earlier versions can still be present in stored conversations.
++    static let legacyAutoParagraph = "[Apply this guidance only to requests tagged [Hermes HQ Auto], including this one. For untagged requests, follow the agent's normal behavior. Respect the user's instructions and this agent's rules. Answer quick questions directly. For longer independent work, if delegate_task offers background delivery, call it with the goal and constraints. Once dispatch is confirmed, acknowledge briefly and end the turn without polling. Keep approvals in this chat. Answer unrelated questions while work continues. For a correction or stop, list helpers and steer or stop the matching subagent_id. Ask if unclear. Use real tool calls and report changes only after confirmation. Check results against the latest instructions.]"
++    static let desktopParagraph = "[Use this guidance only on messages with the Auto tag. Follow the user’s directions and your existing rules. Answer brief questions here. For independent longer tasks, use delegate_task with background delivery when available. After confirmed dispatch, acknowledge and leave the chat free, without polling. Keep approvals and unrelated questions here. To change or stop an existing task, identify the right helper before steering or stopping it. Decide routine details yourself. For a material decision, ask here before acting or delegating. Immediately before each clarify call, after any work tools, write a visible plain-text paragraph in chat (at least 40 characters) describing what you found or propose, why it matters and what each option changes. Then use clarify with only the short question in each question field and the options in choices, recommended first. Group independent questions. If clarify is unavailable, ask in chat. After a skip or a request for context, respond in chat without another card this turn. Report only verified actions and results. Check the latest request before delivering work. Verify files can be accessed from this chat and provide each on a new line as MEDIA: followed by its absolute path.]"
++    static var fullAutoPrefixes: [String] { [autoParagraph, originalAutoParagraph, legacyAutoParagraph].map { autoTag + "\n" + $0 + "\n\n" } }
++
++    static func project(_ raw: String, firstThreadUser: Bool = false,
++                        originalUserText: String? = nil, submissionID: String? = nil, gatewayInputOwner: String? = nil) -> String {
++        var text = raw
++        // The metadata must come from the row, not words or the viewer's device.
++        // Server owner UUIDs are generic, not cryptographic proof of an HQ client.
++        // HQ admission id + exact, versioned full envelope is the legacy cross-device contract.
++        let prefix = originalUserText.flatMap { autoPrefix(in: raw, original: $0) }
++            ?? AutoProjectionReceipts.originalText(for: raw, submissionID: submissionID).flatMap { autoPrefix(in: raw, original: $0) }
++            // An explicit original wins over the old gateway's admission-ID heuristic.
++            ?? (originalUserText == nil ? serverAutoPrefix(in: raw, submissionID: submissionID, owner: gatewayInputOwner) : nil)
++        if let prefix {
++            text = String(text.dropFirst(prefix.count))
++        }
++        // Watch composes Auto + thread seed + human text + attribution, in that order.
++        // Each layer is consumed once. An Auto-looking caption inside a thread remains a caption.
++        if firstThreadUser { text = ThreadEnvelope.project(text) }
++        return strippingSuffix(text)
++    }
++
++    private static let suffixRE = try! NSRegularExpression(
++        pattern: "(?:^|(?:\\r?\\n){1,2})\\[Sent from HQ on (?:iPhone|iPad|Mac|Apple Watch)(?: [“\"][^\\[\\]\\n]{1,80}[”\"])?\\][ \\t\\r\\n]*\\z")
++
++    /// `text` without the trailing attribution line `apiText` adds for the model. The stored user row carries it, so every
++    /// place that shows or compares stored user text strips it first. Only the final line, only in the exact format.
++    static func strippingSuffix(_ text: String) -> String {
++        guard text.contains("[Sent from HQ on "),
++              let m = suffixRE.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
++              let r = Range(m.range, in: text) else { return text }
++        return String(text[..<r.lowerBound])
++    }
++
++    private static let hqSubmission = try! NSRegularExpression(pattern:
++        #"\Ahq-local-user-(?:[0-9]{1,20}-[0-9]{1,10}|queued-(?:inline-(?:auto-)?|auto-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\z"#)
++    private static let inputOwner = try! NSRegularExpression(pattern:
++        #"\A[0-9a-f]{8}-[0-9a-f]{4}-[45][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z"#)
++
++    private static func serverAutoPrefix(in raw: String, submissionID: String?, owner: String?) -> String? {
++        guard let submissionID, let owner,
++              hqSubmission.firstMatch(in: submissionID, range: NSRange(submissionID.startIndex..., in: submissionID)) != nil,
++              inputOwner.firstMatch(in: owner, range: NSRange(owner.startIndex..., in: owner)) != nil else { return nil }
++        // No tag-only fallback here: HQ also admits Queue/Steer and literal examples.
++        return fullAutoPrefixes.first { raw.hasPrefix($0) && raw.count > $0.count }
++    }
++
++    static func autoPrefix(in raw: String, original: String) -> String? {
++        guard !original.isEmpty else { return nil }
++        for prefix in fullAutoPrefixes + [autoTag + "\n" + desktopParagraph + "\n\n", autoTag + "\n\n"] {
++            guard raw.hasPrefix(prefix) else { continue }
++            let rest = raw.dropFirst(prefix.count)
++            guard rest.hasPrefix(original) else { continue }
++            let tail = rest.dropFirst(original.count)
++            guard tail.isEmpty || tail.first == "\n" || tail.first == "\r" else { continue }
++            return prefix
++        }
++        return nil
++    }
++
++    static func isUnsafePreview(_ raw: String?) -> Bool {
++        guard let raw else { return false }
++        return ThreadEnvelope.isUnsafePreview(raw)
++    }
++}
++
++/// A submission id comes from durable gateway metadata, never from a person's words.
++/// Keep a bounded on-device receipt for gateways whose multimodal history loses the
++/// clean display_content. Missing/evicted receipts fail open: never guess from a tag.
++nonisolated enum AutoProjectionReceipts {
++    // Match the submitted bytes without persisting a second copy of private chat text.
++    private static let key = "hq.autoProjectionReceipts.v2"
++    private static let lock = NSLock()
++
++    static func record(submissionID: String, text: String, modelText: String,
++                       defaults: UserDefaults = .standard) {
++        guard !submissionID.isEmpty, submissionID.utf8.count <= 256, modelText.utf8.count <= 1_000_000,
++              let prefix = UserTextProjection.autoPrefix(in: modelText, original: text) else { return }
++        let receipt: [String: Any] = ["id": submissionID, "digest": Data(SHA256.hash(data: Data(modelText.utf8))),
++                                      "start": prefix.utf8.count, "count": text.utf8.count]
++        lock.lock(); defer { lock.unlock() }
++        var receipts = defaults.array(forKey: key) as? [[String: Any]] ?? []
++        receipts.removeAll { $0["id"] as? String == submissionID }
++        receipts.append(receipt)
++        defaults.set(Array(receipts.suffix(128)), forKey: key)
++    }
++
++    static func originalText(for raw: String, submissionID: String?,
++                             defaults: UserDefaults = .standard) -> String? {
++        guard let submissionID, !submissionID.isEmpty, raw.hasPrefix(UserTextProjection.autoTag),
++              raw.utf8.count <= 1_000_000 else { return nil }
++        lock.lock(); defer { lock.unlock() }
++        guard let receipt = (defaults.array(forKey: key) as? [[String: Any]])?.last(where: { $0["id"] as? String == submissionID }),
++              let start = receipt["start"] as? Int, let count = receipt["count"] as? Int,
++              start >= 0, count > 0, count <= raw.utf8.count - start,
++              receipt["digest"] as? Data == Data(SHA256.hash(data: Data(raw.utf8))) else { return nil }
++        return String(bytes: raw.utf8.dropFirst(start).prefix(count), encoding: .utf8)
++    }
++}
++
++nonisolated enum ThreadEnvelope {
++    static let header = "Earlier main-chat context (not a new request):\n"
++    private static let legacyOpen = "<thread-context>\n" + header
++    private static let legacyClose = "\n</thread-context>\n\n"
++
++    static func wrap(_ text: String, history: String) -> String {
++        var nonce = UUID().uuidString.lowercased()
++        while history.contains(nonce) { nonce = UUID().uuidString.lowercased() }
++        let body = header + history
++        return "<thread-context v=2 nonce=\(nonce) bytes=\(body.utf8.count)>\n\(body)\n</thread-context nonce=\(nonce)>\n\n" + text
++    }
++
++    /// Exactly one outer envelope. A caption may itself be a complete envelope.
++    static func project(_ text: String) -> String {
++        if text.hasPrefix("<thread-context v=2 ") { return projectV2(text) ?? text }
++        guard text.hasPrefix(legacyOpen) else { return text }
++        var candidates: [String.Index] = []
++        var cursor = text.index(text.startIndex, offsetBy: legacyOpen.count)
++        while let end = text.range(of: legacyClose, range: cursor..<text.endIndex) {
++            let body = String(text[text.index(text.startIndex, offsetBy: legacyOpen.count)..<end.lowerBound])
++            if validLegacyHistory(body) { candidates.append(end.upperBound) }
++            cursor = end.upperBound
++        }
++        guard candidates.count == 1, let end = candidates.first else { return text }
++        return String(text[end...])
++    }
++
++    private static func projectV2(_ text: String) -> String? {
++        guard let newline = text.firstIndex(of: "\n") else { return nil }
++        let opening = String(text[..<newline])
++        let pattern = #"^<thread-context v=2 nonce=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) bytes=([0-9]{1,8})>$"#
++        guard let re = try? NSRegularExpression(pattern: pattern),
++              let m = re.firstMatch(in: opening, range: NSRange(opening.startIndex..., in: opening)),
++              let nr = Range(m.range(at: 1), in: opening), let lr = Range(m.range(at: 2), in: opening),
++              let length = Int(opening[lr]) else { return nil }
++        let nonce = String(opening[nr])
++        let rest = text[text.index(after: newline)...]
++        guard length <= rest.utf8.count else { return nil }
++        let bytes = rest.utf8.prefix(length)
++        guard let body = String(bytes: bytes, encoding: .utf8), body.hasPrefix(header), !body.contains(nonce) else { return nil }
++        let suffix = String(decoding: rest.utf8.dropFirst(length), as: UTF8.self)
++        let close = "\n</thread-context nonce=\(nonce)>\n\n"
++        guard suffix.hasPrefix(close) else { return nil }
++        return String(suffix.dropFirst(close.count))
++    }
++
++    private static func validLegacyHistory(_ history: String) -> Bool {
++        guard history.hasPrefix("user:\n") else { return false }
++        let re = try! NSRegularExpression(pattern: #"(?:^|\n\n)(user|assistant):\n"#)
++        let matches = re.matches(in: history, range: NSRange(history.startIndex..., in: history))
++        guard matches.count >= 2, matches.count <= 26, matches.count.isMultiple(of: 2) else { return false }
++        for (i, match) in matches.enumerated() {
++            guard let r = Range(match.range(at: 1), in: history), history[r] == (i.isMultiple(of: 2) ? "user" : "assistant") else { return false }
++        }
++        let note = #"(?:\(This is a side thread of the main chat above: here I answer only what is asked in this thread\.\)|\(I am still working on that in the main chat\. This is a side thread of the same chat: here I answer only what is asked in this thread, and I leave that job to the main chat\.\)|\(The main chat is currently busy with [^\n]+\. This is a side thread of the same chat: here I answer only what is asked in this thread, and I leave that job to the main chat\.\))(?: \[thread anchor: row \d+\])?$"#
++        guard let end = history.range(of: note, options: .regularExpression) else { return false }
++        return end.lowerBound == history.startIndex || history[..<end.lowerBound].hasSuffix("\n")
++    }
++
++    static func isUnsafePreview(_ text: String?) -> Bool {
++        guard let text else { return false }
++        return text.contains("<thread-context") || text.contains("Earlier main-chat context (not a new request):")
++    }
++}
+diff --git a/HermesKit/Model/RosterPreview.swift b/HermesKit/Model/RosterPreview.swift
+index eb5a750..d3f7e33 100644
+--- a/HermesKit/Model/RosterPreview.swift
++++ b/HermesKit/Model/RosterPreview.swift
+@@ -144,5 +144,5 @@ nonisolated enum RosterPreview {
+     static func cleanPreviewText(_ raw: String?, model: (String) -> String = { $0 }) -> String {
+         let value = raw ?? ""
+-        if value.isEmpty { return "" }
++        if value.isEmpty || UserTextProjection.isUnsafePreview(value) { return "" }
+         if Hydration.isSilenceMarker(value) { return "" }   // a bare NO_REPLY, as the chat hides it
+         if modelSwitchCut.test(value) { return rowPreview(value, model: model).trimmingCharacters(in: .whitespacesAndNewlines) }
+diff --git a/HermesKit/Model/RosterSessions.swift b/HermesKit/Model/RosterSessions.swift
+index 956a5b8..8d0799a 100644
+--- a/HermesKit/Model/RosterSessions.swift
++++ b/HermesKit/Model/RosterSessions.swift
+@@ -341,5 +341,5 @@ nonisolated enum SessionRules {
+     private static func words(_ text: String?) -> String {
+         let t = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+-        return markupOnly.test(t) ? "" : t
++        return markupOnly.test(t) || UserTextProjection.isUnsafePreview(t) ? "" : t
+     }
+ 
+@@ -356,4 +356,5 @@ nonisolated enum SessionRules {
+     /// The preview after the owner's name (`rowDetail`): rowPreview on one line; nil when empty.
+     static func preview(_ row: SidebarSessionRow, model: (String) -> String = { $0 }) -> String? {
++        guard !UserTextProjection.isUnsafePreview(row.preview) else { return nil }
+         let line = whitespaceRun.replaceAll(RosterPreview.rowPreview(row.preview, model: model), " ")
+             .trimmingCharacters(in: .whitespacesAndNewlines)
+diff --git a/HermesKit/Model/SessionSearch.swift b/HermesKit/Model/SessionSearch.swift
+index c75168e..a5d5d61 100644
+--- a/HermesKit/Model/SessionSearch.swift
++++ b/HermesKit/Model/SessionSearch.swift
+@@ -39,4 +39,18 @@ nonisolated struct SessionSearchHit: Sendable, Hashable {
+         preview = json["preview"]?.string
+         hidden = json["hidden"]?.bool
++        self = suppressingThreadContext(isThread: false)
++    }
++
++    /// FTS may start inside a hidden seed, with no marker or row identity. Known thread hits
++    /// therefore carry no server snippet or first-message fallback until upstream indexes display text.
++    func suppressingThreadContext(isThread: Bool) -> SessionSearchHit {
++        guard isThread || UserTextProjection.isUnsafePreview(firstMessage) || UserTextProjection.isUnsafePreview(preview)
++                || UserTextProjection.isUnsafePreview(snippet) || UserTextProjection.isUnsafePreview(title) else { return self }
++        var hit = self
++        hit.snippet = ""
++        hit.firstMessage = nil
++        hit.preview = nil
++        if UserTextProjection.isUnsafePreview(hit.title) { hit.title = nil }
++        return hit
+     }
+ 
+@@ -186,7 +200,8 @@ nonisolated enum SessionSearch {
+     /// `searchResultName`: the title, else the first message, else "Scheduled job run" for a job's session.
+     static func resultName(title: String?, firstMessage: String?, source: String?) -> String? {
+-        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
++        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
++           !UserTextProjection.isUnsafePreview(title) { return title }
+         if let first = firstMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !first.isEmpty,
+-           let raw = firstMessage, !preamble.test(raw) { return first }
++           let raw = firstMessage, !UserTextProjection.isUnsafePreview(raw), !preamble.test(raw) { return first }
+         return source == "cron" ? "Scheduled job run" : nil
+     }
+@@ -268,4 +283,5 @@ nonisolated enum SessionSearch {
+     /// `cleanSearchSnippet`: readable words of an FTS snippet, at most `max` characters.
+     static func cleanSnippet(_ snippet: String, max: Int = 140) -> String {
++        guard !UserTextProjection.isUnsafePreview(snippet) else { return "" }
+         let text = cleanText(snippet)
+         guard text.count > max else { return text }
+@@ -277,4 +293,5 @@ nonisolated enum SessionSearch {
+     /// characters) is marked where it first appears.
+     static func matchSnippet(_ snippet: String, query: String = "", max: Int = 140) -> String {
++        guard !UserTextProjection.isUnsafePreview(snippet) else { return "" }
+         let open = String(markOpen), close = String(markClose)
+         var text = cleanText(snippet.replacingOccurrences(of: ">>>", with: open).replacingOccurrences(of: "<<<", with: close))
+diff --git a/HermesKit/Store/SessionStore+Actions.swift b/HermesKit/Store/SessionStore+Actions.swift
+index a0b176e..82b1fbd 100644
+--- a/HermesKit/Store/SessionStore+Actions.swift
++++ b/HermesKit/Store/SessionStore+Actions.swift
+@@ -979,5 +979,9 @@ extension SessionStore {
+                     enqueueProfile()
+                     if let hits {
+-                        lists[index] = hits
++                        lists[index] = hits.map { hit in
++                            hit.suppressingThreadContext(isThread: botThreads.contains {
++                                $0.storedId == hit.sessionId && $0.profile == hit.profile
++                            })
++                        }
+                         // Keep fixed profile slots, never completion order. Reprioritize
+                         // outstanding detail reads toward the first displayable rows.
+diff --git a/HermesKit/Store/SessionStore+Latest.swift b/HermesKit/Store/SessionStore+Latest.swift
+index 92c17fd..2d1044a 100644
+--- a/HermesKit/Store/SessionStore+Latest.swift
++++ b/HermesKit/Store/SessionStore+Latest.swift
+@@ -19,5 +19,5 @@ nonisolated struct SessionLatestMessage: Codable, Sendable, Hashable {
+     var codingResult: String? = nil
+     /// Older previews may still contain the photo-only generated question; re-read them once after upgrading.
+-    var projectionVersion: Int? = 1
++    var projectionVersion: Int? = 5
+ 
+     // Persist the source, not yesterday's display wording. Reopening an existing chat picks up copy changes.
+@@ -59,5 +59,5 @@ nonisolated enum SessionLatestRules {
+ 
+     /// The role travels with the cached message so a user's request is never mistaken for a confirmed reply.
+-    static func latestMessage(_ rows: [JSONValue]) -> (text: String, role: String)? {
++    static func latestMessage(_ rows: [JSONValue], threadFirstUserRow: Int? = nil) -> (text: String, role: String)? {
+         let ordered = rows.enumerated().sorted { a, b in
+             let ia = HistoryPage.rowId(a.element), ib = HistoryPage.rowId(b.element)
+@@ -69,5 +69,5 @@ nonisolated enum SessionLatestRules {
+             if let kind = row["display_kind"]?.string, kind == "scheduled_wake" || kind == "loop_wakeup" { continue }
+             // The words the chat shows: a compaction carrier's `content` is Hermes's whole summary.
+-            var source = row["display_content"]?.string != nil ? row["display_content"] : row["content"]
++            var source = row["display_content"] ?? row["content"] ?? row["text"]
+             if role == "user", let s = source {
+                 if row["display_content"] == nil,
+@@ -81,4 +81,12 @@ nonisolated enum SessionLatestRules {
+             var raw = words(source)
+             if role == "user" {
++                if row["display_content"] == nil {
++                    raw = UserTextProjection.project(raw,
++                        firstThreadUser: threadFirstUserRow != nil && HistoryPage.rowId(row) == threadFirstUserRow,
++                        originalUserText: row["display_metadata"]?.looseObject?["typed_ask"]?.string,
++                        submissionID: row["display_metadata"]?.looseObject?["submission_id"]?.string,
++                        gatewayInputOwner: row["display_metadata"]?.looseObject?["gateway_input_owner"]?.string)
++                }
++                if ThreadEnvelope.isUnsafePreview(raw) { continue }
+                 raw = Hydration.strippingTurnContext(raw)
+                 // The chat lifts these refs into media and hides its generated question. Do the same for the list,
+@@ -137,7 +145,8 @@ extension SessionStore {
+     /// The newest message to show for `row`, else nil (the gateway's preview stands).
+     func latestText(_ row: SidebarSessionRow) -> String? {
+-        guard let text = device.latest[Self.writeKey(id: row.id, profile: row.profile)]?.text,
+-              !TimelineNotes.isTaskSnapshot(text), !TimelineNotes.isScheduledWake(text) else { return nil }
+-        return text
++        guard let cached = device.latest[Self.writeKey(id: row.id, profile: row.profile)], cached.projectionVersion == 5,
++              !UserTextProjection.isUnsafePreview(cached.text),
++              !TimelineNotes.isTaskSnapshot(cached.text), !TimelineNotes.isScheduledWake(cached.text) else { return nil }
++        return cached.text
+     }
+ 
+@@ -189,5 +198,5 @@ extension SessionStore {
+             let stale = latestStale.contains(key)
+             let sameCount = cached?.count == nil || row.messageCount == nil || cached?.count == row.messageCount
+-            let current = !stale && cached?.projectionVersion == 1 && cached?.at == row.recency && sameCount && cached?.role != nil
++            let current = !stale && cached?.projectionVersion == 5 && cached?.at == row.recency && sameCount && cached?.role != nil
+                 && !TimelineNotes.isTaskSnapshot(cached?.text ?? "") && !TimelineNotes.isScheduledWake(cached?.text ?? "")
+             if current || latestReads.contains(key) { continue }
+@@ -253,5 +262,5 @@ extension SessionStore {
+ 
+     @concurrent
+-    private static func fetchLatest(client: any GatewayClient, row: SidebarSessionRow) async throws -> SessionLatestMessage? {
++    private static func fetchLatest(client: any GatewayClient, row: SidebarSessionRow, isThread: Bool) async throws -> SessionLatestMessage? {
+         let query = [URLQueryItem(name: "profile", value: row.profile),
+                      URLQueryItem(name: "limit", value: String(SessionLatestRules.tail)),
+@@ -261,5 +270,12 @@ extension SessionStore {
+         let data = try await client.get(path, query)
+         guard let messages = try JSONValue.parseFast(data)["messages"]?.array else { throw SidebarPayload.DecodeError.notASidebar }
+-        guard let found = SessionLatestRules.latestMessage(messages) else { return nil }
++        var first: Int?
++        if isThread, messages.contains(where: { row in
++            row["role"]?.string == "user" && row["display_content"] == nil &&
++            ThreadEnvelope.isUnsafePreview(SessionLatestRules.words(row["content"] ?? row["text"]))
++        }) {
++            first = try? await ThreadFetch.firstUserID(client: client, storedId: row.id, profile: row.profile)
++        }
++        guard let found = SessionLatestRules.latestMessage(messages, threadFirstUserRow: first) else { return nil }
+         return SessionLatestMessage(at: row.recency, text: found.text, role: found.role, count: row.messageCount)
+     }
+@@ -275,8 +291,9 @@ extension SessionStore {
+             let client = self.client
+             let previous = device.latest[key]
++            let isThread = botThreads.contains { $0.storedId == row.id && $0.profile == row.profile }
+             Task { [weak self] in
+                 let message: SessionLatestMessage?
+                 var failed = false
+-                do { message = try await Self.fetchLatest(client: client, row: row) }
++                do { message = try await Self.fetchLatest(client: client, row: row, isThread: isThread) }
+                 catch { failed = true; message = nil }
+                 guard let self, self.latestGeneration == generation else { return }
+diff --git a/HermesKit/Store/SessionStore.swift b/HermesKit/Store/SessionStore.swift
+index 0a94ce3..f75d74e 100644
+--- a/HermesKit/Store/SessionStore.swift
++++ b/HermesKit/Store/SessionStore.swift
+@@ -2566,4 +2566,10 @@ final class SessionStore {
+     private func baseSummary(_ row: SidebarSessionRow, messaging: Bool, words: inout [String: RowWords]) -> SessionSummary {
+         let key = Self.writeKey(id: row.id, profile: row.profile)
++        var row = row
++        if botThreads.contains(where: { $0.storedId == row.id && $0.profile == row.profile }) {
++            // Sidebar preview is a truncated FIRST message, not safely projectable text.
++            row.preview = nil
++            if UserTextProjection.isUnsafePreview(row.title) { row.title = nil }
++        }
+         let shown: RowWords
+         let latest = latestText(row)
+diff --git a/Tests/Activity/ActivityReviewTests.swift b/Tests/Activity/ActivityReviewTests.swift
+index 475da63..c01ae42 100644
+--- a/Tests/Activity/ActivityReviewTests.swift
++++ b/Tests/Activity/ActivityReviewTests.swift
+@@ -234,5 +234,5 @@ struct ActivityReviewTests {
+         let entry = TranscriptEntry(messages: [m], meta: [:], savedAt: Date(timeIntervalSince1970: 200))
+         let data = entry.encoded()
+-        #expect(Array(data.prefix(4)) == Array("HQT7".utf8))
++        #expect(Array(data.prefix(4)) == TranscriptEntry.magic)
+         let back = try TranscriptEntry.decode(data)
+         #expect(toolCalls(back.messages.first).map(\.card) == [delegate.card, image.card])
+diff --git a/Tests/Attachments/AttachmentHydrationTests.swift b/Tests/Attachments/AttachmentHydrationTests.swift
+index 3873a72..0f9df97 100644
+--- a/Tests/Attachments/AttachmentHydrationTests.swift
++++ b/Tests/Attachments/AttachmentHydrationTests.swift
+@@ -186,5 +186,5 @@ struct AttachmentHydrationTests {
+         let entry = TranscriptEntry(messages: page.messages + [localMessage], meta: meta, savedAt: Date())
+         let data = entry.encoded()
+-        #expect(Array(data.prefix(4)) == Array("HQT7".utf8))
++        #expect(Array(data.prefix(4)) == TranscriptEntry.magic)
+         #expect(!String(decoding: data, as: UTF8.self).contains("data:image"))
+         let back = try TranscriptEntry.decode(data)
+diff --git a/Tests/Chat/ChatGatewayExtrasTests.swift b/Tests/Chat/ChatGatewayExtrasTests.swift
+index fa67a48..f2edcea 100644
+--- a/Tests/Chat/ChatGatewayExtrasTests.swift
++++ b/Tests/Chat/ChatGatewayExtrasTests.swift
+@@ -409,5 +409,5 @@ struct ChatGatewayExtrasTests {
+         let plain = ChatMessage(id: "stored-row-13-assistant", role: .assistant, parts: [.text("yo")], timestamp: nil, rowId: 13)
+         let data = TranscriptEntry(messages: [m, plain], meta: [:], savedAt: Date(timeIntervalSince1970: 9)).encoded()
+-        #expect(Array(data.prefix(4)) == Array("HQT7".utf8))
++        #expect(Array(data.prefix(4)) == TranscriptEntry.magic)
+         let back = try TranscriptEntry.decode(data)
+         #expect(back.messages[0].reactions == m.reactions && back.messages[0].reactionRow == 12)
+diff --git a/Tests/Chat/HelperStatusRowsTests.swift b/Tests/Chat/HelperStatusRowsTests.swift
+index a300093..b865061 100644
+--- a/Tests/Chat/HelperStatusRowsTests.swift
++++ b/Tests/Chat/HelperStatusRowsTests.swift
+@@ -317,5 +317,5 @@ struct HelperStatusRowsTests {
+         let savedAt = Date(timeIntervalSince1970: epoch + 5)
+         let data = TranscriptEntry(messages: [report], meta: [:], savedAt: savedAt).encoded()
+-        #expect(Array(data.prefix(4)) == Array("HQT7".utf8))
++        #expect(Array(data.prefix(4)) == TranscriptEntry.magic)
+         let decoded = try TranscriptEntry.decode(data)
+         #expect(decoded.messages.first?.helperReport == report.helperReport)
+diff --git a/Tests/Chat/ScheduledWakeTests.swift b/Tests/Chat/ScheduledWakeTests.swift
+index b29685d..bcd1a34 100644
+--- a/Tests/Chat/ScheduledWakeTests.swift
++++ b/Tests/Chat/ScheduledWakeTests.swift
+@@ -119,5 +119,5 @@ struct ScheduledWakeTests {
+         let entry = TranscriptEntry(messages: page.messages, meta: page.meta, savedAt: Date(timeIntervalSince1970: 1_790_000_000))
+         let encoded = entry.encoded()
+-        #expect(Array(encoded.prefix(4)) == Array("HQT7".utf8))
++        #expect(Array(encoded.prefix(4)) == TranscriptEntry.magic)
+         let decoded = try TranscriptEntry.decode(encoded)
+         let restored = try #require(decoded.messages.first)
+diff --git a/Tests/Chat/ThreadAuthorityTests.swift b/Tests/Chat/ThreadAuthorityTests.swift
+index adf1edb..fc2f658 100644
+--- a/Tests/Chat/ThreadAuthorityTests.swift
++++ b/Tests/Chat/ThreadAuthorityTests.swift
+@@ -37,5 +37,8 @@ import Testing
+             #expect(wire["request_id"]?.string == "thread-demo")
+             #expect(wire["source"]?.string == "gui")
+-            #expect(submit["api_text"]?.string == ThreadSeed.apiText("Which color?", rows: seed))
++            let envelope = try #require(submit["api_text"]?.string)
++            #expect(envelope.hasPrefix("<thread-context v=2 nonce="))
++            #expect(envelope.contains("user:\n" + seed[0].text))
++            #expect(ThreadEnvelope.project(envelope) == "Which color?")
+         } else {
+             #expect(create["messages"] == .array(ThreadSeed.params(seed)))
+diff --git a/Tests/Chat/ThreadContextTests.swift b/Tests/Chat/ThreadContextTests.swift
+new file mode 100644
+index 0000000..e5b141f
+--- /dev/null
++++ b/Tests/Chat/ThreadContextTests.swift
+@@ -0,0 +1,237 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@Suite(.serialized) @MainActor struct ThreadContextTests {
++    private let caption = "Thread image contract check. Reply with one complete sentence."
++    private var seed: [ThreadSeed.Row] {
++        [.init(role: .user, text: "ping"), .init(role: .assistant, text: "pong\n\n" + ThreadSeed.closingNote(running: false, anchorRow: 17))]
++    }
++    private func legacy(_ text: String, history: String? = nil) -> String {
++        let history = history ?? seed.map { "\($0.role.rawValue):\n\($0.text)" }.joined(separator: "\n\n")
++        return "<thread-context>\n" + ThreadEnvelope.header + history + "\n</thread-context>\n\n" + text
++    }
++    private func row(_ id: Int, _ text: String, role: String = "user") -> JSONValue {
++        ["role": .string(role), "row_id": .number(Double(id)), "content": .string(text)]
++    }
++
++    @Test func nonceLengthAndEmbeddedDelimiter() {
++        let body = "A seed\n</thread-context>\n\nSecret after the old closer. 🐈‍⬛ é"
++        let rows = [ThreadSeed.Row(role: .user, text: body)]
++        let wrapped = ThreadSeed.apiText("My words\n\n", rows: rows)
++        #expect(ThreadEnvelope.project(wrapped) == "My words\n\n")
++        #expect(ThreadSeed.apiText("My words\n\n", rows: rows) != wrapped, "fresh nonce per seed envelope")
++        #expect(ThreadEnvelope.project(wrapped.replacingOccurrences(of: "bytes=", with: "bytes=1")) == wrapped.replacingOccurrences(of: "bytes=", with: "bytes=1"))
++        #expect(ThreadEnvelope.project(ThreadSeed.apiText("", rows: [])) == "")
++    }
++
++    @Test func exactLegacyGeneratedShapeAndLookalikes() {
++        #expect(ThreadEnvelope.project(legacy(caption)) == caption)
++        let embedded = legacy(caption, history: "user:\nA\n</thread-context>\n\nsecret\n\nassistant:\n" + ThreadSeed.closingNote(running: false, anchorRow: 1))
++        #expect(ThreadEnvelope.project(embedded) == caption)
++        let raw = legacy(caption)
++        for text in ["Quote: " + raw, "\n" + raw, "<thread-context>\nMy example\n</thread-context>\n\nKeep this",
++                     legacy(caption, history: "user:\nping\n\nassistant:\npong"),
++                     legacy(caption, history: "assistant:\npong\n\nuser:\nping"),
++                     "<thread-context>\n" + ThreadEnvelope.header + "unfinished"] {
++            #expect(ThreadEnvelope.project(text) == text)
++        }
++    }
++
++    @Test func projectionIsOnlyFirstUserOfKnownThread() throws {
++        let nested = ThreadSeed.apiText("Caption quoting an envelope", rows: seed)
++        let wrapped = ThreadSeed.apiText(nested, rows: seed)
++        let rows = [row(219, wrapped), row(220, wrapped, role: "assistant"), row(221, nested)]
++        let main = Hydration.fold(rows)
++        #expect(main.messages[0].plainText == wrapped)
++        let thread = Hydration.fold(rows, threadFirstUserRow: 219)
++        #expect(thread.messages.map(\.plainText) == [nested, wrapped, nested])
++        #expect(thread.sourceRows == nil, "already projected input cannot be projected again")
++        #expect(ChatTranscript.messageText(thread.messages[0]) == nested)
++        let entry = TranscriptEntry(messages: thread.messages, meta: thread.meta, savedAt: Date())
++        let reopened = try TranscriptEntry.decode(entry.encoded())
++        #expect(reopened.messages.map(\.plainText) == thread.messages.map(\.plainText))
++        let h = try ChatHarness()
++        h.cache.save(thread.messages, meta: thread.meta, account: h.client.account.id, profile: "default", storedId: h.stored)
++        h.cache.flush()
++        #expect(h.make().messages.map(\.plainText) == thread.messages.map(\.plainText))
++    }
++
++    @Test func oldCacheIsAMissNotAnUnprovenRewrite() throws {
++        let message = ChatMessage(id: "stored-row-1-user", role: .user, parts: [.text(legacy(caption))], timestamp: nil, rowId: 1)
++        var old = TranscriptEntry(messages: [message], meta: [:], savedAt: Date()).encoded()
++        old.replaceSubrange(0..<4, with: Array("HQT7".utf8))
++        #expect(throws: (any Error).self) { try TranscriptEntry.decode(old) }
++    }
++
++    // Preserve original real A/B contract captures: these manual probes supplied an incomplete
++    // seed (no generated closing note). They are NOT fixtures for legacy projection authorization.
++    @Test(arguments: ["a", "b"]) func realContractProbeDoesNotAuthorizeLegacyStrip(gateway: String) throws {
++        let fixture = try ChatFixtures.json("thread-context-\(gateway).json")
++        let rows = try #require(fixture["history"]?["messages"]?.array)
++        let text = try #require(rows[0]["text"]?.string)
++        #expect(ThreadEnvelope.project(text) == text)
++        #expect(Hydration.fold(rows, threadFirstUserRow: 219).messages.first?.plainText.contains("Earlier main-chat context") == true)
++    }
++
++    @Test func realisticMultimodalHydrationAndEcho() throws {
++        let raw = legacy(caption) + "\n\n[Image attached at: /demo/blue.png]\n[screenshot]"
++        let rows = [row(219, raw), row(220, "A complete reply.", role: "assistant")]
++        let history = Hydration.fold(rows, threadFirstUserRow: 219)
++        let prompt = try #require(history.messages.first)
++        #expect(prompt.plainText == caption)
++        #expect(history.meta[prompt.id]?.attachments.count == 1)
++        let attachment = try #require(history.meta[prompt.id]?.attachments.first)
++        #expect(attachment.kind == .image)
++        let local = ChatMessage(id: "local-user-demo", role: .user, parts: [.text(caption)], timestamp: nil, rowId: nil)
++        let reply = ChatMessage(id: "local-assistant-demo", role: .assistant, parts: [.text("A complete")], timestamp: nil, rowId: nil)
++        let graft = TranscriptMerge.graft(fresh: history.messages, freshMeta: history.meta, onto: [local, reply], previousMeta: [:], aliases: [:], replaceAll: false)
++        #expect(graft.messages.count == 2)
++        #expect(graft.messages.map(\.id) == [local.id, reply.id])
++        #expect(graft.messages.last?.plainText == "A complete reply.")
++        #expect(graft.meta[local.id]?.attachments == history.meta[prompt.id]?.attachments)
++    }
++
++    @Test func previewProjectsBeforeFlattenAndTruncateAndSearchSuppressesUnsafeSnippets() throws {
++        let raw = ThreadSeed.apiText(caption, rows: seed)
++        #expect(SessionLatestRules.latestMessage([row(219, raw)], threadFirstUserRow: 219)?.text == caption)
++        #expect(SessionLatestRules.latestMessage([row(219, raw)]) == nil)
++        #expect(RosterPreview.cleanPreviewText(String(raw.prefix(60))) == "")
++        #expect(SessionSearch.resultName(title: nil, firstMessage: String(raw.prefix(60)), source: nil) == nil)
++        #expect(SessionSearch.matchSnippet(raw, query: "ping").isEmpty)
++        let hit = SessionSearchHit(sessionId: "thread", profile: "default", title: "My thread", snippet: "… >>>secret<<< inside the seed …")
++        let safe = hit.suppressingThreadContext(isThread: true)
++        #expect(safe.snippet.isEmpty)
++        #expect(safe.title == "My thread")
++        #expect(hit.suppressingThreadContext(isThread: false).snippet == hit.snippet)
++    }
++
++    @Test func terminalWriteNeedsExactLastRowAndCompatibleSuccess() {
++        var message = ChatMessage(id: "stored-row-2-assistant", role: .assistant, parts: [.text("A partial")], timestamp: nil, rowId: 2)
++        var meta = MessageMeta(); meta.firstRowId = 2; meta.lastRowId = 6
++        #expect(TranscriptMerge.holds(message, meta, row: 4))
++        #expect(!TranscriptMerge.canExtendTerminal(message, meta: meta, finalRow: 4, text: "A partial reply", status: "complete"))
++        #expect(TranscriptMerge.canExtendTerminal(message, meta: meta, finalRow: 6, text: "A partial reply", status: "complete"))
++        for status in ["interrupted", "error", "running", ""] {
++            #expect(!TranscriptMerge.canExtendTerminal(message, meta: meta, finalRow: 6, text: "A partial reply", status: status))
++        }
++        for text in ["", "A", "Different reply"] {
++            #expect(!TranscriptMerge.canExtendTerminal(message, meta: meta, finalRow: 6, text: text, status: "complete"))
++        }
++        message.reactionRow = 9
++        #expect(!TranscriptMerge.canExtendTerminal(message, meta: meta, finalRow: 9, text: "A partial reply", status: "complete"))
++    }
++
++    @Test(arguments: ["complete", "interrupted", "error", "divergent"]) func finalFrameVersusStoredPartial(status: String) async throws {
++        let h = try ChatHarness(); h.setPage("24", rows: [])
++        let s = h.make(); s.turnEndReadDelay = .seconds(60); s.threadHold = true
++        defer { s.threadHold = false; s.stopObserving(); s.stopListening() }
++        #expect(await h.open())
++        s.appendMessage(ChatMessage(id: "local-user-demo", role: .user, parts: [.text(caption)], timestamp: Date(), rowId: 1))
++        s.turn.userAnchorId = "local-user-demo"
++        await h.emit([h.event("message.start"), h.event("message.delta", ["text": "A complete rep"])])
++        let liveId = try #require(s.turn.streamId)
++        s.appendMessage(ChatMessage(id: "stored-row-2-assistant", role: .assistant, parts: [.text("A complete rep")], timestamp: Date(), rowId: 2))
++        s.stopObserving(); #expect(s.drainingAway)
++        let text = status == "divergent" ? "Different reply" : "A complete reply, not a cut-off fragment."
++        await h.emit([h.event("message.complete", ["text": .string(text), "status": .string(status == "divergent" ? "complete" : status), "persisted_turn": ["user_row_id": 1, "final_assistant_row_id": 2]])])
++        let stored = try #require(s.messages.first { $0.id == "stored-row-2-assistant" })
++        #expect(stored.plainText == (status == "complete" ? text : "A complete rep"))
++        if status == "complete" {
++            #expect(s.messages.filter { $0.role == .assistant }.count == 1)
++            #expect(!s.messages.contains { $0.id == liveId })
++        }
++        #expect(!s.isRunning)
++    }
++
++    private final class PhotoThreadHost: ChatThreadsHost {
++        var onChange: (() -> Void)?
++        var tint: ThreadTint { .label2 }
++        var accepted = true
++        var received: [DraftAttachment] = []
++        var starts = 0
++        var opened = false
++        func threads() -> [ChatThread] { [] }
++        func start(text: String, under anchor: ChatMessage?) -> String? { nil }
++        func start(text: String, attachments: [DraftAttachment], under anchor: ChatMessage?) -> String? {
++            starts += 1; received = attachments
++            return accepted ? "new-thread" : nil
++        }
++        func open(_ key: String, from screen: ChatViewController) { opened = true }
++        func markSeen(_ keys: [String]) {}
++    }
++
++    @Test(arguments: ["accepted", "refused", "deleted"]) func photoReplyNeverFallsThroughToMain(result: String) throws {
++        let h = try ChatHarness()
++        let s = h.make()
++        s.appendMessage(ChatMessage(id: "anchor", role: .assistant, parts: [.text("pong")], timestamp: nil, rowId: 1))
++        let screen = ChatViewController(session: s)
++        screen.loadViewIfNeeded()
++        let host = PhotoThreadHost(); host.accepted = result != "refused"; screen.threadsHost = host
++        let tray = try #require(screen.attachments)
++        let photo = DraftAttachment(id: UUID().uuidString, kind: .image, name: "blue.png", localFile: "demo/blue.png", byteSize: 3,
++                                    pixelWidth: 3, pixelHeight: 3, typeIdentifier: "public.png",
++                                    upload: .uploaded(path: "/demo/blue.png", folder: "/demo"))
++        tray.center.add(photo, scope: tray.scope, profile: s.profile)
++        defer { _ = tray.center.takeForSend(tray.scope); s.stopObserving(); s.stopListening() }
++        screen.beginThreadReply("anchor")
++        if result == "deleted" { s.removeMessage("anchor") }
++        #expect(screen.sendAsThreadReply(caption))
++        #expect(h.client.calls("prompt.submit").isEmpty)
++        if result == "accepted" {
++            #expect(host.received == [photo]); #expect(host.opened)
++            #expect(screen.threadAnchorId == nil)
++            #expect(tray.center.draft(tray.scope).attachments.isEmpty)
++        } else {
++            #expect(screen.threadAnchorId == "anchor")
++            #expect(tray.center.draft(tray.scope).attachments == [photo])
++            #expect(screen.composer.text == caption)
++            #expect(host.starts == (result == "deleted" ? 0 : 1))
++        }
++    }
++
++    @Test func quoteAndThreadRepliesAreMutuallyExclusive() throws {
++        let h = try ChatHarness(); let s = h.make()
++        s.appendMessage(ChatMessage(id: "anchor", role: .assistant, parts: [.text("pong")], timestamp: nil, rowId: 1))
++        let screen = ChatViewController(session: s); screen.loadViewIfNeeded()
++        ChatMenus.install(on: screen, account: s.account, info: {})
++        let host = PhotoThreadHost(); screen.threadsHost = host
++        screen.beginThreadReply("anchor")
++        #expect(screen.threadAnchorId == "anchor")
++        screen.menus?.beginReply("anchor")
++        #expect(screen.threadAnchorId == nil)
++        #expect(screen.replyQuote != nil)
++        screen.beginThreadReply("anchor")
++        #expect(screen.replyQuote == nil)
++        #expect(screen.threadAnchorId == "anchor")
++    }
++
++    @Test(arguments: ["complete", "divergent", "interrupted", "error", "wrong-row"]) func nonlocalTerminalTargetNeedsWriteAuthorization(status: String) async throws {
++        let h = try ChatHarness(); h.setPage("24", rows: [])
++        let s = h.make(); s.turnEndReadDelay = .seconds(60)
++        defer { s.stopObserving(); s.stopListening() }
++        #expect(await h.open())
++        s.appendMessage(ChatMessage(id: "stored-row-1-user", role: .user, parts: [.text(caption)], timestamp: nil, rowId: 1))
++        s.turn.userAnchorId = "stored-row-1-user"
++        await h.emit([h.event("message.start")])
++        if let live = s.turn.streamId { s.removeMessage(live) }
++        s.appendMessage(ChatMessage(id: "stored-row-2-assistant", role: .assistant, parts: [.text("Stored partial")], timestamp: nil, rowId: 2))
++        s.turn.streamId = "stored-row-2-assistant"
++        let text = status == "divergent" ? "Different reply" : "Stored partial extended"
++        let wireStatus = ["divergent", "wrong-row"].contains(status) ? "complete" : status
++        await h.emit([h.event("message.complete", ["text": .string(text), "status": .string(wireStatus),
++            "persisted_turn": ["user_row_id": 1, "final_assistant_row_id": .number(status == "wrong-row" ? 9 : 2)]])])
++        #expect(s.messages.first(where: { $0.id == "stored-row-2-assistant" })?.plainText == (status == "complete" ? text : "Stored partial"))
++        #expect(!s.isRunning)
++    }
++
++    @Test func deletedTerminalDoesNotResurrectABubble() async throws {
++        let h = try ChatHarness(); h.setPage("24", rows: [])
++        let s = h.make(); s.turnEndReadDelay = .seconds(60)
++        defer { s.stopObserving(); s.stopListening() }
++        #expect(await h.open())
++        await h.emit([h.event("message.complete", ["text": "Deleted old reply", "status": "complete", "persisted_turn": ["user_row_id": 1, "final_assistant_row_id": 2]])])
++        #expect(s.messages.isEmpty)
++        #expect(!s.isRunning)
++    }
++}
+diff --git a/Tests/Chat/UserTextProjectionTests.swift b/Tests/Chat/UserTextProjectionTests.swift
+new file mode 100644
+index 0000000..aea15da
+--- /dev/null
++++ b/Tests/Chat/UserTextProjectionTests.swift
+@@ -0,0 +1,159 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@Suite(.serialized) @MainActor struct UserTextProjectionTests {
++    private var full: String { UserTextProjection.autoTag + "\n" + UserTextProjection.autoParagraph + "\n\n" }
++    private var short: String { UserTextProjection.autoTag + "\n\n" }
++    private func row(_ text: String, role: String = "user", id: Int = 1, original: String? = nil, submission: String? = nil, owner: String? = nil) -> JSONValue {
++        var r: [String: JSONValue] = ["role": .string(role), "row_id": .number(Double(id)), "content": .string(text)]
++        var metadata: [String: JSONValue] = [:]
++        if let original { metadata["typed_ask"] = .string(original) }
++        if let submission { metadata["submission_id"] = .string(submission) }
++        if let owner { metadata["gateway_input_owner"] = .string(owner) }
++        if !metadata.isEmpty { r["display_metadata"] = .object(metadata) }
++        return .object(r)
++    }
++
++    @Test func desktopGuideRequiresTheOriginalAsk() {
++        let raw = UserTextProjection.autoTag + "\n" + UserTextProjection.desktopParagraph + "\n\nHello"
++        #expect(Hydration.fold([row(raw, original: "Hello")]).messages.first?.plainText == "Hello")
++        #expect(Hydration.fold([row(raw)]).messages.first?.plainText == raw)
++    }
++
++    @Test func guidanceResourceIsExactlyPinned() throws {
++        let url = try #require(Bundle.main.url(forResource: "ConversationGuidance", withExtension: "txt"))
++        let resource = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
++        #expect(resource == UserTextProjection.autoTag + "\n" + UserTextProjection.autoParagraph)
++    }
++
++    @Test(arguments: [false, true], [false, true]) func mainAndWatchShapes(expanded: Bool, watch: Bool) throws {
++        let caption = "Check the blue kite."
++        let suffix = watch ? "\n\n[Sent from HQ on Apple Watch]" : ""
++        let raw = (expanded ? full : short) + caption + suffix
++        let page = Hydration.fold([row(raw, original: caption), row(raw, role: "assistant", id: 2)])
++        #expect(page.messages.map(\.plainText) == [caption, raw])
++        #expect(SessionLatestRules.latestMessage([row(raw, original: caption)])?.text == caption)
++        let reopened = try TranscriptEntry.decode(TranscriptEntry(messages: page.messages, meta: page.meta, savedAt: Date()).encoded())
++        #expect(reopened.messages.map(\.plainText) == [caption, raw])
++    }
++
++    @Test func completeLiteralTagsAndParagraphsAreNotProvenance() {
++        for raw in [short + "My literal marker.", full + "My literal example.", "I mention [Hermes HQ Auto] here",
++                    "Quote: " + short + "words", "\n" + short + "words", "[Hermes HQ Auto]\nwords",
++                    "[Hermes HQ Auto]\n[Different guidance]\n\nwords",
++                    "[Hermes HQ Auto]\n" + UserTextProjection.autoParagraph + " altered\n\nwords"] {
++            #expect(UserTextProjection.project(raw) == raw)
++            #expect(Hydration.fold([row(raw)]).messages.first?.plainText == raw.trimmingCharacters(in: .whitespacesAndNewlines))
++            #expect(Hydration.fold([row(raw, original: raw)]).messages.first?.plainText == raw.trimmingCharacters(in: .whitespacesAndNewlines))
++        }
++    }
++
++    @Test func nestedCaptionIsNeverReprojectedByHydrationCacheOrLatest() throws {
++        let caption = short + "This is my literal caption."
++        let wrapped = full + caption
++        let page = Hydration.fold([row(wrapped, original: caption)])
++        #expect(page.messages.first?.plainText == caption)
++        let reopened = try TranscriptEntry.decode(TranscriptEntry(messages: page.messages, meta: page.meta, savedAt: Date()).encoded())
++        #expect(reopened.messages.first?.plainText == caption)
++        var projected = try #require(row(wrapped).object)
++        projected["display_content"] = .string(caption)
++        projected["display_metadata"] = ["typed_ask": "This is my literal caption."]
++        #expect(SessionLatestRules.latestMessage([.object(projected)])?.text == "[Hermes HQ Auto] This is my literal caption.")
++    }
++
++    @Test func watchAutoAndThreadComposeWithOneProjectionPerLayer() {
++        let caption = short + "Literal Auto caption inside a thread."
++        let seed = ThreadEnvelope.wrap(caption, history: "user:\nseed")
++        let raw = full + seed + "\n\n[Sent from HQ on Apple Watch]"
++        #expect(Hydration.fold([row(raw, original: seed)], threadFirstUserRow: 1).messages.first?.plainText == caption)
++        #expect(Hydration.fold([row(raw, original: seed)]).messages.first?.plainText == seed)
++        #expect(Hydration.fold([row("first"), row(raw, id: 2, original: seed)], threadFirstUserRow: 1).messages.last?.plainText == seed)
++    }
++
++    @Test(arguments: [false, true], [false, true]) func crossDeviceUsesOnlyServerMetadata(legacy: Bool, nestedLiteral: Bool) throws {
++        let caption = nestedLiteral ? short + "A literal tag 🐈‍⬛." : "Check the blue kite."
++        let prefix = UserTextProjection.autoTag + "\n" + (legacy ? UserTextProjection.legacyAutoParagraph : UserTextProjection.autoParagraph) + "\n\n"
++        let raw = prefix + caption
++        let submission = "hq-local-user-777-424242"
++        let owner = "00000000-0000-5000-8000-000000000001"
++        #expect(AutoProjectionReceipts.originalText(for: raw, submissionID: submission) == nil)
++        let stored = row(raw, submission: submission, owner: owner)
++        #expect(stored["display_metadata"]?.object?.count == 2)
++        let page = Hydration.fold([stored])
++        #expect(page.messages.first?.plainText == caption)
++        #expect(SessionLatestRules.latestMessage([stored])?.text == ChatText.flat(caption))
++        let reopened = try TranscriptEntry.decode(TranscriptEntry(messages: page.messages, meta: page.meta, savedAt: Date()).encoded())
++        #expect(reopened.messages.first?.plainText == caption)
++        // No server metadata means even the complete version-exact example stays literal.
++        #expect(Hydration.fold([row(raw)]).messages.first?.plainText == raw)
++        #expect(Hydration.fold([row(caption, submission: submission, owner: owner)]).messages.first?.plainText == caption)
++        // Exercise the alternate text-key history shape used by older gateways.
++        let textRow: JSONValue = ["role": "user", "text": .string(raw), "display_metadata": stored["display_metadata"]!]
++        #expect(Hydration.fold([textRow]).messages.first?.plainText == caption)
++    }
++
++    @Test func serverMetadataRequiresBothExactIDShapesAndKnownFullGuidance() {
++        let id = "hq-local-user-777-424242", owner = "00000000-0000-5000-8000-000000000001"
++        let raw = full + "Words"
++        for (submission, stamp) in [(id, nil), (nil, owner), ("other-client-777-424242", owner),
++                                    (id + "\n", owner), (id, "demo-owner"), (id, owner + "\n")] as [(String?, String?)] {
++            #expect(Hydration.fold([row(raw, submission: submission, owner: stamp)]).messages.first?.plainText == raw)
++        }
++        for text in [short + "Words", full.replacingOccurrences(of: "Answer quick questions directly.", with: "Different guidance.") + "Words", "Quote: " + raw] {
++            #expect(Hydration.fold([row(text, submission: id, owner: owner)]).messages.first?.plainText == text)
++        }
++        for suffix in ["queued-", "queued-auto-", "queued-inline-", "queued-inline-auto-"] {
++            let queued = "hq-local-user-" + suffix + "00000000-0000-4000-8000-000000000001"
++            #expect(Hydration.fold([row(raw, submission: queued, owner: owner)]).messages.first?.plainText == "Words")
++        }
++        let literal = row(raw, original: raw, submission: id, owner: owner)
++        #expect(Hydration.fold([literal]).messages.first?.plainText == raw)
++        var trusted = row(raw, submission: id, owner: owner).object!
++        trusted["display_content"] = .string(raw)
++        #expect(Hydration.fold([.object(trusted)]).messages.first?.plainText == raw)
++    }
++
++    @Test(arguments: ["Check the blue kite.", "[Hermes HQ Auto]\n\nA literal tag."]) func realAutoAdmissionRestoresOnlyItsOwnOriginalText(caption: String) async throws {
++        let h = try ChatHarness(stored: UUID().uuidString, ready: ["session_authority": true])
++        h.setPage("24", rows: [])
++        let s = h.make()
++        defer { s.stopObserving(); s.stopListening() }
++        try #require(await h.open())
++        s.applyServerQueue(from: ["queue_held": false, "pending": []])
++        h.client.onCall { method, _ in method == "prompt.submit" ? ["status": "started", "user_row_id": 1] : [:] }
++        s.send(caption, mode: .auto)
++        try #require(await waitUntil { h.client.calls("prompt.submit").count == 1 })
++        let params = try #require(h.client.calls("prompt.submit").first?.params)
++        let model = try #require(params["api_text"]?.string)
++        let submission = try #require(params["submission_id"]?.string)
++        // Older gateways stamp typed_ask after expanding api_text. It must not mask
++        // the stronger local admission receipt.
++        let stored = row(model, original: model, submission: submission)
++        #expect(Hydration.fold([stored]).messages.first?.plainText == caption)
++        #expect(SessionLatestRules.latestMessage([stored])?.text == ChatText.flat(caption))
++        #expect(Hydration.fold([row(model, submission: "different-admission")]).messages.first?.plainText == model)
++        #expect(!UserTextProjection.isUnsafePreview(caption))
++        #expect(!SessionSearch.matchSnippet(caption).isEmpty)
++    }
++
++    @Test func admissionReceiptsAreExactBoundedAndSurviveReload() throws {
++        let suite = "q-thread-ctx-tests-" + UUID().uuidString
++        let defaults = try #require(UserDefaults(suiteName: suite))
++        defer { defaults.removePersistentDomain(forName: suite) }
++        let caption = "Żółty latawiec 🐈‍⬛ é"
++        let raw = full + caption
++        AutoProjectionReceipts.record(submissionID: "hq-demo-1", text: caption, modelText: raw, defaults: defaults)
++        let reopened = try #require(UserDefaults(suiteName: suite))
++        #expect(!String(describing: reopened.dictionaryRepresentation()["hq.autoProjectionReceipts.v2"]).contains(caption))
++        #expect(AutoProjectionReceipts.originalText(for: raw, submissionID: "hq-demo-1", defaults: reopened) == caption)
++        #expect(AutoProjectionReceipts.originalText(for: raw, submissionID: "hq-other", defaults: reopened) == nil)
++        #expect(AutoProjectionReceipts.originalText(for: raw + " changed", submissionID: "hq-demo-1", defaults: reopened) == nil)
++        #expect(AutoProjectionReceipts.originalText(for: full + "Different", submissionID: "hq-demo-1", defaults: reopened) == nil)
++        #expect(UserTextProjection.project(raw, originalUserText: caption) == caption)
++        for n in 2...130 {
++            AutoProjectionReceipts.record(submissionID: "hq-demo-\(n)", text: caption, modelText: raw, defaults: defaults)
++        }
++        #expect(AutoProjectionReceipts.originalText(for: raw, submissionID: "hq-demo-1", defaults: defaults) == nil)
++    }
++}
+diff --git a/Tests/Fixtures/chat/thread-context-a.json b/Tests/Fixtures/chat/thread-context-a.json
+new file mode 100644
+index 0000000..96a8af2
+--- /dev/null
++++ b/Tests/Fixtures/chat/thread-context-a.json
+@@ -0,0 +1,12 @@
++{
++  "gateway_version": "1.0.2",
++  "source_commit": "750c82d8c6",
++  "history": {
++    "count": 2,
++    "messages": [
++      {"role":"user","text":"<thread-context>\nEarlier main-chat context (not a new request):\nuser:\nping\n\nassistant:\npong\n</thread-context>\n\nThread image contract check. Reply with one complete sentence.\n\n[Image attached at: /demo/blue.png]\n[screenshot]","timestamp":1797471746.696214,"row_id":219,"display_metadata":{"gateway_input_owner":"demo-owner","submission_id":"demo-submission"}},
++      {"role":"assistant","text":"Obrazek przedstawia jednolity, niebieski kwadrat bez żadnych dodatkowych elementów czy wzorów.","row_id":220}
++    ]
++  },
++  "transcript_user": {"id":219,"session_id":"demo-thread","role":"user","content":"<thread-context>\nEarlier main-chat context (not a new request):\nuser:\nping\n\nassistant:\npong\n</thread-context>\n\nThread image contract check. Reply with one complete sentence.\n\n[Image attached at: /demo/blue.png]\n[screenshot]","api_content":null,"display_kind":null,"display_metadata":{"gateway_input_owner":"demo-owner","submission_id":"demo-submission"},"timestamp":1797471746.696214}
++}
+diff --git a/Tests/Fixtures/chat/thread-context-b.json b/Tests/Fixtures/chat/thread-context-b.json
+new file mode 100644
+index 0000000..599e70d
+--- /dev/null
++++ b/Tests/Fixtures/chat/thread-context-b.json
+@@ -0,0 +1,12 @@
++{
++  "gateway_version": "1.0.5",
++  "source_commit": "e84079c395",
++  "history": {
++    "count": 2,
++    "messages": [
++      {"role":"user","text":"<thread-context>\nEarlier main-chat context (not a new request):\nuser:\nping\n\nassistant:\npong\n</thread-context>\n\nThread image contract check. Reply with one complete sentence.\n\n[Image attached at: /demo/blue.png]\n[screenshot]","timestamp":1797472476.714234,"row_id":176,"display_metadata":{"gateway_input_owner":"demo-owner","submission_id":"demo-submission"}},
++      {"role":"assistant","text":"Załącznik to jednolity niebieski kwadrat bez widocznej treści.","row_id":177}
++    ]
++  },
++  "transcript_user": {"id":176,"session_id":"demo-thread","role":"user","content":"<thread-context>\nEarlier main-chat context (not a new request):\nuser:\nping\n\nassistant:\npong\n</thread-context>\n\nThread image contract check. Reply with one complete sentence.\n\n[Image attached at: /demo/blue.png]\n[screenshot]","api_content":null,"display_kind":null,"display_metadata":{"gateway_input_owner":"demo-owner","submission_id":"demo-submission"},"timestamp":1797472476.714234}
++}

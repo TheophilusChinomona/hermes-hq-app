@@ -81,6 +81,18 @@ const model = createHTTPServer(async (req, res) => {
   await delay(180)
   chunk({ content: 'closes at six.' })
   chunk({}, 'stop')
+  res.write(
+    'data: ' +
+      JSON.stringify({
+        id: 'chatcmpl-fictional',
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: modelID,
+        choices: [],
+        usage: { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19 },
+      }) +
+      '\n\n',
+  )
   res.end('data: [DONE]\n\n')
 })
 const root = await realpath(await mkdtemp(join(tmpdir(), 'hq-claw-')))
@@ -151,7 +163,6 @@ try {
       agents: {
         defaults: {
           workspace,
-          heartbeat: { every: '0m' },
           ...(turn ? { model: { primary: 'hqfixture/' + modelID, fallbacks: [] }, skipBootstrap: true } : {}),
         },
         entries: { main: { name: 'Juniper' } },

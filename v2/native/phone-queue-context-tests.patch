@@ -1,0 +1,37 @@
+--- a/Tests/Chat/ThreadAuthorityTests.swift
++++ b/Tests/Chat/ThreadAuthorityTests.swift
+@@ -8,5 +8,6 @@
+         let text = ThreadSeed.apiText("Which color?", rows: rows)
+         #expect(text.contains("[quoted context]hi[quoted context]"))
+-        #expect(text.hasSuffix("</thread-context>\n\nWhich color?"))
++        #expect(text.hasPrefix("<thread-context v=2 nonce="))
++        #expect(ThreadEnvelope.project(text) == "Which color?")
+     }
+ 
+--- a/Tests/Voice/MemoUploaderTests.swift
++++ b/Tests/Voice/MemoUploaderTests.swift
+@@ -355,5 +355,5 @@
+     }
+ 
+-    @Test func autoMemoPreservesTheHelperReportAndShowsOnePlayableBubble() async throws {
++    @Test func autoMemoPreservesTheHelperReportAndWaitsOnceInTheQueueCard() async throws {
+         let (client, memo) = try setUp()
+         let s = await session(client)
+@@ -364,5 +364,7 @@
+         memos.sendMemo(memo, text: "", attachments: [], mode: .auto)
+         let item = try #require(s.inlineFollowUps.first)
+-        #expect(item.memo == memo && s.queueCardMessages.isEmpty)
++        #expect(item.memo == memo)
++        #expect(s.queueCardMessages.map(\.id) == [item.id])
++        #expect(s.queueCardMessages.first?.memo?.path == memo.path)
+         let chat = ChatViewController(session: s)
+         chat.loadViewIfNeeded()
+@@ -370,7 +372,5 @@
+         model.rebuildAll(chat.input(), syncMessages: 100, oldestShown: nil)
+         let pending = model.allRows.filter { $0.id == item.bubbleID + "|b0" }
+-        #expect(pending.count == 1)
+-        guard case .bubble(let bubble) = pending.first?.kind else { Issue.record("Missing waiting memo"); return }
+-        #expect(bubble.pending && bubble.memo?.path == memo.path)
++        #expect(pending.isEmpty, "A memo waiting in the queue card must not also appear in the transcript.")
+         #expect(client.entries("rpc session.redirect").isEmpty && client.entries("rpc prompt.submit").isEmpty)
+         s.settleFlags()

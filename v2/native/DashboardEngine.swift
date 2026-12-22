@@ -39,6 +39,16 @@ actor DashboardEngine {
     func instructions(_ format: String) throws -> String { try call("tileInstructions", [format]) }
     func liveSource(_ path: String) throws -> String { try call("liveTileSource", [path]) }
 
+    func emailDraft(_ document: DashboardDocument, index: Int, ids: [String],
+                    action: DashboardEmailAction, folder: String) throws -> String {
+        try call("emailDraft", [document.raw, index, ids, action.rawValue, folder])
+    }
+
+    func face(_ raw: String, title: String) throws -> JSONValue? {
+        let result = try call("face", [raw, title])
+        return result.isEmpty ? nil : try JSONValue.parse(Data(result.utf8))
+    }
+
     func document(_ raw: String, json: Bool, title: String) throws -> DashboardDocument? {
         let result = try call("read", [raw, json, title])
         if result.isEmpty { return nil }
@@ -69,6 +79,38 @@ actor DashboardEngine {
         try Task.checkCancellation()
         let box = try AES.GCM.seal(data, using: SymmetricKey(data: bytes))
         return [Data(nonce), Data(box.nonce), Data(salt), box.ciphertext + box.tag].map { $0.base64EncodedString() }
+    }
+}
+
+nonisolated enum DashboardEmailAction: String, Sendable {
+    case trash, file
+}
+
+nonisolated struct DashboardEmailSelection: Equatable {
+    private(set) var index: Int?
+    private(set) var ids: [String] = []
+    var action: DashboardEmailAction?
+    var folder = ""
+
+    mutating func toggle(_ id: String, in section: Int) {
+        guard index == nil || index == section else { return }
+        if let position = ids.firstIndex(of: id) {
+            ids.remove(at: position)
+            if ids.isEmpty { self = Self() }
+        } else {
+            index = section
+            ids.append(id)
+        }
+    }
+
+    var destination: String {
+        action == .file ? folder.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+
+    var folderTooLong: Bool { folder.utf16.count > 120 }
+
+    var canReview: Bool {
+        !ids.isEmpty && (action == .trash || (action == .file && !destination.isEmpty && !folderTooLong))
     }
 }
 
@@ -170,6 +212,7 @@ final class DashboardReading {
     private(set) var generation = 0
     private(set) var failed = false
     private(set) var legacy = false
+    var frame: InteractiveTile.Frame?
     private var failures = 0
     private var attempt = 0
     private var consumers: [UUID: DashboardSource] = [:]
@@ -243,6 +286,7 @@ final class DashboardReading {
     private func reset() {
         cancelLoads()
         document = nil
+        frame = nil
         checked = nil
         failed = false
         failures = 0
@@ -255,8 +299,17 @@ final class DashboardReading {
         return isCurrent()
     }
 
+    var canSelectEmail: Bool {
+        approved && !failed && services?.readOnlyGateway == false &&
+            services?.bots.contains(where: { $0.id == pin.profile && !$0.hidden }) == true && ownsSource
+    }
+
     private var botAvailable: Bool {
         !pin.dashboardLive || services?.bots.contains(where: { $0.id == pin.profile }) == true
+    }
+
+    func permitsDrawing(_ token: Int) -> Bool {
+        legacy && activity.visible && authorized(token)
     }
 
     func authorized(_ token: Int) -> Bool {

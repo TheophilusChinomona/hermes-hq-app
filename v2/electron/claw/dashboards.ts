@@ -234,7 +234,12 @@ function widget(p: Page, b: Board, w: Data) {
               ' in an isolated window. The widget can request its approved capabilities and record state.',
             async () => {
               const current = await verify(p, b)
-              const entry = current.widgets.find((d) => d.name === name)!
+              const matches = current.widgets.filter(
+                (d) => d.name === name && isDeepStrictEqual(d.instanceId, w.instanceId),
+              )
+              const entry = matches.length === 1 ? matches[0] : undefined
+              if (!entry || !sameWidget(w, entry) || !readable(entry))
+                throw Error('This widget changed. Reopen the dashboard.')
               await p.host.widget!(widgetView(p, ref, entry))
               return 'Widget opened.'
             },
@@ -246,7 +251,10 @@ function widget(p: Page, b: Board, w: Data) {
             screen(title, (page) => {
               const latest = async () => {
                 const current = await snapshot(page, ref)
-                const entry = current.widgets.find((d) => d.name === name)
+                const matches = current.widgets.filter(
+                  (d) => d.name === name && isDeepStrictEqual(d.instanceId, w.instanceId),
+                )
+                const entry = matches.length === 1 ? matches[0] : undefined
                 if (!entry || !sameWidget(w, entry) || !readable(entry))
                   throw Error('This widget changed. Reopen the dashboard.')
                 for (const block of blocks(entry)) page.group(text(block.title) || title, report(page, block))

@@ -19,7 +19,8 @@ function generatedDesign(html: string) {
     try{
       const data=parseDashboard(native[1])
       if(data.cards.length&&dashboardFile(data,data.cards[0].title)===html){
-        const structure=data.cards.map(card=>[card.kind,card.title,'shape' in card&&card.shape,'style' in card&&card.style])
+        const structure=data.cards.map(card=>[card.kind,card.title,'shape' in card&&card.shape,'style' in card&&card.style,
+          ...('mailbox' in card ? [card.selection, card.mailbox] : [])])
         return digest(JSON.stringify(structure)).slice(0,20)
       }
     }catch{/* Keep externally authored pages on the original markup hash. */}

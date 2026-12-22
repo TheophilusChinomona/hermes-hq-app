@@ -121,10 +121,59 @@ test('billing search opens Usage and only shows plan details supplied by the pro
   await page.screenshot({ path: 'test-results/settings-usage.png', scale: 'css' })
 })
 
+test('OpenRouter shows uncapped credits in the rail and Usage settings for the selected session', async ({
+  hq: { page, server },
+}) => {
+  const answer = server.answer.bind(server)
+  let amount = '$12.34'
+  server.answer = (profile, method, params) => {
+    if (profile !== 'jasper') return answer(profile, method, params)
+    if (method === 'session.resume') {
+      const base = answer(profile, method, params) as { info: Record<string, unknown> }
+      return { ...base, info: { ...base.info, provider: 'openrouter' } }
+    }
+    if (method === 'model.options') return {
+      provider: 'openrouter',
+      providers: [{ slug: 'openrouter', name: 'OpenRouter', models: ['studio'], authenticated: true }],
+    }
+    if (method === 'session.account_usage') return {
+      nous_route: false,
+      lines: ['Provider: openrouter', 'Credits balance: ' + amount, 'API key usage: $7.66 total • $0.20 today'],
+    }
+    return answer(profile, method, params)
+  }
+  await jasper(page)
+  const meter = page.locator('.limit-stack').getByRole('button', { name: /OpenRouter/ })
+  await expect(meter).toHaveAccessibleName(/OpenRouter.*\$12\.34/)
+  await expect(meter.locator('circle.limit-arc')).toHaveCount(0)
+  await meter.click()
+  const panel = page.locator('.limit-providers')
+  await expect(panel).toContainText('$12.34 credits left')
+  await expect(panel).toContainText('$7.66 spent on this key • $0.20 today')
+  const reads = () => server.calls.filter((call) => call.method === 'session.account_usage')
+  expect(reads().map((call) => [call.profile, call.params.session_id])).toEqual([['jasper', 'jasper-main']])
+  amount = '$0.00'
+  await page.getByRole('button', { name: 'Refresh usage limits' }).click()
+  await expect(panel).toContainText('$0.00 credits left')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  const search = page.getByRole('dialog', { name: 'Search' }).getByRole('combobox')
+  await search.fill('OpenRouter')
+  await search.press('Enter')
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await expect(settings.getByText('$0.00 credits left')).toBeVisible()
+  await expect(settings.getByText(/spent on this key/)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.getByTitle('Atlas', { exact: true }).click()
+  await expect(meter).toHaveCount(0)
+  expect(reads().every((call) => call.profile === 'jasper')).toBe(true)
+})
+
 test('Usage settings displays allowances from non-Nous providers when reported by the catalog', async ({
   hq: { page, server },
 }) => {
-  await jasper(page)
+  // Install the catalog before the first read. A key without limits no
+  // longer schedules a second read that could pick up a late fixture.
   const answer = server.answer.bind(server)
   server.answer = (profile, method, params) => {
     if (method === 'usage.bars') return { available: false }
@@ -144,6 +193,7 @@ test('Usage settings displays allowances from non-Nous providers when reported b
     }
     return answer(profile, method, params)
   }
+  await jasper(page)
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   const input = page.getByRole('dialog', { name: 'Search' }).getByRole('combobox')
   await input.fill('billing')

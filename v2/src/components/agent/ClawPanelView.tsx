@@ -1,8 +1,11 @@
+import { allowance } from '../../shared/allowance'
+import { useUsageDirection } from '../useUsage'
 import { windowHidden } from '../../windowVisibility'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ChevronLeft, RefreshCw, Search } from 'lucide-react'
+import { useHQ } from '../../store'
 import { errorText } from '../../shared/identity'
 import {
   clawTools,
@@ -31,7 +34,15 @@ function CheckList({
   change: (v: string) => void
 }) {
   const [filter, find] = useState('')
-  const chosen = new Set<number>(JSON.parse(value || '[]'))
+  const chosen = new Set<number>()
+  try {
+    const parsed: unknown = JSON.parse(value || '[]')
+    if (Array.isArray(parsed)) {
+      for (const n of parsed) if (typeof n === 'number' && Number.isInteger(n)) chosen.add(n)
+    }
+  } catch {
+    /* Fall back to empty selection on malformed draft JSON. */
+  }
   const items = field.choices || []
   const groups = new Map<string, number[]>()
   for (const [i, item] of items.entries()) {
@@ -154,6 +165,7 @@ function SessionBars({ bars }: { bars: NonNullable<ClawRow['bars']> }) {
         onPointerMove={(e) => {
           if (e.pointerType !== 'mouse') return
           const r = e.currentTarget.getBoundingClientRect()
+          if (r.width <= 0) return
           pick(
             Math.max(
               0,
@@ -197,8 +209,19 @@ function FilePreview({ value }: { value: string }) {
     </div>
   )
 }
-function Field({ field, value, change }: { field: ClawField; value: string; change: (v: string) => void }) {
-  const [preview, showPreview] = useState(false)
+function Field({
+  field,
+  value,
+  change,
+  preview,
+  onTogglePreview,
+}: {
+  field: ClawField
+  value: string
+  change: (v: string) => void
+  preview: boolean
+  onTogglePreview: () => void
+}) {
   const { label, help, kind } = field
   if (kind === 'checklist') return <CheckList field={field} value={value} change={change} />
   if (kind === 'toggle')
@@ -238,6 +261,7 @@ function Field({ field, value, change }: { field: ClawField; value: string; chan
         {kind === 'long' ? (
           <textarea
             {...props}
+            data-field={field.markdown ? field.key : undefined}
             spellCheck={!field.private}
             className={field.private ? 'field private-entry' : 'field'}
             hidden={preview}
@@ -257,7 +281,7 @@ function Field({ field, value, change }: { field: ClawField; value: string; chan
             type="button"
             className="secondary"
             aria-pressed={preview}
-            onClick={() => showPreview(!preview)}
+            onClick={onTogglePreview}
           >
             {preview ? 'Write' : 'Preview Markdown'}
           </button>
@@ -277,6 +301,7 @@ type Props = {
   protect: FeatureProps['protect']
 }
 export function ClawPanelView({ section, profile, sessionKey, lock, protect }: Props) {
+  const mac = useHQ((s) => s.host?.platform === 'darwin')
   const [panel, display] = useState<ClawPanel>()
   const [busy, wait] = useState(true)
   const [error, fail] = useState('')
@@ -285,41 +310,49 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
   const [filter, find] = useState('')
   const [control, choose] = useState<ClawAction>()
   const [values, fill] = useState<Record<string, string>>({})
+  const [previews, setPreviews] = useState<Record<string, boolean>>({})
   const [review, show] = useState<ClawReview>()
   const [progress, report] = useState('')
   const [notice, notify] = useState('')
-  const active = useRef(false)
+  const mounted = useRef(0)
+  const reqSeq = useRef(0)
+  const inFlight = useRef(0)
+  const livePage = useRef<string | undefined>(undefined)
+  const pendingRelease = useRef<{ page: string; profile: string } | undefined>(undefined)
   const ref = useRef<HTMLDivElement>(null)
   const frame = useRef<string>(undefined)
-  const held = useRef(false)
   const passive = useRef(false)
   const title = panel?.title || clawTools[section]
   const editing = !!control || !!review
-  const close = (page: string) =>
-    void window.hq.call('clawTool', { profile, page, action: 'close' }).catch(() => {})
+  const close = (page: string, targetProfile = profile) =>
+    void window.hq.call('clawTool', { profile: targetProfile, page, action: 'close' }).catch(() => {})
   const reset = () => {
     choose(undefined)
     show(undefined)
     fill({})
+    setPreviews({})
   }
-  async function run(input: ClawInput, background = false) {
-    if (held.current) return
+  async function run(input: ClawInput, background = false, epoch = mounted.current) {
+    if (epoch !== mounted.current || inFlight.current !== 0) return
+    const reqId = ++reqSeq.current
+    inFlight.current = reqId
     stop(false)
     report('')
-    held.current = true
     passive.current = background
     wait(true)
     fail('')
     notify('')
     try {
       const result = await window.hq.call('clawTool', input)
-      if (!active.current) {
-        if (result.panel) close(result.panel.id)
+      if (epoch !== mounted.current) {
+        if (result.panel) close(result.panel.id, input.profile)
         return
       }
       if (result.panel) {
-        display(background ? { ...result.panel, notice: panel?.notice } : result.panel)
-        frame.current = result.panel.id
+        const nextPanel = result.panel
+        display((prev) => (background ? { ...nextPanel, notice: prev?.notice } : nextPanel))
+        frame.current = nextPanel.id
+        livePage.current = nextPanel.live ? nextPanel.id : undefined
         if (input.action !== 'refresh') {
           find('')
           pause(false)
@@ -329,36 +362,69 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
       else if (result.notice) {
         notify(result.notice)
         display(undefined)
+        frame.current = undefined
+        livePage.current = undefined
         reset()
       }
     } catch (e) {
-      if (!active.current) return
+      if (epoch !== mounted.current) return
       if (input.action === 'confirm') {
         if (control && !control.fields.some((f) => f.private || f.kind === 'secret')) show(undefined)
         else reset()
       }
       // A live view has ended. Unlock the sections and offer to reopen this one.
-      if (input.action === 'back' && panel?.live) display(undefined)
+      if (input.action === 'back')
+        display((prev) => {
+          if (!prev?.live) return prev
+          frame.current = undefined
+          livePage.current = undefined
+          return undefined
+        })
       fail(errorText(e))
     } finally {
-      held.current = false
-      if (active.current) wait(false)
+      if (inFlight.current === reqId) inFlight.current = 0
+      if (epoch === mounted.current) {
+        const release = pendingRelease.current
+        pendingRelease.current = undefined
+        if (release && release.page === livePage.current) {
+          void run({ profile: release.profile, action: 'back', page: release.page }, false, epoch)
+          return
+        }
+        wait(false)
+      }
     }
   }
   useEffect(
     () =>
       window.hq.listen((event) => {
-        if (event.kind === 'clawProgress' && event.profile === profile && held.current) report(event.detail)
+        if (event.kind === 'clawProgress' && event.profile === profile && inFlight.current !== 0)
+          report(event.detail)
       }),
     [profile],
   )
   const start = () => run({ action: 'page', section, profile, sessionKey })
   useEffect(() => {
-    active.current = true
-    void start()
+    const epoch = ++mounted.current
+    const currentProfile = profile
+    frame.current = undefined
+    livePage.current = undefined
+    inFlight.current = 0
+    pendingRelease.current = undefined
+    display(undefined)
+    reset()
+    fail('')
+    notify('')
+    find('')
+    pause(false)
+    void run({ action: 'page', section, profile: currentProfile, sessionKey }, false, epoch)
     return () => {
-      active.current = false
-      if (frame.current) close(frame.current)
+      mounted.current++
+      const openPage = frame.current
+      frame.current = undefined
+      livePage.current = undefined
+      inFlight.current = 0
+      pendingRelease.current = undefined
+      if (openPage) close(openPage, currentProfile)
     }
   }, [profile, section, sessionKey])
   useLayoutEffect(() => {
@@ -371,10 +437,17 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
   }, [editing, busy, lock, protect, panel?.live])
   useEffect(() => {
     if (!panel?.live) return
+    const targetPage = panel.id
+    const targetProfile = profile
     return window.hq.listen((event) => {
-      if (event.kind === 'releaseTools') void run({ profile, action: 'back', page: panel.id })
+      if (event.kind !== 'releaseTools') return
+      if (inFlight.current !== 0) {
+        pendingRelease.current = { profile: targetProfile, page: targetPage }
+        return
+      }
+      void run({ profile: targetProfile, action: 'back', page: targetPage })
     })
-  }, [panel?.id])
+  }, [panel?.id, panel?.live, profile])
   useEffect(() => {
     if (paused || busy || editing || error || !panel?.refreshAfter) return
     function refresh() {
@@ -406,7 +479,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
       window.clearInterval(timer)
       window.clearTimeout(pending)
     }
-  }, [panel, paused, busy, editing, error])
+  }, [panel, profile, paused, busy, editing, error])
   useEffect(() => {
     if (passive.current && !editing) return
     if (!editing && !panel) return
@@ -444,7 +517,12 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
   function item(entry: ClawRow, i: number) {
     const actions = entry.actions || []
     const primary =
-      actions.length === 1 && !entry.body && !entry.bars && !entry.audio && !actions[0].edit
+      actions.length === 1 &&
+      !entry.diagnostics &&
+      !entry.body &&
+      !entry.bars &&
+      !entry.audio &&
+      !actions[0].edit
         ? actions[0]
         : undefined
     return (
@@ -487,10 +565,13 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
     )
   }
   const query = filter.trim().toLowerCase()
+  const direction = useUsageDirection()
   const groups = panel?.groups
     .map((group) => ({
       ...group,
-      rows: group.rows.filter(
+      rows: group.rows.map(entry => entry.allowanceLeft == null ? entry : {
+        ...entry, detail: allowance(entry.allowanceLeft, Number.isInteger(entry.allowanceLeft) ? 0 : 1, direction).text,
+      }).filter(
         (entry) =>
           !query ||
           [group.title, entry.title, entry.detail, entry.body, ...(entry.actions || []).map((a) => a.label)]
@@ -585,7 +666,9 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
                     {label}
                   </Row>
                 ))}
-                {review.sensitive && <Row>Requires approval on this Mac.</Row>}
+                {review.sensitive && (
+                  <Row>{mac ? 'Requires approval on this Mac.' : 'Requires approval on this computer.'}</Row>
+                )}
               </Section>
               <div className="claw-actions">
                 <button className="secondary" onClick={cancel}>
@@ -603,8 +686,22 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
             </>
           ) : control ? (
             <form
+              noValidate
               onSubmit={(e) => {
                 e.preventDefault()
+                const form = e.currentTarget
+                const hiddenInvalid = [...form.querySelectorAll<HTMLTextAreaElement>('textarea[data-field]')]
+                  .filter((el) => el.hidden && !el.validity.valid)
+                  .map((el) => el.dataset.field!)
+                if (hiddenInvalid.length) {
+                  setPreviews((prev) => ({
+                    ...prev,
+                    ...Object.fromEntries(hiddenInvalid.map((k) => [k, false])),
+                  }))
+                  requestAnimationFrame(() => form.reportValidity())
+                  return
+                }
+                if (!form.reportValidity()) return
                 submit(control, values)
               }}
             >
@@ -615,6 +712,10 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
                     key={field.key}
                     field={field}
                     value={values[field.key]}
+                    preview={!!previews[field.key]}
+                    onTogglePreview={() =>
+                      setPreviews((prev) => ({ ...prev, [field.key]: !prev[field.key] }))
+                    }
                     change={(v) => fill({ ...values, [field.key]: v })}
                   />
                 ))}

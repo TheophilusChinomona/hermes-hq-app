@@ -21,7 +21,10 @@ const policy = [
 
 const shell = `<!doctype html><meta charset="utf-8"><script>
   addEventListener('message', function receive(event) {
-    if (event.source !== parent || typeof event.data !== 'string') return
+    if (event.source !== parent) return
+    const preview = typeof event.data?.tile === 'string'
+    const html = preview ? event.data.tile : event.data
+    if (typeof html !== 'string') return
     removeEventListener('message', receive)
     // Keep the response policy and opaque origin when replacing the parser.
     document.open()
@@ -43,7 +46,16 @@ const shell = `<!doctype html><meta charset="utf-8"><script>
         e.stopImmediatePropagation()
       }
     }, true)
-    document.write(event.data)
+    if (preview) {
+      setTimeout(() => {
+        const body = document.body
+        if (!body || (!body.querySelector('svg > *,canvas,img') &&
+            /^(?:loading(?: (?:tile|data))?[. …]*)?$/i.test(body.innerText.trim()))) {
+          parent.postMessage('hq-page-empty', '*')
+        }
+      }, 1500)
+    }
+    document.write(html)
     document.close()
   })
 </script>`

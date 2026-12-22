@@ -1,3 +1,5 @@
+import { allowance, usageTitle, type UsageDirection } from '../shared/allowance'
+import { useUsageDirection } from './useUsage'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpDown, CalendarDays, Clock3, RefreshCw, X } from 'lucide-react'
@@ -15,14 +17,7 @@ const resetDate = new Intl.DateTimeFormat(undefined, {
   timeZoneName: 'short',
 })
 
-function percentage(n: number, precision: number) {
-  const text = n.toFixed(precision)
-  if (n > 0 && Number(text) === 0) return precision ? '<0.1%' : '<1%'
-  if (n < 100 && Number(text) === 100) return precision ? '>99.9%' : '>99%'
-  return text + '%'
-}
-
-function tone(group: ProviderLimits, left: number) {
+export function tone(group: ProviderLimits, left: number) {
   return 100 - left >= group.danger ? 'low' : 100 - left >= group.warn ? 'warning' : 'normal'
 }
 
@@ -36,12 +31,13 @@ function windowName(w: Allowance) {
   return w.label + (w.modelOnly ? ' · Model limit' : '')
 }
 
-function summary(group: ProviderLimits) {
-  const limits = group.windows.map((w) => windowName(w) + ' ' + percentage(w.left, group.precision) + ' left')
+function summary(group: ProviderLimits, direction: UsageDirection) {
+  const limits = group.windows.map((w) => windowName(w) + ' ' + allowance(w.left, group.precision, direction).text)
   return [name(group), group.status, ...limits, group.balance].filter(Boolean).join(' · ')
 }
 
 function Rings({ groups }: { groups: ProviderLimits[] }) {
+  const direction = useUsageDirection()
   const group = groups[0]
   const more = groups.length > 1
   const main = !more && !group.status && primaryWindow(group)
@@ -65,11 +61,12 @@ function Rings({ groups }: { groups: ProviderLimits[] }) {
       >
         {drawn.length ? (
           drawn.reverse().map((w, i) => {
+            const { fill } = allowance(w.left, group.precision, direction)
             const radius = 15.75 - i * 4.25
             return (
               <g key={i} data-tone={tone(group, w.left)}>
                 <circle className="limit-track" cx="17" cy="17" r={radius} />
-                {w.left > 0 && (
+                {fill > 0 && (
                   <circle
                     className="limit-arc"
                     cx="17"
@@ -77,7 +74,7 @@ function Rings({ groups }: { groups: ProviderLimits[] }) {
                     r={radius}
                     pathLength="100"
                     strokeLinecap="round"
-                    strokeDasharray={w.left + ' 100'}
+                    strokeDasharray={fill + ' 100'}
                   />
                 )}
               </g>
@@ -133,7 +130,7 @@ export function usageAccounts(groups: ProviderLimits[]) {
 
 type Account = ReturnType<typeof usageAccounts>[number]
 
-function Segments({ left }: { left: number }) {
+function Segments({ fill }: { fill: number }) {
   const id = useId()
   return (
     <svg className="limit-ticks" viewBox="0 0 168 14" preserveAspectRatio="none" aria-hidden="true">
@@ -151,13 +148,14 @@ function Segments({ left }: { left: number }) {
       </defs>
       <g mask={'url(#' + id + '-mask)'}>
         <rect width="100%" height="14" fill="currentColor" opacity="0.14" />
-        <rect className="limit-fill" width={left + '%'} height="14" fill={'url(#' + id + '-color)'} />
+        <rect className="limit-fill" width={fill + '%'} height="14" fill={'url(#' + id + '-color)'} />
       </g>
     </svg>
   )
 }
 
 function MeterSummary({ group }: { group: ProviderLimits }) {
+  const direction = useUsageDirection()
   return (
     <>
       <span className="limit-brand">
@@ -165,15 +163,18 @@ function MeterSummary({ group }: { group: ProviderLimits }) {
         <span>{name(group)}</span>
       </span>
       <span className="limit-readings">
-        {group.windows.map((w, i) => (
-          <span key={i} className="limit-reading" data-tone={tone(group, w.left)}>
-            <span>{windowName(w)}</span>
-            <Segments left={w.left} />
-            <strong>
-              {percentage(w.left, group.precision)}<span className="sr-only"> left</span>
-            </strong>
-          </span>
-        ))}
+        {group.windows.map((w, i) => {
+          const reading = allowance(w.left, group.precision, direction)
+          return (
+            <span key={i} className="limit-reading" data-tone={tone(group, w.left)}>
+              <span>{windowName(w)}</span>
+              <Segments fill={reading.fill} />
+              <strong>
+                {reading.percent}<span className="sr-only"> {direction}</span>
+              </strong>
+            </span>
+          )
+        })}
         {group.notes.map((note, i) => (
           <span key={i} className="limit-note">
             {note.label}
@@ -220,6 +221,7 @@ function UsageOverview({
   loading: boolean
   close: () => void
 }) {
+  const direction = useUsageDirection()
   const [lowest, sort] = useState(false)
   const [choice, choose] = useState<string | undefined>(() =>
     accounts.length === 1 && accounts[0].item.windows.length ? accounts[0].key : undefined,
@@ -255,10 +257,10 @@ function UsageOverview({
   return (
     <>
       <header>
-        <h3>Usage remaining</h3>
+        <h3>{usageTitle(direction)}</h3>
         {accounts.length > 1 && (
           <button type="button" className="limit-sort" aria-pressed={lowest} onClick={() => sort(!lowest)}>
-            <ArrowUpDown size={15} aria-hidden="true" /> Lowest first
+            <ArrowUpDown size={15} aria-hidden="true" /> {direction === 'left' ? 'Lowest first' : 'Most used first'}
           </button>
         )}
         <Button
@@ -313,7 +315,9 @@ function UsageOverview({
 function AllowanceRow({ group, window: w, now }: { group: ProviderLimits; window: Allowance; now: number }) {
   const [exact, setExact] = useState(false)
   const { left, resetsAt } = w
-  const used = percentage(100 - left, group.precision) + ' used'
+  const used = allowance(left, group.precision, 'used').text
+  const direction = useUsageDirection()
+  const detail = direction === 'used' ? w.usedDetail ?? w.detail : w.detail
   const ResetIcon = exact ? CalendarDays : Clock3
   const reading = (
     <>
@@ -329,7 +333,7 @@ function AllowanceRow({ group, window: w, now }: { group: ProviderLimits; window
         )}
         <span>{used}</span>
       </span>
-      {w.detail && <span className="limit-meta">{w.detail}</span>}
+      {detail && <span className="limit-meta">{detail}</span>}
     </>
   )
   const attributes = { className: 'limit-allowance', 'data-tone': tone(group, left) }
@@ -390,6 +394,7 @@ export function ProviderDetails({
   mode: 'preview' | 'single'
   now: number
 }) {
+  const direction = useUsageDirection()
   const detailed = mode === 'single'
   return (
     <section className="limit-provider">
@@ -405,19 +410,22 @@ export function ProviderDetails({
       ))}
       {group.windows.map((w, i) => {
         const reset = w.resetsAt != null ? 'Resets ' + resetDate.format(w.resetsAt) : ''
-        const used = percentage(100 - w.left, group.precision) + ' used'
+        const reading = allowance(w.left, group.precision, direction)
+        const other = allowance(w.left, group.precision, direction === 'used' ? 'left' : 'used').text
+        const detail = direction === 'used' ? w.usedDetail ?? w.detail : w.detail
         return (
           <div className="limit-window" key={i} data-tone={tone(group, w.left)}>
             <span className="limit-label">{windowName(w)}</span>
-            <progress value={w.left} max={100} aria-label={w.label + ' remaining'} title={used} />
+            <progress value={reading.fill} max={100} aria-label={w.label + (direction === 'used' ? ' used' : ' remaining')}
+              aria-valuetext={reading.text} title={other} />
             {w.resetsAt != null && (
               <time title={reset} aria-label={reset} dateTime={new Date(w.resetsAt).toISOString()}>
                 {timeLeft(w.resetsAt, now)}
               </time>
             )}
-            <strong>{percentage(w.left, group.precision)} left</strong>
+            <strong>{reading.text}</strong>
             {detailed && (
-              <div className="limit-meta">{[used, w.detail, reset].filter(Boolean).join(' · ')}</div>
+              <div className="limit-meta">{[other, detail, reset].filter(Boolean).join(' · ')}</div>
             )}
           </div>
         )
@@ -441,6 +449,7 @@ export function UsageMeter({
   reload: () => void
 }) {
   const id = useId()
+  const direction = useUsageDirection()
   const trigger = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const focused = useRef<HTMLElement | null>(null)
@@ -516,7 +525,7 @@ export function UsageMeter({
         popoverTarget={id}
         aria-haspopup="dialog"
         aria-expanded={mode !== 'closed'}
-        aria-label={single ? summary(groups[0]) : title}
+        aria-label={single ? summary(groups[0], direction) : title}
         onPointerEnter={(e) => {
           if (e.pointerType === 'mouse') preview()
         }}
@@ -540,7 +549,7 @@ export function UsageMeter({
             id={id}
             popover="auto"
             role="dialog"
-            aria-label={pinned ? 'Usage remaining' : title}
+            aria-label={pinned ? usageTitle(direction) : title}
             ref={popup}
             onFocus={(e) => {
               focused.current = e.target

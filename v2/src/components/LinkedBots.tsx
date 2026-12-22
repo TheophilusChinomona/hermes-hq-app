@@ -80,6 +80,7 @@ export function LinkedBotsDialog({
   close: () => void
 }) {
   const saved = useHQ((s) => s.linkedBots)
+  const mac = useHQ((s) => s.host?.platform === 'darwin')
   const visibility = useHQ((s) => s.prefs.botVisibility)
   const [query, search] = useState('')
   const [login, signIn] = useState<'hermes' | 'openclaw'>()
@@ -137,10 +138,12 @@ export function LinkedBotsDialog({
     if (closing && !pending.length) close()
   }, [closing, pending.length, close])
   function done() {
+    if (closing) return
     if (pending.length) finish(true)
     else close()
   }
   function updateLinks(change: LinkChange) {
+    if (closing) return
     // Reflect taps immediately without disabling a focused switch. Serialize
     // writes so a quick on/off pair also reaches secure storage in that order.
     queue((prior) => [...prior, change])
@@ -203,7 +206,14 @@ export function LinkedBotsDialog({
           <Row
             className="gateway-description"
             detail="Include future Bots. Turn off to return to your individual choices."
-            right={<Toggle label={'All Bots from ' + source.name} on={all} change={(on) => change(on)} />}
+            right={
+              <Toggle
+                label={'All Bots from ' + source.name}
+                on={all}
+                disabled={closing}
+                change={(on) => change(on)}
+              />
+            }
           >
             All Bots
           </Row>
@@ -217,7 +227,7 @@ export function LinkedBotsDialog({
               <Toggle
                 label={bot.name + ' · @' + bot.profile + ' · ' + source.name}
                 on={all || selected.has(bot.profile)}
-                disabled={all}
+                disabled={all || closing}
                 change={(on) => change(on, bot.profile)}
               />
             }
@@ -256,14 +266,18 @@ export function LinkedBotsDialog({
           aria-label="Search Bots and gateways"
         />
         <p className="hint">
-          Add Bots to {name} on this Mac. You can chat here while each Bot stays on its original gateway.
+          Add Bots to {name} on this {mac ? 'Mac' : 'computer'}. You can chat here while each Bot stays on its original gateway.
           {visibility &&
             visibility !== 'all' &&
             ' Your sidebar is filtered. Use Search or show all Bots to find linked Bots.'}
         </p>
         <div className="gateway-options">
           <span role="status">{checking ? 'Checking gateways…' : 'Saved gateways'}</span>
-          <button className="link" onClick={() => reload((n) => n + 1)} disabled={!!pending.length}>
+          <button
+            className="link"
+            onClick={() => reload((n) => n + 1)}
+            disabled={!!pending.length || closing}
+          >
             Refresh
           </button>
         </div>
@@ -277,10 +291,18 @@ export function LinkedBotsDialog({
           </p>
         )}
         <Section title="Connect another gateway">
-          <Row icon={Plus} action={() => signIn('openclaw')}>
+          <Row
+            icon={Plus}
+            className={closing ? 'muted' : undefined}
+            action={closing ? undefined : () => signIn('openclaw')}
+          >
             Connect to OpenClaw
           </Row>
-          <Row icon={Plus} action={() => signIn('hermes')}>
+          <Row
+            icon={Plus}
+            className={closing ? 'muted' : undefined}
+            action={closing ? undefined : () => signIn('hermes')}
+          >
             Add Hermes gateway
           </Row>
         </Section>

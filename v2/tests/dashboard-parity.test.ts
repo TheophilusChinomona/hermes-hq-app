@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import {
   dashboardFile,
+  emailDraft,
   parseDashboard,
   nativeFormats,
   tileInstructions,
@@ -36,6 +37,12 @@ test('the iOS app bundle accepts the desktop formats and rejects unsafe document
       { kind: 'trend', value: 5, points: [2, 3, 5] },
       { kind: 'progress', value: 3, max: 5, shape: 'ring' },
       { kind: 'list', items },
+      {
+        kind: 'list',
+        selection: 'email',
+        mailbox: 'studio@example.com',
+        items: [{ id: 'id-42', label: 'Print shop', value: 'Receipt' }],
+      },
       { kind: 'status', items },
       { kind: 'metrics', items },
       { kind: 'chart', points: [3, 2, -1], style: 'line' },
@@ -53,6 +60,16 @@ test('the iOS app bundle accepts the desktop formats and rejects unsafe document
     const value = bridge.read(file, json, 'Test')
     assert.deepEqual(JSON.parse(value), canonical)
     const report = bridge.report(value)
+    assert.match(report, /Print shop/)
+    assert.doesNotMatch(report, /id-42|<input|<button/)
+    const index = doc.cards.findIndex((c) => 'selection' in c)
+    for (const action of ['trash', 'file'] as const) {
+      assert.equal(
+        bridge.emailDraft(value, index, ['id-42'], action, 'Receipts'),
+        emailDraft(doc.cards[index], ['id-42'], action, 'Receipts'),
+      )
+    }
+    assert.throws(() => bridge.emailDraft(value, index, ['missing'], 'trash', ''))
     assert.ok(!report.includes('<script>'))
     for (const card of doc.cards) {
       assert.ok(report.includes(`data-kind="${card.kind}" data-hq-tone="${tileTones[card.kind]}"`))

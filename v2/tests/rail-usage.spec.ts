@@ -32,19 +32,37 @@ test('the first warm catalog fills the rail while a separate provider is still l
     if (profile !== 'jasper' || method !== 'model.options') return answer(profile, method, params)
     if (params.picker_usage) return pending.promise
     const usage = ++reads === 1 ? undefined : { windows: [{ label: 'Session', used_percent: 28 }] }
-    return { providers: [{ slug: 'openai', name: 'OpenAI', models: ['demo'], usage }, ...plan().providers] }
+    return { providers: [{ slug: 'openai-codex', name: 'Codex', models: ['demo'], usage }, ...plan().providers] }
   }
   await page.clock.install()
   await jasper(page)
   await expect.poll(() => counts(server)).toEqual([1, 1, 1])
   await page.clock.fastForward(1100)
   const rail = page.locator('.limit-stack')
-  await expect(rail.getByRole('button', { name: /OpenAI.*72% left/ })).toBeVisible({ timeout: 2000 })
+  await expect(rail.getByRole('button', { name: /Codex.*72% left/ })).toBeVisible({ timeout: 2000 })
   expect(counts(server)).toEqual([2, 1, 1])
   pending.resolve(plan(33))
   await expect(rail.getByRole('button', { name: /studio.*67% left/ })).toBeVisible()
   await page.clock.fastForward(12_000)
   expect(counts(server)).toEqual([2, 1, 1])
+})
+
+test('a missing Claude reading and a key without a quota do not schedule extra reads', async ({
+  hq: { page, server },
+}) => {
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (profile !== 'jasper' || method !== 'model.options') return answer(profile, method, params)
+    return { providers: [
+      { slug: 'anthropic', name: 'Claude', authenticated: true, models: ['demo'] },
+      { slug: 'openai', name: 'OpenAI', authenticated: true, models: ['demo'] },
+    ] }
+  }
+  await page.clock.install()
+  await jasper(page)
+  await expect(page.locator('.limit-stack').getByRole('button', { name: /Claude.*Limits unavailable/ })).toBeVisible()
+  await page.clock.fastForward(12_000)
+  expect(counts(server)).toEqual([1, 0, 1])
 })
 
 test('rail joins pending reads and keeps a warm reading during chat resume', async ({

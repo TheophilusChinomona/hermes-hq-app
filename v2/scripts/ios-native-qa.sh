@@ -113,7 +113,16 @@ fi
 if [[ "${HQ_SIM_MEMO:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/memo.txt
 fi
-if [[ "${HQ_SIM_MORE:-0}" == usage || "${HQ_SIM_MORE:-0}" == usage-empty ]]; then
+if [[ "${HQ_SIM_MORE:-0}" == watcher ]]; then
+  touch UITests/task-watcher.txt
+  export HQ_SIM_MORE=1
+fi
+if [[ "${HQ_SIM_MORE:-0}" == limits ]]; then
+  touch UITests/limits.txt
+  export HQ_SIM_MORE=usage
+fi
+if [[ "${HQ_SIM_MORE:-0}" == usage || "${HQ_SIM_MORE:-0}" == usage-empty || "${HQ_SIM_MORE:-0}" == usage-openrouter ]]; then
+  if [[ "$HQ_SIM_MORE" == usage-openrouter ]]; then touch UITests/usage-openrouter.txt; fi
   if [[ "$HQ_SIM_MORE" == usage-empty ]]; then touch UITests/usage-empty.txt; fi
   touch UITests/usage-placement.txt
   export HQ_SIM_MORE=1
@@ -142,7 +151,11 @@ fi
 if [[ "${HQ_SIM_TOOLBARS:-0}" == 1 ]]; then
   touch UITests/toolbars.txt
 fi
-if [[ -f UITests/toolbars.txt || "${HQ_SIM_PAGE_INPUTS:-0}" == 1 || "${HQ_SIM_PAGE_INPUTS:-0}" == toggle || "${HQ_SIM_MAIN_BOT:-0}" == 1 ]]; then
+if [[ "${HQ_SIM_TASK_HELP:-0}" == 1 || "${HQ_SIM_TASK_HELP:-0}" == saved ]]; then
+  touch UITests/task-help.txt
+  if [[ "$HQ_SIM_TASK_HELP" == saved ]]; then touch UITests/saved-task.txt; fi
+fi
+if [[ -f UITests/toolbars.txt || -f UITests/task-help.txt || "${HQ_SIM_PAGE_INPUTS:-0}" == 1 || "${HQ_SIM_PAGE_INPUTS:-0}" == toggle || "${HQ_SIM_MAIN_BOT:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/page-inputs.txt
   if [[ "${HQ_SIM_PAGE_INPUTS:-0}" == toggle ]]; then touch UITests/page-toggle.txt; fi
   if [[ "${HQ_SIM_MAIN_BOT:-0}" == 1 ]]; then touch UITests/main-bot.txt; fi
@@ -353,7 +366,7 @@ if "question.resolve" in methods or any(method.endswith(".approval.resolve") for
 if methods.intersection({"update.run", "update.hold", "plugins.install", "plugins.setEnabled", "plugins.uninstall", "skills.install", "skills.update"}):
     raise SystemExit("Browsing the OpenClaw marketplace changed an installation.")
 PYTHON
-elif [[ "$result" == 0 && ( -f UITests/parity.txt || -f UITests/name-chat.txt || -f UITests/setup.txt || -f UITests/page-inputs.txt || -f UITests/questions.txt || -f UITests/more.txt || -f UITests/gbrain.txt ) ]]; then
+elif [[ "$result" == 0 && ( -f UITests/parity.txt || -f UITests/name-chat.txt || -f UITests/setup.txt || -f UITests/page-inputs.txt || -f UITests/questions.txt || -f UITests/tiles.txt || -f UITests/more.txt || -f UITests/gbrain.txt ) ]]; then
   # Check the fixture's history, including hidden turns that have no user bubble.
   python3 -B - "$port" <<'PYTHON'
 import http.client, json, sys
@@ -386,12 +399,19 @@ elif Path("UITests/questions.txt").exists():
         raise SystemExit("Expected one quiet dismissal on the original live prompt.")
     if responses[1].get('prompt_id') != 'delivery' or responses[1].get('answer') != 'Please explain the context and options in chat first before asking me to choose.':
         raise SystemExit("Expected an explicit request for context on the second prompt.")
+elif Path("UITests/task-help.txt").exists():
+    prompts = state["prompts"]
+    if created != ["ivy"] or len(prompts) != 1 or prompts[0]["profile"] != "ivy" or not all(
+            word in prompts[0]["text"] for word in ("ask me which parts", "Review the samples", "(Task id ")):
+        raise SystemExit("Expected exactly one shared task request in a new chat with Ivy.")
 elif Path("UITests/main-bot.txt").exists():
     submitted = [(p["profile"], p["session"], p["text"]) for p in state["prompts"]]
     if created or submitted != [("ivy", state["profiles"]["ivy"]["chat"], "Check the new samples")]:
         raise SystemExit("Expected one reply in Ivy’s primary chat and no new session.")
 elif state["prompts"]:
     raise SystemExit("Opening or editing a draft submitted a prompt without Send.")
+elif Path("UITests/task-watcher.txt").exists() and created:
+    raise SystemExit("Opening a watched task created a chat before Send.")
 elif Path("UITests/page-inputs.txt").exists() and created:
     raise SystemExit("Opening a draft from Bots created a session before Send.")
 PYTHON

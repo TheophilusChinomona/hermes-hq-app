@@ -139,6 +139,8 @@ export interface JsonRpcRequestChannelOptions {
   onHeartbeatFailure?: (error: Error) => void
   /** Decoded `event` notification. */
   onEvent?: (event: GatewayEvent) => void
+  /** A standalone dashboard must bind the live session id before replaying its questions. */
+  deferOpenRequests?: () => boolean
   /**
    * Inbound server→client request nobody handled: the owner logs it. The
    * channel has already answered `-32601` so the backend does not wait out
@@ -363,6 +365,7 @@ export class JsonRpcRequestChannel {
       clientIdentity: options.clientIdentity ?? (() => null),
       replySurface: options.replySurface ?? null,
       createRequestId: options.createRequestId ?? ((nextId: number) => `${options.requestIdPrefix ?? 'r'}${nextId}`),
+      deferOpenRequests: options.deferOpenRequests ?? (() => false),
       desktopLocal: options.desktopLocal ?? (() => false),
       heartbeatDeadlineMs: options.heartbeatDeadlineMs ?? DEFAULT_HEARTBEAT_DEADLINE_MS,
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -724,7 +727,7 @@ export class JsonRpcRequestChannel {
     // the event replay ring (they are not events), so they are re-
     // delivered here, before the caller sees the result, over the very
     // socket that owns them.
-    this.deliverOpenRequests(frame.result)
+    if (!this.options.deferOpenRequests()) this.deliverOpenRequests(frame.result)
     call.resolve(frame.result)
   }
 

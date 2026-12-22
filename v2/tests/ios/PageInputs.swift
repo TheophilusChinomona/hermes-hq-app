@@ -241,6 +241,40 @@ extension PhoneDock {
 
         shot("Reference chat")
         checkDockRim(app, visible: false)
+        if Bundle(for: PhoneDock.self).url(forResource: "task-help", withExtension: "txt") != nil {
+            let backToTabs = app.buttons["BackButton"].firstMatch
+            if !phone, backToTabs.isHittable { backToTabs.tap() }
+            tab("more", "More")
+            open("tasks")
+            let field = input("tasks.capture")
+            field.tap()
+            dismissKeyboardTutorial(app)
+            field.typeText("Review the samples")
+            choose("tasks.capture.leading")
+            choose("Task Details…")
+            let send = app.buttons["tasks.new.send-help"]
+            choose("tasks.new.person.you")
+            XCTAssertFalse(send.exists)
+            choose("tasks.new.person.ivy")
+            XCTAssertTrue(app.buttons["tasks.new.add"].exists)
+            XCTAssertTrue(send.waitForExistence(timeout: 4))
+            if !send.isHittable { app.collectionViews.firstMatch.swipeUp() }
+            shot("Shared task choices")
+            let saved = Bundle(for: PhoneDock.self).url(forResource: "saved-task", withExtension: "txt") != nil
+            choose(saved ? "tasks.new.add" : "tasks.new.send-help")
+            XCTAssertTrue(app.descendants(matching: .any)["task.page"].firstMatch.waitForExistence(timeout: 10))
+            if saved {
+                let request = app.buttons["task.send-help"].firstMatch
+                XCTAssertTrue(request.waitForExistence(timeout: 6))
+                if !request.isHittable { app.swipeUp() }
+                XCTAssertFalse(app.textViews["composer.text"].firstMatch.isHittable)
+                shot("Saved task awaiting a request")
+                choose("task.send-help")
+            }
+            XCTAssertTrue(app.textViews["composer.text"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            shot("Sent task request")
+            return
+        }
         if Bundle(for: PhoneDock.self).url(forResource: "toolbars", withExtension: "txt") != nil {
             if !phone {
                 // A compact iPad opens the first chat over the tab bar.

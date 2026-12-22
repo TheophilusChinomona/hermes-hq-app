@@ -1,8 +1,10 @@
+import { allowance } from '../../shared/allowance'
+import { useUsageDirection } from '../useUsage'
 import { isClawTool } from '../../shared/clawTools'
 import { ClawUsageReport } from './ClawUsageReport'
 import { ClawPanelView } from './ClawPanelView'
 import type { FeatureProps } from './AgentHub'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useHQ } from '../../store'
 import { canOpenAgent } from '../../shared/availability'
 import {
@@ -22,29 +24,51 @@ export function ClawSections({
   initial?: string
   protect: FeatureProps['protect']
 }) {
-  const [targetKey, target] = useState(() => sessionWorkspaceKey(initial))
   const host = useHQ((s) => s.host)
   const available = (key: string) => canOpenAgent(host, 'system', key)
+  const allowed = (Object.keys(clawSections) as ClawSection[]).filter(available)
+  const fallback: ClawSection = allowed.includes('status') ? 'status' : (allowed[0] ?? 'status')
   const [editing, lock] = useState(false)
-  const [section, pick] = useState<ClawSection>(
-    targetKey
-      ? 'sessionWorkspace'
-      : initial && Object.hasOwn(clawSections, initial)
-        ? (initial as ClawSection)
-        : 'status',
+  const requestedKey = sessionWorkspaceKey(initial)
+  const requestedSection = requestedKey
+    ? 'sessionWorkspace'
+    : initial && Object.hasOwn(clawSections, initial)
+      ? (initial as ClawSection)
+      : undefined
+  const initialSection = requestedSection && available(requestedSection) ? requestedSection : fallback
+  const [targetKey, target] = useState(() =>
+    initialSection === 'sessionWorkspace' ? requestedKey : undefined,
   )
+  const [section, pick] = useState<ClawSection>(initialSection)
   const [text, type] = useState('')
   const [query, search] = useState<string>()
-  const memory = section === 'memory'
+  const allowedSection = available(section)
+  const activeSection = allowedSection ? section : fallback
+  const activeTargetKey = allowedSection && activeSection === 'sessionWorkspace' ? targetKey : undefined
+  const activeQuery = allowedSection ? query : undefined
+  const memory = activeSection === 'memory'
+  useEffect(() => {
+    if (allowedSection && allowed.length) return
+    type('')
+    search(undefined)
+    target(undefined)
+    lock(false)
+    if (allowed.length && section !== fallback) pick(fallback)
+  }, [allowedSection, allowed.length, fallback, section])
   const response = useResource(
     async () =>
-      isClawTool(section) || (memory && !query)
+      !allowed.length || isClawTool(activeSection) || (memory && !activeQuery)
         ? undefined
-        : window.hq.call('clawRead', { profile, section, query }),
-    [profile, section, query],
+        : window.hq.call('clawRead', { profile, section: activeSection, query: activeQuery }),
+    [profile, activeSection, activeQuery, allowed.length],
   )
   const filter = memory ? '' : text.toLowerCase().trim()
-  const rows = response.value?.filter(
+  const direction = useUsageDirection()
+  const rows = response.value?.map(r => !r.allowances ? r : {
+    ...r, detail: [r.detail, ...r.allowances.map(w =>
+      [w.label, allowance(w.left, Number.isInteger(w.left) ? 0 : 1, direction).text].filter(Boolean).join(' · '),
+    )].filter(Boolean).join(' · '),
+  }).filter(
     (r) => !filter || (r.name + ' ' + r.detail).toLowerCase().includes(filter),
   )
   const choose = (s: ClawSection) => {
@@ -58,7 +82,7 @@ export function ClawSections({
       right={
         <Select
           label="OpenClaw section"
-          value={section}
+          value={activeSection}
           options={Object.entries(clawSections).filter(([key]) => available(key))}
           group={(id) => clawCategories[id as ClawSection]}
           disabled={editing}
@@ -69,22 +93,36 @@ export function ClawSections({
       View
     </Row>
   )
-  if (isClawTool(section))
+  if (!allowed.length)
+    return (
+      <Section title={'OpenClaw · @' + profile}>
+        <Row>No OpenClaw sections are available on this connection.</Row>
+      </Section>
+    )
+  if (isClawTool(activeSection))
     return (
       <>
         <Section title={'OpenClaw · @' + profile}>
           {selector}
-          {section === 'status' && relatedClawTools.status?.filter(available).map(key =>
-            <Row key={key} action={() => choose(key)}>{clawSections[key]}</Row>)}
+          {activeSection === 'status' &&
+            relatedClawTools.status?.filter(available).map((key) => (
+              <Row key={key} action={() => choose(key)}>
+                {clawSections[key]}
+              </Row>
+            ))}
         </Section>
-        {section === 'usageReport' ? <ClawUsageReport profile={profile}/> : <ClawPanelView
-          key={profile + ':' + section}
-          profile={profile}
-          section={section}
-          sessionKey={targetKey}
-          lock={lock}
-          protect={protect}
-        />}
+        {activeSection === 'usageReport' ? (
+          <ClawUsageReport profile={profile} />
+        ) : (
+          <ClawPanelView
+            key={profile + ':' + activeSection}
+            profile={profile}
+            section={activeSection}
+            sessionKey={activeTargetKey}
+            lock={lock}
+            protect={protect}
+          />
+        )}
       </>
     )
   return (
@@ -98,12 +136,12 @@ export function ClawSections({
         }
       >
         {selector}
-        {relatedClawTools[section]?.filter(available).map((key) => (
+        {relatedClawTools[activeSection]?.filter(available).map((key) => (
           <Row key={key} action={() => choose(key)}>
             {clawSections[key]}
           </Row>
         ))}
-        {section === 'files' && query ? (
+        {activeSection === 'files' && activeQuery ? (
           <Row
             action={() => {
               search(undefined)
@@ -141,11 +179,11 @@ export function ClawSections({
           </form>
         )}
       </Section>
-      <Section title={clawSections[section]}>
+      <Section title={clawSections[activeSection]}>
         <Feedback {...response} />
         {rows?.length === 0 && <Row>No matching records</Row>}
         {rows?.map((r, i) =>
-          section === 'dreams' || (section === 'files' && query) ? (
+          activeSection === 'dreams' || (activeSection === 'files' && activeQuery) ? (
             <pre key={i} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
               {r.detail}
             </pre>

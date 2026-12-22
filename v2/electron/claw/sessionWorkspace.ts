@@ -258,7 +258,7 @@ async function session(p: Page, key: string) {
       ),
   ])
   sessionEdits(p, s, g, sessionScreen)
-  sessionSettings(p, s)
+  await sessionSettings(p, s)
 }
 function create(p: Page, g?: Data[], agentChoices: [string, string][] = []) {
   const category = g?.length ? categoryPicker(g) : undefined

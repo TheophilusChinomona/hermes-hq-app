@@ -10,6 +10,7 @@ import { responseBytes } from '../gatewayHttp'
 import type { OpenClawCredentials } from '../openClawTransport'
 import type { CodeWindow } from './page'
 
+const hostName = (value: string) => value.replace(/^\[|\]$/g, '').toLowerCase()
 // A portal on another host may have its own certificate. Let Chromium check that one as usual.
 function verify(site: Electron.Session, url: URL, pin?: string, other = false) {
   if (pin)
@@ -17,7 +18,7 @@ function verify(site: Electron.Session, url: URL, pin?: string, other = false) {
       let verified = false
       try {
         verified =
-          request.hostname === url.hostname &&
+          hostName(request.hostname) === hostName(url.hostname) &&
           new X509Certificate(request.certificate.data).fingerprint256 === pin
       } catch {}
       reply(verified ? 0 : other ? -3 : -2)
@@ -178,7 +179,7 @@ export class ClawWindows {
         })
       })
     const pin = !inline && device.tlsFingerprint
-    if (pin) verify(site, url, pin, portal && url.hostname !== new URL(webBase(base)).hostname)
+    if (pin) verify(site, url, pin, portal && hostName(url.hostname) !== hostName(new URL(webBase(base)).hostname))
     const same = (raw: string, socket = false) => {
       if (inline) return raw === url.href
       const u = URL.parse(socket ? raw.replace(/^ws(s?):/, 'http$1:') : raw)

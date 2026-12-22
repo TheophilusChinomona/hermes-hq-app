@@ -81,8 +81,17 @@ export class WatchBrowser{
         return result
       }
       const route={path:base+'/choice',profile,includeDefaultProfile:true}
-      const choice=browserChoice(profile,await this.request(route))
-      if(!choice)throw Error(old)
+      let choice
+      try{
+        choice=browserChoice(profile,await this.request(route))
+      }catch(e){
+        if(!change&&!sources&&e instanceof GatewayHttpError)return result
+        throw e
+      }
+      if(!choice){
+        if(!change&&!sources)return result
+        throw Error(old)
+      }
       result.choice=choice
       // A profile directory name can be reused for a different signed-in
       // person. Confirm the exact account shown on this Bot and gateway.
@@ -143,8 +152,10 @@ export class WatchBrowser{
         if(this.active!==active){channel.terminate();return}
         active.activity=channel
         this.monitor(active,channel,packet=>{
-          const sessions=browserSessions(packet,q.profile,q.chatOnly?q.sid??'':undefined)
-          if(!sessions)return
+          const all=browserSessions(packet,q.profile)
+          if(!all)return
+          const matched=q.chatOnly&&q.sid?browserSessions(packet,q.profile,q.sid)??[]:[]
+          const sessions=matched.length?matched:all
           active.sessions=new Set(sessions.map(s=>s.id))
           if(active.selected&&!active.sessions.has(active.selected))return this.finish(active,ended)
           this.emit({kind:'watch',id:q.id,sessions})
@@ -167,8 +178,10 @@ export class WatchBrowser{
         const socket=await this.dial(active.base+'/sessions/'+q.session+'/watch',4198400)
         if(this.active!==active){socket.terminate();return}
         active.stream=socket
-        socket.once('open',()=>this.send(active,{type:'hello',viewer:active.viewer}))
         this.monitor(active,socket,p=>this.message(active,p))
+        const hello=()=>this.send(active,{type:'hello',viewer:active.viewer})
+        if(socket.readyState===WS.OPEN)hello()
+        else socket.once('open',hello)
       }catch{this.finish(active,ended)}
       finally{active.opening=false}
       return

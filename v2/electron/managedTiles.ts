@@ -79,7 +79,14 @@ export class ManagedTiles {
       if (
         refresh &&
         (current.data.cards.length !== data.cards.length ||
-          current.data.cards.some((c, i) => c.kind !== data.cards[i].kind || c.title !== data.cards[i].title))
+          current.data.cards.some((c, i) => {
+            const next = data.cards[i]
+            return (
+              c.kind !== next.kind ||
+              c.title !== next.title ||
+              ('mailbox' in c ? c.mailbox : undefined) !== ('mailbox' in next ? next.mailbox : undefined)
+            )
+          }))
       )
         throw Error('Refresh keeps the same sections. Use update for a design change.')
       await rename(tmp, path)

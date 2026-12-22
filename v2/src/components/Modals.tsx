@@ -2,7 +2,7 @@ import { WhatsNew } from './WhatsNew'
 import {RenameChat} from './RenameChat'
 import type { Bot } from '../shared/types'
 import { lazy, memo, Suspense } from 'react'
-import { useHQ } from '../store'
+import { stableGatewayScope, useHQ } from '../store'
 import { canUseMicrophone } from '../shared/availability'
 import {RoomInfo} from './RoomInfo'
 import { Profile, Routines, Share, Shortcuts } from './Details'
@@ -50,6 +50,15 @@ export const Modals = memo(function Modals({ bot }: { bot: Bot }) {
   </>
 })
 
+const fileKeys = new WeakMap<object, number>()
+let nextFileKey = 0
+function fileKey(value: object | undefined) {
+  if (!value) return 'none'
+  let id = fileKeys.get(value)
+  if (id === undefined) fileKeys.set(value, (id = ++nextFileKey))
+  return String(id)
+}
+
 function ActiveModal({
   view,
   bot,
@@ -58,6 +67,9 @@ function ActiveModal({
   bot: Bot
 }) {
   const t = useHQ((s) => s.threads[s.key])
+  const scope = useHQ((s) => stableGatewayScope(s.host, s.gatewayTabs?.id))
+  const viewer = useHQ((s) => s.viewer)
+  const preview = useHQ((s) => s.preview)
   const target = useHQ((s) => s.bots.find((b) => b.id === s.target)) || bot
   const main = useHQ((s) => s.bots.find((b) => b.id === 'default'))
   const profile = target.members ? main || target : target
@@ -123,7 +135,7 @@ function ActiveModal({
     case 'shortcuts':
       return <Shortcuts />
     case 'file':
-      return <FileViewer />
+      return <FileViewer key={scope + ':' + fileKey(viewer) + ':' + fileKey(preview)} />
     case 'agent':
       return (
         <Suspense
@@ -145,7 +157,7 @@ function ActiveModal({
     case 'quickThinking':
     case 'model':
       return <Model bot={profile} t={t} />
-    case 'sideChat':return <SideChat t={t} key={t.profile+':'+t.sid}/>
+    case 'sideChat':return <SideChat t={t} key={scope+':'+t.profile+':'+t.sid}/>
     case 'phone':return <PhoneDialog t={t} key={t.profile+':'+t.sid}/>
     case 'voiceMemo':return <VoiceMemo key={t.profile} profile={t.profile}/>
     case 'voice':

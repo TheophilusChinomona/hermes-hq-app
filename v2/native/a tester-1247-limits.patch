@@ -1,0 +1,1830 @@
+diff --git a/App/Chat/Menus/UsageLimitsSheet.swift b/App/Chat/Menus/UsageLimitsSheet.swift
+index d80884b..a841915 100644
+--- a/App/Chat/Menus/UsageLimitsSheet.swift
++++ b/App/Chat/Menus/UsageLimitsSheet.swift
+@@ -12,11 +12,38 @@ import UserNotifications
+ @MainActor
+ enum UsageLimitsSheet {
+-    static func make(context: ModelMenuContext, chat: LiveChatSession) -> UINavigationController {
++    /// `standalone` ([usage-limits] #1243): opened from More or Favorites for a bot, with no chat on screen: the sheet
++    /// holds the chat it was given (nothing else does) and leaves out what asks a running chat (Full Usage Report).
++    /// A standalone sheet names the bot it is for (`bot`, under the title) and, with several bots, lets the person switch
++    /// (`bots`, `onSwitch`): the sheet's own page is replaced, so the sheet never closes and opens again.
++    static func make(context: ModelMenuContext, chat: LiveChatSession, standalone: Bool = false,
++                     keeping: [AnyObject] = [], bot: String? = nil, bots: [(id: String, name: String)] = [],
++                     onSwitch: ((String) -> Void)? = nil) -> UINavigationController {
+         let model = UsageLimitsPageModel(context: context, chat: chat)
++        model.standalone = standalone
++        model.botName = standalone ? bot : nil
+         let page = MorePageController(title: "Usage & Limits", identifier: "usage.page", UsageLimitsView(model: model))
+         model.host = page
+-        page.retained = [model]
++        page.retained = standalone ? [model, chat] + keeping : [model]
+         page.onAppear = { [weak model] in model?.appear() }
+         page.keyRefresh = { [weak model] in Task { await model?.reload() } }   // ⌘R, as a pull
++        if standalone, bots.count > 1, let onSwitch, let bot {
++            let current = chat.profile
++            let actions = bots.map { choice in
++                UIAction(title: choice.name, state: choice.id == current ? .on : .off) { _ in
++                    guard choice.id != current else { return }
++                    onSwitch(choice.id)
++                }
++            }
++            let item = UIBarButtonItem(title: bot, image: UIImage(systemName: "chevron.up.chevron.down"), primaryAction: nil,
++                                       menu: UIMenu(title: "Whose plan limits?", children: actions))
++            item.accessibilityIdentifier = "usage.bot"
++            item.accessibilityLabel = "Bot: \(bot)"
++            // Opposite the close button (leading on a phone, trailing on the Mac).
++            #if targetEnvironment(macCatalyst)
++            page.navigationItem.leftBarButtonItem = item
++            #else
++            page.navigationItem.rightBarButtonItem = item
++            #endif
++        }
+         return ChatSheet.wrap(page, title: "Usage & Limits", detents: [.large()])
+     }
+@@ -30,4 +57,8 @@ final class UsageLimitsPageModel {
+     @ObservationIgnored weak var chat: LiveChatSession?
+     @ObservationIgnored weak var host: UIViewController?
++    /// [usage-limits] Opened for a bot with no chat on screen (More, Favorites): no "this chat" and no Full Usage Report.
++    @ObservationIgnored var standalone = false
++    /// The bot a standalone sheet is for (shown under the title).
++    @ObservationIgnored var botName: String?
+ 
+     private(set) var load: Load = .loading
+@@ -200,5 +231,5 @@ final class UsageLimitsPageModel {
+         guard let options = context.options else { balances = []; return }
+         balances = UsageLimitsModel.balanceRows(options, blocks: blocks, currentProvider: context.current().provider,
+-                                                report: report, billing: billing, offline: context.offline)
++                                                report: report, billing: billing, offline: context.offline, standalone: standalone)
+     }
+ 
+@@ -258,5 +289,6 @@ final class UsageLimitsPageModel {
+     /// "Updated 4 min ago" under the sheet's title.
+     func showFreshness() {
+-        let words = UsageLimitsModel.freshness(updatedAt, now: Date(), offline: context.offline)
++        let words = [botName, UsageLimitsModel.freshness(updatedAt, now: Date(), offline: context.offline)]
++            .compactMap { $0 }.joined(separator: " · ").nilIfEmpty
+         guard let host, host.navigationItem.subtitle != words else { return }
+         host.navigationItem.subtitle = words
+@@ -418,5 +450,5 @@ struct UsageLimitsView: View {
+                 } header: { HQSectionLabel { Text("Credits") } }
+             }
+-            if !model.chatRows.isEmpty {
++            if !model.chatRows.isEmpty, !model.standalone {
+                 Section {
+                     ForEach(model.chatRows) { row in
+@@ -444,25 +476,27 @@ struct UsageLimitsView: View {
+             // Only logins with no balance: one folded row at the foot of the page, under what has numbers.
+             if shownBalances.isEmpty, !quietBalances.isEmpty { balanceSection }
+-            Section {
+-                Button {
+-                    model.openReport()
+-                } label: {
+-                    HStack {
+-                        // [mac] Stress test 2026-10-28 #75: a plain action row on the Mac; the leading icon was a
+-                        // style no other row in these sheets uses.
+-                        if DeviceWord.isMac {
+-                            Text("Full Usage Report").foregroundStyle(Color.hqTint)
+-                        } else {
+-                            Label("Full Usage Report", systemImage: "doc.text.magnifyingglass").foregroundStyle(Color.hqTint)
++            if !model.standalone {
++                Section {
++                    Button {
++                        model.openReport()
++                    } label: {
++                        HStack {
++                            // [mac] Stress test 2026-10-28 #75: a plain action row on the Mac; the leading icon was a
++                            // style no other row in these sheets uses.
++                            if DeviceWord.isMac {
++                                Text("Full Usage Report").foregroundStyle(Color.hqTint)
++                            } else {
++                                Label("Full Usage Report", systemImage: "doc.text.magnifyingglass").foregroundStyle(Color.hqTint)
++                            }
++                            Spacer()
++                            if model.reportBusy { ProgressView().controlSize(.small) }
+                         }
+-                        Spacer()
+-                        if model.reportBusy { ProgressView().controlSize(.small) }
+                     }
+-                }
+-                .accessibilityIdentifier("usage.report")
+-            } footer: { HQSectionFooter {
+-                Text("Hermes’s full usage report for this chat, asked live from its provider.")
+-                    .font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+-            } }
++                    .accessibilityIdentifier("usage.report")
++                } footer: { HQSectionFooter {
++                    Text("Hermes’s full usage report for this chat, asked live from its provider.")
++                        .font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
++                } }
++            }
+         }
+         .hqGroupedPage()
+@@ -552,9 +586,9 @@ struct UsageLimitsView: View {
+                     HStack(spacing: dp(8)) {
+                         Text([block.title, block.account].compactMap { $0 }.joined(separator: " · "))
+-                        if block.current { UsageThisChatBadge() }
++                        if block.current { UsageThisChatBadge(word: model.standalone ? "This Bot" : "This Chat") }
+                     }
+                     // Read as one line, as it was written before the badge: "OpenRouter · This Chat".
+                     .accessibilityElement(children: .ignore)
+-                    .accessibilityLabel([block.title, block.account, block.current ? "This Chat" : nil].compactMap { $0 }.joined(separator: " · "))
++                    .accessibilityLabel([block.title, block.account, block.current ? (model.standalone ? "This Bot" : "This Chat") : nil].compactMap { $0 }.joined(separator: " · "))
+                 }
+                 // [tester batch 3] On the header only: on the Section it reached every row and hid each one's own (the
+@@ -795,6 +829,9 @@ struct UsageBar: View {
+ /// A small tinted capsule beside a block's name: this chat's provider.
+ struct UsageThisChatBadge: View {
++    /// [usage-limits] "This Bot" when the sheet was opened from More or Favorites, with no chat on screen.
++    var word = "This Chat"
++
+     var body: some View {
+-        Text("This Chat")
++        Text(word)
+             .font(Font.hq(.caption2, weight: .semibold))
+             .textCase(nil)
+diff --git a/App/Pages/More/CommandCenter/UsageLimitsLauncher.swift b/App/Pages/More/CommandCenter/UsageLimitsLauncher.swift
+new file mode 100644
+index 0000000..549a17d
+--- /dev/null
++++ b/App/Pages/More/CommandCenter/UsageLimitsLauncher.swift
+@@ -0,0 +1,122 @@
++// Reuse the chat limits sheet from Favorites without starting a chat.
++import UIKit
++
++@MainActor
++enum UsageLimitsLauncher {
++    /// Who a More row or tile opens the sheet for now.
++    static func target(context: MorePages.Context) -> UsageLimitsTarget? {
++        UsageLimitsTarget.resolve(lastChatProfile: MoreChatFolder.current(account: context.account.id)?.profile,
++                                  bots: context.botChoices.map(\.id))
++    }
++
++    /// The bot whose allowance the Limits tile shows: the target's, or the default bot when one has to be picked.
++    static func glanceProfile(context: MorePages.Context) -> String {
++        if case .bot(let profile)? = target(context: context) { return profile }
++        return context.botChoices.first?.id ?? "default"
++    }
++
++    /// What opens the sheet (tests count the sheets a route opens by replacing it; nothing else does).
++    static var opener: (MorePages.Context, UIViewController?, UIView?) -> Void = { context, presenter, anchor in
++        open(context: context, from: presenter, anchor: anchor)
++    }
++
++    /// A saved Open Page step can still refer to the original sheet.
++    static func route(context: MorePages.Context, from presenter: UIViewController? = nil, anchor: UIView? = nil) {
++        opener(context, presenter, anchor)
++    }
++
++    /// Opens the sheet (asking which bot first when there is no way to tell). Nothing on a gateway with no plan usage.
++    /// `anchor`: the row that was tapped; where there is room for a popover (iPad, Mac) the bot picker points at it.
++    static func open(context: MorePages.Context, from presenter: UIViewController? = nil, anchor: UIView? = nil) {
++        guard !context.account.isOpenClaw,
++              let host = FailureAlert.topmost(presenter ?? MainTabController.current) else { return }
++        switch target(context: context) {
++        case .bot(let profile)?: present(profile: profile, context: context, from: host)
++        case .pick?: pick(context: context, from: host, anchor: anchor)
++        case nil: present(profile: "default", context: context, from: host)
++        }
++    }
++
++    /// The Limits tile's tap: the sheet for the bot whose allowance the tile shows (no picker: the tile already chose).
++    static func openForTile(context: MorePages.Context) {
++        guard !context.account.isOpenClaw, let host = FailureAlert.topmost(MainTabController.current) else { return }
++        present(profile: glanceProfile(context: context), context: context, from: host)
++    }
++
++    private static func pick(context: MorePages.Context, from host: UIViewController, anchor: UIView?) {
++        let sheet = UIAlertController(title: CommandCenterNames.limits, message: "Whose plan limits?", preferredStyle: .actionSheet)
++        for bot in context.botChoices {
++            let action = UIAlertAction(title: bot.name, style: .default) { [weak host] _ in
++                guard let host else { return }
++                present(profile: bot.id, context: context, from: host)
++            }
++            action.accessibilityIdentifier = "usage-limits.pick.\(bot.id)"
++            sheet.addAction(action)
++        }
++        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        if let popover = sheet.popoverPresentationController {
++            if let anchor {
++                // On an iPad or the Mac the picker is a popover: it points at the row that was tapped.
++                popover.sourceView = anchor
++                popover.sourceRect = anchor.bounds
++            } else {
++                popover.sourceView = host.view
++                popover.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
++                popover.permittedArrowDirections = []
++            }
++        }
++        host.present(sheet, animated: true)
++    }
++
++    private static func present(profile: String, context: MorePages.Context, from host: UIViewController) {
++        host.present(makeSheet(profile: profile, context: context), animated: true)
++    }
++
++    /// The sheet for `profile`, with a bot menu in its bar when there is more than one bot: a pick replaces the sheet's
++    /// page for that bot (the sheet stays up).
++    static func makeSheet(profile: String, context: MorePages.Context) -> UINavigationController {
++        // A chat that is never opened: it only carries the account, the bot and the connection the catalog is read
++        // through (the chat's ⋯ menu reads the same `model.options`).
++        let chat = LiveChatSession(client: context.client, account: context.account, profile: profile, storedSessionId: nil,
++                                   title: context.botName(profile), head: nil, cache: .shared, resolveSessionId: nil)
++        // Only the profile's own catalog (the `global` one): a chat's catalog names that chat's model and provider,
++        // and pinning them here would show another provider as this bot's. With none cached the sheet's read decides.
++        if let cached = ModelCatalogCache.shared.cached(ModelCatalogCache.Key(account: context.account.id, profile: profile, scope: "global")) {
++            chat.modelState = ChatModelState(model: cached.model, provider: cached.provider)
++        }
++        // The chat is not started, so nothing tells it the gateway is up: it follows the client's own state, as a
++        // chat does once it listens (the sheet says Offline from `chat.connection`).
++        chat.connection = context.services.connection
++        let mirror = ConnectionMirror(chat: chat, client: context.client)
++        let menu = ModelMenuContext(chat: chat, prefs: ModelPrefs(accountId: context.account.id))
++        weak var navigation: UINavigationController?
++        let sheet = UsageLimitsSheet.make(context: menu, chat: chat, standalone: true, keeping: [mirror],
++                                          bot: context.botName(profile),
++                                          bots: context.botChoices.map { (id: $0.id, name: $0.name) }) { next in
++            guard let navigation else { return }
++            let other = makeSheet(profile: next, context: context)
++            let pages = other.viewControllers
++            other.setViewControllers([], animated: false)   // a page has one navigation controller
++            navigation.setViewControllers(pages, animated: false)
++        }
++        navigation = sheet
++        return sheet
++    }
++
++    /// Keeps a never-started chat's `connection` current while its sheet is up (the sheet holds this).
++    @MainActor private final class ConnectionMirror {
++        private var task: Task<Void, Never>?
++
++        init(chat: LiveChatSession, client: any GatewayClient) {
++            let states = client.connectionStates()
++            task = Task { [weak chat] in
++                for await state in states {
++                    guard let chat else { return }
++                    chat.connection = state
++                }
++            }
++        }
++
++        deinit { task?.cancel() }
++    }
++}
+diff --git a/App/QuickActions/FavoriteGallerySheet.swift b/App/QuickActions/FavoriteGallerySheet.swift
+index b25585e..75d94d0 100644
+--- a/App/QuickActions/FavoriteGallerySheet.swift
++++ b/App/QuickActions/FavoriteGallerySheet.swift
+@@ -107,5 +107,8 @@ private final class FavoriteGalleryHost: UIHostingController<HQScaledRoot<Favori
+         var stamped = tile
+         if pageId != FavoritePage.mainId { stamped.pageId = pageId }
+-        dismiss(animated: true) { [onAddTile] in onAddTile(stamped) }
++        // Search can present its own controller above the gallery. Dismissing the host
++        // then closes only Search and leaves the disabled gallery covering the new card.
++        let presenter = navigationController?.presentingViewController ?? self
++        presenter.dismiss(animated: true) { [onAddTile] in onAddTile(stamped) }
+     }
+ 
+@@ -191,6 +194,8 @@ private struct FavoriteGalleryView: View {
+             .init(id: "gateway-status", kind: .gatewayStatus, title: "Gateway", subtitle: "Health, sessions & platforms", defaultSize: .small,
+                   choice: Self.makeChoice(.gatewayStatus, "Gateway", "Health, sessions & platforms")),
+-            .init(id: "usage", kind: .usage, title: "Usage", subtitle: "Tokens, cost & sparkline", defaultSize: .small,
+-                  choice: Self.makeChoice(.usage, "Usage", "Tokens, cost & chart")),
++            .init(id: "usage", kind: .usage, title: CommandCenterNames.usage, subtitle: "Tokens, cost & sparkline", defaultSize: .small,
++                  choice: Self.makeChoice(.usage, CommandCenterNames.usage, "Tokens, cost & chart")),
++            .init(id: "limits", kind: .limits, title: "Limits", subtitle: "Plan allowance & reset", defaultSize: .small,
++                  choice: Self.makeChoice(.limits, "Limits", "Plan allowance & reset")),
+             .init(id: "job-card", kind: .jobCard, title: "Jobs", subtitle: "Upcoming jobs or Run Now", defaultSize: .wide,
+                   choice: Self.makeChoice(.jobCard, "Job Status", "Single job or upcoming overview")),
+@@ -204,6 +209,8 @@ private struct FavoriteGalleryView: View {
+                   choice: Self.makeChoice(.chatSession, "Pinned Chat", "Jump straight to one session")),
+         ]
+-        guard !trimmed.isEmpty else { return all }
+-        return all.filter {
++        // [usage-limits] A gateway with no plan usage (OpenClaw) has no Limits tile.
++        let shown = all.filter { $0.kind != .limits || MorePages.context?.account.isOpenClaw != true }
++        guard !trimmed.isEmpty else { return shown }
++        return shown.filter {
+             $0.title.localizedCaseInsensitiveContains(trimmed) || $0.subtitle.localizedCaseInsensitiveContains(trimmed)
+         }
+@@ -478,4 +485,7 @@ private struct FavoriteGalleryView: View {
+         case .usage:
+             FavoriteUsageCard(tile: tile, model: liveModel, size: size)
++        case .limits:
++            FavoriteLimitsCard(tile: tile, model: liveModel, size: size, dimmed: false)
++                .task { await liveModel.loadLimits(force: false, preview: true) }
+         case .approvals:
+             FavoriteApprovalsCard(tile: tile, model: liveModel, size: size, onOpenBot: { _ in })
+diff --git a/App/QuickActions/FavoriteLiveCards.swift b/App/QuickActions/FavoriteLiveCards.swift
+index a4edfc6..b656c89 100644
+--- a/App/QuickActions/FavoriteLiveCards.swift
++++ b/App/QuickActions/FavoriteLiveCards.swift
+@@ -1232,4 +1232,226 @@ struct FavoriteUsageCard: View {
+ }
+ 
++// MARK: - 10b. Live Limits Card (Usage & Limits at a glance)
++
++/// [usage-limits] #1243: the tightest current plan allowance of the bot the sheet would open for ("Today 56% left ·
++/// resets 7:26 PM"), coloured as the sheet colours its bars; a tap opens Usage & Limits (QuickActionsRouter).
++struct FavoriteLimitsCard: View {
++    @AppStorage(UsageBarDirection.key) private var direction: UsageBarDirection = .left
++    var tile: QuickTile
++    var model: FavoritesLiveModel
++    var size: QuickTileSize
++    var dimmed: Bool
++
++    private func tint(_ glance: UsageGlance) -> Color {
++        switch glance.level {
++        case .low: Color.hqRed
++        case .warning: Color.hqOrange
++        case .fine: Color.hqTint
++        }
++    }
++
++    var body: some View {
++        let _ = Theme.touch()
++        let _ = model.tick
++        let glances = dimmed || !model.isGatewayOnline ? [] : Array(model.limitsGlances.prefix(LimitsTileWords.allowances(for: size)))
++        let glance = glances.first
++        let title = tile.name.isEmpty ? "Limits" : tile.name
++        let layout = LimitsTileLayout.of(size, count: glances.count)
++        let namesBot = LimitsTileLayout.namesBot(size)
++        let now = Date()
++        let empty = LimitsTileWords.empty(glances: glances, dimmed: dimmed, loading: model.limitsLoading && !model.limitsRead,
++                                          online: model.isGatewayOnline)
++
++        VStack(alignment: .leading, spacing: dp(8)) {
++            LiveCardHeader(symbol: "gauge.with.dots.needle.33percent", tint: glance.map(tint) ?? Color.hqTint, title: title) {
++                // Room for it: whose allowance this is (the bigger tiles say it on a line of their own).
++                if size != .small, !namesBot, let glance, let whose = whose(glance, withBot: size != .tallCard) {
++                    Text(whose)
++                        .font(Font.hq(.caption2, weight: .semibold))
++                        .foregroundStyle(Color.hqLabel2)
++                        .lineLimit(1)
++                        .padding(.horizontal, dp(6))
++                        .padding(.vertical, dp(2))
++                        .background(Capsule().fill(Color.hqFill3))
++                }
++            }
++
++            if let glance {
++                if namesBot, let line = whose(glance, withBot: true, always: true) {
++                    Text(line)
++                        .font(Font.hq(.caption))
++                        .foregroundStyle(Color.hqLabel2)
++                        .lineLimit(1)
++                }
++                let big = LimitsTileLayout.bigFigures(count: glances.count, size: size)
++                switch layout {
++                case .single:
++                    // Words in the middle of what is left, the bar at the foot.
++                    Spacer(minLength: 0)
++                    lead(glance, now: now, figure: .largeTitle)
++                    Spacer(minLength: 0)
++                    UsageBar(left: glance.left, height: dp(6), tint: tint(glance)).accessibilityHidden(true)
++                case .split:
++                    // Primary on the left with its own bar at the foot; every other allowance a row on the right.
++                    HStack(alignment: .top, spacing: dp(16)) {
++                        VStack(alignment: .leading, spacing: dp(6)) {
++                            Spacer(minLength: 0)
++                            lead(glance, now: now, figure: .title)
++                            Spacer(minLength: 0)
++                            UsageBar(left: glance.left, height: dp(6), tint: tint(glance)).accessibilityHidden(true)
++                        }
++                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
++                        VStack(alignment: .leading, spacing: dp(6)) {
++                            ForEach(Array(glances.dropFirst().enumerated()), id: \.offset) { _, other in
++                                row(other, now: now, figure: .footnote, stacked: false)
++                                    .frame(maxHeight: .infinity, alignment: .center)
++                            }
++                        }
++                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
++                    }
++                    .frame(maxHeight: .infinity)
++                case .stack:
++                    VStack(alignment: .leading, spacing: 0) {
++                        ForEach(Array(glances.enumerated()), id: \.offset) { _, each in
++                            row(each, now: now, figure: big ? .title2 : .headline, stacked: false)
++                                .frame(maxHeight: .infinity, alignment: .center)
++                        }
++                    }
++                    .frame(maxHeight: .infinity)
++                case .grid(let columns):
++                    let lines = LimitsTileLayout.rows(glances, columns: columns)
++                    VStack(alignment: .leading, spacing: dp(4)) {
++                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
++                            HStack(alignment: .center, spacing: dp(18)) {
++                                ForEach(Array(line.enumerated()), id: \.offset) { _, each in
++                                    row(each, now: now, figure: big ? (size == .extraLarge ? .largeTitle : .title) : .title3, stacked: true)
++                                        .frame(maxWidth: .infinity, alignment: .leading)
++                                }
++                                // A short last line keeps the columns of the lines above it.
++                                ForEach(0..<(columns - line.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity) }
++                            }
++                            .frame(maxHeight: .infinity)
++                        }
++                    }
++                    .frame(maxHeight: .infinity)
++                case .strip:
++                    HStack(alignment: .center, spacing: dp(18)) {
++                        ForEach(Array(glances.enumerated()), id: \.offset) { _, each in
++                            row(each, now: now, figure: .title2, stacked: true)
++                                .frame(maxWidth: .infinity, alignment: .leading)
++                        }
++                    }
++                    .frame(maxHeight: .infinity)
++                }
++            } else {
++                Spacer(minLength: 0)
++                if model.limitsLoading && !model.limitsRead && !dimmed {
++                    // Words with the spinner: a spinner alone draws as a blank card where it does not animate (Mac).
++                    HStack(spacing: dp(8)) {
++                        ProgressView().controlSize(.small)
++                        Text(LimitsTileWords.loading)
++                            .font(Font.hq(.footnote))
++                            .foregroundStyle(Color.hqLabel2)
++                    }
++                } else {
++                    Text(empty ?? LimitsTileWords.none)
++                        .font(Font.hq(.footnote))
++                        .foregroundStyle(Color.hqLabel2)
++                }
++                Spacer(minLength: 0)
++            }
++        }
++        .padding(dp(14))
++        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
++        .accessibilityElement(children: .ignore)
++        .accessibilityLabel(title)
++        .accessibilityValue(LimitsTileWords.spoken(glances: glances, size: size, dimmed: dimmed,
++                                                   loading: model.limitsLoading && !model.limitsRead,
++                                                   online: model.isGatewayOnline, now: now, direction: direction))
++    }
++
++    /// "Wren · Claude" with several bots and room for it (a wide tile), else "Claude". `always`: the bot's name even
++    /// when it is the only one (the tile has a line to say it on).
++    private func whose(_ glance: UsageGlance, withBot: Bool, always: Bool = false) -> String? {
++        guard withBot, let context = MorePages.context, let profile = model.limitsProfile else { return glance.provider }
++        guard always || context.botChoices.count > 1 else { return glance.provider }
++        return "\(context.botName(profile)) · \(glance.provider)"
++    }
++
++    /// The tightest allowance as words: name, the figure with "left", and when it fills again.
++    private func lead(_ glance: UsageGlance, now: Date, figure: Font.TextStyle) -> some View {
++        VStack(alignment: .leading, spacing: dp(2)) {
++            Text(size == .small ? "\(glance.provider) · \(glance.title)" : glance.title)
++                .font(Font.hq(.caption, weight: .semibold))
++                .foregroundStyle(Color.hqLabel2)
++                .lineLimit(1)
++            HStack(alignment: .firstTextBaseline, spacing: dp(4)) {
++                Text(glance.figure(direction))
++                    .font(Font.hq(figure, weight: .bold))
++                    .monospacedDigit()
++                    .foregroundStyle(tint(glance))
++                Text(direction.word)
++                    .font(Font.hq(.caption))
++                    .foregroundStyle(Color.hqLabel2)
++            }
++            .lineLimit(1)
++            .minimumScaleFactor(0.75)
++            if let reset = glance.resetLine(now: now) {
++                Text(reset)
++                    .font(Font.hq(.caption))
++                    .foregroundStyle(Color.hqLabel2)
++                    .monospacedDigit()
++                    .lineLimit(1)
++                    .minimumScaleFactor(0.8)
++            }
++        }
++    }
++
++    /// One allowance: its name, the figure and "left", its own bar and when it fills again. `stacked` puts the figure
++    /// under the name (a narrow column); otherwise name and figure share a line.
++    private func row(_ glance: UsageGlance, now: Date, figure: Font.TextStyle, stacked: Bool) -> some View {
++        let reset = glance.shortReset(now: now).map { "resets " + $0 }
++        let figureText = HStack(alignment: .firstTextBaseline, spacing: dp(3)) {
++            Text(glance.figure(direction))
++                .font(Font.hq(figure, weight: .bold))
++                .monospacedDigit()
++                .foregroundStyle(tint(glance))
++            Text(direction.word)
++                .font(Font.hq(.caption2))
++                .foregroundStyle(Color.hqLabel2)
++        }
++        .lineLimit(1)
++        .minimumScaleFactor(0.7)
++        return VStack(alignment: .leading, spacing: dp(3)) {
++            if stacked {
++                Text(glance.title)
++                    .font(Font.hq(.caption, weight: .semibold))
++                    .foregroundStyle(Color.hqLabel2)
++                    .lineLimit(1)
++                figureText
++            } else {
++                HStack(alignment: .firstTextBaseline, spacing: dp(6)) {
++                    Text(glance.title)
++                        .font(Font.hq(.caption, weight: .semibold))
++                        .foregroundStyle(Color.hqLabel2)
++                        .lineLimit(1)
++                        .minimumScaleFactor(0.8)
++                    Spacer(minLength: 0)
++                    figureText
++                }
++            }
++            UsageBar(left: glance.left, height: dp(5), tint: tint(glance)).accessibilityHidden(true)
++            if let reset {
++                Text(reset)
++                    .font(Font.hq(.caption2))
++                    .foregroundStyle(Color.hqLabel2)
++                    .monospacedDigit()
++                    .lineLimit(1)
++                    .minimumScaleFactor(0.8)
++            }
++        }
++    }
++}
++
+ // MARK: - 11. Live Approvals & Questions Card
+ 
+diff --git a/App/QuickActions/FavoritesLiveModel.swift b/App/QuickActions/FavoritesLiveModel.swift
+index b0f29a9..2e8e165 100644
+--- a/App/QuickActions/FavoritesLiveModel.swift
++++ b/App/QuickActions/FavoritesLiveModel.swift
+@@ -110,4 +110,12 @@ final class FavoritesLiveModel {
+     private(set) var usageByDays: [Int: UsageReport] = [:]
+     private(set) var usageLoadingDays: Set<Int> = []
++    /// [usage-limits] The Limits tile's allowances, the tightest first (empty: nothing reported yet or none to report),
++    /// the bot they belong to, and whether they are being read.
++    private(set) var limitsGlances: [UsageGlance] = []
++    private(set) var limitsProfile: String?
++    private(set) var limitsLoading = false
++    private(set) var limitsRead = false
++    /// The tightest allowance: what a small tile shows.
++    var limitsGlance: UsageGlance? { limitsGlances.first }
+     private(set) var activeSubagents: Int?
+     private(set) var activeSubagentItems: [ActiveRunItem] = []
+@@ -147,4 +155,11 @@ final class FavoritesLiveModel {
+     @ObservationIgnored private var lastStatusAt: Date?
+     @ObservationIgnored private var lastUsageAt: [Int: Date] = [:]
++    @ObservationIgnored private var lastLimitsAt: Date?
++    /// The Limits tile's bot's last settled catalog (a cold read is held against it, `SidebarUsage.stabilized`), the
++    /// one follow-up read a cold answer gets, and the read when an allowance fills again.
++    @ObservationIgnored private var limitsSettled: ModelOptions?
++    @ObservationIgnored private(set) var limitsFollowUp: Task<Void, Never>?
++    @ObservationIgnored private var limitsResetTask: Task<Void, Never>?
++    @ObservationIgnored private var limitsSource: LimitsSource?
+     @ObservationIgnored private var lastSpawnAt: Date?
+     @ObservationIgnored private var lastProactivityAt: [String: Date] = [:]
+@@ -198,4 +213,5 @@ final class FavoritesLiveModel {
+             await loadUsage(days: tile.days ?? 7, force: true)
+         }
++        if kinds.contains(.limits) { await loadLimits(force: true) }
+         let proactivityProfiles = Set(observedTiles.filter { $0.known == .proactivity }.map { resolvedProactivityProfile(for: $0.bot) })
+         for profile in proactivityProfiles {
+@@ -211,4 +227,6 @@ final class FavoritesLiveModel {
+         gatewayStatus = nil
+         usageByDays = [:]
++        forgetLimits()
++        limitsProfile = nil
+         activeSubagents = nil
+         proactivityByProfile = [:]
+@@ -1188,4 +1206,7 @@ final class FavoritesLiveModel {
+             Task { await loadUsage(days: days, force: force) }
+         }
++        if kinds.contains(.limits) {
++            Task { await loadLimits(force: force) }
++        }
+         let proactivityProfiles = Set(observedTiles.filter { $0.known == .proactivity }.map { resolvedProactivityProfile(for: $0.bot) })
+         for profile in proactivityProfiles {
+@@ -1201,4 +1222,5 @@ final class FavoritesLiveModel {
+                 guard !Task.isCancelled, let self, self.visible else { return }
+                 let kinds = Set(self.observedTiles.compactMap(\.known))
++                if kinds.contains(.limits) { await self.loadLimits(force: false) }
+                 if kinds.contains(.gatewayStatus) {
+                     await self.loadStatus(force: false)
+@@ -1220,4 +1242,5 @@ final class FavoritesLiveModel {
+         pollTask?.cancel()
+         pollTask = nil
++        limitsResetTask?.cancel(); limitsResetTask = nil
+         proactivityCheckinPollTasks.values.forEach { $0.cancel() }
+         proactivityCheckinPollTasks = [:]
+@@ -1322,4 +1345,141 @@ final class FavoritesLiveModel {
+     }
+ 
++    /// [usage-limits] Where the Limits tile reads from: the bot the sheet would open for, on this gateway.
++    struct LimitsSource {
++        var account: String
++        var profile: String
++        var client: any GatewayClient
++        var isOnline: @MainActor () -> Bool
++    }
++
++    /// The tile's bot changed (or the gateway did): nothing of the old one stays on the tile.
++    private func forgetLimits() {
++        limitsSource = nil
++        limitsGlances = []
++        limitsRead = false
++        limitsLoading = false
++        lastLimitsAt = nil
++        limitsSettled = nil
++        limitsFollowUp?.cancel(); limitsFollowUp = nil
++        limitsResetTask?.cancel(); limitsResetTask = nil
++    }
++
++    /// [usage-limits] The allowances of the bot the sheet would open for. The bot’s own cached catalog shows at
++    /// once; `model.options` (the sheet's own read, with no chat) follows when it is over five minutes old, and is kept
++    /// for the sheet to open on. A cold answer (the gateway still asking the provider) is held against the bot's last
++    /// settled one and asked again once, a few seconds later, as the sheet does; while it is cold the tile never shows
++    /// another plan's numbers for this bot.
++    func loadLimits(force: Bool, preview: Bool = false) async {
++        guard preview || (visible && observedTiles.contains(where: { $0.known == .limits })),
++              let context = MorePages.context, !context.account.isOpenClaw else { return }
++        let source = LimitsSource(account: context.account.id, profile: UsageLimitsLauncher.glanceProfile(context: context),
++                                  client: context.client, isOnline: { MorePages.context?.isOnline ?? false })
++        await loadLimits(force: force, source: source)
++    }
++
++    func loadLimits(force: Bool, source: LimitsSource, followUpAfter: Duration = .seconds(4)) async {
++        let profile = source.profile
++        if limitsProfile != profile || limitsSource?.account != source.account {   // another bot (the most recent chat changed): the old one's numbers go
++            forgetLimits()
++            limitsProfile = profile
++            bump()
++        }
++        limitsSource = source
++        let now = Date()
++        let count = limitsGlances.count
++        limitsGlances.removeAll { ($0.resetsAt ?? .distantFuture) <= now || ($0.expiresAt ?? .distantFuture) <= now }
++        if count != limitsGlances.count {
++            lastLimitsAt = nil
++            bump()
++        }
++        adoptCachedLimits(source)
++        if !force, let last = lastLimitsAt, Date().timeIntervalSince(last) < 300 {
++            if limitsResetTask == nil { scheduleLimitsReset(source) }
++            return
++        }
++        guard !limitsLoading, source.isOnline() else { return }
++        limitsLoading = true
++        defer { if limitsProfile == profile, limitsSource?.account == source.account { limitsLoading = limitsFollowUp != nil; limitsRead = true; bump() } }
++        let needsFollowUp = await readLimits(source, final: false)
++        guard needsFollowUp, limitsProfile == profile, limitsSource?.account == source.account else { return }
++        limitsFollowUp?.cancel()
++        limitsFollowUp = Task { [weak self] in
++            try? await Task.sleep(for: followUpAfter)
++            guard !Task.isCancelled, let self, self.limitsProfile == profile, self.limitsSource?.account == source.account else { return }
++            if source.isOnline() { _ = await self.readLimits(source, final: true) } else { self.settleLimits() }
++            guard self.limitsProfile == profile, self.limitsSource?.account == source.account else { return }
++            self.limitsFollowUp = nil
++            self.limitsLoading = false
++            self.bump()
++        }
++    }
++
++    /// Only use the bot's own catalog, like the details sheet. A chat may have a provider override.
++    /// Check again after an unsuccessful read in case the sidebar filled the cache in the meantime.
++    private func adoptCachedLimits(_ source: LimitsSource) {
++        guard limitsGlances.isEmpty, limitsProfile == source.profile else { return }
++        let key = ModelCatalogCache.Key(account: source.account, profile: source.profile, scope: "global")
++        guard let cached = ModelCatalogCache.shared.cached(key) else { return }
++        limitsGlances = UsageGlances.all(cached, provider: cached.provider, settled: !UsageLimitsModel.worthAskingAgain(cached))
++        limitsRead = !limitsGlances.isEmpty
++        scheduleLimitsReset(source)
++        bump()
++    }
++
++    /// One `model.options` read for the tile. True when its answer is cold and worth one more read.
++    private func readLimits(_ source: LimitsSource, final: Bool) async -> Bool {
++        let key = ModelCatalogCache.Key(account: source.account, profile: source.profile, scope: "global")
++        var params: [String: JSONValue] = ["explicit_only": true]
++        if !source.profile.isEmpty { params["profile"] = .string(source.profile) }
++        guard let answer = try? await source.client.call("model.options", .object(params), timeout: ModelMenuContext.optionsTimeout) else {
++            guard limitsProfile == source.profile, limitsSource?.account == source.account else { return false }
++            if final { settleLimits() }
++            adoptCachedLimits(source)   // the read failed (offline, slow): what is known still shows
++            return false
++        }
++        guard limitsProfile == source.profile, limitsSource?.account == source.account else { return false }   // the bot changed while it was read
++        let options = ModelOptions(json: answer)
++        ModelCatalogCache.shared.store(options, for: key)
++        let shown = ModelCatalogCache.shared.cached(key) ?? options
++        let cold = !final && (SidebarUsage.hasMissingKnownProvider(in: shown, comparedTo: limitsSettled)
++                              || (limitsSettled == nil && UsageLimitsModel.worthAskingAgain(shown)))
++        let merged = SidebarUsage.stabilized(incoming: shown, sameProfile: limitsSettled, displayed: nil, isProvisional: cold)
++        limitsGlances = UsageGlances.all(merged, provider: shown.provider, settled: !cold)
++        if !cold { limitsSettled = merged }
++        lastLimitsAt = Date()
++        limitsRead = true
++        scheduleLimitsReset(source)
++        bump()
++        return cold
++    }
++
++    /// The follow-up could not be asked: what is known is final (another plan's numbers may stand in now).
++    private func settleLimits() {
++        guard let key = limitsSource.map({ ModelCatalogCache.Key(account: $0.account, profile: $0.profile, scope: "global") }),
++              let shown = ModelCatalogCache.shared.cached(key) else { return }
++        let merged = SidebarUsage.stabilized(incoming: shown, sameProfile: limitsSettled, displayed: nil, isProvisional: false)
++        limitsGlances = UsageGlances.all(merged, provider: shown.provider, settled: true)
++        limitsSettled = merged
++    }
++
++    /// An allowance that fills again is read again then, so the tile never keeps showing one that has reset.
++    private func scheduleLimitsReset(_ source: LimitsSource) {
++        limitsResetTask?.cancel()
++        limitsResetTask = nil
++        let now = Date()
++        guard let next = UsageGlances.nextReset(limitsGlances, now: now) else { return }
++        let delay = max(2, next.timeIntervalSince(now) + 2)
++        let wait = min(86_400, delay)
++        limitsResetTask = Task { [weak self] in
++            try? await Task.sleep(for: .seconds(wait))
++            guard !Task.isCancelled, let self, self.limitsProfile == source.profile, self.limitsSource?.account == source.account else { return }
++            if next > Date() {
++                self.scheduleLimitsReset(source)
++            } else {
++                await self.loadLimits(force: true)
++            }
++        }
++    }
++
+     private func loadSubagents(force: Bool) async {
+         guard let context = MorePages.context else { return }
+diff --git a/App/QuickActions/QuickActionSetup.swift b/App/QuickActions/QuickActionSetup.swift
+index 1ade345..8e9faf8 100644
+--- a/App/QuickActions/QuickActionSetup.swift
++++ b/App/QuickActions/QuickActionSetup.swift
+@@ -33,5 +33,5 @@ struct QuickActionChoice: Identifiable {
+     ]
+ 
+-    static let liveWidgets: [QuickActionChoice] = [
++    @MainActor static var liveWidgets: [QuickActionChoice] { [
+         choice(.tasks, "Tasks List", "live checklist with check-off"),
+         choice(.goal, "Goal Progress", "ring, pace, and next step"),
+@@ -49,5 +49,6 @@ struct QuickActionChoice: Identifiable {
+         choice(.gatewayStatus, "Gateway Status", "health, sessions, platforms"),
+         choice(.usage, "Usage Overview", "tokens, cost & sparkline"),
+-    ]
++        choice(.limits, "Limits", "plan allowances & when they reset"),
++    ].filter { $0.kind != .limits || MorePages.context?.account.isOpenClaw != true } }
+ 
+     static let shortcuts: [QuickActionChoice] = [
+@@ -136,5 +137,5 @@ struct QuickActionChoice: Identifiable {
+             tile.wide = true
+         }
+-        if kind == .needsYou || kind == .botCard || kind == .kanban || kind == .usage || kind == .jobCard
++        if kind == .needsYou || kind == .botCard || kind == .kanban || kind == .usage || kind == .limits || kind == .jobCard
+             || kind == .approvals || kind == .activeRuns || kind == .inlineAsk || kind == .livePeek || kind == .proactivity {
+             tile.wide = true
+@@ -798,4 +799,5 @@ struct QuickActionSetupView: View {
+                 case .gatewayStatus: FavoriteGatewayStatusCard(tile: draft.tile, model: draft.previewLive, size: size)
+                 case .usage: FavoriteUsageCard(tile: draft.tile, model: draft.previewLive, size: size)
++                case .limits: FavoriteLimitsCard(tile: draft.tile, model: draft.previewLive, size: size, dimmed: false)
+                 case .approvals: FavoriteApprovalsCard(tile: draft.tile, model: draft.previewLive, size: size, onOpenBot: { _ in })
+                 case .activeRuns: FavoriteActiveRunsCard(tile: draft.tile, model: draft.previewLive, size: size, onOpenBot: { _ in })
+@@ -1036,5 +1038,5 @@ struct QuickActionSetupView: View {
+                         .fixedSize()
+                 }
+-            } header: { HQSectionLabel { Text("Usage") } }
++            } header: { HQSectionLabel { Text(CommandCenterNames.usage) } }
+             .hqSheetRows()
+         }
+diff --git a/App/QuickActions/QuickActionsViewController.swift b/App/QuickActions/QuickActionsViewController.swift
+index 28b6821..fb5d759 100644
+--- a/App/QuickActions/QuickActionsViewController.swift
++++ b/App/QuickActions/QuickActionsViewController.swift
+@@ -968,4 +968,5 @@ final class QuickActionsViewController: UIViewController, UICollectionViewDelega
+ 
+     private func configure(_ cell: QuickTileCell, _ tile: QuickTile) {
++        cell.liveValue = nil
+         let world = QuickActionsRouter.world()
+         let missing = QuickTileRules.missing(tile, world: world)
+@@ -1035,4 +1036,13 @@ final class QuickActionsViewController: UIViewController, UICollectionViewDelega
+         cell.accessibilityLabel = isPicture(tile) ? "\(name), Dashboard tile" : "\(tile.name), \(subtitle)"
+         cell.accessibilityValue = missing == nil ? dashboardHealthWords(tile) : "Unavailable"
++        if kind == .limits {
++            cell.liveValue = { [weak liveModel] in
++                guard let liveModel else { return nil }
++                return LimitsTileWords.spoken(glances: liveModel.isGatewayOnline ? liveModel.limitsGlances : [],
++                    size: tile.effectiveSize, dimmed: missing != nil,
++                    loading: liveModel.limitsLoading && !liveModel.limitsRead,
++                    online: liveModel.isGatewayOnline, now: Date(), direction: .chosen)
++            }
++        }
+         cell.accessibilityTraits = .button
+         cell.accessibilityCustomActions = liveButtonActions(tile) + accessibilityActions(tile)
+@@ -1118,4 +1128,6 @@ final class QuickActionsViewController: UIViewController, UICollectionViewDelega
+             case .usage:
+                 FavoriteUsageCard(tile: tile, model: model, size: size)
++            case .limits:
++                FavoriteLimitsCard(tile: tile, model: model, size: size, dimmed: missing)
+             case .approvals:
+                 FavoriteApprovalsCard(tile: tile, model: model, size: size) { [weak self] profile in
+@@ -1777,4 +1789,10 @@ final class QuickActionsViewController: UIViewController, UICollectionViewDelega
+ /// One tile: its face (a hosted SwiftUI view), its card, and Edit's − badge, resize handle and wiggle.
+ final class QuickTileCell: UICollectionViewCell {
++    // The cell is the accessibility element. Read its live value when VoiceOver asks.
++    var liveValue: (() -> String?)?
++    override var accessibilityValue: String? {
++        get { liveValue?() ?? super.accessibilityValue }
++        set { super.accessibilityValue = newValue }
++    }
+     static var radius: CGFloat { EditorialCard.Tier.card.radius }
+     var onRemove: (() -> Void)? { didSet { badge.isHidden = onRemove == nil } }
+diff --git a/HermesKit/Chat/UsageGlance.swift b/HermesKit/Chat/UsageGlance.swift
+new file mode 100644
+index 0000000..b90ef30
+--- /dev/null
++++ b/HermesKit/Chat/UsageGlance.swift
+@@ -0,0 +1,205 @@
++// [usage-limits] #1243: Usage & Limits at a glance, for the Favorites "Limits" tile: the tightest allowance of the
++// bot's provider (or, when its provider reports none, of any signed-in plan), as one line, "Today 56% left · resets
++// 7:26 PM". The numbers are the sheet's own (`UsageLimitsModel.blocks`); the colour comes from `SidebarUsage.level`,
++// the thresholds the sheet's bars use.
++
++import Foundation
++
++nonisolated struct UsageGlance: Hashable, Sendable {
++    /// The allowance's name as the sheet words it ("Today", "Weekly", "Session").
++    var title: String
++    /// 0…1 of the allowance still left.
++    var left: Double
++    /// When it fills again, if the gateway said.
++    var resetsAt: Date?
++    /// The provider's short name ("Claude"), for a tile with room to say whose allowance it is.
++    var provider: String
++    var level: SidebarUsage.Level
++
++    var precision = 0
++    var expiresAt: Date?
++
++    func figure(_ direction: UsageBarDirection) -> String {
++        #if targetEnvironment(macCatalyst)
++        return direction.percent(left: left)
++        #else
++        var gauge = UsageGauge(id: title, title: title, left: left)
++        gauge.precision = precision
++        return gauge.figure(direction)
++        #endif
++    }
++
++    var leftLine: String { "\(title) \(figure(.left)) left" }
++
++    /// "resets 7:26 PM", nothing when the gateway gave no time or the time has passed.
++    func resetLine(now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String? {
++        guard let resetsAt, resetsAt > now else { return nil }
++        return "resets " + UsageLimitsModel.clock(resetsAt, now: now, calendar: calendar, locale: locale)
++    }
++
++    /// The reset as a tile row has room for it: "7 PM", "Fri 6 PM", "Dec 31" (a 12-hour clock drops zero minutes).
++    /// Nothing when the gateway gave no time or the time has passed.
++    func shortReset(now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String? {
++        guard let resetsAt, resetsAt > now else { return nil }
++        let long = UsageLimitsModel.clock(resetsAt, now: now, calendar: calendar, locale: locale)
++        // A 12-hour clock on the hour drops its zeros ("7:00 PM" → "7 PM"); a 24-hour one keeps them ("18:00").
++        return long.replacingOccurrences(of: ":00 ", with: " ")
++    }
++
++    /// "Today 56% left · resets 7:26 PM"
++    func line(now: Date, calendar: Calendar = .current, locale: Locale = .current, direction: UsageBarDirection = .left) -> String {
++        ["\(title) \(figure(direction)) \(direction.word)", resetLine(now: now, calendar: calendar, locale: locale)].compactMap { $0 }.joined(separator: " · ")
++    }
++}
++
++nonisolated enum UsageGlances {
++    /// The allowance with the least left. The bot's own provider leads (a plan it is not using says nothing about
++    /// its chats); a provider with no allowance of its own falls back to the tightest of the other plans. Nil when
++    /// no plan reports one. Ties keep the sheet's order. See `all` for `settled`.
++    static func tightest(_ options: ModelOptions?, provider: String?, settled: Bool = true, now: Date = Date()) -> UsageGlance? {
++        all(options, provider: provider, settled: settled, now: now).first
++    }
++
++    static func tightest(_ blocks: [UsageBlock]) -> UsageGlance? { all(blocks).first }
++
++    /// Every allowance worth a line, the tightest first: the bot's provider's own, or (when it has none) the other
++    /// plans'. `settled: false` is a read that may still be cold: while the bot's own provider is signed in with
++    /// models yet no usage (the gateway is still asking it), nothing falls back to another plan's numbers, which would
++    /// show the wrong plan until the follow-up read (`SidebarUsage.hasPendingUsage`).
++    static func all(_ options: ModelOptions?, provider: String?, settled: Bool = true, now: Date = Date()) -> [UsageGlance] {
++        guard let options else { return [] }
++        let blocks = UsageLimitsModel.blocks(options, currentProvider: provider ?? "", now: now)
++        if !settled, isPending(options, provider: provider), blocks.filter(\.current).allSatisfy({ $0.gauges.isEmpty }) { return [] }
++        return all(blocks)
++    }
++
++    static func all(_ blocks: [UsageBlock]) -> [UsageGlance] {
++        let own = blocks.filter(\.current)
++        // Do not substitute a different plan for an account that explicitly reports a limit or unavailable data.
++        let pool = own.isEmpty ? blocks : own
++        let pairs = pool.flatMap { block in block.gauges.map { (block: block, gauge: $0) } }
++        // Stable: equal allowances keep the sheet's order.
++        let sorted = pairs.enumerated().sorted { ($0.element.gauge.left, $0.offset) < ($1.element.gauge.left, $1.offset) }.map(\.element)
++        return sorted.map { pick in
++            var glance = UsageGlance(title: pick.gauge.title, left: pick.gauge.left, resetsAt: pick.gauge.resetsAt,
++                        provider: SidebarUsage.providerName(slug: pick.block.provider, fallback: pick.block.title),
++                        level: SidebarUsage.level(pick.gauge))
++            #if !targetEnvironment(macCatalyst)
++            glance.precision = pick.gauge.precision
++            glance.expiresAt = pick.gauge.expiresAt
++            #endif
++            return glance
++        }
++    }
++
++    /// The bot's provider is signed in with models, and the gateway has not told its usage yet.
++    static func isPending(_ options: ModelOptions?, provider: String?) -> Bool {
++        guard let options, let row = options.row(matching: provider ?? options.provider) else { return false }
++        return SidebarUsage.hasPendingUsage(row)
++    }
++
++    /// The next time a shown allowance fills again (the tile reads again then, so it never shows a spent allowance).
++    static func nextReset(_ glances: [UsageGlance], now: Date) -> Date? {
++        glances.flatMap { [$0.resetsAt, $0.expiresAt] }.compactMap { $0 }.filter { $0 > now }.min()
++    }
++}
++
++/// What the Limits tile says in words, where it has no numbers, and how much it shows at each size.
++nonisolated enum LimitsTileWords {
++    static let notOnGateway = "Not on this gateway"
++    static let loading = "Checking your plans"
++    static let offline = "Offline"
++    static let none = "No limits reported"
++
++    /// How many allowances a tile of this size shows (the tightest first).
++    static func allowances(for size: QuickTileSize) -> Int {
++        switch size {
++        case .mini, .small: 1
++        case .wide, .banner: 4
++        case .tallCard: 5
++        case .large: 6
++        case .extraLarge: 8
++        }
++    }
++
++    /// The state with no allowance to show: its words (nil when there is something to show).
++    static func empty(glances: [UsageGlance], dimmed: Bool, loading isLoading: Bool, online: Bool) -> String? {
++        if dimmed { return notOnGateway }
++        guard glances.isEmpty else { return nil }
++        if isLoading { return loading }
++        return online ? none : offline
++    }
++
++    /// VoiceOver's value: the bot's provider, then each allowance shown, or the state's words.
++    static func spoken(glances: [UsageGlance], size: QuickTileSize, dimmed: Bool, loading isLoading: Bool, online: Bool,
++                       now: Date, calendar: Calendar = .current, locale: Locale = .current, direction: UsageBarDirection = .left) -> String {
++        if let words = empty(glances: glances, dimmed: dimmed, loading: isLoading, online: online) { return words }
++        let shown = glances.prefix(allowances(for: size))
++        let lines = shown.map { $0.line(now: now, calendar: calendar, locale: locale, direction: direction) }
++        return ([shown.first?.provider].compactMap { $0 } + lines).joined(separator: ". ")
++    }
++}
++
++/// How the Limits tile lays its allowances out at each size (pure, so the choices are tested without a view).
++nonisolated enum LimitsTileLayout: Equatable, Sendable {
++    /// The tightest allowance alone, its bar at the foot.
++    case single
++    /// The tightest on the left, every other allowance as a row on the right.
++    case split
++    /// Every allowance as a row, one under the other, spread over the height.
++    case stack
++    /// Rows in a grid of this many columns, under a line naming the bot and its provider.
++    case grid(columns: Int)
++    /// One column per allowance in a row across the tile.
++    case strip
++
++    static func of(_ size: QuickTileSize, count: Int) -> LimitsTileLayout {
++        switch size {
++        case .mini, .small: return .single
++        case .wide: return count > 1 ? .split : .single
++        case .tallCard: return .stack
++        case .banner: return .strip
++        case .large: return .grid(columns: 2)
++        case .extraLarge: return .grid(columns: count <= 4 ? 2 : (count <= 6 ? 3 : 4))
++        }
++    }
++
++    /// Whether the tile names the bot and its provider on a line of its own.
++    static func namesBot(_ size: QuickTileSize) -> Bool { size == .large || size == .extraLarge }
++
++    /// Rows of at most `columns`, in order; the last may be short.
++    static func rows<T>(_ items: [T], columns: Int) -> [[T]] {
++        let width = max(1, columns)
++        return stride(from: 0, to: items.count, by: width).map { Array(items[$0..<min($0 + width, items.count)]) }
++    }
++
++    /// How big a row's figure is: with only one or two allowances each row is given more room, so the tile is not
++    /// left with an empty foot.
++    static func bigFigures(count: Int, size: QuickTileSize) -> Bool {
++        switch size {
++        case .tallCard: return count <= 3
++        case .large: return count <= 4
++        case .extraLarge, .banner: return true
++        default: return false
++        }
++    }
++}
++
++/// Who a More row or tile opens Usage & Limits for.
++nonisolated enum UsageLimitsTarget: Equatable, Sendable {
++    /// Open it for this bot.
++    case bot(String)
++    /// Ask which bot first.
++    case pick
++
++    /// The bot of the most recently opened chat, when the roster still has it; else the only bot there is; else a
++    /// picker (several bots and no chat to go by).
++    static func resolve(lastChatProfile: String?, bots: [String]) -> UsageLimitsTarget? {
++        guard !bots.isEmpty else { return nil }
++        if let last = lastChatProfile?.trimmingCharacters(in: .whitespaces), !last.isEmpty,
++           let match = bots.first(where: { $0 == last }) {
++            return .bot(match)
++        }
++        return bots.count == 1 ? .bot(bots[0]) : .pick
++    }
++}
+diff --git a/HermesKit/Chat/UsageLimits.swift b/HermesKit/Chat/UsageLimits.swift
+index 3128c3c..3a00af6 100644
+--- a/HermesKit/Chat/UsageLimits.swift
++++ b/HermesKit/Chat/UsageLimits.swift
+@@ -805,4 +805,6 @@ nonisolated enum UsageLimitsModel {
+     static let balanceElsewhereNote = "Shows in a chat that uses it"
+     static let balanceNotStartedNote = "Shows once this chat has started"
++    /// [usage-limits] #1243: the sheet opened for a bot from More or Favorites has no chat to start.
++    static let balanceStandaloneNote = "Shows in a chat with this bot"
+     static let balanceFooter = "Balances as Hermes reports them. A provider paid by API key may not report one."
+ 
+@@ -825,5 +827,5 @@ nonisolated enum UsageLimitsModel {
+     static func balanceRows(_ options: ModelOptions, blocks: [UsageBlock], currentProvider: String,
+                             report: UsageRead<[String: UsageBalance]>, billing: UsageRead<JSONValue>,
+-                            offline: Bool) -> [UsageBalanceRow] {
++                            offline: Bool, standalone: Bool = false) -> [UsageBalanceRow] {
+         let shown = Set(blocks.map(\.provider))
+         var seen: Set<String> = []
+@@ -850,5 +852,5 @@ nonisolated enum UsageLimitsModel {
+             case .unavailable where !current && balanceInItsOwnChat.contains(row.slug): note = balanceElsewhereNote
+             case .unavailable where notStarted && ((current && balanceInItsOwnChat.contains(row.slug)) || (row.slug == nous && billed == nil)):
+-                note = balanceNotStartedNote
++                note = standalone ? balanceStandaloneNote : balanceNotStartedNote
+             default: break
+             }
+diff --git a/HermesKit/Intents/QuickTiles.swift b/HermesKit/Intents/QuickTiles.swift
+index ca50c24..2ba3b3d 100644
+--- a/HermesKit/Intents/QuickTiles.swift
++++ b/HermesKit/Intents/QuickTiles.swift
+@@ -41,6 +41,8 @@ nonisolated enum QuickTileKind: String, CaseIterable, Sendable {
+     /// Live Gateway Status & Maintenance glance card.
+     case gatewayStatus = "gateway-status"
+-    /// Live Usage tokens/cost + daily sparkline card.
++    /// Live Usage tokens/cost + daily sparkline card (historical usage).
+     case usage
++    /// Live plan allowance card (Usage & Limits): the tightest allowance and when it resets; a tap opens the sheet.
++    case limits
+     /// Live Approvals & Clarify Questions card with inline Allow / Deny & answer taps.
+     case approvals
+@@ -85,5 +87,5 @@ nonisolated enum QuickTileKind: String, CaseIterable, Sendable {
+     /// Native live card rendered by `FavoriteLiveCards` (not a static icon square).
+     var isLiveCard: Bool {
+-        [.tasks, .goal, .needsYou, .botCard, .groupChat, .chatSession, .jobCard, .kanban, .gatewayStatus, .usage,
++        [.tasks, .goal, .needsYou, .botCard, .groupChat, .chatSession, .jobCard, .kanban, .gatewayStatus, .usage, .limits,
+          .approvals, .activeRuns, .inlineAsk, .livePeek, .proactivity].contains(self)
+     }
+@@ -135,4 +137,5 @@ nonisolated enum QuickTileKind: String, CaseIterable, Sendable {
+         case .gatewayStatus: "Gateway"
+         case .usage: "Usage"
++        case .limits: "Limits"
+         case .approvals: "Approvals"
+         case .activeRuns: "Active Now"
+@@ -174,4 +177,5 @@ nonisolated enum QuickTileKind: String, CaseIterable, Sendable {
+         case .gatewayStatus: ("gauge.with.dots.needle.67percent", .gray)
+         case .usage: ("chart.bar.fill", .accent)
++        case .limits: ("gauge.with.dots.needle.33percent", .accent)
+         case .approvals: ("checkmark.shield.fill", .orange)
+         case .activeRuns: ("bolt.horizontal.circle.fill", .accent)
+@@ -673,4 +677,5 @@ nonisolated struct QuickTile: Codable, Equatable, Identifiable, Sendable {
+         case .gatewayStatus: return "status"
+         case .usage: return "\(days ?? 7) days"
++        case .limits: return "allowances"
+         case .approvals: return "approvals"
+         case .activeRuns: return "running"
+@@ -767,4 +772,5 @@ nonisolated enum QuickTileRoute: Equatable, Sendable {
+     case gatewayStatus
+     case usage
++    case limits
+     case approvals
+     case activeRuns
+@@ -816,5 +822,6 @@ nonisolated enum QuickTileRoute: Equatable, Sendable {
+         case .addTask: return .newTask(bot: tile.bot?.nilIfEmpty)
+         case .runJob: return .runJob(key: tile.job ?? "", name: tile.jobName ?? tile.name)
+-        case .page: return .page(id: tile.page ?? "")
++        // [usage-limits] A page tile of the Usage & Limits row opens its sheet, as the Limits tile does (no page to push).
++        case .page: return tile.page == CommandCenterNames.limitsPageID ? .limits : .page(id: tile.page ?? "")
+         case .search: return .search
+         case .dashboardTile: return .dashboardTile(id: tile.pin ?? "")
+@@ -828,4 +835,5 @@ nonisolated enum QuickTileRoute: Equatable, Sendable {
+         case .gatewayStatus: return .gatewayStatus
+         case .usage: return .usage
++        case .limits: return .limits
+         case .approvals: return .approvals
+         case .activeRuns: return .activeRuns
+@@ -881,4 +889,8 @@ nonisolated enum QuickTileRules {
+             if let pages = world.pages, pages[page] == nil { return "\(tile.pageName ?? tile.name) isn’t on this gateway." }
+         }
++        // [usage-limits] A gateway with no More row for it (OpenClaw has no plan usage) has no Limits tile either.
++        if kind == .limits, let pages = world.pages, pages[CommandCenterNames.limitsPageID] == nil {
++            return "\(CommandCenterNames.limits) isn’t on this gateway."
++        }
+         if kind == .dashboardTile {
+             guard let pin = tile.pin, !pin.isEmpty else { return notOnDashboard(tile) }
+@@ -931,5 +943,5 @@ nonisolated enum QuickTileRules {
+         }
+         if let kind = tile.known, kind.isSection || kind == .link || kind == .search || kind == .needsYou
+-            || kind == .gatewayStatus || kind == .usage || kind == .approvals || kind == .activeRuns || kind == .livePeek
++            || kind == .gatewayStatus || kind == .usage || kind == .limits || kind == .approvals || kind == .activeRuns || kind == .livePeek
+             || (kind == .proactivity && (tile.bot ?? "").isEmpty) {
+             return false
+diff --git a/HermesKit/Pages/More/CommandCenterWire.swift b/HermesKit/Pages/More/CommandCenterWire.swift
+index 000dc8d..0c0b76e 100644
+--- a/HermesKit/Pages/More/CommandCenterWire.swift
++++ b/HermesKit/Pages/More/CommandCenterWire.swift
+@@ -13,4 +13,7 @@ nonisolated enum CommandCenterNames {
+     /// Its Usage tab, now a page of its own beside it.
+     static let usage = "Usage"
++    // Support saved shortcuts from the original app without adding another More row.
++    static let limits = "Usage & Limits"
++    static let limitsPageID = "usage-limits"
+ }
+ 
+diff --git a/Tests/Chat/UsageGlanceTests.swift b/Tests/Chat/UsageGlanceTests.swift
+new file mode 100644
+index 0000000..4b82b64
+--- /dev/null
++++ b/Tests/Chat/UsageGlanceTests.swift
+@@ -0,0 +1,157 @@
++// Favorites uses the current bot’s allowances and preserves existing shortcuts.
++
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++private func json(_ text: String) -> JSONValue {
++    try! JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
++}
++
++private let utc: Calendar = {
++    var calendar = Calendar(identifier: .gregorian)
++    calendar.timeZone = TimeZone(identifier: "UTC")!
++    return calendar
++}()
++private let us = Locale(identifier: "en_US")
++private let now = ISO8601DateFormatter().date(from: "2026-12-13T12:00:00Z")!
++
++/// Three plans: Anthropic (session 60% left, weekly 90%), Nous (a day gauge 56% left, resetting 19:26 UTC today),
++/// and DeepSeek, which reports nothing.
++private let catalog = json("""
++{"model": "claude-sonnet-5-5", "provider": "anthropic", "providers": [
++  {"slug": "anthropic", "name": "Anthropic", "authenticated": true, "models": ["claude-sonnet-5-5"],
++   "usage": {"windows": [{"label": "Session", "used_percent": 40, "resets_at": "2026-12-13T16:00:00+00:00"},
++                         {"label": "Weekly", "used_percent": 10, "resets_at": "2026-12-18T12:00:00+00:00"}]}},
++  {"slug": "nous", "name": "Nous Portal", "authenticated": true, "models": ["hermes-5"],
++   "plan_usage": {"kind": "window", "plan": "Plus", "gauges": [
++     {"label": "day", "left_fraction": 0.56, "style": "bar", "resets_at_ms": \(Int(ISO8601DateFormatter().date(from: "2026-12-13T19:26:00Z")!.timeIntervalSince1970 * 1000))}]}},
++  {"slug": "deepseek", "name": "DeepSeek", "authenticated": true, "models": ["deepseek-v4"]}
++]}
++""")
++
++@Suite("Usage & Limits at a glance")
++struct UsageGlanceTests {
++    private func glance(_ provider: String?, options: JSONValue = catalog) -> UsageGlance? {
++        UsageGlances.tightest(ModelOptions(json: options), provider: provider, now: now)
++    }
++
++    @Test func theBotsOwnProviderLeadsWithItsTightestAllowance() throws {
++        let anthropic = try #require(glance("anthropic"))
++        #expect(anthropic.title == "Session" && anthropic.left == 0.6)
++        #expect(anthropic.provider == "Claude")
++        // Nous has less left overall, but it is not this bot's provider.
++        let nous = try #require(glance("nous"))
++        #expect(nous.title == "Today" && nous.left == 0.56)
++        #expect(nous.leftLine == "Today 56% left")
++        #expect(nous.line(now: now, direction: .used).hasPrefix("Today 44% used"))
++    }
++
++    @Test func theLineSaysWhatIsLeftAndWhenItResets() throws {
++        let nous = try #require(glance("nous"))
++        #expect(nous.line(now: now, calendar: utc, locale: us) == "Today 56% left · resets 7:26 PM")
++        #expect(nous.resetLine(now: now, calendar: utc, locale: us) == "resets 7:26 PM")
++        // Twenty-four hour clocks say it as the gateway's owner would: "19:26".
++        #expect(nous.line(now: now, calendar: utc, locale: Locale(identifier: "pl_PL")) == "Today 56% left · resets 19:26")
++    }
++
++    @Test func aResetThatHasPassedIsNotSaid() throws {
++        let nous = try #require(glance("nous"))
++        let later = now.addingTimeInterval(8 * 3600)
++        #expect(nous.resetLine(now: later) == nil)
++        #expect(nous.line(now: later) == "Today 56% left")
++    }
++
++    @Test func aProviderWithNoAllowanceFallsBackToTheTightestOfTheOtherPlans() throws {
++        let fallback = try #require(glance("deepseek"))
++        #expect(fallback.title == "Today" && fallback.provider == "Nous")
++        #expect(try #require(glance(nil)).title == "Today")
++    }
++
++    @Test func nothingReportedIsNoGlance() {
++        #expect(UsageGlances.tightest(nil, provider: "anthropic") == nil)
++        let quiet = json("""
++        {"model": "m", "provider": "deepseek", "providers": [{"slug": "deepseek", "name": "DeepSeek", "authenticated": true, "models": ["m"]}]}
++        """)
++        #expect(glance("deepseek", options: quiet) == nil)
++        #expect(UsageGlances.tightest([]) == nil)
++    }
++
++    @Test func theTileIsColouredAsTheSheetColoursItsBars() {
++        func level(_ left: Double) -> SidebarUsage.Level {
++            let gauge = UsageGauge(id: "g", title: "Weekly", left: left)
++            let block = UsageBlock(id: "b", provider: "anthropic", title: "Anthropic", account: nil, current: true, gauges: [gauge], notes: [])
++            return UsageGlances.tightest([block])!.level
++        }
++        #expect(level(0.56) == .fine)
++        #if targetEnvironment(macCatalyst)
++        #expect(level(0.25) == .fine)
++        #else
++        #expect(level(0.25) == .warning)
++        #endif
++        #expect(level(0.24) == .warning)
++        #if targetEnvironment(macCatalyst)
++        #expect(level(0.10) == .warning)
++        #else
++        #expect(level(0.10) == .low)
++        #endif
++        #expect(level(0.09) == .low)
++        #expect(level(0) == .low)
++    }
++
++    @Test func theTightestOfTheLeadingProviderWinsATie() throws {
++        let one = UsageBlock(id: "a", provider: "anthropic", title: "A", account: nil, current: true,
++                             gauges: [UsageGauge(id: "1", title: "Session", left: 0.4), UsageGauge(id: "2", title: "Weekly", left: 0.4)], notes: [])
++        #expect(try #require(UsageGlances.tightest([one])).title == "Session")
++    }
++}
++
++@Suite("Usage & Limits · who it opens for")
++struct UsageLimitsTargetTests {
++    @Test func theMostRecentChatsBotWhenItIsStillThere() {
++        #expect(UsageLimitsTarget.resolve(lastChatProfile: "wren", bots: ["default", "wren", "ivy"]) == .bot("wren"))
++    }
++
++    @Test func aBotThatIsGoneFallsToThePickerWhenThereAreSeveral() {
++        #expect(UsageLimitsTarget.resolve(lastChatProfile: "gone", bots: ["default", "wren"]) == .pick)
++        #expect(UsageLimitsTarget.resolve(lastChatProfile: nil, bots: ["default", "wren"]) == .pick)
++        #expect(UsageLimitsTarget.resolve(lastChatProfile: "  ", bots: ["default", "wren"]) == .pick)
++    }
++
++    @Test func theOnlyBotNeedsNoPicker() {
++        #expect(UsageLimitsTarget.resolve(lastChatProfile: nil, bots: ["default"]) == .bot("default"))
++        #expect(UsageLimitsTarget.resolve(lastChatProfile: "gone", bots: ["default"]) == .bot("default"))
++    }
++
++    @Test func noBotsYetIsNoTarget() {
++        #expect(UsageLimitsTarget.resolve(lastChatProfile: "wren", bots: []) == nil)
++    }
++}
++
++@Suite("Favorites · Limits and Usage")
++struct LimitsTileTests {
++    @Test func theTileIsALiveCardThatRoundTripsAndOpensTheSheet() throws {
++        #expect(QuickTileKind.limits.isLiveCard && QuickTileKind.limits.isWidget)
++        #expect(QuickTileKind(rawValue: "limits") == .limits)
++        let tile = QuickTile(id: "t-limits", kind: .limits, name: "Limits", size: .small)
++        let again = try JSONDecoder().decode(QuickTile.self, from: JSONEncoder().encode(tile))
++        #expect(again == tile && again.known == .limits)
++        #expect(QuickTileRoute.make(tile, world: QuickTileWorld()) == .limits)
++        #expect(!QuickTileRoute.limits.staysOnPage)
++    }
++
++    @Test func aPageTileOfTheRowOpensTheSameSheet() {
++        var page = QuickTile(kind: .page, name: "Usage & Limits")
++        page.page = "usage-limits"
++        page.pageName = "Usage & Limits"
++        #expect(QuickTileRoute.make(page, world: QuickTileWorld(pages: ["usage-limits": "Usage & Limits"])) == .limits)
++    }
++
++    @Test func aGatewayWithoutTheRowHasNoTile() {
++        let tile = QuickTile(kind: .limits, name: "Limits")
++        #expect(QuickTileRules.missing(tile, world: QuickTileWorld(pages: ["usage": "Token Usage"])) == "Usage & Limits isn’t on this gateway.")
++        #expect(QuickTileRules.missing(tile, world: QuickTileWorld(pages: ["usage-limits": "Usage & Limits"])) == nil)
++        #expect(QuickTileRules.missing(tile, world: QuickTileWorld()) == nil)   // pages not known yet
++        #expect(!QuickTileRules.isOtherGateway(tile, world: QuickTileWorld(pages: ["usage-limits": "x"], currentGatewayId: "a")))
++    }
++}
+diff --git a/Tests/Chat/UsageLimitsTileTests.swift b/Tests/Chat/UsageLimitsTileTests.swift
+new file mode 100644
+index 0000000..adb3e52
+--- /dev/null
++++ b/Tests/Chat/UsageLimitsTileTests.swift
+@@ -0,0 +1,485 @@
++// Favorites allowances, routing, saved shortcuts and standalone plan details.
++
++import Foundation
++import Testing
++import UIKit
++@testable import HermesHQNative
++
++nonisolated private func json(_ text: String) -> JSONValue {
++    try! JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
++}
++
++private let now = ISO8601DateFormatter().date(from: "2026-12-13T12:00:00Z")!
++
++/// A bot on Codex with a session (60% left) and a weekly allowance (90% left), and Nous with a day gauge (56% left).
++nonisolated private func settled(provider: String = "openai-codex") -> JSONValue {
++    json("""
++    {"model": "gpt-6", "provider": "\(provider)", "providers": [
++      {"slug": "openai-codex", "name": "Codex", "authenticated": true, "models": ["gpt-6"],
++       "usage": {"windows": [{"label": "Session", "used_percent": 40, "resets_at": "2099-01-01T16:00:00+00:00"},
++                             {"label": "Weekly", "used_percent": 10, "resets_at": "2099-01-05T12:00:00+00:00"}]}},
++      {"slug": "nous", "name": "Nous Portal", "authenticated": true, "models": ["hermes-5"],
++       "plan_usage": {"kind": "window", "plan": "Plus", "gauges": [{"label": "day", "left_fraction": 0.56, "style": "bar"}]}}
++    ]}
++    """)
++}
++
++/// The same bot while the gateway is still asking Codex: signed in, with models, and no usage yet.
++nonisolated private func cold() -> JSONValue {
++    json("""
++    {"model": "gpt-6", "provider": "openai-codex", "providers": [
++      {"slug": "openai-codex", "name": "Codex", "authenticated": true, "models": ["gpt-6"]},
++      {"slug": "nous", "name": "Nous Portal", "authenticated": true, "models": ["hermes-5"],
++       "plan_usage": {"kind": "window", "plan": "Plus", "gauges": [{"label": "day", "left_fraction": 0.56, "style": "bar"}]}}
++    ]}
++    """)
++}
++
++/// Another bot, on DeepSeek's cousin: 20% of its weekly allowance left.
++nonisolated private func otherBot() -> JSONValue {
++    json("""
++    {"model": "kimi", "provider": "moonshot", "providers": [
++      {"slug": "moonshot", "name": "Moonshot", "authenticated": true, "models": ["kimi"],
++       "usage": {"windows": [{"label": "Weekly", "used_percent": 80, "resets_at": "2099-01-05T12:00:00+00:00"}]}}
++    ]}
++    """)
++}
++
++// MARK: - What a glance is made of
++
++@Suite("Usage & Limits · the tile's words and sizes")
++struct LimitsTileWordsTests {
++    private func glances(_ options: JSONValue, provider: String = "openai-codex", settled: Bool = true) -> [UsageGlance] {
++        UsageGlances.all(ModelOptions(json: options), provider: provider, settled: settled, now: now)
++    }
++
++    @Test func everyAllowanceOfTheBotsProviderTightestFirst() {
++        let all = glances(settled())
++        #expect(all.map(\.title) == ["Session", "Weekly"])
++        #expect(all.map(\.left) == [0.6, 0.9])
++        #expect(UsageGlances.tightest(ModelOptions(json: settled()), provider: "openai-codex", now: now) == all.first)
++    }
++
++    @Test func aColdProviderNeverShowsAnotherPlansNumbersAsTheBots() {
++        let options = ModelOptions(json: cold())
++        #expect(UsageGlances.isPending(options, provider: "openai-codex"))
++        #expect(glances(cold(), settled: false).isEmpty)
++        // Once the follow-up has been asked the tile settles: another plan may stand in, as the sheet does.
++        #expect(glances(cold(), settled: true).map(\.provider) == ["Nous"])
++    }
++
++    @Test func missingClaudeUsageIsUnavailableAndDoesNotBorrowAnotherPlan() {
++        let options = ModelOptions(json: json("""
++        {"provider":"anthropic","providers":[
++          {"slug":"anthropic","name":"Claude","authenticated":true,"models":["demo"]},
++          {"slug":"nous","name":"Nous","models":["demo"],"authenticated":true,
++           "usage":{"windows":[{"label":"Daily","used_percent":90}]}}]}
++        """))
++        #expect(!UsageGlances.isPending(options, provider: "anthropic"))
++        #expect(UsageGlances.all(options, provider: "anthropic", now: now).isEmpty)
++    }
++
++    @Test func aProviderThatReportsIsNotPending() {
++        #expect(!UsageGlances.isPending(ModelOptions(json: settled()), provider: "openai-codex"))
++        #expect(!UsageGlances.isPending(nil, provider: "openai-codex"))
++    }
++
++    @Test func howManyAllowancesEachSizeShows() {
++        #expect(LimitsTileWords.allowances(for: .small) == 1 && LimitsTileWords.allowances(for: .mini) == 1)
++        #expect(LimitsTileWords.allowances(for: .wide) == 4 && LimitsTileWords.allowances(for: .banner) == 4)
++        #expect(LimitsTileWords.allowances(for: .tallCard) == 5 && LimitsTileWords.allowances(for: .large) == 6 && LimitsTileWords.allowances(for: .extraLarge) == 8)
++    }
++
++    @Test func eachSizeHasItsOwnLayout() {
++        #expect(LimitsTileLayout.of(.small, count: 4) == .single && LimitsTileLayout.of(.mini, count: 4) == .single)
++        #expect(LimitsTileLayout.of(.wide, count: 4) == .split)
++        #expect(LimitsTileLayout.of(.wide, count: 1) == .single)   // nothing to put on the right
++        #expect(LimitsTileLayout.of(.tallCard, count: 4) == .stack)
++        #expect(LimitsTileLayout.of(.banner, count: 4) == .strip)
++        #expect(LimitsTileLayout.of(.large, count: 4) == .grid(columns: 2) && LimitsTileLayout.of(.large, count: 6) == .grid(columns: 2))
++        #expect(LimitsTileLayout.of(.extraLarge, count: 4) == .grid(columns: 2))
++        #expect(LimitsTileLayout.of(.extraLarge, count: 6) == .grid(columns: 3))
++        #expect(LimitsTileLayout.of(.extraLarge, count: 8) == .grid(columns: 4))
++        #expect(LimitsTileLayout.namesBot(.large) && LimitsTileLayout.namesBot(.extraLarge) && !LimitsTileLayout.namesBot(.wide))
++    }
++
++    @Test func gridRowsKeepTheOrderAndTheLastMayBeShort() {
++        #expect(LimitsTileLayout.rows([1, 2, 3, 4, 5], columns: 2) == [[1, 2], [3, 4], [5]])
++        #expect(LimitsTileLayout.rows([1, 2], columns: 3) == [[1, 2]])
++        #expect(LimitsTileLayout.rows([Int](), columns: 2).isEmpty)
++        #expect(LimitsTileLayout.rows([1, 2, 3], columns: 0) == [[1], [2], [3]])
++    }
++
++    @Test func fewAllowancesGetBiggerFiguresSoNoGapIsLeft() {
++        #expect(LimitsTileLayout.bigFigures(count: 2, size: .tallCard) && !LimitsTileLayout.bigFigures(count: 4, size: .tallCard))
++        #expect(!LimitsTileLayout.bigFigures(count: 5, size: .tallCard))
++        #expect(LimitsTileLayout.bigFigures(count: 4, size: .large) && !LimitsTileLayout.bigFigures(count: 6, size: .large))
++        #expect(!LimitsTileLayout.bigFigures(count: 1, size: .small))
++    }
++
++    @Test func aRowsResetIsShortAndGoneWhenPassed() {
++        let utc = { () -> Calendar in var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!; return c }()
++        let us = Locale(identifier: "en_US")
++        func short(_ iso: String?) -> String? {
++            UsageGlance(title: "Weekly", left: 0.4, resetsAt: iso.flatMap { ISO8601DateFormatter().date(from: $0) }, provider: "Codex", level: .fine)
++                .shortReset(now: now, calendar: utc, locale: us)
++        }
++        #expect(short("2026-12-13T19:00:00Z") == "7 PM")          // later today, on the hour
++        #expect(short("2026-12-13T19:26:00Z") == "7:26 PM")       // later today, with minutes
++        #expect(short("2026-12-18T18:00:00Z")?.hasSuffix("6 PM") == true)   // this week: the weekday first
++        #expect(short("2026-12-30T18:00:00Z") == "Dec 30")        // further off: the date
++        #expect(short("2026-12-13T11:00:00Z") == nil)             // passed
++        #expect(short(nil) == nil)
++    }
++
++    @Test func voiceOverHearsEachStateAndTheProviderWithTheNumbers() {
++        let have = glances(settled())
++        func said(_ list: [UsageGlance], size: QuickTileSize = .small, dimmed: Bool = false, loading: Bool = false, online: Bool = true) -> String {
++            LimitsTileWords.spoken(glances: list, size: size, dimmed: dimmed, loading: loading, online: online, now: now,
++                                   calendar: .init(identifier: .gregorian), locale: Locale(identifier: "en_US"))
++        }
++        #expect(said([], loading: true) == "Checking your plans")
++        #expect(said([], online: false) == "Offline")
++        #expect(said([]) == "No limits reported")
++        #expect(said(have, dimmed: true) == "Not on this gateway")
++        #expect(said(have).hasPrefix("Codex. Session 60% left"))
++        #expect(!said(have).contains("Weekly"))
++        #expect(said(have, size: .wide).contains("Weekly 90% left"))
++    }
++}
++
++// MARK: - The standalone sheet
++
++@MainActor @Suite("Usage & Limits · the sheet opened for a bot", .serialized)
++struct StandaloneLimitsSheetTests {
++    private func openRouter() -> ModelOptions {
++        ModelOptions(json: json("""
++        {"model": "kimi", "provider": "openrouter", "providers": [
++          {"slug": "openrouter", "name": "OpenRouter", "authenticated": true, "models": ["kimi"]}]}
++        """))
++    }
++
++    @Test func aBalanceThatNeedsAChatSaysSoInTheRightWords() {
++        let options = openRouter()
++        let blocks = UsageLimitsModel.blocks(options, currentProvider: "openrouter", now: now)
++        func note(standalone: Bool) -> String? {
++            UsageLimitsModel.balanceRows(options, blocks: blocks, currentProvider: "openrouter", report: .notAsked, billing: .notAsked,
++                                         offline: false, standalone: standalone).first?.note
++        }
++        #expect(note(standalone: false) == "Shows once this chat has started")
++        #expect(note(standalone: true) == "Shows in a chat with this bot")
++    }
++
++    /// The bot menu: opposite the close button (leading on a phone, trailing on the Mac).
++    private func switcher(_ page: MorePageController<UsageLimitsView>) -> UIBarButtonItem? {
++        #if targetEnvironment(macCatalyst)
++        page.navigationItem.leftBarButtonItem
++        #else
++        page.navigationItem.rightBarButtonItem
++        #endif
++    }
++
++    private func page(bot: String = "Otto", bots: [(id: String, name: String)] = []) throws
++        -> (page: MorePageController<UsageLimitsView>, model: UsageLimitsPageModel, client: FakeGatewayClient) {
++        let client = FakeGatewayClient()
++        client.onCall { method, _ in method == "model.options" ? settled() : .object([:]) }
++        let account = GatewayAccount(id: "standalone-\(UUID().uuidString)", baseURL: URL(string: "http://127.0.0.1:9731")!,
++                                     kind: .password, username: "tester", label: "fixture")
++        let chat = LiveChatSession(client: client, account: account, profile: "default", storedSessionId: nil, title: bot, head: nil,
++                                   cache: makeTempCache(), resolveSessionId: nil)
++        chat.connection = .ready
++        let menu = ModelMenuContext(chat: chat, prefs: ModelPrefs(accountId: account.id))
++        let sheet = UsageLimitsSheet.make(context: menu, chat: chat, standalone: true, bot: bot, bots: bots) { _ in }
++        let page = try #require(sheet.viewControllers.first as? MorePageController<UsageLimitsView>)
++        let model = try #require(page.retained.compactMap { $0 as? UsageLimitsPageModel }.first)
++        return (page, model, client)
++    }
++
++    @Test func itNamesTheBotAndLeavesOutWhatNeedsAChat() async throws {
++        let (page, model, _) = try page()
++        #expect(model.standalone && model.botName == "Otto")
++        await model.reload()
++        #expect(model.blocks.first?.current == true)
++        model.showFreshness()
++        #expect(page.navigationItem.subtitle?.hasPrefix("Otto") == true)
++        // No chat rows, and the headline block says "This Bot" (the badge's word is the model's `standalone`).
++        #expect(model.chatRows.isEmpty)
++    }
++
++    @Test func severalBotsGetASwitcherInTheBarAndOneBotDoesNot() throws {
++        let one = try page()
++        #expect(switcher(one.page) == nil)
++        #expect(one.page.navigationItem.leftBarButtonItem?.accessibilityIdentifier == "sheet.close", "the close button stays")
++        let several = try page(bots: [(id: "default", name: "Otto"), (id: "ivy", name: "Ivy")])
++        let item = try #require(switcher(several.page))
++        #expect(item.accessibilityIdentifier == "usage.bot")
++        #expect(item.menu?.children.count == 2)
++    }
++
++    @Test func aChatsOwnSheetIsNotStandalone() throws {
++        let client = FakeGatewayClient()
++        let account = GatewayAccount(id: "chat-\(UUID().uuidString)", baseURL: URL(string: "http://127.0.0.1:9732")!,
++                                     kind: .password, username: "tester", label: "fixture")
++        let chat = LiveChatSession(client: client, account: account, profile: "default", storedSessionId: nil, title: "Chat", head: nil,
++                                   cache: makeTempCache(), resolveSessionId: nil)
++        let menu = ModelMenuContext(chat: chat, prefs: ModelPrefs(accountId: account.id))
++        let page = try #require(UsageLimitsSheet.make(context: menu, chat: chat).viewControllers.first as? MorePageController<UsageLimitsView>)
++        let model = try #require(page.retained.compactMap { $0 as? UsageLimitsPageModel }.first)
++        #expect(!model.standalone && model.botName == nil)
++        #expect(switcher(page) == nil)
++    }
++}
++
++// MARK: - The tile's reads
++
++@MainActor @Suite("Usage & Limits · the Limits tile's reads", .serialized)
++struct LimitsTileLoadTests {
++    final class Gateway {
++        let client = FakeGatewayClient()
++        var online = true
++        let account = "limits-\(UUID().uuidString)"
++        /// The answers to `model.options`, in turn, per profile (the last one repeats); an `nil` answer is a failure.
++        var answers: [String: [JSONValue?]] = [:]
++        private var asked: [String: Int] = [:]
++
++        init() {
++            let state = self
++            client.onCall { method, params in
++                guard method == "model.options" else { return .object([:]) }
++                let profile = params["profile"]?.string ?? ""
++                return try await MainActor.run {
++                    let list = state.answers[profile] ?? []
++                    let index = min(state.asked[profile, default: 0], max(0, list.count - 1))
++                    state.asked[profile, default: 0] += 1
++                    guard index < list.count, let answer = list[index] else { throw RPCError(code: -32000, message: "unreachable") }
++                    return answer
++                }
++            }
++        }
++
++        func source(_ profile: String) -> FavoritesLiveModel.LimitsSource {
++            FavoritesLiveModel.LimitsSource(account: account, profile: profile, client: client, isOnline: { [unowned self] in online })
++        }
++
++        var reads: Int { client.calls("model.options").count }
++    }
++
++    @Test func aReadFillsTheTileAndAsksForTheBotItIsFor() async {
++        let gateway = Gateway()
++        gateway.answers["ivy"] = [settled()]
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: false, source: gateway.source("ivy"))
++        #expect(model.limitsGlance?.title == "Session" && model.limitsGlance?.left == 0.6)
++        #expect(model.limitsGlances.count == 2 && model.limitsRead && !model.limitsLoading)
++        #expect(model.limitsProfile == "ivy")
++        #expect(gateway.client.calls("model.options").first?.params == ["profile": "ivy", "explicit_only": true])
++    }
++
++    @Test func matchingHandlesOnDifferentGatewaysDoNotShareAllowances() async {
++        let first = Gateway(), second = Gateway()
++        first.answers["ivy"] = [cold(), settled()]
++        second.answers["ivy"] = [otherBot()]
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: false, source: first.source("ivy"), followUpAfter: .milliseconds(100))
++        await model.loadLimits(force: false, source: second.source("ivy"))
++        try? await Task.sleep(for: .milliseconds(180))
++        #expect(first.reads == 1 && second.reads == 1)
++        #expect(model.limitsGlance?.provider == "Moonshot")
++    }
++
++    @Test func anotherBotClearsTheOldNumbersAtOnceAndReadsAgain() async {
++        let gateway = Gateway()
++        gateway.answers[""] = [settled()]
++        gateway.answers["wren"] = [nil, otherBot()]
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: false, source: gateway.source(""))
++        #expect(model.limitsGlance?.provider == "Codex")
++        // The most recent chat is another bot's now; its read fails: the first bot's numbers must not stay up under it.
++        await model.loadLimits(force: false, source: gateway.source("wren"))
++        #expect(model.limitsProfile == "wren")
++        #expect(model.limitsGlances.isEmpty, "the first bot's allowance is not the second's")
++        // Not throttled by the first bot's read: the next one asks again and shows the second bot's own.
++        await model.loadLimits(force: false, source: gateway.source("wren"))
++        #expect(model.limitsGlance?.provider == "Moonshot" && abs((model.limitsGlance?.left ?? 0) - 0.2) < 0.001)
++        #expect(gateway.reads == 3)
++    }
++
++    @Test func aReadWithinFiveMinutesIsNotAskedAgainUnlessForced() async {
++        let gateway = Gateway()
++        gateway.answers[""] = [settled()]
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: false, source: gateway.source(""))
++        await model.loadLimits(force: false, source: gateway.source(""))
++        #expect(gateway.reads == 1)
++        await model.loadLimits(force: true, source: gateway.source(""))
++        #expect(gateway.reads == 2)
++    }
++
++    @Test func offlineAsksNothingAndShowsNothingInvented() async {
++        let gateway = Gateway()
++        gateway.answers[""] = [settled()]
++        gateway.online = false
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: true, source: gateway.source(""))
++        #expect(gateway.reads == 0 && model.limitsGlances.isEmpty && !model.limitsLoading)
++        // Back online: it reads.
++        gateway.online = true
++        await model.loadLimits(force: false, source: gateway.source(""))
++        #expect(gateway.reads == 1 && model.limitsGlance != nil)
++        // Offline again: what was read stays.
++        gateway.online = false
++        await model.loadLimits(force: true, source: gateway.source(""))
++        #expect(gateway.reads == 1 && model.limitsGlance != nil)
++    }
++
++    @Test func aChatOverrideCannotStandInForTheBotsOwnPlan() async {
++        let gateway = Gateway()
++        gateway.online = false
++        let source = gateway.source("ivy")
++        let key = ModelCatalogCache.Key(account: source.account, profile: "ivy", scope: "session:example")
++        ModelCatalogCache.shared.store(ModelOptions(json: otherBot()), for: key)
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: false, source: source)
++        #expect(model.limitsGlances.isEmpty)
++        #expect(gateway.reads == 0)
++    }
++
++    @Test func aCatalogThatArrivesWhileTheReadFailsStillShows() async {
++        let gateway = Gateway()
++        let model = FavoritesLiveModel()
++        let source = gateway.source("ivy")
++        let key = ModelCatalogCache.Key(account: source.account, profile: "ivy", scope: "global")
++        // The gateway cannot answer the tile's read, but the sidebar's catalog lands in the cache meanwhile (nothing was there
++        // when the read began): the tile must not stay empty behind a spinner, or "Offline", with numbers at hand.
++        gateway.client.onCall { _, _ in
++            await MainActor.run { ModelCatalogCache.shared.store(ModelOptions(json: settled()), for: key) }
++            throw RPCError(code: -32000, message: "unreachable")
++        }
++        await model.loadLimits(force: false, source: source)
++        #expect(model.limitsGlance?.title == "Session" && model.limitsRead && !model.limitsLoading)
++    }
++
++    @Test func aColdGatewayShowsNoWrongPlanThenOneFollowUpFillsItIn() async {
++        let gateway = Gateway()
++        gateway.answers[""] = [cold(), settled()]
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: false, source: gateway.source(""), followUpAfter: .milliseconds(20))
++        #expect(model.limitsGlances.isEmpty, "Nous reports, but the bot is on Codex, which is still being asked")
++        #expect(model.limitsLoading, "the tile is still checking, not 'No limits reported'")
++        #expect(model.limitsFollowUp != nil)
++        await model.limitsFollowUp?.value
++        #expect(model.limitsGlance?.provider == "Codex" && model.limitsGlance?.left == 0.6)
++        #expect(!model.limitsLoading && model.limitsFollowUp == nil)
++        #expect(gateway.reads == 2)
++    }
++
++    @Test func aProviderThatStaysColdSettlesOnceTheFollowUpHasAnswered() async {
++        let gateway = Gateway()
++        gateway.answers[""] = [cold()]
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: false, source: gateway.source(""), followUpAfter: .milliseconds(20))
++        await model.limitsFollowUp?.value
++        #expect(gateway.reads == 2, "one follow-up, not a loop")
++        #expect(model.limitsGlance?.provider == "Nous", "after the one re-read another plan may stand in")
++        #expect(!model.limitsLoading)
++    }
++
++    @Test func aColdAnswerAfterASettledOneKeepsTheNumbersOnScreen() async {
++        let gateway = Gateway()
++        gateway.answers[""] = [settled(), cold(), cold()]
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: false, source: gateway.source(""))
++        await model.loadLimits(force: true, source: gateway.source(""), followUpAfter: .milliseconds(20))
++        #expect(model.limitsGlance?.title == "Session" && model.limitsGlance?.provider == "Codex", "held against the last settled read")
++        await model.limitsFollowUp?.value
++        #expect(model.limitsGlance?.provider == "Nous", "A settled missing window must stop displaying an old Codex allowance")
++    }
++
++    @Test func aFollowUpForABotThatIsNoLongerShownIsDropped() async {
++        let gateway = Gateway()
++        gateway.answers[""] = [cold()]
++        gateway.answers["wren"] = [otherBot()]
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: false, source: gateway.source(""), followUpAfter: .milliseconds(200))
++        await model.loadLimits(force: false, source: gateway.source("wren"))
++        #expect(model.limitsGlance?.provider == "Moonshot")
++        try? await Task.sleep(for: .milliseconds(300))
++        #expect(model.limitsGlance?.provider == "Moonshot" && model.limitsProfile == "wren")
++        #expect(gateway.reads == 2, "the first bot's follow-up never asked")
++    }
++}
++
++// MARK: - One sheet from every route
++
++@MainActor @Suite("Usage & Limits · one sheet from every route", .serialized)
++struct LimitsRouteTests {
++    private func context() -> MorePages.Context {
++        let services = FakeAppServices()
++        let client = FakeGatewayClient()
++        return MorePages.Context(services: services, pages: services, client: client, account: client.account,
++                                 makeChat: { _ in UIViewController() })
++    }
++
++    @Test func openingTheRowsPageAsARoutinesOpenPageStepDoesOpensExactlyOneSheet() {
++        let saved = UsageLimitsLauncher.opener
++        defer { UsageLimitsLauncher.opener = saved }
++        var opened = 0
++        UsageLimitsLauncher.opener = { _, _, _ in opened += 1 }
++        #expect(QuickActionsRouter.openPage("usage-limits", root: nil, context: context()))
++        #expect(opened == 1)
++        // The row's page factory makes no page, so nothing else can open a second sheet.
++        MorePages.install()
++        #expect(MorePages.factories["usage-limits"]?(context()) == nil)
++        #expect(opened == 1)
++    }
++
++    @Test func noSheetOnAGatewayWithoutPlanUsage() {
++        let saved = UsageLimitsLauncher.opener
++        defer { UsageLimitsLauncher.opener = saved }
++        var opened = 0
++        UsageLimitsLauncher.opener = { _, _, _ in opened += 1 }
++        let client = FakeGatewayClient()
++        let account = GatewayAccount(id: "oc", baseURL: URL(string: "http://127.0.0.1:9733")!, kind: .openclaw, username: nil, label: "oc")
++        let services = FakeAppServices()
++        let openClaw = MorePages.Context(services: services, pages: services, client: client, account: account, makeChat: { _ in UIViewController() })
++        #expect(!QuickActionsRouter.openPage("usage-limits", root: nil, context: openClaw))
++        #expect(opened == 0)
++    }
++
++    @Test func otherPagesStillNeedARoot() {
++        #expect(!QuickActionsRouter.openPage("usage", root: nil, context: context()))
++    }
++}
++
++// MARK: - Preserve saved names and routine steps
++
++@Suite("HQ 2 keeps existing Usage shortcuts", .serialized)
++struct TokenUsageSavedTilesTests {
++    private func defaults() -> UserDefaults {
++        let name = "usage-rename-\(UUID().uuidString)"
++        let defaults = UserDefaults(suiteName: name)!
++        defaults.removePersistentDomain(forName: name)
++        return defaults
++    }
++
++    private func pageTile(_ name: String, page: String = "usage", pageName: String? = nil) -> QuickTile {
++        var tile = QuickTile(kind: .page, name: name)
++        tile.page = page
++        tile.pageName = pageName ?? name
++        return tile
++    }
++
++    @Test func usageTilesAndRoutineNamesArePreserved() {
++        let defaults = defaults()
++        var routine = QuickTile(kind: .routine, name: "Morning")
++        routine.steps = [QuickRoutineStep(kind: .openPage, page: "usage", pageName: "Usage"),
++                         QuickRoutineStep(kind: .openPage, page: "tasks", pageName: "Usage")]
++        let list = QuickTileList(tiles: [pageTile("Usage"), pageTile("Spend"), pageTile("Usage", page: "files"), routine], seeded: true)
++        _ = QuickTileStore.save(list, defaults, notifySync: false)
++        let loaded = QuickTileStore.load(defaults)
++        #expect(loaded.tiles.map(\.name) == ["Usage", "Spend", "Usage", "Morning"])
++        #expect(loaded.tiles[0].pageName == "Usage" && loaded.tiles[1].pageName == "Spend" && loaded.tiles[2].pageName == "Usage")
++        #expect(loaded.tiles[3].steps?.map { $0.pageName } == ["Usage", "Usage"], "only the step that opens the usage page")
++        #expect(loaded.tiles[0].page == "usage", "the id is untouched")
++    }
++}
+diff --git a/Tests/Settings/UsageLimitsPlaceTests.swift b/Tests/Settings/UsageLimitsPlaceTests.swift
+new file mode 100644
+index 0000000..f759c4c
+--- /dev/null
++++ b/Tests/Settings/UsageLimitsPlaceTests.swift
+@@ -0,0 +1,13 @@
++import Testing
++@testable import HermesHQNative
++
++@Suite struct UsageLimitsPlaceTests {
++    @MainActor @Test func favoritesDoesNotDuplicateTheMoreRingsOrChangePins() {
++        #expect(MorePages.pages.filter { $0.id == "usage" }.count == 1)
++        #expect(!MorePages.pages.contains { $0.id == CommandCenterNames.limitsPageID })
++        #expect(!TabChoice.pageIDs.contains(CommandCenterNames.limitsPageID))
++        #expect(TabChoice.pageIDs.contains("usage"))
++        #expect(QuickTileKind.limits.defaultName(bot: nil, job: nil, page: nil) == "Limits")
++        #expect(QuickTileKind.usage.defaultName(bot: nil, job: nil, page: nil) == "Usage")
++    }
++}

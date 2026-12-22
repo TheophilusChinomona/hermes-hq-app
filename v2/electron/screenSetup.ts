@@ -16,13 +16,13 @@ export async function screenSetupArchive(directory: string) {
 
 export async function checkScreenSetup(
   http: GatewayHttp,
-  profile: string,
+  _profile: string,
   status?: Pick<DisplayStatus, 'display' | 'installed' | 'running' | 'supported' | 'missing' | 'blocker'>,
 ) {
   let health: Record<string, unknown> = {}
   for (const path of ['/api/plugins/hermes-hq-screen/health', '/api/plugins/dispatch-screen/health']) {
     try {
-      health = await http({ profile, path, timeout: 8000 })
+      health = await http({ profile: 'default', path, timeout: 8000 })
       break
     } catch (error) {
       if (!(error instanceof GatewayHttpError && error.status === 404)) throw error

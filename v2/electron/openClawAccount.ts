@@ -115,6 +115,8 @@ export const openClawOperations = new Set<keyof Ops>([
   'preview',
   'open',
   'history',
+  'replyAudience',
+  'verifySession',
   'sessions',
   'send',
   'answer',

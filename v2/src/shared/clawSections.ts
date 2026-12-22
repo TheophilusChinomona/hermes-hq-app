@@ -24,7 +24,12 @@ export function sessionWorkspaceKey(query?: string) {
 }
 export type ClawSection = keyof typeof clawSections
 export type ClawRead = { profile: string; section: ClawSection; query?: string }
-export type ClawItem = { name: string; detail: string; file?: string }
+export type ClawItem = {
+  name: string
+  detail: string
+  file?: string
+  allowances?: { label: string; left: number }[]
+}
 
 // Keep the existing native pin IDs. The same pin opens the active account's
 // tools in a connected OpenClaw window and stays a Workspace link elsewhere.

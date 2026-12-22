@@ -1639,6 +1639,13 @@ def shared_tasks(request, home, op):
                     row = db.execute("select value from meta where key='settings'").fetchone()
                     settings = json.loads(row[0]) if row else {}
                     require(settings.get("enabled") is not False, "Turn on Tasks in Hermes HQ before editing.")
+                    if op == "taskChatLink" and personal:
+                        # The list may have changed while the empty chat was being created.
+                        section = task.get("section")
+                        sections = self._read_sections(db) if section else []
+                        watcher = next((s.get("bot") for s in sections if s["id"] == section), None)
+                        require(watcher == request.get("watcher"),
+                                "The Bot watching this list changed. Refresh Tasks and review it again.")
                     if settings.get("goals") is False:
                         goal = kind == "goal"
                         if kind == "offer":
@@ -2022,13 +2029,14 @@ def shared_tasks(request, home, op):
             task_id, bot, sid = request["id"], request["bot"], request["session_id"]
             job_home(bot)
             task = store.get(task_id)
-            personal = bool(task and task.get("who") == "me")
+            personal = bool(task and task.get("who") in ("me", None))
             if personal:
-                choices = ((task.get("source") or {}).get("profile"), task.get("created_by"), "default")
+                watcher = request.get("watcher")
+                choices = (watcher,) if watcher else ((task.get("source") or {}).get("profile"), task.get("created_by"), "default")
                 require(bot in choices and bot != "you", "Review the Bot that captured this task.")
             require(task and task["rev"] == request["rev"] and (personal or task.get("bot") == bot) and
                     task["status"] != "done" and
-                    (task.get("chat") or {}).get("profile") != bot,
+                    (not task.get("chat") if personal else (task.get("chat") or {}).get("profile") != bot),
                     "The task or chat changed in HQ. Refresh and review it first.")
             require(isinstance(sid, str) and 0 < len(sid) <= 200 and not re.search(r"[\s\x00-\x1f]", sid),
                     "Choose a valid task chat.")

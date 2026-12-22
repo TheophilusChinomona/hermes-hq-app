@@ -32,9 +32,11 @@ export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?
   if (isOpenClaw(host)) {
     if (page !== 'system') return false
     const catalogs = host?.clawCatalogs
+    const workspaceKey = sessionWorkspaceKey(query)
+    const target = workspaceKey ? 'sessionWorkspace' : query
     if (catalogs) {
-      if (query && catalogs.tools && Object.values(desktopTools).some(tool=>tool===query) &&
-          !catalogs.tools.includes(query)) return false
+      if (target && catalogs.tools && Object.values(desktopTools).some(tool=>tool===target) &&
+          !catalogs.tools.includes(target)) return false
       if (query === 'jobs' || query === 'schedules') return catalogs.jobs !== false
       if (query === 'projects') return catalogs.projects !== false
       if (query === 'skills') return catalogs.skills
@@ -42,7 +44,7 @@ export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?
       if (query === 'skillManager') return catalogs.skills || catalogs.skillSearch || catalogs.skillTools
       if (query === 'pluginManager') return catalogs.plugins || catalogs.pluginBrowse || catalogs.pluginPages
     }
-    return !query || Object.hasOwn(clawSections, query) || !!sessionWorkspaceKey(query)
+    return !query || Object.hasOwn(clawSections, query) || !!workspaceKey
   }
   if (!isRemote(host)) return true
   if (query?.startsWith('field/')) return false

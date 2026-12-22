@@ -1,0 +1,279 @@
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index aa113be..c81b194 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -554,4 +554,5 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     /// [goals step 3] This chat is that goal's own chat (Change It puts the cursor here).
+     var goalChatID: String?
++    private var previewSuggestionsWatch: NSObjectProtocol?
+     private var introWatch: NSObjectProtocol?   // [settings] Intro Splash
+     private var glideStart: (clock: GlideClock, offset: CGFloat) = (GlideClock(), 0)
+@@ -677,4 +678,5 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         if let taskCloseWatch { NotificationCenter.default.removeObserver(taskCloseWatch) }   // [chat-mark-done]
+         if let deckFrontWatch { NotificationCenter.default.removeObserver(deckFrontWatch) }   // [proactive-deck]
++        if let previewSuggestionsWatch { NotificationCenter.default.removeObserver(previewSuggestionsWatch) }
+         if let introWatch { NotificationCenter.default.removeObserver(introWatch) }   // [settings]
+         filesWatch.forEach { NotificationCenter.default.removeObserver($0) }   // [settings]
+@@ -1733,5 +1735,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         }
+         watchFileBrowser()   // [settings] the Files bar button follows the switch and the chat's folder
+-        // [settings] Intro Splash switched while this chat is open: the empty chat follows at once.
++        // The composer suggestions follow the device preference even in chats behind Settings.
++        previewSuggestionsWatch = NotificationCenter.default.addObserver(forName: PreviewSuggestionsPreference.didChange, object: nil, queue: .main) { [weak self] _ in
++            MainActor.assumeIsolated { self?.updatePreviewSuggestions() }
++        }
+         introWatch = NotificationCenter.default.addObserver(forName: IntroSplash.didChange, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated { self?.updatePlaceholder(animated: false) }
+@@ -6763,5 +6768,5 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+ 
+     private func updatePreviewSuggestions() {
+-        guard onOpenPreviewSuggestion != nil, !isOpenClawChat, let source = session as? ChatToolDetails else {
++        guard PreviewSuggestionsPreference.isEnabled, onOpenPreviewSuggestion != nil, !isOpenClawChat, let source = session as? ChatToolDetails else {
+             previewCandidates = []
+             if previewBar != nil { showPreviewSuggestions([]) }
+diff --git a/App/Settings/AppPreferences.swift b/App/Settings/AppPreferences.swift
+index 65e368e..450a8e7 100644
+--- a/App/Settings/AppPreferences.swift
++++ b/App/Settings/AppPreferences.swift
+@@ -20,4 +20,19 @@ enum ChatProgressPreference {
+ }
+ 
++/// Settings › Chat. Device-local: only composer suggestions, never preview.open or message links.
++enum PreviewSuggestionsPreference {
++    static let key = "hqn.suggestPreviews"
++    static let didChange = Notification.Name("hqn.suggestPreviews.changed")
++
++    static var isEnabled: Bool {
++        get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
++        set {
++            guard newValue != isEnabled else { return }
++            UserDefaults.standard.set(newValue, forKey: key)
++            NotificationCenter.default.post(name: didChange, object: nil)
++        }
++    }
++}
++
+ enum InAppTips {
+     static let key = "hqn.inAppTips"
+diff --git a/App/Settings/ChatSettingsPage.swift b/App/Settings/ChatSettingsPage.swift
+index 736520c..9980681 100644
+--- a/App/Settings/ChatSettingsPage.swift
++++ b/App/Settings/ChatSettingsPage.swift
+@@ -21,4 +21,5 @@ enum ChatSettingsRows {
+     static let attachmentLimit = "row:attachment-limit"
+     static let sendWhileBusy = "row:send-while-busy"
++    static let suggestPreviews = "row:suggest-previews"
+     static let openLinksIn = "row:open-links-in"
+     static let newChatMode = "row:new-chat-mode"
+@@ -40,4 +41,6 @@ enum ChatSettingsRows {
+              quickThinkingSwipe:
+             true
++        case suggestPreviews:
++            true
+         default:
+             false
+@@ -107,4 +110,5 @@ struct ChatSections: View {
+     @AppStorage(CameraPreferences.rememberFlashKey) private var rememberFlash = false
+     @AppStorage(ChatProgressPreference.key) private var showTaskProgress = true
++    @AppStorage(PreviewSuggestionsPreference.key) private var suggestPreviews = true
+     @AppStorage(SendWhileBusy.key) private var savedSendMode: SendWhileBusy?
+ 
+@@ -118,4 +122,5 @@ struct ChatSections: View {
+             cameraSection
+         }
++        if !model.isOpenClaw { previewSuggestionsSection }
+         sendWhileReplyingSection
+         sendingAndNewChatsSection
+@@ -123,4 +128,17 @@ struct ChatSections: View {
+     }
+ 
++    private var previewSuggestionsSection: some View {
++        Section {
++            Toggle(isOn: Binding(get: { suggestPreviews }, set: { PreviewSuggestionsPreference.isEnabled = $0 })) {
++                SettingsRowLabel(title: "Suggest Previews", systemImage: "globe")
++            }
++            .accessibilityIdentifier("settings.suggest-previews")
++            .revealRow(ChatSettingsRows.suggestPreviews, revealed)
++        } footer: {
++            Text("Show links above the message field when your bot opens or creates a page.")
++        }
++        .hqFormGroup([("Suggest Previews", nil)])
++    }
++
+     // MARK: 1. Conversation Display
+ 
+diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/SettingsSearch.swift
+index af4f499..3ee1880 100644
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -226,4 +226,5 @@ nonisolated enum SettingsSearch {
+         .init(id: "app:quick-thinking-swipe", label: quickThinkingSwipeLabel, context: "Chat", keywords: ["swipe up", "thinking level", "reasoning", "gesture", "message box"], target: .root("row:quick-thinking-swipe")),
+         .init(id: "app:open-links-in", label: openLinksInLabel, context: "Chat", keywords: ["browser", "links", "urls", "web", "safari", "chrome", "firefox", "edge", "brave", "external browser", "default browser", "in-app browser", ChatRowNotes.openLinksIn], target: .root("row:open-links-in")),   // [links-browser]
++        .init(id: "app:suggest-previews", label: "Suggest Previews", context: "Chat", keywords: ["preview suggestions", "links", "localhost", "composer", "message field", "hide"], target: .root("row:suggest-previews")),
+         .init(id: "app:new-chat-mode", label: "⌘N Opens", context: "Chat", keywords: ["command n", "cmd n", "shortcut", "keyboard", "bot chat", "new session", "persistent", "existing chat", "focus", ChatRowNotes.newChatMode(botChat: true), ChatRowNotes.newChatMode(botChat: false)], target: .root("row:new-chat-mode")),
+         .init(id: "app:new-chat-key", label: "⌘N Bot", context: "Chat", keywords: ["command n", "cmd n", "shortcut", "keyboard", "new chat", "new session", "default bot", "default profile", "new chat here"], target: .root("row:new-chat-key")),
+diff --git a/Tests/Browser/PreviewSuggestionSettingTests.swift b/Tests/Browser/PreviewSuggestionSettingTests.swift
+new file mode 100644
+index 0000000..e3f14a9
+--- /dev/null
++++ b/Tests/Browser/PreviewSuggestionSettingTests.swift
+@@ -0,0 +1,142 @@
++import Foundation
++import Testing
++import UIKit
++@testable import HermesHQNative
++
++@MainActor @Suite(.serialized)
++struct PreviewSuggestionSettingTests {
++    private func bar(in view: UIView) -> PreviewSuggestionBar? {
++        if let bar = view as? PreviewSuggestionBar { return bar }
++        return view.subviews.lazy.compactMap { bar(in: $0) }.first
++    }
++
++    @Test func defaultOnOffDropsCandidatesAndRestoresNewSuggestions() async throws {
++        let defaults = UserDefaults.standard
++        let before = defaults.object(forKey: PreviewSuggestionsPreference.key)
++        defer { defaults.set(before, forKey: PreviewSuggestionsPreference.key) }
++        defaults.removeObject(forKey: PreviewSuggestionsPreference.key)
++        #expect(PreviewSuggestionsPreference.isEnabled)
++        let session = PreviewSettingSession()
++        let chat = ChatViewController(session: session)
++        var opened: String?
++        chat.canPreviewLoopback = { true }
++        chat.onOpenPreviewSuggestion = { opened = $0 }
++        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
++        let window = UIWindow(windowScene: scene)
++        window.frame = scene.coordinateSpace.bounds
++        window.rootViewController = UINavigationController(rootViewController: chat)
++        window.makeKeyAndVisible()
++        defer { window.isHidden = true; window.rootViewController = nil }
++        chat.loadViewIfNeeded()
++        window.layoutIfNeeded()
++        try await Task.sleep(for: .milliseconds(300))
++        let visible = try #require(bar(in: chat.view))
++        #expect(visible.items == [.web("http://localhost:3000/")])
++        let stack = try #require(visible.superview as? UIStackView)
++        let onHeight = stack.bounds.height
++        #expect(onHeight > 0)
++        try screenshot(window, name: "chat-on")
++        chat.composer.text = "Keep this draft"
++        let reads = session.detailReads
++
++        PreviewSuggestionsPreference.isEnabled = false
++        window.layoutIfNeeded()
++        #expect(bar(in: chat.view) == nil)
++        #expect(!stack.arrangedSubviews.contains(visible))
++        #expect(stack.isHidden || stack.bounds.height < onHeight)
++        #expect(session.detailReads == reads)
++        try screenshot(window, name: "chat-off")
++
++        session.target = "http://localhost:3000/new"
++        session.onChange?(.reset)
++        try await Task.sleep(for: .milliseconds(100))
++        #expect(bar(in: chat.view) == nil)
++        #expect(session.detailReads == reads, "Disabled suggestions must not even collect tool details")
++        PreviewSuggestionsPreference.isEnabled = true
++        window.layoutIfNeeded()
++        #expect(bar(in: chat.view)?.items == [.web("http://localhost:3000/new")])
++        #expect(chat.composer.text == "Keep this draft")
++        #expect(opened == nil, "Neither toggling nor recomputing opens a preview")
++    }
++
++    @Test func startsDisabledAndOnlyCollectsAfterEnabling() {
++        let defaults = UserDefaults.standard
++        let before = defaults.object(forKey: PreviewSuggestionsPreference.key)
++        defer { defaults.set(before, forKey: PreviewSuggestionsPreference.key) }
++        PreviewSuggestionsPreference.isEnabled = false
++        let session = PreviewSettingSession()
++        let chat = ChatViewController(session: session)
++        chat.canPreviewLoopback = { true }
++        chat.onOpenPreviewSuggestion = { _ in }
++        chat.loadViewIfNeeded()
++        #expect(bar(in: chat.view) == nil)
++        #expect(session.detailReads == 0)
++        PreviewSuggestionsPreference.isEnabled = true
++        #expect(bar(in: chat.view)?.items.count == 1)
++    }
++
++    @Test func settingsRowCanBeRevealed() async throws {
++        let root = SettingsRootController(services: FakeAppServices())
++        let navigation = UINavigationController(rootViewController: root)
++        root.router.navigation = navigation
++        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
++        let window = UIWindow(windowScene: scene)
++        window.frame = scene.coordinateSpace.bounds
++        window.rootViewController = navigation
++        window.makeKeyAndVisible()
++        defer { window.isHidden = true; window.rootViewController = nil }
++        root.loadViewIfNeeded()
++        #if targetEnvironment(macCatalyst)
++        navigation.pushViewController(ChatSettingsPage.make(model: root.model, router: root.router,
++            actions: SettingsFileActions(router: root.router), reveal: ChatSettingsRows.suggestPreviews), animated: false)
++        #else
++        root.open(target: .root(ChatSettingsRows.suggestPreviews))
++        #endif
++        try await Task.sleep(for: .seconds(2))
++        window.layoutIfNeeded()
++        try screenshot(window, name: "settings")
++        #expect(navigation.topViewController?.title == "Chat")
++    }
++
++    private func screenshot(_ window: UIWindow, name: String) throws {
++        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("preview-setting-evidence", isDirectory: true)
++        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++        #if targetEnvironment(macCatalyst)
++        let device = "mac"
++        #else
++        let device = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
++        #endif
++        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
++        let image = renderer.image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
++        try image.pngData()?.write(to: folder.appendingPathComponent("\(device)-\(name).png"))
++    }
++}
++
++@MainActor private final class PreviewSettingSession: ChatSessionModel, ChatToolDetails {
++    let title = "Otto"
++    let profile = "otto"
++    let head: JSONValue? = nil
++    var messages = [ChatMessage(id: "sample", role: .assistant, parts: [
++        .text("The sample page is ready at http://localhost:3000/."),
++        .tool(ToolCall(id: "preview", name: "dev_server", title: "Start sample page", argsText: nil,
++                       summary: nil, state: .done, durationSeconds: nil)),
++    ])]
++    var target = "http://localhost:3000/"
++    var detailReads = 0
++    var isRunning = false
++    var hasOlder = false
++    var isLoadingOlder = false
++    var connection: ConnectionState = .ready
++    var statusText: String? = nil
++    var onChange: ((ChatChange) -> Void)?
++    func start() {}
++    func stopObserving() {}
++    func loadOlder() {}
++    func send(_ text: String) {}
++    func stop() {}
++    func toolDetail(messageId: String, toolId: String) -> ToolDetail? {
++        detailReads += 1
++        return ToolPresentation.detail(args: [:], argsText: nil, result: ["url": .string(target)],
++                                       isError: false, inlineDiff: nil, payloadRef: nil, toolName: "dev_server")
++    }
++}
+diff --git a/Tests/Settings/SettingsOrganizationTests.swift b/Tests/Settings/SettingsOrganizationTests.swift
+index 30bd23e..886e302 100644
+--- a/Tests/Settings/SettingsOrganizationTests.swift
++++ b/Tests/Settings/SettingsOrganizationTests.swift
+@@ -245,4 +245,12 @@ import UIKit
+     #endif
+ 
++    @Test func previewSuggestionsAreSearchableInChatAndStayDeviceLocal() throws {
++        let entry = try #require(SettingsSearch.results("Suggest Previews", in: SettingsSearch.index()).first)
++        #expect(entry.target == .root(ChatSettingsRows.suggestPreviews))
++        #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.suggestPreviews) == .chat)
++        #expect(MacSettingsSection.section(forRowID: ChatSettingsRows.suggestPreviews) == .chat)
++        #expect(SyncedSettingKeys.synced(PreviewSuggestionsPreference.key, accountId: "demo", library: false) == nil)
++    }
++
+     @Test func taskProgressDefaultsOnAndNotifiesOpenChatsOncePerChange() {
+         let key = ChatProgressPreference.key

@@ -1,0 +1,36 @@
+diff --git a/App/QuickActions/QuickActionsRouter.swift b/App/QuickActions/QuickActionsRouter.swift
+index 512e949..ff446e2 100644
+--- a/App/QuickActions/QuickActionsRouter.swift
++++ b/App/QuickActions/QuickActionsRouter.swift
+@@ -50,4 +50,8 @@ import UIKit
+             var byID: [String: String] = [:]
+             for row in pages.quickActionChoices().flatMap({ $0.rows() }) where byID[row.id] == nil { byID[row.id] = row.title }
++            // Legacy page tiles and routines can still open the sheet without a second entry in More.
++            if let context = MorePages.context, !context.account.isOpenClaw {
++                byID[CommandCenterNames.limitsPageID] = CommandCenterNames.limits
++            }
+             world.pages = byID
+         }
+@@ -381,4 +385,9 @@ import UIKit
+         case .gatewayStatus:
+             if !openPage("command-center", root: root) { notice("Status & Maintenance isn’t available.", root: root) }
++        case .limits:
++            guard let context = MorePages.context, !context.account.isOpenClaw else {
++                return notice("Usage & Limits isn’t available on this gateway.", root: root)
++            }
++            UsageLimitsLauncher.openForTile(context: context)
+         case .usage:
+             if !openPage("usage", root: root) { notice("Usage isn’t available.", root: root) }
+@@ -642,5 +651,11 @@ import UIKit
+     }
+ 
+-    @discardableResult static func openPage(_ id: String, root: MainTabController) -> Bool {
++    @discardableResult static func openPage(_ id: String, root: MainTabController?, context: MorePages.Context? = MorePages.context) -> Bool {
++        if id == CommandCenterNames.limitsPageID {
++            guard let context, !context.account.isOpenClaw else { return false }
++            UsageLimitsLauncher.route(context: context)
++            return true
++        }
++        guard let root else { return false }
+         if !DeviceWord.isMac, SettingsDirectory.isMobileSetup(id) {
+             guard row(id, root: root) != nil else { return false }

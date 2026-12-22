@@ -54,7 +54,7 @@ export function renamePreferences(p: Preferences, before: string, after: string,
     if (Array.isArray(value))
       sessionPrefs[field] = [...new Set(value.map((v) => (typeof v === 'string' ? scoped(v) : v)))] as string[]
   }
-  for (const field of ['projectBots', 'projectPinsLocal', 'projectPins', 'projectSorts', 'projectKeep',
+  for (const field of ['projectBots', 'codingProjects', 'projectPinsLocal', 'projectPins', 'projectSorts', 'projectKeep',
     'projectAutoDone', 'projectNotify', 'projectNewChat', 'projectLooks', 'projectBranchRows']) {
     const value = sessionPrefs[field]
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue
@@ -67,6 +67,18 @@ export function renamePreferences(p: Preferences, before: string, after: string,
     if (Array.isArray(value))
       sessionPrefs[field] = (value as unknown[]).map((v) =>
         record(v).profile === before ? { ...record(v), profile: after } : v) as Record<string, unknown>[]
+  }
+  const colorScope = gatewayId ?? 'local'
+  const colors = sessionPrefs.colors
+  if (colors && typeof colors === 'object' && !Array.isArray(colors)) {
+    const renameColor = (k: string) => {
+      for (const engine of ['claw', 'hermes'] as const) {
+        const prefix = engine + ':' + colorScope + ':' + before + ':'
+        if (k.startsWith(prefix)) return engine + ':' + colorScope + ':' + after + ':' + k.slice(prefix.length)
+      }
+      return k
+    }
+    sessionPrefs.colors = rename(colors, renameColor)
   }
   const step = <T extends QuickStep>(s: T): T => (s.bot === before ? { ...s, bot: after } : s)
   return {

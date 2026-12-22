@@ -60,6 +60,7 @@ const sections: Record<SettingsTab, Section> = {
       ['Plain replies','assistant decoration'],
       ['Composer shape','corners rounded square message bar bottom text input field box'],
       ['Increase contrast','accessibility'],
+      ['Usage Bars', 'usage limits allowance quota show used remaining percentage'],
       ['Working Ring', 'outline busy bot activity'],
       ['Thinking Bar', 'reasoning effort motion lightspeed afterburner calm'],
       ['Dock icon', 'app icon macOS artwork'],
@@ -118,6 +119,7 @@ const sections: Record<SettingsTab, Section> = {
     aliases: 'texting',
     controls: [
       ['Completion sound','reply finished tone bell'],
+      ['Completion volume','reply sound loudness quieter louder'],
       ['Desktop notifications', 'alerts banners'],
       ['Reply banners in HQ','peek in app notifications replies'],
       ['Outside Chats','other apps replies alerts'],
@@ -152,7 +154,7 @@ const sections: Record<SettingsTab, Section> = {
   'Tile Model':{aliases:'dashboard tiles scheduled jobs default fallback model pause resume automatic updates',bot:true},
   'Check-ins':{aliases:'proactivity proactive suggestions check ins nudges quiet hours schedule find items teammates watch',bot:true},
   'Vault & keys': { aliases: 'passwords', bot: true },
-  Usage: { aliases: 'usage & billing plan cost allowance tokens Nous invoices credits payment method renewal auto reload', bot: true },
+  Usage: { aliases: 'usage & billing plan cost allowance tokens Nous OpenRouter invoices credits payment method renewal auto reload', bot: true },
 }
 
 type Match = { tab: SettingsTab; name: string; bot?: boolean; focus?: string; open?: 'skills' | 'connectors' }
@@ -202,7 +204,7 @@ function settingsMatches(
   for (const tab of Object.keys(sections) as SettingsTab[]) {
     if (openClaw && tab === 'Device Access') continue
     const { aliases, controls, bot } = sections[tab]
-    if (remote && tab === 'Voice & microphone') {
+    if ((remote || openClaw) && tab === 'Voice & microphone') {
       if (term) {
         for (const [name, aliases] of controls ?? []) {
           if (openClaw && !['Read replies aloud', 'Memo playback speed'].includes(name)) continue
@@ -234,7 +236,12 @@ function settingsMatches(
       })
       continue
     }
-    const fields = controls?.filter(([label, other]) => matchWords(label + ' ' + other, term))
+    const fields = controls?.filter(([label, other]) =>
+      matchWords(
+        label + ' ' + (openClaw && label === 'Open at launch' ? 'startup destination last chat sessions' : other),
+        term,
+      ),
+    )
     if (fields?.length) {
       for (const [name] of fields) {
         if (name === 'Follow gateway theme' && !openClaw) continue
@@ -256,6 +263,10 @@ function settingsMatches(
             'Dictation button',
             'Voice chat button',
             'Outside Chats',
+            notificationCategories.groups,
+            notificationCategories.computer,
+            notificationCategories.tasks,
+            notificationCategories.inbox,
           ].includes(name)
         )
           continue
@@ -269,7 +280,7 @@ function settingsMatches(
           focus = 'Desktop look'
         if (!prefs.showSteps && (name === 'Live tool calls' || name === 'Show completed tool summaries'))
           focus = 'Show tool steps'
-        if (!prefs.notifications && tab === 'Notifications' && name !== 'Completion sound')
+        if (!prefs.notifications && tab === 'Notifications' && name !== 'Completion sound' && name !== 'Completion volume')
           focus = 'Desktop notifications'
         matches.push({ tab, name, focus })
       }

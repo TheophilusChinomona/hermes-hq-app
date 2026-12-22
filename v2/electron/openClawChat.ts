@@ -2,6 +2,7 @@ import {approvalFamilies,decisionId,decisionInfo,decisionRows,prefix,type Approv
 import { reactionList, rowReactions, tapbacks } from '../src/shared/reactions'
 import { affectsTheme } from '../src/shared/clawTheme'
 import { avatarOf } from './claw/agents'
+import { validAgentId } from './claw/fields'
 import { ChatQuestions } from './claw/chatQuestions'
 import { conversationText } from '../src/shared/busyMode'
 import {commandCatalog} from '../src/shared/clawCommands'
@@ -55,7 +56,7 @@ type Wire = {
   close(): void
   request(method: string, params?: Fields, timeout?:number,progress?:(detail:string)=>void): Promise<unknown>
 }
-type Run = { id: string; raw: string; shown: string; beforeTool?: string; seq: number }
+type Run = { id: string; raw: string; shown: string; beforeTool?: string; seq: number; terminalVisible?: string }
 type Session = {
   profile: string
   sid: string
@@ -72,9 +73,10 @@ type Session = {
   readonly?: string
   run?: Run
   submitting?: string
+  preparing?: string
   questions?: ChatQuestions
 }
-type Listed = CanonicalSessionListRow & { unread: boolean; markedUnreadAt: number | null }
+type Listed = CanonicalSessionListRow & { unread: boolean; markedUnreadAt: number | null; snippetTitle?: boolean }
 const unavailable = 'This action isn’t available for this OpenClaw chat.'
 const changed = 'The conversation changed. Reopen it before continuing.'
 const readOnly = 'This chat is read-only in OpenClaw.'
@@ -85,6 +87,7 @@ const label = (value: unknown) => string(value).trim()
 const count = (n: unknown) => (typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0)
 const instant = (n: unknown) => millis(n) || (typeof n === 'string' ? Date.parse(n) || 0 : 0)
 const key = (r: Fields) => string(r.key || r.sessionKey)
+const wrongAgent = (agentId: unknown, profile: string) => agentId !== undefined && agentId !== profile
 const title = (r: Fields) =>
   label(r.customName) ||
   label(r.label) ||
@@ -92,8 +95,6 @@ const title = (r: Fields) =>
   label(r.displayName) ||
   label(r.subject) ||
   label(r.title)
-const agentID = (id: string) =>
-  /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(id) && !Object.hasOwn(Object.prototype, id)
 const matches = sessionOf
 const mainTitle = 'Bot Chat'
 const sessionTitle = (r: Fields, main: boolean) =>
@@ -567,11 +568,13 @@ export class OpenClawChat {
     }
   }
   async readSection(q:Ops['clawRead'][0]){
-    this.bot(q.profile)
+    const tools=this.tools(q.profile)
     const wire=this.wire
     return clawSection((method,params)=>{
-      if(wire!==this.wire||!this.bots.has(q.profile))throw Error(changed)
+      if(wire!==this.wire||!tools.valid())throw Error(changed)
       if(this.methods.size&&!this.methods.has(method))throw Error('This OpenClaw gateway does not offer this section.')
+      if(!tools.allows('read',method)&&!(method==='device.pair.list'&&tools.allows('pairing',method)))
+        throw Error('Check this device’s permissions in OpenClaw.')
       return this.request(method,params)
     },q)
   }
@@ -635,12 +638,12 @@ export class OpenClawChat {
     const unresolved:string[] = []
     for (const agent of list(response.agents).map(record)) {
       const id = string(agent.id)
-      if (!agentID(id) || bots.has(id) || (agent.kind === 'system' && id !== primary)) continue
+      if (!validAgentId(id) || bots.has(id) || (agent.kind === 'system' && id !== primary)) continue
       const identity = record(agent.identity)
       const sid = 'agent:' + id + ':' + suffix
       if (!matches(sid, id)) continue
       const row = byKey.get(sid)
-      const summary = row && (!row.agentId || row.agentId === id) ? row : {}
+      const summary = row && !wrongAgent(row.agentId, id) ? row : {}
       const image = avatarOf(identity)
       if (image) photos.set(id, image)
       else if ((identity.avatarUrl || Array.from(label(identity.avatar)).length > 1) &&
@@ -667,7 +670,7 @@ export class OpenClawChat {
         lastActive: timestamp(summary),
       })
     }
-    if (!bots.size) throw Error('No Bots are available on this OpenClaw gateway. Check your account access.')
+    if (!bots.size) throw Object.assign(Error('No Bots are available on this OpenClaw gateway. Check your account access.'), { code: 'NO_AGENTS' })
     // Resolve gateway paths through the authenticated connection. Never load
     // a gateway-supplied URL directly or issue an unbounded fan-out.
     if (unresolved.length) {
@@ -676,7 +679,7 @@ export class OpenClawChat {
         for (const id of queue) {
           const fresh = await this.request('agent.identity.get', {agentId:id}, 3000).catch(()=>undefined)
           if (version !== this.rosterVersion) throw Error(changed)
-          if (!fresh || (fresh.agentId && fresh.agentId !== id)) continue
+          if (!fresh || wrongAgent(fresh.agentId, id)) continue
           const image = avatarOf(fresh)
           if (!image) continue
           photos.set(id,image)
@@ -688,7 +691,7 @@ export class OpenClawChat {
     // A gateway can filter the default agent out of this device's roster.
     // Never assign the global session to another agent in that case.
     if (!bots.has(primary)) bots.values().next().value!.gatewayReadOnly = !this.writable
-    if (this.bots.get(primary)?.primary !== true) this.entries.delete('global')
+    if (bots.get(primary)?.primary !== true) this.entries.delete('global')
     this.bots = bots
     for (const [sid, ref] of this.restoring)
       if (!bots.has(ref.profile) || !this.owned(ref.profile, sid)) this.restoring.delete(sid)
@@ -713,7 +716,7 @@ export class OpenClawChat {
     const data = await this.summariesForRoster()
     const row = list(data.sessions)
       .map(record)
-      .find((r) => key(r) === sid && (!r.agentId || r.agentId === profile))
+      .find((r) => key(r) === sid && !wrongAgent(r.agentId, profile))
     return row ? { session: sid, preview: preview(row), lastActive: timestamp(row) } : {}
   }
   async sessions({ profile, scope, query, cursor }: Ops['sessions'][0], linked = false): Promise<Ops['sessions'][1]> {
@@ -726,22 +729,32 @@ export class OpenClawChat {
     // Keep the compact title/metadata list and use the message index only for
     // an explicit search. A search snippet never replaces stored chat metadata.
     const snippets = new Map<string,Fields>()
+    // Top-level agentId requires explicit sessionKeys. Use the list scope for transcript search.
+    const searchScope = { agentId: profile, ...(bot.primary ? { includeGlobal: true } : {}) }
     const index = search && !offset && (!scope || scope==='stored') && this.methods.has('sessions.search')
-      ? this.request('sessions.search',{query:search,agentId:profile,limit:25},12000).catch(()=>undefined)
+      ? this.request('sessions.search', { query: search, scope: searchScope, limit: 25 }, 12000).catch(() => undefined)
       : undefined
     const [data,matches] = await Promise.all([this.listings({
-      agentId: profile,
+      ...searchScope,
       limit: live ? 200 : 75,
       offset,
       ...(live ? { activeOnly: true } : {}),
       ...(scope === 'archived' ? { archived: true } : {}),
       ...(scope === 'pinned' ? { pinned: true } : {}),
       ...(search ? { search } : {}),
-      ...(bot.primary ? { includeGlobal: true } : {}),
     }),index])
-    for (const result of list(matches?.results).slice(0,25).map(record)) {
+    const searchResults = list(matches?.results).slice(0, 25).map(record)
+    const excluded = new Set(
+      [
+        ...list(matches?.sessions).map(record).filter((row) => wrongAgent(row.agentId, profile)).map(key),
+        ...list(data.sessions).map(record).filter((row) => wrongAgent(row.agentId, profile)).map(key),
+        ...searchResults.filter((row) => wrongAgent(row.agentId, profile)).map((row) => string(row.sessionKey || row.sessionId)),
+      ].filter(Boolean),
+    )
+    for (const result of searchResults) {
       const sid=string(result.sessionKey||result.sessionId)
-      if(!this.owned(profile,sid)||(result.agentId&&result.agentId!==profile)||snippets.has(sid))continue
+      if (!this.owned(profile, sid) || excluded.has(sid) || snippets.has(sid)) continue
+      if (wrongAgent(result.agentId, profile)) continue
       const excerpt=preview({preview:string(result.snippet)})
       if(!excerpt)continue
       snippets.set(sid,{key:sid,agentId:profile,source:result.source,updatedAt:result.timestamp,preview:excerpt})
@@ -750,7 +763,7 @@ export class OpenClawChat {
     const sessions: Listed[] = []
     for (const row of rows.map(record)) {
       const sid = key(row)
-      if (!this.owned(profile, sid) || (row.agentId && row.agentId !== profile)) continue
+      if (!this.owned(profile, sid) || excluded.has(sid) || wrongAgent(row.agentId, profile)) continue
       if (linked && (!visibleLinkedChat(row, profile) || hidden(row))) continue
       if (scope !== 'archived' && !search && sid !== bot.session && sessionWake(row)>Date.now()) continue
       const info = sessionRow(row, sid === bot.session)
@@ -768,10 +781,13 @@ export class OpenClawChat {
     }
     for(const [sid,match] of snippets){
       const prior=this.entries.get(sid)
-      const row={...match,...(prior?.agentId&&prior.agentId!==profile?{}:prior),key:sid}
+      const row={...match,...(wrongAgent(prior?.agentId,profile)?{}:prior),key:sid}
       const info=sessionRow(row,sid===bot.session)
       info.preview=string(match.preview)
-      if(!title(row)&&sid!==bot.session)info.title=info.preview
+      if(!title(row)&&sid!==bot.session){
+        info.title=info.preview
+        info.snippetTitle=true
+      }
       sessions.push(info)
     }
     const next = count(data.nextOffset) || offset + rows.length
@@ -800,8 +816,8 @@ export class OpenClawChat {
     if (
       (data.sessionKey && data.sessionKey !== sid) ||
       (key(info) && key(info) !== sid) ||
-      (info.agentId && info.agentId !== profile) ||
-      (data.agentId && data.agentId !== profile)
+      wrongAgent(info.agentId, profile) ||
+      wrongAgent(data.agentId, profile)
     )
       throw Error(changed)
     return data
@@ -814,7 +830,7 @@ export class OpenClawChat {
       canRead ? this.request(method,{sessionKey:sid},2000).catch(()=>undefined) : undefined,
     ])
     const badges = new Map<string,unknown[]>()
-    if (result && (!result.sessionKey || result.sessionKey === sid) && (!result.agentId || result.agentId === profile)
+    if (result && (!result.sessionKey || result.sessionKey === sid) && !wrongAgent(result.agentId, profile)
         && (!result.sessionId || result.sessionId === data.sessionId)) {
       for (const item of list(result.reactions).slice(0,5000).map(record)) {
         const id = label(item.messageId)
@@ -882,7 +898,7 @@ export class OpenClawChat {
       if (linked && row && (!visibleLinkedChat(row, profile) || hidden(row))) throw Error(changed)
       const listed =
         row &&
-        (!row.agentId || row.agentId === profile) &&
+        !wrongAgent(row.agentId, profile) &&
         (!row.sessionId || !data.sessionId || row.sessionId === data.sessionId)
           ? row
           : {}
@@ -989,13 +1005,15 @@ export class OpenClawChat {
     })
     if (response.ok === false || response.applied === false || (key(response) && key(response) !== sid))
       throw Error(changed)
+    const entry = record(response.entry)
+    const savedSessionId = label(entry.sessionId) || sessionId
     this.entries.set(sid, {
       ...listed,
       ...changes,
       ...(changes.unread === false ? { markedUnreadAt: null } : {}),
-      ...record(response.entry),
+      ...entry,
       key: sid,
-      sessionId,
+      ...(savedSessionId ? { sessionId: savedSessionId } : {}),
     })
     this.summaries = undefined
     this.emit({ kind: 'refresh', profile })
@@ -1042,6 +1060,14 @@ export class OpenClawChat {
     if (!patch) throw Error(unavailable)
     await this.patch(profile, sid, patch)
     if (chat && action === 'archive') chat.readonly = 'Restore this chat before sending a message.'
+    if (chat && action === 'restore') {
+      const updated = this.entries.get(sid) ?? row
+      chat.readonly = updated.archived === true
+        ? 'Restore this chat before sending a message.'
+        : !this.writable || updated.readOnly === true || updated.sendPolicy === 'deny'
+          ? readOnly
+          : undefined
+    }
     return { revision: chat?.revision ?? 0, generation: chat?.generation ?? 0 }
   }
   private async models(profile: string, sid?: string) {
@@ -1154,22 +1180,42 @@ export class OpenClawChat {
         ...(row_id != null ? {row_id} : {newest_role})})
       if (this.chat(profile,chat.sid,true) !== chat || result.ok === false || !Array.isArray(result.reactions) ||
           (result.session_id && result.session_id !== chat.sid) || (result.sessionKey && result.sessionKey !== chat.sid) ||
-          (result.agentId && result.agentId !== profile) || (row_id && result.row_id && result.row_id !== row_id))
+          wrongAgent(result.agentId, profile) || (row_id && result.row_id && result.row_id !== row_id))
         throw Error(changed)
       return {reactions:reactionList(result.reactions) ?? [],row_id:count(result.row_id)}
     }
     if (method === 'session.interrupt') {
       const chat = this.chat(profile, string(params.session_id), true)
       if (!chat.run || params.execution_generation !== chat.generation) throw Error(changed)
+      const runId = chat.run.id
       const result = await this.request('chat.abort', {
         sessionKey: chat.sid,
         agentId: profile,
-        runId: chat.run.id,
+        runId,
       })
-      const interrupted = result.aborted !== false && result.ok !== false
+      const noActiveRun =
+        result.aborted === false || result.status === 'no-active-run' || result.abortedRunId === null
+      const interrupted = !noActiveRun && result.ok !== false
+      if (noActiveRun) {
+        const data = await this.read(profile, chat.sid, { limit: 90 })
+        if (this.opened.get(chat.sid) === chat && chat.run?.id === runId) {
+          const info = record(data.sessionInfo)
+          const pending = record(data.inFlightRun)
+          const currentIds = list(info.activeRunIds)
+          const activeRun = label(pending.runId) || (currentIds.length === 1 ? label(currentIds[0]) : '')
+          if (!activeRun || info.hasActiveRun === false || this.finished.has(activeRun)) {
+            this.finish(chat)
+            this.publish(chat, 'session.replay_gap', {})
+          } else if (activeRun !== runId) {
+            this.finish(chat)
+            this.start(chat, activeRun)
+            this.publish(chat, 'session.replay_gap', {})
+          }
+        }
+      }
       return { status: interrupted ? 'interrupted' : 'not_interrupted', interrupted }
     }
-    throw Error(unavailable)
+    throw Error('This action is not supported for this OpenClaw chat.')
   }
 
   private async attachments(q: Outgoing, signal?: AbortSignal) {
@@ -1225,81 +1271,99 @@ export class OpenClawChat {
     const active = prior?.run
     const steering = input.steerGeneration != null
     if (active && !input.queued) throw Error('Wait for this OpenClaw reply to finish before sending.')
+    if (prior?.submitting || prior?.preparing) {
+      if (input.queued || steering) throw Error(changed)
+      throw Error('Wait for this OpenClaw message to finish sending.')
+    }
     if (input.queued || steering) {
-      if (!active || !prior || !input.sid || !input.queued || prior.submitting ||
+      if (!active || !prior || !input.sid || !input.queued ||
           (steering && input.steerGeneration !== prior.generation)) throw Error(changed)
       if (input.files.length || input.command || input.voice || input.model || !conversationText(text))
         throw Error('Use plain text for a follow-up during an OpenClaw reply.')
     }
-    const attachments = await this.attachments(input, upload?.signal)
-    upload?.signal.throwIfAborted()
-    if (fresh) {
-      const choice = input.model
-        ? await this.selection(
-            profile,
-            undefined,
-            input.model.model,
-            input.model.provider || 'openclaw',
-            input.model.reasoning ?? undefined,
-          )
-        : {}
-      if (this.bot(profile) !== bot) throw Error(changed)
-      upload?.signal.throwIfAborted()
-      const response = await this.request('sessions.create', {
-        key: sid,
-        agentId: profile,
-        idempotencyKey: id,
-        ...choice,
-      })
-      if (key(response) !== sid || response.ok === false) throw Error(changed)
-      const chat = this.session(profile, sid)
-      chat.revision = ++this.ticket
-      chat.sessionId = label(response.sessionId) || undefined
-      this.entries.set(sid, { ...response, ...choice })
+    const attempt = randomUUID()
+    const releasePrep = () => {
+      if (prior?.preparing === attempt) prior.preparing = undefined
     }
-    const chat = this.chat(profile, sid, true)
-    if (chat.run !== active || (active && chat.submitting) || (prior && (prior !== chat || revision !== chat.revision))) throw Error(changed)
-    upload?.commit()
-    assigned?.(sid, text)
-    const params = {
-      agentId: profile,
-      sessionKey: sid,
-      message: text,
-      idempotencyKey: id,
-      deliver: false,
-      ...(active ? { queueMode: steering ? 'steer' : 'followup' } : {}),
-      ...(chat.sessionId ? { sessionId: chat.sessionId } : {}),
-      ...(attachments.length ? { attachments } : {}),
+    if (prior) {
+      prior.preparing = attempt
+      upload?.signal.addEventListener('abort', releasePrep, { once: true })
     }
-    const uncertain = { sid, run: id, status: 'unknown' }
-    let result: Fields
-    chat.submitting = id
+    let chat: Session | undefined
     try {
-      result = await this.request('chat.send', params)
-    } catch (error) {
-      if (['CONNECTION_LOST', 'TIMEOUT'].includes(string(record(error).code))) return uncertain
-      throw error
+      const attachments = await this.attachments(input, upload?.signal)
+      upload?.signal.throwIfAborted()
+      if (fresh) {
+        const choice = input.model
+          ? await this.selection(
+              profile,
+              undefined,
+              input.model.model,
+              input.model.provider || 'openclaw',
+              input.model.reasoning ?? undefined,
+            )
+          : {}
+        if (this.bot(profile) !== bot) throw Error(changed)
+        upload?.signal.throwIfAborted()
+        const response = await this.request('sessions.create', {
+          key: sid,
+          agentId: profile,
+          idempotencyKey: id,
+          ...choice,
+        })
+        if (key(response) !== sid || response.ok === false) throw Error(changed)
+        const created = this.session(profile, sid)
+        created.revision = ++this.ticket
+        created.sessionId = label(response.sessionId) || undefined
+        this.entries.set(sid, { ...response, ...choice })
+      }
+      chat = this.chat(profile, sid, true)
+      if (chat.run !== active || chat.submitting || (chat.preparing && chat.preparing !== attempt) || (prior && (prior !== chat || revision !== chat.revision))) throw Error(changed)
+      upload?.commit()
+      upload?.signal.removeEventListener('abort', releasePrep)
+      assigned?.(sid, text)
+      const params = {
+        agentId: profile,
+        sessionKey: sid,
+        message: text,
+        idempotencyKey: id,
+        deliver: false,
+        ...(active ? { queueMode: steering ? 'steer' : 'followup' } : {}),
+        ...(chat.sessionId ? { sessionId: chat.sessionId } : {}),
+        ...(attachments.length ? { attachments } : {}),
+      }
+      const uncertain = { sid, run: id, status: 'unknown' }
+      let result: Fields
+      chat.submitting = id
+      try {
+        result = await this.request('chat.send', params)
+      } catch (error) {
+        if (['CONNECTION_LOST', 'TIMEOUT'].includes(string(record(error).code))) return uncertain
+        throw error
+      }
+      if (result.ok === false || result.status === 'error')
+        throw Error('OpenClaw couldn’t accept this message.')
+      const run = label(result.runId)
+      if (!run || (result.sessionKey && result.sessionKey !== sid)) return uncertain
+      this.summaries = undefined
+      // A follow-up's admission is not the active run. Only a live event can
+      // start its reply, and a late acknowledgement must not reopen the old one.
+      if (active) {
+        const status = string(result.status)
+        if (result.queued === true || status === 'queued') return { sid, run, status: 'scheduled' }
+        if (result.steered === true || status === 'steered') return { sid, run, status: 'steered' }
+        if (!['started', 'accepted', 'ok', 'completed'].includes(status)) return uncertain
+        return { sid, run, status: steering ? 'steered' : 'scheduled' }
+      }
+      if (this.finished.has(run) || ['ok', 'completed', 'aborted'].includes(string(result.status)))
+        return { sid, run, status: 'terminal', generation: chat.generation, modelSession: true }
+      if (!this.start(chat, run)) return uncertain
+      return { sid, run, status: 'started', generation: chat.generation, modelSession: true }
     } finally {
-      if (chat.submitting === id) chat.submitting = undefined
+      upload?.signal.removeEventListener('abort', releasePrep)
+      releasePrep()
+      if (chat?.submitting === id) chat.submitting = undefined
     }
-    if (result.ok === false || result.status === 'error')
-      throw Error('OpenClaw couldn’t accept this message.')
-    const run = label(result.runId)
-    if (!run || (result.sessionKey && result.sessionKey !== sid)) return uncertain
-    this.summaries = undefined
-    // A follow-up's admission is not the active run. Only a live event can
-    // start its reply, and a late acknowledgement must not reopen the old one.
-    if (active) {
-      const status = string(result.status)
-      if (result.queued === true || status === 'queued') return { sid, run, status: 'scheduled' }
-      if (result.steered === true || status === 'steered') return { sid, run, status: 'steered' }
-      if (!['started', 'accepted', 'ok', 'completed'].includes(status)) return uncertain
-      return { sid, run, status: steering ? 'steered' : 'scheduled' }
-    }
-    if (this.finished.has(run) || ['ok', 'completed', 'aborted'].includes(string(result.status)))
-      return { sid, run, status: 'terminal', generation: chat.generation, modelSession: true }
-    if (!this.start(chat, run)) return uncertain
-    return { sid, run, status: 'started', generation: chat.generation, modelSession: true }
   }
 
   async review(
@@ -1431,7 +1495,7 @@ export class OpenClawChat {
     }
     if (name === 'progressCard.changed') {
       const chat = this.opened.get(string(payload.sessionKey))
-      if (chat && (!payload.agentId || payload.agentId === chat.profile) &&
+      if (chat && !wrongAgent(payload.agentId, chat.profile) &&
           (!payload.sessionId || payload.sessionId === chat.sessionId))
         void this.refreshProgress(chat).catch(() => {})
       return
@@ -1442,7 +1506,7 @@ export class OpenClawChat {
     }
     if (name === 'sessions.changed' || name === 'agents.changed' || name === 'config.changed') {
       this.summaries = undefined
-      const profile = [...this.bots.values()].find((bot) => bot.primary)?.id
+      const profile = [...this.bots.values()].find((bot) => bot.primary)?.id ?? this.bots.keys().next().value
       if (profile) this.emit({ kind: 'refresh', profile })
       return
     }
@@ -1461,14 +1525,23 @@ export class OpenClawChat {
     if (
       !id ||
       !chat ||
-      (payload.agentId && payload.agentId !== chat.profile) ||
-      (data.agentId && data.agentId !== chat.profile) ||
+      wrongAgent(payload.agentId, chat.profile) ||
+      wrongAgent(data.agentId, chat.profile) ||
       (payload.sessionId && chat.sessionId && payload.sessionId !== chat.sessionId) ||
       (data.sessionId && chat.sessionId && data.sessionId !== chat.sessionId) ||
       (data.sessionKey && data.sessionKey !== chat.sid)
     )
       return
     if (name === 'agent') {
+      if (payload.stream === 'lifecycle') {
+        if (hidden(payload) || hidden(data) || string(data.phase) !== 'end') return
+        const terminal = record(data.terminalReply)
+        const visible = terminal.disposition === 'visible' && !hidden(terminal) ? string(terminal.text) : ''
+        if (!visible) return
+        const run = chat.run?.id === id ? chat.run : chat.submitting === id ? this.start(chat, id) : undefined
+        if (run) run.terminalVisible = visible
+        return
+      }
       if (payload.stream !== 'tool' || hidden(payload) || hidden(data)) return
       const type = string(data.phase)
       const start = type === 'start'
@@ -1480,7 +1553,7 @@ export class OpenClawChat {
       if (start) {
         this.publish(chat, 'tool.start', { ...tool, args: toolArguments(data) }, id)
         // A subsequent full snapshot after this tool belongs to a new bubble.
-        run.beforeTool = reply(run.raw, true)
+        run.beforeTool = reply(run.raw, true).trimEnd()
         run.shown = ''
       } else if (['update', 'progress'].includes(type)) {
         this.publish(
@@ -1522,7 +1595,19 @@ export class OpenClawChat {
     }
     this.finish(chat)
     this.summaries = undefined
-    const text = withheld ? '' : this.segment(run, reply(snapshot ?? run.raw))
+    const message = record(payload.message)
+    const retiredFinal =
+      state === 'final' &&
+      !withheld &&
+      snapshot === '' &&
+      Array.isArray(message.openclawDisplayContent) &&
+      message.openclawDisplayContent.length === 0 &&
+      !projected(payload) &&
+      !!run.terminalVisible &&
+      textOf(message.content) === run.terminalVisible
+    const text = withheld
+      ? ''
+      : this.segment(run, reply(retiredFinal ? run.terminalVisible! : (snapshot ?? run.raw)))
     if (state === 'error') {
       const message =
         payload.errorKind === 'rate_limit'
@@ -1598,7 +1683,7 @@ export class OpenClawChat {
       (request.sessionId&&chat.sessionId&&request.sessionId!==chat.sessionId)||
       (request.runId&&request.runId!==chat.run?.id)||
       (current&&current.chat!==chat)||
-      [payload.agentId,item.agentId,request.agentId,shown.agentId].some(agent=>agent&&agent!==chat.profile)
+      [payload.agentId,item.agentId,request.agentId,shown.agentId].some(agent=>wrongAgent(agent,chat.profile))
     )return
     if(!info.choices.length||!detail.trim()||detail.length>65536||(kind==='exec'&&!info.command.trim())||expiresAt<=Date.now()){
       // An update can withdraw the last choice while the original prompt is open.

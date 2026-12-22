@@ -24,7 +24,7 @@ test.use({ withAgent: true })
 const kinds = Object.keys(actionNames) as QuickKind[]
 const sizes = Object.keys(quickSizes) as (keyof typeof quickSizes)[]
 
-test('QA16 syncs a v1 board with 33 other-account records, pages, sizes and an unknown kind without executing any', async ({
+test('QA16 syncs a v1 board with 34 other-account records, pages, sizes and an unknown kind without executing any', async ({
   hq: { page, server },
 }) => {
   const key = 'hermes-hq-sync.favorites'
@@ -60,11 +60,11 @@ test('QA16 syncs a v1 board with 33 other-account records, pages, sizes and an u
     localStorage.setItem('hq.settings', JSON.stringify({ ...p, synced: ['favorites'], quickPage: 'proof' }))
   })
   await page.reload()
-  await expect.poll(async () => (await stored(page))?.length).toBe(35)
+  await expect.poll(async () => (await stored(page))?.length).toBe(data.tiles.length)
   await searchFavorites(page)
   const panel = favorites(page)
-  await expect(panel.getByRole('article')).toHaveCount(35)
-  await expect(panel.getByText(/Assigned to another gateway/)).toHaveCount(33)
+  await expect(panel.getByRole('article')).toHaveCount(data.tiles.length)
+  await expect(panel.getByText(/Assigned to another gateway/)).toHaveCount(kinds.length)
   for (const tile of tiles) {
     const tileUI = card(page, tile.name)
     await expect(tileUI).toContainText('Assigned to another gateway')
@@ -101,7 +101,7 @@ test('QA16 syncs a v1 board with 33 other-account records, pages, sizes and an u
   expect(server.calls.some((c) => ['approval.respond', 'command.dispatch'].includes(c.method))).toBe(false)
 })
 
-test('QA16 all 33 kinds stay scoped during an offline restart and a reconnect with a deleted Bot', async ({
+test('QA16 all 34 kinds stay scoped during an offline restart and a reconnect with a deleted Bot', async ({
   hq: { page, server },
 }) => {
   const tiles = kinds.map((kind, i) =>
@@ -127,7 +127,7 @@ test('QA16 all 33 kinds stay scoped during an offline restart and a reconnect wi
   await jasper(page)
   await seed(page, tiles)
   const panel = favorites(page)
-  await expect(panel.getByRole('article')).toHaveCount(33)
+  await expect(panel.getByRole('article')).toHaveCount(kinds.length)
   await expect
     .poll(() => page.evaluate(async () => (await window.hq.call('recentChats', undefined))?.selected))
     .toBe('jasper::')
@@ -135,7 +135,7 @@ test('QA16 all 33 kinds stay scoped during an offline restart and a reconnect wi
   await page.reload()
   await expect(button(page, 'Offline · Reconnect')).toBeEnabled()
   await pinned(page)
-  await expect(panel.getByRole('article')).toHaveCount(33)
+  await expect(panel.getByRole('article')).toHaveCount(kinds.length)
   await expect(panel).toContainText('Offline · Reconnect')
   for (const tile of tiles) {
     const node = card(page, tile.name)
@@ -162,6 +162,7 @@ test('QA16 all 33 kinds stay scoped during an offline restart and a reconnect wi
     ).toHaveCount(0)
   }
   await expect(card(page, 'Test gateway-status')).toContainText('Offline')
+  await expect(card(page, 'Test limits')).toContainText('Offline')
   await button(card(page, 'Test active-runs'), 'Test active-runs').click()
   await expect(dialog(page, 'Test active-runs')).toContainText('Offline')
   await page.keyboard.press('Escape')

@@ -34,6 +34,7 @@ export function mappedPreferences(upgraded: boolean): Preferences {
     enabledDevices: ['this Mac only'],
     draft: 'Keep my note local',
     appearance: {
+      'hqn.usageBars': 'used',
       'hqn.theme.skin': 'portal',
       'hqn.theme.openClawSkin': 'oc-claw',
       'hqn.theme.chosen': 'picked',

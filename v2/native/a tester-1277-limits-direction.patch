@@ -1,0 +1,140 @@
+diff --git a/Tests/Chat/UsageLimitsDirectionTests.swift b/Tests/Chat/UsageLimitsDirectionTests.swift
+new file mode 100644
+index 0000000..d27d090
+--- /dev/null
++++ b/Tests/Chat/UsageLimitsDirectionTests.swift
+@@ -0,0 +1,134 @@
++// Limits uses the same direction as the sheet, without changing which allowance warns or leads.
++import Foundation
++import SwiftUI
++import Testing
++import XCTest
++@testable import HermesHQNative
++
++@Suite("Usage & Limits · direction")
++struct UsageLimitsDirectionTests {
++    @Test(arguments: UsageBarDirection.allCases)
++    func wordsAndVoiceOverFollowDirection(_ direction: UsageBarDirection) {
++        let now = Date(timeIntervalSince1970: 1_800_000_000)
++        let glance = UsageGlance(title: "Session", left: 0.84, resetsAt: nil, provider: "Claude", level: .fine)
++        let expected = direction == .left ? "84% left" : "16% used"
++        #expect(glance.line(now: now, direction: direction) == "Session \(expected)")
++        for size in QuickTileSize.allCases {
++            #expect(LimitsTileWords.spoken(glances: [glance], size: size, dimmed: false, loading: false,
++                                          online: true, now: now, direction: direction) == "Claude. Session \(expected)")
++        }
++        #expect(abs(direction.fill(left: glance.left) - (direction == .left ? 0.84 : 0.16)) < 0.00001)
++    }
++
++    #if !targetEnvironment(macCatalyst)
++    @Test(arguments: UsageBarDirection.allCases)
++    func providerPrecisionIsPreserved(_ direction: UsageBarDirection) {
++        var glance = UsageGlance(title: "Weekly", left: 0.845, resetsAt: nil, provider: "Claude", level: .fine)
++        glance.precision = 1
++        #expect(glance.line(now: Date(), direction: direction) ==
++                (direction == .left ? "Weekly 84.5% left" : "Weekly 15.5% used"))
++    }
++    #endif
++
++    @Test(arguments: UsageBarDirection.allCases)
++    func resetAndEmptyStateDoNotChange(_ direction: UsageBarDirection) {
++        let now = Date(timeIntervalSince1970: 1_800_000_000)
++        let glance = UsageGlance(title: "Session", left: 0.84, resetsAt: now.addingTimeInterval(3600), provider: "Claude", level: .fine)
++        let reset = glance.resetLine(now: now)
++        #expect(reset != nil)
++        #expect(glance.line(now: now, direction: direction).hasSuffix(" · " + (reset ?? "")))
++        #expect(LimitsTileWords.spoken(glances: [], size: .small, dimmed: false, loading: true, online: true,
++                                      now: now, direction: direction) == LimitsTileWords.loading)
++    }
++
++    @Test(arguments: UsageBarDirection.allCases)
++    func everyVisibleAllowanceUsesDirectionAndKeepsItsWarning(_ direction: UsageBarDirection) {
++        let gauges = [UsageGauge(id: "session", title: "Session", left: 0.84), UsageGauge(id: "weekly", title: "Weekly", left: 0.06)]
++        let blocks = [UsageBlock(id: "anthropic", provider: "anthropic", title: "Claude", account: nil,
++                                 current: true, gauges: gauges, notes: [])]
++        let glances = UsageGlances.all(blocks)
++        #expect(glances.map(\.title) == ["Weekly", "Session"])
++        #expect(glances.map(\.level) == [.low, .fine])
++        let said = LimitsTileWords.spoken(glances: glances, size: .wide, dimmed: false, loading: false, online: true,
++                                         now: Date(), direction: direction)
++        #expect(said.contains(direction == .left ? "Weekly 6% left" : "Weekly 94% used"))
++        #expect(said.contains(direction == .left ? "Session 84% left" : "Session 16% used"))
++    }
++}
++
++// HQ 2 uses the existing More rings instead of a second row. Exercise the cached
++// reading through Favorites. The simulator checks the real More button as well.
++@MainActor @Suite("Usage & Limits · cached reading", .serialized)
++struct UsageLimitsCachedDirectionTests {
++    @Test(arguments: UsageBarDirection.allCases)
++    func cachedReadingFollowsDirectionWithoutARequest(_ direction: UsageBarDirection) async throws {
++        let client = FakeGatewayClient()
++        let source = FavoritesLiveModel.LimitsSource(account: "limits-\(UUID().uuidString)", profile: "ivy",
++                                                     client: client, isOnline: { false })
++        let model = FavoritesLiveModel()
++        await model.loadLimits(force: false, source: source)
++        #expect(model.limitsGlances.isEmpty)
++        let key = ModelCatalogCache.Key(account: source.account, profile: source.profile, scope: "global")
++        ModelCatalogCache.shared.store(ModelOptions(json: try limitsFixture()), for: key)
++        await model.loadLimits(force: false, source: source)
++        let glance = try #require(model.limitsGlance)
++        #expect(glance.line(now: Date(), direction: direction) ==
++                (direction == .left ? "Session 84% left" : "Session 16% used"))
++        #expect(client.calls("model.options").isEmpty)
++    }
++}
++
++private func limitsFixture() throws -> JSONValue {
++    try JSONDecoder().decode(JSONValue.self, from: Data("""
++    {"model":"claude-sonnet-5-5","provider":"anthropic","providers":[
++      {"slug":"anthropic","name":"Anthropic","authenticated":true,"models":["claude-sonnet-5-5"],
++       "usage":{"windows":[{"label":"Session","used_percent":16}]}}]}
++    """.utf8))
++}
++
++#if DEBUG
++/// The shipping Favorites card, rendered on the fresh simulator with invented plan data only.
++nonisolated final class UsageLimitsDirectionSnapshotTests: XCTestCase {
++    @MainActor func testShowUsedTile() async throws {
++        let saved = UserDefaults.standard.object(forKey: UsageBarDirection.key)
++        defer {
++            UserDefaults.standard.set(saved, forKey: UsageBarDirection.key)
++            NotificationCenter.default.post(name: UsageBarDirection.didChange, object: nil)
++        }
++        UsageBarDirection.chosen = .used
++        let client = FakeGatewayClient()
++        let answer = try limitsFixture()
++        client.onCall { _, _ in answer }
++        let model = FavoritesLiveModel()
++        model.debugOnlineOverride = true
++        await model.loadLimits(force: true, source: .init(account: "fixture-limits-direction", profile: "default",
++                                                         client: client, isOnline: { true }))
++        XCTAssertEqual(model.limitsGlances.count, 1)
++        XCTAssertEqual(model.limitsGlance?.line(now: Date(), direction: .chosen), "Session 16% used")
++        let tile = QuickTile(kind: .limits, size: .small)
++        let host = UIHostingController(rootView: FavoriteLimitsCard(tile: tile, model: model, size: .small, dimmed: false)
++            .frame(width: 180, height: 190)
++            .background(Color.hqFill3, in: RoundedRectangle(cornerRadius: 18))
++            .padding(24))
++        host.safeAreaRegions = []   // A tile capture has no phone notch or home-indicator inset.
++        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
++        let window = UIWindow(windowScene: scene)
++        window.frame = CGRect(x: 0, y: 0, width: 228, height: 238)
++        window.overrideUserInterfaceStyle = .dark
++        window.rootViewController = host
++        window.isHidden = false
++        defer { window.isHidden = true }
++        host.view.frame = window.bounds
++        host.view.layoutIfNeeded()
++        try await Task.sleep(for: .milliseconds(500))
++        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
++            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
++        }
++        let data = try XCTUnwrap(image.pngData())
++        let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
++        attachment.name = "limits-tile-used.png"
++        attachment.lifetime = .keepAlways
++        add(attachment)
++    }
++}
++#endif

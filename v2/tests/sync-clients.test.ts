@@ -86,13 +86,14 @@ test('two independent clients converge across all shared libraries, relaunch, co
   a.prefs.wordFixes = [{ heard: 'Kerning', meant: 'Kern' }]
   a.prefs.theme = 'dark'
   a.prefs.pinned = ['jasper', 'atlas']
-  a.prefs.appearance = { 'hqn.workingRing': true, 'hqn.thinkingDrive': 'calm' }
+  a.prefs.appearance = { 'hqn.workingRing': true, 'hqn.thinkingDrive': 'calm', 'hqn.usageBars': 'used' }
   a.prefs.hiddenArtifacts = [JSON.stringify(['jasper', '/example.pdf'])]
   a.prefs.sessionPrefs = { projectBots: { paper: 'jasper' }, sortBy: 'date' }
   a.prefs.quickBoard.pages.push({ id: 'paper', name: 'Paper' })
   a.prefs.providerPrefs = { hidden: ['local-model'] }
   await a.sync()
   await b.sync()
+  assert.equal(b.prefs.appearance['hqn.usageBars'], 'used')
   assert.equal(b.prefs.snippets[0].text, 'Three sentences')
   assert.ok(!b.prefs.snippets[0].favorite)
   assert.equal(b.prefs.snippets[0].updated, a.prefs.snippets[0].updated)
@@ -117,6 +118,7 @@ test('two independent clients converge across all shared libraries, relaunch, co
   a.prefs.sessionPrefs = { ...a.prefs.sessionPrefs, projectBots: { paper: 'jasper', ink: 'atlas' } }
   b.prefs.sessionPrefs = { ...b.prefs.sessionPrefs, projectBots: { paper: 'atlas' } }
   b.prefs.appearance = { ...b.prefs.appearance, 'hqn.thinkingDrive': 'afterburner' }
+  delete b.prefs.appearance['hqn.usageBars']
   a.prefs.theme = 'light'
   a.prefs.wordFixes = []
   b.prefs.snippets[0].text = 'One sentence'
@@ -128,6 +130,7 @@ test('two independent clients converge across all shared libraries, relaunch, co
   assert.deepEqual(b.prefs.wordFixes, [])
   assert.equal(b.prefs.theme, 'light')
   assert.equal(a.prefs.appearance['hqn.thinkingDrive'], 'afterburner')
+  assert.equal(a.prefs.appearance['hqn.usageBars'], undefined)
   assert.equal(a.prefs.snippets[0].text, 'One sentence')
   assert.equal(a.prefs.snippets[0].favorite, true)
 })

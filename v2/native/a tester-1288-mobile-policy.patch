@@ -1,0 +1,65 @@
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -1506,10 +1506,12 @@
+         ServerIssueSweep.shared.connectionChanged()   // [battery] reactive sweep without 2 s polling timer
+         ComposioReconciler.shared.connectionChanged() // [battery] reactive reconcile without 2 s polling timer
+         if case .signedOut = state, let account {
++            NotificationCenter.default.post(name: HQArchive.accountChanged, object: nil)
+             if let stored = signIn.store.stored(account) {
+                 let owner = PushPolicy.owner(url: stored.url, username: stored.username)
+                 let call = Self.pushCall(stored, vault: signIn.store.vault, persisted: false)
+                 _ = Self.retireNotificationOwner(owner, accountId: account.id, call: call, incarnation: stored.sessionIncarnation ?? "legacy")
++                if PushRegistrar.shared.owner == owner { PushRegistrar.shared.detach() }
+                 notificationsReconcileOwners()
+             }
+             // The saved session was refused for good: back to sign-in with the address (and username) filled in. The
+diff --git a/App/Notifications/AppModel+Notifications.swift b/App/Notifications/AppModel+Notifications.swift
+--- a/App/Notifications/AppModel+Notifications.swift
++++ b/App/Notifications/AppModel+Notifications.swift
+@@ -283,17 +283,21 @@
+     /// Saved signed-in gateways own registrations independently of UI focus and pool mode.
+     func notificationsReconcileOwners() {
+         let push = PushRegistrar.shared
++        GatewayWritePolicy.revocableDevice.set(PushRegistrar.deviceID)
++        var accounts: [String: GatewayAccount] = [:]
+         var calls: [String: PushRegistrar.Call] = [:]
+         var hosts: [String: String] = [:]
+         for account in signIn.store.accounts {
+-            guard account.engine != .openclaw,
++            guard account.engine != .openclaw, !settingsHub.removing.contains(account.id),
+                   let stored = signIn.store.stored(account), stored.hasSession else { continue }
+             let owner = PushPolicy.owner(url: stored.url, username: stored.username)
+             push.activate(owner, incarnation: stored.sessionIncarnation ?? "legacy")
+             let incarnation = stored.sessionIncarnation ?? "legacy"
++            accounts[owner] = account
+             hosts[owner] = PushPolicy.registrationHost(url: stored.url)
+             calls[owner] = { [weak self, weak push] path, method, body in
+-                guard let self, let push, let current = self.signIn.store.stored(account), current.hasSession,
++                guard let self, let push, !self.settingsHub.removing.contains(account.id),
++                      let current = self.signIn.store.stored(account), current.hasSession,
+                       (current.sessionIncarnation ?? "legacy") == incarnation,
+                       method != "PUT" || push.loginGeneration(owner) != nil else { return (0, nil) }
+                 // A previous call may have renewed this login since reconciliation.
+@@ -301,6 +305,21 @@
+             }
+         }
+         push.reconcileOwners(calls, hosts: hosts)
++        for (tag, saved) in accounts {
++            guard let worker = push.registrations[tag] else { continue }
++            worker.registrationAllowed = { [weak self] in
++                guard let self else { return false }
++                return !self.forcedReadOnly && !saved.locallyReadOnly && !self.settingsHub.removing.contains(saved.id)
++            }
++            worker.sleeping = { [weak push] in
++                tag != push?.owner && CloudSleepTracker.shared.isSleeping(saved.baseURL)
++            }
++            if tag != push.owner {
++                let file = RosterDisk.url(Self.listsCacheDirectory, RosterDisk.sessionStateKind, saved)
++                let outside = RosterDisk.read(SessionsDeviceState.self, from: file)?.showOutsideChats ?? false
++                worker.outsideChats = { outside }
++            }
++        }
+         push.ownerCall = { [weak self] owner in
+             guard let self, let saved = self.savedGateway(owner: owner),
+                   let stored = self.signIn.store.stored(saved.account), stored.hasSession else { return nil }

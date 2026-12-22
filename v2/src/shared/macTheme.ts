@@ -74,6 +74,7 @@ export function resetTheme(values: AdvancedPreferences, claw: boolean, all = fal
       'hqn.chatsUnderBots',
       'hq.bots.chatsUnder.style',
       'hqn.workingRing',
+      'hqn.usageBars',
       'hqn.thinkingDrive',
     ])
       delete next[key]

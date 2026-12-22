@@ -21,25 +21,40 @@ type Props = {
 }
 export function ClawBoard({ groups, begin, move, busy }: Props) {
   const key = 'hq.workboard.' + groups[0].lane?.scope
-  const [prefs, set] = useState(() => read(key))
+  const [saved, setSaved] = useState(() => ({ key, prefs: read(key) }))
+  const prefs = saved.key === key ? saved.prefs : read(key)
   const [target, over] = useState('')
   const dragging = useRef<ClawAction | undefined>(undefined)
   function update(changes: Partial<Prefs>) {
     const next = { ...prefs, ...changes }
-    set(next)
+    setSaved({ key, prefs: next })
     try {
       localStorage.setItem(key, JSON.stringify(next))
     } catch {}
   }
   const list = prefs.layout === 'list'
+  const lanes = groups.map((group) => ({
+    ...group,
+    rows: group.rows.filter(
+      (entry) => !entry.completedAt || prefs.done !== 'week' || Date.now() - entry.completedAt < 604800000,
+    ),
+  }))
+  const visibleLanes = lanes.filter((group) => group.rows.length || prefs.empty !== 'hide')
   function card(entry: ClawRow, i: number) {
     const open = entry.actions?.[0],
       shift = entry.move
     const moveBy = (n: number) => {
-      if (!shift) return
-      const source = groups.findIndex((g) => g.rows.includes(entry))
-      const dest = groups[source + n]?.lane?.target
-      if (dest) move(shift, dest)
+      if (!shift || busy) return
+      const source = visibleLanes.findIndex((g) => g.rows.includes(entry))
+      if (source < 0) return
+      const options = shift.fields[0]?.options
+      for (let idx = source + n; idx >= 0 && idx < visibleLanes.length; idx += n) {
+        const dest = visibleLanes[idx].lane?.target
+        if (dest && (!options || options.some(([v]) => v === dest))) {
+          move(shift, dest)
+          return
+        }
+      }
     }
     return (
       <div
@@ -77,6 +92,7 @@ export function ClawBoard({ groups, begin, move, busy }: Props) {
           <button
             type="button"
             className="secondary"
+            disabled={busy}
             aria-label={'Move ' + entry.title}
             onClick={() => begin(shift)}
           >
@@ -86,12 +102,6 @@ export function ClawBoard({ groups, begin, move, busy }: Props) {
       </div>
     )
   }
-  const lanes = groups.map((group) => ({
-    ...group,
-    rows: group.rows.filter(
-      (entry) => !entry.completedAt || prefs.done !== 'week' || Date.now() - entry.completedAt < 604800000,
-    ),
-  }))
   const ready = (event: DragEvent, field: string) =>
     !busy &&
     event.dataTransfer.types.includes(channel) &&

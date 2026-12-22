@@ -193,3 +193,109 @@
     gap: 4px;
   }
 }
+
+.native-tile .tile-mailbox {
+  color: var(--muted);
+  margin-top: -4px;
+}
+.native-tile[data-expanded='true'] section:has(.tile-mail) {
+  overflow: visible;
+  background: var(--surface);
+  grid-column: 1 / -1;
+}
+.native-tile[data-expanded='true'] section:has(.tile-mail) h3 {
+  font-size: var(--type-heading);
+}
+.tile-mail-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: var(--inset-row);
+  min-height: 44px;
+  border-radius: var(--radius-field);
+}
+.tile-mail-row > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+.tile-mail-row b {
+  font-weight: 550;
+}
+.tile-mail-row > span > span {
+  color: var(--muted);
+  font-size: var(--type-control);
+}
+.tile-mail-row:has(input:enabled) {
+  cursor: pointer;
+}
+.tile-mail-row:has(input:enabled):hover {
+  background: var(--hover);
+}
+.tile-mail-row:has(:checked) {
+  background: var(--accent-faint);
+}
+.tile-mail-row:has(:checked) > span > span {
+  color: var(--text);
+}
+.tile-mail-row:has(:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.tile-mail-row input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.tile-mail-controls {
+  display: grid;
+  gap: var(--gap-standard);
+  border-top: 1px solid var(--line);
+  padding-block: 12px;
+  margin-top: var(--gap-compact);
+  font-size: var(--type-control);
+}
+.tile-mail-controls .field-label {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+}
+.tile-mail-controls .field {
+  color: var(--text);
+}
+.tile-mail-controls .link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  min-height: var(--action-height);
+}
+.tile-mail-controls [role='status'] {
+  font-weight: 550;
+}
+.tile-mail-bar,
+.tile-mail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-standard);
+}
+.tile-mail-actions {
+  margin-left: auto;
+}
+.tile-mail-actions .secondary[aria-pressed='true'] {
+  background: var(--accent-faint);
+  border-color: var(--accent);
+}
+.tile-mail-actions button:first-child.secondary svg,
+.tile-mail-controls [role='alert'] {
+  color: var(--danger);
+}
+@media (min-height: 680px) {
+  .tile-mail-controls {
+    position: sticky;
+    bottom: 0;
+    background: var(--surface);
+  }
+}

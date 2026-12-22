@@ -321,10 +321,6 @@ export function requestText(value: string) {
   return displayRequest(value, false)
 }
 
-// A resumed chat may echo the model prompt. Match only the two HQ guide formats
-// or the short tag followed by a blank line and a nonempty user message.
-const autoPrompt = /^\[Hermes HQ Auto\](?:\n\[(?:Use this guidance only on messages with the Auto tag\.|Apply this guidance only to requests tagged \[Hermes HQ Auto\],)[^\n]*\])?\n\n(?=\s*\S)/
-
 function displayRequest(value: string, preview: boolean) {
   const raw = value.replace(/\r\n?/g, '\n').replace(origin, '').replace(discordHint, '$1').trim()
   const voice = voiceRecordMessage(raw)
@@ -338,7 +334,7 @@ function displayRequest(value: string, preview: boolean) {
     s.startsWith('[System note: Your previous turn was interrupted mid-run')
   )
     return ''
-  s = cardReceipt(s.replace(autoPrompt, ''))
+  s = cardReceipt(s)
   const skill = skillRequest(s)
   if (skill) return skill
   s = taskQuestion(s)

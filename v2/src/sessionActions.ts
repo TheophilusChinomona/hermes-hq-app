@@ -1,6 +1,7 @@
 import { forgetMetadata, cacheKey, sessionMarks, type Mark } from './sessionMetadata'
 export { sessionMarks, sessionListMarks } from './sessionMetadata'
-import { invalidateSessionCache } from './sessionReads'
+import { gatewayScope, invalidateSessionCache } from './sessionReads'
+import {isTaskRow} from './shared/taskChatIndex'
 import {ordinaryChat} from './shared/sessionVisibility'
 import { readDraftTitle } from './draftTitle'
 import {threadLinks} from './shared/threads'
@@ -8,7 +9,18 @@ import {reviewStamp} from './shared/sessionReview'
 import type { CanonicalSessionListRow } from '../vendor/hermes/gateway-contract.generated'
 import { keyFor, storedId } from './shared/identity'
 import type { Thread } from './shared/types'
-import { get, loadChat, pref, selectBot, set, setDraft, toast } from './store'
+import {
+  bumpNavigation,
+  get,
+  loadChat,
+  navigationGeneration as storeNavigationGeneration,
+  pref,
+  selectBot,
+  set,
+  setDraft,
+  setSideUnread,
+  toast,
+} from './store'
 import { removeTabDestination } from './windowTabSync'
 import { lockedSession, useSessionChanges } from './sessionChanges'
 
@@ -17,6 +29,13 @@ export type SideAction = 'archive' | 'restore' | 'pin' | 'unpin' | 'read' | 'unr
 const changes = useSessionChanges.setState
 let deadline: ReturnType<typeof setTimeout> | undefined
 let archiveTimer: ReturnType<typeof setTimeout> | undefined
+
+export function currentNavigationGeneration() {
+  return storeNavigationGeneration()
+}
+export function nextNavigationGeneration() {
+  return bumpNavigation()
+}
 
 export function recentSessions(
   profile: string,
@@ -52,7 +71,8 @@ export function rememberChatTitle(profile: string, sid: string, title: string) {
   saveMarks(profile, map)
 }
 
-function remember(profile: string, sid: string, action: SideAction, row?: SessionRow) {
+function remember(profile: string, sid: string, action: SideAction, row?: SessionRow, originScope?: string) {
+  if (originScope !== undefined && gatewayScope(get().host, get().gatewayTabs?.id) !== originScope) return
   const map = sessionMarks(profile)
   const old = map[sid]
   if (action === 'delete') delete map[sid]
@@ -73,6 +93,8 @@ function remember(profile: string, sid: string, action: SideAction, row?: Sessio
     else delete map[sid]
   }
   saveMarks(profile, map)
+  if (action === 'read' || action === 'delete' || action === 'archive') setSideUnread(profile, sid)
+  if (action === 'unread' && ordinaryChat(row ?? {id:sid})) setSideUnread(profile, sid, true)
   // Tabs and the sidebar follow the open copy of this chat.
   if (action === 'read' || action === 'unread')
     for (const [key, t] of Object.entries(get().threads))
@@ -149,26 +171,29 @@ function removeThread(profile: string, sid: string, deleted: boolean) {
   const botThreads=threadLinks(sessionPrefs.botThreads).filter(l=>l.profile!==profile||l.parentId!==sid&&l.storedId!==sid)
   pref({ favorites: saved, replyLinks: retained, sessionPrefs:{...sessionPrefs,botThreads} })
 }
-function release(key: string, profile?: string) {
+function release(key: string, profile?: string, originScope?: string) {
   if (profile) {
-    invalidateSessionCache({ profile, domain: 'sessions' })
-    invalidateSessionCache({ domain: 'search' })
+    invalidateSessionCache({ scope: originScope, profile, domain: 'sessions' })
+    invalidateSessionCache({ scope: originScope, domain: 'search' })
   }
   changes((s) => ({ busy: s.busy.filter((k) => k !== key), version: s.version + 1 }))
 }
 async function commit() {
   const { pending } = useSessionChanges.getState()
+  const originScope = gatewayScope(get().host, get().gatewayTabs?.id)
   changes((s) => ({ pending: [], busy: [...s.busy, ...pending.map((x) => keyFor(x.profile, x.sid))] }))
   for (const { name, ...q } of pending) {
     try {
+      if (gatewayScope(get().host, get().gatewayTabs?.id) !== originScope) continue
       assertIdle(q.profile, q.sid, 'delete')
       await window.hq.call('sessionAction', { action: 'delete', ...q })
-      remember(q.profile, q.sid, 'delete')
+      if (gatewayScope(get().host, get().gatewayTabs?.id) !== originScope) continue
+      remember(q.profile, q.sid, 'delete', undefined, originScope)
       removeThread(q.profile, q.sid, true)
     } catch (e) {
       toast(e)
     } finally {
-      release(keyFor(q.profile, q.sid), q.profile)
+      release(keyFor(q.profile, q.sid), q.profile, originScope)
     }
   }
 }
@@ -176,9 +201,19 @@ export function undoDeletes() {
   clearTimeout(deadline)
   changes({ pending: [] })
 }
-export async function changeSession(profile: string, row: SessionRow, action: SideAction) {
+export async function changeSession(
+  profile: string,
+  row: SessionRow,
+  action: SideAction,
+  expected?: { scope?: string; navigation?: number },
+): Promise<boolean> {
   const sid = storedId(row)
-  if (!sid || lockedSession(profile, sid)) return
+  if (!sid || lockedSession(profile, sid)) return false
+  const originScope = expected?.scope ?? gatewayScope(get().host, get().gatewayTabs?.id)
+  const nav = expected?.navigation ?? currentNavigationGeneration()
+  const sameScope = () => gatewayScope(get().host, get().gatewayTabs?.id) === originScope
+  const sameNav = () => currentNavigationGeneration() === nav
+  if (!sameScope() || !sameNav()) return false
   const key = keyFor(profile, sid)
   assertIdle(profile, sid, action)
   changes((s) => ({ busy: [...s.busy, key] }))
@@ -189,14 +224,15 @@ export async function changeSession(profile: string, row: SessionRow, action: Si
       action: action === 'delete' ? 'prepareDelete' : action,
       listed:reviewStamp(row),
     })
+    if (!sameScope() || !sameNav()) return false
     if (action === 'delete') {
       const name = get().bots.find((b) => b.id === profile)?.name || profile
       changes((s) => ({ pending: [...s.pending, { profile, sid, name, ...receipt }] }))
       clearTimeout(deadline)
       deadline = setTimeout(() => void commit(), 8000)
-      return
+      return true
     }
-    remember(profile, sid, action, row)
+    remember(profile, sid, action, row, originScope)
     if (action === 'archive') {
       removeThread(profile, sid, false)
       changes({ restore: { profile, sid, row } })
@@ -207,25 +243,35 @@ export async function changeSession(profile: string, row: SessionRow, action: Si
       const last = useSessionChanges.getState().restore
       if (last?.profile === profile && last.sid === sid) changes({ restore: undefined })
     }
+    return sameScope() && sameNav()
   } finally {
-    release(key, profile)
+    release(key, profile, originScope)
   }
 }
 
 // Read a stable set before writing. Loading another page after clearing its
 // predecessors would skip rows because the unread index is offset-based.
 export async function markAllRead(profile: string, rows: SessionRow[], cursor?: string | null) {
+  const originScope = gatewayScope(get().host, get().gatewayTabs?.id)
+  const nav = currentNavigationGeneration()
+  const stillCurrent = () =>
+    gatewayScope(get().host, get().gatewayTabs?.id) === originScope &&
+    currentNavigationGeneration() === nav
+  if (!stillCurrent()) return
   let next = cursor
   const all = [...rows]
   const cursors=new Set<string>()
   while (next) {
+    if (!stillCurrent()) return
     if(cursors.has(next)||cursors.size>=1000)throw Error('Refresh Unread before trying again.')
     cursors.add(next)
     const result = await window.hq.call('sessions', { profile, scope: 'unread', cursor: next })
+    if (!stillCurrent()) return
     all.push(...result.sessions)
     if (next === result.next_cursor) throw Error('Refresh Unread before trying again.')
     next = result.next_cursor
   }
+  if (!stillCurrent()) return
   const bot = get().bots.find((b) => b.id === profile)
   const skip = new Set([bot?.session, get().threads[get().key]?.sid])
   const selected = all.filter((row) => {
@@ -248,18 +294,29 @@ export async function markAllRead(profile: string, rows: SessionRow[], cursor?: 
   let failed = 0
   try {
     for (const row of selected) {
+      if (!stillCurrent()) return
       const sid = storedId(row)!
       try {
         assertIdle(profile, sid, 'read')
+        if (isTaskRow(row)) {
+          // Tasks owns the hidden session. Only acknowledge its device-local badge.
+          setSideUnread(profile, sid)
+          const key = keyFor(profile, sid)
+          set(s => s.threads[key]?.unread
+            ? { threads: { ...s.threads, [key]: { ...s.threads[key], unread: false } } } : {})
+          continue
+        }
         await window.hq.call('sessionAction', { profile, sid, action: 'read', listed:reviewStamp(row) })
-        remember(profile, sid, 'read', row)
+        if (!stillCurrent()) return
+        remember(profile, sid, 'read', row, originScope)
       } catch {
+        if (!stillCurrent()) return
         failed++
       }
     }
   } finally {
-    invalidateSessionCache({ profile, domain: 'sessions' })
-    invalidateSessionCache({ domain: 'search' })
+    invalidateSessionCache({ scope: originScope, profile, domain: 'sessions' })
+    invalidateSessionCache({ scope: originScope, domain: 'search' })
     changes((s) => ({ busy: s.busy.filter((k) => !keys.includes(k)), version: s.version + 1 }))
   }
   if (failed) throw Error('Some chats could not be marked as read. Refresh and try again.')

@@ -14,6 +14,37 @@ const number = (value: unknown) => amount(value)?.toLocaleString() ?? '—'
 const usd = (n: unknown) =>
   amount(n)?.toLocaleString(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }) ??
   '—'
+const usageAliases: Record<string, string> = {
+  inputTokens: 'input',
+  outputTokens: 'output',
+  tokens: 'totalTokens',
+  cost: 'totalCost',
+}
+const usageKeys = [
+  'inputTokens',
+  'input',
+  'outputTokens',
+  'output',
+  'cacheRead',
+  'cacheWrite',
+  'tokens',
+  'totalTokens',
+  'cost',
+  'totalCost',
+  'messages',
+  'toolCalls',
+  'errors',
+]
+const activityKeys = new Set(['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens', 'messages', 'toolCalls', 'errors'])
+function assignUsage(target: Data, source: Data, preserveExisting = false) {
+  for (const key of usageKeys) {
+    if (amount(source[key]) === undefined) continue
+    const canonical = usageAliases[key] ?? key
+    if (preserveExisting && activityKeys.has(canonical) && amount(target[canonical]) !== undefined) continue
+    target[canonical] = source[key]
+  }
+  return target
+}
 const tokenCount = (d: Data) => {
   const parts = [d.input ?? d.inputTokens, d.output ?? d.outputTokens, d.cacheRead, d.cacheWrite].map(amount)
   return (
@@ -74,7 +105,7 @@ async function report(p: Page, range: string, all: boolean) {
   let sessions: Data | undefined, cost: Data | undefined
   async function read(method: string, args: Data) {
     const data = await p.optional(method, { ...args, ...scope })
-    if (!all && data?.agentId && data.agentId !== p.profile)
+    if (!all && ((data?.agentId && data.agentId !== p.profile) || data?.agentScope === 'all'))
       throw Error('This report belongs to a different agent.')
     return data
   }
@@ -92,28 +123,34 @@ async function report(p: Page, range: string, all: boolean) {
     ])
     return
   }
-  const totals = { ...record(sessions?.totals), ...record(cost?.totals) }
+  const totals = assignUsage(assignUsage({}, record(sessions?.totals)), record(cost?.totals))
   const aggregates = record(sessions?.aggregates)
   const count =
     aggregates.sessionCount ?? (Array.isArray(sessions?.sessions) ? sessions.sessions.length : undefined)
-  const byDay = new Map(rows(aggregates.daily).map((d) => [text(d.date), d]))
-  const charges = rows(cost?.daily ?? aggregates.costDaily)
-  const daily = charges.length
-    ? charges.map((d) => ({ ...byDay.get(text(d.date)), ...d }))
-    : [...byDay.values()]
-  const series = daily
-    .filter((d) => /^\d{4}-\d\d-\d\d$/.test(text(d.date)))
-    .sort((a, b) => text(a.date).localeCompare(text(b.date)))
+  const byDay = new Map<string, Data>()
+  for (const [source, preserve] of [
+    [rows(aggregates.daily), false],
+    [rows(aggregates.costDaily), true],
+    [rows(cost?.daily), true],
+  ] as const) {
+    for (const d of source) {
+      const date = text(d.date)
+      if (!/^\d{4}-\d\d-\d\d$/.test(date)) continue
+      const prev = byDay.get(date) ?? { date }
+      byDay.set(date, assignUsage(prev, d, preserve))
+    }
+  }
+  const series = [...byDay.values()].sort((a, b) => text(a.date).localeCompare(text(b.date)))
   const points = series.flatMap((d) => {
     const value = tokenCount(d)
     return value === undefined ? [] : [{ value, label: text(d.date) }]
   })
   p.group('Totals', [
     row('Tokens', number(tokenCount(totals))),
-    row('Input and output', parts(number(totals.input) + ' in', number(totals.output) + ' out')),
+    row('Input and output', parts(number(totals.input ?? totals.inputTokens) + ' in', number(totals.output ?? totals.outputTokens) + ' out')),
     row('Cache', parts(number(totals.cacheRead) + ' read', number(totals.cacheWrite) + ' written')),
     row('Sessions', number(count)),
-    row('Estimated cost', usd(totals.totalCost)),
+    row('Estimated cost', usd(totals.totalCost ?? totals.cost)),
     !cost && row('Based on session data', 'Cost reports are unavailable.'),
     !sessions && row('Based on cost data', 'Session details are unavailable.'),
   ])

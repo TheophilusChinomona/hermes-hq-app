@@ -27,11 +27,14 @@ export function autoReadable(row: Message) {
   return row.role === 'assistant' && voiceTextAllowed(row)
 }
 export function voiceTextAllowed(row: Message): row is Message & { role: 'assistant' | 'user' } {
+  return !row.pending && readableContent(row)
+}
+
+function readableContent(row: Message) {
   return (
     (row.role === 'assistant' || row.role === 'user') &&
     !!row.text?.trim() &&
     !row.stopped &&
-    !row.pending &&
     !row.protectedTurn &&
     !row.commentary &&
     !row.outputWarning &&
@@ -42,4 +45,22 @@ export function voiceTextAllowed(row: Message): row is Message & { role: 'assist
     !row.recovery &&
     !row.roomThread
   )
+}
+
+// Only an active Talk request can read part of a reply. Normal Read Aloud and
+// automatic playback still require the complete, public message.
+export function talkOpening(row: Message, source: string) {
+  if (!row.pending || row.role !== 'assistant' || !readableContent(row) || row.files?.length) return
+  const text = row.text.trimStart()
+  if (text.length < 20 || text.length > 1600 || source.trim() !== text.trimEnd()) return
+  // Wait for the final projection for markup, links, code, paths and structured replies.
+  if (!/^[\p{L}\p{M}\p{N} ,.!?;:’'“”"–—-]+$/u.test(text) || /\w\.\w|\w:\S/.test(text)) return
+  // Match the mobile thresholds. Require a following word so a token split
+  // inside a number or abbreviation cannot be mistaken for a pause.
+  const end = text.search(/[.!?] +\S/u)
+  if (end >= 19) return text.slice(0, end + 1)
+  if (text.length < 56) return
+  const cuts = [...text.matchAll(/[,;:–—] +\S/gu)]
+  const cut = cuts.at(-1)?.index
+  if (cut != null && cut >= 27) return text.slice(0, cut + 1)
 }

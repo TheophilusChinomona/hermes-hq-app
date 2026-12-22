@@ -415,6 +415,158 @@ nonisolated struct LinkedFaceState: Equatable {
     }
 }
 
+@MainActor enum LinkedFaceSaveGate {
+    private static var busy: Set<String> = []
+    private static var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    static func withLock<T>(key: String, _ work: @MainActor () async throws -> T) async throws -> T {
+        while busy.contains(key) {
+            await withCheckedContinuation { waiters[key, default: []].append($0) }
+        }
+        busy.insert(key)
+        defer {
+            busy.remove(key)
+            if var queue = waiters[key], !queue.isEmpty {
+                let next = queue.removeFirst()
+                if queue.isEmpty { waiters.removeValue(forKey: key) } else { waiters[key] = queue }
+                next.resume()
+            }
+        }
+        try Task.checkCancellation()
+        return try await work()
+    }
+
+    static func saveOpenClawFace(
+        lockKey: String,
+        id: String,
+        record: HeadRecord?,
+        opened: LinkedFaceState,
+        existing: BotPicture.Classified?,
+        image: String?,
+        withClient: @escaping @MainActor (@MainActor (any GatewayClient, RosterProfile) async throws -> Int) async throws -> Int,
+        readPicture: @escaping @MainActor (any GatewayClient, RosterProfile) async throws -> (classified: BotPicture.Classified?, dataURL: String?),
+        readState: @escaping @MainActor () throws -> BotDeviceState,
+        writeState: @escaping @MainActor (BotDeviceState) throws -> Void,
+        revertMemoryState: @escaping @MainActor (_ written: HeadOverlayEntry, _ previous: HeadOverlayEntry?, _ mapWasNil: Bool) -> Void,
+        readDiskState: @escaping @MainActor () -> BotDeviceState?,
+        adoptLocalPhoto: @escaping @MainActor (String?) async -> Void,
+        flush: @escaping @MainActor () async -> Void,
+        check: @escaping @MainActor (any GatewayClient) throws -> Void,
+        rememberFace: @escaping @MainActor (JSONValue?) -> Void,
+        needsPreFlush: Bool
+    ) async throws -> Int {
+        guard record == nil || image != nil, opened.head.revision < Int.max else { throw LinkedEditError.rejected }
+        return try await withLock(key: lockKey) {
+            try await withClient { client, profile in
+                let prior = try await readPicture(client, profile)
+                guard try LinkedFaceState(profile, overlay: readState().headOverlay?[id]) == opened,
+                      prior.classified == existing else { throw LinkedEditError.changed }
+                if needsPreFlush { await flush() }
+                try check(client)
+                guard try LinkedFaceState(profile, overlay: readState().headOverlay?[id]) == opened else { throw LinkedEditError.changed }
+                let revision = opened.head.revision + 1
+                var wroteRemoteAvatar = false
+                var wroteLocalPhoto = false
+                var wroteMemoryOverlay: (entry: HeadOverlayEntry, previous: HeadOverlayEntry?, mapWasNil: Bool)?
+                let priorDataURL = prior.dataURL
+                @MainActor func rollbackOpenClawAvatar() async {
+                    if let overlay = wroteMemoryOverlay {
+                        revertMemoryState(overlay.entry, overlay.previous, overlay.mapWasNil)
+                        await flush()
+                    }
+                    if wroteRemoteAvatar {
+                        var revert: [String: JSONValue] = ["name": .string(id), "asset": "avatar"]
+                        if let priorDataURL { revert["data"] = .string(priorDataURL) } else { revert["clear"] = true }
+                        _ = try? await client.call("profiles.set_asset", .object(revert), timeout: .seconds(15))
+                    }
+                    if wroteLocalPhoto {
+                        await adoptLocalPhoto(priorDataURL)
+                    }
+                }
+                if image != nil || existing?.verdict == .mirror {
+                    try check(client)
+                    guard try LinkedFaceState(profile, overlay: readState().headOverlay?[id]) == opened else { throw LinkedEditError.changed }
+                    var params: [String: JSONValue] = ["name": .string(id), "asset": "avatar"]
+                    if let image { params["data"] = .string(image) } else { params["clear"] = true }
+                    do {
+                        let reply = try await client.call("profiles.set_asset", .object(params), timeout: .seconds(30))
+                        try LinkedFaceState.confirmOpenClawAvatar(reply, image: image)
+                        wroteRemoteAvatar = true
+                        try check(client)
+                        guard try LinkedFaceState(profile, overlay: readState().headOverlay?[id]) == opened else { throw LinkedEditError.changed }
+                        await adoptLocalPhoto(image)
+                        wroteLocalPhoto = true
+                    } catch {
+                        await rollbackOpenClawAvatar()
+                        throw error
+                    }
+                }
+                do {
+                    try check(client)
+                    var device = try readState()
+                    guard LinkedFaceState(profile, overlay: device.headOverlay?[id]) == opened else { throw LinkedEditError.changed }
+                    let mapWasNil = device.headOverlay == nil
+                    let previousEntry = device.headOverlay?[id]
+                    let entry = HeadOverlayEntry(head: record?.stored, revision: revision)
+                    if device.headOverlay == nil { device.headOverlay = [:] }
+                    device.headOverlay?[id] = entry
+                    wroteMemoryOverlay = (entry, previousEntry, mapWasNil)
+                    try writeState(device)
+                    await flush()
+                    try check(client)
+                    guard try readState().headOverlay?[id] == entry,
+                          readDiskState()?.headOverlay?[id] == entry
+                    else { throw LinkedEditError.faceStorage }
+                    rememberFace(entry.head)
+                    return revision
+                } catch {
+                    await rollbackOpenClawAvatar()
+                    throw error
+                }
+            }
+        }
+    }
+
+    static func revertOverlay(
+        id: String,
+        written: HeadOverlayEntry,
+        previous: HeadOverlayEntry?,
+        mapWasNil: Bool,
+        hasStore: Bool,
+        readMemory: () -> BotDeviceState,
+        writeMemory: (BotDeviceState) -> Void,
+        persistStore: () -> Void,
+        rebuildStore: () -> Void,
+        readDisk: () -> BotDeviceState?,
+        writeDiskUrgent: (BotDeviceState) -> Void
+    ) {
+        let key = id
+        func applyRevert(_ device: inout BotDeviceState) {
+            if let previous {
+                device.headOverlay?[key] = previous
+            } else {
+                device.headOverlay?.removeValue(forKey: key)
+                if mapWasNil, device.headOverlay?.isEmpty == true {
+                    device.headOverlay = nil
+                }
+            }
+        }
+        if hasStore {
+            var memory = readMemory()
+            guard memory.headOverlay?[key] == written else { return }
+            applyRevert(&memory)
+            writeMemory(memory)
+            if let disk = readDisk(), disk.headOverlay?[key] == written {
+                persistStore()
+            }
+            rebuildStore()
+        } else if var disk = readDisk(), disk.headOverlay?[key] == written {
+            applyRevert(&disk)
+            writeDiskUrgent(disk)
+        }
+    }
+}
+
 @MainActor private struct LinkedBotTarget {
     let links: LinkedBots
     let source: LinkedBots.Source
@@ -425,7 +577,7 @@ nonisolated struct LinkedFaceState: Equatable {
     func supportsInstructions(_ client: any GatewayClient) -> Bool {
         guard ![".", ".."].contains(id), !id.contains(where: { "/%?#".contains($0) }) else { return false }
         guard row.openClaw else { return true }
-        guard let info = client.openClawHandshakeInfo, !["default", "all"].contains(id.lowercased()) else { return false }
+        guard let info = client.openClawHandshakeInfo, OpenClawTranslation.validAgentID(id) else { return false }
         return info.supportsMethod("agents.files.get") && info.supportsMethod("agents.files.set")
             && info.hasScope("operator.admin", method: "agents.files.set")
     }
@@ -482,17 +634,21 @@ nonisolated struct LinkedFaceState: Equatable {
 
     // Only compare the source's current avatar. Never fetch an external URL or copy a photo to the destination.
     private func picture(_ client: any GatewayClient, _ profile: RosterProfile) async throws -> BotPicture.Classified? {
+        try await pictureWithData(client, profile).classified
+    }
+
+    private func pictureWithData(_ client: any GatewayClient, _ profile: RosterProfile) async throws -> (classified: BotPicture.Classified?, dataURL: String?) {
         if row.openClaw, client.openClawHandshakeInfo?.supportsMethod("agent.identity.get") != true {
             throw LinkedEditError.picture
         }
-        guard profile.hasAvatar || row.openClaw else { return nil }
+        guard profile.hasAvatar || row.openClaw else { return (nil, nil) }
         let reply = try await client.call("profiles.get_asset", ["name": .string(id), "asset": "avatar"], timeout: .seconds(15))
         try check(client)
-        if reply["found"] == false && !profile.hasAvatar { return nil }
+        if reply["found"] == false && !profile.hasAvatar { return (nil, nil) }
         guard reply["found"] == true, let data = reply["data"]?.string else { throw LinkedEditError.picture }
         let value = await Self.classify(data)
         guard value.verdict != .unreadable, value.verdict != .none else { throw LinkedEditError.picture }
-        return value
+        return (value, data)
     }
 
     @concurrent private static func classify(_ data: String) async -> BotPicture.Classified {
@@ -504,79 +660,92 @@ nonisolated struct LinkedFaceState: Equatable {
     private func saveFace(_ record: HeadRecord?, opened: LinkedFaceState, existing: BotPicture.Classified?) async throws -> Int {
         let image = record.flatMap { EditHeadModel.mirrorPNG($0.head) }
         guard record == nil || image != nil, opened.head.revision < Int.max else { throw LinkedEditError.rejected }
-        return try await withProfile { client, profile in
-            guard try faceState(profile) == opened,
-                  try await picture(client, profile) == existing else { throw LinkedEditError.changed }
-            // The source may have been demoted since opening the editor. Drain its pending cache
-            // writes before merging a cold account's face into the rest of its device state.
-            if store == nil { await Self.flush() }
-            try check(client)
-            let revision: Int
-            if row.openClaw {
-                // OpenClaw acknowledges metadata without storing it. Its real picture is the agent avatar.
-                revision = opened.head.revision + 1
-            } else {
+        if row.openClaw {
+            return try await LinkedFaceSaveGate.saveOpenClawFace(
+                lockKey: source.id + "\0" + id,
+                id: id,
+                record: record,
+                opened: opened,
+                existing: existing,
+                image: image,
+                withClient: { try await withProfile($0) },
+                readPicture: { try await pictureWithData($0, $1) },
+                readState: { try state() },
+                writeState: { device in
+                    if let store {
+                        store.device = device
+                        store.persistState()
+                        store.rebuild(force: true)
+                    } else {
+                        RosterDisk.write(device, to: stateURL, urgent: true)
+                    }
+                },
+                revertMemoryState: { written, previous, mapWasNil in
+                    let activeStore = store
+                    LinkedFaceSaveGate.revertOverlay(
+                        id: id,
+                        written: written,
+                        previous: previous,
+                        mapWasNil: mapWasNil,
+                        hasStore: activeStore != nil,
+                        readMemory: { activeStore?.device ?? BotDeviceState() },
+                        writeMemory: { activeStore?.device = $0 },
+                        persistStore: { activeStore?.persistState() },
+                        rebuildStore: { activeStore?.rebuild(force: true) },
+                        readDisk: { RosterDisk.read(BotDeviceState.self, from: stateURL) },
+                        writeDiskUrgent: { RosterDisk.write($0, to: stateURL, urgent: true) }
+                    )
+                },
+                readDiskState: { RosterDisk.read(BotDeviceState.self, from: stateURL) },
+                adoptLocalPhoto: { await store?.photos.adopt(id, dataURL: $0) },
+                flush: { await Self.flush() },
+                check: { try check($0) },
+                rememberFace: { links.rememberFace($0, profile: id, source: source) },
+                needsPreFlush: store == nil
+            )
+        }
+        return try await LinkedFaceSaveGate.withLock(key: source.id + "\0" + id) {
+            try await withProfile { client, profile in
+                let prior = try await pictureWithData(client, profile)
+                guard try faceState(profile) == opened, prior.classified == existing else { throw LinkedEditError.changed }
+                // The source may have been demoted since opening the editor. Drain its pending cache
+                // writes before merging a cold account's face into the rest of its device state.
+                if store == nil { await Self.flush() }
+                try check(client)
                 let params = opened.metadata(profile: id, record: record?.stored)
                 let reply = try await client.call("profiles.configure", params, timeout: .seconds(30))
-                revision = try opened.acceptedRevision(reply)
+                let revision = try opened.acceptedRevision(reply)
                 let verified = try await links.profile(row, source: source, client: client)
                 guard verified.head.flatMap({ HeadRecord.parse($0) }) == record,
                       verified.uiMetaRevision("dispatch-head") == 0 || verified.uiMetaRevision("dispatch-head") == revision
                 else { throw LinkedEditError.unconfirmed }
                 guard try await picture(client, verified) == existing else { throw LinkedEditError.changed }
-            }
 
-            // Reset only removes an HQ thumbnail. A photo chosen by the user survives a reset.
-            if image != nil || existing?.verdict == .mirror {
-                try check(client)
-                var params: [String: JSONValue] = ["name": .string(id), "asset": "avatar"]
-                if let image { params["data"] = .string(image) } else { params["clear"] = true }
-                do {
-                    let reply = try await client.call("profiles.set_asset", .object(params), timeout: .seconds(30))
+                // Reset only removes an HQ thumbnail. A photo chosen by the user survives a reset.
+                if image != nil || existing?.verdict == .mirror {
                     try check(client)
-                    if row.openClaw {
-                        try LinkedFaceState.confirmOpenClawAvatar(reply, image: image)
-                    } else if reply["ok"] != true {
-                        throw LinkedEditError.rejected
+                    var params: [String: JSONValue] = ["name": .string(id), "asset": "avatar"]
+                    if let image { params["data"] = .string(image) } else { params["clear"] = true }
+                    do {
+                        let reply = try await client.call("profiles.set_asset", .object(params), timeout: .seconds(30))
+                        try check(client)
+                        if reply["ok"] != true { throw LinkedEditError.rejected }
+                        await store?.photos.adopt(id, dataURL: image)
+                    } catch {
+                        // Older Hermes gateways only support the drawing. A real photo would still obscure it.
+                        if existing?.verdict == .photo { throw error }
                     }
-                    await store?.photos.adopt(id, dataURL: image)
-                } catch {
-                    // Older Hermes gateways only support the drawing. A real photo would still obscure it.
-                    if row.openClaw || existing?.verdict == .photo { throw error }
                 }
-            }
-            try check(client)
-            if row.openClaw {
-                var device = try state()
-                guard LinkedFaceState(profile, overlay: device.headOverlay?[id]) == opened else { throw LinkedEditError.changed }
-                let entry = HeadOverlayEntry(head: record?.stored, revision: revision)
-                if device.headOverlay == nil { device.headOverlay = [:] }
-                device.headOverlay?[id] = entry
-                if let store {
-                    store.device = device
-                    store.persistState()
-                    store.rebuild(force: true)
-                } else {
-                    RosterDisk.write(device, to: stateURL, urgent: true)
-                }
-                await Self.flush()
                 try check(client)
-                guard try state().headOverlay?[id] == entry,
-                      RosterDisk.read(BotDeviceState.self, from: stateURL)?.headOverlay?[id] == entry
-                else { throw LinkedEditError.faceStorage }
-                // The drawing belongs to this account's device state. OpenClaw's
-                // roster has no drawing to read back, only its rendered avatar.
-                links.rememberFace(entry.head, profile: id, source: source)
+                let ticket = links.beginRead(source)
+                await store?.refresh()
+                let roster = try await LinkedBotRoster.read(client, directory: AppModel.listsCacheDirectory)
+                try check(client)
+                links.remember(roster, for: source, ticket: ticket)
+                guard let updated = roster.first(where: { $0.id == id && !$0.hidden }),
+                      updated.head.flatMap({ HeadRecord.parse($0) }) == record else { throw LinkedEditError.unconfirmed }
                 return revision
             }
-            let ticket = links.beginRead(source)
-            await store?.refresh()
-            let roster = try await LinkedBotRoster.read(client, directory: AppModel.listsCacheDirectory)
-            try check(client)
-            links.remember(roster, for: source, ticket: ticket)
-            guard let updated = roster.first(where: { $0.id == id && !$0.hidden }),
-                  updated.head.flatMap({ HeadRecord.parse($0) }) == record else { throw LinkedEditError.unconfirmed }
-            return revision
         }
     }
 
@@ -1750,7 +1919,7 @@ extension LinkedBots {
     }
 }
 
-@MainActor @Observable private final class LinkedBotChat {
+@MainActor @Observable final class LinkedBotChat {
     private let links: LinkedBots
     private let source: LinkedBots.Source
     private let row: LinkedBotRow
@@ -1766,7 +1935,7 @@ extension LinkedBots {
     @ObservationIgnored private var sending: Task<Void, Never>?
 
     typealias Session = LinkedSessionDirectory.Item
-    @ObservationIgnored weak var presenter: LinkedChatPage?
+    @ObservationIgnored fileprivate weak var presenter: LinkedChatPage?
     @ObservationIgnored private var requests: ServerRequestCenter?
     @ObservationIgnored private var fileObservers: [AttachmentCenter.Observation] = []
     private(set) var attachments: [DraftAttachment] = []
@@ -1845,7 +2014,8 @@ extension LinkedBots {
         if live != nil, !create && selection?.id == item?.id { directory?.close(); return }
         if let item, !sessions.contains(item) { return }
         switching = true
-        defer { switching = false }
+        var handedOff = false
+        defer { if !handedOff { switching = false } }
         sessionError = nil
         guard let (bot, main) = await primary(on: client, allowMissing: item != nil || create), valid(client) else { return }
         do {
@@ -1861,8 +2031,9 @@ extension LinkedBots {
                 return
             }
             guard valid(client), visible else { return }
-            let enter = { [self, target, weak origin = directory?.origin] in
-                guard valid(client), visible else { return }
+            let enter: (Bool) -> Void = { [self, target, weak origin = directory?.origin] completed in
+                defer { switching = false }
+                guard completed, valid(client), visible else { return }
                 if live == nil {
                     guard let origin else { return }
                     links.present(self, row: row, from: origin)
@@ -1871,7 +2042,7 @@ extension LinkedBots {
                 closeSession()
                 open(bot, main: main, selected: target, transport: client)
             }
-            if let directory { directory.close(then: enter) } else { enter() }
+            if let directory { handedOff = directory.close(then: enter) } else { enter(true) }
         } catch {
             sessionError = "Couldn’t open the chat. Refresh the list and try again."
         }
@@ -2538,7 +2709,7 @@ extension LinkedBots {
     private var picking: Task<Void, Never>?
     private var retryPage = false
 
-    fileprivate init(model: LinkedBotChat, origin: UIViewController? = nil) {
+    init(model: LinkedBotChat, origin: UIViewController? = nil) {
         self.model = model
         self.origin = origin
     }
@@ -2605,8 +2776,9 @@ extension LinkedBots {
         drawer?.refreshLinked()
     }
 
-    fileprivate func close(then action: (() -> Void)? = nil) {
-        drawer?.closeLinked(then: action)
+    @discardableResult
+    fileprivate func close(then action: ((Bool) -> Void)? = nil) -> Bool {
+        drawer?.closeLinked(then: action) ?? false
     }
 }
 
@@ -2709,7 +2881,7 @@ nonisolated enum LinkedSessionDirectory {
     /// Call once from an explicit New Chat action after checking the app's readOnlyGateway flag.
     static func create(_ client: any GatewayClient, profile: String) async throws -> Item {
         let account = client.account
-        try validate(profile)
+        try validate(profile, openClaw: account.isOpenClaw)
         try check(client, writing: true)
         let failure = BotWriteError(title: "", reason: "The gateway didn’t confirm a new chat for this bot.")
         let result: JSONValue
@@ -2742,7 +2914,11 @@ nonisolated enum LinkedSessionDirectory {
         return Item(id: id, title: "New Chat")
     }
 
-    private static func validate(_ profile: String) throws {
+    private static func validate(_ profile: String, openClaw: Bool = false) throws {
+        if openClaw {
+            guard OpenClawTranslation.validAgentID(profile) else { throw MenusError("Choose a single bot.") }
+            return
+        }
         guard ShareRules.validProfile(profile), profile == RosterText.nonBlank(profile),
               ![".", "..", "all"].contains(profile.lowercased()) else { throw MenusError("Choose a single bot.") }
     }
@@ -2787,7 +2963,7 @@ nonisolated enum LinkedSessionDirectory {
     }
 
     private static func position(_ cursor: String?, profile: String, primary: String, engine: GatewayEngine, account: String) throws -> Cursor {
-        try validate(profile)
+        try validate(profile, openClaw: engine == .openclaw)
         let scope = tag([account, engine.rawValue, profile, primary].joined(separator: "\0"))
         guard let cursor else { return Cursor(scope: scope) }
         guard let start = try? JSONDecoder().decode(Cursor.self, from: Data(cursor.utf8)),

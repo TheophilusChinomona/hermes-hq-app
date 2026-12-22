@@ -65,7 +65,31 @@ extension PhoneDock {
         let field = all["more.search.field"].firstMatch
         let checkingUpdates = Bundle(for: PhoneDock.self).url(forResource: "updates", withExtension: "txt") != nil
         let usageOnly = Bundle(for: PhoneDock.self).url(forResource: "usage-placement", withExtension: "txt") != nil
-        if checkingUpdates {
+        let watcherOnly = Bundle(for: PhoneDock.self).url(forResource: "task-watcher", withExtension: "txt") != nil
+        if watcherOnly {
+            let tasks = all["more-row-tasks"].firstMatch
+            XCTAssertTrue(tasks.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            tasks.tap()
+            let row = all["task-row-Review the studio proof"].firstMatch
+            let ready = row.wait(for: \.isHittable, toEqual: true, timeout: 12)
+            shot("Watcher list")
+            XCTAssertTrue(ready)
+            row.tap()
+            let who = all["task.who"].firstMatch
+            XCTAssertTrue(who.waitForExistence(timeout: 6))
+            shot("Watcher task")
+            XCTAssertTrue(who.label.contains("watched by Ivy"), who.label)
+            let message = all["task.message"].firstMatch
+            XCTAssertTrue(message.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            XCTAssertEqual(message.label, "Message Ivy")
+            message.tap()
+            XCTAssertTrue(composer.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            composer.tap()
+            composer.typeText("Which proof should I review?")
+            XCTAssertEqual(composer.value as? String, "Which proof should I review?")
+            shot("Watcher draft")
+            return
+        } else if checkingUpdates {
             let gateway = all["more-row-update-hermes"].firstMatch
             let plugins = all["more-row-update-plugins"].firstMatch
             let market = all["more-row-connect-apps"].firstMatch

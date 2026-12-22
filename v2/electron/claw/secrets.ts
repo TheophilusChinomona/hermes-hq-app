@@ -1,17 +1,15 @@
 import { isDeepStrictEqual } from 'node:util'
 import { string } from '../../src/shared/identity'
-import { date, lines, longField, parts, pick, rows, text, textField, type Values, type Data } from './fields'
+import { date, lines, longField, parts, pick, rows, sensitiveEnv, text, textField, type Values, type Data } from './fields'
 import { row, screen, type Page } from './page'
 
-const sensitiveName =
-  /(KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|PRIVATE|CERT|JWT|COOKIE|SIGNING|PAT|WEBHOOK)/i
 const hidden = /^(?:[*•]{3,}|__openclaw_redacted__|<redacted>|\[redacted\]|redacted|changeme)$/i
 export function secretBody(input: Values) {
   const name = input.name.trim().toUpperCase()
   const { kind, value } = input
   if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(name))
     throw Error('Use a name beginning with a letter and only letters, numbers or underscores.')
-  if (!['secret', 'env'].includes(kind) || (kind === 'env' && sensitiveName.test(name)))
+  if (!['secret', 'env'].includes(kind) || (kind === 'env' && sensitiveEnv(name)))
     throw Error('Use protected storage for this entry.')
   if (Buffer.byteLength(value) > 65536 || (kind === 'secret' && (!value.trim() || hidden.test(value.trim()))))
     throw Error('Enter the real value, up to 65,536 bytes.')
@@ -21,14 +19,16 @@ export function secretBody(input: Values) {
   if (kind === 'env' && allowedHosts.length) throw Error('Host restrictions apply only to protected entries.')
   return { name, kind, value, ...(allowedHosts.length ? { allowedHosts } : {}) }
 }
-export function parseEnvironment(source: string) {
-  const entries = new Map<string, ReturnType<typeof secretBody>>()
+export function parseDotEnv(source: string, uppercase = false) {
+  const entries = new Map<string, string>()
   for (const [index, line] of source.split(/\r?\n/).entries()) {
     const text = line.trim()
     if (!text || text.startsWith('#')) continue
     const match = /^(?:export\s+)?([a-z][a-z0-9_]*)\s*=\s*(.*)$/i.exec(text)
     if (!match) throw Error('Check the name and value on line ' + (index + 1) + '.')
-    const name = match[1].toUpperCase()
+    const name = uppercase ? match[1].toUpperCase() : match[1]
+    if (name.length > 128)
+      throw Error('Use a name beginning with a letter and only letters, numbers or underscores.')
     if (entries.has(name)) throw Error(name + ' occurs more than once. Keep the intended value.')
     let value = match[2]
     if (/^['"]/.test(value)) {
@@ -41,10 +41,16 @@ export function parseEnvironment(source: string) {
           k === 'n' ? '\n' : k === 'r' ? '\r' : k === 't' ? '\t' : k,
         )
     } else value = value.replace(/\s+#.*$/, '').trim()
-    entries.set(name, secretBody({ name, value, kind: sensitiveName.test(name) ? 'secret' : 'env' }))
+    if (Buffer.byteLength(value) > 65536) throw Error('Enter the real value, up to 65,536 bytes.')
+    entries.set(name, value)
   }
   if (!entries.size || entries.size > 100) throw Error('Review between 1 and 100 entries at a time.')
-  return [...entries.values()]
+  return [...entries].map(([name, value]) => ({ name, value }))
+}
+export function parseEnvironment(source: string) {
+  return parseDotEnv(source, true).map(({ name, value }) =>
+    secretBody({ name, value, kind: sensitiveEnv(name) ? 'secret' : 'env' }),
+  )
 }
 const load = async (p: Page) => rows((await p.call('secrets.store.list', {}, 'admin')).entries)
 const maskedField = {
@@ -219,7 +225,7 @@ export async function secrets(p: Page) {
           entry.updatedBy,
         ),
         editor(p, entries, entry),
-        entry.kind === 'env' && !!p.host.reveal && !sensitiveName.test(name) &&
+        entry.kind === 'env' && !!p.host.reveal && !sensitiveEnv(name) &&
           typeof entry.value === 'string' && !hidden.test(entry.value) &&
           p.edit('Show value','secrets.store.list',[],'Show ' + name + ' privately on this device.',async()=>{
             await guard()

@@ -1,3 +1,4 @@
+import { planLeft, spentLine } from '../src/shared/allowance'
 import { record } from '../src/shared/identity'
 import type { Hermes } from './gateway'
 
@@ -14,7 +15,7 @@ const date = (value: unknown) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value < 8640000000000000
     ? value
     : undefined
-type Allowance = { name: string; detail: string; left?: number; reset?: number }
+type Allowance = { name: string; detail: string; usedDetail?: string; left?: number; reset?: number }
 function payment(value: unknown) {
   const card = record(value)
   const digits = text(card.last4) ?? (text(card.masked) ?? text(card.display))?.match(/(\d{4})$/)?.[1]
@@ -46,9 +47,11 @@ export function billingSummary(value: unknown) {
         remaining = text(bar.remaining_display),
         total = text(bar.total_display)
       if (!remaining) continue
-      const left = fraction(bar.fill_fraction)
+      // A top-up without a cap is only a balance, even if its fill is reported as 1.
+      const left = name === 'Top-up' && !total ? undefined : planLeft(bar)
       allowances.push({
         name,
+        usedDetail: left == null ? undefined : spentLine(left, text(bar.spent_display), total),
         detail: remaining + (total ? ' of ' + total : '') + ' left',
         left,
       })
@@ -62,6 +65,7 @@ export function billingSummary(value: unknown) {
         allowances.push({
           name,
           left,
+          usedDetail: spentLine(left),
           detail: Math.round(left * 100) + '% left',
           reset: date(gauge.resets_at_ms),
         })

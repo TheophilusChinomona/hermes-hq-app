@@ -1,0 +1,84 @@
+diff --git a/App/Integration/M2Wiring.swift b/App/Integration/M2Wiring.swift
+index d1ba53c..453d88d 100644
+--- a/App/Integration/M2Wiring.swift
++++ b/App/Integration/M2Wiring.swift
+@@ -103,7 +103,12 @@ import UIKit
+                 guard let model, let client = model.gateway, let account = model.account else { return nil }
+                 return OpenClawSystemsWorktreesScreen.make(client: client, account: account)
+             }
+-            return [live, systems]
++            let portals = MoreRow(id: "openclaw-portals", title: OpenClawPageTitle.portals, symbol: "globe", image: nil,
++                                  tile: UIColor(red: 0, green: 0x7A / 255, blue: 1, alpha: 1)) { [weak model] in
++                guard let model, let client = model.gateway, let account = model.account else { return nil }
++                return OpenClawSystemsWorktreesScreen.make(client: client, account: account, initialTab: .portals)
++            }
++            return [live, systems, portals]
+         }
+ 
+         // OpenClaw-native Insights rows (Dreaming, Activity, Memory & Wiki, Meetings & Logbook).
+@@ -124,12 +129,17 @@ import UIKit
+                 guard let model, let client = model.gateway, let account = model.account else { return nil }
+                 return OpenClawMemoryWikiScreen.make(client: client, account: account, bots: model.bots)
+             }
++            let memoryImport = MoreRow(id: "openclaw-memory-import", title: OpenClawPageTitle.memoryImport, symbol: "square.and.arrow.down", image: nil,
++                                       tile: UIColor(red: 0x5E / 255, green: 0x5C / 255, blue: 0xE6 / 255, alpha: 1)) { [weak model] in
++                guard let model, let client = model.gateway, let account = model.account else { return nil }
++                return OpenClawMemoryImportScreen.make(client: client, account: account, bots: model.bots)
++            }
+             let meetings = MoreRow(id: "openclaw-meetings", title: OpenClawPageTitle.meetings, symbol: "text.bubble.fill", image: nil,
+                                    tile: UIColor(red: 0x00 / 255, green: 0xA2 / 255, blue: 0xB8 / 255, alpha: 1)) { [weak model] in
+                 guard let model, let client = model.gateway, let account = model.account else { return nil }
+                 return OpenClawMeetingsLogbookScreen.make(client: client, account: account)
+             }
+-            return [dreaming, activity, memory, meetings]
++            return [dreaming, activity, memory, memoryImport, meetings]
+         }
+ 
+         // Apps & Extensions:
+diff --git a/HermesKit/OpenClaw/OpenClawGatewayClient.swift b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+index ead3872..c4cc7ae 100644
+--- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
++++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+@@ -648,6 +648,20 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+             return Data("{}".utf8)
+         }
+ 
++        // Bot Info reads the agent's default independently of the active session.
++        if verb == "GET", path == "/api/model/info" {
++            let profiles = try await fetchProfilesList(includeSessions: false, timeout: dur)
++            let id = try await resolveAgentId(from: query, timeout: dur)
++            let matches = profiles["profiles"]?.array?.filter { $0["name"]?.string == id } ?? []
++            guard matches.count == 1, let profile = matches.first else {
++                throw HTTPError(status: 404, body: "This Bot is no longer available.")
++            }
++            let provider = profile["provider"]?.string ?? ""
++            var model = profile["model"]?.string ?? ""
++            if !provider.isEmpty, model.hasPrefix(provider + "/") { model.removeFirst(provider.count + 1) }
++            return try JSONValue.object(["provider": .string(provider), "model": .string(model)]).encoded()
++        }
++
+         // GET /api/model/options
+         if verb == "GET", path == "/api/model/options" {
+             let models = try await connection.request("models.list", params: .object([:]), timeout: dur)
+@@ -657,7 +671,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         // POST /api/model/set (set or clear agent default model; empty/null clears override to inherit default)
+         if verb == "POST", path == "/api/model/set" {
+             let bodyJSON = body.flatMap { try? JSONValue.parseFast($0) }
+-            let agentId = try resolveAgentId(from: query)
++            let agentId = try await resolveAgentId(from: query, timeout: dur)
+             let model = RosterText.trimmed(bodyJSON?["model"]) ?? ""
+             let provider = RosterText.trimmed(bodyJSON?["provider"]) ?? ""
+             let modelValue: JSONValue
+diff --git a/HermesKit/Settings/TabOrder.swift b/HermesKit/Settings/TabOrder.swift
+index a8bdd88..cbbae98 100644
+--- a/HermesKit/Settings/TabOrder.swift
++++ b/HermesKit/Settings/TabOrder.swift
+@@ -66,7 +66,7 @@ nonisolated enum TabChoice: Hashable, Sendable {
+                                    "openclaw-systems", "openclaw-custodian", "openclaw-meetings", "openclaw-profile", "openclaw-debug", "openclaw-live",
+                                    "openclaw-workboard", "openclaw-dreaming", "openclaw-skill-workshop", "openclaw-dashboards", "openclaw-activity", "openclaw-labs",
+                                    "shopping", "openclaw-questions", "openclaw-memory-import",
+-                                   PluginCatalogEntry.gbrainRowID]
++                                   PluginCatalogEntry.gbrainRowID, "openclaw-portals"]
+     /// [favorites-retired] A page that is gone → the page its stored tab (key or tag) now opens. Owner 2026-11-22: the
+     /// Quick Actions page replaces Favorites.
+     static let retired = ["favorites": "quick-actions"]

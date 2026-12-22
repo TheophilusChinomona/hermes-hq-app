@@ -1,3 +1,4 @@
+import { validDay } from '../../src/shared/clawAnalytics'
 import { record } from '../../src/shared/identity'
 import {
   at,
@@ -108,10 +109,8 @@ export function schedule(v: Values, previous?: unknown): Data {
   }
   if (/^\d{4}-\d\d-\d\dT/.test(raw)) {
     if (v.tz || v.stagger || v.anchor) throw Error('Remove recurring options for a one-time job.')
-    if (
-      !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/i.test(raw) ||
-      !Number.isFinite(Date.parse(raw))
-    )
+    const match = /^(\d{4}-\d\d-\d\d)T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/i.exec(raw)
+    if (!match || !validDay(match[1]) || !Number.isFinite(Date.parse(raw)))
       throw Error('Include a time and zone, such as 2028-06-04T09:00:00Z.')
     return { kind: 'at', at: raw }
   }
@@ -127,7 +126,7 @@ export function schedule(v: Values, previous?: unknown): Data {
   return {
     kind: 'cron',
     expr: raw,
-    ...(v.tz ? { tz: v.tz } : {}),
+    ...(v.tz ? { tz: v.tz } : record(previous).tz != null ? { tz: null } : {}),
     // cron.update keeps a saved stagger that is left out and refuses null. 0 runs exactly on schedule.
     ...(v.stagger
       ? { staggerMs: integer(v.stagger, 0, 86400000) }

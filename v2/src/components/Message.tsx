@@ -599,9 +599,9 @@ export const Bubble = memo(function Bubble({
   const [reveal]=useState(()=>!!m.revealAt && Date.now()-m.revealAt < 350)
   const bubbleState = useHQ(
     useShallow((s) => {
-      const profile = s.active
       const key = chatKey ?? s.key
       const thread = s.threads[key]
+      const profile = thread?.profile ?? s.active
       const sid = thread?.sid
       const shelf = chatKey ?? libraryKey(s)
       const favorites = s.prefs.favorites[shelf]
@@ -610,11 +610,13 @@ export const Bubble = memo(function Bubble({
         showThought: s.prefs.readableThoughts,
         profile,
         key,
+        hostReadOnly: !!s.host?.readOnly,
+        readOnly: !!(s.host?.readOnly || thread?.readonly),
         automatic: s.readingReply?.key === key && s.readingReply.id === m.id,
         sid,
         canCancelQueued:
           m.delivery === 'queued' && canCancelQueuedMessage(thread, m.run, s.host?.readOnly),
-        canSide: !chatKey && !!sid && s.host?.engine === 'openclaw' && s.status === 'online',
+        canSide: !chatKey && !!sid && s.host?.engine === 'openclaw' && s.status === 'online' && !s.host?.readOnly && !thread?.readonly,
         allowReaction:
           s.host?.engine !== 'openclaw' &&
           s.prefs.appearance['hqn.reactions'] === true &&
@@ -637,6 +639,8 @@ export const Bubble = memo(function Bubble({
     showThought,
     profile,
     key,
+    hostReadOnly,
+    readOnly,
     automatic,
     sid,
     canCancelQueued,
@@ -666,17 +670,21 @@ export const Bubble = memo(function Bubble({
   const focusBox = () => document.getElementById(chatKey ? 'reply-composer' : 'composer')?.focus()
   const user = m.role === 'user'
   const quote = () => {
+    const s = get()
+    if (s.host?.readOnly || s.threads[key]?.readonly) return
     update(key, { quoted: m })
     focusBox()
   }
   function insert(text: string) {
-    const draft = get().threads[key]?.draft ?? ''
+    const s = get(), t = s.threads[key]
+    if (s.host?.readOnly || t?.readonly) return
+    const draft = t?.draft ?? ''
     setDraft(draft + (draft && !draft.endsWith('\n') ? '\n' : '') + text, key)
     focusBox()
   }
   function useInDraft(text: string) {
-    const current = get().threads[key]
-    if (!current) return
+    const s = get(), current = s.threads[key]
+    if (!current || s.host?.readOnly || current.readonly) return
     if (current.draft) confirmReuse({ key, sid: current.sid, text })
     else insert(text)
   }
@@ -731,7 +739,7 @@ export const Bubble = memo(function Bubble({
     if (turnBoundary(thread, m.id, 'rewind'))
       revisionActions.push({ label: 'Rewind to here', icon: History, action: () => revise('rewind') })
   }
-  if (at && !m.decision && !m.protectedTurn) {
+  if (at && !readOnly && !m.decision && !m.protectedTurn) {
     const rows = get().threads[key]?.rows ?? []
     const index = rows.findIndex((row) => row.id === m.id)
     const prompt =
@@ -790,7 +798,7 @@ export const Bubble = memo(function Bubble({
   const items = at
     ? menuGroups(
         [
-          { label: 'Reply', icon: Reply, action: quote },
+          { label: 'Reply', icon: Reply, disabled: readOnly, action: quote },
           ...(canSide && m.text
             ? [{ label: 'Ask in Side Chat', icon: MessageSquareReply, action: () => openSide(key, m.text) }]
             : []),
@@ -841,7 +849,7 @@ export const Bubble = memo(function Bubble({
                 },
               ]
             : []),
-          ...(targets.length
+          ...(targets.length && !hostReadOnly
             ? [
                 {
                   label: 'Forward to Bot',
@@ -849,10 +857,24 @@ export const Bubble = memo(function Bubble({
                   sub: targets.map((bot) => ({
                     label: bot.name,
                     action: () => {
+                      const before = get()
+                      if (before.host?.readOnly) return
+                      const scope = gatewayScope(before.host, before.gatewayTabs?.id)
                       const to = bot.id + '::'
-                      void selectBot(bot.id).then(() => {
-                        setDraft([get().threads[to]?.draft, m.text].filter(Boolean).join('\n'), to)
-                      })
+                      void selectBot(bot.id)
+                        .then(() => {
+                          const after = get()
+                          if (
+                            after.host?.readOnly ||
+                            after.active !== bot.id ||
+                            after.key !== to ||
+                            after.threads[to]?.readonly ||
+                            gatewayScope(after.host, after.gatewayTabs?.id) !== scope
+                          )
+                            return
+                          setDraft([after.threads[to]?.draft, m.text].filter(Boolean).join('\n'), to)
+                        })
+                        .catch(toast)
                     },
                   })),
                 },
@@ -909,7 +931,10 @@ export const Bubble = memo(function Bubble({
     {
       label: 'Reply to selection',
       icon: Reply,
+      disabled: readOnly,
       action: () => {
+        const s = get()
+        if (s.host?.readOnly || s.threads[key]?.readonly) return
         update(key, { quoted: { ...m, text: excerpt, excerpt: true, files: undefined } })
         window.getSelection()?.removeAllRanges()
         focusBox()
@@ -1024,7 +1049,7 @@ export const Bubble = memo(function Bubble({
         </div>
         {!m.pending && (
           <span className="message-actions">
-            <Button plain icon={Reply} label="Reply" size={15} onClick={quote} />
+            <Button plain icon={Reply} label="Reply" size={15} disabled={readOnly} onClick={quote} />
             <Button plain icon={Clipboard} label="Copy message" size={15} onClick={() => void copy(m.text)} />
             <Button
               plain
@@ -1059,8 +1084,9 @@ export const Bubble = memo(function Bubble({
         {m.recovery==='billing' ? <button onClick={()=>openAgent('system','usage',profile)}>View usage</button>
         : m.recovery==='reconnect' || m.recovery==='start' ? <button onClick={()=>void loadChat(key,false,'retry')}>Reconnect</button>
         : m.recovery==='owner' ? <button onClick={()=>set({gatewayOpen:true})}>Check gateway</button>
-        : <button onClick={()=>{
-           const t=get().threads[key]
+        : <button disabled={readOnly} onClick={()=>{
+           const s=get(), t=s.threads[key]
+           if(s.host?.readOnly || t?.readonly) return
            const i=t?.rows.findIndex(r=>r.id===m.id)
            const prompt=t?.rows.slice(0,i).findLast(r=>r.role==='user')
            if(!prompt || prompt.decision || prompt.protectedTurn || prompt.files?.length || prompt.delivery) return toast('Review the original request before sending a new message.')

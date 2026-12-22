@@ -173,6 +173,22 @@ test('equal-sized catalog revisions detach late provider reads and keep same-ses
   assert.equal(profile.bars.snapshot().value?.available, false)
 })
 
+test('OpenRouter balances stay with their session and detach on a switch to a pool', async () => {
+  const profile = new RailUsage().profile('otto')
+  const row = { slug: 'openrouter', name: 'OpenRouter' }
+  profile.acceptCatalog({ providers: [row] }, Date.now())
+  const session = profile.session('main')
+  const before = session.openRouter
+  assert.notEqual(before, profile.session('other').openRouter)
+  const late = before.load(async () => ({ balance: '$12.00', spend: undefined }))
+  const usage = { accounts: [{ id: 'one', state: 'unknown' as const }] }
+  profile.acceptCatalog({ providers: [{ ...row, usage }] }, Date.now())
+  profile.acceptCatalog({ providers: [row] }, Date.now())
+  await late
+  assert.notEqual(before, session.openRouter)
+  assert.equal(session.openRouter.snapshot().value, undefined)
+})
+
 test('a reset seen by the rail and an open panel invalidates one generation only', async () => {
   const profile = new RailUsage().profile('jasper')
   const now = Date.now()

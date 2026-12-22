@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import { errorText } from '../shared/identity'
-import { taskChatTarget, taskRequest, type HQTask, type TaskDocumentInput, type TaskFields } from '../shared/tasks'
+import { taskChatTarget, taskRequest, taskWatcher, type HQTask, type TaskDocumentInput, type TaskFields } from '../shared/tasks'
 import { taskCalendar, quickTask } from '../shared/taskSchedule'
 import { repeatLabel, type TaskChange, type TaskSection } from '../shared/taskActions'
 import { TaskGoals } from './TaskGoals'
@@ -46,7 +46,7 @@ import { useToday } from './useToday'
 import { TaskScheduleMenu } from './TaskScheduleMenu'
 import type { Bot } from '../shared/types'
 import { useDetachAction } from '../utilityWindows'
-import { get, set, modal, guardWorkspace, selectBot, setDraft, startDraft, toast, useHQ } from '../store'
+import { get, set, modal, guardWorkspace, selectBot, sendTyped, setDraft, startDraft, toast, useHQ } from '../store'
 import { Face } from './Face'
 import { ReminderImport } from './ReminderImport'
 import { anchor, Menu, menuGroups, type Action, type MenuPoint, Button, Feedback, Row, Section, Select, Spinner, useMedia, useResource } from './ui'
@@ -80,6 +80,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
     disabled: editing,
   })
   const [menu, showMenu] = useState<MenuPoint>()
+  const readOnly = useHQ(s => s.host?.readOnly)
   const mac = useHQ(s => s.host?.platform === 'darwin' && !s.host.readOnly && s.host.gatewayName === undefined)
   const canChat = useHQ(s => !s.host?.readOnly && s.host?.engine !== 'openclaw')
   const sidebar = useHQ((s) => s.taskSidebar)
@@ -417,21 +418,44 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
     })
     focus()
   }
-  async function reviewTaskChat(task: HQTask, reply=false) {
-    const target=taskChatTarget(task,id=>roster.has(id))
+  async function openTaskChat(task: HQTask, action: 'draft' | 'reply' | 'send' = 'draft') {
+    const reply = action === 'reply'
+    const watcher = taskWatcher(task, lists)
+    const target=taskChatTarget(task,id=>roster.has(id),lists)
+    const sending = action === 'send'
+    const unsent = 'No request sent. Open the task to review its chat.'
+    if (sending && (!canChat || !target || task.who !== 'together' || task.status !== 'open' ||
+        task.queued || task.chat || window.hq.utility || !roster.has(target))) return toast(unsent)
     if (!target || task.status==='done' || !canChat) return
     const panel = root.current
     const opening = get().key
     wait(true)
     fail('')
     try {
-      const linked=await window.hq.call('taskChat',{profile,id:task.id,rev:task.rev,bot:target})
-      if (!panel?.isConnected || get().key !== opening) return
+      if (!mac && watcher) {
+        // Gateways without linked task chats can still open a reviewed draft.
+        const fresh = await window.hq.call('tasks', { profile })
+        if (!panel?.isConnected || get().key !== opening) return
+        const latest = fresh.tasks.find(t => t.id === task.id)
+        if (fresh.enabled === false || !latest || latest.rev !== task.rev || latest.chat ||
+            taskWatcher(latest, fresh.sections) !== watcher)
+          throw Error('This task or its Bot changed. Refresh Tasks and review it again.')
+        startDraft(target, taskRequest(latest, reply, true))
+        return
+      }
+      const linked=await window.hq.call('taskChat',{profile,id:task.id,rev:task.rev,bot:target,watcher})
+      refreshTaskReminders()
+      if (!panel?.isConnected || get().key !== opening) {
+        if (sending) toast(unsent)
+        return
+      }
       const chat=linked.chat
       if (!chat || chat.profile!==target) throw Error('Refresh Tasks and check the assigned Bot.')
       data.reload()
       edit(value=>value?.id===task.id && value.rev===task.rev ? linked : value)
-      const note=taskRequest(linked,reply)
+      const note=taskRequest(linked,reply,!!watcher)
+      if (sending && (linked.who !== 'together' || linked.bot !== target || linked.status !== 'open' ||
+          linked.id !== task.id || note !== taskRequest(task))) return toast(unsent)
       if (window.hq.utility) {
         await window.hq.windowAction({action:'focusOwner',intent:{type:'chat',profile:chat.profile,sid:chat.session_id,note}})
         return
@@ -440,12 +464,19 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
       const {key,threads,host}=get()
       const thread=threads[key]
       if (!thread || thread.profile!==chat.profile || thread.sid!==chat.session_id || thread.loading ||
-          thread.error || thread.readonly || thread.archived || host?.readOnly) return
+          thread.error || thread.readonly || thread.archived || host?.readOnly) {
+        if (sending) toast(unsent)
+        return
+      }
       if (thread.draft || thread.quoted || thread.files.length || thread.links?.length || thread.submitting)
-        return toast('Your draft is still here. Review it before replying.')
+        return toast(sending ? 'No request sent. Review your existing draft first.' : 'Your draft is still here. Review it before replying.')
+      if (sending && (thread.running || thread.rows.length || thread.branch || thread.held ||
+          thread.prompts.length || thread.queued.length)) return toast(unsent)
       setDraft(note,key)
+      if (sending) await sendTyped(key)
     } catch (e) {
-      if (panel?.isConnected) {
+      if (sending) toast('Task saved. Couldn’t send the help request. ' + errorText(e))
+      else if (panel?.isConnected) {
         fail(errorText(e))
         data.reload()
       }
@@ -454,7 +485,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
     }
   }
 
-  async function save(task?: HQTask, toggle = false, review = false) {
+  async function save(task?: HQTask, toggle = false, after?: 'draft' | 'send') {
     if (pending) return
     setCompleted(undefined)
     wait(true)
@@ -488,7 +519,8 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
         ]
       }
       const saved = task
-        ? await window.hq.call('taskUpdate', { profile, timezone, id: task.id, rev: task.rev, fields: patch })
+        ? await window.hq.call('taskUpdate', { profile, timezone, id: task.id, rev: task.rev, fields: patch,
+            ...(after === 'send' ? {exactRevision: true} : {}) })
         : await window.hq.call('taskCreate', { profile, timezone, fields: patch })
       refreshTaskReminders()
       if (!toggle) {
@@ -504,7 +536,9 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
         }
         focus(task?.id)
       }
-      if (saved.queued) toast('Saved on this device. Tasks will sync when connected.')
+      if (saved.queued) toast(after === 'send'
+        ? 'Task saved on this device. No request sent. Reopen it after syncing to ask for help.'
+        : 'Saved on this device. Tasks will sync when connected.')
       else if (toggle && saved.status === 'done') {
         // A repeated occurrence that has already rolled forward is a new task state.
         // Never use it or a refreshed revision to undo the preceding completion.
@@ -527,7 +561,11 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
         ? list!.tasks.map((item) => (item.id === saved.id ? saved : item))
         : [...list!.tasks, saved]
       data.reloadWith({ ...list!, tasks })
-      if (review && !task && !toggle && !saved.queued) await reviewTaskChat(saved)
+      if (after && !toggle && !saved.queued) {
+        if (after === 'send' && (saved.bot !== helper?.id || (task && saved.id !== task.id)))
+          return toast('Task saved. No request sent. Check the assigned Bot.')
+        await openTaskChat(saved,after)
+      }
     } catch (e) {
       const message = errorText(e)
       fail(message)
@@ -677,7 +715,8 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                 const assigned = t.who !== 'me'
                 const face = assigned ? roster.get(t.bot || 'default') : undefined
                 const waiting = t.status === 'needs_you' || t.status === 'ready'
-                const responder = waiting && roster.get(t.chat?.profile || t.bot || '')
+                const watching = taskWatcher(t, lists)
+                const responder = waiting && (!readOnly || t.chat) && roster.get(t.chat?.profile || watching || t.bot || '')
                 const listName = t.section && listNames.get(t.section)
                 const description = [
                   assigned && (t.who === 'together' ? 'With ' : '') + name(t.bot || 'default'),
@@ -772,8 +811,8 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                         disabled={pending}
                         onClick={() => {
                           if (t.chat) void selectBot(t.chat.profile, t.chat.session_id)
-                          else if (canChat && t.bot && t.who !== 'me')
-                            guardWorkspace(() => void reviewTaskChat(t, true))
+                          else if (canChat && (watching || (t.bot && t.who !== 'me')))
+                            guardWorkspace(() => void openTaskChat(t, 'reply'))
                           else
                             startDraft(
                               responder.id,
@@ -905,8 +944,14 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
       </div>
     )
   const owner = value.who || 'me'
-  const helper = roster.get(owner === 'me' ? canChat && current && current.who==='me'
-    ? taskChatTarget(current,id=>roster.has(id)) || profile : profile : value.bot || 'default')
+  const personal = owner === 'me' && current?.who === 'me' ? current : undefined
+  const watcher = personal && taskWatcher(personal, lists)
+  const recipient = personal && canChat
+    ? taskChatTarget(personal, id => roster.has(id), lists)
+    : profile
+  const helper = roster.get(owner === 'me' ? recipient || '' : value.bot || 'default')
+  const offerHelp = canChat && helper && owner === 'together' && !window.hq.utility &&
+    !current?.queued && (!current || (value.status === 'open' && (!current.chat || current.bot !== helper.id)))
   if (list && !current && !dirty && view.startsWith('list:') && !section)
     return <div className="tasks-empty" role="status">
       <h3>This task list is unavailable.</h3>
@@ -1158,7 +1203,8 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
             onSubmit={(e) => {
               e.preventDefault()
               const review = (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value')==='review'
-              if (listing ? listName.trim() : value.title?.trim() && !stale) void save(current,false,review)
+              if (listing ? listName.trim() : dirty && value.title?.trim() && !stale)
+                void save(current, false, review ? 'draft' : undefined)
             }}
           >
             {listing ? (
@@ -1506,15 +1552,28 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                     {helper.name} can work on assigned tasks in the background and use model credits.
                   </p>
                 )}
+                {watcher && !dirty && (
+                  <p className="task-owner-note">
+                    {roster.has(watcher) ? 'Watched by ' + name(watcher) : 'The Bot watching this list is unavailable.'}
+                  </p>
+                )}
+                {offerHelp && helper && (
+                  <p className="task-owner-note">
+                    {dirty && 'Saving alone won’t send a message. '}
+                    {connected
+                      ? `Send the task details to ${helper.name} so they can ask which parts to take on.`
+                      : `Reconnect to send a help request to ${helper.name}.`}
+                  </p>
+                )}
                 <div className="task-actions">
-                  {current && helper && !(canChat && current.chat) && (
+                  {current && helper && !readOnly && !(canChat && current.chat) && !(offerHelp && dirty) && (
                     <button
                       type="button"
                       className="secondary"
                       disabled={pending || dirty || stale || !!linkDraft}
                       title="Open a new draft for review"
                       onClick={() => canChat && current.status!=='done'
-                        ? void reviewTaskChat(current)
+                        ? void openTaskChat(current)
                         : startDraft(
                           helper.id,
                           'Can you help me with this task?\n\n' +
@@ -1526,21 +1585,30 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                       }
                     >
                       <MessageCircle size={16} />
-                      <span className="ellipsis">Ask {helper.name}</span>
+                      <span className="ellipsis">{offerHelp ? 'Review draft' : 'Ask ' + helper.name}</span>
                     </button>
                   )}
                   <button type="button" className="secondary" disabled={busy} onClick={cancel}>
                     Cancel
                   </button>
-                  <button className="primary" disabled={pending || !dirty || !value.title?.trim() || stale}>
-                    {busy && <Spinner />}
-                    {current ? 'Save task' : 'Add task'}
-                  </button>
+                  {(!offerHelp || dirty) && (
+                    <button className={offerHelp ? 'secondary' : 'primary'} disabled={pending || !dirty || !value.title?.trim() || stale}>
+                      {busy && <Spinner />}
+                      {current ? 'Save task' : 'Add task'}
+                    </button>
+                  )}
                   {canChat && !current && helper && owner!=='me' && (
                     <button className="secondary" type="submit" value="review"
                       disabled={pending || !dirty || !value.title?.trim()}
                       title={'Review the first message in a new task chat with '+helper.name}>
                       Add and open chat
+                    </button>
+                  )}
+                  {offerHelp && (
+                    <button type="button" className="primary"
+                      disabled={pending || stale || !value.title?.trim() || !!linkDraft || !connected}
+                      onClick={() => current && !dirty ? void openTaskChat(current,'send') : void save(current,false,'send')}>
+                      {!current ? 'Add and send' : dirty ? 'Save and send' : 'Send help request'}
                     </button>
                   )}
                 </div>

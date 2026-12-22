@@ -1,3 +1,7 @@
+import { cleanPreviewText } from '../src/hq/bot-preview'
+import { readFileSync } from 'node:fs'
+import { searchExcerpt } from '../src/shared/sessionSearch'
+import { autoTag, desktopGuide } from '../src/shared/userText'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { humanPreview, publicAnswer, requestText } from '../src/shared/conversationText'
@@ -220,20 +224,54 @@ test('a literal unmatched prose tag cannot expose a later block or consume code 
   assert.equal(publicAnswer('Answer <analysis>still arriving', true), 'Answer ')
 })
 
-test('Auto model prompts are unwrapped only at the start of a user message', () => {
-  const tag = '[Hermes HQ Auto]'
-  const words = 'Compare these.\n\nKeep the second paragraph.'
-  for (const prefix of [
-    tag,
-    tag + '\n[Use this guidance only on messages with the Auto tag. Follow the user’s directions.]',
-    tag + '\n[Apply this guidance only to requests tagged [Hermes HQ Auto], including this one.]',
-  ]) {
-    const content = prefix + '\n\n' + words
-    assert.equal(toMessages([{role: 'user', content}])[0].text, words)
-    assert.equal(requestText(content.replaceAll('\n', '\r\n')), words)
-    assert.equal(humanPreview(content), words)
-    assert.equal(toMessages([{role: 'assistant', content}])[0].text, content)
+test('only a matching Auto submission strips one outer guide from a user message', () => {
+  const caption = autoTag + '\n\nExplain this example.'
+  const metadata = {submission_id: 'hq-local-user-71-42', gateway_input_owner: '00000000-0000-5000-8000-000000000001'}
+  for (const prefix of [autoTag, desktopGuide]) {
+    const content = prefix + '\n\n' + caption
+    const row = {role: 'user' as const, content}
+    assert.equal(toMessages([row])[0].text, content)
+    assert.equal(requestText(content), content)
+    assert.equal(humanPreview(content), content)
+    assert.equal(toMessages([{...row, display_metadata: {typed_ask: caption}}])[0].text, caption)
+    assert.equal(toMessages([{...row, display_metadata: metadata}])[0].text, content)
+    assert.equal(toMessages([{...row, display_metadata: {...metadata, gateway_input_owner: 'other'}}])[0].text, content)
+    assert.equal(toMessages([{...row, display_metadata: metadata, display_content: content}])[0].text, content)
+    const part = {type: 'text', text: 'private', display_content: content}
+    assert.equal(toMessages([{...row, content: [part], display_metadata: {typed_ask: caption}}])[0].text, content)
+    assert.equal(toMessages([{...row, role: 'assistant', display_metadata: metadata}])[0].text, content)
   }
-  for (const literal of [tag, tag + '\nExample', 'Explain ' + tag + '\n\nExample', tag + '\n[Example]\n\nText'])
-    assert.equal(requestText(literal), literal)
+  const changed = desktopGuide.replace('brief questions', 'all questions') + '\n\nWords'
+  assert.equal(toMessages([{role: 'user', content: changed, display_metadata: metadata}])[0].text, changed)
+})
+
+test('desktop recognizes the current iPhone guide and honors an explicit literal message', () => {
+  const phone = readFileSync(new URL('../native/question-context.patch', import.meta.url), 'utf8')
+    .split('\n').find(line => line.startsWith('+[Apply this guidance only'))?.slice(1)
+  assert.ok(phone)
+  const content = autoTag + '\n' + phone + '\n\nHello'
+  const meta = {submission_id: 'hq-local-user-71-42', gateway_input_owner: '00000000-0000-5000-8000-000000000001'}
+  const row = {role: 'user' as const, content}
+  assert.equal(toMessages([{...row, display_metadata: meta}])[0].text, 'Hello')
+  assert.equal(toMessages([{...row, display_metadata: {...meta, typed_ask: content}}])[0].text, content)
+  const native = readFileSync(new URL('../native/a tester-1311-context.patch', import.meta.url), 'utf8')
+  assert.ok(native.includes('static let desktopParagraph = ' + JSON.stringify(desktopGuide.split('\n')[1])))
+})
+
+test('only the first user of a confirmed thread loses its seed, even with emoji or nested examples', () => {
+  const nonce = '01234567-89ab-4def-8123-456789abcdef'
+  const seed = 'Earlier main-chat context (not a new request):\nuser:\n🎨'
+  const caption = autoTag + '\n\nShow it'
+  const content = '<thread-context v=2 nonce=' + nonce + ' bytes=' + Buffer.byteLength(seed) + '>\n' +
+    seed + '\n</thread-context nonce=' + nonce + '>\n\n' + caption
+  const row = {role: 'user' as const, content}
+  const context = {firstThreadPage: true}
+  assert.equal(cleanPreviewText(content.slice(0, 80)), '')
+  assert.equal(searchExcerpt(content, 'Earlier'), '')
+  assert.equal(cleanPreviewText('Explain the thread-context field'), 'Explain the thread-context field')
+  assert.equal(toMessages([row])[0].text, content)
+  assert.deepEqual(toMessages([row, {...row}], undefined, undefined, context).map(r => r.text), [caption, content])
+  const altered = content.replace('bytes=', 'bytes=2')
+  assert.equal(toMessages([{...row, content: altered}], undefined, undefined, context)[0].text, altered)
+  assert.equal(toMessages([{...row, display_content: content}], undefined, undefined, context)[0].text, content)
 })

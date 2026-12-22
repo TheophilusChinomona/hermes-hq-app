@@ -558,6 +558,10 @@ private nonisolated final class ProofClient: OpenClawNativeRPC, Sendable {
     }
     func terminalDataStream() -> AsyncStream<OpenClawTerminalDataChunk> { terminalHub.subscribe() }
     func openClawRecentEvents() -> [JSONValue] { [] }
+    func liveSocket(_ request: URLRequest) throws -> URLSessionWebSocketTask {
+        guard let url = request.url, url.host == "127.0.0.1" else { throw GatewayFailure.invalidURL }
+        return OpenClawWebSurfacePolicy.noRedirectSession.webSocketTask(with: request)
+    }
 
     // GatewayClient
     var connectionState: ConnectionState { stateHub.value }

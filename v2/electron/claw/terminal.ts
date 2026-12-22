@@ -31,7 +31,8 @@ export function quoteUpload(path: string, shell: string, native = false) {
     .at(-1)
     ?.toLowerCase()
     .replace(/\.exe$/, '')
-  if (name === 'powershell' || name === 'pwsh') return "'" + path.replaceAll("'", "''") + "'"
+  if (name === 'powershell' || name === 'pwsh')
+    return "'" + path.replace(/['\u2018-\u201b]/g, (quote) => quote + quote) + "'"
   if (name === 'cmd' || (native && /^(?:[a-z]:[\\/]|\\\\)/i.test(path))) {
     if (/["%!$\x60]/.test(path)) return failPath()
     return '"' + path + '"'
@@ -172,7 +173,7 @@ export function terminalSession(p: Page, info: Data) {
       const pending = buffered
       buffered = []
       for (const packet of pending) receive(packet)
-      if (connected) await resize()
+      if (connected) await resize().catch(() => {})
     } catch (e) {
       if (!ended && attempts === attempt)
         stop('Could not attach to this terminal. Check its status and try again.')

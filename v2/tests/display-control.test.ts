@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import tls from 'node:tls'
 import { WebSocketServer } from 'ws'
+import { gatewayOrigin } from '../electron/connection'
 import { setNetworkProxy } from '../electron/networkProxy'
 import { displayRemoteUrl, isViewerInput, Screens } from '../electron/screen'
 import { displayText, displayKeys, sendChord } from '../src/shared/displayKeys'
@@ -25,7 +26,7 @@ test('display destinations stay on the signed-in service and carry only the disp
   assert.equal(displayRemoteUrl(priv,path,'tok').href,expected)
  for(const bad of ['http://host','http://studio.example.invalid','https://name@host',base+'?p=1',base+'#x'])assert.throws(()=>displayRemoteUrl(bad,path,'x'))
  for(const bad of ['/','wss://other/',path+'?p=1','//outside'])assert.throws(()=>displayRemoteUrl(base,bad,'x'))
- for(const id of [4,5,6,250,255])assert.equal(isViewerInput(Uint8Array.of(id).buffer),true)
+ for(const id of [4,5,6,250,251,255])assert.equal(isViewerInput(Uint8Array.of(id).buffer),true)
  for(const id of [0,2,3,82])assert.equal(isViewerInput(Uint8Array.of(id).buffer),false)
 })
 
@@ -107,4 +108,39 @@ test('the screen keyboard preserves each Unicode scalar, releases modifiers in r
  const out:number[]=[]
  sendChord((k,down)=>out.push(down?k:-k),displayKeys.F12,['Meta','Ctrl'])
  assert.deepEqual(out,[0xffe3,0xffeb,0xffc9,-0xffc9,-0xffeb,-0xffe3])
+})
+test('Screens.open re-passes the previously minted viewer_id on reconnect for the same client and profile', async (t) => {
+ const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+ await new Promise<void>((resolve) => server.once('listening', resolve))
+ const port = (server.address() as { port: number }).port
+ const seen: Record<string, unknown>[] = []
+ const emitter = new EventEmitter()
+ const client = Object.assign(emitter, {
+  request: async (method: string, params: Record<string, unknown>) => {
+   assert.equal(method, 'display.observe')
+   seen.push(params)
+   return {
+    running: true,
+    viewer_id: typeof params.viewer_id === 'string' ? params.viewer_id : 'viewer-one',
+    ticket: 'once',
+    path: '/api/display/ws',
+    profile_key: 'test',
+    lease: { holder: 'agent', viewer_hash: null, epoch: 1, since: 1 },
+   }
+  },
+ }) as unknown as GatewayClient
+ gatewayOrigin.set(client, 'ws://127.0.0.1:' + port)
+ const screens = new Screens(() => {})
+ t.after(() => {
+  screens.close()
+  return new Promise<void>((resolve) => server.close(() => resolve()))
+ })
+ const firstOpen = new Promise<void>((resolve) => server.once('connection', () => resolve()))
+ await screens.open(client, 'jasper', 'view-one-1234')
+ await firstOpen
+ screens.close('view-one-1234')
+ const secondOpen = new Promise<void>((resolve) => server.once('connection', () => resolve()))
+ await screens.open(client, 'jasper', 'view-two-5678')
+ await secondOpen
+ assert.deepEqual(seen, [{ profile: 'jasper' }, { profile: 'jasper', viewer_id: 'viewer-one' }])
 })

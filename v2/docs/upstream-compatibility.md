@@ -1,6 +1,6 @@
 # HQ 2 upstream compatibility
 
-Review date 2026-12-20. Dates below use GitHub publication time in UTC. A reviewed tag means HQ checked specific contracts and fictional workflows. It does not certify every gateway configuration or change the minimum version.
+Review date 2026-12-21. Dates below use GitHub publication time in UTC. A reviewed tag means HQ checked specific contracts and fictional workflows. It does not certify every gateway configuration or change the minimum version.
 
 ## Checkpoint and release decisions
 
@@ -15,7 +15,7 @@ The [Hermes feed](https://github.com/NousResearch/hermes-agent/releases) and [Gi
 | [v1.0.7](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.7) | Dec 18 | The notes say Dec 17. Keep input history and drafts on device. Verify restored prompts and interrupted sessions against the tagged source. |
 | [v1.0.8](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.8) | Dec 20 | The notes say Dec 19. The vendored contract matches this revision. Retain paged history, the reviewed vault revision and recovery without resending. Warn the current chat or group only for an explicit temporary queue hold. |
 
-The [OpenClaw feed](https://github.com/openclaw/openclaw/releases), [Git tags](https://github.com/openclaw/openclaw/tags) and [npm dist-tags](https://registry.npmjs.org/-/package/openclaw/dist-tags) agree on stable 2026.12.16 at `012a4574c4f1`. npm published each stable package before GitHub published its Release. The package metadata for these versions lacks `gitHead`, so matching version numbers alone cannot prove artifact identity. Use the tagged [changelog index](https://github.com/openclaw/openclaw/blob/v2026.12.16/CHANGELOG.md) and individual notes.
+The [OpenClaw feed](https://github.com/openclaw/openclaw/releases), [Git tags](https://github.com/openclaw/openclaw/tags) and [npm dist-tags](https://registry.npmjs.org/-/package/openclaw/dist-tags) agree on stable 2026.12.17 at `db01929db97d`. Extended-stable 2026.11.34 is verified at tag `v2026.11.34` (`02100a9f4c5d`) and npm dist-tag `extended-stable` while its GitHub Release page returns HTTP 404. npm published each stable package before GitHub published its Release. The package metadata for these versions lacks `gitHead`, so matching version numbers alone cannot prove artifact identity. Use the tagged [changelog index](https://github.com/openclaw/openclaw/blob/v2026.12.17/CHANGELOG.md) and individual notes.
 
 | OpenClaw | Published | HQ decision |
 | --- | --- | --- |
@@ -23,9 +23,10 @@ The [OpenClaw feed](https://github.com/openclaw/openclaw/releases), [Git tags](h
 | [2026.12.13](https://github.com/openclaw/openclaw/blob/v2026.12.13/CHANGELOG/2026.12.13.md) | Dec 16 | Pairing recovery and secret masking changed upstream. Retain certificate pins, device-local credentials and redaction. |
 | [2026.12.14](https://github.com/openclaw/openclaw/blob/v2026.12.14/CHANGELOG/2026.12.14.md) | Dec 17 | Approval restrictions must survive presentation changes. Intersect all advertised choices, including an explicit empty list. |
 | [2026.12.15](https://github.com/openclaw/openclaw/blob/v2026.12.15/CHANGELOG/2026.12.15.md) | Dec 18, revised Dec 19 | Keep GitHub confirmation bound to the current request, account and digest. Existing fixtures already cover missing optional fields. No session migration. |
-| [2026.12.16](https://github.com/openclaw/openclaw/blob/v2026.12.16/CHANGELOG/2026.12.16.md) | Dec 19, revised 17:54 UTC | Keep approval context including the working directory. Discard expired or withdrawn actions. A restart or late tool result must never trigger an automatic resend. |
-| [2026.11.33 extended-stable](https://github.com/openclaw/openclaw/blob/v2026.11.33/CHANGELOG/2026.11.33.md) | Dec 14 | Unchanged at `72829c9f19d3`. Test separately from latest. Both declare protocol 4 and require write access to remote project search. |
-| [2026.12.18-beta.2 preview](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.2/packages/gateway-protocol/src/schema/approvals.ts) | Dec 19 | Participant session grants can change another person's access. Only offer denial when allowed. Defer affirmative decisions until HQ can present the participant, tool and duration for review. |
+| [2026.12.16](https://github.com/openclaw/openclaw/blob/v2026.12.16/CHANGELOG/2026.12.16.md) | Dec 19, revised Dec 20 | Keep approval context including the working directory. Discard expired or withdrawn actions. A restart or late tool result must never trigger an automatic resend. |
+| [2026.12.17](https://github.com/openclaw/openclaw/blob/v2026.12.17/CHANGELOG/2026.12.17.md) | Dec 21, revised 14:51 UTC | Hide `__openclaw.silentTurnActivity: true` rows in history. Derive session `thinkingLevel` choices from advertised model options (supporting `persistent` and restricting `adaptive`). Surface retryable `UNAVAILABLE` (`startup-sidecars`) cleanly, with bounded read-only retry only. Reconcile history on `chat.abort` no-active-run without auto-resending, and enforce strict 64-character `agentId` validation. |
+| [2026.11.34 extended-stable](https://github.com/openclaw/openclaw/blob/v2026.11.34/CHANGELOG/2026.11.34.md) | Dec 21 (tag & npm; GitHub Release 404) | Reviewed at `02100a9f4c5d`. Send `deviceToken` alone after handoff on iPhone and iPad and clear shared `token`/`password` so rotated shared secrets do not trigger rate-limit failures. Both channels declare protocol 4 and require write access to remote project search. |
+| [2026.12.18-beta.3 preview](https://github.com/openclaw/openclaw/releases/tag/v2026.12.18-beta.3) | Dec 21 | Preview only (not counted as stable). Participant session grants can change another person's access. Only offer denial when allowed. Defer affirmative decisions until HQ can present the participant, tool and duration for review. |
 
 ## Verification and rollout
 

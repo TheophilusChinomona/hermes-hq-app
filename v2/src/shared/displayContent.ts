@@ -8,7 +8,7 @@ function phase(row: Fields) {
   return string(row.phase).trim().toLowerCase()
 }
 
-function commentary(row: Fields) {
+export function commentary(row: Fields) {
   return phase(row) === 'commentary' || row.channel === 'commentary' || row.display_kind === 'commentary'
 }
 
@@ -19,6 +19,7 @@ export function hiddenMessage(row: Fields, interim = false) {
     !!meta.model_only ||
     row.model_only === true ||
     row.modelOnly === true ||
+    record(row.__openclaw).silentTurnActivity === true ||
     row.channel === 'analysis' ||
     phase(row) === 'analysis' ||
     ((interim || commentary(row)) && (meta.commentary_withheld === true || row.commentary_withheld === true))

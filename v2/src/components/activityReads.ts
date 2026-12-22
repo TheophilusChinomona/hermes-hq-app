@@ -7,7 +7,7 @@ export const idleDelay = 60_000
 export const tailDelay = 10_000
 
 export const unsupported = (e: unknown) =>
-  /method not found|unknown method|-32601|not supported/i.test(errorText(e))
+  /method not found|unknown method|-32601|not supported|isn['’]t available for this openclaw chat/i.test(errorText(e))
 
 export function watchActivity<T>(
   visible: () => boolean,

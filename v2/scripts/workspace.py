@@ -148,10 +148,9 @@ def assemble(src, mobile, *, profile=False):
     lines = labels.read_text().splitlines(keepends=True)
     labels.write_text(''.join(line for line in lines
                               if not line.startswith(('"CFBundleDisplayName"', '"CFBundleName"'))))
-    shutil.copy2(BASE / 'native/AutoPrompt.swift', src / 'HermesKit/Chat/AutoPrompt.swift')
     shutil.copy2(BASE / 'tests/ios-models/AutoPromptTests.swift', src / 'Tests/Chat/AutoPromptTests.swift')
     fixes = [BASE / 'native/attachment-runtime.patch',
-             BASE / 'native/auto-prompt.patch', BASE / 'native/common-parity.patch', BASE / 'native/connections.patch', BASE / 'native/native-themes.patch',
+             BASE / 'native/common-parity.patch', BASE / 'native/connections.patch', BASE / 'native/native-themes.patch',
              BASE / 'native/soft-cards.patch', BASE / 'native/appearance-reset.patch', BASE / 'native/mac-appearance.patch']
     if mobile:
         fixes.extend([BASE / 'native/mobile-parity.patch', BASE / 'native/phone-page-input.patch',
@@ -227,6 +226,7 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-chat-regressions.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-access-regressions.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-work-regressions.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-task-help.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-reply-photos.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-inline-page.patch', cwd=BASE)
         for name in ('InlinePagePlayer.swift', 'InlinePageWebView.swift'):
@@ -297,6 +297,45 @@ def assemble(src, mobile, *, profile=False):
             BASE / 'native/phase2-chat.patch',
             BASE / 'native/phase2-ext.patch',
             BASE / 'native/phase2-usage-test.patch', cwd=BASE)
+    else:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            '--exclude=*/OpenClawBrowserView.swift',
+            '--exclude=*/OpenClawConnection.swift',
+            BASE / 'native/phase1-claw.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/phase1-claw-mac.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1265-helper-status.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1261-scheduled-replies.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1293-usage.patch',
+        BASE / ('native/a tester-1293-mobile-usage.patch' if mobile else 'native/a tester-1293-mac-usage.patch'), cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1310-preview-intent.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1294-suggest-previews.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1311-context.patch',
+        BASE / ('native/a tester-1311-mobile-context.patch' if mobile else 'native/a tester-1311-mac-context.patch'), cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1255-held-follow-ups.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1245-allowance.patch',
+        BASE / ('native/a tester-1245-mobile-allowance.patch' if mobile else 'native/a tester-1245-mac-allowance.patch'), cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1247-limits.patch',
+        BASE / ('native/a tester-1247-mobile-limits.patch' if mobile else 'native/a tester-1247-mac-limits.patch'), cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1277-limits-direction.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1137-task-watcher.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1225-talk-start.patch', cwd=BASE)
+    if not mobile:
+        # Match the existing iOS registration retry guard before applying the shared push changes.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            '--include=' + str(src.relative_to(BASE) / 'App/Notifications/PushRegistrar.swift'),
+            BASE / 'native/phone-access-regressions.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1288-gateway-alerts.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1288-mobile-policy.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/openclaw-audit-fixes.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+        BASE / ('native/openclaw-audit-fixes-mobile.patch' if mobile else 'native/openclaw-audit-fixes-mac.patch'), cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-queue-context-tests.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/completion-volume.patch',
+            BASE / 'native/phone-task-chats.patch', cwd=BASE)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
         'xcodegen', 'generate', '-q', cwd=src)
     project = src / 'HermesHQNative.xcodeproj'

@@ -7,7 +7,7 @@ import {safeSummary,savedSession} from './savedSession'
 import {computerCall} from '../../shared/notifications'
 import {Activity} from './Activity'
 import {tileName} from '../../shared/tiles'
-import {canUseMicrophone,isRemote} from '../../shared/availability'
+import {canUseMicrophone} from '../../shared/availability'
 import {atLeast,usageLabel} from '../../shared/checkins'
 import {cardsFor} from '../../shared/chatCards'
 import {Feedback,useResource} from '../ui'
@@ -101,7 +101,6 @@ function Peek({a}:Props){
    (!a.bot||chat.profile===a.bot)&&chat.sid&&chat.running&&!chat.archived&&s.bots.some(b=>b.id===chat.profile&&!b.hidden&&!b.members)&&
    chat.rows.some(m=>m.pending&&(m.name?.startsWith('browser_')||computerCall(m.name||'')))))
  const profile=t?.profile
- const remote=useHQ(s=>isRemote(s.host))
  const browser=t?.rows.some(m=>m.pending&&m.name?.startsWith('browser_'))
  const screen=t?.rows.some(m=>m.pending&&computerCall(m.name||''))
  const live=useHQ(s=>s.status==='online')
@@ -111,12 +110,11 @@ function Peek({a}:Props){
   await selectBot(profile,t?.sid)
   const state=get(),thread=state.threads[state.key]
   if(thread?.profile!==profile||thread.sid!==t?.sid||!thread.running||state.status!=='online')return
-  if(screen && !remote && thread.rows.some(m=>m.pending&&computerCall(m.name||'')))modal('screen',profile)
+  if(screen && thread.rows.some(m=>m.pending&&computerCall(m.name||'')))modal('screen',profile)
   else if(browser && thread.rows.some(m=>m.pending&&m.name?.startsWith('browser_')))modal('watchBrowser',profile)
  }
- return <><strong>{screen&&(!remote||!browser)?'Computer':'Browser'} · @{profile}</strong>
-   {remote&&!browser?<small>Watch this screen on the connected Mac.</small>:
-     <button className="link" onClick={()=>void open()}>Watch</button>}</>
+ return <><strong>{screen?'Computer':'Browser'} · @{profile}</strong>
+   <button className="link" onClick={()=>void open()}>Watch</button></>
 }
 function SessionCard({a,launch,tick}:Props){
  const profile=a.bot!,sid=a.sessionId!

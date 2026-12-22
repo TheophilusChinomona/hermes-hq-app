@@ -1,3 +1,4 @@
+import {threadCaption} from '../src/shared/userText'
 import {test} from 'node:test'
 import {strict as assert} from 'node:assert'
 import {threadSeed,seededInput,threadBody,threadNote,threadLinks,threadsFor,anchoredAt,acceptsBusy,busyTTL,canQueueToThread} from '../src/shared/threads'
@@ -10,6 +11,7 @@ test('thread seeds end on the chosen message and never include partial work, pro
  assert.deepEqual(seed.map(m=>m.role),['user','assistant','user','assistant'])
  assert.match(seed.at(-1)!.text,/still working.*\[thread anchor: row 6\]/)
  const text=seededInput('Follow up',seed)
+ assert.equal(threadCaption(text),'Follow up')
  assert.doesNotMatch(text,/private|tool result|Too late|assistant:\nworking/)
  assert.ok(text.endsWith('</thread-context>\n\nFollow up'))
  assert.throws(()=>threadSeed(items,99,false),/starting message/)

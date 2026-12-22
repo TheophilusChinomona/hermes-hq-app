@@ -4,7 +4,7 @@ import { openGateways } from '../native'
 import { errorText } from '../shared/identity'
 import type { GatewaySection } from '../shared/gateways'
 import type { RemoteGatewayState } from '../shared/types'
-import { set, toast } from '../store'
+import { set, toast, useHQ } from '../store'
 import { gatewayAddress, localGateway } from './Gateways'
 import { anchor, Menu, menuGroups, useResource, type Action, type MenuPoint } from './ui'
 
@@ -31,7 +31,13 @@ function activity(group?: GatewaySection) {
   if (group.bots.some((bot) => bot.working)) return 'Working'
 }
 
-export function gatewayChoices(list: RemoteGatewayState, groups?: GatewaySection[]): Action[] {
+export function gatewayChoices(
+  list: RemoteGatewayState,
+  groupsOrPlatform?: GatewaySection[] | string,
+  platform?: string,
+): Action[] {
+  const groups = Array.isArray(groupsOrPlatform) ? groupsOrPlatform : undefined
+  const hostPlatform = typeof groupsOrPlatform === 'string' ? groupsOrPlatform : platform
   const choices = [localGateway, ...list.gateways]
   return choices.map((gateway) => {
     const { id, name } = gateway
@@ -39,10 +45,10 @@ export function gatewayChoices(list: RemoteGatewayState, groups?: GatewaySection
     const matches = choices.filter((other) => other.name.toLowerCase() === name.toLowerCase())
     let detail: string | undefined
     if (matches.length > 1 || name.length > 28) {
-      detail = gatewayAddress(gateway)
+      detail = gatewayAddress(gateway, hostPlatform)
       // Two sign-ins can share a name and server. Keep numbering stable across reordering.
       const same = matches
-        .filter((other) => gatewayAddress(other) === detail)
+        .filter((other) => gatewayAddress(other, hostPlatform) === detail)
         .map((other) => other.id)
         .sort()
       if (same.length > 1) detail = 'Account ' + (same.indexOf(id) + 1) + ' · ' + detail
@@ -60,14 +66,15 @@ export function gatewayChoices(list: RemoteGatewayState, groups?: GatewaySection
 }
 
 function GatewayMenu({ at, close }: { at: MenuPoint; close: () => void }) {
+  const platform = useHQ((s) => s.host?.platform)
   // Read saved names on every opening. Cached activity never dials a closed gateway.
   const list = useResource(async () => {
     const [saved, groups] = await Promise.all([
       window.hq.call('gatewayList', undefined),
       window.hq.call('gatewayDirectory', { refresh: false }).catch(() => undefined),
     ])
-    return gatewayChoices(saved, groups)
-  }, [])
+    return gatewayChoices(saved, groups, platform)
+  }, [platform])
   const items = list.loading
     ? [{ label: 'Loading gateways…', disabled: true }]
     : menuGroups(list.value ?? [{ label: 'Can’t load gateways', disabled: true }], [

@@ -2,7 +2,7 @@ import {current,get,loadMain,modal,navigate,newDraftKey,openAgent,pref,quickSend
 import { commandInput, commandRefusal, resolveCommand } from '../../shared/hermesCommands'
 import { saveCommand } from '../../shared/transcript'
 import {hasSessionDraft} from '../../sessionActions'
-import {canUseMicrophone,isRemote,canOpenWork} from '../../shared/availability'
+import {canUseMicrophone,isRemote,isOpenClaw,canOpenWork} from '../../shared/availability'
 import {jobKey,quickPageOf,routineIssue,stepIssue,tag,verifiedLink,type QuickAction,type QuickStep} from '../../shared/quickActions'
 import {workPages,type Destination} from '../../workspace'
 import {tilePage} from '../../shared/tiles'
@@ -26,6 +26,7 @@ export function unavailable(a:QuickAction){
  const {host}=get()
  const scope=gatewayIssue(a,host?.gatewayId,get().quickNativeGateway)
  if(scope)return scope
+ if(a.kind==='limits'&&isOpenClaw(host))return 'Limits is unavailable on this gateway.'
  if(host?.readOnly&&requiresWrite.has(a.kind))return readOnlyMessage
  if(get().status!=='online'&&(needsConnection.has(a.kind)||isRemote(host)&&a.kind==='files-folder'))
    return 'Reconnect to use this action.'

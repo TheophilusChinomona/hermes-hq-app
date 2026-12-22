@@ -13,6 +13,12 @@ const bundle = preview
   ? resolve('release/mac-preview', name + '.app')
   : resolve('release', name + '-darwin-' + process.arch, name + '.app')
 const routes = JSON.parse(await readFile('native/places.json', 'utf8'))
+// Mirrors localRoutes in electron/workspace.ts: routes handled in-window are omitted from the helper menu.
+const localRoutes = new Set(['home', 'workspace-gateways', 'usage', 'command-center', 'settings', 'config:voice', 'connectors', 'composio'])
+const expectedGroups = Object.entries(routes).map(([group, items]) => [
+  group,
+  Object.entries(items).filter(([id]) => !localRoutes.has(id)).map(([, label]) => label),
+])
 const work = await realpath(await mkdtemp(join(tmpdir(), 'hq-workspace-smoke-')))
 let app
 try {
@@ -77,10 +83,7 @@ try {
     console.log('Verified the private Mac push entitlements and disabled automatic updates.')
   }
   assert.equal(await realpath(state.userData), userData)
-  assert.deepEqual(
-    state.groups,
-    Object.entries(routes).map(([group, items]) => [group, Object.values(items)]),
-  )
+  assert.deepEqual(state.groups, expectedGroups)
   if (preview) {
     const dialog = page.getByRole('dialog', { name: 'Add gateway' })
     await dialog.waitFor({ timeout: 18000 })
@@ -112,7 +115,7 @@ try {
   console.log('Verified OpenClaw setup preview and cancellation in the packaged app.')
   console.log(
     'Verified offline workspace access and all',
-    Object.values(routes).flatMap((group) => Object.keys(group)).length,
+    expectedGroups.reduce((total, [, items]) => total + items.length, 0),
     'native menu destinations in the packaged Mac app.',
   )
   if (process.argv.includes('--launch')) {

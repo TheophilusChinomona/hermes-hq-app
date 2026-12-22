@@ -150,8 +150,11 @@ test('turning Tasks off withdraws active reminders, blocks edits and restores th
     ),
   ).rejects.toThrow(/Turn on Tasks|disabled/)
   await settings.press('Enter')
+  await expect(enable).toBeEnabled()
   await expect(enable).not.toBeChecked()
   await enable.press('Space')
+  await expect(enable).toBeChecked()
+  await expect(save).toBeEnabled()
   await save.press('Enter')
   await expect(off).toBeHidden()
   await expect(save).toBeHidden({ timeout: 15000 })

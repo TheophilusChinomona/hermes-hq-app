@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { get, useHQ, type State } from '../store'
+import { get, stableGatewayScope, useHQ, type State } from '../store'
 import {
   DIRECTORY_CONCURRENCY,
   collect,
@@ -24,7 +24,7 @@ import { owningFolder } from '../shared/projectChats'
 import { chatOrigin, mergeSession, ordinaryChat, primaryChat } from '../shared/sessionVisibility'
 import type { Bot, Ops, Thread } from '../shared/types'
 
-export { collect, DIRECTORY_CONCURRENCY, invalidateSessionCache, pairKey }
+export { collect, DIRECTORY_CONCURRENCY, invalidateSessionCache, pairKey, stableGatewayScope }
 
 // Singleton IPC invalidation bridge across mounted directory consumers.
 let bridgeRefs = 0
@@ -123,6 +123,7 @@ export type ProfileCacheOptions = {
   domain?: CacheDomain
   ttlMs?: number
   dirty?: { revision: number; profiles: ReadonlySet<string> }
+  retainKey?: string
 }
 
 function hydrateProfiles<T>(
@@ -149,6 +150,71 @@ function hydrateProfiles<T>(
   return results.size ? { value: { results, failures: [] }, fresh, epoch } : undefined
 }
 
+export function mergeProfilePage<T>(
+  old:
+    | {
+        gwScope: string
+        retainKey?: string
+        owner: unknown
+        value: ProfileResults<T>
+        retainedIds?: ReadonlySet<string>
+      }
+    | undefined,
+  next: {
+    gwScope: string
+    retainKey?: string
+    owner: unknown
+    profiles: string[]
+    targetSet: ReadonlySet<string>
+    value: ProfileResults<T>
+    done: boolean
+  },
+): { value: ProfileResults<T>; retainedIds: ReadonlySet<string> } {
+  const canMergeSameOwner = old?.owner === next.owner
+  const canRetainPrior =
+    !canMergeSameOwner &&
+    next.retainKey !== undefined &&
+    old?.gwScope === next.gwScope &&
+    old?.retainKey === next.retainKey
+  if (!canMergeSameOwner && !canRetainPrior) {
+    return { value: next.value, retainedIds: new Set() }
+  }
+  const results = new Map(old!.value.results)
+  const failureSet = new Set(old!.value.failures)
+  const retainedIds = new Set(
+    canMergeSameOwner ? (old!.retainedIds ?? []) : old!.value.results.keys(),
+  )
+  // Keep untouched profiles when running a partial (stale-only, dirty-only, or retained) pass.
+  if (next.done) {
+    const allowed = new Set(next.profiles)
+    for (const id of results.keys()) if (!allowed.has(id)) results.delete(id)
+    for (const id of failureSet) if (!allowed.has(id)) failureSet.delete(id)
+    for (const id of retainedIds) if (!allowed.has(id)) retainedIds.delete(id)
+  }
+  for (const id of next.targetSet) {
+    if (next.value.failures.includes(id)) {
+      results.delete(id)
+      failureSet.add(id)
+      retainedIds.delete(id)
+    } else if (next.value.results.has(id)) {
+      results.set(id, next.value.results.get(id)!)
+      failureSet.delete(id)
+      retainedIds.delete(id)
+    }
+  }
+  return { value: { results, failures: [...failureSet] }, retainedIds }
+}
+
+export function dirtyRefreshTargets(
+  profiles: string[],
+  dirtyProfiles: ReadonlySet<string>,
+  outstanding: ReadonlySet<string>,
+) {
+  return profiles.filter((p) => dirtyProfiles.has(p) || outstanding.has(p))
+}
+
+const emptyRetained: ReadonlySet<string> = new Set()
+
 // Keep matching rows mounted through refreshes. Each profile replaces its
 // own rows, never the remaining profiles' still-valid pages. When cacheOptions
 // is provided, hydrate synchronously from the gateway-scoped SWR cache and
@@ -167,6 +233,7 @@ export function useProfileResults<T>(
   const [tick, retry] = useState(0)
   const forceRef = useRef(false)
   const lastState = useRef<{ owner?: typeof owner; refreshKey?: string; dirtyRev?: number }>({})
+  const outstandingRef = useRef<{ owner?: typeof owner; ids: Set<string> }>({ ids: new Set() })
   const refreshKey = JSON.stringify(refresh)
   const dirtyRev = cacheOptions?.dirty?.revision
   const stamp = JSON.stringify([refreshKey, dirtyRev, tick, enabled])
@@ -187,13 +254,24 @@ export function useProfileResults<T>(
       ? hydrated
       : undefined
   const [page, setPage] = useState<{
+    gwScope: string
+    retainKey?: string
     owner: typeof owner
     generation: typeof generation
     value: ProfileResults<T>
+    retainedIds: ReadonlySet<string>
     done: boolean
   }>(() =>
     validHydrated
-      ? { owner, generation, value: validHydrated.value, done: validHydrated.fresh.size === profiles.length }
+      ? {
+          gwScope,
+          retainKey: cacheOptions?.retainKey,
+          owner,
+          generation,
+          value: validHydrated.value,
+          retainedIds: emptyRetained,
+          done: validHydrated.fresh.size === profiles.length,
+        }
       : (undefined as never),
   )
   useLayoutEffect(() => {
@@ -220,14 +298,18 @@ export function useProfileResults<T>(
         const snap = hydrateProfiles<T>(gwScope, profiles, cacheOptions)
         if (snap) {
           setPage({
+            gwScope,
+            retainKey: cacheOptions.retainKey,
             owner,
             generation,
             value: snap.value,
+            retainedIds: emptyRetained,
             done: profiles.length === 0,
           })
         }
       } else if (onlyDirtyChanged) {
-        const dirtyTargets = profiles.filter((p) => dirtyInfo!.profiles.has(p))
+        const pendingIds = outstandingRef.current.owner === owner ? outstandingRef.current.ids : emptyRetained
+        const dirtyTargets = dirtyRefreshTargets(profiles, dirtyInfo!.profiles, pendingIds)
         if (dirtyTargets.length) {
           targets = dirtyTargets
           forceRequest = true
@@ -239,7 +321,15 @@ export function useProfileResults<T>(
           setPage((old) =>
             old?.owner === owner && old.generation === generation
               ? old
-              : { owner, generation, value: snap.value, done: profiles.length === 0 },
+              : {
+                  gwScope,
+                  retainKey: cacheOptions.retainKey,
+                  owner,
+                  generation,
+                  value: snap.value,
+                  retainedIds: emptyRetained,
+                  done: profiles.length === 0,
+                },
           )
         }
       } else {
@@ -255,6 +345,10 @@ export function useProfileResults<T>(
     const { signal } = controller
     const startedEpoch = currentReadEpoch()
     const targetSet = new Set(targets)
+    const activeIds =
+      outstandingRef.current.owner === owner ? new Set(outstandingRef.current.ids) : new Set<string>()
+    for (const id of targetSet) activeIds.add(id)
+    outstandingRef.current = { owner, ids: activeIds }
     void collect(
       targets,
       async (id) => {
@@ -277,28 +371,29 @@ export function useProfileResults<T>(
       },
       signal,
       (value, done) => {
+        if (!signal.aborted && outstandingRef.current.owner === owner) {
+          for (const id of value.results.keys()) outstandingRef.current.ids.delete(id)
+          for (const id of value.failures) outstandingRef.current.ids.delete(id)
+        }
         setPage((old) => {
-          if (old?.owner === owner) {
-            const results = new Map(old.value.results)
-            const failureSet = new Set(old.value.failures)
-            // Keep untouched profiles when running a partial (stale-only or dirty-only) pass.
-            if (done) {
-              const allowed = new Set(profiles)
-              for (const id of results.keys()) if (!allowed.has(id)) results.delete(id)
-              for (const id of failureSet) if (!allowed.has(id)) failureSet.delete(id)
-            }
-            for (const id of targetSet) {
-              if (value.failures.includes(id)) {
-                results.delete(id)
-                failureSet.add(id)
-              } else if (value.results.has(id)) {
-                results.set(id, value.results.get(id)!)
-                failureSet.delete(id)
-              }
-            }
-            return { owner, generation, value: { results, failures: [...failureSet] }, done }
+          const merged = mergeProfilePage(old, {
+            gwScope,
+            retainKey: cacheOptions?.retainKey,
+            owner,
+            profiles,
+            targetSet,
+            value,
+            done,
+          })
+          return {
+            gwScope,
+            retainKey: cacheOptions?.retainKey,
+            owner,
+            generation,
+            value: merged.value,
+            retainedIds: merged.retainedIds,
+            done,
           }
-          return { owner, generation, value, done }
         })
       },
       { concurrency: DIRECTORY_CONCURRENCY, prioritize: get().active },
@@ -309,9 +404,22 @@ export function useProfileResults<T>(
     forceRef.current = true
     retry((n) => n + 1)
   }, [])
-  const value = page?.owner === owner ? page.value : validHydrated?.value
+  const sameOwner = page?.owner === owner
+  const retained =
+    !sameOwner &&
+    !validHydrated &&
+    cacheOptions?.retainKey !== undefined &&
+    page?.gwScope === gwScope &&
+    page?.retainKey === cacheOptions.retainKey &&
+    !!page.value
+  const value = sameOwner ? page.value : validHydrated?.value ?? (retained ? page.value : undefined)
+  const retainedProfiles: ReadonlySet<string> = retained
+    ? new Set(page.value.results.keys())
+    : sameOwner && page.retainedIds.size
+      ? page.retainedIds
+      : emptyRetained
   const pending = enabled && (page?.generation !== generation || !page.done)
-  return { value, pending, loading: pending && !value, reload }
+  return { value, pending, loading: pending && !value, retained: retained || retainedProfiles.size > 0, retainedProfiles, reload }
 }
 
 export function projectBotChoice(saved: string, ids: Set<string>, profile: string) {

@@ -4,7 +4,7 @@ import type {
   SessionStats,
   UsageModel,
 } from '../../vendor/hermes/gateway-contract.generated'
-import { onDemand, providerLimits } from '../shared/usageLimits'
+import { onDemand, providerLimits, type openRouterUsage } from '../shared/usageLimits'
 import type { HostInfo, Thread } from '../shared/types'
 import { usageSource, type gatewayStatus } from '../gatewayUsage'
 import { keyFor } from '../shared/identity'
@@ -106,12 +106,16 @@ export function resetDeadline(rows: ModelOptionProvider[], now: number) {
   return Math.min(...groups.flatMap((g) => [...g.windows, ...g.notes].map((w) => Math.min(w.expiresAt ?? Infinity, w.resetsAt ?? Infinity))))
 }
 
+export class SessionReading extends MeterRead<SessionStats> {
+  openRouter = new MeterRead<ReturnType<typeof openRouterUsage>>()
+}
+
 export class ProfileUsage {
   status = new MeterRead<Awaited<ReturnType<typeof gatewayStatus>>>()
   catalog = new MeterRead<ModelOptionsResult>()
   demand = new MeterRead<ModelOptionProvider[]>(demandLifetime)
   bars = new MeterRead<UsageModel>()
-  private sessions = new Map<string, MeterRead<SessionStats>>()
+  private sessions = new Map<string, SessionReading>()
   private catalogRequest?: Promise<ModelOptionsResult>
   private providerSet = ''
   private lastReset = 0
@@ -136,13 +140,16 @@ export class ProfileUsage {
     const key = JSON.stringify(
       rows
         .filter(Boolean)
-        .map((p) => JSON.stringify([p.slug, p.authenticated !== false, !!p.is_user_defined, onDemand(p)]))
+        .map((p) => JSON.stringify([
+          p.slug, p.authenticated !== false, !!p.is_user_defined, onDemand(p), !!p.usage?.accounts?.length,
+        ]))
         .sort(),
     )
     if (this.providerSet !== key) {
       this.providerSet = key
       this.demand = new MeterRead(demandLifetime)
       this.bars = new MeterRead()
+      for (const session of this.sessions.values()) session.openRouter = new MeterRead()
     }
     return resetDeadline(rows, now)
   }
@@ -150,7 +157,7 @@ export class ProfileUsage {
   session(sid: string) {
     let slot = this.sessions.get(sid)
     if (!slot) {
-      slot = new MeterRead()
+      slot = new SessionReading()
       this.sessions.set(sid, slot)
       for (const key of this.sessions.keys()) {
         if (this.sessions.size <= 8) break
@@ -174,7 +181,10 @@ export class ProfileUsage {
     this.status.invalidate()
     this.catalog.invalidate()
     this.bars.invalidate()
-    for (const read of this.sessions.values()) read.invalidate()
+    for (const read of this.sessions.values()) {
+      read.invalidate()
+      read.openRouter.invalidate()
+    }
     if (manual || this.demand.expired) this.demand.invalidate()
   }
 }

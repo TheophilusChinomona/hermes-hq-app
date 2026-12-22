@@ -107,9 +107,9 @@ test('G15 resolves an exact native account by digest, rejecting different hosts,
   assert.equal(favoriteAccountDigest(accounts, 'a'), undefined)
 })
 
-test('G15 and QA16 round-trip a native board, ordering, all sizes and 33 kinds, sections and future records', () => {
+test('G15 and QA16 round-trip a native board, ordering, all sizes and 34 kinds, sections and future records', () => {
   const sizes = Object.keys(quickSizes)
-  assert.equal(Object.keys(actionNames).length, 33)
+  assert.equal(Object.keys(actionNames).length, 34)
   const pages = [
     { id: 'main', name: 'Home', symbol: 'house.fill', future: true },
     { id: 'proof', name: 'Proofs' },

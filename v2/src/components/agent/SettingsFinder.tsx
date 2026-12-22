@@ -44,7 +44,8 @@ export function SettingsFinder({
   const id = useId()
   const term = text.trim()
   const fields = useFieldIndex(profile, term.length > 1 && !isOpenClaw(host))
-  const gateway = host?.gatewayName || 'Local Hermes'
+  const gateway =
+    host?.gatewayName || (isOpenClaw(host) ? 'OpenClaw' : isRemote(host) ? 'Remote gateway' : 'Local Hermes')
   const state = window.hq.utility
     ? 'Open in chat window'
     : status === 'online'
@@ -159,6 +160,7 @@ export function SettingsFinder({
             if (event.nativeEvent.isComposing) return
             if (event.key === 'Escape' && text) {
               event.preventDefault()
+              event.stopPropagation()
               clear()
             }
             if (!results.length) return

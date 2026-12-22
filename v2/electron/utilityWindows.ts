@@ -40,7 +40,7 @@ export function publishWindowVisibility(win: BrowserWindow) {
   return () => present(true)
 }
 
-type Child = { win: BrowserWindow; view: UtilityLaunch; dirty: boolean; tools: Set<string> }
+type Child = { win: BrowserWindow; view: UtilityLaunch; dirty: boolean; tools: Set<string>; closing?: boolean }
 const titles = {
   settings: 'Settings',
   tasks: 'Tasks',
@@ -57,7 +57,7 @@ export class UtilityWindows {
     private owner: () => BrowserWindow | null,
     private index: string,
     private deliver: (intent: UtilityIntent) => void,
-    private release: (kind: ViewerKind, tools: Set<string>) => void,
+    private release: (kind: ViewerKind, tools: Set<string>, stillOpen?: boolean) => void,
   ) {}
   has(sender: WebContents) {
     return this.children.has(sender)
@@ -77,7 +77,7 @@ export class UtilityWindows {
   }
   private viewer(kind: ViewerKind) {
     for (const item of this.children.values())
-      if (item.view.kind === kind && !item.win.isDestroyed()) return item
+      if (item.view.kind === kind && !item.closing && !item.win.isDestroyed()) return item
   }
   // Packets are only sent to the owning view. The parent is the fallback
   // when the OS did not grant us a window.
@@ -99,8 +99,12 @@ export class UtilityWindows {
     else child.tools.delete(token)
   }
   closeViewers(profile?: string) {
-    for (const { win, view } of this.children.values()) {
-      if (isViewer(view.kind) && (!profile || view.profile === profile) && !win.isDestroyed()) win.destroy()
+    for (const child of this.children.values()) {
+      const { win, view } = child
+      if (isViewer(view.kind) && (!profile || view.profile === profile) && !win.isDestroyed()) {
+        child.closing = true
+        win.destroy()
+      }
     }
   }
   canClose(parent: BrowserWindow) {
@@ -125,7 +129,10 @@ export class UtilityWindows {
     )
   }
   close() {
-    for (const { win } of this.children.values()) if (!win.isDestroyed()) win.destroy()
+    for (const child of this.children.values()) {
+      child.closing = true
+      if (!child.win.isDestroyed()) child.win.destroy()
+    }
     this.children.clear()
   }
   async command(sender: WebContents, q: UtilityCommand) {
@@ -196,15 +203,17 @@ export class UtilityWindows {
           prior.view.kind === 'watchBrowser' &&
           (prior.view.chatOnly !== view.chatOnly || (view.chatOnly && prior.view.sid !== view.sid))))
     ) {
+      prior.closing = true
       prior.win.destroy()
     }
-    if (prior && !prior.win.isDestroyed()) {
+    if (prior && !prior.closing && !prior.win.isDestroyed()) {
       if (prior.win.isMinimized()) prior.win.restore()
       prior.win.show()
       prior.win.focus()
       return
     }
-    if (this.children.size >= 12) throw Error('Close another window first.')
+    const openCount = [...this.children.values()].filter((c) => !c.closing && !c.win.isDestroyed()).length
+    if (openCount >= 12) throw Error('Close another window first.')
     const main = owner.getNormalBounds()
     const bot = view.bots.find((b) => b.id === view.profile)
     const title =
@@ -240,7 +249,7 @@ export class UtilityWindows {
     })
     win.once('closed', () => {
       if (!this.children.delete(web)) return
-      if (isViewer(view.kind)) this.release(view.kind, child.tools)
+      if (isViewer(view.kind)) this.release(view.kind, child.tools, Boolean(this.viewer(view.kind)))
     })
     if (viewer)
       web.on('render-process-gone', () => {

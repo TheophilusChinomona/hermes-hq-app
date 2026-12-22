@@ -14,6 +14,8 @@ import {Review} from './Review'
 import {ActivityProvider,reportsActivity} from './Activity'
 import {favoriteSize,type ReviewedMessage} from './targets'
 import {TaskCard} from './TaskCard'
+import {LimitsCard} from './LimitsCard'
+import {useUsageProfile} from '../useUsage'
 import {LiveCards} from './LiveCards'
 import {ActionEditor,Gallery} from './ActionEditor'
 import {Ask} from './Ask'
@@ -131,6 +133,19 @@ export function QuickActions({bot}:{bot:Bot}){
   else void run(a)
  }
  const show=(id:string)=>{pref({quickPage:id});filter('')}
+ const usage=useUsageProfile(bot.id)
+ const hasLimits=online&&rows.some(a=>a.kind==='limits'&&!unavailable(a))
+ // Share one refresh across duplicate cards and the sidebar. Ordinary Favorites
+ // ticks should not ask the gateway for a new plan reading every 40 seconds.
+ useEffect(()=>{
+   if(!hasLimits||usage.catalog.pending)return
+   const {at,loading}=usage.catalog.snapshot()
+   if(at&&!loading&&Date.now()-at>=300_000)usage.refresh()
+ },[tick,hasLimits,usage])
+ const refreshCards=()=>{
+   if(hasLimits)usage.refresh(true)
+   refresh()
+ }
  const activity=[...rows,details].some(a=>a&&reportsActivity(a)&&!unavailable(a)&&
    (details===a||favoriteSize(a)!=='mini'))
  return <ActivityProvider profile={bot.id} enabled={activity} tick={tick}>
@@ -147,7 +162,7 @@ export function QuickActions({bot}:{bot:Bot}){
   <Button icon={Pencil} label="Edit page" plain onClick={()=>manage(page)}/>
   </div>
   <div className="qa-buttons">
-   <Button icon={RefreshCw} data-page-refresh label="Refresh cards" plain onClick={refresh}/>
+   <Button icon={RefreshCw} data-page-refresh label="Refresh cards" plain onClick={refreshCards}/>
    <button className="secondary" aria-pressed={arrange} onClick={()=>arranging(!arrange)}>{arrange?'Done':'Arrange'}</button>
    <button className="primary" onClick={()=>browse(true)}><Plus size={15}/> Add action</button>
   </div>
@@ -178,7 +193,7 @@ export function QuickActions({bot}:{bot:Bot}){
      onDragEnd={()=>{drag.current=''}}>
      <div className="qa-card-head">
       {a.kind==='section'&&!problem?<button className="qa-launch" aria-expanded={!a.collapsed} onClick={()=>save({...a,collapsed:!a.collapsed})}>{a.collapsed?<ChevronRight size={15}/>:<ChevronDown size={15}/>} {a.name}</button>
-      :live && size!=='mini'?<h3><Icon size={17}/>{a.name}</h3>:<button className="qa-launch" disabled={!!problem||!!running||runningRoutine||readOnly&&reviewRequired(a)}
+      :live && (size!=='mini'||a.kind==='limits')?<h3><Icon size={17}/>{a.name}</h3>:<button className="qa-launch" disabled={!!problem||!!running||runningRoutine||readOnly&&reviewRequired(a)}
       onClick={()=>live?expand(a.id):launch(a)}><Icon size={19}/>{a.name}</button>}
       <Button icon={Pencil} label={'Edit '+a.name} plain size={14} onClick={()=>edit(a)}/>
      </div>
@@ -188,7 +203,7 @@ export function QuickActions({bot}:{bot:Bot}){
       <Button plain icon={Copy} label={'Duplicate '+a.name} onClick={()=>save({...a,name:a.name+' copy',id:crypto.randomUUID()})}/>
       <Button plain icon={Trash2} label={'Remove '+a.name} onClick={()=>remove(a)}/>
      </div>}
-     {problem?<small role="status">{problem}</small>:live&&size!=='mini'?<LiveCards a={a} tick={tick} refresh={refresh} launch={launch}/>:
+     {problem?<small role="status">{problem}</small>:a.kind==='limits'?<LimitsCard key={bot.id} bot={bot} action={a} open={()=>expand(a.id)}/>:live&&size!=='mini'?<LiveCards a={a} tick={tick} refresh={refresh} launch={launch}/>:
        size!=='section'&&size!=='mini'&&<small>{[a.name!==tag(a)?tag(a):'',a.bot?'@'+a.bot:'',a.folderName,a.jobName,a.kind==='page'?a.pageName||a.page:a.kind==='search'?'All chats':a.projectName,a.steps?.length?a.steps.length+' steps':''].filter(Boolean).join(' · ')}</small>}
      {running===a.id && <small role="status">Working…</small>}
      {running===a.id&&a.kind==='routine'&&<button className="secondary" onClick={()=>owner.current?.abort()}>Stop routine</button>}
@@ -205,7 +220,7 @@ export function QuickActions({bot}:{bot:Bot}){
  {review&&<Review action={review} completed={completed(review).length} run={message=>void run(review,message)} close={()=>check(undefined)}/>}
  {searching&&<ChatSearch close={()=>search(false)}/>}
  {details&&<Dialog label={details.name} className="qa-dialog" onClose={()=>expand(undefined)} header><div className="dialog-body qa-form">
- {unavailable(details)?<small role="status">{unavailable(details)}</small>:details.kind==='add-task'?<TaskCard a={details} tick={tick} refresh={refresh} close={()=>{expand(undefined);toast('Task added.')}}/>:<LiveCards a={details} tick={tick} refresh={refresh} launch={a=>{expand(undefined);launch(a)}}/>}
+ {unavailable(details)?<small role="status">{unavailable(details)}</small>:details.kind==='limits'?<LimitsCard key={bot.id} bot={bot} action={details}/>:details.kind==='add-task'?<TaskCard a={details} tick={tick} refresh={refresh} close={()=>{expand(undefined);toast('Task added.')}}/>:<LiveCards a={details} tick={tick} refresh={refresh} launch={a=>{expand(undefined);launch(a)}}/>}
  </div></Dialog>}
  {ask&&<Ask a={ask} close={()=>asking(undefined)}/>}
  </div></ActivityProvider>

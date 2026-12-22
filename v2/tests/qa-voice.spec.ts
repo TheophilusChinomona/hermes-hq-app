@@ -168,12 +168,15 @@ const read = async (page: Page) => {
   await page.locator('.assistant .bubble').last().press('Shift+F10')
   await page.getByRole('menuitem', { name: 'Read aloud', exact: true }).press('Enter')
 }
-test.afterEach(async ({ hq }) => {
+test.afterEach(async ({ hq }, info) => {
+  const expected = info.tags.includes('@talk-turn')
+    ? [expect.objectContaining({ method: 'prompt.submit', profile: 'jasper', params: expect.objectContaining({ text: 'hold the line' }) })]
+    : []
   expect(
     hq.server.calls.filter((c) =>
       ['prompt.submit', 'file.attach', 'clarify.respond', 'approval.respond'].includes(c.method),
     ),
-  ).toEqual([])
+  ).toEqual(expected)
 })
 
 test('Mac dictation shortcut ignores release and repeat, recovers from denial and corrects only new words', async ({
@@ -1221,6 +1224,14 @@ test('all sixteen Mac completion tones render audible samples offline, close, ho
   }
   const samples=await tones()
   expect(new Set(samples.slice(1).map(s=>[s.crossings,s.duration].join('/'))).size).toBe(16)
+  for (const sample of samples.slice(1)) expect(sample.peak).toBeCloseTo(0.455, 3)
+  const volume=page.getByRole('slider',{name:'Completion volume'})
+  await volume.press('Home')
+  await button(page,'Preview completion sound').press('Enter')
+  await volume.press('End')
+  await button(page,'Preview completion sound').press('Enter')
+  await rendered()
+  expect((await tones()).at(-1)?.peak).toBeCloseTo(0.7, 3)
   await button(page,'Preview completion sound').press('Enter')
   await rendered()
   await page.keyboard.press('Escape')
@@ -1244,6 +1255,106 @@ test('all sixteen Mac completion tones render audible samples offline, close, ho
   await expect(page.locator('#composer')).toHaveValue('Quiet test')
   expect(await tones()).toHaveLength(count)
   expect(requests.some(r=>r.path.includes('audio')||r.path.includes('transcribe'))).toBe(false)
+})
+
+const opening = 'Received a full report from the print shop,'
+const tail = 'and every sample is ready.'
+async function streamingTurn(hq: Session) {
+  const { page, server } = hq
+  await setup(hq)
+  services(server, q => q.path === '/api/audio/transcribe' ? { transcript: 'hold the line' } : 404)
+  await button(page, 'Start voice chat').click()
+  await recorded(page)
+  await button(page, 'Finish speaking').click()
+  await expect.poll(() => server.calls.some(c => c.method === 'prompt.submit')).toBe(true)
+  // The gateway fixture starts a held request with “Received ” and leaves it running.
+  server.send('jasper', 'jasper-main', 'message.delta', {
+    text: opening.slice('Received '.length) + ' and every sample ', segment: 1,
+  })
+  const spoken = () => page.evaluate(() => (globalThis as VoiceFixture).spoken.map(entry => entry[0]))
+  await expect.poll(spoken).toEqual([opening])
+  await live(page, 0)
+  return spoken
+}
+
+test('Talk speaks the opening before completion and reads the remaining words once', { tag: '@talk-turn' }, async ({ hq }) => {
+  const { server, page } = hq
+  const spoken = await streamingTurn(hq)
+  const finish = () => page.evaluate(() => {
+    const state = globalThis as VoiceFixture
+    state.reading!.onend?.(new Event('end') as SpeechSynthesisEvent)
+  })
+  server.complete('jasper', opening + ' ' + tail)
+  await expect(button(page, 'Stop response')).toHaveCount(0)
+  expect(await spoken()).toEqual([opening])
+  await finish()
+  await expect.poll(spoken).toEqual([opening, tail])
+  await live(page, 0)
+  await finish()
+  await live(page, 1)
+  await button(page, 'End call').click()
+  expect(await spoken()).toEqual([opening, tail])
+})
+
+test('Talk stops a speaking reply without replaying it when listening resumes', { tag: '@talk-turn' }, async ({ hq }) => {
+  const { page } = hq
+  const spoken = await streamingTurn(hq)
+  await button(page, 'Stop response').click()
+  await expect.poll(() => page.evaluate(() => !!(globalThis as VoiceFixture).reading)).toBe(false)
+  await expect.poll(() => hq.server.calls.some(c => c.method === 'session.interrupt')).toBe(true)
+  await live(page, 1)
+  await button(page, 'End call').click()
+  expect(await spoken()).toEqual([opening])
+})
+
+test('Talk discards the remaining words if the gateway disconnects mid-speech', { tag: '@talk-turn' }, async ({ hq }) => {
+  const { page, server } = hq
+  const spoken = await streamingTurn(hq)
+  await packet(hq, { kind: 'connection', profile: 'jasper', state: 'reconnecting' })
+  await expect(page.getByRole('dialog', { name: 'Voice chat' })).toContainText('Call paused')
+  await packet(hq, { kind: 'connection', profile: 'jasper', state: 'online' })
+  server.complete('jasper', opening + ' ' + tail)
+  await expect(button(page, 'Try again')).toBeVisible()
+  await live(page, 0)
+  await button(page, 'End call').click()
+  expect(await spoken()).toEqual([opening])
+})
+
+test('Talk pauses instead of repeating a rewritten opening', { tag: '@talk-turn' }, async ({ hq }) => {
+  const { page, server } = hq
+  const spoken = await streamingTurn(hq)
+  server.complete('jasper', 'Correction, the samples are still being made.')
+  await expect(page.getByRole('dialog', { name: 'Voice chat' })).toContainText('The reply changed')
+  await live(page, 0)
+  await button(page, 'End call').click()
+  expect(await spoken()).toEqual([opening])
+})
+
+test('Talk cancels a pending gateway opening before the rest can be requested', { tag: '@talk-turn' }, async ({ hq }) => {
+  const { page, server } = hq
+  await setup(hq, { gatewaySpeech: true, recoverSpeech: true })
+  let release!: () => void
+  const calls = services(server, q => {
+    if (q.path === '/api/audio/transcribe') return { transcript: 'hold the line' }
+    if (q.path === '/api/audio/speak') return new Promise(resolve => { release = () => resolve(503) })
+    return 404
+  })
+  await button(page, 'Start voice chat').click()
+  await recorded(page)
+  await button(page, 'Finish speaking').click()
+  await expect.poll(() => server.calls.some(c => c.method === 'prompt.submit')).toBe(true)
+  server.send('jasper', 'jasper-main', 'message.delta', {
+    text: opening.slice('Received '.length) + ' and every sample ', segment: 1,
+  })
+  const clips = () => calls.filter(q => q.path === '/api/audio/speak').map(q => [q.profile, q.body.text])
+  await expect.poll(clips).toEqual([['jasper', opening]])
+  await button(page, 'Turn off speaker').click()
+  release()
+  server.complete('jasper', opening + ' ' + tail)
+  await live(page, 1)
+  expect(clips()).toEqual([['jasper', opening]])
+  expect(await page.evaluate(() => (globalThis as VoiceFixture).spoken)).toEqual([])
+  await button(page, 'End call').click()
 })
 
 test('a Mac memo still reaches review when no MediaRecorder encoder is available',async({hq})=>{

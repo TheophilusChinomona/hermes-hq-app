@@ -29,16 +29,16 @@ class OpenClawAudit(unittest.TestCase):
 
     def test_moved_tag_stops_before_reading_source(self):
         with self.assertRaisesRegex(ValueError, "moved"):
-            audit.check("2026.12.16", lambda url: json.dumps({"sha": "0" * 40}))
+            audit.check("2026.12.17", lambda url: json.dumps({"sha": "0" * 40}))
 
     def test_only_the_original_fixture_declares_read_only_search(self):
         older = DESCRIPTORS.replace('"projects.searchRemote", null,\n// compatibility\n"operator.write"',
                                     '"projects.searchRemote", null,\n// compatibility\n"operator.read"')
         self.assertEqual(audit.differences(PROTOCOL, older, "2026.10.2"), [])
-        self.assertTrue(audit.differences(PROTOCOL, older, "2026.11.33"))
+        self.assertTrue(audit.differences(PROTOCOL, older, "2026.11.34"))
 
     def test_previews_are_never_accepted_as_stable(self):
-        for tag in ("2026.12.18-beta.2", "2026.12.17-canary", "../main"):
+        for tag in ("2026.12.18-beta.3", "2026.12.17-canary", "../main"):
             with self.assertRaises(ValueError):
                 audit.stable(tag)
 
@@ -48,8 +48,8 @@ class OpenClawAudit(unittest.TestCase):
         def fetch(url):
             calls.append(url)
             if url == audit.TAGS:
-                return json.dumps({"latest": "2026.12.16", "extended-stable": "2026.11.34", "beta": "2026.12.18-beta.2"})
-            if url.endswith("v2026.12.16"):
+                return json.dumps({"latest": "2026.12.17", "extended-stable": "2026.11.35", "beta": "2026.12.18-beta.3"})
+            if url.endswith("v2026.12.17"):
                 raise OSError("fixture outage")
             if "/commits/" in url:
                 return json.dumps({"sha": audit.REVIEWED.get(url.split("/v")[-1], "1" * 40)})
@@ -57,10 +57,10 @@ class OpenClawAudit(unittest.TestCase):
 
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(audit.audit([], fetch), 1)
-            self.assertEqual(sum(url.endswith("v2026.12.16") for url in calls), 1)
-            self.assertTrue(any(url.endswith("v2026.11.34") for url in calls))
+            self.assertEqual(sum(url.endswith("v2026.12.17") for url in calls), 1)
+            self.assertTrue(any(url.endswith("v2026.11.35") for url in calls))
             self.assertFalse(any("beta" in url for url in calls))
-            self.assertEqual(audit.audit(["2026.11.34"], fetch), 2)
+            self.assertEqual(audit.audit(["2026.11.35"], fetch), 2)
 
 
 if __name__ == "__main__":

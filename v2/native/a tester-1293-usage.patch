@@ -1,0 +1,323 @@
+diff --git a/App/Chat/Menus/UsageLimitsSheet.swift b/App/Chat/Menus/UsageLimitsSheet.swift
+index 2a6301d..11c19df 100644
+--- a/App/Chat/Menus/UsageLimitsSheet.swift
++++ b/App/Chat/Menus/UsageLimitsSheet.swift
+@@ -47,6 +47,7 @@ final class UsageLimitsPageModel {
+     private(set) var now = Date()
+     @ObservationIgnored private var started = false
+     @ObservationIgnored private var askedAgain = false
++    @ObservationIgnored private var lastOptions: ModelOptions?
+     /// This chat's /usage figures (OpenRouter's and Codex's balance for its own provider, Nous's for any) and
+     /// billing.state.
+     @ObservationIgnored private var report: UsageRead<[String: UsageBalance]> = .notAsked
+@@ -245,7 +246,10 @@ final class UsageLimitsPageModel {
+     private func apply(_ options: ModelOptions) {
+         let current = context.current()
+         now = Date()
+-        blocks = UsageLimitsModel.blocks(options, currentProvider: current.provider, now: now)
++        let stabilized = SidebarUsage.stabilized(incoming: options, sameProfile: lastOptions, displayed: nil,
++                                                 isProvisional: false, now: now)
++        lastOptions = stabilized
++        blocks = UsageLimitsModel.blocks(stabilized, currentProvider: current.provider, now: now)
+         chatRows = shownChatRows()
+         applyBalances()
+         showFreshness()
+diff --git a/App/Debug/UsageCatalogDemo.swift b/App/Debug/UsageCatalogDemo.swift
+new file mode 100644
+index 0000000..6eb451d
+--- /dev/null
++++ b/App/Debug/UsageCatalogDemo.swift
+@@ -0,0 +1,33 @@
++// DEBUG-only production-shaped catalog replay. All model names are stand-ins.
++#if DEBUG
++import Foundation
++
++enum UsageCatalogDemo {
++    nonisolated static var enabled: Bool { UserDefaults.standard.string(forKey: "HQDemoUsage") == "production" }
++
++    nonisolated static func catalog(cachedQuota: Bool = false) -> ModelOptions {
++        ModelOptions(json: payload(cachedQuota: cachedQuota))
++    }
++
++    nonisolated static func payload(cachedQuota: Bool = false) -> JSONValue {
++        var key: [String: JSONValue] = ["slug": "openrouter", "name": "OpenRouter", "authenticated": true,
++                                       "models": .array((1...46).map { .string("example-key-\($0)") })]
++        if cachedQuota { key["usage"] = ["windows": [["label": "API key quota", "used_percent": 100]]] }
++        return ["providers": [
++            ["slug": "nous", "name": "Nous", "authenticated": true, "models": ["example-model"],
++             "plan_usage": ["gauges": [["label": "week", "left_fraction": 0.75]]]],
++            .object(key),
++            ["slug": "anthropic", "name": "Anthropic", "authenticated": true,
++             "models": .array((1...17).map { .string("example-oauth-\($0)") }),
++             "usage": ["accounts": [
++                ["id": "fp:e3b18ea224528f94", "label": "anthropic-oauth-1", "windows": [], "state": "unknown", "resets_at": .null],
++                ["id": "fp:ce80c92f8355456d", "label": "claude_code", "windows": [], "state": "unknown", "resets_at": .null]
++             ]]],
++            ["slug": "openai-codex", "name": "Codex", "authenticated": true, "models": ["example-model"],
++             "usage": ["windows": [["label": "Weekly", "used_percent": 68]]]],
++            ["slug": "xai-oauth", "name": "Grok", "authenticated": true, "models": ["example-model"]],
++            ["slug": "typesafe", "name": "Typesafe", "authenticated": true, "models": ["example-model"]]
++        ]]
++    }
++}
++#endif
+diff --git a/App/Mac/MacSidebar.swift b/App/Mac/MacSidebar.swift
+index da4235d..a1ade4e 100644
+--- a/App/Mac/MacSidebar.swift
++++ b/App/Mac/MacSidebar.swift
+@@ -1854,8 +1854,9 @@ final class MacSidebar: UIView {
+     /// screen; the smallest window is 600 tall there, about 780 here). Open, the bars take a bot or two's room, so
+     /// they go under about 640 pt of window; the rail's rings are small and stay to the smallest window.
+     static var usageLeastHeight: CGFloat { ((isCollapsed ? 700 : 830) * max(MacIdiom.design, chrome)).rounded() }
+-    /// The folded rail has room for fewer plans than the open sidebar.
+-    static let usageRings = 2
++    /// Keep the same provider rows on the rail: a second cutoff silently hid note-only providers, and
++    /// folded usage has no visible "more" affordance. The shared model already caps this at three.
++    static let usageRings = SidebarUsage.maxRows
+ 
+     /// The plans' block at the foot: bars open, rings folded; gone when turned off, when no plan reports an
+     /// allowance, and in a short window.
+diff --git a/App/Mac/MacSidebarUsage.swift b/App/Mac/MacSidebarUsage.swift
+index 364fe40..f0189e2 100644
+--- a/App/Mac/MacSidebarUsage.swift
++++ b/App/Mac/MacSidebarUsage.swift
+@@ -172,6 +172,11 @@ final class SidebarUsageStore {
+             let resets = now.addingTimeInterval(hours * 3600)
+             return UsageGauge(id: id, title: title, left: left, reset: "resets \(UsageDates.until(resets, now: now))", resetsAt: resets)
+         }
++        if kind == "production" {
++            let options = SidebarUsage.stabilized(incoming: UsageCatalogDemo.catalog(),
++                sameProfile: UsageCatalogDemo.catalog(cachedQuota: true), displayed: nil, isProvisional: false, now: now)
++            return UsageLimitsModel.blocks(options, currentProvider: "", now: now)
++        }
+         if kind == "pool" {
+             // Mirrors real gateway names ("ChatGPT or Codex Subscription" with 2 pooled logins + "Anthropic Account" at 100%).
+             return [
+@@ -359,7 +364,7 @@ private final class UsagePlan: UIControl {
+             ])
+             lines.addArrangedSubview(line)
+         }
+-        if row.gauges.isEmpty, let note = row.note {
++        if let note = row.note {
+             let label = UILabel()
+             label.text = note
+             label.font = nameFont
+diff --git a/Tests/Chat/UsageAvailabilityTests.swift b/Tests/Chat/UsageAvailabilityTests.swift
+new file mode 100644
+index 0000000..2103417
+--- /dev/null
++++ b/Tests/Chat/UsageAvailabilityTests.swift
+@@ -0,0 +1,200 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@Suite("Usage availability · gateway JSON regressions")
++struct UsageAvailabilityTests {
++    private func catalog(_ slug: String, usage: String = "null") -> ModelOptions {
++        let text = """
++        {"providers":[{"slug":"\(slug)","name":"\(slug)","authenticated":true,"models":["example-model"],"usage":\(usage)}]}
++        """
++        return ModelOptions(json: try! JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)))
++    }
++
++    /// Production wire shapes: no usage/plan/limit keys on the key provider; two unknown OAuth logins.
++    /// Model names are stand-ins; their counts and every usage field match the catalog.
++    private func productionCatalog(cachedQuota: Bool = false) -> ModelOptions {
++        var key: [String: JSONValue] = ["slug": "openrouter", "name": "OpenRouter", "authenticated": true,
++                                       "models": .array((1...46).map { .string("example-key-\($0)") })]
++        if cachedQuota { key["usage"] = ["windows": [["label": "API key quota", "used_percent": 100]]] }
++        return ModelOptions(json: ["providers": [
++            ["slug": "nous", "name": "Nous", "authenticated": true, "models": ["example-model"],
++             "plan_usage": ["gauges": [["label": "week", "left_fraction": 0.75]]]],
++            .object(key),
++            ["slug": "anthropic", "name": "Anthropic", "authenticated": true,
++             "models": .array((1...17).map { .string("example-oauth-\($0)") }),
++             "usage": ["accounts": [
++                ["id": "fp:e3b18ea224528f94", "label": "anthropic-oauth-1", "windows": [], "state": "unknown", "resets_at": .null],
++                ["id": "fp:ce80c92f8355456d", "label": "claude_code", "windows": [], "state": "unknown", "resets_at": .null]
++             ]]],
++            ["slug": "openai-codex", "name": "Codex", "authenticated": true, "models": ["example-model"],
++             "usage": ["windows": [["label": "Weekly", "used_percent": 68]]]],
++            ["slug": "xai-oauth", "name": "Grok", "authenticated": true, "models": ["example-model"]],
++            ["slug": "typesafe", "name": "Typesafe", "authenticated": true, "models": ["example-model"]]
++        ]])
++    }
++
++    @Test(arguments: [false, true]) func productionRowsDoNotRestoreQuotaOrHideClaude(provisional: Bool) throws {
++        let incoming = productionCatalog()
++        let old = productionCatalog(cachedQuota: true)
++        #expect(incoming.providers[1].usage == nil)
++        #expect(!SidebarUsage.hasPendingUsage(incoming.providers[1]))
++        let merged = SidebarUsage.stabilized(incoming: incoming, sameProfile: old, displayed: old, isProvisional: provisional)
++        let blocks = UsageLimitsModel.blocks(merged, currentProvider: "")
++        #expect(!blocks.contains { $0.provider == "openrouter" })
++        let claude = blocks.filter { $0.provider == "anthropic" }
++        #expect(claude.count == 2)
++        #expect(claude.allSatisfy { $0.gauges.isEmpty && $0.notes == ["Limits unavailable"] })
++        let listed = SidebarUsage.rows(blocks)
++        #expect(listed.rows.map(\.title) == ["Nous", "Codex", "Claude"])
++        #expect(listed.more == 0)
++        let pool = try #require(listed.rows.first { $0.id == "anthropic" })
++        #expect(pool.accountCount == 2)
++        #expect(pool.gauges.isEmpty)
++        #expect(pool.note == "Limits unavailable")
++        #expect(listed.rows.first { $0.id == "openai-codex" }?.gauges.map(SidebarUsage.figure) == ["32%"])
++    }
++
++    @Test func productionUnknownClaudePoolAlreadyRollsUpWithoutStabilization() {
++        let blocks = UsageLimitsModel.blocks(productionCatalog(), currentProvider: "")
++        let pool = SidebarUsage.rows(blocks).rows.first { $0.id == "anthropic" }
++        #expect(pool?.accountCount == 2)
++        #expect(pool?.note == "Limits unavailable")
++        #expect(pool?.gauges.isEmpty == true)
++    }
++
++    #if targetEnvironment(macCatalyst)
++    @MainActor @Test func macRailDoesNotSilentlyDropTheUnknownPool() {
++        let blocks = UsageLimitsModel.blocks(productionCatalog(), currentProvider: "")
++        let rows = SidebarUsage.rows(blocks)
++        #expect(MacSidebar.usageRings >= rows.rows.count)
++    }
++    #endif
++
++    @Test func demoCatalogMatchesRegressionWireShapes() {
++        #expect(UsageCatalogDemo.catalog() == productionCatalog())
++        #expect(UsageCatalogDemo.catalog(cachedQuota: true) == productionCatalog(cachedQuota: true))
++        let incoming = productionCatalog()
++        let apiOnly = ModelOptions(providers: incoming.providers.filter { ["openrouter", "xai-oauth", "typesafe"].contains($0.slug) })
++        #expect(!UsageLimitsModel.worthAskingAgain(apiOnly))
++        #expect(apiOnly.providers.allSatisfy { !SidebarUsage.hasPendingUsage($0) })
++    }
++
++    @MainActor @Test func productionRowsSurviveCatalogEventsAndProfileBounce() async {
++        let engine = SidebarUsageEngine()
++        engine.currentAccount = { "demo-gateway" }
++        engine.sleep = { _ in await Task.yield() }
++        var reads = 0
++        engine.fetchCatalog = { _ in reads += 1; return productionCatalog(cachedQuota: reads == 1) }
++        engine.refresh(reason: .initial)
++        await engine.waitForIdle()
++        #expect(engine.rows.rows.map(\.title) == ["Nous", "OpenRouter", "Codex"])
++        engine.catalogStored(account: "demo-gateway", profile: nil, loaded: productionCatalog())
++        await engine.waitForIdle()
++        #expect(engine.rows.rows.map(\.title) == ["Nous", "Codex", "Claude"])
++        #expect(engine.rows.more == 0)
++        engine.setProfile("otto")
++        await engine.waitForIdle()
++        #expect(engine.rows.rows.map(\.title) == ["Nous", "Codex", "Claude"])
++        engine.setProfile(nil)
++        await engine.waitForIdle()
++        #expect(engine.rows.rows.map(\.title) == ["Nous", "Codex", "Claude"])
++        #expect(reads == 2)
++        engine.forget()
++    }
++
++    @Test func unlimitedKeyNeverInheritsAnOldQuota() {
++        // A catalog can previously have a key cap; a later successful /usage has no cap.
++        let old = catalog("openrouter", usage: #"{"windows":[{"label":"API key quota","used_percent":0}]}"#)
++        let incoming = catalog("openrouter", usage: #"{"windows":[],"details":["Credits balance: $12.34","API key usage: $5.00 total • $1.25 today"]}"#)
++        let result = SidebarUsage.stabilized(incoming: incoming, sameProfile: old, displayed: old, isProvisional: false)
++        let blocks = UsageLimitsModel.blocks(result, currentProvider: "openrouter")
++        #expect(blocks.flatMap(\.gauges).isEmpty, "An empty successful key usage must clear the old API key quota, not show 100%")
++        let report = UsageLimitsModel.reportedBalances("Provider: openrouter\nCredits balance: $12.34\nAPI key usage: $5.00 total")
++        let balances = UsageLimitsModel.balanceRows(result, blocks: blocks, currentProvider: "openrouter", report: .done(report), billing: .notAsked, offline: false)
++        #expect(balances.first?.balance == .amount("$12.34"))
++    }
++
++    @Test func claudeWithoutCachedUsageStaysVisible() {
++        // inventory omits usage when the upstream OAuth usage fetch fails (including HTTP 429).
++        let incoming = catalog("anthropic")
++        let blocks = UsageLimitsModel.blocks(incoming, currentProvider: "")
++        #expect(blocks.first?.notes == ["Limits unavailable"])
++        #expect(SidebarUsage.rows(blocks).rows.first?.title == "Claude")
++    }
++
++    @Test func claudeErrorDoesNotTriggerImmediateFollowUp() {
++        #expect(!UsageLimitsModel.worthAskingAgain(catalog("anthropic")), "A missing OAuth reading must not amplify a rate limit with a 4-second retry")
++    }
++
++    @Test func staleClaudeKeepsTimestampButDropsExpiredGauge() {
++        let at = Date(timeIntervalSince1970: 1_800_000_000)
++        let fresh = catalog("anthropic", usage: #"{"windows":[{"label":"Session","used_percent":40,"resets_at":"2027-01-15T12:00:00Z"}]}"#)
++        let first = SidebarUsage.stabilized(incoming: fresh, sameProfile: nil, displayed: nil, isProvisional: false, now: at)
++        let cold = catalog("anthropic")
++        let stale = SidebarUsage.stabilized(incoming: cold, sameProfile: first, displayed: nil, isProvisional: false, now: at.addingTimeInterval(3600))
++        let again = SidebarUsage.stabilized(incoming: cold, sameProfile: stale, displayed: nil, isProvisional: false, now: at.addingTimeInterval(7200))
++        #expect(again.providers.first?.usage?.observedAt == at)
++        #expect(again.providers.first?.usage?.isStale == true)
++        let block = UsageLimitsModel.blocks(stale, currentProvider: "", now: at.addingTimeInterval(3600)).first
++        #expect(block?.gauges.first?.left == 0.6)
++        let expired = UsageLimitsModel.blocks(again, currentProvider: "", now: at.addingTimeInterval(86_400))
++        #expect(expired.flatMap(\.gauges).isEmpty)
++        let other = SidebarUsage.stabilized(incoming: cold, sameProfile: nil, displayed: first, isProvisional: true)
++        #expect(other.providers.first?.usage == nil)
++        #expect(block?.notes.first?.contains("as of") == true)
++        #expect(!SidebarUsage.hasMissingKnownProvider(in: cold, comparedTo: first))
++        let recovered = SidebarUsage.stabilized(incoming: fresh, sameProfile: again, displayed: nil, isProvisional: false, now: at.addingTimeInterval(7200))
++        #expect(recovered.providers.first?.usage?.isStale == false)
++        #expect(recovered.providers.first?.usage?.observedAt == at.addingTimeInterval(7200))
++    }
++
++    @Test func explicitEmptyKeyClearsProvisionalCrossProfileQuotaToo() {
++        let old = catalog("openrouter", usage: #"{"windows":[{"label":"API key quota","used_percent":0}]}"#)
++        let empty = catalog("openrouter", usage: #"{"windows":[]}"#)
++        let merged = SidebarUsage.stabilized(incoming: empty, sameProfile: nil, displayed: old, isProvisional: true)
++        #expect(UsageLimitsModel.blocks(merged, currentProvider: "").flatMap(\.gauges).isEmpty)
++        #expect(!SidebarUsage.hasPendingUsage(empty.providers[0]))
++    }
++
++    @Test func firstUnlimitedKeyAndUsageDetailsDoNotCreateBars() {
++        let incoming = catalog("openrouter", usage: #"{"windows":[],"details":["Credits balance: $12.34","API key usage: $5.00 total"]}"#)
++        #expect(UsageLimitsModel.blocks(incoming, currentProvider: "").isEmpty)
++        #expect(SidebarUsage.rows(UsageLimitsModel.blocks(incoming, currentProvider: "")).rows.isEmpty)
++    }
++
++    @Test func signedOutAndOtherAPIProvidersAreNotMisrepresented() {
++        var out = catalog("anthropic")
++        out.providers[0].authenticated = false
++        #expect(UsageLimitsModel.blocks(out, currentProvider: "").isEmpty)
++        #expect(UsageLimitsModel.blocks(catalog("deepseek"), currentProvider: "").isEmpty)
++        #expect(UsageLimitsModel.blocks(catalog("anthropic", usage: #"{"windows":[]}"#), currentProvider: "").first?.notes == ["Limits unavailable"])
++    }
++
++    @MainActor @Test func missingClaudeUsesOneReadAndKeepsNormalThrottle() async {
++        var at = Date(timeIntervalSince1970: 1_800_000_000)
++        let engine = SidebarUsageEngine()
++        engine.now = { at }
++        engine.currentAccount = { "demo-gateway" }
++        engine.sleep = { _ in await Task.yield() }
++        var reads = 0
++        engine.fetchCatalog = { _ in reads += 1; return catalog("anthropic") }
++        engine.refresh(reason: .initial)
++        await engine.waitForIdle()
++        #expect(reads == 1)
++        #expect(engine.rows.rows.first?.title == "Claude")
++        engine.refresh(reason: .foreground)
++        await engine.waitForIdle()
++        #expect(reads == 1)
++        at = at.addingTimeInterval(SidebarUsage.foregroundStaleAfter)
++        engine.refresh(reason: .foreground)
++        await engine.waitForIdle()
++        #expect(reads == 2)
++        engine.forget()
++    }
++
++    @Test func keyWithExplicitQuotaStillHasItsBar() {
++        let incoming = catalog("openrouter", usage: #"{"windows":[{"label":"API key quota","used_percent":25}]}"#)
++        #expect(UsageLimitsModel.blocks(incoming, currentProvider: "").first?.gauges.first?.left == 0.75)
++    }
++}
+diff --git a/Tests/Menus/MenuExtrasTests.swift b/Tests/Menus/MenuExtrasTests.swift
+index 07b16c2..b9bee27 100644
+--- a/Tests/Menus/MenuExtrasTests.swift
++++ b/Tests/Menus/MenuExtrasTests.swift
+@@ -85,7 +85,7 @@ struct UsageLimitsTests {
+ 
+     /// [owner 2026-10-30] A login whose usage Hermes hasn't fetched lately comes with none: the page asks again.
+     @Test func asksAgainForALoginWithNoUsageYet() {
+-        let bare = ModelProviderRow(slug: "claude-subscription", name: "Claude Subscription", models: ["opus"], aliases: [], capabilities: [:])
++        let bare = ModelProviderRow(slug: "openai-codex", name: "Codex", models: ["example-model"], aliases: [], capabilities: [:])
+         #expect(UsageLimitsModel.worthAskingAgain(ModelOptions(providers: [bare])))
+         var read = bare
+         read.usage = ProviderUsage(json: .object(["windows": .array([.object(["label": .string("Session"), "used_percent": .number(28)])])]))

@@ -1,3 +1,4 @@
+import { isTaskRow } from '../shared/taskChatIndex'
 import { PageActionField } from './PageActionField'
 import { chatWorking } from '../shared/kanbanCards'
 import { threadMeta } from '../threadViews'
@@ -6,11 +7,12 @@ import { draftInList, listDraftTitle } from '../sessionMetadata'
 import {ProjectReview} from './ProjectReview'
 import { ProjectIconButton } from './ProjectIconPicker'
 import {orderedGroups,useSessionFilters,sessionFolder,sessionOrder,statusOf,details,metrics} from './SessionView'
-import {useChatMenu} from './SessionMenu'
+import {useChatMenu,isLegacyColorUnambiguous,resolveSessionColorKey} from './SessionMenu'
 import { ChatColor, ProjectLook } from './SessionMarks'
 import {archivedPage,sessionIndex,sessionPage} from '../sessionPage'
 import {searchRank,sessionMatchesText} from '../shared/sessionSearch'
 import {primaryChat,visibleSource,mergeSession,ordinaryChat,sessionOrderKey} from '../shared/sessionVisibility'
+import {protectedChat} from '../shared/sessionReview'
 import {memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {LoaderCircle,BellOff,Pin,PinOff,Check,Undo2,ChevronLeft,ChevronDown,MessageSquare,Plus,RefreshCw,Search,Star} from 'lucide-react'
 import type {ProjectInfo} from '../../vendor/hermes/gateway-contract.generated'
@@ -20,11 +22,11 @@ import {short} from '../shared/messages'
 import {projectAutoDone,projectConversations,projectInRecent,projectKey,treeChats} from '../shared/projectChats'
 import {searchText} from '../shared/searchText'
 import {stringList, type AdvancedPreferences} from '../shared/sync'
-import type {Bot} from '../shared/types'
+import type {Bot, HostInfo} from '../shared/types'
 import {get,hasUnread,openAgent,pref,selectBot,set,startDraft,toast,toggle,useHQ} from '../store'
-import {sessionListMarks,changeSession,type SessionRow} from '../sessionActions'
+import {sessionListMarks,changeSession,currentNavigationGeneration,nextNavigationGeneration,type SessionRow} from '../sessionActions'
 import {useSessionChanges} from '../sessionChanges'
-import {pairKey,shallowEqualRecords} from '../sessionReads'
+import {gatewayScope,pairKey,shallowEqualRecords} from '../sessionReads'
 import {keyboardContext,Button,Feedback,highlightMatch,Row,Section,Select} from './ui'
 import {Face,faceSize} from './Face'
 import {shortcutAction,useAttention} from './BotChats'
@@ -71,21 +73,58 @@ export function sessionDetail(row: Pick<SessionRow, 'preview' | 'last_reply'>, t
   return <><span className="session-preview ellipsis">{preview}</span>{metadata}</>
 }
 
+export function useDayKey(format: Intl.DateTimeFormat) {
+  const [day, setDay] = useState(() => format.format(Date.now()))
+  useEffect(() => {
+    const update = () => setDay(format.format(Date.now()))
+    update()
+    const timer = setInterval(update, 60_000)
+    window.addEventListener('focus', update)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', update)
+    }
+  }, [format])
+  return day
+}
+
+const queryScope = (host?: HostInfo, tab?: string) =>
+  host
+    ? JSON.stringify([
+        tab,
+        host.gatewayId,
+        host.engine,
+        host.favoriteAccountDigest,
+        host.account?.provider,
+        host.account?.user,
+      ])
+    : undefined
+
 export function AllChats({workspace = false, visible = true}: {workspace?: boolean; visible?: boolean} = {}){
  const selected=useHQ(s=>workspace&&!s.noChat?s.key:undefined)
  const menu=useChatMenu()
  const {bots,profiles,signature,owner}=useDirectory()
+ const totalBots=useHQ(s=>s.bots.length)
  const [localQuery,writeLocal]=useState('')
- const saved=useHQ(s=>workspace&&s.directoryQuery?.gateway===s.host?.gatewayId?s.directoryQuery?.text:undefined)
+ const host=useHQ(s=>s.host)
+ const online=useHQ(s=>s.status==='online')
+ const mac=host?.platform==='darwin'
+ const saved=useHQ(s=>{
+   if(!workspace||!s.directoryQuery?.gateway)return undefined
+   const current=queryScope(s.host,s.gatewayTabs?.id)
+   return current!==undefined&&s.directoryQuery.gateway===current?s.directoryQuery.text:undefined
+ })
  const q=workspace?saved??'':localQuery
  const text=q.trim()
- const claw=useHQ(s=>s.host?.engine==='openclaw')
- const write=(text:string)=>workspace?set({directoryQuery:{gateway:get().host?.gatewayId,text}}):writeLocal(text)
+ const claw=host?.engine==='openclaw'
+ const write=(next:string)=>workspace?set({directoryQuery:{gateway:queryScope(get().host,get().gatewayTabs?.id),text:next}}):writeLocal(next)
  const [search,find]=useState(q.trim())
  const [filter,choose]=useState('all')
  const [limit,more]=useState(1)
  const {version,pending,localRevision}=useSessionChanges()
  const needs=useAttention(undefined,visible)
+ const tasks=useHQ(s=>s.taskChats)
+ const sideUnread=useHQ(s=>s.sideUnread)
  const threads=useHQ(threadMeta)
  const cards=useHQ(s=>s.chatCards)
  const p=useHQ(s=>s.prefs.sessionPrefs)
@@ -111,7 +150,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
  // The directory filters local titles as the user types. Keep a focused
  // match mounted when the debounced request catches up. OpenClaw returns
  // query-specific snippets in the list itself.
- const queryKey=claw?text:search
+ const queryKey=search
  const listScope=useMemo(
    ()=>[signature,scope,includeArchive,includeRuns,...(!workspace||claw?[queryKey]:[])],
    [signature,scope,includeArchive,includeRuns,workspace,claw,queryKey],
@@ -157,7 +196,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
     }
   }
   const readLive=scope==='stored'
-    ? fetchSessionsPage(owner,profile,'live',{force}).then(
+    ? fetchSessionsPage(owner,profile,'live',{force,signal}).then(
         live=>live.sessions,
         ()=>{unavailable.push('Live chats');return [] as SessionRow[]},
       )
@@ -193,6 +232,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
   }
   return {rows,cursor:cursor||archiveCursor,archivedIds,partial,unavailable}
  },[owner,scope,search,includeRuns,includeArchive,limit])
+ const retainKey=JSON.stringify([signature,scope,includeArchive,includeRuns])
  const list=useProfileResults(
    profiles,
    loadChats,
@@ -204,8 +244,15 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
      domain:'sessions',
      ttlMs:SESSIONS_TTL_MS,
      dirty:activity,
+     retainKey,
    },
  )
+ const allowLegacyColor=isLegacyColorUnambiguous(host,totalBots)
+ const mountedRef=useRef(true)
+ useEffect(()=>{
+   mountedRef.current=true
+   return ()=>{mountedRef.current=false}
+ },[])
  // Keep local matches usable while a Bot is still searching message text.
  // OpenClaw includes snippets in its own sessions request.
  const term=!claw&&text===search?search:''
@@ -229,6 +276,9 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
  },[results])
  const show=useMemo(()=>details(p,flatSessions),[p,flatSessions])
  const pendingSet=useMemo(()=>new Set(pending.map(item=>pairKey(item.profile,item.sid))),[pending])
+ const dates = useSessionDates()
+ const dayStamp = useDayKey(dates.day)
+ const colorMap = useMemo(() => record(p.colors), [p.colors])
  const sourceRows=useMemo(()=>{
   const compare=sessionOrder(p)
   const keepMap=record(p.projectKeep)
@@ -252,19 +302,25 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
      if(sid&&!pendingSet.has(pairKey(profile,sid)))rows.set(sid,mergeSession(rows.get(sid),row))
    }
    const archivedIds=new Set(profileResult?.archivedIds)
+   const profileRetained=list.retainedProfiles.has(profile)
+   const suppressProfileSnippet=!!(claw&&(text!==search||profileRetained))
    const excerpts=new Map<string,{excerpt:string; rank:number}>()
-   hits?.results.get(profile)?.matches.forEach(({row,excerpt,archived},index)=>{
-     const sid=storedId(row)
-     if(!sid||pendingSet.has(pairKey(profile,sid)))return
-     if(archived&&filter!=='archived'){
-       if(rows.has(sid)&&!archivedIds.has(sid))return
-       archivedIds.add(sid)
-     }
-     if(!rows.has(sid))rows.set(sid,row)
-     if(excerpt)excerpts.set(sid,{excerpt,rank:searchRank(term,excerpt,index)})
-   })
+   if(!profileRetained && term===text)
+     hits?.results.get(profile)?.matches.forEach(({row,excerpt,archived},index)=>{
+       const sid=storedId(row)
+       if(!sid||pendingSet.has(pairKey(profile,sid)))return
+       if(archived&&filter!=='archived'){
+         if(rows.has(sid)&&!archivedIds.has(sid))return
+         archivedIds.add(sid)
+       }
+       if(!rows.has(sid))rows.set(sid,row)
+       if(excerpt)excerpts.set(sid,{excerpt,rank:searchRank(term,excerpt,index)})
+     })
    const mainThreadSid=threads[keyFor(profile)]?.sid
    if(filter!=='archived'){
+    for(const task of tasks.get(profile)??[]){
+     if(task.id!==bot.session&&task.id!==mainThreadSid&&!pendingSet.has(pairKey(profile,task.id)))rows.set(task.id,task)
+    }
     for(const [key,t] of threadsByProfile.get(profile)??[]){
      if(t.branch||t.archived||t.readonly||t.error)continue
      const sid=t.sid??(key===keyFor(profile)?bot.session:key.endsWith('::draft-new')?'draft-new':undefined)
@@ -283,8 +339,10 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
     const archived=filter==='archived'||archivedIds.has(sid)
     const main=primaryChat(row,bot.session,mainThreadSid)
     const key=keyFor(profile,main?undefined:sid),t=threads[key]
-    const name=main?'Main chat':row.title||'Untitled chat'
-    const unread=main?botUnread:row.unread??marks[sid]?.unread
+    const snippetTitle=suppressProfileSnippet && ((row as {snippetTitle?:boolean}).snippetTitle || (!!row.title && !!row.preview && row.title===row.preview))
+    const cleanTitle=snippetTitle?undefined:row.title
+    const name=main?'Main chat':cleanTitle||'Untitled chat'
+    const unread=main?botUnread:!!(sideUnread.get(profile)?.has(sid)||t?.unread||(row.unread??marks[sid]?.unread))
     const pinned=row.pinned??marks[sid]?.pinned
     const waiting=!!t?.prompts.length||needs.has(key)
     const busy=row.running||!!t?.running||chatWorking(cards,t,sid,row.id,row.session_id)
@@ -293,22 +351,21 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
        !projectInRecent(row,keepMap,projectsInRecent,projectMembership?.[JSON.stringify([profile,sid])]))return []
     const time=millis(row.last_active_at||row.started_at)
     const age=now-time
-    const hit=excerpts.get(sid)
-    const local=!text||sessionMatchesText(row,text,bot.name)||searchText(name).includes(searchText(text))
+    const hit=suppressProfileSnippet?undefined:excerpts.get(sid)
+    const matchRow:SessionRow=suppressProfileSnippet?{...row,title:cleanTitle??'',preview:null,last_reply:null}:row
+    const local=!text||sessionMatchesText(matchRow,text,bot.name)||searchText(name).includes(searchText(text))
     if(!local&&!hit)return []
     if(filter==='attention'&&!waiting||filter==='running'&&!busy||filter==='unread'&&!unread||filter==='pinned'&&!pinned||
       filter==='drafts'&&!draft||filter==='week'&&age>7*86400000||filter==='older'&&age<=7*86400000)return []
     return [{name,bot,sid,row,key,main,time,pinned,unread,waiting,busy,draft,archived,
-      excerpt:hit?.excerpt,rank:local?-1:hit!.rank}]
+      excerpt:hit?.excerpt,rank:local?-1:hit!.rank,suppressSnippet:suppressProfileSnippet}]
    })
   }).sort((a,b)=>a.rank-b.rank||(p.sortBy?compare(a,b):Number(b.waiting)-Number(a.waiting)||Number(b.busy)-Number(a.busy)||Number(!!b.pinned)-Number(!!a.pinned)||b.time-a.time))
- },[bots,results,pendingSet,hits,term,filter,threads,cards,needs,sources,search,text,p,projectsInRecent,projectMembership,unreadList,seen,localRevision])
+ },[bots,results,pendingSet,hits,term,list.retainedProfiles,claw,filter,threads,tasks,sideUnread,cards,needs,sources,search,text,p,projectsInRecent,projectMembership,unreadList,seen,localRevision,dayStamp])
  const {filtered:entries,control}=useSessionFilters(sourceRows,list.loading)
- const dates = useSessionDates()
  const {today,yesterday}=useMemo(()=>{
-   const t=dates.day.format(Date.now())
-   return {today:t,yesterday:new Date(Date.parse(t)-86400000).toISOString().slice(0,10)}
- },[dates])
+   return {today:dayStamp,yesterday:new Date(Date.parse(dayStamp)-86400000).toISOString().slice(0,10)}
+ },[dayStamp])
  const ordered=useMemo(()=>{
    const dateGroup = (time: number) => {
      if (!time || !Number.isFinite(new Date(time).getTime())) return 'Earlier'
@@ -354,14 +411,14 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
    <Feedback {...list}/>
    {!!term&&fullText.pending&&<p role="status" className="session-index-note">Searching messages…</p>}
    {hits&&(hits.failures.length>0||[...hits.results.values()].some(r=>r.partial))&&<p role="status" className="session-index-note">Some Bots couldn’t search message text. You can still search chat titles.</p>}
-   {results&&[...results.values()].some(v=>v.partial)&&<p role="status" className="session-index-note">Some Bots only show changes saved on this Mac for this filter.</p>}
+   {results&&[...results.values()].some(v=>v.partial)&&<p role="status" className="session-index-note">Some Bots only show changes saved on this {mac ? 'Mac' : 'computer'} for this filter.</p>}
    {[...warnings].map(([source,names])=><p key={source} className="session-index-note" role="status">{source} unavailable for {names.join(', ')}. Refresh to try again.</p>)}
    {!!list.value?.failures.length&&<p className="session-index-note">Couldn’t load {list.value.failures.map(id=>'@'+id).join(', ')}. Refresh to try again.</p>}
    {ordered.map(({id:group,entries:chats,action}) => <Section key={group} action={action} title={group&&p.groupBy==='bot'?chats[0].bot.name:group}>{chats.map(c=>{
      const active=!!selected && (selected===c.key || (selectedThread?.profile===c.bot.id && selectedThread?.sid===c.sid))
      return <AllChatRow key={c.key} c={c} group={group} workspace={workspace} active={active}
-       readOnly={readOnly} sessionFaces={sessionFaces} showUpdated={showUpdated} showPreview={showPreview}
-       p={p} text={text} dates={dates} today={today} openMenu={openMenu} chats={chats}/>
+       readOnly={readOnly} online={online} host={host} colorMap={colorMap} allowLegacyColor={allowLegacyColor} sessionFaces={sessionFaces} showUpdated={showUpdated} showPreview={showPreview&&!c.suppressSnippet}
+       p={p} text={text} dates={dates} today={today} openMenu={openMenu} chats={chats} mountedRef={mountedRef}/>
    })}</Section>)}
    {results&&!list.pending&&!warnings.size&&!list.value?.failures.length&&!entries.length&&text===search&&!fullText.pending&&<p className="session-index-note">No matching chats.</p>}
    {results&&[...results.values()].some(p=>p.cursor)&&<button className="secondary" disabled={list.pending||text!==search} onClick={()=>more(n=>n+1)}>Load older chats</button>}
@@ -373,23 +430,31 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
 type AllChatEntry = {
   name: string; bot: Bot; sid: string; row: SessionRow; key: string; main: boolean;
   time: number; pinned?: boolean; unread?: boolean; waiting: boolean; busy: boolean;
-  draft: boolean; archived: boolean; excerpt?: string; rank: number;
+  draft: boolean; archived: boolean; excerpt?: string; rank: number; suppressSnippet: boolean;
 }
-const AllChatRow = memo(function AllChatRow({c, group, workspace, active, readOnly, sessionFaces, showUpdated, showPreview, p, text, dates, today, openMenu, chats}:{
-  c: AllChatEntry; group: string; workspace: boolean; active: boolean; readOnly?: boolean;
+const AllChatRow = memo(function AllChatRow({c, group, workspace, active, readOnly, online, host, colorMap, allowLegacyColor, sessionFaces, showUpdated, showPreview, p, text, dates, today, openMenu, chats, mountedRef}:{
+  c: AllChatEntry; group: string; workspace: boolean; active: boolean; readOnly?: boolean; online: boolean; host?: HostInfo; colorMap: Record<string, unknown>; allowLegacyColor: boolean;
   sessionFaces: boolean; showUpdated: boolean; showPreview: boolean; p: AdvancedPreferences;
   text: string; dates: ReturnType<typeof useSessionDates>; today: string;
-  openMenu: ReturnType<typeof useChatMenu>['open']; chats: AllChatEntry[];
+  openMenu: ReturnType<typeof useChatMenu>['open']; chats: AllChatEntry[]; mountedRef: React.RefObject<boolean>;
 }){
+  const archiveDisabled = !!(c.archived && (readOnly || !online || protectedChat(c.row)))
+  const colorId = resolveSessionColorKey(colorMap, c.bot.id, c.row.id, host, allowLegacyColor)
   const visit=async()=>{
     if(c.archived){
+      if(archiveDisabled)return
       await changeSession(c.bot.id,c.row,'restore');return
     }
     if(c.sid==='draft-new'){startDraft(c.bot.id,'',undefined,workspace);return}
-    if(c.unread&&!c.main&&!readOnly&&!c.busy)await changeSession(c.bot.id,c.row,'read').catch(toast)
+    const nav=nextNavigationGeneration()
+    const startKey=get().key
+    const scope=gatewayScope(get().host,get().gatewayTabs?.id)
+    if(c.unread&&!c.main&&!readOnly&&!c.busy&&!isTaskRow(c.row))
+      await changeSession(c.bot.id,c.row,'read',{scope,navigation:nav}).catch(toast)
+    if(!mountedRef.current||currentNavigationGeneration()!==nav||get().key!==startKey||gatewayScope(get().host,get().gatewayTabs?.id)!==scope)return
     await selectBot(c.bot.id, c.main ? undefined : c.sid, false, c.row, workspace)
   }
-  const context=c.main||c.sid==='draft-new'?undefined:(e:React.MouseEvent<HTMLButtonElement>)=>openMenu(e,c.bot,{...c.row,pinned:c.pinned,unread:c.unread,running:c.busy},shortcutAction(c.bot,c.sid),c.archived,chats.map(item=>sessionOrderKey(item.bot.id,item.row.id)))
+  const context=c.main||isTaskRow(c.row)||c.sid==='draft-new'?undefined:(e:React.MouseEvent<HTMLButtonElement>)=>openMenu(e,c.bot,{...c.row,pinned:c.pinned,unread:c.unread,running:c.busy},shortcutAction(c.bot,c.sid),c.archived,chats.map(item=>sessionOrderKey(item.bot.id,item.row.id)))
   const word=c.excerpt&&text.split(/\s+/).find(part=>searchText(c.excerpt!).includes(searchText(part)))
   const working=c.busy&&!c.waiting&&!c.archived
   if (workspace) {
@@ -400,11 +465,11 @@ const AllChatRow = memo(function AllChatRow({c, group, workspace, active, readOn
       c.unread && 'Unread', metrics(c.row,p)].filter(Boolean).join(' · ')
     const stamp = showUpdated && c.time && Number.isFinite(new Date(c.time).getTime())
       ? (dates.day.format(c.time) === today ? dates.clock : dates.date).format(c.time) : ''
-    return <button aria-current={active||undefined} data-archived={c.archived||undefined} onKeyDown={context?keyboardContext:undefined} onContextMenu={context} className="session-conversation" data-unread={c.unread || undefined} disabled={c.archived && readOnly}
+    return <button aria-current={active||undefined} data-archived={c.archived||undefined} onKeyDown={context?keyboardContext:undefined} onContextMenu={context} className="session-conversation" data-unread={c.unread || undefined} disabled={archiveDisabled}
       onClick={() => void visit().catch(toast)}>
       {sessionFaces && <Face bot={c.bot} size={faceSize.inline} still />}
       <span className="session-copy">
-        <span className="session-subject ellipsis"><MutedBot profile={c.bot.id}/><ChatColor id={c.row.id}/>{working&&<><SessionWorking/> · </>}{c.archived ? 'Restore ' + title : title}</span>
+        <span className="session-subject ellipsis"><MutedBot profile={c.bot.id}/><ChatColor id={colorId}/>{working&&<><SessionWorking/> · </>}{c.archived ? 'Restore ' + title : title}</span>
         {stamp && <time dateTime={new Date(c.time).toISOString()}>{stamp}</time>}
         <SessionSubtitle chatKey={showPreview && !c.excerpt && c.draft ? c.key : undefined}
           title={title} detail={subtitle} fallback={showPreview ? preview : ''} word={word || ''}/>
@@ -413,8 +478,8 @@ const AllChatRow = memo(function AllChatRow({c, group, workspace, active, readOn
   }
   const metadata=[c.bot.name,c.waiting&&'Needs you',c.draft&&'Draft',c.unread&&'Unread',c.pinned&&'Pinned',metrics(c.row,p),showUpdated&&c.time?dates.date.format(c.time):''].filter(Boolean).join(' · ')
   const detail=working?<><SessionWorking/> · {metadata}</>:metadata
-  return <Row onContextMenu={context} action={c.archived&&readOnly?undefined:()=>void visit().catch(toast)} detail={showPreview?c.excerpt?<><span className="session-preview ellipsis">{highlightMatch(c.excerpt,word||'')}</span>{detail}</>:sessionDetail(c.row,c.name,detail):detail}
-    right={sessionFaces?<Face bot={c.bot} size={faceSize.inline}/>:<></>}><MutedBot profile={c.bot.id}/><ChatColor id={c.row.id}/>{c.archived?'Restore '+c.name:c.name}</Row>
+  return <Row onContextMenu={context} action={archiveDisabled?undefined:()=>void visit().catch(toast)} detail={showPreview?c.excerpt?<><span className="session-preview ellipsis">{highlightMatch(c.excerpt,word||'')}</span>{detail}</>:sessionDetail(c.row,c.name,detail):detail}
+    right={sessionFaces?<Face bot={c.bot} size={faceSize.inline}/>:<></>}><MutedBot profile={c.bot.id}/><ChatColor id={colorId}/>{c.archived?'Restore '+c.name:c.name}</Row>
 })
 
 // Only the draft's own subtitle needs the live text as the user types.
@@ -454,6 +519,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
  const needs = useAttention(undefined, visible)
  const {version,pending,localRevision} = useSessionChanges()
  const {bots,profiles,signature,owner}=useDirectory()
+ const totalBots=useHQ(s=>s.bots.length)
  const botMap=useMemo(()=>new Map(bots.map(b=>[b.id,b])),[bots])
  const pendingSet=useMemo(()=>new Set(pending.map(item=>pairKey(item.profile,item.sid))),[pending])
  const [q,write]=useState('')
@@ -473,8 +539,10 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
  const [failure,fail]=useState('')
  const dates=useSessionDates()
  const recording=useHQ(s=>!!s.recording)
- const readOnly=useHQ(s=>s.host?.readOnly)
+ const host=useHQ(s=>s.host)
+ const readOnly=host?.readOnly
  const p=useHQ(s=>s.prefs.sessionPrefs)
+ const colorMap=useMemo(()=>record(p.colors),[p.colors])
  const favorites=useMemo(()=>stringList(p.favoriteProjects),[p.favoriteProjects])
  const favoriteSet=useMemo(()=>new Set(favorites),[favorites])
  const loadProjects=useCallback(
@@ -687,7 +755,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
  const flat=useHQ(s=>s.prefs.flatSessions)
  const show=useMemo(()=>details(p,flat),[p,flat])
  const singleBot=useMemo(()=>new Set(entries.map(entry=>entry.profile)).size===1,[entries])
- const today=useMemo(()=>dates.day.format(Date.now()),[dates])
+ const today=useDayKey(dates.day)
  const render=({profile,row:r,id,completed,pinKey,pinned,waiting,busy,unread}:typeof entries[number])=>{
    const ownerBot=faces&&botMap.get(profile)
    const title=r.title||'Untitled chat'
@@ -703,7 +771,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
        aria-description={singleBot?'@'+profile:undefined} data-unread={unread||undefined} onClick={()=>void selectBot(profile,r.id,false,undefined,workspace)}>
        {ownerBot?<Face bot={ownerBot} size={faceSize.inline} still />:!workspace&&<MessageSquare size={17} className="muted"/>}
        <span className="session-copy">
-         <span className="session-subject ellipsis"><MutedBot profile={profile}/><ChatColor id={r.id}/>{title}</span>
+         <span className="session-subject ellipsis"><MutedBot profile={profile}/><ChatColor id={resolveSessionColorKey(colorMap, profile, r.id, host, isLegacyColorUnambiguous(host, totalBots))}/>{title}</span>
          {stamp&&<time dateTime={new Date(time).toISOString()}>{stamp}</time>}
          {(working||summary||preview)&&<span className="session-summary ellipsis">
            {working&&<><SessionWorking/>{(summary||preview)&&' · '}</>}

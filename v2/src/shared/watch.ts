@@ -33,6 +33,7 @@ export type WatchEvent={kind:'watch';id:string}&(
 const short=(s:unknown,n=300)=>string(s).slice(0,n).trim()
 const list=(v:unknown,n=64)=>Array.isArray(v)?v.slice(0,n).map(record):[]
 const integer=(v:unknown):number|undefined=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:undefined
+const dimension=(v:unknown):number|undefined=>typeof v==='number'&&Number.isFinite(v)&&v>0&&v<=8192?v:undefined
 export function validWatchId(v:unknown):v is string{return typeof v==='string'&&/^[a-f0-9]{24}$/.test(v)}
 function browserSource(value:unknown){
   const row=record(value),id=string(row.dir)
@@ -86,8 +87,8 @@ export function watchState(o:Record<string,unknown>):WatchState|undefined{
     epoch:integer(c.epoch),dialog:parseDialog(o.dialog)}
 }
 export function watchFrame(o:Record<string,unknown>):WatchFrame|undefined{
-  const seq=integer(o.seq),width=integer(o.width),height=integer(o.height),image=string(o.image)
-  if(!seq||!width||!height||width>8192||height>8192||image.length>4194304||!/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+={0,2}$/.test(image))return
+  const seq=integer(o.seq),width=dimension(o.width),height=dimension(o.height),image=string(o.image)
+  if(!seq||!width||!height||image.length>4194304||!/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+={0,2}$/.test(image))return
   return {seq,width,height,image,epoch:integer(o.epoch),tab:string(o.tab)||undefined}
 }
 

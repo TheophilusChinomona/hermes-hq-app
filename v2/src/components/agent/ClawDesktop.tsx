@@ -21,6 +21,10 @@ export function ClawDesktop(props: SurfaceProps & { view: Extract<LiveView, { ki
   useEffect(() => {
     const root = viewport.current!
     let active = true
+    connected(false)
+    fail('')
+    keyboard(false)
+    scale(1)
     const end = (message: string) => {
       if (!active) return
       connected(false)
@@ -33,7 +37,7 @@ export function ClawDesktop(props: SurfaceProps & { view: Extract<LiveView, { ki
         void command(props, { action: 'screen', bytes }).catch((e) => end(errorText(e)))
       },
       close: () => {
-        if (active) void command(props, { action: 'disconnect' }).catch(() => {})
+        void command(props, { action: 'disconnect' }).catch(() => {})
       },
     })
     const timeout = setTimeout(

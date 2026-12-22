@@ -95,3 +95,47 @@ test('Bot Info and work navigation resolve the same routes as permissions change
   assert.equal(botActions(native).defaultModel, 'profile')
   assert.equal(botActions(native).instructions, 'profile')
 })
+
+test('railAvailable and visibleRail keep OpenClaw usage navigable and align tools across catalog states', async () => {
+  const { railAvailable } = await import('../src/shared/rail')
+  const limited: HostInfo = {
+    ...native,
+    engine: 'openclaw',
+    clawCatalogs: {
+      skills: false,
+      skillSearch: false,
+      skillTools: false,
+      plugins: false,
+      pluginBrowse: false,
+      pluginPages: false,
+      tools: [],
+      usage: false,
+      jobs: false,
+      projects: false,
+    },
+  }
+  const full: HostInfo = {
+    ...limited,
+    clawCatalogs: {
+      ...limited.clawCatalogs!,
+      skills: true,
+      plugins: true,
+      tools: ['sessionWorkspace'],
+      usage: true,
+      jobs: true,
+      projects: true,
+    },
+  }
+  assert.equal(railAvailable('usage', limited), true)
+  assert.equal(railAvailable('usage', full), true)
+  for (const id of ['openclaw:skills', 'openclaw:plugins', 'openclaw:session-workspace', 'jobs', 'projects']) {
+    assert.equal(railAvailable(id, limited), false, id)
+    assert.equal(railAvailable(id, full), true, id)
+  }
+  const saved = saveRail({
+    order: ['bots', 'usage', 'openclaw:skills', 'openclaw:session-workspace', 'jobs'],
+    hidden: [],
+  })
+  assert.deepEqual(visibleRail(saved, limited), ['bots', 'usage'])
+  assert.deepEqual(visibleRail(saved, full), ['bots', 'usage', 'openclaw:skills', 'openclaw:session-workspace', 'jobs'])
+})

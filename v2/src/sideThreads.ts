@@ -3,7 +3,7 @@ import {emptyThread} from './shared/messages'
 import {keyFor} from './shared/identity'
 import type {Message,ReplyLink,Thread} from './shared/types'
 import {acceptsBusy,addThreadLink,anchoredAt,canQueueToThread,createdThread,isAnchor,replyRef,threadBody,threadLinks,threadNote,threadOrigin,threadsFor,type ThreadInfo} from './shared/threads'
-import {get,loadChat,openReply,pref,send,set,setDraft,toast,update} from './store'
+import {get,loadChat,openReply,pref,send,set,setDraft,setSideUnread,toast,update} from './store'
 
 export function saveLink(ref:string,link:ReplyLink){
  const origin=threadOrigin(ref)
@@ -36,13 +36,14 @@ function getLinkIndex(replyLinks: Record<string, ReplyLink>) {
  linkIndex.set(replyLinks, index)
  return index
 }
-export function linkOf(t:Thread){
+export function linkOf(t:Pick<Thread, 'profile' | 'sid' | 'requested'>){
  if(!t.sid||!t.requested)return
  return getLinkIndex(get().prefs.replyLinks).get(t.profile + '\0' + t.sid)
 }
 export function noteSeen(key:string){
  const t=get().threads[key]
- if(!t?.sid)return
+ if(!t?.sid||t.error||t.loading||t.cachedAt)return
+ if(t.requested)setSideUnread(t.profile,t.requested)
  if(t.unread)update(key,{unread:false})
  const link=linkOf(t)
  if(link){
@@ -79,7 +80,7 @@ export function viewThread(info:ThreadInfo){
 }
 const mainCache = new Map<string, string | undefined>()
 let mainCacheRefs: { replyLinks: Record<string, ReplyLink>; botThreads: unknown } | undefined
-export function mainFor(t:Thread){
+export function mainFor(t:Pick<Thread, 'profile' | 'sid' | 'requested'>){
  if(!t.sid)return
  const { replyLinks, sessionPrefs } = get().prefs
  const botThreads = sessionPrefs.botThreads

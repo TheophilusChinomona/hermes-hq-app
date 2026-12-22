@@ -130,10 +130,13 @@ function repository(options: Data) {
   const repo = options.repository ?? options.repo
   return text(at(repo, 'fullName')) || text(repo)
 }
-const previous = (options: Data) =>
-  [record(at(options, 'pendingPersonal', 'result')), record(at(options, 'latestShared', 'result'))].find(
-    (r) => pending(r) || final(r),
-  )
+const previous = (options: Data) => {
+  const results = [
+    record(at(options, 'pendingPersonal', 'result')),
+    record(at(options, 'latestShared', 'result')),
+  ]
+  return results.find(pending) ?? results.find(final)
+}
 async function optionsFor(p: Page, sessionKey: string) {
   const result = await p.call('sessions.github.options', { sessionKey })
   checkSessionReply(result, sessionKey)
@@ -199,10 +202,12 @@ function statusView(s: Data, initial: Data): Screen {
       c.repository,
       c.baseBranch,
     )
+    const confirmAccount = record(c.account)
     const confirm =
       result.status === 'needs_confirmation' &&
-      c.generation != null &&
-      !!c.account &&
+      !!text(c.generation) &&
+      Number.isSafeInteger(confirmAccount.accountId) &&
+      !!text(confirmAccount.login) &&
       !!text(c.requestDigest) &&
       !!text(c.repository) &&
       !!text(c.branch) &&

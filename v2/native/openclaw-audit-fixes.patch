@@ -1,0 +1,877 @@
+diff --git a/App/OpenClaw/OpenClawDebugWorkspaceView.swift b/App/OpenClaw/OpenClawDebugWorkspaceView.swift
+index ee34e33..dfa0ba6 100644
+--- a/App/OpenClaw/OpenClawDebugWorkspaceView.swift
++++ b/App/OpenClaw/OpenClawDebugWorkspaceView.swift
+@@ -1814,27 +1814,67 @@ final class OpenClawLiveWorkspaceModel {
+         noticeMessage = nil
+         desktopPasswordDraft = ""
+         defer { busy = false }
++        let client = self.client
++        let outerCancelled = Locked(false)
++        let released = Locked(false)
++        let releaseOnce: @Sendable (String) async -> Void = { path in
++            let shouldRelease = released.mutate { was -> Bool in
++                if was { return false }
++                was = true
++                return true
++            }
++            if shouldRelease {
++                await Self.releaseObserver(path, client: client)
++            }
++        }
++        let observeTask = Task { () -> Result<JSONValue, any Error> in
++            do {
++                let res = try await client.openClawNativeRequest("desktop.observe", params: params, timeout: .seconds(25))
++                if outerCancelled.value, let path = RosterText.trimmed(res["wsPath"]) {
++                    await releaseOnce(path)
++                }
++                return .success(res)
++            } catch {
++                return .failure(error)
++            }
++        }
+         do {
+-            let res = try await client.openClawNativeRequest("desktop.observe", params: params, timeout: .seconds(25))
++            let outcome = await withTaskCancellationHandler {
++                await observeTask.value
++            } onCancel: {
++                outerCancelled.set(true)
++            }
++            let res = try outcome.get()
+             guard let path = RosterText.trimmed(res["wsPath"]) else {
+                 if attempt == desktopAttempt { errorMessage = "The gateway didn’t return a desktop stream." }
+                 return
+             }
+-            guard attempt == desktopAttempt, !Task.isCancelled else {
+-                await releaseObserver(path)
++            guard attempt == desktopAttempt, !Task.isCancelled, !outerCancelled.value else {
++                await releaseOnce(path)
+                 return
+             }
+             guard res["transport"]?.string == "rfb",
+                   let url = OpenClawDesktopDisplay.observerURL(base: account.baseURL, path: path) else {
+                 errorMessage = "The gateway returned an unsupported desktop stream."
+-                await releaseObserver(path)
++                await releaseOnce(path)
++                return
++            }
++            let control = requestedControl && res["control"]?.bool == true
++            let socket: ScreenSocket
++            do {
++                socket = ScreenSocket(try client.openClawLiveSocket(URLRequest(url: url)))
++            } catch {
++                await releaseOnce(path)
++                throw error
++            }
++            guard attempt == desktopAttempt, !Task.isCancelled, !outerCancelled.value else {
++                socket.close(handBack: false)
++                await releaseOnce(path)
+                 return
+             }
+             desktopNeedsCredentials = false
+             desktopAuthHint = nil
+             desktopWsPath = path
+-            let control = requestedControl && res["control"]?.bool == true
+-            let socket = ScreenSocket(try client.openClawLiveSocket(URLRequest(url: url)))
+             desktopDisplay = OpenClawDesktopDisplay(socket: socket, control: control) { [weak self] failure in
+                 guard let self, self.desktopAttempt == attempt else { return }
+                 self.errorMessage = failure
+@@ -1865,10 +1905,14 @@ final class OpenClawLiveWorkspaceModel {
+         } catch { errorMessage = OpenClawErrors.message(for: error) }
+     }
+ 
+-    private func releaseObserver(_ path: String) async {
++    private static func releaseObserver(_ path: String, client: any GatewayClient) async {
+         _ = try? await client.openClawNativeRequest("desktop.release", params: .object(["wsPath": .string(path)]), timeout: .seconds(12))
+     }
+ 
++    private func releaseObserver(_ path: String) async {
++        await Self.releaseObserver(path, client: client)
++    }
++
+     func clearDesktopCredentials() {
+         desktopUsernameDraft = ""
+         desktopPasswordDraft = ""
+diff --git a/App/QuickActions/FavoriteLiveCards.swift b/App/QuickActions/FavoriteLiveCards.swift
+index a4edfc6..4007872 100644
+--- a/App/QuickActions/FavoriteLiveCards.swift
++++ b/App/QuickActions/FavoriteLiveCards.swift
+@@ -1239,6 +1239,11 @@ struct FavoriteApprovalsCard: View {
+     var size: QuickTileSize
+     var onOpenBot: (String) -> Void
+ 
++    static func fallbackText(for item: FavoritesLiveModel.ApprovalItem) -> String? {
++        guard item.approvalTarget == nil else { return nil }
++        return item.respondInOpenClaw ? "Respond in OpenClaw" : "Status unconfirmed. Open chat to review."
++    }
++
+     var body: some View {
+         let _ = Theme.touch()
+         let items = model.openApprovals()
+@@ -1288,7 +1293,7 @@ struct FavoriteApprovalsCard: View {
+                         }
+                         .frame(height: dp(34))
+                         .id(first.approvalTarget?.incarnation ?? first.id)
+-                        if let feedback = model.feedback(for: first.approvalTarget) ?? (first.approvalTarget == nil ? "Status unconfirmed. Open chat to review." : nil) {
++                        if let feedback = model.feedback(for: first.approvalTarget) ?? Self.fallbackText(for: first) {
+                             Text(feedback).font(Font.hq(.caption2)).foregroundStyle(Color.hqLabel2)
+                         }
+                     } else if let profile = first.profile {
+diff --git a/App/QuickActions/FavoritesLiveModel.swift b/App/QuickActions/FavoritesLiveModel.swift
+index b0f29a9..ad5d017 100644
+--- a/App/QuickActions/FavoritesLiveModel.swift
++++ b/App/QuickActions/FavoritesLiveModel.swift
+@@ -71,6 +71,7 @@ final class FavoritesLiveModel {
+         var answering: Bool
+         var approvalDigest: String? = nil
+         var approvalTarget: ServerRequestCenter.ApprovalTarget? = nil
++        var respondInOpenClaw: Bool = false
+     }
+ 
+     /// Bot currently using its Browser or Screen surfaced by the "Browser & Screen" card.
+@@ -329,7 +330,7 @@ final class FavoritesLiveModel {
+         }.sorted { $0.approvalTarget != nil && $1.approvalTarget == nil }
+     }
+ 
+-    private func openApprovals(_ center: ServerRequestCenter, secondary: Bool, combined: Bool, roster: [Bot]) -> [ApprovalItem] {
++    func openApprovals(_ center: ServerRequestCenter, secondary: Bool, combined: Bool, roster: [Bot]) -> [ApprovalItem] {
+         center.allOpenPrompts().compactMap { summary in
+             guard !secondary || summary.approval != nil else { return nil }
+             let b = roster.first { $0.id == summary.profile }
+@@ -349,7 +350,8 @@ final class FavoritesLiveModel {
+                     allowSession: approval.allowSession,
+                     answering: approval.target.map(answeringApprovals.contains) == true || approval.answering != nil,
+                     approvalDigest: approval.digest,
+-                    approvalTarget: center.approvalTarget(approval.id)
++                    approvalTarget: center.approvalTarget(approval.id),
++                    respondInOpenClaw: approval.respondInOpenClaw || center.client.account.isOpenClaw
+                 )
+             }
+             if let clarify = summary.clarify {
+diff --git a/App/Settings/SettingsDirectory.swift b/App/Settings/SettingsDirectory.swift
+index fd24dbe..ffdc114 100644
+--- a/App/Settings/SettingsDirectory.swift
++++ b/App/Settings/SettingsDirectory.swift
+@@ -19,8 +19,8 @@ struct SettingsDirectory {
+ 
+     private static let openClawGroups = [
+         Group("Agent Settings", [.openClaw("models"), .openClaw("voice"), .openClaw("search"), .openClaw("approvals")]),
+-        Group("Profile & Data", [.openClaw("profile"), .openClaw("secrets"), .openClaw("memory-import")]),
+-        Group("Gateway", [.openClaw("config"), .openClaw("devices"), .openClaw("portals"), .openClaw("status"),
++        Group("Profile & Data", [.openClaw("profile"), .openClaw("secrets")]),
++        Group("Gateway", [.openClaw("config"), .openClaw("devices"), .openClaw("status"),
+                           .openClaw("labs"), .openClaw("debug")]),
+         Group("About", [.openClaw("about"), .about]),
+     ]
+diff --git a/App/Settings/TabOrderPage.swift b/App/Settings/TabOrderPage.swift
+index 74b90aa..b54fdda 100644
+--- a/App/Settings/TabOrderPage.swift
++++ b/App/Settings/TabOrderPage.swift
+@@ -700,6 +700,7 @@ struct TabOrderPage: View {
+                                                   "openclaw-voice": (OpenClawPageTitle.voice, "waveform"),
+                                                   "openclaw-labs": (OpenClawPageTitle.labs, "flask"),
+                                                   "openclaw-profile": (OpenClawPageTitle.profile, "person.crop.square"),
++                                                  "openclaw-portals": (OpenClawPageTitle.portals, "globe"),
+                                                   "openclaw-debug": (OpenClawPageTitle.debug, "ant")]   // [quick-actions]
+         let (title, symbol) = known[id] ?? (id.capitalized, "square.dashed")
+         return PageChoice(id: id, title: title, symbol: symbol)
+diff --git a/HermesKit/Net/HTTPTransport.swift b/HermesKit/Net/HTTPTransport.swift
+index ae44e59..be80716 100644
+--- a/HermesKit/Net/HTTPTransport.swift
++++ b/HermesKit/Net/HTTPTransport.swift
+@@ -29,7 +29,9 @@ nonisolated final class HTTPTransport: Sendable {
+     /// [ssh] Active SSH tunnel ownership & live ephemeral-port route, when this transport targets an SSH gateway.
+     let sshRoute: SSHTunnelRoute?
+     private let delegate: TransportDelegate
+-    var pinRejected: Bool { delegate.pinRejected.withLock { $0 } }
++    func pinRejected(for task: URLSessionTask) -> Bool { delegate.pinRejected(for: task) }
++    func takePinRejected(for task: URLSessionTask) -> Bool { delegate.takePinRejected(for: task) }
++    func clearPinRejected(for task: URLSessionTask) { delegate.clearPinRejected(for: task) }
+     private let invalidated = Mutex(false)
+ 
+     /// `cookies: false` makes a cookieless client (probe, Nous token exchange, Nous accounts).
+@@ -241,15 +243,59 @@ nonisolated final class HTTPTransport: Sendable {
+ /// The sessions' delegate: refuses redirects and collects each data task's body under its ceiling.
+ nonisolated final class TransportDelegate: NSObject, URLSessionDataDelegate, Sendable {
+     let tlsFingerprint: String?
+-    let pinRejected = Mutex(false)
++    private static let maxTrackedWebSockets = 64
++    private struct RejectionState {
++        var dataTasks: Set<ObjectIdentifier> = []
++        var webSockets: [ObjectIdentifier] = []
++    }
++    private let rejectedTasks = Mutex(RejectionState())
+ 
+     init(tlsFingerprint: String? = nil) {
+         self.tlsFingerprint = tlsFingerprint
+         super.init()
+     }
+ 
+-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+-                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
++    func pinRejected(for task: URLSessionTask) -> Bool {
++        let key = ObjectIdentifier(task)
++        return rejectedTasks.withLock { state in
++            state.dataTasks.contains(key) || state.webSockets.contains(key)
++        }
++    }
++
++    func takePinRejected(for task: URLSessionTask) -> Bool {
++        let key = ObjectIdentifier(task)
++        return rejectedTasks.withLock { state in
++            if state.dataTasks.remove(key) != nil { return true }
++            if let idx = state.webSockets.firstIndex(of: key) {
++                state.webSockets.remove(at: idx)
++                return true
++            }
++            return false
++        }
++    }
++
++    func clearPinRejected(for task: URLSessionTask) {
++        _ = takePinRejected(for: task)
++    }
++
++    private func recordRejection(for task: URLSessionTask) {
++        let key = ObjectIdentifier(task)
++        rejectedTasks.withLock { state in
++            if task is URLSessionWebSocketTask {
++                state.webSockets.removeAll { $0 == key }
++                state.webSockets.append(key)
++                if state.webSockets.count > Self.maxTrackedWebSockets {
++                    state.webSockets.removeFirst(state.webSockets.count - Self.maxTrackedWebSockets)
++                }
++            } else {
++                state.dataTasks.insert(key)
++            }
++        }
++    }
++
++    private func handleServerTrust(_ challenge: URLAuthenticationChallenge,
++                                   task: URLSessionTask,
++                                   completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+         guard let pin = tlsFingerprint, challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
+             completionHandler(.performDefaultHandling, nil)
+             return
+@@ -258,14 +304,20 @@ nonisolated final class TransportDelegate: NSObject, URLSessionDataDelegate, Sen
+         guard let trust = challenge.protectionSpace.serverTrust,
+               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+               let leaf = chain.first, OpenClawCertificate.matches(SecCertificateCopyData(leaf) as Data, pin: pin) else {
+-            pinRejected.withLock { $0 = true }
++            recordRejection(for: task)
+             completionHandler(.cancelAuthenticationChallenge, nil)
+             return
+         }
+-        pinRejected.withLock { $0 = false }
++        clearPinRejected(for: task)
+         completionHandler(.useCredential, URLCredential(trust: trust))
+     }
+ 
++    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
++                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
++        handleServerTrust(challenge, task: task, completionHandler: completionHandler)
++    }
++
++
+     /// Touched only on the sessions' serial delegate queue (and once before `resume`).
+     final class Collector: @unchecked Sendable {
+         let ceiling: Int
+@@ -376,10 +428,14 @@ nonisolated final class TransportDelegate: NSObject, URLSessionDataDelegate, Sen
+     }
+ 
+     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
++        let pinRejected = task is URLSessionWebSocketTask ? false : takePinRejected(for: task)
+         guard let collector = take(task),
+               let continuation = collector.continuation else { return }
+         collector.continuation = nil
+         if collector.tooLarge { return continuation.resume(throwing: GatewayFailure.responseTooLarge) }
++        if pinRejected && error != nil {
++            return continuation.resume(throwing: GatewayFailure.tls)
++        }
+         if let error {
+             // [stale-pool] Says whether a lost connection was a pooled one (`URLError.onReusedConnection`).
+             if let lost = error as? URLError, lost.code == .networkConnectionLost, collector.reused == true {
+diff --git a/HermesKit/Net/SignInService.swift b/HermesKit/Net/SignInService.swift
+index b076884..6a7bab8 100644
+--- a/HermesKit/Net/SignInService.swift
++++ b/HermesKit/Net/SignInService.swift
+@@ -267,8 +267,8 @@ import UIKit
+             )
+             if let deviceToken = hello.deviceToken, !deviceToken.isEmpty {
+                 credentials.deviceToken = deviceToken
+-                let granted = hello.info.grantedScopes
+-                if !granted.isEmpty {
++                if hello.info.scopesProvided {
++                    let granted = hello.info.grantedScopes
+                     let requested = credentials.operatorScopes ?? OpenClawFrame.defaultScopes
+                     credentials.operatorScopes = requested.filter { OpenClawHandshakeInfo.operatorScopeSatisfied($0, granted: granted) }
+                 }
+diff --git a/HermesKit/OpenClaw/OpenClawBotPicture.swift b/HermesKit/OpenClaw/OpenClawBotPicture.swift
+index c346a24..0b9a974 100644
+--- a/HermesKit/OpenClaw/OpenClawBotPicture.swift
++++ b/HermesKit/OpenClaw/OpenClawBotPicture.swift
+@@ -4,8 +4,10 @@ import Foundation
+ 
+ nonisolated enum OpenClawBotPicture {
+     private static func agentID(_ params: JSONValue) throws -> String {
+-        guard let id = RosterText.nonBlank(params["name"]?.string), params["asset"] == "avatar" else {
+-            throw RPCError(code: -32602, message: "Expected an agent name and avatar asset.", data: nil)
++        guard let id = RosterText.nonBlank(params["name"]?.string),
++              OpenClawTranslation.validAgentID(id),
++              params["asset"] == "avatar" else {
++            throw RPCError(code: -32602, message: "Expected a valid agent name and avatar asset.", data: nil)
+         }
+         return id
+     }
+diff --git a/HermesKit/OpenClaw/OpenClawConnection.swift b/HermesKit/OpenClaw/OpenClawConnection.swift
+index e690ea6..fbe16f7 100644
+--- a/HermesKit/OpenClaw/OpenClawConnection.swift
++++ b/HermesKit/OpenClaw/OpenClawConnection.swift
+@@ -50,6 +50,7 @@ actor OpenClawConnection {
+     private var ready = false
+     private var readyConnectionID = ""
+     private var stopped = false
++    private var terminated = false
+     private var paused = false
+     private var holdBackground = false
+     private var activeGrant = OpenClawHandshakeInfo.empty
+@@ -142,13 +143,20 @@ actor OpenClawConnection {
+         callbacks.onState(.offline(reason: GatewayFailure.paused.code))
+     }
+ 
++    nonisolated var isTransportInvalidated: Bool { transport.isInvalidated }
++
+     func shutdown() {
+-        guard !stopped else { return }
++        finishCleanup(reason: "shutdown", notifyFailure: .connectionChanged)
++    }
++
++    private func finishCleanup(reason: String, notifyFailure: GatewayFailure?) {
+         stopped = true
++        guard !terminated else { return }
++        terminated = true
+         backgroundTask?.cancel(); backgroundTask = nil
+         retryTask?.cancel(); retryTask = nil
+         callbacks.onRetryDue(nil)
+-        closeSocket(reason: "shutdown", notifyFailure: .connectionChanged)
++        closeSocket(reason: reason, notifyFailure: notifyFailure)
+         failAllWaiters()
+         transport.invalidate()
+     }
+@@ -475,6 +483,22 @@ actor OpenClawConnection {
+         }
+     }
+ 
++    nonisolated static func validateHelloOK(_ hello: JSONValue) -> GatewayFailure? {
++        guard hello.object != nil, hello["type"]?.string == "hello-ok" else {
++            return .notOpenClaw
++        }
++        guard case .number(let version) = hello["protocol"], version == 4 else {
++            return .gatewayError("Unsupported OpenClaw protocol version.")
++        }
++        if let auth = hello["auth"], !auth.isNull {
++            guard auth.object != nil else { return .authRejected }
++            if let role = auth["role"], !role.isNull {
++                guard role.string == "operator" else { return .authRejected }
++            }
++        }
++        return nil
++    }
++
+     private func handleConnectResponse(ok: Bool, payload: JSONValue?, error: OpenClawErrorPayload?, epoch: Int) {
+         guard epoch == socketEpoch else { return }
+         handshakeTask?.cancel(); handshakeTask = nil
+@@ -486,8 +510,8 @@ actor OpenClawConnection {
+         }
+ 
+         let hello = payload ?? .object([:])
+-        if let role = hello["auth"]?["role"]?.string, role != "operator" {
+-            handleHandshakeFailure(.authRejected, epoch: epoch, fatal: true)
++        if let failure = Self.validateHelloOK(hello) {
++            handleHandshakeFailure(failure, epoch: epoch, fatal: true)
+             return
+         }
+         let deviceToken = OpenClawFrame.extractDeviceToken(from: hello)
+@@ -532,11 +556,11 @@ actor OpenClawConnection {
+         guard epoch == socketEpoch else { return }
+         lastFailureValue = failure
+         callbacks.onFailure(failure)
+-        closeSocket(reason: failure.code, notifyFailure: failure)
+         if fatal {
++            finishCleanup(reason: failure.code, notifyFailure: failure)
+             callbacks.onState(.signedOut(reason: failure.code))
+-            failAllWaiters()
+         } else {
++            closeSocket(reason: failure.code, notifyFailure: failure)
+             callbacks.onState(.offline(reason: failure.code))
+             scheduleReconnect()
+         }
+@@ -544,7 +568,8 @@ actor OpenClawConnection {
+ 
+     private func handleSocketClosed(error: Error, epoch: Int) {
+         guard epoch == socketEpoch, !stopped, !paused else { return }
+-        let failure = transport.pinRejected ? GatewayFailure.tls : GatewayFailure.from(error)
++        let rejected = socket.map { transport.takePinRejected(for: $0) } ?? false
++        let failure = rejected ? GatewayFailure.tls : GatewayFailure.from(error)
+         lastFailureValue = failure
+         callbacks.onFailure(failure)
+         closeSocket(reason: "closed", notifyFailure: failure)
+@@ -735,6 +760,9 @@ actor OpenClawConnection {
+                         throw err?.toGatewayFailure() ?? GatewayFailure.authRejected
+                     }
+                     let hello = resPayload ?? .object([:])
++                    if let failure = Self.validateHelloOK(hello) {
++                        throw failure
++                    }
+                     return OpenClawHandshakeResult(
+                         serverVersion: hello["server"]?["version"]?.string ?? "",
+                         connId: hello["server"]?["connId"]?.string ?? "",
+@@ -746,7 +774,7 @@ actor OpenClawConnection {
+                 }
+             }
+         } catch {
+-            if transport.pinRejected { throw GatewayFailure.tls }
++            if transport.takePinRejected(for: task) { throw GatewayFailure.tls }
+             if timedOut.value { throw GatewayFailure.timeout }
+             throw GatewayFailure.from(error)
+         }
+diff --git a/HermesKit/OpenClaw/OpenClawGatewayClient.swift b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+index ea56321..b56c44c 100644
+--- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
++++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+@@ -31,6 +31,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+     /// inline attachments staged by `image.attach_bytes`, default agent metadata).
+     private struct BridgeState {
+         var defaultAgentId: String = "main"
++        var defaultAgentHydrated: Bool = false
+         var mainKey: String = "main"
+         var knownAgentIds: [String] = []
+         /// Highest compatible `sessions.list` parameter tier supported by this gateway (0 = rich, 1 = standard+previews, 2 = compact, 3 = minimal).
+@@ -46,6 +47,8 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         var pendingQuestions: [String: PendingQuestion] = [:]
+         /// sessionKey -> pending inline image attachments staged before `prompt.submit`
+         var stagedAttachments: [String: [StagedAttachment]] = [:]
++        /// sessionKey -> staged attachment IDs reserved by an in-flight `chat.send`
++        var reservedAttachments: [String: Set<String>] = [:]
+         /// Bounded ring buffer of recent raw OpenClaw WS events for the Debug console.
+         var recentEvents: [JSONValue] = []
+         /// agentId -> last read `SOUL.md` optimistic concurrency version (for `PUT /api/profiles/{name}/soul`).
+@@ -364,13 +367,29 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         bridge.withLock { $0.defaultAgentId }
+     }
+ 
+-    private func resolveAgentId(from query: [URLQueryItem], explicit: String? = nil) -> String {
+-        if let explicit, !explicit.isEmpty, explicit != "all", explicit != "default" { return explicit }
+-        if let q = query.first(where: { $0.name == "profile" })?.value,
+-           !q.isEmpty, q != "all", q != "default" {
+-            return q
++    private func resolveAgentId(from query: [URLQueryItem], explicit: String? = nil, timeout: Duration = .seconds(15)) async throws -> String {
++        let resolved: String
++        if let explicit {
++            resolved = explicit
++        } else if let item = query.first(where: { $0.name == "profile" }) {
++            resolved = item.value ?? ""
++        } else {
++            let cached = bridge.withLock { $0.defaultAgentHydrated ? $0.defaultAgentId : nil }
++            if let cached {
++                resolved = cached
++            } else {
++                let agents = try await connection.request("agents.list", params: .object([:]), timeout: timeout)
++                recordAgentsMetadata(from: agents)
++                guard let hydrated = bridge.withLock({ $0.defaultAgentHydrated ? $0.defaultAgentId : nil }) else {
++                    throw HTTPError(status: 502, body: "Couldn’t resolve the default Bot.")
++                }
++                resolved = hydrated
++            }
++        }
++        guard OpenClawTranslation.validAgentID(resolved) else {
++            throw HTTPError(status: 400, body: "Invalid agent ID.")
+         }
+-        return defaultAgent()
++        return resolved
+     }
+ 
+     // MARK: REST translation
+@@ -400,7 +419,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         // GET / PUT /api/profiles/{name}/soul
+         if path.hasPrefix("/api/profiles/"), path.hasSuffix("/soul") {
+             let rawName = String(path.dropFirst("/api/profiles/".count).dropLast("/soul".count))
+-            let agentId = resolveAgentId(from: query, explicit: rawName.removingPercentEncoding ?? rawName)
++            let agentId = try await resolveAgentId(from: query, explicit: rawName.removingPercentEncoding ?? rawName, timeout: dur)
+             if verb == "GET" {
+                 let res = try await connection.request("agents.files.get", params: .object([
+                     "agentId": .string(agentId),
+@@ -454,6 +473,9 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         if verb == "DELETE", path.hasPrefix("/api/profiles/"), !path.dropFirst("/api/profiles/".count).contains("/") {
+             let rawName = String(path.dropFirst("/api/profiles/".count))
+             let agentId = rawName.removingPercentEncoding ?? rawName
++            guard OpenClawTranslation.validAgentID(agentId) else {
++                throw HTTPError(status: 400, body: "Invalid agent ID.")
++            }
+             var delParams: [String: JSONValue] = ["agentId": .string(agentId)]
+             let bodyJSON = body.flatMap { try? JSONValue.parseFast($0) }
+             if let df = bodyJSON?["delete_files"]?.bool ?? bodyJSON?["deleteFiles"]?.bool {
+@@ -478,6 +500,9 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         if verb == "PATCH", path.hasPrefix("/api/profiles/"), !path.dropFirst("/api/profiles/".count).contains("/") {
+             let rawName = String(path.dropFirst("/api/profiles/".count))
+             let agentId = rawName.removingPercentEncoding ?? rawName
++            guard OpenClawTranslation.validAgentID(agentId) else {
++                throw HTTPError(status: 400, body: "Invalid agent ID.")
++            }
+             let bodyJSON = body.flatMap { try? JSONValue.parseFast($0) }
+             let newDisplayName = bodyJSON?["new_name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+             guard !newDisplayName.isEmpty else {
+@@ -820,9 +845,14 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+ 
+         // GET /api/skills & PUT /api/skills/toggle
+         if verb == "GET", path == "/api/skills" {
+-            let aid = query.first(where: { $0.name == "profile" })?.value
+             var params: [String: JSONValue] = [:]
+-            if let aid, !aid.isEmpty, aid != "all", aid != "default" { params["agentId"] = .string(aid) }
++            if let item = query.first(where: { $0.name == "profile" }) {
++                let aid = item.value ?? ""
++                guard OpenClawTranslation.validAgentID(aid) else {
++                    throw HTTPError(status: 400, body: "Invalid agent ID.")
++                }
++                params["agentId"] = .string(aid)
++            }
+             let skills = try await connection.request("skills.status", params: .object(params), timeout: dur)
+             return try OpenClawTranslation.skillsPayload(from: skills).encoded()
+         }
+@@ -842,8 +872,18 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         if verb == "GET", path == "/api/analytics/usage" {
+             let days = query.first(where: { $0.name == "days" })?.value.flatMap(Int.init) ?? 30
+             let range = days <= 7 ? "7d" : (days <= 30 ? "30d" : (days <= 90 ? "90d" : "1y"))
+-            let explicitAgent = query.first(where: { $0.name == "profile" })?.value
+-                .flatMap { ($0.isEmpty || $0 == "all" || $0 == "default") ? nil : $0 }
++            let aggregateScope = query.first(where: { $0.name == "scope" || $0.name == "agentScope" })?.value == "all"
++            let profileItem = aggregateScope ? nil : query.first(where: { $0.name == "profile" })
++            let explicitAgent: String?
++            if let profileItem {
++                let candidate = profileItem.value ?? ""
++                guard OpenClawTranslation.validAgentID(candidate) else {
++                    throw HTTPError(status: 400, body: "Invalid agent ID.")
++                }
++                explicitAgent = candidate
++            } else {
++                explicitAgent = nil
++            }
+ 
+             var costParams: [String: JSONValue] = ["days": .number(Double(days))]
+             var sessionsParams: [String: JSONValue] = ["range": .string(range), "limit": .number(1000)]
+@@ -892,7 +932,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         // Agent Workspace Files (/api/fs/default-cwd, /api/fs/list, /api/fs/read-text)
+         // Note: OpenClaw `agents.workspace.*` is intentionally read-only; `/api/fs/write-text` falls through to 404.
+         if verb == "GET", path == "/api/fs/default-cwd" {
+-            let agentId = resolveAgentId(from: query)
++            let agentId = try await resolveAgentId(from: query, timeout: dur)
+             var cwd = bridge.withLock { $0.workspaceByAgent[agentId] }
+             if cwd == nil {
+                 if let agents = try? await connection.request("agents.list", params: .object([:]), timeout: .seconds(8)) {
+@@ -904,7 +944,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         }
+ 
+         if verb == "GET", path == "/api/fs/list" {
+-            let agentId = resolveAgentId(from: query)
++            let agentId = try await resolveAgentId(from: query, timeout: dur)
+             let dir = query.first(where: { $0.name == "path" })?.value ?? ""
+             var params: [String: JSONValue] = ["agentId": .string(agentId), "limit": .number(200)]
+             if !dir.isEmpty, dir != "/" { params["path"] = .string(dir) }
+@@ -913,7 +953,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+         }
+ 
+         if verb == "GET", path == "/api/fs/read-text" {
+-            let agentId = resolveAgentId(from: query)
++            let agentId = try await resolveAgentId(from: query, timeout: dur)
+             let filePath = query.first(where: { $0.name == "path" })?.value ?? ""
+             let file = try await connection.request("agents.workspace.get", params: .object([
+                 "agentId": .string(agentId),
+@@ -1009,6 +1049,9 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+ 
+         case "profiles.configure":
+             if let agentId = RosterText.trimmed(params["name"]), !agentId.isEmpty {
++                guard OpenClawTranslation.validAgentID(agentId) else {
++                    throw RPCError(code: -32602, message: "Invalid agent ID.", data: nil)
++                }
+                 var updateParams: [String: JSONValue] = ["agentId": .string(agentId)]
+                 var hasRemoteChange = false
+                 if let displayName = RosterText.trimmed(params["ui_meta"]?["hermes-bots"]?["name"] ?? params["display_name"]), !displayName.isEmpty {
+@@ -1061,7 +1104,21 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+             )
+ 
+         case "session.create":
+-            let profile = params["profile"]?.string ?? bridge.withLock { $0.defaultAgentId }
++            let explicitProfile: String?
++            if let raw = params["profile"] {
++                guard let value = raw.string else {
++                    throw RPCError(code: -32602, message: "Invalid agent ID.", data: nil)
++                }
++                explicitProfile = value
++            } else {
++                explicitProfile = nil
++            }
++            let profile: String
++            do {
++                profile = try await resolveAgentId(from: [], explicit: explicitProfile, timeout: timeout)
++            } catch let err as HTTPError {
++                throw RPCError(code: err.status == 400 ? -32602 : -32603, message: err.body ?? "Couldn’t resolve the default Bot.", data: nil)
++            }
+             let title = params["title"]?.string
+             let mainKey = bridge.withLock { $0.mainKey }
+             var key: String
+@@ -1152,28 +1209,48 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+             return .object(["ok": .bool(true)])
+ 
+         case "image.attach_bytes":
+-            guard let sessionKey = params["session_id"]?.string,
++            guard let sessionKey = params["session_id"]?.string, !sessionKey.isEmpty,
+                   let b64 = params["content_base64"]?.string, !b64.isEmpty else {
+                 throw RPCError(code: -32602, message: "missing image bytes", data: nil)
+             }
+             let id = "att-\(UUID().uuidString.prefix(8).lowercased())"
+-            let mime = params["mime_type"]?.string ?? "image/jpeg"
+             let name = params["filename"]?.string ?? params["name"]?.string
++            let mime = params["mime_type"]?.string ?? params["mime"]?.string
++                ?? name.map(AttachmentSender.imageMime(name:))
++                ?? "image/jpeg"
+             bridge.withLock {
+                 $0.stagedAttachments[sessionKey, default: []].append(
+                     StagedAttachment(id: id, mimeType: mime, base64: b64, filename: name)
+                 )
+             }
+-            return .object(["id": .string(id), "attachment_id": .string(id), "ok": .bool(true)])
++            return .object([
++                "id": .string(id),
++                "attachment_id": .string(id),
++                "attached": .bool(true),
++                "path": .string(id),
++                "mime": .string(mime),
++                "ok": .bool(true),
++            ])
+ 
+         case "image.detach":
+-            if let sessionKey = params["session_id"]?.string {
+-                let targetId = params["id"]?.string ?? params["attachment_id"]?.string
+-                bridge.withLock {
++            if let sessionKey = params["session_id"]?.string, !sessionKey.isEmpty {
++                let targetId = params["path"]?.nonEmptyString
++                    ?? params["id"]?.nonEmptyString
++                    ?? params["attachment_id"]?.nonEmptyString
++                let clearAll = params["all"]?.bool == true
++                bridge.withLock { state in
+                     if let targetId {
+-                        $0.stagedAttachments[sessionKey]?.removeAll { $0.id == targetId }
+-                    } else {
+-                        $0.stagedAttachments.removeValue(forKey: sessionKey)
++                        state.stagedAttachments[sessionKey]?.removeAll { $0.id == targetId }
++                        state.reservedAttachments[sessionKey]?.remove(targetId)
++                        if state.stagedAttachments[sessionKey]?.isEmpty == true {
++                            state.stagedAttachments.removeValue(forKey: sessionKey)
++                        }
++                        if state.reservedAttachments[sessionKey]?.isEmpty == true {
++                            state.reservedAttachments.removeValue(forKey: sessionKey)
++                        }
++                    } else if clearAll {
++                        state.stagedAttachments.removeValue(forKey: sessionKey)
++                        state.reservedAttachments.removeValue(forKey: sessionKey)
+                     }
+                 }
+             }
+@@ -1183,19 +1260,100 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+             guard let sessionKey = params["session_id"]?.string, !sessionKey.isEmpty else {
+                 throw RPCError(code: -32602, message: "missing session_id", data: nil)
+             }
+-            var attachments = params["attachments"]?.array ?? []
+-            let staged = bridge.withLock { $0.stagedAttachments.removeValue(forKey: sessionKey) ?? [] }
+-            for photo in staged {
+-                var attachment: [String: JSONValue] = [
+-                    "type": "image", "mimeType": .string(photo.mimeType), "content": .string(photo.base64)
+-                ]
+-                if let name = photo.filename { attachment["fileName"] = .string(name) }
+-                attachments.append(.object(attachment))
++            let hasExplicitAttachments = params["attachments"] != nil
++            let explicitRequested: [JSONValue]?
++            if hasExplicitAttachments {
++                guard let array = params["attachments"]?.array else {
++                    throw RPCError(code: -32602, message: "Invalid attachments list.", data: nil)
++                }
++                explicitRequested = array
++            } else {
++                explicitRequested = nil
++            }
++            let (attachments, reservedIDs): ([JSONValue], Set<String>) = try bridge.withLock { state in
++                let available = state.stagedAttachments[sessionKey] ?? []
++                let byID = Dictionary(uniqueKeysWithValues: available.map { ($0.id, $0) })
++                let alreadyReserved = state.reservedAttachments[sessionKey] ?? []
++                var merged: [JSONValue] = []
++                var picked = Set<String>()
++                func encode(_ photo: StagedAttachment) -> JSONValue {
++                    var attachment: [String: JSONValue] = [
++                        "type": "image", "mimeType": .string(photo.mimeType), "content": .string(photo.base64)
++                    ]
++                    if let name = photo.filename { attachment["fileName"] = .string(name) }
++                    return .object(attachment)
++                }
++                if let requested = explicitRequested {
++                    for item in requested {
++                        guard let obj = item.object else {
++                            throw RPCError(code: -32602, message: "Invalid attachment entry.", data: nil)
++                        }
++                        var presentRefs: [String] = []
++                        for key in ["path", "id", "attachment_id"] where obj[key] != nil {
++                            guard let value = obj[key]?.nonEmptyString else {
++                                throw RPCError(code: -32602, message: "Malformed attachment reference.", data: nil)
++                            }
++                            presentRefs.append(value)
++                        }
++                        if Set(presentRefs).count > 1 {
++                            throw RPCError(code: -32602, message: "Malformed or conflicting attachment reference.", data: nil)
++                        }
++                        if obj["content"] != nil {
++                            let mime = obj["mimeType"]?.nonEmptyString ?? obj["mime"]?.nonEmptyString
++                            let validType = obj["type"] == nil || obj["type"]?.string == "image"
++                            guard obj["content"]?.nonEmptyString != nil, mime != nil, validType else {
++                                throw RPCError(code: -32602, message: "Invalid inline attachment.", data: nil)
++                            }
++                            merged.append(item)
++                        } else {
++                            guard let ref = presentRefs.first else {
++                                throw RPCError(code: -32602, message: "Malformed or conflicting attachment reference.", data: nil)
++                            }
++                            guard let photo = byID[ref], !alreadyReserved.contains(photo.id), picked.insert(photo.id).inserted else {
++                                throw RPCError(code: -32602, message: "Staged attachment is unavailable or already being sent.", data: nil)
++                            }
++                            merged.append(encode(photo))
++                        }
++                    }
++                } else {
++                    for photo in available where !alreadyReserved.contains(photo.id) && picked.insert(photo.id).inserted {
++                        merged.append(encode(photo))
++                    }
++                }
++                if !picked.isEmpty {
++                    state.reservedAttachments[sessionKey, default: []].formUnion(picked)
++                }
++                return (merged, picked)
+             }
+             let send = OpenClawTranslation.chatSendParams(session: sessionKey, prompt: params, attachments: attachments)
+-            let res = try await connection.request("chat.send", params: send, timeout: timeout)
+-            if let runId = res["runId"]?.nonEmptyString {
+-                bridge.withLock { $0.chat.acknowledge(runId, session: sessionKey) }
++            let res: JSONValue
++            do {
++                res = try await connection.request("chat.send", params: send, timeout: timeout)
++            } catch {
++                if !reservedIDs.isEmpty {
++                    bridge.withLock { state in
++                        state.reservedAttachments[sessionKey]?.subtract(reservedIDs)
++                        if state.reservedAttachments[sessionKey]?.isEmpty == true {
++                            state.reservedAttachments.removeValue(forKey: sessionKey)
++                        }
++                    }
++                }
++                throw error
++            }
++            bridge.withLock { state in
++                if !reservedIDs.isEmpty {
++                    state.stagedAttachments[sessionKey]?.removeAll { reservedIDs.contains($0.id) }
++                    if state.stagedAttachments[sessionKey]?.isEmpty == true {
++                        state.stagedAttachments.removeValue(forKey: sessionKey)
++                    }
++                    state.reservedAttachments[sessionKey]?.subtract(reservedIDs)
++                    if state.reservedAttachments[sessionKey]?.isEmpty == true {
++                        state.reservedAttachments.removeValue(forKey: sessionKey)
++                    }
++                }
++                if let runId = res["runId"]?.nonEmptyString {
++                    state.chat.acknowledge(runId, session: sessionKey)
++                }
+             }
+             return .object([
+                 "ok": .bool(true),
+@@ -1520,7 +1678,10 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+             }
+         }
+         bridge.withLock {
+-            if let d = agents["defaultId"]?.string, !d.isEmpty { $0.defaultAgentId = d }
++            if let d = agents["defaultId"]?.string, OpenClawTranslation.validAgentID(d) {
++                $0.defaultAgentId = d
++                $0.defaultAgentHydrated = true
++            }
+             if let m = agents["mainKey"]?.string, !m.isEmpty { $0.mainKey = m }
+             if !visibleAgents.isEmpty { $0.knownAgentIds = visibleAgents }
+             for (k, v) in workspaces { $0.workspaceByAgent[k] = v }
+diff --git a/HermesKit/OpenClaw/OpenClawNativeRPC.swift b/HermesKit/OpenClaw/OpenClawNativeRPC.swift
+index e7eb861..f02be7f 100644
+--- a/HermesKit/OpenClaw/OpenClawNativeRPC.swift
++++ b/HermesKit/OpenClaw/OpenClawNativeRPC.swift
+@@ -201,12 +201,16 @@ nonisolated protocol OpenClawNativeRPC: GatewayClient {
+ 
+     /// Ed25519 device ID (`sha256(publicKey)`) of this HQ client instance, used to mark self rows safely.
+     var openClawSelfDeviceId: String { get }
++
++    /// Opens a live-surface WebSocket bound to this client’s TLS pinning policy.
++    func liveSocket(_ request: URLRequest) throws -> URLSessionWebSocketTask
+ }
+ 
+ nonisolated extension OpenClawNativeRPC {
+     var openClawAccessHeaders: [String: String] { [:] }
+     var openClawDefaultSessionKey: String { "agent:main:main" }
+     var openClawSelfDeviceId: String { "" }
++    func liveSocket(_ request: URLRequest) throws -> URLSessionWebSocketTask { throw GatewayFailure.connectionChanged }
+ }
+ 
+ nonisolated extension GatewayClient {
+@@ -259,8 +263,8 @@ nonisolated extension GatewayClient {
+     }
+ 
+     func openClawLiveSocket(_ request: URLRequest) throws -> URLSessionWebSocketTask {
+-        guard let gateway = self as? OpenClawGatewayClient else { throw GatewayFailure.connectionChanged }
+-        return try gateway.liveSocket(request)
++        guard let native = self as? any OpenClawNativeRPC else { throw GatewayFailure.connectionChanged }
++        return try native.liveSocket(request)
+     }
+ 
+     /// Configured HTTP access headers for gateway HTTP/WebView/download routes.
+diff --git a/HermesKit/OpenClaw/OpenClawTranslation.swift b/HermesKit/OpenClaw/OpenClawTranslation.swift
+--- a/HermesKit/OpenClaw/OpenClawTranslation.swift
++++ b/HermesKit/OpenClaw/OpenClawTranslation.swift
+@@ -37,6 +37,11 @@ nonisolated enum OpenClawTranslation {
+         let suffix = trimmedMain.isEmpty ? "main" : trimmedMain
+         if suffix.hasPrefix("agent:") { return suffix }
+         return "agent:\(agentId):\(suffix)"
+     }
++
++    // Validate before case folding. Truncating or rewriting a selector can target another agent.
++    static func validAgentID(_ id: String) -> Bool {
++        id.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z"#, options: .regularExpression) != nil
++    }
+ 
+     // MARK: agents.list + sessions.list -> profiles.list
+diff --git a/HermesKit/Pages/More/MoreSearch.swift b/HermesKit/Pages/More/MoreSearch.swift
+index 41e2ec1..43fefaa 100644
+--- a/HermesKit/Pages/More/MoreSearch.swift
++++ b/HermesKit/Pages/More/MoreSearch.swift
+@@ -92,7 +92,8 @@ nonisolated enum MoreSearch {
+         "openclaw-workboard": ["workboard", "kanban", "board", "cards", "tasks", "sessions board"],
+         "openclaw-dashboards": ["dashboards", "widgets", "boards", "progress cards"],
+         "openclaw-live": ["terminal", "browser", "desktop", "shell", "screencast", "live workspace"],
+-        "openclaw-systems": ["systems", "cloud workers", "crabbox", "worktrees", "backup", "storage", "portals", "environments"],
++        "openclaw-systems": ["systems", "cloud workers", "crabbox", "worktrees", "backup", "storage", "environments"],
++        "openclaw-portals": ["portals", "preview", "localhost", "web app", "port", "tunnel"],
+         "openclaw-custodian": ["custodian", "ask openclaw", "system agent", "assistant", "changes"],
+         "openclaw-dreaming": ["dreaming", "dreams", "dream diary", "sleep", "consolidate", "memory health", "embeddings"],
+         "openclaw-activity": ["activity", "audit", "runs", "suggestions", "timeline"],
+diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/SettingsSearch.swift
+index 8eb5c38..e006a85 100644
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -499,7 +499,7 @@ nonisolated enum SettingsSearch {
+               keywords: ["activity", "audit", "runs", "suggestions", "timeline"],
+               target: .root("openclaw:activity"), isPage: true),
+         .init(id: "openclaw:systems", label: OpenClawPageTitle.systems, context: "Skills, Plugins & Tools",
+-              keywords: ["systems, workers & worktrees", "systems", "cloud workers", "crabbox", "worktrees", "backup", "storage", "portals", "environments"],
++              keywords: ["systems, workers & worktrees", "systems", "cloud workers", "crabbox", "worktrees", "backup", "storage", "environments"],
+               target: .root("openclaw:systems"), isPage: true),
+         .init(id: "openclaw:portals", label: OpenClawPageTitle.portals, context: "Skills, Plugins & Tools",
+               keywords: ["portals", "preview", "localhost", "web app", "port", "tunnel"],

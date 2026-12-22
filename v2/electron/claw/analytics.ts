@@ -56,6 +56,23 @@ export function reportQuery(q:ReportRequest,now=new Date()):Data {
   return params
 }
 
+const usageAliases:Record<string,string>={
+  inputTokens:'input',
+  outputTokens:'output',
+  tokens:'totalTokens',
+  cost:'totalCost',
+}
+const usageKeys=['inputTokens','input','outputTokens','output','cacheRead','cacheWrite','tokens','totalTokens','cost','totalCost','messages','toolCalls','errors']
+const moneyKeys=new Set(['cost','totalCost'])
+function assignUsage(target:Data,source:Data) {
+  for(const key of usageKeys) {
+    const value=moneyKeys.has(key)?number(source[key]):count(source[key])
+    if(value===undefined)continue
+    target[usageAliases[key]??key]=value
+  }
+  return target
+}
+
 function amounts(d:Data) {
   const input=count(d.input??d.inputTokens),output=count(d.output??d.outputTokens)
   const cacheRead=count(d.cacheRead),cacheWrite=count(d.cacheWrite)
@@ -75,10 +92,7 @@ function usageDays(data:Data,agg:Data,charges?:Data) {
       const date=day(entry.date)
       if(!date)continue
       const prev=days.get(date)??{}
-      for(const key of ['input','output','cacheRead','cacheWrite','totalTokens','tokens','cost','totalCost','messages','toolCalls','errors']) {
-        if(number(entry[key])!==undefined)prev[key]=entry[key]
-      }
-      days.set(date,prev)
+      days.set(date,assignUsage(prev,entry))
     }
   }
   return [...days].sort(([a],[b])=>a.localeCompare(b)).map(([date,d])=>({
@@ -153,8 +167,10 @@ function parseSession(row:Data,request:ReportRequest,links:Receipt['links']) {
     ...rows(u.dailyMessageCounts).map(r=>day(r.date))].filter(validDay))
   const ordinary=ordinaryChat({source:sessionSource(row,key),id:key})
   if(sessionOf(key,agent)&&!computing)links.set(id,{key,agentId:agent,ordinary,sessionId})
+  const prefix='agent:'+agent+':'
   return {
-    id,key,agent,computing,inspectable:links.has(id),label:clean(row.label)||clean(key.slice(('agent:'+agent+':').length))||clean(key),
+    id,key,agent,computing,inspectable:links.has(id),
+    label:clean(row.label)||clean(key.startsWith(prefix)?key.slice(prefix.length):key)||clean(key),
     model:clean(row.model??row.modelOverride),provider:clean(row.modelProvider??row.providerOverride),channel:clean(row.channel),
     ...amounts(u),messages:count(at(u,'messageCounts','total')),errors:count(at(u,'messageCounts','errors')),
     toolCalls:count(at(u,'toolUsage','totalCalls')),tools:rows(at(u,'toolUsage','tools')).map(t=>clean(t.name)).filter(Boolean),
@@ -186,7 +202,7 @@ function normalize(request:ReportRequest,data:Data,charges:Data|undefined,links:
   const messages=record(agg.messages), tools=record(agg.tools), latency=record(agg.latency)
   const cache=record(data.cacheStatus??agg.cacheStatus)
   const daily=usageDays(data,agg,charges)
-  const totals=amounts({...record(data.totals),...record(charges?.totals)})
+  const totals=amounts(assignUsage(assignUsage({},record(data.totals)),record(charges?.totals)))
   for(const k of ['input','output','cacheRead','cacheWrite','tokens','cost'] as const)
     totals[k]??=sum(daily.map(d=>d[k]))
   const creators=identities(agg.byCreator)
@@ -269,7 +285,7 @@ export class ClawAnalytics {
     })
     const logs=rows(history?.logs).slice(-50).flatMap(d=>{
       const role=text(d.role)
-      if(!['user','assistant'].includes(role)||d.hidden===true||d.internal===true)return []
+      if(!['user','assistant'].includes(role)||d.hidden===true||d.internal===true||record(d.__openclaw).silentTurnActivity===true)return []
       const content=safe(messageText(d,role==='user'),16000)
       return content?[{role,content,tokens:count(d.tokens),cost:number(d.cost)}]:[]
     })

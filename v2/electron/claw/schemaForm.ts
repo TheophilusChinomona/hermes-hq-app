@@ -1,6 +1,6 @@
 import { record } from '../../src/shared/identity'
 import { config, patch } from './config'
-import { at, numberField, parts, pathPatch, pick, safe, sensitive, strings, text, textField, toggle, validKey, type Data } from './fields'
+import { at, numberField, parts, pathPatch, pick, safe, sensitive, sensitiveEnv, strings, text, textField, toggle, validKey, type Data } from './fields'
 import { row, screen, type Page, type Screen } from './page'
 
 function field(schema: Data, current: unknown, title: string) {
@@ -75,7 +75,7 @@ export function environment(p: Page, env: unknown) {
   const entries = Object.entries({...record(env), ...record(at(env,'vars'))})
     .filter(([key,value])=>/^[a-z][a-z0-9_]*$/i.test(key) && typeof value === 'string')
   p.group('Environment',entries.map(([key,value])=>{
-    const visible = !sensitive(key) && !/key|auth|cert|pass|private|signing|jwt|webhook/i.test(key) &&
+    const visible = !sensitiveEnv(key) &&
       safe(value) === value && !/redacted|^[*•]+$/i.test(String(value))
     return row(key,visible ? 'Value hidden' : 'Protected',
       visible && !!p.host.reveal && p.edit('Show ' + key,'config.get',[],

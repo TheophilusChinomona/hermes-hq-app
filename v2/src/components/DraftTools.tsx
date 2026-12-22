@@ -1,27 +1,29 @@
 import {useLayoutEffect,useRef,useState,type RefObject} from 'react'
 import {Link2,X} from 'lucide-react'
 import {Button,Dialog} from './ui'
-import {get,openWebLink,toast,update} from '../store'
-import {draftURL,shortLink,splitLinks,uniqueLinks} from '../shared/draftLinks'
+import {addLink,canEditDraft,get,openWebLink,toast,useHQ} from '../store'
+import {draftURL,shortLink,splitLinks} from '../shared/draftLinks'
 
 export function AddLink({chatKey,close}:{chatKey:string;close:()=>void}){
  const [text,write]=useState('')
+ const locked=useHQ(s=>!canEditDraft(s.host,s.threads[chatKey]))
  const url=draftURL(text)
  const invalid=text.trim()&&!url
  return <Dialog header label="Add link" onClose={close}
    footer={<><button className="secondary" onClick={close}>Cancel</button>
-   <button className="primary" form="draft-link" type="submit" disabled={!url}>Attach</button></>}>
+   <button className="primary" form="draft-link" type="submit" disabled={!url||locked}>Attach</button></>}>
   <form id="draft-link" className="dialog-body link-form" onSubmit={e=>{
      e.preventDefault()
-     const thread=get().threads[chatKey]
+     const state=get(), thread=state.threads[chatKey]
      if(!url||!thread)return
+     if(!canEditDraft(state.host,thread))return toast('This chat is read-only.')
      if(thread.submitting)return toast('Wait for this message to finish sending.')
-     try {update(chatKey,{links:uniqueLinks([...(thread.links??[]),url])});close()}catch(error){toast(error)}
+     try {if(addLink(url,chatKey))close()}catch(error){toast(error)}
    }}>
    <input className="field" data-focus inputMode="url" aria-label="Web address" placeholder="https://example.com/post" spellCheck={false}
-     maxLength={8192} autoComplete="off" value={text} onChange={e=>write(e.target.value)}
+     maxLength={8192} autoComplete="off" value={text} disabled={locked} onChange={e=>write(e.target.value)}
      aria-invalid={!!invalid} aria-describedby="link-explanation"/>
-   <p className="hint" id="link-explanation">{invalid?'Use an http or https address without a username or password.':'The link will be included in your next message.'}</p>
+   <p className="hint" id="link-explanation">{locked?'This chat is read-only.':invalid?'Use an http or https address without a username or password.':'The link will be included in your next message.'}</p>
   </form>
  </Dialog>
 }

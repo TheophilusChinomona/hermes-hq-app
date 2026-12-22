@@ -33,3 +33,4 @@ export const pageSymbols = pages.map(([key, title]): [string, string] => [key, t
 export const workSymbols = symbols.map(([key, title]): [string, string] =>
   [key, ({ 'star.fill': 'Star', 'bolt.fill': 'Bolt', 'heart.fill': 'Heart', 'sun.max.fill': 'Sun' } as Record<string, string>)[key] || title])
 export const workIcons = new Map(symbols.map(([key, , icon]) => [key, icon]))
+workIcons.set('gauge.with.dots.needle.33percent', Gauge)

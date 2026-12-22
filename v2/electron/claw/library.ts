@@ -37,6 +37,8 @@ function fileName(path: string) {
   return path
 }
 const maxText = 128000
+const nonText = (file: Data) => !!file.encoding && file.encoding !== 'utf8'
+const missingContent = (file: Data) => typeof file.content !== 'string'
 const canEditText = (content: string) =>
   content === safe(content, maxText) && !/__openclaw_redacted__|\[redacted\]/i.test(content)
 const contentField = (value = '') =>
@@ -67,7 +69,7 @@ function editFiles(p: Page, entry: Data, content: string, files: Data[], editabl
     supports.every((path) => !!path && safe(path) === path) &&
     new Set(supports).size === files.length
   const editor = (file?: Data) => {
-    if (!enabled || (file && !canEditText(string(file.content)))) return
+    if (!enabled || (file && (nonText(file) || missingContent(file) || !canEditText(file.content as string)))) return
     const name = text(file?.path)
     return p.operation(
       file ? 'Edit file' : 'Add support file',
@@ -112,9 +114,20 @@ function editFiles(p: Page, entry: Data, content: string, files: Data[], editabl
     'Support files',
     files.map((file) => {
       const name = text(file.path)
+      const binary = nonText(file)
+      const unavailable = !binary && missingContent(file)
       return body(
-        parts(name, file.executable ? 'Executable' : ''),
-        string(file.content) || 'Empty file',
+        parts(
+          name,
+          file.executable ? 'Executable' : '',
+          binary ? 'Non-text file (' + text(file.encoding) + ')' : '',
+          unavailable ? 'Content unavailable' : '',
+        ),
+        binary
+          ? 'Non-text content cannot be edited here.'
+          : unavailable
+            ? 'File content is unavailable and cannot be edited here.'
+            : (file.content as string) || 'Empty file',
         editor(file),
         enabled &&
           p.operation(

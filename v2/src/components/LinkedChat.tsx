@@ -142,6 +142,8 @@ function MainChat({
       })
     })
     openSide(false)
+    operating.current = null
+    wait(false)
     show(undefined)
     record(undefined)
     takes.current.clear()
@@ -224,8 +226,10 @@ function MainChat({
       if (request.action === 'memo') throw err
       if (current.current === token) fail(errorText(err))
     } finally {
-      operating.current = null
-      wait(false)
+      if (current.current === token) {
+        operating.current = null
+        wait(false)
+      }
     }
   }
   const files = view?.attachments ?? []
@@ -404,7 +408,7 @@ function MainChat({
                     plain
                     icon={MessageSquareText}
                     label="Side Chat"
-                    disabled={busy || !!sending || !!recorder}
+                    disabled={busy || !!sending || !!recorder || !!view.disconnected}
                     onClick={() => {
                       openSide(!side)
                       if (!side) void act({ action: 'side', request: { action: 'history' } })
@@ -521,7 +525,7 @@ function MainChat({
                     icon={Plus}
                     size={20}
                     label="Attach files"
-                    disabled={!view?.writable || busy || !!sending}
+                    disabled={!ready || busy || !!sending}
                     onClick={() => void act({ action: 'pick' })}
                   />
                   <textarea
@@ -816,11 +820,14 @@ function LinkedControls({
             <button
               className="link"
               disabled={busy}
-              onClick={() =>
-                confirm === state.revision
-                  ? void act({ action: 'side', request: { action: 'clear', revision: confirm } })
-                  : review(state.revision)
-              }
+              onClick={() => {
+                if (confirm === state.revision) {
+                  review('')
+                  void act({ action: 'side', request: { action: 'clear', revision: state.revision } })
+                } else {
+                  review(state.revision)
+                }
+              }}
             >
               {confirm === state.revision ? 'Confirm clear' : 'Clear Side Chat'}
             </button>

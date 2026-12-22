@@ -4,14 +4,16 @@ import { windowHidden } from '../windowVisibility'
 import {ProtectedReport} from './ProtectedReport'
 import {NativeTile,describeCard} from './NativeTile'
 import {TileFeedback} from './TileFeedback'
+import { EmailTile } from './EmailTile'
 import {embeddedData,useTileData} from './tileData'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { legacyTileFace } from '../shared/dashboard'
 import {tileIntent} from '../shared/tileIntent'
 import {placeTone} from '../icons/catalog'
 import {keyFor,errorText} from '../shared/identity'
 import { startDraft, useHQ, get, toast,quickSend } from '../store'
 import { Copy, Download, Share, FileText, Globe, Image, LayoutDashboard, RefreshCw } from 'lucide-react'
-import { tileName, webLink, type Tile } from '../shared/tiles'
+import { tileName, tileOwner, tileReference, tileSource, webLink, type Tile } from '../shared/tiles'
 import { Button, Feedback, Spinner } from './ui'
 
 // A template's document is inert. Keep styles and static markup, strip active
@@ -22,9 +24,21 @@ export function staticPage(source: string) {
   const root = template.content
   if(root.querySelector('[data-hq-field]')&&!root.querySelector('script#hq-tile'))embeddedData(root,'Tile')
   const seconds = Number(root.querySelector('meta[name="hq-tile-refresh"]')?.getAttribute('content'))
+  const scripted = Array.from(root.querySelectorAll('script')).some(
+    (script) =>
+      /^(?:module|(?:text|application)\/(?:java|ecma)script)?$/i.test(script.type.trim()) &&
+      !script.src && script.textContent?.trim(),
+  )
+  const hasContent = root.querySelector('img,svg > *,video,button,input,select,textarea,[data-hermes-send]')
   const remove =
     'script,iframe,frame,object,embed,link,meta,base,template,form,input,textarea,video,audio,source,foreignObject,animate,animateMotion,animateTransform,set'
   root.querySelectorAll(remove).forEach((el) => el.remove())
+  let needsRun = false
+  if (scripted && !hasContent) {
+    const visible = root.cloneNode(true) as DocumentFragment
+    visible.querySelectorAll('style,title,[hidden]').forEach((el) => el.remove())
+    needsRun = !!root.querySelector('canvas,svg:empty') || /^(?:loading(?:\s+(?:tile|data))?[. …]*)?$/i.test(visible.textContent?.trim() || '')
+  }
   const actions:{label:string;text:string;refresh?:boolean}[]=[]
   for(const el of root.querySelectorAll('[data-hq-control]'))el.removeAttribute('data-hq-control')
   for(const el of root.querySelectorAll('button,a,[role=button],[data-hermes-send]')){
@@ -60,6 +74,7 @@ export function staticPage(source: string) {
   return {
     text,
     actions,
+    needsRun,
     seconds: Number.isFinite(seconds) && seconds > 0 ? Math.max(30, Math.min(86400, seconds)) : 0,
   }
 }
@@ -67,7 +82,15 @@ export function staticPage(source: string) {
 export type TileReading={checked?:number;error?:string;summary?:string;live?:boolean;asOf?:string;seconds?:number}
 export function TilePreview({ pin, full = false,protect,reportState }: { pin: Tile; full?: boolean;protect?:(kind?:string)=>void;reportState?:(s:TileReading)=>void }) {
   const [feedback,ask]=useState(false)
-  const [editing,block]=useState(false)
+  const [commenting,block]=useState(false)
+  const [mailSection, activateMail] = useState<number>()
+  const selectingMail = mailSection !== undefined
+  const editing = commenting || selectingMail
+  useLayoutEffect(() => {
+    if (!selectingMail || !protect) return
+    protect('email selection')
+    return () => protect()
+  }, [selectingMail, protect])
   const [target,select]=useState('')
   const area = useRef<HTMLDivElement>(null)
   const bot = useHQ((s) => full && s.bots.find((b) => b.id === pin.profile && !b.members))
@@ -81,6 +104,7 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
   const pending=useRef(false)
   const apple=useHQ(s=>s.host?.platform==='darwin')
   const writable=useHQ(s=>s.status==='online'&&!s.host?.readOnly)
+  const gateway = useHQ(s => s.host?.gatewayId)
   const running=useHQ(s=>{
     const t=s.threads[keyFor(pin.profile)]
     return !!t&&(t.running||!!t.submitting||!!t.prompts.length||!!t.readonly)
@@ -95,6 +119,8 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
         : undefined,
     [preview,data],
   )
+  const face = useMemo(() => !full && page?.needsRun && preview?.data && fitsPage(preview.data)
+    ? legacyTileFace(preview.data, tileName(pin)) : undefined, [full, page, preview, pin])
   const [approval, approve] = useState<{ identity: string; source: string }>()
   const identity = JSON.stringify([pin.profile,pin.id,pin.value,pin.pinnedAt])
   const source = full && page && !result.error && preview?.data && fitsPage(preview.data) ? preview.data : undefined
@@ -175,6 +201,33 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
       report('Updating with '+bot.name+'…')
     }catch(e){fail(errorText(e))}finally{clear();submitLock.current=false;send(false)}
   }
+  async function reviewMail(draft: string, signal: AbortSignal) {
+    if (!protect || !preview || !area.current) return
+    const board = await window.hq.call('tiles', { action: 'list' })
+    const approved = () => {
+      const state = get()
+      return (
+        !signal.aborted && area.current && state.workspace?.page === 'tiles' &&
+        state.host?.gatewayId === gateway && !state.host?.readOnly &&
+        state.status === 'online' && !state.discardWork &&
+        !state.prefs.hiddenArtifacts.includes(JSON.stringify([pin.profile, pin.value])) &&
+        state.prefs.tilePreviews.includes(board.previewKeys[pin.id]) &&
+        tileOwner(state.bots, pin.profile, board)
+      )
+    }
+    const source = tileSource(pin)
+    if (!approved() || !board.pins.some((p) => tileSource(p) === source))
+      throw Error('This tile is unavailable. Reopen it to check the source.')
+    const latest = await window.hq.call('tilePreview', tileReference(pin))
+    if (!approved() || latest.type !== 'text' || latest.data !== preview.data)
+      throw Error('The tile changed. Clear your selection and refresh before trying again.')
+    protect()
+    startDraft(pin.profile, draft)
+    if (get().workspace?.page === 'tiles') {
+      protect('email selection')
+      throw Error(get().notice || 'Finish your current draft first.')
+    }
+  }
   async function snapshot(mode:'copy'|'save'|'share'){
     if(!area.current)return
     const {x,y,width,height}=area.current.getBoundingClientRect()
@@ -190,8 +243,35 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
   let view
   if (result.error && !preview) view = full ? <Feedback {...result} /> : <small>Preview unavailable</small>
   else if (!preview) view = <Spinner />
-  else if(data) view=<NativeTile data={data} full={full} comment={full&&bot&&writable&&protect?name=>{ask(true);select(name)}:undefined}/>
+  else if (data) view = (
+    <NativeTile
+      data={data}
+      full={full}
+      comment={full && bot && writable && protect && !selectingMail ? name => { ask(true); select(name) } : undefined}
+      email={
+        full && bot && !bot.hidden && protect && writable && !feedback && !result.error
+          ? (card, index) => (
+              <EmailTile
+                key={JSON.stringify([gateway, tileSource(pin), card])}
+                card={card}
+                index={index}
+                bot={bot.name}
+                activate={activateMail}
+                review={reviewMail}
+                disabled={result.loading || (selectingMail && mailSection !== index)}
+              />
+            )
+          : undefined
+      }
+    />
+  )
   else if (interactive) view = <InlinePage source={source} name={tileName(pin)} />
+  else if (page?.needsRun && preview.data && fitsPage(preview.data))
+    view = full ? <small>Run this interactive tile to see its contents.</small> : (
+      <InlinePage key={preview.data} source={preview.data} name={tileName(pin)}
+        previewFallback={face ? <NativeTile data={{ cards: [face], seconds: 0 }} full={false} /> :
+          <small>{tileName(pin)} · Open to run</small>} />
+    )
   else if (page)
     view = (
       <iframe
@@ -277,7 +357,7 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
         </small>
          {!interactive&&bot&&protect&&writable&&!candidate&&!sending&&!sent&&(data||page)&&
           <button className="secondary" aria-pressed={feedback} disabled={editing} onClick={()=>{ask(!feedback);select('')}}>{feedback?'Close comments':'Ask Bot'}</button>}
-        {preview&&!result.error&&<>
+        {preview&&!result.error&&!selectingMail&&<>
           {data&&<ProtectedReport area={area}/>}
           <Button icon={Copy} plain label="Copy tile as image" disabled={result.loading} onClick={()=>void snapshot('copy')}/>
           <Button icon={Download} plain label="Save tile as PNG" disabled={result.loading} onClick={()=>void snapshot('save')}/>

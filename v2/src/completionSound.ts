@@ -144,58 +144,81 @@ export function shouldPlayCue(chat: string, now: number) {
   if (last.size > 64) for (const [key, time] of last) if (now - time >= 2000) last.delete(key)
   return true
 }
-export async function playCompletionSound(sound: string) {
+export const defaultCueVolume = 65
+export function cueVolume(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.min(100, Math.round(value))) : defaultCueVolume
+}
+
+// Measure the mixed waveform, including overlapping voices and noise. Leave
+// headroom at maximum volume and keep the original envelope of every preset.
+export function cueGain(samples: Float32Array, volume: number) {
+  let peak = 0
+  for (const sample of samples) peak = Math.max(peak, Math.abs(sample))
+  return peak > 0 ? (0.7 * cueVolume(volume)) / (100 * peak) : 0
+}
+async function renderCue(notes: Note[], sampleRate: number) {
+  const length = Math.max(...notes.map(([start, , duration]) => start + duration))
+  const context = new OfflineAudioContext(1, Math.ceil(sampleRate * length), sampleRate)
+  for (const [delay, hz, duration, peak, attack, to, wave] of notes) {
+    const start = delay,
+      end = start + duration
+    const gain = context.createGain()
+    gain.gain.setValueAtTime(0, start)
+    gain.gain.linearRampToValueAtTime(peak, start + attack)
+    gain.gain.exponentialRampToValueAtTime(0.0001, end)
+    gain.connect(context.destination)
+    let source: AudioScheduledSourceNode
+    if (wave === 'air') {
+      const noise = context.createBufferSource(),
+        filter = context.createBiquadFilter()
+      const buffer = context.createBuffer(
+        1,
+        Math.ceil(context.sampleRate * duration),
+        context.sampleRate,
+      )
+      const samples = buffer.getChannelData(0)
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
+      noise.buffer = buffer
+      filter.type = 'bandpass'
+      filter.frequency.setValueAtTime(hz, start)
+      if (to) filter.frequency.exponentialRampToValueAtTime(to, end)
+      noise.connect(filter).connect(gain)
+      source = noise
+    } else {
+      const tone = context.createOscillator()
+      tone.type = wave || 'sine'
+      tone.frequency.setValueAtTime(hz, start)
+      if (to) tone.frequency.exponentialRampToValueAtTime(to, end)
+      tone.connect(gain)
+      source = tone
+    }
+    source.start(start)
+    source.stop(end)
+  }
+  return context.startRendering()
+}
+
+export async function playCompletionSound(sound: string, volume = defaultCueVolume) {
   const notes: Note[] | undefined =
     sound === 'bell' || sound === 'soft'
       ? [[0, sound === 'bell' ? 880 : 523, 0.34, 0.065, 0.012]]
       : presets[Number(sound) - 1]?.[1]
-  if (!notes) return
+  if (!notes || !cueVolume(volume)) return
+  // Render before opening the output device. Web Audio resamples on playback.
+  const buffer = await renderCue(notes, 48000)
   const context = new AudioContext()
   try {
     await context.resume()
-    const now = context.currentTime
-    await Promise.all(
-      notes.map(
-        ([delay, hz, duration, peak, attack, to, wave]) =>
-          new Promise<void>((resolve) => {
-            const start = now + delay,
-              end = start + duration
-            const gain = context.createGain()
-            gain.gain.setValueAtTime(0, start)
-            gain.gain.linearRampToValueAtTime(peak, start + attack)
-            gain.gain.exponentialRampToValueAtTime(0.0001, end)
-            gain.connect(context.destination)
-            let source: AudioScheduledSourceNode
-            if (wave === 'air') {
-              const noise = context.createBufferSource(),
-                filter = context.createBiquadFilter()
-              const buffer = context.createBuffer(
-                1,
-                Math.ceil(context.sampleRate * duration),
-                context.sampleRate,
-              )
-              const samples = buffer.getChannelData(0)
-              for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
-              noise.buffer = buffer
-              filter.type = 'bandpass'
-              filter.frequency.setValueAtTime(hz, start)
-              if (to) filter.frequency.exponentialRampToValueAtTime(to, end)
-              noise.connect(filter).connect(gain)
-              source = noise
-            } else {
-              const tone = context.createOscillator()
-              tone.type = wave || 'sine'
-              tone.frequency.setValueAtTime(hz, start)
-              if (to) tone.frequency.exponentialRampToValueAtTime(to, end)
-              tone.connect(gain)
-              source = tone
-            }
-            source.onended = () => resolve()
-            source.start(start)
-            source.stop(end)
-          }),
-      ),
-    )
+    const gain = context.createGain()
+    gain.gain.value = cueGain(buffer.getChannelData(0), volume)
+    const source = context.createBufferSource()
+    source.buffer = buffer
+    source.connect(gain).connect(context.destination)
+    await new Promise<void>((resolve) => {
+      source.onended = () => resolve()
+      source.start()
+    })
   } finally {
     await context.close()
   }

@@ -519,6 +519,7 @@ export class ChatBrowser {
       case 'share':{
         const owner=this.scopes.get(tab.scope)?.owner
         if(q.enabled&&(!tab.token||web.isCrashed()||tab.preview||!owner?.sid||tab.detached||web.isLoadingMainFrame()||web.getURL()!==q.url||!savedURL(q.url)||
+           typeof q.document!=='number'||!Number.isFinite(q.document)||tab.document!==q.document||
            this.active&&this.active!==tab))throw Error('Choose the current page of an open chat to share.')
         this.share(tab,q.enabled===true)
         break

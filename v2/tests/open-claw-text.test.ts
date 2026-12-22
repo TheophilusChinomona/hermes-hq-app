@@ -85,3 +85,27 @@ test('only the matching active or submitted OpenClaw turn can receive an empty h
   )
   assert.equal(chatFrame({ state: 'final' }, 'run')?.snapshot, undefined)
 })
+
+test('OpenClaw hides __openclaw.silentTurnActivity rows across text, preview and frames while keeping normal rows visible', () => {
+  const silent = {
+    role: 'assistant',
+    content: 'silent heartbeat commentary',
+    __openclaw: { silentTurnActivity: true },
+  }
+  const restored = {
+    role: 'assistant',
+    content: 'Visible follow-up',
+    __openclaw: { silentTurnActivity: false },
+  }
+  assert.equal(textOf(silent), '')
+  assert.equal(preview({ lastMessage: silent }), '')
+  assert.equal(chatFrame({ state: 'delta', message: silent }, 'run', 'run'), undefined)
+  assert.deepEqual(chatFrame({ state: 'final', message: silent }, 'run', 'run'), {
+    state: 'final',
+    partial: false,
+    withheld: true,
+    snapshot: '',
+  })
+  assert.equal(textOf(restored), 'Visible follow-up')
+  assert.equal(preview({ lastMessage: restored }), 'Visible follow-up')
+})

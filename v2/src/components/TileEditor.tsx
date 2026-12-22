@@ -431,8 +431,12 @@ export function TileEditor({
                     {!ask.trim() && ownerProfile && (
                       <TileIdeas
                         bot={ownerProfile}
-                        choose={(text) => {
+                        choose={(text, suggested) => {
                           describe(text)
+                          if (suggested) {
+                            formatAs(suggested)
+                            resize('medium')
+                          } else if (format === 'email') formatAs('auto')
                           prompt.current?.focus()
                         }}
                       />
@@ -447,7 +451,8 @@ export function TileEditor({
                           const next = value as NativeFormat
                           formatAs(next)
                           if (next === 'report') resize('extraLarge')
-                          else if (next === 'chart' || next === 'metrics' || next === 'list') resize('medium')
+                          else if (['chart', 'metrics', 'list', 'email'].includes(next))
+                            resize('medium')
                         }}
                       />
                     </div>

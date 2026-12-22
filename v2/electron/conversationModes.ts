@@ -1,3 +1,4 @@
+import {autoTag as tag, desktopGuide as guide, decisionGuidance} from '../src/shared/userText'
 import {createHash} from 'node:crypto'
 import {mkdirSync,readFileSync,writeFileSync,renameSync} from 'node:fs'
 import {join} from 'node:path'
@@ -36,8 +37,6 @@ export async function correctReply(client:GatewayClient,sid:string,text:string,g
 
 // Hermes checks visible assistant prose since the last work tool before it
 // accepts clarify. Text inside the tool arguments cannot satisfy that check.
-const decisionGuidance = 'Decide routine details yourself. For a material decision, ask here before acting or delegating. Immediately before each clarify call, after any work tools, write a visible plain-text paragraph in chat (at least 40 characters) describing what you found or propose, why it matters and what each option changes. Then use clarify with only the short question in each question field and the options in choices, recommended first. Group independent questions. If clarify is unavailable, ask in chat. After a skip or a request for context, respond in chat without another card this turn.'
-
 // A short model-only note for ordinary Steer and Queue messages. It does
 // not opt the chat into Auto's background delivery policy.
 export function questionGuidance(input: Outgoing) {
@@ -47,14 +46,12 @@ export function questionGuidance(input: Outgoing) {
   if (Buffer.byteLength(text) <= 1_000_000) return text
 }
 
-const tag='[Hermes HQ Auto]'
-const guide=tag+'\n[Use this guidance only on messages with the Auto tag. Follow the user’s directions and your existing rules. Answer brief questions here. For independent longer tasks, use delegate_task with background delivery when available. After confirmed dispatch, acknowledge and leave the chat free, without polling. Keep approvals and unrelated questions here. To change or stop an existing task, identify the right helper before steering or stopping it. '+decisionGuidance+' Report only verified actions and results. Check the latest request before delivering work. Verify files can be accessed from this chat and provide each on a new line as MEDIA: followed by its absolute path.]'
-
 type Session={profile:string;scope?:string}
 const key=(profile:string,sid:string,id?:string)=>JSON.stringify([profile,sid,id])
 export class ConversationModes {
  private sessions=new Map<string,Session>()
  private seen=new Set<string>()
+ private receipts=new Set<string>()
  private waiting=new Map<string,string>()
  private starts=new Set<string>()
  constructor(private root?:string,private owner:(profile:string)=>string|undefined=profile=>profile){
@@ -62,6 +59,31 @@ export class ConversationModes {
      const values:unknown=JSON.parse(readFileSync(join(root,'auto-chats.json'),'utf8'))
      if(Array.isArray(values))this.seen=new Set(values.slice(-512).filter(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)))
    }catch{/* First use and corrupt preferences both need full guidance. */}
+   if(root)try{
+     const values:unknown=JSON.parse(readFileSync(join(root,'auto-receipts.json'),'utf8'))
+     if(Array.isArray(values))this.receipts=new Set(values.slice(-128).filter(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)))
+   }catch{/* An unknown receipt leaves the original text visible. */}
+ }
+ private receipt(profile:string,sid:string,id:string,text:string){
+   const owner=this.owner(profile)
+   if(owner&&id&&text.startsWith(tag))return createHash('sha256').update(JSON.stringify([owner,profile,sid,id,text])).digest('hex')
+ }
+ matches(profile:string,sid:string,id:string,text:string){
+   const digest=this.receipt(profile,sid,id,text)
+   return !!digest&&this.receipts.has(digest)
+ }
+ remember(profile:string,sid:string,id:string,text:string){
+   const digest=this.receipt(profile,sid,id,text)
+   if(!digest||this.receipts.has(digest))return
+   this.receipts.add(digest)
+   if(this.receipts.size>128)this.receipts.delete(this.receipts.values().next().value!)
+   if(!this.root)return
+   try{
+     mkdirSync(this.root,{recursive:true,mode:0o700})
+     const path=join(this.root,'auto-receipts.json')
+     writeFileSync(path+'.tmp',JSON.stringify([...this.receipts]),{mode:0o600})
+     renameSync(path+'.tmp',path)
+   }catch{/* Keep the in-memory receipt when storage is unavailable. */}
  }
  detach(profile?:string){
    for(const [id,s] of this.sessions)if(!profile||s.profile===profile)this.sessions.delete(id)

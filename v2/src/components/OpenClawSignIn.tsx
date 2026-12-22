@@ -131,7 +131,9 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
   )
 
   function back() {
-    if (!attempt.current) {
+    if (!pending) {
+      attempt.current = undefined
+      look(undefined)
       void window.hq.call('gatewayCancel', undefined).catch(() => {})
       return cancel()
     }
@@ -243,7 +245,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
                       body.current?.querySelector<HTMLInputElement>('input[type=password]')?.focus()
                     }}
                   >
-                    <Laptop size={16} /> Use this Mac · port 18789
+                    <Laptop size={16} /> {mac ? 'Use this Mac · port 18789' : 'Use this computer · port 18789'}
                   </button>
                 )}
               </div>
@@ -356,7 +358,13 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
               <input type="checkbox" checked={management} onChange={e=>manage(e.target.checked)}/>
               Request management access
             </label>}
-            {management&&<p className="hint">With Mac approval, request admin access for this device, including configuration, devices and integrations. The gateway decides what to grant.</p>}
+            {management && (
+              <p className="hint">
+                {mac
+                  ? 'With Mac approval, request admin access for this device, including configuration, devices and integrations. The gateway decides what to grant.'
+                  : 'With device approval, request admin access for this device, including configuration, devices and integrations. The gateway decides what to grant.'}
+              </p>
+            )}
             {setup && destination && (
               <div className="gateway-destination" role="status" dir="ltr">
                 <Laptop size={16} />
@@ -398,7 +406,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
             )}
             <p className="hint">
               <LockKeyhole size={15} />
-              HQ encrypts the device key and token on this Mac.
+              HQ encrypts the device key and token on this {mac ? 'Mac' : 'computer'}.
             </p>
             {(error || codeError || ((checkedAddress || secret) && addressError)) && (
               <p className="error" role="alert">

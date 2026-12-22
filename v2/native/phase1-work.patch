@@ -259,7 +259,16 @@ diff --git a/App/Chat/Viewer/HTMLPageSheet.swift b/App/Chat/Viewer/HTMLPageSheet
 index c7b6989..8ffbcfd 100644
 --- a/App/Chat/Viewer/HTMLPageSheet.swift
 +++ b/App/Chat/Viewer/HTMLPageSheet.swift
-@@ -323,8 +323,9 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+@@ -66,6 +66,8 @@
+     private let source: Source?
+     private let tile: Tile?
+     private var webView: WKWebView?
++    private var interactiveNotice: UIContentUnavailableView?
++    var tilePreview: (size: CGSize, save: (UIImage, String) -> Bool)?
+     private let webBox = UIView()
+     /// [page-comment] Holds the web view inside `webBox`: moved up while a comment's box is open (`lift`), clipped by the box.
+     private let webLift = UIView()
+@@ -323,8 +325,9 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
  
      /// A page's web view: the theme prelude and `window.hermes` first, nothing kept. `handler` takes the page's sends;
      /// without one `send` answers that it can't send from here.
@@ -270,7 +279,7 @@ index c7b6989..8ffbcfd 100644
          config.websiteDataStore = .nonPersistent()
          let content = config.userContentController
          content.addUserScript(WebSandboxPolicy.cspMetaUserScript())
-@@ -408,8 +409,8 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+@@ -408,8 +411,8 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
      override func viewDidLoad() {
          super.viewDidLoad()
          view.backgroundColor = tile?.backdrop ?? ChatPalette.page
@@ -281,18 +290,20 @@ index c7b6989..8ffbcfd 100644
          web.navigationDelegate = self
          web.accessibilityIdentifier = "html.page"
          // The page's window is the part of the sheet that shows, from under the title bar to above the home bar: a
-@@ -708,6 +709,10 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+@@ -708,6 +711,12 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
                  guard !Task.isCancelled, self.webView === webView, self.file == file else { return }
                  if let at = position as? [Double], at.contains(where: { $0 > 0 }) { self.keptScroll = at }
              }
 +            if self.tile != nil {
++                self.interactiveNotice?.removeFromSuperview()
++                self.interactiveNotice = nil
 +                await WebSandboxPolicy.installEgressRuleList(on: webView.configuration.userContentController)
 +                guard !Task.isCancelled, self.webView === webView, self.file == file else { return }
 +            }
              webView.loadPageFile(file, utf8: bytes)
          }
      }
-@@ -880,8 +885,50 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+@@ -880,8 +889,69 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
      // MARK: The bar's actions
  
      /// Under ⋯, read each time it opens (the file may have landed since, the view may have changed).
@@ -318,15 +329,34 @@ index c7b6989..8ffbcfd 100644
 +            screen.view.addSubview(web)
 +            web.translatesAutoresizingMaskIntoConstraints = false
 +            let safe = screen.view.safeAreaLayoutGuide
-+            NSLayoutConstraint.activate([web.topAnchor.constraint(equalTo: safe.topAnchor),
-+                                         web.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-+                                         web.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-+                                         web.bottomAnchor.constraint(equalTo: safe.bottomAnchor)])
++            let edges = [web.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
++                         web.bottomAnchor.constraint(equalTo: safe.bottomAnchor)]
++            NSLayoutConstraint.activate(edges + [web.topAnchor.constraint(equalTo: safe.topAnchor),
++                                                  web.leadingAnchor.constraint(equalTo: safe.leadingAnchor)])
 +            screen.navigationItem.rightBarButtonItem = UIBarButtonItem(primaryAction:
 +                UIAction(title: "Stop") { [weak screen, weak web] _ in
 +                    web?.invalidate()
 +                    screen?.dismiss(animated: !HQMotion.reduced)
 +                })
++            if interactiveNotice != nil, let tilePreview {
++                screen.navigationItem.leftBarButtonItem = UIBarButtonItem(primaryAction:
++                    UIAction(title: "Use as Preview") { [weak screen, weak web] _ in
++                        guard let screen, let web, !web.isLoading,
++                              let item = screen.navigationItem.leftBarButtonItem, item.isEnabled else { return }
++                        item.isEnabled = false
++                        Task { @MainActor in
++                            let image = await InteractiveTile.capture(web, size: tilePreview.size, edges: edges)
++                            item.isEnabled = true
++                            guard screen.viewIfLoaded?.window != nil, !screen.isBeingDismissed else { return }
++                            guard let image, tilePreview.save(image, PageSnapshots.contentHash(Data(html.utf8))) else {
++                                PagesHUD.show("Reopen the tile to update its preview.", symbol: "exclamationmark.circle", from: screen)
++                                return
++                            }
++                            web.invalidate()
++                            screen.dismiss(animated: !HQMotion.reduced)
++                        }
++                    })
++            }
 +            present(UINavigationController(rootViewController: screen), animated: !HQMotion.reduced)
 +        }
 +    }
@@ -343,19 +373,152 @@ index c7b6989..8ffbcfd 100644
          if let ask = askBar?.moreAction { out.append(ask) }
          if canComment && commentsUnderMore {   // [tile-chats] checked while commenting; again turns it off
              out.append(UIMenu(options: .displayInline, children: [
+@@ -1322,4 +1392,24 @@
+     /// The bands above and below the page's window take the page's own background (a grey tile page in a white sheet).
+     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+         refreshBackdropColor(for: webView, finishLoad: true)
++        guard let tile, tile.version == nil, let file else { return }
++        Task { [weak self, weak webView] in
++            guard let webView, await InteractiveTile.prepare(webView, file: file) != nil,
++                  let self, self.webView === webView, self.file == file, !webView.isLoading,
++                  self.interactiveNotice == nil else { return }
++            var notice = UIContentUnavailableConfiguration.empty()
++            notice.image = UIImage(systemName: "play.rectangle")
++            notice.text = "Interactive tile"
++            notice.secondaryText = "Run this tile offline to see its contents. It can’t access HQ or your chats."
++            var button = UIButton.Configuration.bordered()
++            button.title = "Run Interactive Tile"
++            notice.button = button
++            notice.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.runTile(file) }
++            let prompt = UIContentUnavailableView(configuration: notice)
++            prompt.backgroundColor = ChatPalette.page
++            prompt.frame = self.webBox.bounds
++            prompt.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++            self.webBox.addSubview(prompt)
++            self.interactiveNotice = prompt
++        }
+     }
 diff --git a/App/Chat/Viewer/PageSnapshots.swift b/App/Chat/Viewer/PageSnapshots.swift
 index efb613a..1e82751 100644
 --- a/App/Chat/Viewer/PageSnapshots.swift
 +++ b/App/Chat/Viewer/PageSnapshots.swift
-@@ -688,6 +688,7 @@ import WebKit
+@@ -129,6 +129,8 @@
+
+     private struct SnapshotJob {
+         let page: Ticket
++        let preview: DashboardReading?
++        let previewGeneration: Int
+         let key: String
+         let contentKey: String?
+         let url: URL
+@@ -329,8 +331,10 @@
+         cached(path: path, context: context, traits: Self.traits(dark: dark, highContrast: highContrast), shape: shape)
+     }
+
+-    func cached(path: String, context: MediaContext, traits: UITraitCollection, shape: Shape = .phone) -> UIImage? {
+-        cache.object(forKey: key(path: path, context: context, traits: traits, shape: shape) as NSString)
++    func cached(path: String, context: MediaContext, traits: UITraitCollection, shape: Shape = .phone,
++                offlineTile: Bool = false) -> UIImage? {
++        let key = key(path: path, context: context, traits: traits, shape: shape)
++        return cache.object(forKey: ((offlineTile ? "offline|" : "") + key) as NSString)
+     }
+
+     /// [tiles] What the page's head said when it was last read for a picture (nil before then).
+@@ -490,10 +494,13 @@
+     /// Draws or returns a cached page snapshot, distinguishing failure from cancellation due to rapid theme/mode changes.
+     func pictureResult(path: String, name: String, context: MediaContext, traits: UITraitCollection, shape: Shape = .phone,
+                        priority: Priority = .foreground, localOnly: Bool = false, cancelOnModeChange: Bool = false,
+-                       done: @escaping (SnapshotResult) -> Void) {
++                       preview: DashboardReading? = nil, done: @escaping (SnapshotResult) -> Void) {
+         let dark = traits.userInterfaceStyle == .dark
+         let theme = Self.themeKey(traits: traits)
+-        let k = key(path: path, context: context, traits: traits, shape: shape)
++        // A scriptless prewarm or chat snapshot must never mask a board render.
++        let scope = preview == nil ? "" : "offline|"
++        let previewGeneration = preview?.generation ?? 0
++        let k = scope + key(path: path, context: context, traits: traits, shape: shape)
+         if let hit = cache.object(forKey: k as NSString) { done(.image(hit)); return }
+         if waiting[k] != nil {
+             waiting[k]?.append(done)
+@@ -537,7 +544,7 @@
+             // Learning a title posts a synchronous notification; it can invalidate this waiter.
+             guard self.waitingMeta[k]?.request == request else { return }
+             guard let url = result.url else {
+-                let previous = self.fallback(page, theme: theme, shape: shape)
++                let previous = self.fallback(page, theme: scope + theme, shape: shape)
+                 self.complete(k, previous.map(SnapshotResult.image) ?? .failed)
+                 return
+             }
+@@ -548,14 +555,15 @@
+                 return
+             }
+             if let hash, page.sequence >= self.published[page.key, default: 0] { self.fileHashes[page.key] = hash }
+-            let contentKey = hash.map { page.pictureKey(theme, shape) + "|" + $0 }
++            let contentKey = hash.map { scope + page.pictureKey(theme, shape) + "|" + $0 }
+             if let contentKey, let hit = self.contentCache.object(forKey: contentKey as NSString) {
+                 self.storeCache(hit, forKey: k, in: self.cache)
+-                self.remember(hit, page: page, theme: theme, shape: shape)
++                self.remember(hit, page: page, theme: scope + theme, shape: shape)
+                 self.complete(k, .image(hit))
+                 return
+             }
+-            self.enqueue(SnapshotJob(page: page, key: k, contentKey: contentKey, url: url, dark: dark, themeKey: theme,
++            self.enqueue(SnapshotJob(page: page, preview: preview, previewGeneration: previewGeneration,
++                                     key: k, contentKey: contentKey, url: url, dark: dark, themeKey: theme,
+                                      prelude: prelude, shape: shape, priority: meta.priority, cancelOnModeChange: meta.cancelOnModeChange))
+         }
+     }
+@@ -624,7 +632,7 @@
+             worker.runningPriority = job.priority
+             inFlightKeys.insert(job.key)
+             Task { [weak self] in
+-                let image = await worker.draw(job.url, shape: job.shape)
++                let image = await worker.draw(job.url, shape: job.shape, preview: job.preview, generation: job.previewGeneration)
+                 worker.busy = false
+                 guard let self else { return }
+                 self.inFlightKeys.remove(job.key)
+@@ -632,13 +640,17 @@
+                     self.workers.removeAll { $0 === worker }
+                     worker.teardown()
+                 }
+-                if self.waiting[job.key] != nil, self.current(job.page), !self.gone.contains(job.page.key) {
++                let theme = (job.preview == nil ? "" : "offline|") + job.themeKey
++                if self.waiting[job.key] != nil, self.current(job.page), !self.gone.contains(job.page.key),
++                   job.preview?.permitsDrawing(job.previewGeneration) != false {
+                     if let image {
+                         self.storeCache(image, forKey: job.key, in: self.cache)
+-                        self.remember(image, page: job.page, theme: job.themeKey, shape: job.shape)
+-                        if let contentKey = job.contentKey { self.storeCache(image, forKey: contentKey, in: self.contentCache) }
++                        if !worker.usedFallback {
++                            self.remember(image, page: job.page, theme: theme, shape: job.shape)
++                            if let contentKey = job.contentKey { self.storeCache(image, forKey: contentKey, in: self.contentCache) }
++                        }
+                     }
+-                    let picture = image ?? self.fallback(job.page, theme: job.themeKey, shape: job.shape)
++                    let picture = image ?? self.fallback(job.page, theme: theme, shape: job.shape)
+                     self.complete(job.key, picture.map(SnapshotResult.image) ?? .failed)
+                 } else {
+                     self.complete(job.key, .cancelled)
+@@ -688,6 +700,8 @@
          private var prelude: String
          private var activeNavigation: WKNavigation?
          private var currentFile: URL?
 +        private var tilePicture = false
++        private(set) var usedFallback = false
  
          init(dark: Bool, themeKey: String, prelude: String) {
              self.dark = dark
-@@ -764,6 +765,7 @@ import WebKit
+@@ -730,7 +744,8 @@
+             web.configuration.userContentController.removeAllScriptMessageHandlers()
+         }
+
+-        func draw(_ url: URL, shape: Shape) async -> UIImage? {
++        func draw(_ url: URL, shape: Shape, preview: DashboardReading?, generation: Int) async -> UIImage? {
++            usedFallback = false
+             // [tile-widgets] In the background a scene may have no key window: its first window still paints a web view.
+             guard let window = UIApplication.shared.connectedScenes.compactMap({ scene -> UIWindow? in
+                 guard let scene = scene as? UIWindowScene else { return nil }
+@@ -764,6 +779,7 @@
              content.addUserScript(WKUserScript(source: PageSnapshots.readyScript(draw: thisDraw), injectionTime: .atDocumentStart, forMainFrameOnly: true))
              pageSignaledReady = false
              readySignal = nil
@@ -363,7 +526,49 @@ index efb613a..1e82751 100644
              currentFile = url.resolvingSymlinksInPath().standardizedFileURL
              await WebSandboxPolicy.installEgressRuleList(on: web.configuration.userContentController)
              let bytes = await PageEncoding.prepare(url)
-@@ -957,17 +959,19 @@ import WebKit
+@@ -783,6 +799,21 @@
+             }
+             guard ok else { return nil }
+             await waitForSettle(drawId: thisDraw)
++            if tilePicture, let raw = await InteractiveTile.prepare(web, file: url) {
++                guard activeNavigation != nil, drawToken == thisDraw else { return nil }
++                if let preview {
++                    let allowed = { @MainActor [weak preview] in preview?.permitsDrawing(generation) == true }
++                    guard allowed() else { return nil }
++                    let renderer = InteractiveTile.Drawing()
++                    let image = await renderer.render(raw, in: window, size: web.bounds.size, dark: dark, allowed: allowed)
++                    guard allowed(), activeNavigation != nil, drawToken == thisDraw else { return nil }
++                    if let image { return image }
++                }
++                usedFallback = true
++                let title = web.title?.pgTrim ?? ""
++                return await InteractiveTile.picture(size: shape.size, dark: dark,
++                                                     title: title.isEmpty ? url.deletingPathExtension().lastPathComponent : title, raw: raw)
++            }
+             guard activeNavigation != nil, drawToken == thisDraw else { return nil }
+             // A tile's shape: a page that fits its window (no scrolling) is pictured whole, edge to edge.
+             if shape != .phone {
+@@ -812,9 +843,17 @@
+                         return try? await web.takeSnapshot(configuration: config)
+                     }
+                 }
+-                // A page not made for its tile (it scrolls at the tile's own size) lays out as it did before: a phone's
+-                // width, in the tile's shape, with the part worth showing found below.
++                // A long report still has a readable first screen. Keep its grid
++                // viewport when only height overflows. Retain the chart fitting
++                // path below for fixed-width drawings wider than the tile.
+                 if case .frame(let width, let height, _) = shape {
++                    let fitsWidth = "document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"
++                    if (try? await web.evaluateJavaScript(fitsWidth)) as? Bool == true {
++                        let config = WKSnapshotConfiguration()
++                        config.rect = web.bounds
++                        config.afterScreenUpdates = true
++                        return try? await web.takeSnapshot(configuration: config)
++                    }
+                     web.frame.size = Shape.box(aspect: Double(width) / Double(height)).size
+                     try? await Task.sleep(for: .milliseconds(50))
+                 }
+@@ -957,17 +996,19 @@
          }
  
          func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -406,7 +611,7 @@ index 83cd8f6..1aea4a1 100644
          pinPictures = PinPictures(account: store.account, previews: previews)
          pinPictures.onUpdate = { [weak self] id in self?.pinUpdated(id) }
 -        if pinnedOnly { liveTiles = makeLiveTiles(); watchTileForeground() }
-+        // The board shows pictures. Only an explicit Run in the full tile starts scripts.
++        // Keep live Bot controls out of the board. Approved tiles draw offline stills.
 +        if pinnedOnly { watchTileForeground() }
          previews.onUpdate = { [weak self] id in
              if id.hasPrefix("pin:") { self?.pinUpdated(String(id.dropFirst(4))) } else { self?.previewUpdated(id) }
@@ -427,6 +632,63 @@ index 83cd8f6..1aea4a1 100644
                  let bots = services?.bots ?? []
                  if let title = ScopeMenu.title(scope: scope, bots: bots) {
                      let choices = ScopeMenu.make(scope: scope, bots: bots) { _ in }
+@@ -3194,10 +3199,37 @@
+         tileWatch = Task { [weak self] in
+             while !Task.isCancelled {
+                 guard let gap = await self?.readTileJobs() else { return }
+-                await PowerPolls.wait(gap, floor: .zero)
++                var remaining = gap
++                while remaining > .zero && !Task.isCancelled {
++                    let step = min(remaining, .seconds(15))
++                    await PowerPolls.wait(step, floor: .zero)
++                    remaining -= step
++                    if !Task.isCancelled { self?.refreshDueTilePictures() }
++                }
+             }
+         }
+     }
+
++    // A file's own refresh interval is separate from a scheduled job.
++    // Only visible, approved HTML tiles may trigger another file read.
++    private func refreshDueTilePictures() {
++        guard dashboardActivity.visible, dashboardActivity.isActive,
++              ArtifactPins.view != .list, let collectionView, let dataSource else { return }
++        var due: [ArtifactPin] = []
++        for index in collectionView.indexPathsForVisibleItems {
++            guard case .pin(let id)? = dataSource.itemIdentifier(for: index),
++                  let reading = dashboardReadings[id], reading.permitsDrawing(reading.generation) else { continue }
++            let pin = reading.pin
++            guard let path = pin.gatewayPath,
++                  let seconds = PageSnapshots.shared.head(path: path, context: pinPictures.context(pin))?.refreshSeconds,
++                  !pinPictures.drawnRecently(pin, within: TimeInterval(min(seconds, 86_400))),
++                  !pinPictures.waiting(pin, traits: traitCollection, shape: pinPictureShape(pin)) else { continue }
++            due.append(pin)
++        }
++        guard !due.isEmpty else { return }
++        pinPictures.redraw(due)
++        for pin in due { pinUpdated(pin.id) }
++    }
++
+     private func readTileJobs() async -> Duration {
+         let pages = pins.pins.filter(\.isPage)
+@@ -3416,6 +3448,16 @@
+             tile.backdrop = pinPictures.shown(pin, traits: traitCollection).flatMap(PinPictures.edgeColor)
+             // [tiles] At once, from the copy the Tiles page drew; read again behind it (HTMLPageSheet.openTile).
+-            HTMLPageSheet.openTile(path: path, name: pin.label, context: context, tile: tile, from: self)
++            let sheet = HTMLPageSheet.openTile(path: path, name: pin.label, context: context, tile: tile, from: self)
++            if let reading = dashboardReadings[pin.id], reading.legacy {
++                let token = reading.generation
++                sheet.tilePreview = (pinPictureShape(pin).size, { [weak reading] image, hash in
++                    guard let reading, reading.authorized(token),
++                          PageSnapshots.shared.lastHash(path: path, context: context) == hash else { return false }
++                    reading.frame = InteractiveTile.Frame(image: image, hash: hash)
++                    reading.didClassify?()
++                    return true
++                })
++            }
+             return
+         }
+         if pin.kind == .image {
 diff --git a/App/Pages/Artifacts/NewTile.swift b/App/Pages/Artifacts/NewTile.swift
 index 1a59976..8db24fe 100644
 --- a/App/Pages/Artifacts/NewTile.swift
@@ -899,3 +1161,54 @@ index 0000000..1f5a0bc
 +        #expect(requests.closed.isEmpty)
 +    }
 +}
+diff --git a/App/Pages/Artifacts/PinnedArtifacts.swift b/App/Pages/Artifacts/PinnedArtifacts.swift
+--- a/App/Pages/Artifacts/PinnedArtifacts.swift
++++ b/App/Pages/Artifacts/PinnedArtifacts.swift
+@@ -448,5 +448,6 @@
+     }
+
+-    func picture(_ pin: ArtifactPin, traits: UITraitCollection, pixels: CGFloat, shape: PageSnapshots.Shape) -> UIImage? {
++    func picture(_ pin: ArtifactPin, traits: UITraitCollection, pixels: CGFloat, shape: PageSnapshots.Shape,
++                 preview: DashboardReading? = nil) -> UIImage? {
+         if pin.kind == .image {
+             switch previews.state(pin.record) {
+@@ -458,9 +459,13 @@
+         guard pin.isPage, let path = pin.gatewayPath else { return nil }
+         let themeKey = HTMLPageSheet.themeKey(traits)
+-        let key = pageKey(pin, themeKey: themeKey, shape: shape)
++        if let preview {
++            guard preview.pin.id == pin.id, preview.pin.gatewayPath == path, preview.pin.profile == pin.profile,
++                  preview.pin.sessionId == pin.sessionId, preview.approved, preview.legacy, preview.ownsSource else { return nil }
++        }
++        let key = pageKey(pin, themeKey: themeKey, shape: shape, offlineTile: preview != nil)
+         keysAsked[pin.id, default: []].insert(key)
+         let context = context(pin)
+         let generation = PageSnapshots.shared.generation(context)
+-        if let hit = PageSnapshots.shared.cached(path: path, context: context, traits: traits, shape: shape) {
++        if let hit = PageSnapshots.shared.cached(path: path, context: context, traits: traits, shape: shape, offlineTile: preview != nil) {
+             // Drawn when, unknown (a chat's card asked for it): as old as can be, so a chat read again redraws it.
+             if !thumbs.pageIsCurrent(account, key, generation: generation) {
+@@ -480,5 +485,5 @@
+             let askedAt = Date()
+             PageSnapshots.shared.pictureResult(path: path, name: pin.label, context: context, traits: traits, shape: shape,
+-                                               priority: .foreground) { [weak self] result in
++                                               priority: .foreground, preview: preview) { [weak self] result in
+                 guard let self else { return }
+                 self.asked.remove(key)
+@@ -593,5 +598,7 @@
+     func waiting(_ pin: ArtifactPin, traits: UITraitCollection, shape: PageSnapshots.Shape) -> Bool {
+         if pin.kind == .image, case .loading = previews.state(pin.record) { return true }
+-        return pin.isPage && asked.contains(pageKey(pin, themeKey: HTMLPageSheet.themeKey(traits), shape: shape))
++        let theme = HTMLPageSheet.themeKey(traits)
++        return pin.isPage && (asked.contains(pageKey(pin, themeKey: theme, shape: shape)) ||
++            asked.contains(pageKey(pin, themeKey: theme, shape: shape, offlineTile: true)))
+     }
+
+@@ -622,5 +629,5 @@
+     }
+
+-    private func pageKey(_ pin: ArtifactPin, themeKey: String, shape: PageSnapshots.Shape) -> String {
+-        pin.id + "|" + themeKey + "|" + shape.key
++    private func pageKey(_ pin: ArtifactPin, themeKey: String, shape: PageSnapshots.Shape, offlineTile: Bool = false) -> String {
++        (offlineTile ? "offline|" : "") + pin.id + "|" + themeKey + "|" + shape.key
+     }

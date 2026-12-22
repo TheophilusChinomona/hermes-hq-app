@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import type {CanonicalSnapshot} from '../vendor/hermes/gateway-contract.generated'
-import {taskChatTarget, type HQTask, type TaskChatRequest, type TaskList} from '../src/shared/tasks'
+import {taskChatTarget, taskWatcher, type HQTask, type TaskChatRequest, type TaskList} from '../src/shared/tasks'
 
 export type StoreChatLink = TaskChatRequest & { session_id:string }
 type Services = {
@@ -34,11 +34,14 @@ export function taskChats(services:Services) {
       const matches=list.tasks.filter(t=>t.id===id)
       const task=matches[0]
       if (list.enabled===false || matches.length!==1 || !task || task.rev!==rev ||
-          taskChatTarget(task,id=>!!services.owner(id))!==bot || task.status==='done') throw Error(changed)
+          taskChatTarget(task,id=>!!services.owner(id),list.sections)!==bot || task.status==='done') throw Error(changed)
       if (task.chat) {
         if (task.chat.profile!==bot) throw Error(changed)
         return task
       }
+      // A list can change watchers without changing the task's own revision.
+      const watcher = taskWatcher(task, list.sections)
+      if (request.watcher !== watcher) throw Error(changed)
       const name = Array.from(task.title.trim().replace(/\s+/gu,' '))
       const title='Task: '+(name.length>70?name.slice(0,69).join('')+'…':name.join(''))+' · '+id.slice(0,6)
       // Repeating a failed bind on the same revision reuses the same empty
@@ -53,7 +56,7 @@ export function taskChats(services:Services) {
           fresh.message_count!==0 || fresh.running || fresh.pending?.length || fresh.prompts?.length ||
           fresh.messages?.length || fresh.open_requests?.length || fresh.info?.archived)
         throw Error('Could not confirm an empty task chat. No request was sent.')
-      const saved=await services.link({profile,id,rev,bot,session_id:sid})
+      const saved=await services.link({profile,id,rev,bot,watcher,session_id:sid})
       verify()
       if (saved.id!==id || (saved.who!=='me' && saved.bot!==bot) || saved.chat?.profile!==bot || saved.chat.session_id!==sid)
         throw Error(changed)

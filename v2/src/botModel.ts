@@ -12,13 +12,20 @@ type Pending = Editor & Choice & { token: string }
 // connection, missing target, or expired review must require a fresh selection.
 export function useBotModel(bot: Bot, manage: boolean) {
   const profile = bot.id
+  const gatewayId = useHQ((s) => s.host?.gatewayId)
+  const online = useHQ((s) => s.status === 'online')
   const scope = useHQ((s) => botActions(s.host).defaultModel)
   const [editor, open] = useState<Editor>()
   const [error, fail] = useState('')
   const [pending, review] = useState<Pending>()
   const agent = manage && scope === 'agent'
   useEffect(() => {
-    if (!agent) return
+    if (!agent || !online) {
+      open(undefined)
+      review(undefined)
+      fail('')
+      return
+    }
     let active = true
     let page: string | undefined
     const close = () => {
@@ -46,7 +53,7 @@ export function useBotModel(bot: Bot, manage: boolean) {
       active = false
       close()
     }
-  }, [agent, profile])
+  }, [agent, profile, gatewayId, online])
 
   async function save(choice: Choice, confirmed: boolean) {
     const s = get()
@@ -54,6 +61,7 @@ export function useBotModel(bot: Bot, manage: boolean) {
       s.target !== profile ||
       s.modal !== 'model' ||
       s.status !== 'online' ||
+      s.host?.gatewayId !== gatewayId ||
       scope === 'readOnly' ||
       botActions(s.host).defaultModel !== scope ||
       !s.bots.some((b) => b.id === profile && !b.members)

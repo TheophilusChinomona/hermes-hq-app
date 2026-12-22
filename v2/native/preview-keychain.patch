@@ -140,16 +140,19 @@
          }
 --- a/HermesKit/Net/AccountStore.swift
 +++ b/HermesKit/Net/AccountStore.swift
-@@ -35,8 +35,23 @@
+@@ -35,11 +35,26 @@
      /// `save(_:)` with the Keychain write and re-read off the main thread.
      func saveOffMain(_ stored: StoredAccount) async throws(GatewayFailure) {
+         var authenticated = stored
+         authenticated.sessionIncarnation = UUID().uuidString
+         let record = authenticated
          let vault = self.vault
--        try await Self.offMain { () throws(GatewayFailure) in try vault.save(stored) }.get()
+-        try await Self.offMain { () throws(GatewayFailure) in try vault.save(record) }.get()
 -        try await reloadOffMain()
 +        // A verified sign-in can remain in this process if Keychain refuses the
 +        // write. Never switch an existing persistent account to temporary storage.
 +        if !vault.sessionOnly {
-+            let result = await Self.offMain { () throws(GatewayFailure) in try vault.save(stored) }
++            let result = await Self.offMain { () throws(GatewayFailure) in try vault.save(record) }
 +            switch result {
 +            case .success:
 +                try await reloadOffMain()
@@ -162,7 +165,7 @@
 +        }
 +        guard !Task.isCancelled, await PreviewSignIn.confirm(issue: vault.previewIssue),
 +              !Task.isCancelled else { throw .keychainUnavailable }
-+        apply(try vault.useForSession(stored))
++        apply(try vault.useForSession(record))
      }
  
      @concurrent private nonisolated static func load(_ vault: AccountVault) async -> Result<SavedAccounts?, GatewayFailure> {

@@ -27,7 +27,9 @@ const resolve = 'question.resolve'
 const unwrap = (d: Data) => (typeof d.question === 'object' ? record(d.question) : d)
 const privateInput = (d: Data) => d.isSecret === true || !!d.secretStore
 const pending = (d: Data) =>
-  (!d.status || d.status === 'pending') && (!d.expiresAtMs || Number(d.expiresAtMs) > Date.now())
+  (!d.status || d.status === 'pending') &&
+  (d.expiresAtMs == null ||
+    (typeof d.expiresAtMs === 'number' && Number.isFinite(d.expiresAtMs) && d.expiresAtMs > Date.now()))
 async function inbox(p: Page) {
   const response = await p.call('question.list', {}, grant)
   return rows(response.questions ?? response.items)

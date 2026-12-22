@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { syncBuiltinESMExports } from 'node:module'
 import test from 'node:test'
-import type WS from 'ws'
+import { WebSocketServer, type default as WS } from 'ws'
+import { gatewayBinding } from '../electron/connection'
+import type { Hermes } from '../electron/gateway'
+import { GatewayHttpError } from '../electron/gatewayHttp'
+import { pluginSocket } from '../electron/pluginSocket'
 import { WatchBrowser } from '../electron/watch'
 import { DisplayChannel } from '../src/components/DisplayChannel'
 import { allowsRead } from '../src/shared/readOnly'
@@ -199,4 +205,150 @@ test('profile changes recheck the reviewed choice and remote browser control bef
   held = false
   await watch.config(profile,change,false,review)
   assert.equal(writes, 1)
+})
+
+test('WatchBrowser.config degrades gracefully when /choice fails on initial load, but rejects changes', async () => {
+  let mode: '404' | 'mismatch' = '404'
+  const watch = new WatchBrowser(
+    async (request) => {
+      if (request.path.endsWith('/health'))
+        return { installed: true, protocol: 3, features: { control: true, choice: true, cloud: true } }
+      if (mode === '404') throw new GatewayHttpError(404)
+      return { schema: 'hermes-hq-browser.choice.v1', profile: 'default', changeable: true }
+    },
+    async () => { throw Error('unexpected dial') },
+    () => {},
+    () => false,
+    () => 'fixture',
+  )
+  const missing = await watch.config('atlas')
+  assert.deepEqual(missing, { setup: 'ready', version: '', cloud: true })
+  await assert.rejects(watch.config('atlas', { mode: 'own' }), GatewayHttpError)
+  mode = 'mismatch'
+  const wrong = await watch.config('atlas')
+  assert.deepEqual(wrong, { setup: 'ready', version: '', cloud: true })
+  await assert.rejects(watch.config('atlas', { mode: 'own' }), /Update the browser plugin/)
+})
+
+test('WatchBrowser prefers the current chat browser and falls back to the same Bot browser when chatOnly', async () => {
+  const activity = new Socket()
+  const events: WatchEvent[] = []
+  const watch = new WatchBrowser(
+    async () => ({ installed: true, protocol: 3, features: { control: true } }),
+    async () => activity as unknown as WS,
+    (event) => events.push(event),
+    () => false,
+    () => 'fixture',
+  )
+  const id = crypto.randomUUID()
+  const standing = '1'.repeat(24)
+  const chat = '2'.repeat(24)
+  const otherBot = '3'.repeat(24)
+  await watch.command({ id, action: 'start', profile: 'jasper', sid: 'side-chat', chatOnly: true })
+  activity.push({
+    schema: 'dispatch-browser.list.v3',
+    browsers: [
+      { id: otherBot, profile: 'atlas', session_id: 'side-chat', agent_at: 3 },
+      { id: standing, profile: 'jasper', session_id: '', agent_at: 2 },
+    ],
+  })
+  const fallback = events.find((e) => 'sessions' in e)
+  assert.deepEqual(fallback && 'sessions' in fallback ? fallback.sessions.map((s) => s.id) : [], [standing])
+  events.length = 0
+  await watch.command({ id, action: 'start', profile: 'jasper', sid: undefined, chatOnly: true })
+  activity.push({
+    schema: 'dispatch-browser.list.v3',
+    browsers: [
+      { id: otherBot, profile: 'atlas', session_id: '', agent_at: 3 },
+      { id: standing, profile: 'jasper', session_id: '', agent_at: 2 },
+    ],
+  })
+  const draftFallback = events.find((e) => 'sessions' in e)
+  assert.deepEqual(draftFallback && 'sessions' in draftFallback ? draftFallback.sessions.map((s) => s.id) : [], [standing])
+  events.length = 0
+  await watch.command({ id, action: 'start', profile: 'jasper', sid: 'side-chat', chatOnly: true })
+  activity.push({
+    schema: 'dispatch-browser.list.v3',
+    browsers: [
+      { id: standing, profile: 'jasper', session_id: '', agent_at: 10 },
+      { id: chat, profile: 'jasper', session_id: 'side-chat', agent_at: 2 },
+    ],
+  })
+  const preferred = events.find((e) => 'sessions' in e)
+  assert.deepEqual(preferred && 'sessions' in preferred ? preferred.sessions.map((s) => s.id) : [], [chat])
+  watch.close()
+})
+
+test('WatchBrowser sends hello immediately when join receives an already-open socket', async () => {
+  const activity = new Socket()
+  const stream = new Socket()
+  stream.readyState = 1
+  const watch = new WatchBrowser(
+    async () => ({ installed: true, protocol: 3, features: { control: true } }),
+    async (path) => (path.endsWith('/activity') ? activity : stream) as unknown as WS,
+    () => {},
+    () => false,
+    () => 'fixture',
+  )
+  const id = crypto.randomUUID()
+  const session = 'b'.repeat(24)
+  await watch.command({ id, action: 'start', profile: 'jasper', chatOnly: false })
+  activity.push({ schema: 'dispatch-browser.list.v3', browsers: [{ profile: 'jasper', id: session }] })
+  await watch.command({ id, action: 'join', session })
+  assert.equal(stream.sent[0]?.type, 'hello')
+  watch.close()
+})
+
+test('pluginSocket uses native-http header tickets locally and query tickets remotely', async (t) => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise<void>((resolve) => server.once('listening', resolve))
+  const port = (server.address() as { port: number }).port
+  const owner = { origin: 'http://127.0.0.1:' + port, profile_id: 'fixture', instance_id: 'one' }
+  const client = { request: async () => {} }
+  const hermes = { client: () => client } as unknown as Hermes
+  gatewayBinding.set(hermes.client('default'), owner)
+  const purposes: string[] = []
+  const before = process.env.HQ_BOT_HERMES
+  process.env.HQ_BOT_HERMES = 'fictional-helper'
+  t.after(() => {
+    if (before === undefined) delete process.env.HQ_BOT_HERMES
+    else process.env.HQ_BOT_HERMES = before
+    syncBuiltinESMExports()
+    return new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+  t.mock.method(childProcess, 'execFile', (
+    _bin: string, _args: string[], _options: unknown, finish: (error: null, output: string) => void,
+  ) => ({
+    stdin: {
+      once() {},
+      end(line: string) {
+        const { id, purpose } = JSON.parse(line)
+        purposes.push(purpose)
+        const hello = { type: 'hello', protocol: 1, endpoint: { ...owner, api_origin: owner.origin } }
+        queueMicrotask(() => finish(null, JSON.stringify(hello) + '\n' + JSON.stringify({ id, ok: true, ticket: 'local-once' })))
+      },
+    },
+  }) as unknown as childProcess.ChildProcess)
+  syncBuiltinESMExports()
+  const seen = new Promise<{ url: string; ticket: string | string[] | undefined }>((resolve) => {
+    server.once('connection', (ws, req) => {
+      resolve({ url: req.url ?? '', ticket: req.headers['x-hermes-gateway-ticket'] })
+      ws.close()
+    })
+  })
+  const local = await pluginSocket(hermes)('/api/plugins/hermes-hq-browser/activity', 256000)
+  const received = await seen
+  local.terminate()
+  assert.deepEqual(purposes, ['native-http'])
+  assert.equal(received.ticket, 'local-once')
+  assert.equal(received.url, '/api/plugins/hermes-hq-browser/activity')
+
+  const remote = await pluginSocket(hermes, () => ({
+    base: 'https://studio.example.invalid',
+    authenticatedFetch: async () => Response.json({ ticket: 'remote-once' }),
+  }))('/api/plugins/hermes-hq-browser/activity', 256000)
+  const remoteUrl = new URL(remote.url)
+  remote.terminate()
+  assert.equal(remoteUrl.pathname, '/api/plugins/hermes-hq-browser/activity')
+  assert.equal(remoteUrl.searchParams.get('ticket'), 'remote-once')
 })

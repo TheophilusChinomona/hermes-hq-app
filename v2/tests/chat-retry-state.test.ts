@@ -262,3 +262,72 @@ test('Cancel connection names the setup request that is running', async () => {
   assert.ok(id)
   assert.equal(calls.find(([method]) => method === 'roster')?.[1].setupId, id)
 })
+
+test('side chat badges follow the account and clear only when the right conversation is visible', async () => {
+  reset()
+  const { setSideUnread, readVisibleChats } = await import('../src/store')
+  const base = thread(await draft())
+  const host = { ...state().host!, gatewayId: 'studio' }
+  const key = 'atlas::proof'
+  useHQ.setState({
+    host, active: 'atlas', key, noChat: false, modal: undefined, workspace: undefined,
+    threads: { [key]: { ...base, profile: 'atlas', requested: 'proof', sid: 'proof', loading: true } },
+  })
+  setSideUnread('atlas', 'proof', true)
+  setSideUnread('atlas', 'notes', true)
+  setSideUnread('default', 'proof', true)
+  useHQ.setState({ host: { ...host, gatewayId: 'other' } })
+  assert.equal(state().sideUnread.size, 0)
+  useHQ.setState({ host: { ...host, readOnly: true } })
+  const unread = () => Array.from(state().sideUnread.get('atlas') ?? [])
+  assert.deepEqual(unread(), ['proof', 'notes'])
+  readVisibleChats()
+  assert.deepEqual(unread(), ['proof', 'notes'])
+  update(key, { loading: false, error: 'Could not open the chat' })
+  readVisibleChats()
+  assert.deepEqual(unread(), ['proof', 'notes'])
+  update(key, { error: undefined })
+  useHQ.setState({ modal: 'search' })
+  readVisibleChats()
+  assert.deepEqual(unread(), ['proof', 'notes'])
+  useHQ.setState({ modal: undefined })
+  readVisibleChats()
+  assert.deepEqual(unread(), ['notes'])
+  markSeen('atlas', Date.now(), true)
+  useHQ.setState({ host: { ...host, gatewayId: 'other' } })
+  useHQ.setState({ host })
+  assert.deepEqual(unread(), [])
+  assert.deepEqual([...state().sideUnread.get('default')!], ['proof'])
+})
+
+test('live side replies mark a covered conversation, leave the main chat alone and ignore a silent run', async () => {
+  reset()
+  const { readVisibleChats } = await import('../src/store')
+  const { emptyThread } = await import('../src/shared/messages')
+  const key = 'atlas::proof'
+  const host = { ...state().host!, gatewayId: 'live' }
+  useHQ.setState(s => ({
+    host, active: 'atlas', key, noChat: false, modal: 'search', workspace: undefined,
+    prefs: { ...s.prefs, notifications: false, unread: [] },
+    threads: { [key]: { ...emptyThread('atlas', 'proof'), sid: 'proof' } },
+  }))
+  function finish(run: string, text: string) {
+    update(key, t => ({ ...t, running: true, rows: [...t.rows,
+      { id: run, role: 'user', text: 'Review the drawing', time: Date.now(), run }] }))
+    const chat = { kind: 'chat' as const, profile: 'atlas', sid: 'proof', run }
+    receive({ ...chat, type: 'message.start', payload: {} })
+    receive({ ...chat, type: 'message.complete', payload: { text, status: 'completed' } })
+  }
+  finish('a', 'The drawing is ready')
+  assert.equal(state().sideUnread.get('atlas')?.has('proof'), true)
+  assert.deepEqual(state().prefs.unread, [])
+  assert.equal(thread(key).unread, true)
+  useHQ.setState({ modal: undefined })
+  readVisibleChats()
+  assert.equal(state().sideUnread.size, 0)
+  finish('b', 'A visible reply')
+  assert.equal(state().sideUnread.size, 0)
+  useHQ.setState({ modal: 'search' })
+  finish('c', '[SILENT]')
+  assert.equal(state().sideUnread.size, 0)
+})

@@ -165,3 +165,43 @@ test('mobile HTML fallback binds a single JSON object as text only, leaving mark
       ['42','<em>x</em>','-','-','-'] : ['-','-','-','-','-'])
   }
 })
+
+test('script-disabled WebKit restores fields from file data and distinguishes interactive tiles from static ones', () => {
+  const swift = readFileSync('native/DashboardViews.swift', 'utf8')
+  const binding = swift.split('static let binding = #"""')[1].split('"""#')[0]
+  const read = (raw: string, innerText = '', graphic = false) => {
+    const slot = { matches: () => true, getAttribute: () => 'count', textContent: '' }
+    const body = { innerText, querySelector: () => graphic, querySelectorAll: () => [slot] }
+    const run = runInNewContext('(function(){' + binding + '})()', { raw, document: { body } })
+    return { run, value: slot.textContent }
+  }
+  const block = '<script type="application/json">{"count":"<b>42</b>"}</script>'
+  const script = '<script>throw Error("never evaluate file contents")</script>'
+  assert.deepEqual(read(block), { run: false, value: '<b>42</b>' })
+  assert.equal(read(block + block).value, '')
+  assert.equal(read(block.replace('<script', '<script id="hq-tile"')).value, '')
+  assert.equal(read(script).run, true)
+  assert.equal(read(script, 'Loading…').run, true)
+  assert.equal(read(script, 'Orders 42').run, false)
+  assert.equal(read(script, '', true).run, false)
+})
+
+test('old tile readings make a board face without running file scripts or exposing configuration', async () => {
+  const { legacyTileFace } = await import('../src/shared/dashboard')
+  const face = (value: unknown, id = 'data') => legacyTileFace(
+    '<div></div><script type="application/json" id="' + id + '">' + JSON.stringify(value) +
+    '</script><script>throw Error("not program text")</script>', 'Proofs')
+  assert.deepEqual(face({ total: 37, updated: '2026-05-01', id: 10, settings: { theme: 5 } }),
+    { kind: 'metric', title: 'Proofs', value: '37', caption: 'total' })
+  assert.deepEqual(face({ items: [{ label: 'Ready', value: 9 }] }),
+    { kind: 'list', title: 'Proofs', items: [{ label: 'Ready', value: '9' }] })
+  assert.deepEqual(face({ points: [3, 8, 1] }),
+    { kind: 'chart', title: 'Proofs', points: [3, 8, 1], style: 'line' })
+  assert.equal(face({ points: [3, null] }), undefined)
+  assert.equal(face({ total: 3 }, 'hq-tile'), undefined)
+  assert.equal(face({ total: 3 }, 'config'), undefined)
+  assert.equal(face({ updated: 123, note: 'offscreen', token: 123 }), undefined)
+  assert.equal(face({ grand: 5, padding: 'a'.repeat(64000) }), undefined)
+  const block = '<script type="application/json" id="data">{"total":42}</script>'
+  assert.equal(legacyTileFace(block + block, 'Proofs'), undefined)
+})

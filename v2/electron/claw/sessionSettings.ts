@@ -1,10 +1,25 @@
+import { record } from '../../src/shared/identity'
 import { at, checklist, parts, pick, rows, selected, text, type Data } from './fields'
+import { catalog, modelPair } from './models'
 import { row, type Page } from './page'
 import { agentOf, keyOf, sessionTitle } from './sessions'
-import { archived, busy, catalog, current, identityOf, revision } from './sessionCatalog'
+import { archived, busy, catalog as sessionCatalog, current, identityOf, revision } from './sessionCatalog'
 
+const fallbackThinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
+const knownThinkingLevels = new Set([
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'adaptive',
+  'persistent',
+])
 const options = [
-  ['thinkingLevel', 'Thinking', ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'adaptive']],
+  ['thinkingLevel', 'Thinking', fallbackThinkingLevels],
   ['fastMode', 'Fast mode', ['auto', false, true, 'ultrafast']],
   ['verboseLevel', 'Verbose output', ['off', 'on', 'full']],
   ['reasoningLevel', 'Show reasoning', ['off', 'on', 'stream']],
@@ -20,11 +35,54 @@ const name = (v: unknown) =>
         : v === 'xhigh'
           ? 'Extra high'
           : text(v).replace(/^./, (s) => s.toUpperCase())
-export function sessionSettings(p: Page, s: Data) {
+
+function parseThinkingLevels(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const levels: string[] = []
+  for (const item of raw) {
+    const rawId = text(record(item).id ?? item).trim().toLowerCase()
+    const level = rawId === 'none' ? 'off' : rawId
+    if (knownThinkingLevels.has(level) && !levels.includes(level)) levels.push(level)
+  }
+  return levels
+}
+
+async function thinkingChoicesFor(p: Page, s: Data): Promise<readonly string[]> {
+  const inline = parseThinkingLevels(s.thinkingLevels ?? s.thinkingOptions)
+  if (inline.length) return inline
+  const selectedModel = modelPair(s.model, s.modelProvider ?? s.provider)
+  if (!selectedModel.model || !p.can('models.list')) return fallbackThinkingLevels
+  try {
+    const data = await p.optional('models.list', {
+      agentId: agentOf(s),
+      sessionKey: keyOf(s),
+      includeDetails: true,
+    })
+    if (!data) return fallbackThinkingLevels
+    const providers = catalog(data, selectedModel).providers ?? []
+    const matched = selectedModel.provider
+      ? providers.find((group) => group.slug === selectedModel.provider)?.capabilities?.[selectedModel.model]
+      : providers
+          .map((group) => group.capabilities?.[selectedModel.model])
+          .filter((cap): cap is NonNullable<typeof cap> => !!cap)
+          .reduce<NonNullable<(typeof providers)[number]['capabilities']>[string] | undefined>(
+            (acc, cap, _, all) => (all.length === 1 ? cap : acc),
+            undefined,
+          )
+    const advertised = parseThinkingLevels(matched?.reasoning_efforts)
+    return advertised.length ? advertised : fallbackThinkingLevels
+  } catch {
+    return fallbackThinkingLevels
+  }
+}
+
+export async function sessionSettings(p: Page, s: Data) {
   const key = keyOf(s)
+  const thinkingChoices = await thinkingChoicesFor(p, s)
   p.group(
     'Session settings',
-    options.map(([field, title, choices]) => {
+    options.map(([field, title, defaultChoices]) => {
+      const choices = field === 'thinkingLevel' ? thinkingChoices : defaultChoices
       const grant = field === 'fastMode' || field === 'thinkingLevel' ? 'write' : 'admin'
       const list: unknown[] = [null, ...choices]
       if (s[field] != null && !list.includes(s[field])) list.push(s[field])
@@ -99,7 +157,7 @@ export function bulkAction(
     action + ' across devices. The main conversation and running sessions are excluded.',
     async (v) => {
       const targets = selected(field, v.sessions).map((i) => choices[i])
-      const latest = (await catalog(p, agentId, offset)).items
+      const latest = (await sessionCatalog(p, agentId, offset)).items
       for (const target of targets) {
         const matches = latest.filter((s) => keyOf(s) === keyOf(target))
         if (

@@ -1,0 +1,130 @@
+diff --git a/HermesKit/Chat/Threads/ThreadSeed.swift b/HermesKit/Chat/Threads/ThreadSeed.swift
+index 42800e9..c4d3453 100644
+--- a/HermesKit/Chat/Threads/ThreadSeed.swift
++++ b/HermesKit/Chat/Threads/ThreadSeed.swift
+@@ -109,9 +109,9 @@ nonisolated enum ThreadSeed {
+     }
+ 
+-    /// The authority has no append-seed verb: import creates cold history and skips existing sessions.
+-    /// `api_text` is its supported model-only input; `text` remains the clean, persisted user message.
++    /// The authority has no append-seed verb: api_text carries the seed to the model.
++    /// Hermes 1.0.2/1.0.5 also persist it in multimodal rows; project that envelope at thread hydration.
+     static func apiText(_ text: String, rows: [Row]) -> String {
+         let history = rows.map { "\($0.role.rawValue):\n\(quoted($0.text))" }.joined(separator: "\n\n")
+-        return "<thread-context>\nEarlier main-chat context (not a new request):\n\(history)\n</thread-context>\n\n" + text
++        return ThreadEnvelope.wrap(text, history: history)
+     }
+ 
+diff --git a/App/Chat/Threads/ChatViewController+Threads.swift b/App/Chat/Threads/ChatViewController+Threads.swift
+index bb8cbce..b39c423 100644
+--- a/App/Chat/Threads/ChatViewController+Threads.swift
++++ b/App/Chat/Threads/ChatViewController+Threads.swift
+@@ -10,4 +10,5 @@ import UIKit
+     @discardableResult func start(text: String, under anchor: ChatMessage?) -> String?
+     @discardableResult func start(text: String, memo: MemoFile?, under anchor: ChatMessage?) -> String?
++    @discardableResult func start(text: String, attachments: [DraftAttachment], under anchor: ChatMessage?) -> String?
+     /// Rich queued sends keep their queue row until the first prompt has been accepted.
+     func startQueued(_ item: QueuedMessage, under anchor: ChatMessage?) async -> Bool
+@@ -32,4 +33,8 @@ extension ChatThreadsHost {
+         start(text: text, under: anchor)
+     }
++    @discardableResult func start(text: String, attachments: [DraftAttachment], under anchor: ChatMessage?) -> String? {
++        guard attachments.isEmpty else { return nil }
++        return start(text: text, under: anchor)
++    }
+     func startQueued(_ item: QueuedMessage, under anchor: ChatMessage?) async -> Bool { false }
+     func busyRoutingBanner() -> ThreadBusyBanner? { nil }
+@@ -210,15 +215,23 @@ extension ChatViewController {
+     /// The send while Reply in Thread's banner is up: a thread under that message. False when none is up.
+     func sendAsThreadReply(_ text: String) -> Bool {
+-        guard let anchorId = threadAnchorId, let host = threadsHost else { return false }
+-        threadAnchorId = nil
+-        composer.editBanner = nil
+-        guard !ChatText.trimmed(text).isEmpty else { return true }
+-        guard let anchor = session.messages.last(where: { $0.id == anchorId }) else { showNotice("This message is no longer available."); composer.text = text; return true }
++        guard let anchorId = threadAnchorId else { return false }
++        guard let host = threadsHost,
++              let anchor = session.messages.last(where: { $0.id == anchorId }), canThread(under: anchor) else {
++            // Refuse before consuming media; retain explicit thread intent, never fall through to main.
++            composer.text = text
++            showNotice("That message can’t start a thread anymore. Your draft is still here.")
++            return true
++        }
++        guard !ChatText.trimmed(text).isEmpty || sendHasAttachments() else { return true }
++        let taken = attachments?.takeForSend() ?? []
+         AppLog.trace("composer", "thread reply sent \(logTag): under \(AppLog.tag(anchorId))")
+         // Replying in a thread is going into it: its own chat opens (the message it hangs under may be far up).
+-        if let key = host.start(text: text, under: anchor) {
++        if let key = host.start(text: text, attachments: taken, under: anchor) {
++            threadAnchorId = nil
++            composer.editBanner = nil
+             openThread(key: key)
+         } else {
+             composer.text = text
++            (session as? LiveChatSession)?.returnAttachments(taken, text: text, refused: true)
+             showNotice("Couldn’t start a thread. Your draft is still here.")
+         }
+diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
+index 5c96688..0806985 100644
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -643,4 +643,22 @@ final class LiveChatSession: ChatSessionModel {
+     /// Sidecar seeds at create; the authority carries these only on the first admitted prompt.
+     var pendingThreadSeed: [ThreadSeed.Row] = []
++    /// From the full, owning thread history, never from the oldest row of a tail page.
++    var threadFirstUserRow: Int?
++
++    func prepareThreadProjection() async {
++        guard menus.isThread, threadFirstUserRow == nil, let stored = readSessionId else { return }
++        guard let first = try? await ThreadFetch.firstUserID(client: client, storedId: stored, profile: profileParam),
++              !Task.isCancelled, stored == readSessionId, menus.isThread else { return }
++        threadFirstUserRow = first
++    }
++
++    func projectThreadPage(_ page: HydratedPage) -> HydratedPage {
++        guard menus.isThread, let rows = page.sourceRows else { return page }
++        if let first = threadFirstUserRow { return Hydration.fold(rows, threadFirstUserRow: first) }
++        // Missing provenance is not permission to guess a tail's first user. Do not show seed text.
++        var held = page
++        held.messages.removeAll { $0.role == .user && ThreadEnvelope.isUnsafePreview($0.plainText) }
++        return held
++    }
+     var interruptTask: Task<Void, Never>?
+     /// Stop was pressed again while an interrupt was still out (it can take 40 s): one more goes when that one answers.
+@@ -1058,4 +1076,5 @@ final class LiveChatSession: ChatSessionModel {
+             return
+         }
++        if !startsNew { await prepareThreadProjection() }
+         let request = HistoryRequest(storedSessionId: stored, profile: profileParam, limit: 24)
+         let features = perfFeatures
+@@ -1912,4 +1931,7 @@ final class LiveChatSession: ChatSessionModel {
+                     }
+                 }
++                if let submissionID = params["submission_id"]?.string, let modelText = params["api_text"]?.string {
++                    AutoProjectionReceipts.record(submissionID: submissionID, text: promptText, modelText: modelText)
++                }
+                 let result = try await client.call("prompt.submit", .object(params), timeout: submitTimeout)
+                 guidanceAdmissions.submitted(guidance, result)
+diff --git a/HermesKit/Store/TranscriptCoding.swift b/HermesKit/Store/TranscriptCoding.swift
+index e0979a6..6b67359 100644
+--- a/HermesKit/Store/TranscriptCoding.swift
++++ b/HermesKit/Store/TranscriptCoding.swift
+@@ -127,6 +127,7 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+     /// HQT6 retains structured helper report ownership (message flag bit 4). Older entries still read safely.
+     /// HQT7 retains `latestTimestamp` (message flag bit 16) for multi-row assistant messages.
+-    static let magic: [UInt8] = Array("HQT7".utf8)
+-    static let readableMagics: [[UInt8]] = [Array("HQT3".utf8), Array("HQT4".utf8), Array("HQT5".utf8), Array("HQT6".utf8), Array("HQT7".utf8)]
++    /// HQT9 has projected user rows. Retain older offline conversations when no unsafe prefix is present.
++    static let magic: [UInt8] = Array("HQT9".utf8)
++    static let readableMagics = ["HQT3", "HQT4", "HQT5", "HQT6", "HQT7", "HQT9"].map { Array($0.utf8) }
+ 
+     /// Optional HQT7 trailer. Older readers stop after the last message. A folded reply can
+@@ -172,4 +173,8 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+         for _ in 0..<count {
+             let (m, mm) = try read(&r, hasLastRow: head != Array("HQT3".utf8) && head != Array("HQT4".utf8))
++            if head != magic, m.role == .user,
++               m.plainText.hasPrefix(UserTextProjection.autoTag) || m.plainText.hasPrefix("<thread-context") {
++                throw BinaryReader.Failure.malformed
++            }
+             messages.append(m)
+             if let mm { meta[m.id] = mm }

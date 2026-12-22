@@ -38,7 +38,7 @@ export function ProtectedReport({ area }: { area: React.RefObject<HTMLDivElement
   function prepare() {
     const native = area.current?.querySelector('.native-tile')?.cloneNode(true) as HTMLElement | undefined
     if (!native) return
-    native.querySelectorAll('button').forEach((b) => b.remove())
+    native.querySelectorAll('button, .tile-mail-controls, .tile-mail-row input').forEach((b) => b.remove())
     fail('')
     review(reportDocument(native.outerHTML))
   }

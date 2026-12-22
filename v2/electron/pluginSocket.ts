@@ -36,8 +36,9 @@ export function pluginSocket(hermes:Hermes,remote?:()=>Remote):ConnectPlugin<She
       if(!gatewayBinding.has(client))await client.request('plugins.list',{},20000)
       const owner=gatewayBinding.get(client)
       if(!owner)throw Error('Connect to this gateway first.')
-      ticket=await localTicket('default',owner,'interactive')
+      ticket=await localTicket('default',owner,'native-http')
       if(owner!==gatewayBinding.get(client)||hermes.client('default')!==client)throw Error('The gateway changed.')
+      headers['x-hermes-gateway-ticket']=ticket
       url=new URL(owner.origin)
     }
     url.protocol=url.protocol==='https:'?'wss:':'ws:'
@@ -49,7 +50,7 @@ export function pluginSocket(hermes:Hermes,remote?:()=>Remote):ConnectPlugin<She
     }
     if(ssh)return ssh(url.pathname+url.search,limit)
     const proxyRule=url.protocol==='wss:'?await resolveProxyRule(url.origin+url.pathname):undefined
-    url.searchParams.set('ticket',ticket)
+    if(remote)url.searchParams.set('ticket',ticket)
     const createConnection=proxyRule?proxiedTlsConnection(url.href,undefined,proxyRule):undefined
     const socket=new WS(url.href,{headers,...(createConnection?{createConnection}:{}),followRedirects:false,handshakeTimeout:20_000,maxPayload:limit,perMessageDeflate:false})
     // Socket errors can contain the request URL. Callers report only a fixed

@@ -9,6 +9,9 @@ import test, { type TestContext } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import tls from 'node:tls'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { Files } from '../electron/files'
+import { Hermes } from '../electron/gateway'
+import type { DesktopEvent } from '../src/shared/types'
 import { setNetworkProxy } from '../electron/networkProxy'
 import { remoteAttach } from '../electron/remoteTransport'
 import { GatewayClient, GatewayConfigurationError } from '../vendor/hermes/node/gateway-client'
@@ -88,7 +91,7 @@ type Frame = { id: string; method: string; params: Record<string, unknown> }
 // user credentials, live dashboard or changes to global TLS settings.
 async function fixture(
   t: TestContext,
-  options: { local?: boolean; rejectHello?: boolean; timeout?: number } = {},
+  options: { local?: boolean; rejectHello?: boolean; timeout?: number; manual?: boolean; reply?: (frame: Frame) => unknown } = {},
 ) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   await once(server, 'listening')
@@ -113,10 +116,10 @@ async function fixture(
         socket.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unsupported' } }))
         return
       }
-      const result =
+      const result = options.reply?.(frame) ?? (
         method === 'runtime.describe'
           ? { session_create: { parameters: ['client', 'request_id', 'source'], sources: ['gui'] } }
-          : { session_id: 's1' }
+          : { session_id: 's1' })
       socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
     })
   })
@@ -144,8 +147,7 @@ async function fixture(
   const connected = async () =>
     (await once(server, 'connection', { signal: AbortSignal.timeout(5000) }))[0] as WebSocket
   const first = connected()
-  client.start()
-  client.drain()
+  if (!options.manual) { client.start(); client.drain() }
   return { client, connected, first, calls, upgrades }
 }
 
@@ -227,13 +229,91 @@ test('a refused client.hello falls back on the same connection', async (t) => {
   assert.equal(upgrades.length, 1)
 })
 
-test('legacy dashboards never receive a chat request or trigger a reconnect loop', async (t) => {
+test('a standalone dashboard opens the saved chat, restores questions and sends on its live session', async t => {
+  const profile = 'Bot-one'
+  const { client, first, calls } = await fixture(t, { manual: true, reply: ({method}) => {
+    if (method === 'profiles.list') return { profiles: [{ name: profile, path: '/profiles/otto' }] }
+    if (method === 'session.list') return { sessions: [{ id: 'saved', title: 'Bot Chat' }] }
+    if (method === 'session.resume') return {
+      session_id: 'live', session_key: 'saved', info: { profile_name: profile }, messages: [], message_count: 1,
+      open_requests: [{ id: 'ask', method: 'clarify', params: { session_id: 'live', question: 'Which day?' } }],
+    }
+    if (method === 'prompt.submit') return { status: 'streaming' }
+  } })
+  const events: DesktopEvent[] = []
+  const service = new Hermes(new Files(tmpdir()), event => events.push(event), () => client)
+  t.after(() => service.close())
+  let owner = profile
+  service.displayHistory.source = async ({path, profile: selected, query}) => {
+    assert.equal(path, '/api/sessions/saved/messages')
+    assert.equal(selected, profile)
+    assert.equal(query?.inline_images, 'false')
+    return { session_id: 'saved', profile: owner, pagination: { order: 'latest', returned: 1, has_more: false },
+      messages: [{ id: 1, session_id: 'saved', role: 'assistant', content: 'Welcome back' }] }
+  }
+  // Use this socket for the named bot after discovery, as the app does.
+  service.profiles.rows.set(profile, { name: profile, path: '/profiles/otto' })
+  const opening = service.open({ profile })
+  const socket = await first
+  socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: {
+    type: 'gateway.ready', payload: { heartbeat: true, resumed_handshake: false, replay_epoch: 'e1' },
+  } }))
+  const chat = await opening
+  assert.equal(chat.sid, 'saved')
+  assert.equal(chat.rows[0].text, 'Welcome back')
+  assert.equal(chat.prompts[0]?.id, 'ask')
+  assert.equal(client.isCanonical, false)
+  assert.deepEqual(calls.find(f => f.method === 'session.resume')?.params,
+    { session_id: 'saved', omit_messages: true, profile })
+  const result = await service.send({ profile, sid: 'saved', id: 'turn', text: 'Friday', files: [] })
+  assert.equal(result.status, 'started')
+  assert.equal(result.sid, 'saved')
+  assert.deepEqual(calls.at(-1)?.params, { session_id: 'live', profile, text: 'Friday' })
+  for (const session_id of ['unknown', 'live']) socket.send(JSON.stringify({
+    jsonrpc: '2.0', method: 'event', params: { type: 'message.complete', session_id, payload: { text: 'Done' } },
+  }))
+  await client.request('profiles.list')
+  assert.deepEqual(events.flatMap(e => e.kind === 'chat' && e.type === 'message.complete' ? [e.sid] : []), ['saved'])
+  assert.ok(!calls.some(f => ['runtime.describe', 'session.transcript', 'session.create'].includes(f.method)))
+  owner = 'other'
+  await assert.rejects(service.page(profile, 'saved'), /confirm/)
+})
+
+test('standalone dashboards accept the roster and create contract and renegotiate on reconnect', async t => {
+  const { client, first, calls, connected } = await fixture(t, { reply: ({method}) => {
+    if (method === 'profiles.list') return { profiles: [{ name: 'default' }] }
+    if (method === 'session.create') return { session_id: 'runtime', stored_session_id: 'saved', info: { profile_name: 'Bot-one' } }
+    if (method === 'session.resume') return { session_id: 'wrong', session_key: 'other', info: {} }
+  } })
+  const roster = client.request('profiles.list', { include_sessions: true })
+  const socket = await first
+  ready(socket, false, false)
+  assert.deepEqual(await roster, { profiles: [{ name: 'default' }] })
+  const created = await client.request<{ session_id: string }>('session.create', { request_id: 'first', title: 'Bot Chat' })
+  assert.equal(created.session_id, 'saved')
+  assert.deepEqual(calls.at(-1)?.params, { source: 'desktop', title: 'Bot Chat', idempotency_key: 'first', profile: 'Bot-one' })
+  await assert.rejects(client.request('session.resume', { session_id: 'saved' }), /conversation changed/)
+  await assert.rejects(client.request('prompt.submit', { session_id: 'wrong' }), /conversation changed/)
+  await assert.rejects(client.request('session.list', { profile: 'other' }), /profile changed/)
+  await assert.rejects(client.request('model.disconnect'), /provider keys/)
+  assert.ok(!calls.some(f => f.method === 'runtime.describe' || f.method === 'prompt.submit'))
+  const next = connected()
+  socket.terminate()
+  ready(await next)
+  await client.request('session.resume', { session_id: 'saved' })
+  assert.equal(client.isCanonical, true)
+  assert.deepEqual(calls.at(-1)?.params, { session_id: 'saved', display_projection: true, profile: 'Bot-one' })
+})
+
+test('a malformed dashboard handshake blocks chat and does not reconnect in a loop', async t => {
   const { client, first, calls } = await fixture(t)
   const pending = client.request('session.create')
-  ready(await first, false, false)
-  await assert.rejects(pending, /session authority/)
-  await wait(15)
-  assert.ok(calls.every((f) => f.method === 'client.capabilities'))
+  const socket = await first
+  socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: {
+    type: 'gateway.ready', payload: { session_authority: 'false' },
+  } }))
+  await assert.rejects(pending, /invalid dashboard handshake/)
+  assert.ok(calls.every(f => f.method === 'client.capabilities'))
   assert.doesNotMatch(client.getLogTail(), /scheduling gateway reconnect/)
 })
 

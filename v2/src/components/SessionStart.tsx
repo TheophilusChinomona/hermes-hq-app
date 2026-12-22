@@ -163,7 +163,11 @@ export function ChooseSessionBot() {
   const draft = useHQ((s) => s.sessionPrompt ?? '')
   const command = useHQ((s) => s.prefs.commandSend)
   const spellcheck = useHQ((s) => s.prefs.spellcheck)
-  const choose = () => document.querySelector<HTMLButtonElement>('[data-session-bot]')?.click()
+  const locked = useHQ((s) => !!s.recording || !!s.host?.readOnly)
+  const choose = () => {
+    if (locked) return
+    document.querySelector<HTMLButtonElement>('[data-session-bot]')?.click()
+  }
   return (
     <main className="chat session-start" aria-label="New chat">
       <header className="chat-header window-drag">
@@ -181,6 +185,7 @@ export function ChooseSessionBot() {
               placeholder="What would you like to work on?"
               aria-label="Prompt"
               spellCheck={spellcheck}
+              disabled={locked}
               value={draft}
               onChange={(e) => set({ sessionPrompt: e.target.value })}
               onKeyDown={(e) => {
@@ -196,7 +201,7 @@ export function ChooseSessionBot() {
                 choose()
               }}
             />
-            <Button className="send" icon={ArrowUp} label="Choose a Bot to continue" onClick={choose} />
+            <Button className="send" icon={ArrowUp} label="Choose a Bot to continue" disabled={locked} onClick={choose} />
           </div>
         </div>
       </div>

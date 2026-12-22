@@ -5,7 +5,7 @@ import type { Fixture } from './fixture'
 export const base = 'https://studio.example.invalid:10000'
 // Keep the real IPC, loopback callback, account store and dashboard protocol. Only
 // the system browser, remote HTTPS service and destination of the WSS dial are fake.
-export async function installStudio(app: ElectronApplication, studio: Fixture) {
+export async function installStudio(app: ElectronApplication, studio: Fixture, standalone = false) {
   if (!studio.gateway.address()) await once(studio.gateway, 'listening')
   const address = studio.gateway.address()
   if (!address || typeof address === 'string') throw Error('Missing Studio test socket')
@@ -14,7 +14,7 @@ export async function installStudio(app: ElectronApplication, studio: Fixture) {
       JSON.stringify({
         jsonrpc: '2.0',
         method: 'event',
-        params: { type: 'gateway.ready', payload: { session_authority: true } },
+        params: { type: 'gateway.ready', payload: standalone ? { resumed_handshake: false, heartbeat: true } : { session_authority: true } },
       }),
     )
   })

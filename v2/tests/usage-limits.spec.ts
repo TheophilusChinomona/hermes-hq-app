@@ -799,3 +799,69 @@ test('OpenClaw without usage.status does not guess quotas or try Hermes account 
     studio.close()
   }
 })
+
+test('missing Claude usage keeps a readable meter without a percentage or an unlimited key bar', async ({
+  hq: { page, server },
+}) => {
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (method !== 'model.options' || profile !== 'jasper') return answer(profile, method, params)
+    return {
+      provider: 'anthropic',
+      providers: [
+        { slug: 'anthropic', name: 'Claude', authenticated: true, models: ['example'] },
+        { slug: 'openrouter', name: 'OpenRouter', authenticated: true, models: ['example'], usage: { windows: [] } },
+      ],
+    }
+  }
+  await jasper(page)
+  const meter = page.locator('.limit-stack').getByRole('button', { name: /Claude.*Limits unavailable/ })
+  await expect(meter).toBeVisible()
+  await expect(meter.locator('circle.limit-arc')).toHaveCount(0)
+  await meter.press('Enter')
+  const panel = page.getByRole('dialog', { name: 'Usage remaining' })
+  await expect(panel).toContainText('Limits unavailable')
+  await expect(panel).not.toContainText('OpenRouter')
+  await expect(panel.locator('.limit-reading')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+})
+
+test('Usage Bars changes the ring and spoken value together while preserving warnings and the draft', async ({
+  hq: {page, server, resize},
+}) => {
+  usageCatalog(server)
+  await resize(1440, 900)
+  await jasper(page)
+  const composer = page.locator('#composer')
+  await composer.fill('Keep this draft')
+  const ring = page.locator('.limit-stack').getByRole('button', { name: /Codex/ })
+  await expect(ring).toHaveAccessibleName(/Weekly.*8% left/)
+  await page.getByRole('button', {name:'Settings',exact:true}).click()
+  const settings = page.getByRole('dialog', {name:'Settings',exact:true})
+  await settings.getByRole('button', {name:'Appearance',exact:true}).click()
+  const choice = settings.getByLabel('Usage Bars', {exact:true})
+  await expect(choice).toHaveValue('left')
+  await choice.selectOption('used')
+  await expect(choice).toHaveValue('used')
+  await page.keyboard.press('Escape')
+  await expect(ring).toHaveAccessibleName(/Weekly.*92% used/)
+  await expect(ring.locator('g[data-tone="low"] .limit-arc')).toHaveAttribute('stroke-dasharray','92 100')
+  await ring.click()
+  const panel = page.getByRole('dialog', {name:'Allowance used'})
+  await panel.getByRole('button',{name:'Most used first'}).click()
+  await expect(panel.locator('.limit-reading').filter({hasText:'Weekly'}).first()).toContainText('92% used')
+  await expect(panel).toContainText('25.4% used')
+  await page.screenshot({path:'test-results/allowance-used.png',scale:'css'})
+  await page.keyboard.press('Escape')
+  await expect(composer).toHaveValue('Keep this draft')
+  await resize(720,700)
+  await page.getByRole('button', {name:'Search',exact:true}).click()
+  const search = page.getByRole('dialog',{name:'Search'}).getByRole('combobox')
+  await search.fill('usage bars')
+  await search.press('Enter')
+  await expect(choice).toHaveValue('used')
+  await choice.selectOption('left')
+  await page.keyboard.press('Escape')
+  await expect(ring).toHaveAccessibleName(/Weekly.*8% left/)
+  await expect(composer).toHaveValue('Keep this draft')
+})

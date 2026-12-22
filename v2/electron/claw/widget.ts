@@ -65,7 +65,10 @@ export function widgetView(p: Page, ref: BoardRef, widget: Data): WidgetView {
   }
   async function refresh() {
     const result = await call('board.get', ref, 'read')
-    const latest = rows(result.widgets).find((w) => w.name === widget.name)
+    const found = rows(result.widgets).filter(
+      (w) => w.name === widget.name && isDeepStrictEqual(w.instanceId, widget.instanceId),
+    )
+    const latest = found.length === 1 ? found[0] : undefined
     if (
       !matches(ref, result) ||
       !latest ||
@@ -124,6 +127,7 @@ export function widgetView(p: Page, ref: BoardRef, widget: Data): WidgetView {
           throw Error('Review this message in chat.')
         await call('board.prompt.authorize', { ticket })
         await confirm('Send to ' + ref.sessionKey, message)
+        await refresh()
         await call('chat.send', { sessionKey: ref.sessionKey, message, idempotencyKey: randomUUID() })
         return { ok: true }
       }

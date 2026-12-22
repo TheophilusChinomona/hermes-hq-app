@@ -1,6 +1,6 @@
-import { useId } from 'react'
+import { useId, type ReactNode } from 'react'
 import { tileTones } from '../icons/catalog'
-import { cardSummary, type Card, type Dashboard } from '../shared/dashboard'
+import { cardSummary, type Card, type Dashboard, type EmailList } from '../shared/dashboard'
 import './nativeTile.css'
 
 function Plot({ points, labels, bars = false }: { points: number[]; labels?: string[]; bars?: boolean }) {
@@ -151,10 +151,12 @@ export function NativeTile({
   data,
   full = false,
   comment,
+  email,
 }: {
   data: Dashboard
   full?: boolean
   comment?: (target: string) => void
+  email?: (card: Card & EmailList, index: number) => ReactNode
 }) {
   const cards = full ? data.cards : data.cards.slice(0, 1)
   return (
@@ -173,7 +175,22 @@ export function NativeTile({
               </button>
             )}
           </header>
-          <Content card={card} full={full} />
+          {'selection' in card ? (
+            <>
+              <small className="tile-mailbox">
+                {card.mailbox} · {card.items.length === 1 ? '1 email' : card.items.length + ' emails'}
+              </small>
+              {!card.items.length ? (
+                <p>No emails to review.</p>
+              ) : full && email ? (
+                email(card, i)
+              ) : (
+                <Content card={card} full={full} />
+              )}
+            </>
+          ) : (
+            <Content card={card} full={full} />
+          )}
           {card.caption && <small>{card.caption}</small>}
           {!full && data.cards.length > 1 && (
             <small className="tile-count">+ {data.cards.length - 1} more</small>

@@ -34,7 +34,12 @@ export class DirectoryReader{
     // A directory read has no UI owner for incoming chat events or approvals.
     const claw = this.openClaw?.()
     this.current = claw
-    const rows = claw ? await claw.roster({}).finally(() => claw.close()) : await profiles.list()
+    const rows = claw
+      ? await claw.roster({}).finally(() => {
+          claw.close()
+          if (this.current === claw) this.current = undefined
+        })
+      : await profiles.list()
     const bots=rows.filter(b=>!b.hidden).map(b=>{
       const mark=this.markers?.get(b.id)
       const preview = profiles.rows.get(b.id)?.canonical_session?.preview
@@ -62,7 +67,7 @@ export class DirectoryReader{
     return safePresence({state:'online',bots})
   }
   read(rosterOnly=false){
-    if(this.sleeping()){
+    if(this.disposed || this.sleeping()){
       this.reset()
       return Promise.resolve({state:'offline' as const,bots:[]})
     }

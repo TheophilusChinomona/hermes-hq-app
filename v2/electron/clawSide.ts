@@ -22,16 +22,129 @@ type Wire = {
 }
 const unavailable = 'This OpenClaw gateway does not offer Side Chat for the selected account.'
 const busy = 'Wait for the current side question to finish, then retry.'
+const unconfirmed = 'Delivery couldn’t be confirmed. Refresh Side Chat before retrying.'
+const refreshBeforeRetry = 'Refresh Side Chat before retrying this unconfirmed question.'
 const delivered = (value: unknown) => maskSecrets(string(value).trim()).slice(0, 64000)
 const sideDate = (raw: unknown) => {
   const n = typeof raw === 'number' ? raw : Date.parse(string(raw))
   return Number.isFinite(n) ? (n < 1e11 ? n * 1000 : n) : undefined
 }
+type Exchange = { question: string; answer: string; at?: number }
+type Confirmed = { id: string; question: string; answer: string; at?: number }
+type Uncertain = {
+  question: string
+  baseline: Map<string, number>
+  baselineKnown: boolean
+  knownConfirmed: Set<string>
+  refreshed: boolean
+}
+type Reconciliation = {
+  turns: SideTurn[]
+  reconciledIds: Set<string>
+  matchedByRawIndex: Map<number, SideTurn>
+  refreshedIds: Set<string>
+}
+const parseExchange = (raw: unknown): Exchange | undefined => {
+  const row = record(raw)
+  const question = delivered(row.question),
+    answer = delivered(row.answer)
+  if (!question || !answer) return
+  return { question, answer, at: sideDate(row.ts ?? row.answeredAtMs ?? row.createdAtMs) }
+}
+const exchangeKey = (e: Exchange) => JSON.stringify([e.question, e.answer, e.at ?? null])
+const countQuestion = (exchanges: Exchange[], question: string) => {
+  const counts = new Map<string, number>()
+  for (const e of exchanges) {
+    if (e.question !== question) continue
+    const k = exchangeKey(e)
+    counts.set(k, (counts.get(k) ?? 0) + 1)
+  }
+  return counts
+}
+const filterAdded = (
+  exchanges: Exchange[],
+  question: string,
+  baseline: Map<string, number>,
+  confirmed: readonly Confirmed[],
+  knownConfirmed: ReadonlySet<string>,
+): { added: { index: number; exchange: Exchange }[]; ambiguous: boolean } => {
+  const remaining = new Map(baseline)
+  let added: { index: number; exchange: Exchange }[] = []
+  for (const [index, e] of exchanges.entries()) {
+    if (e.question !== question) continue
+    const k = exchangeKey(e)
+    const left = remaining.get(k) ?? 0
+    if (left > 0) remaining.set(k, left - 1)
+    else added.push({ index, exchange: e })
+  }
+  const relevant = confirmed.filter((c) => !knownConfirmed.has(c.id) && c.question === question)
+  for (const c of relevant) {
+    if (c.at === undefined) continue
+    const idx = added.findIndex((item) => item.exchange.answer === c.answer && item.exchange.at === c.at)
+    if (idx >= 0) added.splice(idx, 1)
+  }
+  for (const c of relevant) {
+    if (c.at !== undefined) continue
+    const matches = added.filter((item) => item.exchange.answer === c.answer)
+    if (matches.length > 1) return { added: [], ambiguous: true }
+    if (matches.length === 1) added = added.filter((item) => item !== matches[0])
+  }
+  return { added, ambiguous: false }
+}
 
-// Failed turns never reach the server. Keep them and quoted text only for this connection.
+// Keep turns and quoted text only for this connection.
+// Uncertain timeouts or disconnects may still have reached the gateway.
 export class ClawSideChats {
   private entries = new Map<string, SideState>()
   private pending = new Map<string, Promise<SideState>>()
+  private uncertain = new Map<string, Uncertain>()
+  private confirmed = new Map<string, Confirmed[]>()
+  private reconcile(
+    sourceTurns: SideTurn[],
+    rawExchanges: unknown[],
+    confirmed: readonly Confirmed[],
+    markRefreshed = false,
+    uncertain: ReadonlyMap<string, Uncertain> = this.uncertain,
+  ): Reconciliation {
+    const turns = sourceTurns.map((t) => ({ ...t }))
+    const all: { rawIndex: number; exchange: Exchange }[] = []
+    for (const [rawIndex, raw] of rawExchanges.entries()) {
+      const exchange = parseExchange(raw)
+      if (exchange) all.push({ rawIndex, exchange })
+    }
+    const exchanges = all.map((entry) => entry.exchange)
+    const questionCounts = new Map<string, number>()
+    for (const t of turns) {
+      const meta = uncertain.get(t.id)
+      if (meta) questionCounts.set(meta.question, (questionCounts.get(meta.question) ?? 0) + 1)
+    }
+    const reconciledIds = new Set<string>()
+    const refreshedIds = new Set<string>()
+    const matchedByRawIndex = new Map<number, SideTurn>()
+    for (const t of turns) {
+      const meta = uncertain.get(t.id)
+      if (!meta) continue
+      if (!meta.baselineKnown || (questionCounts.get(meta.question) ?? 0) > 1) continue
+      const { added, ambiguous } = filterAdded(exchanges, meta.question, meta.baseline, confirmed, meta.knownConfirmed)
+      if (ambiguous) continue
+      if (added.length === 1) {
+        const hit = added[0]
+        t.answer = hit.exchange.answer
+        t.at = hit.exchange.at
+        delete t.error
+        reconciledIds.add(t.id)
+        matchedByRawIndex.set(all[hit.index].rawIndex, {
+          id: t.id,
+          question: hit.exchange.question,
+          answer: hit.exchange.answer,
+          at: hit.exchange.at,
+        })
+      } else if (added.length === 0 && markRefreshed) {
+        refreshedIds.add(t.id)
+      }
+    }
+    return { turns, reconciledIds, matchedByRawIndex, refreshedIds }
+  }
   run(q: SideRequest, wire: Wire) {
     const key = JSON.stringify([q.profile, q.sid])
     const pending = this.pending.get(key)
@@ -46,12 +159,46 @@ export class ClawSideChats {
   private async perform(q: SideRequest, wire: Wire, key: string): Promise<SideState> {
     if (!wire.read) throw Error(unavailable)
     const previous = this.entries.get(key)
-    const turns = previous?.turns.slice() ?? []
+    let turns = previous?.turns.map((t) => ({ ...t })) ?? []
+    const sessionConfirmed = this.confirmed.get(key) ?? []
     const params = { agentId: q.profile, sessionKey: q.sid }
-    const save = (rows: SideTurn[], notice?: string) => {
+    const save = (
+      rows: SideTurn[],
+      notice?: string,
+      changes?: {
+        reconciledIds?: Set<string>
+        refreshedIds?: Set<string>
+        setUncertain?: [string, Uncertain]
+        clearUncertain?: string
+        addConfirmed?: Confirmed
+        clearSession?: boolean
+      },
+    ) => {
       if (!wire.current()) throw Error('The OpenClaw session changed. Reopen Side Chat.')
+      if (changes?.clearSession) {
+        this.confirmed.delete(key)
+        for (const old of previous?.turns ?? []) this.uncertain.delete(old.id)
+      }
+      if (changes?.addConfirmed) {
+        const next = [...(this.confirmed.get(key) ?? []).filter((c) => c.id !== changes.addConfirmed!.id), changes.addConfirmed].slice(-240)
+        this.confirmed.set(key, next)
+      }
+      if (changes?.clearUncertain) this.uncertain.delete(changes.clearUncertain)
+      if (changes?.setUncertain) this.uncertain.set(changes.setUncertain[0], changes.setUncertain[1])
+      if (changes?.reconciledIds) for (const id of changes.reconciledIds) this.uncertain.delete(id)
+      if (changes?.refreshedIds) {
+        for (const id of changes.refreshedIds) {
+          const meta = this.uncertain.get(id)
+          if (meta) meta.refreshed = true
+        }
+      }
+      const keptRows = rows.slice(-24)
+      const kept = new Set(keptRows.map((t) => t.id))
+      for (const old of [...(previous?.turns ?? []), ...rows]) {
+        if (!kept.has(old.id)) this.uncertain.delete(old.id)
+      }
       const value = {
-        turns: rows.slice(-24),
+        turns: keptRows,
         notice,
         revision: randomUUID(),
         canAsk: wire.write && wire.supports('sessions.companion.ask'),
@@ -59,7 +206,12 @@ export class ClawSideChats {
       }
       this.entries.delete(key)
       this.entries.set(key, value)
-      if (this.entries.size > 80) this.entries.delete(this.entries.keys().next().value!)
+      if (this.entries.size > 80) {
+        const droppedKey = this.entries.keys().next().value!
+        for (const t of this.entries.get(droppedKey)?.turns ?? []) this.uncertain.delete(t.id)
+        this.confirmed.delete(droppedKey)
+        this.entries.delete(droppedKey)
+      }
       return value
     }
     if (q.action === 'history') {
@@ -72,19 +224,25 @@ export class ClawSideChats {
         )
       const result = await wire.request('sessions.companion.state', params, 15000)
       if (!Array.isArray(result.exchanges)) throw Error('Could not read side chat history.')
+      const rec = this.reconcile(turns, result.exchanges, sessionConfirmed, true)
       const entries: SideTurn[] = []
-      for (const raw of result.exchanges.slice(-24)) {
-        const row = record(raw)
-        const question = delivered(row.question),
-          answer = delivered(row.answer)
-        if (!question || !answer) continue
-        const at = sideDate(row.ts ?? row.answeredAtMs ?? row.createdAtMs)
-        const index = turns.findIndex(
-          (t) => !t.error && t.question === question && t.answer === answer && t.at === at,
+      const remainingConfirmed = rec.turns.filter((t) => !t.error && !rec.reconciledIds.has(t.id))
+      const start = Math.max(0, result.exchanges.length - 24)
+      for (let i = start; i < result.exchanges.length; i++) {
+        const matched = rec.matchedByRawIndex.get(i)
+        if (matched) {
+          entries.push(matched)
+          continue
+        }
+        const exchange = parseExchange(result.exchanges[i])
+        if (!exchange) continue
+        const { question, answer, at } = exchange
+        const index = remainingConfirmed.findIndex(
+          (t) => t.question === question && t.answer === answer && t.at === at,
         )
-        entries.push(index < 0 ? { id: randomUUID(), question, answer, at } : turns.splice(index, 1)[0])
+        entries.push(index < 0 ? { id: randomUUID(), question, answer, at } : remainingConfirmed.splice(index, 1)[0])
       }
-      return save([...entries, ...turns.filter((t) => t.error)])
+      return save([...entries, ...rec.turns.filter((t) => t.error && !rec.reconciledIds.has(t.id))], undefined, rec)
     }
     if (!wire.write) throw Error('Side Chat is read-only for this account.')
     if (q.action === 'clear') {
@@ -92,7 +250,7 @@ export class ClawSideChats {
         throw Error('Refresh Side Chat before clearing it.')
       const result = await wire.request('sessions.companion.reset', params, 15000)
       if (result.ok !== true) throw Error('The gateway did not confirm clearing Side Chat.')
-      return save([])
+      return save([], undefined, { clearSession: true })
     }
     if (!wire.supports('sessions.companion.ask')) throw Error(unavailable)
     const retry = q.action === 'retry' ? turns.find((t) => t.id === q.id && t.error) : undefined
@@ -101,8 +259,71 @@ export class ClawSideChats {
     const selection = retry?.selection ?? (q.action === 'ask' ? string(q.selection).trim() : '')
     if (!question || question.length > sideLimit || selection.length > selectionLimit)
       throw Error('Use a question of up to 400 characters and a selection of up to 16,000.')
+    let baseline = new Map<string, number>()
+    let baselineKnown = false
+    let knownConfirmed = new Set<string>()
+    let pendingRec: Reconciliation | undefined
+    const priorUncertain = retry ? this.uncertain.get(retry.id) : undefined
+    if (priorUncertain) {
+      if (wire.current() && wire.supports('sessions.companion.state')) {
+        try {
+          const state = await wire.request('sessions.companion.state', params, 15000)
+          if (Array.isArray(state.exchanges)) {
+            const rec = this.reconcile(turns, state.exchanges, sessionConfirmed, false)
+            if (rec.reconciledIds.has(retry!.id)) return save(rec.turns, undefined, rec)
+            const exchanges = state.exchanges.map(parseExchange).filter((e): e is Exchange => !!e)
+            const shared = rec.turns.filter((t) => this.uncertain.get(t.id)?.question === question).length > 1
+            const { added, ambiguous } = priorUncertain.baselineKnown
+              ? filterAdded(exchanges, question, priorUncertain.baseline, sessionConfirmed, priorUncertain.knownConfirmed)
+              : { added: [], ambiguous: false }
+            if (!priorUncertain.baselineKnown || shared || ambiguous || added.length > 0 || !priorUncertain.refreshed)
+              throw Error(refreshBeforeRetry)
+            pendingRec = rec
+            turns = rec.turns
+            baseline = priorUncertain.baseline
+            knownConfirmed = priorUncertain.knownConfirmed
+            baselineKnown = true
+          } else {
+            throw Error(refreshBeforeRetry)
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message === refreshBeforeRetry) throw err
+          throw Error(refreshBeforeRetry)
+        }
+      } else {
+        throw Error(refreshBeforeRetry)
+      }
+    } else if (wire.current() && wire.supports('sessions.companion.state')) {
+      try {
+        const state = await wire.request('sessions.companion.state', params, 15000)
+        if (Array.isArray(state.exchanges)) {
+          const exchanges = state.exchanges.map(parseExchange).filter((e): e is Exchange => !!e)
+          baseline = countQuestion(exchanges, question)
+          baselineKnown = true
+          const baselinePool = new Map(baseline)
+          const sessionIds = new Set(sessionConfirmed.map((c) => c.id))
+          const confirmedCandidates = [
+            ...sessionConfirmed,
+            ...turns
+              .filter((t) => !t.error && t.answer && !this.uncertain.has(t.id) && !sessionIds.has(t.id))
+              .map((t) => ({ id: t.id, question: t.question, answer: t.answer!, at: t.at })),
+          ]
+          // Only exclude confirmations demonstrably represented (exact timestamp + answer) in baseline.
+          for (const c of confirmedCandidates) {
+            if (c.question !== question || c.at === undefined) continue
+            const k = exchangeKey({ question: c.question, answer: c.answer, at: c.at })
+            const left = baselinePool.get(k) ?? 0
+            if (left > 0) {
+              baselinePool.set(k, left - 1)
+              knownConfirmed.add(c.id)
+            }
+          }
+        }
+      } catch { /* Without a baseline, any timeout/disconnect stays strictly unconfirmed. */ }
+    }
     const turn: SideTurn = { id: retry?.id ?? randomUUID(), question, selection: selection || undefined }
-    if (retry) turns.splice(turns.indexOf(retry), 1, turn)
+    const retryIndex = retry ? turns.findIndex((t) => t.id === retry.id) : -1
+    if (retryIndex >= 0) turns.splice(retryIndex, 1, turn)
     else turns.push(turn)
     try {
       const result = await wire.request(
@@ -113,11 +334,37 @@ export class ClawSideChats {
       turn.answer = delivered(result.answer)
       turn.at = sideDate(result.ts)
       if (!turn.answer) turn.error = 'The gateway returned an empty answer.'
+      return save(turns, undefined, {
+        ...pendingRec,
+        clearUncertain: turn.id,
+        ...(turn.answer ? { addConfirmed: { id: turn.id, question: turn.question, answer: turn.answer, at: turn.at } } : {}),
+      })
     } catch (e) {
-      turn.error = ['SESSION_COMPANION_BUSY', 'BUSY'].includes(string(record(e).code))
-        ? busy
-        : 'The side question could not be answered. Try again.'
+      const code = string(record(e).code)
+      if (['SESSION_COMPANION_BUSY', 'BUSY'].includes(code)) {
+        turn.error = busy
+        return save(turns, undefined, { ...pendingRec, clearUncertain: turn.id })
+      }
+      if (['TIMEOUT', 'CONNECTION_LOST'].includes(code)) {
+        const meta: Uncertain = { question, baseline, baselineKnown, knownConfirmed, refreshed: false }
+        turn.error = unconfirmed
+        if (baselineKnown && wire.current() && wire.supports('sessions.companion.state')) {
+          try {
+            const state = await wire.request('sessions.companion.state', params, 15000)
+            if (Array.isArray(state.exchanges)) {
+              const overlay = new Map(this.uncertain)
+              if (pendingRec) for (const id of pendingRec.reconciledIds) overlay.delete(id)
+              overlay.set(turn.id, meta)
+              const rec = this.reconcile(turns, state.exchanges, sessionConfirmed, false, overlay)
+              const mergedReconciled = new Set([...(pendingRec?.reconciledIds ?? []), ...rec.reconciledIds])
+              return save(rec.turns, undefined, { setUncertain: [turn.id, meta], reconciledIds: mergedReconciled })
+            }
+          } catch { /* Leave delivery unconfirmed until Side Chat is refreshed. */ }
+        }
+        return save(turns, undefined, { ...pendingRec, setUncertain: [turn.id, meta] })
+      }
+      turn.error = 'The side question could not be answered. Try again.'
+      return save(turns, undefined, { ...pendingRec, clearUncertain: turn.id })
     }
-    return save(turns)
   }
 }

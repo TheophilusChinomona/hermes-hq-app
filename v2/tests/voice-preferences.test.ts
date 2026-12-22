@@ -5,6 +5,7 @@ import {
   autoReadable,
   defaultEngine,
   talkEngine,
+  talkOpening,
   gatewayVoiceEnabled,
   memoSpeed,
 } from '../src/shared/voicePreferences'
@@ -63,4 +64,20 @@ test('read aloud skips hidden, tool, protected, failed, group and in-progress ou
   ]) {
     assert.equal(autoReadable({ ...row, ...patch } as Message), false)
   }
+})
+
+test('Talk waits for a plain opening and skips content unsuitable for speech', () => {
+  const clause = 'Here is what I found about the build,'
+  const row: Message = { role: 'assistant', id: 'a', time: 1, pending: true, text: clause + ' and all tests passed today' }
+  assert.equal(talkOpening(row, row.text), clause)
+  assert.equal(autoReadable(row), false)
+  const sentence = 'The new report is ready. Now we can'
+  assert.equal(talkOpening({ ...row, text: sentence }, sentence), 'The new report is ready.')
+  for (const text of ['Yes, it passed.', 'The meeting starts at 10:30 and costs 1,200 dollars for everyone',
+    '**' + row.text, '[sample](https://example.com) ' + row.text, 'Visit example.com to learn more, then open the report and check it'])
+    assert.equal(talkOpening({ ...row, text }, text), undefined)
+  for (const patch of [{ commentary: true }, { protectedTurn: true }, { stopped: true }, { outputWarning: 'check' },
+    { role: 'tool' as const }, { pending: false }, { author: 'guest' }])
+    assert.equal(talkOpening({ ...row, ...patch }, row.text), undefined)
+  assert.equal(talkOpening(row, 'different source'), undefined)
 })

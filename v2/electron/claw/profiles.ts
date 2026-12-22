@@ -167,10 +167,12 @@ const scopeName = (scope: Scope, p: Page) =>
     : scope === 'system'
       ? 'gateway tools'
       : 'tools for ' + p.profile
+const validUserCode = (flow: Data) =>
+  !!text(flow.requestId) && /^[A-Z0-9-]{4,24}$/i.test(text(flow.userCode))
 function authorize(flow: Data, scope: Scope) {
   const requestId = text(flow.requestId),
     code = text(flow.userCode)
-  if (!requestId || !/^[A-Z0-9-]{4,24}$/i.test(code))
+  if (!validUserCode(flow))
     throw Error('OpenClaw did not return a valid GitHub device code.')
   const grant = scope === 'personal' ? 'write' : 'admin'
   const base = prefix(scope)
@@ -246,12 +248,14 @@ async function github(p: Page, scope: Scope) {
   if (!d) return
   const account = record(personal ? d.personal : d.effective)
   const pending = record(account.pending ?? d.pending)
+  const resumable = validUserCode(pending)
+  const stalePending = !!text(pending.requestId) && !resumable
   const title = personal ? 'Personal account' : scope === 'system' ? 'System tools' : 'Tools for ' + agentId
   p.group('GitHub · ' + title, [
     row(
       title,
-      gitDetails(account) || 'No account selected',
-      pending.requestId
+      parts(gitDetails(account) || 'No account selected', stalePending ? 'Pending sign-in is incomplete' : ''),
+      resumable
         ? p.link('Resume sign-in', authorize(pending, scope))
         : p.operation(
             'Connect GitHub',
@@ -265,6 +269,15 @@ async function github(p: Page, scope: Scope) {
               done: (res) => ({ notice: 'Complete device sign-in.', next: authorize(res, scope) }),
             },
           ),
+      stalePending &&
+        p.operation(
+          'Cancel sign-in',
+          prefix(scope) + 'cancel',
+          [],
+          'End this incomplete GitHub device sign-in.',
+          { requestId: text(pending.requestId) },
+          { grant, done: () => ({ notice: 'Sign-in cancelled.' }) },
+        ),
       personal &&
         p.operation(
           'Disconnect GitHub',

@@ -16,7 +16,7 @@ test('Terminal separates consent, keeps two tabs through a reconnect, reviews pa
    if(!req.url?.startsWith(shellRoute))return
    const p=new URL(req.url,'http://localhost').searchParams
    const session=p.get('session')!
-   if(p.get('ticket')!=='fixture-default'||!/^[a-f0-9]{32}$/.test(session)||!Number(p.get('rows'))||!Number(p.get('cols')))return ws.terminate()
+   if(req.headers['x-hermes-gateway-ticket']!=='fixture-default'||p.has('ticket')||!/^[a-f0-9]{32}$/.test(session)||!Number(p.get('rows'))||!Number(p.get('cols')))return ws.terminate()
    const offset=p.get('since')!
    sockets.push(ws)
    offsets.push(offset)

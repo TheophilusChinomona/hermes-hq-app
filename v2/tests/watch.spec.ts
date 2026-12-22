@@ -37,7 +37,7 @@ test('watch the selected Bot, take over, answer a page dialog and lose the lease
    if(!req.url?.startsWith('/api/plugins/'))return
    const url=new URL(req.url,'http://localhost')
    socketPaths.push(url.pathname)
-   if(url.search!=='?ticket=fixture-default'){ws.terminate();return}
+   if(req.headers['x-hermes-gateway-ticket']!=='fixture-default'||url.search!==''){ws.terminate();return}
    if(url.pathname===base+'/activity'){
      ws.send(JSON.stringify({schema:'dispatch-browser.list.v3',browsers:[
        {profile:'atlas',id:'b'.repeat(24),session_id:'jasper-main',url:'https://wrong.test/'},

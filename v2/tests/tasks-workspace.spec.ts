@@ -102,7 +102,7 @@ test('Tasks opens from More, preserves the chat and edits the shared HQ list acr
   await pickView(page, 'Design')
   await action('Open ' + label).click()
   await expect(panel.getByLabel('Notes')).toHaveValue('Check the mounting height.')
-  await action('Ask Atlas').click()
+  await action('Review draft').click()
   await expect(draft).toHaveValue(/Approve the fixture schedule/)
   expect(server.calls.filter((call) => call.method === 'prompt.submit')).toHaveLength(0)
 })

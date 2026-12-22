@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../../src/shared/identity'
 import {
   at,
@@ -114,36 +115,96 @@ function proposal(known: Data) {
     const data = await inspect()
     const current = record(data.record)
     if (current.id && current.id !== proposalId) throw Error('The proposal changed. Open it again.')
-    const skillName = text(current.skillName ?? known.skillName)
+    const currentSkillName = text(current.skillName)
+    const knownSkillName = text(known.skillName)
+    const skillName = currentSkillName || knownSkillName
+    const nameMismatch = !!currentSkillName && !!knownSkillName && currentSkillName !== knownSkillName
     const hash = text(data.revisionHash ?? current.revisionHash ?? known.revisionHash)
     const status = text(current.status ?? known.status) || 'pending'
     const degraded = text(current.degradedState ?? known.degradedState)
     const pending = !!hash && status === 'pending' && !degraded
     const content = string(data.content)
-    const files = rows(data.supportFiles)
-    const visible =
-      !!content &&
-      editable(content) &&
-      files.every((f) => editable(string(f.content))) &&
-      (!Array.isArray(data.supportFiles) || files.length === data.supportFiles.length)
+    const parseSupportFiles = (raw: unknown) => {
+      const list = Array.isArray(raw) ? rows(raw) : []
+      const valid =
+        raw === undefined ||
+        (Array.isArray(raw) &&
+          list.length === raw.length &&
+          raw.every((item) => item !== null && typeof item === 'object' && !Array.isArray(item)) &&
+          list.every(
+            (f) =>
+              typeof f.path === 'string' &&
+              !!f.path.trim() &&
+              typeof f.content === 'string' &&
+              editable(f.content),
+          ))
+      return { files: list, valid }
+    }
+    const parseKind = (item: Data, ref: Data) => {
+      const itemKind = item.kind === undefined ? undefined : text(item.kind)
+      const refKind = ref.kind === undefined ? undefined : text(ref.kind)
+      const mismatch = itemKind !== undefined && refKind !== undefined && itemKind !== refKind
+      const rawKind = itemKind ?? refKind
+      const isCreate = !mismatch && rawKind === 'create'
+      const isUpdate = !mismatch && (rawKind === 'update' || rawKind === undefined)
+      return { isCreate, isUpdate, valid: isCreate || isUpdate }
+    }
+    const fieldState = (obj: Data, key: string) =>
+      Object.hasOwn(obj, key) ? { present: true, value: obj[key] } : { present: false, value: undefined }
+    const sameField = (a: Data, b: Data, key: string) =>
+      isDeepStrictEqual(fieldState(a, key), fieldState(b, key))
+    const rawFiles = data.supportFiles
+    const { files, valid: validSupportFiles } = parseSupportFiles(rawFiles)
+    const visible = !!content && editable(content) && validSupportFiles
     const scan = record(current.scan)
     const base = { ...params, expectedRevisionHash: hash }
-    const loadCurrent = async () => {
+    const { isCreate, isUpdate, valid: knownKindValid } = parseKind(current, known)
+    const loadCurrent = async (forApply = false) => {
       const latest = await inspect()
       const item = record(latest.record)
       if (
+        (item.id && item.id !== proposalId) ||
         hash !== text(latest.revisionHash ?? item.revisionHash) ||
         (item.status && item.status !== 'pending') ||
         item.degradedState
       )
         throw Error('The proposal changed. Refresh and review the latest revision.')
+      if (forApply) {
+        const latestSkillName = text(item.skillName) || knownSkillName
+        const latestNameMismatch =
+          !!text(item.skillName) && !!knownSkillName && text(item.skillName) !== knownSkillName
+        const latestKind = parseKind(item, known)
+        const latestFiles = parseSupportFiles(latest.supportFiles)
+        const latestContent = string(latest.content)
+        if (
+          !sameField(data, latest, 'record') ||
+          !sameField(data, latest, 'revisionHash') ||
+          !latestContent ||
+          !editable(latestContent) ||
+          latestContent !== content ||
+          !latestFiles.valid ||
+          !sameField(data, latest, 'supportFiles') ||
+          !latestKind.valid ||
+          latestKind.isCreate !== isCreate ||
+          latestKind.isUpdate !== isUpdate ||
+          latestNameMismatch ||
+          latestSkillName !== skillName
+        )
+          throw Error('The proposal changed. Refresh and review the latest revision.')
+      }
     }
     let previous: string | undefined
-    if ((current.kind ?? known.kind) !== 'create' && skillName)
+    let previousName: { present: boolean; value: unknown } | undefined
+    if (isUpdate && skillName && !nameMismatch)
       await p.part('Current skill', async () => {
         const result = await p.optional('skills.workshop.read', { agentId, name: skillName })
-        if (typeof result?.content === 'string') previous = result.content
+        if (result && (!result.name || result.name === skillName) && typeof result.content === 'string') {
+          previous = result.content
+          previousName = fieldState(result, 'name')
+        }
       })
+    const baselineReady =
+      knownKindValid && !nameMismatch && (isCreate || (!!skillName && previous !== undefined))
     const origin = text(at(current, 'origin', 'sessionKey'))
     const originHere = sessionOf(origin, p.profile)
     p.group('Proposal', [
@@ -182,16 +243,31 @@ function proposal(known: Data) {
       ),
       previous !== undefined && body('Changes from installed skill', compareSkill(previous, content)),
       body('Proposed SKILL.md', content || 'The gateway did not return this draft.'),
-      ...files.map((f) => body(text(f.path), string(f.content))),
+      rawFiles !== undefined &&
+        !Array.isArray(rawFiles) &&
+        body('Support files', 'The gateway returned invalid support file data.'),
+      ...files.map((f) =>
+        body(
+          text(f.path),
+          typeof f.content === 'string' ? f.content : 'The gateway did not return this support file.',
+        ),
+      ),
     ])
     if (pending)
       p.group('Review changes', [
         row(
           'Decision',
-          visible
-            ? 'Only this revision can be applied.'
-            : 'Review the full draft on the gateway. Some content is hidden.',
+          !visible
+            ? 'Review the full draft on the gateway. Some content is hidden.'
+            : !knownKindValid || nameMismatch
+              ? 'This proposal kind or target skill could not be verified. Review it on the gateway.'
+              : !skillName
+                ? 'The gateway did not identify the target skill. Review it on the gateway.'
+                : !baselineReady
+                  ? 'Could not load the installed skill to compare changes. Refresh before applying.'
+                  : 'Only this revision can be applied.',
           visible &&
+            baselineReady &&
             p.edit(
               'Apply proposal',
               'skills.proposals.apply',
@@ -202,13 +278,19 @@ function proposal(known: Data) {
                 hash +
                 '. Check the instructions, support files and security findings before applying.',
               async () => {
-                await loadCurrent()
-                if (
-                  previous !== undefined &&
-                  string((await p.call('skills.workshop.read', { agentId, name: skillName })).content) !==
-                    previous
-                )
-                  throw Error('The installed skill changed. Refresh and compare both versions.')
+                await loadCurrent(true)
+                if (isUpdate) {
+                  const installed = await p.call('skills.workshop.read', { agentId, name: skillName })
+                  if (
+                    previous === undefined ||
+                    !previousName ||
+                    !isDeepStrictEqual(fieldState(installed, 'name'), previousName) ||
+                    (installed.name && installed.name !== skillName) ||
+                    typeof installed.content !== 'string' ||
+                    installed.content !== previous
+                  )
+                    throw Error('The installed skill changed. Refresh and compare both versions.')
+                }
                 await p.call('skills.proposals.apply', base, 'admin', 35000)
                 return { notice: 'Proposal applied.', next: 'back' }
               },

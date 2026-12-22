@@ -1,0 +1,214 @@
+--- a/App/Pages/Tasks/NewTodoSheet.swift
++++ b/App/Pages/Tasks/NewTodoSheet.swift
+@@ -42,7 +42,7 @@
+     /// [goals] Counts the tasks of your own added here: each one puts the line back in focus, so the keys stay up for
+     /// the next (docs/tasks.md step 4: "Add leaves the sheet open for the next task").
+     var addedCount = 0
+-    @ObservationIgnored var onCreated: ((TodoTask?) -> Void)?
++    @ObservationIgnored var onCreated: ((TodoTask, String?) -> Void)?
+     @ObservationIgnored weak var controller: UIViewController?
+     @ObservationIgnored private var addedWork: DispatchWorkItem?
+     /// The day the sheet opened on (Today's +, a day picked on Upcoming): every task added here starts there.
+@@ -176,8 +176,10 @@
+         if let startDay { due = Calendar.current.startOfDay(for: startDay).addingTimeInterval(9 * 3600) }
+     }
+ 
+-    func add() {
+-        guard canAdd else { return }
++    func add(sendHelp: Bool = false) {
++        guard canAdd, !sendHelp || who == .together else { return }
++        // Capture the selected recipient before saving. Return and plain Add never request a send.
++        let recipient = sendHelp ? helper : nil
+         saving = true
+         failure = nil
+         controller?.isModalInPresentation = true
+@@ -221,11 +223,13 @@
+             let done = self.onCreated
+             if made.helper != nil {
+                 // A bot is on it: the task opens with that bot's chat.
+-                if let controller = self.controller { controller.dismiss(animated: true) { done?(made) } } else { done?(made) }
++                if let controller = self.controller {
++                    controller.dismiss(animated: true) { done?(made, recipient) }
++                } else { done?(made, recipient) }
+                 return
+             }
+             // Your own: the sheet stays for the next one.
+-            done?(made)
++            done?(made, nil)
+             self.initialTitle = ""
+             self.startOver()
+             self.addedCount += 1
+@@ -243,7 +247,7 @@
+ enum NewTodoSheet {
+     static func make(store: TasksStore, bots: [Bot], preferredBot: String?, section: String? = nil, dueDay: Date? = nil,
+                      title: String = "", details: TodoQuickRead = .init(), keepDateWords: Bool = false,
+-                     onCreated: @escaping (TodoTask?) -> Void) -> UIViewController {
++                     onCreated: @escaping (TodoTask, String?) -> Void) -> UIViewController {
+         let model = NewTodoModel(store: store, bots: bots, preferredBot: preferredBot, section: section, dueDay: dueDay)
+         model.initialTitle = title
+         model.title = title
+@@ -515,13 +519,21 @@
+                                           selection: Binding(get: { model.alone }, set: { model.setWho(helper, alone: $0) }), ticks: false)
+                         .padding(.vertical, dp(2))
+                         .accessibilityIdentifier("tasks.new.mode")
++                        if !model.alone {
++                            Button("Add and send", systemImage: "paperplane") { model.add(sendHelp: true) }
++                                .disabled(!model.canAdd)
++                                .accessibilityHint("Saves this task and sends a help request to \(model.botName(helper))")
++                                .accessibilityIdentifier("tasks.new.send-help")
++                        }
+                     }
+                 } header: {
+                     HQSectionLabel { Text("Who's Involved") }
+                 } footer: {
+                     if let helper = model.helper {
+                         HQSectionFooter {
+-                            Text("Open the saved task to ask \(model.botName(helper)) to start.")
++                            Text(model.alone
++                                ? "\(model.botName(helper)) can work on assigned tasks in the background and use model credits."
++                                : "Add only saves the task. Choose Add and send to share the details with \(model.botName(helper)) and decide who does what.")
+                                 .accessibilityIdentifier("tasks.new.help-note")
+                         }
+                     }
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -2491,12 +2491,18 @@
+         let sheet = NewTodoSheet.make(store: store, bots: bots, preferredBot: preferred,
+                                       section: currentList, dueDay: newTaskDay,
+                                       title: read.dateWords == nil ? draft : read.title, details: read,
+-                                      keepDateWords: fromRow && keepDateWords) { [weak self] task in
+-            guard let self, let task else { return }
++                                      keepDateWords: fromRow && keepDateWords) { [weak self] task, recipient in
++            guard let self else { return }
+             if fromRow, self.captureRow.trimmed == draft, self.quickRead == read { self.captureRow.text = "" }
+             self.reload(animated: true)
+             // Saving opens the task. Only an explicit send may start work.
+-            if task.helper != nil {
++            if let recipient {
++                guard !TodoIDs.isLocal(task.id), task.helper == recipient, task.whoKind == .together else {
++                    self.notices.show("Task saved. No request sent. Check the assignment after syncing.")
++                    return
++                }
++                self.openTask(task.id, sendHelp: task)
++            } else if task.helper != nil {
+                 self.openTask(task.id)
+             } else if self.rows[task.id] != nil {
+                 self.notices.show("Added “\(task.title)”")
+@@ -2541,20 +2547,20 @@
+ 
+     /// `asking`: the question is offered as a draft in the task's own chat. `atReply`: the page opens at
+     /// its chat's newest end (a reply's alert), not the task's top.
+-    func openTask(_ id: String, asking question: String? = nil, atReply: Bool = false) {
++    func openTask(_ id: String, asking question: String? = nil, atReply: Bool = false, sendHelp: TodoTask? = nil) {
+         openWaitToken += 1
+         let token = openWaitToken
+-        openTask(id, asking: question, atReply: atReply, attempt: 0, token: token)
+-    }
+-
+-    private func openTask(_ id: String, asking question: String?, atReply: Bool, attempt: Int, token: Int) {
++        openTask(id, asking: question, atReply: atReply, attempt: 0, token: token, sendHelp: sendHelp)
++    }
++
++    private func openTask(_ id: String, asking question: String?, atReply: Bool, attempt: Int, token: Int, sendHelp: TodoTask?) {
+         guard token == openWaitToken else { return }
+         // [notify] Audit 2026-11-19: a task's alert on a launch with no list yet chose the page before the task was
+         // read, and stayed the bare page (no chat) once it came. A task not in hand waits for a fresh read (≤ 10 s).
+         if store.task(id) == nil, attempt == 0 || ((store.loading || !store.hasList) && attempt < 20) {
+             if attempt == 0 { Task { [store] in await store.refresh(force: true) } }
+             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+-                self?.openTask(id, asking: question, atReply: atReply, attempt: attempt + 1, token: token)
++                self?.openTask(id, asking: question, atReply: atReply, attempt: attempt + 1, token: token, sendHelp: sendHelp)
+             }
+             return
+         }
+@@ -2598,8 +2604,13 @@
+             TodoSheet.model(of: sheet.viewControllers.first)?.tuck(.alert)   // the reply first, the task as its bar
+         }
+         present(sheet, animated: true) { [weak self, weak sheet] in
+-            guard let self, let question, let task = self.store.task(id) else { return }
+-            TodoSheet.model(of: sheet?.viewControllers.first)?.openChat(task, question: question)
++            guard let self, self.openWaitToken == token, let sheet, self.presentedViewController === sheet,
++                  let model = TodoSheet.model(of: sheet.viewControllers.first) else { return }
++            if let sendHelp {
++                model.sendHelpRequest(for: sendHelp)
++            } else if let question, let task = self.store.task(id) {
++                model.openChat(task, question: question)
++            }
+         }
+     }
+ 
+--- a/App/Pages/Tasks/TodoSheet.swift
++++ b/App/Pages/Tasks/TodoSheet.swift
+@@ -722,6 +722,7 @@
+     /// pushed over this page (the sheet's own navigation, or the Mac's right pane).
+     func openChat(_ task: TodoTask, question: String? = nil) {
+         if let chat, chatAtHand {
++            tuck(.chat)
+             let words = question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+             if words.isEmpty { chat.focusComposer(); return }
+             chat.prepareTaskQuestion(words)
+@@ -729,6 +730,35 @@
+         }
+         if question == nil { PagesHaptics.selection() }
+         TasksHub.ask(question, task: task, store: store, context: context, on: controller?.navigationController)
++    }
++
++    private var sentHelp = false
++
++    var canSendHelp: Bool {
++        guard !sentHelp, let task, !gone, task.status == "open", task.whoKind == .together,
++              !TodoIDs.isLocal(task.id), !store.readOnlyGateway, !hasChat, chatAtHand, let chat,
++              chat.session.profile == task.helper, !chat.session.isRunning,
++              !chat.session.messages.contains(where: { $0.role == .user }) else { return false }
++        return true
++    }
++
++    /// Both explicit send buttons use the same first-message wrapper as the task composer.
++    func sendHelpRequest(for saved: TodoTask) {
++        guard canSendHelp, let task, task.id == saved.id, task.rev == saved.rev, task.helper == saved.helper,
++              let chat, let out = (chat.session as? LiveChatSession)?.wrapsSend?(TodoWords.helpQuestion) else {
++            show("No request sent. Check the task and its chat.")
++            return
++        }
++        guard chat.composer.canInsertStarter else {
++            showChat()
++            show("No request sent. Check the chat and review your draft.")
++            return
++        }
++        sentHelp = true
++        if !chat.sendFromCard(out.text, display: out.display) {
++            sentHelp = false
++            show("Couldn’t send the help request. Check your connection and try again.")
++        }
+     }
+ 
+     /// The task's chat, when it has one.
+--- a/App/Pages/Tasks/TaskPlainView.swift
++++ b/App/Pages/Tasks/TaskPlainView.swift
+@@ -1220,7 +1220,14 @@
+                         .accessibilityIdentifier("task.question")
+                 }
+             } else if !asks, count == 0, !task.isDone {
+-                Text("Ask anything about this task.").foregroundStyle(Color.hqLabel2)
++                if model.canSendHelp {
++                    Text("Send the task to \(name) to decide together who does what.").foregroundStyle(Color.hqLabel2)
++                    Button("Send help request", systemImage: "paperplane") { model.sendHelpRequest(for: task) }
++                        .frame(minHeight: dp(44))
++                        .accessibilityIdentifier("task.send-help")
++                } else {
++                    Text("Ask anything about this task.").foregroundStyle(Color.hqLabel2)
++                }
+             }
+             if let next {
+                 Text(next).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+--- a/Tests/Pages/TasksTriageTests.swift
++++ b/Tests/Pages/TasksTriageTests.swift
+@@ -288,4 +288,7 @@
+         let created = Mutex<String?>(nil)
+-        model.onCreated = { (task: TodoTask?) in created.withLock { $0 = task?.id } }
++        model.onCreated = { task, recipient in
++            #expect(recipient == nil)
++            created.withLock { $0 = task.id }
++        }
+         model.add()
+         for _ in 0..<40 where created.withLock({ $0 }) == nil {

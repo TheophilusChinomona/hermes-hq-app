@@ -60,7 +60,7 @@ export function adopt(p:Preferences,reply:SyncData,sent:SyncData):Partial<Prefer
    const old=new Map(p.snippets.map(s=>[s.id.toLowerCase(),s]))
    const library=data['hq.prompts.library']
    changes.snippets=Array.isArray(library)?library.map(s=>({
-     id:string(s.id),text:string(s.text),title:string(s.title),updated:(Number(s.updated)+since2001)*1000,favorite:old.get(s.id)?.favorite
+     id:string(s.id),text:string(s.text),title:string(s.title),updated:(Number(s.updated)+since2001)*1000,favorite:old.get(string(s.id).toLowerCase())?.favorite
    })):[]
    const fixes=data['hq.voice.wordFixes']
    changes.wordFixes=Array.isArray(fixes)?fixes.filter(w=>w&&typeof w.heard==='string'&&typeof w.meant==='string').slice(0,200).map(w=>({heard:w.heard,meant:w.meant})):[]
@@ -166,7 +166,9 @@ export function startSync(get:Get,set:(s:Partial<State>)=>void,change:(p:Partial
       const shared=await window.hq.call('desktopModels',local)
       if(stopped||started!==generation||!ready())return
       const merged=adoptModels(get().prefs,local,shared)
-      if(Object.keys(merged).length)change(merged)
+      applying=true
+      try{if(Object.keys(merged).length)change(merged)}
+      finally{applying=false}
     }
     failures=0
     set({syncStatus:{at:reply.at}})

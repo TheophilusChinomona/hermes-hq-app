@@ -22,6 +22,32 @@ type Source=ReturnType<typeof get>['fileSource']
 type Opened=FilePreview&{path?:string}
 const edited = (photo?: PhotoEdits) => !!(photo?.marks.length || photo?.note.trim())
 
+export function fileViewerNotice(opts: {
+  isImage: boolean
+  canDraft: boolean
+  canAsk: boolean
+  draftChanged: boolean
+  readOnly?: boolean
+  threadReadonly?: string
+  archived?: boolean
+  busy?: boolean
+  roomBlocked?: boolean
+  hasLink?: boolean
+}): string | undefined {
+  if (!opts.draftChanged) return undefined
+  if (opts.isImage ? opts.canDraft : opts.canAsk) return undefined
+  if (opts.readOnly || opts.threadReadonly)
+    return 'This chat is read-only. Your unsaved edits haven’t been added to the draft.'
+  if (opts.archived)
+    return 'This chat is archived. Your unsaved edits haven’t been added to the draft.'
+  if (opts.busy)
+    return 'Wait for this chat to finish before adding your unsaved edits to the draft.'
+  if (opts.hasLink) return 'Questions about links cannot be added to the draft.'
+  if (opts.roomBlocked)
+    return 'Questions about this file cannot be added to this chat’s draft.'
+  return 'Return to the original chat to add your unsaved edits to its draft.'
+}
+
 function usePreview(file:Input,pin:NonNullable<Source>['pin']){
   const [tick,bump]=useState(0)
   const [result,show]=useState<{file:Input;tick:number;value?:Opened;error?:string}>()
@@ -140,7 +166,7 @@ export function FileViewer(){
     }catch(e){toast(e)}
   }
   useEffect(()=>{
-    if(!gallery)return
+    if(!gallery||discard)return
     const keydown=(event:KeyboardEvent)=>{
       if(event.defaultPrevented||event.metaKey||event.altKey||event.ctrlKey||(event.target as Element)?.matches('input,select,textarea,canvas'))return
       if(event.key==='ArrowLeft'||event.key==='ArrowRight'){
@@ -150,7 +176,19 @@ export function FileViewer(){
     }
     window.addEventListener('keydown',keydown)
     return ()=>window.removeEventListener('keydown',keydown)
-  },[gallery,photos.length])
+  },[gallery,discard,photos.length])
+  const blockedNotice = fileViewerNotice({
+    isImage: v?.type === 'image',
+    canDraft,
+    canAsk,
+    draftChanged,
+    readOnly,
+    threadReadonly: thread?.readonly,
+    archived: thread?.archived,
+    busy: !!(thread?.submitting || thread?.loading || thread?.prompts.length || get().workEdit),
+    roomBlocked: !!(file.roomFile || profile.startsWith('room:')),
+    hasLink: link,
+  })
   const leave=()=>{if(displace&&origin&&sourceSid)void selectBot(origin.profile,sourceSid);else modal()}
   return <Dialog label={linked?.name||file.name} className="file-dialog" header onClose={()=>{chooseDisplace(false);draftChanged?askDiscard(true):modal()}}
     footer={discard?<div className="file-tools" role="alert"><span>Discard unsaved edits?</span>
@@ -166,9 +204,9 @@ export function FileViewer(){
       <div className="viewer-head">
       {!linked&&<DetachButton profile={profile} disabled={draftChanged||exporting} view={{kind:'file',preview:file,viewer,fileSource:origin}}/>}
       {gallery&&<div className="file-tools">
-        <Button icon={ChevronLeft} plain label="Previous photo" disabled={!index} onClick={()=>page(index-1)}/>
+        <Button icon={ChevronLeft} plain label="Previous photo" disabled={!index||discard} onClick={()=>page(index-1)}/>
         <span role="status">{index+1} of {photos.length}</span>
-        <Button icon={ChevronRight} plain label="Next photo" disabled={index+1===photos.length} onClick={()=>page(index+1)}/>
+        <Button icon={ChevronRight} plain label="Next photo" disabled={index+1===photos.length||discard} onClick={()=>page(index+1)}/>
       </div>}
       {v?.sourceId&&v.type!=='image'&&<div className="file-tools file-transfers">
         <Button plain label="Save a copy" icon={Download} disabled={exporting} onClick={()=>void transfer()}/>
@@ -199,6 +237,7 @@ export function FileViewer(){
           dirty={!!question.trim()} busy={changingPage} wait={changePage}
           reload={resource.reload} enabled={canAsk} sourceId={v.sourceId} versions={!claw&&(!remote||!!v.sourceId)&&!file.folderRef&&!file.roomFile&&!!path}/>:
         <TablePreview name={file.name} text={v.data||''}/>)}
+      {blockedNotice && <p className="hint" role="status">{blockedNotice}</p>}
       {canAsk&&path&&v&&v.type!=='image'&&<form className="file-question" ref={questionForm} onSubmit={e=>{e.preventDefault();ask()}}>
         <label>{generated?(point?.selector?'Comment on selection':'Ask about this page'):'Ask about this file'}
           <input className="field" disabled={changingPage} placeholder={newDraft?'Ask '+otherBot.name+' in a new draft':'Add a question to the current chat'} onFocus={()=>questionForm.current?.scrollIntoView({block:'nearest'})} value={question} onChange={e=>write(e.target.value)}/>

@@ -80,7 +80,7 @@ export function mergeDocument(name:SyncName,baseline:SyncValue|undefined,local:S
       }else if(name==='sessions'&&k==='questionDismissals')out[k]=combined.slice(-256)
       else out[k]=recent?combined.slice(0,3):combined
     }else if(baseline===undefined && right!==undefined)continue
-    else if(left!==null && typeof left==='object' && !Array.isArray(left) && right && typeof right==='object'){
+    else if(left!==null && typeof left==='object' && !Array.isArray(left) && right && typeof right==='object' && !Array.isArray(right)){
       const merged={...record(right)},before=record(was),now=record(left)
       for(const id of new Set([...Object.keys(before),...Object.keys(now)])){
         if(sameValue(before[id],now[id]))continue
@@ -111,7 +111,7 @@ export const hqSettingKeys=new Set((
   'hqn.appearance hqn.theme.skin hqn.theme.openClawSkin hqn.theme.chosen hqn.theme.desktopLook hqn.theme.skinBeforeLook '+
   'hqn.theme.highContrast hqn.theme.bubbleCorners hqn.theme.bubbleStyle hqn.theme.glassBubbles hqn.theme.topEdge '+
   'hqn.theme.desktopCorners hqn.theme.desktopRadius hqn.theme.desktopComposer hqn.theme.messageColour '+
-  'hqn.theme.plainReplies hqn.workingRing hqn.head.style hqn.inAppTips hqn.introSplash hqn.fileBrowser '+
+  'hqn.theme.plainReplies hqn.workingRing hqn.usageBars hqn.head.style hqn.inAppTips hqn.introSplash hqn.fileBrowser '+
   'hqn.reactions hqn.reactions.touched hq.chat.toolCallStyle hq.chat.toolCallsAfterReply hq.chat.showFileChanges hq.chat.fileChanges '+
   'hqn.thinkingDrive hqn.newChatKeyBot hqn.newChatKeyMode hqn.newChatKeyProject hqn.shortcutDefaultBot hqn.newChatAsksProject '+
   'hqn.sendWhileBusy hqn.composerStyle hq.models.waitForCatalog hqn.completionSoundOn hqn.completionSoundVariant hq.voice.sendOnRelease '+

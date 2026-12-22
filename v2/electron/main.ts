@@ -74,6 +74,7 @@ import { DuplicateShare, MacShares, shareTicket } from './macShare'
 import { MacTasks } from './macTasks'
 import { DockIcon } from './dockIcon'
 import { taskDocuments } from './taskDocuments'
+import { taskChatIndex } from '../src/shared/taskChatIndex'
 import { taskChats } from './taskChat'
 import { createOwnedChat } from './ownedChat'
 import { agentOperations, chatLinkStore, documentStore, localRoster, reminderStore } from './agent'
@@ -856,8 +857,10 @@ function desktop(id: string) {
         : new Hermes(sourceFiles, notify, connectionFor(source))
       const fetch: import('./remoteTransport').AuthenticatedFetch = (route, init) =>
         accounts.session(source).authenticatedFetch(route, init)
-      const remote = source && client instanceof Hermes
-        ? new RemoteFiles(gatewayHttp(client, fetch), fetch, media, profile => {
+      const linkedHttp = source && client instanceof Hermes ? gatewayHttp(client, fetch) : undefined
+      if (linkedHttp && client instanceof Hermes) client.displayHistory.source = linkedHttp
+      const remote = linkedHttp && client instanceof Hermes
+        ? new RemoteFiles(linkedHttp, fetch, media, profile => {
             const bot = client.profiles.rows.get(profile)
             if (bot) return JSON.stringify([source, profile, bot.path])
           }) : undefined
@@ -1318,6 +1321,12 @@ function desktop(id: string) {
     ...taskOps,
     ...(kanbanRemote ?? {}),
     ...(remoteUsageOp ? { agentUsage: remoteUsageOp } : {}),
+    taskChatIndex: async () => {
+      if (claw || (id && !tasksRemote)) return []
+      // A sidebar read must never flush the Tasks outbox or open a session.
+      const list = await (tasksRemote?.ops ?? localAgent).tasks({ profile: 'default' })
+      return [...taskChatIndex(list)]
+    },
     taskChat:taskChats({
       owner:profile=>!claw&&canWriteAccount()?localOwnerRoot(profile):undefined,
       list:tasksRemote?.ops.tasks??localAgent.tasks,
@@ -1432,7 +1441,7 @@ function desktop(id: string) {
       }
       for (const window of windows.values()) window.linked.accessChanged(id)
       hermes.invalidateReadCache()
-      utilities.send({kind:'utilityAccess',readOnly})
+      utilities.send({kind:'utilityAccess',readOnly:readOnly||deviceReadOnly})
       return readOnly
     },
     gatewayRename: ({id:other,name})=>{
@@ -1891,8 +1900,12 @@ function desktop(id: string) {
       const result = await chat.roster(q).finally(()=>{if(setupId===q.setupId)setupId=undefined})
       if (claw) {
         const viewOnly = result.some(bot => bot.gatewayReadOnly)
-        if (viewOnly && !deviceReadOnly) clawTools?.clear()
-        deviceReadOnly = viewOnly
+        if (viewOnly !== deviceReadOnly) {
+          if (viewOnly) clawTools?.clear()
+          deviceReadOnly = viewOnly
+          for (const window of windows.values()) window.linked.accessChanged(id)
+          utilities.send({kind:'utilityAccess',readOnly:readOnly||deviceReadOnly})
+        }
       }
       else if(!readOnly){
         macAccess.start()

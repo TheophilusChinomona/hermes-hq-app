@@ -33,7 +33,10 @@ test('only the current tab and lease can send input, including dialog answers',(
 })
 test('invalid frames, wrong profile choices and path-shaped Chrome sources are rejected',()=>{
  assert.ok(!watchFrame({seq:1,width:800,height:600,image:'data:image/svg+xml,test'}))
- assert.ok(!watchFrame({seq:1,width:18000,height:600,image:'data:image/jpeg;base64,/9j/aA=='}))
+ assert.equal(watchFrame({seq:1,width:1280.5,height:719.25,image:'data:image/jpeg;base64,/9j/aA=='})?.width,1280.5)
+ assert.equal(watchFrame({seq:1,width:1280.5,height:719.25,image:'data:image/jpeg;base64,/9j/aA=='})?.height,719.25)
+ for(const bad of [0,-1,Number.NaN,Number.POSITIVE_INFINITY,18000])
+  assert.ok(!watchFrame({seq:1,width:bad,height:600,image:'data:image/jpeg;base64,/9j/aA=='}))
  assert.ok(!browserChoice('jasper',{profile:'atlas',schema:'hermes-hq-browser.choice.v1'}))
  assert.deepEqual(profileSources({profiles:[{dir:'Profile 1'},{dir:'../Profile 2'},{dir:'/other'}]}).map(p=>p.id),['Profile 1'])
 })

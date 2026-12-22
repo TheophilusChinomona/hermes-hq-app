@@ -278,3 +278,43 @@ test('Personal publishing requires current account, digest, destination and exac
   ])
   assert.deepEqual(a.state.opens, [])
 })
+test('Session settings thinkingLevel derives dynamic model options, omits unadvertised adaptive and preserves stored values', async () => {
+  // Without models.list, fallback omits adaptive unless already stored on the session.
+  const storedAdaptive: Data = { ...first, model: 'google/gemini-2.5-pro', thinkingLevel: 'adaptive' }
+  const fallback = workbench({
+    'sessions.list': () => ({ sessions: [{ ...first, model: 'openai/gpt-5' }] }),
+    'sessions.patch': () => ({ key }),
+  })
+  const fallbackChoice = fallback.actions(await detail(fallback)).find((c) => c.label === 'Change thinking')!
+  assert.deepEqual(
+    fallbackChoice.fields[0].options?.map(([, title]) => title),
+    ['Default', 'Off', 'Minimal', 'Low', 'Medium', 'High', 'Extra high'],
+  )
+
+  const preserved = workbench({
+    'sessions.list': () => ({ sessions: [storedAdaptive] }),
+    'sessions.patch': () => ({ key }),
+  })
+  const preservedChoice = preserved.actions(await detail(preserved)).find((c) => c.label === 'Change thinking')!
+  assert.ok(preservedChoice.fields[0].options?.some(([, title]) => title === 'Adaptive'))
+
+  // With models.list advertising persistent (and no adaptive), Change thinking offers persistent only.
+  const astra: Data = { ...first, model: 'openai/gpt-6.3-astra' }
+  const dynamic = workbench({
+    'sessions.list': () => ({ sessions: [astra] }),
+    'models.list': () => ({
+      models: [
+        { id: 'openai/gpt-6.3-astra', provider: 'openai', thinkingLevels: ['off', 'high', 'persistent'] },
+      ],
+    }),
+    'sessions.patch': () => ({ key }),
+  })
+  const page = await detail(dynamic)
+  const change = dynamic.actions(page).find((c) => c.label === 'Change thinking')!
+  assert.deepEqual(
+    change.fields[0].options?.map(([, title]) => title),
+    ['Default', 'Off', 'High', 'Persistent'],
+  )
+  await dynamic.apply(page, 'Change thinking', { value: '3' })
+  assert.equal(dynamic.sent('sessions.patch')[0].thinkingLevel, 'persistent')
+})

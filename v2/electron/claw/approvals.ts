@@ -201,8 +201,8 @@ async function approvalQueue(p: Page, onlyKind?: string) {
   const grant = 'approvals'
   for (const kind of approvalFamilies) {
     const method = prefix(kind) + '.approval.list'
-    p.watch(...['requested', 'resolved', 'removed'].map((s) => prefix(kind) + '.approval.' + s))
     if ((onlyKind && onlyKind !== kind) || !p.can(method, grant)) continue
+    p.watch(...['requested', 'resolved', 'removed'].map((s) => prefix(kind) + '.approval.' + s))
     await p.part('Pending ' + kind, async () => {
       const read = async () => {
         const r = await p.call(method, {}, grant)

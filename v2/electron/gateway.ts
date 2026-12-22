@@ -9,7 +9,7 @@ import {conversationText} from '../src/shared/busyMode'
 import { recentChats } from './shareChats'
 import { sameChat } from '../src/shared/macShare'
 import { primaryChat, ordinaryChat, outsideChat } from '../src/shared/sessionVisibility'
-import { readTranscriptPage } from './transcriptPage'
+import { dashboardTranscriptPage, readTranscriptPage } from './transcriptPage'
 import { projectDirectory, projectKey } from '../src/shared/projectChats'
 import {ThreadSeeds,startSideThread} from './threadSessions'
 import {seededInput} from '../src/shared/threads'
@@ -363,6 +363,8 @@ export class Hermes {
     const prior = this.clients.get(profile)
     if (prior) return prior
     const c = this.makeClient(profile, start)
+    c.dashboardHistory = (sid, limit, cursor) =>
+      dashboardTranscriptPage(this.displayHistory.source, profile, sid, limit, cursor)
     this.clients.set(profile, c)
     this.connections.set(c, ++this.nextConnection)
     this.clientState.set(c, 'connecting')
@@ -837,6 +839,12 @@ export class Hermes {
   async rpc(profile: string, method: RpcName, params: Record<string, unknown>) {
     if (!allowedMethods.includes(method)) throw new Error('This Hermes action is unavailable.')
     if ('profile' in params) throw new Error('Profile selection must match the active connection.')
+    if (method === 'session.account_usage') {
+      const sid = params.session_id
+      if (typeof sid !== 'string' || !this.hasChat(profile, sid))
+        throw Error('Open the matching conversation first.')
+      return this.client(profile).request(method, { session_id: sid })
+    }
     if (method === 'prompt.recheck_detached_hold' || method === 'prompt.resolve_unknown') {
       const { session_id, admission_id, execution_generation } = params
       if (typeof session_id !== 'string' || !this.hasChat(profile, session_id) ||
@@ -1282,7 +1290,9 @@ export class Hermes {
         const { source } = await this.storedPage(profile, sid, limit, cursor)
         if (source.reset) throw Error('The conversation changed. Refresh the Bot list.')
         history.unshift(...source.rows)
-        const rows = toMessages(history)
+        const rows = toMessages(history, undefined, undefined, {
+          submitted: (id, text) => this.conversation.matches(profile, sid, id, text),
+        })
         this.editCache.apply(profile, sid, rows)
         return { rows, next: source.next_cursor ?? undefined }
       }
@@ -1323,9 +1333,12 @@ export class Hermes {
     return { source, current }
   }
   async page(profile: string, sid: string, cursor?: string, limit = HISTORY_PAGE_SIZE,
-    verified?: (page: Page) => void): Promise<Page> {
+    verified?: (page: Page) => void, sideThread = false): Promise<Page> {
     const { source, current } = await this.storedPage(profile, sid, limit, cursor)
-    const rows = toMessages(source.rows,(row,text)=>this.outputs.capture(profile,sid,row,text),row=>this.shots?.capture(profile,sid,row))
+    const rows = toMessages(source.rows,(row,text)=>this.outputs.capture(profile,sid,row,text),row=>this.shots?.capture(profile,sid,row), {
+      firstThreadPage: sideThread && !source.next_cursor && !source.reset,
+      submitted: (id, text) => this.conversation.matches(profile, sid, id, text),
+    })
     this.editCache.apply(profile,sid,rows)
     this.files.track(rows, this.workspaces.get(keyFor(profile, sid)),profile,sid)
     if (source.session_id === sid) verified?.({ rows, next: source.next_cursor ?? undefined })
@@ -1335,8 +1348,6 @@ export class Hermes {
     }
     return { rows, next: source.next_cursor ?? undefined, reset: source.reset }
   }
-  // Only an explicit continuation of an attached conversation can request
-  // missing outcomes. Previews, search and delivery checks stay page-only.
   async verifySession({profile, sid}: Ops['verifySession'][0]) {
     if (!/^[A-Za-z0-9_-]{1,160}$/.test(sid) || sid.startsWith('draft-')) return false
     const client = this.client(profile)
@@ -1348,10 +1359,12 @@ export class Hermes {
     return current() && (owner == null || owner === profile) && page.session_id === sid && page.available !== false &&
       Array.isArray(page.rows) && (page.available === true || page.rows.length > 0)
   }
-  async history({profile,sid,cursor}:Ops['history'][0]) {
+  // Only an explicit continuation of an attached conversation can request
+  // missing outcomes. Previews, search and delivery checks stay page-only.
+  async history({profile,sid,cursor,sideThread}:Ops['history'][0]) {
     const client = this.client(profile)
     const current = this.currentConnection(profile, client)
-    const page = await this.page(profile,sid,cursor)
+    const page = await this.page(profile,sid,cursor,HISTORY_PAGE_SIZE,undefined,sideThread)
     if (cursor && this.hasChat(profile,sid) && current())
       await this.displayHistory.earlier(profile,sid,cursor,page,omit_messages =>
         client.request<W.CanonicalSnapshot>('session.resume',{session_id:sid,omit_messages}))
@@ -1416,7 +1429,7 @@ export class Hermes {
       return request
     })
   }
-  private async openOnce({ profile, sid: explicit, connect, historyToken, opening, background }: Ops['open'][0], linked = false): Promise<Chat> {
+  private async openOnce({ profile, sid: explicit, connect, historyToken, opening, background, sideThread }: Ops['open'][0], linked = false): Promise<Chat> {
     if (connect) {
       const old = this.clients.get(profile)
       if (old) {
@@ -1454,7 +1467,7 @@ export class Hermes {
         const rows = publicRows(first.rows).filter(row => row.text)
         if (rows.length) this.emit({ kind: 'openingHistory', id: opening, profile, sid, rows })
       }, 100)
-    })
+    }, !!explicit && sideThread)
     try {
       const resume = this.subscribe(profile, sid).then(snap => {
         attached = true
@@ -1504,7 +1517,8 @@ export class Hermes {
         throw Error('The conversation changed. Reopen it before continuing.')
       // Retain the first attach fence so events during the optional read
       // are replayed. Discard any result from another snapshot or page.
-      if (!reuse) await this.displayHistory.open(profile,result,snapshot,omit_messages =>
+      // The standalone page already came from the dashboard display projection.
+      if (!reuse && !client.standaloneDashboard) await this.displayHistory.open(profile,result,snapshot,omit_messages =>
         client.request<W.CanonicalSnapshot>('session.resume',{session_id:sid,omit_messages}))
       if (!current()) throw Error('The connection changed. Reopen the chat.')
       this.files.track(result.rows, info.cwd ?? undefined,profile,sid)
@@ -1558,7 +1572,7 @@ export class Hermes {
         archived: info.archived ?? false,
         seq: snapshot.last_sequence,
         epoch: snapshot.replay_epoch,
-        generation: snapshot.execution_generation,
+        generation: snapshot.execution_generation ?? 0,
         held: snapshot.queue_held ?? false,
         interruptedReply: interruptedReply(pending),
         queued: pending.filter((p) => p.status === 'queued' && p.display_kind !== 'hidden'),
@@ -2153,6 +2167,7 @@ export class Hermes {
     }
     if(this.clients.get(profile)!==client)throw Error('The gateway changed. Review your message before sending again.')
     assigned?.(sid,visible)
+    if (guidance) this.conversation.remember(profile, sid, id, guidance.text)
     let receipt:W.CanonicalSubmitResult
     try {
       receipt=await client.request<W.CanonicalSubmitResult>('prompt.submit',{...payload})
@@ -2174,7 +2189,7 @@ export class Hermes {
     return {
       sid,
       status: receipt.status,
-      run: receipt.admission_id,
+      run: receipt.admission_id ?? (client.standaloneDashboard ? id : ''),
       generation: receipt.execution_generation ?? undefined,
       ...(!input.sid?{cwd:this.chatDirectory(profile,sid),modelSession:this.conversation.supported(profile,sid),autoGuidance:this.conversation.supportsAuto(profile,sid)}:{}),
     }

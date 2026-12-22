@@ -55,7 +55,12 @@ test('Auto tags only this account and chat after a matching start in either orde
   const short='[Hermes HQ Auto]\n\nhello'
   const long=text(first)
   assert.match(long.text,/delegate_task/)
-  assert.equal(requestText(long.text),'hello')
+  first.remember('atlas','studio','queued-1',short)
+  assert.ok(open().matches('atlas','studio','queued-1',short))
+  assert.ok(!open().matches('atlas','studio','queued-1',short+'!'))
+  assert.ok(!open().matches('atlas','studio','queued-2',short))
+  assert.ok(!open().matches('atlas','other','queued-1',short))
+  assert.doesNotMatch(readFileSync(join(root,'auto-receipts.json'),'utf8'),/hello|studio|atlas|queued-1/)
   assert.match(long.text,/ask here before acting or delegating/)
   checkDecisionGuidance(long.text)
   assert.equal(first.prompt('atlas','studio','/save'),undefined)
@@ -68,6 +73,7 @@ test('Auto tags only this account and chat after a matching start in either orde
   assert.doesNotMatch(receipt,/studio|atlas|hello|first/)
   owner='second'
   const second=open()
+  assert.ok(!second.matches('atlas','studio','queued-1',short))
   assert.equal(text(second).text,long.text)
   second.started('atlas','studio','b')
   second.submitted('atlas','studio',text(second).scope,'queued','b')

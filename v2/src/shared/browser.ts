@@ -28,7 +28,8 @@ export type BrowserCommand =
   | { action: 'find'; id: string; document: number; ticket: string; query: string; step?: 'previous' | 'next' }
   | { action: 'stopFind'; id: string; ticket: string }
   | { action:'clearData'; id:string }
-  | { action:'share'; id:string; enabled:boolean;url:string }
+  | { action:'share'; id:string; enabled:true; url:string; document: number }
+  | { action:'share'; id:string; enabled:false; url:string; document?: number }
   | {action:'bind';id:string;sid:string}
   | {action:'detach'|'return';id:string}
   | { action: 'hide' | 'close' | 'back' | 'forward' | 'reload' | 'stop' | 'focus'; id: string }

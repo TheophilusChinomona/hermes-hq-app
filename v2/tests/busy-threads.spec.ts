@@ -58,6 +58,26 @@ test('a thread started under a finished message leaves the busy parent alone and
  await page.screenshot({path:'test-results/busy-thread-light.png',scale:'css'})
  expect(server.calls.some(c=>c.method==='session.mutate'||c.method==='session.interrupt')).toBe(false)
 })
+test('a reopened side thread hides the original chat even when history returns the full first prompt',async({hq:{page,server,relaunch}})=>{
+ await busy(page)
+ await page.locator('.chat .assistant .bubble').first().click({button:'right'})
+ await page.getByRole('menuitem',{name:'Reply in a thread',exact:true}).click()
+ const pane=page.locator('.reply-pane')
+ const reply=pane.getByRole('textbox',{name:'Reply in thread'})
+ await reply.fill('Which shade of blue?')
+ await reply.press('Enter')
+ await expect(pane.locator('.assistant .bubble').last()).toContainText('Received Which shade of blue?',{timeout:28000})
+ const {session_id,api_text}=sends(server)[1].params
+ expect(api_text).toContain('<thread-context>')
+ const first=server.threads.get(session_id)!.find(row=>row.role==='user')!
+ first.content=first.text=api_text
+ await pane.getByRole('button',{name:'Close thread'}).click()
+ const next=(await relaunch()).page
+ await next.getByRole('button',{name:'Open reply thread',exact:true}).click()
+ const bubble=next.locator('.reply-pane .user .bubble').first()
+ await expect(bubble).toHaveText('Which shade of blue?')
+ await expect(next.locator('.reply-pane')).not.toContainText('Earlier main-chat context')
+})
 test('moving a queue entry cancels exactly that item, routes the next message there and returns context once',async({hq:{page,server,resize}})=>{
  await busy(page)
  await enter(page,'Choose the paper')

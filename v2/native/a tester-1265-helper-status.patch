@@ -1,0 +1,307 @@
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+index 5733154..1943691 100644
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -1792,11 +1792,13 @@ final class AppModel: AppServices {
+         LiveActivityCenter.shared.sideChatsChanged(chats)
+     }
+ 
+-    /// [activity] A chat's live children came or went: its Sessions row says Working… meanwhile (§8.4), and so does
+-    /// the bot when that chat is its own Bot Chat (BotStore.setWorkingChats).
++    /// Track a bot's own turns separately from work that continues after its reply.
+     private func refreshWorking(_ profile: String) {
+-        let busy = turnWorking.busy(profile).union(activityStore?.liveWorkStoredIds(profile: profile) ?? [])
+-        botStore?.setWorkingChats(profile, busy)
++        let helpers = activityStore?.liveWorkStoredIds(profile: profile) ?? []
++        // [701] A bot says Working… for its own turns only; live helpers alone say "Helpers working…" (BotStore.setHelperChats).
++        // The busy side-chat cards (Lock Screen) still count them, as before.
++        botStore?.setWorkingChats(profile, turnWorking.busy(profile))
++        botStore?.setHelperChats(profile, helpers)
+         pushRunning()
+         pushSteps()
+     }
+diff --git a/App/Bots/BotListModel.swift b/App/Bots/BotListModel.swift
+index 35674e4..d1138ab 100644
+--- a/App/Bots/BotListModel.swift
++++ b/App/Bots/BotListModel.swift
+@@ -119,7 +119,7 @@ nonisolated enum BotList {
+     /// running turn, nothing.
+     /// [botslist] Ahead of those (R:src/ui-bots/row-status.ts:19-29): a standing problem in orange while the chat is
+     /// not opening, then "Waking up…" once an open has taken over a second.
+-    enum RowStatus: Sendable { case attention, waking, needsInput, browser, computer, working, idle }
++    enum RowStatus: Sendable { case attention, waking, needsInput, browser, computer, working, helpers, idle }
+ 
+     static func rowStatus(_ bot: Bot) -> RowStatus {
+         if bot.attention != nil, !bot.waking { return .attention }
+@@ -128,7 +128,8 @@ nonisolated enum BotList {
+         // A pending draft keeps its line, and so does a send that may not have arrived ([botslist] L189).
+         if bot.presence?.browserLine != nil, bot.previewPrefix != "Draft:", bot.previewPrefix != RosterPreview.notDeliveredPrefix { return .browser }
+         if bot.presence?.usingComputer == true { return .computer }
+-        return bot.isWorking ? .working : .idle
++        if bot.isWorking { return .working }
++        return bot.helpersRunning ? .helpers : .idle   // [701] only its helpers run: no typing dots, no ring
+     }
+ 
+     /// A row's second line (spec 02 §6.5): waiting for an answer, what its browser is doing, "Using its computer",
+@@ -142,6 +143,7 @@ nonisolated enum BotList {
+         case .browser: return (bot.presence?.browserLine ?? "", .tint)
+         case .computer: return ("Using its computer", .tint)
+         case .working: return (bot.step.map(LiveSteps.line) ?? "Working…", .secondary)   // [toolnow]
++        case .helpers: return (bot.step.map(LiveSteps.line) ?? RosterRules.helpersWords, .secondary)   // [701]
+         case .idle: break
+         }
+         if let preview = bot.preview.map(withoutTableRules).map(withFileNames)?.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty {
+@@ -226,7 +228,7 @@ nonisolated enum BotList {
+         return sections.compactMap { section in
+             if section.id == .tiles || section.id == .pinned || section.id == .hidden { return section }
+             var kept = section
+-            kept.bots = section.bots.filter { $0.pinned || $0.isWorking || $0.unread || $0.needsInput != nil || open.contains($0.id) }
++            kept.bots = section.bots.filter { $0.pinned || $0.isWorking || $0.helpersRunning || $0.unread || $0.needsInput != nil || open.contains($0.id) }
+             kept.rooms = section.rooms.filter { $0.pinned || $0.running || $0.unread || open.contains($0.id) }
+             return kept.bots.isEmpty && kept.rooms.isEmpty ? nil : kept
+         }
+@@ -241,7 +243,7 @@ nonisolated enum BotList {
+         switch rowStatus(bot) {
+         case .computer: return .computer
+         case .browser, .working: return .working
+-        case .needsInput, .idle, .attention, .waking: return bot.isWorking ? .working : nil   // as before this stream
++        case .needsInput, .idle, .attention, .waking, .helpers: return bot.isWorking ? .working : nil   // as before this stream
+         }
+     }
+ 
+diff --git a/App/Mac/MacBotsRail.swift b/App/Mac/MacBotsRail.swift
+index aa91302..a71fd2a 100644
+--- a/App/Mac/MacBotsRail.swift
++++ b/App/Mac/MacBotsRail.swift
+@@ -431,7 +431,7 @@ final class MacRailHead: UIControl {
+             // nothing of it (a tester, 2026-11-15: "a bot waiting for an action approval sometimes has no attention dot").
+             case .bot, .scopedBot:
+                 if let bot = item.bot {
+-                    nextStatus = bot.needsInput?.statusText ?? (bot.isWorking ? (bot.step.flatMap { $0.isEmpty ? nil : $0 } ?? "Working…") : nil)
++                    nextStatus = bot.needsInput?.statusText ?? (bot.isWorking ? (bot.step.flatMap { $0.isEmpty ? nil : $0 } ?? "Working…") : (bot.helpersRunning ? (bot.step.map(LiveSteps.line) ?? RosterRules.helpersWords) : nil))   // [701]
+                 } else {
+                     nextStatus = nil
+                 }
+diff --git a/HermesKit/Contracts.swift b/HermesKit/Contracts.swift
+index 8c25ef6..99d295a 100644
+--- a/HermesKit/Contracts.swift
++++ b/HermesKit/Contracts.swift
+@@ -394,6 +394,8 @@ nonisolated struct Bot: Identifiable, Hashable, Sendable {
+     /// [toolnow] Its Bot Chat's running step in a few words ("reading package.json", LiveSteps): the row's live line
+     /// names it instead of "Working…". Display only.
+     var step: String? = nil
++    /// Helper-only activity keeps its quiet status without the bot's typing badge.
++    var helpersRunning = false
+     /// When the bot was made (`ui_meta` `created`): the sort time of a bot with no chat yet (spec 02 §7.2).
+     var created: Date? = nil
+ 
+diff --git a/HermesKit/Model/RosterLayout.swift b/HermesKit/Model/RosterLayout.swift
+index 2103731..16fb1fb 100644
+--- a/HermesKit/Model/RosterLayout.swift
++++ b/HermesKit/Model/RosterLayout.swift
+@@ -89,6 +89,8 @@ nonisolated enum RosterBuilder {
+         var presence: [String: BotPresence] = [:]
+         /// [toolnow] Each working bot's Bot Chat step in a few words, by profile (LiveSteps).
+         var steps: [String: String] = [:]
++        /// [701] Profiles whose own Bot Chat holds only live helpers or background tasks (its turn is not running).
++        var helpers: Set<String> = []
+         /// [manualorder] Sort By › Manual: the rows' order (profile names, `BotRowOrder`); nil for Recent Activity.
+         var rowOrder: [String]? = nil
+ 
+@@ -178,6 +180,7 @@ nonisolated enum RosterBuilder {
+                        presence: input.presence[profile.name].flatMap { $0.isEmpty ? nil : $0 },   // [presence]
+                        waking: input.waking.contains(profile.name), attention: input.attention[profile.name],   // [botslist]
+                        step: input.steps[profile.name],   // [toolnow]
++                       helpersRunning: input.helpers.contains(profile.name) && !input.working.contains(profile.name),
+                        created: meta.created.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0 / 1000) : nil })
+         }
+ 
+diff --git a/HermesKit/Model/RosterRules.swift b/HermesKit/Model/RosterRules.swift
+index 1b7ac9e..7a36400 100644
+--- a/HermesKit/Model/RosterRules.swift
++++ b/HermesKit/Model/RosterRules.swift
+@@ -93,9 +93,14 @@ nonisolated enum RosterRules {
+ 
+     // MARK: Second line (§6.5)
+ 
++    /// [701] The row's words while only the bot's helpers (subagents) or background tasks run and no phrase names them
++    /// (normally `SubagentRules.liveWorkPhrase`: "1 helper working…", "2 background tasks…", as the chat's shelf counts
++    /// them). The bot itself is not working, so never a bare "Working…".
++    static let helpersWords = "Helpers working…"
++
+     nonisolated struct SecondLine: Sendable, Hashable {
+         nonisolated enum Tone: Sendable, Hashable { case secondary, tint, orange }
+-        nonisolated enum Kind: Sendable, Hashable { case idle, working, waking }
++        nonisolated enum Kind: Sendable, Hashable { case idle, working, waking, helpers }
+         var kind: Kind
+         var prefix: String?
+         var text: String
+@@ -107,9 +112,11 @@ nonisolated enum RosterRules {
+     /// The parts of §6.5 the M1 data can know: "Waking up…" while an open has taken over a second (the UI's grace),
+     /// "Working…" (or its step, "Reading package.json…") while the bot's chat runs a turn, else the cleaned preview with
+     /// its prefix (or role / "No messages yet").
+-    static func secondLine(isWorking: Bool, step: String? = nil, opening: Bool = false, preview: RosterPreview.Parts) -> SecondLine {
++    static func secondLine(isWorking: Bool, step: String? = nil, opening: Bool = false, helpersRunning: Bool = false,
++                           preview: RosterPreview.Parts) -> SecondLine {
+         if opening { return SecondLine(kind: .waking, prefix: nil, text: "Waking up…", tone: .secondary) }
+         if isWorking { return SecondLine(kind: .working, prefix: nil, text: step.map(LiveSteps.line) ?? "Working…", tone: .tint) }
++        if helpersRunning { return SecondLine(kind: .helpers, prefix: nil, text: step.map(LiveSteps.line) ?? helpersWords, tone: .secondary) }   // [701]
+         return SecondLine(kind: .idle, prefix: preview.prefix, text: preview.text, tone: .secondary)
+     }
+ 
+diff --git a/HermesKit/Store/BotStore.swift b/HermesKit/Store/BotStore.swift
+index 42f62df..34025a6 100644
+--- a/HermesKit/Store/BotStore.swift
++++ b/HermesKit/Store/BotStore.swift
+@@ -190,6 +190,8 @@ final class BotStore {
+     @ObservationIgnored var device = BotDeviceState()
+     /// Busy chats by profile: the stored id of each chat running a turn or holding live work ("" = not stored yet).
+     @ObservationIgnored private var workingChats: [String: Set<String>] = [:]
++    /// [701] Stored ids of each bot's chats holding live helpers (subagents) or background tasks, apart from turns.
++    @ObservationIgnored private var helperChats: [String: Set<String>] = [:]
+     @ObservationIgnored private var needsInput: [String: NeedsInput] = [:]   // [questions]
+     // [live-status] The gateway's own word on chats this device isn't attached to (`LiveStatusWatch`): stored ids
+     // running a turn, and stored ids waiting on a person.
+@@ -565,6 +567,20 @@ final class BotStore {
+         rebuild()
+     }
+ 
++    /// [701] Chats of `profile` holding live helpers or background tasks. Only a turn makes a bot say "Working…"
++    /// (`setWorkingChats`); a bot whose own Bot Chat holds only these says "Helpers working…", as its chat shows.
++    func setHelperChats(_ profile: String, _ storedIds: Set<String>) {
++        guard (helperChats[profile] ?? []) != storedIds else { return }
++        helperChats[profile] = storedIds.isEmpty ? nil : storedIds
++        rebuild()
++    }
++
++    private func helperProfiles(_ profiles: [RosterProfile]) -> Set<String> {
++        Set(profiles.compactMap { profile in
++            helperChats[profile.name].map { !$0.isDisjoint(with: ownChatIds(profile)) } == true ? profile.name : nil
++        })
++    }
++
+     /// Bots whose Bot Chat is busy: a busy chat counts when it is one of the ids the roster (or this device's freshly
+     /// made Bot Chat) gives the bot's own chat, or when it has no stored id yet (a Bot Chat being made).
+     private func workingProfiles(_ profiles: [RosterProfile]) -> Set<String> {
+@@ -641,7 +657,8 @@ final class BotStore {
+     func busySideChats() -> [(profile: String, storedId: String, step: String?)] {
+         var out: [(profile: String, storedId: String, step: String?)] = []
+         for profile in profiles {
+-            guard let busy = workingChats[profile.name], !busy.isEmpty else { continue }
++            let busy = (workingChats[profile.name] ?? []).union(helperChats[profile.name] ?? [])   // [701] helpers keep their card
++            guard !busy.isEmpty else { continue }
+             let own = ownChatIds(profile)
+             for id in busy.subtracting(own).sorted() { out.append((profile.name, id, steps[profile.name]?[id])) }
+         }
+@@ -693,7 +710,7 @@ final class BotStore {
+     /// "Working…", else the preview with its prefix, the role, or "No messages yet".
+     func secondLine(for bot: Bot, opening: Bool = false) -> RosterRules.SecondLine {
+         let parts = details[bot.id]?.preview ?? RosterPreview.Parts(prefix: nil, text: bot.role ?? "No messages yet", isFallback: true)
+-        return RosterRules.secondLine(isWorking: bot.isWorking, step: bot.step, opening: opening, preview: parts)
++        return RosterRules.secondLine(isWorking: bot.isWorking, step: bot.step, opening: opening, helpersRunning: bot.helpersRunning, preview: parts)
+     }
+ 
+     /// The bots a search shows (§7.1), hidden ones included only when asked.
+@@ -1321,9 +1338,10 @@ final class BotStore {
+         }
+         var input = RosterBuilder.Input(profiles: profiles, meta: meta, sections: sections, pinOrder: device.pinOrder,
+                                         unread: device.unread, working: workingProfiles(profiles), mintedChats: mintedChats, previews: previews)
++        input.helpers = helperProfiles(profiles)       // [701]
+         input.needsInput = waitingProfiles(profiles)   // [questions] [live-status]
+         input.presence = presence       // [presence]
+-        input.steps = ownSteps(profiles, working: input.working)   // [toolnow]
++        input.steps = ownSteps(profiles, working: input.working.union(input.helpers))   // [toolnow] [701] helpers name themselves too
+         input.waking = wakingBots       // [botslist]
+         input.attention = attention.mapValues(\.words)
+         input.rowOrder = device.rowOrder   // [manualorder]
+diff --git a/Tests/BotStoreTests.swift b/Tests/BotStoreTests.swift
+index cbc508d..0b1d08d 100644
+--- a/Tests/BotStoreTests.swift
++++ b/Tests/BotStoreTests.swift
+@@ -388,6 +388,56 @@ import Testing
+         store.stop()
+     }
+ 
++    /// [701] Only a turn makes a bot say Working…: its helpers (subagents) or background tasks alone say
++    /// "Helpers working…" in a quiet tone, and a turn that runs on top still wins.
++    @Test func helpersAloneDoNotMakeTheBotWork() async throws {
++        let client = BotsFakeGatewayClient()
++        client.on("profiles.list") { _ in BotsTest.profilesResult([BotsTest.row("ivy", canonical: BotsTest.session("c", preview: "Done", lastActive: 1))]) }
++        let store = makeStore(client)
++        #expect(await BotsTest.waitUntil { store.phase == .full })
++        store.setHelperChats("ivy", ["c"])
++        var bot = store.bot(named: "ivy")!
++        #expect(bot.isWorking == false)
++        #expect(bot.helpersRunning == true)
++        #expect(store.secondLine(for: bot).text == "Helpers working…", "no phrase yet")
++        store.setSteps(["ivy": ["c": "1 helper working"]])       // the phrase the chat's helpers give (liveWorkPhrase)
++        bot = store.bot(named: "ivy")!
++        #expect(store.secondLine(for: bot).text == "1 helper working…")
++        #expect(BotList.secondLine(bot) == ("1 helper working…", .secondary), "quiet, not the working tint")
++        #expect(store.secondLine(for: bot).kind == .helpers)
++        #expect(store.secondLine(for: bot).tone == .secondary)
++        #expect(BotList.rowStatus(bot) == .helpers)
++        #expect(BotList.rowBadge(bot) == nil, "no typing dots")
++        #expect(BotList.showsArc(bot, ring: true) == false, "no ring")
++        store.setSteps([:])                                      // (a turn's own steps replace the helpers' phrase)
++        store.setWorkingChats("ivy", ["c"])                      // its own turn starts again
++        bot = store.bot(named: "ivy")!
++        #expect(bot.isWorking == true)
++        #expect(bot.helpersRunning == false)
++        #expect(store.secondLine(for: bot).text == "Working…")
++        store.setWorkingChats("ivy", [])                         // the turn ends, the helpers still run
++        #expect(store.bot(named: "ivy")?.helpersRunning == true)
++        store.setHelperChats("ivy", [])                          // they end: the preview is back
++        bot = store.bot(named: "ivy")!
++        #expect(bot.helpersRunning == false)
++        #expect(store.secondLine(for: bot).text == "Done")
++        store.stop()
++    }
++
++    /// [701] As with turns, only the bot's own Bot Chat counts: helpers in a side chat say so on its Sessions row.
++    @Test func helpersOfASideChatDoNotShowOnTheBot() async throws {
++        let client = BotsFakeGatewayClient()
++        client.on("profiles.list") { _ in BotsTest.profilesResult([BotsTest.row("ivy", canonical: BotsTest.session("c", preview: "Done", lastActive: 1))]) }
++        let store = makeStore(client)
++        #expect(await BotsTest.waitUntil { store.phase == .full })
++        store.setHelperChats("ivy", ["side"])
++        #expect(store.bot(named: "ivy")?.helpersRunning == false)
++        #expect(store.secondLine(for: store.bot(named: "ivy")!).text == "Done")
++        store.setHelperChats("ivy", ["side", "c"])
++        #expect(store.bot(named: "ivy")?.helpersRunning == true)
++        store.stop()
++    }
++
+     // MARK: Opening a bot (§8)
+ 
+     private func storeWith(_ rows: [JSONValue], _ client: BotsFakeGatewayClient) async -> BotStore {
+diff --git a/UITests/activity/ActivityEndToEndTests.swift b/UITests/activity/ActivityEndToEndTests.swift
+index 286fe51..ed62ece 100644
+--- a/UITests/activity/ActivityEndToEndTests.swift
++++ b/UITests/activity/ActivityEndToEndTests.swift
+@@ -1143,20 +1143,22 @@ final class ActivityEndToEndTests: XCTestCase {
+     @MainActor func test15_StaleClaimEndsAfterReturn() throws {
+         let account = try FixtureAccount.load()
+         try reset(account)
+-        let app = launch(account)
++        // Mark the relaunch as a test so What's New cannot cover the bot row.
++        let app = launch(account, args: ["-hqn.appearance", "light"])
+         openChat(app)
+         app.navigationBars.buttons.element(boundBy: 0).tap()
+         let row = app.cells[Self.botRow]
+         XCTAssertTrue(row.waitForExistence(timeout: 5))
+         try event(account, "subagent.start", ["goal": "Background audit", "task_count": 1, "task_index": 0, "subagent_id": "sa_bg", "status": "running"])
+         let rowText = row.buttons.firstMatch
+-        XCTAssertTrue(waitUntil(timeout: 4) { rowText.label.contains("Working") }, "the row says Working… while its child runs: \(rowText.label)")
++        XCTAssertTrue(waitUntil(timeout: 4) { rowText.label.contains("helper working") }, "[701] the row says 1 helper working… (not Working…) while only its child runs: \(rowText.label)")
++        XCTAssertFalse(rowText.label.contains("Working"), "[701] it is not the bot's own turn: \(rowText.label)")
+         shot("bot-row-working")
+         XCUIDevice.shared.press(.home)
+         try account.control("/__fixture/subagents", ["subagents": [Any](), "delegations": [Any]()])
+         Thread.sleep(forTimeInterval: 1)
+         app.activate()
+-        XCTAssertTrue(waitUntil(timeout: 8) { !rowText.label.contains("Working") }, "the claim ends: \(rowText.label)")
++        XCTAssertTrue(waitUntil(timeout: 8) { !rowText.label.contains("helper working") }, "the claim ends: \(rowText.label)")
+         let status = try calls(account, "delegation.status")
+         XCTAssertFalse(status.isEmpty, "delegation.status was asked")
+         XCTAssertEqual(status.last?["params"] as? [String: String], ["profile": "default"])

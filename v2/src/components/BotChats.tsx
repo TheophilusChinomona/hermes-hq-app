@@ -1,3 +1,4 @@
+import { useBotTasks } from './useTaskChats'
 import { chatWorking } from '../shared/kanbanCards'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import { threadMeta } from '../threadViews'
@@ -7,7 +8,7 @@ import {fetchSessionsPage,SESSIONS_TTL_MS,useGatewayScope,useProfileResults} fro
 import {mergeSession,ordinaryChat,primaryChat} from '../shared/sessionVisibility'
 import { composerMessage } from '../shared/backgroundText'
 import {useEffect,useMemo,useState} from 'react'
-import {History,CornerDownRight,Pin,MinusCircle,MessageCircle} from 'lucide-react'
+import {ListChecks,History,CornerDownRight,Pin,MinusCircle,MessageCircle} from 'lucide-react'
 import {get,modal,pref,selectBot,useHQ,type Preferences} from '../store'
 import {cardsFor,cardId} from '../shared/chatCards'
 import {cardChoices,decisionState,expiresAt} from '../shared/cardActions'
@@ -132,13 +133,47 @@ export function BotChats({bot}:{bot:Bot}){
   ()=>shortcuts(savedShortcuts).filter(r=>r.profile===bot.id).map(r=>r.id),
   [savedShortcuts,bot.id],
  )
- if(mode==='off'&&!ids.length)return null
- return <Children bot={bot} mode={mode} ids={ids}/>
+ const tasks=useBotTasks(bot.id)
+ return <>
+   {!!tasks?.length && <TaskChildren bot={bot} tasks={tasks}/>}
+   {(mode!=='off'||ids.length>0)&&<Children bot={bot} mode={mode} ids={ids}/>}
+ </>
+}
+function TaskChildren({bot,tasks}:{bot:Bot;tasks:import('../shared/taskChatIndex').TaskChatRow[]}){
+ const profile=bot.id
+ const threads=useHQ(threadMeta)
+ const unread=useHQ(s=>s.sideUnread.get(profile))
+ const selected=useHQ(s=>s.noChat?undefined:s.key)
+ const [expanded,expand]=useState(false)
+ const rows=tasks.flatMap(row=>{
+   const key=keyFor(profile,row.id),thread=threads[key]
+   if(row.id===bot.session||thread?.archived||!ordinaryChat({id:row.id,source:thread?.source}))return []
+   return [{row,key,unread:!!(unread?.has(row.id)||thread?.unread),running:!!thread?.running,
+     time:thread?.rows.at(-1)?.time||row.started_at||0}]
+ }).sort((a,b)=>Number(b.unread)-Number(a.unread)||Number(b.running)-Number(a.running)||
+   Number(a.row.done)-Number(b.row.done)||b.time-a.time)
+ if(!rows.length)return null
+ const limit=Math.max(3,rows.filter(r=>r.unread||r.running).length)
+ return <div className="bot-children" role="group" aria-label={'Task chats under '+bot.name}>
+   {rows.slice(0,expanded?undefined:limit).map(({row,key,unread,running})=>
+     <button type="button" key={key} aria-current={selected===key} className={unread?'unread':''}
+       title={row.title} onClick={()=>void selectBot(profile,row.id)}>
+       <ListChecks size={14} aria-hidden="true"/>
+       <span className="ellipsis">{row.title}</span>
+       {running&&<span role="img" aria-label="Working">…</span>}
+       {unread&&<span className="unread-dot" role="img" aria-label="Unread"/>}
+     </button>)}
+   {rows.length>limit&&<button type="button" aria-expanded={expanded} onClick={()=>expand(!expanded)}>
+     {expanded?'Show fewer task chats':(rows.length-limit)+' more task chats'}
+   </button>}
+ </div>
 }
 function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
  const menu=useChatMenu()
  const profile=bot.id
  const {pending,version}=useSessionChanges()
+ const unread=useHQ(s=>s.sideUnread.get(profile))
+ const tasks=useBotTasks(profile)
  const selected=useHQ(s=>s.noChat ? undefined : s.key)
  const online=useHQ(s=>s.status==='online')
  const threads=useHQ(threadMeta)
@@ -167,14 +202,15 @@ function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
      if(!sid||primaryChat(row,bot.session,mainSid)||pending.some(p=>p.profile===profile&&p.sid===sid))continue
      map.set(sid,mergeSession(map.get(sid),row))
    }
+   for(const task of tasks??[])map.delete(task.id)
    const list=underBot([...map].filter(([id,r])=>ordinaryChat(r)&&ordinaryChat({id,source:threads[keyFor(profile,id)]?.source||marks[id]?.source})).map(([sid,row])=>{
      const key=keyFor(profile,sid),thread=threads[key]
      return {sid,name:row.title||'Untitled chat',time:millis(row.last_active_at??row.started_at),
-      running:!!(row.running||thread?.running||chatWorking(cards,thread,sid,row.id,row.session_id)),unread:!!(row.unread??marks[sid]?.unread),
+      running:!!(row.running||thread?.running||chatWorking(cards,thread,sid,row.id,row.session_id)),unread:!!(unread?.has(sid)||thread?.unread||(row.unread??marks[sid]?.unread)),
       pinned:!!(row.pinned??marks[sid]?.pinned),attention:!!thread?.prompts.length||needs.has(key)}
    }),mode,ids)
    return {rows:map,...list}
- },[page,profile,bot.session,threads,pending,cards,needs,mode,ids])
+ },[page,profile,bot.session,threads,pending,cards,needs,mode,ids,tasks,unread])
  if(!online||!page||!shown.length)return null
  return <div className="bot-children" role="group" aria-label={'Chats under '+bot.name}>
   {menu.view}

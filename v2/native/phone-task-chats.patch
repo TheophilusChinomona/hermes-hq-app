@@ -1,0 +1,936 @@
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -384,7 +384,18 @@
+ 
+     // MARK: - AppServices
+ 
+-    var bots: [Bot] { botStore?.bots ?? [] }
++    var bots: [Bot] {
++        let rows = botStore?.bots ?? []
++        guard let replies = sessionStore?.device.unread.unseenReplies else { return rows }
++        return rows.map { bot in
++            guard let ids = replies[bot.id], let own = botStore?.ownChatIds(bot.id),
++                  !ids.isDisjoint(with: own) else { return bot }
++            var row = bot
++            row.unread = true
++            row.hasUnreadReply = true
++            return row
++        }
++    }
+     var sessions: [SessionSummary] { sessionStore?.sessions ?? [] }
+     var sessionsOutsideKeptProjects: [SessionSummary] { sessionStore?.sessionsOutsideKeptProjects() ?? [] }
+ 
+@@ -570,6 +581,9 @@
+     }
+ 
+     func markRead(_ bot: Bot) {
++        if let own = botStore?.ownChatIds(bot.id) {
++            sessionStore?.clearReplies(profile: bot.id, ids: own)
++        }
+         botStore?.markRead(bot)
+     }
+ 
+@@ -1100,7 +1114,7 @@
+         let events = client.events(where: Self.makeGatewayEventFilter())
+         eventsTask = Task { [weak self] in
+             for await event in events {
+-                guard let self else { return }
++                guard let self, self.client === client else { return }
+                 self.gatewayEvent(event)
+             }
+         }
+@@ -1282,6 +1296,7 @@
+         // [notifications] Back on screen the lists are the badge's truth again; saved answers go; a failed registration retries.
+         NotificationHub.shared.becameActive()
+         notificationsReadOnReturn()                   // [784] the chat on screen is read again: its alerts go
++        if let chat = focusedChat, chat.openSettled { readVisibleReply(chat) }
+         refreshBadge()
+         Task { @MainActor in await PushRegistrar.shared.flush() }
+         viewingBeat.poke()                            // [viewing] in front again
+@@ -1617,7 +1632,38 @@
+         // #612: tool-only or [SILENT] turns wrote nothing to the user; do not force an unread dot from empty text.
+         let trimmedReply = rawReply?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+         let reply: String? = (trimmedReply.isEmpty || trimmedReply.caseInsensitiveCompare("[SILENT]") == .orderedSame) ? nil : rawReply
++        if let reply, let id = tracked.storedId, event.payload["status"]?.string != "error",
++           event.payload["status"]?.string != "interrupted",
++           !threadStore.isDrawn(storedId: id, profile: tracked.profile, in: focusedChat) {
++            noteReply(reply, profile: tracked.profile, id: id)
++        }
+         offScreenTurnEnded(event.sessionId, tracked, reply: reply)
++    }
++
++    /// The socket handles turns left behind. A live model may also finish while it drains
++    /// its queue, or while another page covers it. Both paths set the same local marker.
++    private func seesTranscript(_ chat: LiveChatSession) -> Bool {
++        ledgerAppActive && focusedChat === chat && chat.observing && !chat.covered
++            && chat.client === client && chat.transcriptVisible?() != false
++    }
++
++    private func noteReply(_ text: String, profile: String, id: String) {
++        guard let store = sessionStore, store.account.id == account?.id, !store.account.isOpenClaw else { return }
++        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard !words.isEmpty, words.caseInsensitiveCompare("[SILENT]") != .orderedSame else { return }
++        if let chat = focusedChat, chat.profile == profile, chat.storedSessionId == id, seesTranscript(chat) { return }
++        store.noteUnseenReply(profile: profile, id: id)
++    }
++
++    func readVisibleReply(_ chat: LiveChatSession) {
++        guard seesTranscript(chat), !chat.firstPageOwed, chat.openError == nil,
++              !chat.chatGone, let id = chat.storedSessionId,
++              let store = sessionStore, store.account.id == chat.account.id else { return }
++        if chat.menus.isBotChat, let own = botStore?.ownChatIds(chat.profile), own.contains(id) {
++            store.clearReplies(profile: chat.profile, ids: own)
++        } else {
++            store.clearReplies(profile: chat.profile, ids: [id])
++        }
+     }
+ 
+     private func offScreenTurnEnded(_ runtime: String, _ tracked: (profile: String, storedId: String?), reply: String?) {
+@@ -1839,6 +1885,12 @@
+             guard let chat, !chat.client.account.isOpenClaw else { return nil }
+             return PhoneChatNote.note(for: typed, ready: PhoneCallController.shared(for: chat.client.account.id).ready)
+         }
++        chat.onReplyCompleted = { [weak self, weak chat] text in
++            guard let self, let chat, chat.client === self.client, let id = chat.storedSessionId,
++                  !self.isBesideThread(chat.runtimeSessionId ?? ""),
++                  !self.threadStore.isDrawn(storedId: id, profile: chat.profile, in: self.focusedChat) else { return }
++            self.noteReply(text, profile: chat.profile, id: id)
++        }
+         chat.onObservingChange = { [weak self, weak chat] observing in
+             guard let self, let chat else { return }
+             if observing { self.chatCameOnScreen(chat) } else { self.chatLeft(chat) }
+@@ -1846,6 +1898,7 @@
+         chat.onCoveredChange = { [weak self, weak chat] covered in   // [784]
+             guard let self, let chat, self.focusedChat === chat else { return }
+             self.notificationsCovered(chat, covered: covered)
++            if !covered, chat.openSettled { self.readVisibleReply(chat) }
+         }
+         chat.onOpenSettled = { [weak self, weak chat] fresh in
+             guard let self, let chat else { return }
+@@ -1932,6 +1985,7 @@
+         }
+         chat.onMessagesSynced = { [weak self, weak chat] in
+             guard let self, let chat, self.isChatInView(chat) else { return }
++            self.readVisibleReply(chat)
+             self.syncChatPreview(chat)
+         }
+     }
+@@ -1994,6 +2048,7 @@
+         if focusedChat === chat { notificationsFocus(runtime: chat.runtimeSessionId, stored: chat.storedSessionId ?? chat.resolvedStoredId) }
+         if focusedChat === chat { sessionStore?.setSessionOnScreen(chat.storedSessionId) }   // [read-sync] its id may be new
+         guard fresh, focusedChat === chat, let id = chat.storedSessionId else { return }
++        readVisibleReply(chat)
+         sessionStore?.setFocusedSession(id)
+         if ledgerAppActive { sessionStore?.readOpened(id: id, profile: chat.profile) }   // [read-sync] every way in, not a row's tap alone
+         botStore?.setFocusedChat(profile: chat.profile, sessionId: id)
+--- a/App/Bots/BotChatsUnder.swift
++++ b/App/Bots/BotChatsUnder.swift
+@@ -805,7 +805,7 @@
+         }
+         .padding(.leading, BotChatsMetrics.textX)
+         .padding(.trailing, BotChatsMetrics.leading)
+-        .frame(minHeight: height)
++        .frame(minHeight: session.taskRoute == nil ? height : max(44, height))
+         .overlay(alignment: .bottom) {
+             if style == .dividers, !last {
+                 Rectangle().fill(Color.hqStroke).frame(height: HQShape.line(0.5))
+--- a/App/Bots/BotListModel.swift
++++ b/App/Bots/BotListModel.swift
+@@ -232,10 +232,9 @@
+         }
+     }
+ 
+-    /// The unread circle (row, tile, time colour, VoiceOver, tab badge): not while the face shows the working dots. A
+-    /// running turn moves the chat's `last_active`, so a bot marked itself unread the moment it started on your message
+-    /// and drew a solid circle beside its typing dots (owner, 2026-10-30). The mark stays; it shows once the turn ends.
+-    static func showsUnread(_ bot: Bot) -> Bool { bot.unread && rowBadge(bot) == nil }
++    /// Working can move the gateway's activity stamp before a reply arrives. Suppress that
++    /// provisional dot, but keep confirmed replies visible even during another turn.
++    static func showsUnread(_ bot: Bot) -> Bool { bot.hasUnreadReply || (bot.unread && rowBadge(bot) == nil) }
+ 
+     static func rowBadge(_ bot: Bot) -> RowBadge? {
+         switch rowStatus(bot) {
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -161,7 +161,7 @@
+             return SessionFileDrop.Target(key: "bot:" + id, view: cell, rect: cell.bounds.insetBy(dx: dp(6), dy: dp(2)), cornerRadius: dp(14),
+                                           chat: .botChat(profile: bot.id), open: { [weak self] in self?.open(id) })
+         case .chat(let key):
+-            guard let session = chatRows[key]?.session,
++            guard let session = chatRows[key]?.session, session.taskRoute == nil,
+                   Self.chatOwner(.chat(key)).flatMap(ScopedBotKey.init(wireKey:)).map({ $0.accountId == services.account?.id }) ?? true else { return nil }
+             return SessionFileDrop.Target(key: "chat:" + key, view: cell, rect: cell.bounds.insetBy(dx: dp(6), dy: 1), cornerRadius: dp(12),
+                                           chat: .session(profile: session.profile, id: session.id),
+@@ -180,10 +180,17 @@
+         /// [#1263] The gateway these chats belong to: a bot's own choice is kept per gateway.
+         var account: String?
+         var pageChoice = BotChatsChoice.initial
+-
+-        func pick(_ id: String) -> (shown: [SessionSummary], more: Int) {
+-            BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: BotChatsPrefs.own(id, account: account) ?? pageChoice,
+-                               shortcuts: shortcuts[id] ?? [])
++        var tasks: [String: [SessionSummary]] = [:]
++        var unreadOwners = Set<String>()
++
++        func pick(_ id: String, shortcutsOnly: Bool = false) -> (shown: [SessionSummary], more: Int) {
++            let choice = shortcutsOnly ? BotChatsChoice.initial : (BotChatsPrefs.own(id, account: account) ?? pageChoice)
++            var picked = BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: choice, shortcuts: shortcuts[id] ?? [])
++            let linked = tasks[id] ?? []
++            let visible = linked.prefix(max(3, linked.filter(\.unread).count))
++            picked.shown += visible
++            picked.more += linked.count - visible.count
++            return picked
+         }
+     }
+     private var chatLists = ChatLists()
+@@ -202,6 +209,10 @@
+         let bots = Dictionary(grouping: roster.botsByWireKey.values, by: \.accountId)
+         var out: [String: ChatLists] = [:]
+         for accountId in roster.orderedAccountIds {
++            if accountId == services.account?.id {
++                out[accountId] = chatLists
++                continue
++            }
+             guard let store = appModel.chatsUnderStore(accountId: accountId),
+                   automatic || store.hasBotShortcuts else { continue }
+             let rows: [SessionSummary]
+@@ -221,17 +232,21 @@
+     }
+ 
+     private func currentChatLists() -> ChatLists {
+-        let shortcuts = (services as? SessionsServices)?.sessionStore?.botShortcutRows ?? []
+-        let rows: [SessionSummary]
+-        if let app = Self.drawerApp(services), botView.chatsInUse {
+-            // The count on “N more” should agree with what opens, even with background runs enabled.
+-            rows = Self.drawerChats(app)
+-        } else {
+-            rows = services.sessionsOutsideKeptProjects
++        let app = Self.drawerApp(services)
++        let rows = app.map(Self.drawerChats) ?? services.sessionsOutsideKeptProjects
++        let linked = app.map { TasksHub.chats(for: $0) } ?? []
++        let keys = Set(linked.map(SessionListPipeline.key))
++        let shortcuts = (services as? SessionsServices)?.sessionStore?.botShortcutRows.filter {
++            !keys.contains(SessionListPipeline.key($0))
++        } ?? []
++        let tasks = Dictionary(grouping: linked, by: \.profile).mapValues { chats in
++            let matches = query.isEmpty ? [] : chats.filter { $0.title.localizedStandardContains(query) }
++            return (matches.isEmpty ? chats : matches).sorted { $0.unread && !$1.unread }
+         }
+         return ChatLists(automatic: Dictionary(grouping: rows, by: \.profile),
+                          shortcuts: Dictionary(grouping: shortcuts, by: \.profile), account: services.account?.id,
+-                         pageChoice: botView.chatsUnder)
++                         pageChoice: botView.chatsUnder, tasks: tasks,
++                         unreadOwners: app == nil ? [] : Set((rows + linked).filter(\.unread).map(\.profile)))
+     }
+     private var groupBlockCount = 0
+     /// Accessibility sizes with pins past the six: the faces shown as rows under the Pinned header (`reload`).
+@@ -1282,7 +1297,12 @@
+         needsReload = false
+         (bar?.bottomSearch as? BotChatInput)?.refresh()
+         var seen = Set<String>()
+-        let bots = services.bots.filter { seen.insert($0.id).inserted }
++        chatLists = currentChatLists()
++        let bots = services.bots.filter { seen.insert($0.id).inserted }.map { bot in
++            var row = bot
++            if !row.hidden, chatLists.unreadOwners.contains(row.id) { row.hasUnreadReply = true }
++            return row
++        }
+         botsByID = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) })
+         let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+         // [groups] The account's rooms, as rows.
+@@ -1292,7 +1312,6 @@
+         foldedTileCount = 0
+         chatRows = [:]
+         moreCounts = [:]
+-        chatLists = isAllGatewaysActive ? ChatLists() : currentChatLists()
+         unifiedChatLists = [:]
+ 
+         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+@@ -1303,14 +1322,21 @@
+         let linked: [LinkedBotRow] = kind == .groups || DeviceWord.isMac ? [] : appModel?.linkedBots.rows(query: query, activity: activity, unified: false) ?? []
+         linkedRows = Dictionary(linked.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+         if let appModel, appModel.isAllGatewaysActive {
+-            let roster = appModel.unifiedRoster(query: query, activity: activity, kind: kind, showHiddenInSearch: !collapsed.contains(.hidden))
++            let roster = appModel.unifiedRoster(query: query, activity: activity, kind: kind, showHiddenInSearch: !collapsed.contains(.hidden), primaryBots: bots)
+             unifiedRoster = roster
+             populateUnifiedSnapshot(&snapshot, roster: roster, large: large)
+         } else {
+             unifiedRoster = nil
+             if !query.isEmpty || activity != .all {
+             // [groups] Show › narrows a search or an Activity filter to bots or to rooms; rooms follow the bots.
+-            let results = kind == .groups ? [] : BotsBar.results(bots, query: query, activity: activity, showHidden: !collapsed.contains(.hidden))
++            var results = kind == .groups ? [] : BotsBar.results(bots, query: query, activity: activity, showHidden: !collapsed.contains(.hidden))
++            if !query.isEmpty, kind != .groups {
++                let found = Set(results.map(\.id))
++                results += bots.filter { bot in
++                    !found.contains(bot.id) && !bot.hidden && activity.matches(bot)
++                        && chatLists.tasks[bot.id]?.contains(where: { $0.title.localizedStandardContains(query) }) == true
++                }
++            }
+             // UX study #254: a hidden room is found only while Hidden is open, as a hidden bot.
+             let roomResults = kind == .bots ? [] : GroupList.results(rooms.filter { !$0.hidden || !collapsed.contains(.hidden) }, query: query, activity: activity)
+             sections = [BotListSection(id: .results, title: nil, bots: results, rooms: roomResults)]
+@@ -1352,7 +1378,7 @@
+                     // A face in the grid has no row for a shortcut. Keep the faces in their chosen order; only a
+                     // bot with an explicit shortcut gets a labelled row for its chats just below the grid.
+                     if !large {
+-                        let owners = section.bots.filter { chatLists.shortcuts[$0.id]?.isEmpty == false }
++                        let owners = section.bots.filter { chatLists.shortcuts[$0.id]?.isEmpty == false || chatLists.tasks[$0.id] != nil }
+                         if !owners.isEmpty {
+                             snapshot.appendSections([.tileShortcuts])
+                             snapshot.appendItems(withChats(owners.map { .row($0.id) }, shortcutsOnly: true))
+@@ -1538,7 +1564,7 @@
+         for item in items {
+             out.append(item)
+             guard case .row(let id) = item, let bot = botsByID[id], !bot.hidden else { continue }
+-            let picked: (shown: [SessionSummary], more: Int) = shortcutsOnly ? (chatLists.shortcuts[id] ?? [], 0) : chatLists.pick(id)
++            let picked = chatLists.pick(id, shortcutsOnly: shortcutsOnly)
+             out.append(contentsOf: chatItems(for: id, picked: picked))
+         }
+         return out
+@@ -1578,6 +1604,11 @@
+         guard let accountId = key?.accountId ?? services.account?.id, SessionStripRules.sameBot(key?.profile ?? owner, session.profile) else { return }
+         let open: @MainActor () -> Void = { [weak self] in
+             guard let self, AppModel.focusLanded(on: accountId, current: self.services.account?.id) else { return }
++            if session.taskRoute != nil {
++                self.endSearchForPick()
++                if let app = self.appModel { TasksHub.openLinked(session, in: app) }
++                return
++            }
+             self.push(self.services.chat(for: session))
+         }
+         if let appModel { appModel.focusGatewayForUnifiedOpen(accountId: accountId, from: self, openTarget: open) }
+@@ -1772,14 +1803,18 @@
+     private func populateUnifiedSnapshot(_ snapshot: inout NSDiffableDataSourceSnapshot<Section, Item>,
+                                          roster: UnifiedGatewayRoster,
+                                          large: Bool) {
++        unifiedChatLists = currentUnifiedChatLists(roster)
+         if roster.isFiltered {
+             sections = [BotListSection(id: .results, title: nil, bots: roster.searchBots.map(\.bot), rooms: roster.searchRooms.map(\.room))]
+             snapshot.appendSections([.list(.results)])
+-            snapshot.appendItems(roster.searchBots.map { .scopedRow($0.wireKey) } + roster.searchRooms.map { .scopedRoom($0.wireKey) })
++            let matches = roster.searchBots.flatMap { owner in
++                BotChatsUnder.entries(for: owner, primaryId: services.account?.id, opensMore: canOpenChats,
++                                      pick: { [unifiedChatLists] _ in unifiedChatLists[owner.accountId]?.pick(owner.bot.id, shortcutsOnly: true) ?? ([], 0) })
++            }
++            snapshot.appendItems(unifiedItems(matches) + roster.searchRooms.map { .scopedRoom($0.wireKey) })
+             return
+         }
+ 
+-        unifiedChatLists = currentUnifiedChatLists(roster)
+         sections = []
+         let pinsAsRows = botView.pinnedLook == .rows || large
+         let primaryId = services.account?.id
+@@ -1807,12 +1842,15 @@
+                     snapshot.appendItems(botTiles.map { .scopedTile($0.wireKey) } + roomTiles.map { .scopedRoomTile($0.wireKey) })
+                     // As in the single-gateway list: a face has no row for a shortcut, so a bot with one gets a row of
+                     // its chats just below the grid.
+-                    let owners = botTiles.filter { unifiedChatLists[$0.accountId]?.shortcuts[$0.bot.id]?.isEmpty == false }
++                    let owners = botTiles.filter {
++                        let lists = unifiedChatLists[$0.accountId]
++                        return lists?.shortcuts[$0.bot.id]?.isEmpty == false || lists?.tasks[$0.bot.id] != nil
++                    }
+                     if !owners.isEmpty {
+                         snapshot.appendSections([.tileShortcuts])
+                         snapshot.appendItems(unifiedItems(owners.flatMap { owner in
+                             BotChatsUnder.entries(for: owner, primaryId: primaryId, opensMore: canOpenChats,
+-                                                  pick: { [unifiedChatLists] _ in (unifiedChatLists[owner.accountId]?.shortcuts[owner.bot.id] ?? [], 0) })
++                                                  pick: { [unifiedChatLists] _ in unifiedChatLists[owner.accountId]?.pick(owner.bot.id, shortcutsOnly: true) ?? ([], 0) })
+                         }))
+                     }
+                 }
+@@ -3008,7 +3046,7 @@
+             }
+         }
+         if let at = indexPaths.first, case .chat(let key) = dataSource.itemIdentifier(for: at), let session = chatRows[key]?.session {
+-            guard Self.chatOwner(.chat(key)).flatMap(ScopedBotKey.init(wireKey:)).map({ $0.accountId == services.account?.id }) ?? true else { return nil }
++            guard session.taskRoute == nil, Self.chatOwner(.chat(key)).flatMap(ScopedBotKey.init(wireKey:)).map({ $0.accountId == services.account?.id }) ?? true else { return nil }
+             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                 guard let self, let node = BotChatsUnder.shortcutNode(session, services: self.services) else { return nil }
+                 return BotMenuNode.uiMenu([node], title: SessionRowView.title(session)).menu
+--- a/App/Chat/DrawerActions.swift
++++ b/App/Chat/DrawerActions.swift
+@@ -41,9 +41,13 @@
+         guard let app = organizer.services as? AppModel, store != nil else { return }
+         let profile = profile.map { $0.isEmpty ? "default" : $0 }
+         if let profile {
+-            if let bot = app.botStore?.bot(named: profile), bot.unread { app.markRead(bot) }
++            if let bot = app.bots.first(where: { $0.id == profile && $0.unread }) { app.markRead(bot) }
+         } else {
+             app.markAllBotChatsRead()
++        }
++        let tasks = TasksHub.chats(for: app).filter { $0.unread && (profile == nil || $0.profile == profile) }
++        for (owner, rows) in Dictionary(grouping: tasks, by: \.profile) {
++            store?.clearReplies(profile: owner, ids: Set(rows.map(\.id)))
+         }
+         markSessionsRead(profile: profile, only: nil)
+     }
+--- a/App/Chat/PhoneBotChatsDrawer.swift
++++ b/App/Chat/PhoneBotChatsDrawer.swift
+@@ -315,8 +315,9 @@
+         let onBotChat = live?.isBotChat == true
+         let currentId = onBotChat ? nil : (live?.storedSessionId ?? live?.resolvedStoredId)
+         let profile = screen.session.profile.isEmpty ? "default" : screen.session.profile
+-        let bot = app.botStore?.bot(named: profile)
++        let bot = app.bots.first { $0.id == profile }
+         let chats = SessionStrip.phoneChats(app: app, model: screen.session)
++            + TasksHub.chats(for: app).filter { $0.profile == profile }
+         var status = BotChatsDrawerRules.grabberStatus(chats: chats, currentSessionId: currentId, bot: bot, onBotChat: onBotChat)
+         // Keep the numeric badge local. An approval on another bot also lights the edge,
+         // since the drawer has a direct path to everything waiting across bots.
+@@ -957,6 +958,16 @@
+ 
+     fileprivate func openChat(_ chat: SessionSummary) {
+         guard let app else { return }
++        if chat.taskRoute != nil {
++            guard !pickCommitted, let origin = launcher?.origin ?? screen else { return }
++            Haptics.play(.selection)
++            commitPick()
++            close(animated: true, haptic: false) { [weak origin, weak app] in
++                guard let app, origin?.viewIfLoaded?.window != nil else { return }
++                TasksHub.openLinked(chat, in: app)
++            }
++            return
++        }
+         if let screen, let live = screen.session as? LiveChatSession, !live.isBotChat,
+            chat.id == (live.storedSessionId ?? live.resolvedStoredId), SessionStripRules.sameBot(chat.profile, live.profile) {
+             close()
+@@ -1736,7 +1747,7 @@
+     private var currentBot: Bot? {
+         guard let profile else { return nil }
+         if let linked = drawer?.linked { return linked.bot }
+-        return app?.botStore?.bot(named: profile) ?? app?.bots.first(where: { $0.id == profile })
++        return app?.bots.first(where: { $0.id == profile })
+     }
+ 
+     func numberOfSections(in tableView: UITableView) -> Int {
+@@ -1981,7 +1992,8 @@
+         guard enhanced, let actions, let cell = tableView.cellForRow(at: path) else { return nil }
+         let row = sections[path.section].rows[path.row]
+         switch row {
+-        case .chat, .project: break
++        case .chat(let chat) where chat.taskRoute == nil: break
++        case .project: break
+         default: return nil
+         }
+         liftedCell = cell
+@@ -2062,7 +2074,7 @@
+         case .retry: chatList.retry()
+         case .project(let project): showProject(project.entry.key)
+         case .chat(let chat):
+-            actions?.markOpened(chat)
++            if chat.taskRoute == nil { actions?.markOpened(chat) }
+             drawer?.openChat(chat)
+         case .thread(let thread): drawer?.openThread(thread.id)
+         }
+@@ -2263,6 +2275,11 @@
+         }
+         let query = toolbar.query
+         let hidden = SessionStrip.phoneHiddenChats(app: app)
++        let linked = projectKey == nil ? TasksHub.chats(for: app).filter { profile == nil || $0.profile == profile } : []
++        let tasks = linked.filter { chat in
++            (filter == nil || (filter == .unread && chat.unread))
++                && (query.isEmpty || chat.title.localizedStandardContains(query))
++        }
+         let projects = BotChatProject.list(for: profile, store: store, sessions: app.sessions, hidden: hidden,
+                                            order: app.bots.map(\.id), showArchived: true)
+         let selected = projects.first { $0.entry.key == projectKey }
+@@ -2290,9 +2307,10 @@
+                 projectIcon.image = UIImage(systemName: "person.2.fill")
+                 projectIcon.tintColor = HQPalette.tint
+             }
+-            subtitleLabel.text = BotChatsDrawerRules.subtitle(otherChatCount: activity.rows.count, projectCount: projectRows.count)
++            subtitleLabel.text = BotChatsDrawerRules.subtitle(otherChatCount: activity.rows.count + tasks.count, projectCount: projectRows.count)
+         }
+         var counts = activity.counts
++        counts[.unread, default: 0] += linked.filter(\.unread).count
+         let mainBots = projectKey == nil ? bots.filter { profile == nil || $0.id == profile } : []
+         let available = mainBots.filter { bot in
+             let kind: DrawerChatFilter? = bot.needsInput != nil ? .needsYou : bot.isWorking ? .working : bot.unread ? .unread : nil
+@@ -2301,7 +2319,7 @@
+         }
+         if !normal {
+             let title = filter.map { $0 == .archived ? archiveTitle : $0.title } ?? "Matches"
+-            subtitleLabel.text = activity.searching ? "Searching…" : "\(title) · \(activity.rows.count + available.count)"
++            subtitleLabel.text = activity.searching ? "Searching…" : "\(title) · \(activity.rows.count + available.count + tasks.count)"
+         }
+         scopeButton.accessibilityLabel = name
+         scopeButton.accessibilityValue = subtitleLabel.text
+@@ -2331,6 +2349,9 @@
+                 if matched.count > limit && query.isEmpty { rows.append(.expandProjects(matched.count)) }
+                 next.append(Section(title: filter == .archived ? "Archived Projects" : "Projects", rows: rows))
+             }
++        }
++        if !tasks.isEmpty {
++            next.append(Section(title: "Task chats", rows: tasks.map(Row.chat)))
+         }
+         if normal && sort == .updated {
+             let urgent = activity.rows.filter { $0.status == .needsInput }
+--- a/App/Chat/SessionStrip.swift
++++ b/App/Chat/SessionStrip.swift
+@@ -387,14 +387,19 @@
+ 
+     /// How many chats the bot has besides its own ("All N", and whether the Mac draws the strip at all).
+     static func count(app: AppModel, model: any ChatSessionModel) -> Int {
+-        if !DeviceWord.isMac { return phoneChats(app: app, model: model).count }
++        if !DeviceWord.isMac { return phoneChats(app: app, model: model).count + taskCount(app: app, model: model) }
+         let profile = model.profile.isEmpty ? "default" : model.profile
+         let current = (model as? LiveChatSession).flatMap { $0.storedSessionId ?? $0.resolvedStoredId }
+         return SessionStripRules.chats(bot: app.botStore?.bot(named: profile), sessions: app.sessionsOutsideKeptProjects(keeping: current),
+                                        profile: profile).count
+     }
+ 
+-    /// The sheet and its All count must use exactly the same membership as the phone strip.
++    /// Task links count toward All but never become ordinary session tabs.
++    private static func taskCount(app: AppModel, model: any ChatSessionModel) -> Int {
++        let profile = model.profile.isEmpty ? "default" : model.profile
++        return TasksHub.chats(for: app).filter { $0.profile == profile }.count
++    }
++
+     static func phoneChats(app: AppModel, model: any ChatSessionModel, hidden: Set<String>? = nil) -> [SessionSummary] {
+         let profile = model.profile.isEmpty ? "default" : model.profile
+         let current = (model as? LiveChatSession)?.storedSessionId
+@@ -403,7 +408,7 @@
+     }
+ 
+     static func phoneHiddenChats(app: AppModel) -> Set<String> {
+-        return phoneHiddenChats(bots: app.bots, account: app.account?.id)
++        return phoneHiddenChats(bots: app.bots, account: app.account?.id).union(TasksHub.hiddenChatIDs(for: app))
+     }
+ 
+     static func phoneHiddenChats(bots: [Bot], account: String?) -> Set<String> {
+@@ -417,11 +422,6 @@
+             for pin in ArtifactPins.of(accountId: account).pins where pin.isPage && !pin.sessionId.isEmpty {
+                 hidden.insert(pin.sessionId)
+             }
+-            if let store = TasksHub.current, store.account.id == account, store.hasList {
+-                for task in store.tasks {
+-                    if let id = TaskChatLinks.link(task, account: store.account)?.sessionId { hidden.insert(id) }
+-                }
+-            }
+         }
+         return hidden
+     }
+@@ -438,7 +438,7 @@
+             let key = (app.account?.id ?? "") + "\u{1F}" + (model.profile.isEmpty ? "default" : model.profile)
+             let result = SessionStripRules.phoneEntries(chats, order: phoneOrder[key] ?? [])
+             phoneOrder[key] = result.map(\.id)
+-            return (result, chats.count)
++            return (result, chats.count + taskCount(app: app, model: model))
+         }
+         let live = model as? LiveChatSession
+         let profile = model.profile.isEmpty ? "default" : model.profile
+--- a/App/Gateways/AppModel+AllGateways.swift
++++ b/App/Gateways/AppModel+AllGateways.swift
+@@ -14,7 +14,8 @@
+     func unifiedRoster(query: String = "",
+                        activity: BotActivityFilter = .all,
+                        kind: BotKindFilter = .all,
+-                       showHiddenInSearch: Bool = false) -> UnifiedGatewayRoster {
++                       showHiddenInSearch: Bool = false,
++                       primaryBots: [Bot]? = nil) -> UnifiedGatewayRoster {
+         let rows = settingsHub.accounts
+         let rowsById = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+         let saved = AllGatewaysMode.eligibleAccounts(signIn.store.accounts)
+@@ -56,7 +57,7 @@
+                     statusLabel: statusLabel,
+                     isPrimary: true,
+                     isHydrating: !botsLoaded && bots.isEmpty,
+-                    bots: bots,
++                    bots: primaryBots ?? bots,
+                     rooms: groupStore?.rows() ?? [],
+                     manualOrder: botStore?.rowsManual ?? false
+                 ))
+--- a/App/Notifications/AppModel+Notifications.swift
++++ b/App/Notifications/AppModel+Notifications.swift
+@@ -439,7 +439,7 @@
+     /// The icon's badge = the Bots tab's unread bots + the Sessions tab's unread chats (plus pooled secondary gateways
+     /// when All Gateways Together is on); Back inside a chat says the same count.
+     func refreshBadge() {
+-        var ids = BadgeMath.ids(bots: bots, sessions: sessions, visible: SessionList.isVisible)
++        var ids = BadgeMath.ids(bots: bots, sessions: sessions + TasksHub.chats(for: self), visible: SessionList.isVisible)
+         if isAllGatewaysActive {
+             let secondary = gatewayPool.contexts.map { (accountId: $0.key, bots: $0.value.bots, rooms: $0.value.rooms) }
+             ids += BadgeMath.secondaryIds(secondary)
+--- a/App/Pages/More/Kit/MorePages.swift
++++ b/App/Pages/More/Kit/MorePages.swift
+@@ -232,6 +232,10 @@
+             probeTask = nil
+             return
+         }
++        if !TasksHub.isOff(account), let store = TasksHub.current {
++            store.prepare()
++            Task { if !store.loading { await store.refresh() } }
++        }
+         // [update-flow] The gateway's version and whether an update is out (More's row, Settings' rows), read once.
+         if !pages.readOnlyGateway { HermesUpdateCenter.shared.refresh(account) }
+         probe(onlyHidden: false)
+--- a/App/Pages/Tasks/TaskPage.swift
++++ b/App/Pages/Tasks/TaskPage.swift
+@@ -175,7 +175,12 @@
+             let ask = chat.activity.browserChip.flatMap { $0.asking ? $0.words : nil }
+             if sheet.liveBrowserAsk != ask { sheet.liveBrowserAsk = ask }
+         }
+-        sheet.onTuckChange = { apply(true) }
++        let live = chatModel as? LiveChatSession
++        live?.transcriptVisible = { [weak sheet] in sheet?.tucked == true }
++        sheet.onTuckChange = { [weak live, weak app = context.pages as? AppModel] in
++            apply(true)
++            if let live, live.openSettled { app?.readVisibleReply(live) }
++        }
+         chat.suppressesTalkTip = true
+         chat.onEngage = { [weak sheet] engagement in
+             switch engagement {
+--- a/App/Pages/Tasks/TasksHub.swift
++++ b/App/Pages/Tasks/TasksHub.swift
+@@ -12,6 +12,58 @@
+     private static var installed = false
+     static let listDidChange = Notification.Name("hq.tasks.listDidChange")
+ 
++    /// Cache the projection, never the unread state. A task may already have a chat on
++    /// another device, even if this device has never opened the Tasks page.
++    private static var linkedChats: [SessionSummary]?
++
++    static func linksChanged(for account: GatewayAccount) {
++        guard let store, store.account.id == account.id else { return }
++        linkedChats = nil
++        DispatchQueue.main.async { [weak store] in
++            guard let store, store === self.store, let app = MorePages.context?.pages as? AppModel,
++                  app.client === store.api.client else { return }
++            app.onBotsChange?()
++            NotificationCenter.default.post(name: SessionStrip.listChanged, object: nil)
++        }
++    }
++
++    static func chats(for app: AppModel) -> [SessionSummary] {
++        guard let context = MorePages.context, !context.account.isOpenClaw,
++              context.client === app.client, context.account.id == app.account?.id,
++              let sessions = app.sessionStore, sessions.client === context.client,
++              let tasks = loadedTasks(in: context) else { return [] }
++        let rows = chatRows(tasks, account: context.account)
++        let visible = Set(app.bots.filter { !$0.hidden }.map(\.id))
++        return TaskChatLinks.visible(rows, owners: visible, unread: sessions.device.unread)
++    }
++
++    private static func chatRows(_ tasks: [TodoTask], account: GatewayAccount) -> [SessionSummary] {
++        if let linkedChats { return linkedChats }
++        let rows = TaskChatLinks.rows(tasks, account: account)
++        linkedChats = rows
++        return rows
++    }
++
++    /// Exclude the raw session from ordinary menus even if Tasks is turned off.
++    static func hiddenChatIDs(for app: AppModel) -> Set<String> {
++        guard let store, store.hasList, store.account.id == app.account?.id, store.api.client === app.client else { return [] }
++        return Set(chatRows(store.tasks, account: store.account).map(\.id))
++    }
++
++    /// Recheck the link after closing the drawer and again after switching tabs.
++    /// A stale row must never create a replacement chat or open another account's task.
++    static func openLinked(_ row: SessionSummary, in app: AppModel) {
++        guard let route = row.taskRoute, let client = app.client else { return }
++        func stillLinked() -> Bool {
++            guard app.account?.id == route.accountID, app.client === client,
++                  let context = MorePages.context, context.client === client,
++                  let task = loadedTasks(in: context)?.first(where: { $0.id == route.taskID }) else { return false }
++            return TaskChatLinks.matches(row, task: task, account: context.account)
++        }
++        guard stillLinked() else { return }
++        open(taskID: route.taskID, atReply: true, validate: stillLinked)
++    }
++
+     /// A passive glance at this sign-in's list. Reading it must not create a store or start a refresh.
+     static func loadedTasks(in context: MorePages.Context) -> [TodoTask]? {
+         guard let store, store.account.id == context.account.id, store.api.client === context.client,
+@@ -31,7 +83,9 @@
+         let made = TasksStore(api: TasksAPI(client: context.client), account: context.account,
+                               directory: PagesCache.directory(for: context.account))
+         made.readOnlyGateway = context.readOnly
+-        made.onListChanged = { tasks in
++        made.onListChanged = { [weak made] tasks in
++            guard let made, store === made else { return }
++            linksChanged(for: made.account)
+             let accountKey = TileWidgetIndex.key(made.account.id)
+             if made.settings.enabled {
+                 TaskReminders.sync(tasks, account: accountKey, owner: NotificationHub.shared.ownerForAccountId?(made.account.id), accountId: made.account.id)
+@@ -39,9 +93,14 @@
+             else { TaskReminders.removeAll(account: accountKey) }
+             NotificationCenter.default.post(name: listDidChange, object: made)
+         }
+-        made.onEnabledChanged = { on in noteEnabled(on, account: made.account) }
++        made.onEnabledChanged = { [weak made] on in
++            guard let made, store === made else { return }
++            noteEnabled(on, account: made.account)
++            linksChanged(for: made.account)
++        }
+         made.onPlanTaken = { [weak made] offer in if let made { GoalPlanTaken.tell(offer, store: made) } }
+         store = made
++        linkedChats = nil
+         noteEnabled(made.settings.enabled, account: made.account)
+         return made
+     }
+@@ -152,6 +211,7 @@
+         ideasStore = nil
+         store?.forget()
+         store = nil
++        linkedChats = nil
+         tapRead = nil
+         TodoOfferStates.forget()
+     }
+@@ -223,6 +283,11 @@
+ 
+     @discardableResult
+     static func open(taskID: String?, atReply: Bool = false) -> Bool {
++        open(taskID: taskID, atReply: atReply, validate: { true })
++    }
++
++    @discardableResult
++    private static func open(taskID: String?, atReply: Bool, validate: @escaping @MainActor () -> Bool) -> Bool {
+         guard let page = showPage() else { return false }
+         guard let taskID else { return true }
+         page.loadViewIfNeeded()
+@@ -230,7 +295,9 @@
+         // meantime, and the older task came up over it).
+         openToken += 1
+         let token = openToken
+-        afterTransition(on: page, token: token) { page.openTask(taskID, atReply: atReply) }
++        afterTransition(on: page, token: token) {
++            if validate() { page.openTask(taskID, atReply: atReply) }
++        }
+         return true
+     }
+ 
+@@ -392,11 +459,45 @@
+     /// the task's `chat: null` then hid the chat it had: the task opened with no conversation, its alert found no task)
+     /// counts until a save lands (`unsaved`, saved again on each open: `TaskPage.chatModel`).
+     static func link(_ task: TodoTask, account: GatewayAccount) -> TodoChat? {
++        task.chat ?? link(task, saved: UserDefaults.standard.dictionary(forKey: key(account))?[task.id] as? [String: String])
++    }
++
++    private static func link(_ task: TodoTask, saved: [String: String]?) -> TodoChat? {
+         if let chat = task.chat { return chat }
+-        guard let saved = UserDefaults.standard.dictionary(forKey: key(account))?[task.id] as? [String: String],
++        guard let saved,
+               !task.chatKnown || saved["unsaved"] == "1",
+               let profile = saved["profile"], let session = saved["session_id"], !profile.isEmpty, !session.isEmpty else { return nil }
+         return TodoChat(profile: profile, sessionId: session)
++    }
++
++    static func matches(_ row: SessionSummary, task: TodoTask, account: GatewayAccount) -> Bool {
++        guard let route = row.taskRoute, route.accountID == account.id, route.taskID == task.id,
++              let chat = link(task, account: account) else { return false }
++        return chat.profile == row.profile && chat.sessionId == row.id
++    }
++
++    static func visible(_ rows: [SessionSummary], owners: Set<String>, unread: SessionUnreadState) -> [SessionSummary] {
++        rows.compactMap { row in
++            guard row.taskRoute != nil, owners.contains(row.profile) else { return nil }
++            var chat = row
++            chat.unread = unread.hasReply(profile: row.profile, id: row.id)
++            return chat
++        }
++    }
++
++    static func rows(_ tasks: [TodoTask], account: GatewayAccount) -> [SessionSummary] {
++        let local = UserDefaults.standard.dictionary(forKey: key(account))
++        var seen = Set<TodoChat>()
++        return tasks.compactMap { task -> SessionSummary? in
++            guard !task.id.isEmpty, let chat = link(task, saved: local?[task.id] as? [String: String]),
++                  !chat.profile.isEmpty, !chat.sessionId.isEmpty, seen.insert(chat).inserted else { return nil }
++            let title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
++            var row = SessionSummary(id: chat.sessionId, profile: chat.profile,
++                                     title: title.isEmpty ? "Task chat" : "Task: \(title)", preview: nil,
++                                     lastActive: TodoDates.moment(task.updatedAt), source: nil, unread: false, isRunning: false)
++            row.taskRoute = .init(accountID: account.id, taskID: task.id)
++            return row
++        }.sorted { ($0.lastActive ?? .distantPast) > ($1.lastActive ?? .distantPast) }
+     }
+ 
+     /// Whether the task's link is this device's alone, its save to the gateway still owed.
+@@ -410,6 +511,7 @@
+         if unsaved { entry["unsaved"] = "1" }
+         all[task] = entry
+         UserDefaults.standard.set(all, forKey: key(account))
++        TasksHub.linksChanged(for: account)
+     }
+ 
+     /// The gateway took the link: it is the task's own now (a later `chat: null` from the gateway is believed again).
+@@ -419,6 +521,7 @@
+         entry["unsaved"] = nil
+         all[task] = entry
+         UserDefaults.standard.set(all, forKey: key(account))
++        TasksHub.linksChanged(for: account)
+     }
+ 
+     /// Clears the local chat link when a task is reassigned to a different bot so the new bot starts its own chat.
+@@ -426,6 +529,7 @@
+         var all = UserDefaults.standard.dictionary(forKey: key(account)) ?? [:]
+         guard all.removeValue(forKey: task) != nil else { return }
+         UserDefaults.standard.set(all, forKey: key(account))
++        TasksHub.linksChanged(for: account)
+     }
+ 
+     /// The link saved to the task on the gateway; on failure it stays this device's (`unsaved`) and is tried again.
+--- a/App/Root/MainTabController.swift
++++ b/App/Root/MainTabController.swift
+@@ -752,6 +752,9 @@
+             sessions = SessionList.unreadCount(services.sessions)
+             needsYou = SessionList.needsYouCount(services.sessions)
+         }
++        if let app = BotsViewController.drawerApp(services) {
++            bots += TasksHub.chats(for: app).filter(\.unread).count
++        }
+         #if DEBUG
+         // `-HQDebugTabBadges "<bots>,<sessions>"`: fixed counts for screenshots of the badges in the bars.
+         if let forced = UserDefaults.standard.string(forKey: "HQDebugTabBadges")?.split(separator: ",").compactMap({ Int($0) }), forced.count == 2 {
+--- a/App/Sessions/AppModel+SessionsM9.swift
++++ b/App/Sessions/AppModel+SessionsM9.swift
+@@ -6,7 +6,6 @@
+     /// Mark All as Read also acknowledges every bot's own chat, with the call its Bots row's Mark as Read makes
+     /// (device-local), so the app's badge reaches zero as it does on the web (`acknowledgeAllKnownBotChats`).
+     func markAllBotChatsRead() {
+-        guard let botStore else { return }
+-        for bot in botStore.bots where bot.unread { botStore.markRead(bot) }
++        for bot in bots where bot.unread { markRead(bot) }
+     }
+ }
+--- a/HermesKit/Chat/LiveChatSession+Events.swift
++++ b/HermesKit/Chat/LiveChatSession+Events.swift
+@@ -931,6 +931,7 @@
+         scheduleTurnEndRead()
+         scheduleQueueDrain(after: turn.idleConfirmed ? .zero : queueDrainFallback, checkIdle: true)
+         if !replayedEnd, !isError, status != "interrupted" {
++            onReplyCompleted?(text)
+             shortenTitleIfNeeded()
+             NotificationCenter.default.post(name: Self.turnCompleted, object: self,
+                                             userInfo: ["account": account.id, "profile": profileParam ?? ""])
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -1437,6 +1437,9 @@
+     var wrapsSend: ((String) -> (text: String, display: String)?)?
+     /// [tasks] Set by a task's page: notified on every `deliver()` so the task view updates without 1 Hz polling timers.
+     var onTaskActivity: (() -> Void)?
++    /// The task brief may occupy the entire transcript even when the chat is observing.
++    var transcriptVisible: (() -> Bool)?
++    var onReplyCompleted: ((String) -> Void)?
+ 
+     /// Whether the session already has a user message (excluding `id`, e.g., an in-flight voice memo bubble).
+     /// Used by task chats so failed first sends still carry task context on retry, and first voice memos include it too.
+--- a/HermesKit/Contracts.swift
++++ b/HermesKit/Contracts.swift
+@@ -373,6 +373,8 @@
+     var lastActive: Date?
+     var isWorking: Bool              // a turn is running on its chat
+     var unread: Bool                 // device-local dot (spec 02 §6.6–6.7)
++    /// Bots list only. A child reply does not make the main chat unread or change its menu.
++    var hasUnreadReply = false
+     var pinned: Bool
+     var pinOrder: Int?               // order among pinned tiles
+     var sectionName: String?
+@@ -595,6 +597,12 @@
+     var pullRequest: SessionPRStatus? = nil
+     // OpenClaw-native session metadata (nil/false on Hermes accounts).
+     var isMainChat: Bool = false
++    /// A projection for the Bots list and drawer only. Never a Sessions row or a write target.
++    struct TaskRoute: Hashable, Sendable {
++        let accountID: String
++        let taskID: String
++    }
++    var taskRoute: TaskRoute? = nil
+     var openClawZone: String? = nil
+     var openClawGroupId: String? = nil
+     var openClawSnoozedUntil: Date? = nil
+--- a/HermesKit/Model/RosterSessions.swift
++++ b/HermesKit/Model/RosterSessions.swift
+@@ -402,6 +402,28 @@
+     /// snooze that ended comes back with a dot once and opening it clears that dot for good. Optional for older files.
+     var snoozeWakes: [String: Double]?
+ 
++    /// Replies received away from this conversation. Selection, background list reads and
++    /// gateway snapshots are not evidence that the person has seen the reply on this device.
++    var unseenReplies: [String: Set<String>]?
++
++    func hasReply(profile: String, id: String) -> Bool {
++        unseenReplies?[profile]?.contains(id) == true
++    }
++
++    @discardableResult
++    mutating func setReply(_ unread: Bool, profile: String, id: String) -> Bool {
++        guard !profile.isEmpty, !id.isEmpty, unread != hasReply(profile: profile, id: id) else { return false }
++        if unread {
++            if unseenReplies == nil { unseenReplies = [:] }
++            unseenReplies?[profile, default: []].insert(id)
++        } else {
++            unseenReplies?[profile]?.remove(id)
++            if unseenReplies?[profile]?.isEmpty == true { unseenReplies?[profile] = nil }
++            if unseenReplies?.isEmpty == true { unseenReplies = nil }
++        }
++        return true
++    }
++
+     static let maxSeenPerProfile = 2000
+     static let maxOwed = 200
+ 
+@@ -431,6 +453,7 @@
+     /// Unread (the watermark at 0) still shows, there too.
+     func isUnread(_ row: SidebarSessionRow, messaging: Bool = false, serverOverride: Bool? = nil, selected: Bool = false,
+                   running: Bool = false, onScreen: Bool = false) -> Bool {
++        if hasReply(profile: row.profile, id: row.id) { return true }
+         if onScreen, row.lastReadAt != 0, markers[row.profile]?.contains(row.id) != true { return false }
+         if !selected, markers[row.profile]?.contains(row.id) == true { return true }
+         if messaging || running { return false }
+--- a/HermesKit/Store/SessionStore+Actions.swift
++++ b/HermesKit/Store/SessionStore+Actions.swift
+@@ -262,6 +262,7 @@
+             if !bucket.contains(row.id) { bucket.append(row.id) }
+             device.unread.markers[row.profile] = bucket
+         } else {
++            device.unread.setReply(false, profile: row.profile, id: row.id)
+             device.unread.opened(row, clearServerLocally: row.unread == true && readOnlyGateway)
+         }
+         persistState()
+--- a/HermesKit/Store/SessionStore+View.swift
++++ b/HermesKit/Store/SessionStore+View.swift
+@@ -717,7 +717,10 @@
+         guard !targets.isEmpty else { return [] }
+         AppLog.trace("sessions", "mark all read: started, \(targets.count) rows (retry=\(failed != nil))")
+         let shared = targets.filter { ($0.unread == true || failed != nil || isUnreadNow($0)) && sharesRead($0) }
+-        for row in targets { device.unread.opened(row, clearServerLocally: row.unread == true && readOnlyGateway) }
++        for row in targets {
++            device.unread.setReply(false, profile: row.profile, id: row.id)
++            device.unread.opened(row, clearServerLocally: row.unread == true && readOnlyGateway)
++        }
+         persistState()
+         let tickets = shared.map { beginUnreadWrite(false, row: $0) }
+         if !tickets.isEmpty { writeCache() }
+--- a/HermesKit/Store/SessionStore.swift
++++ b/HermesKit/Store/SessionStore.swift
+@@ -853,6 +853,20 @@
+         }
+     }
+ 
++    /// Include chats absent from the Sessions feed, such as a task's hidden conversation.
++    func noteUnseenReply(profile: String, id: String) {
++        guard !stopped, device.unread.setReply(true, profile: profile, id: id) else { return }
++        persistState(sync: false)
++        rebuild(force: true)
++    }
++
++    func clearReplies(profile: String, ids: Set<String>) {
++        guard !stopped, let pending = device.unread.unseenReplies?[profile], !pending.isDisjoint(with: ids) else { return }
++        for id in pending.intersection(ids) { device.unread.setReply(false, profile: profile, id: id) }
++        persistState(sync: false)
++        rebuild(force: true)
++    }
++
+     /// Sessions running a turn right now (fed by the chat engine / live statuses).
+     func setRunning(_ ids: Set<String>) {
+         guard ids != running else { return }
+@@ -1151,6 +1165,7 @@
+     /// this device and, where reads are shared, on the gateway), without becoming the selected chat.
+     func markReadInPlace(id: String, profile: String) {
+         guard let row = listedRow(id: id, profile: profile), isUnreadNow(row) else { return }
++        device.unread.setReply(false, profile: profile, id: id)
+         device.unread.opened(row, clearServerLocally: row.unread == true && readOnlyGateway)
+         persistState()
+         if sharesRead(row) { writeUnread(false, row: row) }

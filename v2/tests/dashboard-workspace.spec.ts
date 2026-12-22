@@ -403,7 +403,14 @@ test('a protected report opens offline with the right password only', async ({
   hq: { app, page, server, dir },
 }) => {
   const value = join(dir, 'goals.html')
-  await writeFile(value, html(goal))
+  const inbox = {
+    kind: 'list',
+    selection: 'email',
+    title: 'Inbox',
+    mailbox: 'studio@example.com',
+    items: [{ id: 'private-message-id', label: 'Studio', value: 'Print proofs' }],
+  }
+  await writeFile(value, html({ cards: [goal, inbox] }))
   server.profiles[0].ui_meta[key] = {
     v: 1,
     at: 10,
@@ -429,6 +436,7 @@ test('a protected report opens offline with the right password only', async ({
   }, dest)
   const tiles = await open(page)
   await tiles.getByRole('button', { name: 'Open Goals' }).click()
+  await expect(page.getByRole('checkbox', { name: /Print proofs/ })).toBeVisible()
   await page.getByRole('button', { name: 'Save password-protected report' }).click()
   const form = page.getByRole('dialog', { name: 'Save protected report' })
   await form.locator('input').first().fill('fictional password')
@@ -451,6 +459,9 @@ test('a protected report opens offline with the right password only', async ({
   await copy.locator('input').fill('fictional password')
   await copy.getByRole('button', { name: 'Open report' }).click()
   await expect(copy.frameLocator('iframe').locator('body')).toContainText('72%')
+  await expect(copy.frameLocator('iframe').locator('body')).toContainText('Print proofs')
+  await expect(copy.frameLocator('iframe').locator('button, input, .tile-mail-controls')).toHaveCount(0)
+  await expect(copy.frameLocator('iframe').locator('body')).not.toContainText('private-message-id')
   await copy.close()
 })
 
@@ -569,3 +580,143 @@ test('a picked JSON report renders natively and HTML bindings retain their custo
   await expect(tiles.locator('.native-tile')).toContainText('72%')
   await expect(tiles.locator('.native-tile')).toContainText('+ 1 more')
 })
+
+test('email triage idea requests a selectable list without sending', async ({ hq: { page, server } }) => {
+  const tiles = await open(page)
+  await tiles.getByRole('button', { name: 'Add Tile' }).click()
+  const picker = page.getByRole('dialog', { name: 'Add Tile' })
+  await picker.getByRole('button', { name: /Unread emails I can select/ }).click()
+  await expect(picker.getByLabel('Tile format')).toHaveValue('email')
+  await picker.getByRole('button', { name: 'Review in chat' }).click()
+  await expect(page.locator('#composer')).toHaveValue(/must never modify mail.*"selection":"email"/)
+  expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
+})
+
+for (const action of ['File', 'Trash'] as const) {
+  test(
+    'email triage reviews only selected messages for ' + action,
+    async ({ hq: { page, server, dir, resize } }) => {
+      const card = {
+        kind: 'list',
+        selection: 'email',
+        title: 'Inbox',
+        mailbox: 'studio@example.com',
+        seconds: 0,
+        items: [
+          { id: 'm-01', label: 'Paper House', value: 'Your print order is ready' },
+          { id: 'm-02', label: 'Studio team', value: 'Friday design review' },
+          { id: 'm-03', label: 'Ink & Fold', value: 'Your receipt for sample books' },
+          { id: 'm-04', label: 'Studio team', value: 'Friday design review' },
+        ],
+      }
+      const value = join(dir, 'inbox.html')
+      await writeFile(value, html(card))
+      const pin = {
+        id: 'inbox',
+        value,
+        kind: 'file',
+        title: 'Mail review',
+        profile: 'atlas',
+        sessionId: '',
+        sessionTitle: '',
+        label: 'inbox.html',
+        size: 'medium',
+        pinnedAt: 1,
+      }
+      server.profiles[0].ui_meta[key] = {
+        v: 1,
+        at: 10,
+        data: { pins: [pin], pages: [{ id: 'main', name: 'Main' }] },
+      }
+      const tiles = await open(page)
+      await resize(1440, 900)
+      await page.emulateMedia({ colorScheme: action === 'File' ? 'light' : 'dark', reducedMotion: 'reduce' })
+      await tiles.getByRole('button', { name: 'Show preview for Mail review' }).click()
+      await expect(tiles.locator('.native-tile')).toContainText('Paper House')
+      await expect(tiles.locator('input[type=checkbox]')).toHaveCount(0)
+      await tiles.getByRole('button', { name: 'Open Mail review' }).click()
+      const report = page.getByRole('dialog', { name: 'Mail review' })
+      const rows = report.getByRole('checkbox')
+      const choose = report.getByRole('button', { name: action, exact: true })
+      await expect(choose).toBeDisabled()
+      await rows.nth(1).press('Space')
+      await expect(rows.nth(1)).toBeChecked()
+      await report.getByRole('button', { name: 'Clear', exact: true }).click()
+      await expect(rows.nth(1)).not.toBeChecked()
+      await expect(rows.first()).toBeFocused()
+      await report.getByText('Your print order is ready').click()
+      await rows.nth(2).check()
+      await expect(report.getByRole('status')).toHaveText('2 selected')
+      await expect(report.getByRole('button', { name: 'Refresh preview' })).toBeDisabled()
+      await choose.click()
+      const review = report.getByRole('button', { name: 'Review in chat' })
+      await report.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await expect(review).toHaveCount(0)
+      await expect(choose).toBeFocused()
+      await choose.click()
+      if (action === 'File') {
+        const folder = report.getByLabel('Folder or label')
+        await folder.fill('  ')
+        await expect(review).toBeDisabled()
+        await folder.fill('Receipts')
+      }
+      await expect(report).toContainText('Ask Atlas')
+      const audit = await new AxeBuilder({ page }).include('.tile-mail').setLegacyMode().analyze()
+      expect(
+        audit.violations.filter((v) => ['serious', 'critical'].includes(v.impact || '')).map((v) => v.id),
+      ).toEqual([])
+      await report
+        .locator('.native-tile')
+        .screenshot({ path: 'test-results/email-' + action + '.png', scale: 'css' })
+      await resize(520, 500)
+      expect(await report.locator('.native-tile').evaluate((el) => el.scrollWidth - el.clientWidth)).toEqual(
+        0,
+      )
+      if (action === 'Trash') {
+        await page.keyboard.press('Escape')
+        await page.getByRole('button', { name: 'Keep editing' }).click()
+        await expect(rows.first()).toBeChecked()
+        await writeFile(value, html({ ...card, items: card.items.slice(1) }))
+        await review.click()
+        await expect(report.getByRole('alert')).toContainText('tile changed')
+        await expect(rows.first()).toBeChecked()
+        await writeFile(value, html(card))
+      }
+      await review.click()
+      const draft = page.locator('#composer')
+      await expect(draft).toHaveValue(action === 'File' ? /existing folder or label "Receipts"/ : /to Trash/)
+      await expect(draft).toHaveValue(/studio@example.com\nMessage IDs: \["m-01","m-03"\]/)
+      if (action === 'File') {
+        // A second selection must never replace an unsent request for the same Bot.
+        const original = await draft.inputValue()
+        await resize(1080, 800)
+        await page.getByRole('button', { name: 'Settings', exact: true }).click()
+        const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+        await settings.getByRole('button', { name: 'Appearance', exact: true }).click()
+        await settings.getByLabel('Interface text', { exact: true }).selectOption('largest')
+        await page.keyboard.press('Escape')
+        await page.emulateMedia({ colorScheme: 'dark', contrast: 'more', reducedMotion: 'reduce' })
+        await page.locator('.place-bar').getByRole('button', { name: 'More' }).click()
+        await page
+          .getByRole('group', { name: 'More destinations' })
+          .getByRole('button', { name: 'Tiles', exact: true })
+          .click()
+        await tiles.getByRole('button', { name: 'Open Mail review' }).click()
+        await expect(rows.first()).not.toBeChecked()
+        await rows.nth(1).check()
+        await resize(520, 500)
+        await report.getByRole('button', { name: 'Trash', exact: true }).click()
+        await review.click()
+        await expect(report.getByRole('alert')).toContainText('unsent new chat')
+        await expect(report.getByRole('alert')).toBeInViewport()
+        await expect(rows.nth(1)).toBeChecked()
+        await report.getByRole('button', { name: 'Clear', exact: true }).click()
+        await page.keyboard.press('Escape')
+        await expect(report).toBeHidden()
+        await page.keyboard.press('Escape')
+        await expect(draft).toHaveValue(original)
+      }
+      expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
+    },
+  )
+}

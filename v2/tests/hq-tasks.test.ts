@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GoalFields, TaskChange } from '../src/shared/taskActions'
-import { agentOperations } from '../electron/agent'
+import { agentOperations, chatLinkStore } from '../electron/agent'
 import { Profiles } from '../electron/profiles'
 import { hasTasks, prepareTasks } from './support/tasks'
 
@@ -294,4 +294,36 @@ test('QA17 single and batch completions keep the selected local hour through sea
     }
     await rm(home,{recursive:true,force:true,maxRetries:5})
   }
+})
+
+test('the add-on rechecks the list watcher before saving a personal task chat', { skip: !hasTasks }, async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'hq-watcher-')))
+  const keys = ['HERMES_HOME', 'HERMES_HQ_PUSH_DATA_DIR']
+  const original = keys.map(key => process.env[key])
+  t.after(async () => {
+    keys.forEach((key, i) => {
+      if (original[i] === undefined) delete process.env[key]
+      else process.env[key] = original[i]
+    })
+    await rm(home, { recursive: true, force: true })
+  })
+  process.env.HERMES_HOME = home
+  process.env.HERMES_HQ_PUSH_DATA_DIR = join(home, 'plugin-data', 'hermes-hq-push')
+  await prepareTasks(home, 'documents')
+  const profiles = new Profiles(() => { throw Error('No external gateway') })
+  const profile = 'default'
+  profiles.rows.set(profile, { name: profile, path: home })
+  await mkdir(join(home, 'profiles', 'atlas'), { recursive: true })
+  const ops = agentOperations(profiles)
+  const link = chatLinkStore(profiles)
+  const list = await ops.tasks({ profile })
+  const { id, rev } = list.tasks.find(t => t.title === 'Review the studio proof')!
+  const request = { profile, id, rev, bot: profile, session_id: 'review' }
+  // Both a stale watcher and an unwatched fallback must lose to the current list.
+  await assert.rejects(link({ ...request, watcher: profile }), /watching this list changed/)
+  await assert.rejects(link(request), /watching this list changed/)
+  const saved = await link({ ...request, bot: 'atlas', watcher: 'atlas' })
+  assert.equal(saved.who, 'me')
+  assert.equal(saved.chat?.profile, 'atlas')
+  await assert.rejects(link({ ...request, rev: saved.rev }), /chat changed/)
 })

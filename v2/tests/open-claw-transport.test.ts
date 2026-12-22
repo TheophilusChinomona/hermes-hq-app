@@ -144,8 +144,21 @@ test('an unexpected protocol, wrong role or failed grant handoff cannot establis
       throw Error('Keychain details should stay private')
     },
   })
-  for (let i = 0; i < 3; i++) await assert.rejects(client.connect(), { code: 'PROTOCOL_MISMATCH' })
-  await assert.rejects(client.connect(), { code: 'SAVE_FAILED', message: /^(?!.*private)/ })
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(client.connect(), (err: unknown) => {
+      assert.equal((err as { code?: string }).code, 'PROTOCOL_MISMATCH')
+      assert.equal((err as { retryable?: boolean }).retryable, false)
+      assert.equal((err as { nonRetryable?: boolean }).nonRetryable, true)
+      return true
+    })
+  }
+  await assert.rejects(client.connect(), (err: unknown) => {
+    assert.equal((err as { code?: string }).code, 'SAVE_FAILED')
+    assert.equal((err as { retryable?: boolean }).retryable, false)
+    assert.equal((err as { nonRetryable?: boolean }).nonRetryable, true)
+    assert.doesNotMatch(String(err), /private/)
+    return true
+  })
   assert.equal(client.credentials.deviceToken, undefined)
   assert.equal(client.ready, false)
 })
@@ -266,7 +279,7 @@ test('Multi-role pairing selects only the operator and never overrides an explic
   }
 })
 
-test('live permissions stay distinct from the persisted grant and never request admin on reconnect', async (t) => {
+test('narrowed live grants persist without rotating the token and never request admin on reconnect', async (t) => {
   const grants = [['operator.admin'], ['operator.sessions.read'], []]
   const requested: string[][] = []
   const url = await fake(t, (ws, frame) => {
@@ -280,10 +293,99 @@ test('live permissions stay distinct from the persisted grant and never request 
   t.after(() => client.close())
   for (const expected of [scopes, ['operator.sessions.read'], []]) {
     assert.deepEqual((await client.connect()).auth.scopes, expected)
-    assert.deepEqual(client.credentials.scopes, scopes)
+    assert.deepEqual(client.credentials.scopes, expected)
     client.close()
   }
-  assert.deepEqual(requested, [scopes, scopes, scopes])
+  assert.deepEqual(requested, [scopes, scopes, ['operator.sessions.read']])
+})
+
+test('scope and management downgrades persist when deviceToken is omitted', async (t) => {
+  const saved: OpenClawCredentials[] = []
+  const responses: Frame[] = [
+    { role: 'operator', scopes: ['operator.admin'], deviceToken: 'device-keep' },
+    { role: 'operator', scopes: ['operator.read'] },
+    { role: 'operator', scopes: [] },
+  ]
+  const requested: string[][] = []
+  const url = await fake(t, (ws, frame) => {
+    requested.push(frame.params.scopes)
+    ok(ws, frame.id, { ...hello, auth: responses.shift() })
+  })
+  const client = new OpenClawTransport(url, createOpenClawCredentials({ token: 'enroll', management: true }), {
+    onCredentials: (next) => saved.push(next),
+  })
+  t.after(() => client.close())
+  const admin = [...scopes, 'operator.admin']
+  for (const [expected, mgmt] of [
+    [admin, true],
+    [['operator.read'], false],
+    [[], false],
+  ] as [string[], boolean][]) {
+    assert.deepEqual((await client.connect()).auth.scopes, expected)
+    assert.deepEqual(client.credentials.scopes, expected)
+    assert.equal(Boolean(client.credentials.management), mgmt)
+    assert.equal(client.credentials.deviceToken, 'device-keep')
+    assert.ok(isOpenClawCredentials(client.credentials))
+    client.close()
+  }
+  assert.deepEqual(requested, [admin, admin, ['operator.read']])
+  assert.equal(saved.length, 3)
+  assert.equal(saved[1].management, undefined)
+  assert.deepEqual(saved[1].scopes, ['operator.read'])
+  assert.deepEqual(saved[2].scopes, [])
+})
+
+test('standalone operator.pairing is accepted when explicitly granted without requesting it on enrollment', async (t) => {
+  const requested: string[][] = []
+  const url = await fake(t, (ws, frame) => {
+    requested.push(frame.params.scopes)
+    ok(ws, frame.id, {
+      ...hello,
+      auth: { role: 'operator', scopes: ['operator.pairing'], deviceToken: 'pairing-device' },
+    })
+  })
+  const client = new OpenClawTransport(url, createOpenClawCredentials({ token: 'enroll' }))
+  t.after(() => client.close())
+  assert.deepEqual((await client.connect()).auth.scopes, ['operator.pairing'])
+  assert.deepEqual(client.credentials.scopes, ['operator.pairing'])
+  assert.ok(isOpenClawCredentials(client.credentials))
+  client.close()
+  assert.deepEqual((await client.connect()).auth.scopes, ['operator.pairing'])
+  assert.deepEqual(requested, [scopes, ['operator.pairing']])
+})
+
+test('self-rotation intersects receipt.scopes with current scopes and clears management when revoked', async (t) => {
+  const saved: OpenClawCredentials[] = []
+  const current = createOpenClawCredentials({ token: 'one-time', management: true })
+  const deviceId = openClawDeviceId(current)
+  let rotatedScopes: unknown = ['operator.read', 'operator.sessions.write']
+  let token = 'device-two'
+  const address = await fake(t, (socket, frame) => {
+    if (frame.method === 'connect') return ok(socket, frame.id, { ...hello, auth: { ...hello.auth, scopes: ['operator.admin'] } })
+    ok(socket, frame.id, {
+      ...frame.params,
+      deviceId,
+      tokenDelivery: 'in-band',
+      token,
+      scopes: rotatedScopes,
+    })
+  })
+  const client = new OpenClawTransport(address, current, { onCredentials: (c) => saved.push(c) })
+  t.after(() => client.close())
+  await client.connect()
+  rotatedScopes = [123]
+  await assert.rejects(client.request('device.token.rotate', { deviceId, role: 'operator' }), { code: 'ROTATION_FAILED' })
+  assert.equal(saved.length, 1)
+  rotatedScopes = ['operator.admin']
+  await client.request('device.token.rotate', { deviceId, role: 'operator' })
+  assert.equal(client.credentials.management, true)
+  assert.deepEqual(client.credentials.scopes, [...scopes, 'operator.admin'])
+  rotatedScopes = ['operator.read', 'operator.sessions.write']
+  token = 'device-three'
+  await client.request('device.token.rotate', { deviceId, role: 'operator' })
+  assert.equal(client.credentials.management, undefined)
+  assert.deepEqual(client.credentials.scopes, ['operator.read'])
+  assert.equal(isOpenClawCredentials(client.credentials), true)
 })
 
 test('v4 signs the current nonce with a v3 device proof and reconnects using only the scoped grant', async (t) => {
@@ -466,6 +568,7 @@ test('plugin progress is correlated before delivery and capability tokens never 
     assert.doesNotMatch(JSON.stringify(e)+String(e),/private-grant/)
     return true
   })
+  assert.equal(progress.length, 1)
   assert.deepEqual(progress,['install · working'])
   client.close()
 })
@@ -645,7 +748,97 @@ test(
     assert.equal(msg, 'live-frame')
     assert.deepEqual(resolved, [`wss://127.0.0.1:${port}/desktop/observe`])
     assert.equal(resolved[0].includes('secret-stream-token'), false)
-    assert.equal(proxyOpens, 1)
-    assert.equal(sawUrl, '/desktop/observe?token=secret-stream-token')
+  assert.equal(proxyOpens, 1)
+  assert.equal(sawUrl, '/desktop/observe?token=secret-stream-token')
   },
 )
+
+test('UNAVAILABLE errors preserve retry metadata without leaking raw text and retry only startup reads once', async (t) => {
+  const counts = new Map<string, number>()
+  const url = await fake(t, (ws, { method, id }) => {
+    if (method === 'connect') return ok(ws, id, hello)
+    const n = (counts.get(method) ?? 0) + 1
+    counts.set(method, n)
+    if (method === 'plugin.demo.list' && n === 2) return ok(ws, id, { items: ['ready'] })
+    const startup = method !== 'tools.invoke'
+    send(ws, {
+      type: 'res',
+      id,
+      ok: false,
+      error: {
+        code: 'UNAVAILABLE',
+        message: 'secret-plugin-internal-error',
+        retryable: true,
+        retryAfterMs: startup ? 60 : 1000,
+        details: startup ? { reason: 'startup-sidecars', method } : { reason: 'plugin-reload' },
+      },
+    })
+  })
+  const client = new OpenClawTransport(url, createOpenClawCredentials())
+  t.after(() => client.close())
+  await client.connect()
+
+  // Idempotent startup read retries once and succeeds when startup finishes.
+  assert.deepEqual(await client.request('plugin.demo.list'), { items: ['ready'] })
+  assert.equal(counts.get('plugin.demo.list'), 2)
+
+  // Persistent startup UNAVAILABLE on a read stops after 1 retry and surfaces clean startup copy.
+  await assert.rejects(client.request('skills.status'), (err: unknown) => {
+    const e = err as { code?: string; retryable?: boolean; retryAfterMs?: number; reason?: string; message?: string }
+    assert.equal(e.code, 'UNAVAILABLE')
+    assert.equal(e.retryable, true)
+    assert.equal(e.retryAfterMs, 60)
+    assert.equal(e.reason, 'startup-sidecars')
+    assert.match(e.message ?? '', /starting its plugins/i)
+    assert.doesNotMatch(e.message ?? '', /secret-plugin/)
+    return true
+  })
+  assert.equal(counts.get('skills.status'), 2)
+
+  // Non-read mutations and tool invocations NEVER retry, even when retryable: true.
+  for (const method of ['chat.send', 'tools.invoke', 'sessions.patch']) {
+    await assert.rejects(client.request(method), (err: unknown) => {
+      const e = err as { code?: string; retryable?: boolean; retryAfterMs?: number; message?: string }
+      assert.equal(e.code, 'UNAVAILABLE')
+      assert.equal(e.retryable, true)
+      assert.equal(e.retryAfterMs, method === 'tools.invoke' ? 1000 : 60)
+      assert.doesNotMatch(e.message ?? '', /secret-plugin/)
+      return true
+    })
+    assert.equal(counts.get(method), 1)
+  }
+})
+
+test('post-handshake terminal auth errors preserve retryable: false and nonRetryable: true', async (t) => {
+  const errors = [
+    { code: 'UNAUTHORIZED', message: 'revoked' },
+    { code: 'UNAUTHORIZED', details: { code: 'TOKEN_REVOKED' } },
+    { code: 'INVALID_REQUEST', details: { code: 'DEVICE_TOKEN_REQUIRED' } },
+    { code: 'INVALID_REQUEST', details: { code: 'PROTOCOL_MISMATCH' } },
+    { code: 'INVALID_REQUEST', details: { code: 'AUTH_TOKEN_MISMATCH' } },
+    { code: 'INVALID_CREDENTIALS', message: 'bad' },
+  ]
+  const expected = [
+    'UNAUTHORIZED',
+    'UNAUTHORIZED',
+    'DEVICE_TOKEN_REQUIRED',
+    'PROTOCOL_MISMATCH',
+    'UNAUTHORIZED',
+    'INVALID_CREDENTIALS',
+  ]
+  const address = await fake(t, (socket, frame) => {
+    if (frame.method === 'connect') return ok(socket, frame.id, hello)
+    send(socket, { type: 'res', id: frame.id, ok: false, error: errors.shift() })
+  })
+  const client = new OpenClawTransport(address, createOpenClawCredentials())
+  t.after(() => client.close())
+  await client.connect()
+  for (const code of expected) {
+    await assert.rejects(client.request('agents.list'), (err: unknown) => {
+      assert.equal((err as { code?: string }).code, code)
+      assert.equal((err as { retryable?: boolean }).retryable, false)
+      assert.equal((err as { nonRetryable?: boolean }).nonRetryable, true)
+      return true
+    })
+  }
+})

@@ -38,3 +38,4 @@ native/hermes-hq-mac-push.patch -text whitespace=-blank-at-eol
 native/hermes-hq-recurrence.patch -text whitespace=-blank-at-eol
 native/hermes-compact-history.patch -text whitespace=-blank-at-eol
 native/hermes-provider-key.patch -text whitespace=-blank-at-eol
+native/completion-volume.patch -text whitespace=-blank-at-eol

@@ -92,18 +92,22 @@ export async function current(p: Page, key: string, expected?: Data, forWrite = 
   throw Error('This session changed or is no longer available. Refresh Session workspace.')
 }
 export function checkSessionReply(d: Data, key: string, allowFork = false) {
-  const k = text(d.sessionKey)
+  const keys = [text(d.key), text(d.sessionKey)].filter(Boolean)
   if (
-    (k && k !== key && (!allowFork || !sessionOf(k, key.split(':')[1]))) ||
-    (d.agentId && d.agentId !== key.split(':')[1])
+    new Set(keys).size > 1 ||
+    keys.some((k) => k !== key && (!allowFork || !sessionOf(k, key.split(':')[1]))) ||
+    (d.agentId !== undefined && d.agentId !== null && d.agentId !== key.split(':')[1])
   )
     throw Error('The gateway returned a different session. Refresh Session workspace.')
 }
 export function revision(s: Data) {
+  const agent = agentOf(s)
   return {
     key: keyOf(s),
-    agentId: agentOf(s),
-    ...(text(s.sessionId) ? { expectedSessionId: s.sessionId } : {}),
-    ...(text(s.lifecycleRevision) ? { expectedLifecycleRevision: s.lifecycleRevision } : {}),
+    ...(agent ? { agentId: agent } : {}),
+    ...(typeof s.sessionId === 'string' && s.sessionId.trim() ? { expectedSessionId: s.sessionId } : {}),
+    ...(typeof s.lifecycleRevision === 'string' && s.lifecycleRevision.trim()
+      ? { expectedLifecycleRevision: s.lifecycleRevision }
+      : {}),
   }
 }

@@ -9,6 +9,7 @@ import { messageColors, presentation } from './shared/macTheme'
 import {usePluginUpdateChecks} from './pluginUpdates'
 import {startUtility} from './utilityWindows'
 import {useDesktopKeys,escapeChat} from './desktopKeys'
+import { useTaskChats } from './components/useTaskChats'
 import { useTaskReminders } from './components/TaskReminders'
 import { useGatewayTheme } from './components/GatewayTheme'
 import { ReplyPeek } from './components/ReplyPeek'
@@ -246,6 +247,7 @@ function App() {
   useGatewayTheme()
   useWallpapers()
   useTaskReminders()
+  useTaskChats()
   useKanbanCards()
   useRefreshLinkedBots()
   const monitor=useHQ(s=>s.tileMonitor)

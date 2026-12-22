@@ -1,10 +1,12 @@
+import { useBotTasks } from './useTaskChats'
+import { isTaskRow } from '../shared/taskChatIndex'
 import { chatWorking } from '../shared/kanbanCards'
 import { threadList } from '../threadViews'
 import {sessionPage} from '../sessionPage'
 import {ordinaryChat,primaryChat} from '../shared/sessionVisibility'
 import {useLayoutEffect,useRef,useState,type KeyboardEvent,type MouseEvent} from 'react'
 import {Archive,ArrowRight,Bot as BotMark,Mail,MailOpen,MinusCircle,Pin,PinOff,Plus} from 'lucide-react'
-import {sessionDirectoryScope,hasUnread,newChat,openInspectorTab,selectBot,set,toast,useHQ} from '../store'
+import {navigate,sessionDirectoryScope,hasUnread,newChat,openInspectorTab,selectBot,set,toast,useHQ} from '../store'
 import {keyFor,millis,storedId} from '../shared/identity'
 import {short} from '../shared/messages'
 import {cleanPreviewText} from '../hq/bot-preview'
@@ -84,6 +86,8 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
  const readonly=useHQ(s=>!!s.host?.readOnly)
  const threads=useHQ(threadList)
  const cards=useHQ(s=>s.chatCards)
+ const tasks=useBotTasks(profile)
+ const sideUnread=useHQ(s=>s.sideUnread.get(profile))
  const unread=useHQ(s=>hasUnread(bot,s.prefs))
  const {version,pending,busy}=useSessionChanges()
  const [menu,open]=useState<{id:string;at:MenuPoint}>()
@@ -107,13 +111,16 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
    if(!id||id===main?.sid||id===bot.session||ignore(row)||blocked.has(id))continue
    listed.set(id,{...listed.get(id),...row})
  }
+ for(const row of tasks??[]){
+   if(!ignore(row)&&!blocked.has(row.id))listed.set(row.id,row)
+ }
  const all=new Map<string,ChatTab>()
  for(const [id,row] of listed){
    const local=threads[keyFor(profile,id)]
    if(blocked.has(id)||local?.archived||!ordinaryChat({id,source:local?.source||marks[id]?.source}))continue
-   all.set(id,{id,title:local?.title||row.title||'Untitled chat',working:(local?.running??row.running)||chatWorking(cards,local,id,row.id,row.session_id),
-    needs:!!local?.prompts.length,unread:current!==id&&!!(local?.unread??row.unread??marks[id]?.unread),
-    pinned:!!(row.pinned??marks[id]?.pinned),at:sortTime(row),
+   all.set(id,{id,title:isTaskRow(row)?row.title:local?.title||row.title||'Untitled chat',working:(local?.running??row.running)||chatWorking(cards,local,id,row.id,row.session_id),
+    needs:!!local?.prompts.length,unread:current!==id&&!!(sideUnread?.has(id)||(local?.unread??row.unread??marks[id]?.unread)),
+    pinned:!!(row.pinned??marks[id]?.pinned),at:(isTaskRow(row)&&local?.rows.at(-1)?.time)||sortTime(row),
     detail:local?.rows.length?tabPreview(local.rows):preview(row.last_reply??row.preview??undefined)})
  }
  // The loaded chat may be older than the picker page, or created just now.
@@ -122,7 +129,7 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
    if(!id||!ordinaryChat({id,source:local.source||marks[id]?.source})||!local.requested||local.profile!==profile||local.archived||blocked.has(id)||all.has(id)||
      (id!==current&&!local.running&&!chatWorking(cards,local)&&!local.unread&&!order.kept.has(id)))continue
    all.set(id,{id,title:local.title||'New chat',working:local.running||chatWorking(cards,local),needs:!!local.prompts.length,
-    unread:current!==id&&!!local.unread,pinned:!!marks[id]?.pinned,at:local.rows.at(-1)?.time??0,detail:tabPreview(local.rows)})
+    unread:current!==id&&!!(local.unread||sideUnread?.has(id)),pinned:!!marks[id]?.pinned,at:local.rows.at(-1)?.time??0,detail:tabPreview(local.rows)})
  }
  const selection=selectTabs([...all.values()],current,order)
  const {tabs}=selection
@@ -148,11 +155,16 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
  function actions(id:string):Action[]{
    const row=listed.get(id),tab=all.get(id)
    if(!tab)return []
-   const canChange=!!row&&online&&!readonly&&!busy.includes(keyFor(profile,id))
+   const canChange=!!row&&!isTaskRow(row)&&online&&!readonly&&!busy.includes(keyFor(profile,id))
    const change=(type:SideAction)=>{if(row)void changeSession(profile,row,type).then(()=>{
      const thread=keyFor(profile,id)
      if(type==='read'||type==='unread')set(s=>s.threads[thread]?{threads:{...s.threads,[thread]:{...s.threads[thread],unread:type==='unread'}}}:{})
    }).catch(toast)}
+   if(row&&isTaskRow(row))return [
+     {label:'Open task',icon:BotMark,action:()=>navigate('tasks',profile,row.task_id)},
+     {label:'Remove from tabs',icon:MinusCircle,disabled:tab.working||tab.needs||tab.unread||current===id,
+       action:()=>{dismissTab(order,id);refresh(n=>n+1)}}
+   ]
    return [
     {label:tab.pinned?'Unpin chat':'Pin chat',icon:tab.pinned?PinOff:Pin,disabled:!canChange||tab.working||tab.needs,action:()=>change(tab.pinned?'unpin':'pin')},
     {label:tab.unread?'Mark as read':'Mark as unread',icon:tab.unread?MailOpen:Mail,disabled:!canChange||tab.working||tab.needs,action:()=>change(tab.unread?'read':'unread')},

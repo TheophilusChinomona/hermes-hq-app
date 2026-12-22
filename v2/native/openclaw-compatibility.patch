@@ -1,6 +1,435 @@
+diff --git a/App/OpenClaw/Config/OpenClawExecApprovalsView.swift b/App/OpenClaw/Config/OpenClawExecApprovalsView.swift
+index a65cccb..2a09ba4 100644
+--- a/App/OpenClaw/Config/OpenClawExecApprovalsView.swift
++++ b/App/OpenClaw/Config/OpenClawExecApprovalsView.swift
+@@ -52,5 +52,4 @@ final class OpenClawExecApprovalsModel {
+         var canAllowAlways: Bool {
+             if kind == "system-agent" { return false }
+-            if allowedDecisions.isEmpty { return true }
+             return allowedDecisions.contains("allow-always")
+         }
+@@ -449,4 +448,10 @@ final class OpenClawExecApprovalsModel {
+ 
+     func resolvePending(_ item: PendingItem, decision: String) async {
++        guard !saving, !loadingPending, canApprove, pendingItems.contains(item),
++              item.allowedDecisions.contains(decision),
++              (item.expiresAtMs ?? .infinity) > Date().timeIntervalSince1970 * 1000 else {
++            errorMessage = "This approval is unavailable. Refresh and review it again."
++            return
++        }
+         saving = true
+         errorMessage = nil
+@@ -459,8 +464,10 @@ final class OpenClawExecApprovalsModel {
+             "decision": .string(decision),
+         ]
+-        let typedDays = grantExpiryDays[item.id] ?? grantExpiryDaysText
+-        if decision == "allow-always", item.kind == "exec",
+-           let days = Int(typedDays.trimmingCharacters(in: .whitespacesAndNewlines)),
+-           days >= 1, days <= 3650 {
++        let typedDays = (grantExpiryDays[item.id] ?? grantExpiryDaysText).trimmingCharacters(in: .whitespacesAndNewlines)
++        if decision == "allow-always", item.kind == "exec", !typedDays.isEmpty {
++            guard let days = Int(typedDays), (1...3650).contains(days) else {
++                errorMessage = "Enter a duration from 1 to 3650 days."
++                return
++            }
+             params["grantExpiresInDays"] = .number(Double(days))
+         }
+@@ -626,5 +633,5 @@ final class OpenClawExecApprovalsModel {
+         let kind = raw["kind"]?.string ?? defaultKind
+         let req = raw["request"] ?? raw
+-        let pres = raw["presentation"]
++        let pres = raw["presentation"] ?? req["presentation"]
+         let title = RosterText.trimmed(pres?["commandText"])
+             ?? RosterText.trimmed(pres?["title"])
+@@ -665,6 +672,6 @@ final class OpenClawExecApprovalsModel {
+             severity: RosterText.trimmed(req["severity"] ?? pres?["severity"]),
+             scopeSummary: scopeSummary,
+-            expiresAtMs: raw["expiresAtMs"]?.double,
+-            allowedDecisions: (raw["allowedDecisions"]?.array ?? []).compactMap(\.string),
++            expiresAtMs: raw["expiresAtMs"]?.double ?? req["expiresAtMs"]?.double,
++            allowedDecisions: OpenClawTranslation.approvalDecisions(raw, kind: kind),
+             sessionKey: RosterText.trimmed(raw["sourceSessionKey"] ?? req["sessionKey"] ?? raw["source"]?["sessionKey"]),
+             cwd: RosterText.trimmed(req["cwd"])
+@@ -960,4 +967,5 @@ private struct ApprovalsPendingCard: View {
+                 }
+                 .ocButton(.primary, fullWidth: true)
++                .disabled(!item.allowedDecisions.contains("allow-once"))
+                 if item.canAllowAlways {
+                     Button { Task { await model.resolvePending(item, decision: "allow-always") } } label: {
+@@ -970,4 +978,5 @@ private struct ApprovalsPendingCard: View {
+                 }
+                 .ocButton(.danger, fullWidth: true)
++                .disabled(!item.allowedDecisions.contains("deny"))
+             }
+             .disabled(locked)
+diff --git a/App/OpenClaw/OpenClawManageSessions.swift b/App/OpenClaw/OpenClawManageSessions.swift
+index 1a94ea8..1ece189 100644
+--- a/App/OpenClaw/OpenClawManageSessions.swift
++++ b/App/OpenClaw/OpenClawManageSessions.swift
+@@ -310,8 +310,9 @@ private struct ManagedSessionDetail: View {
+     @ViewBuilder private func option(_ field: OpenClawSessionOption, current: OpenClawManagedSession) -> some View {
+         let value = current.overrides[field.rawValue] ?? .null
+-        let name = field.choices.first { $0.value == value }?.title ?? value.string ?? "Default"
++        let choices = model.choices(for: field, session: current)
++        let name = choices.first { $0.value == value }?.title ?? value.string ?? "Default"
+         if model.allows(field) {
+             Menu {
+-                ForEach(field.choices, id: \.title) { choice in
++                ForEach(choices, id: \.title) { choice in
+                     Button {
+                         Task { await model.set(field, to: choice.value, for: current) }
+diff --git a/App/OpenClaw/OpenClawSystemsWorktreesView.swift b/App/OpenClaw/OpenClawSystemsWorktreesView.swift
+index 7c4157a..2b35e0b 100644
+--- a/App/OpenClaw/OpenClawSystemsWorktreesView.swift
++++ b/App/OpenClaw/OpenClawSystemsWorktreesView.swift
+@@ -393,5 +393,9 @@ final class OpenClawSystemsWorktreesModel {
+ 
+     var isAdmin: Bool { handshake?.hasScope("operator.admin") ?? false }
+-    var canWrite: Bool { handshake?.hasScope("operator.write") ?? isAdmin }
++    var canWrite: Bool { client.openClawHandshakeInfo?.hasScope("operator.write") ?? false }
++    var canSearchRemoteProjects: Bool {
++        guard let info = client.openClawHandshakeInfo else { return false }
++        return info.supportsMethod("projects.searchRemote") && info.hasScope("operator.write", method: "projects.searchRemote")
++    }
+     var activeWorktrees: [OpenClawSystemsSupport.WorktreeRecord] { worktrees.filter { !$0.isRemoved } }
+     var removedWorktrees: [OpenClawSystemsSupport.WorktreeRecord] { worktrees.filter(\.isRemoved) }
+@@ -1365,4 +1369,9 @@ final class OpenClawSystemsWorktreesModel {
+ 
+     func searchRemoteProjects() async {
++        guard canSearchRemoteProjects, let connection = client.openClawHandshakeInfo?.connId else {
++            remoteSearchResults = []
++            remoteSearchCompleted = nil
++            return
++        }
+         let q = remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+         guard !q.isEmpty, !busy else { return }
+@@ -1377,5 +1386,6 @@ final class OpenClawSystemsWorktreesModel {
+         do {
+             let res = try await client.openClawNativeRequest("projects.searchRemote", params: .object(["query": .string(q)]), timeout: .seconds(20))
+-            guard !Task.isCancelled, q == remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
++            guard canSearchRemoteProjects, client.openClawHandshakeInfo?.connId == connection,
++                  !Task.isCancelled, q == remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+             if res["credential"]?.string == "missing" {
+                 errorMessage = "GitHub remote search credential is not configured on this gateway."
+@@ -1393,5 +1403,6 @@ final class OpenClawSystemsWorktreesModel {
+             }
+         } catch {
+-            guard !Task.isCancelled, q == remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
++            guard canSearchRemoteProjects, client.openClawHandshakeInfo?.connId == connection,
++                  !Task.isCancelled, q == remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+             errorMessage = OpenClawErrors.message(for: error)
+         }
+diff --git a/App/OpenClaw/OpenClawWorktreesPageView.swift b/App/OpenClaw/OpenClawWorktreesPageView.swift
+index 8b7d841..dbc940f 100644
+--- a/App/OpenClaw/OpenClawWorktreesPageView.swift
++++ b/App/OpenClaw/OpenClawWorktreesPageView.swift
+@@ -324,4 +324,5 @@ private struct OCWorktreesProjects: View {
+                 Button("Add project") { model.showingAddProject = true }
+                     .ocButton()
++                    .disabled(!model.canWrite)
+                     .accessibilityIdentifier("openclaw.worktrees.addProject")
+             }
+@@ -414,7 +415,8 @@ private struct OCWorktreesAddProjectSheet: View {
+ 
+     private var sources: [(title: String, value: Int)] {
+-        model.isAdmin
+-            ? [("Git URL", 0), ("Local path", 1), ("GitHub search", 2)]
+-            : [("Git URL", 0), ("GitHub search", 2)]
++        var options = [("Git URL", 0)]
++        if model.isAdmin { options.append(("Local path", 1)) }
++        if model.canSearchRemoteProjects { options.append(("GitHub search", 2)) }
++        return options
+     }
+ 
+@@ -422,10 +424,12 @@ private struct OCWorktreesAddProjectSheet: View {
+         NavigationStack {
+             OCPage {
+-                OCSeg("Source", options: sources, selection: $model.addProjectMode)
++                if sources.count > 1 { OCSeg("Source", options: sources, selection: $model.addProjectMode) }
+                 OCSystemsSheetError(message: model.errorMessage)
+                 switch model.addProjectMode {
+                 case 0: gitURL
+                 case 1: localPath
+-                default: search
++                default:
++                    if model.canSearchRemoteProjects { search }
++                    else { OCHint("Repository search is unavailable on this connection.") }
+                 }
+             }
+@@ -434,5 +438,5 @@ private struct OCWorktreesAddProjectSheet: View {
+             .toolbar {
+                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.showingAddProject = false } }
+-                if model.addProjectMode != 2 {
++                if model.addProjectMode != 2 && model.canWrite {
+                     ToolbarItem(placement: .confirmationAction) {
+                         Button("Add") {
+diff --git a/App/Questions/ChatPromptsController.swift b/App/Questions/ChatPromptsController.swift
+index 140d7f3..1d18fb3 100644
+--- a/App/Questions/ChatPromptsController.swift
++++ b/App/Questions/ChatPromptsController.swift
+@@ -177,5 +177,6 @@ import UIKit
+             allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
+             leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: chat?.botName,
+-            kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk)
++            kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk,
++            openClawChoices: first.openClawChoices)
+     }
+ 
+diff --git a/App/Questions/PromptRows.swift b/App/Questions/PromptRows.swift
+index fca2e1b..efabe4e 100644
+--- a/App/Questions/PromptRows.swift
++++ b/App/Questions/PromptRows.swift
+@@ -85,4 +85,5 @@ nonisolated struct ApprovalCardRow: Sendable, Equatable, Hashable {
+     var label: String? = nil
+     var risk: String? = nil
++    var openClawChoices: Set<String>? = nil
+ }
+ 
+@@ -681,9 +682,9 @@ nonisolated enum PromptLayout {
+     static func buttons(_ a: ApprovalCardRow) -> [ApprovalButton] {
+         if a.expired { return [.dismiss] }
+-        var out: [ApprovalButton] = [.reject]
++        var out: [ApprovalButton] = a.openClawChoices?.contains("deny") == false ? [] : [.reject]
+         if a.allowSession && a.allowAlways { out.append(.more) }
+         else if a.allowSession { out.append(.session) }
+         else if a.allowAlways { out.append(.always) }
+-        out.append(.run)
++        if a.openClawChoices?.contains("once") != false { out.append(.run) }
+         return out
+     }
+diff --git a/HermesKit/Chat/ServerRequests.swift b/HermesKit/Chat/ServerRequests.swift
+index df6fbf4..f78f7ea 100644
+--- a/HermesKit/Chat/ServerRequests.swift
++++ b/HermesKit/Chat/ServerRequests.swift
+@@ -476,5 +476,6 @@ import Synchronization
+                               kind: kind, path: path?.isEmpty == false ? path : nil, access: access,
+                               host: host?.isEmpty == false ? host : nil, label: label?.isEmpty == false ? label : nil,
+-                              risk: risk?.isEmpty == false ? risk : nil, digest: Self.approvalDigest(of: p))
++                              risk: risk?.isEmpty == false ? risk : nil, digest: Self.approvalDigest(of: p),
++                              openClawChoices: p["oc_kind"] == nil ? nil : Set(choices ?? []))
+     }
+ 
+@@ -1192,4 +1193,7 @@ import Synchronization
+         (client as? ClientActivityReporting)?.noteActivityInput()
+         let entry = entries[i]
++        if entry.params["oc_kind"] != nil, Self.approvalChoices(of: entry.params)?.contains(choice.rawValue) != true {
++            throw PromptAnswerError(message: Self.approvalChanged, offline: false)
++        }
+         let isSandbox = Self.approvalKind(of: entry.params) != .command
+         let trimmedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+diff --git a/HermesKit/Contracts+questions.swift b/HermesKit/Contracts+questions.swift
+index 21cf376..372d147 100644
+--- a/HermesKit/Contracts+questions.swift
++++ b/HermesKit/Contracts+questions.swift
+@@ -97,4 +97,5 @@ nonisolated struct ApprovalPrompt: Equatable, Sendable, Identifiable {
+     /// `choices`, `allowSession`, `allowAlways`) used to prevent TOCTOU approval mutation between display and answer.
+     var digest: String = ""
++    var openClawChoices: Set<String>? = nil
+ 
+     var isSandbox: Bool { kind == .access || kind == .network }
+diff --git a/HermesKit/Net/SignInService.swift b/HermesKit/Net/SignInService.swift
+index c58f596..608aa2c 100644
+--- a/HermesKit/Net/SignInService.swift
++++ b/HermesKit/Net/SignInService.swift
+@@ -268,5 +268,7 @@ import UIKit
+                     credentials.operatorScopes = requested.filter { OpenClawHandshakeInfo.operatorScopeSatisfied($0, granted: granted) }
+                 }
+-                // Single-use bootstrap token has been redeemed for a permanent device token.
++                // Shared credentials and single-use setup codes are replaced by the scoped device token.
++                credentials.token = nil
++                credentials.password = nil
+                 credentials.bootstrapToken = nil
+             }
+diff --git a/HermesKit/OpenClaw/OpenClawChat.swift b/HermesKit/OpenClaw/OpenClawChat.swift
+index 34f3acb..e468564 100644
+--- a/HermesKit/OpenClaw/OpenClawChat.swift
++++ b/HermesKit/OpenClaw/OpenClawChat.swift
+@@ -61,4 +61,12 @@ nonisolated struct OpenClawChatRuns {
+     func session(for runID: String) -> String? { runs[runID]?.session }
+ 
++    /// Detects `chat.abort` responses indicating the gateway no longer had an active run to cancel.
++    static func abortIndicatesNoActiveRun(_ response: JSONValue) -> Bool {
++        if response["aborted"]?.bool == false { return true }
++        if response["status"]?.string?.lowercased() == "no-active-run" { return true }
++        if response["abortedRunId"]?.isNull == true { return true }
++        return false
++    }
++
+     mutating func acknowledge(_ runID: String, session: String) {
+         guard !runID.isEmpty, runs[runID] == nil, !finished.contains(runID) else { return }
+@@ -189,5 +197,6 @@ nonisolated extension OpenClawTranslation {
+         var fields: [String: JSONValue] = [:]
+         fields["hasActiveRun"] = history["sessionInfo"]?["hasActiveRun"]
+-        fields["runId"] = run?["runId"]
++        let activeIds = history["sessionInfo"]?["activeRunIds"]?.array?.compactMap(\.nonEmptyString) ?? []
++        fields["runId"] = run?["runId"] ?? (activeIds.count == 1 ? .string(activeIds[0]) : nil)
+         fields["text"] = run?["text"]
+         fields["startedAt"] = run?["startedAt"]
+@@ -201,5 +210,5 @@ nonisolated extension OpenClawTranslation {
+ 
+     fileprivate static func replyContent(_ message: JSONValue?) -> String? {
+-        guard let message else { return nil }
++        guard let message, message["__openclaw"]?["silentTurnActivity"]?.bool != true else { return nil }
+         let content = message["openclawDisplayContent"] ?? message["content"] ?? message["text"] ?? message
+         let text: String
+diff --git a/HermesKit/OpenClaw/OpenClawConnection.swift b/HermesKit/OpenClaw/OpenClawConnection.swift
+index f31923b..9f28265 100644
+--- a/HermesKit/OpenClaw/OpenClawConnection.swift
++++ b/HermesKit/OpenClaw/OpenClawConnection.swift
+@@ -51,4 +51,5 @@ actor OpenClawConnection {
+     private var paused = false
+     private var holdBackground = false
++    private var activeGrant = OpenClawHandshakeInfo.empty
+     private var attempt = 0
+     private var nextReqSeq = 0
+@@ -200,4 +201,16 @@ actor OpenClawConnection {
+             throw RPCError.notSent(lastFailureValue ?? .socketDead)
+         }
++        // Recheck after waiting for a socket. A new hello can remove a grant
++        // while a search sheet or an approval card is still open.
++        let required: String?
++        switch method {
++        case "projects.searchRemote", "projects.add": required = "operator.write"
++        case "projects.register": required = "operator.admin"
++        case "approval.resolve", "exec.approval.resolve", "plugin.approval.resolve": required = "operator.approvals"
++        default: required = nil
++        }
++        if let required, !activeGrant.hasScope(required, method: method) {
++            throw RPCError(code: -32602, message: "This device no longer has permission for this action.", data: nil)
++        }
+         nextReqSeq += 1
+         let trimmedOverride = requestId?.trimmingCharacters(in: .whitespacesAndNewlines)
+@@ -353,4 +366,6 @@ actor OpenClawConnection {
+                 ) {
+                     credentials.deviceToken = rotated
++                    credentials.token = nil
++                    credentials.password = nil
+                     credentials.bootstrapToken = nil
+                     callbacks.onDeviceToken(rotated)
+@@ -431,7 +446,14 @@ actor OpenClawConnection {
+ 
+         let hello = payload ?? .object([:])
++        if let role = hello["auth"]?["role"]?.string, role != "operator" {
++            handleHandshakeFailure(.authRejected, epoch: epoch, fatal: true)
++            return
++        }
+         let deviceToken = OpenClawFrame.extractDeviceToken(from: hello)
+-        if let deviceToken, !deviceToken.isEmpty, deviceToken != credentials.deviceToken {
++        if let deviceToken, !deviceToken.isEmpty,
++           deviceToken != credentials.deviceToken || credentials.token != nil || credentials.password != nil || credentials.bootstrapToken != nil {
+             credentials.deviceToken = deviceToken
++            credentials.token = nil
++            credentials.password = nil
+             credentials.bootstrapToken = nil
+             callbacks.onDeviceToken(deviceToken)
+@@ -454,4 +476,5 @@ actor OpenClawConnection {
+         ready = true
+         attempt = 0
++        activeGrant = result.info
+         lastFailureValue = nil
+         callbacks.onFailure(nil)
+diff --git a/HermesKit/OpenClaw/OpenClawErrors.swift b/HermesKit/OpenClaw/OpenClawErrors.swift
+index 2d60bac..b4ffd75 100644
+--- a/HermesKit/OpenClaw/OpenClawErrors.swift
++++ b/HermesKit/OpenClaw/OpenClawErrors.swift
+@@ -9,5 +9,11 @@ nonisolated enum OpenClawErrors {
+     static func message(for error: Error) -> String {
+         if let rpc = error as? RPCError {
++            if isStartupSidecars(rpc) {
++                return "OpenClaw is still starting its plugins. Wait a moment and try again."
++            }
+             let trimmed = rpc.message.trimmingCharacters(in: .whitespacesAndNewlines)
++            if isUnavailable(rpc), isRetryable(rpc), trimmed.isEmpty {
++                return "OpenClaw is temporarily busy or reloading. Wait a moment and try again."
++            }
+             if !trimmed.isEmpty { return trimmed }
+             if let code = rpc.openClaw?.code, !code.isEmpty { return code }
+@@ -45,4 +51,14 @@ nonisolated enum OpenClawErrors {
+     }
+ 
++    static func isUnavailable(_ error: Error) -> Bool {
++        guard let rpc = error as? RPCError else { return false }
++        return rpc.openClaw?.code?.uppercased() == "UNAVAILABLE" || detailCode(for: rpc)?.uppercased() == "UNAVAILABLE"
++    }
++
++    static func isStartupSidecars(_ error: Error) -> Bool {
++        guard let rpc = error as? RPCError, isUnavailable(rpc) else { return false }
++        return rpc.data?["reason"]?.string == "startup-sidecars"
++    }
++
+     static func isMissingScope(_ error: Error) -> Bool {
+         guard let rpc = error as? RPCError else { return false }
+diff --git a/HermesKit/OpenClaw/OpenClawFrame.swift b/HermesKit/OpenClaw/OpenClawFrame.swift
+index d7e83be..0694cd3 100644
 --- a/HermesKit/OpenClaw/OpenClawFrame.swift
 +++ b/HermesKit/OpenClaw/OpenClawFrame.swift
-@@ -288,12 +288,8 @@
+@@ -11,4 +11,13 @@ nonisolated struct OpenClawErrorPayload: Sendable, Hashable {
+ 
+     var detailCode: String? { details?["code"]?.string }
++    var detailReason: String? { details?["reason"]?.string }
++
++    var isUnavailable: Bool {
++        code.uppercased() == "UNAVAILABLE" || detailCode?.uppercased() == "UNAVAILABLE"
++    }
++
++    var isStartupSidecars: Bool {
++        isUnavailable && detailReason == "startup-sidecars"
++    }
+ 
+     var pairingRequestId: String? {
+@@ -61,4 +70,6 @@ nonisolated struct OpenClawErrorPayload: Sendable, Hashable {
+         if isBootstrapTokenInvalid { return .bootstrapTokenInvalid }
+         if isRateLimited { return .rateLimited }
++        if isStartupSidecars { return .gatewayError("OpenClaw is still starting its plugins. Wait a moment and try again.") }
++        if isUnavailable && retryable { return .gatewayError("OpenClaw is temporarily busy or reloading. Wait a moment and try again.") }
+         if isAuthRejection { return .authRejected }
+         return .gatewayError(message.isEmpty ? code : message)
+@@ -216,9 +227,7 @@ nonisolated enum OpenClawFrame {
+         let trimmedDeviceToken = credentials.deviceToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+ 
+-        // Matches OpenClawKit `GatewayChannel.selectConnectAuth`:
+-        // 1. Explicit gateway token (`auth.token`, optionally paired with `auth.deviceToken`)
+-        // 2. Stored `deviceToken` (when no explicit token, password, or fresh bootstrapToken)
+-        // 3. Single-use `bootstrapToken` from `/pair qr` or `openclaw qr` (`auth.bootstrapToken`)
+-        // 4. Shared `password` (`auth.password`)
++        // Send at most one credential on connect. Once a device token has been issued,
++        // prefer deviceToken alone and never co-send a shared token or password (which
++        // triggers shared-secret auth failure accounting when shared secrets rotate).
+         let explicitToken = trimmedToken?.isEmpty == false ? trimmedToken : nil
+         let explicitBootstrapToken = trimmedBootstrapToken?.isEmpty == false ? trimmedBootstrapToken : nil
+@@ -226,18 +235,20 @@ nonisolated enum OpenClawFrame {
+         let storedDeviceToken = trimmedDeviceToken?.isEmpty == false ? trimmedDeviceToken : nil
+ 
+-        let authToken = explicitToken ?? (explicitPassword == nil && explicitBootstrapToken == nil ? storedDeviceToken : nil)
+-        let authBootstrapToken = authToken == nil ? explicitBootstrapToken : nil
+-        let signatureToken = authToken ?? authBootstrapToken
+-
++        let signatureToken: String?
+         var authObj: [String: JSONValue] = [:]
+-        if let authToken {
+-            authObj["token"] = .string(authToken)
+-            if let storedDeviceToken, explicitToken != nil {
+-                authObj["deviceToken"] = .string(storedDeviceToken)
+-            }
+-        } else if let authBootstrapToken {
+-            authObj["bootstrapToken"] = .string(authBootstrapToken)
++        if let explicitBootstrapToken {
++            authObj["bootstrapToken"] = .string(explicitBootstrapToken)
++            signatureToken = explicitBootstrapToken
++        } else if let storedDeviceToken {
++            authObj["deviceToken"] = .string(storedDeviceToken)
++            signatureToken = storedDeviceToken
++        } else if let explicitToken {
++            authObj["token"] = .string(explicitToken)
++            signatureToken = explicitToken
+         } else if let explicitPassword {
+             authObj["password"] = .string(explicitPassword)
++            signatureToken = nil
++        } else {
++            signatureToken = nil
+         }
+ 
+@@ -288,12 +299,8 @@ nonisolated enum OpenClawFrame {
          }
          if let entries = hello["auth"]?["deviceTokens"]?.array {
 -            for entry in entries {
@@ -17,13 +446,13 @@
 +               !token.isEmpty { return token }
          }
          return nil
-@@ -317,4 +313,5 @@
+@@ -317,4 +324,5 @@ nonisolated struct OpenClawHandshakeInfo: Sendable, Equatable {
      var authRole: String = "operator"
      var grantedScopes: Set<String> = []
 +    var scopesProvided = false
      var advertisedMethods: Set<String> = []
      var advertisedEvents: Set<String> = []
-@@ -379,8 +376,7 @@
+@@ -379,8 +387,7 @@ nonisolated struct OpenClawHandshakeInfo: Sendable, Equatable {
      /// `authorizeOperatorScopesForRequiredScope`, including `operator.sessions.read` for session-read methods and
      /// `operator.sessions.write` for session-write / `question.*` methods).
 -    /// When the gateway omitted `auth.scopes` on an older/legacy handshake (`grantedScopes.isEmpty`), returns `true`
@@ -34,7 +463,7 @@
 +        guard !grantedScopes.isEmpty else { return !scopesProvided }
          if Self.operatorScopeSatisfied(requiredScope, granted: grantedScopes) {
              return true
-@@ -418,12 +414,10 @@
+@@ -418,12 +425,10 @@ nonisolated struct OpenClawHandshakeInfo: Sendable, Equatable {
          let authRole = auth?["role"]?.string ?? "operator"
  
 -        var scopes = Set(auth?["scopes"]?.array?.compactMap(\.string) ?? [])
@@ -53,143 +482,249 @@
 +        let scopes = names.count == values.count ? Set(names) : []
  
          let features = hello["features"]
-@@ -460,5 +454,5 @@
+@@ -460,5 +465,5 @@ nonisolated struct OpenClawHandshakeInfo: Sendable, Equatable {
          }
  
 -        let populated = !serverVersion.isEmpty || !connId.isEmpty || !methods.isEmpty || !scopes.isEmpty
 +        let populated = !serverVersion.isEmpty || !connId.isEmpty || !methods.isEmpty || supplied
          return OpenClawHandshakeInfo(
              serverVersion: serverVersion,
-@@ -467,4 +461,5 @@
+@@ -467,4 +472,5 @@ nonisolated struct OpenClawHandshakeInfo: Sendable, Equatable {
              authRole: authRole,
              grantedScopes: scopes,
 +            scopesProvided: supplied,
              advertisedMethods: methods,
              advertisedEvents: events,
---- a/HermesKit/OpenClaw/OpenClawConnection.swift
-+++ b/HermesKit/OpenClaw/OpenClawConnection.swift
-@@ -50,4 +50,5 @@
-     private var paused = false
-     private var holdBackground = false
-+    private var activeGrant = OpenClawHandshakeInfo.empty
-     private var attempt = 0
-     private var nextReqSeq = 0
-@@ -171,4 +172,16 @@
-         guard let socket, ready else {
-             throw RPCError.notSent(lastFailureValue ?? .socketDead)
-+        }
-+        // Recheck after waiting for a socket. A new hello can remove a grant
-+        // while a search sheet or an approval card is still open.
-+        let required: String?
-+        switch method {
-+        case "projects.searchRemote", "projects.add": required = "operator.write"
-+        case "projects.register": required = "operator.admin"
-+        case "approval.resolve", "exec.approval.resolve", "plugin.approval.resolve": required = "operator.approvals"
-+        default: required = nil
-+        }
-+        if let required, !activeGrant.hasScope(required, method: method) {
-+            throw RPCError(code: -32602, message: "This device no longer has permission for this action.", data: nil)
-         }
-         nextReqSeq += 1
-@@ -403,4 +416,8 @@
- 
-         let hello = payload ?? .object([:])
-+        if let role = hello["auth"]?["role"]?.string, role != "operator" {
-+            handleHandshakeFailure(.authRejected, epoch: epoch, fatal: true)
-+            return
-+        }
-         let deviceToken = OpenClawFrame.extractDeviceToken(from: hello)
-         if let deviceToken, !deviceToken.isEmpty, deviceToken != credentials.deviceToken {
-@@ -425,4 +442,5 @@
-         ready = true
-         attempt = 0
-+        activeGrant = result.info
-         lastFailureValue = nil
-         callbacks.onFailure(nil)
---- a/App/OpenClaw/OpenClawSystemsWorktreesView.swift
-+++ b/App/OpenClaw/OpenClawSystemsWorktreesView.swift
-@@ -393,5 +393,9 @@
- 
-     var isAdmin: Bool { handshake?.hasScope("operator.admin") ?? false }
--    var canWrite: Bool { handshake?.hasScope("operator.write") ?? isAdmin }
-+    var canWrite: Bool { client.openClawHandshakeInfo?.hasScope("operator.write") ?? false }
-+    var canSearchRemoteProjects: Bool {
-+        guard let info = client.openClawHandshakeInfo else { return false }
-+        return info.supportsMethod("projects.searchRemote") && info.hasScope("operator.write", method: "projects.searchRemote")
-+    }
-     var activeWorktrees: [OpenClawSystemsSupport.WorktreeRecord] { worktrees.filter { !$0.isRemoved } }
-     var removedWorktrees: [OpenClawSystemsSupport.WorktreeRecord] { worktrees.filter(\.isRemoved) }
-@@ -1365,4 +1369,9 @@
- 
-     func searchRemoteProjects() async {
-+        guard canSearchRemoteProjects, let connection = client.openClawHandshakeInfo?.connId else {
-+            remoteSearchResults = []
-+            remoteSearchCompleted = nil
-+            return
-+        }
-         let q = remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-         guard !q.isEmpty, !busy else { return }
-@@ -1377,5 +1386,6 @@
-         do {
-             let res = try await client.openClawNativeRequest("projects.searchRemote", params: .object(["query": .string(q)]), timeout: .seconds(20))
--            guard !Task.isCancelled, q == remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-+            guard canSearchRemoteProjects, client.openClawHandshakeInfo?.connId == connection,
-+                  !Task.isCancelled, q == remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-             if res["credential"]?.string == "missing" {
-                 errorMessage = "GitHub remote search credential is not configured on this gateway."
-@@ -1393,5 +1403,6 @@
+diff --git a/HermesKit/OpenClaw/OpenClawGatewayClient.swift b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+index 8f95cd0..071785a 100644
+--- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
++++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
+@@ -1118,10 +1118,34 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+                 throw RPCError(code: -32602, message: "missing session_id", data: nil)
              }
-         } catch {
--            guard !Task.isCancelled, q == remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-+            guard canSearchRemoteProjects, client.openClawHandshakeInfo?.connId == connection,
-+                  !Task.isCancelled, q == remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-             errorMessage = OpenClawErrors.message(for: error)
-         }
---- a/App/OpenClaw/OpenClawWorktreesPageView.swift
-+++ b/App/OpenClaw/OpenClawWorktreesPageView.swift
-@@ -324,4 +324,5 @@
-                 Button("Add project") { model.showingAddProject = true }
-                     .ocButton()
-+                    .disabled(!model.canWrite)
-                     .accessibilityIdentifier("openclaw.worktrees.addProject")
-             }
-@@ -414,7 +415,8 @@
+-            let runId = bridge.withLock { $0.chat.active[sessionKey] }
++            let (runId, seq) = bridge.withLock { ($0.chat.active[sessionKey], $0.seqBySession[sessionKey] ?? 0) }
+             var abortParams: [String: JSONValue] = ["sessionKey": .string(sessionKey)]
+             if let runId { abortParams["runId"] = .string(runId) }
+             if sessionKey == "global", let profile = params["profile"]?.nonEmptyString { abortParams["agentId"] = .string(profile) }
+-            _ = try await connection.request("chat.abort", params: .object(abortParams), timeout: timeout)
+-            return .object(["ok": .bool(true)])
++            let res = try await connection.request("chat.abort", params: .object(abortParams), timeout: timeout)
++            let noActiveRun = OpenClawChatRuns.abortIndicatesNoActiveRun(res)
++            if noActiveRun {
++                var query: [String: JSONValue] = ["sessionKey": .string(sessionKey), "limit": 1]
++                if sessionKey == "global", let profile = params["profile"]?.nonEmptyString { query["agentId"] = .string(profile) }
++                if let history = try? await connection.request("chat.history", params: .object(query), timeout: min(timeout, .seconds(5))) {
++                    let state = bridge.withLock { bridge -> JSONValue? in
++                        guard bridge.chat.active[sessionKey] == runId, (bridge.seqBySession[sessionKey] ?? 0) == seq else {
++                            return nil
++                        }
++                        let activeRun = OpenClawTranslation.activeRun(history)
++                        let reconciled: JSONValue = activeRun?["runId"]?.nonEmptyString != nil
++                            ? (activeRun ?? ["hasActiveRun": false])
++                            : ["hasActiveRun": false]
++                        return bridge.chat.restore(reconciled, session: sessionKey)
++                    }
++                    if let state {
++                        eventHub.yield(GatewayEvent(type: "session.info", sessionId: sessionKey, seq: nil, payload: state))
++                    }
++                }
++            }
++            return .object([
++                "ok": .bool(true),
++                "interrupted": .bool(!noActiveRun && res["ok"]?.bool != false),
++                "status": .string(noActiveRun ? "no_active_run" : "interrupted"),
++            ])
  
-     private var sources: [(title: String, value: Int)] {
--        model.isAdmin
--            ? [("Git URL", 0), ("Local path", 1), ("GitHub search", 2)]
--            : [("Git URL", 0), ("GitHub search", 2)]
-+        var options = [("Git URL", 0)]
-+        if model.isAdmin { options.append(("Local path", 1)) }
-+        if model.canSearchRemoteProjects { options.append(("GitHub search", 2)) }
-+        return options
+         case "approval.pending":
+@@ -1143,6 +1167,12 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+             let choice = params["choice"]?.string ?? "deny"
+             let decision = OpenClawTranslation.openClawApprovalDecision(from: choice)
+-            let pending = bridge.withLock { $0.pendingApprovals[requestId] }
+-            let kind = pending?.kind ?? "exec"
++            guard let pending = bridge.withLock({ $0.pendingApprovals[requestId] }),
++                  pending.row["choices"]?.array?.compactMap(\.string).contains(where: {
++                      OpenClawTranslation.openClawApprovalDecision(from: $0) == decision
++                  }) == true,
++                  (pending.row["expires_at"]?.double ?? .infinity) > Date().timeIntervalSince1970 else {
++                throw RPCError(code: -32602, message: "This approval changed. Refresh and review it again.", data: nil)
++            }
++            let kind = pending.kind
+             var resolveParams: [String: JSONValue] = [
+                 "id": .string(requestId),
+@@ -1150,5 +1180,9 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+                 "decision": .string(decision),
+             ]
+-            if let days = params["grantExpiresInDays"]?.int, days >= 1, days <= 3650 {
++            if let value = params["grantExpiresInDays"] {
++                guard decision == "allow-always", kind == "exec", let days = value.int,
++                      value.double == Double(days), (1...3650).contains(days) else {
++                    throw RPCError(code: -32602, message: "Invalid approval duration.", data: nil)
++                }
+                 resolveParams["grantExpiresInDays"] = .number(Double(days))
+             }
+@@ -1157,4 +1191,5 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+                 res = try await connection.request("approval.resolve", params: .object(resolveParams), timeout: timeout)
+             } catch let err where OpenClawErrors.isUnknownMethod(err) {
++                guard (kind == "exec" || kind == "plugin"), resolveParams["grantExpiresInDays"] == nil else { throw err }
+                 let fallbackMethod = kind == "plugin" ? "plugin.approval.resolve" : "exec.approval.resolve"
+                 res = try await connection.request(fallbackMethod, params: .object([
+@@ -2019,4 +2054,6 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
+                   currentDeviceId == expectedDeviceId else { return }
+             account.openclaw?.deviceToken = trimmed
++            account.openclaw?.token = nil
++            account.openclaw?.password = nil
+             account.openclaw?.bootstrapToken = nil
+         }
+diff --git a/HermesKit/OpenClaw/OpenClawSessionDirectory.swift b/HermesKit/OpenClaw/OpenClawSessionDirectory.swift
+index 2310322..2951837 100644
+--- a/HermesKit/OpenClaw/OpenClawSessionDirectory.swift
++++ b/HermesKit/OpenClaw/OpenClawSessionDirectory.swift
+@@ -13,4 +13,5 @@ nonisolated struct OpenClawManagedSession: Identifiable, Equatable, Sendable {
+     let estimated: Bool
+     let model: String?
++    let thinkingLevels: [String]?
+     var overrides: [String: JSONValue]
+ 
+@@ -37,4 +38,6 @@ nonisolated struct OpenClawManagedSession: Identifiable, Equatable, Sendable {
+         estimated = raw["totalTokensFresh"]?.bool == false
+         model = row.model ?? RosterText.trimmed(defaults?["model"])
++        let advertised = OpenClawTranslation.thinkingLevels(from: raw["thinkingLevels"] ?? raw["thinkingOptions"])
++        thinkingLevels = advertised.isEmpty ? nil : advertised
+         overrides = [:]
+         for field in OpenClawSessionOption.allCases {
+@@ -66,8 +69,12 @@ nonisolated enum OpenClawSessionOption: String, CaseIterable {
      }
  
-@@ -422,10 +424,12 @@
-         NavigationStack {
-             OCPage {
--                OCSeg("Source", options: sources, selection: $model.addProjectMode)
-+                if sources.count > 1 { OCSeg("Source", options: sources, selection: $model.addProjectMode) }
-                 OCSystemsSheetError(message: model.errorMessage)
-                 switch model.addProjectMode {
-                 case 0: gitURL
-                 case 1: localPath
--                default: search
-+                default:
-+                    if model.canSearchRemoteProjects { search }
-+                    else { OCHint("Repository search is unavailable on this connection.") }
-                 }
-             }
-@@ -434,5 +438,5 @@
-             .toolbar {
-                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.showingAddProject = false } }
--                if model.addProjectMode != 2 {
-+                if model.addProjectMode != 2 && model.canWrite {
-                     ToolbarItem(placement: .confirmationAction) {
-                         Button("Add") {
++    static func thinkingTitle(for level: String) -> String {
++        level == "xhigh" ? "Extra high" : level.capitalized
++    }
++
+     var choices: [(title: String, value: JSONValue)] {
+         let strings: [String]
+         switch self {
+-        case .thinkingLevel: strings = ["off", "minimal", "low", "medium", "high", "xhigh", "adaptive"]
++        case .thinkingLevel: strings = ["off", "minimal", "low", "medium", "high", "xhigh"]
+         case .fastMode: return [("Default", .null), ("Auto", "auto"), ("Off", false), ("On", true), ("Ultrafast", "ultrafast")]
+         case .verboseLevel: strings = ["off", "on", "full"]
+@@ -75,5 +82,5 @@ nonisolated enum OpenClawSessionOption: String, CaseIterable {
+         case .responseUsage: strings = ["off", "tokens", "full"]
+         }
+-        return [("Default", .null)] + strings.map { ($0 == "xhigh" ? "Extra high" : $0.capitalized, .string($0)) }
++        return [("Default", .null)] + strings.map { (Self.thinkingTitle(for: $0), .string($0)) }
+     }
+ 
+@@ -99,5 +106,7 @@ final class OpenClawSessionDirectory {
+     @ObservationIgnored private var offset = 0
+     @ObservationIgnored private var pendingRefresh = false
++    @ObservationIgnored private var loadedModels = false
+     private(set) var rows: [OpenClawManagedSession] = []
++    private(set) var modelThinkingLevels: [String: [String]] = [:]
+     private(set) var hasMore = false
+     private(set) var loaded = false
+@@ -197,4 +206,9 @@ final class OpenClawSessionDirectory {
+                 loaded = true
+                 loadError = nil
++                if !loadedModels,
++                   rows.contains(where: { $0.model != nil && $0.thinkingLevels == nil }),
++                   (client.openClawHandshakeInfo ?? .empty).supportsMethod("models.list") {
++                    await loadModelThinkingLevels()
++                }
+             } catch {
+                 if Task.isCancelled { return }
+@@ -280,10 +294,73 @@ final class OpenClawSessionDirectory {
+     }
+ 
++    func choices(for field: OpenClawSessionOption, session: OpenClawManagedSession) -> [(title: String, value: JSONValue)] {
++        var list: [(title: String, value: JSONValue)]
++        if field == .thinkingLevel {
++            let advertised = session.thinkingLevels ?? thinkingLevels(forModel: session.model)
++            if let advertised, !advertised.isEmpty {
++                list = [("Default", .null)] + advertised.map { (OpenClawSessionOption.thinkingTitle(for: $0), .string($0)) }
++            } else {
++                list = field.choices
++            }
++        } else {
++            list = field.choices
++        }
++        if let stored = session.overrides[field.rawValue], !stored.isNull,
++           !list.contains(where: { $0.value == stored }) {
++            let label = stored.string.map(OpenClawSessionOption.thinkingTitle(for:)) ?? stored.string ?? "Custom"
++            list.append((label, stored))
++        }
++        return list
++    }
++
++    private func thinkingLevels(forModel rawModel: String?) -> [String]? {
++        guard let model = rawModel?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else { return nil }
++        if let exact = modelThinkingLevels[model] { return exact }
++        if let slash = model.firstIndex(of: "/") {
++            let bare = String(model[model.index(after: slash)...])
++            if let levels = modelThinkingLevels[bare] { return levels }
++        }
++        return nil
++    }
++
++    private func loadModelThinkingLevels() async {
++        loadedModels = true
++        guard let payload = try? await client.openClawNativeRequest("models.list", params: .object(["includeDetails": true]),
++                                                                     timeout: .seconds(10)) else { return }
++        let models = payload["models"]?.array ?? payload.array ?? []
++        var byRef: [String: [String]] = [:]
++        var bareCounts: [String: Int] = [:]
++        var byBare: [String: [String]] = [:]
++        for item in models {
++            guard let rawId = RosterText.trimmed(item["id"] ?? item["name"]), !rawId.isEmpty else { continue }
++            let levels = OpenClawTranslation.thinkingLevels(from: item["thinkingLevels"] ?? item["thinkingOptions"])
++            guard !levels.isEmpty else { continue }
++            let provider = RosterText.trimmed(item["provider"]) ?? ""
++            let ref = (!provider.isEmpty && provider != "openclaw" && !rawId.hasPrefix(provider + "/"))
++                ? "\(provider)/\(rawId)"
++                : rawId
++            byRef[ref] = levels
++            byRef[rawId] = levels
++            let bare: String
++            if let slash = ref.firstIndex(of: "/") {
++                bare = String(ref[ref.index(after: slash)...])
++            } else {
++                bare = ref
++            }
++            bareCounts[bare, default: 0] += 1
++            byBare[bare] = levels
++        }
++        for (bare, count) in bareCounts where count == 1 && byRef[bare] == nil {
++            byRef[bare] = byBare[bare]
++        }
++        modelThinkingLevels = byRef
++    }
++
+     func clearSaveError() { saveError = nil }
+ 
+     func set(_ field: OpenClawSessionOption, to value: JSONValue, for session: OpenClawManagedSession) async {
+         guard saving == nil, !applying, !loading, allows(field),
+-              field.choices.contains(where: { $0.value == value }),
+               let index = rows.firstIndex(where: { $0.id == session.id && $0.sessionId == session.sessionId }),
++              choices(for: field, session: rows[index]).contains(where: { $0.value == value }),
+               (rows[index].overrides[field.rawValue] ?? .null) != value else { return }
+         saving = field
+diff --git a/HermesKit/OpenClaw/OpenClawTranslation.swift b/HermesKit/OpenClaw/OpenClawTranslation.swift
+index b244fa3..38f5a6f 100644
 --- a/HermesKit/OpenClaw/OpenClawTranslation.swift
 +++ b/HermesKit/OpenClaw/OpenClawTranslation.swift
-@@ -668,4 +668,19 @@
+@@ -430,5 +430,5 @@ nonisolated enum OpenClawTranslation {
+         }
+         for key in ["lastAssistantMessage", "lastMessage"] {
+-            guard let val = row[key] else { continue }
++            guard let val = row[key], val["__openclaw"]?["silentTurnActivity"]?.bool != true else { continue }
+             if let text = RosterText.trimmed(val) { return text }
+             let extracted = extractText(val["content"] ?? val["text"] ?? val).trimmingCharacters(in: .whitespacesAndNewlines)
+@@ -471,4 +471,5 @@ nonisolated enum OpenClawTranslation {
+         for (index, raw) in rawMessages.enumerated() {
+             guard let msg = raw.object else { continue }
++            if msg["__openclaw"]?["silentTurnActivity"]?.bool == true { continue }
+             let ts = unixSeconds(msg["timestamp"] ?? msg["ts"] ?? msg["createdAt"])
+             let timestampID = legacy ? ts.flatMap { Int(exactly: ($0 * 1000).rounded()) } : nil
+@@ -668,4 +669,19 @@ nonisolated enum OpenClawTranslation {
      // MARK: Unified Approvals & Questions
  
 +    /// A nested presentation may narrow the choices. Never turn a participant
@@ -209,7 +744,7 @@
 +
      /// Converts an OpenClaw approval payload (`exec`, `plugin`, or `system-agent`) into HQ's `approval.pending` entry shape.
      /// - Never offers `"session"` (`allow_session: false`) on OpenClaw (OpenClaw has no session-only grant; mapping `"session"`
-@@ -712,16 +727,9 @@
+@@ -712,16 +728,9 @@ nonisolated enum OpenClawTranslation {
              ?? payload["commandAnalysis"]?["warningLines"]?.array
              ?? []).compactMap(\.string).filter { !$0.isEmpty }
 -        let allowed = (payload["allowedDecisions"]?.array ?? reqObj["allowedDecisions"]?.array)?.compactMap(\.string)
@@ -231,154 +766,67 @@
 +        }
  
          var row: [String: JSONValue] = [
---- a/HermesKit/OpenClaw/OpenClawGatewayClient.swift
-+++ b/HermesKit/OpenClaw/OpenClawGatewayClient.swift
-@@ -1108,6 +1108,12 @@
-             let choice = params["choice"]?.string ?? "deny"
-             let decision = OpenClawTranslation.openClawApprovalDecision(from: choice)
--            let pending = bridge.withLock { $0.pendingApprovals[requestId] }
--            let kind = pending?.kind ?? "exec"
-+            guard let pending = bridge.withLock({ $0.pendingApprovals[requestId] }),
-+                  pending.row["choices"]?.array?.compactMap(\.string).contains(where: {
-+                      OpenClawTranslation.openClawApprovalDecision(from: $0) == decision
-+                  }) == true,
-+                  (pending.row["expires_at"]?.double ?? .infinity) > Date().timeIntervalSince1970 else {
-+                throw RPCError(code: -32602, message: "This approval changed. Refresh and review it again.", data: nil)
-+            }
-+            let kind = pending.kind
-             var resolveParams: [String: JSONValue] = [
-                 "id": .string(requestId),
-@@ -1115,5 +1121,9 @@
-                 "decision": .string(decision),
-             ]
--            if let days = params["grantExpiresInDays"]?.int, days >= 1, days <= 3650 {
-+            if let value = params["grantExpiresInDays"] {
-+                guard decision == "allow-always", kind == "exec", let days = value.int,
-+                      value.double == Double(days), (1...3650).contains(days) else {
-+                    throw RPCError(code: -32602, message: "Invalid approval duration.", data: nil)
-+                }
-                 resolveParams["grantExpiresInDays"] = .number(Double(days))
-             }
-@@ -1122,4 +1132,5 @@
-                 res = try await connection.request("approval.resolve", params: .object(resolveParams), timeout: timeout)
-             } catch let err where OpenClawErrors.isUnknownMethod(err) {
-+                guard (kind == "exec" || kind == "plugin"), resolveParams["grantExpiresInDays"] == nil else { throw err }
-                 let fallbackMethod = kind == "plugin" ? "plugin.approval.resolve" : "exec.approval.resolve"
-                 res = try await connection.request(fallbackMethod, params: .object([
---- a/App/OpenClaw/Config/OpenClawExecApprovalsView.swift
-+++ b/App/OpenClaw/Config/OpenClawExecApprovalsView.swift
-@@ -52,5 +52,4 @@
-         var canAllowAlways: Bool {
-             if kind == "system-agent" { return false }
--            if allowedDecisions.isEmpty { return true }
-             return allowedDecisions.contains("allow-always")
-         }
-@@ -449,4 +448,10 @@
+@@ -834,4 +843,22 @@ nonisolated enum OpenClawTranslation {
+     // MARK: Tier-2 helpers (models.list, sessions.patch, cron.list, skills.status)
  
-     func resolvePending(_ item: PendingItem, decision: String) async {
-+        guard !saving, !loadingPending, canApprove, pendingItems.contains(item),
-+              item.allowedDecisions.contains(decision),
-+              (item.expiresAtMs ?? .infinity) > Date().timeIntervalSince1970 * 1000 else {
-+            errorMessage = "This approval is unavailable. Refresh and review it again."
-+            return
++    private static let knownThinkingLevels: Set<String> = [
++        "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "adaptive", "persistent",
++    ]
++
++    /// Extracts deduplicated OpenClaw `thinkingLevel` IDs from `thinkingLevels` or `thinkingOptions`.
++    static func thinkingLevels(from raw: JSONValue?) -> [String] {
++        guard let items = raw?.array else { return [] }
++        var out: [String] = []
++        for item in items {
++            let value = (item["id"]?.string ?? item.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++            let normalized = value == "none" ? "off" : value
++            if knownThinkingLevels.contains(normalized), !out.contains(normalized) {
++                out.append(normalized)
++            }
 +        }
-         saving = true
-         errorMessage = nil
-@@ -459,8 +464,10 @@
-             "decision": .string(decision),
-         ]
--        let typedDays = grantExpiryDays[item.id] ?? grantExpiryDaysText
--        if decision == "allow-always", item.kind == "exec",
--           let days = Int(typedDays.trimmingCharacters(in: .whitespacesAndNewlines)),
--           days >= 1, days <= 3650 {
-+        let typedDays = (grantExpiryDays[item.id] ?? grantExpiryDaysText).trimmingCharacters(in: .whitespacesAndNewlines)
-+        if decision == "allow-always", item.kind == "exec", !typedDays.isEmpty {
-+            guard let days = Int(typedDays), (1...3650).contains(days) else {
-+                errorMessage = "Enter a duration from 1 to 3650 days."
-+                return
-+            }
-             params["grantExpiresInDays"] = .number(Double(days))
-         }
-@@ -626,5 +633,5 @@
-         let kind = raw["kind"]?.string ?? defaultKind
-         let req = raw["request"] ?? raw
--        let pres = raw["presentation"]
-+        let pres = raw["presentation"] ?? req["presentation"]
-         let title = RosterText.trimmed(pres?["commandText"])
-             ?? RosterText.trimmed(pres?["title"])
-@@ -665,6 +672,6 @@
-             severity: RosterText.trimmed(req["severity"] ?? pres?["severity"]),
-             scopeSummary: scopeSummary,
--            expiresAtMs: raw["expiresAtMs"]?.double,
--            allowedDecisions: (raw["allowedDecisions"]?.array ?? []).compactMap(\.string),
-+            expiresAtMs: raw["expiresAtMs"]?.double ?? req["expiresAtMs"]?.double,
-+            allowedDecisions: OpenClawTranslation.approvalDecisions(raw, kind: kind),
-             sessionKey: RosterText.trimmed(raw["sourceSessionKey"] ?? req["sessionKey"] ?? raw["source"]?["sessionKey"]),
-             cwd: RosterText.trimmed(req["cwd"])
-@@ -960,4 +967,5 @@
-                 }
-                 .ocButton(.primary, fullWidth: true)
-+                .disabled(!item.allowedDecisions.contains("allow-once"))
-                 if item.canAllowAlways {
-                     Button { Task { await model.resolvePending(item, decision: "allow-always") } } label: {
-@@ -970,4 +978,5 @@
-                 }
-                 .ocButton(.danger, fullWidth: true)
-+                .disabled(!item.allowedDecisions.contains("deny"))
++        return out
++    }
++
+     /// Translates OpenClaw's `models.list` payload into HQ's `ModelOptions` JSON shape (`{ model, provider, providers: [...] }`).
+     static func modelOptionsPayload(from modelsPayload: JSONValue, currentModel: String? = nil,
+@@ -867,10 +894,16 @@ nonisolated enum OpenClawTranslation {
+                 modelsByProvider[provider]?.append(modelId)
              }
-             .disabled(locked)
---- a/HermesKit/Contracts+questions.swift
-+++ b/HermesKit/Contracts+questions.swift
-@@ -97,4 +97,5 @@
-     /// `choices`, `allowSession`, `allowAlways`) used to prevent TOCTOU approval mutation between display and answer.
-     var digest: String = ""
-+    var openClawChoices: Set<String>? = nil
+-            let reasoning = m["reasoning"]?.bool ?? m["supportsThinking"]?.bool ?? true
+-            capsByProvider[provider]?[modelId] = .object([
++            let advertisedLevels = Self.thinkingLevels(from: m["thinkingLevels"] ?? m["thinkingOptions"])
++            let reasoning = m["reasoning"]?.bool ?? m["supportsThinking"]?.bool ?? (advertisedLevels.isEmpty ? true : !advertisedLevels.isEmpty)
++            var cap: [String: JSONValue] = [
+                 "fast": .bool(false),
+                 "reasoning": .bool(reasoning),
+-                "can_disable_reasoning": .bool(true),
+-            ])
++                "can_disable_reasoning": .bool(advertisedLevels.isEmpty ? true : advertisedLevels.contains("off")),
++            ]
++            if !advertisedLevels.isEmpty {
++                let efforts = advertisedLevels.map { $0 == "off" ? "none" : $0 }
++                cap["reasoning_efforts"] = .array(efforts.map(JSONValue.string))
++            }
++            capsByProvider[provider]?[modelId] = .object(cap)
+         }
  
-     var isSandbox: Bool { kind == .access || kind == .network }
---- a/HermesKit/Chat/ServerRequests.swift
-+++ b/HermesKit/Chat/ServerRequests.swift
-@@ -471,5 +471,6 @@
-                               kind: kind, path: path?.isEmpty == false ? path : nil, access: access,
-                               host: host?.isEmpty == false ? host : nil, label: label?.isEmpty == false ? label : nil,
--                              risk: risk?.isEmpty == false ? risk : nil, digest: Self.approvalDigest(of: p))
-+                              risk: risk?.isEmpty == false ? risk : nil, digest: Self.approvalDigest(of: p),
-+                              openClawChoices: p["oc_kind"] == nil ? nil : Set(choices ?? []))
+diff --git a/Tests/OpenClaw/OpenClawWave1Tests.swift b/Tests/OpenClaw/OpenClawWave1Tests.swift
+index fbed777..0692266 100644
+--- a/Tests/OpenClaw/OpenClawWave1Tests.swift
++++ b/Tests/OpenClaw/OpenClawWave1Tests.swift
+@@ -528,5 +528,5 @@ struct OpenClawWave1Tests {
+         }
+         #expect(readyCount.value >= 2)
+-        #expect(server.seenAuthTokens.contains("token:tok-new"))
++        #expect(server.seenAuthTokens.contains("deviceToken:tok-new"))
      }
- 
-@@ -1170,4 +1171,7 @@
-         (client as? ClientActivityReporting)?.noteActivityInput()
-         let entry = entries[i]
-+        if entry.params["oc_kind"] != nil, Self.approvalChoices(of: entry.params)?.contains(choice.rawValue) != true {
-+            throw PromptAnswerError(message: Self.approvalChanged, offline: false)
-+        }
-         let isSandbox = Self.approvalKind(of: entry.params) != .command
-         let trimmedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
---- a/App/Questions/PromptRows.swift
-+++ b/App/Questions/PromptRows.swift
-@@ -81,4 +81,5 @@
-     var label: String? = nil
-     var risk: String? = nil
-+    var openClawChoices: Set<String>? = nil
  }
- 
-@@ -653,9 +654,9 @@
-     static func buttons(_ a: ApprovalCardRow) -> [ApprovalButton] {
-         if a.expired { return [.dismiss] }
--        var out: [ApprovalButton] = [.reject]
-+        var out: [ApprovalButton] = a.openClawChoices?.contains("deny") == false ? [] : [.reject]
-         if a.allowSession && a.allowAlways { out.append(.more) }
-         else if a.allowSession { out.append(.session) }
-         else if a.allowAlways { out.append(.always) }
--        out.append(.run)
-+        if a.openClawChoices?.contains("once") != false { out.append(.run) }
-         return out
-     }
---- a/App/Questions/ChatPromptsController.swift
-+++ b/App/Questions/ChatPromptsController.swift
-@@ -176,4 +176,5 @@
-             allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
-             leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: chat?.botName,
--            kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk)
-+            kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk,
-+            openClawChoices: first.openClawChoices)
-     }
+@@ -612,5 +612,7 @@ private nonisolated final class LoopbackRotateWSServer: @unchecked Sendable {
+                 if method == "connect" {
+                     let entry: String
+-                    if let tok = params["auth"]?["token"]?.string, !tok.isEmpty {
++                    if let dt = params["auth"]?["deviceToken"]?.string, !dt.isEmpty, params["auth"]?["token"] == nil {
++                        entry = "deviceToken:\(dt)"
++                    } else if let tok = params["auth"]?["token"]?.string, !tok.isEmpty {
+                         entry = "token:\(tok)"
+                     } else if let bt = params["auth"]?["bootstrapToken"]?.string, !bt.isEmpty {

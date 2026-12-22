@@ -184,7 +184,7 @@
          let shape = pinPictureShape(pin)
 -        let picture = pinPictures.picture(pin, traits: traits, pixels: pixels, shape: shape)
 +        let dashboard = dashboardReading(kept)
-+        let picture = dashboard == nil ? pinPictures.picture(pin, traits: traits, pixels: pixels, shape: shape) : nil
++        let picture = dashboard == nil ? dashboardPinPicture(pin, traits: traits, pixels: pixels, shape: shape) : nil
          let busy = picture == nil && (pinPictures.waiting(pin, traits: traits, shape: shape) || openingRow == pin.record.id)
          let bot = PagesNames.botName(pin.profile, bots: services?.bots ?? [])
          let subtitle = store.scope != "all" && !pin.sessionTitle.isEmpty ? pin.sessionTitle   // one bot: its name says nothing
@@ -264,7 +264,7 @@
              let chat = services.tileChat(for: req.bot)
              TileMaker.start(bot: req.bot, what: req.what, size: req.size == .small ? nil : req.size,
                              schedule: req.schedule, dashboardPage: req.pageId,
-@@ -1968,6 +2037,7 @@
+@@ -1968,9 +2037,10 @@
  
      /// [tiles] The tile's picture as it shows now (the one already drawn for its tile, card or row), for Change Tile.
      func currentPicture(_ kept: ArtifactPin) -> UIImage? {
@@ -272,6 +272,10 @@
          let pin = pins.shown(kept)
          let grid = ArtifactPins.view == .grid
          let pixels = (pinnedOnly || grid && pin.tileSize != .small ? 640 : 520) * traitCollection.displayScale
+-        return pinPictures.picture(pin, traits: traitCollection, pixels: pixels, shape: pinPictureShape(pin))
++        return dashboardPinPicture(pin, traits: traitCollection, pixels: pixels, shape: pinPictureShape(pin))
+     }
+ 
 @@ -2418,7 +2488,7 @@
              try? await Task.sleep(for: .milliseconds(400))
              guard let self, !Task.isCancelled, self.viewIfLoaded?.window != nil, !PageSnapshots.shared.isBusy else { return }
@@ -567,15 +571,18 @@
                  Section {
                      let all = model.rankedIdeas
                      let shown = allIdeas ? all : Array(all.prefix(NewTileModel.firstIdeas))
-@@ -213,6 +271,7 @@
+@@ -213,6 +271,10 @@
                          Button {
                              PagesHaptics.selection()
                              model.what = idea.words
++                            if idea.symbol == "envelope.badge" {
++                                model.format = "email"; model.size = .medium
++                            } else if model.format == "email" { model.format = "auto" }
 +                            focused = true
                          } label: {
                              HStack(spacing: dp(8)) {
                                  Label { Text(idea.words).foregroundStyle(Color.hqLabel) } icon: {
-@@ -229,8 +288,9 @@
+@@ -229,8 +291,9 @@
                                  }
                              }
                          }
@@ -586,7 +593,7 @@
                          Button {
                              PagesHaptics.selection()
                              withAnimation(HQMotion.reduced ? nil : .default) { allIdeas = true }
-@@ -245,18 +305,35 @@
+@@ -245,18 +308,35 @@
                  .hqSheetRows()
              }
              Section {
@@ -626,7 +633,7 @@
                  if model.pages.count > 1 {
                      Picker("Page", selection: $model.pageId) {
                          ForEach(model.pages) { page in
-@@ -265,10 +342,10 @@
+@@ -265,10 +345,10 @@
                      }
                      .accessibilityIdentifier("tile.new.page")
                  }
@@ -759,3 +766,12 @@
 +        }
 +    }
 +}
+--- a/HermesKit/Pages/TilePendingMakers.swift
++++ b/HermesKit/Pages/TilePendingMakers.swift
+@@ -90,5 +90,5 @@
+         Idea(words: "Today’s calendar and the next meeting", symbol: "calendar",
+              keywords: ["calendar", "schedule", "meeting", "assistant", "agenda", "google", "outlook"]),
+-        Idea(words: "Unread emails that need a reply", symbol: "envelope.badge",
++        Idea(words: "Unread emails I can select to trash or file", symbol: "envelope.badge",
+              keywords: ["mail", "email", "gmail", "inbox", "outlook", "assistant"]),
+         Idea(words: "Weather here for the next 12 hours", symbol: "cloud.sun.fill",

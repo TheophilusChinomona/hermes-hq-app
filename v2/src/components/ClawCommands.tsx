@@ -1,7 +1,9 @@
 import { useEffect, useId, useState, type KeyboardEvent, type RefObject } from 'react'
 import type { Thread } from '../shared/types'
 import { builtIns, commandOptions, type ClawCommand } from '../shared/clawCommands'
-import { get, interrupt, modal, newChat, openAgent, setDraft, toast } from '../store'
+import { canOpenAgent } from '../shared/availability'
+import { gatewayScope } from '../sessionReads'
+import { get, interrupt, modal, newChat, openAgent, setDraft, toast, useHQ } from '../store'
 import { Dialog, Row, Section, Spinner } from './ui'
 import './clawCommands.css'
 
@@ -71,6 +73,94 @@ function Catalog({
   )
 }
 
+export const localClawCommands = new Set(['/', '/help', '/commands', '/new', '/model', '/reset', '/clear', '/stop'])
+
+export type ClawCommandClassification = {
+  word: string
+  arg: string
+  isLocal: boolean
+  hasUnexpectedArg: boolean
+}
+
+export function classifyClawCommand(raw: string): ClawCommandClassification | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('/')) return undefined
+  const match =
+    trimmed === '/'
+      ? (['/', '/', ''] as const)
+      : /^(\/[\p{L}\p{N}_.:-]+)(?:\s+([\s\S]*))?$/u.exec(trimmed)
+  if (!match) return undefined
+  const word = match[1].toLowerCase()
+  const arg = (match[2] ?? '').trim()
+  const isLocal = localClawCommands.has(word)
+  return { word, arg, isLocal, hasUnexpectedArg: isLocal && arg.length > 0 }
+}
+
+export function runClawCommand(
+  parsed: ClawCommandClassification | undefined,
+  opts: {
+    enabled: boolean
+    hasAttachments: boolean
+    key: string
+    owner: string
+    t: Pick<Thread, 'sid' | 'profile' | 'running'>
+    expand: (value: string) => void
+    show: () => void
+  },
+): boolean {
+  if (!opts.enabled || !parsed) return false
+  const state = get()
+  if (state.key !== opts.key) return false
+  if (gatewayScope(state.host, state.gatewayTabs?.id) !== opts.owner) return false
+  if (opts.hasAttachments) {
+    opts.expand('')
+    toast('Keep attachments and quoted replies separate from commands.')
+    return true
+  }
+  if (parsed.hasUnexpectedArg) {
+    opts.expand('')
+    toast(`${parsed.word} doesn’t take arguments.`)
+    return true
+  }
+  switch (parsed.word) {
+    case '/new':
+      opts.expand('')
+      setDraft('', opts.key)
+      newChat()
+      return true
+    case '/model':
+      opts.expand('')
+      setDraft('', opts.key)
+      modal('model')
+      return true
+    case '/stop':
+      opts.expand('')
+      if (opts.t.running) {
+        setDraft('', opts.key)
+        void interrupt(opts.key)
+      } else toast('No reply is running.')
+      return true
+    case '/':
+    case '/help':
+    case '/commands':
+      opts.show()
+      return true
+    case '/reset':
+    case '/clear':
+      opts.expand('')
+      if (!opts.t.sid) toast('Start a conversation first.')
+      else if (!canOpenAgent(state.host, 'system', 'sessionWorkspace/' + opts.t.sid))
+        toast('Session workspace isn’t available for this chat.')
+      else {
+        setDraft('', opts.key)
+        openAgent('system', 'sessionWorkspace/' + opts.t.sid, opts.t.profile)
+      }
+      return true
+    default:
+      return false
+  }
+}
+
 export function useClawCommands(
   t: Thread,
   key: string,
@@ -79,14 +169,17 @@ export function useClawCommands(
   online: boolean,
 ) {
   const id = useId()
-  const scope = key + '\u001f' + (t.sid || '')
+  const owner = useHQ((s) => gatewayScope(s.host, s.gatewayTabs?.id))
+  const scope = owner + '\u001f' + key + '\u001f' + (t.sid || '')
   const [expanded, expand] = useState('')
   const [hidden, hide] = useState('')
   const [position, select] = useState(-1)
   const [data, save] = useState<{ scope: string; items: ClawCommand[]; error?: boolean }>()
-  const eligible = enabled && !t.files.length && !t.links?.length && !t.quoted
+  const hasAttachments = !!(t.files.length || t.links?.length || t.quoted)
+  const eligible = enabled && !hasAttachments
   const viewing = enabled && expanded === scope
   const draft = eligible && t.draft.startsWith('/') && !/[\n\r]/.test(t.draft) ? t.draft : ''
+  const parsed = enabled ? classifyClawCommand(t.draft) : undefined
   const requested = enabled && online && !!(viewing || draft)
   useEffect(() => {
     if (!requested) {
@@ -96,16 +189,17 @@ export function useClawCommands(
     let active = true
     window.hq.call('clawCommands', { profile: t.profile, sid: t.sid }).then(
       (items) => {
-        if (active) save({ scope, items })
+        if (active && gatewayScope(get().host, get().gatewayTabs?.id) === owner) save({ scope, items })
       },
       () => {
-        if (active) save({ scope, items: [], error: true })
+        if (active && gatewayScope(get().host, get().gatewayTabs?.id) === owner)
+          save({ scope, items: [], error: true })
       },
     )
     return () => {
       active = false
     }
-  }, [requested, scope, t.profile, t.sid])
+  }, [requested, scope, owner, online, t.profile, t.sid])
   useEffect(() => {
     select(-1)
     hide('')
@@ -129,9 +223,19 @@ export function useClawCommands(
   }
   const insert = (value: string) => {
     const state = get()
-    if (state.key !== key || state.threads[key]?.draft !== t.draft) return
-    if (!eligible) return toast('Keep attachments and quoted replies separate from commands.')
-    const suffix = viewing && !draft && t.draft.trim() ? ' ' + t.draft : ''
+    if (
+      state.key !== key ||
+      state.threads[key]?.draft !== t.draft ||
+      state.host?.readOnly ||
+      state.threads[key]?.readonly ||
+      gatewayScope(state.host, state.gatewayTabs?.id) !== owner
+    )
+      return
+    if (!eligible) {
+      expand('')
+      return toast('Keep attachments and quoted replies separate from commands.')
+    }
+    const suffix = viewing && !draft && value.endsWith(' ') && t.draft.trim() ? ' ' + t.draft : ''
     expand('')
     setDraft(value.trimEnd() + (suffix || value.slice(value.trimEnd().length)), key)
     focus()
@@ -154,46 +258,35 @@ export function useClawCommands(
     e.stopPropagation()
     return true
   }
-  const local = draft.trim().toLowerCase()
-  const stop = local === '/stop' && !!t.running
+  const stop = eligible && parsed?.word === '/stop' && !parsed.hasUnexpectedArg && !!t.running
+  const actionLabel = !eligible || !parsed?.isLocal
+    ? undefined
+    : parsed.hasUnexpectedArg
+      ? 'Review chat command'
+      : parsed.word === '/stop' && t.running
+        ? 'Stop reply (/stop)'
+        : parsed.word === '/new'
+          ? 'Start new chat'
+          : parsed.word === '/model'
+            ? 'Choose model'
+            : 'Review chat command'
   const show = () => expand(scope)
-  function execute() {
-    if (!draft || get().key !== key) return false
-    switch (local) {
-      case '/new':
-        setDraft('', key)
-        newChat()
-        break
-      case '/model':
-        setDraft('', key)
-        modal('model')
-        break
-      case '/stop':
-        if (t.running) {
-          setDraft('', key)
-          void interrupt(key)
-        } else toast('No reply is running.')
-        break
-      case '/':
-      case '/help':
-      case '/commands':
-        show()
-        break
-      case '/reset':
-      case '/clear':
-        if (t.sid) openAgent('system', 'sessionWorkspace/' + t.sid, t.profile)
-        else toast('Start a conversation first.')
-        break
-      default:
-        return false
-    }
+  const rejectAttached = () => {
+    if (!enabled || !hasAttachments || get().key !== key) return false
+    if (gatewayScope(get().host, get().gatewayTabs?.id) !== owner) return false
+    if (!parsed) return false
+    expand('')
+    toast('Keep attachments and quoted replies separate from commands.')
     return true
   }
+  const execute = () => runClawCommand(parsed, { enabled, hasAttachments, key, owner, t, expand, show })
   return {
     keyDown,
     show,
     execute,
+    rejectAttached,
     stop,
+    actionLabel,
     aria: options.length
       ? { 'aria-controls': id, 'aria-activedescendant': active, 'aria-autocomplete': 'list' as const }
       : {},

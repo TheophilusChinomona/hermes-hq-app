@@ -131,6 +131,48 @@ test('a submitted tile request survives reopening on a second client and can pin
   expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(1)
 })
 
+test('approved script-drawn tiles render offline on the board and refresh without exposing HQ', async ({ hq: { page, dir, server } }) => {
+  const path = join(dir, 'Chart.html')
+  const requests: string[] = []
+  page.on('request', request => {
+    if (request.url().startsWith('https://example.invalid/')) requests.push(request.url())
+  })
+  const script = '<script>fetch("https://example.invalid/tile").catch(() => {document.body.textContent=' +
+    '"Chart ready " + typeof window.hermes + " " + typeof window.hq + " offline"})</script>'
+  await writeFile(path, '<title>Chart</title><style>body{margin:0}</style><main>Loading...</main>' + script)
+  const pin = { id: 'chart', title: 'Chart', profile: 'atlas', kind: 'file', value: path, label: 'Chart.html',
+    sessionId: 'atlas-main', sessionTitle: 'Agenda', pinnedAt: 1 }
+  server.profiles[0].ui_meta[syncKey] = { v: 1, at: 8, data: { pins: [pin], pages: [{ id: 'main', name: 'Main' }] } }
+  await jasper(page)
+  const tiles = await openTiles(page)
+  await tiles.getByRole('button', { name: 'Show preview for Chart' }).click()
+  const face = tiles.frameLocator('iframe[title="Chart"]')
+  await expect(face.getByText('Chart ready undefined undefined offline')).toBeVisible()
+  await expect(tiles.locator('iframe[title="Chart"]')).toHaveAttribute('sandbox', 'allow-scripts')
+  await writeFile(path, '<main>Loading...</main>' + script.replace('Chart ready', 'Updated chart'))
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('hq-tile-refresh', { detail: 'chart' })))
+  await expect(face.getByText('Updated chart undefined undefined offline')).toBeVisible()
+  expect(server.calls.filter(call => call.method === 'prompt.submit')).toHaveLength(0)
+  expect(requests).toEqual([])
+  await tiles.getByRole('button', { name: 'Open Chart' }).click()
+  const preview = page.getByRole('dialog', { name: 'Chart' })
+  await expect(preview.getByText('Run this interactive tile to see its contents.')).toBeVisible()
+  await expect(preview.locator('iframe')).toHaveCount(0)
+  await preview.getByRole('button', { name: 'Run interactive tile' }).click()
+  const frame = preview.frameLocator('iframe')
+  await expect(frame.getByText('Updated chart undefined undefined offline')).toBeVisible()
+  await writeFile(path, '<p>Sales 42</p>' + script)
+  await preview.getByRole('button', { name: 'Refresh preview' }).click()
+  await expect(frame.getByText('Sales 42')).toBeVisible()
+  await expect(frame.locator('script')).toHaveCount(0)
+  expect(requests).toEqual([])
+  // Electron logs each intentional rejection from the preview and full view.
+  for (const error of server.errors.splice(0)) {
+    expect(error).toContain('https://example.invalid/tile')
+    expect(error).toContain('Content Security Policy')
+  }
+})
+
 test('interactive HTML is opt-in for one file version and runs without a chat bridge',async({hq:{page,dir,server}})=>{
   const path=join(dir,'Offline.html')
   const html='<button onclick="this.textContent=typeof window.hq+typeof window.hermes">Count</button><script>document.body.dataset.ran="yes"</script>'
@@ -153,4 +195,24 @@ test('interactive HTML is opt-in for one file version and runs without a chat br
   await expect(frame.locator('script,[onclick]')).toHaveCount(0)
   await expect(preview.getByRole('button',{name:'Run interactive tile'})).toBeVisible()
   expect(server.calls.some(c=>c.method==='prompt.submit')).toBe(false)
+})
+
+test('legacy data draws a preview but keeps the full interactive page available', async ({ hq: { page, dir, server } }) => {
+  const path = join(dir, 'Proofs.html')
+  await writeFile(path, '<html><head><title>Proofs</title></head><body><div></div>' +
+    '<script type="application/json" id="data">{"total":37,"updated":"2026-05-01"}</script>' +
+    '<script>document.body.onclick=()=>document.body.textContent="Interactive proofs"</script></body></html>')
+  const pin = { id: 'proofs', title: 'Proofs', profile: 'atlas', kind: 'file', value: path, label: 'Proofs.html',
+    sessionId: 'atlas-main', sessionTitle: 'Agenda', pinnedAt: 1 }
+  server.profiles[0].ui_meta[syncKey] = { v: 1, at: 8, data: { pins: [pin], pages: [{ id: 'main', name: 'Main' }] } }
+  await jasper(page)
+  const tiles = await openTiles(page)
+  await tiles.getByRole('button', { name: 'Show preview for Proofs' }).click()
+  await expect(tiles.getByText('37', { exact: true })).toBeVisible()
+  await expect(tiles.getByText('Open to run')).toHaveCount(0)
+  await tiles.getByRole('button', { name: 'Open Proofs' }).click()
+  const preview = page.getByRole('dialog', { name: 'Proofs' })
+  await expect(preview.locator('iframe')).toHaveCount(0)
+  await preview.getByRole('button', { name: 'Run interactive tile' }).click()
+  await expect(preview.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts')
 })

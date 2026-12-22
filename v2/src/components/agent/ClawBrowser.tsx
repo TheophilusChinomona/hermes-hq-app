@@ -47,6 +47,8 @@ export function ClawBrowser({
   const stage = useRef<HTMLImageElement>(null)
   const visible = useRef(true)
   const credit = useRef<Extract<LiveAction, {action: 'ack'}> | undefined>(undefined)
+  const viewRef = useRef(view)
+  viewRef.current = view
   const ready = loaded && phase === 'connected'
   const control = ready && view.control
   const submit = (input: LiveAction) => command({ page, profile, view }, input)
@@ -60,12 +62,18 @@ export function ClawBrowser({
     else void submit(ack).catch(() => {})
   }
   useEffect(() => {
+    let active = true
     visible.current = true
+    setPhase('connecting')
+    status('Connecting to the browser…')
+    fail('')
+    edit(undefined)
+    setAddress(viewRef.current.url)
     const observe = viewerVisibility(next => {
       visible.current = next
       // The gateway keeps only its newest pending frame while waiting for
       // credit. The hidden renderer decodes at most one in-flight image.
-      if (next && credit.current) {
+      if (active && next && credit.current) {
         const ack = credit.current
         credit.current = undefined
         void submit(ack).catch(() => {})
@@ -81,10 +89,12 @@ export function ClawBrowser({
       load(false)
       show(undefined)
     }
+    let sawStatus = false
     const off = window.hq.clawLiveListen((packet) => {
-      if (packet.page !== page) return
+      if (!active || packet.page !== page) return
       const d = packet.data
       if (d.kind === 'status') {
+        sawStatus = true
         if (d.phase !== 'connected') clear()
         status(d.message)
         setPhase(d.phase)
@@ -99,8 +109,17 @@ export function ClawBrowser({
         show({ src: last, bytes: d.data.byteLength, fallback: d.fallback })
       }
     })
-    send({ action: 'start' })
+    void command({ page, profile, view: viewRef.current }, { action: 'start' }).catch((e) => {
+      if (!active) return
+      const message = errorText(e)
+      fail(message)
+      if (!sawStatus) {
+        status(message || 'Could not connect to the browser.')
+        setPhase('stopped')
+      }
+    })
     return () => {
+      active = false
       observe()
       off()
       clear()
@@ -109,6 +128,7 @@ export function ClawBrowser({
   useEffect(() => {
     const target = stage.current
     if (!control || !target) return
+    let active = true
     let x = 0,
       y = 0,
       timer: ReturnType<typeof setTimeout> | undefined
@@ -120,17 +140,26 @@ export function ClawBrowser({
       y += e.deltaY * scale
       timer ??= setTimeout(() => {
         const limit = (n: number) => Math.max(-8192, Math.min(n, 8192))
-        send({ action: 'wheel', x: limit(x), y: limit(y) })
+        if (active) {
+          fail('')
+          void command(
+            { page, profile, view: viewRef.current },
+            { action: 'wheel', x: limit(x), y: limit(y) },
+          ).catch((e) => {
+            if (active) fail(errorText(e))
+          })
+        }
         x = y = 0
         timer = undefined
       }, 64)
     }
     target.addEventListener('wheel', scroll, { passive: false })
     return () => {
+      active = false
       clearTimeout(timer)
       target.removeEventListener('wheel', scroll)
     }
-  }, [page, control])
+  }, [page, profile, control])
   return (
     <div className="claw-browser">
       {view.control && (
@@ -241,7 +270,13 @@ export function ClawBrowser({
               if (!control) return
               e.currentTarget.focus()
               const r = e.currentTarget.getBoundingClientRect()
-              send({ action: 'click', x: (e.clientX - r.x) / r.width, y: (e.clientY - r.y) / r.height })
+              if (r.width <= 0 || r.height <= 0) return
+              const clamp = (n: number) => Math.max(0, Math.min(1, n))
+              send({
+                action: 'click',
+                x: clamp((e.clientX - r.x) / r.width),
+                y: clamp((e.clientY - r.y) / r.height),
+              })
             }}
             onKeyDown={(e) => {
               if (!control) return

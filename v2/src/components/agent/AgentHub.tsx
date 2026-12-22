@@ -218,6 +218,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
     route.page === 'preferences'
       ? (current?.name ?? route.tab)
       : route.page === 'system' && route.query === 'gateway-usage' ? 'Usage'
+      : route.page === 'system' && route.query?.startsWith('sessionWorkspace/') ? 'Session workspace'
       : remote && route.page === 'system' && route.query?.startsWith('schema/') ? 'Gateway settings'
       : route.page === 'extensions' && route.query === 'hq-updates' ? 'HQ add-on updates'
       : route.page === 'extensions' && route.query === 'updates'
@@ -312,14 +313,15 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
   function changeProfile(id: string) {
     leave(() => {
       if (route.page === 'preferences') settings(route.tab, id)
-      else
-        openAgent(
-          route.page,
+      else {
+        const nextQuery =
           route.page === 'slash' || (route.page === 'console' && route.query?.startsWith('>'))
             ? undefined
-            : route.query,
-          id,
-        )
+            : route.page === 'system' && route.query?.startsWith('sessionWorkspace/')
+              ? 'sessionWorkspace'
+              : route.query
+        openAgent(route.page, nextQuery, id)
+      }
     })
   }
   const back = () =>

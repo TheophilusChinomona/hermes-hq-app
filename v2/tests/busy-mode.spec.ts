@@ -118,6 +118,7 @@ test((outcome==='ambiguous'?'an ':'a ')+outcome+' steer never duplicates a user 
 test('reopening an Auto conversation shows the original request once', async ({hq:{page,server,resize}}) => {
   const row = server.threads.get('jasper-main')![0]
   const words = row.text
+  row.display_metadata = {typed_ask: words}
   row.content = row.text = '[Hermes HQ Auto]\n\n' + words
   await jasper(page)
   await resize(520, 500)
@@ -126,6 +127,13 @@ test('reopening an Auto conversation shows the original request once', async ({h
     await expect(page.locator('.message').filter({hasText: words})).toHaveCount(1)
     await expect(page.locator('.chat')).not.toContainText('[Hermes HQ Auto]')
   }
+})
+
+test('reopening keeps a literal Auto example with no submission evidence', async ({hq:{page,server}}) => {
+  const row = server.threads.get('jasper-main')![0]
+  row.content = row.text = '[Hermes HQ Auto]\n\nExplain this tag.'
+  await jasper(page)
+  await expect(page.locator('.chat .user .bubble').filter({hasText:'Explain this tag.'})).toContainText('[Hermes HQ Auto]')
 })
 
 test('Auto teaches only on accepted delivery and remembers the session after a full quit',async ({
@@ -145,6 +153,10 @@ test('Auto teaches only on accepted delivery and remembers the session after a f
   await expect(page.locator('.assistant .bubble').last()).toHaveText('Received '+prompt)
   expect(calls()).toHaveLength(2)
   expect(calls()[1].params).toMatchObject({input_id:first.input_id,text:prompt,api_text:first.api_text})
+  // An older gateway can store the model input without a public display field.
+  const saved = server.threads.get('jasper-main')!.findLast(row => row.role === 'user')!
+  saved.input_id = first.input_id
+  saved.content = saved.text = first.api_text
   const next = await relaunch()
   await expect(next.page.locator('.user .bubble').filter({hasText:prompt})).toHaveCount(1)
   await expect(next.page.locator('.assistant .bubble').filter({hasText:'Received '+prompt})).toHaveCount(1)

@@ -16,7 +16,7 @@ import {
 } from './fields'
 import { body, row, screen, type Page } from './page'
 import { importSkill } from './library'
-import { parseEnvironment } from './secrets'
+import { parseDotEnv } from './secrets'
 import { chats } from './sessions'
 import { openLink } from './wizard'
 
@@ -139,16 +139,53 @@ function installed(key: string, title: string) {
           'skills.update',
           [
             {
-              ...longField('env', 'Environment values', '', false, 'One NAME=value per line.'),
+              ...longField(
+                'env',
+                'Environment values',
+                '',
+                false,
+                'One NAME=value per line. Empty values delete saved variables on OpenClaw.',
+              ),
               private: true,
             },
+            toggle(
+              'allowRemove',
+              'Remove variables with empty values',
+              false,
+              'OpenClaw deletes keys submitted with an empty or blank value.',
+            ),
           ],
           'Update environment values for ' + name + '.',
-          (v) => ({
-            skillKey: key,
-            env: Object.fromEntries(parseEnvironment(v.env).map((e) => [e.name, e.value])),
-          }),
-          { summarize: (v) => parseEnvironment(v.env).map((e) => [e.name, 'Provided privately']) },
+          (v) => {
+            const entries = parseDotEnv(v.env)
+            const removals = entries.filter((e) => !e.value.trim()).map((e) => e.name)
+            if (removals.length && v.allowRemove !== 'true')
+              throw Error(
+                'Empty or blank values remove saved variables on OpenClaw (' +
+                  removals.join(', ') +
+                  '). Enable “Remove variables with empty values” to confirm deletion.',
+              )
+            return {
+              skillKey: key,
+              env: Object.fromEntries(entries.map((e) => [e.name, e.value])),
+            }
+          },
+          {
+            summarize: (v) => {
+              const entries = parseDotEnv(v.env)
+              const removals = entries.filter((e) => !e.value.trim()).map((e) => e.name)
+              if (removals.length && v.allowRemove !== 'true')
+                throw Error(
+                  'Empty or blank values remove saved variables on OpenClaw (' +
+                    removals.join(', ') +
+                    '). Enable “Remove variables with empty values” to confirm deletion.',
+                )
+              return entries.map((e) => [
+                e.name,
+                e.value.trim() ? 'Provided privately' : 'Remove saved variable',
+              ])
+            },
+          },
         ),
       ),
     ])
@@ -299,7 +336,14 @@ export async function skillManager(p: Page) {
     ),
   ])
   await p.part('Curator', async () => {
-    const curator = await p.optional('skills.curator.status')
+    let curator: Data | undefined
+    try {
+      curator = await p.optional('skills.curator.status')
+    } catch (e) {
+      const code = (e as { code?: string })?.code
+      if (code === 'INVALID_REQUEST' || code === 'UNKNOWN_METHOD') return
+      throw e
+    }
     if (curator)
       p.group('Curator', [
         row(

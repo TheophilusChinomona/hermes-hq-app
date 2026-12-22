@@ -77,3 +77,46 @@ test('OpenClaw work sections follow the same availability in direct routes and t
     assert.equal(canOpenAgent({ ...host, clawCatalogs: { ...host.clawCatalogs!, jobs: true, projects: true } }, 'system', key), true)
   }
 })
+
+test('OpenClaw sessionWorkspace prefix follows tools catalog while section views remain navigable', () => {
+  const base = {
+    skills: false,
+    skillSearch: false,
+    skillTools: false,
+    plugins: false,
+    pluginBrowse: false,
+    pluginPages: false,
+    tools: [] as string[],
+    themes: false,
+    approvals: false,
+    providers: false,
+    agentFiles: false,
+    memory: false,
+    channels: false,
+    mcp: false,
+    usage: false,
+  }
+  const blocked = { engine: 'openclaw', clawCatalogs: base } as HostInfo
+  assert.equal(canOpenAgent(blocked, 'system', 'sessionWorkspace/agent:otto:main'), false)
+  assert.equal(canOpenAgent(blocked, 'system', 'themes'), false)
+  for (const section of [
+    'approvals',
+    'providers',
+    'agentFiles',
+    'files',
+    'memory',
+    'memorySettings',
+    'channels',
+    'channelManager',
+    'mcp',
+    'usage',
+  ]) {
+    assert.equal(canOpenAgent(blocked, 'system', section), true, section)
+  }
+  const allowed = {
+    engine: 'openclaw',
+    clawCatalogs: { ...base, tools: ['sessionWorkspace', 'themes'], themes: true },
+  } as HostInfo
+  assert.equal(canOpenAgent(allowed, 'system', 'sessionWorkspace/agent:otto:main'), true)
+  assert.equal(canOpenAgent(allowed, 'system', 'themes'), true)
+})

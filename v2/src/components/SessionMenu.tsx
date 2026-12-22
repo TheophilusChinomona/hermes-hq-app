@@ -3,10 +3,10 @@ import { projectKey } from '../shared/projectChats'
 import { sessionOrderKey } from '../shared/sessionVisibility'
 import { saveView } from './SessionView'
 import { stringList } from '../shared/sync'
-import { useState, type MouseEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { Archive, ArchiveRestore, Copy, Mail, MailOpen, Pencil, Pin, PinOff, Trash2 } from 'lucide-react'
 import { Share } from './Details'
-import { isRemote } from '../shared/availability'
+import { canOpenAgent, isRemote } from '../shared/availability'
 import {
   moveListedChat,
   branchListedChat,
@@ -17,11 +17,32 @@ import {
 import { lockedSession } from '../sessionChanges'
 import { record, storedId } from '../shared/identity'
 import { protectedChat, reviewStamp } from '../shared/sessionReview'
-import type { Bot } from '../shared/types'
+import type { Bot, HostInfo } from '../shared/types'
 import { get,openAgent, pref, toast, useHQ } from '../store'
 import { Dialog,Section,Row,useResource,Feedback,anchor, copy, Menu, type Action, type MenuPoint } from './ui'
 import { botMuteActions } from './BotMute'
 import { RenameChat } from './RenameChat'
+
+export function sessionColorKey(profile: string, id: string, host?: HostInfo) {
+  const engine = host?.engine === 'openclaw' ? 'claw' : 'hermes'
+  const gateway = host?.gatewayId ?? 'local'
+  return `${engine}:${gateway}:${profile}:${id}`
+}
+export function isLegacyColorUnambiguous(host?: HostInfo, botCount = 2) {
+  return host?.engine !== 'openclaw' && botCount <= 1
+}
+export function resolveSessionColorKey(
+  map: Record<string, unknown>,
+  profile: string,
+  id: string,
+  host?: HostInfo,
+  allowLegacy = false,
+) {
+  const scoped = sessionColorKey(profile, id, host)
+  if (Object.hasOwn(map, scoped)) return scoped
+  // Only fall back to legacy bare colors when unambiguous (single-bot Hermes).
+  return allowLegacy && Object.hasOwn(map, id) ? id : scoped
+}
 
 type Target = {
   bot: Bot
@@ -31,7 +52,9 @@ type Target = {
   shortcut: Action
   archived: boolean
   order: string[]
+  project?: { done: Action; pin?: Action }
 }
+type PendingTarget = Pick<Target, 'at' | 'trigger' | 'project'> & { message: string }
 function MoveProject({target,close}:{target:Target;close:()=>void}){
  const {bot,row}=target
  const [busy,wait]=useState(false)
@@ -49,26 +72,72 @@ function MoveProject({target,close}:{target:Target;close:()=>void}){
  </Dialog>
 }
 export function useChatMenu(perform?: (row: SessionRow, action: SideAction) => Promise<boolean>) {
-  const [target, set] = useState<Target>()
+  const [selection, set] = useState<Target | PendingTarget>()
+  const target = selection && 'row' in selection ? selection : undefined
   const [share, review] = useState<Target>()
   const [move,chooseProject]=useState<Target>()
   const [rename, edit] = useState<Target>()
   const host = useHQ((s) => s.host)
   const online = useHQ((s) => s.status === 'online')
+  const gatewayKey = useHQ((s) =>
+    JSON.stringify([
+      s.gatewayTabs?.id,
+      s.host?.gatewayId,
+      s.host?.engine,
+      s.host?.favoriteAccountDigest,
+      s.host?.account?.provider,
+      s.host?.account?.user,
+    ]),
+  )
+  const gatewayRef = useRef(gatewayKey)
+  gatewayRef.current = gatewayKey
+  useLayoutEffect(() => {
+    set(undefined)
+    review(undefined)
+    chooseProject(undefined)
+    edit(undefined)
+  }, [gatewayKey, host?.readOnly])
+  useLayoutEffect(() => {
+    if (!online) {
+      review(undefined)
+      chooseProject(undefined)
+      edit(undefined)
+    }
+  }, [online])
   function open(
     e: MouseEvent<HTMLElement>,
     bot: Bot,
-    row: SessionRow,
+    row: SessionRow | (() => Promise<SessionRow>),
     shortcut: Action,
     archived = false,
     order: string[] = [],
+    project?: Target['project'],
   ) {
     e.preventDefault()
     e.stopPropagation()
     const at = e.type === 'contextmenu' ? { x: e.clientX, y: e.clientY } : anchor(e, false, true)
-    set(at.trigger && at.trigger === target?.trigger ? undefined : { at, bot, row, shortcut, archived, order, trigger: e.currentTarget })
+    if (at.trigger && at.trigger === selection?.trigger) return set(undefined)
+    const entry = { at, bot, shortcut, archived, order, project, trigger: e.currentTarget }
+    if (typeof row !== 'function') return set({ ...entry, row })
+    // Some project trees omit the message count needed for a reviewed mutation.
+    // Only the currently open menu may receive the resolved session.
+    const openedGateway = gatewayRef.current
+    const pending = { ...entry, message: 'Checking chat…' }
+    set(pending)
+    void row().then(
+      (result) =>
+        set((current) =>
+          current === pending && gatewayRef.current === openedGateway ? { ...entry, row: result } : current,
+        ),
+      () =>
+        set((current) =>
+          current === pending && gatewayRef.current === openedGateway
+            ? { ...entry, message: 'Chat unavailable. Refresh the project.' }
+            : current,
+        ),
+    )
   }
-  function actions({ bot, row, shortcut, archived, order }: Target) {
+  function actions({ bot, row, shortcut, archived, order, project }: Target) {
     const sid = storedId(row)!
     const disabled = !!(
       host?.readOnly ||
@@ -80,10 +149,16 @@ export function useChatMenu(perform?: (row: SessionRow, action: SideAction) => P
     const run = (action: SideAction) => () =>
       void (perform ? perform(row, action) : changeSession(bot.id, row, action).catch(toast))
     const identifiers: Action[] = [
-      ...(host?.engine==='openclaw' && sid.startsWith('agent:'+bot.id+':') ? [{
-        divider:true,label:'Session workspace…',disabled:!online,
-        action:()=>openAgent('system','sessionWorkspace/'+sid,bot.id),
-      }] : []),
+      ...(host?.engine === 'openclaw' &&
+      sid.startsWith('agent:' + bot.id + ':') &&
+      canOpenAgent(host, 'system', 'sessionWorkspace/' + sid)
+        ? [{
+            divider: true,
+            label: 'Session workspace…',
+            disabled: !online,
+            action: () => openAgent('system', 'sessionWorkspace/' + sid, bot.id),
+          }]
+        : []),
       { divider: true, label: 'Copy chat ID', icon: Copy, action: () => void copy(sid) },
     ]
     if (archived)
@@ -92,7 +167,8 @@ export function useChatMenu(perform?: (row: SessionRow, action: SideAction) => P
         ...identifiers,
       ]
     const items: Action[] = [
-      {
+      ...(project ? [project.done] : []),
+      project?.pin ?? {
         label: row.pinned ? 'Unpin chat' : 'Pin chat',
         icon: row.pinned ? PinOff : Pin,
         disabled,
@@ -145,18 +221,26 @@ export function useChatMenu(perform?: (row: SessionRow, action: SideAction) => P
         })
       }
     }
+    const colorKey = sessionColorKey(bot.id, row.id, host)
+    const allowLegacy = isLegacyColorUnambiguous(host, get().bots.length)
     items.push({
       label: 'Color',
       sub: [...colors, 'No color'].map((label, i) => ({
         label,
         leading: <ColorDot value={i} />,
         choice: 'radio' as const,
-        checked: (record(get().prefs.sessionPrefs.colors)[row.id] ?? colors.length) === i,
+        checked: (() => {
+          const map = record(get().prefs.sessionPrefs.colors)
+          const value = map[resolveSessionColorKey(map, bot.id, row.id, host, allowLegacy)]
+          return (typeof value === 'number' && colors[value] ? value : colors.length) === i
+        })(),
         action: () => {
           const p = get().prefs.sessionPrefs
           const next = { ...record(p.colors) }
-          if (i === colors.length) delete next[row.id]
-          else next[row.id] = i
+          if (i === colors.length) {
+            if (allowLegacy && Object.hasOwn(next, row.id)) next[colorKey] = colors.length
+            else delete next[colorKey]
+          } else next[colorKey] = i
           pref({ sessionPrefs: { ...p, colors: next } })
         },
       })),
@@ -180,18 +264,29 @@ export function useChatMenu(perform?: (row: SessionRow, action: SideAction) => P
     return items
   }
   const id = storedId(rename?.row)
-  const view = move?<MoveProject target={move} close={()=>chooseProject(undefined)}/>:share ? (
-    <Share bot={share.bot} row={share.row} close={() => review(undefined)} />
-  ) : rename && id ? (
-    <RenameChat
-      t={{ profile: rename.bot.id, sid: id, requested: id, title: rename.row.title }}
-      listed={reviewStamp(rename.row)}
-      close={() => edit(undefined)}
-    />
-  ) : (
-    target && (
-      <Menu at={target.at} items={actions(target)} trigger={target.trigger} close={() => set(undefined)} />
+  const permissionKey = gatewayKey + ':' + String(!!host?.readOnly)
+  const view =
+    move && !host?.readOnly && online ? (
+      <MoveProject key={permissionKey + ':' + move.bot.id + ':' + (storedId(move.row) ?? '')} target={move} close={() => chooseProject(undefined)} />
+    ) : share && online ? (
+      <Share key={permissionKey + ':' + share.bot.id + ':' + (storedId(share.row) ?? '')} bot={share.bot} row={share.row} close={() => review(undefined)} />
+    ) : rename && id && !host?.readOnly && online ? (
+      <RenameChat
+        key={permissionKey + ':' + rename.bot.id + ':' + id}
+        t={{ profile: rename.bot.id, sid: id, requested: id, title: rename.row.title }}
+        listed={reviewStamp(rename.row)}
+        close={() => edit(undefined)}
+      />
+    ) : selection && 'message' in selection ? (
+      <Menu key={permissionKey + ':checking-chat'} at={selection.at} trigger={selection.trigger} close={() => set(undefined)} items={[
+        ...(selection.project ? [selection.project.done] : []),
+        ...(selection.project?.pin ? [selection.project.pin] : []),
+        { label: selection.message, disabled: true },
+      ]}/>
+    ) : (
+      target && (
+        <Menu key={permissionKey + ':menu'} at={target.at} items={actions(target)} trigger={target.trigger} close={() => set(undefined)} />
+      )
     )
-  )
   return { open, view }
 }

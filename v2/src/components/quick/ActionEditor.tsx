@@ -7,6 +7,7 @@ import {get,useHQ} from '../../store'
 import {actionNames,botTargets,createAction,jobKey,liveKinds,presets,quickColors,quickSizes,routineIssue,stepIssue,stepKinds,tag,verifiedLink,
  type QuickAction,type QuickKind,type QuickStep} from '../../shared/quickActions'
 import {destinations,workPages} from '../../workspace'
+import {isOpenClaw} from '../../shared/availability'
 import {tileName} from '../../shared/tiles'
 import {storedId,string} from '../../shared/identity'
 import {folderHint} from '../../shared/folderPreferences'
@@ -17,6 +18,7 @@ import {savedSession,safeSummary} from './savedSession'
 
 export function Gallery({profile,page,edit,add,close}:{profile:string;page:string;edit:(a:QuickAction)=>void;add:(a:QuickAction[])=>void;close:()=>void}){
  const [query,search]=useState('')
+ const claw=useHQ(s=>isOpenClaw(s.host))
  const make=(kind:QuickKind)=>({...createAction(kind,page,profile),gatewayId:get().host?.gatewayId})
  return <Dialog label="Add to Favorites" className="qa-dialog" onClose={close}>
  <div className="dialog-body qa-form">
@@ -25,7 +27,7 @@ export function Gallery({profile,page,edit,add,close}:{profile:string;page:strin
  {Object.entries(presets).map(([name,kinds])=><button className="secondary" key={name} title={kinds.map(k=>actionNames[k]).join(', ')}
  onClick={()=>add(kinds.map(make))}>{name}</button>)}</div></>}
  {[false,true].map(live=>{
-  const kinds=(Object.keys(actionNames) as QuickKind[]).filter(k=>liveKinds.has(k)===live && (actionNames[k]+' '+k).toLowerCase().includes(query.toLowerCase().trim()))
+  const kinds=(Object.keys(actionNames) as QuickKind[]).filter(k=>liveKinds.has(k)===live && !(claw && k==='limits') && (actionNames[k]+' '+k+(k==='limits'?' allowance quota reset':'')).toLowerCase().includes(query.toLowerCase().trim()))
   return !!kinds.length && <div key={String(live)}><h3>{live?'Live cards':'Quick Actions'}</h3><div className="qa-options">
     {kinds.map(k=><button className="secondary" key={k} onClick={()=>edit(make(k))}>{actionNames[k]}</button>)}
   </div></div>
@@ -98,6 +100,7 @@ function MoreTargets({a,set}:FormProps){
  return <>
  {value.error&&<Feedback loading={false} error={value.error}/>}
  {a.kind==='link'&&<label>Web address<input type="url" value={a.url||''} onChange={e=>set({url:e.target.value})} placeholder="https://"/></label>}
+ {a.kind==='limits'&&<p>Show the current Bot’s plan allowances and reset times. Open the card for details.</p>}
  {a.kind==='usage'&&<Choices label="Period" items={[7,30,90,365].map(d=>[String(d),d+' days'])} value={String(a.days||7)} change={d=>set({days:Number(d)||7})}/>}
  {a.kind==='chat-session'&&<Choices label="Conversation" items={options} value={a.sessionId} change={id=>set({sessionId:id,sessionTitle:title(id)})}/>}
  {a.kind==='goal'&&<Choices label="Goal" items={options} value={a.goalId} change={id=>set({goalId:id,goalName:title(id)})} empty="First active goal"/>}

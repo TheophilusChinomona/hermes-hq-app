@@ -38,7 +38,7 @@ function ChangeProfile({bot,initial,back}:{bot:Bot;initial:BrowserConfig;back:()
    <button className="secondary" disabled={busy} onClick={back}><ArrowLeft size={15}/>Back to browser</button>
    <Section title={bot.name+'’s browser'}>
      {choice?<Row icon={Globe} detail={choice.source?.account||choice.reason||'On the gateway computer'}>{mode}</Row>
-       :<p className="settings-note">Update the browser plugin to choose a profile for this Bot.</p>}
+       :<p className="settings-note">Browser profile settings aren’t available for this Bot on this gateway.</p>}
      {readOnly?<p className="settings-note">This gateway is read-only.</p>:confirmation?
        <div className="watch-confirm">
          <strong>{confirmation.label}</strong>

@@ -17,6 +17,13 @@ import Foundation
         precondition(invalid == nil)
         let choices = await engine.formats
         precondition(choices.contains { $0.first == "chart" })
+        precondition(choices.contains { $0.first == "email" && $0.contains("Email triage") })
+        let legacy = #"<div></div><script id="data" type="application/json">{"total":37,"updated":"2026-05-01"}</script><script>draw()</script>"#
+        let summary = try await engine.face(legacy, title: "Proofs")
+        precondition(summary?["value"]?.string == "37" && summary?["title"]?.string == "Proofs")
+        let detail = try await engine.document(legacy, json: false, title: "Proofs")
+        precondition(detail == nil)
+        try await emailDrafts(engine)
         let source = try await engine.liveSource("hq-live://usage/ab020203-bb11-4021-aadd-000000000010.tile.json")
         precondition(source == "usage")
         let malformed = try? await engine.liveSource("hq-live://jobs/untrusted")
@@ -32,6 +39,50 @@ import Foundation
         precondition(repeated?.cards == page.cards)
         let result = try await export
         try result.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+    }
+
+    @MainActor static func emailDrafts(_ engine: DashboardEngine) async throws {
+        let raw = #"""
+            {"cards":[
+              {"kind":"list","title":"Updates","items":[{"label":"Team","value":"Planning"}]},
+              {"kind":"list","title":"Studio mail","selection":"email","mailbox":"studio@example.test","items":[
+                {"id":"mail-111","label":"Mira","value":"Proofs"},
+                {"id":"mail-222","label":"Mira","value":"Proofs"},
+                {"id":"mail-333","label":"Noah","value":"Visit"}]},
+              {"kind":"list","title":"Later","selection":"email","mailbox":"later@example.test","items":[]}
+            ]}
+            """#
+        guard let document = try await engine.document(raw, json: true, title: "") else {
+            fatalError("Missing email report")
+        }
+        var selection = DashboardEmailSelection()
+        selection.toggle("mail-222", in: 1)
+        selection.toggle("mail-111", in: 2)
+        selection.toggle("mail-333", in: 1)
+        precondition(selection.ids == ["mail-222", "mail-333"] && !selection.canReview)
+        selection.action = .file
+        selection.folder = "   "
+        precondition(!selection.canReview)
+        selection.folder = String(repeating: "x", count: 120)
+        precondition(selection.canReview)
+        selection.folder += "x"
+        precondition(!selection.canReview)
+        selection.folder = "  Receipts  "
+        let file = try await engine.emailDraft(document, index: 1, ids: selection.ids, action: .file, folder: selection.destination)
+        precondition(file.contains("studio@example.test") && file.contains("Receipts") && !file.contains("mail-111"))
+        precondition(selection.ids.allSatisfy { file.contains($0) })
+        selection.toggle("mail-333", in: 1)
+        selection.action = .trash
+        precondition(selection.canReview && selection.destination.isEmpty)
+        let trash = try await engine.emailDraft(document, index: 1, ids: selection.ids, action: .trash, folder: selection.destination)
+        precondition(trash.lowercased().contains("trash") && trash.contains("mail-222") && !trash.contains("mail-333"))
+        selection.toggle("mail-222", in: 1)
+        precondition(selection == DashboardEmailSelection())
+        for (index, ids, folder) in [(0, ["mail-222"], "Studio"), (1, ["stale"], "Studio"),
+                                     (1, ["mail-222"], ""), (2, ["mail-222"], "Studio")] {
+            let invalid = try? await engine.emailDraft(document, index: index, ids: ids, action: .file, folder: folder)
+            precondition(invalid == nil)
+        }
     }
 
     // The first renderer can disappear while a replacement is already

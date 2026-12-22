@@ -38,6 +38,7 @@ export function useGatewayTheme() {
 
 export function GatewayThemeRows({ profile }: { profile: string }) {
   const prefs = useHQ(s => s.prefs)
+  const mac = useHQ(s => s.host?.platform === 'darwin')
   const readOnly = useHQ(s => s.host?.readOnly)
   const follow = prefs.followGatewayTheme
   const skin = String(prefs.appearance[themeKey(true)] || '')
@@ -47,15 +48,20 @@ export function GatewayThemeRows({ profile }: { profile: string }) {
   const [notice, report] = useState('')
   const request = useRef<(action: 'save' | 'refresh' | 'pull') => void>(() => {})
   useEffect(() => {
-    let stopped = false, running = false, pending = false
+    let stopped = false, running = false
+    let pending: 'save' | 'refresh' | 'pull' | undefined
     async function run(action: 'save' | 'refresh' | 'pull') {
-      if (running) { pending = true; return }
+      if (running) {
+        if (!pending || action === 'save' || (action === 'pull' && pending === 'refresh')) pending = action
+        return
+      }
       running = true
       mark(true)
       fail('')
       const { appearance, theme } = get().prefs
       const key = themeKey(true)
       try {
+        if (action === 'save' && (get().host?.readOnly || gatewaySkin(String(appearance[key])) !== String(appearance[key]))) return
         const result = await window.hq.call('clawTheme', {
           profile, ...(action === 'save' ? {save:{skin:String(appearance[key]), mode:theme}} : {}),
         })
@@ -64,7 +70,12 @@ export function GatewayThemeRows({ profile }: { profile: string }) {
         const now = get().prefs
         if (action === 'save') report('Saved to the OpenClaw Control UI.')
         else if (action === 'pull') {
-          if (!result.skin) report('This theme has no matching built-in look on this Mac.')
+          if (!result.skin)
+            report(
+              mac
+                ? 'This theme has no matching built-in look on this Mac.'
+                : 'This theme has no matching built-in look on this computer.',
+            )
           else if (now.appearance[key] === appearance[key] && theme === now.theme) {
             pref({ appearance: chooseTheme(now.appearance, true, result.skin), theme: result.mode ?? theme })
             report('')
@@ -74,8 +85,11 @@ export function GatewayThemeRows({ profile }: { profile: string }) {
       finally {
         running = false
         if (!stopped) {
-          mark(false)
-          if (pending) { pending = false; void run('refresh') }
+          if (pending) {
+            const next = pending
+            pending = undefined
+            void run(next)
+          } else mark(false)
         }
       }
     }
@@ -85,7 +99,7 @@ export function GatewayThemeRows({ profile }: { profile: string }) {
     })
     void run('refresh')
     return () => { stopped = true; off() }
-  }, [profile, follow])
+  }, [profile, follow, mac])
   return <>
     <Row detail="Apply OpenClaw theme changes while connected to this gateway."
       right={<Toggle label="Follow gateway theme" on={follow} change={on => pref({followGatewayTheme:on})}/>}>

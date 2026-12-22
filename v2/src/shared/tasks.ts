@@ -96,8 +96,9 @@ export type TaskDocumentInput = DocumentTarget & (
   | { action:'link'; title:string; url:string }
   | { action:'preview'|'detach'; item:string }
 )
-export type TaskChatRequest = DocumentTarget & { bot:string }
+export type TaskChatRequest = DocumentTarget & { bot:string; watcher?:string }
 export type TaskDocumentOps = {
+  taskChatIndex: [undefined, [string, import('./taskChatIndex').TaskChatRow[]][]]
   discardTaskEdit: [{key:string},void]
   taskChat:[TaskChatRequest,HQTask]
   taskDocument:[TaskDocumentInput, {list?:TaskList;preview?:import('./types').FilePreview}]
@@ -137,24 +138,31 @@ function step(input: unknown): Step {
 
 function taskChatLink(task: Record<string, unknown>) {
   const link = chatLink(task.chat)
-  if (!link || (task.who !== 'me' && task.bot !== link.profile) ||
+  if (!link || ((task.who === 'bot' || task.who === 'together') && task.bot !== link.profile) ||
       link.session_id.length > 200 || /[\s\u0000-\u001f]/.test(link.session_id)) return
   return link
 }
 
-// A personal task can still have a chat with the Bot that captured it.
-// A saved link or explicit assignment is never silently retargeted.
-export function taskChatTarget(task:HQTask, available:(id:string)=>boolean) {
-  if (task.who!=='me') return task.bot || undefined
+export function taskWatcher(task: HQTask, sections?: TaskSection[]) {
+  if (task.who !== 'me' || task.status === 'done' || !task.section) return
+  return sections?.find(section => section.id === task.section)?.bot
+}
+
+// Only a personal task without a watcher can fall back to the Bot that captured it.
+export function taskChatTarget(task:HQTask, available:(id:string)=>boolean, sections?:TaskSection[]) {
   if (task.chat) return task.chat.profile
+  if (task.who!=='me') return task.bot || undefined
+  const watcher = taskWatcher(task, sections)
+  if (watcher) return available(watcher) ? watcher : undefined
   return [task.sourceProfile,task.createdBy,'default'].find(
     (id):id is string=>!!id && id !== 'you' && available(id),
   )
 }
 
-export function taskRequest(task: HQTask, reply = false) {
+export function taskRequest(task: HQTask, reply = false, watched = false) {
   const lines = [
     reply ? 'About “'+task.title+'” (task '+task.id+')' :
+      watched ? 'Can you help me with this task?' :
       task.who === 'bot' ? 'Please start on this now.' : 'Help me with this: ask me which parts you should take, then start them.',
   ]
   if (reply) return [...lines,task.status_note,'My reply'].filter(Boolean).join('\n\n')+'\n'

@@ -276,7 +276,7 @@ export interface Thread extends Chat {
   submitting?: boolean
   streamId?: string
   /** Transient input only. Never copy raw stream data onto a Message or into storage. */
-  segmentBuffer?: { id: string; run?: string; segment?: number; source: string; since: number; incomplete?: boolean }
+  segmentBuffer?: { id: string; run?: string; segment?: number; source: string; since: number; incomplete?: boolean; deferSpeech?: boolean }
   turn?: { id: string; since: number }
   activity?: string
   modelOverride?: W.CanonicalModelOverride
@@ -375,6 +375,7 @@ export const allowedMethods = [
   'profiles.get_asset',
   'model.options',
   'session.stats',
+  'session.account_usage',
   'usage.bars',
   'connectors.catalog',
   'connectors.list',
@@ -669,9 +670,9 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   cancelSetup: [{id:string},void]
   roster: [{ restart?: boolean; start?: boolean; setupId?:string }, Bot[]]
   preview: [{ profile: string }, Partial<Bot>]
-  open: [ChatRef & { connect?: 'retry' | 'start'; showCards?: boolean; opening?: string; historyToken?: string; background?: boolean }, Chat]
+  open: [ChatRef & { sideThread?: boolean; connect?: 'retry' | 'start'; showCards?: boolean; opening?: string; historyToken?: string; background?: boolean }, Chat]
   verifySession: [{ profile: string; sid: string }, boolean]
-  history: [{ profile: string; sid: string; cursor: string }, Page]
+  history: [{ profile: string; sid: string; cursor: string; sideThread?: boolean }, Page]
   withdrawQueued:[{profile:string;sid:string;admission:string;text:string;generation:number},boolean]
   branch: [
     { profile: string; parent: string; id: string; title: string } & (

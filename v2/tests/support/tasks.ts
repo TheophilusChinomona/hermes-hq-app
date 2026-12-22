@@ -47,6 +47,8 @@ assign('Choose the finish for the prototype','together','jasper','needs_you','Br
 assign('Confirm the delivery date','bot','atlas','working','Waiting for the supplier.')
 create('Pick up the samples',section='design',notes='Two sizes of each finish.')
 if sys.argv[3]=='documents':
+    store.put_sections(store.get_sections()+[{'name':'Studio','id':'studio','bot':'atlas'}])
+    create('Review the studio proof',who='me',section='studio',_section_by_id=True)
     row=create('Review the studio notes',who='together',bot='jasper')
     store.update_route(row['id'],row['rev'],{'status':'needs_you','status_note':'How many samples?',
       'chat':{'profile':'jasper','session_id':'jasper-main'}, 'choices':['Two samples','Five samples'],

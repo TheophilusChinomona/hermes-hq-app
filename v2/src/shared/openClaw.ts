@@ -1,10 +1,22 @@
 export class OpenClawError extends Error {
+  readonly retryable?: boolean
+  readonly retryAfterMs?: number
+  readonly reason?: string
   constructor(
     readonly code: string,
     message: string,
+    options?: { retryable?: boolean; retryAfterMs?: number; reason?: string },
   ) {
     super(message)
     this.name = 'OpenClawError'
+    if (options?.retryable) this.retryable = true
+    if (
+      typeof options?.retryAfterMs === 'number' &&
+      Number.isSafeInteger(options.retryAfterMs) &&
+      options.retryAfterMs > 0
+    )
+      this.retryAfterMs = options.retryAfterMs
+    if (options?.reason) this.reason = options.reason
   }
 }
 
